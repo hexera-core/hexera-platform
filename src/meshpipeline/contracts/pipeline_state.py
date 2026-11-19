@@ -16,7 +16,11 @@ from meshpipeline.contracts.geometry_source import GeometryState
 # (thread_id = "<job_id>:s<version>"), so a redelivery after a deploy that changed the
 # schema starts FRESH instead of resuming an incompatible checkpoint - the single biggest
 # production-incident source for agent systems (state management).
-STATE_SCHEMA_VERSION = 16  # v16: `repair_handback` - the ONE scoped repair a MESH-2 refusal
+STATE_SCHEMA_VERSION = 17  # v17: `simplify_status` + `simplify_report` - what CAD simplification
+                           # inspection found removable in the geometry on its way to admission
+                           # (pipeline/simplify_inspect.py). Diagnostics: neither field moves
+                           # geometry. Carries every v16 field.
+                           # v16: `repair_handback` - the ONE scoped repair a MESH-2 refusal
                            # bought (the faces the mesher named, what the repair did, whether it
                            # committed, and the machine the failing attempt ran on), which is also
                            # the latch that holds a job to one handback ever
@@ -82,6 +86,12 @@ class PipelineState(TypedDict):
     # Diagnostics only - no reader may treat either as a decision, and neither moves `geometry`.
     repair_status: str
     repair_report: dict
+    # WHAT CAD SIMPLIFICATION INSPECTION FOUND (pipeline/simplify_inspect.py), after repair and
+    # before admission: a SimplifyStatus value and the typed SimplifyResult payload - the features a
+    # simplification could remove and what each costs the mesher. Diagnostics only, like the two
+    # repair fields above: no reader may treat either as a decision, and neither moves `geometry`.
+    simplify_status: str
+    simplify_report: dict
     # WHETHER THE RUN FIXED ITS OWN GEOMETRY (pipeline/repair_attempt.py), and either what it did -
     # the route, the targets, the operations - or why it declined. `attempted: False` is the
     # ordinary case and is never an error: every refusal on that path leaves the run on the file
