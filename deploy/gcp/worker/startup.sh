@@ -115,6 +115,7 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "crs-v5-file-usd-cap:CRS_V5_FILE_USD_CAP" \
             "crs-v5-event-stdout:CRS_V5_EVENT_STDOUT" \
             "crs-v5-force-fail:CRS_V5_FORCE_FAIL" \
+            "cad-simplify-enabled:CAD_SIMPLIFY_ENABLED" \
             "verdict-by-limits:VERDICT_BY_LIMITS" \
             "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
             "mesh-snappy-ranks:MESH_SNAPPY_RANKS"; do

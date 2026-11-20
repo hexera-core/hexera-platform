@@ -29,6 +29,7 @@ from meshpipeline.pipeline.repair_attempt import node_repair_attempt
 from meshpipeline.pipeline.repair_deliver import node_repair_deliver
 from meshpipeline.pipeline.repair_handback import node_repair_handback
 from meshpipeline.pipeline.repair_inspect import node_repair_inspect
+from meshpipeline.pipeline.simplify_attempt import node_simplify_attempt
 from meshpipeline.pipeline.simplify_inspect import node_simplify_inspect
 
 logger = logging.getLogger(__name__)
@@ -766,6 +767,7 @@ def build_graph(checkpointer):
     b.add_node("node_repair_handback",  _fenced("node_repair_handback", node_repair_handback))
     b.add_node("node_repair_deliver",   _fenced("node_repair_deliver", node_repair_deliver))
     b.add_node("node_simplify_inspect", _fenced("node_simplify_inspect", node_simplify_inspect))
+    b.add_node("node_simplify_attempt", _fenced("node_simplify_attempt", node_simplify_attempt))
     b.add_node("node_geometry_admission", _fenced("node_geometry_admission", node_geometry_admission))
     b.add_node("node_builder",         _fenced("node_builder", node_builder))
     b.add_node("node_executor",        _fenced("node_executor", node_executor))
@@ -794,9 +796,9 @@ def build_graph(checkpointer):
     )
     # INSPECT, THEN FIX, THEN JUDGE. Inspection is evidence and the attempt refuses rather than
     # ending a run, so both have a single unconditional edge and the admission gate still decides -
-    # on whichever geometry the attempt left in place. Simplification inspection follows repair,
-    # so it reads the geometry the mesher will see, and is evidence in the same way: one
-    # unconditional edge, no geometry returned.
+    # on whichever geometry the attempt left in place. Simplification follows repair the same way -
+    # inspect, then attempt - so it reads the geometry the mesher would see, and its attempt
+    # refuses rather than ending a run: unconditional edges, and the gate judges what is left.
     b.add_edge("node_repair_inspect", "node_repair_attempt")
     # ...UNLESS THE JOB IS THE REPAIR. A standalone repair job's deliverable is the repaired CAD
     # and the goal's own finishing verdict, so it ends here and never reaches a mesher (spec
@@ -814,7 +816,8 @@ def build_graph(checkpointer):
     # THE STANDALONE JOB'S END. The node states the ending; the orchestrator's terminal path
     # delivers the bytes and the report it named, because that is where this worker's fence is.
     b.add_edge("node_repair_deliver", END)
-    b.add_edge("node_simplify_inspect", "node_geometry_admission")
+    b.add_edge("node_simplify_inspect", "node_simplify_attempt")
+    b.add_edge("node_simplify_attempt", "node_geometry_admission")
     b.add_conditional_edges(
         "node_geometry_admission",
         route_after_geometry_admission,

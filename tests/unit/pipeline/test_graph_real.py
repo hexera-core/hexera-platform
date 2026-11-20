@@ -52,6 +52,7 @@ def test_build_graph_calls_all_required_nodes():
         "node_intake", "node_builder", "node_executor",
         "node_classifier", "node_reviewer", "node_failure_handler",
         "node_repair_inspect", "node_repair_attempt", "node_simplify_inspect",
+        "node_simplify_attempt",
     }
     assert expected_nodes.issubset(recorder.nodes), (
         f"Missing nodes: {expected_nodes - recorder.nodes}"
@@ -62,6 +63,9 @@ def test_build_graph_calls_all_required_nodes():
     # that meshes at all: its only other target ends the graph. So the invariant this pinned is
     # unchanged; what changed is that it is now expressed over the conditional's two targets.
     assert ("node_repair_inspect", "node_repair_attempt") in recorder.edges
+    assert ("node_simplify_inspect", "node_simplify_attempt") in recorder.edges
+    assert ("node_simplify_attempt", "node_geometry_admission") in recorder.edges
+    assert ("node_simplify_inspect", "node_geometry_admission") not in recorder.edges
     assert "node_repair_inspect" not in recorder.cond_edges
     assert "node_repair_attempt" in recorder.cond_edges
     targets = recorder.cond_maps["node_repair_attempt"]
@@ -76,8 +80,9 @@ def test_build_graph_calls_all_required_nodes():
     # the meshing branch passes simplification inspection first: evidence, one unconditional edge,
     # so the admission gate still judges whatever geometry reaches it
     assert targets["node_geometry_admission"] == "node_simplify_inspect"
-    assert ("node_simplify_inspect", "node_geometry_admission") in recorder.edges
     assert "node_simplify_inspect" not in recorder.cond_edges
+    # and the attempt refuses rather than ending a run, as the repair attempt does
+    assert "node_simplify_attempt" not in recorder.cond_edges
 
 
 
