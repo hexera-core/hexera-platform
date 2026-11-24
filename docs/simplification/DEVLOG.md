@@ -490,3 +490,36 @@ the one-solve driver (`--driver-brep geom/package_all.brep`).
   43-76 s (driver solve 4-10 s). On parts this small the one-driver path is no faster than reusing the
   harness's per-feature fields, which already exist; its saving is the per-feature global solves the
   product would otherwise have to run.
+
+### The larger parts at the wall-rule size (results3, 2026-11-21: 904, 906, KFL08, ftc_09; heatsink and ctc_04 did not run)
+
+Same chain as fast3, all twelve parts re-scored together (`score.py results3`).
+
+- **Out of sample, the one-driver T2 still ranks perfectly.** Pooled over 81 removals, 52 above 3x
+  their part's noise floor: T2 vs T3 spearman 1.00, pearson 1.00, sign 52/52, median ratio 0.94 (T2
+  reads about 6% low). T1 vs |T3| on holes: spearman 0.97 (n 40). The new parts alone: 906 rho 1.00,
+  ftc_09 0.99 over 22 resolvable removals, 904 sign 3/3.
+- **One false accept at the bare budget, none at the shipped margin.** ftc_09 blend41 is T3 -0.106%
+  against T2 -0.091%: inside 0.1% by T2, just outside by T3. The product screens at margin 0.5 (it
+  keeps a feature only when |T2| <= 0.05%), so it rejects that blend. With the 0.94 median ratio, 0.5
+  leaves wide room; 0.8 (the bench margin for the per-feature driver) would also reject it. The
+  decision table at the budget: 43 truly acceptable, 1 false accept, 1 false reject, 5 "no truth".
+- **Packages still add up, apart from one sign flip near zero.** `all` packages: ratio 0.95-0.98
+  (904, 906, ftc_09). The accepted package on 906 measured +0.065% against a member sum of -0.035%,
+  both inside the budget. Small members with opposite signs cancel in the sum and not in the
+  package. That is one more argument for the package-level re-check (slice 2b), even though this
+  case passes.
+- **The cell saving does not add up, and on these parts it is small.** ftc_09: the 23 accepted
+  removals save 3.7% of cells together against a member sum of 38.4% (`all`: 5.7% against 61.9%);
+  904 and 906 save -0.8% to +1.9%. The per-feature cell saving is mostly remeshing noise, a few
+  percent each way, which the sum accumulates. On parts governed by the wall rule, a package's real
+  saving is a few percent. That is the PLAN-fea-3 finding again, now on larger parts. The attribution
+  step has to rank by the size a feature forces, not by its measured remesh delta.
+- **Two parts do not fit the 62 GB bench at the wall-rule size.** Heatsink 125x35x50: the original's
+  global solve was killed (exit -9, out of memory) after the fins drove h to wall/2. ctc_04: the
+  original and later features ran out of temporary space (ENOSPC; the root disk was 8% full
+  afterwards, so the scratch was transient). Both need a high-memory VM or the PETSc path with
+  its scratch on disk. They are also the parts where simplification could pay, because their
+  features are far below wall/2.
+- Times: driver mesh plus solve 38-74 s at 250k-590k tets. Per-part chains took 20-60 min, most of
+  it per-feature T3 truth solves, which the product does not run.
