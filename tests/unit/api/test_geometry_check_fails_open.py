@@ -55,7 +55,9 @@ class _Store:
 #: CRS v5 beta: the repair choice every proposal carries for the form (api/v1/geometry.get_check) -
 #: the default, with no organisation allowing the review bypass
 _REPAIR_CHOICE_DEFAULT = {"repair_goal": "meshing", "repair_goal_source": "default",
-                          "repair_auto_accept": False, "repair_auto_accept_allowed": False}
+                          "repair_auto_accept": False, "repair_auto_accept_allowed": False,
+                          # ...and CAD simplification's box: not offered off the FEA stage
+                          "simplify_available": False, "simplify": False}
 
 def _key(name: str) -> str:
     return f"sessions/{SID}/geometry_check/{name}"

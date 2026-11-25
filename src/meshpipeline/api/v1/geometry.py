@@ -193,6 +193,11 @@ class ConfirmIn(BaseModel):
     #: setting, application/repair_settings) - refused with 403 otherwise. Default False: changes
     #: past the auto-accept threshold wait for the review screen.
     repair_auto_accept: bool = False
+    #: "Simplify for faster solves" on the FEA form: the run may remove small holes and fillets
+    #: that a local simulation check says barely change the result. Only offered where the
+    #: deployment has CAD simplification on (the proposal's `simplify_available`); read into the
+    #: run from the stored confirmation (application/geometry_confirmation.confirmed_simplify).
+    simplify: bool = False
 
     @field_validator("extents")
     @classmethod
@@ -517,7 +522,17 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_goal_source="form" if mine.get("repair_goal") else "default",
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
+        payload["proposal"].update(simplify_offer(payload.get("route"), mine))
     return payload
+
+
+def simplify_offer(route, confirmed: dict) -> dict:
+    """CAD SIMPLIFICATION'S BOX on the stage: offered on an FEA part where the deployment has it on
+    (`simplify_available`), and showing what was confirmed - unticked until the user ticks it."""
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application import fea_check
+    return {"simplify_available": bool(scfg.CAD_SIMPLIFY_ENABLED) and route == fea_check.STAGE_FEA,
+            "simplify": (confirmed or {}).get("simplify") is True}
 
 
 def _queue_of(session_id: str, reported: dict | None, requested: dict | None) -> dict:
@@ -1045,6 +1060,10 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     _repair_said = repair_choice_sentence(body.repair_goal, body.repair_auto_accept)
     if _repair_said:
         message = f"{message} {_repair_said}"        # the intake reads the form's repair choice
+    from meshpipeline.application.geometry_confirmation import simplify_sentence
+    _simplify_said = simplify_sentence(body.simplify)
+    if _simplify_said:
+        message = f"{message} {_simplify_said}"      # ...and its simplification choice
     patches = patches_from(body)
 
     # The stored copy goes first. If the store is down the user sees an error and nothing has
