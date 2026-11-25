@@ -1,0 +1,65 @@
+# Responsibility: Verify the FEA stage's "Simplify for faster solves" box: shown only where the proposal offers CAD
+# simplification, unticked until the user ticks it, and the tick (or its absence) is what the confirmation carries.
+# Boundaries: the skin is built through the worker's own code from a tube made here; only the network is stood in for.
+from __future__ import annotations
+
+import pytest
+from conftest import assert_clean
+from test_geometry_stage_open_ends import R_IN, R_OUT, _open, _skin, _tube
+
+pytestmark = pytest.mark.ui
+
+
+def _check(**proposal) -> dict:
+    return {"status": "ready", "named": True, "skin": True, "pictures": [], "proposal": {
+        "part": "extrusion", "input_kind": "solid-body", "size_mm": [150.0, 10.0, 10.0], "unit": "mm",
+        "unit_basis": "file", "notes": [], "openings": [], "faces": [], "holes": [], **proposal},
+        "fea": {"question": "Is this your part and are the units right?", "bodies": 1, "clean": True,
+                "clean_summary": "watertight", "single_part_only": "", "can_proceed": True}}
+
+
+def _box(live, sid: str) -> dict:
+    return live.evaluate(f"""(() => {{
+      const root = document.getElementById('gstage-{sid}');
+      const box = root.querySelector('input[name="fea-simplify"]');
+      const field = root.querySelector('.sc-choice');
+      return {{shown: !!box, checked: box ? box.checked : null,
+               text: field ? field.textContent.replace(/\\s+/g, ' ').trim() : ''}};
+    }})()""")
+
+
+def _confirm(live, sid: str) -> dict:
+    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
+    return live.evaluate(f"window.__confirmed['{sid}']")
+
+
+def test_offered_it_starts_unticked_and_the_tick_is_confirmed(live):
+    sid = "feasimp"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True))
+    b = _box(live, sid)
+    assert b["shown"] and b["checked"] is False
+    assert "Simplify for faster solves" in b["text"] and "under 0.1%" in b["text"]
+    live.evaluate(f"""(() => {{ const c = document.querySelector('#gstage-{sid} input[name="fea-simplify"]');
+      c.checked = true; c.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
+    assert _confirm(live, sid)["simplify"] is True
+    assert_clean(live, "an FEA part offered simplification")
+
+
+def test_offered_and_left_unticked_the_confirmation_says_no(live):
+    sid = "feasimpoff"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True))
+    assert _confirm(live, sid)["simplify"] is False
+
+
+def test_a_confirmed_tick_is_shown_ticked_again(live):
+    sid = "feasimpagain"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify=True))
+    assert _box(live, sid)["checked"] is True
+
+
+def test_not_offered_there_is_no_box_and_nothing_is_sent(live):
+    sid = "feasimpnone"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check())
+    assert _box(live, sid)["shown"] is False
+    assert "simplify" not in _confirm(live, sid)
