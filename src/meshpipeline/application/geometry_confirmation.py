@@ -513,6 +513,37 @@ def repair_choice_sentence(choice: str | None, auto_accept: bool = False) -> str
     return said
 
 
+#: CAD simplification's per-run choice, in the words the intake reads (the FEA form's box).
+SIMPLIFY_SENTENCE = ("Simplify: on - small holes and fillets that barely change the result may be removed "
+                     "before meshing, each one checked by a local simulation (under 0.1% change in "
+                     "stiffness), and the simplified STEP is delivered with the mesh.")
+
+
+def simplify_sentence(asked: bool) -> str:
+    """What the declaration says about the FEA form's "Simplify for faster solves" box: one
+    sentence when it was ticked, nothing when it was not (the run is then the ordinary one)."""
+    return SIMPLIFY_SENTENCE if asked is True else ""
+
+
+def confirmed_simplify(session_id: str) -> bool:
+    """Whether the user ticked "Simplify for faster solves" when confirming the geometry: True only
+    for a stored `simplify: true`. Anything else - no session, no record, an unreadable store, any
+    other value - is False, the run as it always was. The deployment switch is checked again on
+    the worker (pipeline/simplify_attempt.py): this is the customer's half of the decision only."""
+    import json
+
+    if not session_id:
+        return False
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(
+            object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - unknown is "not asked", never a refusal
+        return False
+    return isinstance(record, dict) and record.get("simplify") is True
+
+
 def confirmed_repair_goal(session_id: str) -> dict:
     """The repair choice the user confirmed on the stage: {"goal": meshing|standalone|off,
     "auto_accept_repairs": bool} - {} when the form said nothing or it cannot be read (the run
@@ -938,5 +969,5 @@ def sizeless_record(record: dict, *, scale_to_metres: float, unit: str) -> dict:
 __all__ = ["BUILT_IN_WALL", "CONFIRMED_MARK", "assembly_sentence", "body_of", "confirmation_message", "declared_case", "distinct_opening_names",
            "renamed_openings_sentence",
            "patches_from", "replace_declaration",
-           "reread_record", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
+           "confirmed_simplify", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
            "unit_sentence", "with_declaration"]

@@ -907,6 +907,11 @@ async def _run_async(req: JobRequest) -> dict:
         # `pipeline/repair_goal.from_state`, which is also where the posture is consulted - so a
         # state carrying a goal on a deployment that has not turned the row on is today's run.
         initial_state["repair_goal"] = dict(req.repair_goal)
+        # CAD SIMPLIFICATION'S PER-RUN CHOICE, read from the stored confirmation like the plan
+        # choice above (application/geometry_confirmation.confirmed_simplify). False unless ticked.
+        from meshpipeline.application.geometry_confirmation import confirmed_simplify
+        initial_state["simplify_requested"] = await asyncio.to_thread(confirmed_simplify,
+                                                                      str(session_id or ""))
 
         if req.user_dispute:
             # DISPUTE RUN - the user flagged issues on a delivered mesh. The parent resolution, the

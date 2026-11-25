@@ -21,7 +21,8 @@ STATE_SCHEMA_VERSION = 18  # v18: `simplify_attempt` + `simplify_lineage` - whet
                            # and what the simulation check estimated, or why it did not
                            # (pipeline/simplify_attempt.py); and, when simplified geometry
                            # REPLACED the geometry the run had, which bytes it replaced
-                           # (pipeline/simplify_promote.py). Carries every v17 field.
+                           # (pipeline/simplify_promote.py); and `simplify_requested`, the
+                           # customer's per-run opt-in. Carries every v17 field.
                            # v17: `simplify_status` + `simplify_report` - what CAD simplification
                            # inspection found removable in the geometry on its way to admission
                            # (pipeline/simplify_inspect.py). Diagnostics: neither field moves
@@ -180,6 +181,10 @@ class PipelineState(TypedDict):
     # beside it, so the run carries both), the simplified bytes, the features removed and the
     # estimated change.
     simplify_lineage: dict
+    # THE CUSTOMER'S OWN CHOICE for this run ("Simplify for faster solves" on the FEA form), read at
+    # run start from the stored geometry confirmation (application/geometry_confirmation.
+    # confirmed_simplify). True only when they ticked it; the deployment switch must ALSO be on.
+    simplify_requested: bool
 
     domain:     str
     engine_params: dict   # engine-NATIVE declared params (ParamSpec answers; see data_contract)

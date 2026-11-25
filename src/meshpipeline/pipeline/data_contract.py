@@ -516,6 +516,9 @@ STATE_FIELDS: dict[str, str] = {
     "simplify_lineage":      "which geometry a promoted simplification replaced (the upload or the "
                              "repaired part), the features removed and the estimated change; "
                              "empty unless simplified geometry became the geometry this run meshes",
+    "simplify_requested":    "the customer's per-run opt-in to CAD simplification, as confirmed on the "
+                             "FEA form; simplification runs only when this AND the deployment switch "
+                             "are on",
     "domain":                "descriptive task label (see contract)",
     "engine_params":         "engine-native declared parameters (see contract)",
     "openfoam_workspace":    "the attempt workspace directory the builder/executor share",

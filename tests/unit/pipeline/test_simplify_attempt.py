@@ -24,7 +24,7 @@ def _candidate(fid="hole0"):
 
 def _state(tmp_path, **over) -> dict:
     state = {"job_id": "job-1", "engine": "gmsh", "geometry": geometry_state(tmp_path),
-             "simplify_status": "candidates",
+             "simplify_requested": True, "simplify_status": "candidates",
              "simplify_report": {"status": "candidates",
                                  "report": {"candidates": [_candidate().to_dict(),
                                                            {**_candidate("slot1").to_dict(),
@@ -136,6 +136,19 @@ def test_switched_off_it_touches_nothing(tmp_path, monkeypatch, simplifies):
     out = _run(_state(tmp_path))
     assert out == {"simplify_attempt": {"attempted": False, "outcome": "off",
                                         "reason": "CAD simplification is switched off in this deployment"}}
+    assert simplifies == []
+
+
+def test_on_in_the_deployment_but_not_asked_for_it_touches_nothing(tmp_path, monkeypatch, simplifies):
+    """The deployment switch makes simplification AVAILABLE; only the customer's tick runs it."""
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    for asked in ({"simplify_requested": False}, {"simplify_requested": None}, {"simplify_requested": "true"}):
+        out = _run(_state(tmp_path, **asked))
+        assert out == {"simplify_attempt": {"attempted": False, "outcome": "not_requested",
+                                            "reason": "simplification was not asked for on this run"}}
+    state = _state(tmp_path)
+    del state["simplify_requested"]
+    assert _run(state)["simplify_attempt"]["outcome"] == "not_requested"
     assert simplifies == []
 
 
