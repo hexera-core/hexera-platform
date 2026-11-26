@@ -373,6 +373,15 @@ def _repair_section(final_state) -> dict:
         return {}
 
 
+def _simplification_section(final_state) -> dict:
+    """The job API's `simplification` section (pipeline/simplify_result.section). Never raises."""
+    try:
+        from meshpipeline.pipeline.simplify_result import section
+        return section(final_state or {})
+    except Exception:  # noqa: BLE001 - a view of the simplification never costs the run its ending
+        return {}
+
+
 def _terminal_event_id(job_id: str) -> str:
     from meshpipeline.persistence.repositories.terminal_outbox_repository import dedup_key_for
     return dedup_key_for(job_id)
@@ -1532,6 +1541,8 @@ async def _run_async(req: JobRequest) -> dict:
                 # THE REPAIR SECTION (CRS v5 beta): the choice, the engine's result in plain
                 # words, and whether it was reviewed, waited or was auto-accepted
                 repair=_repair_section(final_state),
+                # CAD SIMPLIFICATION: asked, ran, what was removed and the estimated change
+                simplification=_simplification_section(final_state),
                 cad_fidelity=_fidelity,
                 engine_ladder=_ladder_record(
                     final_state, succeeded=final_status == JobStatus.succeeded,

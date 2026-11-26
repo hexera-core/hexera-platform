@@ -99,6 +99,11 @@ class JobStatus_(BaseModel):
     # `needs_review`, `auto_accepted`, `review_bypass`, `waiting_for_review`. Plain words only.
     # Before the run ends it carries the choice the run was dispatched with and `ran: false`.
     repair: dict | None = None
+    # CAD SIMPLIFICATION (pipeline/simplify_result.section): `asked`, `ran`, `outcome`, `said` (one
+    # sentence for the page), and when it ran `removed` (each {feature, kind, estimated_change_pct}),
+    # `removed_count`, `holes`, `fillets`, `estimated_change_pct`, `budget_pct`, `volume_change_pct`.
+    # None until the run ends.
+    simplification: dict | None = None
 
 
 class DisputeFlag(BaseModel):

@@ -432,7 +432,15 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                         and job.dispatch_payload.get("session_id")
                         else None),
             repair=repair_section_of(job, _fr_dict),
+            simplification=simplification_section_of(_fr_dict),
         )
+
+
+def simplification_section_of(final_result: dict | None) -> dict | None:
+    """The job's `simplification` section: the terminal record's (pipeline/simplify_result.section),
+    or None before the run ends or on a run that recorded none. Never raises."""
+    stored = (final_result or {}).get("simplification") if isinstance(final_result, dict) else None
+    return dict(stored) if isinstance(stored, dict) and stored else None
 
 
 def repair_section_of(job, final_result: dict | None) -> dict:
