@@ -67,6 +67,13 @@ def returned_cad_key(job: str, digest: str, suffix: str = ".step") -> str:
     return f"{_PREFIX}/{job}/returned-{digest[:16]}{safe}"
 
 
+def simplified_cad_key(job: str, digest: str, suffix: str = ".step") -> str:
+    """Where a promoted CAD simplification's bytes live. Content-addressed, and under its own
+    `simplified-` name: these bytes are neither repaired nor the customer's own."""
+    safe = suffix if suffix.startswith(".") else f".{suffix}"
+    return f"{_PREFIX}/{job}/simplified-{digest[:16]}{safe}"
+
+
 def mesh_hints_key(job: str, digest: str) -> str:
     """Where a returned STEP's mesh-size hints sidecar lives. Content-addressed."""
     return f"{_PREFIX}/{job}/mesh-hints-{digest[:16]}.json"

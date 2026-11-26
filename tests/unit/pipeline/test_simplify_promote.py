@@ -74,6 +74,18 @@ def test_the_lineage_keeps_the_replaced_file_so_the_repaired_cad_is_still_delive
     assert str(replaced.path) == str(original.path)
 
 
+def test_the_lineage_names_the_simplified_file_for_its_delivery(tmp_path, staging):
+    """The simplified STEP is delivered from the lineage (`simplified_cad`), so it names exactly the
+    bytes `geometry` was set to at promotion."""
+    from meshpipeline.contracts.geometry_source import MaterializedGeometry
+    state, original = _original(tmp_path)
+    simplified = _simplified(tmp_path, original)
+    update = promote(state, simplified=simplified, engine="gmsh")
+    named = MaterializedGeometry.from_state(update["simplify_lineage"]["simplified_geometry"])
+    assert named is not None and named.ref.sha256 == simplified.ref.sha256
+    assert update["simplify_lineage"]["simplified_geometry"] == update["geometry"]
+
+
 def test_it_refuses_what_repair_promotion_refuses(tmp_path, staging):
     state, original = _original(tmp_path)
     with pytest.raises(PromotionRefused, match="byte-identical"):

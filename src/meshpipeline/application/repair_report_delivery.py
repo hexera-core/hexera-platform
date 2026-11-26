@@ -220,6 +220,36 @@ async def deliver_repaired_cad(session_factory, *, job_id: str, local_path,
         fence_commit=fence_commit)
 
 
+#: The per-job logical identity of the SIMPLIFIED geometry a run meshed (CAD simplification).
+SIMPLIFIED_CAD_LOGICAL_KEY = "simplified_cad"
+
+
+async def deliver_simplified_cad(session_factory, *, job_id: str, local_path,
+                                 suffix: str = ".step",
+                                 owner_id: str = "",
+                                 delivery_attempt: int = 0,
+                                 execution_generation: int = 0,
+                                 fence_commit=None) -> str:
+    """Hand back the simplified geometry the mesh was built from. Returns the outcome's name, or "".
+
+    The customer asked for a faster solve and got a mesh of a part with small features removed; the
+    part itself is what lets them solve, check or re-mesh the same geometry. Labelled
+    `simplified_cad` - never repaired, never their own. The same posture as every delivery here:
+    best-effort, and no failure ends a run except being fenced.
+    """
+    from meshpipeline.artifact_keys import simplified_cad_key
+    from meshpipeline.persistence.models import ArtifactType
+
+    safe = (suffix or _suffix_of(local_path) or ".step").lower()
+    return await _deliver_file(
+        session_factory, job_id=job_id, local_path=local_path,
+        key_for=lambda digest: simplified_cad_key(str(job_id), digest, safe),
+        logical_key=SIMPLIFIED_CAD_LOGICAL_KEY, artifact_type=ArtifactType.simplified_cad,
+        content_type="application/octet-stream", what="simplified CAD", owner_id=owner_id,
+        delivery_attempt=delivery_attempt, execution_generation=execution_generation,
+        fence_commit=fence_commit)
+
+
 #: The per-job logical identity of the customer's STEP handed back UNCHANGED (a passthrough).
 RETURNED_CAD_LOGICAL_KEY = "returned_cad"
 #: The per-job logical identity of the mesh-size hints sidecar beside the returned STEP.

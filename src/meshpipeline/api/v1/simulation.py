@@ -162,6 +162,9 @@ def _artifact_label(artifact_type, engine: str, logical_key: str = "") -> str:
         # NAMED, not left to the fallback below, which rendered it "Repaired cad" - a download
         # button whose own label looked like a bug on the most consequential file we hand back.
         return "Repaired geometry (.step)"
+    if _t == "simplified_cad":
+        # the part the mesh was built from, small features removed for a faster solve
+        return "Simplified geometry (.step)"
     if _t == "returned_cad":
         # the customer's own file handed back as it arrived (a repair that kept nothing): the label
         # must never let it pass for a repaired one

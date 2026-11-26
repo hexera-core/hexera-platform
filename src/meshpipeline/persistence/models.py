@@ -106,6 +106,11 @@ class ArtifactType(str, PyEnum):
     # as surfaces, the problems pinned where they were found and how far each face moved. What the
     # console's repair view draws, never a download. Added by revision 0023.
     repair_viewer    = "repair_viewer"
+    # THE SIMPLIFIED GEOMETRY, when CAD simplification was promoted (pipeline/simplify_promote.py):
+    # the part with the small holes and fillets the local simulation check let go, which is what
+    # the delivered mesh was built from. Its own label so nothing can call these bytes repaired or
+    # the customer's own. Added by revision 0026.
+    simplified_cad   = "simplified_cad"
 
 
 

@@ -78,5 +78,8 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             # is still delivered as the repaired CAD (application/pipeline_run.py) - `geometry`
             # now names the simplified bytes and must not be delivered under that name.
             "replaced_geometry": original.to_state(),
+            # ...and THE SIMPLIFIED GEOMETRY itself, so its delivery (`simplified_cad`) names these
+            # bytes whatever a later step does to `geometry`
+            "simplified_geometry": simplified.to_state(),
         },
     }
