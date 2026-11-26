@@ -35,3 +35,11 @@ table{border-collapse:collapse;width:100%;margin:6px 0;font-size:12px}
 th,td{border:1px solid #e2e4ea;padding:4px 8px;text-align:left}
 code{font-family:var(--mono);background:#f1f5f9;padding:1px 4px;border-radius:3px;font-size:.92em}
 
+/* CAD simplification's card under the run (render/simplify_result.js) */
+.sr-card{margin:10px 0;padding:12px 14px;border:1px solid var(--divider);border-radius:var(--radius);background:var(--surface-2);color:var(--text)}
+.sr-k{font:600 var(--fs-md)/1.3 var(--sans);margin-bottom:4px}
+.sr-said,.sr-meter{margin:4px 0;font-size:13px;line-height:1.45}
+.sr-list summary{cursor:pointer;font-size:13px;margin-top:6px}
+.sr-list ul{margin:6px 0 0;padding-left:18px;font-size:12px}
+.sr-id{font-family:var(--mono);opacity:.75}
+.sr-est{opacity:.75}

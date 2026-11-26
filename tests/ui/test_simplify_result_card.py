@@ -1,0 +1,67 @@
+# Responsibility: Verify the job's CAD simplification card in a real browser: drawn only for a run that asked, the
+# removed features and the estimate against the limit for one that was simplified, the plain reason for one that was
+# not, once per job however often the page re-draws, and never the pipeline's internal words.
+# Boundaries: the console's own modules in the page, fed the job API's `simplification` section as
+# pipeline/simplify_result.section builds it. It reads the DOM, never pixels.
+from __future__ import annotations
+
+import json
+
+import pytest
+from conftest import assert_clean
+
+from meshpipeline.pipeline.simplify_result import section
+
+pytestmark = pytest.mark.ui
+
+SIMPLIFIED = section({"simplify_requested": True, "simplify_attempt": {
+    "attempted": True, "outcome": "simplified",
+    "operations": [{"feature": "hole0", "kind": "hole", "status": "kept", "estimate": -0.0002},
+                   {"feature": "blend3", "kind": "blend", "status": "kept", "estimate": -0.00005},
+                   {"feature": "blend4", "kind": "blend", "status": "rejected", "estimate": -0.004}],
+    "verification": {"budget": 0.001, "estimated_change": -0.00025}, "t0": {"volume_change": 0.001}}})
+DECLINED = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                     "reason": "refused: ledger over budget"}})
+NOT_ASKED = section({"simplify_attempt": {"attempted": False, "outcome": "not_requested"}})
+
+
+def _draw(live, sections: dict) -> dict:
+    return live.evaluate(f"""(async () => {{
+      const {{ openSimplificationCard }} = await import('/static/js/render/simplify_result.js');
+      const {{ terminalResult }} = await import('/static/js/realtime/stream.js');
+      const out = {{}};
+      for (const [job, s] of Object.entries({json.dumps(sections)})) {{
+        const anchor = document.createElement('div'); document.body.appendChild(anchor);
+        const data = terminalResult({{status: 'succeeded', simplification: s}}, '');
+        openSimplificationCard(job, anchor, data.simplification);
+        openSimplificationCard(job, anchor, data.simplification);   // a re-draw must not stack a second card
+        const cards = document.querySelectorAll('#simplify-' + job);
+        const card = cards[0];
+        out[job] = {{n: cards.length, mapped: data.simplification !== null,
+                     text: card ? card.textContent.replace(/\\s+/g, ' ').trim() : '',
+                     rows: card ? [...card.querySelectorAll('.sr-row')].map((r) => r.textContent.trim()) : []}};
+      }}
+      return out;
+    }})()""")
+
+
+def test_a_simplified_run_shows_what_was_removed_and_the_estimate_against_the_limit(live):
+    out = _draw(live, {"jsimp": SIMPLIFIED})["jsimp"]
+    assert out["n"] == 1
+    assert "Simplified for a faster solve" in out["text"]
+    assert "Removed 1 hole and 1 fillet" in out["text"]
+    assert "Estimated stiffness change 0.025% of a 0.10% limit" in out["text"]
+    assert out["rows"] == ["hole hole0 0.020%", "fillet blend3 0.005%"]
+    assert "blend4" not in out["text"]                # rejected, so not removed
+    assert_clean(live, "a simplified run's card")
+
+
+def test_a_run_that_asked_and_was_not_simplified_says_why_in_plain_words(live):
+    out = _draw(live, {"jdecl": DECLINED})["jdecl"]
+    assert out["n"] == 1 and "change the result too much" in out["text"]
+    assert "ledger" not in out["text"] and "refused" not in out["text"]
+
+
+def test_a_run_that_did_not_ask_draws_no_card(live):
+    out = _draw(live, {"jnone": NOT_ASKED})["jnone"]
+    assert out["mapped"] is False and out["n"] == 0
