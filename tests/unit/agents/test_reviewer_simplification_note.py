@@ -1,0 +1,37 @@
+# Responsibility: Verify the reviewer is told which features CAD simplification removed on purpose - only for a run
+# whose simplification was promoted - and that the note rides the brief the reviewer reads, never the text a finding
+# may quote.
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+
+from meshpipeline.agents.reviewer.context import simplification_note
+
+
+def test_no_promoted_simplification_says_nothing():
+    assert simplification_note({}) == ""
+    assert simplification_note({"simplify_lineage": {}}) == ""
+    assert simplification_note({"simplify_requested": True}) == ""      # asked is not done
+
+
+def test_a_promoted_simplification_names_what_was_removed_and_why_it_is_not_a_finding():
+    note = simplification_note({"simplify_lineage": {"features": ["hole0", "blend3"], "estimated_change": -0.00031}})
+    assert "removed 2 small feature(s) on purpose - hole0, blend3" in note
+    assert "0.031%" in note
+    assert "is by design and is not a finding" in note
+    assert "Every feature that remains must still be kept" in note
+
+
+def test_a_long_list_is_cut_and_a_bad_estimate_is_left_out():
+    note = simplification_note({"simplify_lineage": {"features": [f"hole{i}" for i in range(30)],
+                                                     "estimated_change": "junk"}})
+    assert "and 6 more" in note and "stiffness" not in note
+
+
+def test_the_note_rides_the_brief_never_the_quotable_text():
+    import meshpipeline.agents.reviewer.visual as visual
+    body = Path(inspect.getfile(visual)).read_text()
+    assert '+ (f"\\n\\n{_simplified}" if _simplified else "")' in body
+    quotable = body[body.index("brief_text="):].split("\n", 1)[0]
+    assert "_simplified" not in quotable

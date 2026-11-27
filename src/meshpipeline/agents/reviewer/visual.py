@@ -212,6 +212,11 @@ async def node_reviewer(state: PipelineState) -> dict:
     # STD-6: the team's saved design intent rides with them, first - context too, never a criterion
     from meshpipeline.engines.meshing_standard import guidance_notes
     _notes = context_block(guidance_notes(state), consumer="reviewer")
+    # CAD SIMPLIFICATION: the features the run removed on purpose, so their absence is judged as the
+    # design it is. Context in the brief the reviewer reads; never in `brief_text`, so no finding can
+    # quote it to ask for a rebuild.
+    from meshpipeline.agents.reviewer.context import simplification_note
+    _simplified = simplification_note(state)
 
     inputs = VisualReviewInteractionInputs(
         job_id=job_id,
@@ -224,6 +229,7 @@ async def node_reviewer(state: PipelineState) -> dict:
         review_brief=_with_adjudicated_deviations(
             _brief_txt + (f"\n\n{_confirmed}" if _confirmed else "")
             + (f"\n\n{_fea_facts}" if _fea_facts else "")
+            + (f"\n\n{_simplified}" if _simplified else "")
             + (f"\n\n{_notes}" if _notes else ""),
             state.get("requirement_caveats") or []),
         request=_request_txt,

@@ -184,6 +184,30 @@ def layer_policy_line(pol: dict) -> str:
             f"declared thin/razor fraction is still a real finding.")
 
 
+def simplification_note(state) -> str:
+    """What the reviewer is told when CAD simplification changed the part on purpose: the features
+    removed and what the local simulation check estimated, so a missing small hole or fillet is
+    judged as the design it is - not as a lost feature. Empty for every run that was not simplified.
+
+    The brief's "small features are kept" still holds for every feature that REMAINS; this says
+    which ones do not, and why. Built only from the promoted lineage, never from what was asked."""
+    lineage = state.get("simplify_lineage") if hasattr(state, "get") else None
+    if not isinstance(lineage, dict) or not lineage:
+        return ""
+    features = [str(f) for f in (lineage.get("features") or []) if str(f).strip()]
+    try:
+        est = abs(float(lineage.get("estimated_change") or 0.0)) * 100.0
+    except (TypeError, ValueError):
+        est = None
+    named = ", ".join(features[:24]) + (f" and {len(features) - 24} more" if len(features) > 24 else "")
+    return ("CAD simplification (the customer asked for it): before meshing, the run removed "
+            f"{len(features)} small feature(s) on purpose - {named or 'see the run record'} - each "
+            "checked by a local simulation"
+            + (f", together estimated to change the part's stiffness by {est:.3f}%" if est is not None else "")
+            + ". Their absence from the mesh is by design and is not a finding. Every feature that "
+              "remains must still be kept as the brief says.")
+
+
 def build_review_prompt(
     *,
     manifest: dict,
