@@ -196,7 +196,7 @@ switch, then the model-authored packages. Simplification does the same:
 3. `CAD_SIMPLIFY_LLM_AUTHOR` shadow, then live.
 
 **Slice 2 as built** (`cad/simplify/simplify.py`, `verify.py`, `pipeline/simplify_attempt.py`,
-`simplify_promote.py`; state v17, rulebook v74):
+`simplify_promote.py`; after the rebase onto main: state v18, rulebook v140):
 
 - One driver solve of the fully simplified part, then two local solves per removed feature, cut
   from the original. ccx runs at one thread in a child interpreter.
@@ -212,14 +212,37 @@ Departures from the CRS twin:
 - A part that was repaired and then simplified still delivers its repaired CAD, read from
   `simplify_lineage.replaced_geometry`, because `geometry` then names the simplified bytes.
 
-Not yet built (slice 2b):
+**Slice 2b as built:**
+
+- **The customer turns it on per run.** The deployment switch (`CAD_SIMPLIFY_ENABLED`) now means
+  "available". The FEA stage shows a "Simplify for faster solves" box only where it is on, and the
+  confirmation stores the tick (`simplify`). The worker reads it back at run start as
+  `simplify_requested` (`geometry_confirmation.confirmed_simplify`). Not ticked, the attempt
+  declines with `not_requested`.
+- **The package decides.** After the ledger, the accepted features are removed together and
+  measured: one solve of the trimmed original, plus one of the trimmed original with only the
+  accepted features removed (the driver's own solve when every feature was accepted). Over the
+  budget, or not measurable, keeps nothing (`package_over_budget`, `package_not_verified`). Within
+  budget, the measured change is the one reported.
+- **What the customer sees.**
+  - The job API carries a `simplification` section (`pipeline/simplify_result.py`): asked, ran,
+    a one-sentence account, and each removed hole or fillet with its estimate against the budget.
+  - The job page draws it as a card under the run, with a Simplified STEP download.
+  - The simplified part is delivered as its own artifact, `simplified_cad` (revision 0026). That
+    happens in its own fenced block, so a run with repair off still gets its part back.
+- **The reviewer is told.** When a simplification was promoted, the brief the reviewer reads names
+  the removed features and says their absence is by design. It stays out of the text a finding
+  may quote.
+
+Not yet built:
 
 - A driver of its own for borderline features.
-- **The package-level re-check before promotion.** The bench measured a package at 1.16x its
-  member sum (KP08, wall-rule size), so the ledger alone is not a bound.
 - Calibrating the cut-mismatch limit (0.10 is a placeholder).
-- Delivery of the simplified STEP, console panels and lane text.
+- Lane text while the attempt runs.
 - User-named fixed/load faces. They are authored after admission today; see the open questions.
+- An end-to-end run on a deployed worker. The first two attempts died on the worker-database bug
+  (#541, fixed on main), and the package check has run only against fake solvers on the host,
+  which has no CalculiX.
 
 `devtools/simplify/` (the harness and `local.py`) stays the measurement bench throughout. It is how
 each slice's thresholds are chosen before the slice ships.
