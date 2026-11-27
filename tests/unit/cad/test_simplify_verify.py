@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -263,3 +264,87 @@ def test_a_defeaturing_that_changes_nothing_is_refused():
     box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(10, 10, 10)).Shape()
     out, why = V.defeature(box, [])
     assert out is None and why
+
+
+# THE PACKAGE DECIDES: the accepted features are measured removed TOGETHER before anything is kept
+
+
+class _PackageRunner(_Runner):
+    """A driver whose energy follows its part: the trimmed original answers `w_original`, the fully
+    simplified part `w_all`, a part with only some features removed `w_some`."""
+
+    def __init__(self, *, w_original=1.0e6, w_all=1.0e6, w_some=1.0e6, fail_original=False):
+        super().__init__()
+        self.w = {"package_original": w_original, "driver": w_all, "package": w_some}
+        self.fail_original = fail_original
+        self.volumes: dict[str, float] = {}
+
+    def __call__(self, spec, budget_s):
+        out = super().__call__(spec, budget_s)
+        if spec["kind"] != V.DRIVER:
+            return out
+        from pathlib import Path
+        name = Path(spec["brep"]).stem
+        self.volumes[name] = V._brep_volume(spec["brep"])     # read now: the check's directory goes with it
+        if name == "package_original" and self.fail_original:
+            return {"ok": False, "why": "worker died"}
+        return {**out, "energy": self.w[name]}
+
+
+def _verify(runner, *, budget=0.002, margin=0.5):
+    plate, simplified, feats = _package()
+    return feats, V.verify_package(plate, simplified, feats, budget=budget, margin=margin,
+                                   deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+
+
+def test_every_feature_kept_reuses_the_driver_and_reports_the_measured_change():
+    runner = _PackageRunner(w_original=1.0e6, w_all=1.0e6 * (1 + 0.0009))
+    feats, pv = _verify(runner)
+    names = [Path(s["brep"]).stem for s in runner.specs if s["kind"] == V.DRIVER]
+    assert names == ["driver", "package_original"]          # one extra solve: the original
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["ok"] and pv.package["reused_driver"] is True
+    assert pv.estimated_change == pytest.approx(-0.0009)
+    assert pv.to_dict()["package"]["change"] == pytest.approx(-0.0009)
+
+
+def test_a_package_that_measures_over_budget_keeps_nothing():
+    feats, pv = _verify(_PackageRunner(w_original=1.0e6, w_all=1.0e6 * (1 + 0.005)))
+    assert pv.accepted == ()
+    assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
+    assert "over the 0.20% budget" in pv.verdicts[0].detail
+    assert pv.spent == 0.0 and pv.estimated_change == 0.0
+
+
+def test_a_package_that_cannot_be_measured_keeps_nothing():
+    feats, pv = _verify(_PackageRunner(fail_original=True))
+    assert pv.accepted == ()
+    assert {v.reason for v in pv.verdicts} == {"package_not_verified"}
+    assert "the original did not solve" in pv.verdicts[0].detail
+
+
+def test_a_partial_package_is_solved_with_only_the_kept_features_removed():
+    # margin 1.0 and a budget between one hole's 0.0503% and two: the ledger keeps exactly one
+    runner = _PackageRunner(w_original=1.0e6, w_some=1.0e6 * (1 + 0.0005))
+    feats, pv = _verify(runner, budget=0.0008, margin=1.0)
+    assert len(pv.accepted) == 1
+    specs = {Path(s["brep"]).stem: s for s in runner.specs if s["kind"] == V.DRIVER}
+    assert set(specs) == {"driver", "package_original", "package"}
+    # the package part is the original with ONE hole filled: between the original and the full simplification
+    v_orig, v_pkg = runner.volumes["package_original"], runner.volumes["package"]
+    assert v_pkg - v_orig == pytest.approx(np.pi * 16 * 10, rel=1e-3)
+    assert runner.volumes["driver"] - v_pkg == pytest.approx(np.pi * 16 * 10, rel=1e-3)
+    assert pv.package["reused_driver"] is False
+    assert pv.estimated_change == pytest.approx(-0.0005)
+
+
+def test_the_package_check_can_be_studied_off():
+    import meshpipeline.cad.simplify.verify as mod
+    runner = _PackageRunner(w_all=1.0e6 * (1 + 0.005))
+    old = mod.PACKAGE_CHECK
+    mod.PACKAGE_CHECK = False
+    try:
+        feats, pv = _verify(runner)
+    finally:
+        mod.PACKAGE_CHECK = old
+    assert sorted(pv.accepted) == sorted(f.id for f in feats) and pv.package == {}

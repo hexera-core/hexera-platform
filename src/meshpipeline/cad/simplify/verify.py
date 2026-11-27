@@ -76,6 +76,10 @@ MESH_VOLUME_TOLERANCE = 0.005
 _TET_VOLUME = 1.0 / (6.0 * math.sqrt(2.0))
 #: local pieces solved at once, each its own child with CalculiX on one thread
 PIECE_JOBS = 2
+#: Measure the accepted features removed TOGETHER before anything is kept (_check_package): the sum of
+#: the members is not a bound, so the package's own measurement decides. Off only in tests that study
+#: the per-feature ledger alone.
+PACKAGE_CHECK = True
 #: seconds of the deadline kept back from each child, so a child killed on time still answers
 CHILD_MARGIN_S = 2.0
 
@@ -704,7 +708,8 @@ class FeatureEstimate:
 class FeatureVerdict:
     id: str
     accepted: bool
-    reason: str               # accepted | over_screen | over_budget | cut_mismatch | not_verified
+    reason: str               # accepted | over_screen | over_budget | cut_mismatch | not_verified |
+    #                           package_over_budget | package_not_verified
     estimate: float | None
     detail: str = ""
 
@@ -726,6 +731,8 @@ class PackageVerdict:
     driver: dict = field(default_factory=dict)
     #: why no feature could be judged at all, or "" when the check ran
     abstained: str = ""
+    #: the accepted features removed together and measured (_check_package), {} when none was kept
+    package: dict = field(default_factory=dict)
 
     @property
     def accepted(self) -> tuple[str, ...]:
@@ -734,7 +741,7 @@ class PackageVerdict:
     def to_dict(self) -> dict:
         return {"accepted": list(self.accepted), "budget": self.budget, "margin": self.margin,
                 "spent": self.spent, "estimated_change": self.estimated_change,
-                "abstained": self.abstained, "driver": dict(self.driver),
+                "abstained": self.abstained, "driver": dict(self.driver), "package": dict(self.package),
                 "verdicts": [v.to_dict() for v in self.verdicts],
                 "estimates": [e.to_dict() for e in self.estimates]}
 
@@ -909,10 +916,71 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             po, ps = answers[2 * n], answers[2 * n + 1]
             results[f.id] = _estimate(f.id, po, ps, float(w_global))
 
-    estimates = tuple(results.get(f.id, FeatureEstimate(f.id, False, why="not reached")) for f in features)
-    verdicts, spent, change = judge(estimates, budget=budget, margin=margin)
-    return PackageVerdict(verdicts, estimates, budget, margin, spent=spent, estimated_change=change,
-                          driver=driver_info)
+        estimates = tuple(results.get(f.id, FeatureEstimate(f.id, False, why="not reached")) for f in features)
+        verdicts, spent, change = judge(estimates, budget=budget, margin=margin)
+        accepted = {v.id for v in verdicts if v.accepted}
+        if not accepted or not PACKAGE_CHECK:
+            return PackageVerdict(verdicts, estimates, budget, margin, spent=spent,
+                                  estimated_change=change, driver=driver_info)
+        package = _check_package(t_orig, [f for f in features if f.id in accepted],
+                                 every=accepted == {f.id for f in features}, w_all=float(w_global),
+                                 runner=runner, root=root, h=h, ho=ho, lc=lc, max_tets=max_tets,
+                                 tol=tol, left=left)
+    if not package.get("ok") or abs(float(package.get("change") or 0.0)) > budget:
+        # THE PACKAGE DECIDES. The sum of the members is not a bound (KP08 measured 1.16x it, the
+        # devlog), so a package that measures over the budget - or that could not be measured - keeps
+        # nothing, and the part is meshed as it arrived.
+        why = ("package_over_budget" if package.get("ok") else "package_not_verified")
+        detail = (f"the accepted features together measured {float(package['change']):+.4%}, over the "
+                  f"{budget:.2%} budget" if package.get("ok")
+                  else f"the package could not be measured: {package.get('why', 'unknown')}")
+        verdicts = tuple(FeatureVerdict(v.id, False, why, v.estimate, detail) if v.accepted else v
+                         for v in verdicts)
+        return PackageVerdict(verdicts, estimates, budget, margin, spent=0.0, estimated_change=0.0,
+                              driver=driver_info, package=package)
+    # within budget: the package's own measurement is the change it is reported as costing
+    return PackageVerdict(verdicts, estimates, budget, margin, spent=spent,
+                          estimated_change=float(package["change"]), driver=driver_info, package=package)
+
+
+def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, w_all: float, runner,
+                   root: Path, h: float, ho: int, lc: LoadCase, max_tets: int, tol: float,
+                   left: Callable[[], float]) -> dict:
+    """The accepted features removed TOGETHER, measured: one solve of the trimmed original and, unless
+    the accepted set is every feature (the driver already solved that part), one of the trimmed
+    original with only the accepted ones removed - both loaded as the driver is, at the driver's size.
+    Returns {ok, change, w_original, w_package, reused_driver} or {ok: False, why}."""
+    def solve(shape, name: str) -> dict:
+        budget_s = left()
+        if budget_s <= 0:
+            return {"ok": False, "why": "out of time"}
+        write_brep(shape, root / f"{name}.brep")
+        try:
+            return runner({"kind": DRIVER, "brep": str(root / f"{name}.brep"), "h": h, "ho": ho,
+                           "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / name),
+                           "field": str(root / name / "field.npz")}, budget_s)
+        except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
+            return {"ok": False, "why": type(exc).__name__}
+
+    orig = solve(t_orig, "package_original")
+    w_o = orig.get("energy")
+    if not orig.get("ok") or not w_o:
+        return {"ok": False, "why": f"the original did not solve: {orig.get('why', 'no energy')}"}
+    if every:
+        w_p = w_all
+    else:
+        faces = find_faces(t_orig, [s for f in accepted for s in f.faces], tol)
+        if faces is None:
+            return {"ok": False, "why": "the accepted features were not found again"}
+        shape, why = defeature(t_orig, faces)
+        if shape is None:
+            return {"ok": False, "why": f"the accepted features could not be removed together: {why}"}
+        pkg = solve(shape, "package")
+        w_p = pkg.get("energy")
+        if not pkg.get("ok") or not w_p:
+            return {"ok": False, "why": f"the package did not solve: {pkg.get('why', 'no energy')}"}
+    return {"ok": True, "change": -(float(w_p) - float(w_o)) / float(w_o), "w_original": float(w_o),
+            "w_package": float(w_p), "reused_driver": bool(every)}
 
 
 def _estimate(fid: str, po: Mapping, ps: Mapping, w_global: float) -> FeatureEstimate:
