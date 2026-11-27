@@ -25,21 +25,29 @@ DECLINED = section({"simplify_requested": True, "simplify_attempt": {"attempted"
 NOT_ASKED = section({"simplify_attempt": {"attempted": False, "outcome": "not_requested"}})
 
 
-def _draw(live, sections: dict) -> dict:
+FILES = [{"id": "a1", "type": "mesh_bundle", "label": "Everything", "size": 9999, "url": "/d/mesh"},
+         {"id": "a2", "type": "simplified_cad", "label": "Simplified geometry (.step)", "size": 20480, "url": "/d/simp"}]
+
+
+def _draw(live, sections: dict, files: list | None = None) -> dict:
     return live.evaluate(f"""(async () => {{
       const {{ openSimplificationCard }} = await import('/static/js/render/simplify_result.js');
       const {{ terminalResult }} = await import('/static/js/realtime/stream.js');
       const out = {{}};
       for (const [job, s] of Object.entries({json.dumps(sections)})) {{
         const anchor = document.createElement('div'); document.body.appendChild(anchor);
-        const data = terminalResult({{status: 'succeeded', simplification: s}}, '');
-        openSimplificationCard(job, anchor, data.simplification);
-        openSimplificationCard(job, anchor, data.simplification);   // a re-draw must not stack a second card
+        const data = terminalResult({{status: 'succeeded', simplification: s,
+                                      artifacts: {json.dumps(files or [])}.map((f) => ({{id: f.id, artifact_type: f.type,
+                                        label: f.label, size_bytes: f.size, download_url: f.url}}))}}, '');
+        openSimplificationCard(job, anchor, data.simplification, data.files);
+        openSimplificationCard(job, anchor, data.simplification, data.files);   // a re-draw must not stack a second card
         const cards = document.querySelectorAll('#simplify-' + job);
         const card = cards[0];
         out[job] = {{n: cards.length, mapped: data.simplification !== null,
                      text: card ? card.textContent.replace(/\\s+/g, ' ').trim() : '',
-                     rows: card ? [...card.querySelectorAll('.sr-row')].map((r) => r.textContent.trim()) : []}};
+                     rows: card ? [...card.querySelectorAll('.sr-row')].map((r) => r.textContent.trim()) : [],
+                     dl: card ? [...card.querySelectorAll('a.sr-dl')].map((a) => [a.textContent.replace(/\\s+/g, ' ').trim(),
+                                                                     a.getAttribute('href'), a.dataset.artifactId]) : []}};
       }}
       return out;
     }})()""")
@@ -65,3 +73,12 @@ def test_a_run_that_asked_and_was_not_simplified_says_why_in_plain_words(live):
 def test_a_run_that_did_not_ask_draws_no_card(live):
     out = _draw(live, {"jnone": NOT_ASKED})["jnone"]
     assert out["mapped"] is False and out["n"] == 0
+
+
+def test_the_simplified_step_is_offered_on_the_card_when_it_was_delivered(live):
+    out = _draw(live, {"jdl": SIMPLIFIED}, FILES)["jdl"]
+    assert out["dl"] == [["Simplified STEP20.0 KB", "/d/simp", "a2"]]   # name and size are two spans, as in the repair panel
+    none = _draw(live, {"jnodl": SIMPLIFIED})["jnodl"]
+    assert none["dl"] == []
+    declined = _draw(live, {"jdecldl": DECLINED}, FILES)["jdecldl"]
+    assert declined["dl"] == []                       # nothing simplified, so nothing to offer

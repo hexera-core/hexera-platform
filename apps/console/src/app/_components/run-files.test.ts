@@ -19,6 +19,16 @@ test("only what the user takes away is listed, the whole bundle first", () => {
   assert.deepEqual(fileRows(undefined), []);
 });
 
+test("the simplified CAD is listed after the customer's own and before the hints", () => {
+  const rows = fileRows([
+    { id: "h", artifact_type: "mesh_hints", label: "", size_bytes: 10 },
+    { id: "s", artifact_type: "simplified_cad", label: "", size_bytes: 20_480 },
+    { id: "b", artifact_type: "mesh_bundle", label: "Everything", size_bytes: 9_999 },
+  ]);
+  assert.deepEqual(rows.map((r) => r.id), ["b", "s", "h"]);
+  assert.equal(rows[1].label, "Simplified CAD");
+});
+
 test("sizes read at a glance", () => {
   assert.equal(sizeWords(0), "");
   assert.equal(sizeWords(900), "900 B");

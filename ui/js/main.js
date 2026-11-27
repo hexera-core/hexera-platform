@@ -209,7 +209,7 @@ setResultHandler((data, anchor) => {
   }
   // CAD SIMPLIFICATION: what was removed for a faster solve and what it is estimated to cost, under the run - or why
   // a run that asked was meshed as uploaded
-  if (data.simplification) openSimplificationCard(job, anchor, data.simplification);
+  if (data.simplification) openSimplificationCard(job, anchor, data.simplification, data.files || []);
   // A QUIET WAY BACK to the defects the repair was unsure about, only when the run was delivered
   // and the server says it holds an offered review (it answers nothing otherwise).
   offerReview(job, anchor, { onRun: (r) => Stage.chat("assistant", r.said) });

@@ -31,6 +31,8 @@ const USER_FACING: Record<string, { order: number; fallback: string }> = {
   repaired_cad: { order: 2, fallback: "Repaired CAD" },
   // the customer's own STEP handed back unchanged when a repair kept nothing - never "repaired"
   returned_cad: { order: 3, fallback: "Your CAD, unchanged" },
+  // the part the mesh was built from, with small features removed for a faster solve (CAD simplification)
+  simplified_cad: { order: 3.5, fallback: "Simplified CAD" },
   mesh_hints: { order: 4, fallback: "Mesh-size hints" },
   repair_report: { order: 5, fallback: "CAD inspection report" },
 };
