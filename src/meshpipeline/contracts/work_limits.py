@@ -67,10 +67,6 @@ TIME_SAME_ON_REPLAY = "TIME-13"
 #: the attempt goes on to finish is judged like any other.
 TIME_PASSAGE_STEP = "TIME-14"
 
-TIME_RULES = (TIME_PLANNED_WORK, TIME_GUARD, TIME_TRIP, TIME_WAIT, TIME_JOB_GUARD,
-              TIME_REPAIR_CLOCK, TIME_REPAIR_WORK, TIME_KEEP_VALID, TIME_SAME_ON_REPLAY,
-              TIME_PASSAGE_STEP)
-
 #: The flow run's last rung keeps its own time: each wrap-rung step's builder is guarded by the rung's own
 #: time (CFD_WRAP_TIME_S), never by the builder's hour per attempt (TIME-5).
 TIME_WRAP_STEP_GUARD = "TIME-24"
@@ -82,7 +78,11 @@ TIME_WRAP_TRIP_MOVES_ON = "TIME-25"
 TIME_NO_SECOND_COPY = "TIME-26"
 #: With a kept mesh in hand (CFDREQ-28), the whole attempt - not only its native runs - ends by the hand-back time.
 TIME_HELD_ATTEMPT = "TIME-27"
-TIME_RULES = (*TIME_RULES, TIME_WRAP_STEP_GUARD, TIME_WRAP_TRIP_MOVES_ON, TIME_NO_SECOND_COPY, TIME_HELD_ATTEMPT)
+
+TIME_RULES = (TIME_PLANNED_WORK, TIME_GUARD, TIME_TRIP, TIME_WAIT, TIME_JOB_GUARD,
+              TIME_REPAIR_CLOCK, TIME_REPAIR_WORK, TIME_KEEP_VALID, TIME_SAME_ON_REPLAY,
+              TIME_PASSAGE_STEP, TIME_WRAP_STEP_GUARD, TIME_WRAP_TRIP_MOVES_ON, TIME_NO_SECOND_COPY,
+              TIME_HELD_ATTEMPT)
 
 #: The trips that do NOT end the attempt: a wait's guard is that step failing (TIME-4), a trip
 #: once a valid mesh was already in hand keeps that mesh (TIME-8), and a trip inside one passage's
