@@ -211,20 +211,24 @@ async def node_builder(state: PipelineState) -> dict:
         # THE ATTEMPT'S GUARD TRIPS (docs/RULES.md TIME-3, TIME-5): every guard clock that trips
         # while this attempt is built - a measurement in the driver, the attempt's own clock - is
         # written beside its case, where the executor reads it and ends the attempt as ours.
-        from meshpipeline.contracts.work_limits import TIME_JOB_GUARD, TIME_WRAP_STEP_GUARD
+        from meshpipeline.contracts.work_limits import TIME_HELD_ATTEMPT, TIME_JOB_GUARD, TIME_WRAP_STEP_GUARD
         from meshpipeline.engines import determinism as _det
         # ...and the workspace as the attempt found it, so a guard replay starts from there
         _det.mark_attempt_start(attempt.workspace)
         # TIME-24: a wrap-rung step is guarded by the rung's own time, not the builder's hour
-        _guard_s = attempt_guard_s(budget, state)
+        _rung_s = attempt_guard_s(budget, state)
+        # TIME-27: with a kept mesh in hand, the whole attempt ends by the hand-back time
+        from meshpipeline.contracts.native_time import within_handback
+        _guard_s = within_handback(attempt.workspace, _rung_s)
+        _rule = (TIME_HELD_ATTEMPT if _guard_s < _rung_s
+                 else TIME_WRAP_STEP_GUARD if _rung_s != budget.attempt_timeout_s else TIME_JOB_GUARD)
         with _det.recording() as _attempt_rec:
             outcome = await invoke.run_attempt(attempt, state, job_id=job_id, publish=_publish,
                                                timeout_s=_guard_s,
-                                               driver_timeout_s=budget.driver_remaining_s)
+                                               driver_timeout_s=within_handback(attempt.workspace,
+                                                                                budget.driver_remaining_s))
             if outcome.timed_out:
-                _det.note_guard_trip("builder.attempt",
-                                     rule=TIME_WRAP_STEP_GUARD if _guard_s != budget.attempt_timeout_s
-                                     else TIME_JOB_GUARD, guard_s=float(_guard_s))
+                _det.note_guard_trip("builder.attempt", rule=_rule, guard_s=float(_guard_s))
         _det.write_guard_trips(attempt.workspace, [
             t for t in _attempt_rec.guard_trips
             if t not in _det.guard_trips(attempt.workspace)])

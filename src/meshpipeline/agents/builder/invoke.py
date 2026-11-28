@@ -307,8 +307,10 @@ async def run_attempt(attempt: BuilderAttempt, state, *, job_id: str,
             why = ("the AI builder ended its rounds without submitting a mesh"
                    if _ran_a_mesher(attempt) else "the AI builder ended its rounds without running a mesher")
         if why:
+            # TIME-27: no later than the kept mesh's hand-back time - the AI builder already spent part of it
+            from meshpipeline.contracts.native_time import within_handback
             return await _run_rules_plan(attempt, state, job_id=job_id, publish=publish,
-                                         timeout_s=timeout_s, why=why)
+                                         timeout_s=within_handback(attempt.workspace, timeout_s), why=why)
         return TurnOutcome(spec_authored=True, final_text=final_text, messages_out=messages_out)
     except (fence.StaleWorkerFenced, StaleExecutionPublish):
         # SUPERSESSION, not a Builder failure. This worker lost execution ownership: a newer

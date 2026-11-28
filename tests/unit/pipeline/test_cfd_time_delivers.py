@@ -236,3 +236,49 @@ def test_a_wrapped_fluid_boundary_is_recorded_as_bounding_the_fluid_alone(tmp_pa
     (tmp_path / sw.WRAP_REQUEST_FILE).unlink()
     plain = {"stls": stls, "wall_bounds_fluid": False}
     assert sw.wrap_staged_if_asked(plain, out) is plain and plain["wall_bounds_fluid"] is False
+
+
+# #
+# TIME-27: with a kept mesh in hand, the whole attempt ends by the hand-back time
+# #
+
+
+def test_a_guard_is_held_to_the_kept_mesh_s_hand_back_time(tmp_path):
+    from meshpipeline.contracts import native_time as NT
+    assert NT.within_handback(tmp_path, 3600) == 3600          # no kept mesh: as before
+    NT.hold_for_handback(tmp_path, time.time() + 500)
+    assert 490 <= NT.within_handback(tmp_path, 3600) <= 500
+    assert NT.within_handback(tmp_path, 100) == 100
+    NT.hold_for_handback(tmp_path, time.time() - 10)            # past it: the least a held run is given
+    assert NT.within_handback(tmp_path, 3600) == NT.HANDBACK_MIN_S
+
+
+def test_an_attempt_after_a_kept_mesh_is_guarded_by_the_hand_back_time_not_the_builder_s_hour(tmp_path, _node,
+                                                                                              monkeypatch):
+    # abc 00025560 (board, 28 Nov): snappyHexMesh's sound mesh was kept, cfMesh's attempt then ran on until the
+    # board's own limit stopped the whole run; its native runs were held to the hand-back time, the rest was not
+    from meshpipeline.contracts import native_time as NT
+    from meshpipeline.engines import resolution_policy as rp
+    monkeypatch.setattr(rp, "deliverable_sound", lambda state: {"attempt": 1})
+    seen: list[int] = []
+
+    async def _loop(messages, workspace, **kw):
+        seen.append(int(kw.get("loop_timeout") or 0))
+        return "done", list(messages)
+    deadline = time.time() + NT.HANDBACK_RESERVE_S + 300
+    import meshpipeline.agents.builder.loop as builder_loop
+    monkeypatch.setattr(builder_loop, "_run_tool_loop", _loop)
+    monkeypatch.setattr(invoke, "get_spec", lambda *_a, **_k: types.SimpleNamespace(build_driver=None),
+                        raising=False)
+    state = {"job_id": "job-t27", "engine": "cfmesh", "retry_count": 1, "builder_mode": "retry",
+             "geometry": {}, "request_txt": "author a mesh", "review_brief_txt": "criteria",
+             "intake_patches": [{"name": "wall", "type": "wall"}], "openfoam_workspace": str(tmp_path),
+             "dimensionality": "3D", "purpose": "external_cfd", "engine_params": {},
+             "pipeline_deadline_epoch": deadline}
+    asyncio.run(agent.node_builder(state))
+    assert seen and 0 < seen[0] <= 300, seen
+    # ...and with no kept mesh the builder's hour stands
+    monkeypatch.setattr(rp, "deliverable_sound", lambda state: None)
+    seen.clear()
+    asyncio.run(agent.node_builder({**state, "pipeline_deadline_epoch": time.time() + 6 * 3600}))
+    assert seen and 300 < seen[0] <= bcfg.BUILDER_LOOP_TIMEOUT, seen

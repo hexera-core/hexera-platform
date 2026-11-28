@@ -80,7 +80,9 @@ TIME_WRAP_TRIP_MOVES_ON = "TIME-25"
 #: An attempt whose own mesh step is still working when its guard runs out is that guard's trip: no second
 #: copy of the same work (the rules plan, AIG-1) is started beside it.
 TIME_NO_SECOND_COPY = "TIME-26"
-TIME_RULES = (*TIME_RULES, TIME_WRAP_STEP_GUARD, TIME_WRAP_TRIP_MOVES_ON, TIME_NO_SECOND_COPY)
+#: With a kept mesh in hand (CFDREQ-28), the whole attempt - not only its native runs - ends by the hand-back time.
+TIME_HELD_ATTEMPT = "TIME-27"
+TIME_RULES = (*TIME_RULES, TIME_WRAP_STEP_GUARD, TIME_WRAP_TRIP_MOVES_ON, TIME_NO_SECOND_COPY, TIME_HELD_ATTEMPT)
 
 #: The trips that do NOT end the attempt: a wait's guard is that step failing (TIME-4), a trip
 #: once a valid mesh was already in hand keeps that mesh (TIME-8), and a trip inside one passage's
