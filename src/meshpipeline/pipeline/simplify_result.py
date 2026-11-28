@@ -67,7 +67,8 @@ def _section(state: Mapping) -> dict:
                 "kind": KIND_WORDS.get(str(r.get("kind") or ""), str(r.get("kind") or "feature")),
                 "estimated_change_pct": _pct(r.get("estimate"))}
                for r in rows if r.get("status") == "kept"]
-    t0 = attempt.get("t0") if isinstance(attempt.get("t0"), Mapping) else {}
+    t0_raw = attempt.get("t0")
+    t0: Mapping[str, Any] = t0_raw if isinstance(t0_raw, Mapping) else {}
     count = {k: sum(1 for r in removed if r["kind"] == k) for k in ("hole", "fillet")}
     out.update(ran=True, outcome="simplified", removed=removed, removed_count=len(removed),
                holes=count["hole"], fillets=count["fillet"],

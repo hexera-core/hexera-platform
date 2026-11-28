@@ -966,6 +966,7 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
     w_o = orig.get("energy")
     if not orig.get("ok") or not w_o:
         return {"ok": False, "why": f"the original did not solve: {orig.get('why', 'no energy')}"}
+    w_p: float | None
     if every:
         w_p = w_all
     else:
