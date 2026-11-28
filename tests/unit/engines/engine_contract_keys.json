@@ -98,6 +98,8 @@
       "coolant_error_pct",
       "coolant_pieces_short",
       "empty_patches",
+      "face_vol_ratio_min",
+      "face_weight_min",
       "fatal",
       "interface_ok",
       "layer_coverage_pct",

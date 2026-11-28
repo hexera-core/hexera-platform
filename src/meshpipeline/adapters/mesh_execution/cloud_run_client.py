@@ -185,12 +185,21 @@ def _fetch(blob, dest: str) -> None:
     size, so the metadata is reloaded first; a blob whose size cannot be read takes the plain
     path, which does not need it.
     """
+    # THE NAME IS READ DEFENSIVELY, ONCE, BECAUSE AN EXCEPT HANDLER MUST NOT BE ABLE TO THROW.
+    # Every reference below is a LOGGING argument, and logging arguments are evaluated eagerly -
+    # they are positional, not lazily formatted - so `blob.name` is read whether or not that level
+    # is enabled. The sizing handler two lines down exists precisely to make the size optional,
+    # and it referenced `blob.name`: an object without that attribute raised INSIDE the handler, a
+    # second exception escaped `_fetch`, and the collection came back RC_INFRASTRUCTURE. So the
+    # one line whose job was "never fail the fetch over sizing" was the line that failed it.
+    # Measured: seven tests across tests/unit/platform asserted rc 0 or 1 and got -3.
+    label = getattr(blob, "name", None) or dest
     size = 0
     try:
         blob.reload()
         size = int(blob.size or 0)
     except Exception as exc:                     # noqa: BLE001 - size is an optimisation only
-        logger.debug("could not size %s before downloading (%s)", blob.name, type(exc).__name__)
+        logger.debug("could not size %s before downloading (%s)", label, type(exc).__name__)
     if size >= _PARALLEL_DOWNLOAD_FLOOR_BYTES:
         try:
             from google.cloud.storage import transfer_manager
@@ -200,12 +209,12 @@ def _fetch(blob, dest: str) -> None:
                 chunk_size=_PARALLEL_DOWNLOAD_PART_BYTES,
                 max_workers=_PARALLEL_DOWNLOAD_WORKERS)
             logger.info("collected %s (%.1f GiB) in parallel ranges of %d MiB",
-                        blob.name, size / 2 ** 30, _PARALLEL_DOWNLOAD_PART_BYTES // 2 ** 20)
+                        label, size / 2 ** 30, _PARALLEL_DOWNLOAD_PART_BYTES // 2 ** 20)
             return
         except Exception as exc:                 # noqa: BLE001
             logger.warning("the parallel download of %s did not take (%s: %s); "
                            "fetching it in one stream instead",
-                           blob.name, type(exc).__name__, exc)
+                           label, type(exc).__name__, exc)
     blob.download_to_filename(dest)
 
 

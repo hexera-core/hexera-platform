@@ -183,8 +183,16 @@ def test_nothing_imports_the_moved_symbols_from_the_old_path():
 
 #: The shared OpenFOAM table is narrow BY CONSTRUCTION: exactly the facts a solver cares about
 #: without knowing which mesher ran. A broad OpenFOAM layer is deliberately refused.
-OPENFOAM_CRITERIA_EXPORTS = {"FATAL_TOPOLOGY", "MAX_NON_ORTHO", "OF_MESH_VALIDITY",
-                             "OF_SNAPPY_GUIDE"}
+#: MIN_FACE_WEIGHT and MIN_VOL_RATIO widen it by two, and they belong by this pin's own stated
+#: test. The membership criterion above is ENGINE-NEUTRALITY, and these are the other two of the
+#: three conditioning bars in the SAME `meshQualityControls` dictionary as MAX_NON_ORTHO, which is
+#: already a member: non-orthogonality is the angle between a face normal and the line joining the
+#: two cell centres, the interpolation weight is where the face sits along that line, and the
+#: volume ratio is how unequal the cells either side of it are. All three apply to any mesh a
+#: solver receives, which is what KNOWN_CROSS_ENGINE_EDGES above says this module is for. The pin
+#: exists so a new shared entry cannot appear UNNOTICED, not so none can be added.
+OPENFOAM_CRITERIA_EXPORTS = {"FATAL_TOPOLOGY", "MAX_NON_ORTHO", "MIN_FACE_WEIGHT",
+                             "MIN_VOL_RATIO", "OF_MESH_VALIDITY", "OF_SNAPPY_GUIDE"}
 
 
 def test_the_shared_openfoam_table_stays_narrow():
@@ -196,6 +204,11 @@ def test_the_shared_openfoam_table_stays_narrow():
         "engine-neutral OpenFOAM facts, not an OpenFOAM layer")
     assert oc.FATAL_TOPOLOGY.gating is True, "fatal topology stopped gating"
     assert oc.MAX_NON_ORTHO.gating is False, "the non-orthogonality advisory became gating"
+    # the other two of the same dictionary's three bars, pinned advisory for the same reason: a
+    # solver RUNS on a mesh that misses them, at first order locally. FATAL_TOPOLOGY is the hard
+    # one, and it is the only gating entry in this table.
+    assert oc.MIN_FACE_WEIGHT.gating is False, "the interpolation-weight advisory became gating"
+    assert oc.MIN_VOL_RATIO.gating is False, "the volume-ratio advisory became gating"
 
 
 def test_the_shared_openfoam_table_imports_no_engine():
