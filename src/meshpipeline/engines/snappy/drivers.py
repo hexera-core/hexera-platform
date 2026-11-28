@@ -476,6 +476,48 @@ def _ask_strategy(ask, strategy: dict, budget: int) -> dict:
     return out
 
 
+#: CFDREQ-38: the openings stay open before the wall-function first layer gets room (docs/RULES.md)
+OPENINGS_KEEP_RULE = "CFDREQ-38"
+
+
+def _sealed_or_missed(workspace: Path) -> set[str]:
+    """The openings an earlier pass or attempt of this run came back with no faces on (castellation sealed them, or
+    the manifest / port-area gate named them): `.sealed_ports.json` and the gate facts carried beside the case."""
+    import json as _json
+    out: set[str] = set()
+    try:
+        out |= {str(x) for x in _json.loads((Path(workspace) / ".sealed_ports.json").read_text())}
+    except Exception:  # noqa: BLE001 - absent on a clean first pass
+        pass
+    try:
+        from meshpipeline.engines.gate_facts import missed_ports
+        out |= set(missed_ports(workspace))
+    except Exception:  # noqa: BLE001 - an unreadable record names nothing
+        pass
+    return out
+
+
+def openings_keep_cells(workspace: Path, *, planned: int, coarser: int, passage_read: bool,
+                        bore_D: float) -> tuple[int, str]:
+    """CFDREQ-38, THE OPENINGS STAY OPEN FIRST: CFDREQ-18 lowers an internal flow's cells across the bore (`planned`
+    -> `coarser`) so a wall-function first layer fits under the wall cells, trusting the gap plan to keep the narrow
+    passages fine. It may do so only while that holds: with no reading of the passage the gap plan refines
+    (`passage_read` False: the staged passage field unread, or not vouched for by the ports), or once an opening of
+    this run came back with no faces, the plan's own cells across stand. Returns (cells across, the plain words, ''
+    when nothing was held back)."""
+    if int(coarser) >= int(planned):
+        return int(coarser), ""
+    sealed = _sealed_or_missed(workspace)
+    if passage_read and not sealed:
+        return int(coarser), ""
+    why = (f"{', '.join(sorted(sealed))} came out closed when the cells were coarser" if sealed else
+           "the passage behind the openings could not be measured for local refinement")
+    wall = float(bore_D) / int(planned) if planned else 0.0
+    return int(planned), (f"the wall cells stay at {wall * 1000:.2g} mm ({int(planned)} across the bore, not "
+                          f"{int(coarser)}) so every opening stays open - {why} - so the wall-function first layer "
+                          "may not fit under them")
+
+
 @_guarded(lambda ask, **k: (k["cells_across"], k["surface_level"], k["feature_level"]))
 def _ask_internal_sizes(ask, *, bore_D: float, cells_across: int, surface_level: int,
                         feature_level: int) -> tuple[int, int, int]:
@@ -2680,7 +2722,17 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                 feature_level=feature_level)
             # CFDREQ-18: in wall-function mode the wall cell is chosen with the first layer the y+ gives
             from meshpipeline.engines import cfd_requirements as _CRb
+            _planned_across = int(cells_across)
             cells_across = _CRb.wall_function_bore_cells(_ask, bore_D=float(bore_D), cells_across=cells_across)
+            # CFDREQ-38: never coarser than keeps every opening open - with no passage reading for the gap plan, or
+            # once an opening came back closed, the plan's own cells across stand (abc 00136432: 24 -> 13 across
+            # sealed both ports at castellation on every pass)
+            cells_across, _kept = openings_keep_cells(workspace, planned=_planned_across, coarser=cells_across,
+                                                      passage_read=_passage_field is not None,
+                                                      bore_D=float(bore_D))
+            if _kept:
+                _ask.wall_level_note = _kept
+                logger.info("internal pass %d: %s (%s) - job_id=%s", attempt, _kept, OPENINGS_KEEP_RULE, job_id)
             # NOTE-13: the controls the user's words set (cells across the bore, the wall's level) - one loop
             _knobs = _ask.controls({"internal": True, "cells_across": cells_across, "surface_level": surface_level,
                                     "feature_level": feature_level})
