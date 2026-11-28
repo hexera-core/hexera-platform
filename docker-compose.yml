@@ -228,6 +228,19 @@ services:
       # serves the aggregated registry on this port; Prometheus scrapes worker:9100.
       PROMETHEUS_MULTIPROC_DIR: /tmp/prom_multiproc
       GOOGLE_APPLICATION_CREDENTIALS: /gcp/adc.json
+      # THE LAYER FEATURE ANGLE, asked of the engine rather than decided by the planner.
+      # `engines/cfmesh_conjugate/layers` says this is "settable per run ... without a deploy
+      # between each attempt", and `adapters/mesh_execution/gce_vm` reads it from the SUBMITTING
+      # process - this worker - and puts it on the VM as the `layer-feature-angle` metadata key,
+      # which the startup script forwards into the mesher's container. Without this line the dev
+      # stack had no route to it at all, so the only way to ask the question was a code change and
+      # a 30-minute deploy, which is exactly what the env var exists to avoid.
+      #
+      # EMPTY BY DEFAULT AND THAT IS THE SHIPPED BEHAVIOUR: `_feature_angle()` falls back to
+      # FEATURE_ANGLE_DEFAULT 120 on an absent or unreadable value, and gce_vm omits the metadata
+      # key entirely when the string is blank. So a stack brought up without setting this submits
+      # exactly the bytes it submitted before.
+      HEXERA_LAYER_FEATURE_ANGLE: "${HEXERA_LAYER_FEATURE_ANGLE:-}"
     ports:
       - "127.0.0.1:9100:9100"   # worker metrics (localhost-only; for scraping/verify)
     volumes:
