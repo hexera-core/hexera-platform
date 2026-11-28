@@ -48,6 +48,12 @@ def delivery_problem(workspace) -> str:
     problems = polymesh_problems(workspace)
     if not problems:
         return ""
+    nothing = sum(p.startswith("missing ") for p in problems) >= len(POLYMESH_COMPONENTS)
+    if problems == ("no constant/polyMesh directory",) or nothing:
+        # nothing of the mesh on disk is no killed write: the mesher never wrote one (stopped on purpose before its
+        # mesh, or never started) - said as that, never a kill that did not happen
+        return ("[CFMESH] constant/polyMesh is incomplete - " + ", ".join(problems)
+                + ". cfMesh wrote no mesh in this attempt (it did not run, or stopped before writing any of it).")
     return ("[CFMESH] constant/polyMesh is incomplete - " + ", ".join(problems)
             + ". The mesh build did not finish (a killed, timed-out or cancelled run leaves a "
               "partial polyMesh); re-run the mesh.")

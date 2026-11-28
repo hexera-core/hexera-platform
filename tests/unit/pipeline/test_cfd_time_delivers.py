@@ -184,3 +184,55 @@ def test_the_tool_work_marker_counts_each_call_until_its_thread_really_ends(tmp_
 def test_the_rules_are_listed_with_the_time_rules():
     assert {"TIME-24", "TIME-25", "TIME-26"} <= set(W.TIME_RULES)
     assert bcfg.BUILDER_LOOP_TIMEOUT > 0
+
+
+# #
+# LAD-cfd-16: the wrapped skin of a flow through a part bounds the fluid alone
+# #
+
+
+def _pipe(r=0.02, length=0.3, n=48):
+    import numpy as np
+    th = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    ring = np.stack([r * np.cos(th), r * np.sin(th)], axis=1)
+    z0, z1 = -length / 2, length / 2
+    T, L = [], []
+    for i in range(n):
+        p, q = ring[i], ring[(i + 1) % n]
+        a, b = np.r_[p, z0], np.r_[q, z0]
+        c, d = np.r_[q, z1], np.r_[p, z1]
+        T += [(a, b, c), (a, c, d)]
+        L += ["wall", "wall"]
+        T.append((np.r_[0, 0, z0], b, a))
+        L.append("inlet")
+        T.append((np.r_[0, 0, z1], d, c))
+        L.append("outlet")
+    return np.asarray(T, dtype=np.float64), np.asarray(L, dtype=object)
+
+
+def test_a_wrapped_fluid_boundary_is_recorded_as_bounding_the_fluid_alone(tmp_path, monkeypatch):
+    import json
+
+    from meshpipeline.cad import surface_wrap as sw
+    from meshpipeline.cad.stl_io import write_stl_binary
+    monkeypatch.setattr(sw, "WRAP_GRID_CUBES", 400_000)
+    T, L = _pipe()
+    out = tmp_path / "_internal_stls"
+    out.mkdir()
+    stls = {}
+    for key in ("wall", "inlet", "outlet"):
+        stls[key] = str(out / f"{key}.stl")
+        write_stl_binary(stls[key], T[L == key])
+    (tmp_path / sw.WRAP_REQUEST_FILE).write_text(json.dumps({"flow": "internal"}))
+    # the staging read the part as a hollow wall (its metal and its bore in one skin): before, the wrap kept that
+    # mark and cfMesh cut a bore out of the wrapped skin again (abc 00136432: three hours of rays)
+    rec = {"stls": stls, "interior_point": [0.0, 0.0, 0.0], "wall_bounds_fluid": False,
+           "openings": {"inlet": {}, "outlet": {}}}
+    got = sw.wrap_staged_if_asked(rec, out)
+    assert got["wrapped"] is True
+    assert got["wall_bounds_fluid"] is True, "the wrap is the fluid's own boundary (LAD-cfd-16)"
+    assert sw.RULE_WRAP_BOUNDS_FLUID == "LAD-cfd-16"
+    # nothing changes where the run asked for no wrap
+    (tmp_path / sw.WRAP_REQUEST_FILE).unlink()
+    plain = {"stls": stls, "wall_bounds_fluid": False}
+    assert sw.wrap_staged_if_asked(plain, out) is plain and plain["wall_bounds_fluid"] is False
