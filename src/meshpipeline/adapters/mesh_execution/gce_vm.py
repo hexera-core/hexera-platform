@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 from dataclasses import dataclass
 
 import meshpipeline.settings.providers as provcfg
@@ -377,7 +376,8 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     # nothing, the container sees an empty value and the mesher keeps its shipped 120 - the
     # same shape as `return-cell-budget` below. It is here rather than in the plan because it
     # is a question being asked OF the engine, not a decision the planner made.
-    _angle = (os.environ.get("HEXERA_LAYER_FEATURE_ANGLE") or "").strip()
+    from meshpipeline.runtime.mesh_invocation import carried_layer_feature_angle
+    _angle = carried_layer_feature_angle()
     if _angle:
         meta["layer-feature-angle"] = _angle
     # THIS SIDE'S CELL BUDGET, which is the one input `engines/return_scope` is missing when it

@@ -68,6 +68,15 @@ from __future__ import annotations
 
 import re
 
+# THE NAMES OF THE TWO PER-RUN KNOBS, from the seam that owns them. They are re-exported below
+# under their own names so a reader of this module still finds each beside the constant it sets,
+# and so the tests that reach for `layers.LAYER_ITER_ENV` keep working. The READ is in
+# `runtime.mesh_invocation`; see the note on each reader there, and `_feature_angle` below.
+from meshpipeline.contracts.mesh_execution import (
+    LAYER_FEATURE_ANGLE_ENV,
+    LAYER_ITER_ENV,
+)
+
 #: The directory the single-region layer case is built in, beside the mesh.
 LAYER_CASE = "_layers"
 #: THE STAGE'S NAME, WHICH IS ALSO ITS LOG FILE, AND THAT IS WHY IT IS THE TOOL'S NAME.
@@ -383,14 +392,20 @@ SMOOTH_NORMALS = 0
 #: ABSENT OR UNREADABLE, THE SHIPPED VALUE STANDS. An out-of-range or non-numeric setting is
 #: ignored rather than clamped: a run that silently meshed at an angle nobody chose would be
 #: worse than one that meshed at the angle the module documents.
-LAYER_FEATURE_ANGLE_ENV = "HEXERA_LAYER_FEATURE_ANGLE"
 FEATURE_ANGLE_DEFAULT = 120
 
 
 def _feature_angle() -> int:
-    import os
+    # THE READ IS NOT HERE, and the rule is `contracts/mesh_execution.parse_cell_budget`'s own:
+    # this value arrives as a per-run container argument, so the module that may reach for it is
+    # the one that owns per-run container arguments. Reading `os.environ` here made this a
+    # production module taking a setting straight from the environment, which
+    # `tests/unit/settings/test_product_mode_authority` refuses by design. Every bound and every
+    # rejection below is unchanged: what counts as a usable angle is engine knowledge and belongs
+    # beside the measured table that chose 120.
+    from meshpipeline.runtime.mesh_invocation import carried_layer_feature_angle
 
-    raw = (os.environ.get(LAYER_FEATURE_ANGLE_ENV) or "").strip()
+    raw = carried_layer_feature_angle()
     if not raw:
         return FEATURE_ANGLE_DEFAULT
     try:
@@ -478,7 +493,6 @@ FEATURE_ANGLE = _feature_angle()
 #: nLayerIter; iteration++)` - the relaxed switch reads only `iteration` and `nRelaxedIter`, and
 #: the single `break` reads only `nTotChanged`. So iterations 0-3 of a ten-iteration log ARE the
 #: four-iteration run, exactly, and the table above is that run's result on the real part.
-LAYER_ITER_ENV = "HEXERA_LAYER_ITER"
 LAYER_ITER_DEFAULT = 4
 
 #: WHEN THE STRICT QUALITY BAR GIVES WAY TO `relaxed`. Promoted out of the renderer beside
@@ -487,9 +501,11 @@ N_RELAXED_ITER = 3
 
 
 def _layer_iter() -> int:
-    import os
+    # The read is in the approved loader, for the reason given in `_feature_angle` above; the
+    # clamp stays here because it is written against `N_RELAXED_ITER`, which is this engine's.
+    from meshpipeline.runtime.mesh_invocation import carried_layer_iter
 
-    raw = (os.environ.get(LAYER_ITER_ENV) or "").strip()
+    raw = carried_layer_iter()
     if not raw:
         return LAYER_ITER_DEFAULT
     try:
@@ -1410,6 +1426,9 @@ __all__ = ["LAYER_CASE", "LAYER_STAGE", "LayerError", "MAX_GLOBAL_CELLS", "MAX_L
            "SMOOTH_SURFACE_NORMALS", "SMOOTH_THICKNESS", "SMOOTH_NORMALS",
            "KEPT_OF_OFFERED_FLOOR_PCT",
            "LAYER_ITER", "LAYER_ITER_DEFAULT", "LAYER_ITER_ENV", "N_RELAXED_ITER",
+           # re-exported from contracts/mesh_execution, which owns the name: this module is where
+           # a reader looks for it, beside FEATURE_ANGLE_DEFAULT and the table that chose 120
+           "LAYER_FEATURE_ANGLE_ENV", "FEATURE_ANGLE_DEFAULT",
            "THICKNESS_FLOOR_PCT", "LAYERS_FLOOR_FRACTION", "ILLEGAL_PER_MILLION_CEILING",
            "LAYER_FLOORS", "floors_unjudged",
            "LAYER_PEAK_MARGIN", "max_layers", "interface_cell_m", "geometry_for", "stack_thickness_m", "cells_multiplier", "coolant_multiplier", "WHOLE_MESH_PER_LAYER",

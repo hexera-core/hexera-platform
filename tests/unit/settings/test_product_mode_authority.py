@@ -34,6 +34,13 @@ LIBRARY_CONTRACTS = {
     # pins the native tools' own variables (OMP_*, BLAS, VTK_SMP, PYTHONHASHSEED) for a mesh run;
     # it writes them and reads none
     "engines/determinism.py",
+    # THE CAD SIDE OF THAT SAME RULE, which `occ_box` itself says it is: "determinism.
+    # native_environment pins this same set for a native mesh run, and this is the CAD side of the
+    # same rule". It pins OMP_NUM_THREADS, OMP_DYNAMIC, OPENBLAS/MKL/VTK_SMP thread counts with
+    # `os.environ.setdefault`, which WRITES - the return value is read only to report which of
+    # them it won, so that a caller can see whether something had already set one. There is no
+    # configuration here that it obeys.
+    "cad/occ_box.py",
     "settings/runtime.py",          # the removed-name rejection
     "runtime/startup.py",           # the removed-name rejection
     "sandbox/safe_exec.py",         # names the pattern it forbids, in a guard

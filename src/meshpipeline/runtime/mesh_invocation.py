@@ -52,6 +52,41 @@ def from_environment(env: dict[str, str] | None = None) -> MeshJobInvocation:
     )
 
 
+def carried_layer_feature_angle(env: dict[str, str] | None = None) -> str:
+    """The layer feature angle as it reached this process, raw and stripped; "" when unset.
+
+    HERE FOR THE REASON THIS MODULE EXISTS, the same one `carried_cell_budget` below gives: the
+    angle arrives as a per-run container argument - one `-e` on the GCE route and one
+    `layer-feature-angle` instance-metadata key - so the module that may reach for it is the one
+    that owns per-run container arguments. `engines/cfmesh_conjugate/layers._feature_angle` read
+    `os.environ` directly, which is a production module taking a setting straight from the
+    environment, and `tests/unit/settings/test_product_mode_authority` refuses that by design.
+
+    RAW, NOT PARSED, which is where this differs from `carried_cell_budget`. What counts as a
+    usable angle is engine knowledge - 0..180, because that is what OpenFOAM reads as an angle
+    between two face normals - and it is documented in `layers` beside the measured table that
+    chose the shipped 120. This function moves the READ and nothing else: every bound, every
+    default and every rejection stays where its evidence is, so the knob behaves to the byte as
+    it did before.
+    """
+    from meshpipeline.contracts.mesh_execution import LAYER_FEATURE_ANGLE_ENV
+    src = os.environ if env is None else env
+    return (src.get(LAYER_FEATURE_ANGLE_ENV) or "").strip()
+
+
+def carried_layer_iter(env: dict[str, str] | None = None) -> str:
+    """How many layer-addition iterations the mesher may run, raw and stripped; "" when unset.
+
+    The same seam and the same division as `carried_layer_feature_angle` above: the read is here
+    because this is a per-run argument, and the validation is in `layers` because it is engine
+    knowledge - the count must be STRICTLY above `nRelaxedIter` or snappyLayerDriver never selects
+    its relaxed sub-dictionary and the relaxed block is written to disk and never read.
+    """
+    from meshpipeline.contracts.mesh_execution import LAYER_ITER_ENV
+    src = os.environ if env is None else env
+    return (src.get(LAYER_ITER_ENV) or "").strip()
+
+
 def carried_cell_budget(env: dict[str, str] | None = None) -> int | None:
     """The submitting side's cell budget as it reached this process, or None.
 

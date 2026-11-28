@@ -101,6 +101,24 @@ MESH_CONTRACT_ENV = "HEXERA_MESH_CONTRACT"
 #: the run anyway rather than losing it.
 RETURN_BUDGET_ENV = "HEXERA_RETURN_CELL_BUDGET"  # noqa: S105 - an env var name, not a credential
 
+#: THE TWO LAYER KNOBS RIDE THE SAME SEAM, and their names live here for the same reason
+#: RETURN_BUDGET_ENV does: the submitting side writes each as one more `-e` and one more
+#: instance-metadata key, the mesher reads it, and one spelling has to be shared by both sides
+#: without either adapter importing the engine. `engines/cfmesh_conjugate/layers` re-exports them
+#: so a reader of that module still finds the name beside the knob it configures.
+#:
+#: THE PARSE IS NOT HERE, and that is the one place these differ from the cell budget.
+#: `parse_cell_budget` is a pure "positive whole number" parse with nothing engine-specific in it.
+#: These two are not: an angle is valid on 0..180 because that is what OpenFOAM reads as an angle
+#: between two face normals, and an iteration count must be STRICTLY ABOVE `nRelaxedIter` or
+#: snappyLayerDriver's `iteration < nRelaxedIter ? motionDict : motionDict.subDict("relaxed")`
+#: never selects the relaxed sub-dictionary and the relaxed block becomes dead text. Both of those
+#: are engine knowledge, and `contracts/` must not import an engine to hold it - so the validation
+#: stays in `layers` with the measured tables that justify each bound, and only the READ moves,
+#: to `runtime.mesh_invocation`. See `mesh_invocation.carried_layer_feature_angle`.
+LAYER_FEATURE_ANGLE_ENV = "HEXERA_LAYER_FEATURE_ANGLE"  # noqa: S105 - an env var name
+LAYER_ITER_ENV = "HEXERA_LAYER_ITER"  # noqa: S105 - an env var name
+
 
 def submitting_cell_budget() -> int | None:
     """This process's own cell budget, as the value to carry to a mesher - or None when it cannot
