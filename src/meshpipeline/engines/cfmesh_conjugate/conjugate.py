@@ -1326,6 +1326,44 @@ class RegionReport:
     #: one is the only thing in either report checkMesh labels an Error.
     concave_cells: int = 0
     low_quality_tet_faces: int = 0
+    #: THE TWO COUNTS THE EXTENDED CHECKS PRINT THAT THIS REPORT DID NOT CARRY, and on this part
+    #: the first of them is the second largest defect in the mesh. Job f55ef23e: 82,041 faces in
+    #: the coolant and 6 in the metal under checkMesh's interpolation-weight flag, and 3 / 11
+    #: under its volume-ratio flag. `foam_exec._CM` has parsed both since the extended checks went
+    #: in; `read_region` named nineteen fields and neither of these, so the numbers were measured
+    #: on every run and thrown away one function before anything could publish them.
+    low_weight_faces: int = 0
+    low_vol_ratio_faces: int = 0
+    #: AND THE MINIMA THE COUNTS ARE COUNTED AGAINST, which is the difference between a count and
+    #: a judgement. checkMesh prints a count only when a check fails, so "82,041 faces under 0.05"
+    #: says how many and nothing about how far: a mesh one part in a thousand under the line and a
+    #: mesh with folded cells in it publish the identical figure. The minimum says how far, and
+    #: OpenFOAM's own `meshQualityControls` names the bar it is judged against - `minFaceWeight`
+    #: 0.02 and `minVolRatio` 0.01 - so these two are the one place this engine can state an
+    #: industry bar it was already measuring and had never published.
+    #:
+    #: MEASURED, job f55ef23e: weight minimum 0.0166905 in the coolant and 0.0197908 in the metal,
+    #: so BOTH regions sit under OpenFOAM's own 0.02; volume ratio 0.00551243 and 0.0018164,
+    #: both under 0.01.
+    face_weight_min: float | None = None
+    face_weight_avg: float | None = None
+    face_vol_ratio_min: float | None = None
+    face_vol_ratio_avg: float | None = None
+    #: THE DETERMINANT, REPORTED AND DELIBERATELY NOT GATED. `small_determinant_cells` above is
+    #: the count; these are the scale it sits on, and a positive minimum means nothing is folded
+    #: however many cells sit under the advisory floor.
+    #:
+    #: NO CRITERION IS DECLARED ON THESE, and the reason is structural rather than cautious.
+    #: `primitiveMeshTools::cellDeterminant` sums over `internalOrCoupledFace` only, and the
+    #: conjugate interface is a `mappedWall`, which `mappedWallPolyPatch` does not override
+    #: `coupled()` for - so every cell touching the interface loses its single largest face from
+    #: the metric by construction, even though that face carries a real coupled temperature and
+    #: flux in the solve. Both regions of every conjugate mesh this engine has built read exactly
+    #: 0, INCLUDING the metal, which has no layers at all. A bar on a number that reads 0 by
+    #: construction on every mesh it will ever see is not a bar, it is a guaranteed failure, and
+    #: declaring one would make the criteria list less true rather than more complete.
+    determinant_min: float | None = None
+    determinant_avg: float | None = None
     #: WHERE THE POOR CELLS ARE, not how many: [{name, path, bytes}] per set checkMesh
     #: collected them into (foam_exec.POOR_SETS), kept under poor_cells/<region>/. The
     #: count has been carried since the readings were widened, and a count says a
@@ -1500,6 +1538,19 @@ def read_region(quality: dict, name: str) -> RegionReport:
         small_determinant_cells=int(quality.get("small_determinant_cells") or 0),
         concave_cells=int(quality.get("concave_cells") or 0),
         low_quality_tet_faces=int(quality.get("low_quality_tet_faces") or 0),
+        # The two counts and the six scales they are judged on. Absent reads as absent and not as
+        # zero for the scales: a weight minimum of 0.0 is a folded mesh and a weight minimum that
+        # was never measured is a mesh nobody asked, and a floor comparing against 0.0 refuses
+        # every mesh including a perfect one. The COUNTS default to 0 because checkMesh prints a
+        # count only when it finds some, so silence there really does mean none.
+        low_weight_faces=int(quality.get("low_weight_faces") or 0),
+        low_vol_ratio_faces=int(quality.get("low_vol_ratio_faces") or 0),
+        face_weight_min=quality.get("face_weight_min"),
+        face_weight_avg=quality.get("face_weight_avg"),
+        face_vol_ratio_min=quality.get("face_vol_ratio_min"),
+        face_vol_ratio_avg=quality.get("face_vol_ratio_avg"),
+        determinant_min=quality.get("determinant_min"),
+        determinant_avg=quality.get("determinant_avg"),
         poor_sets=tuple(dict(x) for x in (quality.get("poor_sets") or ())),
     )
 

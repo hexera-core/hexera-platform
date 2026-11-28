@@ -29,6 +29,13 @@ _INT_METRICS: Final[tuple[str, ...]] = (
     # 22 faces on that plate's metal region, and the only thing in either checkMesh report labelled
     # an Error. A reading this small is exactly the kind that a summary rounds away.
     "low_quality_tet_faces",
+    # AND THE TWO COUNTS THAT WERE MEASURED ON EVERY RUN AND PUBLISHED ON NONE. The
+    # interpolation-weight count is the second largest defect in the first customer plate's mesh
+    # after the concave cells above - 82,047 faces on job f55ef23e, 82,041 of them in the coolant
+    # - and `conjugate.read_region` named nineteen fields and neither of these, so the number was
+    # parsed and dropped one function before anything could draw it. The volume-ratio count is 14
+    # on the same mesh, which is the size of reading a summary rounds away.
+    "low_weight_faces", "low_vol_ratio_faces",
     # THE THIRD OF THE SIX READINGS, "number of boundary layers in the fluid". The conjugate
     # engine computes it and writes it to the manifest, and until 2026-11-14 the answer was a
     # deliberate zero. It is now whatever the plan asked for, because that engine grows layers:
@@ -102,6 +109,26 @@ _INT_METRICS: Final[tuple[str, ...]] = (
 )
 _FLOAT_METRICS: Final[tuple[str, ...]] = (
     "max_non_ortho", "max_skewness", "avg_non_ortho", "skew_fraction",
+    # THE OTHER TWO THIRDS OF `meshQualityControls`' CONDITIONING QUESTION, which the panel could
+    # not draw because nothing published them. `openfoam_criteria.MIN_FACE_WEIGHT` and
+    # `MIN_VOL_RATIO` are declared on these two keys at OpenFOAM's own 0.02 and 0.01, and a bar
+    # whose metric is not on this list is a row with no number against it.
+    #
+    # THE MINIMUM AND THE AVERAGE BOTH, because one of them is the bar and the other is whether
+    # the bar describes the mesh or a corner of it: f55ef23e's coolant has a weight minimum of
+    # 0.0166905 against an average of 0.473056, so what misses the floor is a thin tail and not
+    # the mesh. A minimum alone cannot say that.
+    "face_weight_min", "face_weight_avg", "face_vol_ratio_min", "face_vol_ratio_avg",
+    # THE DETERMINANT SCALE, reported and not gated. `small_determinant_cells` above is the count
+    # and this is the scale it sits on; a POSITIVE minimum means nothing is folded however many
+    # cells sit under the advisory floor. No criterion is declared on it, because
+    # `primitiveMeshTools::cellDeterminant` sums over coupled faces only and the conjugate
+    # interface is a `mappedWall` that does not report itself coupled - so every cell touching
+    # the interface loses its largest face from the metric by construction and both regions of
+    # every conjugate mesh this engine has built read exactly 0, the metal included, which has no
+    # layers at all. The AVERAGE is the reading that still discriminates: 0.382037 in the coolant
+    # against 0.736294 in the metal on job f55ef23e.
+    "determinant_min", "determinant_avg",
     # the size RANGE, as lengths. On a two-scale part the ratio is how many octree levels the
     # delivered mesh actually spans, which is the number its budget was set by.
     "min_cell_m", "max_cell_m", "cell_size_ratio", "max_aspect_ratio",

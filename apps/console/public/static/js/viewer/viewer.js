@@ -1381,6 +1381,33 @@ function initViewer(job,surf,uiCfg){
                   'layer_faces_in_error','layer_cells_added','layer_iterations',
                   'layer_patch','layer_short',
                   'layer_floors_unjudged','layer_floors_total',
+                  /* THE ELEVEN THE BACKEND STARTED PUBLISHING ON 2026-11-27, which say WHICH
+                     depth a reader is looking at and WHICH of the two causes lost a face. Rows
+                     were written for six of them and that is not the same thing: this list, not
+                     the row, is what the catch-all consults, so all eleven drew in Other under
+                     their raw names while six of them ALSO drew a named row elsewhere - the same
+                     number twice, once named and once not.
+                     THE FIVE WITH NO ROW OF THEIR OWN ARE DELIBERATE. Each is a COUNT whose
+                     SHARE has a row, and the count is spoken inside that row's subtitle where it
+                     means something: "0.75% of the interface turned too sharply to grow a prism
+                     on (125,040 of 16,582,198 faces)". Folding is how a figure belongs to the
+                     row it qualifies instead of sitting in a group of its own. */
+                  'layers_at_iteration_0','layers_per_extruded_face',
+                  'layer_faces_on_patch','layer_faces_extruded',
+                  'layer_faces_never_offered','layer_never_offered_pct',
+                  'layer_faces_removed_first_iter','layer_removed_first_iter_pct',
+                  'layer_cells_added_first_iter','layer_cells_added_first_iter_pct',
+                  'layer_isolated_points_stopped',
+                  /* AND THE EIGHT CONDITIONING READINGS, which would have landed in Other for
+                     the same reason. The two minima carry OpenFOAM's own `minFaceWeight 0.02`
+                     and `minVolRatio 0.01`; the two counts and the two averages are drawn beside
+                     them as the extent and the spread; `determinant_min` is folded into the
+                     average's subtitle because it reads exactly 0 on every conjugate mesh by
+                     construction and a row of its own would read as a defect. */
+                  'low_weight_faces','low_vol_ratio_faces',
+                  'face_weight_min','face_weight_avg',
+                  'face_vol_ratio_min','face_vol_ratio_avg',
+                  'determinant_min','determinant_avg',
                   'interface_faces_fluid','interface_faces_solid'];
     const KNOWN=[...SIZE,...TYPES,...QUALITY,...SPAN].map(r=>r[0])
                  .concat(FOLDED,['units','engine']);
@@ -1532,6 +1559,52 @@ function initViewer(job,surf,uiCfg){
       'Cells with small determinant','',
       q.small_determinant_cells===0?'None'
         :(isNum(q.cells)&&q.cells>0?`${(100*q.small_determinant_cells/q.cells).toPrecision(2)}% of cells`:'')));
+    /* THE OTHER TWO THIRDS OF THE CONDITIONING QUESTION, which this panel could not draw because
+       nothing published them. All three of these bars live in the same `meshQualityControls`
+       dictionary: non-orthogonality is the ANGLE between a face's normal and the line joining the
+       two cell centres, the interpolation weight is where the face sits ALONG that line, and the
+       volume ratio is how unequal the two cells either side of it are. A mesh judged on the angle
+       alone is judged on a third of what its solver cares about.
+
+       THE MINIMUM CARRIES THE BAR AND THE COUNT CARRIES THE EXTENT, which is why both are drawn.
+       checkMesh prints a count only when a check fails, so "82,041 faces under 0.05" says how
+       many and nothing about how far - one part in a thousand under the line and a folded cell
+       publish the same count. And the AVERAGE beside the minimum says whether what misses is the
+       mesh or a thin tail of it: f55ef23e's coolant has a weight minimum of 0.0166905 against an
+       average of 0.473056, so it is a tail. */
+    const bar=(v,floor,what)=>!isNum(v)?''
+      :(v>=floor?`at or above OpenFOAM's ${what} ${floor}`
+                :`under OpenFOAM's ${what} ${floor}`);
+    if(has('face_weight_min'))quality.push(row('face_weight_min',
+      'Min face interpolation weight','',
+      [bar(q.face_weight_min,0.02,'minFaceWeight'),
+       isNum(q.face_weight_avg)?`average ${Number(q.face_weight_avg.toPrecision(3))}`:'']
+        .filter(Boolean).join(', ')));
+    if(has('low_weight_faces'))quality.push(row('low_weight_faces',
+      'Faces under weight 0.05','',
+      q.low_weight_faces===0?'None'
+        :(isNum(q.faces)&&q.faces>0?`${(100*q.low_weight_faces/q.faces).toPrecision(2)}% of faces`
+                                   :"checkMesh's own flag, not the bar")));
+    if(has('face_vol_ratio_min'))quality.push(row('face_vol_ratio_min',
+      'Min neighbour volume ratio','',
+      [bar(q.face_vol_ratio_min,0.01,'minVolRatio'),
+       isNum(q.face_vol_ratio_avg)?`average ${Number(q.face_vol_ratio_avg.toPrecision(3))}`:'']
+        .filter(Boolean).join(', ')));
+    if(has('low_vol_ratio_faces'))quality.push(row('low_vol_ratio_faces',
+      'Faces under volume ratio 0.01','',
+      q.low_vol_ratio_faces===0?'None':'counted against the same bar'));
+    /* THE DETERMINANT SCALE, STATED AND NOT JUDGED, and the note is the whole row: OpenFOAM's
+       `minDeterminant` is 0.001 and a bar here would fail every conjugate mesh ever built, for a
+       reason that is about the metric and not about the mesh. `cellDeterminant` sums over coupled
+       faces only; the conjugate interface is a `mappedWall`, which does not report itself
+       coupled, so every cell touching the interface loses its single largest face from the
+       calculation even though that face carries a real temperature and flux in the solve. Both
+       regions read exactly 0 - the metal included, and the metal has no layers at all. The
+       AVERAGE is the reading that still discriminates between the two. */
+    if(has('determinant_avg'))quality.push(row('determinant_avg','Average cell determinant','',
+      isNum(q.determinant_min)&&q.determinant_min===0
+        ? 'minimum 0 - interface faces are excluded from this metric by construction'
+        : (isNum(q.determinant_min)?`minimum ${Number(q.determinant_min.toPrecision(3))}`:'')));
 
     /* A LENGTH, read the way an engineer says it. The backend carries metres because that is the
        mesh's unit; nobody discusses a microchannel in metres. mm down to a micron, then um. */
@@ -1632,8 +1705,13 @@ function initViewer(job,surf,uiCfg){
        f55ef23e that was 7.4448% of the interface - 1,234,510 faces of 16,582,198. Said as its own
        row because a reader who cannot separate it from the mover's losses reads a staircase as a
        bug, and the two have different fixes. */
+    /* THE LABEL IS NOT THE KEY SPELLED OUT, and that is not a style note. This row read "Layer
+       faces never offered", and `layer_faces_never_offered` is a published key whose raw spelling
+       is exactly that - so the guard that looks for a figure drawn under its own raw key name
+       found one and was right to. A label assembled out of its key tells a reader nothing the key
+       did not; this one says WHO declined the face and leaves WHY to the subtitle. */
     if(has('layer_never_offered_pct'))wall.push(row('layer_never_offered_pct',
-      'Layer faces never offered','%',
+      'Faces the extruder declined','%',
       isNum(q.layer_faces_never_offered)&&isNum(q.layer_faces_on_patch)
         ? `of the interface turned too sharply to grow a prism on `
           +`(${show(q.layer_faces_never_offered)} of ${show(q.layer_faces_on_patch)} faces)`
@@ -1683,7 +1761,15 @@ function initViewer(job,surf,uiCfg){
         ? `${(q.layer_faces_in_error*1e6/q.layer_cells_added).toLocaleString(undefined,{maximumFractionDigits:0})}`
           +` per million of the ${show(q.layer_cells_added)} cells the pass added`
         : (q.layer_faces_in_error===0?'None':'')));
-    else if(has('layer_cells_added'))wall.push(row('layer_cells_added','Cells the layers added',''));
+    /* AND THE DENOMINATOR GETS ITS OWN ROW, not only a mention inside the row above. This was the
+       `else` of that branch, so on every run that HAS a faces-in-error reading - which is every
+       run - the cells the pass added had no row at all and the panel's catch-all drew it in the
+       Other group as "layer cells added". A figure named inside another figure's subtitle is
+       still a figure this build has no label for, which is exactly what the two tests that read
+       the published roster off the producer are for. 33,123,053 on job f55ef23e. */
+    if(has('layer_cells_added'))wall.push(row('layer_cells_added','Cells the layers added','',
+      isNum(q.cells)&&q.cells>0
+        ? `${(100*q.layer_cells_added/q.cells).toPrecision(2)}% of the mesh` : ''));
     /* HOW MANY REPAIR ITERATIONS THE MOVER RAN. On the real plate every one of the ten took
        coverage DOWN, 97.2267% at extrusion to 88.5826% at the end - so the coverage above says a
        floor was missed and this says the REPAIR is what missed it, which is a different defect.

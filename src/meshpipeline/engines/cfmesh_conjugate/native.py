@@ -2253,6 +2253,18 @@ def _as_dict(report, plan: PL.ConjugatePlan) -> dict:
                      "avg_non_ortho": r.avg_non_ortho,
                      "skew_faces": int(r.skew_faces),
                      "small_determinant_cells": int(r.small_determinant_cells),
+                     # THE CONDITIONING READINGS, and they have to be named here or they do not
+                     # exist on the other side of the container boundary. The counts are counts;
+                     # the six scales are carried as-is so an unmeasured one stays unmeasured
+                     # rather than becoming a 0.0 that every floor passes.
+                     "low_weight_faces": int(r.low_weight_faces),
+                     "low_vol_ratio_faces": int(r.low_vol_ratio_faces),
+                     "face_weight_min": r.face_weight_min,
+                     "face_weight_avg": r.face_weight_avg,
+                     "face_vol_ratio_min": r.face_vol_ratio_min,
+                     "face_vol_ratio_avg": r.face_vol_ratio_avg,
+                     "determinant_min": r.determinant_min,
+                     "determinant_avg": r.determinant_avg,
                      "concave_cells": int(r.concave_cells),
                      "low_quality_tet_faces": int(r.low_quality_tet_faces),
                      # WHERE the poor cells are, beside how many of them there are

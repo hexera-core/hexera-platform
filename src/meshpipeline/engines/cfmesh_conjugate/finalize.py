@@ -113,10 +113,31 @@ def _carry_mesh_wide(q: dict, rows: list[dict]) -> None:
     # and on this part they are the two biggest things it found - 4,620,363 concave cells across
     # the pair, and 22 faces whose tet decomposition is the only Error in either report.
     for key in ("faces", "points", "skew_faces", "small_determinant_cells",
-                "concave_cells", "low_quality_tet_faces"):
+                "concave_cells", "low_quality_tet_faces",
+                # THE TWO THAT WERE PARSED, CARRIED PER REGION, AND NEVER SUMMED. On job f55ef23e
+                # the interpolation-weight count is 82,041 in the coolant and 6 in the metal -
+                # 82,047, the second largest defect count in that mesh after the concave cells
+                # this loop was written for - and the whole-mesh quality block did not carry the
+                # number at all.
+                "low_weight_faces", "low_vol_ratio_faces"):
         total = sum(int(r.get(key) or 0) for r in rows)
         if total:
             q[key] = total
+    # AND THE SCALES, WHICH DO NOT ADD. A mesh's worst interpolation weight is the WORSE of its
+    # two regions' worst, not their sum, and for every one of these six LOWER IS WORSE - the
+    # opposite direction from `avg_non_ortho` right below, which takes the max for the same
+    # reason. An average over two regions of wildly different cell counts weights them equally
+    # and is not a figure about anything, so the worse of the two is reported instead.
+    #
+    # Nothing is written where no region supplied a reading, for the reason this function's own
+    # docstring gives: a mesh whose weight was never measured must not publish 0.0, because every
+    # floor that compares a weight against a bar refuses that - and a mesh that genuinely has a
+    # 0.0 weight is folded, which is the one case a reader must not confuse with silence.
+    for key in ("face_weight_min", "face_weight_avg", "face_vol_ratio_min",
+                "face_vol_ratio_avg", "determinant_min", "determinant_avg"):
+        seen = [float(r[key]) for r in rows if r.get(key) is not None]
+        if seen:
+            q[key] = min(seen)
     types: dict[str, int] = {}
     for r in rows:
         for kind, n in (r.get("cell_types") or {}).items():
@@ -191,6 +212,17 @@ def quality_of(ws: Path, report: dict) -> dict:
                      "max_aspect_ratio": r.get("max_aspect_ratio"),
                      "avg_non_ortho": r.get("avg_non_ortho"),
                      "skew_faces": int(r.get("skew_faces") or 0),
+                     # PER REGION, because this is where the two differ most and where a reader
+                     # asking "which half is not good" finds out. f55ef23e: the coolant holds
+                     # 82,041 of the 82,047 low-weight faces and the metal holds 6.
+                     "low_weight_faces": int(r.get("low_weight_faces") or 0),
+                     "low_vol_ratio_faces": int(r.get("low_vol_ratio_faces") or 0),
+                     "face_weight_min": r.get("face_weight_min"),
+                     "face_weight_avg": r.get("face_weight_avg"),
+                     "face_vol_ratio_min": r.get("face_vol_ratio_min"),
+                     "face_vol_ratio_avg": r.get("face_vol_ratio_avg"),
+                     "determinant_min": r.get("determinant_min"),
+                     "determinant_avg": r.get("determinant_avg"),
                      # WHERE the poor cells are, carried across so the reading below can find it.
                      # `q["poor_cell_sets"]` reads `poor_sets` off these rows, and this key was
                      # not on the list, so that reading has been [] on every run since it was

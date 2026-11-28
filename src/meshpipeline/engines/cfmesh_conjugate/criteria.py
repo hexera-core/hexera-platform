@@ -16,6 +16,8 @@ from meshpipeline.engines.openfoam_criteria import (
 )
 from meshpipeline.engines.openfoam_criteria import (
     MAX_NON_ORTHO as _MAX_NON_ORTHO,
+    MIN_FACE_WEIGHT as _MIN_FACE_WEIGHT,
+    MIN_VOL_RATIO as _MIN_VOL_RATIO,
 )
 from meshpipeline.engines.openfoam_criteria import (
     OF_MESH_VALIDITY as _OF_MESH_VALIDITY,
@@ -116,6 +118,19 @@ CRITERIA_ROWS: tuple[Criterion, ...] = (
         evidence_url=_OF_MESH_VALIDITY,
     ),
     _MAX_NON_ORTHO,
+    # THE OTHER TWO THIRDS OF THE SAME DICTIONARY'S CONDITIONING QUESTION. Declared here and not
+    # in the engines that do not measure them: an undeclared metric evaluates to UNAVAILABLE,
+    # which is honest but puts a row on a report that will never carry a number. This engine
+    # publishes both minima per region and whole-mesh, so both rows always have a value.
+    #
+    # BOTH MISS ON THE FIRST PART THEY WERE RUN AGAINST, and that is the point of adding them
+    # rather than an argument against it. Job f55ef23e: weight minimum 0.0166905 in the coolant
+    # and 0.0197908 in the metal, so BOTH regions sit under OpenFOAM's own 0.02; volume ratio
+    # 0.00551243 and 0.0018164, both under 0.01. Those six numbers were in checkMesh's output on
+    # every run this engine has ever made and the report carried none of them, so a customer read
+    # a quality block that was silent about two of the three bars their solver cares about.
+    _MIN_FACE_WEIGHT,
+    _MIN_VOL_RATIO,
     Criterion(
         key="max_skewness", label="Face skewness within solver tolerance", op="<=",
         threshold=4.0, gating=False,
