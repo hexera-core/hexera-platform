@@ -1428,8 +1428,12 @@ function initViewer(job,surf,uiCfg){
     const type=([k,l])=>{const v=q[k],pct=total&&isNum(v)?Math.max(0,Math.min(100,100*v/total)):null;
       return `<div class="mx-c mx-row mx-type" data-key="${k}"><div class="mx-k">${l}</div>`
         +`<div class="mx-v">${show(v)}</div>`
-        +(pct===null?'':`<div class="mx-pct">${pct>0&&pct<1?'&lt;1':Math.round(pct)}%</div>`
-          +`<div class="mx-bar"><i style="width:${pct.toFixed(1)}%"></i></div>`)+`</div>`;};
+        // THE SHARE, NOT A BAR. A cell-type census is composition and not an acceptance
+        // criterion - no CFD standard passes a mesh on its hex fraction - and this was the one
+        // filled bar on the page, so 97% beside "Hexahedra" read as a headline quality score on a
+        // mesh checkMesh failed five of its own checks on, in each region.
+        +(pct===null?'':`<div class="mx-pct">${pct>0&&pct<1?'&lt;1':Math.round(pct)}%</div>`)
+        +`</div>`;};
     const row=(k,l,unit,sub)=>`<div class="mx-c mx-row mx-q" data-key="${esc(k)}"><div class="mx-k">${esc(l)}</div>`
       +`<div class="mx-v">${show(q[k])}${unit?`<small>${unit}</small>`:''}</div>`
       +(sub?`<div class="mx-sub">${sub}</div>`:'')+`</div>`;
@@ -1553,8 +1557,12 @@ function initViewer(job,surf,uiCfg){
       q.concave_cells===0?'None'
         :(isNum(q.cells)&&q.cells>0?`${(100*q.concave_cells/q.cells).toPrecision(2)}% of cells`:'')));
     if(has('low_quality_tet_faces'))quality.push(row('low_quality_tet_faces',
-      'Low-quality tet faces','',
-      q.low_quality_tet_faces===0?'None':'checkMesh calls this an error'));
+      'Illegal faces (checkMesh)','',
+      q.low_quality_tet_faces===0
+        ? 'none - checkMesh found no face with a bad tet decomposition'
+        : 'checkMesh calls this an Error, and the bar is 0'
+          +(isNum(q.faces)&&q.faces>0
+             ? ` (${(100*q.low_quality_tet_faces/q.faces).toPrecision(2)}% of faces)` : '')));
     if(has('small_determinant_cells'))quality.push(row('small_determinant_cells',
       'Cells with small determinant','',
       q.small_determinant_cells===0?'None'
@@ -1756,11 +1764,23 @@ function initViewer(job,surf,uiCfg){
        against - 8,916 over 37,247,044 on the real plate - and the count alone is a number with
        nothing to compare it to. The per-million figure is that division and nothing more; the
        ceiling it is judged against is in the shortfall sentence, not here. */
-    if(has('layer_faces_in_error'))wall.push(row('layer_faces_in_error','Faces in error','',
+    /* AND A RATIO UNDER ONE IS NOT ROUNDED AWAY. 8 faces over 33,117,875 cells is 0.2416 per
+       million, and maximumFractionDigits:0 printed that as the word "0", so the panel read
+       "Faces in error 8 / 0 per million" on a mesh that had eight of them. The row also now says
+       whose count this is: the layer mover's own tally at the end of its pass, NOT checkMesh on
+       the delivered mesh, which is the "Illegal faces (checkMesh)" row above. Measured on two
+       jobs the pair reads 49 and 10, and 8 and 8, so one unlabelled number cannot be placed. */
+    const perMillion=v=>v===0?'0':v<1?v.toPrecision(2)
+      :v.toLocaleString(undefined,{maximumFractionDigits:0});
+    if(has('layer_faces_in_error'))wall.push(row('layer_faces_in_error',
+      'Faces the layer pass left in error','',
       isNum(q.layer_cells_added)&&q.layer_cells_added>0
-        ? `${(q.layer_faces_in_error*1e6/q.layer_cells_added).toLocaleString(undefined,{maximumFractionDigits:0})}`
-          +` per million of the ${show(q.layer_cells_added)} cells the pass added`
-        : (q.layer_faces_in_error===0?'None':'')));
+        ? `${perMillion(q.layer_faces_in_error*1e6/q.layer_cells_added)}`
+          +` per million of the ${show(q.layer_cells_added)} cells the pass added; the layer`
+          +` mover own count at the end of the pass, not checkMesh on the delivered mesh`
+        : (q.layer_faces_in_error===0
+            ? 'none, by the layer mover own count at the end of the pass'
+            : 'the layer mover own count; no cell count to divide it by')));
     /* AND THE DENOMINATOR GETS ITS OWN ROW, not only a mention inside the row above. This was the
        `else` of that branch, so on every run that HAS a faces-in-error reading - which is every
        run - the cells the pass added had no row at all and the panel's catch-all drew it in the
