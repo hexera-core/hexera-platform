@@ -1356,6 +1356,20 @@ REVIEW_SLAB_CELLS = 4
 #: clips to nothing. The in-plane window over this is a cell-sized guess of last resort.
 SLAB_FALLBACK_WINDOW_FRACTION = 200.0
 
+#: THE INTERIOR THIS AID WILL CLIP, AT MOST, AND WHY IT IS A HARD CEILING.
+#: `clip_box(crinkle=True)` is one VTK call, and a VTK call holds the interpreter for its whole
+#: length. The beacon that tells the waiting worker this machine is alive is an ordinary Python
+#: thread (`runtime/mesh_runner._beacon`), so for as long as a clip runs NO PULSE GOES OUT. The
+#: worker gives a silent remote 1,200 s (`cloud_run_client.WAIT_STALL_S`) and then deletes the VM.
+#: Measured on the Corintis plate, 2026-11-29: an 87,199,253-cell fluid interior took about 2,280 s
+#: to read and clip at three planes, and the box was deleted out from under a FINISHED, checkMesh'd
+#: 279,286,964-cell mesh three runs in a row. At that rate 10 M cells costs about 260 s, which
+#: leaves the pulse four fifths of its window and the rest of the tail room to breathe.
+#: This aid's own contract is that it "may never cost a built mesh"; above this it was doing exactly
+#: that, so above this it refuses and says so instead. Restoring interior evidence on a mesh this
+#: large needs the clip moved OUT of the mesher's process, not a bigger number here.
+SLAB_CLIP_CEILING_CELLS = 10_000_000
+
 
 def _slab_cell_m(zoom: dict, whole: dict) -> float:
     """The cell a slab's thickness is counted in, or 0.0 when there is nothing to count.
@@ -1519,6 +1533,18 @@ def _reduce_to_review_slabs(src: Path, out: dict, *, cap: int,
     _named = {id(c) for c, _w, _cell in _refused}
     planes = _refused + [t for t in _all_declared_planes(cuts) if id(t[0]) not in _named]
     if mesh is None or not planes:
+        return False
+    # AND NOT AT ALL ON AN INTERIOR THIS BIG - see `SLAB_CLIP_CEILING_CELLS`. The clips below hold
+    # the interpreter, the beacon cannot pulse while they run, and a worker that hears nothing for
+    # 1,200 s deletes the machine. This is checked BEFORE the loop rather than per plane because one
+    # plane is already enough to go over: it is the single clip that is too long, not their sum.
+    n_cells = int(getattr(mesh, "n_cells", 0) or 0)
+    if n_cells > SLAB_CLIP_CEILING_CELLS:
+        out["volume_slab_refused"] = (
+            f"the interior holds {n_cells:,} cells, over the {SLAB_CLIP_CEILING_CELLS:,} this aid "
+            "will clip inside one pulse of the machine's own heartbeat, so the interior went after "
+            "all rather than risk the finished mesh")
+        logger.warning("conjugate: %s", out["volume_slab_refused"])
         return False
     # THE SUFFIX HAS TO SURVIVE, because pyvista picks its writer off the extension and
     # refuses ".slab" outright - which the non-fatal handler below then turns into a
