@@ -1557,13 +1557,38 @@ function initViewer(job,surf,uiCfg){
     if(has('concave_cells'))quality.push(row('concave_cells','Concave cells','',
       q.concave_cells===0?'None'
         :(isNum(q.cells)&&q.cells>0?`${(100*q.concave_cells/q.cells).toPrecision(2)}% of cells`:'')));
-    if(has('low_quality_tet_faces'))quality.push(row('low_quality_tet_faces',
-      'Illegal faces (checkMesh)','',
-      q.low_quality_tet_faces===0
-        ? 'none - checkMesh found no face with a bad tet decomposition'
-        : 'checkMesh calls this an Error, and the bar is 0'
-          +(isNum(q.faces)&&q.faces>0
-             ? ` (${(100*q.low_quality_tet_faces/q.faces).toPrecision(2)}% of faces)` : '')));
+    /* GRADED BY THE SHARE, because one fixed phrase cannot serve both ends of this panel.
+       This row used to say of 10 faces in 752,277,309 that "checkMesh calls this an Error, and
+       the bar is 0" - both halves true, and together a defect notice on a share of 1.3e-8. The
+       row above it carries 1,339,532 concave cells, 0.48% of cells, which is six orders of
+       magnitude larger and genuinely worth acting on. A warning the number has not earned is how
+       a reader learns to discount the ones that have.
+
+       THE THRESHOLD IS A PRESENTATION THRESHOLD AND IS NAMED AS ONE. It decides WORDING only:
+       the count is printed in full either way, the bar of 0 is stated either way, and `mesh_ok`
+       and `fatal` still report exactly what checkMesh returned. One face in a million is the
+       share below which these faces are scattered rather than clustered on any mesh this product
+       has delivered (10 of 752,277,309 on the customer plate, 1.3e-8), so under it the row says
+       what was found and that it is not acted on; at or over it the row asks for action. Whether
+       illegal faces should REFUSE a mesh is a separate decision and this pre-empts neither answer. */
+    const TET_FACE_ACTION_SHARE=1e-6;
+    if(has('low_quality_tet_faces')){
+      const nf=isNum(q.faces)&&q.faces>0?q.faces:0;
+      const share=nf?q.low_quality_tet_faces/nf:null;
+      const ofFaces=nf?` of ${nf.toLocaleString()} faces`:'';
+      quality.push(row('low_quality_tet_faces','Illegal faces (checkMesh)','',
+        q.low_quality_tet_faces===0
+          ? 'none - checkMesh found no face with a bad tet decomposition'
+          : share===null
+            ? 'checkMesh calls this an Error, and the bar is 0'
+            : share<TET_FACE_ACTION_SHARE
+              ? `${q.low_quality_tet_faces.toLocaleString()}${ofFaces}, which is `
+                +`1 in ${Math.round(1/share).toLocaleString()}. checkMesh names these an Error and `
+                +'its bar is 0, so they are reported in full; at this share they are scattered '
+                +'rather than clustered and are not something to act on'
+              : `${q.low_quality_tet_faces.toLocaleString()}${ofFaces} `
+                +`(${(100*share).toPrecision(2)}% of faces). checkMesh calls this an Error, the `
+                +'bar is 0, and at this share it is worth acting on'));}
     if(has('small_determinant_cells'))quality.push(row('small_determinant_cells',
       'Cells with small determinant','',
       q.small_determinant_cells===0?'None'

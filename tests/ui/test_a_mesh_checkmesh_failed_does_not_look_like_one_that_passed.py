@@ -145,6 +145,47 @@ def test_checkmesh_only_error_class_is_called_what_it_is(live):
 
 
 # #
+# an error warning the number has not earned
+# #
+#: The plate's own face count, off the same two checkMesh logs as REAL_PLATE. The fixture above
+#: omits it, which is why the panel could not take a share and the nine assertions above passed
+#: unchanged over the grading edit - so it is supplied explicitly here rather than added there.
+PLATE_FACES = 752_277_309
+
+
+def test_a_handful_of_illegal_faces_in_three_quarters_of_a_billion_is_not_an_alarm(live):
+    """8 faces of 752,277,309 is 1.1e-8, and the row used to answer it with "checkMesh calls this
+    an Error, and the bar is 0" - true, and read as a defect notice. The same panel has to carry
+    1,340,586 concave cells, six orders of magnitude larger and genuinely worth acting on, so a
+    warning the number has not earned is how a reader learns to discount the ones that have.
+
+    WHAT IS STILL REQUIRED OF THE ROW: the count in full, and checkMesh's own bar of 0. This is a
+    test that the WORDING is proportionate, never that the measurement is softened."""
+    _open(live, _payload(panel_quality(**REAL_PLATE, faces=PLATE_FACES)))
+    row = _row_text(live, "low_quality_tet_faces")
+    assert "illegal faces" in row, f"the row is no longer named for what it is:\n{row}"
+    assert "8" in row and "752,277,309" in row, (
+        f"the row no longer states the count against the mesh it was counted on:\n{row}")
+    assert "error" in row and "0" in row, (
+        f"checkMesh's own bar is no longer stated, so the number cannot be placed:\n{row}")
+    assert "1 in " in row, (
+        f"the row does not give the share as a ratio, which is what makes 8 readable:\n{row}")
+    assert "not something to act on" in row, (
+        f"8 faces in 752 million is still presented as actionable:\n{row}")
+
+
+def test_the_same_row_does_ask_for_action_when_the_share_earns_it(live):
+    """The grading must have a live upper branch, or it is a way of never saying anything is wrong.
+    At 1% of faces the row asks for action in its own words."""
+    loud = {**REAL_PLATE, "low_quality_tet_faces": 7_522_773}
+    _open(live, _payload(panel_quality(**loud, faces=PLATE_FACES)))
+    row = _row_text(live, "low_quality_tet_faces")
+    assert "worth acting on" in row, (
+        f"a share of 1% of all faces is not presented as actionable:\n{row}")
+    assert "error" in row and "0" in row, f"the bar is dropped on the loud branch:\n{row}"
+
+
+# #
 # and the bar that was never a bar
 # #
 def test_the_panel_draws_no_progress_bar_at_all(live):

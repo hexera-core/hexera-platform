@@ -68,6 +68,25 @@ def carried_layer_feature_angle(env: dict[str, str] | None = None) -> str:
     chose the shipped 120. This function moves the READ and nothing else: every bound, every
     default and every rejection stays where its evidence is, so the knob behaves to the byte as
     it did before.
+
+    ONE ROUTE CARRIES IT, NOT TWO, and that asymmetry with `carried_cell_budget` below is
+    load-bearing for anyone reading this to find out whether a run honoured the angle they set.
+    Grepped across src/, deploy/ and docker-compose.yml on 2026-11-29, the only writer of the
+    value is `adapters/mesh_execution/gce_vm.instance_body` (the `layer-feature-angle` instance
+    metadata key) plus the `-e` its `STARTUP_SCRIPT` turns that into. The Cloud Run route's
+    `containerOverrides` (`adapters/mesh_execution/cloud_run_client._trigger_job`) carries
+    INPUT_URI, OUTPUT_URI, ENGINE, TIMEOUT, the exchange contract and `return_budget_overrides()`
+    - and nothing for the angle - and `deploy/gcp/scripts/create-mesh-tier.sh` bakes no env var
+    into the job either. So a mesh dispatched to Cloud Run reads "" here however the submitting
+    side is configured, and `layers.FEATURE_ANGLE_DEFAULT` 120 stands. Only a mesh big enough to
+    be routed to a VM can be asked the question at all.
+
+    AND IT IS PER WORKER, NOT PER JOB. The submitting half
+    (`contracts/mesh_execution.submitting_layer_feature_angle`) reads the DISPATCHING PROCESS's
+    own environment through the settings loader, so one value is carried by every job that worker
+    submits and by all five attempts of each - a run cannot be retried out of an angle, which is
+    what a set 150 cost. Nothing on this side can tell the two apart, which is why the VM writes
+    the angle it actually used beside the result (`gce_vm.STARTUP_SCRIPT`, layer_knobs.txt).
     """
     from meshpipeline.contracts.mesh_execution import LAYER_FEATURE_ANGLE_ENV
     src = os.environ if env is None else env

@@ -10,7 +10,9 @@ same thing as an assembly exported as one file - and everything after the upload
 
 * ALL STEP, one schema family and one length unit: the files' own text is joined (entity numbers
   shifted so none collide): nothing is re-read or re-written, every product name and unit is the
-  file's own. A product named only generically ("SOLID", "Part1", a number) takes the file's name.
+  file's own. A body named only generically ("SOLID", "Part1", a number) takes the file's name,
+  numbered when the file holds more than one such body - and so does the instance that places it,
+  because what reports a file's regions and what names its bodies read different fields of it.
 * ANYTHING ELSE (IGES, BREP, or STEP files in different units): each file is read by OpenCASCADE
   (which converts a STEP or IGES file's stated unit to millimetres) and the whole is written as one
   STEP in millimetres, each file's shape named after the file.
@@ -64,7 +66,23 @@ _SKIP = rb"'[^']*(?:''[^']*)*(?:'|\Z)|/\*.*?(?:\*/|\Z)"
 _TOKEN = re.compile(_SKIP + rb"|#(\d+)", re.DOTALL)
 #: ...or a section keyword outside strings and comments.
 _SECTION = re.compile(_SKIP + rb"|(?<![A-Za-z0-9_])(DATA|ENDSEC)\s*;", re.DOTALL | re.IGNORECASE)
-_PRODUCT = re.compile(rb"(?<![A-Za-z0-9_])PRODUCT\s*\(\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'")
+#: A STEP field as written: a quoted string, or `$` / `*` for one the file leaves unset. The cold
+#: plate writes `$` for PRODUCT_DEFINITION_FORMATION's second field, so a pattern that demanded a
+#: quoted string there reached none of its six parts.
+_FIELD = rb"(?:'(?:[^']|'')*'|\$|\*)"
+#: A BODY'S OWN NAME: the entity number the text assigns it (where it does), then its id and name.
+_PRODUCT = re.compile(rb"(?:#(\d+)\s*=\s*)?(?<![A-Za-z0-9_])PRODUCT\s*\(\s*("
+                      + _FIELD + rb")\s*,\s*(" + _FIELD + rb")")
+#: ...AND THE TWO HOPS from the definition an instance refers to down to that PRODUCT, each step
+#: naming the next by reference: PRODUCT_DEFINITION -> PRODUCT_DEFINITION_FORMATION -> PRODUCT.
+_DEFINITION = re.compile(rb"#(\d+)\s*=\s*PRODUCT_DEFINITION(?:_WITH_ASSOCIATED_DOCUMENTS)?\s*\(\s*"
+                         + _FIELD + rb"\s*,\s*" + _FIELD + rb"\s*,\s*#(\d+)")
+_FORMATION = re.compile(rb"#(\d+)\s*=\s*PRODUCT_DEFINITION_FORMATION(?:_WITH_SPECIFIED_SOURCE)?\s*\(\s*"
+                        + _FIELD + rb"\s*,\s*" + _FIELD + rb"\s*,\s*#(\d+)")
+#: ...AND THE INSTANCE that places a body: (id, name, description, the parent's definition, the
+#: body's own). The fifth is the body - the occurrence relates a parent to the child it places.
+_INSTANCE = re.compile(rb"(?<![A-Za-z0-9_])NEXT_ASSEMBLY_USAGE_OCCURRENCE\s*\(\s*(" + _FIELD
+                       + rb")\s*,\s*(" + _FIELD + rb")\s*,\s*(" + _FIELD + rb")\s*,\s*#\d+\s*,\s*#(\d+)")
 
 
 class AssemblyFilesError(ValueError):
@@ -131,19 +149,74 @@ def _renumbered(body: bytes, offset: int) -> tuple[bytes, int]:
     return _TOKEN.sub(shift, body), top
 
 
+def _field(raw: bytes) -> str:
+    """A STEP field as the file means it: a quoted string's own text, or "" for one left unset."""
+    said = raw.decode("latin-1", "replace")
+    return said[1:-1].replace("''", "'") if said.startswith("'") else ""
+
+
+def _renamed(m: re.Match, said: str, *fields: int) -> bytes:
+    """`m`'s own text with each of `fields` (whole STEP fields, adjacent and in order) set to `said`."""
+    quoted = b"'" + said.replace("'", "''").encode("latin-1", "replace") + b"'"
+    start, whole = m.start(0), m.group(0)
+    return (whole[:m.start(fields[0]) - start] + b",".join(quoted for _ in fields)
+            + whole[m.end(fields[-1]) - start:])
+
+
 def _named(body: bytes, name: str) -> bytes:
-    """Every product the file names only generically, named `name` instead."""
+    """Every body the file names only generically, named after the file instead: `name` when it holds
+    one such body, else `name` numbered per body - the rule join_occ already applies to the shapes
+    it reads.
+
+    THE INSTANCE AS WELL AS THE PRODUCT, because the two reads look at different fields of the same
+    body: cad/regions.py reads the instance (the occurrence), fea_assembly.read_body_names prefers
+    the product. Naming only the product left the real pair - ColdPlateAssembly_CLEAN.step and
+    chip.step, 25 bodies between them - reporting 16 regions: the chip's 19 instances kept the ids
+    its exporter wrote, "1" to "19", and regions.py drops a name under 2 characters, so nine bodies
+    had no region at all. Measured 2026-11-29; those same two files now read 25.
+    """
     from meshpipeline.cad.fea_assembly import readable_body_name
 
-    safe = name.replace("'", "''").encode("latin-1", "replace")
+    formation_of = {int(m.group(1)): int(m.group(2)) for m in _DEFINITION.finditer(body)}
+    product_of_formation = {int(m.group(1)): int(m.group(2)) for m in _FORMATION.finditer(body)}
+    own = {int(m.group(1)): readable_body_name(_field(m.group(3)))
+           for m in _PRODUCT.finditer(body) if m.group(1)}
 
-    def rename(m: re.Match) -> bytes:
-        said = m.group(2).decode("latin-1", "replace").replace("''", "'")
-        if readable_body_name(said):
+    def product_of(definition: int) -> int | None:
+        """The PRODUCT a definition is of, or None where the file's own text does not reach one."""
+        return product_of_formation.get(formation_of.get(definition, 0))
+
+    # THE BODIES ARE THE PLACED PRODUCTS. A product no instance places is the file's own assembly
+    # container (OpenCASCADE writes one when it writes a compound), which is no body: it takes the
+    # file's name whole rather than a number, so a file holding one body still reads as just the
+    # file's name - what the joined-text test asserts for a flange and a bolt.
+    placed: list[int] = []
+    for m in _INSTANCE.finditer(body):
+        p = product_of(int(m.group(4)))
+        if p is not None and p not in placed:
+            placed.append(p)
+    anonymous = [p for p in placed if not own.get(p)]
+    assigned = {p: (f"{name} {k + 1}" if len(anonymous) > 1 else name)
+                for k, p in enumerate(anonymous)}
+
+    def rename_product(m: re.Match) -> bytes:
+        if readable_body_name(_field(m.group(3))):
             return m.group(0)
-        return m.group(0)[:m.start(1) - m.start(0)] + safe + b"','" + safe + b"'"
+        return _renamed(m, assigned.get(int(m.group(1)) if m.group(1) else 0, name), 2, 3)
 
-    return _PRODUCT.sub(rename, body)
+    def rename_instance(m: re.Match) -> bytes:
+        # ALL THREE FIELDS, and only where NONE of them reads as a name. OpenCASCADE named the
+        # component from the description when all three were set and from the id when the other two
+        # were empty (both measured on the joined pair), so which one it reads is not a field to
+        # pick - and a description someone typed is a name this must not write over.
+        if any(readable_body_name(_field(m.group(k))) for k in (1, 2, 3)):
+            return m.group(0)
+        p = product_of(int(m.group(4)))
+        if p is None:
+            return m.group(0)
+        return _renamed(m, own.get(p) or assigned.get(p) or name, 1, 2, 3)
+
+    return _INSTANCE.sub(rename_instance, _PRODUCT.sub(rename_product, body))
 
 
 def join_text(members: list[Member], dest: Path) -> None:

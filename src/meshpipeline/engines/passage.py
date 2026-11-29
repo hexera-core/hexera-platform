@@ -16,11 +16,62 @@ logger = logging.getLogger(__name__)
 
 #: INDUSTRY DENSITY for a fluid domain: about this many cells across the LOCAL passage (twice
 #: the local radius) - the target VMTK fills to (2 / edge_length_factor 0.15) and gmsh sizes to.
-#: cfMesh's cut-cell hexes reach it with far fewer cells than tets do: 13 across a pipe is
-#: ~130 cells per cross-section, so a 1 m reducer is ~15k hexes, not 900k tets.
+#: 13 across a pipe is ~130 cells per cross-section, so a 1 m reducer is ~15k hexes, not 900k
+#: tets: that is a CELL-COUNT saving on a hex and it is NOT a licence to put fewer cells ACROSS.
+#:
+#: THE NUMBER'S ORIGIN IS A TET MESHER'S DEFAULT, and that was asked about directly on
+#: 2026-11-29 (job af095180's reviewer raised 10 across the 2.112 mm passage against this 13).
+#: It is 2 / VMTK's edge_length_factor of 0.15 (vmtk/vmtk_runner.py), VMTK meshes through TetGen,
+#: and that 0.15 was itself picked as the share of the RANS 20-40 figure the run budget allowed.
+#: gmsh keeps its own copy of the same 13 (gmsh/driver.py). So the provenance really is tet, and
+#: it is recorded here because the question is a fair one that should not have to be re-derived.
+#: THE ANSWER IS THAT IT STILL STANDS, and all three measurements run the other way from the
+#: guess that a cut-cell hex needs fewer cells across than a tet:
+#:   * SIZED AT 13, A CUT-CELL FILL READS UNDER THE FLOOR. Five dev-side cfMesh parts sized at
+#:     this target read 11.0, 11.2, 11.6, 11.6 and 11.6 cells across at their narrowest wall and
+#:     every one was refused at the floor of 12 - a cut-cell wall is a staircase, so the boundary
+#:     edge the measure averages is coarser than the planned cell. cfMesh is therefore sized at
+#:     15 (cfmesh/cfmesh_runner.CFMESH_CELLS_ACROSS), ABOVE this number and not below it. A
+#:     hex-specific LOWER target is the one change the measurement rules out.
+#:   * 12 ACROSS IS CORROBORATED ON OUR OWN CUT-CELL HEXES at 0.123% volume error
+#:     (engines/staircase_error.MEASURED), so the floor this target sits half a cell above is
+#:     measured and not only cited.
+#:   * AND THE COUNT IS NOT WHERE A HEX'S ACCURACY COMES FROM. For cell-centred FV the
+#:     plane-Poiseuille FLOW-RATE error is exactly 2/N^2
+#:     (docs/semiconductor/RESEARCH_BOUNDARY_LAYERS.md section 8, closed form, verified to five
+#:     decimals): 1.18% at 13, 2.00% at 10, 0.45% at 21. THAT IS A DIFFERENT QUANTITY FROM
+#:     ANYTHING THE PRODUCT GATES, and it is written here with no bar beside it on purpose. What
+#:     a mesh is actually held to is the coolant's measured VOLUME error (finalize
+#:     `coolant_error_pct`, meshed against CAD, gated as `coolant_error_over_tol` against a
+#:     resolution-specific tolerance); the 5% in cfmesh_conjugate/criteria is REPORTED, NOT GATED
+#:     and says of itself that it is "the yardstick rather than the bar". A flow-rate figure must
+#:     not be carried into that slot. On an ideal duct 2/N^2 is smooth in N, while the staircase
+#:     volume error at ONE resolution spans three orders of magnitude with wall placement, and
+#:     axis-aligned straight channels - this field's commonest plate, and Corintis - are its
+#:     worst end (engines/staircase_error). Nor is 10 across a resolution anyone has measured:
+#:     MEASURED holds 2, 5 and 12 and reads out of range below 12. The count was never the
+#:     accuracy lever on a hex anyway - at 8 across
+#:     the measured conjugate Nusselt error runs from -4.05% (geometric r=1.6) through +2.02%
+#:     (uniform) to -0.57% (an octree band), and an octree base 8 with one level on the outer
+#:     cell read +0.22% at 10 across, better than uniform 12 at 1.01%. The one-cell wall band is
+#:     the lever, which is ordinary octree refinement cfMesh already does.
+#: SO THIS IS NOT LOWERED, PER ENGINE OR AT ALL. At 10 it would coarsen every cfMesh and snappy
+#: internal-flow mesh to 0.45 of its cells ((10/13)^3) and the floor that measurement
+#: corroborates would then refuse what the sizing rule built. A cells-across COUNT is still the
+#: wrong bar for a conjugate cold plate, and that is settled elsewhere rather than by this
+#: number: cfmesh_conjugate sizes from its own fidelity ladder (budget.CELLS_ACROSS_BY_FIDELITY,
+#: 4 to 8), reports the shortfall ungated (finalize._resolution_short, criteria resolution_short
+#: gating=False) and is decided on the coolant's own measured volume error.
 PASSAGE_CELLS_ACROSS = 13
 #: The floor the resolution_floor gate holds at the narrowest wall (5th percentile of the
-#: boundary points). Industry practice for RANS internal flow is 20-40 across.
+#: boundary points). Industry practice for RANS internal flow is 20-40 across - A FIGURE THAT
+#: DOES NOT APPLY TO LAMINAR LIQUID COOLING, and saying so is the point of writing it down: at
+#: Dh 187 um and Re 34 to 800 there is no boundary layer and no log layer to resolve, and y+ has
+#: no friction velocity to be measured against (RESEARCH_BOUNDARY_LAYERS.md section 7). What
+#: holds this floor up on such a part is the measurement instead: 12 across came in at 0.123%
+#: volume error on our own cut-cell meshes (engines/staircase_error). The 20-40 is kept as the
+#: citation for the RANS internal-flow cases the same gate serves, and gmsh/gates.py repeats it
+#: verbatim to the user in its refusal text, where it should carry the same qualification.
 PASSAGE_FLOOR_CELLS = 12
 #: The most cells across the narrowest passage a wall band or a refinement box may ask for:
 #: the top of industry practice. Without it the builder refined a tee to 79 across, a 16.4 M

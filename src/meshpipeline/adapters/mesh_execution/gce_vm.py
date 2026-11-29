@@ -208,15 +208,71 @@ docker run --rm --name mesh \
 # ${PIPESTATUS[0]} AND NOT $?: $? is tee's, and tee succeeds whatever the mesher did.
 RC=${PIPESTATUS[0]}
 TOKEN=$(get instance/service-accounts/default/token | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+# WHERE ANYTHING THIS BOX STILL HAS TO SAY GOES: the same bucket and the same job folder as the
+# result the worker is waiting for, derived from the run's own output-uri and never a second place
+# a person has to be told about. Read once, above both senders below, because two of them need it
+# now and a second copy of this `sed` is a second place for the key to be derived differently.
+OUT=$(get instance/attributes/output-uri)
+BKT=$(echo "$OUT" | sed -E 's#^gs://([^/]+)/.*#\1#')
+KEY=$(echo "$OUT" | sed -E 's#^gs://[^/]+/(.*)/[^/]+$#\1#' | sed 's#/#%2F#g')
+# ---- LAYER KNOBS: BEGIN ----
+# WHAT ANGLE THE LAYER PASS ACTUALLY RAN AT, said out loud beside the result. UNCONDITIONAL,
+# unlike the failure report below, because a run that SUCCEEDED is exactly the run whose angle
+# somebody has to be able to cite: job af095180 came home with 279,286,964 cells and a reviewer
+# concern about near_interface_resolution (2.00 of 3 layers against a floor of 2.25), the only
+# coverage lever on that part is featureAngle (engines/cfmesh_conjugate/layers, which says so in
+# capitals), and the only record of the angle a finished run used was the `featureAngle` line
+# inside `system/layers/snappyHexMeshDict` - which comes home inside a ~30 GB archive nobody
+# unpacks to read one integer.
+#
+# AND BECAUSE THE SUBMITTING SIDE CANNOT ANSWER IT. HEXERA_LAYER_FEATURE_ANGLE is read out of the
+# WORKER's own environment at submit time (contracts/mesh_execution.submitting_layer_feature_angle
+# -> settings.env.optional_env), so one value is read by all five of a job's attempts and by every
+# other job that worker dispatches. A value set at 150 therefore cost a whole run that could not
+# be retried out of. "Did THIS run use 180" has to be answered from the box that ran it.
+#
+# TWO NUMBERS, BECAUSE THEY ARE TWO QUESTIONS. `asked` is what this instance's metadata carried;
+# `used` is what the mesher wrote into its own dictionary AFTER applying the engine's 0..180 bound
+# and its shipped 120, so a request of 181 shows up here as asked=181 used=120 instead of looking
+# like a run that was never asked. nLayerIter rides along because HEXERA_LAYER_ITER has a reader
+# (layers._layer_iter) and NO producer on either dispatch route, so the dictionary is the only
+# place its effective value exists at all.
+#
+# AN UNREADABLE DICTIONARY IS SAID, NEVER DEFAULTED. No dictionary means the layer pass never got
+# as far as writing one; printing 120 there would read as a measurement of a run nobody measured.
+# Both candidate depths are tried: the workspace is a directory under the mount on every run this
+# route has made, but a root workspace has been the shape that broke a glob here before.
+ASKED=$(get instance/attributes/layer-feature-angle)
+LDICT=""
+for d in /mnt/stateful_partition/work/system/layers /mnt/stateful_partition/work/*/system/layers; do
+  if [ -f "$d/snappyHexMeshDict" ]; then LDICT="$d/snappyHexMeshDict"; break; fi
+done
+USED=""
+ITER=""
+if [ -n "$LDICT" ]; then
+  USED=$(sed -nE 's/^[[:space:]]*featureAngle[[:space:]]+([0-9]+);.*/\1/p' "$LDICT" | head -1)
+  ITER=$(sed -nE 's/^[[:space:]]*nLayerIter[[:space:]]+([0-9]+);.*/\1/p' "$LDICT" | head -1)
+fi
+{
+  echo "layer_feature_angle_asked=${ASKED:-<unset: no layer-feature-angle metadata was carried>}"
+  echo "layer_feature_angle_used=${USED:-<unreadable: no layer dictionary was written>}"
+  echo "layer_iter_used=${ITER:-<unreadable: no layer dictionary was written>}"
+  echo "layer_dict=${LDICT:-<unreadable: no layer dictionary was written>}"
+  echo "mesher_exit=$RC"
+  echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > /mnt/stateful_partition/layer_knobs.txt 2>&1
+# curl WITHOUT -f and with no `set -e`, for the reason the delete below is written out at length:
+# a refused upload must never stop the box removing itself.
+curl -s -o /dev/null -X POST --data-binary @/mnt/stateful_partition/layer_knobs.txt \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: text/plain" \
+  "https://storage.googleapis.com/upload/storage/v1/b/$BKT/o?uploadType=media&name=${KEY}%2Flayer_knobs.txt"
+# ---- LAYER KNOBS: END ----
 # WHAT THE RUN KNEW, SENT BEFORE THE BOX GOES. The delete below is unconditional - it has to be,
 # or a failure leaves 64 cores and 512 GiB idle - so for a run that did not finish, THIS is the
 # only place its own account can come from. Job 110daca9 meshed for 1 h 53 m, stopped, and was
 # deleted six seconds later: no exit code, no stage log, no console, nothing but the worker's
 # guess from silence. Only on a failure, so a run that worked pays nothing for it.
 if [ "$RC" -ne 0 ]; then
-  OUT=$(get instance/attributes/output-uri)
-  BKT=$(echo "$OUT" | sed -E 's#^gs://([^/]+)/.*#\1#')
-  KEY=$(echo "$OUT" | sed -E 's#^gs://[^/]+/(.*)/[^/]+$#\1#' | sed 's#/#%2F#g')
   {
     echo "the mesher exited $RC at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     df -h /mnt/stateful_partition | tail -1

@@ -16,6 +16,10 @@ What becomes geometry (each a named solid, one region of a multi-region mesh):
 * the air: the solution domain (or, when the file sets none, the bounding box of every object, as
   JEP181A's example does) minus every solid - one fluid region per connected air space.
 
+A model that is one part of a larger assembly contributes its solids alone (`ecxml_to_step`,
+`solids_only`): the air is still built and checked, because the checks prove the solids with it,
+and then left out of the STEP - said in the sidecar, never silently.
+
 Where solids overlap, the object later in the file wins (JEP181A 4.5.1, Flotherm, 6SigmaET,
 scSTREAM); for Icepak a solid fully inside another wins, as Icepak does by default. A grille, a 2D
 fan or an axial fan that sits in an enclosure wall or a plate opens that wall over its own outline:
@@ -2056,15 +2060,103 @@ def _pin_step_time_stamp(model) -> None:
 
 
 
-def ecxml_to_step(src: Path, dest: Path) -> tuple[EcxmlBuild, dict]:
+#: Said in the sidecar when a model contributes its solids alone: why the air it has is not in the
+#: STEP. The air of an ECXML is the domain minus its solids, so joining that air onto another
+#: file's geometry would lay a second fluid region over that file's own metal.
+AIR_DROPPED_WHY = (
+    "the model contributed its solids only, to be joined onto geometry from another file. Its air "
+    "is the solution domain minus those solids, which would overlap the other file's own parts "
+    "and fluid, so the air was built and checked against the domain and then left out of the STEP")
+
+
+def solid_regions_of(result: EcxmlBuild) -> list[tuple[str, object]]:
+    """The build's solid regions only, in write order: the `result.named` entries whose sidecar
+    row records `type` solid.
+
+    The sidecar's own type is the one reading of solid against fluid - the name is not one, since
+    a part of the file may itself be called air (the air region is then named air_2 by
+    `_unique_namer`, and a name test would take the part for the air).
+    """
+    solid = {str(r["name"]) for r in result.sidecar["regions"] if r["type"] == "solid"}
+    return [(name, shape) for name, shape in result.named if name in solid]
+
+
+def _without_air(result: EcxmlBuild) -> EcxmlBuild:
+    """`result` with the air left out of what will be written: the solid regions alone, and a
+    sidecar that says the air was dropped, why, and what it measured.
+
+    Nothing is re-built and no check is skipped. `build` has already proved these solids and this
+    air fill the domain exactly and that the fuse changed no volume; the air is only dropped on
+    the way out, so the solids are still the fused build's - their faces split against the air
+    they touched, at the volume the check compared.
+    """
+    named = solid_regions_of(result)
+    solid_rows = [r for r in result.sidecar["regions"] if r["type"] == "solid"]
+    air_rows = [r for r in result.sidecar["regions"] if r["type"] == "fluid"]
+    if not solid_rows:
+        raise EcxmlError(
+            "the ECXML model holds no solid, only air, so it has nothing to contribute as solids: "
+            "a solids-only conversion needs at least one solid region. Convert this model on its "
+            "own instead, which keeps its air")
+    # A row whose shape is not in `named` would silently shrink the STEP by one region: the count
+    # is asserted against the solid-typed rows, never against len(result.named), which counts the
+    # air as well.
+    if len(named) != len(solid_rows):
+        raise FidelityError(
+            f"the solids-only STEP would hold {len(named)} shape(s), but the build records "
+            f"{len(solid_rows)} solid region(s): "
+            + ", ".join(sorted({str(r["name"]) for r in solid_rows} - {n for n, _ in named})))
+    domain = result.sidecar.get("domain") or {}
+    box = domain.get("box_m") or {}
+    domain_volume = _Box(box.get("min") or (0, 0, 0), box.get("max") or (0, 0, 0)).volume()
+    air_volume = sum(float(r["volume_m3"]) for r in air_rows)
+    solid_volume = sum(float(r["volume_m3"]) for r in solid_rows)
+    # The fraction is the reading that stops the drop from being an absence: a chip that is mostly
+    # air would otherwise come out of here looking like a dense part.
+    fraction = air_volume / domain_volume if domain_volume > 0 else None
+    air_dropped = {
+        "why": AIR_DROPPED_WHY,
+        "regions": air_rows,                 # the fluid rows exactly as they were built and checked
+        "volume_m3": air_volume,
+        "solid_volume_m3": solid_volume,
+        "domain_box_m": box or None,
+        "domain_volume_m3": domain_volume,
+        "fraction_of_domain": fraction,
+        "checked": "built and checked before it was dropped: the solids and this air fill the "
+                   "solution domain exactly (the fill check of the build report)",
+        "domain_boundary_patches": [str(p["name"]) for p in result.sidecar.get("patches") or []
+                                    if p.get("role") == "domain_boundary"],
+        "domain_boundary_patches_note": "sides of the solution domain: they were faces of this "
+                                        "air, so the solids-only STEP has no face for them",
+    }
+    report = [*result.report,
+              f"No air region: {AIR_DROPPED_WHY}. The air was "
+              f"{len(air_rows)} region(s), {air_volume * 1e9:.9g} mm3"
+              + (f" ({fraction:.1%} of the solution domain)" if fraction is not None else "")
+              + f"; the {len(solid_rows)} solid region(s) are written."]
+    notes = [report[-1], *result.notes]
+    sidecar = {**result.sidecar, "regions": solid_rows, "air_dropped": air_dropped,
+               "build_report": report, "notes": notes}
+    return EcxmlBuild(named=named, sidecar=sidecar, notes=notes, report=report)
+
+
+def ecxml_to_step(src: Path, dest: Path, *, solids_only: bool = False) -> tuple[EcxmlBuild, dict]:
     """Read `src`, build every region, check it is the file's model, write `dest` (STEP, mm)
-    and the physics sidecar beside it. Returns the build and the shape statistics of the STEP."""
+    and the physics sidecar beside it. Returns the build and the shape statistics of the STEP.
+
+    `solids_only`: write the model's solids and no air, for a model that is one part of a larger
+    assembly (a chip joined onto a plate from another file). The air is still built and checked -
+    the checks prove the solids with it - and then dropped, which the sidecar records
+    (`air_dropped`). A model with no solid at all is refused.
+    """
     from meshpipeline.cad.ingest.cad import shape_stats
 
     model = read_ecxml(src)
     result = build(model)
     if not result.named:
         raise EcxmlError("the ECXML model holds nothing that can be meshed: no solid and no air")
+    if solids_only:
+        result = _without_air(result)
     write_named_step(result.named, dest)
     Path(str(dest) + SIDECAR_SUFFIX).write_text(json.dumps(result.sidecar, indent=1, default=float))
     stats = shape_stats(_compound([s for _, s in result.named]))
