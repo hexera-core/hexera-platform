@@ -62,6 +62,24 @@ test("the warning and neutral headlines are drawn without a tick", () => {
   assert.match(css, /\.rp-verdict\.warn \.rp-vm\{[^}]*var\(--warn\)/);
 });
 
+test("the largest change is shown against the review threshold, never as a cap", async () => {
+  const W = (await load()) as Words & {
+    repairKeyNumbers: (r: unknown) => { k: string; v: string; sub?: string; bad?: boolean }[];
+  };
+  // the owner's screenshot: "Largest change 1.78e-15 mm, allowed 0.1 mm" read like a hard limit
+  const tiny = W.repairKeyNumbers({ max_change_mm: 1.78e-15, allowed_change_mm: 0.1, problems: [] })
+    .find((x) => x.k === "Largest change");
+  assert.equal(tiny?.sub, "changes over 0.1 mm need your review");
+  // a change past the threshold went to review: it is not drawn as a failure
+  const big = W.repairKeyNumbers({ max_change_mm: 0.4, allowed_change_mm: 0.1, problems: [] })
+    .find((x) => x.k === "Largest change");
+  assert.ok(!big?.bad);
+  // a threshold the API names as the review's own wins over the older field
+  const named = W.repairKeyNumbers({ max_change_mm: 0.4, allowed_change_mm: 0.1, review_threshold_mm: 0.25,
+    problems: [] }).find((x) => x.k === "Largest change");
+  assert.equal(named?.sub, "changes over 0.25 mm need your review");
+});
+
 test("a later check that finds more grows the count and says so", async () => {
   const W = await load();
   const first = W.progressLine({ type: "repair_progress", step: "checking", problem_total: 1 });

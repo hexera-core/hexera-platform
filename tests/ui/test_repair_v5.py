@@ -318,7 +318,10 @@ def test_the_repair_result_shows_numbers_trace_files_and_the_part(live):
     assert out["head"].startswith("CAD partly repaired.") and "2 of 4 problems fixed" in out["head"]
     keys = dict(out["keys"])
     assert keys["Problems fixed"] == "2 of 4" and keys["Meshers passing"].startswith("3 of 4")
-    assert keys["Largest change"].startswith("0.04 mm") and "allowed 0.1 mm" in keys["Largest change"]
+    # the threshold is the review's, never a cap the repair may not pass (owner, 29 Nov)
+    assert keys["Largest change"].startswith("0.04 mm")
+    assert "changes over 0.1 mm need your review" in keys["Largest change"]
+    assert "allowed" not in keys["Largest change"]
     assert keys["Volume change"] == "+0.04%" and keys["Size change"] == "no change"
     assert keys["Time"] == "4 min 10 s"
     # the repaired STEP leads; the customer's own file, the reports and the mesh hints follow; no mesh file here

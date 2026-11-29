@@ -293,6 +293,19 @@ export function byType(r) {
   return [...out.values()].sort((a, b) => b.found - a.found);
 }
 
+/** The auto-accept threshold in mm: a change past it waits for a person's review. Read from `review_threshold_mm`
+ *  when the API sends one, else from `allowed_change_mm` (which the API has so far used as that threshold: a
+ *  change past it `needs_review`). Never a limit the repair may not pass. null when neither is sent. */
+export function reviewThresholdMm(r) {
+  const res = r || {};
+  return num(res.review_threshold_mm) ?? num(res.auto_accept_mm) ?? num(res.allowed_change_mm);
+}
+
+/** "changes over 0.1 mm need your review" */
+export function reviewWords(threshold) {
+  return `changes over ${mm(threshold)} need your review`;
+}
+
 /** The key numbers: [{k, v, sub, bad}] - the same shape the mesh result's key numbers use. */
 export function repairKeyNumbers(r) {
   const res = r || {}, probs = res.problems || [], out = [];
@@ -301,9 +314,10 @@ export function repairKeyNumbers(r) {
   const mp = num(res.meshers_passing), mt = num(res.meshers_total);
   if (mp != null && mt) out.push({ k: "Meshers passing", v: `${mp} of ${mt}`, bad: mp < mt,
     sub: "meshing tools that accept the part" });
-  const mx = num(res.max_change_mm), al = num(res.allowed_change_mm);
-  if (mx != null) out.push({ k: "Largest change", v: mm(mx), sub: al != null ? `allowed ${mm(al)}` : "",
-    bad: al != null && mx > al });
+  // THE REVIEW THRESHOLD, NOT A CAP (owner, 29 Nov: the rigid movement limit is gone - any change that makes the
+  // part clean may be delivered, and a change past the auto-accept threshold goes to a person). Not "bad" either.
+  const mx = num(res.max_change_mm), rt = reviewThresholdMm(res);
+  if (mx != null) out.push({ k: "Largest change", v: mm(mx), sub: rt != null ? reviewWords(rt) : "" });
   const vr = num(res.volume_ratio), sr = num(res.size_ratio);
   if (vr != null) out.push({ k: "Volume change", v: pct(vr) });
   if (sr != null) out.push({ k: "Size change", v: pct(sr) });
@@ -318,7 +332,7 @@ const FLAG_WORDS = {
   auto_accepted: "Larger changes were accepted automatically, as this run allowed.",
   volume_changed: "The part's volume changed noticeably. Check it before you use it.",
   size_changed: "The part's overall size changed noticeably. Check it before you use it.",
-  change_over_allowed: "At least one face moved further than the allowed change.",
+  change_over_allowed: "At least one face moved more than we accept without your review.",
   meshers_failing: "Not every meshing tool accepts the repaired part.",
   spend_capped: "The repair stopped early to stay within its time and cost limit.",
 };
@@ -352,7 +366,7 @@ export function traceRows(r) {
   return ((r || {}).problems || []).map((p, i) => {
     const s = statusOf(p), w = didWords(p);
     const own = s === "left_as_is" ? "it was safer to leave it than to change the part"
-      : s === "not_fixed" ? "no safe repair kept the part within the allowed change" : "";
+      : s === "not_fixed" ? "no repair we tried left the part free of problems" : "";
     // the server's reason may already start with the result ("Couldn't fix this one: ..."): said once, not twice
     const said = String(p.reason_text || "").replace(/^\s*(couldn['’]t fix this one|left as is|not fixed)\s*[:—-]\s*/i, "");
     const reason = s === "fixed" ? "" : plainOr(said, own);
@@ -369,11 +383,12 @@ export function traceSentence(row) {
       : `${head} → ${row.did} → ${row.result}`;
 }
 
-/** The deviation heatmap's legend: how far faces moved, against the allowed change. */
+/** The deviation heatmap's legend: how far faces moved, against the review threshold. */
 export function deviationLegend(r) {
-  const res = r || {}, al = num(res.allowed_change_mm), mx = num(res.max_change_mm);
+  // the scale's mark is the REVIEW threshold (a change past it waits for a person), not a limit
+  const res = r || {}, al = reviewThresholdMm(res), mx = num(res.max_change_mm);
   return { title: "How far faces moved", top: al != null ? Math.max(al, mx || 0) : mx || 0, allowed: al,
-    allowedText: al != null ? `${mm(al)} allowed` : "", maxText: mx != null ? `largest ${mm(mx)}` : "" };
+    allowedText: al != null ? `review over ${mm(al)}` : "", maxText: mx != null ? `largest ${mm(mx)}` : "" };
 }
 
 /* ---------- the deliverables ---------- */
