@@ -2265,6 +2265,27 @@ def _as_dict(report, plan: PL.ConjugatePlan) -> dict:
                      # never coolant. [[project-corintis-island-diagnosis]]
                      "piece_cells": [int(x) for x in r.piece_cells],
                      "mesh_ok": bool(r.mesh_ok),
+                     # AND WHAT CHECKMESH SAID ABOUT ITSELF, which `mesh_ok` cannot carry: one bit
+                     # reads the same for "Failed 5 mesh checks." and for a check that died before
+                     # its verdict, and both have shipped (the 279,286,964-cell plate delivered
+                     # 2026-11-28 and job b6762d5c respectively). Named here or they do not exist
+                     # on the other side of the container boundary, like everything else in this
+                     # dict.
+                     #
+                     # CARRIED AS THEY ARE, with no `or` defaults on any of them: None is "nobody
+                     # measured this" and it has to survive the trip, because a 0 failed-check
+                     # count and an empty error list are what a PASSING mesh looks like. The panel
+                     # reading these is baked into the viewer_data artifact at delivery, so it is
+                     # only ever as honest as this dict.
+                     "checkmesh_verdict": r.checkmesh_verdict,
+                     "checkmesh_failed_checks": r.checkmesh_failed_checks,
+                     "checkmesh_errors": (list(r.checkmesh_errors)
+                                          if r.checkmesh_errors is not None else None),
+                     # THE FLAG THAT SAYS WHETHER THE COUNTS BELOW ARE READINGS AT ALL. Without it
+                     # `small_determinant_cells: 0` out of a checkMesh that was stopped is
+                     # indistinguishable from the same 0 out of a clean mesh.
+                     "unmeasured": bool(r.unmeasured),
+                     "max_cell_openness": r.max_cell_openness,
                      "fatal": list(r.fatal), "patches": dict(r.patches),
                      "max_non_ortho": r.max_non_ortho,
                      "max_skewness": r.max_skewness,

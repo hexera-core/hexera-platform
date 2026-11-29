@@ -152,6 +152,37 @@ _FATAL = (("negative cell volume", "negative-volume cells"),
           ("not 1d or 2d", "empty patches on a 3D mesh"))
 
 
+#: CHECKMESH'S OWN LAST WORD, AND THERE ARE THREE OF THEM, not two. The utility ends with exactly
+#: one of "Mesh OK." or "Failed N mesh checks." - its own source prints one or the other off
+#: `noFailedChecks` - and a log with NEITHER in it is the third outcome: the measurement did not
+#: reach its verdict. `"Mesh OK" in out` collapses the second and the third into the same False,
+#: which reads as "this mesh failed its checks" on a mesh nothing has judged.
+#:
+#: THE THIRD STATE IS MEASURED, NOT HYPOTHETICAL - job b6762d5c, 2026-11-13, written up in full at
+#: _MAPPED_ONLY_KEYS above: a mapped-patch lookup killed checkMesh after the summary and before the
+#: verdict on BOTH regions of a 326,631,400-cell plate. Every number the parser wants was in the
+#: log and no verdict was, so the counts at the end of `parse_check_mesh` defaulted to 0 and
+#: `fatal` came back [] - and `gates._gate_manifest_valid`, the one place `fatal` actually GATES,
+#: reads [] as "no fatal defect was named". An unmeasured mesh verdicted clean.
+_VERDICT_OK = "Mesh OK"
+_VERDICT_FAILED = re.compile(r"Failed (\d+) mesh checks")
+
+#: THE FAILED CHECKS IN CHECKMESH'S OWN WORDS. Three asterisks is the utility's marker for a check
+#: it FAILED; ONE asterisk is an advisory and does not increment `noFailedChecks` ("   *Number of
+#: regions: 2" is the one this engine meets on every conjugate mesh), which is why this wants three
+#: and not one. Nothing kept these lines, so a delivery could carry "Failed 5 mesh checks" without
+#: being able to say WHICH five. On the first customer plate they are, fluid / solid: face tets
+#: 2/8, small determinant 71,529/16,464, concave 1,339,130/401, small interpolation weight
+#: 82,041/6, small volume ratio 3/11 - five named checks on each region, and the delivery drew
+#: twelve layer percentages and a hexahedra bar instead.
+_FAILED_CHECK_LINES = re.compile(r"^[ \t]*(\*\*\*.*?)[ \t]*$", re.MULTILINE)
+
+#: WHAT IS FILED AGAINST A MESH WHOSE MEASUREMENT NEVER REACHED A VERDICT. A constant because this
+#: exact string is both what a gate refuses on and what a test asserts, and this codebase has
+#: already shipped a reader looking up "gate" where the writer set "failed_gate": one spelling.
+NO_VERDICT = "checkMesh printed no verdict"
+
+
 #: How long checkMesh may take to MEASURE a mesh, as a multiple of what it took to build it.
 #: It is a measurement, not a build, so a fixed ceiling was fine while meshes were small - and at
 #: 900 s it is the thing that would throw away a finished mesh that took hours to make, after the
@@ -349,7 +380,12 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "",
                 logger.warning("mesh_quality.json unreadable; measuring locally instead")
     reason = scan_case_dicts(ws)
     if reason:
-        return {"mesh_ok": False, "fatal": [f"case dicts rejected: {reason}"],
+        # `checkmesh_verdict` IS CARRIED ON EVERY PATH THAT RETURNS A QUALITY DICT, including the
+        # ones where checkMesh was never started. A reader that finds the key absent cannot tell
+        # "this engine does not publish a verdict" from "the verdict was never printed", and the
+        # second is the state this key exists to make visible.
+        return {"mesh_ok": False, "checkmesh_verdict": "",
+                "fatal": [f"case dicts rejected: {reason}"],
                 "skew_faces": 0, "skew_fraction": 0.0}
     _reg = f" -region {region}" if region else ""
     # -writeSets: WHICH CELLS ARE POOR, not how many. Corintis asked for a "highlight of
@@ -503,7 +539,8 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "",
                  else f"it did not finish within {float(timeout_s):.0f} s")
         logger.warning("checkMesh was stopped - %s (%s): the mesh stands and its quality is "
                        "unmeasured; %s has what it printed", stuck, type(exc).__name__, log.name)
-        return {"mesh_ok": False, "fatal": ["checkMesh did not finish"],
+        return {"mesh_ok": False, "checkmesh_verdict": "",
+                "fatal": ["checkMesh did not finish"],
                 "skew_faces": 0, "skew_fraction": 0.0, "unmeasured": True}
     finally:
         # THE COUPLING IS THE DELIVERABLE, so it goes back whatever happened above - a timeout, a
@@ -580,7 +617,33 @@ def parse_check_mesh(out: str) -> dict:
     could exercise without starting a subprocess, so the regexes went untested and a second reader
     grew up beside this one in the conjugate path. One reader, callable with a string.
     """
-    q: dict = {"mesh_ok": "Mesh OK" in out}
+    q: dict = {"mesh_ok": _VERDICT_OK in out}
+    # THE VERDICT AS THREE STATES, BESIDE `mesh_ok` AND NOT INSTEAD OF IT. Every existing reader of
+    # that bool - `conjugate.read_region` -> `RegionReport.mesh_ok` -> `native._as_dict` and
+    # `finalize._quality`, and `render/mesh_facts._FLAG_METRICS` where it reaches the customer's
+    # panel - is handed the identical value it has always been handed. See _VERDICT_OK for the run
+    # where the two outcomes this separates were already being confused.
+    #
+    # THE LAST MARKER PRINTED IS THE VERDICT. checkMesh prints exactly one, so both can only appear
+    # in a log holding more than one run's output; the later of them then describes the run that
+    # finished last, where searching for one marker first would answer with whichever run happened
+    # to be looked for.
+    _failed = list(_VERDICT_FAILED.finditer(out))
+    _ok_at = out.rfind(_VERDICT_OK)
+    _bad_at = _failed[-1].start() if _failed else -1
+    verdict = "" if max(_ok_at, _bad_at) < 0 else ("failed" if _bad_at > _ok_at else "ok")
+    q["checkmesh_verdict"] = verdict
+    if verdict == "failed":
+        # CHECKMESH'S OWN ARITHMETIC, and deliberately not `len()` of the lines below: the count
+        # and the named lines are two independent readings of the same report, so a disagreement
+        # between them is information about the report rather than an error to paper over.
+        q["checkmesh_failed_count"] = int(_failed[-1].group(1))
+    named = [ln.strip() for ln in _FAILED_CHECK_LINES.findall(out)]
+    if verdict or named:
+        # [] IS A READING HERE - "checkMesh reached its verdict and marked no check failed" - which
+        # is why it is published whenever there was a verdict at all. An ABSENT key is the other
+        # answer: no verdict and no *** line, so nothing in this log named anything.
+        q["checkmesh_failed_checks"] = named
     for k, pat in _CM.items():
         m = pat.search(out)
         if m:
@@ -588,10 +651,28 @@ def parse_check_mesh(out: str) -> dict:
             q[k] = float(v) if any(c in v for c in ".eE") else int(v)
     low = out.lower()
     q["fatal"] = [lbl for mk, lbl in _FATAL if mk in low]
+    if not verdict:
+        # SILENCE IS NOT A CLEAN BILL, and `fatal` is the only quality reading this engine GATES
+        # on: `gates._gate_manifest_valid` refuses the delivery when the manifest's list is
+        # non-empty, and it is filled from exactly this list (`conjugate.read_region` ->
+        # `RegionReport.fatal` -> `finalize`'s per-region roll-up -> `quality.fatal`). With nothing
+        # added here a log that never reached a verdict hands that gate [], which it reads as "no
+        # fatal defect was named" - the b6762d5c outcome at _VERDICT_OK above.
+        q["fatal"].append(NO_VERDICT)
+        # THE SAME KEY `check_mesh`'s stall/timeout path already publishes (see the `except` there),
+        # so the two ways a measurement can fail to happen read identically to anything downstream
+        # rather than one of them looking like a finished check.
+        q["unmeasured"] = True
     # skewness LOCALIZATION: fraction of faces flagged skewed. A production external-aero mesh has
     # a few skewed faces at the wing-body junction (a known limit of octree-hex+prism meshers) and
     # is fully solvable; this fraction - not the single worst value - is the honest quality signal.
-    q.setdefault("skew_faces", 0)
+    #
+    # ONLY WHEN A VERDICT WAS PRINTED. "checkMesh prints a count only when a check fails, so absent
+    # means none" is true of a report that FINISHED and of nothing else: on the b6762d5c logs the
+    # count was absent because the utility died before it got there, and this default then
+    # published "0 highly skew faces" as a measurement of a mesh nobody measured.
+    if verdict:
+        q.setdefault("skew_faces", 0)
     # A PARALLEL RUN'S faces, points AND internal faces ARE SUMS OVER RANKS, NOT TOTALS, and
     # nothing downstream could tell. Each face on a processor boundary was ONE internal face in
     # the whole mesh and becomes a BOUNDARY face on each of the two ranks that share it, so the
@@ -624,17 +705,30 @@ def parse_check_mesh(out: str) -> dict:
     # which on the measured plate is 306,640 of 263,310,321: the fraction reads 0.12% low. A
     # figure that is 0.12% optimistic is a measurement; 0.0 on a mesh with skew faces is a false
     # claim of a clean mesh.
-    q["skew_fraction"] = (q["skew_faces"] / q["faces"]) if q.get("faces") else 0.0
+    #
+    # AND THE FRACTION GOES WITH THE COUNT. Published off an unmeasured report it reads 0.0, which
+    # is not "unknown" - `render/mesh_facts` carries it to the customer's panel as a quality figure
+    # and `application/viewer_payload` puts it in the viewer's summary - so with no count there is
+    # no fraction, and both keys are absent together rather than agreeing on a clean mesh.
+    if "skew_faces" in q:
+        q["skew_fraction"] = (q["skew_faces"] / q["faces"]) if q.get("faces") else 0.0
     _np = _NPROCS.search(out)
     q["nprocs"] = int(_np.group(1)) if _np else 1
     if q["nprocs"] > 1:
         for _rk in ("faces", "points", "internal_faces"):
             if _rk in q:
                 q[f"{_rk}_rank_summed"] = q.pop(_rk)
-    q.setdefault("small_determinant_cells", 0)
-    for _k in ("concave_cells", "low_weight_faces", "low_vol_ratio_faces",
-               "low_quality_tet_faces"):
-        q.setdefault(_k, 0)
+    # THESE ZEROES MEAN "CHECKMESH LOOKED AND FOUND NONE", so they may only be written when it
+    # looked. Each of the five is the count off a `***` line the utility prints only on failure,
+    # and the extended checks that print them are the LAST thing it runs - which is exactly where
+    # b6762d5c died (see _VERDICT_OK). Defaulted unconditionally, a report that stopped before
+    # them published five invented zeroes: 0 concave cells on the plate whose metal has 401 and
+    # whose coolant has 1,339,130, reported as a measurement.
+    if verdict:
+        q.setdefault("small_determinant_cells", 0)
+        for _k in ("concave_cells", "low_weight_faces", "low_vol_ratio_faces",
+                   "low_quality_tet_faces"):
+            q.setdefault(_k, 0)
 
     # THE CELL TYPES AS ONE BLOCK, with the kinds that are absent left out rather than written as
     # zeroes. A reader wants "what is this mesh made of"; seven rows of which five say 0 answers

@@ -231,13 +231,31 @@ def _gate_coolant_pieces(ctx: GateCtx) -> tuple[bool, str]:
     of bulk METAL the inside/outside test had tagged as coolant, not a severed passage, and three
     of them were a single cell. The sizes say which of the two to look at first, so the sizes are
     what it hands over. [[project-corintis-island-diagnosis]]
+
+    AN UNDECLARED EXPECTATION IS NOT A PASS, and until this it was: `want <= 0` returned True, so
+    this gate published its own `proves` line - "The coolant is in as many connected pieces as
+    your part has passages - nothing joined that should not be, nothing cut that should not be" -
+    as a tick on the customer's list of checks their mesh survived, on a run where no count had
+    been compared with anything. `_gate_coolant_volume` above already refuses the same absence of
+    the same part's figures, and that gate and this one are the two readings of one question.
+    `finalize.pieces_unjudged` is the single spelling of the test, shared with the manifest's
+    `coolant_pieces_unjudged` row so the refusal and the report card cannot drift apart.
     """
     from meshpipeline.engines.cfmesh_conjugate.conjugate import piece_sizes_said
+    from meshpipeline.engines.cfmesh_conjugate.finalize import pieces_unjudged
 
     q = _q(ctx)
+    unjudged = pieces_unjudged(q)
+    if unjudged:
+        return False, refuse(
+            "[FIDELITY] nothing in this case says how many passages the part has, so the coolant's "
+            f"{int(q.get('coolant_pieces') or 0)} piece(s) were compared against nothing: the one "
+            "defect this reading exists to catch - the right total volume found in the wrong "
+            f"number of places - was not looked for. Not judged: {unjudged[0]}.",
+            FailureCause.ENGINE_CRASHED)
     want = int(q.get("coolant_pieces_expected") or 0)
     got = int(q.get("coolant_pieces") or 0)
-    if want <= 0 or got == want:
+    if got == want:
         return True, ""
     more = ("Two different things arrive here looking the same and the count cannot separate "
             "them: passages that should join and were cut apart, or cells tagged as coolant that "
@@ -257,8 +275,28 @@ def _gate_named_patches(ctx: GateCtx) -> tuple[bool, str]:
     root with every patch carrying the two regions' faces added together - ymin has 532 at the
     root, which is the coolant's 128 plus the metal's 404 - so a check there sees every patch
     populated even when the coolant never reaches the face the customer named as its inlet.
+
+    AND A REGION NOBODY COULD READ IS NOT "EVERY NAME HAS A SURFACE", which is what this gate used
+    to make of it. `finalize._region_boundary` returned [] for a missing or unparseable boundary
+    file exactly as it did for a clean one, `empty_patches` therefore came back [], and `not blank`
+    passed - so the one thing this gate exists to prove was reported as proved on a region whose
+    patch table had never been opened. Those cases now arrive as their own sentence in the same
+    list (`finalize.BOUNDARY_UNREADABLE`), and they get their own refusal here because the
+    reader's next move is different: a patch with no faces is a geometry or naming question, and
+    an unreadable boundary file is a delivery question.
     """
+    from meshpipeline.engines.cfmesh_conjugate.finalize import unreadable_boundaries
+
     blank = _q(ctx).get("empty_patches") or []
+    # THE ABSENCES FIRST. A case with both - a region that could not be read AND a named patch
+    # with no faces in the region that could - must say the unreadable one, because the other
+    # list is then a verdict on one region out of two.
+    unread = unreadable_boundaries(blank)
+    if unread:
+        return False, refuse(
+            "[FIDELITY] " + "; ".join(unread) + ". Nothing was asked of the boundary names in "
+            "that region, so nothing here proves the inlet, the outlet or any wall the mesh was "
+            "supposed to deliver has a surface behind it.", FailureCause.ENGINE_CRASHED)
     if not blank:
         return True, ""
     return False, refuse(

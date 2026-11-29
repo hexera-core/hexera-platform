@@ -28,26 +28,65 @@ _OF_TYPE_TO_ROLE = {"wall": "wall", "symmetryplane": "symmetry", "empty": "empty
 _MESH_EVIDENCED_ROLES = frozenset({"wall", "symmetry", "empty"})
 
 
-def _region_boundary(ws: Path, region: str) -> list[dict]:
-    """The patches of ONE region, read off that region's own boundary file.
+#: WHAT `empty_patches` CARRIES INSTEAD OF A PATCH NAME WHEN A REGION'S BOUNDARY FILE WAS NOT READ.
+#:
+#: It is a SENTENCE and every other entry in that list is a single `<region>:<patch>` token - an
+#: OpenFOAM patch name is one word and cannot contain a space - so neither kind can be mistaken
+#: for the other, and `unreadable_boundaries` is the one place the two are told apart.
+BOUNDARY_UNREADABLE = "no named boundary in it was judged"
+
+
+def unreadable_boundaries(blank) -> list[str]:
+    """The entries of `empty_patches` that are an ABSENCE of measurement, not a reading.
+
+    The rest of that list is a reading: "this named patch came out of the split with no faces".
+    These are the other thing entirely - "this region's boundary file was never read, so nothing
+    was asked of any name in it" - and the gate has a different sentence for each, because the
+    reader's next move is different (`gates._gate_named_patches`).
+    """
+    return [str(e) for e in (blank or []) if BOUNDARY_UNREADABLE in str(e)]
+
+
+def _region_boundary(ws: Path, region: str) -> tuple[list[dict], str]:
+    """The patches of ONE region off that region's own boundary file, AND whether it was read.
 
     NEVER constant/polyMesh. The root mesh survives splitMeshRegions untouched, carrying the
     pre-split patches with their pre-split face counts, and those counts are the two regions'
     added together: measured on the unit cell, ymin has 532 faces at the root, which is the
     fluid's 128 plus the solid's 404. A check that read the root would see every patch populated
     on a case where the coolant never reached one of them.
+
+    TWO VALUES, BECAUSE A BARE [] HAD TWO MEANINGS AND ONE OF THEM WAS A PASS. This returned []
+    both for "the file was read and every patch in it has faces" and for "there was no file to
+    read", and `empty_patches` collapsed the pair into the same empty list - which the declared
+    `empty_patches` criterion (op="empty", GATING) and `gates._gate_named_patches` both define as
+    "every named boundary has a surface behind it". So a region whose boundary file was missing,
+    unparseable, or held no patches at all CLEARED the boundary gate on the strength of nothing
+    having been measured, and `quality.mesh_ok` - whose conjunction includes `not blank` - came
+    out true on the same nothing. The second value is the finding, naming the region and what was
+    wrong with it; "" means the file was read and the first value is the answer.
+
+    A FILE THAT PARSES TO NO PATCHES IS THE SAME ABSENCE. A split region always carries at least
+    its own side of the coupling - `fluid_to_solid` is 93,600 faces on the unit cell and 7,224,348
+    on the first customer plate - so a patch table with nothing in it is a file that was opened
+    and told us nothing, not a mesh with no boundary.
     """
     from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
 
     polymesh = ws / "constant" / region / "polyMesh"
     if not (polymesh / "boundary").is_file():
-        return []
+        return [], (f"{region}: {BOUNDARY_UNREADABLE} - there is no "
+                    f"constant/{region}/polyMesh/boundary file to read its patches from")
     try:
-        return read_boundary_patches(polymesh)
-    except (OSError, ValueError):
+        rows = read_boundary_patches(polymesh)
+    except (OSError, ValueError) as exc:
         logger.warning("conjugate finalize: %s has no readable boundary file", region,
                        exc_info=True)
-        return []
+        return [], f"{region}: {BOUNDARY_UNREADABLE} - its boundary file could not be read ({exc})"
+    if not rows:
+        return [], (f"{region}: {BOUNDARY_UNREADABLE} - its boundary file names no patches at "
+                    "all, not even its own side of the coupling")
+    return rows, ""
 
 
 def delivered_boundary_types(ws: Path, intake_patches: list) -> dict[str, str]:
@@ -60,7 +99,15 @@ def delivered_boundary_types(ws: Path, intake_patches: list) -> dict[str, str]:
                 for p in (intake_patches or []) if isinstance(p, dict) and p.get("name")}
     out: dict[str, str] = {}
     for region in (FLUID_REGION, SOLID_REGION):
-        for patch in _region_boundary(ws, region):
+        rows, unreadable = _region_boundary(ws, region)
+        if unreadable:
+            # NO INVENTED ROLE FOR A REGION NOBODY COULD READ, and nothing is said here because
+            # something is already said elsewhere: the same reading reaches the user through
+            # `empty_patches` -> `gates._gate_named_patches`, which refuses the run. A guessed
+            # type would enter `patch_types`, which IS the delivered boundary contract
+            # (`gates._gate_patch_contract`), as though the mesh had witnessed it.
+            continue
+        for patch in rows:
             name = str(patch.get("name") or "")
             if not name or INTERFACE_MARK in name:
                 continue
@@ -84,10 +131,22 @@ def empty_patches(ws: Path) -> list[str]:
     touch every side of the block they were cut from in the cases this engine takes. Where one
     genuinely does not, the gate's own words say which region and which patch, so the reader can
     see whether the name was the problem or the geometry was.
+
+    AND A REGION THAT COULD NOT BE READ AT ALL IS ON THIS LIST TOO, as a sentence rather than as a
+    `<region>:<patch>` token (`BOUNDARY_UNREADABLE`, `unreadable_boundaries`). That case used to
+    come back as `[]`, which is this list's spelling of "every named boundary has a surface behind
+    it" for BOTH its readers - the gating `empty_patches` criterion and `gates._gate_named_patches`
+    - so a missing or unparseable boundary file passed the boundary gate on the strength of nothing
+    having been measured. An entry here is what makes it fail instead; `_region_boundary` carries
+    the reason why.
     """
     out = []
     for region in (FLUID_REGION, SOLID_REGION):
-        for patch in _region_boundary(ws, region):
+        rows, unreadable = _region_boundary(ws, region)
+        if unreadable:
+            out.append(unreadable)
+            continue
+        for patch in rows:
             name = str(patch.get("name") or "")
             if name and INTERFACE_MARK not in name and int(patch.get("n_faces") or 0) <= 0:
                 out.append(f"{region}:{name}")
@@ -351,6 +410,12 @@ def quality_of(ws: Path, report: dict) -> dict:
     q["coolant_outlet_faces"] = _faces_of("outlet")
     q["coolant_flowable"] = q["coolant_inlet_faces"] > 0 and q["coolant_outlet_faces"] > 0
     q["coolant_pieces_short"] = _pieces_short(q)
+    # AND WHETHER THAT VERDICT IS A VERDICT ON ANYTHING. `coolant_pieces_short` is empty for two
+    # opposite reasons - the counts agree, or nobody declared a count to compare against - and the
+    # declared criterion over it is op="empty", which reads empty as a pass. Same shape and same
+    # vocabulary as `layer_floors_unjudged` beside it (`layers.floors_unjudged`): the verdict row
+    # stays a verdict on what was measured, and the ABSENCE gets a row of its own.
+    q["coolant_pieces_unjudged"] = pieces_unjudged(q)
     q["resolution_short"] = _resolution_short(plan)
     # WHERE THE POOR CELLS ARE. The count is already here per region; these are the surfaces
     # checkMesh wrote them out as, which is the half a customer can open beside their mesh.
@@ -395,12 +460,50 @@ def quality_of(ws: Path, report: dict) -> dict:
     return q
 
 
+#: THE NAME OF THE READING NOBODY TOOK, in the user's words rather than as a key. The same shape
+#: `layers.LAYER_FLOORS` names its four floors by, for the same reason: a reader has to be told
+#: WHICH judgement was not made, and "coolant_pieces_expected" is a variable name.
+PIECES_UNJUDGED = ("how many connected pieces the coolant came out in, against how many passages "
+                   "the part's own geometry has")
+
+
+def pieces_unjudged(q: dict) -> list[str]:
+    """`[]` when the part declared how many passages it has, the reading's NAME when it did not.
+
+    THE ONE SPELLING OF "NOBODY COUNTED THE PASSAGES", shared by the manifest that publishes it
+    and by `gates._gate_coolant_pieces` that refuses on it, because stating it twice is how it
+    came to be wrong twice: `_pieces_short` returned [] on an undeclared count and the gate
+    returned True on it, so the same absence read as a pass in both the report card's
+    `coolant_pieces_short` row (op="empty", GATING) and the gate's own tick - the one that tells
+    the customer "The coolant is in as many connected pieces as your part has passages".
+    NOTHING COUNTED THEM is not that sentence.
+
+    THE SIBLING GATE ALREADY DREW THIS LINE and this one did not, which is what made it a defect
+    rather than a policy: `gates._gate_coolant_volume` refuses `coolant_expected_m3 <= 0` outright
+    - "the case carries no coolant volume from the CAD to compare the mesh against, so nothing
+    proves the mesh enclosed the coolant rather than the metal" - and the piece count is the
+    second, independent reading of that same question.
+
+    > 0 AND NOT `is not None`. A plan that declares nought passages has declared nothing to
+    compare against: `plan.plan_for` takes the count from `cad.fluid_volume`, which returns no
+    record at all for a part with no passages in it (`if not x.passages: return None`), so the
+    only way to a zero here is a plan or a manifest that was hand-built or predates the field.
+    """
+    return [] if int(q.get("coolant_pieces_expected") or 0) > 0 else [PIECES_UNJUDGED]
+
+
 def _pieces_short(q: dict) -> list[str]:
     """The piece-count disagreement in words, or [] when the counts agree.
 
     A LIST AND NOT A BOOLEAN, because the declared criterion is `op="empty"` and the gate must be
     able to tell "they agree" from "nobody counted": an absent key reads as unmeasured and
     refuses, where False would read as a pass.
+
+    AND [] STILL MEANS "NOTHING FELL SHORT" ON AN UNDECLARED COUNT, which is why it is not the
+    whole answer. That case is published beside this one as `coolant_pieces_unjudged`
+    (`pieces_unjudged`), exactly as `layer_floors_unjudged` sits beside `layer_short`: a row that
+    mixed a shortfall with an absence would give one key two meanings, and that is the shape of
+    the defect both of them exist to undo.
     """
     want, got = int(q["coolant_pieces_expected"]), int(q["coolant_pieces"])
     if want <= 0 or got == want:
@@ -965,6 +1068,10 @@ def _said(q: dict) -> str:
         bits.append(f"fatal={q['fatal'][:6]}")
     if q["empty_patches"]:
         bits.append(f"empty={q['empty_patches'][:6]}")
+    # AND THE PIECE COUNT NOBODY HAD ANYTHING TO JUDGE, said in the same line as the shortfalls so
+    # a reader of the build log is not left reading an absent complaint as a clean reading.
+    for _line in q.get("coolant_pieces_unjudged") or ():
+        bits.append(f"NOT JUDGED: {_line}")
     if q.get("port_patches_dropped"):
         bits.append(f"planned but not in the mesh={q['port_patches_dropped'][:6]}")
     if q["native_problems"]:
@@ -974,4 +1081,6 @@ def _said(q: dict) -> str:
     return "[CFMESH_CONJUGATE] " + " ".join(bits)
 
 
-__all__ = ["a_mesh_came_out", "delivered_boundary_types", "empty_patches", "finalize", "quality_of"]
+__all__ = ["BOUNDARY_UNREADABLE", "PIECES_UNJUDGED", "a_mesh_came_out",
+           "delivered_boundary_types", "empty_patches", "finalize", "pieces_unjudged",
+           "quality_of", "unreadable_boundaries"]

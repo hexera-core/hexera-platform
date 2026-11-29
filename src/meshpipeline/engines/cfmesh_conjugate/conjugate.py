@@ -1364,6 +1364,58 @@ class RegionReport:
     #: declaring one would make the criteria list less true rather than more complete.
     determinant_min: float | None = None
     determinant_avg: float | None = None
+    #: WHAT CHECKMESH CONCLUDED, IN THREE STATES, because two of them used to arrive here as the
+    #: same thing. `mesh_ok` is one bit and it cannot tell "Failed 5 mesh checks." from a run that
+    #: printed no verdict at all, and BOTH have happened on real deliveries of this product:
+    #:
+    #:   the 279,286,964-cell plate delivered 2026-11-28: checkMesh printed "Failed 5 mesh checks."
+    #:     on BOTH regions and the delivery said nothing about it - the panel's bars read as a pass.
+    #:   job b6762d5c (2026-11-13, 326,631,400 cells): checkMesh died on the mapped-patch lookup
+    #:     AFTER its summary and BEFORE its verdict, so NEITHER line was printed - see
+    #:     `foam_exec._MAPPED_ONLY_KEYS`, which records the fatal and the retype that fixed it.
+    #:
+    #: The first is a judgement on the mesh. The second is a mesh nothing has judged. One bit
+    #: published them identically, which is why the only sentence this report could produce about
+    #: either was "checkMesh did not report Mesh OK".
+    #:
+    #: `CHECKMESH_OK`, `CHECKMESH_FAILED`, or None for "it printed neither". None is not a pass and
+    #: it is not a failure: it is the absence of a reading, and it has to stay distinguishable from
+    #: both.
+    checkmesh_verdict: str | None = None
+    #: N out of "Failed N mesh checks." - 5 on both regions of the 2026-11-28 delivery.
+    #:
+    #: NONE AND NOT ZERO when no verdict line was printed, and the difference is the whole point:
+    #: 0 reads as "checkMesh looked and nothing failed", which is a claim about the mesh, and this
+    #: field exists because that claim was being made about meshes nobody had measured.
+    checkmesh_failed_checks: int | None = None
+    #: The lines checkMesh marks with "***", verbatim and in its own order - the WHICH behind the
+    #: count above. Job f55ef23e's metal region printed five, and they are the five preserved in
+    #: `tests/.../test_the_conditioning_readings_reach_the_reader.py`: the face-tet error, the
+    #: small determinant, the concave cells, the small interpolation weight and the small volume
+    #: ratio. Those are the names a customer asking "what failed?" has to be given.
+    #:
+    #: EMPTY AND NONE MEAN DIFFERENT THINGS, deliberately. `()` is a measurement that marked
+    #: nothing; None is no measurement. A reader that collapses them prints a clean report for a
+    #: mesh that was never checked, which is the defect this whole block is here to close.
+    checkmesh_errors: tuple[str, ...] | None = None
+    #: TRUE WHEN THE MEASUREMENT WAS STOPPED, which is not the same as a bad mesh.
+    #: `foam_exec.check_mesh` sets it on a timeout or a stall, keeps the mesh, and returns
+    #: `mesh_ok: False` with NONE of the counts in it - and nothing downstream read the flag, so
+    #: every absent count arrived here as a literal 0 through `or 0` and was published as a
+    #: measurement.
+    #:
+    #: THE COUNTS ABOVE STILL DEFAULT TO 0 AND THAT IS CORRECT, because checkMesh prints a count
+    #: only when it finds some: after a run that finished, silence really is none. This flag is
+    #: what says whether there was a run behind the silence. The two readings are only honest
+    #: together, so anything that publishes the counts has to publish this beside them.
+    unmeasured: bool = False
+    #: Max cell openness: how far from closed checkMesh found the worst cell's face loop.
+    #: `foam_exec._CM` has parsed it since the extended readings went in and nothing carried it,
+    #: so it was measured on every run and dropped one function later - the same way the eight
+    #: conditioning readings were (see `face_weight_min` above). A cell whose faces do not close
+    #: is a cell no finite-volume discretisation is valid over, so this is one of the few readings
+    #: here that is about soundness rather than about quality.
+    max_cell_openness: float | None = None
     #: WHERE THE POOR CELLS ARE, not how many: [{name, path, bytes}] per set checkMesh
     #: collected them into (foam_exec.POOR_SETS), kept under poor_cells/<region>/. The
     #: count has been carried since the readings were widened, and a count says a
@@ -1500,6 +1552,148 @@ class ConjugateReport:
         return not self.problems
 
 
+#: THE TWO WORDS A VERDICT CAN BE, beside the third state of having none. Constants rather than
+#: literals because `checkmesh_said` below and every reader on the other side of `native._as_dict`
+#: have to agree on the spelling, and a string compared in four files is a string that drifts in
+#: one of them.
+CHECKMESH_OK = "ok"
+CHECKMESH_FAILED = "failed"
+
+#: The spellings a verdict may arrive from `foam_exec` under, folded onto those two words. The
+#: parser owns the text and this module owns the three-state shape, so a reasonable synonym is
+#: translated rather than refused - and anything unrecognised is carried through VERBATIM, never
+#: quietly turned into either word. An unknown verdict is a thing to look at; it is not a pass.
+_VERDICT_WORDS = {
+    "ok": CHECKMESH_OK, "mesh ok": CHECKMESH_OK, "mesh_ok": CHECKMESH_OK,
+    "pass": CHECKMESH_OK, "passed": CHECKMESH_OK,
+    "fail": CHECKMESH_FAILED, "failed": CHECKMESH_FAILED, "failure": CHECKMESH_FAILED,
+}
+#: And the spellings that mean "checkMesh printed no verdict", which must become None and not a
+#: verdict named after the absence.
+_VERDICT_ABSENT = ("", "none", "null", "absent", "missing", "unknown", "no verdict", "unmeasured")
+
+
+#: WHICH KEY THE FAILED-CHECK COUNT AND THE *** LINES ARRIVE UNDER, and there are two candidates
+#: for each because the writer of those keys and this reader of them were specified separately and
+#: the two specifications do not agree. GREPPED, not assumed - `foam_exec.parse_check_mesh` as it
+#: stands publishes:
+#:
+#:     q["checkmesh_failed_count"]  = int(...)   # N out of "Failed N mesh checks."
+#:     q["checkmesh_failed_checks"] = named      # the LIST of "***" lines
+#:
+#: while the name this reader was given for the list was `checkmesh_errors` and
+#: `checkmesh_failed_checks` was the name it was given for the COUNT. So that one key means
+#: opposite things on the two sides of this call, and a reader that trusts the name alone drops
+#: one of the two readings in silence - which is the bug this codebase has already shipped once,
+#: a reader looking up "gate" against a writer that set "failed_gate", so the guard never fired.
+#:
+#: TYPE DECIDES, NOT THE NAME. An int under either key can only be the count and a list under
+#: either key can only be the lines, so neither reading can be mistaken for the other and this
+#: stays correct whichever of the two spellings settles - or if both do.
+_FAILED_COUNT_KEYS = ("checkmesh_failed_count", "checkmesh_failed_checks")
+_FAILED_LINE_KEYS = ("checkmesh_errors", "checkmesh_failed_checks")
+
+
+def checkmesh_failed_checks(quality: dict) -> int | None:
+    """N out of "Failed N mesh checks.", or None when nothing in the log printed one.
+
+    NOT `len()` OF THE *** LINES. The count and the lines are two independent readings of the same
+    report - `foam_exec` says so where it parses them - so a disagreement between them says
+    something about the report, and deriving one from the other would hide exactly that.
+    """
+    for key in _FAILED_COUNT_KEYS:
+        v = quality.get(key)
+        if isinstance(v, int) and not isinstance(v, bool):
+            return int(v)
+    return None
+
+
+def checkmesh_errors(quality: dict) -> tuple[str, ...] | None:
+    """The "***" lines checkMesh printed, verbatim, or None when no measurement printed any.
+
+    `()` AND None ARE DIFFERENT ANSWERS and both are published by the writer on purpose: an empty
+    list is "checkMesh reached its verdict and marked no check failed", and an absent key is "no
+    verdict and no *** line, so nothing named anything". Collapsing them is how a mesh nobody
+    measured comes to be drawn as a clean one.
+    """
+    for key in _FAILED_LINE_KEYS:
+        v = quality.get(key)
+        if isinstance(v, (list, tuple)):
+            return tuple(str(x) for x in v)
+    return None
+
+
+def checkmesh_verdict(quality: dict) -> str | None:
+    """CHECKMESH_OK, CHECKMESH_FAILED, or None when checkMesh printed neither line.
+
+    READ FROM THE WRITER'S KEY FIRST, derived only when that key is absent. `foam_exec` owns the
+    text of a checkMesh log and has done since long before this engine existed; what this function
+    owns is the three-state shape, so that a report can say which of "it passed", "it failed N
+    checks" and "nothing judged this mesh" happened.
+
+    THE DERIVATION IS DELIBERATELY ONE-SIDED, and this is the part that is easy to get wrong.
+    "Mesh OK" in the output is a printed verdict and `mesh_ok` carries exactly that string, so True
+    there IS a verdict. False is NOT a verdict: it is the absence of one string, which a failing
+    run and a run that died before judging produce equally - job b6762d5c printed neither line and
+    read False, on a mesh whose interface was conformal at 21,618,626 faces on both sides. So a
+    False `mesh_ok` on its own yields None, and the only other thing that can make it FAILED is a
+    failed-check count, which checkMesh prints only on the verdict line itself.
+
+    A BOOL UNDER THE KEY is read as the three-state True / False / None it would have to be to
+    carry a verdict at all; the string form is the contract and this is the fallback.
+    """
+    raw = quality.get("checkmesh_verdict")
+    if isinstance(raw, str):
+        word = raw.strip().lower()
+        return None if word in _VERDICT_ABSENT else _VERDICT_WORDS.get(word, raw.strip())
+    if raw is True:
+        return CHECKMESH_OK
+    if raw is False:
+        return CHECKMESH_FAILED
+    # A STOPPED MEASUREMENT NEVER REACHED THE VERDICT LINE. checkMesh prints it last, so a timeout
+    # or a stall means there is nothing to read - and `check_mesh`'s own early return carries
+    # `mesh_ok: False` with no counts, which the two derivations below would otherwise be asked to
+    # interpret.
+    if quality.get("unmeasured"):
+        return None
+    if quality.get("mesh_ok") is True:
+        return CHECKMESH_OK
+    failed = checkmesh_failed_checks(quality)
+    if failed is not None and failed > 0:
+        return CHECKMESH_FAILED
+    return None
+
+
+def checkmesh_said(r: RegionReport) -> str:
+    """One sentence for `problems`: WHICH of the three things happened to this region's check.
+
+    This report has said "checkMesh did not report Mesh OK" since the engine was written - about a
+    region whose check failed five NAMED checks, and about a region whose check died before it
+    could judge anything. A reader has to do opposite things with those two and the sentence gave
+    them no way to tell. The 279,286,964-cell plate delivered 2026-11-28 is the first case: five
+    failed checks on each region, and the only thing anyone was told was that sentence.
+    """
+    if r.unmeasured:
+        return ("checkMesh was stopped before it finished, so this region is UNMEASURED - the "
+                "counts beside it are absent readings and not zeros, and nothing here has judged "
+                "this mesh")
+    if r.checkmesh_verdict == CHECKMESH_FAILED:
+        n = r.checkmesh_failed_checks
+        counted = isinstance(n, int) and not isinstance(n, bool)
+        count = f"{n} of its own mesh checks" if counted else "its own mesh checks"
+        # THE *** LINES ARE THE EVIDENCE, so they travel with the count. Stripped of the asterisks
+        # only - the wording is checkMesh's and a paraphrase here would be a second description of
+        # a defect this engine does not measure itself.
+        which = "; ".join(x.strip().lstrip("*").strip() for x in (r.checkmesh_errors or ()) if x.strip())
+        return f"checkMesh failed {count}" + (f": {which}" if which else "")
+    if r.checkmesh_verdict is None:
+        return ("checkMesh printed no verdict at all - neither Mesh OK nor a failed-check count - "
+                "so this mesh is undescribed rather than bad. The cause this engine has already "
+                "met is a check that dies after its summary and before its verdict; see "
+                "foam_exec._MAPPED_ONLY_KEYS")
+    return f"checkMesh reported {r.checkmesh_verdict!r} and not Mesh OK"
+
+
 def read_region(quality: dict, name: str) -> RegionReport:
     """Turn one region's `foam_exec.check_mesh` result into a report.
 
@@ -1551,6 +1745,20 @@ def read_region(quality: dict, name: str) -> RegionReport:
         face_vol_ratio_avg=quality.get("face_vol_ratio_avg"),
         determinant_min=quality.get("determinant_min"),
         determinant_avg=quality.get("determinant_avg"),
+        # WHAT CHECKMESH SAID ABOUT ITSELF, AND NOT ONE BIT OF IT THROUGH `or 0`. Five extended
+        # counts above are coerced with `or 0` because an absent count after a finished run really
+        # is none; every reading below is absent when nobody measured it, and a 0 or a "" here
+        # would be this engine asserting a measurement it does not have. The flag is what tells
+        # the two apart and nothing downstream could read it until now.
+        checkmesh_verdict=checkmesh_verdict(quality),
+        # BY TYPE AND NOT BY NAME, because `checkmesh_failed_checks` is the writer's key for the
+        # *** LINES and this report's field name for the COUNT. See _FAILED_COUNT_KEYS.
+        checkmesh_failed_checks=checkmesh_failed_checks(quality),
+        # None for "no measurement", () for "a measurement that marked nothing" - the two are not
+        # the same thing and a reader that collapses them reports a clean mesh for an unchecked one.
+        checkmesh_errors=checkmesh_errors(quality),
+        unmeasured=bool(quality.get("unmeasured")),
+        max_cell_openness=quality.get("max_cell_openness"),
         poor_sets=tuple(dict(x) for x in (quality.get("poor_sets") or ())),
     )
 
@@ -1621,7 +1829,13 @@ def verify(report: ConjugateReport, *, expect_fluid_volume_m3: float | None = No
             "the same surface, so the heat coupling is unsound whatever checkMesh says.")
     for r in (report.fluid, report.solid):
         if not r.mesh_ok:
-            p.append(f"{r.name}: checkMesh did not report Mesh OK")
+            # WHICH OF THE THREE, and not one sentence for all of them. This line used to read
+            # "checkMesh did not report Mesh OK" whether checkMesh had failed five named checks or
+            # had died before judging anything, and both of those have shipped: the 279,286,964-cell
+            # plate delivered 2026-11-28 failed 5 checks on each region, and job b6762d5c printed no
+            # verdict at all. One line per region either way, so no gate's arithmetic moves - what
+            # changes is that the line now says what happened. See `checkmesh_said`.
+            p.append(f"{r.name}: {checkmesh_said(r)}")
         if r.cells <= 0:
             p.append(f"{r.name}: no cells")
         for defect in r.fatal:
@@ -2445,4 +2659,6 @@ __all__ = ["ConjugateError", "ConjugateReport", "RegionReport", "PortPlan",
            "children_peak_rss_bytes",
            "render_meshdict", "render_toposetdict", "interface_cell_m", "PIECES_LISTED", "piece_sizes_said",
            "FLUID_CELLS", "SEED_KEEP_MARKER", "fluid_seeds", "seed_drop",
+           "CHECKMESH_OK", "CHECKMESH_FAILED", "checkmesh_verdict", "checkmesh_said",
+           "checkmesh_failed_checks", "checkmesh_errors",
            "read_region", "boundary_patches", "interface_faces", "verify", "build"]

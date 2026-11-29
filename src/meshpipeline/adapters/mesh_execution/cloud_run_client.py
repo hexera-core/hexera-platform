@@ -173,7 +173,58 @@ _UPLOAD_TIMEOUT_S = 300
 #: measured to matter, which is the deliverable bundle.
 _PARALLEL_DOWNLOAD_FLOOR_BYTES = 2 * 1024 * 1024 * 1024
 _PARALLEL_DOWNLOAD_PART_BYTES = 160 * 1024 * 1024
+
+#: ...AND THE RANGES MUST BE FETCHED BY THREADS, WHICH IS WHY THE CALL SAYS SO EXPLICITLY.
+#: `download_chunks_concurrently` defaults to `worker_type=PROCESS` - read off the installed SDK,
+#: google-cloud-storage 2.18.2: `worker_type='process'` in its signature - and this collection runs
+#: inside a Celery prefork child, which billiard starts with daemon=True. A daemonic process may
+#: not have children: `ProcessPoolExecutor.submit` reaches `multiprocessing.BaseProcess.start`,
+#: whose first statement is `assert not _current_process._config.get('daemon'), 'daemonic processes
+#: are not allowed to have children'`. So the parallel path raised there on EVERY real collection
+#: and the fallback below quietly carried the whole 22 GB in one stream - seen live as "the parallel
+#: download of jobs/.../bundle.tar.gz did not take (AssertionError: daemonic processes are not
+#: allowed to have children); fetching it in one stream instead". The optimisation had never once
+#: run in production. Reproduced in process by setting that one flag:
+#: tests/unit/application/test_a_daemonic_worker_still_fetches_in_parallel.
+#:
+#: THREADS ARE THE RIGHT TOOL HERE, not merely the permitted one. The SDK prefers processes because
+#: the per-chunk crc32c is CPU work that contends on the GIL. Measured on a dev box, not on the
+#: worker, so take the ratio and not the absolute: `google_crc32c` resolves to implementation "c"
+#: and checksums at about 9.6 GB/s on one core (8 x 64 MiB in 0.053 s), and the same work on 8
+#: threads measured 0.88x - so the checksum does NOT overlap, and at 23.1 GB it is about 2.4 s of
+#: GIL-held CPU against a hop measured at 422.61 s on the worker itself.
+#: That is 0.6%, so the checksum stays on: it is what proves 22 GB arrived whole. What the threads
+#: DO overlap is the socket and TLS reads, which release the GIL, and that is where the 422 s went.
+#:
+#: EIGHT WORKERS, AND EIGHT IS A CEILING THE CLIENT SETS. Thread workers pickle nothing
+#: (`transfer_manager._get_pool_class_and_requirements(THREAD)` returns needs_pickling False), so
+#: all eight ranges share the storage client's single `AuthorizedSession`, whose own adapters are
+#: left at requests' defaults - measured pool_maxsize 10. Eight in flight fits inside that with
+#: room for a token refresh and the size reload; more would have urllib3 discarding connections to
+#: the same host, which is not a measured gain.
 _PARALLEL_DOWNLOAD_WORKERS = 8
+
+
+def _report_transfer(label: str, size: int, seconds: float, how: str) -> None:
+    """What a big fetch cost, and by which path - so the NEXT handover reports its own rate.
+
+    The 422.61 s / 54.7 MB/s baseline above had to be reconstructed from workspace mtimes after
+    the run, which is exactly why it took a whole delivery to notice that the parallel path had
+    never once executed. A fetch over the floor now says which path it took and how fast it was.
+
+    IT CAN NEVER THROW: this is the success path of a 22 GB transfer, and a zero-length interval
+    must not turn a collected mesh into an exception. A rate that cannot be computed is SAID to be
+    uncomputed rather than logged as 0.0 MB/s, which would read as a measurement.
+    """
+    if seconds > 0:
+        # SIGNIFICANT DIGITS, NOT DECIMAL PLACES, on the interval: a fixed %.2f renders a short
+        # hop as "0.00 s" beside a rate of millions, and the rate is only meaningful alongside
+        # the interval it was divided by. %.6g shows 422.61 as 422.61 and 0.0026 as 0.0026.
+        logger.info("collected %s (%.2f GiB) in %s: %.6g s, %.1f MB/s",
+                    label, size / 2 ** 30, how, seconds, size / seconds / 1e6)
+    else:
+        logger.info("collected %s (%.2f GiB) in %s: too fast to time",
+                    label, size / 2 ** 30, how)
 
 
 def _fetch(blob, dest: str) -> None:
@@ -201,21 +252,32 @@ def _fetch(blob, dest: str) -> None:
     except Exception as exc:                     # noqa: BLE001 - size is an optimisation only
         logger.debug("could not size %s before downloading (%s)", label, type(exc).__name__)
     if size >= _PARALLEL_DOWNLOAD_FLOOR_BYTES:
+        begun = time.monotonic()
         try:
             from google.cloud.storage import transfer_manager
 
             transfer_manager.download_chunks_concurrently(
                 blob, dest,
                 chunk_size=_PARALLEL_DOWNLOAD_PART_BYTES,
-                max_workers=_PARALLEL_DOWNLOAD_WORKERS)
-            logger.info("collected %s (%.1f GiB) in parallel ranges of %d MiB",
-                        label, size / 2 ** 30, _PARALLEL_DOWNLOAD_PART_BYTES // 2 ** 20)
+                max_workers=_PARALLEL_DOWNLOAD_WORKERS,
+                # NEVER the SDK's default of PROCESS: see _PARALLEL_DOWNLOAD_WORKERS above - this
+                # runs in a daemonic Celery child, where a process pool cannot start at all, and
+                # the whole parallel path died on that assertion on every real collection.
+                worker_type=transfer_manager.THREAD)
+            _report_transfer(label, size, time.monotonic() - begun,
+                             f"parallel ranges of {_PARALLEL_DOWNLOAD_PART_BYTES // 2 ** 20} MiB "
+                             f"on {_PARALLEL_DOWNLOAD_WORKERS} threads")
             return
         except Exception as exc:                 # noqa: BLE001
             logger.warning("the parallel download of %s did not take (%s: %s); "
                            "fetching it in one stream instead",
                            label, type(exc).__name__, exc)
+    begun = time.monotonic()
     blob.download_to_filename(dest)
+    if size >= _PARALLEL_DOWNLOAD_FLOOR_BYTES:
+        # Only the big one is reported, and only here: the workspace archive beside it is tens of
+        # MB and a line per small fetch would bury the number this exists to surface.
+        _report_transfer(label, size, time.monotonic() - begun, "one stream")
 
 
 class _Abandoned(Exception):

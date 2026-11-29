@@ -181,8 +181,16 @@ def test_a_big_bundle_comes_down_in_parallel(monkeypatch):
     calls = []
 
     class _TM:
+        #: the SDK's own worker-type names, which `_fetch` reads off this module to ask for threads
+        PROCESS, THREAD = "process", "thread"
+
+        #: `**_kw` BECAUSE A DOUBLE NARROWER THAN THE REAL CALLABLE IS ITSELF A DEFECT. This stub
+        #: took four arguments while the SDK takes nine, so `_fetch` naming `worker_type` - which
+        #: it must, see `cloud_run_client._PARALLEL_DOWNLOAD_WORKERS` - turned into a TypeError
+        #: here and read as a fallback. The worker type is asserted next door, in
+        #: test_a_daemonic_worker_still_fetches_in_parallel; this file is about the floor.
         @staticmethod
-        def download_chunks_concurrently(blob, dest, chunk_size=None, max_workers=None):
+        def download_chunks_concurrently(blob, dest, chunk_size=None, max_workers=None, **_kw):
             calls.append({"dest": dest, "chunk_size": chunk_size, "workers": max_workers})
 
     monkeypatch.setitem(__import__("sys").modules, "google.cloud.storage.transfer_manager", _TM)
@@ -202,6 +210,11 @@ def test_a_small_object_comes_down_in_one_stream():
 
 def test_a_parallel_download_that_fails_still_fetches_the_bundle(monkeypatch):
     class _TM:
+        # Named here too, so this still tests a DOWNLOAD that refused. Without them the fetch
+        # fails earlier, on reading the worker type off this stub, and passes for a reason that
+        # has nothing to do with the ranges.
+        PROCESS, THREAD = "process", "thread"
+
         @staticmethod
         def download_chunks_concurrently(*_a, **_k):
             raise RuntimeError("ranges refused")
