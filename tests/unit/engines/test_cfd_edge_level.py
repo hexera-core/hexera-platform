@@ -83,3 +83,25 @@ def test_the_internal_case_and_a_typed_size_keep_their_edges():
     typed.wall_m = WC                                              # the user typed the size at the walls
     out = CR.snappy_dict(typed, EDGES + SHM, wall_cell_m=WC, relative_ok=True, relative_now=False)
     assert CR.feature_level_of(out) == 6 and typed.edge_level is None
+
+
+def test_a_small_wall_keeps_its_edge_cells():
+    # under EDGE_MIN_WALL_FACES faces at its own cell, every stop of the stack steps it down over most of the wall
+    small = _ask("10 m/s", 0.06)
+    out = CR.snappy_dict(small, EDGES + SHM, wall_cell_m=WC, relative_ok=True, relative_now=False,
+                         bridge={"faces": CR.EDGE_MIN_WALL_FACES - 1, "room": 1e9})
+    assert CR.feature_level_of(out) == 6 and small.edge_level is None
+    big = _ask("10 m/s", 0.06)
+    out = CR.snappy_dict(big, EDGES + SHM, wall_cell_m=WC, relative_ok=True, relative_now=False,
+                         bridge={"faces": CR.EDGE_MIN_WALL_FACES, "room": 1e9})
+    assert CR.feature_level_of(out) == 4 and big.edge_level is not None
+
+
+def test_the_refusal_blames_finer_faces_only_where_there_are_some(tmp_path):
+    (tmp_path / "system").mkdir()
+    shm = tmp_path / "system" / "snappyHexMeshDict"
+    shm.write_text(_dict(5, 7))
+    assert CR.edges_finer_than_wall(tmp_path)
+    shm.write_text(_dict(5, 5))
+    assert not CR.edges_finer_than_wall(tmp_path)
+    assert CR.edges_finer_than_wall(tmp_path / "missing")          # unreadable: the old words stand
