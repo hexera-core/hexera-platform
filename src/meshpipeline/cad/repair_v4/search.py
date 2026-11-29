@@ -135,6 +135,7 @@ from meshpipeline.cad.repair_v4.verdict.assemble import (
     adaptive_cheap_members,
     cheap_verdict,
     clean_of,
+    delivery_rank,
     score,
     verdict,
     with_brep_orientation,
@@ -1130,7 +1131,7 @@ class DetGenerator:
 
     def _coverage(self, site: Site, sized: Callable[[], float | None]) -> list[tuple[str, list[StableId], dict, str]]:
         """Rows for `DET_COVERED_OPS`, appended after the kind's own sweep (so `k` cuts them first)."""
-        from meshpipeline.cad.repair_v4.ops.faces import fidelity_bound
+        from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
 
         faces = _of_kind(site.entities, "F")
         graph = site.graph or {}
@@ -1164,7 +1165,7 @@ class DetGenerator:
                 if wanted:
                     self._note(f"site {site.id}: {op} not proposed: {self._why_no_size(diag)}")
             return rows
-        bound = fidelity_bound(diag)
+        bound = coincidence_tolerance(diag)  # the slip size: tolerances are proposed in shares of it, never a limit
         if wants_edges:
             limit = _EDGE_REL * diag
             bad = sorted(((max(float(e.get("tolerance") or 0.0), float(e.get("gap") or 0.0)), e["edge"])
@@ -2553,7 +2554,12 @@ def search(
                 # `best_bad` lets a WORSE but intact state displace a catastrophic incumbent (the staged output
                 # can be the catastrophic one): otherwise the search would have nothing to fall back to.
                 best_bad = _loss_of(pool, best, losses).catastrophic
-                if child.score >= best.score or best_bad:
+                # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): between two CLEAN states the one that moved the part
+                # LEAST is best (`delivery_rank`), so a later, smaller clean repair displaces an earlier, larger one;
+                # between unclean states this is `score` exactly as before.
+                child_rank = delivery_rank(child.verdict, child.score)
+                best_rank = delivery_rank(best.verdict, best.score)
+                if child_rank >= best_rank or best_bad:
                     loss = _loss_of(pool, child, losses)
                     if loss.catastrophic:
                         refused_catastrophic += 1
@@ -2561,7 +2567,7 @@ def search(
                                      reason=loss.reason, part_kept=loss.part_kept,
                                      lost_bodies=list(loss.lost_bodies), bodies=loss.detail.get("bodies"))
                         continue
-                    if child.score > best.score or best_bad:
+                    if child_rank > best_rank or best_bad:
                         trace.record("best", state=child.id, score=child.score, previous=best.id,
                                      previous_score=best.score, displaced_catastrophic=best_bad)
                         best, improved = child, True

@@ -38,6 +38,7 @@ from collections.abc import Callable
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
+from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
 from meshpipeline.cad.repair_v4.ops import OpDeclined, OpFailed
 from meshpipeline.cad.repair_v4.types import Site, StableId
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
@@ -52,9 +53,8 @@ _SIDE_KINDS = ("invalid", "self_overlap", "overlap", "intersection", "proximity"
 _KIND_OF_PREFIX = {"F": "face", "E": "edge", "B": "solid"}
 
 
-def fidelity_bound(diagonal: float) -> float:
-    """The furthest an op may move geometry: min(0.1 mm, 0.001 x diagonal)."""
-    return min(0.1, 0.001 * diagonal)
+# The `fidelity_bound` reported beside `max_move` is the slip size `limits.coincidence_tolerance` (imported above,
+# never retyped here): a reference number, not a limit (no rigid movement limit, owner 2026-11-29).
 
 
 # ---------------------------------------------------------------- kernel half (runs in a worker)
@@ -451,7 +451,7 @@ def _rebuild_edge_as_intersection(payload: dict) -> dict:
     start = time.perf_counter()
     old, base = read_brep(payload["brep_path"]), read_brep(payload["brep_path"])
     diag = part_diagonal(payload, base)  # lane C13
-    bound = fidelity_bound(diag)
+    bound = coincidence_tolerance(diag)
     anc = _edge_faces(base)
     emap = _indexed(base, "edge")
     force: set[tuple[str, int]] = set()

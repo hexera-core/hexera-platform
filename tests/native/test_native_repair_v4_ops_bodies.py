@@ -505,15 +505,16 @@ def _inclined_slab_ws(pool: WorkerPool, tmp_path: Path, thickness: float) -> Wor
 
 
 def test_a_thin_inclined_overlap_under_the_bound_is_cut_not_declined(pool: WorkerPool, tmp_path: Path) -> None:
-    """The turned part's bound is min(0.1, 0.001 x its diagonal) = 0.035 mm; a 0.02 mm slab is UNDER it. The old
+    """The turned part's slip size is min(0.1, 0.001 x its diagonal) = 0.035 mm; a 0.02 mm slab is UNDER it. The old
     depth, max(2V/A, thinnest axis-aligned extent of the overlap), read 8.13 mm here and declined it."""
-    from meshpipeline.cad.repair_v4.body_kernel import _cut_depth, fidelity_bound
+    from meshpipeline.cad.repair_v4.body_kernel import _cut_depth
+    from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
     from meshpipeline.cad.repair_v4.ws_kernel import diagonal_of
 
     ws = _inclined_slab_ws(pool, tmp_path, 0.02)
     shape = _read(ws.brep_path)
     a, b = _solids(shape)
-    bound = fidelity_bound(diagonal_of(shape))
+    bound = coincidence_tolerance(diagonal_of(shape))
     _, depth, method = _cut_depth(b, a, 0.0)
     assert method == "measured" and depth == pytest.approx(0.02, rel=0.05) and depth < bound
     box = _bbox(BRepAlgoAPI_Common(a, b).Shape())

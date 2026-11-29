@@ -37,6 +37,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
+from meshpipeline.cad.repair_v4.limits import COINCIDENCE_ABS_MM, coincidence_tolerance
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v5 import close_faces as CF
 
@@ -68,8 +69,8 @@ SAG_DIVISOR = 32.0
 TURN_DEG_MIN, TURN_DEG_MAX = 2.0, 90.0
 #: the curved faces of the local crossing pairs split_turn is aimed at (the most crossed first)
 MAX_TURN_FACES = 24
-#: the fidelity bound (= crossing.tolerance_mm): what to_canonical / reapproximate may move a surface by
-FIDELITY_MAX_MM, FIDELITY_OF_DIAG = 0.1, 1e-3
+# the tolerance to_canonical / reapproximate / cut_knife are PROPOSED with, and the predictor's: the slip size
+# `limits.coincidence_tolerance` (`fidelity_mm`), never retyped here and never a limit on a clean result
 
 #: THE ROWS: cause kind -> (rule seed, the rest of the menu). The loop keys them `facet_crossing_local:<kind>`.
 #: Fix G (round 2): `split_turn` (the fine angular split, any surface, any angle - `ops/local_facets.py`) leads every
@@ -286,7 +287,8 @@ def turn_faces(rows: list[dict], faces: dict[Any, dict]) -> list:
 
 
 def fidelity_mm(diag_mm: float | None) -> float:
-    return min(FIDELITY_MAX_MM, FIDELITY_OF_DIAG * float(diag_mm)) if diag_mm else FIDELITY_MAX_MM
+    """The slip size this cause's ops are proposed with: `limits.coincidence_tolerance` (= crossing.tolerance_mm)."""
+    return coincidence_tolerance(float(diag_mm)) if diag_mm else COINCIDENCE_ABS_MM
 
 
 

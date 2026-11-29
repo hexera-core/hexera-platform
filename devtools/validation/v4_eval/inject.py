@@ -523,8 +523,11 @@ def _fill_restores(damaged: TopoDS_Shape) -> tuple[bool, str, dict]:
         return False, str(answer["declined"]), {}
     measured = dict(answer.get("params", {}).get("measured", {}))
     kept = {k: measured[k] for k in ("fill_to_surroundings", "bound_mm", "fill_surface") if k in measured}
-    dev, bound = measured.get("fill_to_surroundings"), measured.get("bound_mm")
-    if dev is not None and bound is not None and float(dev) > float(bound):
+    # THE STRATA'S OWN LINE, min(0.1 mm, 1e-3 x diagonal) (`limits.coincidence_tolerance`), read here rather than off
+    # the op's reported `bound_mm`: the benchmark's design must not move if what an op reports ever does
+    dev, bound = measured.get("fill_to_surroundings"), limits.coincidence_tolerance(ws_kernel.diagonal_of(reread))
+    kept["strata_bound_mm"] = bound
+    if dev is not None and float(dev) > float(bound):
         return False, (f"over_bound (measured): the fill deviates {float(dev):.6g} mm from its surroundings, beyond "
                        f"the fidelity bound {float(bound):.6g} mm"), kept
     return True, "accepted", kept
@@ -619,7 +622,8 @@ def _assembly_overlap(shape, rng, work):
     return compound, {"entities": bodies, "overlap_volume": round(props.Mass(), 6)}
 
 
-#: misalignment's gap, as a share of the fidelity bound min(0.1 mm, 1e-3 x diagonal): well inside the line the
+#: misalignment's gap, as a share of the slip size min(0.1 mm, 1e-3 x diagonal) (`limits.coincidence_tolerance`):
+#: well inside the line the
 #: conformal pass calls a modelling slip (so `tweak` may close it), and far above the kernel's 1e-7 mm contact
 _MISALIGN_SHARE = (0.05, 0.5)
 
@@ -656,7 +660,8 @@ def _misalignment(shape, rng, work):
     halves, axis, at = _halves(shape, rng)
     if halves is None:
         return None, {}
-    bound = min(0.1, 1e-3 * _diag(shape))
+    # the benchmark's design line: a modelling slip (`limits.coincidence_tolerance`)
+    bound = limits.coincidence_tolerance(_diag(shape))
     gap = bound * rng.uniform(*_MISALIGN_SHARE)
     shift = [0.0, 0.0, 0.0]
     shift[axis] = gap

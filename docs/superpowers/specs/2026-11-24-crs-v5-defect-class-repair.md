@@ -103,6 +103,54 @@ Full design, post-mortem, prior art and predictions: Claude Doc "CRS v5 - Defect
   guard and gaming flags still apply. Supersedes the conformal pass's "fuzzy capped below the smallest real gap".
   Evidence: 44 of 93 unclean round-3 files have a face pair at a median 1.1% of the element size; splits cannot fix it.
 - DEFERRED: local re-surfacing (approximating patch) of unrepairable regions; revisit only after the full paired wave.
+- NO RIGID MOVEMENT LIMIT (owner, 2026-11-29: "we might need to readjust a wall by a meter"). Supersedes the fidelity
+  bound min(0.1 mm, 0.1% of the diagonal) as a delivery/acceptance rule, and the same day's interim "lenient bound"
+  min(5 mm, 1%), which never shipped.
+  - Delivery: a candidate that makes the part valid and meshable may be delivered whatever its max deviation. Layer 3
+    has no `deviation_exceeds_bound` reason any more; it measures and reports. The catastrophic-loss refusal (B22:
+    under 10% of the part or of a body kept, or a body lost) is unchanged and is the one refusal left.
+  - Ranking: among states at the same verdict level the smallest change wins (max deviation, then volume change, then
+    bbox change; `verdict.assemble.least_change` / `delivery_rank`): the search's best-state rule, v5's choice between
+    the class repairs and the fallback, and the tournament (rank unchanged; a surviving rule seed no longer stops the
+    entrants queued behind it; only the >10k-face sequential budget still takes the first survivor).
+  - Review, not refusal: a change past the auto-accept threshold (`limits.AUTO_ACCEPT_MM` = 0.1 mm, or the run's
+    declared threshold) sets `needs_review`; the gaming checks (volume >25%, bbox shrink >10%) are review flags.
+    `allowed_change_mm` in the result now carries that threshold ("applied without review up to X; no limit, reviewed
+    above X"). Bypass and auto-accept behave as before.
+  - What is left of the old number is the SLIP SIZE `limits.coincidence_tolerance` (min(0.1 mm, 0.1% of diagonal),
+    one definition): what counts as the same surface, and the unit op parameters are proposed in (the search's
+    re-approximation/canonical tolerances, the conformal tweak and fuzzy steps - so GAP CLOSING above still closes
+    gaps under it - facet_local's tolerances, the staged ladders). It refuses no clean result.
+  - Eval headline: "repaired X of N broken" = broken input, output valid + 4/4 meshers + not gaming-flagged. Files
+    clean on input are out of it; gaming-flagged clean files are counted beside it; the repaired files' deviation
+    spread and how many would need review are reported. Recount of saved rows (no reruns; OLD = clean and
+    `out_faithful_ok` under the 0.1 mm / 0.1% bound, NEW = the headline above):
+
+    | wave | arm | broken | clean out | OLD repaired | NEW repaired | gaming-flagged | would need review (>0.1 mm) |
+    |---|---|---|---|---|---|---|---|
+    | snap-v5e-202611252302 | v5 | 119 | 39 | 22 | 35 | 4 | 12 |
+    | snap-v5e-202611252302 | search_ai | 132 | 40 | 25 | 35 | 5 | 9 |
+    | snap-v5f-202611260350 | v5 | 132 | 39 | 23 | 37 | 2 | 12 |
+    | snap-v5f-202611260350 | search_ai | 136 | 40 | 23 | 36 | 4 | 12 |
+    | snap-m2a-202611271708 | v5 | 59 | 15 | 7 | 14 | 1 | 6 |
+    | snap-m2a-202611271708 | search_ai | 63 | 14 | 7 | 14 | 0 | 7 |
+    | snap-m2b-202611271708 | v5 | 43 | 12 | 7 | 12 | 0 | 4 |
+    | snap-m2b-202611271708 | search_ai | 29 | 10 | 5 | 10 | 0 | 5 |
+    | snap-m2a-202611272323 | v5 | 70 | 18 | 9 | 18 | 0 | 6 |
+    | snap-m2a-202611272323 | search_ai | 85 | 22 | 15 | 22 | 0 | 6 |
+    | snap-m2b-202611272323 | v5 | 49 | 10 | 4 | 10 | 0 | 4 |
+    | snap-m2b-202611272323 | search_ai | 45 | 10 | 6 | 10 | 0 | 3 |
+
+    Conclusive rows only, deduplicated per (arm, file), final rows over partial ones; clean-control regressions were 0
+    in every wave; snap-m2a/m2b-202611271208 have no conclusive rows. Most repaired files moved under 0.01 mm; the
+    rest spread from 0.1 mm to tens of mm, with single outliers at 140 mm (v5e/v5f v5) and 25-26 m (m2a-1708, both
+    arms) that the review screen and the deviation heatmap must show.
+
+    Paired wave on the change (snap-nrm-202611290944, commit 7c00602ed): v5 repaired 35 of 110 broken (OLD metric
+    25), search_ai 33 of 123 (OLD 28). On the 109 broken files both judged, v5 34 and search_ai 33 (both 32, v5 only 2,
+    search_ai only 1). Clean-control regressions 0 of 49 for both arms. Gaming-flagged: v5 1, search_ai 0. Would need
+    review (>0.1 mm): v5 10, search_ai 7. Largest deviation of a repaired file: v5 8.8 mm, search_ai 3.6 mm. The
+    owner's 0057_00578564 is now clean at 0.042 mm (it was 0.854 mm in m2a-2323): the least change won.
 
 ## Build
 - One chat builds v5 end to end, one class at a time, in small reviewable commits. No lanes, no lead/merger, no agent hand-offs (owner, 2026-11-24: the multi-lane loop produced bloat and duplicate machinery).

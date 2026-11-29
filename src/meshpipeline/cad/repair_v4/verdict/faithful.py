@@ -1,7 +1,9 @@
 # Responsibility: Layer 3 of the CRS v4 checker - did the repair keep the part the customer sent?
 # Owns: FaithfulReport and `check_faithful` / `check_faithful_steps`.
 # Boundaries: no OCCT here; the measurement is the `faithful_check` kernel call (faithful_kernel).
-"""Layer 3 (faithful). The bound is min(0.1 mm, 0.001 x diagonal), always in millimetres.
+"""Layer 3 (faithful): what the repair changed, MEASURED, always in millimetres. NO RIGID MOVEMENT LIMIT (owner,
+2026-11-29): there is no deviation bound and no `deviation_exceeds_bound` reason; `bound_mm` carries the review line
+(`limits.AUTO_ACCEPT_MM`) for reference. Layer 3 gates nothing (owner decision 2026-11-24).
 
 Why mm is not an assumption: shapes cross the process boundary as BREP files, and a BREP is always
 millimetres (the STEP reader converts on read, see xcaf_io), so an inch part is measured in mm too.
@@ -54,7 +56,7 @@ class FaithfulReport:
 
     @property
     def reason(self) -> str | None:
-        """The first reason it failed (`fill_too_large`, `deviation_exceeds_bound`, ...)."""
+        """The first reason it failed (`fill_too_large`, `area_changed`, ...)."""
         return self.reasons[0] if self.reasons else None
 
 

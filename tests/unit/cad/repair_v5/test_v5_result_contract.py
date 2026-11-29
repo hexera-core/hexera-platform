@@ -72,7 +72,9 @@ def test_a_partly_repaired_run_maps_statuses_and_carries_every_field():
     assert d["problems"][0]["change_mm"] == 0.02
     assert d["problems"][0]["location"] == {"faces": ["F3"], "bodies": ["B1"], "points": [[1.0, 2.0, 3.0]]}
     assert (d["meshers_passing"], d["meshers_total"]) == (3, 4)
-    assert d["max_change_mm"] == 0.01 and d["allowed_change_mm"] == 0.5
+    # no rigid movement limit (owner, 2026-11-29): `allowed_change_mm` is the auto-accept threshold used, never
+    # layer 3's reported `bound_mm` (0.5 here)
+    assert d["max_change_mm"] == 0.01 and d["allowed_change_mm"] == 0.1
     assert d["auto_accepted"] and not d["needs_review"]
     for p in d["problems"]:
         assert R.is_plain(p["reason_text"]), p["reason_text"]

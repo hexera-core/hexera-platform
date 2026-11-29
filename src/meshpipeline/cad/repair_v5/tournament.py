@@ -24,6 +24,8 @@ HEATS, per candidate, on its own copy (ops never mutate the state they are given
   (b) local validity on the touched bodies: dropped when the defect's code remains or a new hard code appears;
   (c) local mesh with the failing member on the touched bodies (mesher defects; `verify_local` does b and c).
 RANK: defect gone > no new failures > least geometric deviation > least volume change > rule seed > cheapest.
+Every entrant runs (no early stop on a surviving seed, owner 2026-11-29: the least change wins), except on the largest
+parts (`budget_for`: sequential, first survivor) where the budget forbids it.
 
 NOTHING IS FILTERED SILENTLY. v4 lost 52 of 72 prototype steps to filtering it never reported. Here a repair the
 defect cannot be aimed at is an `unaimable` match with its reason, an entrant over the part's cap is `not_entered`,
@@ -649,16 +651,11 @@ class Tournament:
             ex = ThreadPoolExecutor(max_workers=width)
             futures = [(ex.submit(one, run), run) for run in entered]
             try:
-                seed_survived = False
-                for i, (fut, run) in enumerate(futures):
-                    # only an entrant QUEUED behind the pool's width (deterministic: never a race with a started one)
-                    if seed_survived and i >= width and fut.cancel():
-                        # CRS v5 r2: the rule seed survived and wins ties: an entrant not yet started is not run
-                        self._set(run, applied=False, key="not_run", heat="aim", result="not_run",
-                                  reason="the rule seed survived every heat (it wins ties): early stop")
-                        continue
+                # NO SEED EARLY STOP (owner, 2026-11-29: no rigid movement limit, prefer the smallest change): a
+                # surviving rule seed no longer cancels the entrants queued behind it, because one of them may repair
+                # the defect with LESS deviation and `_rank` puts deviation before the seed. The seed still wins ties.
+                for fut, run in futures:
                     _take(run, fut.result())
-                    seed_survived = seed_survived or (run.entrant.seed and run.ws is not None)
             except BaseException as why:
                 if not wall.is_file_wall(why):
                     ex.shutdown(wait=True)
@@ -700,9 +697,9 @@ class Tournament:
             if run.match.reason_key == WALL:
                 stop = "the file's wall"
             elif budget.early_stop and run.ws is not None:
+                # the LARGEST parts only (> LARGE_PART_MAX_FACES): one entrant at a time is a memory/wall budget, and
+                # here the first survivor wins. Everywhere else every entrant runs and the least change wins.
                 stop = "an earlier entrant survived every heat (sequential early stop)"
-            elif run.entrant.seed and run.ws is not None:
-                stop = "the rule seed survived every heat (it wins ties): early stop"
             elif run.match.result == "not_checked":
                 stop = "the local check is unavailable: nothing would check this entrant either"
 

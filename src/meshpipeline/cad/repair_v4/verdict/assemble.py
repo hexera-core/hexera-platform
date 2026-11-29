@@ -495,6 +495,41 @@ def with_brep_orientation(pool: Any, brep_path: str, v: Verdict) -> Verdict:
     return replace(v, valid=replace(v.valid, ok=False, hard=[*v.valid.hard, *found]), clean=False)
 
 
+def least_change(v: Any) -> tuple[float, float, float]:
+    """How far a state moved the part, SMALLER IS BETTER: (max deviation mm, |volume ratio - 1|, |bbox ratio - 1|).
+
+    NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): no deviation refuses a state, so among states that reach the SAME
+    verdict level the one that changed the part least must win (`delivery_rank`). A quantity layer 3 did not measure
+    is +inf: an unmeasured change never beats a measured one."""
+    import math
+
+    f = getattr(v, "faithful", None)
+
+    def num(x: Any, base: float = 0.0) -> float:
+        try:
+            out = abs(float(x) - base)
+        except (TypeError, ValueError):
+            return math.inf
+        return out if math.isfinite(out) else math.inf
+
+    if f is None:
+        return (math.inf, math.inf, math.inf)
+    return (num(getattr(f, "max_dev_mm", None)), num(getattr(f, "volume_ratio", None), 1.0),
+            num(getattr(f, "bbox_ratio", None), 1.0))
+
+
+def delivery_rank(v: Any, s: Sequence[Any] | None) -> tuple:
+    """The order a DELIVERY is chosen by, larger is better: a clean state beats every unclean one; between two CLEAN
+    states the one that changed the part least wins (`least_change`, then `score`); between two unclean states,
+    `score` alone, exactly as before. `s` is `score(v)` (None when it could not be had: ranks below any score).
+
+    Used by the search's best-state rule and v5's choice between the class repairs and the fallback, so neither
+    delivers the FIRST clean result when a clean result that moved the part less was in hand (owner, 2026-11-29)."""
+    clean = bool(getattr(v, "clean", False))
+    change = tuple(-c for c in least_change(v)) if clean else ()
+    return (clean, change, s is not None, tuple(s) if s is not None else ())
+
+
 def score(v: Verdict) -> tuple[int, int, float, float, int]:
     """(valid, panel passes, min SICN over members, -max deviation mm, -topology churn), compared
     lexicographically.

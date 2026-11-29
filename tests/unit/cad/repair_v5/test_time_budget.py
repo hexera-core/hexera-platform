@@ -63,16 +63,17 @@ def test_a_full_timeout_is_not_a_slice_stop() -> None:
     assert not counters.sliced and counters.skipped_why["no_survivor"] == 1
 
 
-def test_the_rule_seed_surviving_stops_a_tournament_before_its_queued_entrants() -> None:
+def test_a_surviving_rule_seed_no_longer_stops_the_entrants_queued_behind_it() -> None:
+    """No rigid movement limit (owner, 2026-11-29): the least change wins, so a surviving seed does not cancel the
+    entrants after it - one of them may repair the defect while moving the part less."""
     tried: list = []
     sequential = lambda n: T.Budget(T.MAX_ENTRANTS, 1, False, "test: one at a time")  # noqa: E731
     t = T.Tournament(menu_of=lambda d: (("split_aligned",), ("defeature",)), verify=lambda *a, **k: _local(),
                      guard=_volume({}), budget=sequential)
     with _patched(_apply(tried)):
         t(None, _WS(), _defect(), counters=seq.SeqCounters(), step=lambda line: None)
-    assert tried == [(("split_aligned",), ())]
-    assert [m.result for m in t.log.records][:2] == ["won", "not_run"]
-    assert "rule seed survived" in t.log.records[1].reason
+    assert tried[0] == (("split_aligned",), ()) and len(tried) > 1 and (("defeature",), ()) in tried
+    assert "not_run" not in [m.result for m in t.log.records][:2]
 
 
 def test_a_sliced_defect_gets_one_second_turn_after_the_others_and_is_counted_once() -> None:

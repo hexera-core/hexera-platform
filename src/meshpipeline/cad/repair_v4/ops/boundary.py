@@ -13,7 +13,7 @@ round trip - the writer drops it, and both faces that shared it read back with a
 end at DIFFERENT vertices (BRepCheck: UnorientableShape; the meshers: import_failed). Nothing on v4's menu adds an
 edge: ShapeFix_Face/ShapeFix_Wire close such a gap per face (FixLacking) or by moving vertices (FixConnected), which
 leaves the two faces unshared. This op builds ONE edge between the two gap vertices - the straight line when it lies
-on every face that lacks it (within the fidelity bound), else the faces' intersection curve through both vertices -
+on every face that lacks it (within `limits.coincidence_tolerance`), else the faces' intersection curve through both vertices -
 inserts it into each lacking wire (ShapeFix_Wire FixReorder + FixEdgeCurves give it its pcurves), and so restores
 the shared boundary. On 8 of 10 injected pole cases (5 sources x 2 seeds) the result reads back from STEP with no
 BRepCheck fault and no free edge (local probe, round 2); the other 2 are one face with two gaps and no partner.
@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register as register_kernel_fn
+from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
 from meshpipeline.cad.repair_v4.ops.edges import (
     KernelDeclined,
     _declines,
@@ -36,7 +37,6 @@ from meshpipeline.cad.repair_v4.ops.edges import (
     _indexed,
     _run,
     _split,
-    fidelity_bound,
 )
 from meshpipeline.cad.repair_v4.types import Site, StableId
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
@@ -245,7 +245,7 @@ def _rebuild_boundary_edge(payload: dict) -> dict:
 
     start = time.perf_counter()
     old, base = read_brep(payload["brep_path"]), read_brep(payload["brep_path"])
-    bound = fidelity_bound(part_diagonal(payload, base))
+    bound = coincidence_tolerance(part_diagonal(payload, base))  # "lies on the face": sameness, not an allowance
     fmap = _indexed(base, "face")
     targets = set(payload["targets"]["face"])
     # every gap of the part, grouped by its (unordered) vertex pair: a missing edge is missing from BOTH its faces
@@ -282,7 +282,7 @@ def _rebuild_boundary_edge(payload: dict) -> dict:
         fixer.FixEdgeCurves()
         ctx.Replace(slot["wire"], fixer.Wire())
     result = ctx.Apply(base)
-    params = {"faces": sorted(targets), "edges_added": made, "fidelity_bound": bound}
+    params = {"faces": sorted(targets), "edges_added": made, "coincidence_tol_mm": bound}
     return _finish(payload, "rebuild_boundary_edge", params, old, base, result, ctx.History(), set(), start)
 
 
