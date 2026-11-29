@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -139,6 +140,10 @@ def choose_spots(cad, wall, record: Mapping | None = None, *, seed: int = 202611
         k = int(sharp[j])
         spots.append(Spot(VIEW_EDGE, _xyz(c[k]), _unit(fn[k]), _frame(float(t[k])),
                           f"the sharpest edge the mesh is farthest from ({_mm(float(d[j]))} away)"))
+    elif len(sharp):
+        # from the CAD alone (one camera for every mesh of the part): the sharpest edge - its thinnest sharp face
+        k = int(sharp[np.argmin(t[sharp])])
+        spots.append(Spot(VIEW_EDGE, _xyz(c[k]), _unit(fn[k]), _frame(float(t[k])), "the sharpest edge of your CAD"))
     return spots[:MAX_VIEWS]
 
 
@@ -171,8 +176,33 @@ def view_direction(points, whole: bool) -> tuple[np.ndarray, np.ndarray]:
     return d, up / (np.linalg.norm(up) or 1.0)
 
 
-def render(cad, wall, spot: Spot, path: Path) -> Path | None:
-    """One composite picture: the CAD left, the mesh wall (faces with their edges) right, one camera."""
+def window_m(cad, spot: Spot) -> float:
+    """How wide (and high) a view of `spot` is, in metres: the whole body with a margin, or the close-up's span."""
+    if spot.view_id == VIEW_BODY and cad.n:
+        lo, hi = cad.points.min(axis=0), cad.points.max(axis=0)
+        return 1.1 * float(np.max(hi - lo))
+    return float(spot.span)
+
+
+def scale_bar_m(window: float) -> float:
+    """The scale bar's length: the largest 1, 2 or 5 x 10^k metres no longer than a quarter of the view."""
+    want = max(float(window), 1e-12) / 4.0
+    k = math.floor(math.log10(want))
+    for m in (5.0, 2.0, 1.0):
+        if m * 10.0 ** k <= want:
+            return m * 10.0 ** k
+    return 10.0 ** k
+
+
+def _bar_words(bar: float) -> str:
+    mm = bar * 1e3
+    return f"{mm:g} mm" if mm >= 1 else f"{mm * 1e3:g} µm"
+
+
+def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False) -> Path | None:
+    """One composite picture: the CAD left, the mesh wall (faces with their edges) right, one camera, parallel
+    projection, a red scale bar in each panel. `fixed`: the camera from the CAD alone, so every mesh of one part is
+    seen from exactly the same place (the lab's before/after pairs)."""
     import pyvista as pv
 
     from meshpipeline.engines.cad_fidelity import _polydata
@@ -181,7 +211,7 @@ def render(cad, wall, spot: Spot, path: Path) -> Path | None:
     # the same piece of space (cutting each surface round the spot cut them differently - a large CAD facet reaches
     # far past the mesh's small faces)
     # the close-up's axes from the MESH's faces round the spot (small and even); a CAD's large facets reach far past it
-    local = cad if whole else _near(wall, spot.centre, spot.span)
+    local = cad if whole else _near(cad if fixed else wall, spot.centre, spot.span)
     if not local.n:
         local = _near(cad, spot.centre, spot.span)
     if not cad.n or not wall.n or not local.n:
@@ -194,6 +224,13 @@ def render(cad, wall, spot: Spot, path: Path) -> Path | None:
     else:
         centre = np.asarray(spot.centre, dtype=float)
         dist = 1.9 * float(spot.span)
+    width = window_m(cad, spot)
+    bar = scale_bar_m(width)
+    right = np.cross(-d, up)
+    right = right / (np.linalg.norm(right) or 1.0)
+    # the bar lies between the camera and the part (never hidden behind it), low and left in the view
+    b0 = centre + d * 0.5 * dist - right * 0.42 * width - up * 0.42 * width
+    bar_line = np.array([b0, b0 + right * bar])
     p = pv.Plotter(shape=(1, 2), off_screen=True, window_size=WINDOW, border=False)
     try:
         for col, (surf, title, edges) in enumerate(((cad, "CAD (your file)", False),
@@ -203,9 +240,13 @@ def render(cad, wall, spot: Spot, path: Path) -> Path | None:
             p.add_mesh(_polydata(surf), color="#c9ccd1", show_edges=edges, edge_color="#30343b", line_width=0.7,
                        smooth_shading=not edges)
             p.add_text(title, font_size=11, color="black")
+            p.add_lines(bar_line, color="#c0392b", width=6)
+            p.add_text(f"red bar = {_bar_words(bar)}", position="lower_left", font_size=10, color="#c0392b")
         p.link_views()
         p.camera_position = [tuple(centre + dist * d), tuple(centre), tuple(up)]
-        p.camera.view_angle = 30.0
+        # parallel projection: one scale everywhere in the view, so the bar measures what it lies beside
+        p.camera.parallel_projection = True
+        p.camera.parallel_scale = 0.5 * width
         p.reset_camera_clipping_range()
         path.parent.mkdir(parents=True, exist_ok=True)
         p.screenshot(str(path))
@@ -241,7 +282,9 @@ def build(workspace, manifest: Mapping | None, save_dir) -> tuple[CadView, ...]:
                 logger.warning("cad views: %s not rendered", s.view_id, exc_info=True)
                 png = None
             if png is not None and png.exists():
-                out.append(CadView(s.view_id, s.caption, base64.b64encode(png.read_bytes()).decode()))
+                w = window_m(cad, s)
+                caption = f"{s.caption}; the view is about {_mm(w)} across, the red bar {_bar_words(scale_bar_m(w))}"
+                out.append(CadView(s.view_id, caption, base64.b64encode(png.read_bytes()).decode()))
         return tuple(out)
     except Exception:  # noqa: BLE001 - the comparison is evidence added, never a reason a review cannot run
         logger.warning("cad views: not built", exc_info=True)
@@ -283,4 +326,4 @@ def facts_line(manifest: Mapping | None) -> str:
 
 
 __all__ = ["CadView", "MAX_VIEWS", "RULE", "Spot", "VIEW_BODY", "VIEW_EDGE", "VIEW_THIN", "build", "choose_spots",
-           "facts_line", "render"]
+           "facts_line", "render", "scale_bar_m", "window_m"]

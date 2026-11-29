@@ -710,7 +710,7 @@ def surface_distance(mesh_wall: Surface, mesh_all: Surface, cad: Surface, *, box
     diag = float(np.linalg.norm(cad.points.max(axis=0) - cad.points.min(axis=0))) if cad.n else 0.0
     # VER-20: what each gap is judged against beside the cells - the CAD's own triangle under it (its local thickness)
     m2c_d = m2c_w = m2c_tri = m2c_at = None
-    c2m_d = c2m_w = c2m_tri = c2m_at = None
+    c2m_d = c2m_w = c2m_tri = c2m_at = c2m_h = None
     if mesh_wall.n and cad.n:
         i = _sample(mesh_wall.n, rng)
         d = _distance(mesh_wall.centroids()[i], cad)
@@ -769,13 +769,14 @@ def surface_distance(mesh_wall: Surface, mesh_all: Surface, cad: Surface, *, box
                 "max_m": float(f"{d.max():.4g}"),
                 "max_of_diag": _q(d.max() / diag, 6) if diag else None,
                 "cad_missed_share": _q(float(w[missed].sum() / max(w.sum(), 1e-300)), 5)}
-            c2m_d, c2m_w, c2m_tri, c2m_at = d, w, t_of[i], c[i]
+            c2m_d, c2m_w, c2m_tri, c2m_at, c2m_h = d, w, t_of[i], c[i], h
         if hidden is not None:
             out.setdefault("cad_to_mesh", {})["cad_hidden_share"] = _q(hidden, 5)
     if diag and (m2c_tri is not None or c2m_tri is not None):
         try:
             body = _against_body(cad, diag, m2c=(m2c_d, m2c_w, m2c_tri, m2c_at), c2m=(c2m_d, c2m_w, c2m_tri, c2m_at),
-                                 wall_cell=float(np.median(mesh_wall.cell_size)) if mesh_wall.n else None)
+                                 wall_cell=float(np.median(mesh_wall.cell_size)) if mesh_wall.n else None,
+                                 c2m_cell=c2m_h)
             if body:
                 out["body"] = body
         except Exception:  # noqa: BLE001 - the body judgement is an addition, never a failure
@@ -789,9 +790,19 @@ def surface_distance(mesh_wall: Surface, mesh_all: Surface, cad: Surface, *, box
 #: wider than this share of the body's diagonal; and, as every miss, wider than MISS_FLOOR_OF_DIAG of it
 BODY_MISS_OF_DIAG = 0.005
 BODY_RULE = "VER-20"
+#: VER-22: A THIN PART IS JUDGED ON ITS OWN AREA. A ragged trailing edge is a thin strip: as a share of the whole wall
+#: it never reaches VER-20's 1% (a board wing at 2.2 mm cells, 2.2 mm off where the part is 1.6 mm thick, its edge
+#: plainly stepped: 0.4% of the whole CAD). The share is also taken over the CAD the thickness probe reads a thickness
+#: on (a facing surface close across it) - the thin part - and a miss over more than this share of it is a concern
+THIN_PART_MISSED_CONCERN = 0.05
+#: ... and a thin part the wall cells cannot follow at all is said as that: fewer than this many cells across the
+#: thinnest 5% of the CAD's area (the area-weighted median of its thickness over the local mesh cell)
+THIN_CELLS_ACROSS_MIN = 2.0
+THIN_RULE = "VER-22"
 
 
-def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | None = None) -> dict:
+def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | None = None,
+                  c2m_cell=None) -> dict:
     """VER-20's record: per side, the share of area (CAD, or the mesh wall) whose gap is wider than the part is thick
     there or than BODY_MISS_OF_DIAG of its diagonal; the worst thin spot (the gap, the thickness there)."""
     from meshpipeline.cad.thin_features import measure_from_triangles, real_thickness
@@ -819,6 +830,13 @@ def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | Non
         side = {"thin_missed_share": _q(float(w[thin].sum() / tot), 5),
                 "size_missed_share": _q(float(w[far].sum() / tot), 5),
                 "body_missed_share": _q(float(w[thin | far].sum() / tot), 5)}
+        if key == "cad_to_mesh":
+            # VER-22: the same misses, over the thin part's own area
+            part = np.isfinite(t)
+            part_a = float(np.asarray(w)[part].sum())
+            if part_a > 0:
+                side["thin_part_share"] = _q(part_a / tot, 5)
+                side["thin_part_missed_share"] = _q(float(np.asarray(w)[thin].sum() / part_a), 5)
         if bool(thin.any()):
             k = int(np.argmax(np.where(thin, d, -1.0)))
             side.update(thin_worst_m=float(f"{d[k]:.4g}"), thin_worst_thickness_m=float(f"{t[k]:.4g}"))
@@ -839,6 +857,22 @@ def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | Non
         v = float(t5[o][min(int(np.searchsorted(cum, 0.05)), len(o) - 1)])
         if np.isfinite(v):
             rec["cad_thin5_m"] = float(f"{v:.4g}")
+        # VER-22: the cells across the thinnest 5% of the CAD's area - each point's thickness over the mesh cell nearest
+        # it, their area-weighted median (a knife edge's zero reading is one point of that 5%, never the whole of it)
+        if c2m_cell is not None and len(c2m_cell) == len(t5):
+            sel = o[: max(1, int(np.searchsorted(cum, 0.05)) + 1)]
+            sel = sel[np.isfinite(t5[sel]) & (np.asarray(c2m[1], dtype=float)[sel] > 0)]
+            if len(sel):
+                across = t5[sel] / np.maximum(np.asarray(c2m_cell, dtype=float)[sel], 1e-300)
+                ws = np.asarray(c2m[1], dtype=float)[sel]
+                oo = np.argsort(across)
+                cw = np.cumsum(ws[oo]) / max(float(ws.sum()), 1e-300)
+                mid = int(oo[min(int(np.searchsorted(cw, 0.5)), len(oo) - 1)])
+                oo_t = np.argsort(t5[sel])
+                cw_t = np.cumsum(ws[oo_t]) / max(float(ws.sum()), 1e-300)
+                rec["thin5_m"] = float(f"{float(t5[sel][oo_t[min(int(np.searchsorted(cw_t, 0.5)), len(oo_t) - 1)]]):.4g}")
+                rec["thin5_cells_across"] = _q(float(across[mid]), 3)
+                rec["thin5_cell_m"] = float(f"{float(np.asarray(c2m_cell, dtype=float)[sel][mid]):.4g}")
     return rec
 
 
@@ -1052,7 +1086,11 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
         # VER-20: the gaps judged against the body too - a coarse mesh cannot pass by its own coarseness
         _cb = float((_body.get("cad_to_mesh") or {}).get("body_missed_share") or 0.0)
         _mb = float((_body.get("mesh_to_cad") or {}).get("body_missed_share") or 0.0)
-        verdicts["follows_body"] = CONCERN if _cb > CAD_MISSED_CONCERN or _mb > WALL_OFF_CONCERN else PASS
+        _tp = float((_body.get("cad_to_mesh") or {}).get("thin_part_missed_share") or 0.0)
+        _ac = _body.get("thin5_cells_across")
+        _under = isinstance(_ac, (int, float)) and float(_ac) < THIN_CELLS_ACROSS_MIN
+        verdicts["follows_body"] = (CONCERN if _cb > CAD_MISSED_CONCERN or _mb > WALL_OFF_CONCERN
+                                    or _tp > THIN_PART_MISSED_CONCERN or _under else PASS)
 
     # 2. volume
     vol: dict = {}
@@ -1172,10 +1210,19 @@ def body_words(body: Mapping) -> str:
     far, t = body.get("thin_worst_m"), body.get("thin_worst_thickness_m")
     c = body.get("cad_to_mesh") or {}
     thin_hit = (float(c.get("thin_missed_share") or 0) > CAD_MISSED_CONCERN
+                or float(c.get("thin_part_missed_share") or 0) > THIN_PART_MISSED_CONCERN
                 or float((body.get("mesh_to_cad") or {}).get("thin_missed_share") or 0) > WALL_OFF_CONCERN)
+    # VER-22: thin parts the wall cells cannot follow at all, said as that
+    across, t5 = body.get("thin5_cells_across"), body.get("thin5_m")
+    under = ""
+    if isinstance(across, (int, float)) and isinstance(t5, (int, float)) and float(across) < THIN_CELLS_ACROSS_MIN:
+        under = (f"Thin parts of your CAD, about {_mm(float(t5))} thick, get about {float(across):.1f} cells across; "
+                 "the mesh cannot follow them closely.")
     if isinstance(far, (int, float)) and isinstance(t, (int, float)) and thin_hit:
         return (f"The mesh does not follow thin parts of your CAD: up to {_mm(float(far))} away where the part is "
-                f"about {_mm(float(t))} thick.")
+                f"about {_mm(float(t))} thick." + (f" {under}" if under else ""))
+    if under:
+        return under
     lim = float(body.get("size_limit_m") or 0.0)
     share = max(float(c.get("size_missed_share") or 0.0),
                 float((body.get("mesh_to_cad") or {}).get("size_missed_share") or 0.0))
@@ -1268,7 +1315,8 @@ __all__ = ["CAD_MISSED_CONCERN", "CAD_MISSED_REBUILD", "CONCERN", "OPENING_BAND"
            "REBUILD", "RECORD_KEY", "UNMEASURED", "VOLUME_CONCERN_EXTERNAL",
            "VOLUME_CONCERN_INTERNAL", "VOLUME_REBUILD", "WALL_OFF_CONCERN", "WALL_OFF_REBUILD",
            "WRONG_REGION_MEDIAN_CELLS", "WRONG_REGION_OFF_SHARE", "wrong_region",
-           "BODY_MISS_OF_DIAG", "BODY_RULE", "body_words",
+           "BODY_MISS_OF_DIAG", "BODY_RULE", "body_words", "THIN_CELLS_ACROSS_MIN", "THIN_PART_MISSED_CONCERN",
+           "THIN_RULE",
            "BOTH_SIDES_RULE", "WETTED_SIDE_RULE", "WETTED_SIDE_SOURCE", "Surface", "both_sides", "wetted_side", "cad_reference", "concerns", "enclosed_volume", "gate_cad_fidelity", "join",
            "outer_skin",
            "measure", "mesh_patches", "outward_volume", "read_stl", "record_into_manifest",

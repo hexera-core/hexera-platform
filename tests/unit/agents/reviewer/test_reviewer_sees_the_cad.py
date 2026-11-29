@@ -164,3 +164,18 @@ def test_a_close_up_looks_down_the_part_and_the_body_from_above_it():
     assert abs(d[2]) > 0.75 and abs(float(d @ up)) < 1e-9       # mostly from above its largest face
     d, up = CV.view_direction(pts, whole=False)
     assert abs(d[2]) > 0.8                                         # from above too: the outline in view
+
+
+def test_the_scale_bar_is_a_round_length_under_a_quarter_of_the_view():
+    assert CV.scale_bar_m(1.0) == pytest.approx(0.2)
+    assert CV.scale_bar_m(0.084) == pytest.approx(0.02)
+    assert CV.scale_bar_m(0.003) == pytest.approx(0.0005)
+
+
+def test_the_fixed_views_come_from_the_cad_alone():
+    # the lab's before/after pairs: the same spots whatever mesh is drawn beside the CAD
+    cad = _surface(_wing())
+    spots = CV.choose_spots(cad, None, None)
+    assert [s.view_id for s in spots] == [CV.VIEW_BODY, CV.VIEW_THIN, CV.VIEW_EDGE]
+    assert spots == CV.choose_spots(cad, None, None)
+    assert spots[2].caption == "the sharpest edge of your CAD" and spots[2].centre[0] > 0.3

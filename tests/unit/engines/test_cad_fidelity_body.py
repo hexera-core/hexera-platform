@@ -46,9 +46,12 @@ def test_a_coarse_mesh_that_misses_a_thin_part_is_a_concern_in_plain_words(tmp_p
     assert len(body["thin_worst_at"]) == 3 and -0.03 < body["thin_worst_at"][2] < 0.04
     assert body["wall_cell_m"] > 0.05 and body["cad_thin5_m"] == pytest.approx(0.01, rel=0.05)
     assert rec["verdicts"]["follows_body"] == F.CONCERN
-    said = F.concerns(rec)
+    said = " ".join(F.concerns(rec))
     assert "The mesh does not follow thin parts of your CAD: up to 25 mm away where the part is about 10 mm thick." \
         in said
+    # VER-22: 0.25 m cells on a 10 mm plate - said in plain words as cells across
+    assert body["thin5_cells_across"] < F.THIN_CELLS_ACROSS_MIN
+    assert "Thin parts of your CAD, about 10 mm thick, get about 0.0 cells across" in said
 
 
 def test_a_wall_standing_off_a_chunky_body_by_more_than_half_a_percent_of_it_is_a_concern(tmp_path):
@@ -65,9 +68,80 @@ def test_a_wall_standing_off_a_chunky_body_by_more_than_half_a_percent_of_it_is_
 
 
 def test_a_mesh_on_a_thin_part_passes(tmp_path):
-    ws = _ws(tmp_path, (0, 1, 0, 0.5, 0, 0.01), (0, 1, 0, 0.5, 0, 0.01))
+    # a 50 mm plate meshed on its CAD with cells of about 11 mm: on the part, and over 2 cells across it
+    ws = _ws(tmp_path, (0, 1, 0, 0.5, 0, 0.05), (0, 1, 0, 0.5, 0, 0.05), level=60)
     rec = F.measure(ws, intake_patches=ROLES, flow="external")
-    assert rec["verdicts"]["follows_body"] == F.PASS
+    assert rec["verdicts"]["follows_body"] == F.PASS, rec["surface"]["body"]
     assert rec["surface"]["body"]["cad_to_mesh"]["body_missed_share"] == 0
+    assert rec["surface"]["body"]["thin5_cells_across"] >= F.THIN_CELLS_ACROSS_MIN
     assert np.isfinite(rec["surface"]["body"]["size_limit_m"])
     assert rec["verdict"] == F.PASS, rec
+
+
+def _solids_ws(tmp_path: Path, cad_boxes, mesh_boxes, *, level=2) -> Path:
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True)
+    pv.merge([pv.Box(bounds=b, level=8).triangulate() for b in cad_boxes]).extract_surface(
+        algorithm="dataset_surface").save(str(ws / "input.stl"))
+    body = pv.merge([pv.Box(bounds=b, level=level, quads=True) for b in mesh_boxes]).extract_surface(
+        algorithm="dataset_surface").compute_normals(cell_normals=True, point_normals=False,
+                                                     auto_orient_normals=True).flip_faces()
+    far = pv.Box(bounds=(-5, 6, -5, 5.5, -5, 5.5), level=2, quads=True).extract_surface(algorithm="dataset_surface")
+    d = ws / "VTK" / "case_0" / "boundary"
+    d.mkdir(parents=True)
+    body.extract_surface(algorithm="dataset_surface").save(str(d / "body.vtp"))
+    far.save(str(d / "farfield.vtp"))
+    (ws / "mesh_manifest.json").write_text(json.dumps(
+        {"flow_topology": "external", "patch_types": {"body": "wall", "farfield": "patch"}, "quality": {}}))
+    return ws
+
+
+def test_a_ragged_thin_strip_is_judged_on_its_own_area(tmp_path):
+    # VER-22: a block with a 4 mm fin; the mesh carries the fin as a 30 mm slab. The fin is 0.2% of the wall, so
+    # VER-20's share of the whole surface never reaches 1% - over the thin part's own area nearly all of it misses
+    block, fin = (0, 1, 0, 0.5, 0, 0.5), (1.0, 1.02, 0.2, 0.3, 0.248, 0.252)
+    ws = _solids_ws(tmp_path, [block, fin], [block, (1.0, 1.02, 0.2, 0.3, 0.235, 0.265)])
+    rec = F.measure(ws, intake_patches=ROLES, flow="external")
+    c2m = rec["surface"]["body"]["cad_to_mesh"]
+    assert c2m["thin_missed_share"] < F.CAD_MISSED_CONCERN
+    assert c2m["thin_part_missed_share"] > F.THIN_PART_MISSED_CONCERN
+    assert rec["verdicts"]["follows_body"] == F.CONCERN
+    assert "The mesh does not follow thin parts of your CAD" in " ".join(F.concerns(rec))
+
+
+def _plate_with_knife_edge():
+    """A 10 mm plate, 1 m by 0.5 m, whose last 20 mm closes to a knife edge."""
+    def grid(x0, x1, z, nx, flip=False):
+        xs, ys = np.linspace(x0, x1, nx + 1), np.linspace(0.0, 0.5, 11)
+        out = []
+        for i in range(nx):
+            for j in range(10):
+                a, b = [xs[i], ys[j], z(xs[i])], [xs[i + 1], ys[j], z(xs[i + 1])]
+                c, d = [xs[i + 1], ys[j + 1], z(xs[i + 1])], [xs[i], ys[j + 1], z(xs[i])]
+                tri = [[a, b, c], [a, c, d]]
+                out += [t[::-1] for t in tri] if flip else tri
+        return out
+    top = grid(0.0, 1.0, lambda _x: 0.01, 50) + grid(1.0, 1.02, lambda x: 0.01 * (1.0 - (x - 1.0) / 0.02), 10)
+    bottom = grid(0.0, 1.02, lambda _x: 0.0, 60, flip=True)
+    T = np.asarray(top + bottom, dtype=float)
+    pts = T.reshape(-1, 3)
+    return F.Surface(pts, np.arange(len(pts)).reshape(-1, 3), np.full(len(T), 0.004))
+
+
+def test_a_knife_edge_does_not_make_a_good_mesh_under_resolved():
+    # the thinnest 5% of the CAD's area holds the knife edge (thickness to nothing) and the plate beside it: its
+    # area-weighted median is the plate's 10 mm, so 4 mm cells read 2.5 across - not the edge's zero
+    cad = _plate_with_knife_edge()
+    n = cad.n
+    tri = np.arange(n)
+    w = cad.areas()
+    zero = np.zeros(n)
+    rec = F._against_body(cad, 1.2, m2c=(None, None, None, None), c2m=(zero, w, tri, cad.centroids()),
+                          wall_cell=0.004, c2m_cell=np.full(n, 0.004))
+    assert rec["thin5_m"] == pytest.approx(0.01, rel=0.1)
+    assert rec["thin5_cells_across"] >= F.THIN_CELLS_ACROSS_MIN
+    # the same CAD at 20 mm cells: half a cell across - said
+    coarse = F._against_body(cad, 1.2, m2c=(None, None, None, None), c2m=(zero, w, tri, cad.centroids()),
+                             wall_cell=0.02, c2m_cell=np.full(n, 0.02))
+    assert coarse["thin5_cells_across"] < F.THIN_CELLS_ACROSS_MIN
+    assert "get about 0.5 cells across; the mesh cannot follow them closely" in F.body_words(coarse)
