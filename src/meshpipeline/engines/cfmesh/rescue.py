@@ -138,6 +138,22 @@ STEP_FLOOR_S = 300.0
 #: refuses a featureSizeFactor or relThicknessTol outside (0, 1).
 PROTECTIVE_LAYER_OPTIMISATION = {"nSmoothNormals": 10, "maxNumIterations": 10,
                                  "featureSizeFactor": 0.15, "relThicknessTol": 0.05}
+#: CFDREQ-42: THE MESHER'S OWN QUALITY TARGET, TRIED FIRST ON AN EXTERNAL BODY'S LAYER STACK. A valid external cfMesh
+#: mesh with layers whose worst cell is past the edge is re-meshed once with cartesianMesh told to work every face to
+#: QUALITY_TARGET_MARGIN under the verdict's limit (meshDict meshQualitySettings maxNonOrthogonality); the rest of the
+#: dict is kept byte for byte. On the CFD board's forced cfMesh runs every cell past 70 sat in the layer cells at a
+#: sharp edge (abc 00050433: 44 cells, all in the 0.39 mm stack, 38 within 1.5 mm of a knife edge; 00085486: 5,174,
+#: all in the stack at concave notches), and the optimiser stops at its own default there. Replays of the same case:
+#: 00050433 77.2 -> 64.3 degrees, none over 65, the layers kept (64.2 again on a repeat); a target of 60 folded two
+#: faces. At a concave notch it tangles (00085486: 87.6 -> 146.5, negative volumes) - so it is a candidate, never the
+#: first mesh: kept only valid, at least MIN_GAIN_DEG better, and with the planned first layer on no less than
+#: QUALITY_COVER_PTS points less of the wall.
+QUALITY_TARGET_MARGIN = 5.0
+QUALITY_TARGET = NEAR_EDGE_NON_ORTHO - QUALITY_TARGET_MARGIN
+QUALITY_COVER_PTS = 1.0
+QUALITY_RULE = "CFDREQ-42"
+#: The name the quality re-mesh is recorded and kept under.
+QUALITY_REMESHED = "re-meshed to the mesher's own quality target"
 #: The record beside the mesh.
 RESCUE_FILE = "mesh_rescue.json"
 #: The scratch directory candidates live in while the rescue runs; never shipped.
@@ -412,6 +428,57 @@ def protective_meshdict(text: str) -> str | None:
     return text[:start] + body + text[i - 1:]
 
 
+def quality_meshdict(text: str) -> str | None:
+    """CFDREQ-42: the meshDict with cartesianMesh's own quality target (meshQualitySettings maxNonOrthogonality
+    QUALITY_TARGET) before its boundaryLayers block; None when the dict has no layers asked or already sets a target.
+    Everything else is kept byte for byte."""
+    m = re.search(r"^boundaryLayers\s*\n\{", text or "", flags=re.M)
+    if not m or re.search(r"^meshQualitySettings\b", text, flags=re.M):
+        return None
+    if not any(int(n) > 0 for n in re.findall(r"\bnLayers\s+(\d+)\s*;", text[m.start():])):
+        return None
+    block = f"meshQualitySettings\n{{\n    maxNonOrthogonality {QUALITY_TARGET:g};\n}}\n"
+    return text[:m.start()] + block + text[m.start():]
+
+
+def quality_case(workspace, q: dict | None, *, step_only: bool = False) -> bool:
+    """CFDREQ-42: whether the quality re-mesh is tried on the mesh `q` in `workspace`: an external flow (no further
+    passages), a mesh checkMesh finds valid whose worst cell is past the verdict's limit, and no more cells than a
+    re-mesh may hold (REMESH_MAX_CELLS, the protective re-mesh's own). Internal cases are not touched."""
+    from meshpipeline.cad.fluid_passages import PASSAGES_FILE
+    from meshpipeline.engines.workspace_facts import read_flow_topology
+    q = q or {}
+    ws = Path(workspace)
+    no, cells = _num(q.get("max_non_ortho")), _num(q.get("cells")) or 0
+    return (not step_only and read_flow_topology(ws) == "external" and not (ws / PASSAGES_FILE).exists()
+            and not q.get("fatal") and no is not None and no > NEAR_EDGE_NON_ORTHO
+            and 0 < cells <= REMESH_MAX_CELLS)
+
+
+def quality_refused(cand: dict | None, first: dict | None, lost: list[str] | None = None) -> str:
+    """CFDREQ-42: why the quality re-mesh `cand` is not kept over the first mesh `first`, in words ('' when it is
+    kept): it must be measured and valid, keep every opening, be at least MIN_GAIN_DEG better, and keep the planned
+    first layer on no less than QUALITY_COVER_PTS points less of the wall than the first mesh."""
+    first = first or {}
+    if not measured(cand):
+        return "it could not be measured"
+    cand = cand or {}
+    if lost:
+        return f"it lost the opening{'s' if len(lost) != 1 else ''} {', '.join(lost)}"
+    if cand.get("fatal"):
+        return "checkMesh found " + ", ".join(str(f) for f in cand["fatal"])
+    a, b = _num(cand.get("max_non_ortho")), _num(first.get("max_non_ortho"))
+    if b is not None and a is not None and a >= b - MIN_GAIN_DEG:
+        return f"its worst cell, {a:.1f} degrees, is no better than the first mesh's {b:.1f}"
+    base = _num(first.get("layer_area_at_plan_pct"))
+    if base is not None:
+        now = _num(cand.get("layer_area_at_plan_pct"))
+        if now is None or now < base - QUALITY_COVER_PTS:
+            return (f"the planned first layer stands on {now if now is not None else 0:.1f}% of the wall, against "
+                    f"{base:.1f}% on the first mesh")
+    return ""
+
+
 def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: float,
            check_seconds: float = 60.0,
            measure: Callable[..., dict] | None = None,
@@ -665,20 +732,65 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
         layers (CFDREQ-14) - the re-mesh that protects them may have both."""
         return bool((near_edge(best_q, limit) or best_q.get("layers_lost")) and not record.get("guard_tripped"))
 
+    def _quality_remesh(text: str) -> None:
+        """CFDREQ-42: cartesianMesh once more on `text` (the dict as asked with the mesher's own quality target). Kept
+        over the first mesh only when quality_refused finds nothing; the first mesh stays a candidate either way and
+        the dict as asked is back in place after it."""
+        nonlocal best_q, best_dir, best_name, kept_dict
+        meshdict.write_text(text)
+        try:
+            t = time.monotonic()
+            work = remesh_work(cells, ceiling_s=_left())
+            budget = _guard(work)
+            rc = _run(run, ws, bashrc, env, "cartesianMesh", "cartesianMesh_quality.log", budget)
+            step: dict = {"step": QUALITY_REMESHED, "rule": QUALITY_RULE, "rc": rc,
+                          "seconds": round(time.monotonic() - t, 1)}
+            if rc == -1:
+                shutil.rmtree(ws / _POLYMESH, ignore_errors=True)
+                _trip(QUALITY_REMESHED, budget, work)
+                return
+            if rc != 0 or not (ws / _POLYMESH / "owner").exists():
+                step["error"] = _tail(ws / "cartesianMesh_quality.log")
+                record["tried"].append(step)
+                shutil.rmtree(ws / _POLYMESH, ignore_errors=True)
+                return
+            cand = _measure(QUALITY_REMESHED)
+            lost = _lost() if cand else []
+            why_not = quality_refused(cand, best_q, lost)
+            step.update(_brief(cand) if cand else {"measured": False})
+            if why_not:
+                step["dropped"] = why_not
+                record["tried"].append(step)
+                shutil.rmtree(ws / _POLYMESH, ignore_errors=True)
+                return
+            record["tried"].append(step)
+            new_dir = scratch / "quality_target"
+            shutil.rmtree(new_dir, ignore_errors=True)
+            (ws / _POLYMESH).rename(new_dir)
+            # the mesh as built stays in the scratch, a candidate for the levers after this one
+            best_q, best_dir, best_name = cand or {}, new_dir, QUALITY_REMESHED
+            kept_dict = text
+        finally:
+            meshdict.write_text(asked_dict)
+
     moved = False
     try:
         # the mesh as built is the first candidate, kept aside while the others are made
         as_built_dir = best_dir
         (ws / _POLYMESH).rename(as_built_dir)
         moved = True
+        # CFDREQ-42: an external body's valid layer stack past the edge gets the mesher's own quality target first
+        target = quality_meshdict(asked_dict) if asked_dict and quality_case(ws, q, step_only=step_only) else None
+        if target is not None:
+            _quality_remesh(target)
         protective = protective_meshdict(asked_dict) if asked_dict else None
         can_remesh = protective is not None and cells <= REMESH_MAX_CELLS
         # TIME-19: the cheaper lever runs first, decided from the planned work of each (one cfMesh run of the cells,
         # or the optimiser's planned loops over them), never the clock
         first = can_remesh and remesh_first(cells)
         record["order"] = ["re-mesh", "optimise"] if first else ["optimise", "re-mesh"]
-        if not first:
-            # 1. the engine's optimiser on the mesh as built
+        if not first and _wants_more():
+            # 1. the engine's optimiser on the mesh as built (not once the quality re-mesh brought it inside the edge)
             _optimise(as_built_dir, "optimised", asked_dict)
         raw: tuple[Path, dict] | None = None
         # 2. a protective re-mesh, when the best is still near the edge (its cell limit decides, never the time left)
@@ -852,4 +964,5 @@ def _num(v) -> float | None:
 
 __all__ = ["HARD_NON_ORTHO", "wall_short", "LAYER_LOSS_PTS", "MIN_GAIN_DEG", "NEAR_EDGE_NON_ORTHO", "layers_at_plan", "PROTECTIVE_LAYER_OPTIMISATION",
            "REMESH_MAX_CELLS", "RESCUE_FILE", "RESCUE_MAX_CELLS", "better", "near_edge", "note",
-           "protective_meshdict", "rank", "rescue"]
+           "protective_meshdict", "rank", "rescue", "QUALITY_COVER_PTS", "QUALITY_REMESHED", "QUALITY_RULE",
+           "QUALITY_TARGET", "quality_case", "quality_meshdict", "quality_refused"]
