@@ -94,7 +94,8 @@ class JobStatus_(BaseModel):
     # `choice` (meshing | standalone | off), `ran`, `engine`, `outcome`, `problems` (each {id,
     # type, type_text, location {faces, bodies, points}, status, reason_text, change_mm,
     # over_allowed}), `counts`, `meshers_passing`/`meshers_total`, `max_change_mm`,
-    # `allowed_change_mm`, `volume_ratio`, `size_ratio`, `flags`, `seconds`, `spend_usd`,
+    # `allowed_change_mm`, `review_threshold_mm` (where review starts - a threshold, not a cap),
+    # `volume_ratio`, `size_ratio`, `flags`, `seconds`, `spend_usd`,
     # `needs_review`, `auto_accepted`, `review_bypass`, `waiting_for_review`. Plain words only.
     # Before the run ends it carries the choice the run was dispatched with and `ran: false`.
     repair: dict | None = None

@@ -215,3 +215,38 @@ def test_the_lanes_first_lines_carry_numbers_and_the_engines_steps_stay_plain(mo
     fixed_line = lines[4]
     assert fixed_line["problem_index"] == 1 and fixed_line["problems_fixed"] == 1
     assert all("couldn't identify" not in t for t in texts)
+
+
+def test_a_later_look_that_finds_more_grows_the_lanes_total_and_says_so():
+    # prod, 0057_00578564: "Found 1 problem to fix" on the lane, 5 problems in the result. The engine names its
+    # problems; a later look's new ones are said as "more" and the total is every problem found so far.
+    from meshpipeline.cad.repair_v5.result import ProgressMapper as EngineMapper
+
+    def named(i, cls):
+        return {"defect_code": "overlapping_facets", "defect_id": f"s{i}", "defect_class": cls}
+
+    def look(*ids):
+        return {"event": "diagnosed", "defects": len(ids), "keys": [f"overlapping_facets:s{i}" for i in ids]}
+
+    engine = EngineMapper()
+    records = [{"event": "v5_start"}, look(1),
+               {"event": "phase", "phase": "tournament", **named(1, "close_faces")},
+               {"event": "defect_result", "what": "fixed", **named(1, "close_faces")},
+               look(1, 2, 3),
+               {"event": "phase", "phase": "tournament", **named(1, "close_faces")},
+               {"event": "defect_result", "what": "fixed", **named(1, "close_faces")},
+               {"event": "phase", "phase": "tournament", **named(3, "low_quality")},
+               {"event": "defect_result", "what": "fixed", **named(3, "low_quality")},
+               look(2)]
+    plain_events = [e for e in (engine(r) for r in records) if e]
+    lines = RP.map_events([{**e, "event": "repair_progress"} for e in plain_events])
+    texts = [ln["text"] for ln in lines]
+    assert texts[:2] == ["Checking your CAD", "Found 1 problem to fix"]
+    assert "Found 2 more problems" in texts
+    grew = lines[texts.index("Found 2 more problems")]
+    assert grew["problem_total"] == 3 and grew["problems_new"] == 2
+    assert "Repairing a tiny or sliver feature — problem 3 of 3" in texts
+    # problem 1 fixed twice (two rounds) is ONE problem fixed: two of three, not three of three
+    assert lines[-1]["text"] == "Checked again: no new problems"
+    assert lines[-1]["problem_total"] == 3 and lines[-1]["problems_fixed"] == 2
+    assert not any(t.startswith("Checking again") for t in texts)

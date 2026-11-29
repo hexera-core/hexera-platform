@@ -13,7 +13,8 @@
 #                    contracts/repair_plain.py, contracts/narration.py (the lane's step rows).
 #
 # WHAT THE LANE SAYS (spec "User-facing language"):
-#   checking        "Checking your CAD" / "Found 12 problems to fix"
+#   checking        "Checking your CAD" / "Found 12 problems to fix" / a later look: "Found 2 more
+#                   problems" (the total grows to every problem found so far, as the result counts)
 #   repairing       "Repairing a thin gap — problem 3 of 12" / "Fixed" /
 #                   "Couldn't fix this one — left as is"
 #   broader_repair  "Trying a broader repair"
@@ -46,6 +47,7 @@ NOT_FIXED_TEXT = "Couldn't fix this one — left as is"
 BROADER_TEXT = "Trying a broader repair"
 VERIFYING_TEXT = "Checking the repaired part"
 NOTHING_FOUND_TEXT = "No problems found that need fixing"
+CHECKED_AGAIN_TEXT = "Checked again: no new problems"
 
 #: Keys an engine event may carry the number of problems the check found under.
 _TOTAL_KEYS = ("problem_total", "defects_found", "defects_total", "found", "defects")
@@ -57,6 +59,13 @@ def _problems(n: int) -> str:
 
 def found_line(total: int) -> str:
     return NOTHING_FOUND_TEXT if total <= 0 else f"Found {_problems(total)} to fix"
+
+
+def found_more_line(new: int) -> str:
+    """A later look's line: the problems it found that no earlier look had (the total grew by them)."""
+    if new <= 0:
+        return CHECKED_AGAIN_TEXT
+    return f"Found {new} more problem" + ("" if new == 1 else "s")
 
 
 def repairing_line(kind: object, index: int | None, total: int | None) -> str:
@@ -76,16 +85,19 @@ def done_line(fixed: int | None, total: int | None) -> str:
 
 def progress(stage: str, text: str, *, index: int | None = None, total: int | None = None,
              kind: object = None, result: str | None = None,
-             fixed: int | None = None) -> dict:
+             fixed: int | None = None, new: int | None = None) -> dict:
     """One `repair_progress` payload (spec "Contract"); `problem_type` is the class KEY (the
     console says it from the plain table), never free text. `result` (fixed | left_as_is) ends a
-    problem's turn; `problems_fixed` rides the done line."""
+    problem's turn; `problems_fixed` rides the done line; `problems_new` rides a later look that
+    grew the total."""
     out = {"stage": stage, "problem_index": index, "problem_total": total,
            "problem_type": None if kind is None else type_key(kind), "text": text}
     if result is not None:
         out["result"] = result
     if fixed is not None:
         out["problems_fixed"] = fixed
+    if new is not None:
+        out["problems_new"] = new
     return out
 
 
@@ -118,6 +130,10 @@ class ProgressMapper:
     _last: tuple | None = None
     _ready_index: int | None = None
     _ready_fixed: int = 0
+    _fixed_numbers: set[int] = field(default_factory=set)
+
+    def _fixed_count(self) -> int:
+        return self._ready_fixed + len(self._fixed_numbers)
 
     def feed(self, event: Mapping[str, Any]) -> list[dict]:
         try:
@@ -218,12 +234,20 @@ class ProgressMapper:
             elif said.startswith(("Couldn't fix", "Left as is")):
                 status = "left_as_is"
         if stage == CHECKING:
+            new = _int(ev.get("problems_new"))
+            if new is not None and total is not None:
+                # A LATER LOOK THAT COUNTS AS THE RESULT DOES (cad/repair_v5/result.ProgressMapper): the
+                # total is every problem found so far, and the line says what this look added - never
+                # that look's own count passed off as the total (prod, 0057_00578564: "Found 1
+                # problem to fix" for a result listing 5)
+                return [progress(CHECKING, found_more_line(new), total=total,
+                                 fixed=self._fixed_count(), new=new)]
             if total is not None and self._ready_index:
-                # A LATER LOOK (the engine checks again after a round): the problems left are
+                # A LATER LOOK from an engine that does not name its problems: the problems left are
                 # numbered afresh, "problem 1 of 3"
                 self._ready_index = 0
                 return [progress(CHECKING, f"Checking again: {_problems(total)} left",
-                                 total=total, fixed=self._ready_fixed)]
+                                 total=total, fixed=self._fixed_count())]
             return [progress(CHECKING, found_line(total) if total is not None else CHECKING_TEXT,
                              total=total)]
         if stage == REPAIRING:
@@ -233,10 +257,14 @@ class ProgressMapper:
                 # problems fixed so far (found on the slugs)
                 index = index if index is not None else (self._ready_index or None)
                 if status == "fixed":
-                    self._ready_fixed += 1
+                    # counted per problem: one fixed again on a later round is still one fixed
+                    if index is None:
+                        self._ready_fixed += 1
+                    else:
+                        self._fixed_numbers.add(index)
                 text = FIXED_TEXT if status == "fixed" else NOT_FIXED_TEXT
                 return [progress(REPAIRING, text, index=index, total=self.total, kind=kind,
-                                 result=status, fixed=self._ready_fixed)]
+                                 result=status, fixed=self._fixed_count())]
             if kind is None and index is None:
                 # NOT A PROBLEM'S TURN but a step the engine names in plain words ("Lining up
                 # parts that should touch"): said as it is - never "Repairing a problem we
@@ -381,4 +409,4 @@ class ProgressRelay:
 
 __all__ = ["BROADER", "CHECKING", "CHECKING_TEXT", "DONE", "Lane", "OP_ID", "ProgressMapper",
            "ProgressRelay", "REPAIRING", "STAGE_KIND", "VERIFYING", "apublish", "done_line",
-           "found_line", "map_events", "progress", "repairing_line"]
+           "found_line", "found_more_line", "map_events", "progress", "repairing_line"]

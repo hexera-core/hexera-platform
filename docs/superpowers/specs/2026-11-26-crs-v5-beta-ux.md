@@ -63,3 +63,12 @@ Admin views (the "why" page, admin repair queue) keep the full technical trace.
 - Progress events: the v5 event log is mapped to plain `repair_progress` events on the existing job WebSocket
   stream: {`stage`: checking | repairing | broader_repair | verifying | done, `problem_index`, `problem_total`,
   `problem_type`, `text`}.
+- The lane counts what the result counts (added 2026-11-29, after prod job 0057_00578564 showed "Found 1 problem to
+  fix" above a result listing 5). `problem_total` is every distinct problem found so far, keyed as the result's
+  `problems` list is (code and site id), and `problem_index` is that problem's number in the run (`p<n>`). When a
+  later check finds new problems, its `checking` event carries `problems_new` and the lane says "Found 2 more
+  problems". The run's last line takes its numbers from the result.
+- The result header shows a tick only for `repaired` with every problem fixed and no mesher refusing the part.
+  Partly repaired, problems left, or meshers still failing get a warning mark, and the header says the part may still
+  fail to mesh, e.g. "3 of 5 problems fixed — the part may still fail to mesh (1 of 4 meshing tools accept it)". A
+  repair-only run that ends like that does not get the green header either.

@@ -314,6 +314,11 @@ th,td{border-color:var(--border)}
 .proc.done.r-fail .sp-hd{fill:var(--danger)}
 .proc.done.r-concerns .sp-arm{stroke:var(--warn)}
 .proc.done.r-concerns .sp-hd{fill:var(--warn)}
+/* a repair-only run whose repair left problems (or a part meshers refuse) ends in the warning tone, not green */
+.proc.done.r-repair-warn .sp-arm{stroke:var(--warn)}
+.proc.done.r-repair-warn .sp-hd{fill:var(--warn)}
+.proc.done.r-repair-info .sp-arm{stroke:var(--text-faint)}
+.proc.done.r-repair-info .sp-hd{fill:var(--text-faint)}
 .proc.done.r-cancelled .sp-arm{stroke:var(--text-faint)}
 .proc.done.r-cancelled .sp-hd{fill:var(--text-faint)}
 .proc-orb{width:15px;height:15px;border:0;border-radius:0;background:none}
@@ -1313,6 +1318,9 @@ th,td{border-color:var(--border)}
 /* passed with notes: a pass, told calmly - neutral tick, no amber */
 .rp-verdict.notes .rp-vm{background:var(--surface-2);color:var(--text-muted)}
 .rp-verdict.fail .rp-vm{background:var(--danger-soft);color:var(--danger)}
+/* a repair that left problems, or a part some meshers still refuse: a warning, never a tick */
+.rp-verdict.warn .rp-vm{background:var(--warn-soft);color:var(--warn)}
+.rp-verdict.info .rp-vm{background:var(--surface-2);color:var(--text-muted)}
 .v-bar .rp-verdict b.v-title{font:600 var(--fs-lg)/1.3 var(--sans);color:var(--text-bright,var(--text));white-space:normal}
 .rp-vsub{color:var(--text-muted);font-size:var(--fs-md)}
 .rp-keys-host:empty{display:none}

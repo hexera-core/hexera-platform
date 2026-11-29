@@ -1,0 +1,143 @@
+// Responsibility: Pin the console's repair words (public/static/js/core/repair_words.js) on the two honesty bugs
+//                 the owner saw in prod on 0057_00578564: the lane's problem count must be the result's, and the
+//                 result's tick is earned only by a part repaired outright that every meshing tool accepts.
+// Boundaries: pure functions only - the module is plain ESM with no DOM; the browser tier (tests/ui) draws them.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+type Headline = { cls: string; head: string; sub: string };
+type Line = { text: string; total: number | null; more: number | null };
+type Words = {
+  headlineOf: (r: unknown, o?: { hasFile?: boolean | null; meshed?: boolean | null }) => Headline;
+  progressLine: (ev: unknown) => Line;
+  foundWords: (total: number, later?: number) => string;
+  meshersLine: (r: unknown, o?: { meshed?: boolean }) => string;
+  isPlain: (t: string) => boolean;
+};
+
+const STATIC = new URL("../../../public/static/", import.meta.url);
+const load = async (): Promise<Words> =>
+  (await import(new URL("js/core/repair_words.js", STATIC).href)) as Words;
+
+const problem = (n: number, status: string) => ({ id: `p${n}`, type: "close_faces", status });
+const prodRun = {
+  choice: "standalone", outcome: "partly_repaired", meshers_passing: 1, meshers_total: 4,
+  problems: [problem(1, "fixed"), problem(2, "fixed"), problem(3, "fixed"), problem(4, "not_fixed"),
+    problem(5, "left_as_is")],
+};
+
+test("a partly repaired part that most meshers refuse is a warning that says it may not mesh", async () => {
+  const W = await load();
+  const h = W.headlineOf(prodRun, { hasFile: true, meshed: null });
+  assert.equal(h.cls, "warn");
+  assert.equal(h.head, "CAD partly repaired.");
+  assert.ok(h.sub.startsWith(
+    "3 of 5 problems fixed — the part may still fail to mesh (1 of 4 meshing tools accept it)."), h.sub);
+  assert.equal(W.meshersLine(prodRun), "The part may still fail to mesh: 1 of 4 meshing tools accept it.");
+  assert.ok(W.isPlain(h.sub) && W.isPlain(W.meshersLine(prodRun)));
+});
+
+test("only a part repaired outright, that every mesher accepts, earns the tick", async () => {
+  const W = await load();
+  const clean = { outcome: "repaired", meshers_passing: 4, meshers_total: 4, problems: [problem(1, "fixed")] };
+  assert.equal(W.headlineOf(clean).cls, "pass");
+  assert.equal(W.headlineOf({ ...clean, meshers_passing: 3 }).cls, "warn");
+  assert.equal(W.headlineOf({ ...clean, problems: [problem(1, "fixed"), problem(2, "left_as_is")] }).cls, "warn");
+  assert.equal(W.headlineOf({ outcome: "unchanged", problems: [] }).cls, "info");
+  assert.equal(W.headlineOf({ outcome: "unchanged", problems: [problem(1, "left_as_is")] }).cls, "warn");
+  assert.equal(W.headlineOf({ outcome: "unrepairable", problems: [problem(1, "not_fixed")] }).cls, "fail");
+  // a mesh was in fact built: the count of meshers is said, never "may still fail to mesh"
+  const built = W.headlineOf({ ...prodRun, choice: "meshing" }, { meshed: true });
+  assert.ok(built.sub.includes("(1 of 4 meshing tools accept it)") && !built.sub.includes("may still fail"));
+  // ...and the lane's closing line agrees with the headline under a mesh that is ready
+  const meshing = { ...prodRun, choice: "meshing" };
+  assert.equal(W.meshersLine(meshing, { meshed: true }), "1 of 4 meshing tools accept the repaired part.");
+  assert.equal(W.meshersLine(meshing), "The part may still fail to mesh: 1 of 4 meshing tools accept it.");
+  // a repair-only run built no mesh, whatever its pass says
+  assert.ok(W.meshersLine(prodRun, { meshed: true }).startsWith("The part may still fail to mesh"));
+});
+
+test("a repair waiting for review, or not applied, is never a tick", async () => {
+  const W = await load();
+  // slug crsv5ux, 29 Nov: the broader repair fixed all 4, moved a face 0.921 mm, and was parked for review - the panel
+  // showed a green tick and "CAD repaired" with no file kept
+  const parked = { choice: "standalone", outcome: "repaired", meshers_passing: 4, meshers_total: 4,
+    max_change_mm: 0.921, review_threshold_mm: 0.1, waiting_for_review: true, applied: false,
+    problems: [problem(1, "fixed"), problem(2, "fixed"), problem(3, "fixed"), problem(4, "fixed")] };
+  const h = W.headlineOf(parked, { hasFile: false });
+  assert.equal(h.cls, "warn");
+  assert.equal(h.head, "Waiting for your review.");
+  assert.ok(h.sub.includes("4 of 4 problems fixed, but some changes are larger than we apply without your approval"));
+  assert.ok(h.sub.includes("changes over 0.1 mm need your review"));
+  assert.ok(h.sub.includes("Your original file is unchanged"));
+  assert.ok(W.isPlain(h.sub.replace(/[()]/g, "")));
+  // parked for a volume or size change, with every face inside the threshold: no movement reason is claimed
+  const byVolume = W.headlineOf({ ...parked, max_change_mm: 0.02, flags: ["volume_changed"] });
+  assert.equal(byVolume.cls, "warn");
+  assert.ok(byVolume.sub.includes("the repair needs your approval before we apply it"), byVolume.sub);
+  assert.ok(!byVolume.sub.includes("larger than") && !byVolume.sub.includes("need your review"), byVolume.sub);
+  const notApplied = W.headlineOf({ ...parked, waiting_for_review: false });
+  assert.equal(notApplied.cls, "warn");
+  assert.equal(notApplied.head, "Repair not applied.");
+  // the lane's last line is the server's own waiting words, not "4 of 4 fixed"
+  const last = W.progressLine({ type: "repair_progress", step: "done", problem_total: 4, problems_fixed: 4,
+    text: "Some fixes change your part more than is applied without your approval: they are waiting for your review" });
+  assert.ok(last.text.endsWith("waiting for your review"));
+});
+
+test("the warning and neutral headlines are drawn without a tick", () => {
+  const panel = readFileSync(new URL("js/viewer/result_panel.js", STATIC), "utf8");
+  const icon = (k: string) => (panel.match(new RegExp(`^\\s*${k}: '(<svg[^']*)'`, "m")) || [])[1];
+  assert.ok(icon("pass") && icon("warn") && icon("info"));
+  assert.notEqual(icon("warn"), icon("pass"));
+  assert.notEqual(icon("info"), icon("pass"));
+  const css = readFileSync(new URL("css/theme.css", STATIC), "utf8");
+  assert.match(css, /\.rp-verdict\.warn \.rp-vm\{[^}]*var\(--warn\)/);
+});
+
+test("the largest change is shown against the review threshold, never as a cap", async () => {
+  const W = (await load()) as Words & {
+    repairKeyNumbers: (r: unknown) => { k: string; v: string; sub?: string; bad?: boolean }[];
+  };
+  // the owner's screenshot: "Largest change 1.78e-15 mm, allowed 0.1 mm" read like a hard limit
+  const tiny = W.repairKeyNumbers({ max_change_mm: 1.78e-15, allowed_change_mm: 0.1, problems: [] })
+    .find((x) => x.k === "Largest change");
+  assert.equal(tiny?.sub, "changes over 0.1 mm need your review");
+  // a change past the threshold went to review: it is not drawn as a failure
+  const big = W.repairKeyNumbers({ max_change_mm: 0.4, allowed_change_mm: 0.1, problems: [] })
+    .find((x) => x.k === "Largest change");
+  assert.ok(!big?.bad);
+  // the threshold the API names as the review's own (repair_result.review_threshold_mm) wins over the older field
+  const named = W.repairKeyNumbers({ max_change_mm: 0.4, allowed_change_mm: 0.1, review_threshold_mm: 0.25,
+    problems: [] }).find((x) => x.k === "Largest change");
+  assert.equal(named?.sub, "changes over 0.25 mm need your review");
+});
+
+test("a later check that finds more grows the count and says so", async () => {
+  const W = await load();
+  const first = W.progressLine({ type: "repair_progress", step: "checking", problem_total: 1 });
+  assert.equal(first.text, "Found 1 problem to fix");
+  assert.equal(first.more, null);
+  const later = W.progressLine({ type: "repair_progress", step: "checking", problem_total: 3, problems_new: 2 });
+  assert.equal(later.text, "Found 2 more problems");
+  assert.equal(later.total, 3);
+  assert.equal(later.more, 2);
+  const none = W.progressLine({ type: "repair_progress", step: "checking", problem_total: 3, problems_new: 0 });
+  assert.equal(none.text, "Checked again: no new problems");
+  assert.equal(W.foundWords(5, 4), "Found 5 problems to fix — 4 of them on a later check");
+  assert.equal(W.foundWords(1, 0), "Found 1 problem to fix");
+});
+
+test("a repair step that is no problem's turn is said in its own plain words", async () => {
+  const W = await load();
+  const step = W.progressLine({ type: "repair_progress", step: "repairing", text: "Lining up parts that should touch" });
+  assert.equal(step.text, "Lining up parts that should touch");
+  // a turn with a type is still numbered from the typed fields, whatever its text
+  const turn = W.progressLine({ type: "repair_progress", step: "repairing", problem_type: "close_faces",
+    problem_index: 2, problem_total: 3, text: "Lining up parts that should touch" });
+  assert.equal(turn.text, "Repairing a thin gap — problem 2 of 3");
+  // a leaking text is never shown: the plain default is
+  const leak = W.progressLine({ type: "repair_progress", step: "repairing", text: "tournament heat 3" });
+  assert.equal(leak.text, "Repairing a problem");
+});

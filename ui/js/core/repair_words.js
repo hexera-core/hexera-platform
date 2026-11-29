@@ -141,24 +141,41 @@ export const RESULT_WORDS = {
   left_as_is: "Left as is",
 };
 
-/** The lane's line for one `repair_progress` event: {text, index, total, step, done, fixed}. Built from the typed
- *  fields; the event's own `text` is used only where the typed fields cannot say it and it passes `isPlain`. */
+const problems = (n) => `${n} problem${n === 1 ? "" : "s"}`;
+
+/** The lane's standing "found" line: every problem found so far (the count the result will list), and how many of
+ *  them a later check added. prod, 0057_00578564: the lane kept "Found 1 problem to fix" while the result said 5. */
+export function foundWords(total, later = 0) {
+  const t = num(total), l = num(later) || 0;
+  if (t == null) return "";
+  if (t === 0) return "No problems found in your CAD";
+  return l > 0 && l < t ? `Found ${problems(t)} to fix — ${l} of them on a later check`
+    : `Found ${problems(t)} to fix`;
+}
+
+/** The lane's line for one `repair_progress` event: {text, index, total, step, done, fixed, more}. Built from the
+ *  typed fields; the event's own `text` is used only where the typed fields cannot say it and it passes `isPlain`.
+ *  `more` is how many problems a later check added to the total (`problems_new`), null on a first look. */
 export function progressLine(ev) {
   // the same fields arrive flat and, whole, under `progress` (PR 2's wire): either is read
   const nested = (ev && typeof ev.progress === "object" && ev.progress) || {};
   const e = { ...nested, ...(ev || {}) }, step = stepOf(ev) || stepOf(nested);
   const index = num(e.problem_index), total = num(e.problem_total);
   const fixed = num(e.problems_fixed ?? e.fixed);
+  const more = step === "checking" ? num(e.problems_new) : null;
   const result = resultOf(e);
   let text = "";
   if (step === "checking") {
     text = total == null ? "Checking your CAD"
-      : total === 0 ? "No problems found in your CAD"
-        : `Found ${total} problem${total === 1 ? "" : "s"} to fix`;
+      : more != null ? (more > 0 ? `Found ${more} more problem${more === 1 ? "" : "s"}` : "Checked again: no new problems")
+        : foundWords(total);
   } else if (step === "repairing") {
     const what = e.problem_type ? aProblem(e.problem_type) : "a problem";
     const where = index != null && total != null ? ` — problem ${index} of ${total}` : "";
-    text = result === "fixed" ? `Fixed ${what}${where}`
+    // NOT A PROBLEM'S TURN (no type, no number, no result) but a step the server names in plain words ("Lining up
+    // parts that should touch"): said as it is, never "Repairing a problem" (slug crsv5ux, 29 Nov)
+    const step = !e.problem_type && index == null && !result ? plainOr(e.text, "") : "";
+    text = step ? step : result === "fixed" ? `Fixed ${what}${where}`
       : result ? `Couldn't fix ${what} — left as is${where}`
         : `Repairing ${what}${where}`;
   } else if (step === "broader_repair") {
@@ -166,12 +183,14 @@ export function progressLine(ev) {
   } else if (step === "verifying") {
     text = "Checking the repaired part";
   } else if (step === "done") {
-    text = fixed != null && total != null ? `Repair finished: ${fixed} of ${total} fixed`
-      : plainOr(e.text, "Repair finished");
+    // a repair parked for a person ends on the server's own plain line saying so, never on "N of N fixed"
+    text = isPlain(e.text) && /waiting for your review/i.test(String(e.text)) ? String(e.text).trim()
+      : fixed != null && total != null ? `Repair finished: ${fixed} of ${total} fixed`
+        : plainOr(e.text, "Repair finished");
   } else {
     text = plainOr(e.text, "");
   }
-  return { text, index, total, step, done: step === "done", fixed, result };
+  return { text, index, total, step, done: step === "done", fixed, result, more };
 }
 
 /* ---------- the result ---------- */
@@ -189,7 +208,34 @@ export const LEGEND = [
   { key: "left_as_is", label: "Left as is" },
 ];
 
-/** The result's headline: {cls: pass|notes|fail, head, sub}, from the outcome and the choice. */
+/** Whether every meshing tool that checked the repaired part accepts it: true, false, or null when none checked. */
+export function meshersAllPass(r) {
+  const mp = num((r || {}).meshers_passing), mt = num((r || {}).meshers_total);
+  return mp == null || !mt ? null : mp >= mt;
+}
+
+/** How many meshing tools accept the part, when not all do: "1 of 4 meshing tools accept it", else "". */
+function meshersWords(r) {
+  if (meshersAllPass(r) !== false) return "";
+  return `${num(r.meshers_passing)} of ${num(r.meshers_total)} meshing tools accept it`;
+}
+
+/** The lane's closing word on meshing when not every meshing tool accepts the repaired part, else "". When a mesh
+ *  was in fact built from it (`meshed`, a repair-and-mesh run that passed) only the count is said - never "may still
+ *  fail to mesh" under a mesh that is ready. */
+export function meshersLine(r, { meshed = false } = {}) {
+  const m = meshersWords(r);
+  if (!m) return "";
+  return meshed && (r || {}).choice !== "standalone" ? `${m.replace(/ it$/, " the repaired part")}.`
+    : `The part may still fail to mesh: ${m}.`;
+}
+
+/** The result's headline: {cls: pass|warn|fail|info, head, sub}, from the outcome and the choice.
+ *
+ *  THE TICK IS EARNED (prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" with 1 of
+ *  4 meshing tools passing). `pass` - the only class drawn with a tick - is the outcome `repaired` with nothing left
+ *  unfixed and no meshing tool refusing the part. Partly repaired, problems left, or a part some meshing tools still
+ *  refuse is `warn`; nothing to repair is `info` (neutral, no tick); a repair that could not be done is `fail`. */
 export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const res = r || {}, probs = res.problems || [];
   const total = probs.length, fixed = probs.filter((p) => statusOf(p) === "fixed").length;
@@ -198,19 +244,46 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   // ready" with no file): a file only when one was delivered, a mesh only when the run passed
   const after = only ? (hasFile === false ? "No repaired file was kept." : "Your repaired STEP file is ready.")
     : (meshed === false ? "" : "The mesh was built from the repaired part.");
+  // WHEN THE PART MAY STILL NOT MESH, said beside the count: "may still fail" unless a mesh was in fact built (a
+  // repair-only run builds none, whatever its `meshed` says - the caller passes the run's pass there)
+  const m = meshersWords(res);
+  const meshing = !m ? "" : !only && meshed === true ? ` (${m})` : ` — the part may still fail to mesh (${m})`;
+  const sentence = (s) => `${s}${meshing}.${after ? ` ${after}` : ""}`;
+  // A REPAIR NOT APPLIED IS NOT A REPAIRED PART (slug crsv5ux, 29 Nov: a green tick and "CAD repaired. All 4 problems
+  // fixed" over a change parked for review, with no file kept). Waiting for a person, or not applied at all: no tick,
+  // and the words say the original is what the customer has.
+  const done = total ? `${fixed} of ${total} problems fixed` : "The repair is ready";
+  if (res.waiting_for_review && ["repaired", "partly_repaired"].includes(res.outcome)) {
+    // the movement is the reason only when it IS past the threshold: a review can also come from a volume or size
+    // change (said by the flags below the numbers), and then the words claim no movement reason
+    const rt = reviewThresholdMm(res), mx = num(res.max_change_mm);
+    const moved = mx != null && rt != null && mx > rt;
+    return { cls: "warn", head: "Waiting for your review.",
+      sub: (moved ? `${done}, but some changes are larger than we apply without your approval `
+        + `(the largest change is ${mm(mx)}; ${reviewWords(rt)}). `
+        : `${done}, but the repair needs your approval before we apply it. `)
+        + "Your original file is unchanged until you approve it." };
+  }
+  if (res.applied === false && ["repaired", "partly_repaired"].includes(res.outcome)) {
+    return { cls: "warn", head: "Repair not applied.",
+      sub: `${done}, but the changes were not applied. Your original file is unchanged.` };
+  }
   switch (res.outcome) {
-    case "repaired":
-      return { cls: "pass", head: "CAD repaired.", sub: total ? `All ${total} problem${total === 1 ? "" : "s"} fixed. ${after}` : after };
+    case "repaired": {
+      const clear = fixed === total && meshersAllPass(res) !== false;
+      return { cls: clear ? "pass" : "warn", head: "CAD repaired.",
+        sub: total ? sentence(`All ${problems(total)} fixed`) : m ? `${meshersLine(res)}${after ? ` ${after}` : ""}` : after };
+    }
     case "partly_repaired":
-      return { cls: "notes", head: "CAD partly repaired.", sub: `${fixed} of ${total} problems fixed. ${after}` };
+      return { cls: "warn", head: "CAD partly repaired.", sub: sentence(`${fixed} of ${total} problems fixed`) };
     case "unchanged":
-      return { cls: "notes", head: total ? "CAD left as it was." : "No problems found.",
+      return { cls: total ? "warn" : "info", head: total ? "CAD left as it was." : "No problems found.",
         sub: total ? "We found problems but changed nothing. The reasons are listed below."
           : only ? "Your CAD needed no repair." : "Your CAD was meshed as it is." };
     case "unrepairable":
       return { cls: "fail", head: "We couldn't repair this CAD.", sub: "The reasons are listed below. Your original file is unchanged." };
     default:
-      return { cls: "notes", head: "Repair finished.",
+      return { cls: total && fixed < total ? "warn" : "info", head: "Repair finished.",
         sub: total ? `${fixed} of ${total} problems fixed.` : "No problems were found to fix." };
   }
 }
@@ -248,6 +321,19 @@ export function byType(r) {
   return [...out.values()].sort((a, b) => b.found - a.found);
 }
 
+/** The review threshold in mm: a change past it waits for a person's review. Read from `review_threshold_mm` (the
+ *  API's section: the smaller of the run's auto-accept threshold and the allowance it judges changes against),
+ *  else - an older section - from `allowed_change_mm`. Never a limit the repair may not pass. null when unknown. */
+export function reviewThresholdMm(r) {
+  const res = r || {};
+  return num(res.review_threshold_mm) ?? num(res.allowed_change_mm);
+}
+
+/** "changes over 0.1 mm need your review" */
+export function reviewWords(threshold) {
+  return `changes over ${mm(threshold)} need your review`;
+}
+
 /** The key numbers: [{k, v, sub, bad}] - the same shape the mesh result's key numbers use. */
 export function repairKeyNumbers(r) {
   const res = r || {}, probs = res.problems || [], out = [];
@@ -256,9 +342,10 @@ export function repairKeyNumbers(r) {
   const mp = num(res.meshers_passing), mt = num(res.meshers_total);
   if (mp != null && mt) out.push({ k: "Meshers passing", v: `${mp} of ${mt}`, bad: mp < mt,
     sub: "meshing tools that accept the part" });
-  const mx = num(res.max_change_mm), al = num(res.allowed_change_mm);
-  if (mx != null) out.push({ k: "Largest change", v: mm(mx), sub: al != null ? `allowed ${mm(al)}` : "",
-    bad: al != null && mx > al });
+  // THE REVIEW THRESHOLD, NOT A CAP (owner, 29 Nov: the rigid movement limit is gone - any change that makes the
+  // part clean may be delivered, and a change past the auto-accept threshold goes to a person). Not "bad" either.
+  const mx = num(res.max_change_mm), rt = reviewThresholdMm(res);
+  if (mx != null) out.push({ k: "Largest change", v: mm(mx), sub: rt != null ? reviewWords(rt) : "" });
   const vr = num(res.volume_ratio), sr = num(res.size_ratio);
   if (vr != null) out.push({ k: "Volume change", v: pct(vr) });
   if (sr != null) out.push({ k: "Size change", v: pct(sr) });
@@ -273,7 +360,7 @@ const FLAG_WORDS = {
   auto_accepted: "Larger changes were accepted automatically, as this run allowed.",
   volume_changed: "The part's volume changed noticeably. Check it before you use it.",
   size_changed: "The part's overall size changed noticeably. Check it before you use it.",
-  change_over_allowed: "At least one face moved further than the allowed change.",
+  change_over_allowed: "At least one face moved more than we accept without your review.",
   meshers_failing: "Not every meshing tool accepts the repaired part.",
   spend_capped: "The repair stopped early to stay within its time and cost limit.",
 };
@@ -307,7 +394,7 @@ export function traceRows(r) {
   return ((r || {}).problems || []).map((p, i) => {
     const s = statusOf(p), w = didWords(p);
     const own = s === "left_as_is" ? "it was safer to leave it than to change the part"
-      : s === "not_fixed" ? "no safe repair kept the part within the allowed change" : "";
+      : s === "not_fixed" ? "no repair we tried left the part free of problems" : "";
     // the server's reason may already start with the result ("Couldn't fix this one: ..."): said once, not twice
     const said = String(p.reason_text || "").replace(/^\s*(couldn['’]t fix this one|left as is|not fixed)\s*[:—-]\s*/i, "");
     const reason = s === "fixed" ? "" : plainOr(said, own);
@@ -324,11 +411,12 @@ export function traceSentence(row) {
       : `${head} → ${row.did} → ${row.result}`;
 }
 
-/** The deviation heatmap's legend: how far faces moved, against the allowed change. */
+/** The deviation heatmap's legend: how far faces moved, against the review threshold. */
 export function deviationLegend(r) {
-  const res = r || {}, al = num(res.allowed_change_mm), mx = num(res.max_change_mm);
+  // the scale's mark is the REVIEW threshold (a change past it waits for a person), not a limit
+  const res = r || {}, al = reviewThresholdMm(res), mx = num(res.max_change_mm);
   return { title: "How far faces moved", top: al != null ? Math.max(al, mx || 0) : mx || 0, allowed: al,
-    allowedText: al != null ? `${mm(al)} allowed` : "", maxText: mx != null ? `largest ${mm(mx)}` : "" };
+    allowedText: al != null ? `review over ${mm(al)}` : "", maxText: mx != null ? `largest ${mm(mx)}` : "" };
 }
 
 /* ---------- the deliverables ---------- */

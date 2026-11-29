@@ -50,6 +50,9 @@ RUN_ENV = {"run_id": "CRS_V5_RUN_ID", "commit": "CRS_V5_COMMIT", "vm": "CRS_V5_V
 MAX_STR = 4000
 #: a whole line is kept under this; the largest fields are dropped (named) until it fits. Cloud Logging takes 256 KB
 MAX_LINE = 60_000
+#: the most items an event's list keeps (`jsonable` cuts the rest to a "...[n more]" marker); an event that must
+#: carry a longer list whole sends it in chunks of this size (`diagnosed_keys`)
+LIST_CAP = 200
 TRACEBACK_LINES = 20
 DEFAULT_HEARTBEAT_S = 30.0
 
@@ -141,9 +144,9 @@ def jsonable(value: Any, depth: int = 0) -> Any:
         return {str(k): jsonable(v, depth + 1) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         seq = list(value)
-        out = [jsonable(v, depth + 1) for v in seq[:200]]
-        if len(seq) > 200:
-            out.append(f"...[{len(seq) - 200} more]")
+        out = [jsonable(v, depth + 1) for v in seq[:LIST_CAP]]
+        if len(seq) > LIST_CAP:
+            out.append(f"...[{len(seq) - LIST_CAP} more]")
         return out
     return _clip(repr(value), 1000)
 
@@ -336,6 +339,23 @@ def adopt(ctx: dict[str, Any] | None) -> None:
         _state["ctx"] = dict(ctx)
 
 
+def problem_key(defect: Any) -> str:
+    """The one name a problem goes by from its first diagnosis to the result: its code and its site id (stable
+    across rounds). The result's problem list (`result.problems_from`) counts distinct keys, and the `diagnosed`
+    event lists them, so the progress lane counts the same problems the result does."""
+    return f"{getattr(defect, 'code', '')}:{getattr(defect, 'id', '')}"
+
+
+def diagnosed(round_: int, defects: list[Any], *, classes: dict[str, int]) -> None:
+    """A round's diagnosis: its problems BY NAME (`diagnosed_keys`, `problem_key` each, in chunks of `LIST_CAP` so no
+    list is cut short), then its count (`diagnosed`, `keyed`). The progress lane reads the names to count every
+    distinct problem found so far - the count the result's problem list will have."""
+    keys = [problem_key(d) for d in defects]
+    for at in range(0, len(keys), LIST_CAP):
+        emit("diagnosed_keys", round=round_, keys=keys[at:at + LIST_CAP])
+    emit("diagnosed", round=round_, defects=len(defects), keyed=True, classes=classes)
+
+
 def defect_fields(defect: Any) -> dict[str, Any]:
     if defect is None:
         return {}
@@ -509,6 +529,7 @@ def _reset_for_tests() -> None:
                       ctx={}, started=False)
 
 
-__all__ = ["adopt", "context", "defect_fields", "emit", "enabled", "enter", "exception_fields", "failure",
-           "file_end", "file_open", "file_start", "jsonable", "memory", "op", "set_context", "start_heartbeat",
+__all__ = ["LIST_CAP", "adopt", "context", "defect_fields", "diagnosed", "emit", "enabled", "enter", "exception_fields", "failure",
+           "file_end", "file_open", "file_start", "jsonable", "memory", "op", "problem_key", "set_context",
+           "start_heartbeat",
            "startup", "stop_heartbeat"]
