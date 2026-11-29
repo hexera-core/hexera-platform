@@ -478,6 +478,10 @@ def _ask_strategy(ask, strategy: dict, budget: int) -> dict:
 
 #: CFDREQ-38: the openings stay open before the wall-function first layer gets room (docs/RULES.md)
 OPENINGS_KEEP_RULE = "CFDREQ-38"
+#: CFDREQ-38: every opening a pass of THIS attempt sealed, kept for the attempt's later passes even after a pass opened it
+#: again (`.sealed_ports.json` is cleared by the first pass with every port open). Not carried to the next attempt
+#: (agents/builder/attempt's carry list), so it never reaches another attempt or engine.
+SEALED_EVER_FILE = ".sealed_ever.json"
 
 
 def _sealed_or_missed(workspace: Path) -> set[str]:
@@ -485,16 +489,31 @@ def _sealed_or_missed(workspace: Path) -> set[str]:
     the manifest / port-area gate named them): `.sealed_ports.json` and the gate facts carried beside the case."""
     import json as _json
     out: set[str] = set()
-    try:
-        out |= {str(x) for x in _json.loads((Path(workspace) / ".sealed_ports.json").read_text())}
-    except Exception:  # noqa: BLE001 - absent on a clean first pass
-        pass
+    for name in (".sealed_ports.json", SEALED_EVER_FILE):
+        try:
+            out |= {str(x) for x in _json.loads((Path(workspace) / name).read_text())}
+        except Exception:  # noqa: BLE001 - absent on a clean first pass
+            pass
     try:
         from meshpipeline.engines.gate_facts import missed_ports
         out |= set(missed_ports(workspace))
     except Exception:  # noqa: BLE001 - an unreadable record names nothing
         pass
     return out
+
+
+def _note_sealed_ever(workspace: Path, sealed) -> None:
+    """Add `sealed` to the attempt's SEALED_EVER_FILE (CFDREQ-38). Never raises."""
+    import json as _json
+    path = Path(workspace) / SEALED_EVER_FILE
+    try:
+        before = set(_json.loads(path.read_text()))
+    except Exception:  # noqa: BLE001 - absent until the attempt first seals one
+        before = set()
+    try:
+        path.write_text(_json.dumps(sorted(before | {str(x) for x in sealed})))
+    except OSError:
+        logger.debug("CFDREQ-38: the sealed-openings record was not written", exc_info=True)
 
 
 def openings_keep_cells(workspace: Path, *, planned: int, coarser: int, passage_read: bool,
@@ -2993,6 +3012,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                         _prev_sealed = set()
                     (workspace / ".sealed_ports.json").write_text(
                         _json.dumps(sorted(_prev_sealed | set(_sealed_now))))
+                    _note_sealed_ever(workspace, _sealed_now)
                     _dias = ", ".join(
                         f"{p} (Ø{_port_sizes.get(p, 0.0) * 1000:.1f} mm)"
                         for p in _sealed_now)

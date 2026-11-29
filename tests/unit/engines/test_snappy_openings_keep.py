@@ -34,3 +34,19 @@ def test_an_opening_the_manifest_gate_named_undoes_it_on_the_next_attempt(tmp_pa
     (tmp_path / GATE_FACTS_FILE).write_text(json.dumps({"gate": "manifest_valid", "facts": {"patches": ["inlet"]}}))
     n, words = D.openings_keep_cells(tmp_path, planned=20, coarser=13, passage_read=True, bore_D=0.02)
     assert n == 20 and "inlet" in words
+
+
+def test_an_opening_sealed_on_an_earlier_pass_of_the_attempt_is_remembered_after_a_pass_opened_it(tmp_path):
+    # code review of #556: pass 1 sealed a port, pass 2 kept the planned cells and opened it (so .sealed_ports.json
+    # was cleared) but failed another check, and pass 3 coarsened again
+    D._note_sealed_ever(tmp_path, ["outlet"])
+    (tmp_path / ".sealed_ports.json").unlink(missing_ok=True)       # what a pass with every port open does
+    n, words = D.openings_keep_cells(tmp_path, planned=24, coarser=13, passage_read=True, bore_D=0.0317)
+    assert n == 24 and "outlet" in words
+    D._note_sealed_ever(tmp_path, ["inlet"])
+    assert sorted(json.loads((tmp_path / D.SEALED_EVER_FILE).read_text())) == ["inlet", "outlet"]
+
+
+def test_the_sealed_record_stays_in_its_attempt():
+    from meshpipeline.agents.builder.attempt import CARRY_FILES
+    assert D.SEALED_EVER_FILE not in CARRY_FILES and ".sealed_ports.json" in CARRY_FILES
