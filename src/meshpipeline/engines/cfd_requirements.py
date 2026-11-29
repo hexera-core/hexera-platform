@@ -738,21 +738,6 @@ LAMINAR_GROWTH = 1.2
 #: the wall
 BL_CELLS_MET = BL_CELLS - 0.5
 BL_WALL_SHARE = 80.0
-#: CFDREQ-41: A SPARE ACROSS THE LAYER. A laminar stack planned on our own reading of the wall is planned for this many
-#: cells more than BL_CELLS, so that where snappyHexMesh steps the stack down round a face it dropped (one layer per
-#: ring of faces) the faces next to it still hold BL_CELLS. The row is judged as before (BL_CELLS_MET on
-#: BL_WALL_SHARE). Measured why (CFD board, the CFDREQ-40 sample cfl38s_5dec0f0a, the product's own verdict): with
-#: the edges fitted, layer cover rose to 82-91% on abc 00026497, 00044643 and 00050433 but the wall with 10 cells
-#: across stayed under 80% (the stack built exactly 10 across, so every face a layer short missed)
-BL_SPARE_CELLS = 2
-
-
-def _layers_typed(ask: Ask) -> bool:
-    """CFDREQ-41: the user typed the layers - a count, a first height, a stack thickness or a y+ of their own (said,
-    not the proposal they accepted): they are built as typed, with no spare."""
-    fb = ask.fallback or {}
-    return bool(ask.n_layers is not None or ask.first_m is not None or ask.total_m is not None
-                or (ask.y_plus is not None and (ask.treatment_said or fb.get("said"))))
 #: CFDREQ-22: under a tight wall's cap a laminar stack's first layer may be this share of its floor (the first layer of
 #: BL_CELLS layers filling the layer), no thinner (abc 00021335 held 10 cells across on all its wall from 0.48 of it)
 LAMINAR_CAP_THIN = 0.25
@@ -774,8 +759,7 @@ def stack_height(first_m: float, growth: float, n: int) -> float:
 
 def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: int = 1,
                   n_max: int = BL_CELLS, n_fixed: int | None = None,
-                  stack_max_m: float | None = None, floor_n: int | None = None,
-                  target: float = BL_CELLS) -> tuple[int, float, float]:
+                  stack_max_m: float | None = None, floor_n: int | None = None) -> tuple[int, float, float]:
     """CFDREQ-22: THE LAMINAR RESOLVED WALL'S STACK, FROM ITS BOUNDARY LAYER: (layers, first layer m, cells across
     `delta_m`). The fewest layers from `n_min` (a count of the user's: `n_fixed`) that, with the thickest first layer
     that still does it, put BL_CELLS across the layer - the layers under its edge and the core cells (`wall_cell_m`)
@@ -783,7 +767,7 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
     that the stack alone fills the layer, at most `n_max` (BL_CELLS) layers. A first layer is never past
     FIRST_CAP_REL of the wall cell at the stack's top, nor the stack past `stack_max_m` (a tight wall's cap). When
     BL_CELLS cannot be reached, the most cells across these bounds allow (the stack filling the layer), said by the
-    caller. `target`: the cells across to plan for (CFDREQ-41's spare; BL_CELLS when none)."""
+    caller."""
     g, wc, delta = max(float(growth), 1.0), max(float(wall_cell_m), 1e-30), float(delta_m)
     counts = [int(n_fixed)] if n_fixed else list(range(max(1, int(n_min)), max(int(n_min), int(n_max)) + 1))
 
@@ -821,11 +805,11 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
             # LAMINAR_CAP_THIN of the floor, as a tight wall's cap does) so the core cells inside the layer make up
             # BL_CELLS on LAMINAR_LAYERS_KEPT layers - the thickest such first layer
             thinned = True
-            got = _kept_thin(counts, top, floor, g, wc, delta, target=target)
+            got = _kept_thin(counts, top, floor, g, wc, delta)
             if got is not None:
                 return got
         hi = top(n)
-        if cells_across(hi, g, n, wc, delta) >= target - 1e-9:
+        if cells_across(hi, g, n, wc, delta) >= BL_CELLS - 1e-9:
             # at its thickest the stack already gives them: keep the thickest
             return n, hi, cells_across(hi, g, n, wc, delta)
         if n > LAMINAR_LAYERS_KEPT and not n_fixed:
@@ -833,11 +817,11 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
             best = (n, hi, cells_across(hi, g, n, wc, delta))
             continue
         lo = min(floor, hi)
-        if cells_across(lo, g, n, wc, delta) >= target:
+        if cells_across(lo, g, n, wc, delta) >= BL_CELLS:
             # the thickest first layer between the floor and the top that still puts BL_CELLS across
             for _ in range(60):
                 mid = math.sqrt(lo * hi)
-                lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= target else (lo, mid)
+                lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= BL_CELLS else (lo, mid)
             return n, lo, cells_across(lo, g, n, wc, delta)
         got = (n, hi, cells_across(hi, g, n, wc, delta))
         if best is None or got[2] > best[2] + 1e-9:
@@ -847,7 +831,7 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
 
 
 def _kept_thin(counts: list[int], top, floor: float, g: float, wc: float,
-               delta: float, *, target: float = BL_CELLS) -> tuple[int, float, float] | None:
+               delta: float) -> tuple[int, float, float] | None:
     """CFDREQ-32: the stack of the most layers up to LAMINAR_LAYERS_KEPT whose first layer, between LAMINAR_CAP_THIN
     of the floor and its top, puts BL_CELLS across `delta` - the thickest first layer that does (the smoothest step
     into the wall cells). None when even the thinnest does not: the stack then fills the layer, as before."""
@@ -857,11 +841,11 @@ def _kept_thin(counts: list[int], top, floor: float, g: float, wc: float,
     n = max(kept)
     hi = top(n)
     lo = min(LAMINAR_CAP_THIN * floor, hi)
-    if cells_across(lo, g, n, wc, delta) < target:
+    if cells_across(lo, g, n, wc, delta) < BL_CELLS:
         return None
     for _ in range(60):
         mid = math.sqrt(lo * hi)
-        lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= target else (lo, mid)
+        lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= BL_CELLS else (lo, mid)
     return n, lo, cells_across(lo, g, n, wc, delta)
 
 
@@ -3212,15 +3196,10 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
         room = None
         if bridge is not None and bridge.get("faces") and bridge.get("room") is not None:
             room = n + int(max(0.0, float(bridge["room"])) // max(1.0, float(bridge["faces"])))
-        # CFDREQ-41: planned with BL_SPARE_CELLS more cells across than the row needs, unless the user typed the
-        # layers (a count, a first height or a y+), which are built as typed
-        want = BL_CELLS + (0 if _layers_typed(ask) else BL_SPARE_CELLS)
         n_lam, first, across = laminar_stack(
             float(ask.fallback["bl_delta_m"]), float(wall_cell_m or 0.0), g, n_min=1,
-            n_max=min(want, room) if room else want, n_fixed=n if ask.n_layers is not None else None,
-            stack_max_m=float(cap) if cap else None, target=want)
-        if want > BL_CELLS:
-            ask.fallback["spare_cells"] = int(want - BL_CELLS)
+            n_max=min(BL_CELLS, room) if room else BL_CELLS, n_fixed=n if ask.n_layers is not None else None,
+            stack_max_m=float(cap) if cap else None)
         bl_delta = float(ask.fallback["bl_delta_m"])
         if (band and ask.n_layers is None and wall_cell_m and n_lam > LAMINAR_BAND_LAYERS and bridge is not None
                 and bridge.get("faces") and bridge.get("room") is not None):
