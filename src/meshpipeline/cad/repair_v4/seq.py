@@ -1361,12 +1361,9 @@ def repair_sequentially(
             defects = [d for d in defects if d.cls != CHECKER_FAILED]
         for d in defects:
             counters.tally("found", d)
-        # `keys` names each defect the way the product's problem list does (`EV.problem_key`), so the progress lane
-        # can count the problems a LATER round adds to the ones it already said, instead of saying each round's own
-        # count as the total (prod, 0057_00578564: the lane said "Found 1 problem to fix", the result listed 5)
-        EV.emit("diagnosed", round=index, defects=len(defects),
-                classes=dict(collections.Counter(str(d.cls or d.code) for d in defects)),
-                keys=[EV.problem_key(d) for d in defects])
+        # the round's problems by name, then their count (`EV.diagnosed`): the progress lane counts what the result
+        # will list (prod, 0057_00578564: the lane said "Found 1 problem to fix", the result listed 5)
+        EV.diagnosed(index, defects, classes=dict(collections.Counter(str(d.cls or d.code) for d in defects)))
         current = best
         diagnosed_on = best      # every defect in this list was diagnosed on THIS state
         phase_t = clock()

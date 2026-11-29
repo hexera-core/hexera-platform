@@ -150,8 +150,19 @@ def test_progress_mapper_speaks_plainly_and_in_order():
     assert all(R.is_plain(t) for t in texts)
 
 
-def _diagnosed(*defects: Defect) -> dict:
-    return {"event": "diagnosed", "defects": len(defects), "keys": [EV.problem_key(d) for d in defects]}
+def _diagnosed_events(*defects: Defect) -> list[dict]:
+    """The records the engine writes for one round's diagnosis (`EV.diagnosed`, the path seq.py takes)."""
+    got: list = []
+    EV.add_listener(got.append)
+    try:
+        EV.diagnosed(1, list(defects), classes={})
+    finally:
+        EV.remove_listener(got.append)
+    return got
+
+
+def _feed(m: R.ProgressMapper, recs: list[dict]) -> list[dict]:
+    return [e for e in (m(r) for r in recs) if e is not None]
 
 
 def _took_up(d: Defect, index: int, total: int) -> dict:
@@ -165,18 +176,18 @@ def test_the_progress_count_is_the_results_count_when_later_rounds_find_more():
     a, b, c = _d("s1", "close_faces"), _d("s2", "low_quality"), _d("s3", "unknown")
     counters = SeqCounters()
     m = R.ProgressMapper()
-    recs = [_diagnosed(a)]
+    recs = _diagnosed_events(a)
     counters.tally("found", a)
     recs += [_took_up(a, 1, 1), {"event": "defect_result", "what": "fixed", **EV.defect_fields(a)}]
     counters.tally("fixed", a)
     # round 2 sees `a` again (left over) and two new problems: its queue numbers them 1..3, the run 1..3 too
-    recs.append(_diagnosed(a, b, c))
+    recs += _diagnosed_events(a, b, c)
     for d in (a, b, c):
         counters.tally("found", d)
     recs += [_took_up(b, 2, 3), {"event": "defect_result", "what": "skipped", **EV.defect_fields(b)}]
     counters.tally("skipped", b)
     # round 3 finds nothing new
-    recs.append(_diagnosed(c))
+    recs += _diagnosed_events(c)
     recs.append(_took_up(c, 1, 1))
     got = [e for e in (m(r) for r in recs) if e is not None]
     texts = [e["text"] for e in got]
@@ -203,9 +214,29 @@ def test_an_engine_that_names_no_problems_is_counted_as_before():
 
 def test_a_first_look_that_found_nothing_is_not_followed_by_more():
     m = R.ProgressMapper()
-    assert m(_diagnosed())["text"] == "No problems left to fix"
-    got = m(_diagnosed(_d("s1", "close_faces")))
-    assert got["text"] == "Found 1 problem to fix" and "problems_new" not in got
+    assert [e["text"] for e in _feed(m, _diagnosed_events())] == ["No problems left to fix"]
+    got = _feed(m, _diagnosed_events(_d("s1", "close_faces")))
+    assert got[0]["text"] == "Found 1 problem to fix" and "problems_new" not in got[0]
+
+
+def test_a_part_with_hundreds_of_problems_is_counted_whole():
+    # an event's list is cut at EV.LIST_CAP items; the names travel in chunks so none is lost or miscounted
+    many = [_d(f"s{i}", "close_faces") for i in range(450)]
+    recs = _diagnosed_events(*many)
+    assert sum(r["event"] == "diagnosed_keys" for r in recs) == 3
+    m = R.ProgressMapper()
+    got = _feed(m, recs)
+    assert got[-1]["text"] == "Found 450 problems to fix" and got[-1]["problem_total"] == 450
+    assert len(m.numbers) == 450 and all(not k.startswith("...") for k in m.numbers)
+    # the last problem keeps its number: it is p450 in the result
+    took = _feed(m, [_took_up(many[-1], 1, 1)])
+    assert took[0]["problem_index"] == 450 and took[0]["problem_total"] == 450
+
+
+def test_an_older_record_with_its_keys_inline_is_still_read():
+    m = R.ProgressMapper()
+    got = m({"event": "diagnosed", "defects": 2, "keys": ["a:s1", "a:s2"]})
+    assert got["text"] == "Found 2 problems to fix" and m.numbers == {"a:s1": 1, "a:s2": 2}
 
 
 def test_listeners_get_events_with_the_log_off(monkeypatch):

@@ -329,6 +329,7 @@ class ProgressMapper:
     #: every problem said so far, by the key the result's problem list uses (code:site id) -> its number. A problem
     #: is numbered once, the first time a check finds it, so "problem 3 of 5" here is `p3` in the result
     numbers: dict[str, int] = field(default_factory=dict)
+    _pending: list[str] = field(default_factory=list)
 
     def __call__(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         got = self._map(rec)
@@ -367,7 +368,13 @@ class ProgressMapper:
         """A check's count, said AS THE RESULT WILL COUNT IT: the result lists every distinct problem any round
         found, so a later round adds the problems it newly found ("Found 2 more problems") and the total grows -
         it is never reset to that round's own count (prod, 0057_00578564: "Found 1 problem to fix", result 5)."""
-        keys = rec.get("keys")
+        # the round's problems arrive by name in `diagnosed_keys` chunks just before its count (`keyed`); an older
+        # event carried them in its own `keys`
+        keys: Any = None
+        if rec.get("keyed"):
+            keys, self._pending = self._pending, []
+        elif isinstance(rec.get("keys"), list):
+            keys = rec["keys"]
         if not isinstance(keys, list):
             # an engine that does not name its problems: each round's own count, as before
             n = int(rec.get("defects") or 0)
@@ -394,6 +401,9 @@ class ProgressMapper:
         event, phase = rec.get("event"), rec.get("phase")
         if event == "v5_start":
             return self._event("checking", "Checking your CAD")
+        if event == "diagnosed_keys":
+            self._pending.extend(str(k) for k in rec.get("keys") or () if not str(k).startswith("...["))
+            return None
         if event == "diagnosed":
             return self._diagnosed(rec)
         if event == "phase" and phase == "conformal":

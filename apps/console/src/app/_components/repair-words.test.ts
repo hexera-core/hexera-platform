@@ -12,7 +12,7 @@ type Words = {
   headlineOf: (r: unknown, o?: { hasFile?: boolean | null; meshed?: boolean | null }) => Headline;
   progressLine: (ev: unknown) => Line;
   foundWords: (total: number, later?: number) => string;
-  meshersLine: (r: unknown) => string;
+  meshersLine: (r: unknown, o?: { meshed?: boolean }) => string;
   isPlain: (t: string) => boolean;
 };
 
@@ -50,6 +50,12 @@ test("only a part repaired outright, that every mesher accepts, earns the tick",
   // a mesh was in fact built: the count of meshers is said, never "may still fail to mesh"
   const built = W.headlineOf({ ...prodRun, choice: "meshing" }, { meshed: true });
   assert.ok(built.sub.includes("(1 of 4 meshing tools accept it)") && !built.sub.includes("may still fail"));
+  // ...and the lane's closing line agrees with the headline under a mesh that is ready
+  const meshing = { ...prodRun, choice: "meshing" };
+  assert.equal(W.meshersLine(meshing, { meshed: true }), "1 of 4 meshing tools accept the repaired part.");
+  assert.equal(W.meshersLine(meshing), "The part may still fail to mesh: 1 of 4 meshing tools accept it.");
+  // a repair-only run built no mesh, whatever its pass says
+  assert.ok(W.meshersLine(prodRun, { meshed: true }).startsWith("The part may still fail to mesh"));
 });
 
 test("the warning and neutral headlines are drawn without a tick", () => {
@@ -74,7 +80,7 @@ test("the largest change is shown against the review threshold, never as a cap",
   const big = W.repairKeyNumbers({ max_change_mm: 0.4, allowed_change_mm: 0.1, problems: [] })
     .find((x) => x.k === "Largest change");
   assert.ok(!big?.bad);
-  // a threshold the API names as the review's own wins over the older field
+  // the threshold the API names as the review's own (repair_result.review_threshold_mm) wins over the older field
   const named = W.repairKeyNumbers({ max_change_mm: 0.4, allowed_change_mm: 0.1, review_threshold_mm: 0.25,
     problems: [] }).find((x) => x.k === "Largest change");
   assert.equal(named?.sub, "changes over 0.25 mm need your review");

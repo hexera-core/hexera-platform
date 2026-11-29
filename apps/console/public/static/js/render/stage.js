@@ -913,15 +913,15 @@ export const Stage = {
   /* THE LANE AGREES WITH THE RESULT once the run ends: the problems the result lists are the count, the ones it
      fixed are the fixed, a repair that left problems or a part some meshers refuse marks the lane with a warning,
      and a part that may still not mesh is said so. Returns the result's headline (its class says the tone). */
-  _repairEnded(r){const row=this._rr;if(!r)return null;
-    const v=headlineOf(r);if(!row)return v;
+  _repairEnded(r,meshed=false){const row=this._rr;if(!r)return null;
+    const v=headlineOf(r,{meshed});if(!row)return v;
     const probs=r.problems||[];
     if(probs.length){
       row.total=probs.length;row.fixed=probs.filter(p=>statusOf(p)==='fixed').length;
       if(row.lines.has('found'))this._line(row,'found',foundWords(row.total,row.later));
       if(row.lines.has('end'))this._line(row,'end',`Repair finished: ${row.fixed} of ${row.total} fixed`);}
     if(v.cls==='warn'||v.cls==='fail')row.worst=Math.max(row.worst,1);
-    const m=meshersLine(r);if(m)this._line(row,'mesh',m);
+    const m=meshersLine(r,{meshed});if(m)this._line(row,'mesh',m);
     this._repairCount(row);this.paint(row);
     return v;},
   _repairClose(){const r=this._rr;if(!r||r.state!=='active')return;
@@ -1285,7 +1285,9 @@ export const Stage = {
     // THE REPAIR LANE ends with the run: a lane still open when the run failed is where it stopped
     if(this._rr&&this._rr.state==='active'){if(cancelled)this._rr.mark='ended';else if(failed)this._rr.mark='bad';}
     if(data.repair&&data.repair.choice==='standalone')this.repairOnly();
-    const repairSaid=data.repair?this._repairEnded(data.repair):null;
+    // a mesh was built from the repaired part when a repair-and-mesh run passed: its lane then says only how many
+    // meshing tools accept the part, never "may still fail to mesh" under a mesh that is ready
+    const repairSaid=data.repair?this._repairEnded(data.repair,!!data.pass&&data.repair.choice!=='standalone'):null;
     if(cancelled)open.forEach(n=>{n.mark='ended';});
     else if(failed&&!rows.some(n=>n.state!=='todo'&&this.markOf(n)==='bad'))open.forEach(n=>{n.mark='bad';});
     if(concerns&&this.rows&&this.rows.review.verdict==='FAIL')this.rows.review.mark='warn';

@@ -119,6 +119,15 @@ def over_threshold(problem: Mapping, allowed_mm: float | None) -> bool:
             and str(problem.get("status") or "") == "fixed")
 
 
+def review_threshold_mm(attempt: Mapping, allowed_mm: float | None) -> float | None:
+    """The change past which a repair waits for a person, as this run applies it: the smaller of the run's
+    declared auto-accept threshold (`auto_accept_mm`, which the engine's own `needs_review` is judged against)
+    and the allowance `needs_review` here compares the measured change with. Either alone when only one is
+    known; None when neither is. What the console says a review starts at - a threshold, never a cap."""
+    known = [x for x in (_num(attempt.get("auto_accept_mm")), allowed_mm) if x is not None]
+    return min(known) if known else None
+
+
 def needs_review(result: Mapping | None) -> bool:
     """Whether the engine's result changed the part past what is accepted without a person: its
     own `needs_review`, or - when it does not say - any fixed problem moved past the allowance."""
@@ -408,6 +417,7 @@ def _section(state: Mapping, *, choice: str) -> dict:
         "meshers_total": _count(result.get("meshers_total")),
         "max_change_mm": _num(result.get("max_change_mm")),
         "allowed_change_mm": allowed,
+        "review_threshold_mm": review_threshold_mm(attempt, allowed),
         "volume_ratio": _num(result.get("volume_ratio")),
         "size_ratio": _num(result.get("size_ratio")),
         "flags": _flags(result.get("flags") or (), problems, _num(result.get("volume_ratio"))),
@@ -427,4 +437,5 @@ def summary_text(sec: Mapping) -> str:
 
 
 __all__ = ["ACCEPT_OP", "REVIEW_ORIGIN", "accepted_by_person", "extract", "needs_review",
-           "over_threshold", "review_items", "section", "summary_text", "without_acceptances"]
+           "over_threshold", "review_items", "review_threshold_mm", "section", "summary_text",
+           "without_acceptances"]

@@ -170,6 +170,21 @@ def test_the_section_carries_the_contract_fields():
     assert sec["flags"] == ["The part's volume changed slightly"]
 
 
+@pytest.mark.parametrize("declared, allowed, want", [
+    (None, 0.1, 0.1),       # no declared threshold: the allowance the measured change is judged against
+    (0.02, 0.1, 0.02),      # a declared 0.02 mm threshold sends a 0.04 mm change to review: it is the threshold
+    (0.25, 0.1, 0.1),       # the allowance still sends a 0.2 mm change to review: the smaller one applies
+    (0.05, None, 0.05),
+    (None, None, None),
+])
+def test_the_section_says_where_review_starts(declared, allowed, want):
+    # the console shows "changes over X mm need your review" from this - never a cap the repair may not pass
+    state = _state(_result(allowed_change_mm=allowed))
+    state["repair_attempt"]["auto_accept_mm"] = declared
+    sec = RR.section(state, choice="meshing")
+    assert sec["review_threshold_mm"] == want
+
+
 def test_the_section_and_report_never_say_an_engine_string():
     sec = RR.section(_state(_result()), choice="standalone")
     _assert_plain(_strings(sec))

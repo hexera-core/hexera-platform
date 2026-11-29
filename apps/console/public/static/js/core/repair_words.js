@@ -215,10 +215,14 @@ function meshersWords(r) {
   return `${num(r.meshers_passing)} of ${num(r.meshers_total)} meshing tools accept it`;
 }
 
-/** The lane's closing word on meshing when the repaired part may still not mesh, else "". */
-export function meshersLine(r) {
+/** The lane's closing word on meshing when not every meshing tool accepts the repaired part, else "". When a mesh
+ *  was in fact built from it (`meshed`, a repair-and-mesh run that passed) only the count is said - never "may still
+ *  fail to mesh" under a mesh that is ready. */
+export function meshersLine(r, { meshed = false } = {}) {
   const m = meshersWords(r);
-  return m ? `The part may still fail to mesh: ${m}.` : "";
+  if (!m) return "";
+  return meshed && (r || {}).choice !== "standalone" ? `${m.replace(/ it$/, " the repaired part")}.`
+    : `The part may still fail to mesh: ${m}.`;
 }
 
 /** The result's headline: {cls: pass|warn|fail|info, head, sub}, from the outcome and the choice.
@@ -293,12 +297,12 @@ export function byType(r) {
   return [...out.values()].sort((a, b) => b.found - a.found);
 }
 
-/** The auto-accept threshold in mm: a change past it waits for a person's review. Read from `review_threshold_mm`
- *  when the API sends one, else from `allowed_change_mm` (which the API has so far used as that threshold: a
- *  change past it `needs_review`). Never a limit the repair may not pass. null when neither is sent. */
+/** The review threshold in mm: a change past it waits for a person's review. Read from `review_threshold_mm` (the
+ *  API's section: the smaller of the run's auto-accept threshold and the allowance it judges changes against),
+ *  else - an older section - from `allowed_change_mm`. Never a limit the repair may not pass. null when unknown. */
 export function reviewThresholdMm(r) {
   const res = r || {};
-  return num(res.review_threshold_mm) ?? num(res.auto_accept_mm) ?? num(res.allowed_change_mm);
+  return num(res.review_threshold_mm) ?? num(res.allowed_change_mm);
 }
 
 /** "changes over 0.1 mm need your review" */

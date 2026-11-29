@@ -228,6 +228,19 @@ def test_the_lanes_count_grows_with_a_later_check_and_ends_as_the_result_says(li
     assert_clean(live, "the repair lane's ending")
 
 
+def test_a_mesh_that_was_built_is_never_told_it_may_fail_to_mesh(live):
+    result = _repair(choice="meshing", meshers_passing=1, meshers_total=4)
+    out = live.evaluate("(async () => {" + LANE + """
+      ev({type:'repair_progress', stage:'repair', step:'checking', problem_total:4});
+      ev({type:'repair_progress', stage:'repair', step:'done', problem_total:4, problems_fixed:2});
+      Stage.final({pass:true, attempts:1, repair: __RESULT__});
+      return lane();
+    })()""".replace("__RESULT__", json.dumps(result)), timeout=60)
+    assert "1 of 4 meshing tools accept the repaired part." in out["said"], out["said"]
+    assert not any("may still fail" in s for s in out["said"]), out["said"]
+    assert "warn" in out["mark"]
+
+
 def test_the_result_headline_earns_its_tick(live):
     # prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" with 1 of 4 meshers passing
     partly = _repair(choice="standalone", meshers_passing=1, meshers_total=4)
