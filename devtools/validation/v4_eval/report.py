@@ -1154,15 +1154,6 @@ def render_text(rep: dict[str, Any]) -> str:
                       else "named in the shards' provenance, marker store NOT consulted"))
     if rep["warnings"]:
         out += ["", "!!! DO NOT READ THE NUMBERS BELOW WITHOUT THESE !!!"] + [f"  - {w}" for w in rep["warnings"]]
-    ps = rep["paired_set"]
-    out += ["", f"HOW TO READ THE RATES: 'per-arm' columns use each arm's OWN conclusive files, and the dropouts "
-                f"differ by arm (and tend to be the hard files), so per-arm rates are NOT comparable with each "
-                f"other. Only the PAIRED columns (the {ps['n_files']} of {ps['of']} files every measured arm "
-                f"judged conclusively; arms: {', '.join(ps['arms']) or 'none'}) support arm-to-arm comparison.",
-            "",
-            "| arm | measured | inconclusive (n) | inconclusive rate | PER-ARM clean rate (own files; not for comparison) "
-            "| PER-ARM gain | PAIRED clean rate (shared files) | PAIRED gain | regress (c->u / fewer panel) | $ total | wall/file s |",
-            "|---|---|---|---|---|---|---|---|---|---|---|"]
     heads = {a: b.get("repaired") for a, b in rep["arms"].items()}
     if any(heads.values()):
         out += ["", "REPAIRED OF BROKEN (the headline, owner 2026-11-29: broken input -> valid + every mesher passes + "
@@ -1175,6 +1166,15 @@ def render_text(rep: dict[str, Any]) -> str:
                            f"median {dev['median']} max {dev['max']} mm, buckets {dev['buckets']}"
                            + (f", unmeasured {dev['unmeasured']}" if dev["unmeasured"] else ""))
         out.append("")
+    ps = rep["paired_set"]
+    out += ["", f"HOW TO READ THE RATES: 'per-arm' columns use each arm's OWN conclusive files, and the dropouts "
+                f"differ by arm (and tend to be the hard files), so per-arm rates are NOT comparable with each "
+                f"other. Only the PAIRED columns (the {ps['n_files']} of {ps['of']} files every measured arm "
+                f"judged conclusively; arms: {', '.join(ps['arms']) or 'none'}) support arm-to-arm comparison.",
+            "",
+            "| arm | measured | inconclusive (n) | inconclusive rate | PER-ARM clean rate (own files; not for comparison) "
+            "| PER-ARM gain | PAIRED clean rate (shared files) | PAIRED gain | regress (c->u / fewer panel) | $ total | wall/file s |",
+            "|---|---|---|---|---|---|---|---|---|---|---|"]
     for a, b in rep["arms"].items():
         gain = "withheld" if b["clean_gain"] is None else f"{b['clean_gain']:+d}"
         pg = "withheld" if b["paired"]["clean_gain"] is None else f"{b['paired']['clean_gain']:+d}"
