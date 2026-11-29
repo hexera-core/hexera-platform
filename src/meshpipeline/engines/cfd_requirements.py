@@ -502,7 +502,7 @@ class Ask:
         self.wall_level_note = ""
         #: CFDREQ-31: cfMesh's one wall-function layer's wall cell and y+ record, when that rule chose the wall cell
         self.cfmesh_one_layer: dict | None = None
-        #: CFDREQ-39: the body's feature edges refined less finely so the stack fits their cells ({"from", "to",
+        #: CFDREQ-40: the body's feature edges refined less finely so the stack fits their cells ({"from", "to",
         #: "cell_m", "stack_m", "layers"}), None when they kept the plan's level
         self.edge_level: dict | None = None
 
@@ -759,7 +759,8 @@ def stack_height(first_m: float, growth: float, n: int) -> float:
 
 def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: int = 1,
                   n_max: int = BL_CELLS, n_fixed: int | None = None,
-                  stack_max_m: float | None = None, floor_n: int | None = None) -> tuple[int, float, float]:
+                  stack_max_m: float | None = None, floor_n: int | None = None,
+                  target: float = BL_CELLS) -> tuple[int, float, float]:
     """CFDREQ-22: THE LAMINAR RESOLVED WALL'S STACK, FROM ITS BOUNDARY LAYER: (layers, first layer m, cells across
     `delta_m`). The fewest layers from `n_min` (a count of the user's: `n_fixed`) that, with the thickest first layer
     that still does it, put BL_CELLS across the layer - the layers under its edge and the core cells (`wall_cell_m`)
@@ -767,7 +768,7 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
     that the stack alone fills the layer, at most `n_max` (BL_CELLS) layers. A first layer is never past
     FIRST_CAP_REL of the wall cell at the stack's top, nor the stack past `stack_max_m` (a tight wall's cap). When
     BL_CELLS cannot be reached, the most cells across these bounds allow (the stack filling the layer), said by the
-    caller."""
+    caller. `target`: the cells across to plan for (CFDREQ-41's spare; BL_CELLS when none)."""
     g, wc, delta = max(float(growth), 1.0), max(float(wall_cell_m), 1e-30), float(delta_m)
     counts = [int(n_fixed)] if n_fixed else list(range(max(1, int(n_min)), max(int(n_min), int(n_max)) + 1))
 
@@ -805,11 +806,11 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
             # LAMINAR_CAP_THIN of the floor, as a tight wall's cap does) so the core cells inside the layer make up
             # BL_CELLS on LAMINAR_LAYERS_KEPT layers - the thickest such first layer
             thinned = True
-            got = _kept_thin(counts, top, floor, g, wc, delta)
+            got = _kept_thin(counts, top, floor, g, wc, delta, target=target)
             if got is not None:
                 return got
         hi = top(n)
-        if cells_across(hi, g, n, wc, delta) >= BL_CELLS - 1e-9:
+        if cells_across(hi, g, n, wc, delta) >= target - 1e-9:
             # at its thickest the stack already gives them: keep the thickest
             return n, hi, cells_across(hi, g, n, wc, delta)
         if n > LAMINAR_LAYERS_KEPT and not n_fixed:
@@ -817,11 +818,11 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
             best = (n, hi, cells_across(hi, g, n, wc, delta))
             continue
         lo = min(floor, hi)
-        if cells_across(lo, g, n, wc, delta) >= BL_CELLS:
+        if cells_across(lo, g, n, wc, delta) >= target:
             # the thickest first layer between the floor and the top that still puts BL_CELLS across
             for _ in range(60):
                 mid = math.sqrt(lo * hi)
-                lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= BL_CELLS else (lo, mid)
+                lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= target else (lo, mid)
             return n, lo, cells_across(lo, g, n, wc, delta)
         got = (n, hi, cells_across(hi, g, n, wc, delta))
         if best is None or got[2] > best[2] + 1e-9:
@@ -831,7 +832,7 @@ def laminar_stack(delta_m: float, wall_cell_m: float, growth: float, *, n_min: i
 
 
 def _kept_thin(counts: list[int], top, floor: float, g: float, wc: float,
-               delta: float) -> tuple[int, float, float] | None:
+               delta: float, *, target: float = BL_CELLS) -> tuple[int, float, float] | None:
     """CFDREQ-32: the stack of the most layers up to LAMINAR_LAYERS_KEPT whose first layer, between LAMINAR_CAP_THIN
     of the floor and its top, puts BL_CELLS across `delta` - the thickest first layer that does (the smoothest step
     into the wall cells). None when even the thinnest does not: the stack then fills the layer, as before."""
@@ -841,11 +842,11 @@ def _kept_thin(counts: list[int], top, floor: float, g: float, wc: float,
     n = max(kept)
     hi = top(n)
     lo = min(LAMINAR_CAP_THIN * floor, hi)
-    if cells_across(lo, g, n, wc, delta) < BL_CELLS:
+    if cells_across(lo, g, n, wc, delta) < target:
         return None
     for _ in range(60):
         mid = math.sqrt(lo * hi)
-        lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= BL_CELLS else (lo, mid)
+        lo, hi = (mid, hi) if cells_across(mid, g, n, wc, delta) >= target else (lo, mid)
     return n, lo, cells_across(lo, g, n, wc, delta)
 
 
@@ -2906,7 +2907,7 @@ def _stack_depth(first: float, growth: float, n: int, total: float | None) -> fl
     return float(first) * sum(g ** k for k in range(max(1, int(n))))
 
 
-#: CFDREQ-39: THE BODY'S SHARP EDGES ARE REFINED ONLY AS FAR AS THE LAYER STACK FITS THEIR CELLS. snappyHexMesh refines
+#: CFDREQ-40: THE BODY'S SHARP EDGES ARE REFINED ONLY AS FAR AS THE LAYER STACK FITS THEIR CELLS. snappyHexMesh refines
 #: the cells round the body's feature edges (the dictionary's first `features` entry) one or two levels past the wall's
 #: own cells; a stack planned on the wall cell is then two to four times deeper than the cells it is built in there,
 #: and the layer stage cannot shrink them for it. Every layer it drops there steps the stack down one layer per ring
@@ -2924,13 +2925,13 @@ _SURFACE_LEVEL = re.compile(r"refinementSurfaces\s*\{\s*[\w.]+\s*\{\s*level\s*\(
 
 
 def feature_level_of(text: str) -> int | None:
-    """CFDREQ-39: the level the dictionary refines the body's feature edges to (its first `features` entry), or None."""
+    """CFDREQ-40: the level the dictionary refines the body's feature edges to (its first `features` entry), or None."""
     m = _FEATURE_LEVEL.search(text)
     return int(m.group(2)) if m else None
 
 
 def feature_level_for_stack(text: str, stack_m: float, wall_cell_m: float) -> tuple[str, dict | None]:
-    """CFDREQ-39: the dictionary with the body's feature edges refined no finer than the level whose cells hold the
+    """CFDREQ-40: the dictionary with the body's feature edges refined no finer than the level whose cells hold the
     planned stack (`stack_m` deep at most FEATURE_CELL_STACK_MAX times the edge cell; never coarser than the wall's
     own level, whose cell is `wall_cell_m`), and what changed: {"from", "to", "cell_m", "stack_m"} - or (text, None)
     when the edges already fit, or the dictionary has no feature or wall level to read."""
@@ -2950,7 +2951,7 @@ def feature_level_for_stack(text: str, stack_m: float, wall_cell_m: float) -> tu
 
 
 def _say_edge_level(ask: Ask, edge: Mapping) -> None:
-    """CFDREQ-39: said on the layer row (the first height, the y+, else the count): the edges' cells and why."""
+    """CFDREQ-40: said on the layer row (the first height, the y+, else the count): the edges' cells and why."""
     rid = ask.rid("layers:first_height") or ask.rid("layers:y_plus") or ask.rid("layers:count")
     if not rid or rid not in ask.rows:
         return
@@ -2962,7 +2963,7 @@ def _say_edge_level(ask: Ask, edge: Mapping) -> None:
 
 
 def _sizes_typed(ask: Ask) -> bool:
-    """CFDREQ-39: the user typed a cell size (overall, smallest, largest, at the walls, in a place or on a part): the
+    """CFDREQ-40: the user typed a cell size (overall, smallest, largest, at the walls, in a place or on a part): the
     levels are theirs, so the feature edges keep the level those sizes gave."""
     return bool(ask.global_m or ask.min_m or ask.max_m or ask.wall_m or ask.local or ask.region_levels)
 
@@ -3290,12 +3291,12 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
     ask.edge_level = None
     if (relative_ok and wall_cell_m and wall_cell_m > 0 and n > 0 and (first is not None or total)
             and not (ask.fallback or {}).get("band") and not _sizes_typed(ask)):
-        # CFDREQ-39: on the external body the sharp edges are refined only as far as the stack fits their cells (the
+        # CFDREQ-40: on the external body the sharp edges are refined only as far as the stack fits their cells (the
         # laminar band's own cells, CFDREQ-23, and a size the user typed keep their levels)
         stack = _stack_depth(float(first), g, n, total) if first is not None else float(total)
         out, edge = feature_level_for_stack(out, stack, float(wall_cell_m))
         if edge is not None:
-            logger.info("CFDREQ-39: feature edges refined to level %d, not %d: the %d-layer stack is %.4g m deep and "
+            logger.info("CFDREQ-40: feature edges refined to level %d, not %d: the %d-layer stack is %.4g m deep and "
                         "their cells %.4g m", edge["to"], edge["from"], n, stack, edge["cell_m"])
             ask.edge_level = {**edge, "layers": int(n)}
     if (relative_ok and first is not None and wall_cell_m and wall_cell_m > 0 and _one_wall_level(out)
