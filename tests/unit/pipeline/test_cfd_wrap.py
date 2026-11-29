@@ -247,3 +247,54 @@ def test_the_judged_refusal_is_told_as_the_cad_check_s_finding():
     cause, what, nxt = _cause_account("cad_fidelity", "patch_not_captured", facts, "cfmesh")
     assert what.startswith("The mesh was not delivered: the mesh does not follow your CAD: About 55.0%")
     assert "boundary" not in what and "finer cells at the walls" in nxt
+
+
+_OVERLAP = ("the fluid cannot be closed off from this surface: the surface passes through itself - 184 of its faces "
+            "lie inside the part's own material, about (-0.2, 0.0, 74.3) mm - so the shells that overlap there need "
+            "joining into one closed solid (a CAD repair) before the fluid can be closed off. The openings on the "
+            "picture are not the problem.")
+
+
+def test_a_staging_stop_from_the_file_stays_the_final_word_when_the_wrap_leaves_no_mesh(monkeypatch):
+    """INS-46 (abc 140801 on dev-areen, 28 Nov): Netgen, then cfMesh stopped staging on two overlapping shells (a CAD
+    repair, said in their recorded stop); the wrap rung's cfMesh and snappyHexMesh steps then ended with no reason, and
+    the run closed on "snappyHexMesh stopped while preparing the mesh ... the notes above say what it stopped on". The
+    recorded staging stop is the run's final word; a stop on our side, or one with no words, is not kept."""
+    import meshpipeline.pipeline.engine_select as es
+    from meshpipeline.application.final_result import _cause_account
+    from meshpipeline.application.review_delivery import select
+    from meshpipeline.cad.internal_surface import STAGING_GATE
+
+    async def _quiet(*a, **k):
+        return None
+    monkeypatch.setattr(es, "_publish", _quiet)
+    stop = {"engine": "cfMesh", "stage": "staging", "reason": _OVERLAP, "deterministic": True, "ours": False,
+            "before_meshing": True, "rule": "INS-44"}
+    # attempts 1 (Netgen) and 2 (cfMesh): each a staging stop on the file, recorded with its words
+    st = _failed(purpose="internal_flow", engine="cfmesh", executor_failed_gate=STAGING_GATE,
+                 executor_failure_cause="not_built", executor_failure_facts=dict(stop),
+                 executor_output=f"[STAGING_FAILED] cfMesh: {_OVERLAP}")
+    st.update(asyncio.run(cw.node_cfd_wrap(st)))                       # attempt 3: the wrap rung, cfMesh
+    assert st[cw.STATE_KEY]["judged"]["executor_failed_gate"] == STAGING_GATE
+    generic = {"executor_success": False, "executor_failed_gate": "finalize", "executor_failure_cause": "not_built",
+               "executor_failure_facts": {"engine": "snappyHexMesh", "meshers_started": 0, "deterministic": True},
+               "executor_output": ""}
+    st.update(generic)
+    st.update(asyncio.run(cw.node_cfd_wrap(st)))                       # attempt 4: the rung's snappyHexMesh step
+    st.update(generic)
+    end = select(st)
+    assert end["executor_failed_gate"] == STAGING_GATE
+    assert end["executor_failure_facts"]["judged_stands"] == cw.RULE_STAGING_STANDS
+    _cause, what, _next = _cause_account(end["executor_failed_gate"], end["executor_failure_cause"],
+                                         end["executor_failure_facts"], "snappy")
+    assert "(a CAD repair)" in what and "the notes above" not in what
+    # a wrap step that stopped staging in words of its own keeps them
+    own = {**st, "executor_failed_gate": STAGING_GATE, "executor_failure_facts": {**stop, "reason": "the wrap's own"}}
+    assert select(own)["executor_failure_facts"]["reason"] == "the wrap's own"
+    # a stop on our side (disk, memory, time) is never kept as the file's
+    ours = _failed(purpose="internal_flow", executor_failed_gate=STAGING_GATE, executor_failure_cause="not_built",
+                   executor_failure_facts={**stop, "ours": True})
+    assert cw.judged_refusal(ours) is None
+    assert cw.judged_refusal(_failed(purpose="internal_flow", executor_failed_gate=STAGING_GATE,
+                                     executor_failure_cause="not_built",
+                                     executor_failure_facts={**stop, "reason": " "})) is None

@@ -1543,6 +1543,46 @@ HOLE_THROUGH_FLUID_RULE = "INS-18"   # a hole through a body of fluid is no open
 TESSELLATION_GAP_RULE = "INS-22"     # a gap in a CAD solid's tessellation is no opening
 
 
+WALL_ROUND_WAY_RULE = "INS-41"       # a way through wider than every flat end: the part is its wall, not the fluid
+
+
+def wall_round_the_way(facts: dict, holes: list[dict]) -> None:
+    """INS-41, A WAY THROUGH WIDER THAN EVERY FLAT END IS THE FLOW. A closed solid is read as the fluid itself when
+    two flat ends of it look like the mouths of a swept passage (cad/scout). When its inside-space map finds a way
+    right through it (a passage with two mouths or more, `holes` marked `passage_mouths`) and the narrowest mouth of
+    that way is wider than every one of those flat ends, the flat ends cannot be where the fluid enters and leaves:
+    the fluid that came in by one of them would be crossed by a hole bigger than its own inlet. The part is the wall
+    round that way (body-surface), its flat ends are not openings, and the way's mouths are proposed instead
+    (map_openings, INS-13), the point inside the flow on the way. A flange's bolt holes stay holes through a fluid
+    (INS-18): they are narrower than its ends. The reading used is said in one sentence, with the way back. A
+    flanged through-hull fitting (abc 163457) was meshed as its own metal, its inlet and outlet two 5 mm feet."""
+    if str(facts.get("input_kind") or "") != "fluid-domain" or str(facts.get("body_kind") or "") != "single_solid":
+        return
+    if not (facts.get("inside") or {}).get("has_inside"):
+        return
+    ports = [o for o in facts.get("openings") or [] if o.get("role") in ("inlet", "outlet")]
+    if len(ports) < 2 or any(o.get("kind") != "disc" for o in ports):
+        return
+    way = [float(h.get("area_mm2") or 0.0) for h in holes
+           if h.get("passage", True) and int(h.get("passage_mouths") or 0) >= 2]
+    widest_end = max(float(o.get("flow_area_mm2") or o.get("area_mm2") or 0.0) for o in ports)
+    if len(way) < 2 or widest_end <= 0.0 or min(way) <= widest_end:
+        return
+    facts["input_kind"], facts["body_kind"], facts["flow"] = "body-surface", "hollow_wall", "internal"
+    for o in ports:
+        o["role"] = "not_an_opening"
+    deepest = (facts.get("inside") or {}).get("deepest_mm")
+    facts["seed_point_mm"] = list(deepest) if deepest else None
+    facts["seed_point_m"] = [round(float(v) / 1000.0, 9) for v in deepest] if deepest else None
+    narrowest = 2.0 * math.sqrt(min(way) / math.pi)
+    end = 2.0 * math.sqrt(widest_end / math.pi)
+    facts.setdefault("notes", []).append(
+        f"read as the wall round a hole that runs right through the part, not as the fluid itself: the hole is "
+        f"{narrowest:.3g} mm across, wider than its flat ends ({end:.2g} mm at most) that would otherwise be the "
+        "inlet and outlet, so the fluid is taken to flow through the hole. If the part itself is the fluid, choose "
+        f"\"the fluid volume itself\" and mark its inlet and outlet ({WALL_ROUND_WAY_RULE})")
+
+
 def vet_by_map(facts: dict, imap) -> None:
     """A CAD PART'S OPENINGS HELD TO ITS MAP (INS-2): an opening the faces read whose outside - a
     few cubes out along the way the fluid would leave by it - is the part's own inside, not the
@@ -1969,6 +2009,7 @@ def skin_holes(skin: Path, facts: dict | None = None) -> list[dict]:
                         health["pieces"] = 1
                 facts["surface"] = health
             if imap is not None:
+                wall_round_the_way(facts, holes)
                 vet_by_map(facts, imap)
                 flat_holes_by_map(facts, holes, imap)
         return holes
