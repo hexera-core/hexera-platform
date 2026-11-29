@@ -2,8 +2,6 @@
 # Boundaries: engines/thin_body.py on synthetic metre triangles; no mesher runs.
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
 
@@ -70,8 +68,8 @@ def test_a_knife_edge_never_drives_the_size_to_zero():
     # every region is sized on its own faces' reading, not the edge's zero: within the bump cap and well above 0
     assert all(1 <= r.bump <= TB.MAX_LEVEL_BUMP for r in p.regions)
     assert min(r.thickness_m for r in p.regions) > 0.5e-3
-    # the boxes still cover the trailing edge itself (x = 0.3)
-    assert max(r.hi[0] for r in p.kept) > 0.3
+    # the refined faces reach the trailing edge itself (x = 0.3)
+    assert max(r.hi[0] for r in p.kept) >= 0.3 - 1e-9
 
 
 def test_the_thickest_region_gives_up_cells_first_under_the_cell_limit():
@@ -93,13 +91,26 @@ def test_the_thickest_region_gives_up_cells_first_under_the_cell_limit():
     assert not none.kept and none.cells == 0
 
 
-def test_each_engine_writes_its_refinement_from_the_plan():
+def test_each_engine_refines_a_band_round_the_thin_faces(tmp_path):
+    from meshpipeline.cad.stl_io import read_stl_triangles
     p = TB.plan(_plate(0.01), wall_cell=0.036, budget_cells=1e12)
-    geom, refine = TB.snappy_regions(p, wall_level=3, max_level=10, prefix="thinZone")
-    assert geom.count("searchableBox") == len(p.kept) and "levels ((1e15 7))" in refine
-    boxes = TB.cfmesh_boxes(p, max_cell=0.576)              # 0.576 / 2^8 = 2.25 mm
-    assert len(boxes) == len(p.kept)
-    assert all(math.isclose(b["cellSize"], 0.00225 * 1.001, rel_tol=1e-6) for b in boxes)
+    # snappyHexMesh: the level's thin faces as a surface of their own, refined by distance (never a patch)
+    geom, refine = TB.snappy_regions(p, wall_level=3, max_level=10, base_cell=0.288, tri_dir=tmp_path / "refine")
+    assert 'thin_level4 { type triSurfaceMesh; file "refine/thin_level4.stl"; name thin_level4; }' in geom
+    band = TB.BAND_CELLS * 0.288 / 2 ** 7
+    assert f"thin_level4 {{ mode distance; levels (({band:.6g} 7)); }}" in refine
+    written = read_stl_triangles(tmp_path / "refine" / "thin_level4.stl")
+    assert len(written) == sum(len(r.ids) for r in p.kept)
+    # cfMesh: the same faces as a surfaceMeshRefinement entry on its octree level (0.576 / 2^8 = 2.25 mm)
+    text = TB.cfmesh_surfaces(p, max_cell=0.576, tri_dir=tmp_path / "tri")
+    cs = 0.00225 * 1.001
+    assert (f'thin_level4 {{ surfaceFile "constant/triSurface/thin_level4.stl"; cellSize {cs:.6g}; '
+            f"refinementThickness {TB.BAND_CELLS * cs:.6g}; }}") in text
+    # a pass that refines nothing leaves no surface of an earlier one behind
+    for r in p.regions:
+        r.bump = 0
+    assert TB.snappy_regions(p, wall_level=3, max_level=10, base_cell=0.288, tri_dir=tmp_path / "refine") == ("", "")
+    assert not list((tmp_path / "refine").glob("thin_level*.stl"))
 
 
 def test_a_size_the_user_typed_wins():
@@ -139,11 +150,13 @@ def test_snappy_refines_an_external_plate_where_it_is_thin(tmp_path):
     import json
     rec = json.loads((ws / TB.FILE).read_text())
     assert rec["wall_cell_m"] == pytest.approx(0.0025) and rec["levels"] == [2] and rec["kept"] == rec["regions"]
-    assert "thinZone0 { type searchableBox;" in shm and f"levels ((1e15 {rec['wall_level'] + 2}))" in shm
+    assert 'thin_level2 { type triSurfaceMesh; file "refine/thin_level2.stl"; name thin_level2; }' in shm
+    assert "thin_level2 { mode distance; levels ((" in shm and f" {rec['wall_level'] + 2})); }}" in shm
+    assert (ws / "constant" / "triSurface" / "refine" / "thin_level2.stl").exists()
     assert "about 4.8 cells across the thinnest" in summary["thin_note"]
 
 
 def test_snappy_writes_a_chunky_body_as_before(tmp_path):
     ws, summary, shm = _snappy_case(tmp_path, ((0.0, -0.3, -0.3), (0.1, 0.3, 0.3)))
-    assert "thinZone" not in shm and "thin_note" not in summary
+    assert "thin_level" not in shm and "thin_note" not in summary
     assert not (ws / TB.FILE).exists()

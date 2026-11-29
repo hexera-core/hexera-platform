@@ -1007,10 +1007,11 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             f"({i}) {o}" for i, o in enumerate(_gap.options(), 1))
             if _gap.status in (GS.LIMITED, GS.OVER_LIMIT) else "")
             if _gap.resolution_short else "")
-    # CFDREQ-43/44: AN EXTERNAL BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, boxed
-    # where they are - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A
-    # size the user typed wins: theirs stands, and the thin parts' cells across are said
-    _thin_boxes: list[dict] = []
+    # CFDREQ-43/44: AN EXTERNAL BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, in a
+    # band round their own faces - about 4 across each region's own thickness, within what one job builds
+    # (engines/thin_body). A size the user typed wins: theirs stands, and the thin parts' cells across are said
+    _thin_text = ""
+    _thin_cells = 0.0
     _thin_note = ""
     if thin_surface is not None and not internal and not passage_radius:
         from meshpipeline.engines import thin_body as _TB
@@ -1026,15 +1027,23 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=max(0.0, _t_lim - _t_base),
                                 n_layers=_t_lay)
             if _thin is not None:
-                _thin_boxes = _TB.cfmesh_boxes(_thin, max_cell=max_cell)
-                _add_to_plan(plan, _thin.cells)
+                _thin_text = _TB.cfmesh_surfaces(_thin, max_cell=max_cell, tri_dir=ws / "constant" / "triSurface")
+                _thin_cells = _thin.cells if _thin_text else 0.0
+                _add_to_plan(plan, _thin_cells)
+                if _thin_text:
+                    _at = next((i for i, d in enumerate(dict_parts) if d.startswith("surfaceMeshRefinement")), None)
+                    if _at is None:
+                        dict_parts.append(f"surfaceMeshRefinement\n{{\n{_thin_text}}}\n")
+                    else:
+                        dict_parts[_at] = dict_parts[_at][:-2] + _thin_text + "}\n"
+
                 _thin_note = _thin.note(base_cells=_t_base, limit=_t_lim)
                 _thin.write(ws, engine="cfmesh", max_cell_m=max_cell)
         if not _thin_note:
             (ws / _TB.FILE).unlink(missing_ok=True)
     # the builder's own regions stop at the ceiling; a narrow passage's box is sized for it
-    _blocks = (_object_refinement_blocks([*(strategy.get("features") or []), *(_ask_boxes if _ask else []),
-                                          *_thin_boxes], cell_floor=_floor)
+    _blocks = (_object_refinement_blocks([*(strategy.get("features") or []), *(_ask_boxes if _ask else [])],
+                                         cell_floor=_floor)
                + _object_refinement_blocks(
                    [{"name": f"narrowPassage{i}", "type": "box", "cellSize": b["cell_needed_m"],
                      "centre": [0.5 * (b["min"][k] + b["max"][k]) for k in range(3)],
@@ -1093,8 +1102,10 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                                        n_layers=max(0, int(strategy.get("n_layers", 0))))
     _planned = _planned_total(
         base=_planned_base, narrow=_narrow, wall_cell=wall_cell, max_cell=max_cell,
-        features=[*(strategy.get("features") or []), *(_ask_boxes if _ask else []), *_wake_boxes, *_thin_boxes],
+        features=[*(strategy.get("features") or []), *(_ask_boxes if _ask else []), *_wake_boxes],
         cell_floor=_floor)
+    if _planned and _thin_cells:
+        _planned = int(float(_planned) + _thin_cells)
     if _ask is not None and _planned:
         # CFDREQ-3: the user's count over the case's own estimate - the wall a level coarser at a time to fit it
         _w2 = CR.cfmesh_fit_planned(_ask, wall_cell=wall_cell, max_cell=max_cell, planned=_planned)

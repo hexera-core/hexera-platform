@@ -1,7 +1,7 @@
-# Responsibility: An external body's THIN PARTS get cells of their own size (docs/RULES.md CFDREQ-43, CFDREQ-44): find, on the staged wall, the regions thinner than a few wall cells (a wing, a fin, a blade, a strut, a trailing edge), give each its own refinement - about CELLS_ACROSS cells across its own local thickness - and, when the one-job cell limit binds, give up cells where the part is thickest first.
-# Owns: the regions, their levels, what they cost, how they are held to the cell limit and the plain words said about it; the plan's record beside the case (FILE).
-# Boundaries: measurement and planning only - each engine writes its own refinement from the plan (snappyHexMesh: searchableBox refinementRegions; cfMesh: objectRefinements boxes). It reads the shared thickness probe (cad/thin_features); it knows no part names and no part classes. A size the user typed wins (the caller does not ask for a plan then).
-# Collaborates with: engines/snappy/snappy_runner.render_snappy_case, engines/cfmesh/cfmesh_runner.render_cfmesh_case (the callers), cad/thin_features (measure_from_triangles, real_thickness, _cluster_boxes).
+# Responsibility: An external body's THIN PARTS get cells of their own size (docs/RULES.md CFDREQ-43, CFDREQ-44): find, on the staged wall, the regions thinner than a few wall cells (a wing, a fin, a blade, a strut, a trailing edge), give each its own refinement - about CELLS_ACROSS cells across its own local thickness, in a band round its own faces - and, when the one-job cell limit binds, give up cells where the part is thickest first.
+# Owns: the regions, their levels, what they cost, how they are held to the cell limit and the plain words said about it; the thin faces written per level for the engines; the plan's record beside the case (FILE).
+# Boundaries: measurement and planning only - each engine writes its own refinement from the plan (snappyHexMesh: a distance refinement round each level's surface; cfMesh: a surfaceMeshRefinement entry per level). It reads the shared thickness probe (cad/thin_features); it knows no part names and no part classes. A size the user typed wins (the caller does not ask for a plan then).
+# Collaborates with: engines/snappy/snappy_runner.render_snappy_case, engines/cfmesh/cfmesh_runner.render_cfmesh_case (the callers), cad/thin_features (measure_from_triangles, real_thickness, _cluster_boxes), cad/stl_io (write_stl_binary).
 """THIN PARTS OF AN EXTERNAL BODY, MESHED AT THEIR OWN SIZE.
 
 The wall cell of an external body is chosen from its area, its length and the cell budget. None of
@@ -11,15 +11,21 @@ as the thinnest part needs spends the budget on the thick parts too, so the refi
 
   * the probe (cad/thin_features) reads every wall triangle's local thickness: the distance to the
     facing surface across it, made real (both faces agree; faces lying on each other are no thickness);
-  * the triangles thinner than CELLS_ACROSS wall cells are grouped into compact regions (the same
-    clusters the internal plan's thin boxes use), and each region is sized from ITS OWN thickness - the
-    area-weighted REGION_PERCENTILE of its readings - for about CELLS_ACROSS cells across it;
-  * a knife edge (a trailing edge closing to nothing) never sizes a region: its own reading goes to zero,
-    and it lies under the region's percentile, so the region is sized on the wedge it closes and the edge
-    is meshed at that region's cells, inside its box (CFDREQ-44); no region goes past MAX_LEVEL_BUMP;
-  * the regions are priced (their boxes at their cells, and the wall faces' layers in them) and held to
+  * the triangles thinner than CELLS_ACROSS wall cells are grouped into compact regions (the internal
+    plan's clusters), and each region is sized from ITS OWN thickness - the area-weighted
+    REGION_PERCENTILE of its readings - for about CELLS_ACROSS cells across it;
+  * the refinement hugs the thin faces themselves: each level's faces are written as a surface of their
+    own and the engine refines the cells within BAND_CELLS of them (snappyHexMesh's distance refinement,
+    cfMesh's surfaceMeshRefinement) - the same device a size on picked faces uses (CFDREQ-34). A box
+    round a trailing edge would refine the air round it whole: on an 840 mm wing the boxes priced at
+    195 M cells, the band at a fraction of it;
+  * a knife edge (a trailing edge closing to nothing) never sizes a region: its own reading goes to zero
+    and lies under the region's percentile, so the region is sized on the wedge it closes, and the edge -
+    one of the region's faces - is meshed at the region's cells (CFDREQ-44); no region goes past
+    MAX_LEVEL_BUMP;
+  * the regions are priced (CELLS_PER_FACE cells per face they add, and the layers on them) and held to
     the cells left under the one-job limit: a level is given up where the part is THICKEST first, the
-    thinnest last; a region that gets not even one level is dropped, the thickest first.
+    thinnest last; a region that keeps no level is dropped, the thickest first.
 """
 from __future__ import annotations
 
@@ -42,14 +48,17 @@ CELLS_ACROSS = 4.0
 REGION_PERCENTILE = 25.0
 #: the most levels a region is refined past the wall (each halves the cell: 16 times finer at 4)
 MAX_LEVEL_BUMP = 4
-#: each box reaches this share of a wall cell past its faces
-PAD_FRAC = 0.6
+#: the refinement reaches this many of the region's own cells off its faces (CFDREQ-34's picked-face band)
+BAND_CELLS = 3.0
+#: cells per face a band adds, before layers (CFDREQ-36's measured cfMesh band, CFMESH_PICKED_BAND_CELLS)
+CELLS_PER_FACE = 7.5
 #: grouping grid: this many wall cells (cad/thin_features._cluster_boxes, as the internal plan groups them)
 BIN_CELLS = 3.0
-#: the most regions (boxes) one plan writes
-MAX_REGIONS = 64
-#: the plan's record beside the case
+#: the most regions one plan grades (the grid is made coarser past it)
+MAX_REGIONS = 256
+#: the plan's record beside the case; the surfaces it writes, per level
 FILE = "thin_regions.json"
+SURFACE_PREFIX = "thin_level"
 
 
 @dataclass
@@ -60,7 +69,7 @@ class Region:
     need: int                 # levels past the wall for CELLS_ACROSS across
     bump: int                 # levels given (0 = dropped)
     area_m2: float
-    volume_m3: float
+    ids: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64), repr=False)
 
     def cell_m(self, wall_cell: float) -> float:
         return wall_cell / 2.0 ** self.bump
@@ -70,7 +79,7 @@ class Region:
         if b <= 0:
             return 0.0
         h = wall_cell / 2.0 ** b
-        return self.volume_m3 / h ** 3 + max(0, int(n_layers)) * self.area_m2 / h ** 2
+        return (CELLS_PER_FACE + max(0, int(n_layers))) * self.area_m2 * (1.0 / h ** 2 - 1.0 / wall_cell ** 2)
 
 
 @dataclass
@@ -80,6 +89,7 @@ class ThinPlan:
     budget: float = 0.0
     n_layers: int = 0
     knife_triangles: int = 0
+    tris: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def kept(self) -> list[Region]:
@@ -120,12 +130,13 @@ class ThinPlan:
                 f"more than{lim}; the thickest of them gave up cells first")
 
     def record(self) -> dict:
+        thin = self.thinnest()
         return {"rule": RULE_REGIONS, "edges_rule": RULE_EDGES, "wall_cell_m": self.wall_cell,
                 "cells_across_asked": CELLS_ACROSS, "regions": len(self.regions), "kept": len(self.kept),
                 "held": self.held, "cells": int(self.cells), "full_cells": int(self.full_cells),
                 "budget": int(self.budget), "knife_triangles": int(self.knife_triangles),
-                "thinnest_mm": round(min(r.thickness_m for r in self.regions) * 1e3, 4) if self.regions else None,
-                "across_at_thinnest": round(self.across_at_thinnest() or 0.0, 2) if self.regions else None,
+                "thinnest_mm": round(thin.thickness_m * 1e3, 4) if thin is not None else None,
+                "across_at_thinnest": round(self.across_at_thinnest() or 0.0, 2) if thin is not None else None,
                 "levels": sorted({r.bump for r in self.regions})}
 
     def write(self, workspace, **extra) -> None:
@@ -133,6 +144,24 @@ class ThinPlan:
             (Path(workspace) / FILE).write_text(json.dumps({**self.record(), **extra}, indent=1, default=str))
         except OSError:
             logger.warning("thin regions: the record could not be written", exc_info=True)
+
+    def surfaces(self, tri_dir) -> list[tuple[str, int]]:
+        """Each refined level's faces written as a surface of its own (binary STL) in `tri_dir`: [(name, bump)]."""
+        from meshpipeline.cad.stl_io import write_stl_binary
+        if self.tris is None:
+            return []
+        d = Path(tri_dir)
+        if d.is_dir():
+            for old in d.glob(f"{SURFACE_PREFIX}*.stl"):
+                old.unlink()          # a level an earlier pass wrote and this one does not
+        out = []
+        for b in sorted({r.bump for r in self.kept}):
+            ids = np.concatenate([r.ids for r in self.kept if r.bump == b])
+            name = f"{SURFACE_PREFIX}{b}"
+            Path(tri_dir).mkdir(parents=True, exist_ok=True)
+            write_stl_binary(Path(tri_dir) / f"{name}.stl", self.tris[ids])
+            out.append((name, b))
+        return out
 
 
 def sizes_typed(ask) -> bool:
@@ -191,31 +220,23 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
         return None
     t, sharp = probe
     area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
-    thin = np.isfinite(t) & (t < CELLS_ACROSS * wall_cell)
     # every thin face takes part: the probe's "sharp" also marks both faces of a plate thinner than its own
     # facets are wide, so it cannot be left out. A knife edge is held by the region's percentile instead - its
     # zero reading lies under it - and by the level cap
-    sizing = thin
-    if not bool(sizing.any()):
+    thin = np.isfinite(t) & (t < CELLS_ACROSS * wall_cell)
+    if not bool(thin.any()):
         return None
     from meshpipeline.cad.thin_features import _cluster_boxes
     idx_thin = np.flatnonzero(thin)
-    # at most MAX_REGIONS boxes: every refinement region is tested against every cell the mesher refines, so a long
-    # trailing edge in thousands of small boxes would cost more time than its cells; the grouping grid is made
-    # coarser until the regions are few enough (each box then holds a little more of the space round the part)
     bin_m = BIN_CELLS * wall_cell
     groups = _cluster_boxes(T[idx_thin], bin_m)
     while len(groups) > MAX_REGIONS:
         bin_m *= 1.5
         groups = _cluster_boxes(T[idx_thin], bin_m)
-    pad = PAD_FRAC * wall_cell
     regions: list[Region] = []
     for g in groups:
         ids = idx_thin[g]
-        s = ids[sizing[ids]]
-        if not len(s):
-            continue                         # a knife edge alone: it closes a region, it sizes none
-        tt, aa = t[s], area[s]
+        tt, aa = t[ids], area[ids]
         o = np.argsort(tt)
         cum = np.cumsum(aa[o])
         tk = float(tt[o][min(int(np.searchsorted(cum, REGION_PERCENTILE / 100.0 * cum[-1])), len(o) - 1)])
@@ -224,17 +245,16 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
         need = int(math.ceil(math.log2(max(wall_cell * CELLS_ACROSS / tk, 1.0)) - 1e-9))
         need = max(1, min(MAX_LEVEL_BUMP, need))
         v = T[ids].reshape(-1, 3)
-        lo, hi = v.min(axis=0) - pad, v.max(axis=0) + pad
-        regions.append(Region(lo=lo.tolist(), hi=hi.tolist(), thickness_m=tk, need=need, bump=need,
-                              area_m2=float(area[ids].sum()), volume_m3=float(np.prod(np.maximum(hi - lo, 0.0)))))
+        regions.append(Region(lo=v.min(axis=0).tolist(), hi=v.max(axis=0).tolist(), thickness_m=tk, need=need,
+                              bump=need, area_m2=float(aa.sum()), ids=ids))
     if not regions:
         return None
     p = ThinPlan(wall_cell=wall_cell, regions=regions, budget=max(0.0, float(budget_cells)),
-                 n_layers=int(n_layers), knife_triangles=int((thin & sharp).sum()))
+                 n_layers=int(n_layers), knife_triangles=int((thin & sharp).sum()), tris=T)
     _hold(p)
     logger.info("thin regions (%s): %d region(s), thinnest %.4g m, levels %s, about %d cells (full rule %d, "
-                "budget %d)", RULE_REGIONS, len(regions), min(r.thickness_m for r in regions), sorted({r.bump for r in regions}),
-                int(p.cells), int(p.full_cells), int(p.budget))
+                "budget %d)", RULE_REGIONS, len(regions), min(r.thickness_m for r in regions),
+                sorted({r.bump for r in regions}), int(p.cells), int(p.full_cells), int(p.budget))
     return p
 
 
@@ -252,29 +272,31 @@ def _hold(p: ThinPlan) -> None:
         total += r.cost(p.wall_cell, p.n_layers) - before
 
 
-def snappy_regions(p: ThinPlan, *, wall_level: int, max_level: int, prefix: str) -> tuple[str, str]:
-    """snappyHexMesh's geometry and refinementRegions entries for the kept regions (searchableBox, mode inside)."""
-    def vf(x) -> str:
-        return f"({float(x[0]):.6g} {float(x[1]):.6g} {float(x[2]):.6g})"
+def snappy_regions(p: ThinPlan, *, wall_level: int, max_level: int, base_cell: float,
+                   tri_dir, rel_dir: str = "refine") -> tuple[str, str]:
+    """snappyHexMesh's geometry and refinementRegions entries: each level's thin faces as a surface of its own (in
+    triSurface/refine, beside the narrow spots' surfaces: shipped with the case, never taken for the body), refined at
+    its level within BAND_CELLS of its cells (a distance refinement: never a patch)."""
     geom = refine = ""
-    for k, r in enumerate(p.kept):
-        lvl = min(int(max_level), int(wall_level) + int(r.bump))
-        geom += f" {prefix}{k} {{ type searchableBox; min {vf(r.lo)}; max {vf(r.hi)}; }}"
-        refine += f" {prefix}{k} {{ mode inside; levels ((1e15 {lvl})); }}"
+    for name, b in p.surfaces(tri_dir):
+        lvl = min(int(max_level), int(wall_level) + int(b))
+        band = BAND_CELLS * float(base_cell) / 2.0 ** lvl
+        geom += f" {name} {{ type triSurfaceMesh; file \"{rel_dir}/{name}.stl\"; name {name}; }}"
+        refine += f" {name} {{ mode distance; levels (({band:.6g} {lvl})); }}"
     return geom, refine
 
 
-def cfmesh_boxes(p: ThinPlan, *, max_cell: float) -> list[dict]:
-    """cfMesh objectRefinements boxes for the kept regions, each cell nudged up onto its octree level (cfMesh
-    refines a cell while it is larger than the size asked: an exact max_cell / 2^n would go one level finer)."""
+def cfmesh_surfaces(p: ThinPlan, *, max_cell: float, tri_dir, rel_dir: str = "constant/triSurface") -> str:
+    """cfMesh surfaceMeshRefinement entries: each level's thin faces as a surface of its own, refined to the
+    level's cell (nudged up onto its octree level: cfMesh refines a cell while it is larger than the size asked)
+    within BAND_CELLS of it."""
     from meshpipeline.engines.cfmesh.cfmesh_runner import octree_cell
-    out = []
-    for k, r in enumerate(p.kept):
-        cs = octree_cell(max_cell, r.cell_m(p.wall_cell)) * 1.001
-        out.append({"name": f"thin{k}", "type": "box", "cellSize": cs,
-                    "centre": [0.5 * (r.lo[i] + r.hi[i]) for i in range(3)],
-                    "lengthX": r.hi[0] - r.lo[0], "lengthY": r.hi[1] - r.lo[1], "lengthZ": r.hi[2] - r.lo[2]})
-    return out
+    text = ""
+    for name, b in p.surfaces(tri_dir):
+        cs = octree_cell(max_cell, p.wall_cell / 2.0 ** b) * 1.001
+        text += (f'    {name} {{ surfaceFile "{rel_dir}/{name}.stl"; cellSize {cs:.6g}; '
+                 f"refinementThickness {BAND_CELLS * cs:.6g}; }}\n")
+    return text
 
 
 def for_stl(path, *, wall_cell: float, budget_cells: float, n_layers: int = 0) -> ThinPlan | None:
@@ -291,9 +313,7 @@ def for_stl(path, *, wall_cell: float, budget_cells: float, n_layers: int = 0) -
 def typed_words(ask, wall_cell: float, path) -> str:
     """A size the user typed wins: when it leaves thin parts with under CELLS_ACROSS cells across, said once."""
     p = for_stl(path, wall_cell=wall_cell, budget_cells=float("inf"))
-    if p is None:
-        return ""
-    r = p.thinnest()
+    r = p.thinnest() if p is not None else None
     if r is None:
         return ""
     return (f"with the cell sizes you gave, the thin parts of your model (down to about {r.thickness_m * 1e3:.3g} mm "
@@ -301,5 +321,5 @@ def typed_words(ask, wall_cell: float, path) -> str:
             "them followed more closely")
 
 
-__all__ = ["CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "ThinPlan", "cfmesh_boxes", "for_stl",
-           "plan", "sizes_typed", "snappy_regions", "typed_words"]
+__all__ = ["BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
+           "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]

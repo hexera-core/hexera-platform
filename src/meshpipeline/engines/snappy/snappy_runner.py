@@ -1145,9 +1145,9 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                           f"max {vf(b['max'])}; }}")
             _gap_refine += f" {_GAP_BOX}{k} {{ mode inside; levels ((1e15 {_lvl})); }}"
 
-    # CFDREQ-43/44: THE BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, boxed where
-    # they are - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A size
-    # the user typed wins: their levels stand, and the thin parts' cells across are said
+    # CFDREQ-43/44: THE BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, in a band round
+    # their own faces - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A
+    # size the user typed wins: their levels stand, and the thin parts' cells across are said
     _thin_geom = _thin_refine = _thin_note = ""
     from meshpipeline.engines import thin_body as _TB
     from meshpipeline.engines.workspace_facts import read_flow_topology as _flow_of
@@ -1170,7 +1170,8 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                                 budget_cells=max(0.0, _t_lim - _t_used), n_layers=_t_lay)
             if _thin is not None:
                 _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
-                                                              prefix=_THIN_BOX)
+                                                              base_cell=base_actual,
+                                                              tri_dir=ws / "constant" / "triSurface" / "refine")
                 if _thin.kept:
                     max_cells = int(min(float(_t_lim), float(max_cells) + _thin.cells))
                 _thin_note = _thin.note(base_cells=_t_used, limit=_t_lim)
@@ -1412,8 +1413,6 @@ mergeTolerance 1e-6; debug 0;
 
 #: The searchable boxes round the gaps between a body's parts (render_snappy_case).
 _GAP_BOX = "gapZone"
-#: ... and round an external body's thin parts (CFDREQ-43, engines/thin_body)
-_THIN_BOX = "thinZone"
 
 
 def _plan_body_gaps(field, *, wall_cell: float, budget: int, base_cells: float | None,
