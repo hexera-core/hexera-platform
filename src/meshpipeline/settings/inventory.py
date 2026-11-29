@@ -650,6 +650,11 @@ INVENTORY: list[Group] = [
         EnvVar("SNAPPY_SEAL_CAVITIES", "true", kind="bool", exposure="internal", help="external flow: keep out of the mesh any space inside the body that the far field reaches only through gaps narrower than two wall cells (snappy closes the gap on the leak path)"),
     ]),
 
+    Group("Advanced: the conjugate layer pass asked of the mesher", note="INTERNAL. A knob the SUBMITTING side sets and the mesh machine is told, rather than one the planner decides: contracts/mesh_execution.submitting_layer_feature_angle reads it here and adapters/mesh_execution/gce_vm writes it onto the instance as `layer-feature-angle`, which the startup script turns back into the variable for the container. Unset means unset - no metadata key is written at all and the engine keeps its own shipped default.", vars=[
+        EnvVar("HEXERA_LAYER_FEATURE_ANGLE", "", kind="int", exposure="internal",
+               help="featureAngle, in degrees, for the conjugate mesher prism-layer pass (engines/cfmesh_conjugate/layers). Blank = the engine shipped 120, which is what every delivered mesh used; 120 and nSmoothSurfaceNormals are the two levers measured to move the staircase concavity the layer pass trips on. Valid on 0..180 because that is what OpenFOAM reads as an angle between two face normals - the bound and the default are the engine own, and a value outside it is ignored rather than clamped"),
+    ]),
+
     # EXTERNAL: nobody edits these in .env; a platform or a library supplies them.
     Group("Platform-supplied", note="EXTERNAL. Declared so the catalogue accounts for every name the code reads, but set by Cloud Run, Compose, the dispatcher or a library: not by editing .env.", vars=[
         EnvVar("CLOUD_RUN_EXECUTION", "", exposure="external", consumer="app", help="injected by Cloud Run; the execution this process belongs to"),

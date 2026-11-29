@@ -140,6 +140,44 @@ def submitting_cell_budget() -> int | None:
     return budget if budget > 0 else None
 
 
+def submitting_layer_feature_angle() -> str:
+    """This process's own layer feature angle, as the value to carry to a mesher - "" when nothing
+    is configured, in which case nothing is carried and the mesher keeps its shipped 120.
+
+    THE SUBMITTING HALF of `runtime.mesh_invocation.carried_layer_feature_angle`, and the same
+    division `submitting_cell_budget` above draws: this side reads THIS side configuration and
+    writes it onto the machine, the mesher side reads what was written. Two reasons it cannot
+    stay in the adapter that writes it: `adapters/` may not import `runtime/`
+    (tests/unit/hygiene/test_architecture_boundaries.test_adapters_never_import_runtime), and no
+    production module may take a developer setting straight from the environment
+    (tests/unit/settings/test_product_mode_authority). So the read goes through the settings
+    loader, from the module where the name already lives. The settings import is inside the
+    function for the reason `submitting_cell_budget` gives: `contracts/` keeps its module-level
+    imports neutral.
+
+    THE NAME IS SPELLED OUT AS A LITERAL rather than passed as `LAYER_FEATURE_ANGLE_ENV`, and
+    that is forced, not careless: `devtools/quality/config_inventory.py` resolves every read from
+    the syntax tree, so a name handed to the loader as a variable is an UNRESOLVED DYNAMIC
+    CONSUMER and fails the full configuration certification. The literal is also what makes the
+    name DECLARABLE - it is `HEXERA_LAYER_FEATURE_ANGLE` in `settings/inventory.py`, which is
+    what the certifier demands of every read it can see. The two spellings cannot drift apart
+    unnoticed: `tests/unit/settings/test_a_per_run_knob_is_read_where_per_run_knobs_are_read`
+    sets `LAYER_FEATURE_ANGLE_ENV` and asserts the value reaches the instance metadata.
+
+    READ AT SUBMIT TIME, not at import: an operator who changes the variable between two runs of
+    one process gets the value they set, which is the behaviour this had when the adapter read
+    `os.environ` itself.
+
+    STRIPPED AND OTHERWISE RAW, exactly as the mesher-side reader returns it. The engine owns the
+    bound (0..180 is what OpenFOAM reads as an angle between two face normals) and the default
+    (120), and judging either here would put it in two places. An empty answer therefore means
+    "carry nothing": a metadata key present with an empty value is a different thing, and it is
+    the one shape the mesher must not be sent.
+    """
+    from meshpipeline.settings.env import optional_env
+    return optional_env("HEXERA_LAYER_FEATURE_ANGLE", "").strip()
+
+
 def parse_cell_budget(raw: object) -> int | None:
     """One carried cell budget, parsed. `None` when nothing usable was carried.
 

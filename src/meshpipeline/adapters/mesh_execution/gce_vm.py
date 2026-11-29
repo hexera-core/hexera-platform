@@ -367,6 +367,7 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     from meshpipeline.contracts.mesh_execution import (
         MESH_EXCHANGE_VERSION,
         submitting_cell_budget,
+        submitting_layer_feature_angle,
     )
     cores = cpus if cpus else cpus_of(machine)
     meta = {"mesh-image": image, "input-uri": input_uri, "output-uri": output_uri, "engine": engine,
@@ -375,9 +376,10 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     # THE LAYER FEATURE ANGLE, only when this side has been told one. Absent, `get` yields
     # nothing, the container sees an empty value and the mesher keeps its shipped 120 - the
     # same shape as `return-cell-budget` below. It is here rather than in the plan because it
-    # is a question being asked OF the engine, not a decision the planner made.
-    from meshpipeline.runtime.mesh_invocation import carried_layer_feature_angle
-    _angle = carried_layer_feature_angle()
+    # is a question being asked OF the engine, not a decision the planner made. Read through
+    # the contract, like the budget below and for the same two reasons: an adapter may not
+    # import `runtime/`, and no production module may read the environment itself.
+    _angle = submitting_layer_feature_angle()
     if _angle:
         meta["layer-feature-angle"] = _angle
     # THIS SIDE'S CELL BUDGET, which is the one input `engines/return_scope` is missing when it

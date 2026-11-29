@@ -240,7 +240,15 @@ services:
       # FEATURE_ANGLE_DEFAULT 120 on an absent or unreadable value, and gce_vm omits the metadata
       # key entirely when the string is blank. So a stack brought up without setting this submits
       # exactly the bytes it submitted before.
-      HEXERA_LAYER_FEATURE_ANGLE: "${HEXERA_LAYER_FEATURE_ANGLE:-}"
+      #
+      # INTERPOLATED WITHOUT A `:-` FALLBACK, like every other declared setting this file
+      # forwards (MINIO_BUCKET, POSTGRES_DB, CELERY_WORKER_CONCURRENCY). The name is now a
+      # catalogue entry read through the settings loader, and a `${NAME:-default}` here would be
+      # a SECOND authority for its default - which is what
+      # tests/unit/settings/test_config_parity.test_compose_declares_no_default_the_catalogue_already_owns
+      # and test_product_mode_authority.test_no_catalogue_default_is_duplicated_in_compose refuse.
+      # Unset resolves to the empty string either way, so the stack behaves exactly as before.
+      HEXERA_LAYER_FEATURE_ANGLE: "${HEXERA_LAYER_FEATURE_ANGLE}"
     ports:
       - "127.0.0.1:9100:9100"   # worker metrics (localhost-only; for scraping/verify)
     volumes:
