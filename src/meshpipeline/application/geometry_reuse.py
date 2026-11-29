@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 SCOUT_REUSE_VERSION = 2
 #: 2 (6 Nov): checks now keep the parts and the areas inside them for the parts checklist (NOTE-5/6); every
 #: check stored before is measured again rather than reused without them.
+#: docs/RULES.md: a stored check is reused only under the rulebook it was made by (unit_key)
+REUSE_RULE = "INS-45"
 #: Where a landed scout keeps its own record (beside the check, so it lives and goes with the session).
 SCOUTED_COPY = "scouted.json"
 FEA_COPY = "fea_measure.json"
@@ -60,8 +62,14 @@ def unit_key(interpretation: dict | None) -> str:
     scale = (interpretation or {}).get("scale_to_metres") if isinstance(interpretation, dict) else None
     # ... and the rules its kept parts and areas were read by (cad/part_features.VERSION): a check answered from an
     # earlier one never hands the parts reader areas an older rule made (m483 round 13, 6b and 6c)
+    # ... and the rulebook it was read under (INS-45): a check made before a rule changed what it decides is
+    # read again, never reused (dev-areen, 28 Nov: a fitting already checked kept its old "fluid volume" reading
+    # after INS-41, while a byte-different copy of it was read right). The same file under the same rulebook is
+    # still answered from its earlier check: the same file gets the same reading.
     from meshpipeline.cad.part_features import VERSION as AREAS
-    return f"v{SCOUT_REUSE_VERSION}-a{AREAS}-" + ("file" if scale is None else f"{float(scale):.12g}")
+    from meshpipeline.contracts.decision_record import RULES_VERSION
+    return (f"v{SCOUT_REUSE_VERSION}-a{AREAS}-r{RULES_VERSION}-"
+            + ("file" if scale is None else f"{float(scale):.12g}"))
 
 
 def fea_key(sha256: str, interpretation: dict | None, scale_to_m: float, validity) -> str:

@@ -275,12 +275,26 @@ RULE_JUDGED_STANDS = "LAD-cfd-13"
 _JUDGED_KEYS = ("executor_failed_gate", "executor_failure_cause", "executor_failure_facts", "executor_output")
 
 
+#: INS-46: a staging stop the file itself caused stays the run's final word when the wrap rung leaves no mesh
+RULE_STAGING_STANDS = "INS-46"
+
+
 def _judged(state: Mapping) -> bool:
     """The attempt in `state` failed on a check that judged a mesh it built (engine_fallback.GATE_LEVERS: cell shape,
-    an opening's size, the CAD check, the trial solve, a boundary type) - not on a mesh that never came out."""
+    an opening's size, the CAD check, the trial solve, a boundary type) - not on a mesh that never came out - or
+    (INS-46) its staging stopped on the file in words of its own (cad/internal_surface STAGING_GATE, from the file,
+    with a reason): two overlapping shells that need a CAD repair (abc 140801) ended the run on the wrap rung's
+    "stopped while preparing the mesh ... the notes above say what it stopped on"."""
     from meshpipeline.pipeline.engine_fallback import GATE_LEVERS
-    return (not state.get("executor_success")
-            and str(state.get("executor_failed_gate") or "") in GATE_LEVERS)
+    if state.get("executor_success"):
+        return False
+    gate = str(state.get("executor_failed_gate") or "")
+    if gate in GATE_LEVERS:
+        return True
+    from meshpipeline.cad.internal_surface import STAGING_GATE
+    facts = state.get("executor_failure_facts")
+    facts = facts if isinstance(facts, Mapping) else {}
+    return gate == STAGING_GATE and bool(str(facts.get("reason") or "").strip()) and not facts.get("ours")
 
 
 def judged_refusal(state: Mapping) -> dict | None:
@@ -307,8 +321,11 @@ def with_judged_refusal(state: Mapping) -> dict:
         return out
     wrap_failure = str(state.get("executor_output") or "").strip()
     out.update({k: judged.get(k) for k in _JUDGED_KEYS})
+    from meshpipeline.cad.internal_surface import STAGING_GATE
     out["executor_failure_facts"] = {**dict(judged.get("executor_failure_facts") or {}),
-                                     "judged_stands": RULE_JUDGED_STANDS,
+                                     "judged_stands": (RULE_STAGING_STANDS
+                                                       if judged.get("executor_failed_gate") == STAGING_GATE
+                                                       else RULE_JUDGED_STANDS),
                                      "wrap_failure": wrap_failure[:600]}
     logger.warning("cfd wrap: %s - the wrap rung left no judged mesh; the run ends on %s's refusal of attempt %s - "
                    "job_id=%s", RULE_JUDGED_STANDS, judged.get("executor_failed_gate"), judged.get("attempt"),
