@@ -1145,6 +1145,39 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                           f"max {vf(b['max'])}; }}")
             _gap_refine += f" {_GAP_BOX}{k} {{ mode inside; levels ((1e15 {_lvl})); }}"
 
+    # CFDREQ-43/44: THE BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, boxed where
+    # they are - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A size
+    # the user typed wins: their levels stand, and the thin parts' cells across are said
+    _thin_geom = _thin_refine = _thin_note = ""
+    from meshpipeline.engines import thin_body as _TB
+    from meshpipeline.engines.workspace_facts import read_flow_topology as _flow_of
+    _wall_stl = ws / "constant" / "triSurface" / f"{surface_name}.stl"
+    if (_flow_of(ws) or "external") != "internal" and _wall_stl.exists():
+        if _TB.sizes_typed(_ask):
+            _thin_note = _TB.typed_words(_ask, base_actual / (2 ** smax), _wall_stl)
+        else:
+            import meshpipeline.settings.policy as _pol_t
+            _t_lim = int(strategy.get("_cell_limit") or _pol_t.CELL_HARD_LIMIT)
+            _t_lay = max([n_layers, *layer_counts.values()]) if _any_layers else 0
+            _t_base = final_estimate(
+                castellated=castellated_estimate(
+                    area=analysis.get("surface_area"), divisions=div, base_cell=base_actual,
+                    surface_level=smax, near=(b0d, near_band_level), far=(b1d, max(1, smin - 1))),
+                budget=10 ** 12, area=analysis.get("surface_area"), wall_cell=base_actual / (2 ** smax),
+                n_layers=_t_lay) or float(_planned_cells)
+            _t_used = float(_t_base) + float(max(0, max_cells - _planned_cells))
+            _thin = _TB.for_stl(_wall_stl, wall_cell=base_actual / (2 ** smax),
+                                budget_cells=max(0.0, _t_lim - _t_used), n_layers=_t_lay)
+            if _thin is not None:
+                _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
+                                                              prefix=_THIN_BOX)
+                if _thin.kept:
+                    max_cells = int(min(float(_t_lim), float(max_cells) + _thin.cells))
+                _thin_note = _thin.note(base_cells=_t_used, limit=_t_lim)
+                _thin.write(ws, engine="snappy", wall_level=smax)
+    if not _thin_note:
+        (ws / _TB.FILE).unlink(missing_ok=True)
+
     # THE LAYERS COUNT TOO (final_estimate): a plan whose finished mesh, layers and all, would pass
     # the size brake's margin gets a castellation budget that leaves room for them - decided here,
     # before the mesher runs, instead of stopped by the brake after hours of it
@@ -1247,11 +1280,11 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     _shm = (
         _HDR.format(cls="dictionary", obj="snappyHexMeshDict") + f"""
 castellatedMesh true; snap true; addLayers {'true' if _any_layers else 'false'};
-geometry {{ {surface_name}.stl {{ type triSurfaceMesh; name {surface_name};{_geo_regions} }}{_wake_geom}{_near_geom}{_gap_geom}{_part_geom} }}
+geometry {{ {surface_name}.stl {{ type triSurfaceMesh; name {surface_name};{_geo_regions} }}{_wake_geom}{_near_geom}{_gap_geom}{_thin_geom}{_part_geom} }}
 castellatedMeshControls {{ maxLocalCells {cast_cells}; maxGlobalCells {cast_cells}; minRefinementCells 10;
   maxLoadUnbalance 0.10; nCellsBetweenLevels {NCELLS_BETWEEN_LEVELS}; features ( {{ file "{feature_file}"; level {flevel}; }}{_contact_feature} );
   refinementSurfaces {{ {surface_name} {{ level ({smin} {smax});{_ref_regions} }} }} resolveFeatureAngle {ang:.0f};
-  refinementRegions {{ {surface_name} {{ mode distance; levels (({b0d:.6g} {near_band_level}) ({b1d:.6g} {max(1, smin - 1)})); }}{_wake_refine}{_near_refine}{_gap_refine}{_part_refine} }}
+  refinementRegions {{ {surface_name} {{ mode distance; levels (({b0d:.6g} {near_band_level}) ({b1d:.6g} {max(1, smin - 1)})); }}{_wake_refine}{_near_refine}{_gap_refine}{_thin_refine}{_part_refine} }}
   locationInMesh {vf(loc)}; allowFreeStandingZoneFaces true;{_outside} }}
 snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 50; nRelaxIter 8; nFeatureSnapIter 15;
   implicitFeatureSnap false; explicitFeatureSnap true; multiRegionFeatureSnap false; }}
@@ -1368,6 +1401,8 @@ mergeTolerance 1e-6; debug 0;
         _gap.write(ws)
     if _size_note:
         out["size_note"] = _size_note[0].upper() + _size_note[1:]
+    if _thin_note:
+        out["thin_note"] = _thin_note
     if _part_lv["regions"] or _part_lv["refine"] or _part_lv["words"]:
         # PLAN-cfd-4: the parts the notes sized, and how (the driver says it and records it)
         out["part_levels"] = {"regions": {k: list(v) for k, v in _part_lv["regions"].items()},
@@ -1377,6 +1412,8 @@ mergeTolerance 1e-6; debug 0;
 
 #: The searchable boxes round the gaps between a body's parts (render_snappy_case).
 _GAP_BOX = "gapZone"
+#: ... and round an external body's thin parts (CFDREQ-43, engines/thin_body)
+_THIN_BOX = "thinZone"
 
 
 def _plan_body_gaps(field, *, wall_cell: float, budget: int, base_cells: float | None,

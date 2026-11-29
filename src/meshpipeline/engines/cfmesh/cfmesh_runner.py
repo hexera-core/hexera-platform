@@ -723,7 +723,8 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                        accept_fewer: bool = False,
                        port_widths: dict | None = None,
                        internal_wall_area: float | None = None,
-                       wake: Any = None, internal: bool = False) -> dict:
+                       wake: Any = None, internal: bool = False,
+                       thin_surface: Path | None = None) -> dict:
     ws = Path(workspace)
     strategy = strategy or {}
     ext = [float(domain_max[i] - domain_min[i]) for i in range(3)]
@@ -1006,9 +1007,34 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             f"({i}) {o}" for i, o in enumerate(_gap.options(), 1))
             if _gap.status in (GS.LIMITED, GS.OVER_LIMIT) else "")
             if _gap.resolution_short else "")
+    # CFDREQ-43/44: AN EXTERNAL BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, boxed
+    # where they are - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A
+    # size the user typed wins: theirs stands, and the thin parts' cells across are said
+    _thin_boxes: list[dict] = []
+    _thin_note = ""
+    if thin_surface is not None and not internal and not passage_radius:
+        from meshpipeline.engines import thin_body as _TB
+        _w_eff = octree_cell(max_cell, wall_cell)
+        if _TB.sizes_typed(_ask):
+            _thin_note = _TB.typed_words(_ask, _w_eff, thin_surface)
+        else:
+            import meshpipeline.settings.policy as _pol_t
+            _t_lim = float(cell_budget) if cell_budget else float(_pol_t.CELL_HARD_LIMIT)
+            _t_lay = max(0, int(strategy.get("n_layers", 0)))
+            _t_base = float((plan or {}).get("estimated_cells") or estimate_cells(
+                volume=vol, max_cell=max_cell, wall_cell=_w_eff, wall_area=wall_area, n_layers=_t_lay) or 0.0)
+            _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=max(0.0, _t_lim - _t_base),
+                                n_layers=_t_lay)
+            if _thin is not None:
+                _thin_boxes = _TB.cfmesh_boxes(_thin, max_cell=max_cell)
+                _add_to_plan(plan, _thin.cells)
+                _thin_note = _thin.note(base_cells=_t_base, limit=_t_lim)
+                _thin.write(ws, engine="cfmesh", max_cell_m=max_cell)
+        if not _thin_note:
+            (ws / _TB.FILE).unlink(missing_ok=True)
     # the builder's own regions stop at the ceiling; a narrow passage's box is sized for it
-    _blocks = (_object_refinement_blocks([*(strategy.get("features") or []), *(_ask_boxes if _ask else [])],
-                                         cell_floor=_floor)
+    _blocks = (_object_refinement_blocks([*(strategy.get("features") or []), *(_ask_boxes if _ask else []),
+                                          *_thin_boxes], cell_floor=_floor)
                + _object_refinement_blocks(
                    [{"name": f"narrowPassage{i}", "type": "box", "cellSize": b["cell_needed_m"],
                      "centre": [0.5 * (b["min"][k] + b["max"][k]) for k in range(3)],
@@ -1067,7 +1093,8 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                                        n_layers=max(0, int(strategy.get("n_layers", 0))))
     _planned = _planned_total(
         base=_planned_base, narrow=_narrow, wall_cell=wall_cell, max_cell=max_cell,
-        features=[*(strategy.get("features") or []), *(_ask_boxes if _ask else []), *_wake_boxes], cell_floor=_floor)
+        features=[*(strategy.get("features") or []), *(_ask_boxes if _ask else []), *_wake_boxes, *_thin_boxes],
+        cell_floor=_floor)
     if _ask is not None and _planned:
         # CFDREQ-3: the user's count over the case's own estimate - the wall a level coarser at a time to fit it
         _w2 = CR.cfmesh_fit_planned(_ask, wall_cell=wall_cell, max_cell=max_cell, planned=_planned)
@@ -1249,6 +1276,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                                 "radius": round(b["radius_m"], 6)} for b in _narrow] or None,
             **({"narrow_note": _narrow_note} if _narrow_note else {}),
             **({"budget_note": _budget_note} if _budget_note else {}),
+            **({"thin_note": _thin_note} if _thin_note else {}),
             **({"port_cells": {k: round(v, 6) for k, v in _port_cells.items()}}
                if _port_cells else {}),
             **({"gap_plan": _gap.record()} if _gap is not None and _gap.spots else {}),
@@ -2028,7 +2056,8 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
                            surface=None) -> dict:
     from meshpipeline.cad.analysis import analyze_surface
     from meshpipeline.cad.prepared_surface import require_metre_surface
-    analysis = analyze_surface(require_metre_surface(surface, workspace, geometry_file))
+    _metre = require_metre_surface(surface, workspace, geometry_file)
+    analysis = analyze_surface(_metre)
     body_bbox = (analysis["bbox_min"], analysis["bbox_max"])
     if args.get("domain_min") and args.get("domain_max"):
         dmin, dmax = args["domain_min"], args["domain_max"]
@@ -2083,7 +2112,7 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
         domain_min=dmin, domain_max=dmax, strategy=strategy, cell_budget=cell_budget,
         max_halvings=EXTERNAL_MAX_HALVINGS, snap_wall=_sized_here,
         wall_area=float(analysis.get("surface_area") or 0.0) or None, fit_run=_sized_here,
-        wake=_external_wake_request(workspace, strategy))
+        wake=_external_wake_request(workspace, strategy), thin_surface=getattr(_metre, "path", None))
     plan = summary.get("run_plan") or {}
     if plan and not plan.get("fits"):
         # A RUN THAT WOULD CLEARLY NOT FINISH is not started: it is refused here, in seconds, with
@@ -2105,9 +2134,11 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
                             "configure_mesh again." if not _sized_here else
                             "No setting of this engine makes it fit - STOP and end your turn."))}
     _clear_run_too_long(workspace)
+    _thin_said = summary.get("thin_note")
     return {"success": True, "wrote": ["system/meshDict"], "topology": "external", **summary,
-            "next": "meshDict written (valid + budget-clamped). Call run_mesh NOW. "
-                    "Reconfigure ONLY in response to a concrete run_mesh failure."}
+            "next": "meshDict written (valid + budget-clamped). "
+                    + (f"Tell the user, in these words: {_thin_said[0].upper() + _thin_said[1:]}. " if _thin_said else "")
+                    + "Call run_mesh NOW. Reconfigure ONLY in response to a concrete run_mesh failure."}
 
 
 def _configure_external_2d(workspace, *, geometry_file: str, strategy: dict, surface=None,
