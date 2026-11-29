@@ -146,6 +146,12 @@ Full design, post-mortem, prior art and predictions: Claude Doc "CRS v5 - Defect
     rest spread from 0.1 mm to tens of mm, with single outliers at 140 mm (v5e/v5f v5) and 25-26 m (m2a-1708, both
     arms) that the review screen and the deviation heatmap must show.
 
+    Paired wave on the change (snap-nrm-202611290944, commit 7c00602ed): v5 repaired 35 of 110 broken (OLD metric
+    25), search_ai 33 of 123 (OLD 28). On the 109 broken files both judged, v5 34 and search_ai 33 (both 32, v5 only 2,
+    search_ai only 1). Clean-control regressions 0 of 49 for both arms. Gaming-flagged: v5 1, search_ai 0. Would need
+    review (>0.1 mm): v5 10, search_ai 7. Largest deviation of a repaired file: v5 8.8 mm, search_ai 3.6 mm. The
+    owner's 0057_00578564 is now clean at 0.042 mm (it was 0.854 mm in m2a-2323): the least change won.
+
 ## Build
 - One chat builds v5 end to end, one class at a time, in small reviewable commits. No lanes, no lead/merger, no agent hand-offs (owner, 2026-11-24: the multi-lane loop produced bloat and duplicate machinery).
 - One `Defect` model and one class list; nothing lands that duplicates an existing v4/v5 mechanism.
