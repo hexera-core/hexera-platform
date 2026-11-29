@@ -502,7 +502,7 @@ class Ask:
         self.wall_level_note = ""
         #: CFDREQ-31: cfMesh's one wall-function layer's wall cell and y+ record, when that rule chose the wall cell
         self.cfmesh_one_layer: dict | None = None
-        #: CFDREQ-38: the body's feature edges refined less finely so the stack fits their cells ({"from", "to",
+        #: CFDREQ-39: the body's feature edges refined less finely so the stack fits their cells ({"from", "to",
         #: "cell_m", "stack_m", "layers"}), None when they kept the plan's level
         self.edge_level: dict | None = None
 
@@ -2906,7 +2906,7 @@ def _stack_depth(first: float, growth: float, n: int, total: float | None) -> fl
     return float(first) * sum(g ** k for k in range(max(1, int(n))))
 
 
-#: CFDREQ-38: THE BODY'S SHARP EDGES ARE REFINED ONLY AS FAR AS THE LAYER STACK FITS THEIR CELLS. snappyHexMesh refines
+#: CFDREQ-39: THE BODY'S SHARP EDGES ARE REFINED ONLY AS FAR AS THE LAYER STACK FITS THEIR CELLS. snappyHexMesh refines
 #: the cells round the body's feature edges (the dictionary's first `features` entry) one or two levels past the wall's
 #: own cells; a stack planned on the wall cell is then two to four times deeper than the cells it is built in there,
 #: and the layer stage cannot shrink them for it. Every layer it drops there steps the stack down one layer per ring
@@ -2924,13 +2924,13 @@ _SURFACE_LEVEL = re.compile(r"refinementSurfaces\s*\{\s*[\w.]+\s*\{\s*level\s*\(
 
 
 def feature_level_of(text: str) -> int | None:
-    """CFDREQ-38: the level the dictionary refines the body's feature edges to (its first `features` entry), or None."""
+    """CFDREQ-39: the level the dictionary refines the body's feature edges to (its first `features` entry), or None."""
     m = _FEATURE_LEVEL.search(text)
     return int(m.group(2)) if m else None
 
 
 def feature_level_for_stack(text: str, stack_m: float, wall_cell_m: float) -> tuple[str, dict | None]:
-    """CFDREQ-38: the dictionary with the body's feature edges refined no finer than the level whose cells hold the
+    """CFDREQ-39: the dictionary with the body's feature edges refined no finer than the level whose cells hold the
     planned stack (`stack_m` deep at most FEATURE_CELL_STACK_MAX times the edge cell; never coarser than the wall's
     own level, whose cell is `wall_cell_m`), and what changed: {"from", "to", "cell_m", "stack_m"} - or (text, None)
     when the edges already fit, or the dictionary has no feature or wall level to read."""
@@ -2950,7 +2950,7 @@ def feature_level_for_stack(text: str, stack_m: float, wall_cell_m: float) -> tu
 
 
 def _say_edge_level(ask: Ask, edge: Mapping) -> None:
-    """CFDREQ-38: said on the layer row (the first height, the y+, else the count): the edges' cells and why."""
+    """CFDREQ-39: said on the layer row (the first height, the y+, else the count): the edges' cells and why."""
     rid = ask.rid("layers:first_height") or ask.rid("layers:y_plus") or ask.rid("layers:count")
     if not rid or rid not in ask.rows:
         return
@@ -2962,7 +2962,7 @@ def _say_edge_level(ask: Ask, edge: Mapping) -> None:
 
 
 def _sizes_typed(ask: Ask) -> bool:
-    """CFDREQ-38: the user typed a cell size (overall, smallest, largest, at the walls, in a place or on a part): the
+    """CFDREQ-39: the user typed a cell size (overall, smallest, largest, at the walls, in a place or on a part): the
     levels are theirs, so the feature edges keep the level those sizes gave."""
     return bool(ask.global_m or ask.min_m or ask.max_m or ask.wall_m or ask.local or ask.region_levels)
 
@@ -3290,12 +3290,12 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
     ask.edge_level = None
     if (relative_ok and wall_cell_m and wall_cell_m > 0 and n > 0 and (first is not None or total)
             and not (ask.fallback or {}).get("band") and not _sizes_typed(ask)):
-        # CFDREQ-38: on the external body the sharp edges are refined only as far as the stack fits their cells (the
+        # CFDREQ-39: on the external body the sharp edges are refined only as far as the stack fits their cells (the
         # laminar band's own cells, CFDREQ-23, and a size the user typed keep their levels)
         stack = _stack_depth(float(first), g, n, total) if first is not None else float(total)
         out, edge = feature_level_for_stack(out, stack, float(wall_cell_m))
         if edge is not None:
-            logger.info("CFDREQ-38: feature edges refined to level %d, not %d: the %d-layer stack is %.4g m deep and "
+            logger.info("CFDREQ-39: feature edges refined to level %d, not %d: the %d-layer stack is %.4g m deep and "
                         "their cells %.4g m", edge["to"], edge["from"], n, stack, edge["cell_m"])
             ask.edge_level = {**edge, "layers": int(n)}
     if (relative_ok and first is not None and wall_cell_m and wall_cell_m > 0 and _one_wall_level(out)

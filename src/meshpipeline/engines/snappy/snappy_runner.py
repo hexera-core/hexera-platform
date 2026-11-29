@@ -1287,7 +1287,7 @@ mergeTolerance 1e-6; debug 0;
                                                                          if _gap is not None and _gap.spots
                                                                          else None)),
                               band=True)
-        # CFDREQ-38: the feature edges as the dictionary now refines them (only as far as the stack fits their cells)
+        # CFDREQ-39: the feature edges as the dictionary now refines them (only as far as the stack fits their cells)
         flevel = CR.feature_level_of(_shm) or flevel
         _band = (getattr(_ask, "fallback", None) or {}).get("band")
         if _band and _band.get("cells"):

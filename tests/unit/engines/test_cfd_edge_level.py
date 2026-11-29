@@ -1,4 +1,4 @@
-# Responsibility: Verify CFDREQ-38 - on an external body the sharp edges (snappyHexMesh's feature-edge refinement) are
+# Responsibility: Verify CFDREQ-39 - on an external body the sharp edges (snappyHexMesh's feature-edge refinement) are
 # refined only as far as the planned layer stack fits their cells, never coarser than the wall's own level; the
 # internal case, the laminar band and a size the user typed keep their levels; the layer row says what was done.
 # Boundaries: pure over dictionary text; no mesher is run.
