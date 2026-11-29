@@ -282,3 +282,74 @@ def test_an_attempt_after_a_kept_mesh_is_guarded_by_the_hand_back_time_not_the_b
     seen.clear()
     asyncio.run(agent.node_builder({**state, "pipeline_deadline_epoch": time.time() + 6 * 3600}))
     assert seen and 300 < seen[0] <= bcfg.BUILDER_LOOP_TIMEOUT, seen
+
+
+# #
+# TIME-27, enforced: the hand-back time stops the attempt's own work, by the wall clock
+# #
+
+
+def test_the_hand_back_time_stops_a_deterministic_driver_by_the_wall_clock(tmp_path, monkeypatch):
+    # code review of #556: the driver was awaited with no timer, so its staging and measuring could run past the
+    # hand-back time (the model-led loop's clock also stands still while a mesher runs)
+    from tests.execution_publisher_double import install
+
+    from meshpipeline.contracts import native_time as NT
+    from meshpipeline.engines import resolution_policy as rp
+    install(monkeypatch, agent)
+    monkeypatch.setattr(attempt_capture, "TrainingLogger",
+                        lambda job_id, *a, **k: types.SimpleNamespace(log=lambda kind, **kw: None))
+    monkeypatch.setattr(rp, "deliverable_sound", lambda state: {"attempt": 1})
+    monkeypatch.setattr(NT, "HANDBACK_MIN_S", 0)
+    monkeypatch.setattr(NT, "HANDBACK_RESERVE_S", 0)
+    ran: list[str] = []
+
+    async def _slow_driver(workspace, st, *, job_id, publish, source_path, run):
+        ran.append("started")
+        await asyncio.sleep(30)
+        ran.append("finished")
+        return True, "authored", run.outcome(produced_deliverable=True)
+    monkeypatch.setattr(invoke, "get_spec", lambda *_a, **_k: types.SimpleNamespace(build_driver=_slow_driver),
+                        raising=False)
+    state = {"job_id": "job-t27b", "engine": "snappy", "retry_count": 1, "builder_mode": "retry",
+             "geometry": {}, "request_txt": "author a mesh", "review_brief_txt": "criteria",
+             "intake_patches": [{"name": "wall", "type": "wall"}], "openfoam_workspace": str(tmp_path),
+             "dimensionality": "3D", "purpose": "internal_flow", "engine_params": {},
+             "pipeline_deadline_epoch": time.time() + 3.0}
+    t0 = time.monotonic()
+    out = asyncio.run(agent.node_builder(state))
+    assert time.monotonic() - t0 < 15, "the driver ran on past the hand-back time"
+    assert ran == ["started"]
+    trips = det.guard_trips(out["openfoam_workspace"])
+    assert trips and trips[-1]["rule"] == W.TIME_HELD_ATTEMPT, trips
+    # the trip ends the attempt (never one of the optional steps that keep it going), so the route delivers the kept mesh
+    assert W.ends_attempt(trips[-1])
+
+
+def test_no_hold_no_wall_clock(tmp_path):
+    async def _work():
+        await asyncio.sleep(0.05)
+        return "done"
+    assert asyncio.run(agent._held_to_handback(_work(), tmp_path, job_id="j")) == ("done", False)
+
+
+def test_a_thread_of_a_stopped_attempt_starts_no_native_run_after_the_hand_back_time(tmp_path, monkeypatch):
+    from meshpipeline.contracts import mesh_execution as ME
+    from meshpipeline.contracts import native_time as NT
+    calls: list[str] = []
+
+    class _Exec:
+        def run(self, workspace, *, engine, timeout):
+            calls.append(engine)
+            return {"rc": 0, "timed_out": False}
+    monkeypatch.setattr(ME, "_executor", _Exec())
+    monkeypatch.setattr(ME, "_launch_check", None)
+    NT.hold_for_handback(tmp_path, time.time() - 5)
+    token = NT.IN_HELD_ATTEMPT.set(True)
+    try:
+        res = ME.run_mesh(tmp_path, engine="snappy", timeout=60)
+    finally:
+        NT.IN_HELD_ATTEMPT.reset(token)
+    assert res.get("handback_passed") and res.get("timed_out") and calls == []
+    # outside the held attempt (the executor's own runs afterwards) nothing is refused
+    assert ME.run_mesh(tmp_path, engine="snappy", timeout=60)["rc"] == 0 and calls == ["snappy"]

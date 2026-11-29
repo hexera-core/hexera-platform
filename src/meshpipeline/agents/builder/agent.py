@@ -99,6 +99,29 @@ def attempt_guard_s(budget, state) -> int:
         return int(budget.attempt_timeout_s)
 
 
+async def _held_to_handback(work, workspace, *, job_id: str) -> tuple:
+    """TIME-27: with a kept mesh in hand (CFDREQ-28's hold), the attempt's work - a deterministic driver's staging and
+    measuring too, and a model-led loop whose own clock stands still while a mesher runs - is stopped by the wall clock
+    at the hand-back time (and the HANDBACK_MIN_S a native run stopped there takes to come back); the attempt then ends
+    as that guard's trip and the run delivers the kept mesh. With no hold the work is awaited as it always was.
+    Returns (the outcome, whether the hand-back time stopped it)."""
+    import asyncio
+
+    from meshpipeline.contracts.native_time import HANDBACK_MIN_S, IN_HELD_ATTEMPT, handback_cap
+    held = handback_cap(workspace)
+    if held is None:
+        return await work, False
+    token = IN_HELD_ATTEMPT.set(True)       # the attempt's threads carry it; runs after the attempt do not
+    try:
+        return await asyncio.wait_for(work, timeout=float(held + HANDBACK_MIN_S)), False
+    except TimeoutError:
+        logger.warning("Builder: the kept mesh's hand-back time came - this attempt is stopped and the kept mesh is "
+                       "delivered (TIME-27) - job_id=%s", job_id)
+        return invoke.TurnOutcome(timed_out=True), True
+    finally:
+        IN_HELD_ATTEMPT.reset(token)
+
+
 async def node_builder(state: PipelineState) -> dict:
     mode = state.get("builder_mode", "initial")
     job_id = state["job_id"]
@@ -223,12 +246,13 @@ async def node_builder(state: PipelineState) -> dict:
         _rule = (TIME_HELD_ATTEMPT if _guard_s < _rung_s
                  else TIME_WRAP_STEP_GUARD if _rung_s != budget.attempt_timeout_s else TIME_JOB_GUARD)
         with _det.recording() as _attempt_rec:
-            outcome = await invoke.run_attempt(attempt, state, job_id=job_id, publish=_publish,
-                                               timeout_s=_guard_s,
-                                               driver_timeout_s=within_handback(attempt.workspace,
-                                                                                budget.driver_remaining_s))
+            outcome, _stopped_held = await _held_to_handback(
+                invoke.run_attempt(attempt, state, job_id=job_id, publish=_publish, timeout_s=_guard_s,
+                                   driver_timeout_s=within_handback(attempt.workspace, budget.driver_remaining_s)),
+                attempt.workspace, job_id=job_id)
             if outcome.timed_out:
-                _det.note_guard_trip("builder.attempt", rule=_rule, guard_s=float(_guard_s))
+                _det.note_guard_trip("builder.attempt", rule=TIME_HELD_ATTEMPT if _stopped_held else _rule,
+                                     guard_s=float(_guard_s))
         _det.write_guard_trips(attempt.workspace, [
             t for t in _attempt_rec.guard_trips
             if t not in _det.guard_trips(attempt.workspace)])
