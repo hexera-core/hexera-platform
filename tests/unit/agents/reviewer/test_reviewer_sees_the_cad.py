@@ -154,3 +154,13 @@ def test_a_shape_claim_follows_the_measured_body_verdict(verdict, blocks):
 def test_without_the_body_record_the_old_snap_veto_stands():
     m = {"surface_deviation": {"p95_ratio": 0.2, "frac_beyond_one_cell": 0.0}}
     assert "within one cell" in measured_veto("shape_changed", "surface_capture", m)
+
+
+def test_a_close_up_looks_down_the_part_and_the_body_from_above_it():
+    # a plate 1 m long, 0.2 m wide, 0.01 m thick
+    rng = np.random.default_rng(1)
+    pts = rng.random((500, 3)) * np.array([1.0, 0.2, 0.01])
+    d, up = CV.view_direction(pts, whole=True)
+    assert abs(d[2]) > 0.75 and abs(float(d @ up)) < 1e-9       # mostly from above its largest face
+    d, up = CV.view_direction(pts, whole=False)
+    assert abs(d[2]) > 0.8                                         # from above too: the outline in view

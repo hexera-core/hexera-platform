@@ -35,7 +35,9 @@ MAX_VIEWS = 3
 PROBE_FACES = 40_000
 #: a close-up spans this many local thicknesses ... at least this share of the body, at most that share
 CLOSE_THICKNESSES = 12.0
-CLOSE_MIN_OF_BODY = 0.03
+CLOSE_MIN_OF_BODY = 0.08
+#: ... and at least this many of the mesh wall's own cells
+CLOSE_CELLS = 24.0
 CLOSE_MAX_OF_BODY = 0.25
 #: the composite's size in pixels (two panels side by side)
 WINDOW = [1600, 800]
@@ -98,9 +100,12 @@ def choose_spots(cad, wall, record: Mapping | None = None, *, seed: int = 202611
     c = T.mean(axis=1)
     fn = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
 
+    cell = float(np.median(wall.cell_size)) if wall is not None and len(wall.cell_size) else 0.0
+
     def _frame(thick: float) -> float:
-        return float(np.clip(CLOSE_THICKNESSES * thick if np.isfinite(thick) else 0.0,
-                             CLOSE_MIN_OF_BODY * body, CLOSE_MAX_OF_BODY * body))
+        # a few of the part's thicknesses, and enough of the mesh's own cells to see whether they step
+        want = max(CLOSE_THICKNESSES * thick if np.isfinite(thick) else 0.0, CLOSE_CELLS * cell)
+        return float(np.clip(want, CLOSE_MIN_OF_BODY * body, CLOSE_MAX_OF_BODY * body))
 
     rec = record if isinstance(record, Mapping) else {}
     raw_surf = rec.get("surface")
@@ -138,12 +143,32 @@ def choose_spots(cad, wall, record: Mapping | None = None, *, seed: int = 202611
 
 
 def _near(surface, centre, span):
-    """The part of a Surface within a box of `span` round `centre` (whole faces, by centroid)."""
+    """The part of a Surface within a box of `span` round `centre` (whole faces, by centroid), its points compacted
+    (the framing reads the points' bounds)."""
     c = surface.centroids()
     keep = np.all(np.abs(c - np.asarray(centre)) <= 0.75 * span, axis=1)
     from meshpipeline.engines.cad_fidelity import Surface
-    return Surface(surface.points, surface.tris[keep],
+    tris = surface.tris[keep]
+    used, inv = np.unique(tris.reshape(-1), return_inverse=True)
+    return Surface(surface.points[used], inv.reshape(-1, 3),
                    surface.cell_size[keep] if len(surface.cell_size) == surface.n else np.zeros(int(keep.sum())))
+
+
+def view_direction(points, whole: bool) -> tuple[np.ndarray, np.ndarray]:
+    """(the direction the camera looks FROM, the camera's up) for the geometry in `points`, from its own principal
+    axes (e1 longest .. e3 thinnest): mostly from above its largest face, so the outline of a thin part - a trailing
+    edge, a tip - is drawn as a line the mesh either follows or steps along; a close-up a little more oblique, so the
+    part's thickness shows too."""
+    P = np.asarray(points, dtype=float)
+    if len(P) < 3:
+        return np.array([1.0, -1.0, 0.8]) / np.linalg.norm([1.0, -1.0, 0.8]), np.array([0.0, 0.0, 1.0])
+    _, _, vt = np.linalg.svd(P - P.mean(axis=0), full_matrices=False)
+    e1, e2, e3 = vt[0], vt[1], vt[2]
+    d = (0.3 * e1 + 0.45 * e2 + 0.85 * e3) if whole else (0.25 * e1 + 0.4 * e2 + 0.88 * e3)
+    d = d / np.linalg.norm(d)
+    up = e2
+    up = up - d * float(up @ d)
+    return d, up / (np.linalg.norm(up) or 1.0)
 
 
 def render(cad, wall, spot: Spot, path: Path) -> Path | None:
@@ -152,23 +177,35 @@ def render(cad, wall, spot: Spot, path: Path) -> Path | None:
 
     from meshpipeline.engines.cad_fidelity import _polydata
     whole = spot.view_id == VIEW_BODY
-    a = cad if whole else _near(cad, spot.centre, spot.span)
-    m = wall if whole else _near(wall, spot.centre, spot.span)
-    if not a.n or not m.n:
+    # BOTH SURFACES WHOLE, ONE WINDOW: a close-up is framed on the spot by the camera alone, so the two panels show
+    # the same piece of space (cutting each surface round the spot cut them differently - a large CAD facet reaches
+    # far past the mesh's small faces)
+    # the close-up's axes from the MESH's faces round the spot (small and even); a CAD's large facets reach far past it
+    local = cad if whole else _near(wall, spot.centre, spot.span)
+    if not local.n:
+        local = _near(cad, spot.centre, spot.span)
+    if not cad.n or not wall.n or not local.n:
         return None
+    pts = local.points
+    d, up = view_direction(pts, whole)
+    if whole:
+        centre = (pts.min(axis=0) + pts.max(axis=0)) / 2.0
+        dist = 1.9 * float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+    else:
+        centre = np.asarray(spot.centre, dtype=float)
+        dist = 1.9 * float(spot.span)
     p = pv.Plotter(shape=(1, 2), off_screen=True, window_size=WINDOW, border=False)
     try:
-        for col, (surf, title, edges) in enumerate(((a, "CAD (your file)", False), (m, "mesh wall", True))):
+        for col, (surf, title, edges) in enumerate(((cad, "CAD (your file)", False),
+                                                     (wall, "mesh wall", not whole))):
             p.subplot(0, col)
             p.set_background("white")  # type: ignore[arg-type]
-            p.add_mesh(_polydata(surf), color="#c9ccd1", show_edges=edges, edge_color="#30343b", line_width=0.6,
+            p.add_mesh(_polydata(surf), color="#c9ccd1", show_edges=edges, edge_color="#30343b", line_width=0.7,
                        smooth_shading=not edges)
             p.add_text(title, font_size=11, color="black")
         p.link_views()
-        centre = np.asarray(spot.centre)
-        eye = centre + np.asarray(spot.normal) * 1.6 * spot.span + np.array([0.3, 0.2, 0.25]) * spot.span
-        up = (0.0, 0.0, 1.0) if abs(spot.normal[2]) < 0.9 else (0.0, 1.0, 0.0)
-        p.camera_position = [tuple(eye), tuple(centre), up]
+        p.camera_position = [tuple(centre + dist * d), tuple(centre), tuple(up)]
+        p.camera.view_angle = 30.0
         p.reset_camera_clipping_range()
         path.parent.mkdir(parents=True, exist_ok=True)
         p.screenshot(str(path))
