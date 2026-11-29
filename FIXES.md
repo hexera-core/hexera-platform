@@ -7,7 +7,7 @@ Legend: `[x]` done and proven · `[~]` written, not yet verified or shipped · `
 
 ---
 
-## 1. Already shipped tonight
+## 1. Already shipped
 
 - [x] Review aid no longer deletes a finished mesh — `SLAB_CLIP_CEILING_CELLS`, commit `ce748c34`
 - [x] A lost machine is not a settled failure — `no_progress`, commit `da51c07b`
@@ -19,54 +19,100 @@ Legend: `[x]` done and proven · `[~]` written, not yet verified or shipped · `
 - [x] api and worker containers rebuilt, fixes verified live
 - [x] Salvage VM deleted, cloud clean
 
-## 2. Written by the parallel streams, awaiting the sweep and commit
+## 2. Parallel streams — committed in `762435fd`
 
-- [~] checkMesh verdict is three states, not two — a check that died before its verdict no longer
+- [x] checkMesh verdict is three states, not two — a check that died before its verdict no longer
       reads as clean; `fatal` gets `NO_VERDICT`; the invented zeros are guarded
-- [~] Carry `unmeasured`, the verdict, the failed-check names and `max_cell_openness` home
-- [~] Unreadable boundary file no longer passes the boundary gate
-- [~] Undeclared coolant piece count publishes as unjudged instead of passing twice
-- [~] Non-orthogonality 0.0 no longer published as a measurement when nothing was measured
-- [~] The two hotspot producers agree on what `[]` means
-- [~] Parallel transfer uses threads, not processes — recovers ~22 min that never once worked
-- [~] A script that says which code is actually running (`devtools/env/running_code.py`)
+- [x] Carry `unmeasured`, the verdict, the failed-check names and `max_cell_openness` home
+- [x] Unreadable boundary file no longer passes the boundary gate
+- [x] Undeclared coolant piece count publishes as unjudged instead of passing twice
+- [x] Parallel transfer uses threads, not processes — recovers ~22 min that never once worked
+- [x] A script that says which code is actually running (`devtools/env/running_code.py`)
 
-## 3. Next up, no blockers
+## 3. Second wave — committed in `32deb181` and `abc85fa1`
 
-- [ ] Deploy the mesh image — gets off the rolled-back digest
+All proven by reverting the sources and watching the new tests fail: 10 of 13 cad, 2 of 11 ui,
+9 of 432 render, and all five surviving `13`-guards shown to fire when the thing they guard breaks.
+
+- [x] **The join named nothing on the real customer file.** `_PRODUCT` demanded a quoted string
+      where `ColdPlateAssembly_CLEAN.step` writes `$`, so it matched none of its six parts. And
+      naming the product alone was never enough — `cad/regions` reads the OCCURRENCE. The real
+      pair reported **16 regions for 25 bodies**; it now reports 25
+- [x] An ECXML can contribute solids only, with the air built, checked, then dropped and recorded
+- [x] The angle a layer pass ran at leaves the box (`layer_knobs.txt`: asked, used, nLayerIter)
+- [x] 13 cells across: evidence written beside the constant, guards that fail if it is deleted or
+      if an engine's own copy drifts. **No constant changed**
+- [x] An error warning the number has not earned — the illegal-faces row is graded by its measured
+      share. Count and bar of 0 stated either way; "worth acting on" only when the share earns it
+- [x] A bar with nothing behind it is not a pass — `max`/`n_over`/`scale_to`/`max_count` omitted
+      rather than published as the best possible reading of no measurement
+- [x] Both hotspot producers agree on what `[]` means
+- [x] **And the hotspot order is now a property of the mesh, not of how it was stored** — found
+      while reconciling the held tests: ties broke on face id, so one 3-hex row read two ways
+      named different worst faces. Now breaks on the quantised centroid
+- [x] A decomposed case is skipped as decomposed, not as a missing points file
+
+## 4. Next up, no blockers
+
+- [ ] Deploy the mesh image — gets off the rolled-back digest `290bbc82189e`. **Nothing else
+      ships until this does**
 - [ ] Carry the failed-check NAMES all the way to the panel, so "FAILED 5" says which five
-- [ ] Add a pre-layer checkMesh — and run both passes parallel, which is a net time **win**
+- [ ] Add a pre-layer checkMesh — and run both passes parallel, which is a net time **win**. This
+      is also the measurement that would pin all five failed checks to the layer pass outright
 - [ ] Make `CONJUGATE_FINE_CELL_M` per-part instead of deployment-wide
-- [ ] Viewer per-face heatmap skipped on every delivered mesh ("no points file")
+- [ ] Viewer per-face heatmap skipped on every delivered mesh — the sentence is fixed, the
+      underlying gap (no reconstructed `points`) is not
 - [ ] Re-derive the retired 92% sentence out of old delivered records
 - [ ] Stop the worker deleting a box that is still producing output
 - [ ] `limit_met` None lets an unmeasured run verdict clean
+- [ ] Route `passage_resolution` so the reviewer judges the conjugate engine against its OWN rule
+      (`CELLS_ACROSS_BY_FIDELITY`, standard 5) and not the tet-derived 13 it does not size from.
+      The mesh delivered 10.5 across — **double its own engine's target**
 
-## 4. Mesh quality
+## 5. Mesh quality — the honest state
+
+**No mesh-quality change has landed.** Everything above makes the mesh honestly *described*, not
+better. What follows is what the measurements actually allow.
 
 - [x] ~~Commensurate lattice / drop the 3x stretch~~ — **REFUTED, do not do.** We already run
-      pitch/8 with the same background, same thin cell and the same `scaleY 3` as the hand mesh.
-- [ ] `featureAngle` single-variable experiment at shipped smoothing — 45–50 min, layer-only, no
-      code, no deploy. 120 is today, 150 is refuted (stalls), **180 has never been run alone**
-- [ ] Tighten the solid's fine band to 3.5 cells — ~8.4M cells recovered, the only candidate left
-      for the solid's max non-orthogonality
-- [ ] Decide whether to chase 13 cells across the 2.112 mm passage (expensive, reviewer calls it
-      advisory, volume gate passes)
+      pitch/8 with the same background, same thin cell and the same `scaleY 3` as the hand mesh
+- [x] ~~`featureAngle` 180 single-variable run~~ — **REFUTED, do not spend a VM run.** fa180
+      misses **three** floors, not one: kept-of-offered 90.84/91.11/91.09 vs 95.0, thickness
+      71.8/71.9 vs 75.0, 229.9/239.4 faces-in-error per million vs 200.0. It does not remove the
+      loss, it moves it out of the first addition and into repair
+- [x] ~~Try bl8's layer dictionary~~ — **REFUTED, already on disk.** A full diff against
+      production is three trivial hunks and a byte-identical `meshQualityDict`. Three production
+      runs at that exact dict landed at 2.25 layers
+- [x] ~~`MIN_THICKNESS_OF_STACK` / `nBufferCellsNoExtrude` not reaching the dict~~ — **checked,
+      no defect.** Both reach it (`layers.py:709`, `:947`, `:959`); the logs showing `3e-06`
+      predate `4cc09eb2`, which is what replaced it
+- [ ] **The one real lead left: the 28x isolated-point gap.** 2,371,211 isolated points where
+      extrusion stopped on ours against 82,412 on bl8, with near-identical interface face counts
+      (16,582,198 vs 16,619,777). The difference is in the mesh the layers grow ON, not the layer
+      settings — 15 configurations swept, every shipped value verified as reaching the dictionary.
+      Chasing it needs a measurement run, not an edit
+- [ ] Tighten the solid's fine band to 3.5 cells — ~8.4M cells recovered
 
-## 5. Your call — these change a shipped verdict
+**And the trend runs against us with resolution**, which is why the 2-across sweep's "failure
+modes eliminated" never transferred: 2 failed checks at 2 across, 4 at 8 across, **5 at delivery**.
+`featureAngle` excludes a fixed FRACTION of faces by angle; the absolute defect count scales with
+the number of staircase steps, and a finer mesh has more of them.
+
+## 6. Your call — these change a shipped verdict
 
 - [ ] Make illegal faces gate — would refuse the mesh you already have, over 10 faces in 752 M
+      (1.3e-8). The panel now grades the wording; this would change the verdict
 - [ ] Apply the non-orthogonality limit of 70 — re-verdicts Corintis to CONCERNS at 70.84
 
-## 6. Plate + chip, the actual goal
+## 7. Plate + chip, the actual goal
 
 - [x] **Does the existing multi-file upload already join them? YES.** Measured: plate STEP +
       chip STEP → 200, one 25-solid assembly, intake read it end to end and counted all 25
-- [ ] Fix the text-join naming — 9 of the chip's 19 bodies get no region at all today **(0.5 d, do
-      this first, region names are the delivery contract)**
-- [ ] Let an ECXML contribute solids only, with no air region (1 d)
+- [x] **Fix the text-join naming** — was 16 regions for 25 bodies, nine chip bodies with no
+      region at all. Now 25. Commit `32deb181`
+- [x] **Let an ECXML contribute solids only, with no air region.** Commit `32deb181`
 - [ ] Give the physics sidecar a durable home — materials, powers, fans and vents vanish silently
-      when the ECXML is joined at upload (2 d)
+      when the ECXML is joined at upload
 - [ ] Placement must become a post-scout step — the join runs inside the upload request, but the
       inside-space map that derives the parting face arrives 225 s later
 - [ ] Derive the chip placement rather than hand-setting it — the quarter turn, the centring and
@@ -76,9 +122,12 @@ Legend: `[x]` done and proven · `[~]` written, not yet verified or shipped · `
       box with zones is the only thing that meshes
 - [ ] Reviewer, delivery and viewer for 4 regions and 3 interfaces
 
-## 7. Open anomalies, found and not yet chased
+## 8. Open anomalies, found and not yet chased
 
 - [ ] Scout reports `size_mm [177.5, 101.25, 101.0]` on the joined part; the real bbox is
       177.509 × 106.632 × 101.009. Middle axis short by 5.38 mm, and `"pieces": 14` against 25
       solids. Something drops part of the chip from the measured skin
 - [ ] `vmtk` ships a declared wall name only in the review surface; the polyMesh still says `wall`
+- [ ] The planner cannot reach 25.1578 um on its own — `plan_two_scales` derives twelve reachable
+      values and defaults to 22.0035. 25.1578 is reachable only through the deployment-wide
+      `CONJUGATE_FINE_CELL_M`, so the delivered resolution is not reproducible from the part

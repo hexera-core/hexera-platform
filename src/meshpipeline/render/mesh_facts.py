@@ -94,11 +94,14 @@ _INT_METRICS: Final[tuple[str, ...]] = (
     # holding only the total cannot tell which they need.
     #
     # `layer_isolated_points_stopped` IS THE MECHANISM, in snappyHexMesh's own words
-    # ("displacementMedialAxis : Number of isolated points extrusion stopped"). It read 2,371,211
-    # on that run BEFORE the first addition, and 0 on every featureAngle-180 run of this part -
-    # all of which added 100% of their ideal cells at iteration 0. It is the only quantity on this
-    # panel that says WHY a stack is short rather than THAT it is, so it belongs beside the
-    # figures and not in a log nobody keeps.
+    # ("displacementMedialAxis : Number of isolated points extrusion stopped"), summed over the
+    # pass. THE SENTENCE THAT USED TO STAND HERE IS RETRACTED: it said "0 on every
+    # featureAngle-180 run of this part", which was iteration 0 alone. Those runs lose the same
+    # points one iteration later - 2,380,817 over the pass at 120 against 2,288,941 at 180, 3.9%
+    # apart - so the zero was never evidence that 180 fixes anything, and 180 separately takes
+    # illegal faces from 8 to 8,916. `layer_isolated_points_first_iter` carries that reading under
+    # a name that says which iteration it is. This is the only quantity on this panel that says
+    # WHY a stack is short rather than THAT it is, so it belongs beside the figures.
     #
     # THE DENOMINATORS TRAVEL WITH THEM. `layer_faces_on_patch` is what every percentage here is
     # over, and `layer_faces_extruded` is what `layers_per_extruded_face` divides by: a share with
@@ -106,6 +109,7 @@ _INT_METRICS: Final[tuple[str, ...]] = (
     "layer_faces_on_patch", "layer_faces_extruded",
     "layer_faces_never_offered", "layer_faces_removed_first_iter",
     "layer_cells_added_first_iter", "layer_isolated_points_stopped",
+    "layer_isolated_points_first_iter", "layer_isolated_points_iterations",
 )
 _FLOAT_METRICS: Final[tuple[str, ...]] = (
     "max_non_ortho", "max_skewness", "avg_non_ortho", "skew_fraction",

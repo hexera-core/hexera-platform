@@ -1769,17 +1769,34 @@ function initViewer(job,surf,uiCfg){
     if(has('layer_kept_of_offered_pct'))wall.push(
       row('layer_kept_of_offered_pct','Layer faces kept','%','of the faces it was offered'));
     /* AND THE MECHANISM, IN THE MESHER'S OWN WORDS. Every figure above says THAT the stack is
-       short; this is the only one that says WHY. snappyHexMesh prints it as
-       "displacementMedialAxis : Number of isolated points extrusion stopped", and on job
-       f55ef23e it read 2,371,211 before the first addition - against 0 on every run of this part
-       at featureAngle 180, all of which added 100% of their ideal cells at iteration 0. It is
-       stated and not judged: there is no calibrated bar for it, and inventing one here would give
-       a quantity a second reader on the far side of an HTTP boundary. */
+       short; this is the only one that says WHY. snappyHexMesh prints it once PER ITERATION as
+       "displacementMedialAxis : Number of isolated points extrusion stopped", and the figure here
+       is the whole pass.
+
+       THE SENTENCE THAT USED TO STAND HERE IS RETRACTED, and it was the third copy of it: it said
+       the count was "0 on every run of this part at featureAngle 180", which was reading iteration
+       0 alone. Those runs lose the same points one iteration later - 2,380,817 over the pass at
+       120 against 2,288,941 at 180, 3.9% apart - so the zero was never evidence that 180 fixes
+       anything, and 180 separately takes illegal faces from 8 to 8,916. The first-iteration
+       reading is drawn beside it under a name that says which iteration it is, because "lost
+       before any repair ran" is a real question and was only ever the wrong answer to "lost".
+
+       STATED AND NOT JUDGED: there is no calibrated bar for this, and inventing one here would
+       give a quantity a second reader on the far side of an HTTP boundary. */
     if(has('layer_isolated_points_stopped'))wall.push(row('layer_isolated_points_stopped',
       'Extrusion stopped at','',
       q.layer_isolated_points_stopped===0
         ? 'no points - the mover grew every stack it started'
-        : 'points, where the medial axis left no room to grow a stack'));
+        : 'points over the whole pass'
+          +(isNum(q.layer_isolated_points_iterations)
+             ? ` (${q.layer_isolated_points_iterations} iteration`
+               +`${q.layer_isolated_points_iterations===1?'':'s'})` : '')
+          + ', where the medial axis left no room to grow a stack'));
+    if(has('layer_isolated_points_first_iter'))wall.push(row('layer_isolated_points_first_iter',
+      'of those, before any repair','',
+      q.layer_isolated_points_first_iter===0
+        ? 'none - every point this pass lost, it lost while repairing'
+        : 'lost in the first addition, before any repair iteration ran'));
     if(has('layer_thickness_pct'))wall.push(row('layer_thickness_pct','Layer thickness','%',
       has('layer_thickness_m')?`of the thickness asked for, ${len(q.layer_thickness_m)} grown`
                               :'of the thickness asked for'));

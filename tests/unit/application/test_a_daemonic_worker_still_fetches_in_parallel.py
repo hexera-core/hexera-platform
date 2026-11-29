@@ -41,6 +41,7 @@ import sys
 import threading
 import time
 
+import pytest
 
 from meshpipeline.adapters.mesh_execution import cloud_run_client as C
 

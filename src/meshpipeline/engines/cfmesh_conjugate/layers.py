@@ -654,9 +654,13 @@ _LAYER_ROW = re.compile(r"^\s*(\S+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+([\d.eE+-]+)\s+
 #: `Extruding` line. Reading it is the only way to tell a face that was never offered from one
 #: that was offered and then removed, which `offered_pct` alone cannot do - see its note.
 _REMOVED = re.compile(r"Removed extrusion at\s+(\d+)\s+faces")
-#: The mechanism that dominates the up-front loss on a staircase interface, named by
-#: `displacementMedialAxis` under "Removing isolated regions". 2,371,211 on the delivered
-#: plate at featureAngle 120, and 0 on the same part at 180.
+#: The mechanism that dominates the loss on a staircase interface, named by
+#: `displacementMedialAxis` under "Removing isolated regions". ONE LINE PER ITERATION, and the
+#: pass total is the quantity that means anything: featureAngle does not remove this loss, it
+#: moves which iteration absorbs it. The delivered plate at 120 reads 2,371,211 at iteration 0
+#: and 2,380,817 over the pass; the same part at 180 reads 0 at iteration 0 and 2,288,941 over
+#: the pass, 3.9% apart. Reading the first line alone therefore reports the BEST possible figure
+#: on the runs where the mechanism is worst - see `isolated_points_stopped` below.
 _ISOLATED = re.compile(r"Number of isolated points extrusion stopped\s*:\s*(\d+)")
 _ILLEGAL = re.compile(r"Finished meshing with (\d+) illegal faces")
 _SECONDS = re.compile(r"Layers added in = ([\d.]+) s")
@@ -1218,10 +1222,24 @@ def read_layer_log(text: str) -> dict:
                               if extruding and _all_faces else None),
         "removed_first_iter_pct": ((100.0 * _removed_0 / _all_faces)
                                    if removed and _all_faces else None),
-        # THE MECHANISM, in its own words. The research doc keys its whole boundary-layer finding
-        # to this counter (a 2:1 refinement transition sitting ON the layer patch), and it is 0 on
-        # every run of this part that kept its stack.
-        "isolated_points_stopped": (isolated[0] if isolated else None),
+        # THE MECHANISM, in its own words, SUMMED OVER THE PASS AND NOT READ OFF ITS FIRST
+        # LINE. This published `isolated[0]`, and featureAngle does not remove this loss - it
+        # moves which iteration absorbs it - so iteration 0 reads 0 on exactly the runs where the
+        # mechanism is worst. Measured through this parser: plate_facts (fa120) published
+        # 2,371,211 of a pass total of 2,380,817 and shipped 2.00 layers; 0ff6f9e5 and realframes
+        # (fa180) each published 0 against 2,288,941 and 2,339,618 and also shipped 2.25; bl8
+        # published 0 against 102,280 and shipped 2.84. Three of the four published 0, two of them
+        # the worst runs in the set, and that zero is quoted in this repo as evidence that 180
+        # fixes the mechanism.
+        #
+        # EACH SUM IS OVER THE ITERATIONS THAT PASS ACTUALLY RAN. Every log above ran ten; the
+        # engine ships `LAYER_ITER`, so a shipped run's total is over its own iterations and is
+        # comparable to these in shape, not in magnitude. The first-iteration figure is kept
+        # beside it under its own name, because "how much was lost before any repair" is a real
+        # question - it was only ever the wrong answer to "how much was lost".
+        "isolated_points_stopped": (sum(isolated) if isolated else None),
+        "isolated_points_first_iter": (isolated[0] if isolated else None),
+        "isolated_points_iterations": (len(isolated) or None),
         "coverage_by_iteration": [c for _a, _b, c in extruding],
         "faces_extruded": (extruding[-1][0] if extruding else None),
         "faces_offered": (extruding[-1][1] if extruding else None),
@@ -1398,11 +1416,15 @@ def measured(report: dict, *, interface_patch: str) -> dict:
         # say that, and the fix for each is different.
         #
         # `isolated_points_stopped` IS THE MECHANISM ITSELF, in snappyHexMesh's own words
-        # ("displacementMedialAxis : Number of isolated points extrusion stopped"). It read
-        # 2,371,211 on that run before the first addition, and 0 on every featureAngle-180 run of
-        # this part - all of which added 100% of their ideal cells at iteration 0. It is the one
-        # quantity on the whole panel that names WHY the stack is short, so it travels with the
-        # figures rather than staying in a log nobody keeps.
+        # ("displacementMedialAxis : Number of isolated points extrusion stopped"), and it is the
+        # WHOLE PASS's count. The sentence that used to stand here - "0 on every featureAngle-180
+        # run of this part" - was reading iteration 0 alone and is retracted: those runs lose the
+        # same points one iteration later. Over the pass, 120 reads 2,380,817 and 180 reads
+        # 2,288,941, which is 3.9% apart, while 180 costs 8 illegal faces -> 8,916 and takes
+        # thickness 79.8% -> 71.9%. `isolated_points_first_iter` carries the old reading under a
+        # name that says which iteration it is. This is the one quantity on the whole panel that
+        # names WHY the stack is short, so it travels with the figures rather than staying in a
+        # log nobody keeps.
         "layers_at_iteration_0": got.get("layers_at_iteration_0"),
         "layers_per_extruded_face": got.get("layers_per_extruded_face"),
         "layer_faces_on_patch": got.get("faces_on_patch"),
@@ -1414,6 +1436,8 @@ def measured(report: dict, *, interface_patch: str) -> dict:
         "layer_cells_added_first_iter": got.get("cells_added_first_iter"),
         "layer_cells_added_first_iter_pct": got.get("cells_added_first_iter_pct"),
         "layer_isolated_points_stopped": got.get("isolated_points_stopped"),
+        "layer_isolated_points_first_iter": got.get("isolated_points_first_iter"),
+        "layer_isolated_points_iterations": got.get("isolated_points_iterations"),
     }
     return {k: v for k, v in out.items() if v not in (None, "")}
 

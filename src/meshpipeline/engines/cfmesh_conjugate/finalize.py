@@ -666,7 +666,11 @@ _LAYER_FIGURES = ("layer_coverage_pct", "layer_offered_pct", "layer_kept_of_offe
                   "layer_faces_never_offered", "layer_never_offered_pct",
                   "layer_faces_removed_first_iter", "layer_removed_first_iter_pct",
                   "layer_cells_added_first_iter", "layer_cells_added_first_iter_pct",
-                  "layer_isolated_points_stopped")
+                  "layer_isolated_points_stopped",
+                  # ...and the first-iteration reading beside the pass total, because the total
+                  # alone cannot say whether a pass lost its points up front or in repair, which
+                  # is the one thing featureAngle changes.
+                  "layer_isolated_points_first_iter", "layer_isolated_points_iterations")
 
 
 #: THERE IS NO `_floors_had_a_reading` HELPER AND THIS NOTE IS WHY, 2026-11-18. It existed, it
