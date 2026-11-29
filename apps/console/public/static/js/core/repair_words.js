@@ -254,11 +254,15 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   // and the words say the original is what the customer has.
   const done = total ? `${fixed} of ${total} problems fixed` : "The repair is ready";
   if (res.waiting_for_review && ["repaired", "partly_repaired"].includes(res.outcome)) {
+    // the movement is the reason only when it IS past the threshold: a review can also come from a volume or size
+    // change (said by the flags below the numbers), and then the words claim no movement reason
     const rt = reviewThresholdMm(res), mx = num(res.max_change_mm);
-    const why = mx != null && rt != null ? ` (the largest change is ${mm(mx)}; ${reviewWords(rt)})` : "";
+    const moved = mx != null && rt != null && mx > rt;
     return { cls: "warn", head: "Waiting for your review.",
-      sub: `${done}, but some changes are larger than we apply without your approval${why}. `
-        + "Your original file is unchanged until you approve them." };
+      sub: (moved ? `${done}, but some changes are larger than we apply without your approval `
+        + `(the largest change is ${mm(mx)}; ${reviewWords(rt)}). `
+        : `${done}, but the repair needs your approval before we apply it. `)
+        + "Your original file is unchanged until you approve it." };
   }
   if (res.applied === false && ["repaired", "partly_repaired"].includes(res.outcome)) {
     return { cls: "warn", head: "Repair not applied.",

@@ -72,6 +72,11 @@ test("a repair waiting for review, or not applied, is never a tick", async () =>
   assert.ok(h.sub.includes("changes over 0.1 mm need your review"));
   assert.ok(h.sub.includes("Your original file is unchanged"));
   assert.ok(W.isPlain(h.sub.replace(/[()]/g, "")));
+  // parked for a volume or size change, with every face inside the threshold: no movement reason is claimed
+  const byVolume = W.headlineOf({ ...parked, max_change_mm: 0.02, flags: ["volume_changed"] });
+  assert.equal(byVolume.cls, "warn");
+  assert.ok(byVolume.sub.includes("the repair needs your approval before we apply it"), byVolume.sub);
+  assert.ok(!byVolume.sub.includes("larger than") && !byVolume.sub.includes("need your review"), byVolume.sub);
   const notApplied = W.headlineOf({ ...parked, waiting_for_review: false });
   assert.equal(notApplied.cls, "warn");
   assert.equal(notApplied.head, "Repair not applied.");
