@@ -372,6 +372,11 @@ def test_the_wire_is_flat_for_the_console_and_nested_for_the_contract():
     assert wire["stage"] == "repair" and wire["step"] == "done"
     assert wire["problems_fixed"] == 10 and wire["problem_total"] == 12
     assert wire["progress"]["stage"] == "done" and wire["progress"]["problems_fixed"] == 10
+    # a later look that grew the total carries by how much, flat and nested
+    grew = E.repair_progress("repair", RP.progress("checking", RP.found_more_line(2), total=5,
+                                                   new=2)).wire()
+    assert grew["text"] == "Found 2 more problems" and grew["problem_total"] == 5
+    assert grew["problems_new"] == 2 and grew["progress"]["problems_new"] == 2
     fixed = RP.map_events(V5_RUN)[2]
     assert fixed["result"] == "fixed" and fixed["problem_type"] == "close_faces"
     left = RP.map_events(V5_RUN)[4]

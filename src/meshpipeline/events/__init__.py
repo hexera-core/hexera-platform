@@ -319,8 +319,11 @@ def repair_progress(stage_: str, progress: dict[str, Any]) -> UiEvent:
             "problem_total": _count(progress.get("problem_total")),
             "problem_type": None if kind is None else scrub_text(str(kind), limit=40),
             "text": scrub_text(text, limit=160)}
+    # `problems_new`: a later check found that many problems the lane had not said yet (the total
+    # grew by it), so the console says "Found 2 more problems" rather than a fresh total
     extra = {"result": result if result in ("fixed", "not_fixed", "left_as_is") else None,
-             "problems_fixed": _count(progress.get("problems_fixed"))}
+             "problems_fixed": _count(progress.get("problems_fixed")),
+             "problems_new": _count(progress.get("problems_new"))}
     # FLAT FOR THE CONSOLE, NESTED FOR THE CONTRACT: the same fields at the top level, the step
     # under `step` (the wire's `stage` stays the lane), and the spec's object whole in `progress`
     flat = {k: v for k, v in data.items() if k != "stage"}

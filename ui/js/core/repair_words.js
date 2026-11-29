@@ -141,20 +141,34 @@ export const RESULT_WORDS = {
   left_as_is: "Left as is",
 };
 
-/** The lane's line for one `repair_progress` event: {text, index, total, step, done, fixed}. Built from the typed
- *  fields; the event's own `text` is used only where the typed fields cannot say it and it passes `isPlain`. */
+const problems = (n) => `${n} problem${n === 1 ? "" : "s"}`;
+
+/** The lane's standing "found" line: every problem found so far (the count the result will list), and how many of
+ *  them a later check added. prod, 0057_00578564: the lane kept "Found 1 problem to fix" while the result said 5. */
+export function foundWords(total, later = 0) {
+  const t = num(total), l = num(later) || 0;
+  if (t == null) return "";
+  if (t === 0) return "No problems found in your CAD";
+  return l > 0 && l < t ? `Found ${problems(t)} to fix — ${l} of them on a later check`
+    : `Found ${problems(t)} to fix`;
+}
+
+/** The lane's line for one `repair_progress` event: {text, index, total, step, done, fixed, more}. Built from the
+ *  typed fields; the event's own `text` is used only where the typed fields cannot say it and it passes `isPlain`.
+ *  `more` is how many problems a later check added to the total (`problems_new`), null on a first look. */
 export function progressLine(ev) {
   // the same fields arrive flat and, whole, under `progress` (PR 2's wire): either is read
   const nested = (ev && typeof ev.progress === "object" && ev.progress) || {};
   const e = { ...nested, ...(ev || {}) }, step = stepOf(ev) || stepOf(nested);
   const index = num(e.problem_index), total = num(e.problem_total);
   const fixed = num(e.problems_fixed ?? e.fixed);
+  const more = step === "checking" ? num(e.problems_new) : null;
   const result = resultOf(e);
   let text = "";
   if (step === "checking") {
     text = total == null ? "Checking your CAD"
-      : total === 0 ? "No problems found in your CAD"
-        : `Found ${total} problem${total === 1 ? "" : "s"} to fix`;
+      : more != null ? (more > 0 ? `Found ${more} more problem${more === 1 ? "" : "s"}` : "Checked again: no new problems")
+        : foundWords(total);
   } else if (step === "repairing") {
     const what = e.problem_type ? aProblem(e.problem_type) : "a problem";
     const where = index != null && total != null ? ` — problem ${index} of ${total}` : "";
@@ -171,7 +185,7 @@ export function progressLine(ev) {
   } else {
     text = plainOr(e.text, "");
   }
-  return { text, index, total, step, done: step === "done", fixed, result };
+  return { text, index, total, step, done: step === "done", fixed, result, more };
 }
 
 /* ---------- the result ---------- */
@@ -189,7 +203,30 @@ export const LEGEND = [
   { key: "left_as_is", label: "Left as is" },
 ];
 
-/** The result's headline: {cls: pass|notes|fail, head, sub}, from the outcome and the choice. */
+/** Whether every meshing tool that checked the repaired part accepts it: true, false, or null when none checked. */
+export function meshersAllPass(r) {
+  const mp = num((r || {}).meshers_passing), mt = num((r || {}).meshers_total);
+  return mp == null || !mt ? null : mp >= mt;
+}
+
+/** How many meshing tools accept the part, when not all do: "1 of 4 meshing tools accept it", else "". */
+function meshersWords(r) {
+  if (meshersAllPass(r) !== false) return "";
+  return `${num(r.meshers_passing)} of ${num(r.meshers_total)} meshing tools accept it`;
+}
+
+/** The lane's closing word on meshing when the repaired part may still not mesh, else "". */
+export function meshersLine(r) {
+  const m = meshersWords(r);
+  return m ? `The part may still fail to mesh: ${m}.` : "";
+}
+
+/** The result's headline: {cls: pass|warn|fail|info, head, sub}, from the outcome and the choice.
+ *
+ *  THE TICK IS EARNED (prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" with 1 of
+ *  4 meshing tools passing). `pass` - the only class drawn with a tick - is the outcome `repaired` with nothing left
+ *  unfixed and no meshing tool refusing the part. Partly repaired, problems left, or a part some meshing tools still
+ *  refuse is `warn`; nothing to repair is `info` (neutral, no tick); a repair that could not be done is `fail`. */
 export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const res = r || {}, probs = res.problems || [];
   const total = probs.length, fixed = probs.filter((p) => statusOf(p) === "fixed").length;
@@ -198,19 +235,27 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   // ready" with no file): a file only when one was delivered, a mesh only when the run passed
   const after = only ? (hasFile === false ? "No repaired file was kept." : "Your repaired STEP file is ready.")
     : (meshed === false ? "" : "The mesh was built from the repaired part.");
+  // WHEN THE PART MAY STILL NOT MESH, said beside the count: "may still fail" unless a mesh was in fact built (a
+  // repair-only run builds none, whatever its `meshed` says - the caller passes the run's pass there)
+  const m = meshersWords(res);
+  const meshing = !m ? "" : !only && meshed === true ? ` (${m})` : ` — the part may still fail to mesh (${m})`;
+  const sentence = (s) => `${s}${meshing}.${after ? ` ${after}` : ""}`;
   switch (res.outcome) {
-    case "repaired":
-      return { cls: "pass", head: "CAD repaired.", sub: total ? `All ${total} problem${total === 1 ? "" : "s"} fixed. ${after}` : after };
+    case "repaired": {
+      const clear = fixed === total && meshersAllPass(res) !== false;
+      return { cls: clear ? "pass" : "warn", head: "CAD repaired.",
+        sub: total ? sentence(`All ${problems(total)} fixed`) : m ? `${meshersLine(res)}${after ? ` ${after}` : ""}` : after };
+    }
     case "partly_repaired":
-      return { cls: "notes", head: "CAD partly repaired.", sub: `${fixed} of ${total} problems fixed. ${after}` };
+      return { cls: "warn", head: "CAD partly repaired.", sub: sentence(`${fixed} of ${total} problems fixed`) };
     case "unchanged":
-      return { cls: "notes", head: total ? "CAD left as it was." : "No problems found.",
+      return { cls: total ? "warn" : "info", head: total ? "CAD left as it was." : "No problems found.",
         sub: total ? "We found problems but changed nothing. The reasons are listed below."
           : only ? "Your CAD needed no repair." : "Your CAD was meshed as it is." };
     case "unrepairable":
       return { cls: "fail", head: "We couldn't repair this CAD.", sub: "The reasons are listed below. Your original file is unchanged." };
     default:
-      return { cls: "notes", head: "Repair finished.",
+      return { cls: total && fixed < total ? "warn" : "info", head: "Repair finished.",
         sub: total ? `${fixed} of ${total} problems fixed.` : "No problems were found to fix." };
   }
 }

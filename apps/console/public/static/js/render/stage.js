@@ -31,7 +31,7 @@ import { bindFeaPanel, feaPanelHtml, followAssembly, followClean, followMeasure,
 // the run box's live line: what the running row is doing now, in plain words
 import { countWords, createRunProgress } from "./run_progress.js";
 // the repair lane's words: every line it shows is built there, from the typed event
-import { progressLine } from "../core/repair_words.js";
+import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../core/repair_words.js";
 import { barWidth } from "./check_progress.js";
 // the closing message of a finished run, as a summary rather than a wall of lines
 import { outcomeHtml } from "./outcome.js";
@@ -877,7 +877,7 @@ export const Stage = {
     // the lane leads the box: the repair runs before the mesh is designed
     this.tl.insertBefore(row.el,this.tl.firstChild);
     row.el.classList.add('rr-repair');
-    Object.assign(row,{agent:'repair',index:null,total:null,fixed:null,now:''});
+    Object.assign(row,{agent:'repair',index:null,total:null,fixed:null,later:0,now:''});
     this._rr=row;return row;},
   repairProgress(ev){
     const L=progressLine(ev);if(!L.text&&!L.step)return;
@@ -891,7 +891,12 @@ export const Stage = {
       Object.assign(row,{state:'active',t0:this.now(),tEnd:null,seq:++this._seq});
       row.dot.className='tl-dot active';}
     row.worked=true;
-    if(L.step==='checking'&&L.total!=null)this._line(row,'found',L.text);
+    // THE STANDING COUNT is every problem found so far, as the result will list them: a later check that found more
+    // grows it and says how many came later (prod, 0057_00578564: "Found 1 problem to fix", the result said 5)
+    if(L.step==='checking'&&L.total!=null){if(L.more>0)row.later=(row.later||0)+L.more;
+      this._line(row,'found',foundWords(L.total,row.later));}
+    // the closing count is the result's own: the standing count follows it
+    if(L.done&&L.total&&row.lines.has('found'))this._line(row,'found',foundWords(L.total,row.later));
     if(L.result&&L.result!=='fixed')row.worst=Math.max(row.worst,1);
     // every word the repair said is a folded step; the same word twice is said once
     if(L.text&&row.lastStep!==L.text){row.lastStep=L.text;this._step(row,`<div class="e-info">${esc(L.text)}</div>`);}
@@ -905,6 +910,20 @@ export const Stage = {
     const t=row.total,i=row.index,f=row.fixed;
     row.ct.textContent=row.state==='done'&&t!=null&&f!=null?`${f} of ${t} fixed`
       :t?`${Math.min(i||0,t)} of ${t}`:'';},
+  /* THE LANE AGREES WITH THE RESULT once the run ends: the problems the result lists are the count, the ones it
+     fixed are the fixed, a repair that left problems or a part some meshers refuse marks the lane with a warning,
+     and a part that may still not mesh is said so. Returns the result's headline (its class says the tone). */
+  _repairEnded(r){const row=this._rr;if(!r)return null;
+    const v=headlineOf(r);if(!row)return v;
+    const probs=r.problems||[];
+    if(probs.length){
+      row.total=probs.length;row.fixed=probs.filter(p=>statusOf(p)==='fixed').length;
+      if(row.lines.has('found'))this._line(row,'found',foundWords(row.total,row.later));
+      if(row.lines.has('end'))this._line(row,'end',`Repair finished: ${row.fixed} of ${row.total} fixed`);}
+    if(v.cls==='warn'||v.cls==='fail')row.worst=Math.max(row.worst,1);
+    const m=meshersLine(r);if(m)this._line(row,'mesh',m);
+    this._repairCount(row);this.paint(row);
+    return v;},
   _repairClose(){const r=this._rr;if(!r||r.state!=='active')return;
     r.spent+=Math.max(0,this.now()-r.t0);r.state='done';r.tEnd=this.now();
     r.dur.textContent=fmtDur(this._capped(r.spent));
@@ -1266,6 +1285,7 @@ export const Stage = {
     // THE REPAIR LANE ends with the run: a lane still open when the run failed is where it stopped
     if(this._rr&&this._rr.state==='active'){if(cancelled)this._rr.mark='ended';else if(failed)this._rr.mark='bad';}
     if(data.repair&&data.repair.choice==='standalone')this.repairOnly();
+    const repairSaid=data.repair?this._repairEnded(data.repair):null;
     if(cancelled)open.forEach(n=>{n.mark='ended';});
     else if(failed&&!rows.some(n=>n.state!=='todo'&&this.markOf(n)==='bad'))open.forEach(n=>{n.mark='bad';});
     if(concerns&&this.rows&&this.rows.review.verdict==='FAIL')this.rows.review.mark='warn';
@@ -1293,9 +1313,15 @@ export const Stage = {
     // a row the run never reached says so; every other row says its own words (ROWS[].none when silent)
     rows.forEach(n=>{if(n.state==='todo'&&!n.lines.size&&(failed||cancelled)){n.saidEl.innerHTML='<p class="rr-line none">Not reached.</p>';}
       else this._drawSaid(n);this.paint(n);});
-    if(this.proc){this.proc.classList.add('done','r-'+outcome);   // the header's mark takes the verdict's colour
+    // A REPAIR-ONLY RUN'S HEADER SAYS HOW THE REPAIR WENT, not just that the run passed: green only for a part
+    // repaired outright (prod, 0057_00578564: a green "Repair finished" over "3 of 5 fixed" and a lane marked "!")
+    const repairTone=this._repairOnly&&data.pass&&repairSaid&&repairSaid.cls!=='pass'
+      ?({info:'repair-info',fail:'fail'}[repairSaid.cls]||'repair-warn'):'';
+    const repairTitle=!repairTone||repairTone==='repair-info'?'Repair finished'
+      :repairSaid.head==='CAD repaired.'?'CAD repaired, but it may not mesh':repairSaid.head.replace(/\.$/,'');
+    if(this.proc){this.proc.classList.add('done','r-'+(repairTone||outcome));   // the header's mark takes the verdict's colour
       // ONE STATEMENT OF THE ENDING: the title says it; the clock beside it is the run's one total time
-      this.proc.querySelector('.proc-title').textContent=this._repairOnly?(data.pass?'Repair finished':cancelled?'Run cancelled':'Repair failed')
+      this.proc.querySelector('.proc-title').textContent=this._repairOnly?(data.pass?repairTitle:cancelled?'Run cancelled':'Repair failed')
         :concerns?'Mesh ready, with concerns':notes?'Mesh ready, with notes':data.pass?'Mesh ready':cancelled?'Run cancelled':'Run failed';
       this.proc.querySelector('#proc-sub').textContent=cancelled&&data.cancelReason?`reason: ${data.cancelReason}`:'';
       this.proc.dataset.attempts=att;

@@ -336,6 +336,13 @@ def adopt(ctx: dict[str, Any] | None) -> None:
         _state["ctx"] = dict(ctx)
 
 
+def problem_key(defect: Any) -> str:
+    """The one name a problem goes by from its first diagnosis to the result: its code and its site id (stable
+    across rounds). The result's problem list (`result.problems_from`) counts distinct keys, and the `diagnosed`
+    event lists them, so the progress lane counts the same problems the result does."""
+    return f"{getattr(defect, 'code', '')}:{getattr(defect, 'id', '')}"
+
+
 def defect_fields(defect: Any) -> dict[str, Any]:
     if defect is None:
         return {}
@@ -510,5 +517,6 @@ def _reset_for_tests() -> None:
 
 
 __all__ = ["adopt", "context", "defect_fields", "emit", "enabled", "enter", "exception_fields", "failure",
-           "file_end", "file_open", "file_start", "jsonable", "memory", "op", "set_context", "start_heartbeat",
+           "file_end", "file_open", "file_start", "jsonable", "memory", "op", "problem_key", "set_context",
+           "start_heartbeat",
            "startup", "stop_heartbeat"]

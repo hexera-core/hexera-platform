@@ -168,8 +168,11 @@ def location_of(defect: Any) -> Location:
                     points=tuple((p[0], p[1], p[2]) for p in pts if len(p) == 3))
 
 
-def _key(defect: Any) -> tuple[str, str]:
-    return str(getattr(defect, "code", "")), str(getattr(defect, "id", ""))
+def _key(defect: Any) -> str:
+    # the same key the `diagnosed` event lists, so the progress lane counts what this list counts
+    from meshpipeline.cad.repair_v5.events import problem_key
+
+    return problem_key(defect)
 
 
 def _status_of(last: dict[str, Any] | None) -> tuple[str, str]:
@@ -201,9 +204,9 @@ def problems_from(history: Iterable[dict[str, Any]], *, matches: Iterable[Any] =
     THE FINAL STATE OVERRIDES the per-defect history both ways, because the delivered part is what the customer gets:
     a part delivered CLEAN has every problem fixed (the broader repair may have fixed what the class repairs left), and
     a part NOT delivered has nothing fixed - a repair that held locally but was not kept is `not_fixed`, said so."""
-    order: list[tuple[str, str]] = []
-    defects: dict[tuple[str, str], Any] = {}
-    last: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[str] = []
+    defects: dict[str, Any] = {}
+    last: dict[str, dict[str, Any]] = {}
     for entry in history:
         k = _key(entry["defect"])
         if k not in defects:
@@ -323,6 +326,9 @@ class ProgressMapper:
     found: int | None = None
     last_text: str = ""
     seen: list[dict[str, Any]] = field(default_factory=list)
+    #: every problem said so far, by the key the result's problem list uses (code:site id) -> its number. A problem
+    #: is numbered once, the first time a check finds it, so "problem 3 of 5" here is `p3` in the result
+    numbers: dict[str, int] = field(default_factory=dict)
 
     def __call__(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         got = self._map(rec)
@@ -334,33 +340,80 @@ class ProgressMapper:
 
     @staticmethod
     def _event(stage: str, text: str, index: int | None = None, total: int | None = None,
-               ptype: str | None = None) -> dict[str, Any]:
-        return {"stage": stage, "problem_index": index, "problem_total": total, "problem_type": ptype, "text": text}
+               ptype: str | None = None, **extra: Any) -> dict[str, Any]:
+        return {"stage": stage, "problem_index": index, "problem_total": total, "problem_type": ptype, "text": text,
+                **extra}
+
+    @staticmethod
+    def _problems(n: int) -> str:
+        return f"{n} problem{'s' if n != 1 else ''}"
+
+    @staticmethod
+    def _key(rec: dict[str, Any]) -> str | None:
+        """The problem key (`events.problem_key`) of the defect an event names, or None when it names none."""
+        from types import SimpleNamespace
+
+        from meshpipeline.cad.repair_v5.events import problem_key
+
+        code, did = rec.get("defect_code"), rec.get("defect_id")
+        return None if code is None or did is None else problem_key(SimpleNamespace(code=code, id=did))
+
+    def _number(self, key: str | None) -> int | None:
+        if key is None:
+            return None
+        return self.numbers.setdefault(key, len(self.numbers) + 1)
+
+    def _diagnosed(self, rec: dict[str, Any]) -> dict[str, Any]:
+        """A check's count, said AS THE RESULT WILL COUNT IT: the result lists every distinct problem any round
+        found, so a later round adds the problems it newly found ("Found 2 more problems") and the total grows -
+        it is never reset to that round's own count (prod, 0057_00578564: "Found 1 problem to fix", result 5)."""
+        keys = rec.get("keys")
+        if not isinstance(keys, list):
+            # an engine that does not name its problems: each round's own count, as before
+            n = int(rec.get("defects") or 0)
+            if self.found is None:
+                self.found = n
+                return self._event("checking", f"Found {self._problems(n)} to fix" if n
+                                   else "No problems left to fix", total=n)
+            return self._event("checking", f"Checking again: {self._problems(n)} left", total=n)
+        before = len(self.numbers)
+        for key in keys:
+            self._number(str(key))
+        total, new = len(self.numbers), len(self.numbers) - before
+        first = self.found is None or before == 0
+        self.found = total
+        if first:
+            return self._event("checking", f"Found {self._problems(total)} to fix" if total
+                               else "No problems left to fix", total=total)
+        if new:
+            return self._event("checking", f"Found {new} more problem{'s' if new != 1 else ''}", total=total,
+                               problems_new=new)
+        return self._event("checking", "Checked again: no new problems", total=total, problems_new=0)
 
     def _map(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         event, phase = rec.get("event"), rec.get("phase")
         if event == "v5_start":
             return self._event("checking", "Checking your CAD")
         if event == "diagnosed":
-            n = int(rec.get("defects") or 0)
-            if self.found is None:
-                self.found = n
-                return self._event("checking", f"Found {n} problem{'s' if n != 1 else ''} to fix" if n
-                                   else "No problems left to fix", total=n)
-            return self._event("checking", f"Checking again: {n} problem{'s' if n != 1 else ''} left", total=n)
+            return self._diagnosed(rec)
         if event == "phase" and phase == "conformal":
             return self._event("repairing", "Lining up parts that should touch")
         if event == "phase" and phase == "tournament":
             words = type_words(rec.get("defect_class"))
             index, total = rec.get("problem_index"), rec.get("problem_total")
+            if self.numbers and self._key(rec) is not None:
+                # the problem's number in the whole run, not its place in this round's queue
+                index, total = self._number(self._key(rec)), len(self.numbers)
             text = f"Repairing a {words}" if not words.startswith("problem") else "Repairing a problem"
             if index and total:
                 text += f" - problem {index} of {total}"
             return self._event("repairing", text, index, total, plain_type(rec.get("defect_class")))
         if event == "defect_result":
             ptype = plain_type(rec.get("defect_class"))
+            index = self.numbers.get(self._key(rec) or "") if self.numbers else None
             return self._event("repairing", "Fixed" if rec.get("what") in ("fixed", "resolved")
-                               else "Couldn't fix this one - left as is", ptype=ptype)
+                               else "Couldn't fix this one - left as is", index,
+                               len(self.numbers) if index else None, ptype=ptype)
         if event == "phase" and phase == "fallback":
             return self._event("broader_repair", "Trying a broader repair")
         if event == "phase" and phase in ("round_panel", "deliver"):

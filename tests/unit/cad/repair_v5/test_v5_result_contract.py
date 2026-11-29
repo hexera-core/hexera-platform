@@ -150,6 +150,64 @@ def test_progress_mapper_speaks_plainly_and_in_order():
     assert all(R.is_plain(t) for t in texts)
 
 
+def _diagnosed(*defects: Defect) -> dict:
+    return {"event": "diagnosed", "defects": len(defects), "keys": [EV.problem_key(d) for d in defects]}
+
+
+def _took_up(d: Defect, index: int, total: int) -> dict:
+    return {"event": "phase", "phase": "tournament", "problem_index": index, "problem_total": total,
+            **EV.defect_fields(d)}
+
+
+def test_the_progress_count_is_the_results_count_when_later_rounds_find_more():
+    # prod, 0057_00578564: round 1 found 1 problem, later rounds found the rest; the lane said "Found 1 problem to fix"
+    # and the result listed 5. The lane now counts every distinct problem any round found, as the result does.
+    a, b, c = _d("s1", "close_faces"), _d("s2", "low_quality"), _d("s3", "unknown")
+    counters = SeqCounters()
+    m = R.ProgressMapper()
+    recs = [_diagnosed(a)]
+    counters.tally("found", a)
+    recs += [_took_up(a, 1, 1), {"event": "defect_result", "what": "fixed", **EV.defect_fields(a)}]
+    counters.tally("fixed", a)
+    # round 2 sees `a` again (left over) and two new problems: its queue numbers them 1..3, the run 1..3 too
+    recs.append(_diagnosed(a, b, c))
+    for d in (a, b, c):
+        counters.tally("found", d)
+    recs += [_took_up(b, 2, 3), {"event": "defect_result", "what": "skipped", **EV.defect_fields(b)}]
+    counters.tally("skipped", b)
+    # round 3 finds nothing new
+    recs.append(_diagnosed(c))
+    recs.append(_took_up(c, 1, 1))
+    got = [e for e in (m(r) for r in recs) if e is not None]
+    texts = [e["text"] for e in got]
+    assert texts[0] == "Found 1 problem to fix"
+    assert "Found 2 more problems" in texts and "Checked again: no new problems" in texts
+    grew = next(e for e in got if e["text"] == "Found 2 more problems")
+    assert grew["problem_total"] == 3 and grew["problems_new"] == 2
+    # a problem keeps its number in the whole run, not its place in the round's queue: `c` is problem 3 of 3
+    assert got[-1]["text"] == "Repairing a problem - problem 3 of 3" and got[-1]["problem_index"] == 3
+    left = next(e for e in got if e["text"].startswith("Couldn't fix"))
+    assert left["problem_index"] == 2
+    # THE SAME SOURCE: the lane's last total is the result's problem count, and its numbers are the problems' ids
+    problems = R.problems_from(counters.history, delivered=True, clean=False)
+    assert got[-1]["problem_total"] == len(problems) == 3
+    assert [p.id for p in problems] == [f"p{m.numbers[EV.problem_key(d)]}" for d in (a, b, c)]
+    assert all(R.is_plain(t) for t in texts)
+
+
+def test_an_engine_that_names_no_problems_is_counted_as_before():
+    m = R.ProgressMapper()
+    assert m({"event": "diagnosed", "defects": 2})["text"] == "Found 2 problems to fix"
+    assert m({"event": "diagnosed", "defects": 1})["text"] == "Checking again: 1 problem left"
+
+
+def test_a_first_look_that_found_nothing_is_not_followed_by_more():
+    m = R.ProgressMapper()
+    assert m(_diagnosed())["text"] == "No problems left to fix"
+    got = m(_diagnosed(_d("s1", "close_faces")))
+    assert got["text"] == "Found 1 problem to fix" and "problems_new" not in got
+
+
 def test_listeners_get_events_with_the_log_off(monkeypatch):
     monkeypatch.delenv("CRS_V5_EVENT_LOG", raising=False)
     monkeypatch.delenv("CRS_V5_EVENT_STDOUT", raising=False)
