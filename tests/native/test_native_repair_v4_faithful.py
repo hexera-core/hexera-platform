@@ -390,9 +390,9 @@ def test_verdict_over_a_real_file_is_clean_by_valid_and_panel_alone(pool, tmp_pa
     good = verdict(pool, same, original, members=[_Member()], run_panel=_run_panel)
     assert good.valid.ok and good.faithful is not None and good.faithful.ok and good.clean is True
 
-    # a real part moved 0.2 mm: layer 3 says unfaithful, and since the owner's 2026-11-24 decision it is CLEAN
+    # a real part moved 0.2 mm: layer 3 measures it (no rigid movement limit, owner 2026-11-29) and it is CLEAN
     bad = verdict(pool, moved, original, members=[_Member()], run_panel=_run_panel)
-    assert bad.valid.ok and bad.faithful is not None and bad.faithful.ok is False
+    assert bad.valid.ok and bad.faithful is not None and bad.faithful.max_dev_mm == pytest.approx(0.2, abs=0.01)
     assert bad.clean is True
 
     unmeshable = verdict(pool, same, original, members=[_Member(status="fail")], run_panel=_run_panel)
