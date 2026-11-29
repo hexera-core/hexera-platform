@@ -201,8 +201,12 @@ def test_the_executor_awaits_the_announcement_between_the_two_offloads():
     for node in ast.walk(fn):          # ast.walk is breadth-first, so order by position
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr == "to_thread":
-                marks.append((node.lineno, ast.unparse(node.args[0]) if node.args
-                              else "to_thread"))
+                # TIME-26: the offload goes through `_working(workspace, fn, ...)`, which marks
+                # the attempt's own tool work as running; the function offloaded is its `fn`.
+                args = node.args
+                if args and ast.unparse(args[0]) == "_working" and len(args) >= 3:
+                    args = args[2:]
+                marks.append((node.lineno, ast.unparse(args[0]) if args else "to_thread"))
             elif node.func.attr == "ameshing":
                 marks.append((node.lineno, "ameshing"))
     order = [name for _line, name in sorted(marks)]
