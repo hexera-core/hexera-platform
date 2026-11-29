@@ -435,16 +435,85 @@ def _patch_face_ids(mesh: _Mesh, patch: _Patch) -> np.ndarray:
 
 def _hotspots(metric: str, values: np.ndarray, limits: np.ndarray, fCtrs, owner, nfc,
               patch_of_face: np.ndarray, patch_names: list[str]) -> list[dict]:
+    """The worst faces of one metric, as places, with `over_bar` saying which kind of list it is.
+
+    THE LIST IS NEVER EMPTY JUST BECAUSE THE MESH PASSED - the same contract
+    `boundary_quality._sidecar_hotspots` ships, because the viewer reads one list from both paths
+    and can only hold one meaning for an empty one. This returned [] whenever nothing cleared a
+    bar, which is every metric of every mesh delivered so far, and viewer.js reads that the only
+    way it can: it disables "Worst" and says "this mesh shipped no per-face quality, so there is
+    no worst face to fly to" (ui/js/viewer/viewer.js, the `worstB` branch). On a mesh small
+    enough for this numpy path that sentence was false - the per-face quality was measured,
+    published and painted, and only the places were withheld.
+
+    THE PICTURE DOES NOT CHANGE. `buildAreas` keeps `h.metric===m&&h.value>lim`, so an under-bar
+    hotspot draws no area and no marker; it is a place the camera can be sent and nothing more.
+
+    RANKED AGAINST EACH FACE'S OWN BAR rather than by raw value, because `limits` is per face:
+    skewness carries checkMesh's internal 4 inside and its boundary 20 outside, so the raw worst
+    face is as likely to be a boundary face well inside its own bar as an internal face close to
+    its one. The over-bar branch has always ranked by that ratio; the new branch matches it.
+    """
+    want = MAX_HOTSPOTS_PER_METRIC
     over = np.nonzero(values > limits)[0]
-    if not len(over):
+    over_bar = bool(len(over))
+    if over_bar:
+        # `stable`, so the order is a function of the values alone rather than of numpy's pivot
+        # choice: `test_the_blocked_passes_give_the_same_numbers_as_one_block` compares two runs
+        # of this list for equality and a quicksort may order equal excesses either way.
+        order = over[np.argsort(-(values[over] / limits[over]), kind="stable")][:want]
+    elif not values.size:
+        # NOT A PASS, AND NOT A PLACE EITHER. A metric with no faces has no worst face to name;
+        # the figures beside it omit `max` for the same reason rather than publish a 0 nobody
+        # measured. Non-orthogonality on a single-cell region is exactly this.
         return []
-    excess = values[over] / limits[over]
-    order = over[np.argsort(-excess)][:MAX_HOTSPOTS_PER_METRIC]
+    else:
+        if float(limits.min()) == float(limits.max()):
+            # One bar for every face, which is non_ortho and aspect_ratio: dividing by it would
+            # reorder nothing, and that division is the only whole-mesh temporary in here.
+            rank = values
+        else:
+            # Skewness is the one metric with two bars. 4 bytes a face against the 165 this
+            # module's cap is priced on (see MAX_FACES_FOR_FIELDS), so ~160 MB at the cap.
+            rank = np.divide(values, np.maximum(limits, _ROOTVSMALL), dtype=np.float32)
+        # FINITE ONLY. `values > limits` is False for a NaN so the branch above can never pick
+        # one; ranking has no such protection, and a metric that could not be measured would come
+        # back as sixty NaN places presented as the worst of the mesh. Gathered only when there
+        # is something to drop - on this path all three arrays arrive already nan_to_num'd, so
+        # the gather would otherwise be a whole-mesh copy made to change nothing.
+        finite = np.isfinite(rank)
+        ok = None if finite.all() else np.nonzero(finite)[0]
+        source = rank if ok is None else rank[ok]
+        n = int(min(want, source.size))
+        if n <= 0:
+            return []
+        # `argpartition` rather than a full sort - only the sixty need ordering among themselves -
+        # and taken from the TOP end so no negated copy of the whole array is made.
+        kth = source.size - n
+        idx = np.argpartition(source, kth)[kth:]
+        pool = idx if ok is None else ok[idx]
+        # TIES BREAK ON THE GEOMETRY, NOT ON THE FACE ID. On a mesh where nothing clears a bar
+        # most of a metric's values are equal to several figures, so the tie order decides most of
+        # this list. Face id is a property of how the mesh was STORED and not of the mesh: one
+        # 3-hex row read as a polyMesh and built as a volume numbers its 16 faces differently, and
+        # ranking by id made the two name different worst faces for the same geometry (measured by
+        # test_a_volume_of_hexes_measures_exactly_as_the_polymesh_of_the_same_cells, which is what
+        # caught this). The centroid is the same either way, so it is what orders equal ranks.
+        #
+        # QUANTISED, because a centroid is a float sum the two paths need not associate alike. The
+        # step is relative to the mesh's own extent, so it is scale-free, and 1e-9 of the extent is
+        # orders below the spacing between any two distinct face centres in a real mesh.
+        c = np.asarray(fCtrs)[pool]
+        span = float(np.ptp(c)) if c.size else 0.0
+        step = (span * 1e-9) if span > 0.0 else 1.0
+        grid = np.round(c / step)
+        # np.lexsort takes the PRIMARY key LAST: rank descending, then x, y, z ascending.
+        order = pool[np.lexsort((grid[:, 2], grid[:, 1], grid[:, 0], -rank[pool]))]
     out = []
     for f in order:
         f = int(f)
         pid = int(patch_of_face[f])
-        out.append({"metric": metric, "value": float(values[f]),
+        out.append({"metric": metric, "value": float(values[f]), "over_bar": over_bar,
                     "x": float(fCtrs[f, 0]), "y": float(fCtrs[f, 1]), "z": float(fCtrs[f, 2]),
                     "patch": patch_names[pid] if pid >= 0 else None,
                     "cell_faces": int(nfc[owner[f]])})
@@ -492,6 +561,42 @@ def attach_quality_fields(resp: dict, polymesh_dir, *, non_ortho_limit: float,
         logger.exception("viewer quality fields unavailable - the mesh ships without a heatmap")
 
 
+def _why_unreadable(polymesh_dir: Path, exc: UnreadableMesh) -> str:
+    """The reason worth logging, which on a DECOMPOSED case is not the one the reader hit.
+
+    MEASURED ON THE DELIVERED PLATE (job cba7ac69, 279,286,964 cells): both regions logged
+    "viewer quality fields skipped: .../constant/<region>/polyMesh: no points file", which reads
+    as a broken or half-written mesh. Nothing was broken. With CONJUGATE_MERGE_REGIONS=0 there is
+    no reconstructed mesh at all - `points`, `faces`, `owner` and `neighbour` live once per rank
+    under `processor*/constant/<region>/polyMesh/`, and `constant/<region>/polyMesh/` holds the
+    assembled `boundary` and `boundaryIndex` only. `read_polymesh` checks its five files in order
+    and `points` is simply the first one it misses.
+
+    This is not a mesh this module could measure even with the points in front of it: the plate's
+    coolant region is 277 M faces and its metal 752 M, against MAX_FACES_FOR_FIELDS of 40 M. The
+    answer for a case in that shape is `boundary_quality.attach_sidecar_quality`, which reads what
+    checkMesh already measured per rank, and `cfmesh_conjugate.viewer._paint` calls it right after
+    this. So the only defect here was the sentence; it now says which case it is looking at.
+    """
+    d = Path(polymesh_dir)
+    if (d / "boundary").is_file() and not (d / "points").is_file():
+        for anc in (d.parent, d.parent.parent):
+            if anc.name != "constant":
+                continue
+            case = anc.parent
+            try:
+                rel = d.relative_to(case).as_posix()
+            except ValueError:                 # pragma: no cover - `anc` is an ancestor of `d`
+                break
+            ranks = sorted(case.glob(f"processor*/{rel}/points"))
+            if ranks:
+                return (f"{d}: this case is decomposed - {len(ranks)} rank(s) hold the points "
+                        f"under processor*/{rel}/ and no serial mesh was reconstructed, so there "
+                        f"is nothing here to re-measure (checkMesh's own fields are read instead)")
+            break
+    return str(exc)
+
+
 def quality_fields(polymesh_dir, *, non_ortho_limit: float,
                    skew_limit: float = INTERNAL_SKEW_LIMIT,
                    aspect_limit: float = ASPECT_RATIO_LIMIT, patch_names=None) -> dict | None:
@@ -515,7 +620,7 @@ def quality_fields(polymesh_dir, *, non_ortho_limit: float,
     try:
         mesh = read_polymesh(Path(polymesh_dir))
     except UnreadableMesh as exc:
-        logger.info("viewer quality fields skipped: %s", exc)
+        logger.info("viewer quality fields skipped: %s", _why_unreadable(Path(polymesh_dir), exc))
         return None
     return quality_fields_of(mesh, non_ortho_limit=non_ortho_limit, skew_limit=skew_limit,
                              aspect_limit=aspect_limit, patch_names=patch_names)
@@ -597,14 +702,25 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
                 "%d hotspot(s), %.1fs", mesh.n_faces, ni,
                 sum(p["count"] for p in per_patch.values()), len(hot), _time.monotonic() - _t0)
 
+    # NO KEY RATHER THAN A ZERO WHERE THERE WAS NOTHING TO MEASURE. Non-orthogonality lives on
+    # the faces BETWEEN two cells, so a region with no internal faces has none of it - which is a
+    # single-cell region, the one `volume_quality` builds from a lone wedge or pyramid. `max` read
+    # 0.0 there and `n_over` 0: the best possible mesh, reported from no data, and nothing
+    # downstream could tell it from a measurement. viewer.js already does the right thing with
+    # them gone - the metric tile needs `isNum(QM[key].max)` and the summary line needs
+    # `isNum(md.n_over)`, so neither is drawn - and `cfmesh_conjugate.viewer._merge_quality`
+    # folds a region that has the key over one that does not (`if k in m`). `n_faces: 0` stays,
+    # because zero internal faces is a reading.
+    non_ortho: dict = {"label": "non-orthogonality", "unit": "°",
+                       "limit": float(non_ortho_limit), "n_faces": int(ni)}
+    if ni:
+        non_ortho["max"] = float(no.max())
+        non_ortho["n_over"] = int(np.count_nonzero(no > non_ortho_limit))
+
     return {
         "basis": "owner_cell_max",
         "metrics": {
-            "non_ortho": {"label": "non-orthogonality", "unit": "°",
-                          "limit": float(non_ortho_limit),
-                          "max": float(no.max()) if ni else 0.0,
-                          "n_over": int(np.count_nonzero(no > non_ortho_limit)),
-                          "n_faces": int(ni)},
+            "non_ortho": non_ortho,
             "skewness": {"label": "skewness", "unit": "",
                          "limit": float(skew_limit), "boundary_limit": BOUNDARY_SKEW_LIMIT,
                          "max": float(sk.max()),

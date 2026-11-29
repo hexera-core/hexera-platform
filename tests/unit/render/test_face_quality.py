@@ -28,7 +28,16 @@ def test_an_orthogonal_mesh_reads_zero_everywhere_and_has_no_hotspots(tmp_path):
     for name in ("inlet", "outlet", "wall"):
         assert np.allclose(_f32(q["patches"][name]["non_ortho_b64"]), 0.0, atol=1e-6)
         assert np.allclose(_f32(q["patches"][name]["skewness_b64"]), 0.0, atol=1e-6)
-    assert q["hotspots"] == []
+    # NAMED AS PLACES, NONE OF THEM OVER A BAR. This asserted `== []`, which is the one thing
+    # the list may no longer mean: viewer.js reads an empty list as "this mesh shipped no
+    # per-face quality, so there is no worst face to fly to" (viewer.js, the worstB branch), and
+    # on this mesh the quality was measured, published and painted. `boundary_quality` has always
+    # shipped the worst faces of a passing mesh with `over_bar` false; the two producers now
+    # agree. What the old assertion protected - a mesh inside its bars is not reported as having
+    # defects - is asserted here directly, and more tightly than before.
+    assert q["hotspots"], "a measured mesh names no place at all, so Worst cannot be offered"
+    assert all(h["over_bar"] is False for h in q["hotspots"]), (
+        "a mesh with nothing over a bar has a hotspot claiming it is over one")
     assert q["metrics"]["non_ortho"]["n_over"] == 0
     assert q["metrics"]["non_ortho"]["limit"] == 65.0
 
@@ -68,7 +77,12 @@ def test_the_bar_is_the_callers_and_a_face_under_it_is_no_hotspot(tmp_path):
     q = FQ.quality_fields(tmp_path / "polyMesh", non_ortho_limit=70.0)
     assert q["metrics"]["non_ortho"]["limit"] == 70.0
     assert q["metrics"]["non_ortho"]["n_over"] == 0
-    assert [h for h in q["hotspots"] if h["metric"] == "non_ortho"] == []
+    # The sheared face is 65-ish degrees and the caller's bar is 70, so it is UNDER it. It is
+    # still the worst face there is and still a place, which is what the list is for; what it must
+    # not be is over_bar. (This asserted the list was empty, before the two producers agreed.)
+    hot = [h for h in q["hotspots"] if h["metric"] == "non_ortho"]
+    assert hot and all(h["over_bar"] is False for h in hot), (
+        "a face under the caller's own bar is being reported as over it")
 
 
 # ------------------------------------------------ alignment with what the viewer draws ----
@@ -152,7 +166,13 @@ def test_aspect_ratio_reads_one_on_unit_cubes_and_the_stretch_on_a_brick(tmp_pat
     assert md["limit"] == FQ.ASPECT_RATIO_LIMIT == 1000.0
     assert md["max"] == pytest.approx(10.0, abs=1e-4) and md["floor"] == 1.0
     assert md["scale_to"] == pytest.approx(10.0, abs=1e-4)      # the viewer's scale: the mesh's own range
-    assert md["n_over"] == 0 and not [h for h in q["hotspots"] if h["metric"] == "aspect_ratio"]
+    # 10 against a bar of 1000, so nothing is over it. The brick is still the worst cell in the
+    # mesh and still a place to fly to; it carries over_bar false. (This asserted the list held
+    # no aspect_ratio entry, before the two hotspot producers agreed on what [] means.)
+    assert md["n_over"] == 0
+    hot = [h for h in q["hotspots"] if h["metric"] == "aspect_ratio"]
+    assert hot and all(h["over_bar"] is False for h in hot), (
+        "an aspect ratio of 10 against a bar of 1000 is being reported as over the bar")
 
 
 def test_a_cell_past_the_aspect_bar_is_a_hotspot_on_every_face_it_owns(tmp_path):

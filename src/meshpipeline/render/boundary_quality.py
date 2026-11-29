@@ -786,10 +786,15 @@ def _distribution(finite) -> dict:
     counts, edges = np.histogram(finite, bins=HISTOGRAM_BINS,
                                  range=(lo, hi if hi > lo else lo + 1.0))
     q = np.percentile(finite, PERCENTILES, overwrite_input=True)
-    out: dict = {"min": lo, "mean": float(finite.mean()),
-                 "histogram": {"edges": [float(e) for e in edges],
-                               "counts": [int(c) for c in counts],
-                               "max_count": int(counts.max()) if counts.size else 0}}
+    hist: dict = {"edges": [float(e) for e in edges], "counts": [int(c) for c in counts]}
+    # `max_count` IS THE TALLEST BAR AND IT IS OMITTED WHEN THERE ARE NO BARS, rather than
+    # published as 0. `np.histogram` returns HISTOGRAM_BINS counts for any non-empty input and
+    # `finite` is non-empty by the guard above, so this is unreachable today - but a 0 here is the
+    # one value that would make the client scale every bar to full height (viewer.js takes
+    # `isNum(h.max_count)&&h.max_count>0` and otherwise computes it from the counts it was given).
+    if counts.size:
+        hist["max_count"] = int(counts.max())
+    out: dict = {"min": lo, "mean": float(finite.mean()), "histogram": hist}
     out.update({k: float(v) for k, v in zip(_PCT_KEYS, q)})
     # A POPULATION OR A STRAY. 1.1 on the coolant's non-orthogonality is 16,600 faces standing
     # where the worst one stands; 62.7 on the chip's is one face and nothing behind it. Undefined
@@ -952,8 +957,6 @@ def quality_fields_from_sidecar(polymesh, *, non_ortho_limit: float, skew_limit:
         finite = whole[np.isfinite(whole)]
         label, unit = labels[key]
         m = {"label": label, "unit": unit, "limit": bars[key],
-             "max": float(finite.max()) if finite.size else 0.0,
-             "n_over": int(np.count_nonzero(whole > bars[key])),
              "n_faces": int(idx.n_faces),
              # WHAT THESE NUMBERS ARE OF, because they are not of the same thing face_quality's
              # are: boundary faces only, and one value per face as checkMesh wrote it.
@@ -961,13 +964,26 @@ def quality_fields_from_sidecar(polymesh, *, non_ortho_limit: float, skew_limit:
              "basis": q.basis(key),
              "source": str(q.meta.get("source") or "checkMesh"),
              }
+        # NO FIGURE WHERE THERE IS NO MEASUREMENT. `max` read 0.0 and `n_over` 0 when every value
+        # was NaN - a metric checkMesh wrote for no patch of no rank - and 0.0 is the BEST
+        # possible reading of all three of these metrics, published from nothing. The sidecar's
+        # own `figures` block has always said None in that case (`_fig`); this is the same answer
+        # in the viewer's payload. viewer.js needs `isNum(QM[key].max)` for the metric tile and
+        # `isNum(md.n_over)` for the summary line, so what the reader sees is the row missing
+        # rather than a row saying the mesh is perfect.
+        if finite.size:
+            m["max"] = float(finite.max())
+            m["n_over"] = int(np.count_nonzero(whole > bars[key]))
         if key == "skewness":
             # The internal bar is carried but NOT applied: nothing here is an internal face.
             m["internal_limit"] = float(skew_limit)
-        if key == "aspect_ratio":
+        # AND NO SCALE WITHOUT A MAXIMUM, since `scale_to` IS the mesh's own maximum. A 0 would
+        # read to the client as a closed scale (`md.scale_to>0`), which is a second claim made
+        # from the same absent measurement.
+        if "max" in m and key == "aspect_ratio":
             m["floor"] = 1.0
             m["scale_to"] = float(max(m["max"], 2.0))
-        else:
+        elif "max" in m:
             # WHERE THE COLOURS SHOULD SPAN. The viewer's ramp already does the right thing with
             # a bar that sits far above everything the mesh has - it spans the mesh's own range
             # and draws the bar as a tick - and it switches on `scale_to`, which only aspect
