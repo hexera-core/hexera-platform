@@ -1374,6 +1374,7 @@ function initViewer(job,surf,uiCfg){
     const FOLDED=['avg_non_ortho','skew_faces','skew_fraction','cell_size_ratio',
                   'internal_faces','small_determinant_cells','concave_cells',
                   'low_quality_tet_faces',
+                  'mesh_ok','fatal',
                   'near_wall_layers','near_wall_levels','near_wall_cell_m',
                   'near_wall_layers_asked','near_wall_layers_measured',
                   'layer_coverage_pct','layer_offered_pct','layer_kept_of_offered_pct',
@@ -1894,15 +1895,43 @@ function initViewer(job,surf,uiCfg){
       return `<div class="mx-c mx-row mx-q" data-key="${esc(k)}"><div class="mx-k">${esc(label)}</div>`
         +`<div class="mx-v">${lines.length?show(lines.length):'none'}</div>`
         +(lines.length?`<div class="mx-sub">${lines.join('<br>')}</div>`:'')+`</div>`;});
+    /* CHECKMESH'S OWN VERDICT, WHICH THE CUSTOMER HAS NEVER BEEN SHOWN. It printed
+       "Failed 5 mesh checks." on BOTH regions of the delivered plate, the manifest has carried
+       mesh_ok false the whole time, and no gate, criterion or row read it. So the panel's only
+       summary numbers were twelve layer percentages and a 97% hexahedra bar.
+       `fatal` IS NOT THE REASON AND IS NOT DRAWN AS ONE. It is substring matching over the log,
+       so a checkMesh that died before printing its verdict yields [] as well; the NAMES of the
+       checks that actually failed are not carried home yet. This group therefore states the
+       verdict and points at the measured counts below, and never offers [] as proof of a clean
+       mesh. Drawn FIRST because it is what a CFD engineer checks before anything else here. */
+    const verdictRows=[];
+    if(has('mesh_ok')){
+      const ok=q.mesh_ok===true;
+      verdictRows.push(`<div class="mx-c mx-row mx-q" data-key="mesh_ok">`
+        +`<div class="mx-k">checkMesh verdict</div>`
+        +`<div class="mx-v">${ok?'Mesh OK':'Did not pass'}</div>`
+        +`<div class="mx-sub">${ok
+            ?'checkMesh passed every check it ran on the mesh as delivered'
+            :'checkMesh did not pass this mesh; the counts below are what it measured'}</div>`
+        +`</div>`);
+    }
+    if(Array.isArray(q.fatal))verdictRows.push(`<div class="mx-c mx-row mx-q" data-key="fatal">`
+      +`<div class="mx-k">Fatal topology defects</div>`
+      +`<div class="mx-v">${q.fatal.length?show(q.fatal.length):'none found'}</div>`
+      +`<div class="mx-sub">${q.fatal.length
+          ?q.fatal.map(s=>esc(String(s))).join('<br>')
+          :'no negative-volume cell, open cell, incorrectly oriented face, or empty patch on a 3D mesh'}</div>`
+      +`</div>`);
     const sizes=SIZE.filter(([k])=>has(k)),types=TYPES.filter(([k])=>has(k));
     const group=(title,body)=>body?`<div class="mx-group"><div class="mx-gh">${title}</div>${body}</div>`:'';
     if(!sizes.length&&!types.length&&!quality.length&&!span.length&&!wall.length
-       &&!shortRows.length&&!other.length)return;
+       &&!shortRows.length&&!other.length&&!verdictRows.length)return;
     host.innerHTML=`<div class="mx"><div class="mx-h"><span>Delivered mesh</span>`
       +(q.engine?`<span class="eng">${esc(q.engine)}</span>`:'')
       +(q.units?`<span class="eng">${esc(q.units)}</span>`:'')
       +`</div>`
       +(sizes.length?`<div class="mx-size">${sizes.map(stat).join('')}</div>`:'')
+      +group('Does it pass',verdictRows.join(''))
       +group('Cell size',span.join(''))
       +group('Cell types',types.map(type).join(''))
       +group('Quality',quality.join(''))

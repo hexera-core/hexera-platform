@@ -206,6 +206,13 @@ _FLAG_METRICS: Final[tuple[str, ...]] = (
     # of them is evidence, so the payload has to be able to tell them apart. ABSENT when the engine
     # says nothing about layers at all, which reads as neither.
     "near_wall_layers_measured",
+    # WHETHER CHECKMESH PASSED THE MESH THAT SHIPS. `finalize` has published this on every
+    # delivery and NOTHING read it - not a gate, not a criterion, not a panel row - so a plate
+    # whose checkMesh printed "Failed 5 mesh checks." on both regions reached the customer under
+    # twelve layer percentages and a 97% hexahedra bar. It belongs in this group and not among the
+    # ints precisely because `False` is the answer here, and the group is defined by treating
+    # `False` as a reading rather than as nothing.
+    "mesh_ok",
 )
 #: Declared NAMES, carried as text, stripped, and dropped when empty - an empty name is not an
 #: answer to "which surface".
@@ -237,6 +244,14 @@ _TEXT_METRICS: Final[tuple[str, ...]] = (
 #: wrong, which is worse than no pointer - a reader who follows it looks for the guard where it
 #: is not and does not find the one that runs.
 _LINE_METRICS: Final[tuple[str, ...]] = (
+    # THE TOPOLOGY DEFECTS A SOLVER CANNOT INTEGRATE OVER (`foam_exec._FATAL`): a negative-volume
+    # cell, an open cell, an incorrectly oriented face, an empty patch on a 3D mesh. This is the
+    # one quality reading the engine already GATES on, and the panel could not show it.
+    # `[]` HERE IS NOT PROOF OF A CLEAN MESH, and the row that draws it must not say it is: the
+    # list is substring matching over checkMesh's log, so a checkMesh that died before printing
+    # its verdict also yields `[]`. Carried as a finding list so an absent key stays
+    # distinguishable from an empty one.
+    "fatal",
     # WHERE THE LAYER PASS FELL UNDER THIS ENGINE'S OWN FLOORS, in `layers.shortfalls`' own words,
     # computed once inside `conjugate.build` against the pass's own `cells_added` - a number no
     # other artifact holds, so a second reader could not get the same answer. Three lines on the
