@@ -32,6 +32,8 @@ import { bindFeaPanel, feaPanelHtml, followAssembly, followClean, followMeasure,
 import { countWords, createRunProgress } from "./run_progress.js";
 // the repair lane's words: every line it shows is built there, from the typed event
 import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../core/repair_words.js";
+// the lane's last line for a repair parked for a person: the API's own words (pipeline/repair_attempt._WAITING_LINE)
+const WAITING_LINE="Some fixes change your part more than is applied without your approval: they are waiting for your review";
 import { barWidth } from "./check_progress.js";
 // the closing message of a finished run, as a summary rather than a wall of lines
 import { outcomeHtml } from "./outcome.js";
@@ -919,7 +921,8 @@ export const Stage = {
     if(probs.length){
       row.total=probs.length;row.fixed=probs.filter(p=>statusOf(p)==='fixed').length;
       if(row.lines.has('found'))this._line(row,'found',foundWords(row.total,row.later));
-      if(row.lines.has('end'))this._line(row,'end',`Repair finished: ${row.fixed} of ${row.total} fixed`);}
+      if(row.lines.has('end'))this._line(row,'end',r.waiting_for_review?WAITING_LINE:`Repair finished: ${row.fixed} of ${row.total} fixed`);}
+    else if(r.waiting_for_review&&row.lines.has('end'))this._line(row,'end',WAITING_LINE);
     if(v.cls==='warn'||v.cls==='fail')row.worst=Math.max(row.worst,1);
     const m=meshersLine(r,{meshed});if(m)this._line(row,'mesh',m);
     this._repairCount(row);this.paint(row);

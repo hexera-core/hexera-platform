@@ -183,8 +183,10 @@ export function progressLine(ev) {
   } else if (step === "verifying") {
     text = "Checking the repaired part";
   } else if (step === "done") {
-    text = fixed != null && total != null ? `Repair finished: ${fixed} of ${total} fixed`
-      : plainOr(e.text, "Repair finished");
+    // a repair parked for a person ends on the server's own plain line saying so, never on "N of N fixed"
+    text = isPlain(e.text) && /waiting for your review/i.test(String(e.text)) ? String(e.text).trim()
+      : fixed != null && total != null ? `Repair finished: ${fixed} of ${total} fixed`
+        : plainOr(e.text, "Repair finished");
   } else {
     text = plainOr(e.text, "");
   }
@@ -247,6 +249,21 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const m = meshersWords(res);
   const meshing = !m ? "" : !only && meshed === true ? ` (${m})` : ` — the part may still fail to mesh (${m})`;
   const sentence = (s) => `${s}${meshing}.${after ? ` ${after}` : ""}`;
+  // A REPAIR NOT APPLIED IS NOT A REPAIRED PART (slug crsv5ux, 29 Nov: a green tick and "CAD repaired. All 4 problems
+  // fixed" over a change parked for review, with no file kept). Waiting for a person, or not applied at all: no tick,
+  // and the words say the original is what the customer has.
+  const done = total ? `${fixed} of ${total} problems fixed` : "The repair is ready";
+  if (res.waiting_for_review && ["repaired", "partly_repaired"].includes(res.outcome)) {
+    const rt = reviewThresholdMm(res), mx = num(res.max_change_mm);
+    const why = mx != null && rt != null ? ` (the largest change is ${mm(mx)}; ${reviewWords(rt)})` : "";
+    return { cls: "warn", head: "Waiting for your review.",
+      sub: `${done}, but some changes are larger than we apply without your approval${why}. `
+        + "Your original file is unchanged until you approve them." };
+  }
+  if (res.applied === false && ["repaired", "partly_repaired"].includes(res.outcome)) {
+    return { cls: "warn", head: "Repair not applied.",
+      sub: `${done}, but the changes were not applied. Your original file is unchanged.` };
+  }
   switch (res.outcome) {
     case "repaired": {
       const clear = fixed === total && meshersAllPass(res) !== false;

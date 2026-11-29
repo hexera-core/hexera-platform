@@ -241,6 +241,29 @@ def test_a_mesh_that_was_built_is_never_told_it_may_fail_to_mesh(live):
     assert "warn" in out["mark"]
 
 
+def test_a_repair_parked_for_review_is_never_a_tick_and_its_lane_says_so(live):
+    # slug crsv5ux, 29 Nov (job 2c1f0981): all 4 fixed by a change of 0.921 mm, parked for review, no file kept - the
+    # panel showed a green tick and "CAD repaired", the lane "Repair finished: 4 of 4 fixed"
+    parked = _repair(choice="standalone", outcome="repaired", meshers_passing=4, meshers_total=4,
+                     max_change_mm=0.921, review_threshold_mm=0.1, waiting_for_review=True, applied=False,
+                     problems=[_problem(n, "close_faces", "fixed") for n in (1, 2, 3, 4)])
+    _open_result(live, {"pass": False, "repair": parked, "files": [], "sessionId": SESSION})
+    out = live.evaluate("(async () => {" + LANE + """
+      ev({type:'repair_progress', stage:'repair', step:'checking', problem_total:4});
+      ev({type:'repair_progress', stage:'repair', step:'done', problem_total:4, problems_fixed:4,
+          text:'Some fixes change your part more than is applied without your approval: they are waiting for your review'});
+      Stage.final({pass:false, attempts:0, repair: __R__});
+      const v = document.querySelector('#repair-__JOB__ .rp-verdict');
+      return {lane: lane(), cls: [...v.classList], text: v.textContent};
+    })()""".replace("__R__", json.dumps(parked)).replace("__JOB__", JOB), timeout=60)
+    assert "warn" in out["cls"] and "pass" not in out["cls"], out["cls"]
+    assert out["text"].startswith("Waiting for your review."), out["text"]
+    assert "Your original file is unchanged" in out["text"]
+    assert out["lane"]["said"][-1].endswith("they are waiting for your review"), out["lane"]["said"]
+    assert "warn" in out["lane"]["mark"]
+    assert_clean(live, "a repair parked for review")
+
+
 def test_the_result_headline_earns_its_tick(live):
     # prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" with 1 of 4 meshers passing
     partly = _repair(choice="standalone", meshers_passing=1, meshers_total=4)

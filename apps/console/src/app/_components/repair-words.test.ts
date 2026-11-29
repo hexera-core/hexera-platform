@@ -58,6 +58,29 @@ test("only a part repaired outright, that every mesher accepts, earns the tick",
   assert.ok(W.meshersLine(prodRun, { meshed: true }).startsWith("The part may still fail to mesh"));
 });
 
+test("a repair waiting for review, or not applied, is never a tick", async () => {
+  const W = await load();
+  // slug crsv5ux, 29 Nov: the broader repair fixed all 4, moved a face 0.921 mm, and was parked for review - the panel
+  // showed a green tick and "CAD repaired" with no file kept
+  const parked = { choice: "standalone", outcome: "repaired", meshers_passing: 4, meshers_total: 4,
+    max_change_mm: 0.921, review_threshold_mm: 0.1, waiting_for_review: true, applied: false,
+    problems: [problem(1, "fixed"), problem(2, "fixed"), problem(3, "fixed"), problem(4, "fixed")] };
+  const h = W.headlineOf(parked, { hasFile: false });
+  assert.equal(h.cls, "warn");
+  assert.equal(h.head, "Waiting for your review.");
+  assert.ok(h.sub.includes("4 of 4 problems fixed, but some changes are larger than we apply without your approval"));
+  assert.ok(h.sub.includes("changes over 0.1 mm need your review"));
+  assert.ok(h.sub.includes("Your original file is unchanged"));
+  assert.ok(W.isPlain(h.sub.replace(/[()]/g, "")));
+  const notApplied = W.headlineOf({ ...parked, waiting_for_review: false });
+  assert.equal(notApplied.cls, "warn");
+  assert.equal(notApplied.head, "Repair not applied.");
+  // the lane's last line is the server's own waiting words, not "4 of 4 fixed"
+  const last = W.progressLine({ type: "repair_progress", step: "done", problem_total: 4, problems_fixed: 4,
+    text: "Some fixes change your part more than is applied without your approval: they are waiting for your review" });
+  assert.ok(last.text.endsWith("waiting for your review"));
+});
+
 test("the warning and neutral headlines are drawn without a tick", () => {
   const panel = readFileSync(new URL("js/viewer/result_panel.js", STATIC), "utf8");
   const icon = (k: string) => (panel.match(new RegExp(`^\\s*${k}: '(<svg[^']*)'`, "m")) || [])[1];
