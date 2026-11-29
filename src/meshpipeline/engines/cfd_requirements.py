@@ -502,6 +502,9 @@ class Ask:
         self.wall_level_note = ""
         #: CFDREQ-31: cfMesh's one wall-function layer's wall cell and y+ record, when that rule chose the wall cell
         self.cfmesh_one_layer: dict | None = None
+        #: CFDREQ-38: the body's feature edges refined less finely so the stack fits their cells ({"from", "to",
+        #: "cell_m", "stack_m", "layers"}), None when they kept the plan's level
+        self.edge_level: dict | None = None
 
     @classmethod
     def of(cls, workspace, engine: str) -> Ask | None:
@@ -2903,6 +2906,67 @@ def _stack_depth(first: float, growth: float, n: int, total: float | None) -> fl
     return float(first) * sum(g ** k for k in range(max(1, int(n))))
 
 
+#: CFDREQ-38: THE BODY'S SHARP EDGES ARE REFINED ONLY AS FAR AS THE LAYER STACK FITS THEIR CELLS. snappyHexMesh refines
+#: the cells round the body's feature edges (the dictionary's first `features` entry) one or two levels past the wall's
+#: own cells; a stack planned on the wall cell is then two to four times deeper than the cells it is built in there,
+#: and the layer stage cannot shrink them for it. Every layer it drops there steps the stack down one layer per ring
+#: of faces round it (nBufferCellsNoExtrude 0), so the loss spreads far past the edge. Measured (CFD board main7ext,
+#: kept meshes, per wall face): abc 00044643 - 43% of the wall was on faces one level finer than the 1.98 mm wall cell
+#: and they kept 44% of their layer cells (61% of the loss), the plain faces 74%. The deepest stack, as a share of the
+#: feature-edge cell, that the edge cells still held, set between the measured points (replays on the production
+#: image, the same case otherwise): stacks 1.71, 2.0 and 2.4 times the edge cell kept 65%, 79% and 76% of their layer
+#: cells; the same three with the edges refined only as far as the stack fits (0.86, 1.0 and 1.18 times) 91%, 86% and
+#: 97%
+FEATURE_CELL_STACK_MAX = 1.4
+#: the snappyHexMeshDict's wall level (its first refinement surface) and its body's feature-edge level (first entry)
+_FEATURE_LEVEL = re.compile(r'(features\s*\(\s*\{\s*file\s+"[^"]+"\s*;\s*level\s+)(\d+)(\s*;)')
+_SURFACE_LEVEL = re.compile(r"refinementSurfaces\s*\{\s*[\w.]+\s*\{\s*level\s*\(\s*\d+\s+(\d+)\s*\)")
+
+
+def feature_level_of(text: str) -> int | None:
+    """CFDREQ-38: the level the dictionary refines the body's feature edges to (its first `features` entry), or None."""
+    m = _FEATURE_LEVEL.search(text)
+    return int(m.group(2)) if m else None
+
+
+def feature_level_for_stack(text: str, stack_m: float, wall_cell_m: float) -> tuple[str, dict | None]:
+    """CFDREQ-38: the dictionary with the body's feature edges refined no finer than the level whose cells hold the
+    planned stack (`stack_m` deep at most FEATURE_CELL_STACK_MAX times the edge cell; never coarser than the wall's
+    own level, whose cell is `wall_cell_m`), and what changed: {"from", "to", "cell_m", "stack_m"} - or (text, None)
+    when the edges already fit, or the dictionary has no feature or wall level to read."""
+    ms, mf = _SURFACE_LEVEL.search(text), _FEATURE_LEVEL.search(text)
+    if ms is None or mf is None or not (stack_m > 0 and wall_cell_m > 0):
+        return text, None
+    wall_lv, feat_lv = int(ms.group(1)), int(mf.group(2))
+    if feat_lv <= wall_lv:
+        return text, None
+    finer = math.floor(math.log2(FEATURE_CELL_STACK_MAX * float(wall_cell_m) / float(stack_m)) + 1e-9)
+    new = max(wall_lv, min(feat_lv, wall_lv + max(0, finer)))
+    if new >= feat_lv:
+        return text, None
+    out = text[:mf.start(2)] + str(new) + text[mf.end(2):]
+    return out, {"from": feat_lv, "to": new, "cell_m": float(wall_cell_m) / 2 ** (new - wall_lv),
+                 "stack_m": float(stack_m)}
+
+
+def _say_edge_level(ask: Ask, edge: Mapping) -> None:
+    """CFDREQ-38: said on the layer row (the first height, the y+, else the count): the edges' cells and why."""
+    rid = ask.rid("layers:first_height") or ask.rid("layers:y_plus") or ask.rid("layers:count")
+    if not rid or rid not in ask.rows:
+        return
+    said = (f"the body's sharp edges are meshed with cells of {_mm(float(edge['cell_m']))}, not finer, so the "
+            f"{int(edge['layers'])}-layer stack ({_mm(float(edge['stack_m']))} deep) fits there too")
+    row = ask.rows[rid]
+    row["note"] = f"{row['note']}; {said}" if row.get("note") else said
+    row["edge_level"] = {"from": int(edge["from"]), "to": int(edge["to"])}
+
+
+def _sizes_typed(ask: Ask) -> bool:
+    """CFDREQ-38: the user typed a cell size (overall, smallest, largest, at the walls, in a place or on a part): the
+    levels are theirs, so the feature edges keep the level those sizes gave."""
+    return bool(ask.global_m or ask.min_m or ask.max_m or ask.wall_m or ask.local or ask.region_levels)
+
+
 def _relative_stack(ask: Ask, text: str, first: float, wall_cell_m: float, thinnest: float,
                     total: float | None) -> str:
     """CFDREQ-33: the stack planned in metres on the plain wall cell, written relative to it (relativeSizes true):
@@ -3223,6 +3287,17 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
             ask.rows.get(ask.rid("layers:first_height") or ask.rid("layers:y_plus") or "", {}).update(note=thin)
             if not ask.layer_note:
                 ask.layer_note = thin
+    ask.edge_level = None
+    if (relative_ok and wall_cell_m and wall_cell_m > 0 and n > 0 and (first is not None or total)
+            and not (ask.fallback or {}).get("band") and not _sizes_typed(ask)):
+        # CFDREQ-38: on the external body the sharp edges are refined only as far as the stack fits their cells (the
+        # laminar band's own cells, CFDREQ-23, and a size the user typed keep their levels)
+        stack = _stack_depth(float(first), g, n, total) if first is not None else float(total)
+        out, edge = feature_level_for_stack(out, stack, float(wall_cell_m))
+        if edge is not None:
+            logger.info("CFDREQ-38: feature edges refined to level %d, not %d: the %d-layer stack is %.4g m deep and "
+                        "their cells %.4g m", edge["to"], edge["from"], n, stack, edge["cell_m"])
+            ask.edge_level = {**edge, "layers": int(n)}
     if (relative_ok and first is not None and wall_cell_m and wall_cell_m > 0 and _one_wall_level(out)
             and ((wf["treatment"] == "resolved") if wf is not None else
                  (bridged is not None or capped is not None or ask.treatment == "resolved"))
@@ -3253,6 +3328,8 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
             if ask.fallback.get("band_note"):
                 built["band_note"] = ask.fallback["band_note"]
         _say_wall(ask, built, n, g)
+    if ask.edge_level is not None:
+        _say_edge_level(ask, ask.edge_level)
     # CFDREQ-15: decided on the dict's final layer count, after the bridge, the cap and the thick side
     resolved = (wf["treatment"] == "resolved") if wf is not None else (
         bridged is not None or capped is not None or ask.treatment == "resolved")
