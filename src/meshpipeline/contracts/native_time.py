@@ -73,6 +73,17 @@ def handback_cap(workspace, *, now: float | None = None) -> int | None:
     return max(HANDBACK_MIN_S, int(by - (time.time() if now is None else now)))
 
 
+def within_handback(workspace, seconds: int) -> int:
+    """TIME-27: `seconds`, no later than the kept mesh's hand-back time when the run holds one (CFDREQ-28) - the guard
+    of a whole attempt, not only of its native runs, so work outside a mesher (staging, a check, a step in this
+    process) cannot carry the run past the time the kept mesh must be handed back by. Never raises."""
+    try:
+        held = handback_cap(workspace)
+    except Exception:  # noqa: BLE001 - a question about the hold never stops an attempt
+        return int(seconds)
+    return int(seconds) if held is None else min(int(seconds), int(held))
+
+
 def wall_for(workspace) -> int:
     """The wall for the run written in `workspace` (its mesh_machine.json, if any) - no later than the kept mesh's
     hand-back time when the run holds one (CFDREQ-28, handback_cap)."""
@@ -141,4 +152,5 @@ def run_off_the_wall(workspace, run_once: Callable[[int], dict], *, engine: str,
 __all__ = ["CLOUD_RUN_MARGIN_S", "CLOUD_RUN_TASK_TIMEOUT_S", "CLOUD_RUN_WALL_S", "HANDBACK_FILE", "HANDBACK_MIN_S",
            "HANDBACK_RESERVE_S", "HANDBACK_RULE", "STALL_WINDOW_S", "VM_WALL_S", "handback_cap",
            "held_short_of_the_wall", "hold_for_handback", "run_off_the_wall", "stopped_at_the_wall", "wall_for",
+           "within_handback",
            "wall_s"]

@@ -84,6 +84,21 @@ def _hold_for_handback(workspace, state) -> None:
         logger.debug("builder: hand-back hold not written", exc_info=True)
 
 
+def attempt_guard_s(budget, state) -> int:
+    """TIME-24: the guard of this attempt's builder. On the wrap rung (LAD-cfd-5) each step brings its own time,
+    CFD_WRAP_TIME_S, and that is its guard - never the builder's 3,600 s per attempt (TIME-5), which stopped a
+    cfMesh step on a wrapped surface after one hour of the two the rung promises. Elsewhere, as before."""
+    try:
+        from meshpipeline.pipeline import cfd_wrap
+        if not cfd_wrap.tried(state):
+            return int(budget.attempt_timeout_s)
+        import meshpipeline.settings.policy as polcfg
+        return max(int(budget.attempt_timeout_s), min(int(polcfg.CFD_WRAP_TIME_S), int(budget.remaining_s)))
+    except Exception:  # noqa: BLE001 - a question about the guard never stops an attempt
+        logger.debug("builder: wrap guard not read", exc_info=True)
+        return int(budget.attempt_timeout_s)
+
+
 async def node_builder(state: PipelineState) -> dict:
     mode = state.get("builder_mode", "initial")
     job_id = state["job_id"]
@@ -196,17 +211,24 @@ async def node_builder(state: PipelineState) -> dict:
         # THE ATTEMPT'S GUARD TRIPS (docs/RULES.md TIME-3, TIME-5): every guard clock that trips
         # while this attempt is built - a measurement in the driver, the attempt's own clock - is
         # written beside its case, where the executor reads it and ends the attempt as ours.
-        from meshpipeline.contracts.work_limits import TIME_JOB_GUARD
+        from meshpipeline.contracts.work_limits import TIME_HELD_ATTEMPT, TIME_JOB_GUARD, TIME_WRAP_STEP_GUARD
         from meshpipeline.engines import determinism as _det
         # ...and the workspace as the attempt found it, so a guard replay starts from there
         _det.mark_attempt_start(attempt.workspace)
+        # TIME-24: a wrap-rung step is guarded by the rung's own time, not the builder's hour
+        _rung_s = attempt_guard_s(budget, state)
+        # TIME-27: with a kept mesh in hand, the whole attempt ends by the hand-back time
+        from meshpipeline.contracts.native_time import within_handback
+        _guard_s = within_handback(attempt.workspace, _rung_s)
+        _rule = (TIME_HELD_ATTEMPT if _guard_s < _rung_s
+                 else TIME_WRAP_STEP_GUARD if _rung_s != budget.attempt_timeout_s else TIME_JOB_GUARD)
         with _det.recording() as _attempt_rec:
             outcome = await invoke.run_attempt(attempt, state, job_id=job_id, publish=_publish,
-                                               timeout_s=budget.attempt_timeout_s,
-                                               driver_timeout_s=budget.driver_remaining_s)
+                                               timeout_s=_guard_s,
+                                               driver_timeout_s=within_handback(attempt.workspace,
+                                                                                budget.driver_remaining_s))
             if outcome.timed_out:
-                _det.note_guard_trip("builder.attempt", rule=TIME_JOB_GUARD,
-                                     guard_s=float(budget.attempt_timeout_s))
+                _det.note_guard_trip("builder.attempt", rule=_rule, guard_s=float(_guard_s))
         _det.write_guard_trips(attempt.workspace, [
             t for t in _attempt_rec.guard_trips
             if t not in _det.guard_trips(attempt.workspace)])

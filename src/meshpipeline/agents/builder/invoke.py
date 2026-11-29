@@ -143,6 +143,17 @@ def _ran_a_mesher(attempt: BuilderAttempt) -> bool:
 
 #: AIG-4: an attempt whose engine handed the run on is not built again by the rules plan
 HANDED_ON_RULE = "AIG-4"
+#: TIME-26: an attempt whose own work outlived its guard is that guard's trip, never a second copy of the work
+NO_SECOND_COPY_RULE = "TIME-26"
+
+
+def _own_work_still_running(attempt: BuilderAttempt) -> bool:
+    """TIME-26: whether a tool call of this attempt (staging, a mesh run) is still working in its thread."""
+    try:
+        from meshpipeline.agents.builder.executor import tool_work_running
+        return tool_work_running(attempt.workspace)
+    except Exception:  # noqa: BLE001 - a question about the attempt never stops it
+        return False
 
 
 def _handed_on(attempt: BuilderAttempt) -> str:
@@ -267,6 +278,15 @@ async def run_attempt(attempt: BuilderAttempt, state, *, job_id: str,
         except (fence.StaleWorkerFenced, StaleExecutionPublish, asyncio.CancelledError):
             raise
         except TimeoutError:
+            if _own_work_still_running(attempt):
+                # TIME-26: the guard ran out while the attempt's own staging or mesh run was still working in its
+                # thread - the time went to that work, not to the model. The rules plan would start the same work
+                # again beside it (abc 00136432's wrap step: two copies, an hour each, neither finished): the
+                # attempt is the guard's trip, and the ladder decides what comes next
+                logger.warning("Builder: the attempt's guard ran out while its own mesh step was still working - "
+                               "no second copy of that work is started (%s) - job_id=%s", NO_SECOND_COPY_RULE,
+                               job_id)
+                return TurnOutcome(timed_out=True)
             why = "the AI builder ran out of time"
         except RuntimeError as exc:
             why = (f"the AI builder was unavailable ({str(exc).replace(f'{API_FAILURE_MARK} ', '')})"
@@ -287,8 +307,10 @@ async def run_attempt(attempt: BuilderAttempt, state, *, job_id: str,
             why = ("the AI builder ended its rounds without submitting a mesh"
                    if _ran_a_mesher(attempt) else "the AI builder ended its rounds without running a mesher")
         if why:
+            # TIME-27: no later than the kept mesh's hand-back time - the AI builder already spent part of it
+            from meshpipeline.contracts.native_time import within_handback
             return await _run_rules_plan(attempt, state, job_id=job_id, publish=publish,
-                                         timeout_s=timeout_s, why=why)
+                                         timeout_s=within_handback(attempt.workspace, timeout_s), why=why)
         return TurnOutcome(spec_authored=True, final_text=final_text, messages_out=messages_out)
     except (fence.StaleWorkerFenced, StaleExecutionPublish):
         # SUPERSESSION, not a Builder failure. This worker lost execution ownership: a newer

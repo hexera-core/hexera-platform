@@ -233,6 +233,34 @@ def vouched_by_ports(chord: dict, ports: dict, *, low: float = 0.3, high: float 
     return lo > 0.0 and low * lo <= c <= high * max(hi, lo)
 
 
+#: CFDREQ-39: the ports vouch for a hollow part's reading by its TYPICAL passage (docs/RULES.md)
+TYPICAL_VOUCH_RULE = "CFDREQ-39"
+
+
+#: CFDREQ-39: a reading's narrowest 5% is a tail of narrow spots, not the wall metal, when it is at most this share of
+#: its typical passage: a reading across the metal is the wall thickness nearly everywhere (p05 near the median)
+NARROW_TAIL_SHARE = 0.5
+
+
+def typical_passage_vouched(chord: dict, ports: dict, *, low: float = 0.3, high: float = 1.5) -> bool:
+    """CFDREQ-39, A HOLLOW PART'S READING IS JUDGED BY ITS TYPICAL PASSAGE: the reading's median (by area) within
+    low..high times the SMALLEST port radius (plausible_radius's band, held by the median), its narrowest 5% a TAIL of
+    narrow spots (at most NARROW_TAIL_SHARE of that median: a reading across the wall metal is the wall thickness nearly
+    everywhere, its 5th percentile near its median - a tube bank's 7.4 / 9.3 mm stays refused) and a reading at all (at least
+    FLUID_BOUNDARY_LOW of the smallest port: not the field's clip floor). A reading off the outer skin is wider than
+    every port at its median too, and one across the wall metal thinner than every port at its median too, so both
+    stay refused; but a bore with a few narrow spots - the very spots the gap plan refines - reads its 5th
+    percentile in them, and that tail alone refused the whole reading (abc 00136432: 1.0 mm at the 5th percentile
+    in a bore whose median reads 6.3 mm, behind 15.8 mm ports: no narrow spot refined, 4 cells across them)."""
+    try:
+        p05, med = float(chord["p05"]), float(chord["median"])
+        lo = float(ports["min"] if ports.get("min") is not None else ports["p05"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (lo > 0.0 and low * lo <= med <= high * lo and FLUID_BOUNDARY_LOW * lo <= p05
+            <= NARROW_TAIL_SHARE * med)
+
+
 def choose_passage_radius(chord: dict | None, ports: dict | None, *,
                           fluid_boundary: bool = False) -> dict | None:
     """The radius statistics the size caps use: the chord reading when the ports vouch for it,
@@ -259,7 +287,8 @@ def choose_passage_radius(chord: dict | None, ports: dict | None, *,
                    "max": ports.get("max", ports.get("p05"))}
             if vouched_by_ports(chord, rng, low=FLUID_BOUNDARY_LOW):
                 return {**chord, "source": "chord"}
-        elif plausible_radius(chord, ports):
+        elif plausible_radius(chord, ports) or typical_passage_vouched(chord, ports):
+            # CFDREQ-39: or its typical passage is the ports', and its narrow spots are real readings
             return {**chord, "source": "chord"}
     if chord and not ports:
         return {**chord, "source": "chord-unchecked"}
@@ -1461,7 +1490,7 @@ def narrow_passage_regions(points, radius, *, cell_m: float, areas=None,
     return out
 
 
-__all__ = ["MAX_MEASURE_POINTS", "PASSAGE_CEILING_CELLS", "PASSAGE_CELLS_ACROSS",
+__all__ = ["TYPICAL_VOUCH_RULE", "typical_passage_vouched", "MAX_MEASURE_POINTS", "PASSAGE_CEILING_CELLS", "PASSAGE_CELLS_ACROSS",
            "PASSAGE_FLOOR_CELLS", "PASSAGE_MEASURE_BUDGET_S", "PASSAGE_MEASURE_CEILING_S",
            "PASSAGE_MEASURE_FACES_PER_S", "MeasureOverdue", "NarrowRegions",
            "boundary_of_polymesh", "boundary_triangles_of_polymesh",

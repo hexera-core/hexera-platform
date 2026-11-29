@@ -103,6 +103,8 @@ WRAP_REPORT_FILE = "cfd_wrap_report.json"
 RULE_RUNG = "LAD-cfd-5"
 RULE_DISTANCE = "LAD-cfd-6"
 RULE_REPORT = "LAD-cfd-7"
+#: LAD-cfd-16: the wrapped skin of a flow through a part bounds the fluid alone - no staging step cuts it again
+RULE_WRAP_BOUNDS_FLUID = "LAD-cfd-16"
 
 
 class WrapError(RuntimeError):
@@ -1222,6 +1224,11 @@ def wrap_staged_if_asked(record: dict, out_dir: Path) -> dict:
                                                       "p95_m", "bridged_spots", "closed", "openings_moved")}
     rec["facts"] = facts
     rec["wrapped"] = True
+    # LAD-cfd-16: THE WRAP IS THE FLUID'S OWN CLOSED BOUNDARY - drawn on the flow's side from the point inside it, every
+    # lid still reached (LAD-cfd-6) - so it bounds the fluid alone, and no step cuts a fluid boundary out of it again.
+    # Before, a record the staging had marked as a hollow wall stayed so, and cfMesh's bore-only cut (cad/bore_staging)
+    # cast rays from every lid triangle of the 1.1 M-triangle skin of abc 00136432 for three hours before its mesher
+    rec["wall_bounds_fluid"] = True
     (out_dir / "internal_surface.json").write_text(__import__("json").dumps(rec, indent=1, default=str))
     _write_report(ws, {**res.report, "route": "fluid boundary", "source_triangles": int(len(T)),
                        **({"seed_moved": True} if not seed_ok else {})})
@@ -1229,7 +1236,8 @@ def wrap_staged_if_asked(record: dict, out_dir: Path) -> dict:
     return rec
 
 
-__all__ = ["MAX_SPOTS", "RULE_DISTANCE", "RULE_OPENING_LOST", "RULE_REPORT", "RULE_RUNG", "UNWRAPPED_SUFFIX",
+__all__ = ["MAX_SPOTS", "RULE_DISTANCE", "RULE_OPENING_LOST", "RULE_REPORT", "RULE_RUNG",
+           "RULE_WRAP_BOUNDS_FLUID", "UNWRAPPED_SUFFIX",
            "WRAP_REPORT_FILE", "WRAP_REQUEST_FILE", "SurfaceDistance", "WrapError", "WrapResult",
            "edge_counts", "grid_for", "moved_beyond_own_size", "opening_lost_words", "read_named_stl", "summary_words", "wrap_body_if_asked",
            "wrap_distance", "wrap_staged_if_asked", "wrap_surface", "write_named_stl"]
