@@ -23,8 +23,30 @@ def failure_signature(state: Mapping[str, Any]) -> dict | None:
     Gate and section come from the classifier verbatim; the summary carries the gate's own
     diagnostic text, which is deterministic for executor gates. No gate -> no signature: a
     reviewer-feedback retry must never be stopped by this detector.
+
+    AND NEITHER IS OUR OWN INFRASTRUCTURE, which is the second thing this detector must not stop.
+    Its whole premise is that identical inputs bought an identical rejection, so another attempt
+    re-buys it. That premise holds for a plan or a geometry, which are deterministic. It does NOT
+    hold when the failure was that the machine went away: the inputs are identical and the outcome
+    is not, because the next attempt gets a different machine. On 2026-11-29 job
+    7bcc9b42-e4fd-4397-9717-9b92d53697ee lost two VMs to `cloud_run_client`'s 1,200 s silence rule,
+    both at gate `finalize` with cause `run_infrastructure`, and this detector read the second as a
+    settled fact and ended the run at attempt 2 of 5 with `reviewer bypassed` - having never once
+    been handed a mesh to judge. The ladder itself had just decided correctly to stay and try again
+    (`engine_fallback`: "another engine cannot change this failure"), so this was the only thing in
+    the system that disagreed.
     """
+    from meshpipeline.contracts.failure_cause import FailureCause, as_cause
+
     cr = (state or {}).get("classifier_result") or {}
+    # THE CAUSE IS READ FROM `executor_failure_cause`, the key the EXECUTOR writes
+    # (pipeline/executor.py:636) and that `builder/attempt.py` reads on this same retry path. It is
+    # blanked only on the success route (pipeline/graph.py), so on a failure it is still this
+    # failure's. Named explicitly rather than inferred from the gate, because gate `finalize` maps
+    # to ENGINE_CRASHED in SEAM_CAUSES while the executor recorded RUN_INFRASTRUCTURE - the gate
+    # does not carry what actually failed.
+    if as_cause(state.get("executor_failure_cause")) is FailureCause.RUN_INFRASTRUCTURE:
+        return None
     # The classifier writes the deterministic gate under "failed_gate" (pipeline/classifier.py);
     # this reader looked up "gate" and so ALWAYS came back empty, silently returning None on
     # every failure - the no-progress stop never fired once, and identical gate rejections ran
