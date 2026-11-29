@@ -1930,6 +1930,7 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
         point_areas,
         port_radius_stats,
         staged_passage_field,
+        typical_passage_vouched,
         vouched_by_ports,
     )
     raw = staged_passage_field(t, srcs, wall_key, intake_patches, corrected=False)
@@ -1941,7 +1942,10 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
     # FLUID_BOUNDARY_LOW of the smallest port (#166)
     _chord = field_radius_stats(*raw)
     _low = FLUID_BOUNDARY_LOW if t.get("wall_bounds_fluid") else 0.3
-    if ports and not vouched_by_ports(_chord, ports, low=_low):
+    # CFDREQ-39: a hollow part's reading is also vouched for by its typical passage (its narrow spots are the gap
+    # plan's to refine, not a reason to refuse the whole reading)
+    if ports and not vouched_by_ports(_chord, ports, low=_low) and (
+            t.get("wall_bounds_fluid") or not typical_passage_vouched(_chord, ports)):
         logger.info("narrow passages: the staged wall's reading is not the passage the ports "
                     "describe - no local refinement (read p05 %s m, median %s m; ports %s-%s m; band %.2f-1.5; "
                     "fluid boundary %s)", _chord.get("p05"), _chord.get("median"), ports.get("min"),
