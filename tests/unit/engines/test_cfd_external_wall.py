@@ -68,15 +68,17 @@ def test_a_small_slow_body_is_resolved_not_left_in_the_buffer_layer():
     assert bl == pytest.approx(delta * math.sqrt(CR.BL_SIZE_AT), rel=1e-9)
     n = int(_num(out, "nSurfaceLayers"))
     assert _num(out, "expansionRatio") == pytest.approx(1.2)
-    # 1.6 mm wall cells are thicker than the 0.67 mm layer: the stack alone fills it, at most BL_CELLS layers
-    assert n == CR.BL_CELLS and h == pytest.approx(bl / CR.stack_height(1.0, 1.2, n), rel=1e-4)
-    assert CR.cells_across(h, 1.2, n, 0.0016, bl) == pytest.approx(CR.BL_CELLS, abs=1e-3)
+    # 1.6 mm wall cells are thicker than the 0.67 mm layer: the stack alone fills it, at most BL_CELLS layers and
+    # CFDREQ-41's spare
+    want = CR.BL_CELLS + CR.BL_SPARE_CELLS
+    assert n == want and h == pytest.approx(bl / CR.stack_height(1.0, 1.2, n), rel=1e-4)
+    assert CR.cells_across(h, 1.2, n, 0.0016, bl) == pytest.approx(want, abs=1e-3)
     row = _y_row(ask)
     # what the accepted proposal promised ("... the wall is resolved instead, and the result says which"): applied
     assert row["status"] == "applied" and row["treatment"] == "resolved" and row["fallback"] == "laminar"
     assert row["built"].startswith("the flow over this body is laminar at this speed (Re 4")
     assert "wall functions need a turbulent one, so the wall is resolved instead" in row["built"]
-    assert f"{n} layers from" in row["built"] and "about 10 cells across it" in row["built"]
+    assert f"{n} layers from" in row["built"] and f"about {want} cells across it" in row["built"]
     assert row["bl_delta_m"] == pytest.approx(bl, rel=1e-3) and row["cells_across_bl"] >= CR.BL_CELLS - 0.05
 
 

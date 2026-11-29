@@ -738,6 +738,21 @@ LAMINAR_GROWTH = 1.2
 #: the wall
 BL_CELLS_MET = BL_CELLS - 0.5
 BL_WALL_SHARE = 80.0
+#: CFDREQ-41: A SPARE ACROSS THE LAYER. A laminar stack planned on our own reading of the wall is planned for this many
+#: cells more than BL_CELLS, so that where snappyHexMesh steps the stack down round a face it dropped (one layer per
+#: ring of faces) the faces next to it still hold BL_CELLS. The row is judged as before (BL_CELLS_MET on
+#: BL_WALL_SHARE). Measured why (CFD board, the CFDREQ-40 sample cfl38s_5dec0f0a, the product's own verdict): with
+#: the edges fitted, layer cover rose to 82-91% on abc 00026497, 00044643 and 00050433 but the wall with 10 cells
+#: across stayed under 80% (the stack built exactly 10 across, so every face a layer short missed)
+BL_SPARE_CELLS = 2
+
+
+def _layers_typed(ask: Ask) -> bool:
+    """CFDREQ-41: the user typed the layers - a count, a first height, a stack thickness or a y+ of their own (said,
+    not the proposal they accepted): they are built as typed, with no spare."""
+    fb = ask.fallback or {}
+    return bool(ask.n_layers is not None or ask.first_m is not None or ask.total_m is not None
+                or (ask.y_plus is not None and (ask.treatment_said or fb.get("said"))))
 #: CFDREQ-22: under a tight wall's cap a laminar stack's first layer may be this share of its floor (the first layer of
 #: BL_CELLS layers filling the layer), no thinner (abc 00021335 held 10 cells across on all its wall from 0.48 of it)
 LAMINAR_CAP_THIN = 0.25
@@ -2919,6 +2934,14 @@ def _stack_depth(first: float, growth: float, n: int, total: float | None) -> fl
 #: cells; the same three with the edges refined only as far as the stack fits (0.86, 1.0 and 1.18 times) 91%, 86% and
 #: 97%
 FEATURE_CELL_STACK_MAX = 1.4
+#: CFDREQ-40: ... and only on a wall of at least this many faces at its own cell (the plan's estimate, the bridge's
+#: `faces`). On a smaller wall the edges keep their planned level: there snappyHexMesh also stops the stack at the
+#: sharpest edges (featureAngle) and round isolated points, and each stop steps the stack down over about nine rings of
+#: faces - rings of wall-sized faces cover most of a wall that small. Measured (cfl38s_5dec0f0a): abc 00055046, 6,831
+#: wall faces once its edges were at the wall level (26,165 before), lost layer cover 46.4 -> 32.0% with 378 edge and
+#: 106 isolated-point stops; the smallest wall that gained had 12,224 faces (00090766, 69.7 -> 71.0%), the rest 15,924
+#: (00063879, 90.9 -> 94.0%) and more
+EDGE_MIN_WALL_FACES = 10_000
 #: the snappyHexMeshDict's wall level (its first refinement surface) and its body's feature-edge level (first entry)
 _FEATURE_LEVEL = re.compile(r'(features\s*\(\s*\{\s*file\s+"[^"]+"\s*;\s*level\s+)(\d+)(\s*;)')
 _SURFACE_LEVEL = re.compile(r"refinementSurfaces\s*\{\s*[\w.]+\s*\{\s*level\s*\(\s*\d+\s+(\d+)\s*\)")
@@ -2928,6 +2951,17 @@ def feature_level_of(text: str) -> int | None:
     """CFDREQ-40: the level the dictionary refines the body's feature edges to (its first `features` entry), or None."""
     m = _FEATURE_LEVEL.search(text)
     return int(m.group(2)) if m else None
+
+
+def edges_finer_than_wall(workspace) -> bool:
+    """CFDREQ-40: the workspace's snappyHexMeshDict refines the body's feature edges past the wall's own level (True
+    when the dictionary cannot be read: the old wording stands)."""
+    try:
+        text = (Path(workspace) / "system" / "snappyHexMeshDict").read_text(errors="replace")
+    except OSError:
+        return True
+    ms, feat = _SURFACE_LEVEL.search(text), feature_level_of(text)
+    return ms is None or (feat is not None and feat > int(ms.group(1)))
 
 
 def feature_level_for_stack(text: str, stack_m: float, wall_cell_m: float) -> tuple[str, dict | None]:
@@ -3178,10 +3212,15 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
         room = None
         if bridge is not None and bridge.get("faces") and bridge.get("room") is not None:
             room = n + int(max(0.0, float(bridge["room"])) // max(1.0, float(bridge["faces"])))
+        # CFDREQ-41: planned with BL_SPARE_CELLS more cells across than the row needs, unless the user typed the
+        # layers (a count, a first height or a y+), which are built as typed
+        want = BL_CELLS + (0 if _layers_typed(ask) else BL_SPARE_CELLS)
         n_lam, first, across = laminar_stack(
             float(ask.fallback["bl_delta_m"]), float(wall_cell_m or 0.0), g, n_min=1,
-            n_max=min(BL_CELLS, room) if room else BL_CELLS, n_fixed=n if ask.n_layers is not None else None,
-            stack_max_m=float(cap) if cap else None)
+            n_max=min(want, room) if room else want, n_fixed=n if ask.n_layers is not None else None,
+            stack_max_m=float(cap) if cap else None, target=want)
+        if want > BL_CELLS:
+            ask.fallback["spare_cells"] = int(want - BL_CELLS)
         bl_delta = float(ask.fallback["bl_delta_m"])
         if (band and ask.n_layers is None and wall_cell_m and n_lam > LAMINAR_BAND_LAYERS and bridge is not None
                 and bridge.get("faces") and bridge.get("room") is not None):
@@ -3290,7 +3329,8 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
                 ask.layer_note = thin
     ask.edge_level = None
     if (relative_ok and wall_cell_m and wall_cell_m > 0 and n > 0 and (first is not None or total)
-            and not (ask.fallback or {}).get("band") and not _sizes_typed(ask)):
+            and not (ask.fallback or {}).get("band") and not _sizes_typed(ask)
+            and float((bridge or {}).get("faces") or EDGE_MIN_WALL_FACES) >= EDGE_MIN_WALL_FACES):
         # CFDREQ-40: on the external body the sharp edges are refined only as far as the stack fits their cells (the
         # laminar band's own cells, CFDREQ-23, and a size the user typed keep their levels)
         stack = _stack_depth(float(first), g, n, total) if first is not None else float(total)

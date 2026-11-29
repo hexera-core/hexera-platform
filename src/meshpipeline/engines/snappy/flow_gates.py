@@ -197,10 +197,14 @@ def _gate_layer_stack(ctx: GateCtx) -> tuple[bool, str]:
     if relative_on_retry(ctx.workspace):
         # CFDREQ-33 amended (rulebook 113): a stack written in metres that may be written on each face's own cells is
         # answered on this engine first - the next attempt writes it so (engine_fallback.lever_bears)
+        from meshpipeline.engines.cfd_requirements import edges_finer_than_wall
+        # CFDREQ-40: the faces finer than the wall cell are blamed only when the dictionary refines any (its edges)
+        where = ("on wall faces finer than the wall cell" if edges_finer_than_wall(ctx.workspace)
+                 else "round wall faces where a layer would fold a cell")
         return False, refuse(
             f"The {got['layers']}-layer stack was kept on {got['coverage_pct']:.1f}% of the wall, under the "
-            f"{STACK_KEPT_PCT:.0f}% the layer row needs: snappyHexMesh dropped the stack on wall faces finer than the "
-            "wall cell; the next attempt sizes the same stack on each face's own cells.",
+            f"{STACK_KEPT_PCT:.0f}% the layer row needs: snappyHexMesh dropped the stack {where}; the next attempt "
+            "sizes the same stack on each face's own cells.",
             FailureCause.MESH_QUALITY.value, **got, relative_next=True)
     return False, refuse(
         f"The {got['layers']}-layer stack was kept on {got['coverage_pct']:.1f}% of the wall, under the "
