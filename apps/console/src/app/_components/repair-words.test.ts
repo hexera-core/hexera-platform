@@ -100,3 +100,16 @@ test("a later check that finds more grows the count and says so", async () => {
   assert.equal(W.foundWords(5, 4), "Found 5 problems to fix — 4 of them on a later check");
   assert.equal(W.foundWords(1, 0), "Found 1 problem to fix");
 });
+
+test("a repair step that is no problem's turn is said in its own plain words", async () => {
+  const W = await load();
+  const step = W.progressLine({ type: "repair_progress", step: "repairing", text: "Lining up parts that should touch" });
+  assert.equal(step.text, "Lining up parts that should touch");
+  // a turn with a type is still numbered from the typed fields, whatever its text
+  const turn = W.progressLine({ type: "repair_progress", step: "repairing", problem_type: "close_faces",
+    problem_index: 2, problem_total: 3, text: "Lining up parts that should touch" });
+  assert.equal(turn.text, "Repairing a thin gap — problem 2 of 3");
+  // a leaking text is never shown: the plain default is
+  const leak = W.progressLine({ type: "repair_progress", step: "repairing", text: "tournament heat 3" });
+  assert.equal(leak.text, "Repairing a problem");
+});

@@ -172,7 +172,10 @@ export function progressLine(ev) {
   } else if (step === "repairing") {
     const what = e.problem_type ? aProblem(e.problem_type) : "a problem";
     const where = index != null && total != null ? ` — problem ${index} of ${total}` : "";
-    text = result === "fixed" ? `Fixed ${what}${where}`
+    // NOT A PROBLEM'S TURN (no type, no number, no result) but a step the server names in plain words ("Lining up
+    // parts that should touch"): said as it is, never "Repairing a problem" (slug crsv5ux, 29 Nov)
+    const step = !e.problem_type && index == null && !result ? plainOr(e.text, "") : "";
+    text = step ? step : result === "fixed" ? `Fixed ${what}${where}`
       : result ? `Couldn't fix ${what} — left as is${where}`
         : `Repairing ${what}${where}`;
   } else if (step === "broader_repair") {
