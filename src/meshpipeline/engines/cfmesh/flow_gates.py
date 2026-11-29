@@ -177,13 +177,12 @@ def _gate_layer_stack(ctx: GateCtx) -> tuple[bool, str]:
     """CFDREQ-28 on cfMesh: the same judgement as snappyHexMesh's - the planned stack kept on under the layer row's
     share of the wall is refused, so when both engines' meshes miss it the one whose wall is nearer the bar is
     delivered (engine_fallback.gate_distance, LAD-cfd-9), never the later one only because a gate passed it."""
-    from meshpipeline.engines.cfd_requirements import STACK_KEPT_PCT, stack_lost
+    from meshpipeline.engines.cfd_requirements import stack_lost, stack_words
     got = stack_lost(ctx.workspace, ctx.manifest_or_load().get("quality") or {})
     if not got:
         return True, ""
     return False, refuse(
-        f"The {got['layers']}-layer stack was kept on {got['coverage_pct']:.1f}% of the wall, under the "
-        f"{STACK_KEPT_PCT:.0f}% the layer row needs.",
+        f"{stack_words(got)}.",
         FailureCause.MESH_QUALITY.value, **got)
 
 

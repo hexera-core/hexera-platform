@@ -2937,6 +2937,13 @@ def feature_level_of(text: str) -> int | None:
     return int(m.group(2)) if m else None
 
 
+def _edges_past_wall(text: str) -> bool:
+    """CFDREQ-41: the dictionary refines the body's feature edges past the wall's own level (True when either level
+    cannot be read: CFDREQ-33 decides as before)."""
+    ms, feat = _SURFACE_LEVEL.search(text), feature_level_of(text)
+    return ms is None or feat is None or feat > int(ms.group(1))
+
+
 def edges_finer_than_wall(workspace) -> bool:
     """CFDREQ-40: the workspace's snappyHexMeshDict refines the body's feature edges past the wall's own level (True
     when the dictionary cannot be read: the old wording stands)."""
@@ -3321,7 +3328,10 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
     if (relative_ok and first is not None and wall_cell_m and wall_cell_m > 0 and _one_wall_level(out)
             and ((wf["treatment"] == "resolved") if wf is not None else
                  (bridged is not None or capped is not None or ask.treatment == "resolved"))
-            and _stack_depth(float(first), g, n, total) >= RELATIVE_MIN_DEPTH * float(wall_cell_m)):
+            and _stack_depth(float(first), g, n, total) >= RELATIVE_MIN_DEPTH * float(wall_cell_m)
+            and (relative_now or _edges_past_wall(out))):
+        # CFDREQ-41: not marked for a relative retry when the edges are refined no finer than the wall (CFDREQ-40):
+        # there are no finer edge faces for it to fit, and the attempt it would spend is cfMesh's turn
         # CFDREQ-33: A RESOLVED WALL'S STACK FITS EACH WALL FACE - sized on the plain wall cell, relative, so a face
         # finer than that cell gets the same stack in its own cells. Only where the caller's wall cell is the wall's
         # plain cell (relative_ok: the external body case); an internal case sizes on the near-wall band, finer than
@@ -4140,10 +4150,37 @@ def stack_lost(workspace, quality: Mapping | None) -> dict | None:
                   if isinstance(r, Mapping) and (_num_or_none(r.get("layers")) or 0) >= 1
                   and _num_or_none(r.get("first_m"))), None)
     cover = _num_or_none((quality or {}).get("layer_coverage_pct")) if isinstance(quality, Mapping) else None
-    if stack is None or cover is None or cover >= STACK_KEPT_PCT:
+    if stack is None or cover is None:
         return None
-    return {"coverage_pct": round(cover, 1), "layers": int(stack["layers"]),
-            "treatment": str(stack.get("treatment") or ""), "first_m": float(stack["first_m"])}
+    got = {"coverage_pct": round(cover, 1), "layers": int(stack["layers"]),
+           "treatment": str(stack.get("treatment") or ""), "first_m": float(stack["first_m"])}
+    if cover < STACK_KEPT_PCT:
+        return got
+    # CFDREQ-41: the stack kept on enough of the wall, but the y+ row's own measure missed (CFDREQ-22: BL_CELLS across
+    # the boundary layer on under BL_WALL_SHARE of the wall) - the verdict misses it all the same, so the next engine
+    # gets its turn as for the cover
+    bl = bl_row_missed(quality)
+    return {**got, **bl} if bl else None
+
+
+def stack_words(got: Mapping) -> str:
+    """CFDREQ-28 / CFDREQ-41: the first sentence of a layer-stack refusal, in plain words with its numbers."""
+    if got.get("bl_area_met_pct") is not None and float(got["coverage_pct"]) >= STACK_KEPT_PCT:
+        return (f"The {got['layers']}-layer stack was kept on {float(got['coverage_pct']):.1f}% of the wall, but only "
+                f"{float(got['bl_area_met_pct']):.1f}% of the wall has the {BL_CELLS} cells across its boundary layer "
+                f"that the y+ row needs on {BL_WALL_SHARE:.0f}% of it")
+    return (f"The {got['layers']}-layer stack was kept on {float(got['coverage_pct']):.1f}% of the wall, under the "
+            f"{STACK_KEPT_PCT:.0f}% the layer row needs")
+
+
+def bl_row_missed(quality: Mapping | None) -> dict | None:
+    """CFDREQ-41: the y+ row of the flow requirements' report judged by its cells across the boundary layer
+    (CFDREQ-22) and missed: {"bl_area_met_pct", "bl_row"}; None when there is no such row or it is met."""
+    rep = (quality or {}).get("requirements") if isinstance(quality, Mapping) else None
+    for r in (rep.get("rows") if isinstance(rep, Mapping) else None) or []:
+        if isinstance(r, Mapping) and r.get("bl_area_met_pct") is not None and r.get("met") is False:
+            return {"bl_area_met_pct": round(float(r["bl_area_met_pct"]), 1), "bl_row": str(r.get("id") or "")}
+    return None
 
 
 _WALL_LEVEL = re.compile(r"refinementSurfaces\s*\{\s*[\w.]+\s*\{\s*level\s*\(\s*(\d+)\s+(\d+)\s*\)")

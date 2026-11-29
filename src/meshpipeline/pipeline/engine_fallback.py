@@ -503,6 +503,13 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         if cover is None:
             return None
         n = _num_of(f.get("layers"))
+        bl = _num_of(f.get("bl_area_met_pct"))
+        if bl is not None:
+            # CFDREQ-41: refused on the y+ row's cells across the boundary layer, the stack itself kept widely
+            return {"kind": GATE_CONCERN, "gate": gate,
+                    "words": (f"The boundary-layer stack stands on {cover:.0f}% of the wall, but only {bl:.0f}% of the "
+                              "wall has the 10 cells across its boundary layer that the y+ row needs"),
+                    "way_on": "ask for fewer layers or a thicker first layer in your notes, or name cfMesh as the engine"}
         return {"kind": GATE_CONCERN, "gate": gate,
                 "words": (f"The {int(n) if n else ''}{'-layer ' if n else ''}boundary-layer stack stands on {cover:.0f}% "
                           "of the wall, so elsewhere the wall has fewer cells across its boundary layer than planned"),
@@ -553,8 +560,12 @@ def gate_distance(gate: str, quality: Mapping | None, facts: Mapping | None) -> 
         return math.log10(res) if res is not None and res > 0 else None
     if gate == "layer_stack":
         # CFDREQ-28: percent of the wall short of the layer row's share
-        from meshpipeline.engines.cfd_requirements import STACK_KEPT_PCT
+        from meshpipeline.engines.cfd_requirements import BL_WALL_SHARE, STACK_KEPT_PCT
         cover = _num_of(f.get("coverage_pct"))
+        bl = _num_of(f.get("bl_area_met_pct"))
+        if cover is not None and cover >= STACK_KEPT_PCT and bl is not None:
+            # CFDREQ-41: refused on the y+ row's cells across the boundary layer - percent of the wall short of its share
+            return max(0.0, BL_WALL_SHARE - bl)
         return max(0.0, STACK_KEPT_PCT - cover) if cover is not None else None
     return None
 
