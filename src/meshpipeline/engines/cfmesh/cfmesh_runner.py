@@ -22,8 +22,12 @@ from meshpipeline.cad.cad_tessellate import (
 # record tessellate_internal returns.
 from meshpipeline.cad.internal_surface import (  # noqa: F401
     InternalSurfaceError,
+    record_staging_stop,
     stage_internal_surface,
 )
+
+#: INS-44: how a port-binding refusal opens in the run's closing message
+_NOT_MATCHED = "your openings could not be matched to the ones measured on the part: "
 from meshpipeline.cad.stl_io import (  # noqa: F401
     _box_triangles,
     _write_solid,
@@ -1764,11 +1768,13 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
         else:
             t = _surface_way()
     except InternalSurfaceError as exc:
+        record_staging_stop(ws, "cfMesh", str(exc))          # INS-44: the closing message says it
         return {"success": False,
                 "error": f"The fluid could not be closed off from this surface: {exc}",
                 "next": "Relay this to the user verbatim - the openings on the picture need "
                         "changing, which only they can do. Do NOT retry with a different strategy."}
     except BindError as exc:
+        record_staging_stop(ws, "cfMesh", _NOT_MATCHED + str(exc))
         return {"success": False,
                 "error": f"Your declared ports could not be matched to the openings measured "
                          f"on the geometry. {exc}",
@@ -1792,6 +1798,7 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
     except BindError as exc:
         # a refusal, not a failure: the declaration and the measured geometry disagree, and
         # only the user can settle it
+        record_staging_stop(ws, "cfMesh", _NOT_MATCHED + str(exc))
         return {"success": False,
                 "error": f"Your declared ports could not be matched to the openings measured "
                          f"on the geometry. {exc}",

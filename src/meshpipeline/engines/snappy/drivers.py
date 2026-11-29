@@ -2489,6 +2489,10 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
         await publish.aerror(f"Your declared ports could not be matched to the openings "
                       f"measured on the geometry. {exc}",
                 op_id="internal:port-binding-refused")
+        # INS-44: the closing message says it too, not only this line
+        from meshpipeline.cad.internal_surface import record_staging_stop
+        record_staging_stop(workspace, "snappyHexMesh", f"your openings could not be matched to the ones "
+                                                        f"measured on the part: {exc}")
         return False
     except Exception as exc:  # noqa: BLE001
         logger.exception("internal build: tessellation/prep failed - job_id=%s", job_id)
@@ -2499,6 +2503,10 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                              "The fluid volume could not be separated from the solid - the "
                              "geometry has no clean inlet/outlet openings to close off",
                 op_id="internal:volume-unseparable")
+        if isinstance(exc, InternalSurfaceError):
+            # INS-44: the closing message says what the staging stopped on
+            from meshpipeline.cad.internal_surface import record_staging_stop
+            record_staging_stop(workspace, "snappyHexMesh", str(exc))
         return False
 
     # bore diameter from the inlet port area - the resolution yardstick (D_h), no per-part

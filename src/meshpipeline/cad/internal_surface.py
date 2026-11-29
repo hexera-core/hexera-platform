@@ -157,6 +157,31 @@ EMPTY_WALL = (
     "enters and leaves by are openings - leave the faces it runs along as wall, then run again.")
 
 
+#: docs/RULES.md: a staging stop's own words are what the run's closing message says
+STAGING_STOP_SAID_RULE = "INS-44"
+
+
+def record_staging_stop(workspace, engine: str, reason: str) -> None:
+    """INS-44: THE STAGING STOP IS WHAT THE USER READS AT THE END. A port binding the geometry refuses, or a surface
+    whose openings cannot close the fluid in (a surface that passes through itself: a CAD repair), was said on the
+    live line only; the run then closed on "stopped while preparing the mesh ... the notes above say what it stopped
+    on" (abc 140801). Recorded here as the attempt's staging refusal, in its own words - deterministic, from the file,
+    before any mesher - so the closing message (contracts/failure_cause, NOT_BUILT) says it. Never raises."""
+    try:
+        from meshpipeline.contracts.failure_cause import FailureCause
+        from meshpipeline.engines.preflight import PreflightRefusal
+        words = " ".join(str(reason or "").split())
+        if not words:
+            return
+        PreflightRefusal(
+            gate=STAGING_GATE, cause=FailureCause.NOT_BUILT.value,
+            builder_text=f"[STAGING_FAILED] {engine}: {words}",
+            facts={"engine": engine, "stage": "staging", "reason": words, "deterministic": True, "ours": False,
+                   "before_meshing": True, "rule": STAGING_STOP_SAID_RULE}).write(Path(workspace))
+    except Exception:  # noqa: BLE001 - the live line already said it; the record is the closing message's
+        logger.warning("internal staging: the staging stop could not be recorded", exc_info=True)
+
+
 def staging_failure(workspace) -> str:
     """The recorded staging failure in plain words, or "" when staging did not fail."""
     from meshpipeline.engines.preflight import read_refusal
