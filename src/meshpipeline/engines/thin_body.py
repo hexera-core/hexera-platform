@@ -46,6 +46,8 @@ MAX_LEVEL_BUMP = 4
 PAD_FRAC = 0.6
 #: grouping grid: this many wall cells (cad/thin_features._cluster_boxes, as the internal plan groups them)
 BIN_CELLS = 3.0
+#: the most regions (boxes) one plan writes
+MAX_REGIONS = 64
 #: the plan's record beside the case
 FILE = "thin_regions.json"
 
@@ -198,7 +200,14 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
         return None
     from meshpipeline.cad.thin_features import _cluster_boxes
     idx_thin = np.flatnonzero(thin)
-    groups = _cluster_boxes(T[idx_thin], BIN_CELLS * wall_cell)
+    # at most MAX_REGIONS boxes: every refinement region is tested against every cell the mesher refines, so a long
+    # trailing edge in thousands of small boxes would cost more time than its cells; the grouping grid is made
+    # coarser until the regions are few enough (each box then holds a little more of the space round the part)
+    bin_m = BIN_CELLS * wall_cell
+    groups = _cluster_boxes(T[idx_thin], bin_m)
+    while len(groups) > MAX_REGIONS:
+        bin_m *= 1.5
+        groups = _cluster_boxes(T[idx_thin], bin_m)
     pad = PAD_FRAC * wall_cell
     regions: list[Region] = []
     for g in groups:

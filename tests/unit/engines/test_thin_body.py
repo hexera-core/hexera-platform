@@ -110,3 +110,40 @@ def test_a_size_the_user_typed_wins():
         region_levels: dict = {}
     assert TB.sizes_typed(_Ask())
     assert not TB.sizes_typed(None)
+
+
+def _snappy_case(tmp_path, tris_box, n=10):
+    import pyvista as pv
+
+    from meshpipeline.engines.snappy import snappy_runner as R
+    ws = tmp_path / "case"
+    (ws / "system").mkdir(parents=True)
+    (ws / "constant" / "triSurface").mkdir(parents=True)
+    lo, hi = tris_box
+    pv.Box(bounds=(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]), level=n).triangulate().save(
+        str(ws / "constant" / "triSurface" / "body.stl"))
+    ext = [h - l for l, h in zip(lo, hi, strict=True)]
+    analysis = {"bbox_min": list(lo), "bbox_max": list(hi), "L": max(ext), "extent": ext,
+                "surface_area": 2.0 * (ext[0] * ext[1] + ext[1] * ext[2] + ext[0] * ext[2])}
+    rec = {"base_cell": 0.02, "surface_level": [3, 3], "feature_level": 4, "afford_level": 5,
+           "distance_bands": [(0.04, 3), (0.12, 2)], "resolve_feature_angle": 30.0}
+    summary = R.render_snappy_case(ws, surface_name="body", feature_file="body.eMesh", analysis=analysis,
+                                   recommendation=rec, domain_min=[-1.0, -2.0, -2.0], domain_max=[2.0, 2.0, 2.0],
+                                   strategy={"n_layers": 3})
+    return ws, summary, (ws / "system" / "snappyHexMeshDict").read_text()
+
+
+def test_snappy_refines_an_external_plate_where_it_is_thin(tmp_path):
+    # 2.5 mm wall cells (0.02 / 2^3) on a 3 mm plate: 1.2 across; two levels more give 4.8
+    ws, summary, shm = _snappy_case(tmp_path, ((0.0, -0.3, 0.0), (0.1, 0.3, 0.003)))
+    import json
+    rec = json.loads((ws / TB.FILE).read_text())
+    assert rec["wall_cell_m"] == pytest.approx(0.0025) and rec["levels"] == [2] and rec["kept"] == rec["regions"]
+    assert "thinZone0 { type searchableBox;" in shm and f"levels ((1e15 {rec['wall_level'] + 2}))" in shm
+    assert "about 4.8 cells across the thinnest" in summary["thin_note"]
+
+
+def test_snappy_writes_a_chunky_body_as_before(tmp_path):
+    ws, summary, shm = _snappy_case(tmp_path, ((0.0, -0.3, -0.3), (0.1, 0.3, 0.3)))
+    assert "thinZone" not in shm and "thin_note" not in summary
+    assert not (ws / TB.FILE).exists()
