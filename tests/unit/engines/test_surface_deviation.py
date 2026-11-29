@@ -17,8 +17,9 @@ def test_context_surfaces_the_surface_deviation_number():
         patch_names=["aircraft"], patch_colour_legend="", mesh_units="m", request="r",
         review_brief="b", job_id="j", engine="snappy", purpose="external_cfd")
     assert "mean=0.009" in ctx and "p95=0.035" in ctx
-    assert "AUTHORITATIVE" in ctx
-    assert "render cannot show it" in ctx.lower() or "a render cannot show" in ctx.lower()
+    # VER-21: a measure in the mesh's own cells - snap quality, never the proof that a coarse mesh follows the part
+    assert "SNAP quality in units of the mesh's own cells" in ctx
+    assert "CAD FIDELITY AGAINST THE BODY" in ctx
 
 
 def test_surface_capture_axis_judges_from_the_measured_deviation():
