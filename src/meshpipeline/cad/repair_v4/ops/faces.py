@@ -8,7 +8,7 @@
 
 NO FIDELITY GATE (owner decision 2026-11-24: clean = valid + meshable). The deviation an op causes, the area it moves
 and the span of a filled loop are measured and returned in the record under `"measured"` (with the part's
-`bound_mm` = min(0.1 mm, 0.001 x diagonal) beside them for reference), but no op declines because of them, and
+`bound_mm` = the slip size `limits.coincidence_tolerance` beside them for reference), but no op declines because of them, and
 `tol_mm` is not capped. An op still declines for what makes its OWN result unusable: an invalid result, a loop that
 is not a loop, a fill or fit the kernel could not build. Declining returns `{"declined": reason}` and writes
 nothing.
@@ -39,6 +39,7 @@ import time
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register as register_kernel_fn
+from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
 from meshpipeline.cad.repair_v4.ops import OpDeclined, OpFailed, run_kernel_op, validate_call
 from meshpipeline.cad.repair_v4.types import Site, StableId
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
@@ -62,18 +63,12 @@ def _declines(fn: Any) -> Any:
     return wrapper
 
 
-#: Absolute ceiling of the fidelity bound, mm.
-BOUND_MAX_MM = 0.1
-#: Relative ceiling: the bound is at most this fraction of the part's bounding-box diagonal.
-BOUND_DIAGONAL_RATIO = 0.001
 #: Sampling density of the deviation measurement (UV grid is N x N per face).
 SAMPLES_PER_AXIS = 12
 #: refit_cluster fits a GRID_NODES x GRID_NODES grid of points.
 GRID_NODES = 24
-
-
-def fidelity_bound(diagonal: float) -> float:
-    return min(BOUND_MAX_MM, BOUND_DIAGONAL_RATIO * diagonal)
+# The `bound_mm` these ops report beside what they measured, and the plane-fit tolerance of a fill, is the slip size
+# `limits.coincidence_tolerance` (imported above, never retyped here). It is not a limit (owner, 2026-11-29).
 
 
 # --- kernel side: measuring ---------------------------------------------------------------------
@@ -699,7 +694,7 @@ def _fill_loop(payload: dict) -> dict:
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
     diagonal = ws_kernel.part_diagonal(payload, old)  # lane C13
-    bound = fidelity_bound(diagonal)
+    bound = coincidence_tolerance(diagonal)
     edge_index = ws_kernel._maps(old)["edge"]
     edges = [TopoDS.Edge_s(edge_index.FindKey(i)) for i in payload["edges"]]
 
@@ -780,7 +775,7 @@ def _rebuild_face(payload: dict) -> dict:
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
-    bound = fidelity_bound(ws_kernel.part_diagonal(payload, old))  # lane C13
+    bound = coincidence_tolerance(ws_kernel.part_diagonal(payload, old))  # lane C13
     (face,) = _faces_of(old, payload["faces"])
     was_valid = _is_valid(face)
     from OCP.BRep import BRep_Tool
@@ -875,7 +870,7 @@ def _reapproximate(payload: dict) -> dict:
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
-    bound = fidelity_bound(ws_kernel.part_diagonal(payload, old))  # lane C13
+    bound = coincidence_tolerance(ws_kernel.part_diagonal(payload, old))  # lane C13
     faces = _faces_of(old, payload["faces"])
     surfaces: list[Any] = []
     for face in faces:
@@ -912,7 +907,7 @@ def _to_canonical(payload: dict) -> dict:
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
-    bound = fidelity_bound(ws_kernel.part_diagonal(payload, old))  # lane C13
+    bound = coincidence_tolerance(ws_kernel.part_diagonal(payload, old))  # lane C13
     faces = _faces_of(old, payload["faces"])
     tol = payload["tol_mm"]
     surfaces: list[Any] = []
@@ -1007,7 +1002,7 @@ def _refit_cluster(payload: dict) -> dict:
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
-    bound = fidelity_bound(ws_kernel.part_diagonal(payload, old))  # lane C13
+    bound = coincidence_tolerance(ws_kernel.part_diagonal(payload, old))  # lane C13
     faces = _faces_of(old, payload["faces"])
     if len(faces) < 2:
         return _decline(payload, "not_a_cluster: refit_cluster needs at least two faces")

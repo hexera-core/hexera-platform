@@ -19,7 +19,12 @@ import re
 import time
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
-from meshpipeline.cad.repair_v4.limits import MAX_FILL_SPAN_RATIO, fill_span_allowed
+from meshpipeline.cad.repair_v4.limits import (
+    AUTO_ACCEPT_MM,
+    MAX_FILL_SPAN_RATIO,
+    coincidence_tolerance,
+    fill_span_allowed,
+)
 from meshpipeline.cad.repair_v4.verdict.shape_digest import WorkerMemo, file_digest
 
 #: Every quantity `faithful_check` reports. Layer 3 gates nothing (owner decision 2026-11-24); it MEASURES, and
@@ -27,8 +32,9 @@ from meshpipeline.cad.repair_v4.verdict.shape_digest import WorkerMemo, file_dig
 REPORTED = ("ok", "reasons", "max_dev_mm", "bound_mm", "diag_mm", "diag_after_mm", "bbox_ratio", "fill_span_mm",
             "area_ratio", "volume_ratio", "bodies_before", "bodies_after")
 
-BOUND_ABS_MM = 0.1
-BOUND_DIAG_FRACTION = 0.001
+# NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): no deviation is a reason. `bound_mm` reports the review line
+# (`limits.AUTO_ACCEPT_MM`) for reference; the twin tests and the sampling reach are the slip size
+# (`limits.coincidence_tolerance`), exactly as before, so no measured deviation moved.
 FILL_SPAN_FRACTION = MAX_FILL_SPAN_RATIO  # the op's cap, from limits.py; never a second typed 5%
 RATIO_TOLERANCE = 0.02
 SAMPLES = 600
@@ -382,7 +388,8 @@ def _faithful_check(payload: dict) -> dict:
 
     o_box, r_box = o_facts.get("box", lambda: _box(original)), r_facts.get("box", lambda: _box(repaired))
     diag = _diag(o_box)
-    bound = min(BOUND_ABS_MM, BOUND_DIAG_FRACTION * diag)
+    bound = AUTO_ACCEPT_MM            # reported only: the review line, never a reason (no rigid movement limit)
+    same = coincidence_tolerance(diag)  # twin tests and sampling reach: sameness and precision, unchanged
     reasons: list[str] = []
     if o_box is None or diag <= 0.0:
         raise ValueError("original shape has no extent")
@@ -396,7 +403,7 @@ def _faithful_check(payload: dict) -> dict:
     # the state. Measuring the face instead can hide nothing (it is not exempted); the ids are reported.
     declared_measured: list[str] = []
     if r_box is not None:
-        tol = max(bound, 1e-9)
+        tol = max(same, 1e-9)
         if added_ids:
             _require_genuinely_new(added, added_ids, o_keys_of(), tol, "added")
         if removed_ids:
@@ -411,19 +418,17 @@ def _faithful_check(payload: dict) -> dict:
         # A face with an identical twin on the other side is unchanged (0 mm by construction), so it
         # is not sampled; the search's states differ from the original in a few faces only, and this
         # is what keeps layer 3 affordable. The twin test is far tighter than the bound.
-        twin_tol = max(0.01 * bound, 1e-9)
+        twin_tol = max(0.01 * same, 1e-9)
         o_keys, r_keys = o_keys_of(), r_keys_of()
         r_twin = _twinned(r_keys, o_keys, twin_tol)
         o_twin = _twinned(o_keys, r_keys, twin_tol)
         r_kept = [f for i, f in enumerate(r_faces) if i not in r_twin and not _is_in(f, added)]
         o_kept = [f for i, f in enumerate(o_faces) if i not in o_twin and not _is_in(f, removed)]
-        reach = 2.0 * bound
+        reach = 2.0 * same
         dev_r = _worst(r_kept, o_faces, o_keys, reach, deadline) if r_kept else 0.0
         # original -> repaired: declared removed faces are gone on purpose, so they are exempt.
         dev_o = _worst(o_kept, r_faces, r_keys, reach, deadline) if o_kept else 0.0
         max_dev = max(dev_r, dev_o)
-    if max_dev > bound:
-        reasons.append("deviation_exceeds_bound")
 
     fill_span = max((_diag(_box(_compound(group))) for group in _groups(added)), default=0.0)
     if not fill_span_allowed(fill_span, diag):

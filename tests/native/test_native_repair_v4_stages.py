@@ -309,8 +309,9 @@ def test_declared_removal_reaches_layer_three(pool: WorkerPool, tmp_path: Path,
     undeclared = check_faithful(pool, ws.original, new.brep_path, declared_added=[], declared_removed=[])
     with_it = check_faithful(pool, ws.original, new.brep_path, declared_added=declared.added,
                              declared_removed=declared.removed)
-    assert "deviation_exceeds_bound" in undeclared.reasons  # undeclared, the deletion is a deviation
-    assert "deviation_exceeds_bound" not in with_it.reasons  # declared, it is exempt from it
+    # undeclared, the deletion is measured as a deviation; declared, it is exempt from it (no deviation is a reason
+    # any more - owner 2026-11-29 - so the measurement itself is what is compared)
+    assert undeclared.max_dev_mm > with_it.max_dev_mm
     assert with_it.declared_removed == ["F1"]
 
 

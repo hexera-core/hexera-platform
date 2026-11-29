@@ -13,6 +13,36 @@ import math
 MAX_FILL_SPAN_RATIO = 0.05
 
 
+#: NO RIGID MOVEMENT LIMIT (owner, 2026-11-29: "we might need to readjust a wall by a meter"). There is NO fidelity
+#: bound: no deviation refuses, demotes or fails a repair anywhere - not delivery, not a candidate, not the search.
+#: A state that is valid and meshable may be delivered however far it moved the part; among states at the same verdict
+#: level the one that moved the part LEAST wins (`verdict.assemble.least_change`, used by the search's best-state rule,
+#: v5's fallback choice and v5's tournament rank); a change past the auto-accept threshold below goes to a person's
+#: review. Until this decision min(0.1 mm, 0.001 x diagonal) was "the fidelity bound", typed in nine modules
+#: (body_kernel, ops/faces, ops/edges, ops/shells, faithful_kernel, conformal, crossing, facet_local, the oracle).
+#:
+#: What is left of that number is THE SLIP SIZE below, and it is NOT a limit. It is the size of a modelling slip:
+#: two surfaces closer than it are the same surface written twice (v5's crossing kinds, the duplicate-face merge, a
+#: straight edge lying on a face, layer 3's twin tests), and it is the unit op PARAMETERS are proposed in (the search's
+#: re-approximation / canonical tolerances, v5's conformal tweak and fuzzy steps, facet_local's tolerances and knife
+#: width, the staged healer's sew / sliver ladders, a planar fill's fit). Nothing compares a delivered result against
+#: it, and nothing refuses a clean result for exceeding it. Every one of those callers reads `coincidence_tolerance`;
+#: nothing retypes the numbers.
+COINCIDENCE_ABS_MM = 0.1
+COINCIDENCE_REL = 1e-3
+
+#: THE PRODUCT'S AUTO-ACCEPT THRESHOLD, mm, when a run declares none: a delivered repair that moved the part further
+#: than this waits on the review screen unless the run carries the bypass (a run may declare its own, up to
+#: `pipeline.repair_goal.MAX_AUTO_ACCEPT_MM`). It is a REVIEW line, never a refusal. The v5 result carries the
+#: threshold it used as `allowed_change_mm` ("applied without review up to this; no limit, reviewed above it").
+AUTO_ACCEPT_MM = 0.1
+
+
+def coincidence_tolerance(diagonal_mm: float) -> float:
+    """The slip size for a part of this diagonal (mm): min(0.1 mm, 0.1% of the diagonal). Never a limit."""
+    return min(COINCIDENCE_ABS_MM, COINCIDENCE_REL * diagonal_mm)
+
+
 #: THE CHECKER'S PER-CALL WALL, seconds: the limit on ONE kernel call of the verdict's layer 1 / layer 3
 #: (`check_valid`, `read_step_xcaf`, `valid_extent`, the layer-3 comparison). A call that overruns it kills its
 #: worker and the file becomes `CheckerUnavailable` - EXCLUDED from the counts, never a finding about the CAD.

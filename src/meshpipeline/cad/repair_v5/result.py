@@ -18,6 +18,8 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from meshpipeline.cad.repair_v4.limits import AUTO_ACCEPT_MM
+
 #: the defect class -> (the plain `type` key the contract carries, the words a user reads). Spec table, verbatim.
 PROBLEM_TYPES: dict[str, tuple[str, str]] = {
     "close_faces": ("thin_gap", "thin gap"),
@@ -106,6 +108,10 @@ class RepairResultV5:
     meshers_passing: int | None = None
     meshers_total: int | None = None
     max_change_mm: float | None = None
+    #: NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): nothing caps how far a repair may move the part. This is the
+    #: AUTO-ACCEPT THRESHOLD the run used (mm): a change up to it was applied without review, a change past it needs
+    #: review (or was auto-accepted under the bypass). It is NOT a limit and was never refused. Until 2026-11-29 it
+    #: carried layer 3's fidelity bound min(0.1 mm, 0.001 x diagonal).
     allowed_change_mm: float | None = None
     volume_ratio: float | None = None
     size_ratio: float | None = None
@@ -229,7 +235,7 @@ def problems_from(history: Iterable[dict[str, Any]], *, matches: Iterable[Any] =
 
 
 VOLUME_FLAG = 0.25     # the spec's gaming flags: a volume change over 25% ...
-SHRINK_FLAG = 0.10     # ... or a bounding box that shrank by over 10% are reported (never gating)
+SHRINK_FLAG = 0.10     # ... or a bounding box that shrank by over 10% are REVIEW flags (never a refusal)
 
 
 def flags_of(volume_ratio: float | None, size_ratio: float | None) -> tuple[str, ...]:
@@ -277,13 +283,12 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
     panel = list(getattr(final_verdict, "panel", None) or ())
     faithful = getattr(final_verdict, "faithful", None) if delivered else None
     max_change = _opt(getattr(faithful, "max_dev_mm", None))
-    allowed = _opt(getattr(faithful, "bound_mm", None))
-    if allowed is None:
-        allowed = _opt(getattr(getattr(input_verdict, "faithful", None), "bound_mm", None))
     volume_ratio = _opt(getattr(faithful, "volume_ratio", None))
     size_ratio = _opt(getattr(faithful, "bbox_ratio", None))
     flags = flags_of(volume_ratio, size_ratio)
-    threshold = auto_accept_mm if auto_accept_mm is not None else allowed
+    # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): the only line is the review one - the run's declared threshold, else
+    # the product's default (`limits.AUTO_ACCEPT_MM`). It used to fall back to layer 3's bound.
+    threshold = auto_accept_mm if auto_accept_mm is not None else AUTO_ACCEPT_MM
     needs_review, auto_accepted = review_of(delivered=delivered, max_change_mm=max_change, threshold_mm=threshold,
                                             flags=flags)
     return RepairResultV5(
@@ -293,7 +298,7 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
         problems=problems,
         meshers_passing=sum(1 for m in panel if getattr(m, "status", None) == "pass") if panel else None,
         meshers_total=len(panel) if panel else None,
-        max_change_mm=max_change, allowed_change_mm=allowed, volume_ratio=volume_ratio, size_ratio=size_ratio,
+        max_change_mm=max_change, allowed_change_mm=threshold, volume_ratio=volume_ratio, size_ratio=size_ratio,
         flags=flags, seconds=round(float(seconds), 1), spend_usd=round(float(spend_usd), 4),
         needs_review=needs_review, auto_accepted=auto_accepted)
 

@@ -9,11 +9,11 @@
 crossing, duplicate faces):
 
 - `duplicate_faces`: two faces of the same surface type, the same area (within `DUPLICATE_AREA_REL`) and the same box
-  (within the fidelity bound), touching - one face written twice, usually once per body. Rule: remove_duplicate_faces
+  (within the coincidence tolerance, `tolerance_mm`), touching - one face written twice, usually once per body. Rule: remove_duplicate_faces
   (the pair becomes one shared face).
 - `true_crossing`: the two faces' section runs through the interior of at least one of them (an edge through a face,
   or two faces passing through each other). Rule: imprint_crossing (split both along the intersection curve).
-- `near_coincident`: parallel faces (normal angle <= `PARALLEL_DEG`) within the fidelity bound that are not
+- `near_coincident`: parallel faces (normal angle <= `PARALLEL_DEG`) within the coincidence tolerance that are not
   duplicates (a partial overlap of two coplanar faces). Rule: unify_same_domain on the pair, then a fragment.
 
 A defect whose faces show none of these keeps its class and the class's general row (`surface_crossing`)."""
@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from meshpipeline.cad.repair_v4.limits import COINCIDENCE_ABS_MM, coincidence_tolerance
 from meshpipeline.cad.repair_v4.local_verify import Defect
 
 CLASS = "surface_crossing"
@@ -37,8 +38,8 @@ MAX_CAUSE_PAIRS = 6
 
 
 def tolerance_mm(diag: float | None) -> float:
-    """The fidelity bound (= body_kernel.fidelity_bound): what two faces may differ by and still be one."""
-    return min(0.1, 1e-3 * float(diag)) if diag else 0.1
+    """What two faces may differ by and still be one: the slip size `limits.coincidence_tolerance`."""
+    return coincidence_tolerance(float(diag)) if diag else COINCIDENCE_ABS_MM
 
 
 def crossing_kind(row: dict, tol: float) -> str | None:

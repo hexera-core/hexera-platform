@@ -543,8 +543,11 @@ def _score(judge: Any, verdict: Any) -> tuple | None:
 
 
 def _rank(judge: Any, verdict: Any) -> tuple:
-    s = _score(judge, verdict)
-    return (bool(getattr(verdict, "clean", False)), s is not None, s or ())
+    """Clean first; between two CLEAN states the one that changed the part least (owner, 2026-11-29: no rigid
+    movement limit, prefer the smallest change); otherwise the judge's score (`assemble.delivery_rank`)."""
+    from meshpipeline.cad.repair_v4.verdict.assemble import delivery_rank
+
+    return delivery_rank(verdict, _score(judge, verdict))
 
 
 def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdict: Any, best: Workspace,

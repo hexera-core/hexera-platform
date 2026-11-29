@@ -7,7 +7,7 @@
 """Body-level healing: share faces between touching bodies without changing the body count.
 
 Constraints (Global Constraints of the v4 plan): no `fuse`; `cut_by` only when the overlap is within
-the fidelity bound `min(0.1 mm, 0.001 * diagonal)`, otherwise the call DECLINES (it never clamps).
+the slip size (`limits.coincidence_tolerance`), otherwise the call DECLINES (it never clamps).
 "Within the bound" is read as overlap DEPTH (a length, like the bound; a volume would be
 dimensionally meaningless): HOW FAR THE CUT MOVES THE VICTIM'S SURFACE, measured (`_cut_depth`). A
 second guard stops a thin-but-vast cut passing on depth alone: the removed volume may not exceed
@@ -28,6 +28,7 @@ import time
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
+from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
 from meshpipeline.cad.repair_v4.ws_kernel import (
     _maps,
     diagonal_of,
@@ -40,9 +41,8 @@ from meshpipeline.cad.repair_v4.ws_kernel import (
     write_brep,
 )
 
-#: The fidelity bound min(ABS_BOUND_MM, REL_BOUND x diagonal), REPORTED beside measurements; it refuses nothing (B12).
-ABS_BOUND_MM = 0.1
-REL_BOUND = 0.001
+#: The slip size (`limits.coincidence_tolerance`) is REPORTED beside measured overlaps as `bound_mm`; it refuses nothing
+#: (B12; no rigid movement limit, owner 2026-11-29). Two faces are the same face within it.
 _KINDS = ("face", "edge", "solid")
 #: A volume this small, as a fraction of the part's bounding-box diagonal CUBED, is ZERO to the body ops. Relative, not
 #: absolute: the part's own size decides what is negligible (a 1e-6 mm3 sliver is noise on a 300 mm part and not on a
@@ -57,10 +57,6 @@ UNION_REL_TOL = 1e-6
 
 def zero_volume_mm3(diagonal: float) -> float:
     return ZERO_VOLUME_FRACTION * max(diagonal, 1.0) ** 3
-
-
-def fidelity_bound(diagonal: float) -> float:
-    return min(ABS_BOUND_MM, REL_BOUND * diagonal)
 
 
 def _declined(reason: str, **detail: Any) -> dict:
@@ -538,7 +534,7 @@ def _overlap_depths(payload: dict) -> dict:
             except Exception as exc:  # noqa: BLE001 - one pair that cannot be measured says so; the others stand
                 entry[name] = {"depth_mm": None, "method": f"error: {type(exc).__name__}", "volume_mm3": None}
         pairs.append(entry)
-    return {"diag_mm": diag, "bound_mm": fidelity_bound(diag), "pairs": pairs}
+    return {"diag_mm": diag, "bound_mm": coincidence_tolerance(diag), "pairs": pairs}
 
 
 def _drop_zero_volume(solids: list[Any], eps: float) -> tuple[list[Any], dict]:
@@ -580,7 +576,7 @@ def _conformalise(payload: dict) -> dict:
     fuzzy = float(payload.get("fuzzy_mm", 0.0))
     mode = payload["mode"]
     part = part_diagonal(payload, old)  # lane C13: the part as it arrived, not this shape's pole box
-    bound = fidelity_bound(part)
+    bound = coincidence_tolerance(part)
     # B12: no fuzzy cap. The bound is computed only to be REPORTED beside each measured overlap.
     originals = _targets(old, payload["bodies"])
     cut_by = payload.get("cut_by")
@@ -672,7 +668,7 @@ def _remove_duplicate_faces(payload: dict) -> dict:
 
     start = time.perf_counter()
     old = read_brep(payload["brep_path"])
-    bound = fidelity_bound(part_diagonal(payload, old))  # lane C13
+    bound = coincidence_tolerance(part_diagonal(payload, old))  # lane C13: a test of sameness
     faces = _maps(old)["face"]
     from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
 

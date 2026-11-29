@@ -69,6 +69,8 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collect as _collect  # noqa: E402  (loads run_arm -> evalspec, reprobe, pool)
 
+from meshpipeline.cad.repair_v4.limits import AUTO_ACCEPT_MM  # noqa: E402  (the product's review line)
+
 ev = _collect.evalspec
 rp = _collect.rp
 
@@ -229,6 +231,20 @@ class ArmRow:
         clean output that moved the part is FLAGGED (`gaming_flags`), never demoted."""
         return bool(self.out_valid
                     and self.out_panel_passes is not None and self.out_panel_passes == self.panel_size)
+
+    @property
+    def gaming_flagged(self) -> bool:
+        """The output moved the part past a gaming limit (`gaming_why`: volume or bbox). A REVIEW flag in the product,
+        never a refusal; in the report it keeps a file out of `repaired` and is counted on its own, never hidden."""
+        return bool(gaming_why(self))
+
+    @property
+    def repaired(self) -> bool:
+        """THE HONEST HEADLINE (owner, 2026-11-29, NO RIGID MOVEMENT LIMIT): the input was BROKEN, the output is clean
+        (valid + every panel member) and it is NOT flagged for gaming. No deviation enters it - there is no fidelity
+        bound - so `out_faithful_ok` is not read; how far the repaired files moved is reported beside the count
+        (`repaired.deviation_mm`), with how many of them would wait for review in the product."""
+        return (not self.in_clean) and self.clean and not self.gaming_flagged
 
     @property
     def counts(self) -> bool:
@@ -677,6 +693,8 @@ def _arm_block(arm: str, rows: list[ArmRow], kinds: Mapping[str, str], n_files: 
     refused = [r for r in rows if (r.loss or {}).get("catastrophic")]
     loss_rows = [r for r in rows if r.loss is not None]
     return {
+        # THE HEADLINE (owner, 2026-11-29): repaired X of N broken. Files clean on input are not in it.
+        "repaired": only(repaired_block(conclusive)),
         "files": n_files, "conclusive": len(conclusive), "inconclusive": inc, "inconclusive_rate": inc_rate,
         "measured": measured,
         "catastrophic_loss": {
@@ -765,6 +783,35 @@ def _excluded_block(excluded: Sequence[Mapping[str, Any]], n_files: int,
                            "regression")
     block["fraction_of_split"] = block.pop("fraction_of_pool")
     return block
+
+
+#: The product's auto-accept threshold (mm): a repaired file that moved the part further would wait for review.
+REVIEW_ABOVE_MM = AUTO_ACCEPT_MM
+#: the deviation buckets (mm, upper edges) the repaired files are reported in
+DEVIATION_BUCKETS_MM = (0.01, 0.1, 1.0, 5.0, 10.0, 100.0, 1000.0)
+
+
+def repaired_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
+    """Repaired of broken, over one arm's conclusive rows: the headline count, the clean-but-gaming-flagged files
+    beside it (never hidden), the repaired files' deviation distribution and how many would need review."""
+    broken = [r for r in conclusive if not r.in_clean]
+    rep = [r for r in broken if r.repaired]
+    devs = sorted(float(r.out_max_dev_mm) for r in rep if r.out_max_dev_mm is not None)
+    buckets: dict[str, int] = {}
+    lo = -1.0
+    for hi in DEVIATION_BUCKETS_MM:
+        buckets[f"<= {hi:g}"] = sum(1 for d in devs if lo < d <= hi)
+        lo = hi
+    buckets[f"> {DEVIATION_BUCKETS_MM[-1]:g}"] = sum(1 for d in devs if d > DEVIATION_BUCKETS_MM[-1])
+    return {
+        "headline": f"repaired {len(rep)} of {len(broken)} broken",
+        "repaired": len(rep), "broken": len(broken),
+        "clean_but_gaming_flagged": sum(1 for r in broken if r.clean and r.gaming_flagged),
+        "needs_review": sum(1 for r in rep if r.out_max_dev_mm is None or float(r.out_max_dev_mm) > REVIEW_ABOVE_MM),
+        "review_above_mm": REVIEW_ABOVE_MM,
+        "deviation_mm": {"buckets": buckets, "unmeasured": len(rep) - len(devs),
+                         "median": devs[len(devs) // 2] if devs else None, "max": devs[-1] if devs else None},
+    }
 
 
 #: Owner review thresholds for a CLEAN output that moved the part (owner decision 2026-11-24). They FLAG, they do
@@ -1116,6 +1163,18 @@ def render_text(rep: dict[str, Any]) -> str:
             "| arm | measured | inconclusive (n) | inconclusive rate | PER-ARM clean rate (own files; not for comparison) "
             "| PER-ARM gain | PAIRED clean rate (shared files) | PAIRED gain | regress (c->u / fewer panel) | $ total | wall/file s |",
             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    heads = {a: b.get("repaired") for a, b in rep["arms"].items()}
+    if any(heads.values()):
+        out += ["", "REPAIRED OF BROKEN (the headline, owner 2026-11-29: broken input -> valid + every mesher passes + "
+                    "not flagged for gaming; no deviation limit). Clean-on-input files are not in it."]
+        for a, h in heads.items():
+            if h:
+                dev = h["deviation_mm"]
+                out.append(f"  - {a}: {h['headline']}; clean but gaming-flagged {h['clean_but_gaming_flagged']}; "
+                           f"would need review (> {h['review_above_mm']:g} mm) {h['needs_review']}; deviation "
+                           f"median {dev['median']} max {dev['max']} mm, buckets {dev['buckets']}"
+                           + (f", unmeasured {dev['unmeasured']}" if dev["unmeasured"] else ""))
+        out.append("")
     for a, b in rep["arms"].items():
         gain = "withheld" if b["clean_gain"] is None else f"{b['clean_gain']:+d}"
         pg = "withheld" if b["paired"]["clean_gain"] is None else f"{b['paired']['clean_gain']:+d}"

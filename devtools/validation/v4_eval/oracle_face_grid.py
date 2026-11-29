@@ -34,6 +34,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
+
 #: `search._SPLIT_ANGLES`, mirrored so det's own rungs are not repeated at the kinds det covers
 DET_SPLIT_ANGLES = (90.0, 60.0, 45.0)
 DET_SPLIT_KINDS = ("proximity", "self_overlap", "periodic")
@@ -51,9 +53,6 @@ DET_SLIVER_RATIOS = (1e-4, 1e-3, 1e-2)
 #: past it. 1e-1 of the diagonal is a large removal; the oracle's job is to find out whether it ever pays, and the
 #: verdict refuses anything that loses layer 1 or a panel member.
 EXTRA_SLIVER_RATIOS = (3e-2, 1e-1)
-#: the kernel's fidelity bound, min(0.1 mm, 1e-3 x diagonal) (`ops.faces.fidelity_bound`), for the tolerance shares
-BOUND_MAX_MM = 0.1
-BOUND_DIAGONAL_RATIO = 1e-3
 #: faces aimed at per op per site; the oracle pays a verdict for each, so this is a cost cap, not a judgement
 MAX_AIMED_FACES = 3
 #: `ops.faces._TOL`'s floor: a tolerance under this is not a legal call
@@ -61,7 +60,8 @@ MIN_TOL_MM = 1e-6
 
 
 def _bound(diag_mm: float) -> float:
-    return min(BOUND_MAX_MM, BOUND_DIAGONAL_RATIO * diag_mm)
+    """The search's slip size (`limits.coincidence_tolerance`), for the tolerance shares: never retyped here."""
+    return coincidence_tolerance(diag_mm)
 
 
 def _faces(site: Any) -> list[str]:

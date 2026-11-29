@@ -11,8 +11,9 @@
 
 1. MISALIGNMENT: two bodies whose nearest faces are parallel and a tiny gap apart (measured: `v5_body_gaps`) get the
    smaller body translated onto its partner (`tweak`), when the gap is at most `near_bound` - the fidelity bound
-   min(0.1 mm, 1e-3 x diagonal), the same line that separates a modelling slip from a real clearance. The moved
-   distance is the deviation.
+   = the slip size `limits.coincidence_tolerance`, min(0.1 mm, 1e-3 x diagonal), the same line that separates a
+   modelling slip from a real clearance. It sizes what the pass PROPOSES; it refuses no clean result (no rigid
+   movement limit, owner 2026-11-29). The moved distance is the deviation.
 2. IMPRINT: `conformalise` in FRAGMENT mode (BOPAlgo_Builder, SetFuzzyValue) over the bodies in contact or near
    contact, at a fuzzy value STEPPED up from the measured gaps (1e-7, then each near gap x1.1, smallest first) and
    CAPPED below the smallest real gap (one over the bound): a fuzzy that reached a real gap would close it. The first
@@ -35,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from meshpipeline.cad.repair_v4 import seq as Q
+from meshpipeline.cad.repair_v4.limits import COINCIDENCE_ABS_MM, coincidence_tolerance
 from meshpipeline.cad.repair_v4.local_verify import _forward, _new_diffs
 from meshpipeline.cad.repair_v4.ops import REGISTRY, OpDeclined, validate_call
 from meshpipeline.cad.repair_v4.types import StableId
@@ -44,9 +46,7 @@ from meshpipeline.cad.repair_v5 import tournament as T
 
 TIER = "conformal_pass"
 
-#: = body_kernel.fidelity_bound (not imported: parent modules never import a kernel module)
-NEAR_ABS_MM = 0.1
-NEAR_REL = 1e-3
+# the near bound IS the slip size `limits.coincidence_tolerance` (stdlib-only, so a parent may import it)
 #: gaps are measured out to this many near bounds: a gap past the bound and inside the reach is a REAL gap (it caps
 #: the fuzzy); none measured there -> the reach itself is the cap
 REACH_BOUNDS = 10.0
@@ -68,7 +68,7 @@ CROSSING_KINDS = frozenset({"edge_through_face", "overlapping_facets"})
 
 
 def near_bound(diagonal_mm: float | None) -> float:
-    return min(NEAR_ABS_MM, NEAR_REL * float(diagonal_mm)) if diagonal_mm else NEAR_ABS_MM
+    return coincidence_tolerance(float(diagonal_mm)) if diagonal_mm else COINCIDENCE_ABS_MM
 
 
 def fuzzy_schedule(near_gaps: Sequence[float], cap_mm: float) -> list[float]:

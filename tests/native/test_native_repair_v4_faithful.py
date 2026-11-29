@@ -150,7 +150,8 @@ def _check(pool: WorkerPool, original, repaired, tmp_path: Path, added=(), remov
     return check_faithful(pool, o, r, declared_added=added_ids, declared_removed=removed_ids)
 
 
-def test_a_box_translated_0_2_mm_on_a_100_mm_part_is_not_faithful(pool, tmp_path) -> None:
+def test_a_box_translated_0_2_mm_is_measured_and_not_refused(pool, tmp_path) -> None:
+    """NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): a deviation is measured and reported, never a reason."""
     box = _box()
     report = check_faithful(
         pool,
@@ -159,10 +160,10 @@ def test_a_box_translated_0_2_mm_on_a_100_mm_part_is_not_faithful(pool, tmp_path
         declared_added=[],
         declared_removed=[],
     )
-    assert report.ok is False
+    assert report.ok is True, report.reasons
     assert report.max_dev_mm == pytest.approx(0.2, abs=0.01)
-    assert report.bound_mm == pytest.approx(0.1)
-    assert report.reason == "deviation_exceeds_bound"
+    assert report.bound_mm == pytest.approx(0.1)  # the review line (limits.AUTO_ACCEPT_MM), reported only
+    assert "deviation_exceeds_bound" not in report.reasons
 
 
 def test_a_box_translated_0_05_mm_is_faithful(pool, tmp_path) -> None:
@@ -178,8 +179,8 @@ def test_a_box_translated_0_05_mm_is_faithful(pool, tmp_path) -> None:
     assert report.max_dev_mm == pytest.approx(0.05, abs=0.01)
 
 
-def test_the_bound_shrinks_with_the_diagonal_on_a_small_part(pool, tmp_path) -> None:
-    small = _box(10.0)  # diagonal 17.3 mm -> bound 0.0173 mm, not 0.1
+def test_a_small_part_is_measured_the_same_way_with_no_size_scaled_bound(pool, tmp_path) -> None:
+    small = _box(10.0)  # diagonal 17.3 mm: it used to get a 0.0173 mm bound and fail on this move
     report = check_faithful(
         pool,
         _write_brep(small, tmp_path / "o.brep"),
@@ -187,8 +188,8 @@ def test_the_bound_shrinks_with_the_diagonal_on_a_small_part(pool, tmp_path) -> 
         declared_added=[],
         declared_removed=[],
     )
-    assert report.bound_mm == pytest.approx(0.001 * 17.3205, rel=1e-3)
-    assert report.ok is False
+    assert report.max_dev_mm == pytest.approx(0.05, abs=0.01)
+    assert report.ok is True, report.reasons
 
 
 def test_inch_part_deviation_is_measured_in_millimetres(pool, tmp_path) -> None:
@@ -203,8 +204,7 @@ def test_inch_part_deviation_is_measured_in_millimetres(pool, tmp_path) -> None:
     assert ok.ok is True, ok.reasons
 
     bad = check_faithful_steps(pool, original, outside, declared_added=[], declared_removed=[])
-    assert bad.max_dev_mm == pytest.approx(0.127, abs=0.005)  # 0.005 in = 0.127 mm: over a 0.1 mm bound
-    assert bad.ok is False  # a reader taking the number as inches would call 0.005 fine
+    assert bad.max_dev_mm == pytest.approx(0.127, abs=0.005)  # 0.005 in = 0.127 mm: past the 0.1 mm review line
 
 
 def test_a_planar_fill_of_a_2_mm_hole_declared_added_is_one_sided_and_ok(pool, tmp_path) -> None:
@@ -215,9 +215,9 @@ def test_a_planar_fill_of_a_2_mm_hole_declared_added_is_one_sided_and_ok(pool, t
     assert declared.max_dev_mm <= 0.01
 
     undeclared = _check(pool, original, repaired, tmp_path)
-    assert undeclared.ok is False  # the patch is 1 mm from anything the original has
+    # the patch is 1 mm from anything the original has: measured, reported, never a reason (no rigid movement limit)
     assert undeclared.max_dev_mm == pytest.approx(1.0, abs=0.05)
-    assert undeclared.reason == "deviation_exceeds_bound"
+    assert "deviation_exceeds_bound" not in undeclared.reasons
 
 
 def test_a_fill_spanning_more_than_5_percent_of_the_diagonal_is_too_large(pool, tmp_path) -> None:
@@ -249,14 +249,15 @@ def test_a_declared_removal_is_exempt_only_original_to_repaired(pool, tmp_path) 
 
     # The repair REMOVED the stray face: sampled original -> repaired it is 3 mm from anything.
     undeclared = _check(pool, with_stray, clean, tmp_path)
-    assert undeclared.ok is False and undeclared.reason == "deviation_exceeds_bound"
+    assert undeclared.max_dev_mm > 1.0
     declared = _check(pool, with_stray, clean, tmp_path, removed=True)
     assert declared.ok is True, (declared.reasons, declared.max_dev_mm)
+    assert declared.max_dev_mm < 0.1
 
     # The repair dropped stray A (declared) but ADDED stray B elsewhere (undeclared): the removal
     # declaration is exempt original -> repaired only, so B is still measured repaired -> original.
     swapped = _check(pool, with_stray, _with_stray_face(clean, 60.0), tmp_path, removed=True)
-    assert swapped.ok is False and swapped.reason == "deviation_exceeds_bound"
+    assert swapped.max_dev_mm > 1.0
     # Declaring B ADDED exempts it in that direction (and A removed in the other).
     o = _write_brep(with_stray, tmp_path / "o2.brep")
     r = _write_brep(_with_stray_face(clean, 60.0), tmp_path / "r2.brep")
@@ -457,7 +458,7 @@ def test_a_correct_heal_of_a_solidless_input_reads_clean_and_a_damaging_one_does
 
     shifted = verdict(pool, moved, original, members=[_Member()], run_panel=_run_panel)
     assert shifted.valid.ok and shifted.faithful is not None
-    assert shifted.faithful.reason == "deviation_exceeds_bound" and shifted.clean is True  # reported, not gating
+    assert shifted.faithful.max_dev_mm > 0.1 and shifted.clean is True  # measured and reported, never gating
 
     broken = verdict(pool, open_shell, original, members=[_Member()], run_panel=_run_panel)
     assert broken.valid.ok is False and broken.clean is False  # a dropped face: layer 1 says invalid
