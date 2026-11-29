@@ -11,6 +11,7 @@ command 1,500 s; then VMTK 3,000 s, multi-region snappy 3,000 s, gmsh CFD 1,500 
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
 
 #: The quiet after which a native mesher is stopped as stuck: no new output, no new stage. The
 #: same window as the FEA mesher's (engines/gmsh/gmsh_runner.FEA_STALL_WINDOW_S).
@@ -71,6 +72,39 @@ def handback_cap(workspace, *, now: float | None = None) -> int | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return max(HANDBACK_MIN_S, int(by - (time.time() if now is None else now)))
+
+
+#: TIME-27: set while a builder attempt that holds a kept mesh runs (agents/builder/agent). A context variable, so the
+#: worker threads the attempt starts carry it and the executor's own runs after the attempt do not.
+IN_HELD_ATTEMPT: ContextVar[bool] = ContextVar("in_held_attempt", default=False)
+
+
+def handback_passed(workspace, *, now: float | None = None) -> bool:
+    """TIME-27: whether this is a builder attempt holding a kept mesh (IN_HELD_ATTEMPT, CFDREQ-28's hold beside the
+    case) whose hand-back time has come: no native run of it starts any more - a thread of a stopped attempt that is
+    still working must not start one (contracts/mesh_execution.run_mesh). False when there is no hold, and outside
+    the attempt. Never raises."""
+    import json
+    import time
+    from pathlib import Path
+    if not IN_HELD_ATTEMPT.get():
+        return False
+    try:
+        by = float(json.loads((Path(workspace) / HANDBACK_FILE).read_text(encoding="utf-8"))["by_epoch"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return by <= (time.time() if now is None else now)
+
+
+def within_handback(workspace, seconds: int) -> int:
+    """TIME-27: `seconds`, no later than the kept mesh's hand-back time when the run holds one (CFDREQ-28) - the guard
+    of a whole attempt, not only of its native runs, so work outside a mesher (staging, a check, a step in this
+    process) cannot carry the run past the time the kept mesh must be handed back by. Never raises."""
+    try:
+        held = handback_cap(workspace)
+    except Exception:  # noqa: BLE001 - a question about the hold never stops an attempt
+        return int(seconds)
+    return int(seconds) if held is None else min(int(seconds), int(held))
 
 
 def wall_for(workspace) -> int:
@@ -140,5 +174,6 @@ def run_off_the_wall(workspace, run_once: Callable[[int], dict], *, engine: str,
 
 __all__ = ["CLOUD_RUN_MARGIN_S", "CLOUD_RUN_TASK_TIMEOUT_S", "CLOUD_RUN_WALL_S", "HANDBACK_FILE", "HANDBACK_MIN_S",
            "HANDBACK_RESERVE_S", "HANDBACK_RULE", "STALL_WINDOW_S", "VM_WALL_S", "handback_cap",
-           "held_short_of_the_wall", "hold_for_handback", "run_off_the_wall", "stopped_at_the_wall", "wall_for",
+           "IN_HELD_ATTEMPT", "handback_passed", "held_short_of_the_wall", "hold_for_handback", "run_off_the_wall", "stopped_at_the_wall", "wall_for",
+           "within_handback",
            "wall_s"]

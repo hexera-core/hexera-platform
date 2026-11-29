@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,6 +36,35 @@ SIDE_EFFECTING_TOOLS = frozenset({
 _OFFLOADED_TOOLS = frozenset({
     "web_search", "geometry_report", "configure_mesh", "run_mesh", "run_python",
 })
+
+
+#: TIME-26: the workspaces whose offloaded tool work (staging, a mesh run) is still running in a worker thread.
+#: A thread cannot be stopped: when the loop's guard runs out, the work it was doing goes on, and this says so.
+_WORKING: dict[str, int] = {}
+_WORKING_LOCK = threading.Lock()
+
+
+def _working(workspace: Any, fn: Any, *args: Any) -> Any:
+    """Run `fn(*args)` (in the worker thread) with the workspace counted as working until it really ends."""
+    key = str(workspace)
+    with _WORKING_LOCK:
+        _WORKING[key] = _WORKING.get(key, 0) + 1
+    try:
+        return fn(*args)
+    finally:
+        with _WORKING_LOCK:
+            left = _WORKING.get(key, 1) - 1
+            if left > 0:
+                _WORKING[key] = left
+            else:
+                _WORKING.pop(key, None)
+
+
+def tool_work_running(workspace: Any) -> bool:
+    """TIME-26: whether a tool call of this workspace's attempt is still working in its thread (a guard that ran
+    out does not stop a thread)."""
+    with _WORKING_LOCK:
+        return _WORKING.get(str(workspace), 0) > 0
 
 
 def _run_mesh_failure_words(parsed: dict) -> str:
@@ -132,7 +162,7 @@ class BuilderToolExecutor:
             # on this thread, where the ownership check can be awaited.
             raw = await self._run_announced_mesh()
         elif tool in _OFFLOADED_TOOLS:
-            raw = await asyncio.to_thread(_dispatch_tool, self._context, tool, args)
+            raw = await asyncio.to_thread(_working, self._workspace, _dispatch_tool, self._context, tool, args)
         else:
             raw = _dispatch_tool(self._context, tool, args)
 
@@ -172,7 +202,7 @@ class BuilderToolExecutor:
 
     async def _run_announced_mesh(self) -> str:
         self._mesh_announced = False
-        prepared = await asyncio.to_thread(prepare_mesh_run, self._context)
+        prepared = await asyncio.to_thread(_working, self._workspace, prepare_mesh_run, self._context)
         if prepared.refusal is not None:
             # Declined before the announcement boundary, exactly as before: the model is told
             # why, nothing is published and the mesher is never submitted.
@@ -206,7 +236,8 @@ class BuilderToolExecutor:
             op_prefix=mesh_progress.stage_op_prefix(self._context.workspace, self._mesh_seq),
             of=prepared.planned, unit=prepared.unit)
         with mesh_progress.relaying(sink):
-            return await asyncio.to_thread(dispatch_prepared_mesh, self._context, prepared)
+            return await asyncio.to_thread(_working, self._workspace, dispatch_prepared_mesh, self._context,
+                                           prepared)
 
     # The typed publisher this executor was given. A collaborator that needs to publish
     # asks for it here rather than reaching for a private attribute: `getattr` returns

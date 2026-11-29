@@ -820,6 +820,13 @@ SIZE_AGREES_LO, SIZE_AGREES_HI = 0.75, 1.25
 #: INS-25: a located port whose nearest staged flat-face opening lies more than this many of the port's own widths
 #: away, and is not decisively nearer than the next, has no flat face of its own (several ports through one face).
 NO_FACE_NEAR_WIDTHS = 2.0
+DECLARED_MOUTHS_RULE = "INS-42"       # declared ports that are the map's mouths are staged the surface way
+OFF_PLANE_RULE = "INS-43"             # a port off the plane of every flat face near it is staged the surface way
+#: INS-43: a located port lies on a flat face's opening only within this share of its own width of that face's plane
+OFF_PLANE_WIDTHS = 0.15
+#: INS-42: a declared port is one of the map's mouths when its location lies within this share of the wider of the
+#: two (the mouth's width, the port's) from the mouth's centre - the stage put the sticker on that centre
+MOUTH_REACH = 0.5
 
 
 class FlatFacesMissPort(RuntimeError):
@@ -827,7 +834,8 @@ class FlatFacesMissPort(RuntimeError):
     not the user's to settle - the drivers stage the part's surface instead, which reads every loop."""
 
 
-def held_to_declaration(openings: dict, declared: list | None, bbox_min, bbox_max) -> None:
+def held_to_declaration(openings: dict, declared: list | None, bbox_min, bbox_max,
+                        planes: dict | None = None) -> None:
     """INS-19: THE FLAT FACES HELD TO THE DECLARATION BEFORE ANY BINDING. B-rep staging takes only flat faces as
     ports, so a port whose mouth is not on one (a nozzle's rounded lip, a tube's dome) was staged as some other
     flat face, and the binding then refused the user's declaration after the staging: "the nearest detected
@@ -837,8 +845,10 @@ def held_to_declaration(openings: dict, declared: list | None, bbox_min, bbox_ma
     within HINT_MAX_BBOX_FRACTION of the part's diagonal and, when the port has a size, measure within
     LOCATED_RATIO of it by one of its measures. A port that fails either raises FlatFacesMissPort - a staging
     fault, not a declaration one - so the driver stages the surface instead. A port the binder would refuse for
-    another reason (two openings equally near) ends the check: the binder says it, unchanged. So no staging the
-    binder would bind is ever refused here."""
+    another reason (two openings equally near) ends the check: the binder says it, unchanged - unless the nearest
+    of them is not in the port's plane (INS-43; `planes`: each staged opening's mouth centre and its face's normal,
+    by key), when the port's mouth is on no flat face and the surface is staged instead. So no staging the binder
+    would bind is ever refused here."""
     from meshpipeline.engines.port_binding import HINT_MARGIN, HINT_MAX_BBOX_FRACTION, _located_size_agrees
 
     diag = math.dist(tuple(bbox_min), tuple(bbox_max))
@@ -874,6 +884,20 @@ def held_to_declaration(openings: dict, declared: list | None, bbox_min, bbox_ma
                     f"{NO_FACE_NEAR_RULE}: declared port {p.get('name')!r} lies {d1 * 1000.0:.1f} mm from the nearest "
                     f"flat-face opening the B-rep staging found ({key}), {d1 / width:.1f} of its widths, and as far "
                     "from others: it has no flat face of its own, so the part's surface is staged instead")
+            # INS-43: NOT DECISIVE, AND NOT EVEN IN ITS PLANE. A short ring's mouth on no flat face (a threaded end)
+            # took the flat face of a step 10 mm down the bore, as near the port as the other end's face, and the
+            # binder refused "state a location nearer" a location the stage itself had put on the measured mouth
+            # (abc 140630). A port that far off the nearest face's plane is not that face's opening: the part's
+            # surface is staged instead, which binds each opening by the loop it is.
+            plane = (planes or {}).get(key)
+            if plane is not None and width > 0.0:
+                pc, pn = plane
+                off = abs(sum((near[k] - pc[k]) * pn[k] for k in range(3)))
+                if off > OFF_PLANE_WIDTHS * width:
+                    raise FlatFacesMissPort(
+                        f"{OFF_PLANE_RULE}: declared port {p.get('name')!r} lies {off * 1000.0:.1f} mm off the plane "
+                        f"of the nearest flat-face opening the B-rep staging found ({key}), and no nearer it than "
+                        "another: its mouth is on no flat face, so the part's surface is staged instead")
             return                                # not decisive: the binder's to say
         want = p.get("area_m2")
         if want and not _located_size_agrees(area, opening, float(want)):
@@ -968,6 +992,30 @@ def mouths_the_ports_miss(tris, ports: list) -> list[dict] | None:
     return [{"centroid_mm": [round(float(v) * 1000.0, 1) + 0.0 for v in m.centroid],     # never a "-0"
              "normal": [round(float(v), 3) for v in m.normal],
              "diameter_mm": round(m.diameter * 1000.0, 1)} for m in mouths]
+
+
+def declared_are_mouths(declared: list | None, mouths: list[dict]) -> bool:
+    """INS-42: whether every declared port is one of the inside map's mouths (`mouths`, as mouths_the_ports_miss
+    returns them): each port located, its location within MOUTH_REACH of the wider of the two widths from a mouth's
+    centre, no mouth taken twice. The stage proposes a part's map mouths as its openings and puts each sticker on
+    the mouth's centre, so such ports ARE the space's mouths - when the flat faces the B-rep staging picked for them
+    are not, it is the flat faces that missed them, never the user."""
+    ports = [p for p in declared or [] if isinstance(p, dict)]
+    if len(ports) < 2 or any(not p.get("near_m") for p in ports):
+        return False
+    left = list(mouths)
+    for p in sorted(ports, key=lambda q: str(q.get("name"))):
+        near = [float(v) * 1000.0 for v in p["near_m"]]
+        want = p.get("area_m2")
+        width = 2000.0 * math.sqrt(float(want) / math.pi) if want else 1000.0 * float(p.get("d_m") or 0.0)
+        if p.get("wh_m"):
+            width = max(width, 1000.0 * max(float(v) for v in p["wh_m"]))
+        hit = next((m for m in left if math.dist(near, m["centroid_mm"])
+                    <= MOUTH_REACH * max(width, float(m["diameter_mm"]))), None)
+        if hit is None:
+            return False
+        left.remove(hit)
+    return True
 
 
 def ports_miss_the_inside(names: list[str], mouths: list[dict]) -> str:
@@ -1995,11 +2043,21 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
             area, c = _face_props(faces[pi])
             frames.append((c, _out_normal(faces[pi]), _m.sqrt(max(area, 0.0) / _m.pi)))
         missed = mouths_the_ports_miss(_check_skin(geom_path, prepared), frames)
+        if missed and declared_are_mouths(declared_ports, missed):
+            # INS-42: THE DECLARED PORTS ARE THE MOUTHS; THE FLAT FACES PICKED FOR THEM ARE NOT. A Y-duct's three
+            # mouths (a rectangular bore, two slanted slots) lie on no flat face, so the nearest flat faces of about
+            # their size were picked - ends of metal - and the user was told their own openings were "flat ends of
+            # solid material" (abc 120485). The part's surface is staged instead, which binds each mouth itself.
+            raise FlatFacesMissPort(
+                f"{DECLARED_MOUTHS_RULE}: the declared ports are the inside map's mouths, but the flat faces nearest "
+                "them are not: the mouths are on no flat face, so the part's surface is staged instead")
         if missed:
             from meshpipeline.engines.port_binding import BindError
             logger.info("tessellate_internal (%s): no declared disc port is a mouth of the inside map",
                         PORTS_MISS_INSIDE_RULE)
-            raise BindError(ports_miss_the_inside(["inlet", *outlet_names], missed))
+            # the user's own names for the openings, when they declared them
+            names = [str(p.get("name")) for p in declared_ports or [] if isinstance(p, dict) and p.get("name")]
+            raise BindError(ports_miss_the_inside(names or ["inlet", *outlet_names], missed))
     if not hollow_wall and interior is None:
         # Candidates, cheapest-first: each solid's volume centroid, then each port centroid nudged
         # inward along its (oriented) normal.
@@ -2118,7 +2176,8 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
                 f"{BORE_MOUTH_RULE}: declared port {p.get('name')!r} lies {along * 1000.0:.1f} mm beyond the nearest "
                 "staged port's cap along its bore: the cap is behind the mouth and the mouth is on no flat face, so "
                 "the part's surface is staged instead")
-    held_to_declaration(staged_openings, declared_ports, (x0, y0, z0), (x1, y1, z1))
+    held_to_declaration(staged_openings, declared_ports, (x0, y0, z0), (x1, y1, z1),
+                        planes={nm: (fr[0], fr[1]) for nm, fr in zip(["inlet", *outlet_names], mouth_frames)})
     return {
         "stls": {k: str(v) for k, v in stls.items()},
         "interior_point": [round(v, 6) for v in interior],

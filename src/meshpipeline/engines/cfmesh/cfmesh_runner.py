@@ -22,8 +22,12 @@ from meshpipeline.cad.cad_tessellate import (
 # record tessellate_internal returns.
 from meshpipeline.cad.internal_surface import (  # noqa: F401
     InternalSurfaceError,
+    record_staging_stop,
     stage_internal_surface,
 )
+
+#: INS-44: how a port-binding refusal opens in the run's closing message
+_NOT_MATCHED = "your openings could not be matched to the ones measured on the part: "
 from meshpipeline.cad.stl_io import (  # noqa: F401
     _box_triangles,
     _write_solid,
@@ -1639,9 +1643,13 @@ def _passage_sizing(t: dict, srcs: dict, wall_key: str, declaration: list):
         if hw and p.get("name"):
             name = str(p["name"])
             widths[name] = min(float(widths.get(name) or float("inf")), 2.0 * hw)
-    chosen = choose_passage_radius(chord, port_radius_stats(t.get("openings"), widths),
-                                   fluid_boundary=bool(t.get("wall_bounds_fluid")))
+    _ports = port_radius_stats(t.get("openings"), widths)
+    chosen = choose_passage_radius(chord, _ports, fluid_boundary=bool(t.get("wall_bounds_fluid")))
     if not chosen or not str(chosen.get("source", "")).startswith("chord") or raw is None:
+        logger.info("cfMesh passage: sized from the ports, not the staged wall's reading (read p05 %s m, "
+                    "median %s m; ports %s-%s m, p05 %s m; fluid boundary %s)", chord.get("p05"),
+                    chord.get("median"), _ports.get("min"), _ports.get("max"), _ports.get("p05"),
+                    bool(t.get("wall_bounds_fluid")))
         return chosen, None
     field = staged_passage_field(t, srcs, wall_key, declaration, field=raw)
     chosen = {**field_radius_stats(*field), "source": chosen["source"]}
@@ -1764,11 +1772,13 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
         else:
             t = _surface_way()
     except InternalSurfaceError as exc:
+        record_staging_stop(ws, "cfMesh", str(exc))          # INS-44: the closing message says it
         return {"success": False,
                 "error": f"The fluid could not be closed off from this surface: {exc}",
                 "next": "Relay this to the user verbatim - the openings on the picture need "
                         "changing, which only they can do. Do NOT retry with a different strategy."}
     except BindError as exc:
+        record_staging_stop(ws, "cfMesh", _NOT_MATCHED + str(exc))
         return {"success": False,
                 "error": f"Your declared ports could not be matched to the openings measured "
                          f"on the geometry. {exc}",
@@ -1792,6 +1802,7 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
     except BindError as exc:
         # a refusal, not a failure: the declaration and the measured geometry disagree, and
         # only the user can settle it
+        record_staging_stop(ws, "cfMesh", _NOT_MATCHED + str(exc))
         return {"success": False,
                 "error": f"Your declared ports could not be matched to the openings measured "
                          f"on the geometry. {exc}",

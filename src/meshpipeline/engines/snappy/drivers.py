@@ -476,6 +476,67 @@ def _ask_strategy(ask, strategy: dict, budget: int) -> dict:
     return out
 
 
+#: CFDREQ-38: the openings stay open before the wall-function first layer gets room (docs/RULES.md)
+OPENINGS_KEEP_RULE = "CFDREQ-38"
+#: CFDREQ-38: every opening a pass of THIS attempt sealed, kept for the attempt's later passes even after a pass opened it
+#: again (`.sealed_ports.json` is cleared by the first pass with every port open). Not carried to the next attempt
+#: (agents/builder/attempt's carry list), so it never reaches another attempt or engine.
+SEALED_EVER_FILE = ".sealed_ever.json"
+
+
+def _sealed_or_missed(workspace: Path) -> set[str]:
+    """The openings an earlier pass or attempt of this run came back with no faces on (castellation sealed them, or
+    the manifest / port-area gate named them): `.sealed_ports.json` and the gate facts carried beside the case."""
+    import json as _json
+    out: set[str] = set()
+    for name in (".sealed_ports.json", SEALED_EVER_FILE):
+        try:
+            out |= {str(x) for x in _json.loads((Path(workspace) / name).read_text())}
+        except Exception:  # noqa: BLE001 - absent on a clean first pass
+            pass
+    try:
+        from meshpipeline.engines.gate_facts import missed_ports
+        out |= set(missed_ports(workspace))
+    except Exception:  # noqa: BLE001 - an unreadable record names nothing
+        pass
+    return out
+
+
+def _note_sealed_ever(workspace: Path, sealed) -> None:
+    """Add `sealed` to the attempt's SEALED_EVER_FILE (CFDREQ-38). Never raises."""
+    import json as _json
+    path = Path(workspace) / SEALED_EVER_FILE
+    try:
+        before = set(_json.loads(path.read_text()))
+    except Exception:  # noqa: BLE001 - absent until the attempt first seals one
+        before = set()
+    try:
+        path.write_text(_json.dumps(sorted(before | {str(x) for x in sealed})))
+    except OSError:
+        logger.debug("CFDREQ-38: the sealed-openings record was not written", exc_info=True)
+
+
+def openings_keep_cells(workspace: Path, *, planned: int, coarser: int, passage_read: bool,
+                        bore_D: float) -> tuple[int, str]:
+    """CFDREQ-38, THE OPENINGS STAY OPEN FIRST: CFDREQ-18 lowers an internal flow's cells across the bore (`planned`
+    -> `coarser`) so a wall-function first layer fits under the wall cells, trusting the gap plan to keep the narrow
+    passages fine. It may do so only while that holds: with no reading of the passage the gap plan refines
+    (`passage_read` False: the staged passage field unread, or not vouched for by the ports), or once an opening of
+    this run came back with no faces, the plan's own cells across stand. Returns (cells across, the plain words, ''
+    when nothing was held back)."""
+    if int(coarser) >= int(planned):
+        return int(coarser), ""
+    sealed = _sealed_or_missed(workspace)
+    if passage_read and not sealed:
+        return int(coarser), ""
+    why = (f"{', '.join(sorted(sealed))} came out closed when the cells were coarser" if sealed else
+           "the passage behind the openings could not be measured for local refinement")
+    wall = float(bore_D) / int(planned) if planned else 0.0
+    return int(planned), (f"the wall cells stay at {wall * 1000:.2g} mm ({int(planned)} across the bore, not "
+                          f"{int(coarser)}) so every opening stays open - {why} - so the wall-function first layer "
+                          "may not fit under them")
+
+
 @_guarded(lambda ask, **k: (k["cells_across"], k["surface_level"], k["feature_level"]))
 def _ask_internal_sizes(ask, *, bore_D: float, cells_across: int, surface_level: int,
                         feature_level: int) -> tuple[int, int, int]:
@@ -1888,6 +1949,7 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
         point_areas,
         port_radius_stats,
         staged_passage_field,
+        typical_passage_vouched,
         vouched_by_ports,
     )
     raw = staged_passage_field(t, srcs, wall_key, intake_patches, corrected=False)
@@ -1897,11 +1959,16 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
                               _port_hydraulic_diameters(srcs, wall_key, intake_patches))
     # every port's size vouches (#156); a fluid domain's whole wall may read down to
     # FLUID_BOUNDARY_LOW of the smallest port (#166)
-    if ports and not vouched_by_ports(
-            field_radius_stats(*raw), ports,
-            low=FLUID_BOUNDARY_LOW if t.get("wall_bounds_fluid") else 0.3):
+    _chord = field_radius_stats(*raw)
+    _low = FLUID_BOUNDARY_LOW if t.get("wall_bounds_fluid") else 0.3
+    # CFDREQ-39: a hollow part's reading is also vouched for by its typical passage (its narrow spots are the gap
+    # plan's to refine, not a reason to refuse the whole reading)
+    if ports and not vouched_by_ports(_chord, ports, low=_low) and (
+            t.get("wall_bounds_fluid") or not typical_passage_vouched(_chord, ports)):
         logger.info("narrow passages: the staged wall's reading is not the passage the ports "
-                    "describe - no local refinement")
+                    "describe - no local refinement (read p05 %s m, median %s m; ports %s-%s m; band %.2f-1.5; "
+                    "fluid boundary %s)", _chord.get("p05"), _chord.get("median"), ports.get("min"),
+                    ports.get("max"), _low, bool(t.get("wall_bounds_fluid")))
         return None
     pts, faces, r = staged_passage_field(t, srcs, wall_key, intake_patches, field=raw)
     # the faces travel too: a narrow spot's own wall is what its refinement is measured from
@@ -2489,6 +2556,10 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
         await publish.aerror(f"Your declared ports could not be matched to the openings "
                       f"measured on the geometry. {exc}",
                 op_id="internal:port-binding-refused")
+        # INS-44: the closing message says it too, not only this line
+        from meshpipeline.cad.internal_surface import record_staging_stop
+        record_staging_stop(workspace, "snappyHexMesh", f"your openings could not be matched to the ones "
+                                                        f"measured on the part: {exc}")
         return False
     except Exception as exc:  # noqa: BLE001
         logger.exception("internal build: tessellation/prep failed - job_id=%s", job_id)
@@ -2499,6 +2570,10 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                              "The fluid volume could not be separated from the solid - the "
                              "geometry has no clean inlet/outlet openings to close off",
                 op_id="internal:volume-unseparable")
+        if isinstance(exc, InternalSurfaceError):
+            # INS-44: the closing message says what the staging stopped on
+            from meshpipeline.cad.internal_surface import record_staging_stop
+            record_staging_stop(workspace, "snappyHexMesh", str(exc))
         return False
 
     # bore diameter from the inlet port area - the resolution yardstick (D_h), no per-part
@@ -2680,7 +2755,17 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                 feature_level=feature_level)
             # CFDREQ-18: in wall-function mode the wall cell is chosen with the first layer the y+ gives
             from meshpipeline.engines import cfd_requirements as _CRb
+            _planned_across = int(cells_across)
             cells_across = _CRb.wall_function_bore_cells(_ask, bore_D=float(bore_D), cells_across=cells_across)
+            # CFDREQ-38: never coarser than keeps every opening open - with no passage reading for the gap plan, or
+            # once an opening came back closed, the plan's own cells across stand (abc 00136432: 24 -> 13 across
+            # sealed both ports at castellation on every pass)
+            cells_across, _kept = openings_keep_cells(workspace, planned=_planned_across, coarser=cells_across,
+                                                      passage_read=_passage_field is not None,
+                                                      bore_D=float(bore_D))
+            if _kept:
+                _ask.wall_level_note = _kept
+                logger.info("internal pass %d: %s (%s) - job_id=%s", attempt, _kept, OPENINGS_KEEP_RULE, job_id)
             # NOTE-13: the controls the user's words set (cells across the bore, the wall's level) - one loop
             _knobs = _ask.controls({"internal": True, "cells_across": cells_across, "surface_level": surface_level,
                                     "feature_level": feature_level})
@@ -2927,6 +3012,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                         _prev_sealed = set()
                     (workspace / ".sealed_ports.json").write_text(
                         _json.dumps(sorted(_prev_sealed | set(_sealed_now))))
+                    _note_sealed_ever(workspace, _sealed_now)
                     _dias = ", ".join(
                         f"{p} (Ø{_port_sizes.get(p, 0.0) * 1000:.1f} mm)"
                         for p in _sealed_now)

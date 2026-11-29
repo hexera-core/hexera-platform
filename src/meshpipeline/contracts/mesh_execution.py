@@ -403,6 +403,15 @@ def run_mesh(workspace: Any, *, engine: str, timeout: int) -> dict:
         raise MeshExecutionError(
             "no MeshExecutor configured - the runtime composition root must call "
             "set_mesh_executor() before meshing")
+    from meshpipeline.contracts.native_time import handback_passed
+    if handback_passed(workspace):
+        # TIME-27: the kept mesh's hand-back time has come - no native run of this attempt starts any more (a thread
+        # of a stopped attempt that is still staging or measuring would otherwise start one)
+        held_stop: dict = {"rc": RC_TIMED_OUT, "timed_out": True, "handback_passed": True,
+                           "log_tail": "[HANDBACK_TIME] not started: the run already holds a mesh to deliver and "
+                                       "its time to hand it back has come"}
+        _note_native_run(workspace, held_stop, refused=True)
+        return held_stop
     if _launch_check is not None:
         refusal = _launch_check(workspace, engine)
         if refusal is not None:

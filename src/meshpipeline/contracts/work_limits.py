@@ -72,9 +72,22 @@ TIME_PASSAGE_STEP = "TIME-14"
 #: again.
 TIME_OPTIONAL_STEP = "TIME-23"
 
+#: The flow run's last rung keeps its own time: each wrap-rung step's builder is guarded by the rung's own
+#: time (CFD_WRAP_TIME_S), never by the builder's hour per attempt (TIME-5).
+TIME_WRAP_STEP_GUARD = "TIME-24"
+#: A wrap-rung step its guard stopped hands the same wrapped surface to the rung's next engine, with that
+#: engine's own time, instead of the same step again: the last rung still gets its turn on another engine.
+TIME_WRAP_TRIP_MOVES_ON = "TIME-25"
+#: An attempt whose own mesh step is still working when its guard runs out is that guard's trip: no second
+#: copy of the same work (the rules plan, AIG-1) is started beside it.
+TIME_NO_SECOND_COPY = "TIME-26"
+#: With a kept mesh in hand (CFDREQ-28), the whole attempt - not only its native runs - ends by the hand-back time.
+TIME_HELD_ATTEMPT = "TIME-27"
+
 TIME_RULES = (TIME_PLANNED_WORK, TIME_GUARD, TIME_TRIP, TIME_WAIT, TIME_JOB_GUARD,
               TIME_REPAIR_CLOCK, TIME_REPAIR_WORK, TIME_KEEP_VALID, TIME_SAME_ON_REPLAY,
-              TIME_PASSAGE_STEP, TIME_OPTIONAL_STEP)
+              TIME_PASSAGE_STEP, TIME_OPTIONAL_STEP, TIME_WRAP_STEP_GUARD, TIME_WRAP_TRIP_MOVES_ON,
+              TIME_NO_SECOND_COPY, TIME_HELD_ATTEMPT)
 
 #: The trips that do NOT end the attempt: a wait's guard is that step failing (TIME-4), a trip
 #: once a valid mesh was already in hand keeps that mesh (TIME-8), a trip inside one passage's

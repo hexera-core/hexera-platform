@@ -422,6 +422,16 @@ def route_after_executor(
                            "sound mesh → node_deliver_sound (%s) - job_id=%s", _rp.ENGINE_BETTER_OF_TWO,
                            state.get("job_id"))
             return "node_deliver_sound"
+        if _wrap.tried(state) and _wrap.next_step(state) and not state.get("user_dispute"):
+            # THE LAST RUNG STILL GETS ITS TURN (TIME-25): a wrap step its guard stopped hands the same wrapped
+            # surface to the rung's next engine, with that engine's own time - replaying the step would spend the
+            # same time on the same work (abc 00136432: cfMesh's wrap step ran out of time twice, snappyHexMesh
+            # never got the skin, and the run ended with no mesh)
+            from meshpipeline.contracts.work_limits import TIME_WRAP_TRIP_MOVES_ON
+            logger.warning("route_after_executor: a guard clock stopped the wrap step on %s → the rung's next "
+                           "engine (%s) - job_id=%s", state.get("engine"), TIME_WRAP_TRIP_MOVES_ON,
+                           state.get("job_id"))
+            return "node_cfd_wrap"
         if _after_guard_trip(state) == "replay":
             return "node_guard_replay"
         logger.warning("route_after_executor: a guard clock stopped the attempt again after its "

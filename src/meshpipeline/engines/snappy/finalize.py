@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
-from meshpipeline.engines.snappy.parallel_stages import polymesh_complete
+from meshpipeline.engines.snappy.parallel_stages import REQUIRED_POLYMESH, polymesh_complete
 
 #: blockMesh is the FIRST stage of every snappy sequence and writes its log fresh each attempt, so
 #: its mtime is a lower bound on when this attempt started writing `constant/polyMesh`. Absent (a
@@ -121,11 +121,16 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
     # log is a lower bound on when this attempt began writing constant/polyMesh.
     ok, problems = polymesh_complete(ws, since=_attempt_started(ws))
     if not ok:
+        # nothing of the mesh on disk at all is no killed write: the mesher never wrote one (a run refused before it
+        # started, abc 00122231's wrap step), and the words say that, never a kill that did not happen
+        _none = sum(p.startswith("missing ") for p in problems) >= len(REQUIRED_POLYMESH)
         return {"success": False, "stdout": "", "stderr": "",
                 "output": ("[SNAPPY] constant/polyMesh is incomplete - " + ", ".join(problems)
-                           + ". snappyHexMesh did not finish writing the mesh (a killed, "
-                             "timed-out or cancelled run leaves a partial polyMesh); "
-                             "re-run the mesh.")}
+                           + (". snappyHexMesh wrote no mesh in this attempt (it did not run, or stopped before "
+                              "writing any of it)." if _none else
+                              ". snappyHexMesh did not finish writing the mesh (a killed, "
+                              "timed-out or cancelled run leaves a partial polyMesh); "
+                              "re-run the mesh."))}
     # EACH STEP TIMED: the steps after the mesher are minutes a customer waits too (as in the cfMesh
     # finalize)
     import time as _time
