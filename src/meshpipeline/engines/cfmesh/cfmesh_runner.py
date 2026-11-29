@@ -1639,9 +1639,13 @@ def _passage_sizing(t: dict, srcs: dict, wall_key: str, declaration: list):
         if hw and p.get("name"):
             name = str(p["name"])
             widths[name] = min(float(widths.get(name) or float("inf")), 2.0 * hw)
-    chosen = choose_passage_radius(chord, port_radius_stats(t.get("openings"), widths),
-                                   fluid_boundary=bool(t.get("wall_bounds_fluid")))
+    _ports = port_radius_stats(t.get("openings"), widths)
+    chosen = choose_passage_radius(chord, _ports, fluid_boundary=bool(t.get("wall_bounds_fluid")))
     if not chosen or not str(chosen.get("source", "")).startswith("chord") or raw is None:
+        logger.info("cfMesh passage: sized from the ports, not the staged wall's reading (read p05 %s m, "
+                    "median %s m; ports %s-%s m, p05 %s m; fluid boundary %s)", chord.get("p05"),
+                    chord.get("median"), _ports.get("min"), _ports.get("max"), _ports.get("p05"),
+                    bool(t.get("wall_bounds_fluid")))
         return chosen, None
     field = staged_passage_field(t, srcs, wall_key, declaration, field=raw)
     chosen = {**field_radius_stats(*field), "source": chosen["source"]}

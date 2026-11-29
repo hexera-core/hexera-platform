@@ -1939,11 +1939,13 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
                               _port_hydraulic_diameters(srcs, wall_key, intake_patches))
     # every port's size vouches (#156); a fluid domain's whole wall may read down to
     # FLUID_BOUNDARY_LOW of the smallest port (#166)
-    if ports and not vouched_by_ports(
-            field_radius_stats(*raw), ports,
-            low=FLUID_BOUNDARY_LOW if t.get("wall_bounds_fluid") else 0.3):
+    _chord = field_radius_stats(*raw)
+    _low = FLUID_BOUNDARY_LOW if t.get("wall_bounds_fluid") else 0.3
+    if ports and not vouched_by_ports(_chord, ports, low=_low):
         logger.info("narrow passages: the staged wall's reading is not the passage the ports "
-                    "describe - no local refinement")
+                    "describe - no local refinement (read p05 %s m, median %s m; ports %s-%s m; band %.2f-1.5; "
+                    "fluid boundary %s)", _chord.get("p05"), _chord.get("median"), ports.get("min"),
+                    ports.get("max"), _low, bool(t.get("wall_bounds_fluid")))
         return None
     pts, faces, r = staged_passage_field(t, srcs, wall_key, intake_patches, field=raw)
     # the faces travel too: a narrow spot's own wall is what its refinement is measured from
