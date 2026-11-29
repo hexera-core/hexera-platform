@@ -124,7 +124,7 @@ class ThinPlan:
                 "cells_across_asked": CELLS_ACROSS, "regions": len(self.regions), "kept": len(self.kept),
                 "held": self.held, "cells": int(self.cells), "full_cells": int(self.full_cells),
                 "budget": int(self.budget), "knife_triangles": int(self.knife_triangles),
-                "thinnest_mm": round(self.thinnest().thickness_m * 1e3, 4) if self.regions else None,
+                "thinnest_mm": round(min(r.thickness_m for r in self.regions) * 1e3, 4) if self.regions else None,
                 "across_at_thinnest": round(self.across_at_thinnest() or 0.0, 2) if self.regions else None,
                 "levels": sorted({r.bump for r in self.regions})}
 
@@ -233,7 +233,7 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
                  n_layers=int(n_layers), knife_triangles=int((thin & sharp).sum()))
     _hold(p)
     logger.info("thin regions (%s): %d region(s), thinnest %.4g m, levels %s, about %d cells (full rule %d, "
-                "budget %d)", RULE_REGIONS, len(regions), p.thinnest().thickness_m, sorted({r.bump for r in regions}),
+                "budget %d)", RULE_REGIONS, len(regions), min(r.thickness_m for r in regions), sorted({r.bump for r in regions}),
                 int(p.cells), int(p.full_cells), int(p.budget))
     return p
 
@@ -294,6 +294,8 @@ def typed_words(ask, wall_cell: float, path) -> str:
     if p is None:
         return ""
     r = p.thinnest()
+    if r is None:
+        return ""
     return (f"with the cell sizes you gave, the thin parts of your model (down to about {r.thickness_m * 1e3:.3g} mm "
             f"thick) get about {r.thickness_m / wall_cell:.1f} cells across; give a smaller size there if you want "
             "them followed more closely")

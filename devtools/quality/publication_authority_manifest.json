@@ -2571,6 +2571,21 @@
   ]
  },
  {
+  "context": "agents/reviewer/cad_views.py::render::screenshot#1|NotAPublisher|not-a-publisher|agents/reviewer/cad_views.py::result of pv.Plotter(shape=(1, 2), off_screen=True, window_size=WINDOW, border=False)",
+  "path": "agents/reviewer/cad_views.py",
+  "qualname": "render",
+  "semantic": "screenshot",
+  "method": "screenshot",
+  "ordinal": 1,
+  "receiver": "p",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": [
+   "agents/reviewer/cad_views.py::result of pv.Plotter(shape=(1, 2), off_screen=True, window_size=WINDOW, border=False)"
+  ]
+ },
+ {
   "context": "agents/reviewer/unified.py::_outcome_from::error#1|NotAPublisher|not-a-publisher|",
   "path": "agents/reviewer/unified.py",
   "qualname": "_outcome_from",
@@ -6349,6 +6364,21 @@
   "roots": []
  },
  {
+  "context": "engines/cfmesh/cfmesh_runner.py::render_cfmesh_case::note#1|NotAPublisher|not-a-publisher|engines/cfmesh/cfmesh_runner.py::result of _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=max(0.0, _t_lim - _t_base), n_layers=_t_lay)",
+  "path": "engines/cfmesh/cfmesh_runner.py",
+  "qualname": "render_cfmesh_case",
+  "semantic": "note",
+  "method": "note",
+  "ordinal": 1,
+  "receiver": "_thin",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": [
+   "engines/cfmesh/cfmesh_runner.py::result of _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=max(0.0, _t_lim - _t_base), n_layers=_t_lay)"
+  ]
+ },
+ {
   "context": "engines/cfmesh/deliverable.py::boundary_foam_types::search#1|NotAPublisher|not-a-publisher|",
   "path": "engines/cfmesh/deliverable.py",
   "qualname": "boundary_foam_types",
@@ -8348,6 +8378,21 @@
   "lifecycle": "not-a-publisher",
   "gated_required": false,
   "roots": []
+ },
+ {
+  "context": "engines/snappy/snappy_runner.py::render_snappy_case::note#1|NotAPublisher|not-a-publisher|engines/snappy/snappy_runner.py::result of _TB.for_stl(_wall_stl, wall_cell=base_actual / 2 ** smax, budget_cells=max(0.0, _t_lim - _t_used), n_layers=_t_lay)",
+  "path": "engines/snappy/snappy_runner.py",
+  "qualname": "render_snappy_case",
+  "semantic": "note",
+  "method": "note",
+  "ordinal": 1,
+  "receiver": "_thin",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": [
+   "engines/snappy/snappy_runner.py::result of _TB.for_stl(_wall_stl, wall_cell=base_actual / 2 ** smax, budget_cells=max(0.0, _t_lim - _t_used), n_layers=_t_lay)"
+  ]
  },
  {
   "context": "engines/snappy/snappy_runner.py::render_snappy_case::plan#1|NotAPublisher|not-a-publisher|",

@@ -22,6 +22,10 @@ class OpeningContext:
     # kind as the legend: computed from the geometry the renderer loaded, never from the
     # manifest, so nothing upstream of the review chooses where the reviewer looks.
     patch_views: tuple = ()
+    # VER-21: the CAD beside the mesh (agents/reviewer/cad_views.CadView), the close-ups the opening message carries
+    # after its first picture; and whether that first picture is itself the body-scale comparison
+    cad_views: tuple = ()
+    cad_opening: bool = False
 
 
 @runtime_checkable

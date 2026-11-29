@@ -320,12 +320,17 @@ def build_review_prompt(
             f"Surface-capture deviation (snapped wall vs input CAD, as a fraction of the local "
             f"cell): mean={_sd.get('mean_ratio')}, p95={_sd.get('p95_ratio')}, "
             f"max={_sd.get('max_ratio')}, {(_sd.get('frac_beyond_one_cell') or 0)*100:.2f}% of "
-            f"the wall lies more than one cell off the CAD. This is the AUTHORITATIVE measure of "
-            f"surface capture / snap quality (a render cannot show it - the body is small and "
-            f"faceting is sub-pixel). Guide: mean & p95 near 0 (<~0.1) = clean snap on the CAD; "
-            f"p95 ~0.3-1 = noticeable faceting; p95 >1 or a large beyond-one-cell fraction = "
-            f"staircasing / lost features. Judge surface_capture from THIS, and use the render "
-            f"only to corroborate the SHAPE (right geometry, no gross holes).")
+            f"the wall lies more than one cell off the CAD. This measures SNAP quality in units of "
+            f"the mesh's own cells: the coarser the cells, the larger a miss it calls small, so it "
+            f"cannot tell you whether a coarse mesh follows the part (VER-21). Guide: mean & p95 near "
+            f"0 (<~0.1) = clean snap; p95 ~0.3-1 = noticeable faceting; p95 >1 = staircasing / lost "
+            f"features. Whether the mesh FOLLOWS THE PART is judged from the CAD FIDELITY AGAINST "
+            f"THE BODY line below (when given) and the CAD-beside-mesh pictures.")
+    # VER-21: the CAD check's body-relative facts - the gap in millimetres against the part's own thickness
+    from meshpipeline.agents.reviewer.cad_views import facts_line as _cad_facts
+    _cf = _cad_facts(manifest)
+    if _cf:
+        _meta.append(_cf)
     _pca = _q.get("passage_cells_across")
     if _pca is not None:
         _meta.append(

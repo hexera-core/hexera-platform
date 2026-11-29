@@ -431,6 +431,10 @@ def _findings_dump(plan, ledger, outcome: UnifiedReviewOutcome, attempt: int) ->
     return rows
 
 
+#: VER-21: the confirmed geometry, in words a finding that the mesh does not follow the CAD can quote
+GEOMETRY_CONFIRMED = "Geometry: the part as drawn in your CAD file, its thin parts and sharp edges included."
+
+
 def confirmed_setup(state) -> str:
     """The setup the user CONFIRMED before meshing, in words a finding can quote: the boundaries
     and their roles, the flow direction, the reference length and the outer-domain margins. Read
@@ -453,6 +457,10 @@ def confirmed_setup(state) -> str:
             lines.append("Outer-domain margins in reference lengths: " + ", ".join(parts) + ".")
     if state.get("dimensionality"):
         lines.append(f"Dimensionality: {state.get('dimensionality')}.")
+    from meshpipeline.engines.fea_review import is_fea
+    if lines and not is_fea(str(state.get("purpose") or "")):
+        # VER-21: the part itself is confirmed - a finding that the mesh does not follow it quotes this line
+        lines.append(GEOMETRY_CONFIRMED)
     if not lines:
         return ""
     return ("CONFIRMED SETUP (approved by the user before meshing; quote it word for word when a "

@@ -42,6 +42,9 @@ def test_a_coarse_mesh_that_misses_a_thin_part_is_a_concern_in_plain_words(tmp_p
     assert body["cad_to_mesh"]["thin_missed_share"] > 0.5
     assert body["thin_worst_m"] == pytest.approx(0.025, rel=0.05)
     assert body["thin_worst_thickness_m"] == pytest.approx(0.01, rel=0.05)
+    # VER-21: where it is, and the wall cell against the thinnest 5% of the CAD - for the reviewer
+    assert len(body["thin_worst_at"]) == 3 and -0.03 < body["thin_worst_at"][2] < 0.04
+    assert body["wall_cell_m"] > 0.05 and body["cad_thin5_m"] == pytest.approx(0.01, rel=0.05)
     assert rec["verdicts"]["follows_body"] == F.CONCERN
     said = F.concerns(rec)
     assert "The mesh does not follow thin parts of your CAD: up to 25 mm away where the part is about 10 mm thick." \

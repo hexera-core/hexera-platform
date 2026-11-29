@@ -709,8 +709,8 @@ def surface_distance(mesh_wall: Surface, mesh_all: Surface, cad: Surface, *, box
     out: dict = {}
     diag = float(np.linalg.norm(cad.points.max(axis=0) - cad.points.min(axis=0))) if cad.n else 0.0
     # VER-20: what each gap is judged against beside the cells - the CAD's own triangle under it (its local thickness)
-    m2c_d = m2c_w = m2c_tri = None
-    c2m_d = c2m_w = c2m_tri = None
+    m2c_d = m2c_w = m2c_tri = m2c_at = None
+    c2m_d = c2m_w = c2m_tri = c2m_at = None
     if mesh_wall.n and cad.n:
         i = _sample(mesh_wall.n, rng)
         d = _distance(mesh_wall.centroids()[i], cad)
@@ -727,7 +727,7 @@ def surface_distance(mesh_wall: Surface, mesh_all: Surface, cad: Surface, *, box
         try:
             from scipy.spatial import cKDTree
             _, m2c_tri = cKDTree(cad.centroids()).query(mesh_wall.centroids()[i])
-            m2c_d, m2c_w = d, w
+            m2c_d, m2c_w, m2c_at = d, w, mesh_wall.centroids()[i]
         except Exception:  # noqa: BLE001 - the body judgement is an addition, never a failure
             logger.warning("fidelity: the body judgement's mesh side could not be read", exc_info=True)
     if mesh_all.n and cad.n:
@@ -769,12 +769,13 @@ def surface_distance(mesh_wall: Surface, mesh_all: Surface, cad: Surface, *, box
                 "max_m": float(f"{d.max():.4g}"),
                 "max_of_diag": _q(d.max() / diag, 6) if diag else None,
                 "cad_missed_share": _q(float(w[missed].sum() / max(w.sum(), 1e-300)), 5)}
-            c2m_d, c2m_w, c2m_tri = d, w, t_of[i]
+            c2m_d, c2m_w, c2m_tri, c2m_at = d, w, t_of[i], c[i]
         if hidden is not None:
             out.setdefault("cad_to_mesh", {})["cad_hidden_share"] = _q(hidden, 5)
     if diag and (m2c_tri is not None or c2m_tri is not None):
         try:
-            body = _against_body(cad, diag, m2c=(m2c_d, m2c_w, m2c_tri), c2m=(c2m_d, c2m_w, c2m_tri))
+            body = _against_body(cad, diag, m2c=(m2c_d, m2c_w, m2c_tri, m2c_at), c2m=(c2m_d, c2m_w, c2m_tri, c2m_at),
+                                 wall_cell=float(np.median(mesh_wall.cell_size)) if mesh_wall.n else None)
             if body:
                 out["body"] = body
         except Exception:  # noqa: BLE001 - the body judgement is an addition, never a failure
@@ -790,7 +791,7 @@ BODY_MISS_OF_DIAG = 0.005
 BODY_RULE = "VER-20"
 
 
-def _against_body(cad: Surface, diag: float, *, m2c, c2m) -> dict:
+def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | None = None) -> dict:
     """VER-20's record: per side, the share of area (CAD, or the mesh wall) whose gap is wider than the part is thick
     there or than BODY_MISS_OF_DIAG of its diagonal; the worst thin spot (the gap, the thickness there)."""
     from meshpipeline.cad.thin_features import measure_from_triangles, real_thickness
@@ -804,8 +805,8 @@ def _against_body(cad: Surface, diag: float, *, m2c, c2m) -> dict:
     floor = MISS_FLOOR_OF_DIAG * diag
     size = BODY_MISS_OF_DIAG * diag
     rec: dict = {"rule": BODY_RULE, "size_limit_m": float(f"{size:.4g}")}
-    worst: tuple[float, float] | None = None
-    for key, (d, w, tri) in (("cad_to_mesh", c2m), ("mesh_to_cad", m2c)):
+    worst: tuple[float, float, list] | None = None
+    for key, (d, w, tri, at) in (("cad_to_mesh", c2m), ("mesh_to_cad", m2c)):
         if d is None or tri is None or not len(d):
             continue
         t = thick[np.asarray(tri, dtype=np.int64)]
@@ -822,10 +823,22 @@ def _against_body(cad: Surface, diag: float, *, m2c, c2m) -> dict:
             k = int(np.argmax(np.where(thin, d, -1.0)))
             side.update(thin_worst_m=float(f"{d[k]:.4g}"), thin_worst_thickness_m=float(f"{t[k]:.4g}"))
             if worst is None or d[k] > worst[0]:
-                worst = (float(d[k]), float(t[k]))
+                worst = (float(d[k]), float(t[k]), [round(float(v), 6) for v in at[k]])
         rec[key] = side
     if worst is not None:
         rec["thin_worst_m"], rec["thin_worst_thickness_m"] = float(f"{worst[0]:.4g}"), float(f"{worst[1]:.4g}")
+        rec["thin_worst_at"] = worst[2]
+    # VER-21: the facts the reviewer reads beside the pictures - the wall cell against the thinnest 5% of the CAD
+    if wall_cell:
+        rec["wall_cell_m"] = float(f"{wall_cell:.4g}")
+    if c2m[0] is not None and c2m[2] is not None and len(c2m[0]):
+        t5 = thick[np.asarray(c2m[2], dtype=np.int64)]
+        o = np.argsort(t5)
+        w5 = np.asarray(c2m[1], dtype=float)[o]
+        cum = np.cumsum(w5) / max(float(w5.sum()), 1e-300)
+        v = float(t5[o][min(int(np.searchsorted(cum, 0.05)), len(o) - 1)])
+        if np.isfinite(v):
+            rec["cad_thin5_m"] = float(f"{v:.4g}")
     return rec
 
 

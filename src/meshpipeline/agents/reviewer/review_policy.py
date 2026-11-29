@@ -189,6 +189,15 @@ def measured_veto(wrong_problem: str, axis_key: str, measured: dict | None) -> s
             return (f"the measured body length ({body:.4g} m) matches the confirmed reference "
                     f"length ({ruler:.4g} m) in scale")
     if wrong_problem == "shape_changed":
+        # VER-21: THE CAD CHECK'S BODY-RELATIVE MEASURE DECIDES WHAT IT MEASURES (VER-20). Measured as following
+        # the part, a shape claim is not accepted; measured as NOT following it, no cell-relative reading vetoes
+        # the claim - "within one cell" is no proof on a mesh whose cells are thicker than the part.
+        body = m.get("cad_follows_body")
+        if body == "pass":
+            return ("the CAD check measured the wall within the part's own thickness, and within half a percent of "
+                    "its size, of the CAD")
+        if body in ("concern", "rebuild"):
+            return ""
         raw = m.get("surface_deviation")
         sd: dict = raw if isinstance(raw, dict) else {}
         p95 = _num(sd.get("p95_ratio"))
@@ -306,6 +315,10 @@ def measurements_from(manifest: Mapping | None, state: Mapping | None) -> dict:
         if acc:
             out["fea_faces_complete"] = acc.get("complete") is True
             out["fea_faces_words"] = fea_review.faces_words(acc)
+    # VER-21: the CAD check's verdict on following the body (VER-20), the measure a shape claim is held to
+    fid = _mapping(_mapping(q.get("cad_fidelity")).get("verdicts")).get("follows_body")
+    if fid:
+        out["cad_follows_body"] = str(fid)
     box = _mapping(mf.get("geometry")).get("body_box")
     if isinstance(box, dict):
         try:
