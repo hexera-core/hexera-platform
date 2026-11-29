@@ -142,10 +142,11 @@ PROTECTIVE_LAYER_OPTIMISATION = {"nSmoothNormals": 10, "maxNumIterations": 10,
 #: mesh with layers whose worst cell is past the edge is re-meshed once with cartesianMesh told to work every face to
 #: QUALITY_TARGET_MARGIN under the verdict's limit (meshDict meshQualitySettings maxNonOrthogonality); the rest of the
 #: dict is kept byte for byte. On the CFD board's forced cfMesh runs every cell past 70 sat in the layer cells at a
-#: sharp edge (abc 00050433: 44 cells, all in the 0.39 mm stack, 38 within 1.5 mm of a knife edge; 00085486: 5,174,
-#: all in the stack at concave notches), and the optimiser stops at its own default there. Replays of the same case:
+#: sharp edge (abc 00050433: 44 cells, all in the 0.39 mm stack, 38 within 1.5 mm of a sharp inside corner where the
+#: flow's wedge is about 30 degrees; 00085486: 5,174, all in the stack at thin outside edges where the solid comes to
+#: about 50 degrees), and the optimiser stops at its own default there. Replays of the same case:
 #: 00050433 77.2 -> 64.3 degrees, none over 65, the layers kept (64.2 again on a repeat); a target of 60 folded two
-#: faces. At a concave notch it tangles (00085486: 87.6 -> 146.5, negative volumes) - so it is a candidate, never the
+#: faces. At a thin outside edge it tangles (00085486: 87.6 -> 146.5, negative volumes) - so it is a candidate, never the
 #: first mesh: kept only valid, at least MIN_GAIN_DEG better, and with the planned first layer on no less than
 #: QUALITY_COVER_PTS points less of the wall.
 QUALITY_TARGET_MARGIN = 5.0
