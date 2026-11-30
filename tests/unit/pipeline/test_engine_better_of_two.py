@@ -81,12 +81,47 @@ def test_fewer_missed_rows_wins_and_a_tie_keeps_the_first_mesh(tmp_path):
     assert "measures the same and was built first" in RP.engine_choice(tie)["line"]
 
 
-def test_one_engines_meshes_keep_the_order_they_had(tmp_path):
+def test_one_engines_meshes_go_by_the_same_verdict(tmp_path):
+    # LAD-cfd-3 amended (rulebook 139): one engine's two meshes are ordered as two engines' are - the refused stack on
+    # 79.2% (1% short) beats a worst face of 75 degrees (7% over), as it does across engines
     state = _state(tmp_path)
     for row in state[RP.SOUND_KEY]:
         row["engine"] = "snappy"
     assert RP.engine_choice(state) is None
-    assert RP.deliverable_sound(state)["attempt"] == 2     # unrefused beats refused, as before (LAD-cfd-8)
+    assert RP.deliverable_sound(state)["attempt"] == 1
+
+
+def _one_engine(tmp_path, q1, q2):
+    w1 = _mesh(tmp_path / "attempt_1", "snappy", **q1)
+    w2 = _mesh(tmp_path / "attempt_2", "snappy", **q2)
+    rows = [{"attempt": n, "workspace": w, "engine": "snappy", "engine_params": {}, "requirement_caveats": []}
+            for n, w in ((1, w1), (2, w2))]
+    return {"job_id": "t", "purpose": "external_cfd", "engine": "snappy", "retry_count": 2,
+            "executor_success": True, "requirement_caveats": [{"kind": "requirement", "gate": ""}],
+            "openfoam_workspace": w2, RP.SOUND_KEY: rows}
+
+
+def test_one_engine_the_earlier_mesh_is_delivered_when_it_measures_better(tmp_path):
+    # attempt 1: layers on 79% (1% short); attempt 2: layers on 10% - the aircraft's full-rule attempt dropped them
+    state = _one_engine(tmp_path, {"layer_coverage_pct": 79.0}, {"layer_coverage_pct": 10.0})
+    assert RP.deliverable_sound(state)["attempt"] == 1
+    assert RP.better_earlier_sound(state)["attempt"] == 1
+    choice = RP.attempt_choice(state)
+    assert choice["rule"] == RP.SAME_ENGINE_BY_VERDICT == "LAD-cfd-3"
+    assert "mesh of attempt 2 was not chosen" in choice["line"] and "10 against 80" in choice["line"]
+    assert G.route_after_executor(state) == "node_deliver_sound"
+
+
+def test_one_engine_the_later_mesh_is_delivered_when_it_measures_better(tmp_path):
+    state = _one_engine(tmp_path, {"layer_coverage_pct": 10.0}, {"layer_coverage_pct": 79.0})
+    assert RP.deliverable_sound(state)["attempt"] == 2
+    assert RP.better_earlier_sound(state) is None and RP.attempt_choice(state) is None
+
+
+def test_one_engine_two_meshes_that_measure_alike_deliver_the_newer(tmp_path):
+    state = _one_engine(tmp_path, {"layer_coverage_pct": 79.5}, {"layer_coverage_pct": 79.5})
+    assert RP.deliverable_sound(state)["attempt"] == 2
+    assert RP.better_earlier_sound(state) is None
 
 
 def test_a_sound_mesh_from_the_second_engine_goes_to_the_choice(tmp_path):

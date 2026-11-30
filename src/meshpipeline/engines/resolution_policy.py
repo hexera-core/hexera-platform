@@ -462,8 +462,9 @@ def deliverable_sound(state: Mapping) -> dict | None:
     none."""
     best: dict | None = None
     rows = [r for r in (state.get(SOUND_KEY) or ()) if isinstance(r, Mapping)]
-    # CFDREQ-28: meshes of two engines are chosen by the product's own verdict (_beats)
-    ctx = verdict_context(state) if len({str(r.get("engine") or "") for r in rows}) > 1 else None
+    # CFDREQ-28: meshes of two engines are chosen by the product's own verdict (_beats); LAD-cfd-3 amended (rulebook
+    # 139): so are two of one engine
+    ctx = verdict_context(state) if len(rows) > 1 else None
     for row in rows:
         ws = str(row.get("workspace") or "")
         if not ws:
@@ -498,6 +499,10 @@ _HARD_NON_ORTHO = 85.0
 #: moved it on - it ends on the better of them by the product's own measured verdict, and a kept mesh is always
 #: handed back when the next engine fails, is refused or runs out of time.
 ENGINE_BETTER_OF_TWO = "CFDREQ-28"
+#: LAD-cfd-3 amended (rulebook 139): two sound meshes of ONE engine are ordered by the same measured verdict, the
+#: newer on a tie (the aircraft of 30 Nov: attempt 2 was delivered only because it was the newer - layer cover and
+#: CAD fidelity were never compared)
+SAME_ENGINE_BY_VERDICT = "LAD-cfd-3"
 
 #: CFDREQ-28: two meshes whose worst missed row is missed by shares of its limit this close are missed alike
 #: (a hundredth of the limit: 0.8 of 80% coverage, 0.7 degrees of 70)
@@ -594,10 +599,13 @@ def _manifest_quality(ws: str) -> Mapping:
 
 def _by_verdict(a: Mapping, b: Mapping, ctx: Mapping | None) -> int | None:
     """CFDREQ-28 between meshes of TWO ENGINES: +1 / -1 by standing_order, and on a tie the first (the cheaper,
-    it was built before the gate moved the run) is kept. None when both are one engine's, or either cannot be read -
+    it was built before the gate moved the run) is kept. LAD-cfd-3 amended (rulebook 139): two meshes of ONE engine
+    go by the same standing order (SAME_ENGINE_BY_VERDICT); reading alike, the order below decides (the narrowest
+    gap, then the newer). None when either cannot be read -
     the order below decides, as it always did."""
-    if not ctx or str(a.get("engine") or "") == str(b.get("engine") or ""):
+    if not ctx:
         return None
+    same = str(a.get("engine") or "") == str(b.get("engine") or "")
     pa, pb = _past_hard(a), _past_hard(b)
     if pa != pb:
         # LAD-cfd-11 first: a mesh past the solver's hard non-orthogonality is the last resort, whatever it misses
@@ -611,6 +619,9 @@ def _by_verdict(a: Mapping, b: Mapping, ctx: Mapping | None) -> int | None:
         return got
     if a.get("refused") and str(a.get("refused")) == str(b.get("refused")):
         # the same gate refused both and the verdict reads them alike: the one nearer that gate's bar (LAD-cfd-9)
+        return None
+    if same:
+        # one engine's meshes that read alike: the order below (the narrowest gap's cells across, then the newer)
         return None
     return 1 if int(a.get("attempt") or 0) < int(b.get("attempt") or 0) else -1
 
@@ -745,8 +756,30 @@ def better_earlier_sound(state: Mapping) -> dict | None:
     current = str(state.get("openfoam_workspace") or rows[-1].get("workspace") or "")
     if str(best.get("workspace") or "") == current:
         return None
+    # LAD-cfd-3 amended (rulebook 139): deliverable_sound ranks the run's meshes by the measured verdict, the newer on
+    # a tie - an earlier mesh it chose over this attempt's is the better one
+    return best
+
+
+def attempt_choice(state: Mapping) -> dict | None:
+    """LAD-cfd-3 amended (rulebook 139): when an earlier sound mesh of the run is delivered over the last attempt's
+    (better_earlier_sound), the plain line that says why - each one's standing by the measured verdict. None
+    otherwise."""
+    best = better_earlier_sound(state)
+    if best is None:
+        return None
+    rows = [r for r in (state.get(SOUND_KEY) or ()) if isinstance(r, Mapping)]
+    current = str(state.get("openfoam_workspace") or rows[-1].get("workspace") or "")
     mine = next((r for r in rows if str(r.get("workspace") or "") == current), rows[-1])
-    return best if resolution_of(best) > resolution_of(mine) else None
+    try:
+        manifest = json.loads((Path(current) / "mesh_manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {}
+    ctx = verdict_context(state)
+    other = {**dict(mine), "manifest": manifest if isinstance(manifest, dict) else {}}
+    so = verdict_standing(other, **ctx) if other["manifest"] else None
+    sb = verdict_standing(best, **ctx)
+    return {"best": best, "other": other, "rule": SAME_ENGINE_BY_VERDICT, "line": choice_line(best, sb, other, so)}
 
 
 # #
@@ -847,7 +880,7 @@ def note_lines(c: Mapping) -> list[str]:
 
 
 __all__ = ["CELL_LIMIT_PROVES", "ROOM_SHARE", "cite_plan", "ENGINE_BETTER_OF_TWO", "GATES_THAT_ARE_ROWS", "MISS_TIE",
-           "choice_line", "engine_choice", "near_misses", "standing_order", "verdict_context", "verdict_standing",
+           "attempt_choice", "choice_line", "engine_choice", "near_misses", "standing_order", "verdict_context", "verdict_standing",
            "gate_cell_limit", "LADDER_FILE", "LAD_AFTER_SWITCH", "LAD_CELL_LIMIT", "LAD_DELIVER_SOUND", "LAD_RUNG",
            "NOTE_GATES", "NOTE_KINDS", "OVER_CELL_LIMIT", "PLAN_GAP_LOCAL", "PLAN_PORTS",
            "PLAN_ROUTE_BIG", "PORT_CELLS_ACROSS", "RESOLUTION_SHORT", "RUNG_CAP", "RUNG_FACTORS",
