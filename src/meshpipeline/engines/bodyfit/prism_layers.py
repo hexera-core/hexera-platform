@@ -68,6 +68,7 @@ CELL_ANGLE_MAX = 60.0       # degrees: a face between two layer cells this far o
 CELL_ANGLE_PASSES = 10
 CELL_SKEW_MAX = 3.0         # checkMesh calls a face past 4 highly skewed
 CELL_ANGLE_OVER_FLAT = 5.0  # degrees the stack's height may add to a face's angle before its columns are lowered
+SLOPE_MAX = 0.36            # the layer top's slope against the wall at most (about 20 degrees) between two nodes
 SMOOTH_HEIGHT_PASSES = 8    # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
 SMOOTH_HEIGHT_SLACK = 0.15
 
@@ -441,14 +442,22 @@ def _pairs(T) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return ts[same], ts[same + 1], es[same]
 
 
-def _skew(fc, n, c1, c2) -> np.ndarray:
-    """checkMesh's face skewness: how far the face centre is from where the line between the two cell centres
-    crosses the face, against that line's length."""
+def _skew(corners, n, c1, c2) -> np.ndarray:
+    """checkMesh's face skewness (OpenFOAM primitiveMeshTools::faceSkewness): how far the face centre is from where
+    the line between the two cell centres crosses the face, against the face's own reach in that direction (at
+    least 0.2 of the line). `corners` (m, k, 3): the face's points. A thin side face between two skinny wall
+    triangles whose columns differ in height reads skewed though its angle is small (rotor, lab 30 Nov: 4.2 at 7
+    degrees)."""
+    fc = corners.mean(axis=1)
     d = c2 - c1
-    den = np.einsum("ij,ij->i", d, n)
-    tt = np.einsum("ij,ij->i", fc - c1, n) / np.where(np.abs(den) > 1e-300, den, 1e-300)
-    ip = c1 + tt[:, None] * d
-    return np.linalg.norm(fc - ip, axis=1) / np.maximum(np.linalg.norm(d, axis=1), 1e-300)
+    cpf = fc - c1
+    den = np.einsum("ij,ij->i", n, d)
+    sv = cpf - (np.einsum("ij,ij->i", n, cpf) / np.where(np.abs(den) > 1e-300, den, 1e-300))[:, None] * d
+    svh = sv / np.maximum(np.linalg.norm(sv, axis=1), 1e-300)[:, None]
+    fd = 0.2 * np.linalg.norm(d, axis=1)
+    for j in range(corners.shape[1]):
+        fd = np.maximum(fd, np.abs(np.einsum("ij,ij->i", svh, corners[:, j] - fc)))
+    return np.linalg.norm(sv, axis=1) / np.maximum(fd, 1e-300)
 
 
 def _angle(n, d) -> np.ndarray:
@@ -478,23 +487,25 @@ def cell_angles(stack: LayerStack) -> tuple[np.ndarray, np.ndarray, np.ndarray, 
         nq = np.cross(b1 - a0, a1 - b0)                    # the quad's normal (its diagonals)
         live = np.linalg.norm(nq, axis=1) > 0
         ang.append(np.where(live, _angle(nq, cen[k][t2] - cen[k][t1]), 0.0))
-        skw.append(np.where(live, _skew((a0 + b0 + a1 + b1) / 4, nq, cen[k][t1], cen[k][t2]), 0.0))
+        skw.append(np.where(live, _skew(np.stack([a0, b0, b1, a1], axis=1), nq, cen[k][t1], cen[k][t2]), 0.0))
         who.append(np.hstack([T[t1], T[t2]]))
     tl = np.where(lay)[0]
     for k in range(n - 1):
         q = P[ids[T[tl], k + 1]]
         nt = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
         ang.append(_angle(nt, cen[k + 1][tl] - cen[k][tl]))
-        skw.append(_skew(q.mean(axis=1), nt, cen[k][tl], cen[k + 1][tl]))
+        skw.append(_skew(q, nt, cen[k][tl], cen[k + 1][tl]))
         who.append(np.hstack([T[tl], T[tl]]))
     side = np.concatenate([np.full(len(a), i < n) for i, a in enumerate(ang)])   # the first n blocks: side faces
     return np.concatenate(ang), np.vstack(who), side, np.concatenate(skw)
 
 
-def _ratio_limit(s: np.ndarray, E: np.ndarray) -> np.ndarray:
+def _ratio_limit(s: np.ndarray, E: np.ndarray, ds: np.ndarray | None = None) -> np.ndarray:
     """No layered node more than NEIGHBOUR_RATIO times a layered neighbour's height, and none over STEP_FOOT beside a
-    node with no layers: the stack tapers down to a step, it does not end in a cliff."""
-    for _ in range(200):
+    node with no layers: the stack tapers down to a step, it does not end in a cliff. `ds` (per edge): the most two
+    neighbours' scales may differ (SLOPE_MAX of the edge's length against the stack) - the layer top never slopes
+    more than that against the wall, so its faces stay parallel to the wall's."""
+    for _ in range(2000):
         a, b = s[E[:, 0]], s[E[:, 1]]
         both = (a > 0) & (b > 0)
         new = s.copy()
@@ -502,6 +513,9 @@ def _ratio_limit(s: np.ndarray, E: np.ndarray) -> np.ndarray:
         np.minimum.at(new, E[(b > 0) & (a == 0), 1], STEP_FOOT)
         np.minimum.at(new, E[both, 0], NEIGHBOUR_RATIO * b[both])
         np.minimum.at(new, E[both, 1], NEIGHBOUR_RATIO * a[both])
+        if ds is not None:
+            np.minimum.at(new, E[:, 0], b + ds)
+            np.minimum.at(new, E[:, 1], a + ds)
         if np.allclose(new, s):
             break
         s = new
@@ -517,7 +531,7 @@ def _min_angle(P0, P1, P2) -> np.ndarray:
     return out
 
 
-def _shape_heights(V, T, D, s, H, E, rec) -> np.ndarray:
+def _shape_heights(V, T, D, s, H, E, rec, ds=None) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
     triangle would be stretched, crowded or turned."""
     n = len(H) - 1
@@ -529,7 +543,7 @@ def _shape_heights(V, T, D, s, H, E, rec) -> np.ndarray:
     top_layer = float(H[-1] - H[-2])
     flat = np.minimum(1.0, FLAT_TOP * root / max(top_layer, 1e-300))
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
-    s = _ratio_limit(np.minimum(s, flat), E)
+    s = _ratio_limit(np.minimum(s, flat), E, ds)
     s[s < MIN_SCALE] = 0.0
     base_ang = _min_angle(V[T[:, 0]], V[T[:, 1]], V[T[:, 2]])
     lowered = 0
@@ -547,7 +561,7 @@ def _shape_heights(V, T, D, s, H, E, rec) -> np.ndarray:
         lowered += len(nodes)
         s[nodes] *= TOP_SHAPE_CUT
         s[s < MIN_SCALE] = 0.0
-        s = _ratio_limit(s, E)
+        s = _ratio_limit(s, E, ds)
     rec["nodes_lowered_top_shape"] = int(lowered)
     # a wrinkled layer top hands the filler a wrinkled surface: the peaks are lowered (never a node raised)
     before = s.copy()
@@ -616,9 +630,10 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         s = np.minimum(s, GAP_SHARE * gap / total)
     s[~visible] = 0.0
     s[s < MIN_SCALE] = 0.0
-    s = _ratio_limit(s, E)
+    ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 else None
+    s = _ratio_limit(s, E, ds)
     s[s < MIN_SCALE] = 0.0
-    s = _shape_heights(V, T, D, s, H, E, rec)
+    s = _shape_heights(V, T, D, s, H, E, rec, ds)
     forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
 
     def carries(s_):
@@ -647,7 +662,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         nodes = np.unique(T[tl[bad]].ravel())
         stack.s[nodes] *= PRISM_CUT
         stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.s = _ratio_limit(stack.s, E)
+        stack.s = _ratio_limit(stack.s, E, ds)
         stack.s[stack.s < MIN_SCALE] = 0.0
         stack.layered = carries(stack.s)
     # the faces between layer cells checked as checkMesh will: a face out of square past CELL_ANGLE_MAX lowers the
@@ -669,12 +684,18 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         rec[f"cell_angle_bad_pass_{it}"] = int(bad.sum())
         if not bad.any():
             break
-        nodes = np.unique(who[bad].ravel())
-        nodes = nodes[stack.s[nodes] > 0]
-        lowered += len(nodes)
-        stack.s[nodes] *= PRISM_CUT
+        # the two cells' columns brought towards the lowest of them (an even height across the face is what squares
+        # it; lowering every column alike keeps the same shape, only smaller)
+        w = who[bad]
+        sw = stack.s[w]
+        live = sw > 0
+        low = np.where(live, sw, np.inf).min(axis=1, keepdims=True)
+        target = np.where(live & (sw > low), np.maximum(low, PRISM_CUT * sw), sw)
+        before = stack.s.copy()
+        np.minimum.at(stack.s, w.ravel(), target.ravel())
+        lowered += int((stack.s < before).sum())
         stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.s = _ratio_limit(stack.s, E)
+        stack.s = _ratio_limit(stack.s, E, ds)
         stack.s[stack.s < MIN_SCALE] = 0.0
         stack.layered = carries(stack.s)
     rec["nodes_lowered_cell_angle"] = int(lowered)
@@ -693,7 +714,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         nodes = np.unique(stack.T[owners].ravel())
         stack.s[nodes] *= UNTANGLE_CUT
         stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.s = _ratio_limit(stack.s, E)
+        stack.s = _ratio_limit(stack.s, E, ds)
         stack.s[stack.s < MIN_SCALE] = 0.0
         stack.layered = carries(stack.s)
         P = stack.points()
