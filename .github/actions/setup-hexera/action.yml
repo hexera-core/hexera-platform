@@ -13,6 +13,12 @@ inputs:
     description: The interpreter to install. Defaults to the project floor.
     required: false
     default: "3.11"
+  native-libs:
+    description: >-
+      Install the GL/X shared libraries gmsh and pyvista dlopen at import. A lane that never imports them
+      (ruff, mypy - which reads the code, never runs it) passes "false" and is not exposed to Ubuntu's mirrors.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -27,11 +33,19 @@ runs:
     # tests do not skip, they ERROR at collection. Same list the pipeline image ships;
     # libgl1/libegl1 additionally back the pyvista render stack.
     # Retried: Ubuntu's mirrors 503 for minutes at a time, and one blip used to fail every lane.
-    - shell: bash
+    # Each attempt is BOUNDED (`timeout`): Acquire::http::Timeout covers a silent connection, not a mirror that
+    # trickles bytes, and an unbounded attempt once sat 15 to 57 minutes inside a lane's own limit (CI runs
+    # 44473981140, 44521222361) - the retry never got its turn. A healthy update+install takes under a minute.
+    # `update` failing is not the verdict: the runner image carries third-party sources this lane never installs
+    # from (packages.microsoft.com answered "is no longer signed", CI run 45926539771, and failed the lane). The
+    # install is - it fails, and is retried, only when Ubuntu's own index or packages could not be fetched.
+    - if: inputs.native-libs == 'true'
+      shell: bash
       run: |
-        apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+        apt=(sudo timeout 240 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30)
         for attempt in 1 2 3 4; do
-          if "${apt[@]}" update && "${apt[@]}" install -y --no-install-recommends \
+          "${apt[@]}" update || echo "::warning::apt-get update reported errors (attempt ${attempt}); trying the install"
+          if "${apt[@]}" install -y --no-install-recommends \
             libgl1 libglu1-mesa libegl1 libxrender1 libxext6 libxt6 \
             libxft2 libxcursor1 libxinerama1 libxrandr2 libxi6; then
             exit 0

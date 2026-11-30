@@ -154,6 +154,8 @@ jobs:
           ref: ${{ needs.preflight.outputs.checkout_ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup-hexera
+        with:
+          native-libs: "false"     # ruff reads the code; nothing is imported
       - run: make lint
 
   typecheck:
@@ -168,6 +170,8 @@ jobs:
           ref: ${{ needs.preflight.outputs.checkout_ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup-hexera
+        with:
+          native-libs: "false"     # mypy reads the code; nothing is imported
       # A ratchet, not a clean bill: it fails on any NEW error against the checked-in baseline.
       - run: python devtools/quality/mypy_ratchet.py
 
@@ -756,6 +760,10 @@ jobs:
     if: ${{ !cancelled() && needs.preflight.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Write: re-running a deploy this gate held back (the last step). Nothing else here uses the token.
+      actions: write
     steps:
       - name: Verify every selected lane
         env:
@@ -809,3 +817,33 @@ jobs:
             esac
           done <<< "$SELECTED_RESULTS"
           exit "$failures"
+      # A VERDICT THAT CAME LATE STILL RELEASES ITS DEPLOY. deploy.yml's await-ci fails the moment this gate fails,
+      # and gives up after 68 minutes - so a lane that flaked and was re-run green, or a CI run slower than that
+      # (runners queued), left main's deploy red with nothing to re-run it: nine deploys on main stayed red after
+      # their CI went green on a re-run (e.g. 46269681661, 45930085944), six more hit the deadline (39927546173).
+      # So when this gate passes for main's head, a deploy of the same commit that stopped AT THE GATE is re-run
+      # from its failed jobs. Nothing else is: a deploy that failed later, or one for a commit main has moved past,
+      # is left alone. Best effort - it never changes this gate's verdict.
+      - name: Release the deploy this gate held back
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/${REPO}/commits/main" --jq '.sha')"
+          if [ "${head}" != "${SHA}" ]; then
+            echo "main has moved on (${head:0:7}); its own deploy covers it"; exit 0
+          fi
+          run="$(gh api "repos/${REPO}/actions/workflows/deploy.yml/runs?head_sha=${SHA}&event=push&per_page=1" \
+                   --jq '.workflow_runs[0] | select(.status == "completed" and .conclusion == "failure") | .id')"
+          [ -n "${run}" ] || { echo "no failed deploy of ${SHA:0:7} to release"; exit 0; }
+          held="$(gh api "repos/${REPO}/actions/runs/${run}/jobs?per_page=100" \
+                    --jq '[.jobs[] | select(.name == "Wait for CI on this commit" and .conclusion == "failure")] | length')"
+          if [ "${held}" -eq 0 ]; then
+            echo "deploy run ${run} failed after the gate, not at it - left for a person"; exit 0
+          fi
+          echo "deploy run ${run} stopped at the gate before this verdict; re-running its failed jobs"
+          gh run rerun "${run}" --failed --repo "${REPO}"

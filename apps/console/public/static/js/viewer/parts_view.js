@@ -153,10 +153,15 @@ export async function mountPartsView(host, payload, opts = {}) {
      few frames while it turns). Hover, clicks, the tags' visibility and the rings all read it. */
   const sel = apiRW.getSelector ? apiRW.getSelector() : null;
   let ids = null;                 // {w, h, at(x, y) -> slot or -1} in device pixels, y from the top
-  let stale = true, busy = false;
+  // `gen` counts the moves: a picture taken across a move is of the camera before it, so it is not called fresh
+  // (the tags may still be re-checked on it while the model turns, as before); and a capture asked for while one is
+  // under way - the one after the camera settles - is taken once that one is done, not dropped
+  let stale = true, busy = false, gen = 0, again = false;
   async function capture() {
-    if (!sel || busy || canvas.disposed()) return;
-    busy = true;
+    if (!sel || canvas.disposed()) return;
+    if (busy) { again = true; return; }
+    busy = true; again = false;
+    const at = gen;
     try {
       const [w, h] = apiRW.getSize();
       sel.setFieldAssociation(1);          // cells
@@ -174,14 +179,15 @@ export async function mountPartsView(host, payload, opts = {}) {
         const t = info && info.prop === actor && info.attributeID !== undefined ? info.attributeID : -1;
         return (cache[k] = t >= 0 && t < nTri ? partOf[t] : -1);
       } };
+      if (at !== gen) { place(true); return; }
       stale = false;
       place();
     } catch (e) { console.warn("parts view: no id pass", e && e.message); ids = null; }
-    finally { busy = false; }
+    finally { busy = false; if (again && !canvas.disposed()) capture(); }
   }
   let capT = 0, lastCap = 0;
   function soon() {
-    stale = true;
+    stale = true; gen++;
     clearTimeout(capT);
     const now = performance.now();
     // while the model turns the tags are re-checked a few times a second; once it stops, at once
@@ -261,9 +267,9 @@ export async function mountPartsView(host, payload, opts = {}) {
     }
     return null;
   }
-  function place() {
+  function place(moving = false) {
     layer.textContent = ""; shown = [];
-    if (!ids || stale) return;
+    if (!ids || (stale && !moving)) return;
     const size = apiRW.getSize(), aspect = size[0] / Math.max(size[1], 1), rect = host.getBoundingClientRect();
     const seen = seenSamples();
     const boxes = [];
