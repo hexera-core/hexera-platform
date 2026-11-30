@@ -244,3 +244,31 @@ def test_collapsed_columns_give_closed_cells(tmp_path):
                 edges[c][tuple(sorted((f[k], f[(k + 1) % len(f)])))] += 1
     assert np.abs(area).max() < 1e-9 and all(set(e.values()) == {2} for e in edges)
     assert set(nfaces.tolist()) >= {4, 5}                       # tetrahedra and pyramids at the knife edge
+
+
+def test_a_tube_with_bare_rims_closes_with_its_caps_and_keeps_sound_prisms():
+    # internal flow: a tube's wall facing in, open at both ends; its rim nodes bare (bare_nodes), the staged caps close
+    # the filler surface on the rims
+    r, length, nu, nz = 1.0, 4.0, 32, 17
+    V, T = _grid(nu + 1, nz, lambda a, b: [r * np.cos(2 * np.pi * a), r * np.sin(2 * np.pi * a), length * b])
+    key, inv = np.unique(np.round(V, 9), axis=0, return_inverse=True)
+    V, T = key, inv.ravel()[T][:, [0, 2, 1]]                 # welded at the seam, turned to face the axis
+    rim = (np.abs(V[:, 2]) < 1e-9) | (np.abs(V[:, 2] - length) < 1e-9)
+    st = PL.build(V, T, first=0.01, growth=1.2, n=4, bare_nodes=rim)
+    assert (st.s[rim] == 0).all() and (st.s[~rim] > 0).any() and st.record["nodes_bare_asked"] == int(rim.sum())
+    P, F = st.filler_surface()
+    caps = []
+    for z in (0.0, length):
+        ring = np.where(np.abs(V[:, 2] - z) < 1e-9)[0]
+        ring = ring[np.argsort(np.arctan2(V[ring, 1], V[ring, 0]))]
+        c = len(P)
+        P = np.vstack([P, [[0.0, 0.0, z]]])
+        caps += [(c, ring[k], ring[(k + 1) % len(ring)]) for k in range(len(ring))]
+    closed = np.vstack([F, np.array(caps)])
+    assert set(_edge_uses(closed).values()) == {2}             # the filler surface and the caps close the fluid
+    ids = st.column_ids()
+    tl = np.where(st.layered)[0]
+    Pt = st.points()
+    for k in range(st.n):
+        assert PL._prism_ok(Pt[ids[T[tl], k]], Pt[ids[T[tl], k + 1]]).all()
+    assert PL.build(V, T, first=0.01, growth=1.2, n=4).record.get("nodes_bare_asked") is None   # default unchanged
