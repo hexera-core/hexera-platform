@@ -1064,6 +1064,8 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
     _thin_text = ""
     _thin_cells = 0.0
     _thin_note = ""
+    # RUN-19: a need record left by an earlier pass never speaks for this one
+    (ws / _CN.FILE).unlink(missing_ok=True)
     if thin_surface is not None and not internal and not passage_radius:
         from meshpipeline.engines import thin_body as _TB
         _w_eff = octree_cell(max_cell, wall_cell)
@@ -1101,6 +1103,10 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                 # RUN-18: what this part needs, said plainly; held under it, what is short and what to type
                 _thin_note = _CN.write_need(ws, base_cells=_t_base, thin=_thin, limit=_t_lim,
                                             theirs=_CN.user_count(_ask) is not None) or _thin_note
+            else:
+                # RUN-19: no thin parts - the plan's need is its base, carried to the delivered record all the same
+                _CN.write_need(ws, base_cells=_t_base, thin=None, limit=_t_lim,
+                               theirs=_CN.user_count(_ask) is not None)
         if not _thin_note:
             (ws / _TB.FILE).unlink(missing_ok=True)
     # the builder's own regions stop at the ceiling; a narrow passage's box is sized for it

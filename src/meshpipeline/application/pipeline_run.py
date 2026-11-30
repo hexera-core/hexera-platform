@@ -1212,6 +1212,10 @@ async def _run_async(req: JobRequest) -> dict:
         )
         _fidelity_caveat = cad_fidelity_caveat(_run_outcome)
         _fidelity = cad_fidelity_record(_run_outcome, size_caveat=_scale_caveat)
+        # RUN-19: the delivered mesh's cells, the machine it was built on and what the part needs - in the record and
+        # the message, on every delivery, never only in a live note
+        from meshpipeline.application.final_result import mesh_size_record
+        _mesh_size = mesh_size_record(_run_outcome, final_state.get("openfoam_workspace", "") or "")
         verdict, api_failure = _run_outcome.reviewer_verdict, _run_outcome.api_failure
 
         retry_count = _run_outcome.retry_count
@@ -1524,6 +1528,7 @@ async def _run_async(req: JobRequest) -> dict:
                 # words, and whether it was reviewed, waited or was auto-accepted
                 repair=_repair_section(final_state),
                 cad_fidelity=_fidelity,
+                mesh_size=_mesh_size,
                 engine_ladder=_ladder_record(
                     final_state, succeeded=final_status == JobStatus.succeeded,
                     system_failure=bool(api_failure) or _timed_out, jlog=jlog),

@@ -115,15 +115,25 @@ FILE = "cell_need.json"
 def write_need(workspace, *, base_cells: float, thin, limit: float, theirs: bool) -> str:
     """RUN-18: the plan's cell need beside the case - the base (CFDREQ-51) and the thin parts at their full rule
     (engines/thin_body) - and the plain line said with the plan: 'this part needs about N million cells for a good
-    mesh' with the thin parts' line, or, when the plan was held under the need (past `limit`), over_words. "" with
-    no thin plan."""
+    mesh' with the thin parts' line, or, when the plan was held under the need (past `limit`), over_words. With no thin
+    plan (`thin` None) the need is the base alone, recorded for the delivery (RUN-19) and "" returned - no live line."""
     import json
     from pathlib import Path
 
     from meshpipeline.engines.thin_body import CELLS_ACROSS, across_words
-    if thin is None:
-        return ""
     base = max(0.0, float(base_cells or 0.0))
+    if thin is None:
+        # RUN-19: every plan RUN-18 sized carries its need into the delivered record, thin parts or not
+        if base > 0.0:
+            over = base > float(limit) * (1.0 + 1e-6)
+            try:
+                (Path(workspace) / FILE).write_text(json.dumps({
+                    "rule": RULE, "need": int(base), "limit": int(limit), "planned": int(min(base, float(limit))),
+                    "held": over, "words": (over_words(base, float(limit), theirs=theirs, short="") if over
+                                            else need_words(base))}))
+            except OSError:
+                pass
+        return ""
     need = base + float(thin.full_cells)
     held = bool(thin.held) or need > float(limit) * (1.0 + 1e-6)
     note = thin.note(base_cells=base, limit=limit)

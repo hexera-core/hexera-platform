@@ -354,6 +354,14 @@ def build_review_prompt(
             f"ask because the part is thin (a lower y+ there). Do NOT call this a layer failure, and do NOT call it a "
             f"clean wall-function mesh when the share at the height asked is under 80% - say both shares. This is the "
             f"AUTHORITATIVE figure for the near-wall axis - the layer band is far too thin to judge in a render.")
+    elif _q.get("layer_coverage_basis") == "first_cell_unmeasured":
+        # RUN-19: a wall-function wall whose first cells were not measured is not judged on the layer count
+        from meshpipeline.engines.cfd_requirements import unmeasured_words
+        _meta.append(
+            f"Near-wall treatment (wall functions): {unmeasured_words(_q)}. Wall functions need the FIRST CELL at "
+            f"the height asked, not a layer count, and a thin part's own cell under the ask needs no layer - so the "
+            f"prism-layer share is NOT the figure for this axis. Say the near-wall axis was not measured; do NOT call "
+            f"it a layer failure, and do NOT judge it from a render (the layer band is far too thin to see).")
     elif _lcov is not None:
         _per = _q.get("per_patch_layers", {}) or {}
         _pp = "; ".join(f"{n}: {v.get('coverage_pct')}% ({v.get('layers')}/{v.get('target')} layers)"

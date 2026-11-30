@@ -1170,6 +1170,8 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     from meshpipeline.engines import thin_body as _TB
     from meshpipeline.engines.workspace_facts import read_flow_topology as _flow_of
     _wall_stl = ws / "constant" / "triSurface" / f"{surface_name}.stl"
+    # RUN-19: a need record left by an earlier pass never speaks for this one
+    (ws / _CN.FILE).unlink(missing_ok=True)
     if (_flow_of(ws) or "external") != "internal" and _wall_stl.exists():
         if _TB.sizes_typed(_ask):
             _thin_note = _TB.typed_words(_ask, base_actual / (2 ** smax), _wall_stl)
@@ -1228,6 +1230,10 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                             f"{r} {{ level ({_lv_of[r][0]} {_lv_of[r][1]}); patchInfo {{ type wall; }} }}"
                             for r in _names) + " }")
                         _layers = " ".join(f"{r} {{ nSurfaceLayers {_n_for(r)}; }}" for r in _names)
+            else:
+                # RUN-19: no thin parts - the plan's need is its base, carried to the delivered record all the same
+                _CN.write_need(ws, base_cells=_t_used, thin=None, limit=_t_lim,
+                               theirs=_CN.user_count(_ask) is not None)
     if not _thin_note:
         (ws / _TB.FILE).unlink(missing_ok=True)
 

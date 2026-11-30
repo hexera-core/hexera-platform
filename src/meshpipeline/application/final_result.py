@@ -163,6 +163,9 @@ class FinalResult:
     # the size note's reading of its physical size - every number, so a scoreboard can show them.
     # {} when no mesh was measured. Added without a schema bump, like engine_ladder.
     cad_fidelity: dict = field(default_factory=dict)
+    # RUN-19: THE DELIVERED MESH'S SIZE (mesh_size_record): its cells, the machine it was built on and, on a flow mesh
+    # RUN-18 sized, what the part needs. {} when no mesh was measured. Added without a schema bump, like cad_fidelity.
+    mesh_size: dict = field(default_factory=dict)
 
     optional_warnings: list[str] = field(default_factory=list)
     missing_outputs: list[str] = field(default_factory=list)
@@ -253,6 +256,7 @@ class FinalResult:
                             if isinstance(d.get("repair_lineage"), Mapping) else {}),
             cad_fidelity=(dict(d["cad_fidelity"])
                           if isinstance(d.get("cad_fidelity"), Mapping) else {}),
+            mesh_size=(dict(d["mesh_size"]) if isinstance(d.get("mesh_size"), Mapping) else {}),
             optional_warnings=list(d.get("optional_warnings", [])),
             missing_outputs=list(d.get("missing_outputs", [])),
             finalized_at=d.get("finalized_at", ""),
@@ -661,6 +665,52 @@ def with_cad_fidelity(fr: FinalResult, record: Mapping | None) -> FinalResult:
     return dataclasses.replace(fr, cad_fidelity=dict(record or {}))
 
 
+def with_mesh_size(fr: FinalResult, record: Mapping | None) -> FinalResult:
+    import dataclasses
+    return dataclasses.replace(fr, mesh_size=dict(record or {}))
+
+
+def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
+    """RUN-19, THE SIZE IN THE RECORD: the delivered mesh's cells (its quality record), the machine it was built on
+    (contracts/mesh_machine: the workspace's decision, else the standard machine) and, on a plan RUN-18 sized (the
+    quality record's `cell_need`), what the part needs, the size it was built to and whether it was held under the need.
+    {} unless a mesh was validated and its cells counted."""
+    if not outcome.executor_success:
+        return {}
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
+    cells = q.get("cells")
+    if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
+        return {}
+    out: dict = {"rule": "RUN-19", "cells": int(cells)}
+    try:
+        from meshpipeline.contracts import mesh_machine as MM
+        d = MM.read(workspace) if workspace else None
+        out["machine"] = MM.phrase(d)
+        out["machine_type"] = str((d or {}).get("machine") or "") if (d or {}).get("where") == "gce" else "cloud_run"
+    except Exception:  # noqa: BLE001 - a record, never a reason to fail a delivery
+        logging.getLogger(__name__).debug("mesh size: machine not read", exc_info=True)
+    need = q.get("cell_need") if isinstance(q.get("cell_need"), Mapping) else None
+    if need and isinstance(need.get("need"), (int, float)) and not isinstance(need.get("need"), bool):
+        out.update(needs_cells=int(need["need"]), built_to_cells=need.get("limit"), held=bool(need.get("held")))
+    return out
+
+
+def _mesh_size_line(fr: FinalResult) -> str:
+    """RUN-19: 'Size: 15 million cells, built on the standard machine. This part needs about 18 million cells for a
+    good mesh.' The need is said here unless the size note (PART_NEEDS_MORE) already says it."""
+    s = fr.mesh_size or {}
+    cells = s.get("cells")
+    if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
+        return ""
+    from meshpipeline.engines.cell_need import millions, need_words
+    line = f"Size: {millions(cells)} cells" + (f", built on {s['machine']}" if s.get("machine") else "") + "."
+    need = s.get("needs_cells")
+    if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
+        w = need_words(need)
+        line += f" {w[0].upper()}{w[1:]}."
+    return line
+
+
 def with_repair_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:
     """Record that this result was built from repaired bytes rather than the upload.
 
@@ -911,6 +961,9 @@ def _render_outcome(fr: FinalResult) -> str:
         lines.append("Mesh generation completed successfully.")
         if fr.engine:
             lines.append(f"Engine: {fr.engine}")
+        _size = _mesh_size_line(fr)
+        if _size:
+            lines.append(_size)
         _fid = _render_fidelity(fr)
         if _fid:
             lines.append(_fid)

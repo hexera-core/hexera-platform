@@ -89,6 +89,12 @@ def _measure(ws: Path, bashrc: str, out: dict, timing: dict) -> None:
                 timing["passage_measure_s"] = round(_time.monotonic() - t2, 1)
         except Exception:  # noqa: BLE001 - evidence, not a verdict
             logger.warning("passage measure after meshing failed; omitted", exc_info=True)
+        # RUN-19: a wall-function plan's first cells, measured HERE where the mesh and the memory are (the worker
+        # that collects a 12-20 M-cell mesh cannot walk it); measure_first_cells never raises
+        from meshpipeline.engines.cfd_requirements import measure_first_cells
+        t3 = _time.monotonic()
+        q.update(measure_first_cells(ws))
+        timing["first_cells_s"] = round(_time.monotonic() - t3, 1)
         out["quality"] = q
         # Beside the mesh, not just in the return value: finalize, solvability and the judge
         # read it on the far side, and a file travels home with the mesh it describes.

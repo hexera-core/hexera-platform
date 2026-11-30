@@ -692,8 +692,14 @@ class Ask:
         if BUFFER_LAYER[0] <= float(self.y_plus) < BUFFER_LAYER[1]:
             said += (" - that is the buffer layer (y+ 5-30), where neither wall functions nor a resolved wall is "
                      "accurate")
+        # CFDREQ-52: A TYPED WALL-FUNCTION Y+ IS A WALL-FUNCTION ASK - the plan row carries the facts the conditions'
+        # route writes (wall_fit, _say_wall: the treatment and the y+ expected), so the rows that judge the wall by its
+        # first cell read it. Without them a y+ 30 typed in the settings was judged on the layer count (the aircraft of
+        # 30 Nov, job 4655ada4: "layers on 19%", the y+ row in its old words)
+        wf_facts = ({"treatment": "functions", "y_plus_expected": float(f"{yc:.3g}")}
+                    if self.treatment is None and float(self.y_plus) >= WALL_FUNCTION_RANGE[0] else {})
         self.done("layers:y_plus", said, **{k: v for k, v in how.items() if k not in ("visc_m", "first_exact_m")},
-                  y_plus_centre=float(f"{yc:.3g}"))
+                  y_plus_centre=float(f"{yc:.3g}"), **wf_facts)
         return h
 
 
@@ -3998,6 +4004,9 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
     if got is None:
         return None
     fl, cover = got
+    if fl.get("first_cells_unmeasured"):
+        # RUN-19: not measured - said, decides nothing
+        return {**fl, "met": None}
     if fl.get("rule") == RULE_WF_COVER:
         # CFDREQ-52: where the first cell is at the height asked its centre sits at the y+ planned. The row is met on
         # the share of the wall AT the ask; the thin parts' smaller cells are no meshing miss (the layer row counts
@@ -4088,6 +4097,17 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
         first_mm = (req.get("layers") or {}).get("first_mm")
         planned = float(first_mm) * 1e-3 if first_mm is not None else None
     cover = q.get("layer_coverage_pct")
+    if planned and q.get("layer_coverage_basis") == WF_UNMEASURED:
+        # RUN-19: a wall-function first layer whose first cells were not measured is said so, never judged on the
+        # layers' count or on the setting alone
+        from meshpipeline.engines.layer_census import planned_first_of as _pfo
+        w = _pfo(workspace) or float(planned)
+        as_asked = abs(float(w) - float(planned)) <= 0.01 * float(planned)
+        return ({"applied": True, "met": None, "measured": float(f"{w:.4g}"), "rule": RULE_WF_UNMEASURED,
+                 "first_cells_unmeasured": True,
+                 "delivered": (f"first layer {_mm(float(w))} set" + (", as asked" if as_asked else
+                                                                       f", not {_mm(float(planned))}")
+                               + f"; on the built mesh {unmeasured_words(q)}")}, 0.0)
     if not planned or not isinstance(cover, (int, float)) or isinstance(cover, bool):
         return None
     # CFDREQ-33: the height the dictionary gave the plain wall cell - a relative stack's share read as that height,
@@ -4230,6 +4250,22 @@ _ASK_KEYS = ("layer_area_at_ask_pct", "layer_plain_area_pct", "layer_plain_first
 #: CFDREQ-52: the quality record's layer coverage counted by the first cell (a wall-function ask)
 WF_BASIS = "first_cell"
 RULE_WF_COVER = "CFDREQ-52"
+#: RUN-19: ...and the basis when a wall-function ask's first cells could not be measured (said, not judged)
+WF_UNMEASURED = "first_cell_unmeasured"
+RULE_WF_UNMEASURED = "RUN-19"
+
+
+def unmeasured_words(q: Mapping) -> str:
+    """RUN-19, SAID: a wall-function wall whose first cells were not measured - why, and the layers' own count, which is
+    not how such a wall is judged. "" unless the quality record says so (WF_UNMEASURED)."""
+    if q.get("layer_coverage_basis") != WF_UNMEASURED:
+        return ""
+    why = str(q.get("layer_first_cells_note") or "").strip() or "the mesh could not be read"
+    layers = _num_or_none(q.get("layer_coverage_layers_pct"))
+    return ("not measured: wall functions need the first cell at the height asked, and this mesh's first cells were "
+            f"not measured ({why}), so the share of the wall at that height is not known"
+            + (f" (prism layers stand on {MR._g(round(layers, 1))}% of the wall, which is not how a wall-function wall "
+               "is judged)" if layers is not None else ""))
 #: ...a fact on the first-layer facts of a stack sized on each face whose first cells were not measured
 RELATIVE_UNMEASURED = "relative_unmeasured"
 ASK_BAND_WORDS = "0.7 to 1.3 times it"
@@ -4285,23 +4321,71 @@ def built_first_cells(workspace, q: Mapping, planned_m: float) -> dict:
                                               *_AT_HEIGHT_KEYS, *_ASK_KEYS) if k in q or k in _PLAN_KEYS}
         except (TypeError, ValueError):
             pass
+    # RUN-19: the first cells as the mesher's own machine measured them, beside the mesh (measure_first_cells) - the
+    # worker that collects a 12-20 M-cell mesh has not the memory to walk it
+    rec = q.get(FIRST_CELLS_KEY)
+    if isinstance(rec, Mapping) and _num_or_none(rec.get("planned_m")):
+        if abs(float(rec["planned_m"]) - float(planned_m)) <= 0.01 * float(planned_m):
+            figs = rec.get("figures")
+            if isinstance(figs, Mapping) and figs:
+                return dict(figs)
+            if rec.get("why"):
+                return {FIRST_CELLS_UNMEASURED: f"{rec['why']} (on the machine that built it)"}
+    return _first_cells_here(workspace, planned_m)
+
+
+#: RUN-19: the quality record's key for the first cells measured beside the mesh, on the mesher (measure_first_cells)
+FIRST_CELLS_KEY = "first_cells"
+#: ...and the key built_first_cells answers with, alone, when the first cells could not be measured: why, in a few words
+FIRST_CELLS_UNMEASURED = "layer_first_cells_unmeasured"
+
+
+def _first_cells_here(workspace, planned_m: float) -> dict:
+    """The first-cell census walked on this machine: height_quality's keys, or {FIRST_CELLS_UNMEASURED: why} when the
+    mesh is there and could not be walked ({} with no mesh)."""
     from meshpipeline.engines import layer_census as LC
     from meshpipeline.engines.workspace_facts import contract_body_walls
     ws = Path(workspace)
+    if not (ws / "constant" / "polyMesh" / "owner").exists():
+        return {}
     try:
         walls = contract_body_walls(ws)
     except Exception:  # noqa: BLE001 - evidence, not a verdict
         walls = []
-    if not walls or not (ws / "constant" / "polyMesh" / "owner").exists():
-        return {}
+    if not walls:
+        return {FIRST_CELLS_UNMEASURED: "the body's walls are not named in the patch list"}
     try:
         # CFDREQ-33: a stack sized on each face is judged on each face's own plan
-        per, _why = LC.census(ws / "constant" / "polyMesh", 1, walls, planned_first_m=float(planned_m),
-                              plain_cell_m=LC.planned_plain_cell_of(ws), wall_cell_m=LC.plain_wall_cell_of(ws))
-    except Exception:  # noqa: BLE001 - evidence, not a verdict
-        logger.warning("first-cell census failed; the row reads the setting", exc_info=True)
+        per, why = LC.census(ws / "constant" / "polyMesh", 1, walls, planned_first_m=float(planned_m),
+                             plain_cell_m=LC.planned_plain_cell_of(ws), wall_cell_m=LC.plain_wall_cell_of(ws))
+    except Exception as exc:  # noqa: BLE001 - evidence, not a verdict
+        logger.warning("first-cell census failed; the row says it was not measured", exc_info=True)
+        return {FIRST_CELLS_UNMEASURED: f"the census stopped ({type(exc).__name__})"}
+    if not per:
+        return {FIRST_CELLS_UNMEASURED: why or "no wall of the body is in the mesh"}
+    return LC.height_quality(per)
+
+
+def measure_first_cells(workspace) -> dict:
+    """RUN-19, ON THE MESHER: the first cells of a wall-function plan's mesh measured where the mesh was built (the 32 GB
+    mesh job or a VM - the census of a 20 M-cell mesh needs about 10 GB), for the quality record that rides home:
+    {FIRST_CELLS_KEY: {"planned_m", "figures" (height_quality's keys) or "why"}}. {} when the plan has no wall-function
+    first layer or no mesh was built. Never raises."""
+    try:
+        wf = _wall_function_row(workspace)
+        if wf is None:
+            return {}
+        from meshpipeline.engines.layer_census import planned_first_of
+        written = float(planned_first_of(workspace) or float(wf["first_m"]))
+        got = _first_cells_here(workspace, written)
+    except Exception as exc:  # noqa: BLE001 - a measurement must never lose a finished mesh
+        logger.warning("first cells not measured on the mesher", exc_info=True)
+        return {FIRST_CELLS_KEY: {"planned_m": None, "why": f"the census stopped ({type(exc).__name__})"}}
+    if not got:
         return {}
-    return LC.height_quality(per) if per else {}
+    why = got.get(FIRST_CELLS_UNMEASURED)
+    return {FIRST_CELLS_KEY: ({"planned_m": written, "why": str(why)} if why else
+                              {"planned_m": written, "figures": got})}
 
 
 #: CFDREQ-27: the share of the wall under a jump past which a wall-function layer cannot meet the y+ row - the row
@@ -4351,7 +4435,7 @@ def wall_function_cover(workspace, quality: Mapping | None) -> dict:
     than the ask, real misses thicker and thinner). Every reader of layer_coverage_pct (the verdict's layer row, the
     layer-stack gate CFDREQ-28, the requirement rows, the reviewer's brief) then judges what was asked. {} when the
     ask is not a wall function or the first cells could not be measured (the coverage stands as counted)."""
-    if not isinstance(quality, Mapping) or quality.get("layer_coverage_basis") == WF_BASIS:
+    if not isinstance(quality, Mapping) or quality.get("layer_coverage_basis") in (WF_BASIS, WF_UNMEASURED):
         return {}
     wf = _wall_function_row(workspace)
     if wf is None:
@@ -4361,7 +4445,14 @@ def wall_function_cover(workspace, quality: Mapping | None) -> dict:
     tall = built_first_cells(workspace, quality, float(written))
     treated = _num_or_none(tall.get("layer_area_treated_pct"))
     if treated is None:
-        return {}
+        why = tall.get(FIRST_CELLS_UNMEASURED)
+        if not why:
+            return {}
+        # RUN-19: NOT MEASURED IS SAID, NEVER JUDGED ON THE LAYER COUNT. The coverage every reader takes is left
+        # unmeasured (the verdict lists such a row and decides nothing on it); the layers' own count is kept beside it
+        return {"layer_coverage_layers_pct": quality.get("layer_coverage_pct"), "layer_coverage_pct": None,
+                "layer_coverage_basis": WF_UNMEASURED, "layer_first_cells_note": str(why),
+                "layer_first_planned_m": float(written)}
     out: dict = {k: tall[k] for k in (*_PLAN_KEYS, *_AT_HEIGHT_KEYS, *_ASK_KEYS) if tall.get(k) is not None}
     out.update({"layer_coverage_layers_pct": quality.get("layer_coverage_pct"), "layer_coverage_pct": treated,
                 "layer_coverage_basis": WF_BASIS, "layer_first_planned_m": float(written)})
@@ -4523,6 +4614,9 @@ def _layers_row(req: Mapping, q: Mapping, built: str) -> dict:
     said = built or f"{asked} layers were set"
     if isinstance(in_dict, (int, float)) and not isinstance(in_dict, bool) and in_dict < asked:
         return {"applied": True, "met": False, "delivered": f"{said}; {int(in_dict)} were built"}
+    if q.get("layer_coverage_basis") == WF_UNMEASURED:
+        # RUN-19: a wall-function wall whose first cells were not measured is not judged on the layer count
+        return {"applied": True, "met": None, "rule": RULE_WF_UNMEASURED, "delivered": f"{said}; {unmeasured_words(q)}"}
     if isinstance(cover, (int, float)) and not isinstance(cover, bool) and q.get("layer_coverage_basis") == WF_BASIS:
         # CFDREQ-52: on wall functions the layers are judged by the first cell they give - a thin part's own cell,
         # already under the ask, needs none

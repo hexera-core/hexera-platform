@@ -867,7 +867,10 @@ def _native_payload_members(workspace) -> list[str]:
 #: Each must travel in the submission payload, or the remote reads a workspace without it.
 #: port_declaration.json and request.txt: the confirmed boundaries and the flow conditions, which the Fluent export
 #: types its zones from (engines/cfd_exports.fluent_types)
-REMOTE_WORKSPACE_FACTS: tuple[str, ...] = ("flow_topology", "port_declaration.json", "request.txt")
+#: RUN-19: the requirements plan, the patch list and the thin-body plan - what the first-cell census beside the mesh
+#: reads (cfd_requirements.measure_first_cells: the wall-function row, the body's walls, the plain wall cell)
+REMOTE_WORKSPACE_FACTS: tuple[str, ...] = ("flow_topology", "port_declaration.json", "request.txt",
+                                           "cfd_requirements_plan.json", "patches_contract.txt", "thin_regions.json")
 
 
 def plan_refinements(*, surface_level=None, wake: bool = False, boxes: int = 0,
