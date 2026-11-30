@@ -248,13 +248,14 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
             return entry
         retype_walls(pm, [spec["wall_name"]])
         _drop_empty_default(pm)
-    if cubes:
+    layered_b = route == "B" and int(spec.get("layers") or 0) > 0
+    if cubes and not layered_b:
         # LAD-cfd-20: the band of tetrahedra stitched to the cubes at the join
         why = HB.join_core(ws, foam=_foam, bashrc=bashrc, deadline=deadline)
         if why:
             entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
             return entry
-    if route == "B" and int(spec.get("layers") or 0) > 0:
+    if layered_b:
         left = deadline - time.monotonic()
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
         t = time.monotonic()
@@ -269,6 +270,13 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         if src != 0:
             entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
             return entry
+        if cubes:
+            # LAD-cfd-20: route B's layers are grown on the band alone, so snappyHexMesh never moves a cube; then the
+            # band is stitched to the cubes
+            why = HB.join_core(ws, foam=_foam, bashrc=bashrc, deadline=deadline)
+            if why:
+                entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
+                return entry
     shutil.rmtree(pm / "sets", ignore_errors=True)
     q = _check(ws, bashrc=bashrc)
     entry["mesh_ok"] = bool(q.get("mesh_ok"))
@@ -437,6 +445,10 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
+    if built is not None and spec.get(HX.SPEC_KEY):
+        # LAD-cfd-21: a delivered cube mesh that missed a check is weighed once against the same route with tetrahedra
+        HB.settle(_route, ws, built["route"], {"A": a, "A2": a2, "B": b}.get(built["route"]), spec, record=record,
+                  bashrc=bashrc, deadline=deadline, threads=threads, min_left=B_MIN_SECONDS)
     shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
     shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
     (ws / HX.JOIN_FILE).unlink(missing_ok=True)

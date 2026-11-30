@@ -79,13 +79,6 @@ def test_a_face_that_is_not_open_far_field_steps_aside():
     assert not use and "symmetry" in words
 
 
-def test_flagged_prisms_only_are_the_layers_fault():
-    assert HX.layers_fault([6, 6, 6])
-    assert not HX.layers_fault([6, 4])                        # a band tetrahedron on the layer top: the filler's
-    assert not HX.layers_fault([8])                           # a cube
-    assert HX.layers_fault([])
-
-
 def test_the_finest_cube_follows_finer_wall_triangles():
     assert HX.finest_cube(0.01, 0.006) == 0.006
     assert HX.finest_cube(0.01, 0.02) == 0.01
@@ -101,7 +94,7 @@ def test_the_words_for_each_filler():
     assert "250 thousand" in HX.filler_words({"why": HX.WHY_CUBES, "cells": 250_000})
     assert HX.filler_words({"why": HX.WHY_RULE, "words": "x"}).startswith("Plain tetrahedra fill the air: x")
     assert "could not be built" in HX.filler_words({"why": HX.WHY_STOP})
-    assert "came out better" in HX.filler_words({"why": HX.WHY_WORSE})
+    assert "clearly better" in HX.filler_words({"why": HX.WHY_WORSE})
     assert HX.filler_words(None) == ""
 
 
@@ -148,10 +141,6 @@ def _grid(n: int) -> dict:
 
 def _cid(n, i, j, k):
     return i + n * (j + n * k)
-
-
-def test_cell_corner_counts():
-    assert HB.cell_points(_grid(2)).tolist() == [8] * 8
 
 
 def test_one_cube_cut_out_leaves_a_sound_surface():
@@ -229,7 +218,7 @@ def test_wall_distance_is_exact_on_a_triangle():
     assert d == pytest.approx([0.5, 1.0, np.sqrt(2.0)])
 
 
-# ------------------------------------------------------------------------------------------- the per-route fallback
+# ------------------------------------------------------------------------------------------- the fallback
 class _Routes:
     def __init__(self, cubes: dict, tets: dict):
         self.out = {HX.CUBES: cubes, HX.TETS: tets}
@@ -247,13 +236,13 @@ CLEAN = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_fac
 MISSED = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "severe_non_ortho_faces": 0, "layer_area_full_pct": 90.0}
 
 
-def _filled(tmp_path, routes, spec=None):
-    return HB.filled(routes, tmp_path, "A", spec or _spec(hexcore={"stack_m": 0.004}), bashrc="", deadline=0.0,
-                     threads=1)
+def _filled(tmp_path, routes, route="A"):
+    (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
+    return HB.filled(routes, tmp_path, route, _spec(), bashrc="", deadline=0.0, threads=1)
 
 
-def test_clean_cubes_are_kept_and_the_tetrahedra_never_run(tmp_path):
-    r = _Routes(CLEAN, CLEAN)
+def test_a_route_with_a_mesh_keeps_its_cubes_and_the_tetrahedra_never_run(tmp_path):
+    r = _Routes(MISSED, CLEAN)
     e = _filled(tmp_path, r)
     assert r.calls == [HX.CUBES] and e["filler"] == HX.CUBES and e["filler_why"] == HX.WHY_CUBES
 
@@ -265,28 +254,67 @@ def test_a_stopped_hex_core_step_gives_the_tetrahedra_at_once(tmp_path):
     assert e["filler"] == HX.TETS and e["filler_why"] == HX.WHY_STOP and "stitchMesh" in e["filler_words"]
 
 
-def test_a_miss_inside_the_layers_keeps_the_cubes(tmp_path, monkeypatch):
-    monkeypatch.setattr(HB, "flagged_in_layers", lambda ws, spec: True)
-    r = _Routes(MISSED, CLEAN)
-    e = _filled(tmp_path, r)
-    assert r.calls == [HX.CUBES] and e["filler"] == HX.CUBES
+def test_an_a2_pass_keeps_its_thinning_for_the_weighing(tmp_path):
+    (tmp_path / "bodyfit_collapse.json").write_text("{}")
+    e = _filled(tmp_path, _Routes(MISSED, CLEAN), route="A2")
+    assert (tmp_path / HX.CORE_DIR / e["hexcore_collapse"]).exists()
 
 
-def test_a_miss_in_the_cubes_runs_the_tetrahedra_and_keeps_the_better(tmp_path, monkeypatch):
-    monkeypatch.setattr(HB, "flagged_in_layers", lambda ws, spec: False)
-    r = _Routes(MISSED, CLEAN)
-    e = _filled(tmp_path, r)
-    assert r.calls == [HX.CUBES, HX.TETS]
-    assert e["filler"] == HX.TETS and e["filler_why"] == HX.WHY_WORSE
+def _settle(tmp_path, entry, routes, route="A", left=1e9):
+    import time
+    (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
+    pm = tmp_path / "constant" / "polyMesh"
+    pm.mkdir(parents=True, exist_ok=True)
+    (pm / "which").write_text(HX.CUBES)
+    record: dict = {"routes": []}
+    HB.settle(routes, tmp_path, route, entry, _spec(), record=record, bashrc="", deadline=time.monotonic() + left,
+              threads=1, min_left=120)
+    return record
+
+
+def test_a_clean_delivered_cube_mesh_is_never_weighed(tmp_path):
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(CLEAN, filler=HX.CUBES)
+    _settle(tmp_path, entry, r)
+    assert r.calls == [] and entry["filler"] == HX.CUBES
+
+
+def test_clearly_better_tetrahedra_replace_the_delivered_cubes(tmp_path):
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(MISSED, filler=HX.CUBES, route="A")
+    rec = _settle(tmp_path, entry, r)
+    assert r.calls == [HX.TETS]
+    assert entry["filler"] == HX.TETS and entry["filler_why"] == HX.WHY_WORSE and entry["other_filler"]["failed_checks"] == 1
     assert (tmp_path / "constant" / "polyMesh" / "which").read_text() == HX.TETS
+    assert rec["routes"][-1]["weighed"]
 
 
-def test_a_tie_keeps_the_cubes_and_their_mesh(tmp_path, monkeypatch):
-    monkeypatch.setattr(HB, "flagged_in_layers", lambda ws, spec: False)
-    r = _Routes(MISSED, MISSED)
-    e = _filled(tmp_path, r)
-    assert e["filler"] == HX.CUBES
+def test_a_near_tie_keeps_the_cubes_and_their_mesh(tmp_path):
+    cubes = dict(MISSED, severe_non_ortho_faces=12, layer_area_full_pct=65.9, filler=HX.CUBES)
+    tets = dict(MISSED, severe_non_ortho_faces=10, layer_area_full_pct=66.6)
+    r = _Routes(CLEAN, tets)
+    _settle(tmp_path, cubes, r)
+    assert cubes["filler"] == HX.CUBES and "kept" in cubes["filler_compared"]
     assert (tmp_path / "constant" / "polyMesh" / "which").read_text() == HX.CUBES
+
+
+def test_no_time_left_keeps_the_cubes_unweighed(tmp_path):
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(MISSED, filler=HX.CUBES)
+    _settle(tmp_path, entry, r, left=10)
+    assert r.calls == [] and "too little time" in entry["filler_compared"]
+
+
+def test_near_tie():
+    base = {"fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 100, "layer_area_full_pct": 60.0}
+    assert HX.near_tie(base, base)
+    assert HX.near_tie(dict(base, severe_non_ortho_faces=110), base)       # 10% above
+    assert not HX.near_tie(dict(base, severe_non_ortho_faces=111), base)
+    assert HX.near_tie(dict(base, severe_non_ortho_faces=4), dict(base, severe_non_ortho_faces=0))   # 5 faces
+    assert not HX.near_tie(dict(base, failed_checks=1), base)
+    assert not HX.near_tie(dict(base, fatal=["open cells"]), base)
+    assert not HX.near_tie(dict(base, layer_area_full_pct=58.9), base)
+    assert HX.near_tie(dict(base, layer_area_full_pct=59.1), base)
 
 
 def test_the_row_says_which_filler_delivered_and_why():

@@ -601,87 +601,62 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
     return ""
 
 
-def cell_points(m: dict) -> np.ndarray:
-    """Each cell's corner count (a read polyMesh): 4 a tetrahedron, 6 a prism, 8 a cube."""
-    size, own, nei, verts = m["size"], m["owner"], m["neighbour"], m["verts"]
-    ni = len(nei)
-    c_own = np.repeat(own, size)
-    inner = np.repeat(np.arange(len(size)) < ni, size)
-    c_nei = np.repeat(np.concatenate([nei, np.zeros(len(size) - ni, np.int64)]), size)[inner]
-    cells = np.concatenate([c_own, c_nei])
-    pts = np.concatenate([verts, verts[inner]])
-    pairs = np.unique(cells.astype(np.int64) * (int(verts.max()) + 1) + pts)
-    return np.bincount(pairs // (int(verts.max()) + 1), minlength=int(m["n_cells"]))
-
-
-def flagged_cells(ws: Path) -> np.ndarray:
-    """The cells checkMesh put in its sets beside constant/polyMesh, and both cells of every face it put there."""
-    from meshpipeline.engines import cfd_cell_measures as CM
-    from meshpipeline.engines.bodyfit import bad_cells as BC
-    sets = ws / "constant" / "polyMesh" / "sets"
-    cells: list[np.ndarray] = []
-    faces: list[np.ndarray] = []
-    for name in BC.SETS:
-        p = sets / name
-        if not (p.exists() or p.with_name(name + ".gz").exists()):
-            continue
-        labels, cls = BC._labels(p)
-        (cells if "cell" in cls.lower() else faces).append(labels)
-    if not cells and not faces:
-        return np.zeros(0, np.int64)
-    m = CM.read(ws)
-    if m is None:
-        raise ValueError("the mesh could not be read")
-    f = np.concatenate(faces) if faces else np.zeros(0, np.int64)
-    nei = m["neighbour"]
-    both = [m["owner"][f], nei[f[f < len(nei)]], *cells]
-    return np.unique(np.concatenate(both))
-
-
-def flagged_in_layers(ws: Path, spec: dict) -> bool:
-    """LAD-cfd-21: whether every cell checkMesh flagged on the mesh in constant/polyMesh (or that owns a flagged
-    face) is a layer prism - the layers' fault. Unreadable sets count as not."""
-    from meshpipeline.engines import cfd_cell_measures as CM
-    try:
-        bad = flagged_cells(ws)
-        if not len(bad):
-            return True
-        m = CM.read(ws)
-        if m is None:
-            return False
-        return HX.layers_fault(cell_points(m)[bad])
-    except (OSError, ValueError, IndexError):
-        return False
-
-
 def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
-    """LAD-cfd-21 around one layer route: with the cubes first; with plain tetrahedra when a hex-core step stopped,
-    or when the cubes' mesh missed a check outside the layer stack - then the better of the two (a tie keeps the
-    cubes). The kept mesh is left in constant/polyMesh with its checkMesh sets; the entry says its filler."""
-    from meshpipeline.engines.bodyfit import plan as P
+    """LAD-cfd-21 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped.
+    An A2 pass's thinning (bodyfit_collapse.json) is kept beside the core so the delivered pass can be rebuilt."""
     cubes = route_fn(ws, route, spec, filler=HX.CUBES, **kw)
     cubes["filler"] = HX.CUBES
-    if "mesh_ok" not in cubes:
-        tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
-        tets.update(filler=HX.TETS, filler_why=HX.WHY_STOP,
-                    filler_words=f"the cube fill stopped on this route ({cubes.get('why') or 'no mesh'})",
-                    other_filler=_brief(cubes))
-        return tets
-    if P.clean(cubes) or (not cubes.get("fatal") and flagged_in_layers(ws, spec)):
+    if "mesh_ok" in cubes:
         cubes["filler_why"] = HX.WHY_CUBES
+        src = ws / "bodyfit_collapse.json"
+        if route == "A2" and src.exists():
+            dst = ws / HX.CORE_DIR / f"collapse.{len(list((ws / HX.CORE_DIR).glob('collapse.*.json')))}.json"
+            shutil.copy2(src, dst)
+            cubes["hexcore_collapse"] = dst.name
         return cubes
+    tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
+    tets.update(filler=HX.TETS, filler_why=HX.WHY_STOP,
+                filler_words=f"the cube fill stopped on this route ({cubes.get('why') or 'no mesh'})",
+                other_filler=_brief(cubes))
+    return tets
+
+
+def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | None, spec: dict, *, record: dict,
+           bashrc: str, deadline: float, threads: int, min_left: float) -> None:
+    """LAD-cfd-21 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check is weighed
+    against the same route with tetrahedra; the tetrahedra replace it (the entry is updated in place) only when
+    better by LAD-cfd-17's order and not a near tie."""
+    import time
+
+    from meshpipeline.engines.bodyfit import plan as P
+    if not entry or entry.get("filler") != HX.CUBES or P.clean(entry):
+        return
+    if deadline - time.monotonic() < min_left:
+        entry["filler_compared"] = "not weighed against tetrahedra: too little time left"
+        return
+    collapse = ws / "bodyfit_collapse.json"
+    if route == "A2":
+        kept = ws / HX.CORE_DIR / str(entry.get("hexcore_collapse") or "")
+        if not entry.get("hexcore_collapse") or not kept.exists():
+            entry["filler_compared"] = "not weighed against tetrahedra: the thinning of this pass was not kept"
+            return
+        shutil.copy2(kept, collapse)
     stash = ws / HX.CORE_DIR / "polyMesh.cubes"
     shutil.rmtree(stash, ignore_errors=True)
     shutil.move(str(ws / "constant" / "polyMesh"), str(stash))
-    tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
-    if "mesh_ok" in tets and P.better(tets, cubes):
+    tets = route_fn(ws, route, spec, filler=HX.TETS, bashrc=bashrc, deadline=deadline, threads=threads)
+    collapse.unlink(missing_ok=True)
+    record.setdefault("routes", []).append({k: v for k, v in tets.items() if k != "quality"} | {"filler": HX.TETS,
+                                                                                               "weighed": True})
+    if "mesh_ok" in tets and P.better(tets, entry) and not HX.near_tie(entry, tets):
         shutil.rmtree(stash, ignore_errors=True)
-        tets.update(filler=HX.TETS, filler_why=HX.WHY_WORSE, other_filler=_brief(cubes))
-        return tets
+        cubes = _brief(entry)
+        entry.clear()
+        entry.update(tets, filler=HX.TETS, filler_why=HX.WHY_WORSE, other_filler=cubes)
+        return
     shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
     shutil.move(str(stash), str(ws / "constant" / "polyMesh"))
-    cubes.update(filler_why=HX.WHY_CUBES, other_filler=_brief(tets))
-    return cubes
+    entry.update(filler_compared="weighed against tetrahedra: kept", other_filler=_brief(tets))
 
 
 def _brief(r: dict) -> dict:
@@ -709,4 +684,4 @@ def filler_record(record: dict, built: dict | None) -> dict:
 
 
 __all__ = ["WallDistance", "build_core", "cut_and_repair", "ear_clip", "filled", "filler_record", "join_core",
-           "pinched_faces", "prepare", "split_face"]
+           "pinched_faces", "prepare", "settle", "split_face"]

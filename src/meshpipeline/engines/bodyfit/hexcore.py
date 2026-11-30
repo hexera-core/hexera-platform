@@ -23,13 +23,15 @@ LAD-cfd-21  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TE
             unless the box has a face that is not open far field (a ground, a symmetry plane), or the
             cells barely grow into the air (a far cell under MIN_GROWTH_STEPS wall cells: cubes save
             nothing). Per layer route: a hex-core step that stops gives the same route with plain
-            tetrahedra at once; a hex-core mesh that passes every check is kept; one that misses a
-            check is kept only when every cell checkMesh flagged (or that owns a flagged face) is a
-            layer prism (the layers' fault, which the tetrahedra share: the same extrusion on the same
-            wall) - with a flagged band tetrahedron or cube the route is built with tetrahedra too and the
-            better of the two is kept (LAD-cfd-17's order; a tie keeps the cubes). The core is
-            built once per run and every route fills with it; a core that cannot be built gives
-            tetrahedra for the whole run. The record says which filler was delivered and why.
+            tetrahedra at once. Once the pick is made, a delivered cube mesh that passes every check
+            is kept; one that misses a check is weighed once against the same route built with
+            tetrahedra, and the tetrahedra win only when they are better by LAD-cfd-17's order AND
+            not a near tie (a near tie: no broken cell the tetrahedra avoid, no more missed checks,
+            faces past 70 degrees no more than NEAR_SEVERE_ABS or NEAR_SEVERE_REL above theirs, the
+            full stack on no less than NEAR_COVER_PCT points under theirs) - a near tie keeps the
+            cubes. The core is built once per run and every route fills with it; a core that cannot
+            be built gives tetrahedra for the whole run. The record says which filler was delivered
+            and why.
 """
 from __future__ import annotations
 
@@ -61,8 +63,11 @@ HALF_DIAGONAL = 0.866
 MAX_LEVELS = 10
 #: LAD-cfd-21: the far cell must be at least this many wall cells for the cubes to save anything
 MIN_GROWTH_STEPS = 4.0
-#: a layer prism's corner count (a stair-step side split in two keeps its six corners)
-PRISM_POINTS = 6
+#: LAD-cfd-21's near tie: the cube mesh's faces past 70 degrees may exceed the tetrahedra's by this many, or this
+#: share of theirs, and its full-stack cover may be this many points under theirs
+NEAR_SEVERE_ABS = 5
+NEAR_SEVERE_REL = 0.1
+NEAR_COVER_PCT = 1.0
 #: the box's faces the cubes can carry (the open far field and its inlet and outlet)
 OPEN_KINDS = ("farfield", "inlet", "outlet", "patch")
 
@@ -161,12 +166,18 @@ def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
     return True, ""
 
 
-def layers_fault(cell_points) -> bool:
-    """LAD-cfd-21: whether every flagged cell (its corner count) is a layer prism - the layers' fault, which a
-    tetrahedral fill shares. A face between a prism and the band's tetrahedron is the filler's too."""
-    import numpy as np
-    c = np.asarray(cell_points)
-    return bool((c == PRISM_POINTS).all())
+def near_tie(cubes: Mapping, tets: Mapping) -> bool:
+    """LAD-cfd-21: whether the tetrahedra's mesh is no more than a near tie with the cubes' (the cubes are kept).
+    Each record: {fatal, failed_checks, severe_non_ortho_faces, layer_area_full_pct}."""
+    if cubes.get("fatal") and not tets.get("fatal"):
+        return False
+    if int(cubes.get("failed_checks") or 0) > int(tets.get("failed_checks") or 0):
+        return False
+    sc, st = int(cubes.get("severe_non_ortho_faces") or 0), int(tets.get("severe_non_ortho_faces") or 0)
+    if sc > st + max(NEAR_SEVERE_ABS, NEAR_SEVERE_REL * st):
+        return False
+    fc, ft = cubes.get("layer_area_full_pct"), tets.get("layer_area_full_pct")
+    return not (fc is not None and ft is not None and float(fc) < float(ft) - NEAR_COVER_PCT)
 
 
 def filler_words(filler: Mapping | None) -> str:
@@ -181,8 +192,8 @@ def filler_words(filler: Mapping | None) -> str:
     if why == WHY_STOP:
         return "Plain tetrahedra fill the air: " + (said or "the cube fill could not be built for this part") + "."
     if why == WHY_WORSE:
-        return ("Plain tetrahedra fill the air: the mesh with cubes missed a check away from the layers, and the "
-                "one with tetrahedra came out better.")
+        return ("Plain tetrahedra fill the air: the mesh with cubes missed a check, and the same mesh with "
+                "tetrahedra came out clearly better.")
     if why == WHY_RULE:
         return "Plain tetrahedra fill the air: " + (said or "the cube fill does not suit this part") + "."
     return ""
@@ -195,4 +206,4 @@ def _cells(n) -> str:
 
 __all__ = ["BAND_WALL_CELLS", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "RULE_BUILD", "RULE_CHOICE",
            "SPEC_KEY", "TETS", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
-           "filler_words", "layers_fault", "levels", "plan_core", "wake_level"]
+           "filler_words", "levels", "near_tie", "plan_core", "wake_level"]
