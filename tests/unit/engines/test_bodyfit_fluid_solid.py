@@ -121,7 +121,91 @@ def test_a_mouth_that_is_not_flat_is_still_capped(tmp_path):
            "area": math.pi * R_IN ** 2, "rim": rim}
     rec = FS.build(_job(cad, [_port("inlet", "inlet", (0, 0, 0), (0, 0, -1)), out]), tmp_path)
     assert rec["ok"], rec
-    assert rec["caps_filling"] + rec["caps_disc"] >= 1
+    # INS-52: the saddle is capped by a filling surface on the part's own loop - it cuts nothing and closes the fluid
+    assert rec["caps_filling"] == 1 and rec["caps_disc"] == 0, rec
+    want = math.pi * R_IN ** 2 * L
+    assert want < rec["volume_m3"] < want + math.pi * R_IN ** 2 * 0.003
+
+
+def _slot_part():
+    """A tube closed at the top, its outlet a slot through the curved side wall (rim on the outer cylinder)."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    b, a = 0.004, 0.010
+    body = _cut(_cyl(R_OUT, L), _cyl(R_IN, L - 0.005))
+    slot = BRepPrimAPI_MakeBox(gp_Pnt(-b, 0.0, L / 2 - a), gp_Pnt(b, 0.05, L / 2 + a)).Shape()
+    part = _cut(body, slot)
+    ys = math.sqrt(R_OUT ** 2 - b ** 2)
+    x = np.linspace(-b, b, 17)
+    z = np.linspace(L / 2 - a, L / 2 + a, 33)
+    y_arc = np.sqrt(R_OUT ** 2 - x ** 2)
+    rim = np.vstack([np.c_[x, y_arc, np.full_like(x, L / 2 - a)], np.c_[x, y_arc, np.full_like(x, L / 2 + a)],
+                     np.c_[np.full_like(z, -b), np.full_like(z, ys), z], np.c_[np.full_like(z, b), np.full_like(z, ys), z]])
+    out = {"name": "outlet", "role": "outlet", "centroid": [0.0, float(y_arc.mean()), L / 2], "normal": [0, 1, 0],
+           "area": 4 * a * b, "rim": rim.tolist()}
+    return part, out, (b, a)
+
+
+def test_a_slot_through_a_curved_wall_is_capped_on_its_own_loop(tmp_path):
+    part, out, (b, a) = _slot_part()
+    cad = _write(part, tmp_path)
+    rec = FS.build(_job(cad, [_port("inlet", "inlet", (0, 0, 0), (0, 0, -1)), out]), tmp_path)
+    assert rec["ok"], rec
+    assert rec["caps_filling"] == 1 and rec["caps_disc"] == 0, rec
+    assert rec["holes_sealed"] == 0
+    # the bore plus the slot through the wall, no more (the cap neither cuts the passage nor bulges out)
+    bore = math.pi * R_IN ** 2 * (L - 0.005)
+    assert bore < rec["volume_m3"] < bore + 4 * a * b * (R_OUT - R_IN) * 1.6
+
+
+def test_a_cap_that_cuts_the_passage_is_refused():
+    from OCP.BRepTools import BRepTools
+    tube = _tube()
+    edges_wire = FS._disc({"name": "x", "centroid": [0, 0, L / 2], "normal": [0, 0, 1], "area": 0.0,
+                           "rim": _circle((0, 0, L / 2), (0, 0, 1), 1.2 * R_OUT)})
+    wire = BRepTools.OuterWire_s(edges_wire)
+    size = 2 * 1.5 * R_OUT
+    fault = FS.cap_fault(edges_wire, wire, FS._boxed(FS._explore(tube, "face")), size)
+    assert "cuts the passage" in fault
+    # the same disc away from the tube meets nothing
+    assert FS.cap_fault(edges_wire, wire, FS._boxed(FS._explore(_tube(p=(0.1, 0, 0)), "face")), size) == ""
+
+
+def test_a_gap_in_the_wall_is_found_where_the_fill_escapes(tmp_path):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    g = 0.004
+    comp = TopoDS_Compound()
+    bld = BRep_Builder()
+    bld.MakeCompound(comp)
+    bld.Add(comp, _tube(L / 2 - g / 2))
+    bld.Add(comp, _tube(L / 2 - g / 2, (0, 0, L / 2 + g / 2)))
+    cad = _write(comp, tmp_path)
+    ports = [_port("inlet", "inlet", (0, 0, 0), (0, 0, -1)), _port("outlet", "outlet", (0, 0, L), (0, 0, 1))]
+    rec = FS.build(_job(cad, ports, leak_cells=400_000), tmp_path)
+    assert not rec["ok"] and rec["code"] == "leak", rec
+    pb = rec["problem"]
+    assert pb["kind"] == "leak" and pb["users_to_settle"] and pb["inlet"] == "inlet"
+    assert abs(pb["at_mm"][2] - L / 2 * 1000) < 15.0, pb
+    assert "inlet" in pb["words"] and "mm" in pb["words"]
+
+
+def test_leak_offer_reads_against_the_users_leak_size():
+    words, size = FS.leak_offer(0.8, 0.0)
+    assert size == 1.0 and "1 mm" in words
+    words, size = FS.leak_offer(0.8, 2.0)
+    assert size is None and "your leak size" in words
+    words, size = FS.leak_offer(None, 0.0)
+    assert size is None and "missing" in words
+    assert FS.nice_up(0.37) == 0.4 and FS.nice_up(1.2) == 1.5 and FS.nice_up(7.2) == 7.5 and FS.nice_up(7.0) == 7.0
+
+
+def test_overlapping_bodies_are_found():
+    a = _cyl(R_OUT, 0.06)
+    b = _cyl(R_OUT, 0.06, (0, 0, 0.04))
+    n, at = FS._overlap([a, b], 0.1)
+    assert n == 2 and 0.04 < at[2] < 0.06
+    assert FS._overlap([a, _cyl(R_OUT, 0.03, (0, 0, 0.07))], 0.1) is None
 
 
 def test_a_side_hole_is_sealed_as_wall(tmp_path):
@@ -143,6 +227,10 @@ def test_a_closed_valve_gives_two_fluids_and_steps_aside(tmp_path):
     assert not rec["ok"]
     assert rec["code"] == "two_fluids"
     assert "inlet" in rec["words"] and "outlet" in rec["words"] and "standard mesher" in rec["words"]
+    # INS-53: the stage is told which inlet does not reach which outlet
+    pb = rec["problem"]
+    assert pb["kind"] == "not_connected" and pb["inlet"] == "inlet" and pb["not_reached"] == ["outlet"]
+    assert pb["words"].startswith("Inlet does not reach outlet")
 
 
 def test_one_opening_steps_aside_before_any_boolean(tmp_path):

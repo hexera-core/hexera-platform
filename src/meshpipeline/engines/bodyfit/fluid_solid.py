@@ -18,6 +18,17 @@ INS-50  A part's fluid is the closed volume OpenCASCADE's MakerVolume makes from
         staged fluid boundary's.
 INS-51  Where it cannot be built the CAD-fitted mesher steps aside in plain words and the standard meshers run:
         the reasons are the WORDS keys below.
+INS-52  A cap on an opening whose rim is not flat (a saddle mouth, a slot through a curved wall) is a filling
+        surface on the part's own loop round the opening, kept only when it meets the part nowhere but along that
+        loop (it does not cut into the passage), it stays within CAP_BULGE of the rim's plane, and - once the fluid
+        is built - the fluid's faces from it cover CAP_COVER of its area (it closes the fluid). A cap that fails a
+        check gives way to the disc just inside the whole rim, and the build is redone.
+INS-53  The fluid is the space FILLED FROM THE INLET: the volume behind the inlet's cap and every volume joined to it
+        through a face (never through a cap or the part's material); an outlet whose cap is not on that space is not
+        reached. Where the fluid cannot be built, the record carries the PROBLEM the stage can show: where the fill
+        escapes (the point and the gap's size, found by the product's own flood, INS-5, on the CAD faces and caps,
+        with the leak size that would close it, INS-8), which inlet does not reach which outlet, which opening could
+        not be capped, which bodies overlap (CAD repair's), or that the mesher itself failed.
 """
 from __future__ import annotations
 
@@ -31,6 +42,25 @@ import numpy as np
 
 RULE_SOLID = "INS-50"
 RULE_ASIDE = "INS-51"
+RULE_CAP = "INS-52"
+RULE_FILL = "INS-53"
+#: INS-52: where a cap meets the part, every point within this share of the opening's size of its own loop...
+CAP_CUT_TOL = 0.03
+#: ...every point of the cap within this share of the opening's size of the rim's plane...
+CAP_BULGE = 0.5
+#: ...and the fluid's faces from the cap cover at least this share of its area
+CAP_COVER = 0.9
+#: INS-53: the flood that finds where the fill escapes (the product's leak test grid, INS-5)
+LEAK_GRID_CELLS = 2_000_000
+#: INS-53: bodies overlap when they share more than this share of the smaller one's volume (looked for on a failed
+#: build only, on parts of at most MAX_OVERLAP_SOLIDS bodies, at most MAX_OVERLAP_PAIRS pairs whose boxes meet)
+OVERLAP_SHARE = 1e-3
+MAX_OVERLAP_SOLIDS = 40
+MAX_OVERLAP_PAIRS = 60
+#: INS-53: what each failure is, for the stage: the user's to settle (leak, not_connected, cap_failed, overlap,
+#: one_opening) or the mesher's own (ours)
+PROBLEM_KIND = {"too_few_ports": "one_opening", "no_fluid": "leak", "leak": "leak", "port_off_fluid": "cap_failed",
+                "two_fluids": "not_connected", "overlap": "overlap"}
 JOB_FILE = "bodyfit_fluid_job.json"
 RECORD_FILE = "bodyfit_fluid.json"
 BREP_FILE = "bodyfit_fluid.brep"
@@ -61,9 +91,14 @@ WORDS = {
     "occ_failed": "the CAD kernel could not close the fluid inside your part's faces",
     "no_fluid": ("no closed space lies behind the openings: the inside reaches the outside through a hole "
                  "that is not one of your openings, or the openings are not where the file's holes are"),
-    "port_off_fluid": "the opening {names} does not open into the fluid built from your CAD",
-    "two_fluids": ("the inside of your part is {n} separate spaces ({groups}): no flow can pass from one to "
-                   "the other (a closed valve, or a wall across the passage)"),
+    "leak": ("the space filled from {inlet} gets out at about ({x:.1f}, {y:.1f}, {z:.1f}) mm through {through} "
+             "that is not one of your openings{offer}"),
+    "port_off_fluid": ("the opening {names} could not be capped: its rim is not a closed loop a lid can span (a "
+                       "notched or threaded rim, or a slot that is not one clean loop)"),
+    "two_fluids": ("{inlet} does not reach {outlets}: the inside of your part is {n} separate spaces ({groups}), "
+                   "so no flow can pass between them (a closed valve, or a wall across the passage)"),
+    "overlap": ("{n} bodies of your part overlap each other (near ({x:.1f}, {y:.1f}, {z:.1f}) mm), so the space "
+                "between them is not one closed fluid; the overlap needs CAD repair"),
     "seed_outside": "the fluid built from your CAD is not the space the openings lead into",
     "volume_off": ("the fluid built from your CAD ({got:.3g} cm3) is not the size of the space the openings "
                    "enclose ({want:.3g} cm3)"),
@@ -71,13 +106,18 @@ WORDS = {
 }
 
 
-def aside_words(code: str, **kw) -> str:
-    """INS-51: the step-aside sentence the user reads (the standard meshers run instead)."""
+def why_words(code: str, **kw) -> str:
+    """The reason alone, as a sentence (INS-53's problem words)."""
     try:
         why = WORDS[code].format(**kw)
     except (KeyError, IndexError, ValueError):
         why = WORDS.get(code, code)
-    return f"The CAD-fitted mesher stepped aside: {why}. The standard mesher builds this mesh instead."
+    return why
+
+
+def aside_words(code: str, **kw) -> str:
+    """INS-51: the step-aside sentence the user reads (the standard meshers run instead)."""
+    return f"The CAD-fitted mesher stepped aside: {why_words(code, **kw)}. The standard mesher builds this mesh instead."
 
 
 # ------------------------------------------------------------------------------------------- pure helpers ----
@@ -161,9 +201,17 @@ def volume_agrees(got: float, want: float | None) -> bool:
 
 # ------------------------------------------------------------------------------------------- the builder ----
 class _Stop(Exception):
-    def __init__(self, code: str, **kw):
+    def __init__(self, code: str, problem: dict | None = None, **kw):
         super().__init__(code)
-        self.code, self.kw = code, kw
+        self.code, self.kw, self.problem = code, kw, problem or {}
+
+
+def problem_of(code: str, words: str, extra: dict | None = None) -> dict:
+    """INS-53: the problem the stage shows - its kind (the user's to settle, or the mesher's own), the sentence, and
+    where (millimetres) and which openings, when known."""
+    kind = PROBLEM_KIND.get(code, "ours")
+    return {"rule": RULE_FILL, "kind": kind, "code": code, "users_to_settle": kind != "ours", "words": words,
+            **(extra or {})}
 
 
 def read_shape(cad_path: Path, scale: float):
@@ -243,9 +291,10 @@ def _face_from_wire(wire):
     return None, ""
 
 
-def _rim_loop(edges: list, port: dict):
+def _rim_loop(edges: list, port: dict, boxed: list | None = None):
     """The part's B-rep loop along a lid's rim: the closed wire, from edges whose samples all lie on the rim,
-    whose extent and centre match the rim's. (face, how, why) or (None, "", why)."""
+    whose extent and centre match the rim's, its cap sound by INS-52 when the part's faces are given (`boxed`).
+    (face, how, why) or (None, "", why)."""
     from OCP.BRep import BRep_Tool
     from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
     from OCP.TopExp import TopExp
@@ -295,7 +344,11 @@ def _rim_loop(edges: list, port: dict):
             continue
         face, how = _face_from_wire(w)
         if face is not None:
-            return face, how, f"the part's own loop round the opening ({how})"
+            fault = cap_fault(face, w, boxed, T) if boxed is not None else ""
+            if not fault:
+                return face, how, f"the part's own loop round the opening ({how})"
+            why = fault
+            continue
         why = "the loop is neither flat nor fillable"
     return None, "", why
 
@@ -324,7 +377,9 @@ def build(job: dict, out_dir: Path) -> dict:
         _build(job, Path(out_dir), rec)
         rec["ok"] = True
     except _Stop as stop:
-        rec.update(code=stop.code, words=aside_words(stop.code, **stop.kw), rule_aside=RULE_ASIDE)
+        why = why_words(stop.code, **stop.kw)
+        rec.update(code=stop.code, words=aside_words(stop.code, **stop.kw), rule_aside=RULE_ASIDE,
+                   problem=problem_of(stop.code, why[:1].upper() + why[1:] + ".", stop.problem))
     rec["seconds"] = round(time.monotonic() - t0, 1)
     return rec
 
@@ -371,20 +426,32 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         return (not fluid_domain) and any(state(s, pt) for s in solids)
 
     edges = [(ed, s) for ed in _explore(shape, "edge") for s in [_edge_samples(ed)] if s is not None]
+    boxed = _boxed(faces)
     caps: list[dict] = []
     if not fluid_domain:
         for p in ports:
-            face, how, why = _rim_loop(edges, p)
+            face, how, why = _rim_loop(edges, p, boxed)
             if face is None:
                 rec["notes"].append(f"{p['name']}: {why} - a disc cap just inside the mouth")
                 face, how = _disc(p), "disc"
             caps.append({"name": p["name"], "role": p["role"], "face": face, "how": how, "declared": True,
                          "port": p})
         caps += _seals(shape, faces, ports, diag, rec)
-    rec["caps_loop"] = sum(c["how"] == "loop" for c in caps)
-    rec["caps_filling"] = sum(c["how"] == "filling" for c in caps)
-    rec["caps_disc"] = sum(c["how"] == "disc" for c in caps)
     seeds = [np.asarray(job["interior_point"], float)] if job.get("interior_point") else []
+
+    def count_caps():
+        rec["caps_loop"] = sum(c["how"] == "loop" for c in caps)
+        rec["caps_filling"] = sum(c["how"] == "filling" for c in caps)
+        rec["caps_disc"] = sum(c["how"] == "disc" for c in caps)
+    count_caps()
+
+    def problem(code: str, **kw):
+        """A failure the user may settle: overlapping bodies come first (CAD repair's), else this one."""
+        ov = _overlap(solids, diag) if len(solids) > 1 and not fluid_domain else None
+        if ov is not None:
+            return _Stop("overlap", {"at_mm": [round(v * 1000.0, 1) for v in ov[1]], "bodies": ov[0]},
+                         n=ov[0], x=ov[1][0] * 1000.0, y=ov[1][1] * 1000.0, z=ov[1][2] * 1000.0)
+        return _Stop(code, kw.pop("_problem", None), **kw)
 
     def run_maker():
         mv = BOPAlgo_MakerVolume()
@@ -433,13 +500,31 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                         internal |= f.Orientation() == TopAbs_INTERNAL
             if internal or cnt >= 2:
                 bad.add(k)
-        if not bad:
+        # INS-52: a declared cap that does not close the fluid (the fluid's faces from it cover too little of it)
+        # gives way to the disc just inside the whole rim
+        to_disc = set()
+        for k, c in enumerate(caps):
+            if not c["declared"] or c["how"] == "disc":
+                continue
+            on = sum(_area(f) for i in chosen for f in _explore(vols[i], "face")
+                     if any(f.IsSame(x) for x in images[k]))
+            whole = _area(c["face"])
+            if whole > 0.0 and on / whole < CAP_COVER:
+                to_disc.add(k)
+                rec["notes"].append(f"{c['name']}: its {c['how']} cap closed {on / whole:.0%} of itself on the fluid "
+                                    "- a disc cap just inside the mouth")
+        if not bad and not to_disc:
             break
         rec["wrong_seals_dropped"] += len(bad)
+        for k in to_disc:
+            caps[k] = {**caps[k], "face": _disc(caps[k]["port"]), "how": "disc"}
         caps = [c for k, c in enumerate(caps) if k not in bad]
+        count_caps()
     if not chosen:
-        raise _Stop("no_fluid")
-    # every declared port reaches the fluid: its cap (or, on a fluid domain, its face) is a face of a chosen volume
+        # INS-53: the fill from the inlet escapes - found by the product's own flood on the CAD faces and caps
+        code, kw = _leak(faces, caps, ports, diag, in_material, job)
+        raise problem(code, **kw)
+    # every declared port opens into the fluid: its cap (or, on a fluid domain, its face) is a face of a chosen volume
     port_faces: dict[str, list] = {}
     for p in ports:
         got = []
@@ -455,8 +540,14 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         port_faces[p["name"]] = got
     missing = [n for n, fs in port_faces.items() if not fs]
     if missing:
-        raise _Stop("port_off_fluid", names=" and ".join(missing))
-    # ONE connected fluid: the chosen volumes touch through a shared face, or they are separate spaces
+        how = {c["name"]: c["how"] for c in caps if c.get("declared")}
+        raise problem("port_off_fluid", names=" and ".join(missing),
+                      _problem={"openings": missing, "caps": {n: how.get(n) for n in missing},
+                                "at_mm": [[round(v * 1000.0, 1) for v in next(p["centroid"] for p in ports
+                                                                               if p["name"] == n)]
+                                          for n in missing]})
+    # INS-53: the fluid is the space FILLED FROM THE INLET - the inlet's volume and every chosen volume joined to it
+    # through a face; an opening on a space the fill does not reach is not reached
     idx = sorted(chosen)
     pairs = [(a, b) for ai, a in enumerate(idx) for b in idx[ai + 1:]
              if _share_face(vols[a], vols[b])]
@@ -466,7 +557,13 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         for g in groups:
             ns = sorted({n for j in g for n in chosen[idx[j]] if n != "__interior__"})
             names.append(", ".join(ns) if ns else "no opening")
-        raise _Stop("two_fluids", n=len(groups), groups="; ".join(names))
+        inlets = [p["name"] for p in ports if p["role"] == "inlet"] or [ports[0]["name"]]
+        fill = next((g for g in groups if inlets[0] in {n for j in g for n in chosen[idx[j]]}), groups[0])
+        filled = {n for j in fill for n in chosen[idx[j]]}
+        cut_off = [p["name"] for p in ports if p["name"] not in filled]
+        raise problem("two_fluids", n=len(groups), groups="; ".join(names), inlet=inlets[0],
+                      outlets=" or ".join(cut_off) or "the other openings",
+                      _problem={"inlet": inlets[0], "not_reached": cut_off, "spaces": names})
     if seeds and not any(state(vols[i], seeds[0]) for i in idx):
         raise _Stop("seed_outside")
     comp = TopoDS_Compound()
@@ -495,6 +592,204 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                                  and any(_share_any(vols[i], images[k]) for i in idx))
     rec["fluid_faces"] = sum(len(_explore(vols[i], "face")) for i in idx)
     rec["bbox_m"] = [*lo.tolist(), *hi.tolist()]
+
+
+def nice_up(x: float) -> float:
+    """A round size at or above x (steps of half its power of ten): 0.37 -> 0.4, 1.2 -> 1.5, 7.2 -> 7.5."""
+    if x <= 0.0:
+        return 0.0
+    mag = 10.0 ** math.floor(math.log10(x))
+    return round(math.ceil(x / mag * 2.0 - 1e-9) / 2.0 * mag, 9)
+
+
+def leak_offer(gap_mm: float | None, user_mm: float) -> tuple[str, float | None]:
+    """INS-53 with INS-8: what the stage offers for a leak gap_mm wide when the user's leak size is user_mm - (the
+    words after the leak's place, the leak size that would seal it or None)."""
+    if gap_mm is None or not math.isfinite(gap_mm):
+        return "; it is too wide to seal as a leak - is one of your openings missing?", None
+    if user_mm and user_mm >= gap_mm:
+        return (f"; your leak size ({user_mm:.3g} mm) closes it for the standard mesher, but this mesher fits the CAD "
+                "faces and cannot close a gap in them"), None
+    size = nice_up(1.25 * gap_mm)
+    return f"; set the leak size on the picture to {size:g} mm to seal it", size
+
+
+def _leak(faces, caps, ports, diag, in_material, job) -> tuple[str, dict]:
+    """INS-53: where the fill from the inlet gets out of the CAD faces and caps - the product's own flood (INS-5,
+    cad/inside_space.leak_test) from just inside the inlet's cap. ("leak", its words and problem) when found, else
+    ("no_fluid", {})."""
+    inlet = next((p for p in ports if p["role"] == "inlet"), ports[0])
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.TopoDS import TopoDS_Compound
+
+        from meshpipeline.cad.cad_tessellate import _triangles_of
+        from meshpipeline.cad.inside_space import leak_test
+        comp = TopoDS_Compound()
+        bld = BRep_Builder()
+        bld.MakeCompound(comp)
+        for f in faces:
+            bld.Add(comp, f)
+        for c in caps:
+            bld.Add(comp, c["face"])
+        BRepMesh_IncrementalMesh(comp, 2e-3 * diag, False, 0.5, True)
+        T = np.asarray(_triangles_of(comp), float).reshape(-1, 3, 3)
+        if not len(T):
+            return "no_fluid", {}
+        V, inv = np.unique(T.reshape(-1, 3), axis=0, return_inverse=True)
+        F = inv.reshape(-1, 3)
+        n = np.asarray(inlet["normal"], float)
+        n = n / (np.linalg.norm(n) or 1.0)
+        size = port_size(inlet)
+        rim = np.asarray(inlet.get("rim") or [], float).reshape(-1, 3)
+        c0 = np.asarray(inlet["centroid"], float)
+        # past the cap, whichever it is (below the whole rim), and deep enough that the flood's thickened wall (up to
+        # four cubes) does not swallow it: the deepest of the seed depths first
+        c0 = c0 + (min(0.0, float(((rim - c0) @ n).min())) if len(rim) else 0.0) * n
+        seed = next((c0 - fr * size * n for fr in sorted(SEED_DEPTHS, reverse=True) if fr > 2.0 * DISC_INSET
+                     and not in_material(c0 - fr * size * n)), None)
+        if seed is None:
+            return "no_fluid", {}
+        leak, _facts = leak_test(V, F, seed, cells=int(job.get("leak_cells") or LEAK_GRID_CELLS))
+    except Exception:  # noqa: BLE001 - no place found: the plain sentence stands
+        return "no_fluid", {}
+    if leak is None:
+        return "no_fluid", {}
+    at = [round(float(v) * 1000.0, 1) for v in leak.point]
+    gap = float(leak.width) * 1000.0 if math.isfinite(leak.width) else None
+    user = float(job.get("close_leaks_m") or 0.0) * 1000.0
+    offer, seal = leak_offer(gap, user)
+    through = f"a gap about {gap:.2g} mm wide" if gap is not None else "a wide way"
+    return "leak", {"inlet": inlet["name"], "x": at[0], "y": at[1], "z": at[2], "through": through, "offer": offer,
+                    "_problem": {"inlet": inlet["name"], "at_mm": at, "gap_mm": None if gap is None else round(gap, 3),
+                                 "close_leaks_up_to_mm": seal, "user_close_leaks_mm": user or None}}
+
+
+def _overlap(solids, diag) -> tuple[int, list] | None:
+    """INS-53: bodies of the part that overlap each other (CAD repair's to settle): (how many bodies, the middle of the
+    first overlap, metres) or None. Only on a failed build, on at most MAX_OVERLAP_PAIRS pairs whose boxes meet."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    if len(solids) > MAX_OVERLAP_SOLIDS:
+        return None
+    boxes = []
+    vols = []
+    for s in solids:
+        b = Bnd_Box()
+        BRepBndLib.Add_s(s, b)
+        boxes.append(b)
+        g = GProp_GProps()
+        BRepGProp.VolumeProperties_s(s, g)
+        vols.append(abs(float(g.Mass())))
+    hit: set[int] = set()
+    where = None
+    tried = 0
+    for i in range(len(solids)):
+        for j in range(i + 1, len(solids)):
+            if boxes[i].IsOut(boxes[j]) or tried >= MAX_OVERLAP_PAIRS:
+                continue
+            tried += 1
+            v = 0.0
+            g = GProp_GProps()
+            try:
+                com = BRepAlgoAPI_Common(solids[i], solids[j])
+                if com.IsDone():
+                    BRepGProp.VolumeProperties_s(com.Shape(), g)
+                    v = abs(float(g.Mass()))
+            except Exception:  # noqa: BLE001 - a pair the kernel cannot intersect is not called overlapping
+                v = 0.0
+            if v > OVERLAP_SHARE * min(vols[i], vols[j]) and v > 0.0:
+                hit.update((i, j))
+                if where is None:
+                    c = g.CentreOfMass()
+                    where = [c.X(), c.Y(), c.Z()]
+    return (len(hit), where) if hit and where is not None else None
+
+
+def _boxed(faces) -> list:
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    out = []
+    for f in faces:
+        b = Bnd_Box()
+        BRepBndLib.Add_s(f, b)
+        out.append((f, b))
+    return out
+
+
+def _to_polyline(P: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Each point's distance to the nearest of the segments a->b."""
+    d = b - a
+    L2 = np.einsum("ij,ij->i", d, d)
+    L2[L2 <= 0.0] = 1e-30
+    out = np.empty(len(P))
+    for i in range(0, len(P), 256):
+        p = P[i:i + 256, None, :]
+        t = np.clip(np.einsum("ijk,jk->ij", p - a[None], d) / L2[None], 0.0, 1.0)
+        q = a[None] + t[..., None] * d[None]
+        out[i:i + 256] = np.linalg.norm(p - q, axis=-1).min(axis=1)
+    return out
+
+
+def cap_fault(face, wire, boxed, size: float) -> str:
+    """INS-52: why a cap on the loop `wire` (an opening `size` across) is not kept - it meets the part away from its
+    own loop (it cuts into the passage), or it bulges away from the rim's plane - or "" when it is sound."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.TopoDS import TopoDS_Compound
+    segs_a, segs_b, rim = [], [], []
+    for e in _explore(wire, "edge"):
+        s = _edge_samples(e, 65)
+        if s is None:
+            continue
+        segs_a.append(s[:-1])
+        segs_b.append(s[1:])
+        rim.append(s)
+    if not rim:
+        return ""
+    A, B, R = np.vstack(segs_a), np.vstack(segs_b), np.vstack(rim)
+    # it bulges: the cap's own points far off the rim's plane
+    c = R.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(R - c, full_matrices=False)
+    pts = _cap_points([face], nmax=49)
+    if pts:
+        off = np.abs((np.asarray(pts) - c) @ vt[2])
+        rim_off = float(np.abs((R - c) @ vt[2]).max())
+        if float(off.max()) - rim_off > CAP_BULGE * size:
+            return f"the cap bulges {float(off.max()) / size:.2f} of the opening's size off the rim"
+    # it cuts into the passage: where it meets the part's faces, away from its own loop
+    cb = Bnd_Box()
+    BRepBndLib.Add_s(face, cb)
+    cb.Enlarge(0.01 * size)
+    comp = TopoDS_Compound()
+    bld = BRep_Builder()
+    bld.MakeCompound(comp)
+    n = 0
+    for f, b in boxed:
+        if not b.IsOut(cb):
+            bld.Add(comp, f)
+            n += 1
+    if not n:
+        return ""
+    try:
+        sec = BRepAlgoAPI_Section(comp, face)
+        if not sec.IsDone():
+            return ""
+        got = [s for ed in _explore(sec.Shape(), "edge") for s in [_edge_samples(ed, 9)] if s is not None]
+    except Exception:  # noqa: BLE001 - a section the kernel cannot make is not a cut
+        return ""
+    if not got:
+        return ""
+    far = float(_to_polyline(np.vstack(got), A, B).max())
+    if far > CAP_CUT_TOL * size:
+        return f"the cap meets the part {far / size:.2f} of the opening's size away from its rim (it cuts the passage)"
+    return ""
 
 
 def _seed_points(ports, caps, images, seeds):

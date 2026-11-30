@@ -127,9 +127,12 @@ def fluid_job(ws: Path, rec: dict) -> dict:
     # the staged boundary bounds the fluid only when it was staged from the fluid's side (the B-rep path stages a hollow
     # part's metal skin, whose volume is the metal's)
     vol = closed_volume(tris) if len(tris) and rec.get("wall_bounds_fluid") else None
+    from meshpipeline.engines.workspace_facts import read_leak_closing
     return {"cad": str(ws / cad["file"]), "scale": float(cad.get("to_metres") or 1.0), "ports": ports,
             "fluid_domain": bool(rec.get("fluid_domain")), "interior_point": rec.get("interior_point"),
-            "staged_volume_m3": vol, "max_faces": MAX_FACES, "parallel": True}
+            "staged_volume_m3": vol, "max_faces": MAX_FACES, "parallel": True,
+            # INS-53: the leak size the user confirmed (INS-8), so a leak's offer reads against it
+            "close_leaks_m": read_leak_closing(ws)}
 
 
 def _lid(ws: Path, rec: dict, name: str) -> np.ndarray:
@@ -335,12 +338,16 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         logger.warning("bodyfit internal: staging failed (%s: %s) - job_id=%s", type(exc).__name__, exc, job_id)
         return await aside("staging_failed", FS.aside_words("occ_failed"), {"error": f"{type(exc).__name__}: {exc}"[:300]})
     if sum(1 for r in (rec.get("roles") or {}).values() if r in ("inlet", "outlet")) < 2:
-        return await aside("too_few_ports", FS.aside_words("too_few_ports"))
+        why = FS.why_words("too_few_ports")
+        return await aside("too_few_ports", FS.aside_words("too_few_ports"),
+                           {"problem": FS.problem_of("too_few_ports", why[:1].upper() + why[1:] + ".")})
     job = await asyncio.to_thread(fluid_job, ws, rec)
     fluid = await asyncio.to_thread(build_fluid, ws, job)
     if not fluid.get("ok"):
+        # INS-53: the problem the stage shows (where it leaks, which inlet does not reach which outlet, which opening
+        # could not be capped, which bodies overlap) goes with the step-aside sentence
         return await aside(str(fluid.get("code") or "occ_failed"), str(fluid.get("words") or FS.aside_words("occ_failed")),
-                           {k: fluid.get(k) for k in ("faces", "volumes", "seconds", "notes")})
+                           {k: fluid.get(k) for k in ("faces", "volumes", "seconds", "notes", "problem")})
     plan = await asyncio.to_thread(plan_case, ws, state, rec, fluid)
     if plan is None:
         return await aside("no_field", FS.aside_words("seed_outside"))
