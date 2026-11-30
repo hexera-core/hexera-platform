@@ -72,14 +72,20 @@ def _face_centres(pm: Path, faces: np.ndarray, pts: np.ndarray) -> np.ndarray:
         raise ValueError("faces are not ascii")
     if "Compact" in cls:
         m = re.search(rb"(\d+)\s*\(", body)
+        if m is None:
+            raise ValueError("faces: no list")
         j = body.index(b")", m.end())
         off = np.array(body[m.end():j].split(), dtype=np.int64)
-        m2 = re.search(rb"(\d+)\s*\(", body[j + 1:])
         rest = body[j + 1:]
+        m2 = re.search(rb"(\d+)\s*\(", rest)
+        if m2 is None:
+            raise ValueError("faces: no second list")
         k = rest.index(b")", m2.end())
         flat = np.array(rest[m2.end():k].split(), dtype=np.int64)
         return np.array([pts[flat[off[f]:off[f + 1]]].mean(axis=0) for f in faces])
     m = re.search(rb"(\d+)\s*\(\s*\n", body)
+    if m is None:
+        raise ValueError("faces: no list")
     lines = body[m.end():].split(b"\n")
     out = []
     for f in faces:
@@ -95,7 +101,8 @@ def bad_places(workspace) -> tuple[np.ndarray, dict]:
     pm = Path(workspace) / "constant" / "polyMesh"
     sets = pm / "sets"
     counts: dict = {}
-    faces, cells = [], []
+    faces: list[np.ndarray] = []
+    cells: list[np.ndarray] = []
     if not sets.is_dir():
         return np.zeros((0, 3)), counts
     for name in SETS:
@@ -117,7 +124,7 @@ def bad_places(workspace) -> tuple[np.ndarray, dict]:
         # a cell is placed at the centre of a face it owns
         _fmt, _cls, ob = _body(_raw(pm / "owner"))
         own = _list(ob)
-        first = {}
+        first: dict[int, int] = {}
         for i in np.where(np.isin(own, c))[0]:
             first.setdefault(int(own[i]), int(i))
         f = np.unique(np.concatenate([f, np.array(list(first.values()), dtype=np.int64)]))
