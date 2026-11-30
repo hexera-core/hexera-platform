@@ -336,10 +336,19 @@ jobs:
       - name: Both backends of every declared seam
         run: python -m pytest -q -p no:cacheprovider -rs tests/unit/platform
 
+  # BLOCKING ON A PULL REQUEST, A WARNING ON MAIN (owner decision, 2026-11-30). A pull request is where a
+  # change can bring an advisory in, so there the lane still fails. On main (push, the weekly schedule, a
+  # manual run) an advisory is usually published against a pin nobody touched that day: it used to fail the
+  # gate and so every deploy until the pin moved (15 runs, Nov 14-19 the longest). There it is a warning,
+  # and one tracking issue lists what was found (devtools/quality/audit_issue.py), closed again once clean.
   dependency-scan:
     name: Dependency audit
     needs: [preflight]
-    if: needs.preflight.outputs.run_python == 'true' && needs.preflight.outputs.full_ci == 'true'
+    if: needs.preflight.outputs.run_python == 'true'
+    permissions:
+      contents: read
+      # Write: the tracking issue, from main only (the step is skipped on pull requests).
+      issues: write
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -351,6 +360,8 @@ jobs:
       # Audits the RESOLVED environment rather than the pin file, so a vulnerable transitive
       # dependency nobody pinned is still reported.
       - name: pip-audit the installed environment
+        id: audit
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         run: |
           set -euo pipefail
           # The runner's own pip and setuptools are part of the audited environment. They are
@@ -363,7 +374,44 @@ jobs:
           # No --strict: it fails on any distribution that could not be audited, which
           # includes the editable meshpipeline that --skip-editable deliberately skips.
           # A real advisory still fails this lane on its own exit code.
-          pip-audit --skip-editable --progress-spinner off
+          rc=0
+          pip-audit --skip-editable --progress-spinner off -f json -o "${RUNNER_TEMP}/pip-audit.json" || rc=$?
+          # the findings in this log too, as the table the issue carries
+          python devtools/quality/audit_issue.py "${RUNNER_TEMP}/pip-audit.json" "${GITHUB_SHA}" "-" || true
+          exit "${rc}"
+      - name: Report the audit on main (tracking issue)
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.audit.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOME: ${{ steps.audit.outcome }}
+        run: |
+          set -euo pipefail
+          title="$(python devtools/quality/audit_issue.py --title)"
+          open="$(gh issue list --repo "${REPO}" --state open --search "in:title \"${title}\"" --json number,title \
+                    --jq "map(select(.title == \"${title}\")) | .[0].number // empty")"
+          if [ "${OUTCOME}" = "success" ]; then
+            if [ -n "${open}" ]; then
+              gh issue close "${open}" --repo "${REPO}" --comment "The audit of \`${SHA:0:12}\` is clean (${RUN_URL})."
+            fi
+            exit 0
+          fi
+          if ! body="$(python devtools/quality/audit_issue.py "${RUNNER_TEMP}/pip-audit.json" "${SHA}" "${RUN_URL}")"; then
+            echo "::warning title=Dependency audit did not run::pip-audit failed without a report; see the step above"
+            exit 0
+          fi
+          echo "::warning title=Known vulnerabilities on main::the dependency audit found advisories; this does not block the deploy. See the tracking issue."
+          if [ -z "${open}" ]; then
+            gh issue create --repo "${REPO}" --title "${title}" --body "${body}"
+          else
+            before="$(gh issue view "${open}" --repo "${REPO}" --json body --jq .body | grep '^| `' || true)"
+            gh issue edit "${open}" --repo "${REPO}" --body "${body}"
+            if [ "${before}" != "$(printf '%s\n' "${body}" | grep '^| `' || true)" ]; then
+              gh issue comment "${open}" --repo "${REPO}" --body "The advisories changed at \`${SHA:0:12}\` (${RUN_URL}); the table above is current."
+            fi
+          fi
 
   codeql:
     name: CodeQL

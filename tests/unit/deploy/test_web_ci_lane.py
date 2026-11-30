@@ -45,7 +45,7 @@ def test_web_lane_is_counted_by_the_gate():
 
 def test_expensive_lanes_are_reserved_for_full_ci():
     jobs = _doc()["jobs"]
-    for name in ("unit", "fea-accuracy", "dependency-scan", "codeql", "images",
+    for name in ("unit", "fea-accuracy", "codeql", "images",
                  "integration", "integration-tier", "ui"):
         assert "needs.preflight.outputs.full_ci == 'true'" in jobs[name]["if"], (
             f"{name} runs on pull requests; reserve it for main, scheduled, and manual CI")
