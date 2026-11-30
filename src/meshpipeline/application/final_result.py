@@ -691,7 +691,22 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
         logging.getLogger(__name__).debug("mesh size: machine not read", exc_info=True)
     need = q.get("cell_need") if isinstance(q.get("cell_need"), Mapping) else None
     if need and isinstance(need.get("need"), (int, float)) and not isinstance(need.get("need"), bool):
-        out.update(needs_cells=int(need["need"]), built_to_cells=need.get("limit"), held=bool(need.get("held")))
+        out.update(needs_cells=int(need["need"]), built_to_cells=need.get("limit"), held=bool(need.get("held")),
+                   planned_cells=need.get("planned"))
+    try:
+        # ...and the thin parts' plan as it was asked (engines/thin_body's record): what the plan asked of them, beside
+        # what the CAD check measured on the mesh (cad_fidelity's thin5) - the two read together say why
+        import json as _json
+        from pathlib import Path as _P
+
+        from meshpipeline.engines.thin_body import FILE as _THIN
+        tp = _json.loads((_P(workspace) / _THIN).read_text()) if workspace else None
+        if isinstance(tp, Mapping):
+            out["thin_plan"] = {k: tp.get(k) for k in ("wall_cell_m", "thinnest_mm", "across_at_thinnest", "levels",
+                                                        "held", "cells", "full_cells", "budget", "regions", "kept")
+                                if tp.get(k) is not None}
+    except (OSError, ValueError, TypeError):
+        pass
     return out
 
 
