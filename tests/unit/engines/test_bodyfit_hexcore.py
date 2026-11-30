@@ -48,10 +48,33 @@ def test_the_wake_keeps_cubes_no_larger_than_its_cell():
     assert HX.wake_level(0.32, 1e-9, 5) == 5
 
 
-def test_the_cut_takes_cubes_within_the_stack_and_one_wall_cell():
-    assert HX.cut_distance(0.004, 0.01) == pytest.approx(0.014)
-    cut = HX.cut_cells([0.01, 0.02, 0.05], [0.01, 0.01, 0.01], 0.004, 0.01)
-    assert cut.tolist() == [True, True, False]                # 0.02 < 0.014 + 0.00866
+def test_the_cut_leaves_a_band_two_first_cells_thick_at_its_thinnest():
+    cut = HX.cut_distance(0.004, 0.01)
+    assert cut == pytest.approx(0.004 + (2.0 - 0.366) * 0.01)
+    # a kept cube of the wall cell, its face parallel to the wall: the band under it is two wall cells
+    centre = cut + HX.HALF_DIAGONAL * 0.01
+    assert centre - 0.005 - 0.004 == pytest.approx(HX.BAND_FIRST_CELLS * 0.01, abs=1e-5)
+    taken = HX.cut_cells([0.01, 0.025, 0.05], [0.01, 0.01, 0.01], 0.004, 0.01)
+    assert taken.tolist() == [True, True, False]              # 0.025 < 0.02034 + 0.00866
+
+
+def test_the_band_top_is_the_wall_cell_unless_the_last_layer_is_too_thin():
+    assert HX.top_size(0.01, 0.0) == 0.01
+    assert HX.top_size(0.01, 0.002) == 0.01                   # the plan's usual last layer: no change
+    # a last layer of 0.1 wall cells: the first tetrahedron must stand at most 0.1 / 0.30 = 0.33 wall cells tall
+    top = HX.top_size(0.01, 0.001)
+    assert HX.FIRST_CELL_PER_SIZE * top == pytest.approx(0.001 / HX.L3_FLOOR)
+    assert HX.last_layer(_spec()) == pytest.approx(0.001 * 1.2 ** 4)
+    assert HX.last_layer(_spec(layers=0)) == 0.0
+
+
+def test_the_finest_cubes_reach_past_the_cut_under_a_deep_stack():
+    plain = HX.distance_levels(0.01, 0.15, 3)
+    assert HX.distance_levels(0.01, 0.15, 3, 0.02) == plain    # a usual cut is well inside the finest reach
+    deep = HX.distance_levels(0.01, 0.15, 3, 0.2)
+    assert deep[0] == (pytest.approx(0.2 + HX.JOIN_REACH * 0.01), 3)
+    r = [d for d, _k in deep]
+    assert r == sorted(r) and all(d >= 0.2 + HX.JOIN_REACH * 0.01 * 2 ** i for i, d in enumerate(r))
 
 
 def test_plan_core_from_the_plan():
@@ -59,7 +82,8 @@ def test_plan_core_from_the_plan():
     assert c["levels"] == 5 and c["cube_max_m"] == pytest.approx(0.32)
     assert c["block_counts"] == [12, 3, 3]
     assert c["stack_m"] == pytest.approx(0.001 * (1.2 ** 5 - 1) / 0.2)
-    assert c["cut_m"] == pytest.approx(c["stack_m"] + 0.01)
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + 1.634 * 0.01)
+    assert c["top_m"] == 0.01
     assert c["wake_level"] == 4
     assert HX.plan_core(_spec(layers=0))["stack_m"] == 0.0
 
@@ -88,7 +112,7 @@ def test_the_finest_cube_is_the_wall_cell():
     c = HX.plan_core(_spec())
     assert c["cube_min_m"] == 0.01 and c["cube_max_m"] == pytest.approx(0.01 * 2 ** c["levels"])
     assert c["cube_max_m"] <= 0.32
-    assert c["cut_m"] == pytest.approx(c["stack_m"] + 0.01)    # the band is one wall cell
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + 1.634 * 0.01)    # the band: two wall cells at its thinnest
 
 
 def test_the_words_for_each_filler():

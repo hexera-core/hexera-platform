@@ -29,7 +29,9 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     gmsh.model.mesh.addElementsByType(s_join, 2, [], (tris + off).ravel().tolist())
     vband = geo.addVolume([geo.addSurfaceLoop([s_join]), geo.addSurfaceLoop(inner)])
     geo.synchronize()
-    h0 = float(spec["wall_m"]) * MM
+    # LAD-cfd-21: the band's cells on the layer top (the wall cell, finer under a thin last layer)
+    h0 = HX.top_size(float(spec["wall_m"]), HX.last_layer(spec)) * MM
+    rec["band_top_mm"] = round(h0, 6)
     hmin = float(spec["min_m"]) * MM
     hcube = float(j["cube_min_mm"])
     f1 = gmsh.model.mesh.field.add("Distance")

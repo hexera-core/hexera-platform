@@ -13,8 +13,12 @@ LAD-cfd-21  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE
             each cube size reaches out to where the tetrahedral fill's cell (wall cell + growth x
             distance) is twice its edge, so a cube is never coarser than the tetrahedra it replaces;
             at most BETWEEN cubes of one size before the next; the near wake keeps the cubes no larger
-            than the plan's wake cell. Every cube within the layer stack plus one wall cell of the body
-            is taken out, then every cube that leaves the cut surface pinched (an edge or a corner shared
+            than the plan's wake cell, and the finest cubes reach two of their edges past the cut. The
+            cubes stop so the band is BAND_FIRST_CELLS wall cells at its thinnest (thinner, its first
+            tetrahedron spans it and stands a third taller than the tetrahedral fill's), and the band's
+            cells on the layer top are the wall cell, finer only where the plan's last layer would be
+            under L3_FLOOR of a first tetrahedron FIRST_CELL_PER_SIZE of that cell tall. Every cube
+            within that cut distance is taken out, then every cube that leaves the cut surface pinched (an edge or a corner shared
             by faces that do not form one sheet), and stray islands of cubes. Each square face of the
             stepped join is split into two triangles in its own plane (the cube keeps its shape, as a
             seven-face cell), and gmsh fills the band between the layer top and the join with
@@ -55,8 +59,18 @@ JOIN_FILE = "hexcore_join.npz"
 BETWEEN = 3
 #: a cube size reaches out to where the tetrahedral fill's cell is REACH_FACTOR times its edge
 REACH_FACTOR = 2.0
-#: the band between the layer top and the cubes, in wall cells
-BAND_WALL_CELLS = 1.0
+#: the band between the layer top and the cubes: at its thinnest (a cube face parallel to the wall) this many
+#: first-cell sizes. Board probe, 30 Nov (the CB-L3 rays of car 00033015, 00062718, 00053533): where the band along
+#: the ray was 2.0 wall cells or more, its first tetrahedron stood 0.45-0.50 wall cells tall, as the tetrahedral
+#: fill's (0.48-0.50; CB-L3 0.32-0.36); under 1.6 wall cells it stood 0.66-0.73 (CB-L3 0.23-0.30)
+BAND_FIRST_CELLS = 2.0
+#: a kept cube's centre is at least the cut distance plus HALF_DIAGONAL of its edge from the body, so its nearest face
+#: can be as close as the cut distance plus this share of its edge
+FACE_MARGIN = 0.366
+#: the first tetrahedron's height over a layer-top triangle, per unit of the fill's cell size there (the same probe:
+#: 0.48-0.50 on the tetrahedral fill of 3 parts) - and the board's last-layer-to-first-cell floor it is held to
+FIRST_CELL_PER_SIZE = 0.5
+L3_FLOOR = 0.30
 #: route B: a band join point snappyHexMesh's layer shrink slid is put back on the cubes' own point when it moved
 #: less than this share of the finest cube (the join's points are at least that far apart)
 PIN_SHARE = 0.25
@@ -102,17 +116,45 @@ def block_counts(domain_min: Sequence[float], domain_max: Sequence[float], cube_
                                                                                        strict=True)]
 
 
-def distance_levels(wall_m: float, growth_rate: float, n_levels: int) -> list[tuple[float, int]]:
+def distance_levels(wall_m: float, growth_rate: float, n_levels: int, cut_m: float = 0.0) -> list[tuple[float, int]]:
     """(distance from the wall in metres, refinement level) pairs, finest first: level k (cube edge wall x
     2^(n-k)) reaches to where the tetrahedral fill's cell (wall + rate x distance) is REACH_FACTOR times that
-    edge."""
+    edge, and at least JOIN_REACH of its own cubes past the cut (`cut_m`), so the band always meets the finest
+    cubes and the octree's own steps grade them out (a deep stack would otherwise put coarser cubes on the join)."""
     out = []
     w, g = float(wall_m), float(growth_rate)
+    last = 0.0
     for k in range(n_levels, 0, -1):
         edge = w * 2 ** (n_levels - k)
         r = max((REACH_FACTOR * edge - w) / g, 0.0) if g > 0 else 0.0
+        if cut_m > 0:
+            r = max(r, float(cut_m) + JOIN_REACH * edge)
+        r = max(r, last)
+        last = r
         out.append((r, k))
     return out
+
+
+#: the finest cubes reach at least this many of their edges past the cut (LAD-cfd-21)
+JOIN_REACH = 2.0
+
+
+def last_layer(spec: Mapping) -> float:
+    """The plan's last layer height in metres (0 when the plan has no layers)."""
+    n, h1 = int(spec.get("layers") or 0), float(spec.get("first_m") or 0.0)
+    if n <= 0 or h1 <= 0:
+        return 0.0
+    return h1 * float(spec.get("layer_growth") or 1.2) ** (n - 1)
+
+
+def top_size(wall_m: float, last_m: float = 0.0) -> float:
+    """LAD-cfd-21: the band's cell size on the layer top - the wall cell, made finer only where the plan's last layer
+    is so thin that a first tetrahedron of the wall cell (FIRST_CELL_PER_SIZE of it tall) would put the last layer
+    under L3_FLOOR of it."""
+    w = float(wall_m)
+    if last_m <= 0:
+        return w
+    return min(w, float(last_m) / (L3_FLOOR * FIRST_CELL_PER_SIZE))
 
 
 def wake_level(cube_max_m: float, wake_m: float, n_levels: int) -> int:
@@ -123,8 +165,11 @@ def wake_level(cube_max_m: float, wake_m: float, n_levels: int) -> int:
 
 
 def cut_distance(stack_m: float, wall_m: float) -> float:
-    """Where the cubes stop: the layer stack's height plus the band (BAND_WALL_CELLS wall cells)."""
-    return float(stack_m) + BAND_WALL_CELLS * float(wall_m)
+    """Where the cubes stop: the layer stack's height plus the band, so that the band is BAND_FIRST_CELLS wall cells
+    at its thinnest (a kept cube's face parallel to the wall sits FACE_MARGIN of its edge past the cut distance; the
+    cubes there are the finest, the wall cell)."""
+    w = float(wall_m)
+    return float(stack_m) + (BAND_FIRST_CELLS - FACE_MARGIN) * w
 
 
 def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
@@ -146,10 +191,11 @@ def plan_core(spec: Mapping) -> dict:
     if int(spec.get("layers") or 0) > 0 and float(spec.get("first_m") or 0) > 0:
         stack = P.stack_height(float(spec["first_m"]), float(spec.get("layer_growth") or 1.2), int(spec["layers"]))
     wake = wake_level(cube_max, float(spec.get("wake_m") or 0.0), n) if spec.get("wake_min") else 0
-    plan_wall = float(spec["wall_m"])
+    cut = cut_distance(stack, wall)
     return {"rule": RULE_BUILD, "levels": n, "cube_min_m": wall, "cube_max_m": cube_max, "block_counts": counts,
-            "distance_levels": distance_levels(wall, float(spec.get("growth_rate") or P.GROWTH_RATE), n),
-            "wake_level": wake, "stack_m": stack, "cut_m": cut_distance(stack, plan_wall), "between": BETWEEN}
+            "distance_levels": distance_levels(wall, float(spec.get("growth_rate") or P.GROWTH_RATE), n, cut),
+            "wake_level": wake, "stack_m": stack, "cut_m": cut, "between": BETWEEN,
+            "top_m": top_size(wall, last_layer(spec))}
 
 
 def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
@@ -220,7 +266,7 @@ def _cells(n) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["BAND_WALL_CELLS", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
+__all__ = ["BAND_FIRST_CELLS", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
            "RULE_BUILD", "RULE_CHOICE", "SPEC_KEY", "TETS", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
-           "filler_words", "levels", "near_tie", "plan_core", "slivers_lose", "under_floor",
+           "filler_words", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
            "wake_level"]
