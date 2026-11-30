@@ -41,8 +41,10 @@ MIN_SCALE = 0.05
 #: box (the board's CB-F3, a hard miss). Cutting the stack there instead (to 2% of its height) left the rim's layer
 #: faces in the cap's plane and every 3D filler failed ("a segment and a facet intersect"). So route iA does not build
 #: a cap that would stand out: when the fluid the bulge adds (its height x the opening's area) passes CAP_BULGE_SHARE of
-#: the fluid's volume, iA steps aside in seconds with the reason, and route iB (snappyHexMesh's layers) runs.
-CAP_BULGE_SHARE = 0.002
+#: the fluid's volume, iA steps aside in seconds with the reason, and route iB (snappyHexMesh's layers) runs. The share
+#: is the CFD board's own limit on fluid outside the part (CB-F3, 0.5%): at 0.2% route iA stepped aside on 140625 for
+#: a 1.37 mm outlet bulge the board passes, and route iB's mesh there had inverted cells.
+CAP_BULGE_SHARE = 0.005
 THREADS = [0]
 #: the wall as meshed held to the plan: at most this many re-meshes, each its smallest size at most MAX_COARSEN times
 WALL_REFITS = 3
