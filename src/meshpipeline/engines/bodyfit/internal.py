@@ -233,6 +233,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         from meshpipeline.engines import cfd_requirements as CR
         across = float(CR.wall_function_bore_cells(ask, bore_D=d_in, cells_across=int(IP.CELLS_ACROSS),
                                                    cap_rel=IP.TET_FIRST_CAP_REL))
+    logger.info("bodyfit internal plan: inlet %s, bore %.4g m, cells across aimed %s (asked: %s, treatment %s, y+ %s)",
+                inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
     s = IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
                       wall_area_m2=wall_area, layers=n_guess, cell_limit=int(polcfg.CELL_HARD_LIMIT),
                       soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
