@@ -68,7 +68,10 @@ CELL_ANGLE_MAX = 60.0       # degrees: a face between two layer cells this far o
 CELL_ANGLE_PASSES = 10
 CELL_SKEW_MAX = 3.0         # checkMesh calls a face past 4 highly skewed
 CELL_ANGLE_OVER_FLAT = 5.0  # degrees the stack's height may add to a face's angle before its columns are lowered
-SLOPE_MAX = 0.36            # the layer top's slope against the wall at most (about 20 degrees) between two nodes
+#: the layer top's slope against the wall at most between two nodes; None = no such limit. OFF: at 0.36 (about 20
+#: degrees) the board's rotor went 421 -> 134 faces past 70, but the tail plane (0 -> 3) and the car (0 -> 3) lost
+#: their clean meshes and the pick then took route B with far less layer cover (board bfP_3/bfQ_3, 30 Nov)
+SLOPE_MAX: float | None = None
 SMOOTH_HEIGHT_PASSES = 8    # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
 SMOOTH_HEIGHT_SLACK = 0.15
 
@@ -630,7 +633,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         s = np.minimum(s, GAP_SHARE * gap / total)
     s[~visible] = 0.0
     s[s < MIN_SCALE] = 0.0
-    ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 else None
+    ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     s = _ratio_limit(s, E, ds)
     s[s < MIN_SCALE] = 0.0
     s = _shape_heights(V, T, D, s, H, E, rec, ds)
