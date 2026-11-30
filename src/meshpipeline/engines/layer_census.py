@@ -47,9 +47,10 @@ GROWTH_MAX = 2.0
 #: meshes above this are not walked (time and memory where the mesh was built: a 6.7M-cell cfMesh
 #: tee took 43 s and peaked at 5.5 GB, so 12M cells is about 10 GB of the mesh job's 32)
 CENSUS_MAX_CELLS = 12_000_000
-#: RUN-17: the census's working set per cell (read + one walk: 4.88 GB on a 4.36 M-cell cfMesh mesh, with margin)
-CENSUS_BYTES_PER_CELL = 1300
-#: ...and the share of this process's memory it may hold (the 16 GB worker: about 4.9 M cells)
+#: RUN-17: the census's working set per cell, read lean and walked a block at a time (1.93 GB at its peak on a
+#: 4.36 M-cell cfMesh mesh, a read and one walk - 4.88 GB before; with margin)
+CENSUS_BYTES_PER_CELL = 500
+#: ...and the share of this process's memory it may hold (the 16 GB worker: about 12.8 M cells, past the 8 M limit)
 CENSUS_MEMORY_SHARE = 0.4
 #: the deepest stack walked, whatever was asked
 MAX_STACK = 30
@@ -86,22 +87,39 @@ def _numbers(t: bytes, dtype) -> np.ndarray:
     return np.fromstring(t.translate(_PARENS), dtype=dtype, sep=" ")
 
 
+def _lean(path: Path, dtype) -> np.ndarray:
+    """RUN-17: an ascii list read in blocks of the file (engines/cfd_cell_measures._ascii_array): never the whole file
+    and its copies in memory, never a Python object per number - the census read 3.76 GB on a 4.36 M-cell mesh."""
+    from meshpipeline.engines.cfd_cell_measures import _ascii_array
+    a = _ascii_array(path, dtype)
+    if a is None:
+        raise NotMeasurable(f"{path.name} is not written in ascii")
+    return a
+
+
 def _labels(path: Path) -> np.ndarray:
-    t = _body(path)
-    n, i = _list_start(t)
-    return _numbers(t[i + 1:t.rfind(b")")], np.int64)[:n]
+    return _lean(path, np.int32)
 
 
 def _points(path: Path) -> np.ndarray:
-    t = _body(path)
-    n, i = _list_start(t)
-    return _numbers(t[i + 1:t.rfind(b")")], float)[: 3 * n].reshape(n, 3)
+    return _lean(path, np.float64).reshape(-1, 3)
 
 
 def _faces(path: Path) -> tuple[np.ndarray, np.ndarray]:
     """(offsets, vertex labels) of every face: face f is dat[offs[f]:offs[f+1]]."""
+    with open(path, "rb") as fh:
+        head = fh.read(4096)
+    if b"faceCompactList" not in head:
+        # RUN-17: the tokens read lean (int32) and walked without a Python list (cfd_cell_measures._faces_of_tokens)
+        from meshpipeline.engines.cfd_cell_measures import _faces_of_tokens, _list_count
+        n = _list_count(path)
+        if n is None:
+            raise NotMeasurable(f"{path.name} has no list")
+        tok = _lean(path, np.int32)
+        dat, _first, size = _faces_of_tokens(tok, int(n))
+        del tok
+        return np.concatenate([[0], np.cumsum(size.astype(np.int64))]), dat
     t = _body(path)
-    head = path.read_bytes()[:4096]
     if b"faceCompactList" in head:
         n_off, i = _list_start(t)
         j = t.find(b")", i)
@@ -109,19 +127,7 @@ def _faces(path: Path) -> tuple[np.ndarray, np.ndarray]:
         rest = t[j + 1:]
         n_dat, k = _list_start(rest)
         return offs, _numbers(rest[k + 1:rest.rfind(b")")], np.int64)[:n_dat]
-    n, i = _list_start(t)
-    nums = _numbers(t[i + 1:t.rfind(b")")], np.int64)
-    # "k(v1 .. vk)" read as numbers is k v1 .. vk: walk the headers once
-    heads = np.empty(n, dtype=np.int64)
-    p, flat = 0, nums.tolist()
-    for f in range(n):
-        heads[f] = p
-        p += flat[p] + 1
-    del flat
-    sizes = nums[heads]
-    keep = np.ones(len(nums), dtype=bool)
-    keep[heads] = False
-    return np.concatenate([[0], np.cumsum(sizes)]), nums[keep]
+    raise NotMeasurable(f"{path.name} could not be read")
 
 
 def _boundary(path: Path) -> dict[str, tuple[int, int]]:
@@ -172,9 +178,22 @@ def _quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float | None
     return float(values[order][min(len(values) - 1, int(np.searchsorted(c, q * c[-1])))])
 
 
+#: RUN-17: cells stepped through at a time (a step's temporaries are about 2 kB a cell: ~130 MB a block)
+WALK_BLOCK = 1 << 16
+
+
 def _far_face(owner, cstart, cf_face, geo, cells, centres, n0):
     """One step out from the wall: for each cell (entered through the face centred at `centres`, the wall's outward
-    normal `n0`), its face farthest in from that face - (face, height, how parallel it is to the wall, its centre)."""
+    normal `n0`), its face farthest in from that face - (face, height, how parallel it is to the wall, its centre).
+    RUN-17: WALK_BLOCK cells at a time (one step over 651 k wall faces held 2.2 GB of temporaries)."""
+    if len(cells) <= WALK_BLOCK:
+        return _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0)
+    parts = [_far_face_block(owner, cstart, cf_face, geo, cells[i:i + WALK_BLOCK], centres[i:i + WALK_BLOCK],
+                             n0[i:i + WALK_BLOCK]) for i in range(0, len(cells), WALK_BLOCK)]
+    return tuple(np.concatenate([p[k] for p in parts]) for k in range(4))
+
+
+def _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0):
     cnt = cstart[cells + 1] - cstart[cells]
     kmax = int(cnt.max())
     slot = cstart[cells][:, None] + np.arange(kmax)[None, :]
@@ -349,7 +368,7 @@ def _read_mesh(polymesh) -> tuple[tuple | None, str]:
         if n_cells > CENSUS_MAX_CELLS:
             return None, f"{n_cells:,} cells, above the census limit of {CENSUS_MAX_CELLS:,}"
         # RUN-17: the walk's working set against this process's memory - on the 16 GB worker the census of a big mesh
-        # must not be what kills it (measured: 4.88 GB at its peak on a 4.36 M-cell cfMesh mesh, a read and one walk)
+        # must not be what kills it (measured: 1.93 GB at its peak on a 4.36 M-cell cfMesh mesh, a read and one walk)
         from meshpipeline.engines.cfd_cell_measures import _limit_bytes
         need, have = CENSUS_BYTES_PER_CELL * n_cells, _limit_bytes()
         if need > CENSUS_MEMORY_SHARE * have:
@@ -372,7 +391,7 @@ def _read_mesh(polymesh) -> tuple[tuple | None, str]:
     nF, nI = len(offs) - 1, len(neigh)
     n_cells = max(n_cells, int(neigh.max()) + 1 if nI else 0)
     cf_cell = np.concatenate([owner, neigh])
-    cf_face = np.concatenate([np.arange(nF), np.arange(nI)])
+    cf_face = np.concatenate([np.arange(nF, dtype=np.int32), np.arange(nI, dtype=np.int32)])
     order = np.argsort(cf_cell, kind="stable")
     cf_cell, cf_face = cf_cell[order], cf_face[order]
     del order
@@ -415,20 +434,8 @@ def bl_cells(polymesh, patches, delta_m: float, *, met_at: float) -> tuple[dict,
             if not alive.any():
                 break
             idx = np.flatnonzero(alive)
-            cells = cur_cell[idx]
-            cnt = cstart[cells + 1] - cstart[cells]
-            kmax = int(cnt.max())
-            slot = cstart[cells][:, None] + np.arange(kmax)[None, :]
-            valid = np.arange(kmax)[None, :] < cnt[:, None]
-            faces = cf_face[np.minimum(slot, len(cf_face) - 1)]
-            uniq, inv = np.unique(faces, return_inverse=True)
-            inv = inv.reshape(faces.shape)
-            ufc, _ufa = geo.of(uniq)
-            d = np.einsum("ijk,ik->ij", ufc[inv] - cur_c[idx][:, None, :], -n0[idx])
-            d = np.where(valid, d, -np.inf)
-            j = np.argmax(d, axis=1)
-            rows = np.arange(len(idx))
-            best_f, h = faces[rows, j], d[rows, j]
+            # RUN-17: the same step as the census's own (_far_face), a block of cells at a time
+            best_f, h, _par, far_c = _far_face(owner, cstart, cf_face, geo, cur_cell[idx], cur_c[idx], n0[idx])
             step = h > 0
             reach = step & (z[idx] + h >= delta)
             k[idx] += np.where(reach, (delta - z[idx]) / np.maximum(h, 1e-300), np.where(step, 1.0, 0.0))
@@ -438,7 +445,7 @@ def bl_cells(polymesh, patches, delta_m: float, *, met_at: float) -> tuple[dict,
             nxt, bf = idx[go], best_f[go]
             o, nb = owner[bf], neigh[bf]
             cur_cell[nxt] = np.where(o == cur_cell[nxt], nb, o)
-            cur_c[nxt] = ufc[inv[rows[go], j[go]]]
+            cur_c[nxt] = far_c[go]
         ks.append(k)
         As.append(A)
     if not ks:
