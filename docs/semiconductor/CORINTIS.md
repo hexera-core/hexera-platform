@@ -112,16 +112,67 @@ from those two alone is out of date.
   drop about 10% low, staircase wetted area 7.8% high overall and 11.6% on the channels.
 - That boundary layers are reachable on the mesh as built, and why they are not the first move.
 
+## What they required, 30 November 2026 **(them)**
+
+A call. Everything in this section is theirs, not ours. It supersedes what this folder assumed.
+
+| | Requirement |
+|---|---|
+| Walls | **Body-fitted.** Unqualified, no tolerance offered |
+| Resolution | **12 to 15 cells across a channel.** Her words: "4 isn't enough to solve thermal boundary layers, 12-15 is needed" |
+| Structure | Plate and chip meshed **separately**, and **conformal** at their interface |
+| Scope | **The whole plate.** Not a representative section |
+| Deliverable | **Mesh only.** They build the case |
+| Acceptance | **A conjugate case converges.** That is the whole bar |
+| Validation data | **None, and none coming.** They would not share any |
+| Mesher, solver, file format | They would not say, and said it does not matter to us |
+| Deadline | Next week, soft. "However much is possible is due" |
+
+Answered on the same call, closing items 1 to 5 of the list below:
+
+- **Conjugate**, not conduction. (closes 1)
+- **`port_a` is the OUTLET and `port_b` the INLET**, from them, not by exclusion. (closes 6)
+- The ECXML's 25 heat sources and their powers are the **operating case**, not placeholders.
+  (closes 5 - the zeros we read are our reader's problem, not an absent power map)
+- **Laminar.**
+- **Layer count is ours to choose.**
+- There are supposed to be **fills for the two voids in the chip stack, in the ECXML itself**. She
+  knew 70 um and 50 um by heart. So the gap is our reader's, not their file's.
+
+### The number that caused this, and it was ours
+
+We told her **4 cells across a passage**, quoting the 11 Nov delivery. The part has two passage
+scales and 4 is the worse one:
+
+| Passage | Width **(measured)** | Cells across, as delivered |
+|---|---|---|
+| Broad: serpentine and manifold | 2.11 mm | **12** |
+| Thin: fin channels | 100.6 um | **4.46** |
+
+Our own product rule is `engines/passage.py: PASSAGE_CELLS_ACROSS = 13`, which sits inside her
+12-15. The conjugate engine ignores it, sizes from `CELLS_ACROSS_BY_FIDELITY` (4 to 8), and
+reports the shortfall **ungated**. So we quoted a customer a number our own product would have
+refused. See `BODY_FITTED_PLAN.md`.
+
+### What this costs
+
+cfMesh cannot produce a body-fitted wall at any setting - its walls are a cut-cell staircase by
+construction, 92.84% of wetted area within half a degree of an axis **(measured)**. So the route
+changes, not the settings. Work moved to branch `rehaan/body-fitted`.
+
 ## What is still unknown
 
 Inputs the mesh and any solve depend on, which nothing in our files settles. Carried from
 [MESH_PLAN.md](MESH_PLAN.md):
 
-1. Conduction or conjugate.
-2. Flow rate and coolant composition.
-3. Which solver.
+1. ~~Conduction or conjugate.~~ **ANSWERED 30 Nov: conjugate. (them)**
+2. Flow rate and coolant composition. **Still open** - asked on 30 Nov and not answered;
+   they did not discuss it. Laminar is confirmed, the rate is not.
+3. ~~Which solver.~~ **ANSWERED 30 Nov: they would not say, and said it does not matter.**
 4. Where the chip bonds to the plate, and in what orientation.
-5. Whether a chip power map exists. Every `powerDissipation` in the file is zero.
+5. ~~Whether a chip power map exists.~~ **ANSWERED 30 Nov: the 25 sources ARE the operating
+   case (them).** Every `powerDissipation` we read is zero, so that is our reader, not their
+   file - the same defect as the two voids.
 
 Added since:
 
