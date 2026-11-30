@@ -200,6 +200,22 @@ def test_a_checker_call_cut_at_its_phase_end_is_the_wall_not_a_dead_checker() ->
     assert not isinstance(got.value, assemble.PanelWallExhausted)
 
 
+def test_the_judges_step_export_cut_at_its_phase_end_is_the_wall_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured on the first paired run: a round-end check's STEP export (`step_for`, before layer 1) was refused
+    at the phase end and the file was excluded. The search's judge converts the whole judgement, export included."""
+    from meshpipeline.cad.repair_v4 import search
+    from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
+    from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
+
+    def refused(*a: Any, **k: Any) -> Any:
+        raise CheckerUnavailable("cannot write 'x.brep' as STEP: timeout: write_step_xcaf not started: its phase's "
+                                 "deadline has passed")
+
+    monkeypatch.setattr(search, "_judged_state", refused)
+    with wall.phase(time.monotonic() - 0.1), pytest.raises(PanelWallExhausted):
+        search._judged(search.verdict, None, None, "o.step")
+
+
 def test_a_round_end_check_cut_by_the_phase_keeps_the_previous_best_state(pool: WorkerPool) -> None:
     from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
 
