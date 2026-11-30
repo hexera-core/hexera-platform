@@ -33,30 +33,33 @@ def test_a_wall_of_one_body_is_a_wall_and_its_row_never_closes_or_moves_it() -> 
     assert GC.kind_of(_pair(0.294, between="material"), h_mm=10.1, diagonal_mm=101.0, coaxial=False) == "wall"
     for kind in ("wall", "wall_coaxial"):
         ops = {r[0] for r in GC.ROWS[kind]}
-        assert not ops & {"tweak", "glue_gap", "fill_gap"}
+        assert not ops & {"tweak", "conformalise", "fill_gap"}
 
 
 def test_an_air_gap_is_closed_glue_only_a_slip_apart_tweak_only_two_bodies_not_coaxial() -> None:
     one = GC.kind_of(_pair(1.49, between="air"), h_mm=6.39, diagonal_mm=63.9, coaxial=False)
     assert one == "gap_one"
     assert [r[0] for r in GC.ROWS[one]] == ["fill_gap", "defeature"]
-    # unknown between (edge solutions only): an air gap for the row - fill_gap measures the midpoints itself
-    assert GC.kind_of(_pair(1.5, between=None), h_mm=21.0, diagonal_mm=210.0, coaxial=False) == "gap_one"
+    # unknown between (edge solutions only): the fill first (it measures the midpoints itself), then the wall's row
+    unsure = GC.kind_of(_pair(1.5, between=None), h_mm=21.0, diagonal_mm=210.0, coaxial=False)
+    assert unsure == "unsure"
+    assert GC.ROWS[unsure] == (("fill_gap",), *GC.ROWS["wall"])
+    assert GC.ROWS["unsure_coaxial"] == (("fill_gap",), *GC.ROWS["wall_coaxial"])
     slip = GC.kind_of(_pair(0.03, bodies=("B1", "B2")), h_mm=50.0, diagonal_mm=400.0, coaxial=False)
     assert slip == "gap_two_slip"
-    assert [r[0] for r in GC.ROWS[slip]] == ["glue_gap", "fill_gap", "tweak", "defeature"]
+    assert [r[0] for r in GC.ROWS[slip]] == ["conformalise", "fill_gap", "tweak", "defeature"]
     # 80c009cb7456's F3/F6: 5.08 mm, r 233.7 / 228.6 at h 182.2 - 9 segments sag 14 mm, so the splits stay
     wide = GC.kind_of(_pair(5.08, bodies=("B1", "B2"), radius_a_mm=233.7, radius_b_mm=228.6), h_mm=182.2,
                       diagonal_mm=1822.0, coaxial=True)
     assert wide == "gap_two_coaxial_sag"
-    assert [r[0] for r in GC.ROWS[wide]] == ["fill_gap", "split_aligned", "split_by_proximity", "defeature"]
+    assert [r[0] for r in GC.ROWS[wide]] == ["split_aligned", "split_by_proximity", "fill_gap", "defeature"]
     assert [r[0] for r in GC.ROWS["gap_two_coaxial"]] == ["fill_gap", "defeature"]
     assert GC.kind_of(_pair(0.0, bodies=("B1", "B2")), h_mm=5.0, diagonal_mm=50.0, coaxial=False) is None
 
 
 def test_no_row_of_one_body_offers_tweak() -> None:
     for kind, row in GC.ROWS.items():
-        if kind.startswith(("wall", "gap_one")):
+        if kind.startswith(("wall", "unsure", "gap_one")):
             assert ("tweak",) not in row, kind
         assert len(row) <= 6, kind
 
@@ -113,18 +116,36 @@ def test_tweak_takes_the_measured_pairs_two_bodies_over_a_defect_relocated_onto_
         seq.params_for("tweak", same)
 
 
-def test_fill_closes_any_size_and_glue_only_a_slip_apart() -> None:
+def test_fill_closes_any_size_and_the_glue_is_conformalise_only_a_slip_apart() -> None:
     d = Defect("S@F3", "mesher", "other", ("F3",), cls="close_faces",
                cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B2", "gap_mm": 5.08},
                measurement={"diagonal_mm": 1822.0})
     assert seq.params_for("fill_gap", d) == (["F3", "F9"], {"max_mm": pytest.approx(1.6 * 5.08)})
     with pytest.raises(seq.NoParameters, match="slip apart"):
-        seq.params_for("glue_gap", d)
+        seq.params_for("conformalise", d)
     near = Defect("S@F3", "mesher", "other", ("F3",), cls="close_faces",
                   cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B2", "gap_mm": 0.0122},
                   measurement={"diagonal_mm": 41.6})
-    assert seq.params_for("glue_gap", near)[0] == ["F3", "F9"]
+    bodies, params = seq.params_for("conformalise", near)
+    assert bodies == ["B1", "B2"]
+    assert params == {"mode": "fragment", "fuzzy_mm": pytest.approx(1.1 * 0.0122)}
     assert seq.aim_reason("fill_gap", d) is None
+    assert seq.aim_reason("conformalise", near) is None
+    # one body: nothing to glue
+    one = Defect("S@F3", "mesher", "other", ("F3",), cls="close_faces",
+                 cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B1", "gap_mm": 0.0122},
+                 measurement={"diagonal_mm": 41.6})
+    with pytest.raises(seq.NoParameters):
+        seq.params_for("conformalise", one)
+
+
+def test_one_engine_the_closure_is_one_registered_op_and_the_glue_is_the_registrys_conformalise() -> None:
+    # ONE ENGINE (owner 2026-11-30): repair_v5.gap_close is a menu, not an op; no copy of conformalise exists
+    assert "glue_gap" not in REGISTRY
+    assert GC.CLOSING_OPS == {"fill_gap"} and "conformalise" in GC.JOINING_OPS
+    assert not hasattr(GC, "OPS")
+    for kind, row in GC.ROWS.items():
+        assert all(op in REGISTRY for (op,) in row), kind
 
 
 def test_the_closing_ops_are_registered_class_only_with_no_size_limit() -> None:

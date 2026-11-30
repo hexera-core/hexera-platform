@@ -1,15 +1,16 @@
-# Responsibility: CRS v5's GAP-CLOSING repairs (owner decisions GAP CLOSING 2026-11-26 and CLOSE AIR GAPS
-#                 2026-11-30: v5 closes a gap between two faces or bodies, of any size, when that makes the part
-#                 meshable; each closure goes to review): `glue_gap` (two bodies a slip apart: fuzzy General Fuse so the
-#                 near-coincident faces become one shared face) and `fill_gap` (one body or two: a fill over the gap,
-#                 fused into one body, measured so no boundary moves farther than the gap it closes).
-# Owns: `GlueGap`, `FillGap` (`OPS`), the kernel fn `op_close_gap` and its pieces (`_near_patch`, `_slab`, `_tube`).
+# Responsibility: CRS v5's GAP-CLOSING repair (owner decisions GAP CLOSING 2026-11-26 and CLOSE AIR GAPS 2026-11-30:
+#                 v5 closes a gap between two faces or bodies, of any size, when that makes the part meshable; each
+#                 closure goes to review): `fill_gap` (one body or two: a fill over the gap, fused into one body,
+#                 measured so no boundary moves farther than the gap it closes).
+# Owns: `FillGap` (`OPS`), the kernel fn `op_fill_gap` and its pieces (`_near_patch`, `_slab`, `_tube`).
 # Boundaries: the parent half never loads OCCT. The pair and the measured gap come from the close_faces cause
-#             (`repair_v5.gap_close`, `seq.params_for`); the kernel re-measures the gap and declines one over `max_mm`.
-#             The Boolean assembly, its history and its checks are body_kernel's (`_builder`, `_finish`, `_degenerate`
-#             with its fuzzy allowance), the closest-point measurement is conformal_kernel's (`closest`), reused, not
-#             copied. Both ops are `v5_class_only`: v4's proposer and det sweep never see them.
-"""Close the gap between two faces: glue it (a slip apart, two bodies) or fill it (any size, one body or two).
+#             (`repair_v5.gap_close` is the class's menu rows and aim, not an op; `seq.params_for`); the kernel
+#             re-measures the gap and declines one over `max_mm`. Two bodies a SLIP apart are glued by the registry's
+#             `conformalise` (fragment, fuzzy), not by a copy of it here. The Boolean assembly, its history and its
+#             checks are body_kernel's (`_builder`, `_finish`, `_drop_zero_volume`), the closest-point measurement is
+#             conformal_kernel's (`closest`), reused, not copied. `v5_class_only`: v4's proposer and det sweep never
+#             see it.
+"""Close the gap between two faces by filling it (any size, one body or two).
 
 WHY: a face pair close against the element size is bridged by the meshers' facets, and no split closes it - splits
 only subdivide faces (round 3: split_angle 1/396 wins, split_aligned 0/56, split_by_proximity 9/209 on such pairs;
@@ -21,14 +22,7 @@ review. The moved distance is measured and reported as the deviation.
 `max_mm` is the most the closure may move a boundary: `seq.params_for` sets it from the measured gap (a margin over
 it), so a fill that reaches past the gap it closes is declined, whatever the gap's size.
 
-`glue_gap` (two bodies a SLIP apart - `limits.coincidence_tolerance`; params_for gives it no larger gap, because a
-fuzzy value of millimetres would snap every feature within it): BOPAlgo_Builder over the two bodies with a fuzzy value
-of 1.1 x the measured gap, so near-coincident faces are imprinted onto each other and SHARED. Both bodies are kept.
-Declined unless the result shares a face between them where they are closest (`not_closed`): a fuzzy General Fuse
-of faces that are not near-coincident (a near-tangent cylinder on a plane) shares nothing there, and success that
-shared nothing would record progress that did not happen. Deviation: the gap (the shared face stands for both).
-
-`fill_gap` (one body, or two): a SLAB over the NEAR PATCH - the sampled points of one side within `max_mm` of the
+A SLAB over the NEAR PATCH - the sampled points of one side within `max_mm` of the
 other (two bodies: every face of each body within `max_mm` of the other body; one body: the pair's two faces) -
 boxed in the frame of the closest-point direction and reaching half a gap past the patch along it, minus every other
 solid, fused into ONE body (two bodies: the smaller grows and the slab stops at its partner's surface, then the pair is
@@ -55,8 +49,6 @@ from meshpipeline.cad.repair_v4.workspace import Diff, Workspace
 
 #: a gap at or under this is contact (= sites_kernel.CONTACT_MM)
 CONTACT_MM = 1e-7
-#: the glue's fuzzy value is this x the measured gap (= seq.FUZZY_MARGIN), capped at `max_mm`
-FUZZY_MARGIN = 1.1
 #: points sampled per side for the near patch, and per new face for the deviation
 PATCH_SAMPLES = 160
 DEVIATION_SAMPLES = 24
@@ -83,9 +75,8 @@ LINE_WIDTH_GAPS = 4.0
 Pt = tuple[float, float, float]
 
 
-class _GapOp:
-    name = ""
-    mode = ""
+class FillGap:
+    name = "fill_gap"
     params_schema: dict = {
         "type": "object",
         "x-targets": {"kind": "face", "min": 2, "max": 2},   # the close pair's two faces
@@ -106,23 +97,13 @@ class _GapOp:
         from meshpipeline.cad.repair_v4.ops.bodies import _ids_by_index
 
         check_call(self.name, targets, params, ws)
-        return run_kernel_op(pool, ws, kernel_fn="op_close_gap", op=self.name,
+        return run_kernel_op(pool, ws, kernel_fn="op_fill_gap", op=self.name,
                              payload={"faces": [ws.indices[t] for t in targets], "params": dict(params),
-                                      "mode": self.mode, "target_ids": list(targets), "ids": _ids_by_index(ws)},
+                                      "target_ids": list(targets), "ids": _ids_by_index(ws)},
                              timeout_s=timeout_s)
 
 
-class GlueGap(_GapOp):
-    name = "glue_gap"
-    mode = "glue"
-
-
-class FillGap(_GapOp):
-    name = "fill_gap"
-    mode = "fill"
-
-
-OPS: tuple[Any, ...] = (GlueGap(), FillGap())
+OPS: tuple[Any, ...] = (FillGap(),)
 
 
 # --- kernel ---------------------------------------------------------------------------------------------------------
@@ -286,20 +267,6 @@ def _solids_of(shape: Any) -> list[Any]:
     return [m.FindKey(i) for i in range(1, m.Extent() + 1)]
 
 
-def _shared_near(solids: list[Any], at: Pt, max_mm: float) -> int:
-    """Faces owned by two of `solids` at once (one TShape) within `max_mm` of `at`."""
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
-    from OCP.TopExp import TopExp
-    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
-
-    from meshpipeline.cad.repair_v4.ops.quality import _compound
-
-    owners = TopTools_IndexedDataMapOfShapeListOfShape()
-    TopExp.MapShapesAndAncestors_s(_compound(solids), TopAbs_FACE, TopAbs_SOLID, owners)
-    return sum(1 for i in range(1, owners.Extent() + 1)
-               if owners.FindFromIndex(i).Size() >= 2 and _nearest(at, owners.FindKey(i))[0] <= max_mm)
-
-
 def _new_face_deviation(result: Any, before: Any) -> float | None:
     """The farthest sampled point of any face of `result` that is not a face of `before`, from `before`'s faces."""
     from OCP.TopTools import TopTools_IndexedMapOfShape
@@ -389,25 +356,24 @@ def _boolean(kind: Any, args: list[Any], tools: list[Any]) -> Any:
     return op
 
 
-@register_kernel_fn("op_close_gap")
-def _close_gap(payload: dict) -> dict:
-    """`_close_gap_on`, with an OCCT exception (Standard_DomainError on a degenerate frame, ...) a decline: a geometry
+@register_kernel_fn("op_fill_gap")
+def _fill_gap(payload: dict) -> dict:
+    """`_fill_gap_on`, with an OCCT exception (Standard_DomainError on a degenerate frame, ...) a decline: a geometry
     the construction cannot handle is not a closed gap, and never a crashed call."""
     try:
-        return _close_gap_on(payload)
+        return _fill_gap_on(payload)
     except Exception as why:  # noqa: BLE001 - OCCT raises its own types; every one is a decline here
         return _decline("kernel_error", detail=f"{type(why).__name__}: {why}"[:200])
 
 
-def _close_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per measured reason
-    """Close the gap between faces `faces[0]` and `faces[1]` by `mode` (glue | fill). See the module docstring."""
+def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per measured reason
+    """Fill the gap between faces `faces[0]` and `faces[1]`. See the module docstring."""
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
     from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
     from OCP.TopoDS import TopoDS
 
     from meshpipeline.cad.repair_v4.body_kernel import (
         _builder,
-        _degenerate,
         _drop_zero_volume,
         _finish,
         _volume,
@@ -417,7 +383,6 @@ def _close_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per mea
     from meshpipeline.cad.repair_v5.conformal_kernel import closest
 
     start = time.perf_counter()
-    mode = payload["mode"]
     old = read_brep(payload["brep_path"])
     faces = _maps(old)["face"]
     fa, fb = (TopoDS.Face_s(faces.FindKey(int(i))) for i in payload["faces"])
@@ -440,35 +405,6 @@ def _close_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per mea
     measured: dict[str, Any] = {"gap_mm": gap, "normal_angle_deg": facts["normal_angle_deg"], "max_mm": max_mm,
                                 "bodies": 2 if two else 1}
 
-    if mode == "glue":
-        if not two:
-            return _decline("one_body", detail="glue shares faces between two bodies; a gap within one body is filled")
-        fuzzy = min(max_mm, max(FUZZY_MARGIN * gap, gap + CONTACT_MM))
-        try:
-            frag = _builder([sa, sb], fuzzy)
-        except RuntimeError as why:
-            return _decline("boolean_failed", detail=str(why))
-        new_solids, dropped = _drop_zero_volume(_solids_of(frag.Shape()), zero)
-        body = closest(sa, sb)
-        at = (tuple(0.5 * (body["point_a"][k] + body["point_b"][k]) for k in range(3)) if body["point_a"]
-              else tuple(0.5 * (pa[k] + pb[k]) for k in range(3)))
-        shared = _shared_near(new_solids, at, max_mm)   # type: ignore[arg-type]
-        if not shared:
-            return _decline("not_closed", detail=f"a fuzzy {fuzzy:.3g} mm General Fuse shared no face between the "
-                                                 "bodies where they are closest (not near-coincident faces)",
-                            gap_mm=gap)
-        # the union check with the fuzzy allowance every fuzzy Boolean gets (body_kernel._degenerate, #547): the glue
-        # moves each surface by up to `fuzzy`, and the exact union bounds alone read that as "not a union"
-        bad = _degenerate([sa, sb], new_solids, zero, fuzzy_mm=fuzzy)
-        if bad is not None:
-            return _decline("fragment_degenerate", **bad)
-        stages: list[tuple[Any, Any]] = [(frag.History(), None)]
-        if dropped["history"] is not None:
-            stages.append((dropped["history"], None))
-        measured.update(moved_mm=gap, fuzzy_mm=fuzzy, method="glue", shared_faces=shared)
-        return _done(_finish(payload, old, stages, [sa, sb], new_solids, op="glue_gap",
-                             params={**payload["params"], "measured": measured}, start=start, require_shared=True))
-
     # --- fill: the near patch (two bodies: every face of each within max_mm of the other body; one: the pair) ---
     sides = ([(_near_faces(sa, sb, max_mm), sb), (_near_faces(sb, sa, max_mm), sa)] if two
              else [([fa], fb), ([fb], fa)])
@@ -485,7 +421,7 @@ def _close_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per mea
         return _decline("material_between", detail=f"the gap's midpoints are inside a body ({before}): the faces "
                                                     "bound material (a thin wall), not a gap", gap_mm=gap)
     gaps = [m for m in mids if _states(bodies, [m])["out"]]
-    box, width = _slab([tuple(pa), tuple(pb), *(x for pq in patch for x in pq)], pa, pb, gap)  # type: ignore[misc]
+    box, width = _slab([tuple(pa), tuple(pb), *(x for pq in patch for x in pq)], pa, pb, gap)
     if width < LINE_WIDTH_GAPS * gap:
         return _decline("line_contact", width_mm=width, gap_mm=gap,
                         detail="the near patch is a line (near-tangent faces): a fill would be a sliver fin")
@@ -553,4 +489,4 @@ def _close_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per mea
                          params={**payload["params"], "measured": measured}, start=start, require_shared=two))
 
 
-__all__ = ["OPS", "FillGap", "GlueGap"]
+__all__ = ["OPS", "FillGap"]
