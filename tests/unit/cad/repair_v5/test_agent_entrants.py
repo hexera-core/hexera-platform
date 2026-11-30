@@ -100,6 +100,16 @@ def test_off_menu_out_of_range_untunable_repeated_and_extra_proposals_are_reject
     assert all(m.heat == "aim" and not m.applied for m in rejected)
 
 
+def test_an_enum_value_the_op_refuses_with_the_derived_targets_is_never_offered() -> None:
+    # wave snap-nrm-202611290944: scope "all" on unify_same_domain's aimed faces, refused 9 times at apply
+    aimed = A._tunable("unify_same_domain", {"scope": "targets", "keep": []}, _defect(), ["F1", "F2"])
+    assert aimed["scope"] == {"enum": ["targets"]}
+    whole = A._tunable("unify_same_domain", {"scope": "all", "keep": []}, _defect(), [])
+    assert whole["scope"] == {"enum": ["all"]}
+    # an op without a cross-field rule keeps its whole enum
+    assert A._tunable("split_aligned", {"segments": 8, "scope": "all"}, _defect(), [])["segments"]["enum"]
+
+
 def test_a_repeat_of_a_free_entrant_is_rejected_not_rerun() -> None:
     agent, _ = _agent([{"repair": "split_aligned", "params": {}, "why": "the seed again"}])
     _, t = _play(agent, _gone_if("nothing"))
