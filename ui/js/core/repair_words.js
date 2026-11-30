@@ -447,6 +447,20 @@ export const CHANGE_WORDS = {
     + "applied and your file stays as it was.",
 };
 
+/** The words of the screen after a sample of like changes: one answer for the rest is an approval or a refusal, never
+ *  a request for a new fix (the defect review's "Fix all … the same way" / "Leave the rest"). */
+export function changeGroupWords(n) {
+  const rest = n === 1 ? "the other change" : `the other ${n} changes`;
+  return {
+    heading: n === 1 ? "1 more change like these" : `${n} more changes like these`,
+    lead: "Those were examples. If the rest are the same, one answer covers them.",
+    approveRest: `Approve ${rest}`,
+    keepRest: `Keep my original for ${rest}`,
+    kept: "You kept your original for every example, so the one answer on offer for the rest is the same.",
+    paired: "These changes come in pairs, so each one needs its own answer.",
+  };
+}
+
 /** What the run says once a change review is finished: what happens next, from the answers given. Any change kept as
  *  it was keeps the whole file as it was (pipeline/repair_result.accepted_by_person: never "some means all"). */
 export function changeRunSaid(groups) {

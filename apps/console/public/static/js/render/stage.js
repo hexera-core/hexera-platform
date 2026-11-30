@@ -956,15 +956,15 @@ export const Stage = {
     const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent='Repairing your CAD';},
   /* A RUN WAITING FOR YOUR REVIEW (status pending_review): the repair stopped for an approval. The header says so - never
      "Repair failed", never a running title - and the clock holds, because nothing runs while it waits. `on` false is the
-     review answered: the same job runs on, under its running title again. */
-  awaitingReview(on=true){
+     review answered: the same job runs on, under its running title again, and `live` gives Cancel run back to it. */
+  awaitingReview(on=true,{live=false}={}){
     if(!on&&!(this.proc&&this.proc.classList.contains('r-review')))return;
     this.ensureProc();if(!this.proc||this._ended)return;
     this.proc.classList.toggle('r-review',!!on);
     const t=this.proc.querySelector('.proc-title');
     if(t)t.textContent=on?'Waiting for your review':this._repairOnly?'Repairing your CAD':'Generating mesh';
     const s=this.proc.querySelector('#proc-sub');if(s)s.textContent='';
-    const cb=this.proc.querySelector('#proc-cancel');if(cb&&on)cb.hidden=true;
+    const cb=this.proc.querySelector('#proc-cancel');if(cb&&(on||live))cb.hidden=!!on;
     this.finished=!!on;
     this.drawLive();},
 

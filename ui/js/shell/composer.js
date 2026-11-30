@@ -72,6 +72,15 @@ export const RUN_GOING = "Generating the mesh…";
 export const REPAIR_GOING = "Repairing your CAD…";
 /** ...and for a run waiting for the customer's review. */
 export const REVIEW_WAITING = "Waiting for your review…";
+/** A RUN'S STATUS SPEAKS ONLY IN A BOX CLOSED FOR A RUN: one still showing a run prompt. A box open for a reply, or one
+ *  asking something else ("Finish on the panel →"), is left alone. Returns whether the prompt changed. */
+const RUN_PROMPTS = new Set([RUN_GOING, REPAIR_GOING, REVIEW_WAITING]);
+export function promptForRun(text) {
+  const box = $("chat-input");
+  if (!box || !box.disabled || !RUN_PROMPTS.has(box.placeholder)) return false;
+  setPlaceholder(text);
+  return true;
+}
 export function holdForRun() {
   clearNewRunOffer();
   disableInput();

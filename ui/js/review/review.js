@@ -21,7 +21,7 @@
 import { getReview, postReviewDecision, postReviewRun } from "../api/endpoints.js";
 import { getGeometrySkin } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { CHANGE_WORDS, PROBLEM_WORDS, changeRunSaid, deviationLegend, isChangeReview, isPlain }
+import { CHANGE_WORDS, PROBLEM_WORDS, changeGroupWords, changeRunSaid, deviationLegend, isChangeReview, isPlain }
   from "../core/repair_words.js";
 import { deviationColour } from "../viewer/repair_view.js";
 import { getRepairSurfaces } from "../api/endpoints.js";
@@ -519,16 +519,23 @@ export async function openReview(jobId, opts = {}) {
     const direction = g.apply_all_allowed ? sampleDirection(g) : null;
     const fixable = direction === "redirect" || (direction === "accept" && !!g.proposed_op);
     const leaveable = direction === "leave";
-    const why = !g.apply_all_allowed
+    // A CHANGE REVIEW's one answer for the rest approves them or keeps the original - never "fix" or "leave"
+    const cw = change ? changeGroupWords(rest.length) : null;
+    const why = cw ? (!g.apply_all_allowed ? `<p class="rv-why">${esc(cw.paired)}</p>`
+        : leaveable ? `<p class="rv-why">${esc(cw.kept)}</p>` : "")
+      : !g.apply_all_allowed
       ? "<p class=\"rv-why\">these defects come in pairs, and the answer for one changes what its partner means, so each one needs its own answer - there is no fix-all for this group.</p>"
       : leaveable ? "<p class=\"rv-why\">you left every one in the sample as it is, so the one answer on offer for the rest is the same: leave them.</p>"
       : direction === "redirect" ? "<p class=\"rv-why\">the rest get what you asked for in the sample, each one tried on its own.</p>"
       : !g.proposed_op ? "<p class=\"rv-why\">nothing was proposed for this group, so there is nothing to apply to all of it.</p>" : "";
-    panel.innerHTML = `<h2>${plural(rest.length, "more", "more")} like these</h2>
-      <p>that was the sample. ${fixable || leaveable ? "if the rest are the same, one answer covers them." : ""}</p>${why}
+    const fixWord = cw ? esc(cw.approveRest) : `Fix all ${rest.length} the same way`;
+    const leaveWord = cw ? esc(cw.keepRest) : "Leave the rest";
+    panel.innerHTML = `<h2>${cw ? esc(cw.heading) : `${plural(rest.length, "more", "more")} like these`}</h2>
+      <p>${cw ? (fixable || leaveable ? esc(cw.lead) : "")
+        : `that was the sample. ${fixable || leaveable ? "if the rest are the same, one answer covers them." : ""}`}</p>${why}
       <div class="rv-controls">
-        ${fixable ? `<button type="button" class="rv-fixall">Fix all ${rest.length} the same way</button>` : ""}
-        ${leaveable ? `<button type="button" class="rv-leaverest">Leave the rest</button>` : ""}
+        ${fixable ? `<button type="button" class="rv-fixall">${fixWord}</button>` : ""}
+        ${leaveable ? `<button type="button" class="rv-leaverest">${leaveWord}</button>` : ""}
         <button type="button" class="rv-onebyone">Keep reviewing one by one</button>
         <button type="button" class="rv-largest">Show me the largest first</button>
       </div>`;

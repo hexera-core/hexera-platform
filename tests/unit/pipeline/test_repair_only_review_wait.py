@@ -144,6 +144,8 @@ def test_a_change_nobody_applied_is_never_offered_as_a_repaired_step():
     for text in (waiting, kept, off):
         assert "Download the repaired STEP" not in text and "unchanged" in text
     assert "You kept your original CAD" in kept
+    # reaching render_standalone while waiting means the park was NOT saved: no review is promised
+    assert "could not set up the review" in waiting and "Approve" not in waiting
     # an approved, applied repair still hands the file back
     approved = render_standalone(_section({"needs_review": True, "applied": True, "accepted_by_person": True}))
     assert "Download the repaired STEP" in approved
@@ -163,3 +165,29 @@ def test_the_review_words_are_plain():
     # the threshold is where review starts, not a cap: the item never calls it "allowed"
     assert all("allowed" not in i["message"] for i in RR.review_items(_waiting_result(problems=[
         {"id": "p1", "type": "close_faces", "status": "fixed", "change_mm": 0.5}])))
+
+
+def test_a_park_that_could_not_be_saved_closes_as_a_failure_not_a_review(review_on):
+    """terminal_finalize builds two closings for a park: the saved one, and the plain failure it records when the
+    review rows cannot be written. Only the saved one may ask the person to approve anything."""
+    import dataclasses
+
+    from meshpipeline.application.terminal_finalize import TerminalAssembly, build_terminal_result
+    from meshpipeline.persistence.models import FailedReason
+
+    sec = _section({"needs_review": True, "waiting_for_review": True, "applied": False})
+    plan = park.plan_review({"repair_goal": {"goal": "standalone"}, "repair_review_wait": True,
+                             "repair_review_candidates": RR.review_items(_waiting_result()),
+                             "session_id": "s-1"}, status=JobStatus.failed)
+    parked = TerminalAssembly(job_id="00000000-0000-4000-8000-000000000002", owner_id="o",
+                              status=JobStatus.pending_review, failed_reason=None, repair=sec,
+                              review_plan=plan)
+    saved = build_terminal_result(parked, delivered_types=[]).closing_message
+    assert "waiting for your review" in saved and "Approve them" in saved
+
+    plain = build_terminal_result(
+        dataclasses.replace(parked, status=JobStatus.failed, review_plan=None,
+                            failed_reason=next(iter(FailedReason))),
+        delivered_types=[]).closing_message
+    assert "could not set up the review" in plain and "unchanged" in plain
+    assert "Approve" not in plain and "Download the repaired STEP" not in plain

@@ -45,3 +45,16 @@ test("every word of the change review is plain and never says mesh", async () =>
     assert.doesNotMatch(text, /mesh/i, key);
   }
 });
+
+test("the answer for the rest of a group of changes approves or keeps the original, never 'fix'", async () => {
+  const W = (await load()) as Words & { changeGroupWords: (n: number) => Record<string, string> };
+  for (const n of [1, 4]) {
+    const words = W.changeGroupWords(n);
+    for (const [key, text] of Object.entries(words)) {
+      assert.ok(W.isPlain(text), `${key}: ${text}`);
+      assert.doesNotMatch(text, /\bfix|leave the rest|sample|mesh/i, key);
+    }
+  }
+  assert.equal(W.changeGroupWords(4).approveRest, "Approve the other 4 changes");
+  assert.equal(W.changeGroupWords(1).keepRest, "Keep my original for the other change");
+});

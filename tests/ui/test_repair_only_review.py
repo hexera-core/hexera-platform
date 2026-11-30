@@ -75,15 +75,78 @@ def test_a_waiting_repair_only_run_says_waiting_for_your_review_never_repair_fai
       const { Stage } = await import('/static/js/render/stage.js');
       Stage.mount(); Stage.ensureProc(); Stage.repairOnly();
       const title = () => document.querySelector('.proc-title').textContent;
+      Stage.showCancel();
+      const cancel = () => !document.querySelector('#proc-cancel').hidden;
       Stage.awaitingReview(true);
-      const waiting = {title: title(), cls: document.querySelector('.proc').className};
-      // the review answered: the same job runs on, under its running title
-      Stage.awaitingReview(false);
-      return {waiting, running: title()};
+      const waiting = {title: title(), cls: document.querySelector('.proc').className, cancel: cancel()};
+      // the review answered: the same job runs on, under its running title, and can be cancelled again
+      Stage.awaitingReview(false, {live: true});
+      return {waiting, running: title(), cancel: cancel()};
     })()""")
     assert out["waiting"]["title"] == "Waiting for your review", out
     assert "r-review" in out["waiting"]["cls"] and "r-fail" not in out["waiting"]["cls"]
+    assert not out["waiting"]["cancel"], "nothing runs while it waits: no Cancel run"
     assert out["running"] == "Repairing your CAD"
+    assert out["cancel"], "a run that resumed after its review can be cancelled without a reload"
+
+
+def test_the_closed_chat_box_follows_the_run_but_never_another_conversations_box(live):
+    out = live.evaluate("""(async () => {
+      const C = await import('/static/js/shell/composer.js');
+      const box = document.getElementById('chat-input');
+      const ph = () => box.placeholder;
+      C.holdForRun();                                     // the run's own box, closed for it
+      const seen = [];
+      C.promptForRun(C.REVIEW_WAITING); seen.push(ph());  // parked
+      C.promptForRun(C.RUN_GOING); seen.push(ph());       // a repair + mesh run resumed: no stale review prompt
+      C.promptForRun(C.REPAIR_GOING); seen.push(ph());
+      // a box asking something else is left alone
+      C.setPlaceholder('Finish on the panel →');
+      const other = C.promptForRun(C.REPAIR_GOING);
+      seen.push(ph());
+      // a box open for a reply (a later upload's conversation) is left alone
+      C.enableInput(); C.setPlaceholder('Type your reply…');
+      const open = C.promptForRun(C.REPAIR_GOING);
+      seen.push(ph());
+      return {seen, other, open};
+    })()""")
+    assert out["seen"] == ["Waiting for your review…", "Generating the mesh…", "Repairing your CAD…",
+                           "Finish on the panel →", "Type your reply…"], out
+    assert out["other"] is False and out["open"] is False
+
+
+def test_more_than_three_like_changes_are_answered_as_approvals_never_as_fixes(live):
+    review = _review()
+    g = review["groups"][0]
+    base = g["items"][0]
+    g["items"] = [{**base, "id": f"item-{n}", "fingerprint": f"f{n}",
+                   "measurements": {**base["measurements"], "change_mm": 0.2 + n / 10}} for n in range(1, 6)]
+    g["count"] = 5
+    review["open"] = 5
+    prelude = PRELUDE.replace("__REVIEW__", json.dumps(review)).replace("__SKIN__", json.dumps(_skin()))
+    live.evaluate("(async () => {" + prelude + """
+      const { openReview } = await import('/static/js/review/review.js');
+      window.__done = [];
+      await openReview('""" + JOB + """', {onRun: (r) => window.__done.push(r)});
+    })()""")
+    live.wait_for("!!document.querySelector('.rv .rv-item')", what="the sampled change")
+    live.evaluate("document.querySelector('.rv-do').click()")
+    live.wait_for("!!document.querySelector('.rv-fixall')", what="the screen for the rest")
+    out = live.evaluate("""({
+      panel: document.querySelector('.rv-panel').textContent,
+      buttons: [...document.querySelectorAll('.rv-controls button')].map(b => b.textContent.trim()),
+    })""")
+    assert "4 more changes like these" in out["panel"], out
+    assert out["buttons"][0] == "Approve the other 4 changes", out
+    assert not any(w in out["panel"] for w in ("Fix all", "Leave the rest", "sample")), out
+    live.evaluate("document.querySelector('.rv-fixall').click()")
+    live.wait_for("/That is every change/.test(document.querySelector('.rv-panel').textContent)", what="the end")
+    calls = live.evaluate("window.__calls")
+    assert [(c["body"] or {}).get("action") for c in calls] == ["accept", "apply_all"], calls
+    live.evaluate("document.querySelector('.rv-run').click()")
+    live.wait_for("window.__done.length === 1", what="the run resumed")
+    assert "repaired STEP will be ready" in live.evaluate("window.__done[0].said")
+    assert_clean(live, "the change group screen")
 
 
 def test_the_review_of_a_waiting_change_shows_before_after_and_how_far_faces_moved_and_approving_finishes(live):

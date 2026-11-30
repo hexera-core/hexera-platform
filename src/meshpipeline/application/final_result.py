@@ -771,8 +771,13 @@ def render_standalone(repair: Mapping) -> str:
     changed = outcome in ("repaired", "partly_repaired")
     # A CHANGE NOBODY APPLIED IS NO REPAIRED FILE (slug runs of 0057_00578564: "Download the
     # repaired STEP" over a change parked for review, with no file kept)
+    # A SAVED park closes through render_message's parked branch; a waiting repair that reaches
+    # here is one whose review could not be saved (terminal_finalize's plain-failure fallback), so
+    # it must not ask the person to approve a review that does not exist
     if changed and repair.get("waiting_for_review"):
-        return render_change_review(repair)
+        return (f"We found fixes{tally} that need your approval, but we could not set up the "
+                "review, so nothing was applied. Your original STEP is unchanged; please run the "
+                "repair again.")
     if changed and repair.get("applied") is False:
         if repair.get("declined_by_person"):
             return ("You kept your original CAD, so the repair's changes were not applied. Your "
