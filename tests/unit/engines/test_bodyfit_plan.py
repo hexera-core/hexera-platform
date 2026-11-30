@@ -211,3 +211,43 @@ def test_a_grounded_body_is_outside_the_turf_and_a_named_run_is_told_why():
     assert verdict(spec, "external", {"closed": False}).severity == "outside"
     assert verdict(spec, "external", {"closed": True, "ground": False}).severity != "outside"
     assert spec.no_ground_words.startswith("The CAD-fitted mesher does not build a ground")
+
+
+def test_a2_comes_between_a_clean_route_a_and_route_b():
+    ok = {"mesh_ok": True, "fatal": [], "severe_non_ortho_faces": 0, "layer_area_full_pct": 90.0}
+    broken = {"mesh_ok": False, "fatal": ["negative-volume cells"], "failed_checks": 3}
+    assert P.pick(ok, ok, ok)[0] == "A"
+    k, why = P.pick(broken, ok, ok)
+    assert k == "A2" and "thinner there only" in why
+    assert P.pick(broken, ok, {**ok, "layer_area_full_pct": 20.0})[0] == "B"
+    # nothing clean: the sound one that kept its stack
+    a2 = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_full_pct": 85.0}
+    b = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "layer_area_full_pct": 10.0}
+    assert P.pick(broken, b, a2)[0] == "A2"
+
+
+def test_better_puts_a_sound_mesh_before_a_broken_one_and_a_clean_one_first():
+    clean = {"mesh_ok": True, "fatal": [], "layer_area_full_pct": 70.0}
+    sound = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_full_pct": 99.0}
+    broken = {"mesh_ok": False, "fatal": ["open cells"], "layer_area_full_pct": 100.0}
+    assert P.better(clean, sound) and P.better(sound, broken) and not P.better(broken, clean)
+
+
+def _write(path, cls, body):
+    path.write_text(f"FoamFile\n{{\n    version 2.0; format ascii; class {cls}; object x;\n}}\n{body}")
+
+
+def test_the_broken_places_are_read_off_checkmeshs_sets(tmp_path):
+    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    pm = tmp_path / "constant" / "polyMesh"
+    (pm / "sets").mkdir(parents=True)
+    assert bad_places(tmp_path)[0].shape == (0, 3)
+    _write(pm / "points", "vectorField", "4\n(\n(0 0 0)\n(1 0 0)\n(0 1 0)\n(0 0 1)\n)\n")
+    _write(pm / "faces", "faceList", "4\n(\n3(0 2 1)\n3(0 1 3)\n3(0 3 2)\n3(1 2 3)\n)\n")
+    _write(pm / "owner", "labelList", "4\n(\n0\n0\n0\n0\n)\n")
+    _write(pm / "sets" / "skewFaces", "faceSet", "1\n(\n3\n)\n")
+    _write(pm / "sets" / "zeroVolumeCells", "cellSet", "1\n(\n0\n)\n")
+    places, counts = bad_places(tmp_path)
+    assert counts == {"skewFaces": 1, "zeroVolumeCells": 1}
+    assert len(places) == 2                                        # face 3, and cell 0 placed at its face 0
+    assert any(np.allclose(p, [1 / 3, 1 / 3, 1 / 3]) for p in places)

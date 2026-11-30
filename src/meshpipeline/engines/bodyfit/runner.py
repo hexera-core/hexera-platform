@@ -206,7 +206,9 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry: dict = {"route": route}
     rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads)
     entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "layer_total_mm",
-                                          "bl_scale_share_reduced", "bl_scale_min", "bl_untangle_bad_left")
+                                          "bl_scale_share_reduced", "bl_scale_min", "bl_untangle_bad_left",
+                                          "wall_full_stack_share", "wall_reduced_share", "wall_collapsed_share",
+                                          "a2_nodes_collapsed", "a2_factor")
                   if rec.get(k) is not None})
     msh = ws / f"bodyfit_{route}.msh"
     if rc != 0 or not msh.exists():
@@ -240,6 +242,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         if src != 0:
             entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
             return entry
+    shutil.rmtree(pm / "sets", ignore_errors=True)
     q = _check(ws, bashrc=bashrc)
     entry["mesh_ok"] = bool(q.get("mesh_ok"))
     entry["fatal"] = list(q.get("fatal") or [])
@@ -277,6 +280,56 @@ def _restore(ws: Path, route: str) -> None:
         shutil.move(str(src), str(ws / "constant" / "polyMesh"))
 
 
+#: LAD-cfd-18: at most this many A2 passes, the layers thinned to these factors of the stack near the broken places
+A2_FACTORS = (0.3, 0.1, 0.02)
+
+
+def _route_a2(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
+              log_lines: list) -> dict | None:
+    """Route A2 (LAD-cfd-18): from route A's checked mesh (in constant/polyMesh, with checkMesh's sets), the places it
+    broke; route A again with the stack thinned over the wall within reach of them (the stack plus 1.5 wall cells),
+    the full stack elsewhere; again on each new mesh's places, at most len(A2_FACTORS) passes, each thinner. A's mesh
+    is kept as polyMesh.A and the best pass as polyMesh.A2, whose record is returned."""
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    n, g, h1 = int(spec.get("layers") or 0), float(spec.get("layer_growth") or 1.2), float(spec.get("first_m") or 0)
+    if n <= 0 or h1 <= 0:
+        return None
+    radius = P.stack_height(h1, g, n) + 1.5 * float(spec["wall_m"])
+    try:
+        seen, counts = bad_places(ws)
+    except (OSError, ValueError) as exc:
+        log_lines.append(f"[bodyfit] route A2 not run: the broken places could not be read ({exc})")
+        return None
+    _keep(ws, "A")
+    best = None
+    for k, factor in enumerate(A2_FACTORS, start=1):
+        if not len(seen) or deadline - time.monotonic() < B_MIN_SECONDS:
+            break
+        (ws / "bodyfit_collapse.json").write_text(json.dumps(
+            {"points_m": seen.tolist(), "radius_m": radius, "factor": factor, "pass": k, "sets": counts}))
+        r = _route(ws, "A2", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        r.update(a2_pass=k, a2_places=int(len(seen)))
+        record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
+        said = "clean" if P.clean(r) else (r.get("why") or r.get("fatal") or "checks missed")
+        log_lines.append(f"[bodyfit] route A2 pass {k}: {said}")
+        if "mesh_ok" not in r:
+            break
+        try:
+            new, counts = bad_places(ws)
+        except (OSError, ValueError):
+            new = np.zeros((0, 3))
+        if best is None or P.better(r, best):
+            best = r
+            _keep(ws, "A2")
+        if P.clean(r):
+            break
+        seen = np.vstack([seen, new]) if len(new) else seen
+    (ws / "bodyfit_collapse.json").unlink(missing_ok=True)
+    return best
+
+
 def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_BASHRC, **_ignored) -> dict:
     import os
 
@@ -309,17 +362,26 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         out["bodyfit"] = record
         return out
     built: dict | None = None
-    a = b = None
+    a = b = a2 = None
     timed_out = False
     if rc_s == 0:
         a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
         choice, why = P.pick(a if "mesh_ok" in a else None, None)
-        if not P.clean(a):
+        a2 = None
+        if not P.clean(a) and "mesh_ok" in a:
+            # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
+            a2 = _route_a2(ws, spec, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
+                           log_lines=log_lines)
+        if not P.clean(a) and not P.clean(a2):
             # LAD-cfd-17: route B whenever A's mesh missed a check (or has a face past 70 degrees), not only
             # when A gave none
-            _keep(ws, "A")
+            if (ws / KEEP_DIR / "polyMesh.A").is_dir():
+                # A2 ran: A is kept already, and what is in constant/ is a pass that was not the best
+                shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+            else:
+                _keep(ws, "A")
             if deadline - time.monotonic() >= B_MIN_SECONDS:
                 b = _route(ws, "B", spec, bashrc=bashrc, deadline=deadline, threads=threads)
                 record["routes"].append({k: v for k, v in b.items() if k != "quality"})
@@ -329,9 +391,13 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
                     _keep(ws, "B")
             else:
                 log_lines.append(f"[bodyfit] route B not started: {int(deadline - time.monotonic())} s left")
-            choice, why = P.pick(a if "mesh_ok" in a else None, b if b and "mesh_ok" in b else None)
+            choice, why = P.pick(a if "mesh_ok" in a else None, b if b and "mesh_ok" in b else None,
+                                 a2 if a2 and "mesh_ok" in a2 else None)
             if choice:
                 _restore(ws, choice)
+        elif P.clean(a2):
+            choice, why = P.pick(None, None, a2)
+            _restore(ws, "A2")
         built = {"route": choice, "why": why} if choice else None
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
@@ -341,7 +407,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     rc = 1
     if built is not None:
         rc = 0
-        chosen = a if built["route"] == "A" else b
+        chosen = {"A": a, "A2": a2, "B": b}.get(built["route"])
         q = dict((chosen or {}).get("quality") or {})
         t = time.monotonic()
         q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))

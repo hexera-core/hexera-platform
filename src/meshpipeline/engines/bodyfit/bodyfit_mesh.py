@@ -2,12 +2,14 @@
 # Owns: the gmsh steps of the body-fitted route and their record (bodyfit_<stage>.json).
 # Boundaries: one stage per process, so a gmsh crash costs only its stage; it reads the plan (bodyfit_spec.json) and decides nothing the plan did not. Numbers are millimetres inside gmsh (the lab's proven scale) and metres in every file it writes.
 # Collaborates with: engines/bodyfit/runner.py (runs it, converts and checks the result), engines/bodyfit/plan.py (the plan it reads).
-"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|B> [threads]
+"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|A2|B> [threads]
 
 surface  import the CAD, test that it is closed solids, mesh the wall on its faces (sizes from the plan),
          every face's triangles turned outward -> bodyfit_surface.stl (mm); exit 3 when it is not closed
 A        the wall surface + prism layers (gmsh boundary-layer extrusion, its height cut where the layer
          tops would meet) + tetrahedra to the far-field box -> bodyfit_A.msh (metres)
+A2       route A with the layers thinned towards nothing near the places listed in bodyfit_collapse.json
+         (where the last pass broke), the full stack everywhere else -> bodyfit_A2.msh (metres)
 B        the wall surface + tetrahedra, no layers -> bodyfit_B.msh (metres)
 """
 from __future__ import annotations
@@ -133,7 +135,34 @@ def _orient(gmsh, X, T, per) -> int:
     return len(flip)
 
 
-def _layer_scale(gmsh, surf_tag: int, total: float, rec: dict) -> int:
+#: route A2 (LAD-cfd-18): the places the layers are given up at, written by the runner (metres)
+COLLAPSE_FILE = "bodyfit_collapse.json"
+#: the smallest layer height scale: a stack thinner than this is collapsed, not removed (gmsh grows the same count of
+#: layers over the whole wall; a node's stack can only be made thinner)
+MIN_SCALE = 0.02
+
+
+def _collapse(ws: Path, Xn: np.ndarray, sc: np.ndarray, rec: dict) -> np.ndarray:
+    """A2: the stack thinned to the pass's factor over the wall nodes near where the last mesh broke (within the
+    runner's radius), before the smoothing tapers it into the full stack around."""
+    try:
+        c = json.loads((ws / COLLAPSE_FILE).read_text())
+    except (OSError, ValueError):
+        return sc
+    pts = np.asarray(c.get("points_m") or [], dtype=float).reshape(-1, 3) * MM
+    if not len(pts):
+        return sc
+    from scipy.spatial import cKDTree
+    d, _ = cKDTree(pts).query(Xn, k=1)
+    near = d < float(c.get("radius_m") or 0.0) * MM
+    sc = sc.copy()
+    sc[near] = np.minimum(sc[near], float(c.get("factor") or MIN_SCALE))
+    rec["a2_nodes_collapsed"] = int(near.sum())
+    rec["a2_factor"] = float(c.get("factor") or MIN_SCALE)
+    return sc
+
+
+def _layer_scale(gmsh, surf_tag: int, total: float, rec: dict, ws: Path | None = None) -> int:
     """The layer height scale per wall node (0-1): cut where neighbouring normals converge (two layer tops would
     meet in a concave corner), where a ray along the normal meets the body again within reach (a gap), and where
     a layer-top triangle would fold - smoothed to its neighbours and handed to gmsh as a view. Returns the view
@@ -185,12 +214,14 @@ def _layer_scale(gmsh, surf_tag: int, total: float, rec: dict) -> int:
             sc[i] = min(sc[i], 0.45 * float(np.linalg.norm(np.array(xx) - Xn[i])) / total)
             ng += 1
     rec["bl_gap_limited_nodes"] = ng
+    if ws is not None:
+        sc = _collapse(ws, Xn, sc, rec)
     for _ in range(5):
         nb = np.ones(len(Xn)) * 2
         np.minimum.at(nb, E_[:, 0], sc[E_[:, 1]])
         np.minimum.at(nb, E_[:, 1], sc[E_[:, 0]])
         sc = np.minimum(sc, 0.5 * (sc + nb))
-    sc = np.maximum(sc, 0.02)
+    sc = np.maximum(sc, MIN_SCALE)
     fnu = fn / np.maximum(np.linalg.norm(fn, axis=1)[:, None], 1e-300)
     A0 = 0.5 * np.linalg.norm(fn, axis=1)
     bad = np.zeros(len(Tt), bool)
@@ -206,6 +237,13 @@ def _layer_scale(gmsh, surf_tag: int, total: float, rec: dict) -> int:
     rec["bl_untangle_bad_left"] = int(bad.sum())
     rec["bl_scale_share_reduced"] = float(np.mean(sc < 0.999))
     rec["bl_scale_min"] = float(sc.min())
+    # the wall by area: the full stack, a thinner one, and a stack collapsed to (nearly) nothing
+    area = 0.5 * np.linalg.norm(fn, axis=1)
+    s_face = sc[Tt].min(axis=1)
+    tot = float(area.sum()) or 1.0
+    rec["wall_full_stack_share"] = float(area[s_face >= 0.999].sum() / tot)
+    rec["wall_collapsed_share"] = float(area[s_face <= 2.5 * MIN_SCALE].sum() / tot)
+    rec["wall_reduced_share"] = max(0.0, 1.0 - rec["wall_full_stack_share"] - rec["wall_collapsed_share"])
     vt = gmsh.view.add("blscale")
     gmsh.view.addModelData(vt, 0, "vol", "NodeData", tags.tolist(), [[float(s)] for s in sc])
     return gmsh.view.getIndex(vt)
@@ -226,12 +264,12 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         hi = [v * MM for v in spec["domain_max"]]
         layer_vols: list[int] = []
         inner = [s[1] for s in base]
-        if route == "A" and int(spec.get("layers") or 0) > 0:
+        if route in ("A", "A2") and int(spec.get("layers") or 0) > 0:
             n, g, h1 = int(spec["layers"]), float(spec["layer_growth"]), float(spec["first_m"]) * MM
             hs = np.cumsum(h1 * g ** np.arange(n))
             rec["layer_total_mm"] = float(hs[-1])
             gmsh.option.setNumber("Geometry.ExtrudeReturnLateralEntities", 0)
-            vidx = _layer_scale(gmsh, base[0][1], float(hs[-1]), rec)
+            vidx = _layer_scale(gmsh, base[0][1], float(hs[-1]), rec, ws if route == "A2" else None)
             e = geo.extrudeBoundaryLayer(base, [1] * n, hs.tolist(), True, False, vidx)
             inner = [x[1] for x in e if x[0] == 2]
             layer_vols = [x[1] for x in e if x[0] == 3]

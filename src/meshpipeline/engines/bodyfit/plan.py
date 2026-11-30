@@ -47,6 +47,7 @@ SPEC_FILE = "bodyfit_spec.json"
 RULE_SIZE = "PLAN-cfd-9"
 RULE_LAYERS = "CFDREQ-50"
 RULE_ROUTES = "LAD-cfd-17"
+RULE_A2 = "LAD-cfd-18"
 
 #: PLAN-cfd-9
 WALL_DIVISIONS = 64.0
@@ -278,21 +279,35 @@ def keeps_stack(r: Mapping) -> bool:
     return full is None or float(full) >= STACK_KEPT_PCT
 
 
-def pick(a: Mapping | None, b: Mapping | None) -> tuple[str | None, str]:
-    """LAD-cfd-17: which route's mesh is delivered - ("A" | "B" | None, why in plain words). Each
-    record: {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_any_pct}; None when it
-    was not run or gave no mesh."""
+def _rank(r: Mapping) -> tuple:
+    return (not keeps_stack(r), int(r.get("failed_checks") or 0), int(r.get("severe_non_ortho_faces") or 0),
+            -float(r.get("layer_area_full_pct") or 0.0))
+
+
+def better(r: Mapping, than: Mapping) -> bool:
+    """Whether one route's mesh ranks before another: no broken cell, then clean, then LAD-cfd-17's order (kept
+    stack, fewer missed checks, fewer faces past 70 degrees, more full-stack cover)."""
+    if bool(r.get("fatal")) != bool(than.get("fatal")):
+        return not r.get("fatal")
+    return (not clean(r), *_rank(r)) < (not clean(than), *_rank(than))
+
+
+def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None) -> tuple[str | None, str]:
+    """LAD-cfd-17/18: which route's mesh is delivered - ("A" | "A2" | "B" | None, why in plain words). Each record:
+    {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_full_pct}; None when it was not run or
+    gave no mesh. A clean -> A; A2 clean -> A2; B clean -> B; else the best sound one."""
     if clean(a):
         return "A", "the layers grown on the wall passed every mesh check"
+    if clean(a2):
+        return "A2", ("the layers grown on the wall broke in a few places, so they were made thinner there only and "
+                      "kept in full everywhere else; that mesh passed every check")
     if clean(b):
         return "B", ("the layers grown on the wall did not pass every mesh check, so the layers were added "
                      "by the second method, which passed them all")
-    sound = [(k, r) for k, r in (("A", a), ("B", b)) if r and not r.get("fatal")]
+    sound = [(k, r) for k, r in (("A", a), ("A2", a2), ("B", b)) if r and not r.get("fatal")]
     if not sound:
-        return None, "neither method gave a mesh without broken cells"
-    sound.sort(key=lambda kr: (not keeps_stack(kr[1]), int(kr[1].get("failed_checks") or 0),
-                               int(kr[1].get("severe_non_ortho_faces") or 0),
-                               -float(kr[1].get("layer_area_full_pct") or 0.0)))
+        return None, "no method gave a mesh without broken cells"
+    sound.sort(key=lambda kr: _rank(kr[1]))
     k, r = sound[0]
     n = int(r.get("failed_checks") or 0)
     s = int(r.get("severe_non_ortho_faces") or 0)
@@ -348,6 +363,6 @@ def _cells(n: float) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["RULE_LAYERS", "RULE_ROUTES", "RULE_SIZE", "SPEC_FILE", "estimate_cells", "far_size", "fit_budget",
+__all__ = ["RULE_A2", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE", "estimate_cells", "far_size", "fit_budget",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]
