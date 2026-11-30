@@ -33,6 +33,10 @@
 #   RELEASE_REGISTRY=host/repo   publish somewhere other than the configured Artifact Registry.
 #                                Used by the test suite against an ephemeral local registry.
 #   RELEASE_PUBLISH_TAG=<tag>    override the publication tag (default: the record's commit sha12)
+#   RELEASE_PUBLISH_TAG_ON_CONFLICT=<tag>
+#                                when the publication tag already names ANOTHER image, publish this one
+#                                under <tag> instead of stopping (it must be unique to the run). The
+#                                taken tag is never overwritten; the record carries the digest either way.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -168,7 +172,8 @@ PY
        a different image is wearing the validated tag - re-run release validation"
   ok "${comp}: local image ${C_ID:0:19} matches the record"
 
-  target="${REGISTRY}/${comp}:${PUBLISH_TAG}"
+  comp_tag="${PUBLISH_TAG}"
+  target="${REGISTRY}/${comp}:${comp_tag}"
 
   # If the registry already carries this tag, it must already be THIS image. Overwriting it
   # silently is how a validated tag starts pointing at something nobody validated.
@@ -183,61 +188,76 @@ PY
   # testing. If the remote state cannot be established, publication stops.
   # Probed WITHOUT a pipeline: `set -o pipefail` makes `docker ... | grep -q` inherit docker's
   # non-zero exit even when grep matched, which silently collapsed "absent" into "unknown".
-  remote_manifest=""; probe=unknown
-  if remote_manifest="$(docker manifest inspect "${target}" 2>/dev/null)" \
-       && [ -n "${remote_manifest}" ]; then
-    probe=ok
-  elif remote_manifest="$(docker manifest inspect --insecure "${target}" 2>/dev/null)" \
-       && [ -n "${remote_manifest}" ]; then
-    probe=ok                      # plain-HTTP registry (local test registries)
-  else
-    probe_err="$(docker manifest inspect --insecure "${target}" 2>&1 || true)"
-    registry_host="${REGISTRY%%/*}"
-    case "${probe_err}" in
-      *"no such manifest"*|*"manifest unknown"*|*"not found"*)
-        # The message alone is ambiguous - an unreachable registry says the same thing - so it
-        # only means ABSENT if the registry itself answered.
-        # ANY HTTP status proves the registry answered, and that is the whole question here.
-        # A real registry replies 401 to an unauthenticated /v2/, so a success requirement would
-        # read every healthy hosted registry as unreachable.
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
-                 "https://${registry_host}/v2/" 2>/dev/null || echo 000)"
-        [ "${code}" = "000" ] && code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
-                 "http://${registry_host}/v2/" 2>/dev/null || echo 000)"
-        if [ "${code}" != "000" ]; then
-          probe=absent
+  while :; do
+    remote_manifest=""; probe=unknown
+    if remote_manifest="$(docker manifest inspect "${target}" 2>/dev/null)" \
+         && [ -n "${remote_manifest}" ]; then
+      probe=ok
+    elif remote_manifest="$(docker manifest inspect --insecure "${target}" 2>/dev/null)" \
+         && [ -n "${remote_manifest}" ]; then
+      probe=ok                      # plain-HTTP registry (local test registries)
+    else
+      probe_err="$(docker manifest inspect --insecure "${target}" 2>&1 || true)"
+      registry_host="${REGISTRY%%/*}"
+      case "${probe_err}" in
+        *"no such manifest"*|*"manifest unknown"*|*"not found"*)
+          # The message alone is ambiguous - an unreachable registry says the same thing - so it
+          # only means ABSENT if the registry itself answered.
+          # ANY HTTP status proves the registry answered, and that is the whole question here.
+          # A real registry replies 401 to an unauthenticated /v2/, so a success requirement would
+          # read every healthy hosted registry as unreachable.
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+                   "https://${registry_host}/v2/" 2>/dev/null || echo 000)"
+          [ "${code}" = "000" ] && code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+                   "http://${registry_host}/v2/" 2>/dev/null || echo 000)"
+          if [ "${code}" != "000" ]; then
+            probe=absent
+          fi ;;
+      esac
+    fi
+
+    case "${probe}" in
+      ok)
+        remote_config="$(printf '%s' "${remote_manifest}" | "${PY}" -c \
+          'import json,sys; print(json.load(sys.stdin).get("config",{}).get("digest",""))' 2>/dev/null)"
+        if [ -n "${remote_config}" ] && ! serves_image "${target}" "${remote_config}" "${C_ID}"; then
+          # TWO DEPLOYS OF ONE COMMIT AT ONCE. Environments deploy concurrently (each is its own
+          # concurrency group) and share this registry, so two environments deploying the same
+          # commit each validate their own build and race for <sha12> - and builds are not
+          # bit-identical. The first to push keeps the tag; this run publishes ITS validated image
+          # under its own unique tag rather than failing the deploy (run 42558831911).
+          if [ -n "${RELEASE_PUBLISH_TAG_ON_CONFLICT:-}" ] && [ "${comp_tag}" != "${RELEASE_PUBLISH_TAG_ON_CONFLICT}" ]; then
+            note "${comp}: ${target} already names another build of this commit (${remote_config:0:19});
+         publishing the validated image ${C_ID:0:19} under ${RELEASE_PUBLISH_TAG_ON_CONFLICT} instead"
+            comp_tag="${RELEASE_PUBLISH_TAG_ON_CONFLICT}"
+            target="${REGISTRY}/${comp}:${comp_tag}"
+            continue
+          fi
+          die "${comp}: ${target} already exists and points at ${remote_config:0:19},
+         which is NOT the validated image ${C_ID:0:19}. Refusing to overwrite a published tag.
+         Publish under a different tag (RELEASE_PUBLISH_TAG=...) or investigate the conflict."
+        fi
+        note "${comp}: the registry already carries this exact image under ${comp_tag}" ;;
+      absent)
+        note "${comp}: ${comp_tag} is free in the registry" ;;
+      unknown)
+        if [ "${RELEASE_ALLOW_UNVERIFIED_TAG:-0}" = "1" ]; then
+          note "${comp}: WARNING - could not read the remote tag; proceeding because
+         RELEASE_ALLOW_UNVERIFIED_TAG=1. If ${comp_tag} holds another image it is now lost."
+        else
+          _HOST="${target%%/*}"
+          if ! grep -q "${_HOST}" "${HOME}/.docker/config.json" 2>/dev/null; then
+            note "${comp}: docker has no credential helper for ${_HOST}.
+         Fix it with: gcloud auth configure-docker ${_HOST}"
+          fi
+          die "${comp}: could not determine what ${target} currently points at.
+         A failed registry read is not proof that the tag is free, and pushing over an unknown
+         tag can destroy a published artifact. Fix registry access, or set
+         RELEASE_ALLOW_UNVERIFIED_TAG=1 if you accept overwriting whatever is there."
         fi ;;
     esac
-  fi
-
-  case "${probe}" in
-    ok)
-      remote_config="$(printf '%s' "${remote_manifest}" | "${PY}" -c \
-        'import json,sys; print(json.load(sys.stdin).get("config",{}).get("digest",""))' 2>/dev/null)"
-      if [ -n "${remote_config}" ] && ! serves_image "${target}" "${remote_config}" "${C_ID}"; then
-        die "${comp}: ${target} already exists and points at ${remote_config:0:19},
-       which is NOT the validated image ${C_ID:0:19}. Refusing to overwrite a published tag.
-       Publish under a different tag (RELEASE_PUBLISH_TAG=...) or investigate the conflict."
-      fi
-      note "${comp}: the registry already carries this exact image under ${PUBLISH_TAG}" ;;
-    absent)
-      note "${comp}: ${PUBLISH_TAG} is free in the registry" ;;
-    unknown)
-      if [ "${RELEASE_ALLOW_UNVERIFIED_TAG:-0}" = "1" ]; then
-        note "${comp}: WARNING - could not read the remote tag; proceeding because
-       RELEASE_ALLOW_UNVERIFIED_TAG=1. If ${PUBLISH_TAG} holds another image it is now lost."
-      else
-        _HOST="${target%%/*}"
-        if ! grep -q "${_HOST}" "${HOME}/.docker/config.json" 2>/dev/null; then
-          note "${comp}: docker has no credential helper for ${_HOST}.
-       Fix it with: gcloud auth configure-docker ${_HOST}"
-        fi
-        die "${comp}: could not determine what ${target} currently points at.
-       A failed registry read is not proof that the tag is free, and pushing over an unknown
-       tag can destroy a published artifact. Fix registry access, or set
-       RELEASE_ALLOW_UNVERIFIED_TAG=1 if you accept overwriting whatever is there."
-      fi ;;
-  esac
+    break
+  done
 
   docker tag "${C_TAG}" "${target}" || die "${comp}: could not tag ${C_TAG} as ${target}"
   if ! docker push "${target}" >"${WORK}/push-${comp}.log" 2>&1; then
@@ -254,7 +274,7 @@ PY
   [ -n "${digest}" ] || die "${comp}: the push produced no digest - refusing to record a tag-only reference"
   ok "${comp}: pushed -> ${digest}"
 
-  "${PY}" - "${PUBLISHED}" "${comp}" "${REGISTRY}" "${PUBLISH_TAG}" "${digest}" <<'PY'
+  "${PY}" - "${PUBLISHED}" "${comp}" "${REGISTRY}" "${comp_tag}" "${digest}" <<'PY'
 import json, pathlib, sys
 out, comp, registry, tag, digest = sys.argv[1:6]
 p = pathlib.Path(out); d = json.loads(p.read_text())

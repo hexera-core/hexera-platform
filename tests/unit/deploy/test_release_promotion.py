@@ -314,7 +314,8 @@ case "$1" in
     # A REACHABLE registry that does not hold the tag says "no such manifest" on stderr and
     # exits non-zero - the same thing an UNREACHABLE registry says. Publication distinguishes
     # them with a /v2/ probe (see the fake curl below), and fails closed when it cannot.
-    if [ -n "${FAKE_REMOTE_CONFIG:-}" ]; then
+    # FAKE_REMOTE_FREE_TAG: the one tag the registry does NOT hold while FAKE_REMOTE_CONFIG holds the rest
+    if [ -n "${FAKE_REMOTE_CONFIG:-}" ] && { [ -z "${FAKE_REMOTE_FREE_TAG:-}" ] || [[ "$*" != *":${FAKE_REMOTE_FREE_TAG}"* ]]; }; then
       printf '{"config":{"digest":"%s"}}\n' "${FAKE_REMOTE_CONFIG}"
       exit 0
     fi
@@ -440,6 +441,37 @@ def test_publication_refuses_to_overwrite_a_tag_holding_a_different_image(tmp_pa
     rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
     (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
     env = {**ctx["env"], "FAKE_REMOTE_CONFIG": "sha256:" + "77" * 32}
+    r = _run_publish(root, env)
+    assert r.returncode != 0
+    assert "Refusing to overwrite a published tag" in r.stdout
+    assert not any(c.startswith("push") for c in log.read_text().splitlines())
+
+
+def test_a_tag_taken_by_another_build_of_the_commit_is_left_alone_and_this_one_published_under_its_own(tmp_path):
+    # two environments deploying one commit at once share hexera-dev's registry and race for <sha12> (run
+    # 42558831911): the loser publishes its own validated image under its run's tag, and never over the winner's
+    root, log, ctx = _publish_repo(tmp_path, make_record(state="validated"))
+    rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
+    (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
+    own = "deadbeef-run7-1"
+    env = {**ctx["env"], "FAKE_REMOTE_CONFIG": "sha256:" + "77" * 32, "FAKE_REMOTE_FREE_TAG": own,
+           "RELEASE_PUBLISH_TAG_ON_CONFLICT": own}
+    r = _run_publish(root, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Refusing to overwrite a published tag" not in r.stdout
+    tags = [c for c in log.read_text().splitlines() if c.startswith("tag ")]
+    assert tags and all(c.endswith(f":{own}") for c in tags), tags
+    out = json.loads((root / "deploy" / "output" / "release.json").read_text())
+    assert out["state"] == "published"
+    assert out["components"]["app"]["reference"] == f"{REGISTRY}/app@{APP_DIGEST}"
+    assert out["components"]["mesh"]["reference"] == f"{REGISTRY}/mesh@{MESH_DIGEST}"
+
+
+def test_a_conflict_on_the_runs_own_tag_too_still_refuses(tmp_path):
+    root, log, ctx = _publish_repo(tmp_path, make_record(state="validated"))
+    rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
+    (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
+    env = {**ctx["env"], "FAKE_REMOTE_CONFIG": "sha256:" + "77" * 32, "RELEASE_PUBLISH_TAG_ON_CONFLICT": "x-run7-1"}
     r = _run_publish(root, env)
     assert r.returncode != 0
     assert "Refusing to overwrite a published tag" in r.stdout

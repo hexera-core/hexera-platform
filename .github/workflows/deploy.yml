@@ -1335,9 +1335,15 @@ jobs:
       # RELEASE_PYTHON is the interpreter set up above: the gate otherwise falls through to the
       # repository virtualenv (absent here) and then to whatever python3 the host resolves to.
       - name: Build and validate the release artifact
+        id: validate
         if: steps.reuse.outputs.reused != 'true'
         env:
           RELEASE_PYTHON: ${{ steps.python.outputs.python-path }}
+          # The scratch (build and test logs) dies with this runner either way; kept, the step below can hand it
+          # over when the gate fails. Removed, a red "image build (mesh)" or "native all - 3 failed" said only
+          # "see /tmp/amp-release-*/..." - a file already deleted - and every such failure (eight on main and the
+          # release tags) needed a re-run just to be read.
+          KEEP_WORK: "1"
           RELEASE_VALIDATION_PROFILE: ${{ needs.target.outputs.environment == 'dev' && 'dev-fast' || 'full' }}
           # THE LAYER CACHE, in the registry this run is already authenticated to.
           #
@@ -1374,6 +1380,11 @@ jobs:
         env:
           RELEASE_PYTHON: ${{ steps.python.outputs.python-path }}
           RELEASE_REGISTRY: ${{ needs.target.outputs.registry }}
+          # hexera-dev's one registry serves shared dev AND every personal environment, each deploying
+          # concurrently: a second environment's build of the same commit finding <sha12> taken publishes
+          # under this run's own tag instead of failing (publish.sh). Production's registry is its own, and
+          # a conflict there still stops the release.
+          RELEASE_PUBLISH_TAG_ON_CONFLICT: ${{ needs.target.outputs.environment == 'dev' && format('{0}-run{1}-{2}', github.sha, github.run_id, github.run_attempt) || '' }}
         run: make release-publish
 
       # THE HANDOFF. deploy.sh promotes by digest and builds nothing, so this one file is the
@@ -1389,6 +1400,18 @@ jobs:
           path: deploy/output/release.json
           if-no-files-found: warn
           retention-days: 90
+
+      - name: Keep the release validation's logs (only when it failed)
+        if: failure() && steps.validate.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-validation-logs-${{ needs.target.outputs.environment }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            /tmp/amp-release-*/*.log
+            /tmp/amp-release-*/*.txt
+            /tmp/amp-release-*/results.jsonl
+          if-no-files-found: warn
+          retention-days: 14
 
   provision:
     name: Provision ${{ needs.target.outputs.environment }}
