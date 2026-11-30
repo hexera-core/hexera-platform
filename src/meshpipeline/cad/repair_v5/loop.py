@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
@@ -300,8 +301,8 @@ def _quality_remeasured(pool: Any, ws_before: Workspace, ws_after: Workspace, de
 
 
 #: the class loop's wall as a share of the search wall, ON TOP of it (CRS v5 r2: the fallback keeps the whole search
-#: wall, so v5 never gives search_ai less time than its own arm has)
-SEQ_SHARE = 0.5
+#: wall, so v5 never gives search_ai less time than its own arm has). Data in `limits.py` (the owner's split)
+SEQ_SHARE = LIM.CLASS_LOOP_SHARE
 # --- CRS v5 r2: PHASE SHARES of the class loop's wall (`wall_s * seq_share`), per round, so every class gets a turn.
 # Measured on the step-13 wave (4a263b160, 95 dev rows; 45 files left 222 defects never tried): of those 45 files'
 # wall, the conformal pass took 13%, diagnosis (sites + detectors) 13%, tournaments 16%; on 14 files the pass alone
@@ -329,22 +330,26 @@ DELIVER_RESERVE_FACTOR = 1.25
 #: one phase's pool: calls clipped to the phase's end, none started after it (moved to `seq` in CRS v5 r2h, where
 #: `apply_repair` bounds a whole repair with it too)
 DeadlinePool = Q.DeadlinePool
-def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None) -> tuple[float, str]:
+def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None,
+                  fallback_s: float = 0.0) -> tuple[float, str]:
     """(the class loop's wall, why it was shortened or ""). r2h: the delivery (its full panel) keeps `reserve_s` of
     the FILE wall: the loop plus its full checks' share (`PANEL_SHARE`) must end in time for it. On the r2h VM run
     af9fc48e7581 reached `deliver` with 110 s of its 900 s left and lost the file to a panel that could not start.
-    Pure."""
-    if not reserve_s or file_left is None:
+    TIME SPLIT B (owner, 2026-11-30): the fallback keeps `fallback_s` (`MIN_FALLBACK_S` when one is configured) of
+    the file wall too, so a longer class loop never leaves it too little to start. Pure."""
+    kept = (reserve_s or 0.0) + fallback_s
+    if not kept or file_left is None:
         return loop_wall, ""
-    room = max(0.0, (file_left - reserve_s) / (1.0 + PANEL_SHARE))
+    room = max(0.0, (file_left - kept) / (1.0 + PANEL_SHARE))
     if room >= loop_wall:
         return loop_wall, ""
-    return room, (f"class loop: {room:.0f} s, not {loop_wall:.0f} s - the file wall keeps {reserve_s:.0f} s for the "
-                  f"delivery's full panel")
+    return room, (f"class loop: {room:.0f} s, not {loop_wall:.0f} s - the file wall keeps {reserve_s or 0.0:.0f} s for "
+                  f"the delivery's full panel" + (f" and {fallback_s:.0f} s for the fallback" if fallback_s else ""))
 
 
-#: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing)
-MIN_FALLBACK_S = 60.0
+#: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing).
+#: Data in `limits.py`; the class loop is shortened to leave it this much of the file wall (`fit_loop_wall`)
+MIN_FALLBACK_S = LIM.MIN_FALLBACK_S
 
 #: (start state, its full verdict, wall seconds left) -> a `search.SearchResult`-shaped result
 Fallback = Callable[[Workspace, Any, float], Any]
@@ -418,7 +423,8 @@ def repair_v5(
     t0 = clock()
     loop_wall = wall_s * seq_share
     notes: list[str] = []
-    loop_wall, why = fit_loop_wall(loop_wall, wall.remaining_s(), reserve_s)
+    loop_wall, why = fit_loop_wall(loop_wall, wall.remaining_s(), reserve_s,
+                                   MIN_FALLBACK_S if fallback is not None else 0.0)
     if why:
         notes.append(why)
     panel_s = PANEL_SHARE * loop_wall          # the full checks' own share, on top of the loop's wall (r2h)
