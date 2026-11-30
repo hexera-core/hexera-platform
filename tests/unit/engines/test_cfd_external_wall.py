@@ -331,7 +331,19 @@ def _band_case():
     return ask, out, first
 
 
-def test_a_first_layer_the_band_cells_cannot_hold_is_written_on_each_face_s_own_cells():
+def test_a_wall_function_ask_keeps_its_stack_over_tight_bands():
+    # CFDREQ-48 amended: the lab's wall-function parts had their first cell at the ask on 61-69% of the wall as
+    # planned, 0-28% with the stack relative - a wall function keeps the stack as planned
+    ask, out, first = _band_case()
+    assert CR.band_fit_off(ask)
+    assert CR.fit_stack_to_bands(ask, out, wall_cell_m=3.0 * first, bands=[(first, 0.30), (first / 2, 0.15)],
+                                 wall_area_m2=1.0) == out
+    assert CR.BAND_FIT_KEY not in _y_row(ask)
+
+
+def test_a_first_layer_the_band_cells_cannot_hold_is_written_on_each_face_s_own_cells(monkeypatch):
+    # (a resolved-wall ask: the band fit stands there)
+    monkeypatch.setattr(CR, "band_fit_off", lambda _a: False)
     ask, out, first = _band_case()
     wall = 3.0 * first
     fit = CR.fit_stack_to_bands(ask, out, wall_cell_m=wall, bands=[(first, 0.30), (first / 2, 0.15)],
@@ -353,7 +365,8 @@ def test_bands_that_hold_the_layer_or_are_a_sliver_leave_the_stack_in_metres(ban
     assert CR.fit_stack_to_bands(ask, out, wall_cell_m=plain * first, bands=bands, wall_area_m2=area) == out
 
 
-def _relative_case(tmp_path):
+def _relative_case(tmp_path, monkeypatch):
+    monkeypatch.setattr(CR, "band_fit_off", lambda _a: False)
     ask, out, first = _band_case()
     fit = CR.fit_stack_to_bands(ask, out, wall_cell_m=3.0 * first, bands=[(first / 2, 0.6)], wall_area_m2=1.0)
     (tmp_path / "system").mkdir()
@@ -367,10 +380,10 @@ def _q(first, **ask):
             "layer_area_first_at_plan_pct": 90.0, **ask}
 
 
-def test_a_stack_on_each_face_is_judged_on_the_share_of_the_wall_at_the_height_asked(tmp_path):
+def test_a_stack_on_each_face_is_judged_on_the_share_of_the_wall_at_the_height_asked(tmp_path, monkeypatch):
     # the lab's 00111789 relative: plain faces (34% of the wall) at 0.97 of the ask, finer faces at a quarter of it -
     # the first cell at the ask on 28.5% of the wall: not met, whatever each face's own plan says
-    p, first = _relative_case(tmp_path)
+    p, first = _relative_case(tmp_path, monkeypatch)
     q = _q(first, layer_area_at_ask_pct=28.5, layer_plain_area_pct=34.4, layer_plain_first_vs_ask=0.97,
            layer_finer_area_pct=65.6, layer_finer_first_vs_ask=0.25)
     row = CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, q, p)
@@ -385,9 +398,9 @@ def test_a_stack_on_each_face_is_judged_on_the_share_of_the_wall_at_the_height_a
     assert CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, q2, p)["met"] is True
 
 
-def test_a_stack_on_each_face_whose_cells_were_not_measured_is_not_called_met(tmp_path):
+def test_a_stack_on_each_face_whose_cells_were_not_measured_is_not_called_met(tmp_path, monkeypatch):
     # the aircraft's run eight: 12.1 M cells, over the census's limit - the row read "met ... as asked" on the setting
-    p, first = _relative_case(tmp_path)
+    p, first = _relative_case(tmp_path, monkeypatch)
     row = CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, {"layer_coverage_pct": 89.98}, p)
     assert row is not None and row["met"] is None
     assert "not measured, so the share of the wall at the height asked is not known" in row["delivered"]

@@ -342,7 +342,19 @@ def build_review_prompt(
             f"reason to call the mesh the wrong problem - the delivery already carries the note "
             f"(docs/RULES.md LAD-cfd-3).")
     _lcov = _q.get("layer_coverage_pct")
-    if _lcov is not None:
+    if _lcov is not None and _q.get("layer_coverage_basis") == "first_cell":
+        # CFDREQ-52: a wall-function ask is judged on the first cell, not the layer count
+        from meshpipeline.engines.cfd_requirements import treated_words
+        _meta.append(
+            f"Near-wall treatment (wall functions): the wall is treated on {_lcov}% - MEASURED from the mesh: "
+            f"{treated_words(_q)}. Wall functions need the FIRST CELL at the height asked, not a layer count: a face "
+            f"whose own cell is already smaller than the asked first cell (a thin part) needs no layer and is not a "
+            f"meshing miss; only a first cell thicker than asked, or thinner on a face wider than the ask, is. Two "
+            f"shares matter: the wall AT the height asked (where the asked y+ holds) and the wall smaller than the "
+            f"ask because the part is thin (a lower y+ there). Do NOT call this a layer failure, and do NOT call it a "
+            f"clean wall-function mesh when the share at the height asked is under 80% - say both shares. This is the "
+            f"AUTHORITATIVE figure for the near-wall axis - the layer band is far too thin to judge in a render.")
+    elif _lcov is not None:
         _per = _q.get("per_patch_layers", {}) or {}
         _pp = "; ".join(f"{n}: {v.get('coverage_pct')}% ({v.get('layers')}/{v.get('target')} layers)"
                         for n, v in _per.items()) or "n/a"

@@ -6481,7 +6481,7 @@
   "roots": []
  },
  {
-  "context": "engines/cfmesh/cfmesh_runner.py::render_cfmesh_case::note#1|NotAPublisher|not-a-publisher|engines/cfmesh/cfmesh_runner.py::result of _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=_TB.full_budget(_TB.retry_base(ws, _t_base), _t_lim) if _t_full else _TB.thin_budget(_t_base, _t_lim, _t_lim), n_layers=_t_lay, cost_scale=_TB.CFMESH_BAND_SCALE)",
+  "context": "engines/cfmesh/cfmesh_runner.py::render_cfmesh_case::note#1|NotAPublisher|not-a-publisher|engines/cfmesh/cfmesh_runner.py::result of _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=_TB.full_budget(_t_base, _t_lim) if _t_full else _TB.thin_budget(_t_base, _t_lim, _t_lim), n_layers=_t_lay, cost_scale=_TB.CFMESH_BAND_SCALE)",
   "path": "engines/cfmesh/cfmesh_runner.py",
   "qualname": "render_cfmesh_case",
   "semantic": "note",
@@ -6492,7 +6492,7 @@
   "lifecycle": "not-a-publisher",
   "gated_required": false,
   "roots": [
-   "engines/cfmesh/cfmesh_runner.py::result of _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=_TB.full_budget(_TB.retry_base(ws, _t_base), _t_lim) if _t_full else _TB.thin_budget(_t_base, _t_lim, _t_lim), n_layers=_t_lay, cost_scale=_TB.CFMESH_BAND_SCALE)"
+   "engines/cfmesh/cfmesh_runner.py::result of _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=_TB.full_budget(_t_base, _t_lim) if _t_full else _TB.thin_budget(_t_base, _t_lim, _t_lim), n_layers=_t_lay, cost_scale=_TB.CFMESH_BAND_SCALE)"
   ]
  },
  {
@@ -8577,7 +8577,7 @@
   "roots": []
  },
  {
-  "context": "engines/snappy/snappy_runner.py::render_snappy_case::note#1|NotAPublisher|not-a-publisher|engines/snappy/snappy_runner.py::result of _TB.for_stl(_wall_stl, wall_cell=base_actual / 2 ** smax, budget_cells=_TB.full_budget(_TB.retry_base(ws, _t_used), float(_t_lim)) if _t_full else _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)), float(_t_lim)), n_layers=_t_lay, cost_scale=_TB.SNAPPY_BAND_SCALE)",
+  "context": "engines/snappy/snappy_runner.py::render_snappy_case::note#1|NotAPublisher|not-a-publisher|engines/snappy/snappy_runner.py::result of _TB.for_stl(_wall_stl, wall_cell=base_actual / 2 ** smax, budget_cells=_TB.full_budget(_t_used, float(_t_lim)) if _t_full else _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)), float(_t_lim)), n_layers=_t_lay, cost_scale=_TB.SNAPPY_BAND_SCALE)",
   "path": "engines/snappy/snappy_runner.py",
   "qualname": "render_snappy_case",
   "semantic": "note",
@@ -8588,7 +8588,7 @@
   "lifecycle": "not-a-publisher",
   "gated_required": false,
   "roots": [
-   "engines/snappy/snappy_runner.py::result of _TB.for_stl(_wall_stl, wall_cell=base_actual / 2 ** smax, budget_cells=_TB.full_budget(_TB.retry_base(ws, _t_used), float(_t_lim)) if _t_full else _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)), float(_t_lim)), n_layers=_t_lay, cost_scale=_TB.SNAPPY_BAND_SCALE)"
+   "engines/snappy/snappy_runner.py::result of _TB.for_stl(_wall_stl, wall_cell=base_actual / 2 ** smax, budget_cells=_TB.full_budget(_t_used, float(_t_lim)) if _t_full else _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)), float(_t_lim)), n_layers=_t_lay, cost_scale=_TB.SNAPPY_BAND_SCALE)"
   ]
  },
  {

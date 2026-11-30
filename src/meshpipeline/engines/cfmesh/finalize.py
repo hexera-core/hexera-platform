@@ -44,7 +44,9 @@ def census_quality(ws: Path, intake_patches: list) -> dict:
              and not is_ground(str(p.get("name")), "wall")]
     out: dict = {"layers_requested": target, "layers_stated": stated or None,
                  "layers_in_meshdict": in_dict}
-    per, why = census(ws / "constant" / "polyMesh", target, walls, planned_first_m=planned_first_of(ws))
+    from meshpipeline.engines.layer_census import plain_wall_cell_of
+    per, why = census(ws / "constant" / "polyMesh", target, walls, planned_first_m=planned_first_of(ws),
+                      wall_cell_m=plain_wall_cell_of(ws))
     if not per:
         out["layer_coverage_source"] = "unmeasured"
         out["layer_census_note"] = why or "no wall patch of the contract is in the mesh"
@@ -153,6 +155,12 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
             q.update(census_quality(ws, intake_patches))
     except Exception:
         logger.exception("finalize: layer census failed (non-fatal)")
+    # CFDREQ-52: a wall-function ask is judged on the first cell, not the layer count
+    try:
+        from meshpipeline.engines.cfd_requirements import wall_function_cover
+        q.update(wall_function_cover(ws, q))
+    except Exception:
+        logger.exception("finalize: wall-function first-cell cover failed (non-fatal)")
     _lap("layers")
     patch_entities, bbox = {}, (0.0,) * 6
     _review_tris: dict = {}   # per-patch triangles → precomputed reviewer camera views

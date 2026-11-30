@@ -27,7 +27,13 @@ def _ask():
     return ask
 
 
-def test_band_patches_get_a_stack_on_their_own_cells_and_the_plain_wall_keeps_its_own(tmp_path):
+def test_a_wall_function_ask_gets_no_band_patches_stack():
+    # CFDREQ-48 amended: split, the lab's wall-function parts had their first cell at the ask on 2-43% of the wall
+    assert CR.fit_band_patches(_ask(), SHM, wall_cell_m=0.006, band_cells={"body_band1": 0.003}, wall_area_m2=1.0) == SHM
+
+
+def test_band_patches_get_a_stack_on_their_own_cells_and_the_plain_wall_keeps_its_own(tmp_path, monkeypatch):
+    monkeypatch.setattr(CR, "band_fit_off", lambda _a: False)
     out = CR.fit_band_patches(_ask(), SHM, wall_cell_m=0.006, band_cells={"body_band1": 0.003, "body_band2": 0.0015},
                               wall_area_m2=1.0, band_areas={"body_band1": 0.2, "body_band2": 0.1})
     # band 1's 3 mm cells cannot hold the 2 mm layer (over 0.6 of them): 1.5 mm; band 2: 0.75 mm

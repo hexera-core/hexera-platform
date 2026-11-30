@@ -2953,12 +2953,31 @@ RULE_BAND_FIT = "CFDREQ-48"
 BAND_FIT_KEY = "band_fit"
 
 
+def band_fit_off(ask: Ask | None) -> bool:
+    """CFDREQ-48 amended (lab of 30 Nov): NOT ON A WALL-FUNCTION ASK. Sizing the thin bands' layers on their own cells
+    - the whole stack relative, or the bands as patches of their own - stands layers on 72-99% of the wall, but the
+    share whose first cell is at the height asked FALLS: four wall-function parts read 61-69% at the ask as planned,
+    0-28% relative, 2-43% split (the bands' first cells at y+ 2-10). A wall function needs its first cell at the
+    height asked, so the stack stays as planned (the y+ row says the share at the ask and the y+ of the rest,
+    CFDREQ-50). True for wall functions (the conditions' treatment, or a y+ of 30 or more)."""
+    if ask is None:
+        return False
+    if getattr(ask, "treatment", None) == "functions":
+        return True
+    yp = getattr(ask, "y_plus", None)
+    return yp is not None and getattr(ask, "treatment", None) is None and float(yp) >= WALL_FUNCTION_RANGE[0]
+
+
 def fit_stack_to_bands(ask: Ask | None, text: str, *, wall_cell_m: float, bands, wall_area_m2: float) -> str:
     """CFDREQ-48: the snappyHexMeshDict with its stack written relative to the plain wall cell when the thin bands'
     cells cannot hold the first layer on BAND_FIT_SHARE of the wall or more (`bands`: [(band cell m, area m2)]); the
     y+ row is told what the bands get (its plan row carries BAND_FIT_KEY, read by _y_plus_row). Unchanged otherwise:
-    no ask, a stack already relative, no first layer in metres, or too little of the wall in tight bands."""
+    no ask, a wall-function ask (band_fit_off), a stack already relative, no first layer in metres, or too little of
+    the wall in tight bands."""
     if ask is None or not wall_cell_m or wall_cell_m <= 0 or not wall_area_m2 or wall_area_m2 <= 0:
+        return text
+    if band_fit_off(ask):
+        logger.info("snappy: %s off - a wall-function ask keeps its stack as planned", RULE_BAND_FIT)
         return text
     m = re.search(r"addLayersControls\s*\{", text)
     if not m or not re.search(r"\brelativeSizes\s+false\s*;", text[m.end():]):
@@ -3028,7 +3047,7 @@ def fit_band_patches(ask: Ask | None, text: str, *, wall_cell_m: float, band_cel
     cell, metres) whose cell cannot hold the first layer gets a stack in metres sized on its own cell - first layer
     BAND_FIRST_REL of it, the same count and growth, minThickness a tenth of it. The layers block is moved after the
     global keys so every reader of the global first layer still reads the plain wall's."""
-    if ask is None or not band_cells or not wall_cell_m:
+    if ask is None or not band_cells or not wall_cell_m or band_fit_off(ask):
         return text
     m = re.search(r"addLayersControls\s*\{", text)
     if not m or not re.search(r"\brelativeSizes\s+false\s*;", text[m.end():]):
@@ -3977,6 +3996,21 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
     if got is None:
         return None
     fl, cover = got
+    if fl.get("rule") == RULE_WF_COVER:
+        # CFDREQ-52: where the first cell is at the height asked its centre sits at the y+ planned. The row is met on
+        # the share of the wall AT the ask; the thin parts' smaller cells are no meshing miss (the layer row counts
+        # them treated) but never a clean wall-function wall either - under Y_PLUS_WALL_SHARE at the ask the row is a
+        # note (a missed ask row is "delivered with notes", never a blocker: verdict_limits) leading with the truth
+        y = float(expected)
+        ok_y = y_plus_met(asked, y)
+        said = wf_truth_words(fl, y)
+        if not ok_y:
+            lo = max(WALL_FUNCTION_RANGE[0], Y_PLUS_ASKED_BAND[0] * asked)
+            hi = min(WALL_FUNCTION_RANGE[1], Y_PLUS_ASKED_BAND[1] * asked)
+            said += f" (y+ {MR._g(lo)} to {MR._g(hi)} meets the {MR._g(asked)} asked)"
+        at = _num_or_none(fl.get("area_at_ask_pct")) or 0.0
+        return {**fl, "met": bool(ok_y and at >= Y_PLUS_WALL_SHARE), "y_plus_measured": float(f"{y:.4g}"),
+                "delivered": said}
     if fl.get(RELATIVE_UNMEASURED):
         # CFDREQ-48 amended: a stack sized on each face whose first cells were not measured is not judged on its setting
         return {**fl, "met": None}
@@ -4020,9 +4054,10 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         hi = min(WALL_FUNCTION_RANGE[1], Y_PLUS_ASKED_BAND[1] * asked)
         said += f", not {MR._g(asked)} (y+ {MR._g(lo)} to {MR._g(hi)} meets it"
         said += (", and under 30 wall functions do not model the wall)" if y < WALL_FUNCTION_RANGE[0] else ")")
-    if at_ask is not None and plain_r:
-        said += (f"; the first cell is at the height asked ({ASK_BAND_WORDS}) on {MR._g(cover)}% of the wall"
-                 + ("" if cover >= Y_PLUS_WALL_SHARE else f", under the {MR._g(Y_PLUS_WALL_SHARE)}% the row needs"))
+    if at_ask is not None:
+        # CFDREQ-50: WHAT SHARE OF THE WALL HAS THE LAYER AT THE HEIGHT ASKED, AND WHAT Y+ THE REST SEES - on every
+        # wall-function ask, whatever the stack was written as
+        said += ask_share_words(fl, float(expected), relative=bool(plain_r))
     elif share is None:
         said += f"; layers of that height stand on {MR._g(cover)}% of the wall"
     else:
@@ -4032,7 +4067,7 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         jump = f" (the cell above about {MR._g(round(1.0 / ratio, 1))} times thinner)" if ratio else ""
         said += (f"; on {MR._g(under)}% it sits under much thinner cells{jump} - a jump in cell height going away "
                  "from the wall, which the wall function's first cell should not have")
-    if not wide and under < 100.0 - cover - 1e-9:
+    if not wide and under < 100.0 - cover - 1e-9 and at_ask is None:
         said += " - elsewhere the first cell is a different height, so y+ there is not the one said"
     if not ok_y and p.get("status") == "nearest" and p.get("built"):
         said += f"; {p['built']}"
@@ -4067,6 +4102,25 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
     first_cell = first_cell or 0.0
     if at_plan is not None and measured_height:
         cover = at_plan
+    treated = (_num_or_none(tall.get("layer_area_treated_pct")) if q.get("layer_coverage_basis") == WF_BASIS
+               else None)
+    if treated is not None and measured_height:
+        # CFDREQ-52: A WALL-FUNCTION FIRST LAYER IS JUDGED ON THE FIRST CELL - at the height asked (a layer or a cell
+        # that high) or smaller than the ask where the part is thin, on the row's share of the wall
+        # met on the share AT the ask; the thin parts' smaller cells are said first when they are most of the wall
+        words = wf_truth_words({**q, **tall}, _num_or_none((req.get("layers") or {}).get("y_plus")))
+        at = _num_or_none(tall.get("layer_area_at_ask_pct")) or 0.0
+        out = {"applied": True, "met": bool(as_asked and at >= Y_PLUS_WALL_SHARE),
+               "measured": float(f"{written:.4g}"), "first_cell_m": float(first_cell), "rule": RULE_WF_COVER,
+               "delivered": (f"first layer {_mm(written)} set" + (", as asked" if as_asked else
+                                                                 f", not {_mm(float(planned))}")
+                             + f"; on the built mesh {words}")}
+        for k in (*_AT_HEIGHT_KEYS, *_ASK_KEYS):
+            if (v := _num_or_none(tall.get(k))) is not None:
+                out[k.removeprefix("layer_")] = v
+        if (v := _num_or_none(q.get("layer_coverage_layers_pct"))) is not None:
+            out["coverage_layers_pct"] = v
+        return out, float(treated)
     relative = planned_plain_cell_of(workspace)
     _yp_ask = _num_or_none((req.get("layers") or {}).get("y_plus"))
     if relative and ((_yp_ask is not None and _yp_ask >= WALL_FUNCTION_RANGE[0]) or BAND_FIT_KEY in p):
@@ -4147,8 +4201,9 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
         if planned_plain_cell_of(workspace) and _num_or_none(tall.get("layer_first_vs_plan")):
             # CFDREQ-48: each face's first cell against its own plan (a relative stack), for the y+ row per region
             out["first_vs_plan"] = float(tall["layer_first_vs_plan"])
-        # CFDREQ-24: the wall share at the planned height with no jump above it, the share under a jump, the ratio
-        for k in _AT_HEIGHT_KEYS:
+        # CFDREQ-24: the wall share at the planned height with no jump above it, the share under a jump, the ratio;
+        # CFDREQ-50: the share at the height asked and the rest of the wall, thinner and thicker
+        for k in (*_AT_HEIGHT_KEYS, *_ASK_KEYS):
             if (v := _num_or_none(tall.get(k))) is not None:
                 out[k.removeprefix("layer_")] = v
     return out, float(cover)
@@ -4166,10 +4221,49 @@ _AT_HEIGHT_KEYS = ("layer_area_first_at_plan_pct", "layer_area_under_jump_pct", 
 _PLAN_KEYS = ("layer_area_at_plan_pct", "layer_first_cell_m", "layer_first_vs_plan")
 #: CFDREQ-48 amended: the census's share of the wall at the height ASKED, and the plain and finer faces apart
 _ASK_KEYS = ("layer_area_at_ask_pct", "layer_plain_area_pct", "layer_plain_first_vs_ask", "layer_finer_area_pct",
-             "layer_finer_first_vs_ask")
+             "layer_finer_first_vs_ask", "layer_under_ask_area_pct", "layer_under_first_vs_ask",
+             "layer_over_ask_area_pct", "layer_over_first_vs_ask", "layer_area_treated_pct",
+             "layer_small_cells_area_pct", "layer_small_first_vs_ask", "layer_miss_thick_area_pct",
+             "layer_miss_thin_area_pct", "layer_miss_plain_small_area_pct")
+#: CFDREQ-52: the quality record's layer coverage counted by the first cell (a wall-function ask)
+WF_BASIS = "first_cell"
+RULE_WF_COVER = "CFDREQ-52"
 #: ...a fact on the first-layer facts of a stack sized on each face whose first cells were not measured
 RELATIVE_UNMEASURED = "relative_unmeasured"
 ASK_BAND_WORDS = "0.7 to 1.3 times it"
+RULE_ASK_SHARE = "CFDREQ-50"
+
+
+def ask_share_words(fl: Mapping, expected: float, *, relative: bool = False) -> str:
+    """CFDREQ-50: the y+ row's plain account of the wall on a wall-function ask - the share whose first cell is at the
+    height asked (ASK_BAND) and the y+ there, then the share thinner and the share thicker, each with the y+ its
+    median first cell gives. Before, a stack left in metres said one median y+ for the whole wall, and the lab's
+    wall-function parts had their first cell at the ask on only 61-69% of it (the rest y+ 3-10). `fl`: the
+    first-layer facts (area_at_ask_pct, under/over_ask_area_pct, under/over_first_vs_ask); "" without the share."""
+    at = _num_or_none(fl.get("area_at_ask_pct"))
+    if at is None:
+        return ""
+    e = float(expected)
+
+    def yp(r: float) -> str:
+        y = e * float(r)
+        return MR._g(round(y) if y >= 2 else round(y, 1))
+    out = (f"; the first cell is at the height asked ({ASK_BAND_WORDS}, y+ about {yp(1.0)}) on {MR._g(at)}% of the "
+           "wall" + ("" if at >= Y_PLUS_WALL_SHARE else f", under the {MR._g(Y_PLUS_WALL_SHARE)}% the row needs"))
+    rest = []
+    for tag, how in (("under", "thinner"), ("over", "thicker")):
+        a, r = _num_or_none(fl.get(f"{tag}_ask_area_pct")), _num_or_none(fl.get(f"{tag}_first_vs_ask"))
+        if a and a >= 0.5 and r:
+            rest.append(f"on {MR._g(round(a))}% it is {how} (about {MR._g(round(r, 2))} times the height, "
+                        f"y+ about {yp(r)})")
+    if rest:
+        out += "; " + " and ".join(rest)
+    low_r, low_a = _num_or_none(fl.get("under_first_vs_ask")), _num_or_none(fl.get("under_ask_area_pct")) or 0.0
+    if not relative and low_r and low_a >= 0.5 and e * low_r < WALL_FUNCTION_RANGE[0]:
+        # a stack sized on each face says this already (its band words)
+        out += (" - under y+ 30 wall functions do not model the wall, so the solver should use a wall treatment that "
+                "works at any y+")
+    return out
 #: the plain wall's first cell over the ask at most this to count as the height asked (layer_census.PLAN_FIRST_TOL)
 PLAN_FIRST_TOL_ROW = 1.5
 
@@ -4182,7 +4276,7 @@ def built_first_cells(workspace, q: Mapping, planned_m: float) -> dict:
     CFDREQ-19: measured on the walls of the body being studied, never on the ground plane the domain lays (the
     box's floor, a wall on background cells): abc 00034783_002's ground set the median first cell to 422 mm, y+
     about 5709, and the row read missed at 96% layer coverage. cfMesh's own census leaves the ground out too."""
-    if q.get("layer_coverage_basis") == "height" and q.get("layer_first_planned_m"):
+    if q.get("layer_coverage_basis") in ("height", WF_BASIS) and q.get("layer_first_planned_m"):
         try:
             if abs(float(q["layer_first_planned_m"]) - float(planned_m)) <= 0.01 * float(planned_m):
                 return {k: q.get(k) for k in ("layer_area_at_plan_pct", "layer_first_cell_m", "layer_first_vs_plan",
@@ -4201,7 +4295,7 @@ def built_first_cells(workspace, q: Mapping, planned_m: float) -> dict:
     try:
         # CFDREQ-33: a stack sized on each face is judged on each face's own plan
         per, _why = LC.census(ws / "constant" / "polyMesh", 1, walls, planned_first_m=float(planned_m),
-                              plain_cell_m=LC.planned_plain_cell_of(ws))
+                              plain_cell_m=LC.planned_plain_cell_of(ws), wall_cell_m=LC.plain_wall_cell_of(ws))
     except Exception:  # noqa: BLE001 - evidence, not a verdict
         logger.warning("first-cell census failed; the row reads the setting", exc_info=True)
         return {}
@@ -4237,6 +4331,114 @@ def wall_function_jump(workspace, quality: Mapping | None) -> dict | None:
         return None
     return {"under_jump_pct": round(jump, 1), "next_over_first": _num_or_none(got.get("layer_next_over_first")),
             "first_m": first}
+
+
+def _wall_function_row(workspace) -> Mapping | None:
+    rows = _plan(workspace).get("rows")
+    return next((r for r in (rows.values() if isinstance(rows, Mapping) else ())
+                 if isinstance(r, Mapping) and r.get("treatment") == "functions" and _num_or_none(r.get("first_m"))),
+                None)
+
+
+def wall_function_cover(workspace, quality: Mapping | None) -> dict:
+    """CFDREQ-52: A WALL-FUNCTION ASK IS JUDGED ON THE FIRST CELL, NOT THE LAYER COUNT. The quality record's updates
+    for a mesh whose plan has a wall-function first layer: the layer coverage becomes the share of the wall TREATED -
+    its first cell at the height asked (ASK_BAND; a layer, or a plain cell of that height) or smaller than the ask
+    because the part is thin there (a face no wider than the ask: no layer is possible or needed) - with the share
+    the layers themselves stand on kept beside it (layer_coverage_layers_pct) and the census's split (cells smaller
+    than the ask, real misses thicker and thinner). Every reader of layer_coverage_pct (the verdict's layer row, the
+    layer-stack gate CFDREQ-28, the requirement rows, the reviewer's brief) then judges what was asked. {} when the
+    ask is not a wall function or the first cells could not be measured (the coverage stands as counted)."""
+    if not isinstance(quality, Mapping) or quality.get("layer_coverage_basis") == WF_BASIS:
+        return {}
+    wf = _wall_function_row(workspace)
+    if wf is None:
+        return {}
+    from meshpipeline.engines.layer_census import planned_first_of
+    written = planned_first_of(workspace) or float(wf["first_m"])
+    tall = built_first_cells(workspace, quality, float(written))
+    treated = _num_or_none(tall.get("layer_area_treated_pct"))
+    if treated is None:
+        return {}
+    out: dict = {k: tall[k] for k in (*_PLAN_KEYS, *_AT_HEIGHT_KEYS, *_ASK_KEYS) if tall.get(k) is not None}
+    out.update({"layer_coverage_layers_pct": quality.get("layer_coverage_pct"), "layer_coverage_pct": treated,
+                "layer_coverage_basis": WF_BASIS, "layer_first_planned_m": float(written)})
+    return out
+
+
+def treated_words(q: Mapping, *, yp: float | None = None) -> str:
+    """CFDREQ-52, SAID: the wall treated for a first-cell ask, in plain words - at the height asked, smaller than the
+    ask because the part is thin there (with its y+ when the asked one is known), the real misses, and the share the
+    layers themselves stand on. "" without the census's split."""
+    def g(k: str) -> float | None:          # the quality record's key, or the first-layer facts' (no prefix)
+        v = q.get(f"layer_{k}")
+        return _num_or_none(v if v is not None else q.get(k))
+    treated = g("area_treated_pct")
+    if treated is None:
+        return ""
+    at = g("area_at_ask_pct") or 0.0
+    small, small_r = g("small_cells_area_pct") or 0.0, g("small_first_vs_ask")
+    thick, thin = g("miss_thick_area_pct") or 0.0, g("miss_thin_area_pct") or 0.0
+    plain_small = g("miss_plain_small_area_pct") or 0.0
+    said = f"the first cell is at the height asked on {MR._g(round(at, 1))}% of the wall (a layer, or a cell that high)"
+    if small >= 0.5:
+        said += (f"; on {MR._g(round(small, 1))}% the cells are smaller than the ask because the part is thin there"
+                 + (f" (about {MR._g(round(small_r, 2))} times the height" + (f", y+ about {MR._g(round(yp * small_r, 1))}"
+                                                                           if yp else "") + ")" if small_r else "")
+                 + " - no layer fits or is needed there")
+    misses = []
+    if thick >= 0.5:
+        misses.append(f"{MR._g(round(thick, 1))}% thicker than asked")
+    if thin >= 0.5:
+        misses.append(f"{MR._g(round(thin, 1))}% thinner than asked where the cells are bigger (a layer squashed or "
+                      "cut)")
+    if plain_small >= 0.5:
+        misses.append(f"{MR._g(round(plain_small, 1))}% where the wall's own cells are smaller than the first layer "
+                      "asked (not a thin part: the wall cell is too fine for that layer)")
+    said += ("; missed: " + " and ".join(misses)) if misses else "; no face misses the ask"
+    layers = g("coverage_layers_pct")
+    if layers is not None:
+        said += f" (prism layers themselves stand on {MR._g(round(layers, 1))}% of the wall)"
+    return said
+
+
+def wf_truth_words(fl: Mapping, yp: float | None) -> str:
+    """CFDREQ-52, THE TRUTH IN THE USER'S TERMS on a wall-function ask: 'y+ about N on X% of the wall as asked; about M
+    on Y% because the part is thin there (cells are smaller than the first layer you asked for)' - the larger share
+    first - then the real misses, and, with any thin share, the way on. Without the y+ the first cell's height is
+    said instead. `fl`: the first-layer facts (no 'layer_' prefix) or the quality record."""
+    def g(k: str) -> float | None:
+        v = fl.get(f"layer_{k}")
+        return _num_or_none(v if v is not None else fl.get(k))
+    at, small = g("area_at_ask_pct") or 0.0, g("small_cells_area_pct") or 0.0
+    r = g("small_first_vs_ask") or 0.0
+
+    def where(ratio: float) -> str:
+        if yp:
+            v = float(yp) * ratio
+            return f"y+ about {MR._g(round(v) if v >= 2 else round(v, 1))}"
+        return f"a first cell about {MR._g(round(ratio, 2))} times the height asked"
+    ask_part = f"{where(1.0)} on {MR._g(round(at, 1))}% of the wall as asked"
+    thin_part = (f"about {where(r).removeprefix('y+ about ') if yp else where(r)} on {MR._g(round(small, 1))}% "
+                 "because the part is thin there (cells are smaller than the first layer you asked for)") if (
+        small >= 0.5 and r) else ""
+    if thin_part and small > at:
+        said = (f"{where(r)} on {MR._g(round(small, 1))}% of the wall because the part is thin there (cells are "
+                f"smaller than the first layer you asked for); {where(1.0).removeprefix('y+ ') if yp else where(1.0)}"
+                f" on {MR._g(round(at, 1))}% as asked")
+    else:
+        said = ask_part + (f"; {thin_part}" if thin_part else "")
+    misses = []
+    for k, what in (("miss_thick_area_pct", "thicker than asked"),
+                    ("miss_thin_area_pct", "thinner than asked where the cells are bigger (a layer squashed or cut)"),
+                    ("miss_plain_small_area_pct", "where the wall's own cells are smaller than the first layer asked")):
+        if (v := g(k) or 0.0) >= 0.5:
+            misses.append(f"{MR._g(round(v, 1))}% {what}")
+    if misses:
+        said += "; missed: " + " and ".join(misses)
+    if thin_part and at < Y_PLUS_WALL_SHARE:
+        said += ". Use a wall treatment that works at any y+, or ask for a resolved wall"
+    return said
 
 
 def _verdict_layer_bar() -> float:
@@ -4319,6 +4521,11 @@ def _layers_row(req: Mapping, q: Mapping, built: str) -> dict:
     said = built or f"{asked} layers were set"
     if isinstance(in_dict, (int, float)) and not isinstance(in_dict, bool) and in_dict < asked:
         return {"applied": True, "met": False, "delivered": f"{said}; {int(in_dict)} were built"}
+    if isinstance(cover, (int, float)) and not isinstance(cover, bool) and q.get("layer_coverage_basis") == WF_BASIS:
+        # CFDREQ-52: on wall functions the layers are judged by the first cell they give - a thin part's own cell,
+        # already under the ask, needs none
+        return {"applied": True, "met": bool(cover >= STACK_KEPT_PCT), "measured": float(cover), "rule": RULE_WF_COVER,
+                "delivered": f"{said}; {treated_words(q)}"}
     if isinstance(cover, (int, float)) and not isinstance(cover, bool):
         return {"applied": True, "met": bool(cover >= STACK_KEPT_PCT), "measured": float(cover),
                 "delivered": f"{said}; {MR._g(cover)}% of the wall has them"}

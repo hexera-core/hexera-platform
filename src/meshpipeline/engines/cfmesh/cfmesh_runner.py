@@ -1069,11 +1069,14 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             _t_lay = max(0, int(strategy.get("n_layers", 0)))
             _t_base = float((plan or {}).get("estimated_cells") or estimate_cells(
                 volume=vol, max_cell=max_cell, wall_cell=_w_eff, wall_area=wall_area, n_layers=_t_lay) or 0.0)
+            # CFDREQ-51: every re-plan is budgeted on at least what the attempt before really built without its bands
+            # (abc 00116175's third cfMesh attempt was planned at 3.06 M besides its bands and came to 10.9 M)
+            _t_base = _TB.retry_base(ws, _t_base)
             # CFDREQ-46: the attempt after one whose wall missed the thin parts while their plan was held back plans
             # them at their full rule, within the one-job limit
             _t_full = _TB.full_rule_asked(ws, "cfmesh")
             _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff,
-                                budget_cells=(_TB.full_budget(_TB.retry_base(ws, _t_base), _t_lim) if _t_full
+                                budget_cells=(_TB.full_budget(_t_base, _t_lim) if _t_full
                                               else _TB.thin_budget(_t_base, _t_lim, _t_lim)), n_layers=_t_lay,
                                 cost_scale=_TB.CFMESH_BAND_SCALE)   # CFDREQ-47: cfMesh's bands, as measured
             if _thin is not None:
