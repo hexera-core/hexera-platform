@@ -29,7 +29,8 @@ LAD-cfd-17  ROUTE A, THEN ROUTE B, IN ONE ATTEMPT. A grows the layers with gmsh'
             (fast, the whole wall covered, but nothing stops two layer tops meeting at a fin root or
             a knife edge); B fills the same wall with plain tetrahedra and lets snappyHexMesh add the
             layers, shrinking them where they would collide. A whose mesh passes every check is
-            delivered and B is never run (every check passed and no face past 70 degrees of non-orthogonality).
+            delivered and B is never run (every check passed, no face past 70 degrees of non-orthogonality, the full
+            stack on at least half the wall).
             Otherwise B runs, and B passing every check that way is delivered.
             Otherwise the one with no broken cell that kept its full stack on STACK_KEPT_PCT of the wall, then
             the fewest failed checks, the fewest faces past 70 degrees, the more full-stack cover, is delivered with its checks said; neither without broken cells: nothing is
@@ -264,8 +265,10 @@ def fit_budget(*, wall_m: float, budget: int, estimate) -> tuple[float, int, str
 
 
 def clean(r: Mapping | None) -> bool:
-    """A route's mesh that passes every checkMesh check with no face past 70 degrees of non-orthogonality."""
-    return bool(r and r.get("mesh_ok") and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0))
+    """A route's mesh that passes every checkMesh check with no face past 70 degrees of non-orthogonality and kept
+    its full layer stack on at least STACK_KEPT_PCT of the wall."""
+    return bool(r and r.get("mesh_ok") and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0)
+                and keeps_stack(r))
 
 
 def keeps_stack(r: Mapping) -> bool:

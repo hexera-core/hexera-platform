@@ -249,8 +249,8 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry["max_non_ortho"] = q.get("max_non_ortho")
     entry["max_skewness"] = q.get("max_skewness")
     entry["quality"] = q
-    if not entry["fatal"] and not P.clean(entry):
-        # a route that missed a check is weighed against the other one by its layer cover too
+    if not entry["fatal"]:
+        # every sound route is weighed by its layer cover too (LAD-cfd-17: a clean route kept its stack)
         entry.update({k: v for k, v in _census(ws, [spec["wall_name"]], int(spec.get("layers") or 0),
                                                spec.get("first_m")).items()
                       if k in ("layer_area_any_pct", "layer_area_full_pct")})

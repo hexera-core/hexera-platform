@@ -193,3 +193,11 @@ def test_a_route_that_lost_its_stack_is_weighed_after_one_that_kept_it():
     # the wing: B kept it on 65% and passed every check; A missed one (skewness 11.6) with 97%
     k, _ = P.pick({**a, "layer_area_full_pct": 96.6}, {**b, "severe_non_ortho_faces": 3, "layer_area_full_pct": 65.0})
     assert k == "B"
+
+
+def test_a_clean_route_kept_its_stack():
+    # board part 00019794: B passed every check with its full stack on 28% of the wall; A missed one with 73%
+    a = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "severe_non_ortho_faces": 8, "layer_area_full_pct": 72.5}
+    b = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 0, "layer_area_full_pct": 27.7}
+    assert not P.clean(b) and P.pick(a, b)[0] == "A"
+    assert P.clean({**b, "layer_area_full_pct": 60.0})
