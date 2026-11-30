@@ -95,9 +95,9 @@ def test_route_b_is_delivered_when_a_missed_a_check_and_b_passed():
 
 def test_neither_passing_delivers_the_sound_one_with_fewer_misses_then_more_layers():
     a = {"mesh_ok": False, "fatal": ["negative volumes"], "failed_checks": 3}
-    b = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_any_pct": 50}
+    b = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_full_pct": 90}
     assert P.pick(a, b)[0] == "B"
-    a = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_any_pct": 99}
+    a = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_full_pct": 99}
     assert P.pick(a, b)[0] == "A"
     assert P.pick({"mesh_ok": False, "fatal": ["x"]}, {"mesh_ok": False, "fatal": ["y"]})[0] is None
     assert P.pick(None, None)[0] is None
@@ -179,3 +179,14 @@ def test_a_route_a_mesh_with_faces_past_70_degrees_sends_the_run_to_route_b():
     assert P.pick(a, {"mesh_ok": True, "fatal": [], "severe_non_ortho_faces": 0})[0] == "B"
     b = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 3000}
     assert P.pick(a, b)[0] == "A"
+
+
+def test_a_route_that_lost_its_stack_is_weighed_after_one_that_kept_it():
+    # the rotor (lab, 30 Nov): A missed a check with the full stack on 82% of the wall, B passed every check with it
+    # on 0.6%
+    a = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "severe_non_ortho_faces": 517, "layer_area_full_pct": 82.2}
+    b = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 52, "layer_area_full_pct": 0.56}
+    k, why = P.pick(a, b)
+    assert k == "A" and "1 check missed" in why
+    k, why = P.pick({**a, "layer_area_full_pct": 10.0}, b)
+    assert k == "B" and "full layer stack on 1% of the wall" in why

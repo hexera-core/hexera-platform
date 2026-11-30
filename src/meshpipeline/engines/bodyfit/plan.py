@@ -31,8 +31,8 @@ LAD-cfd-17  ROUTE A, THEN ROUTE B, IN ONE ATTEMPT. A grows the layers with gmsh'
             layers, shrinking them where they would collide. A whose mesh passes every check is
             delivered and B is never run (every check passed and no face past 70 degrees of non-orthogonality).
             Otherwise B runs, and B passing every check that way is delivered.
-            Otherwise the one with no broken cell, the fewest failed checks, then the fewest faces past 70
-            degrees, then the more layer cover, is delivered with its checks said; neither without broken cells: nothing is
+            Otherwise the one with no broken cell that kept its full stack on STACK_KEPT_PCT of the wall, then
+            the fewest failed checks, the fewest faces past 70 degrees, the more full-stack cover, is delivered with its checks said; neither without broken cells: nothing is
             delivered and the run moves on.
 """
 from __future__ import annotations
@@ -73,6 +73,8 @@ MAX_LAYERS = 15
 TOP_MIN_REL = 0.15
 #: ...and the deepest stack that bridge may make, in wall cells (a deeper one folds the tetrahedra on its top)
 MAX_STACK_REL = 1.5
+#: LAD-cfd-17: the full-stack share of the wall a route's mesh must keep to be weighed first (the layer row's, CFDREQ-28)
+STACK_KEPT_PCT = 80.0
 MAX_GROWTH = 1.3
 
 #: the cell estimate: a wall triangle of size h covers TRI_AREA_PER_H2 h^2 and carries its prisms; a regular
@@ -265,6 +267,13 @@ def clean(r: Mapping | None) -> bool:
     return bool(r and r.get("mesh_ok") and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0))
 
 
+def keeps_stack(r: Mapping) -> bool:
+    """Whether a route's mesh kept the planned stack on the share of the wall the layer row needs (a record with no
+    census - no layers planned - keeps it)."""
+    full = r.get("layer_area_full_pct")
+    return full is None or float(full) >= STACK_KEPT_PCT
+
+
 def pick(a: Mapping | None, b: Mapping | None) -> tuple[str | None, str]:
     """LAD-cfd-17: which route's mesh is delivered - ("A" | "B" | None, why in plain words). Each
     record: {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_any_pct}; None when it
@@ -277,16 +286,19 @@ def pick(a: Mapping | None, b: Mapping | None) -> tuple[str | None, str]:
     sound = [(k, r) for k, r in (("A", a), ("B", b)) if r and not r.get("fatal")]
     if not sound:
         return None, "neither method gave a mesh without broken cells"
-    sound.sort(key=lambda kr: (int(kr[1].get("failed_checks") or 0), int(kr[1].get("severe_non_ortho_faces") or 0),
-                               -float(kr[1].get("layer_area_any_pct") or 0.0)))
+    sound.sort(key=lambda kr: (not keeps_stack(kr[1]), int(kr[1].get("failed_checks") or 0),
+                               int(kr[1].get("severe_non_ortho_faces") or 0),
+                               -float(kr[1].get("layer_area_full_pct") or 0.0)))
     k, r = sound[0]
     n = int(r.get("failed_checks") or 0)
     s = int(r.get("severe_non_ortho_faces") or 0)
     bits = [f"{n} check{'s' if n != 1 else ''} missed"] if n else []
     if s:
         bits.append(f"{s} face{'s' if s != 1 else ''} past 70 degrees of non-orthogonality")
-    return k, ("no method gave a mesh that passed every check; the one delivered has no broken cells and "
-               + " and ".join(bits))
+    if not keeps_stack(r):
+        bits.append(f"its full layer stack on {float(r.get('layer_area_full_pct') or 0.0):.0f}% of the wall")
+    return k, ("no method gave a mesh that passed every check; the one delivered has no broken cells"
+               + (", " + " and ".join(bits) if bits else ""))
 
 
 def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> str:
