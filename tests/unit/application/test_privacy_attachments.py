@@ -55,6 +55,9 @@ class _Result:
     def scalars(self):
         return iter(self._rows)
 
+    def all(self):
+        return list(self._rows)
+
 
 class _Db:
     """Answers the sweep's selects: the one session for ChatSession, nothing for the rest."""

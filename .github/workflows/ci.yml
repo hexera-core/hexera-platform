@@ -73,6 +73,7 @@ jobs:
       run_python: ${{ steps.scope.outputs.run_python }}
       run_images: ${{ steps.scope.outputs.run_images }}
       run_web: ${{ steps.scope.outputs.run_web }}
+      run_repair_native: ${{ steps.scope.outputs.run_repair_native }}
     steps:
       - name: Resolve checkout ref
         id: checkout-ref
@@ -639,6 +640,46 @@ jobs:
           python3 tests/integration/assert_integration_coverage.py \
             --shard-artifacts integration-reports --shards 3
 
+  # THE CAD-REPAIR NATIVE TESTS, ON THE PULL REQUEST THAT TOUCHES THE REPAIR CODE. The full native tier runs inside
+  # the mesh image only at release (`make release-validate`), and v0.2.8 found 33 repair tests that had been failing
+  # there for several merges with nobody looking. This lane runs that slice (tests/native/*repair*, `run_tier.sh
+  # repair`) whenever a change touches src/meshpipeline/cad/, a tests/native/*repair* module or the tier's own runner
+  # (devtools/quality/ci_scope.py `run_repair_native`), on pull requests too - unlike the image lanes above, which
+  # run only on main.
+  #
+  # THE SAME MESH IMAGE THE IMAGES LANE BUILDS: the same Dockerfile target through the same Actions layer cache
+  # (scope image-mesh, read here, written by that lane), so only the layers this commit changed are rebuilt -
+  # minutes, not the cold OpenFOAM build. The build also stamps MESH_SOURCE_TREE, which the tier runner checks before
+  # it trusts an image to be this checkout's.
+  repair-native:
+    name: Native CAD-repair tests (mesh image)
+    needs: [preflight]
+    if: needs.preflight.outputs.run_repair_native == 'true'
+    # THE HEAVY LANE, as the image targets: the mesh image plus a native test session (see `images` for why the
+    # variable is unset today and falls back to the standard runner)
+    runs-on: ${{ vars.HEXERA_RUNNER_HEAVY || 'ubuntu-24.04' }}
+    # a cold mesh build can take 36 minutes (see `images`), and the tier itself runs for tens of minutes
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+          persist-credentials: false
+      - name: Resolve the authoritative product version and the source tree
+        run: |
+          echo "APP_VERSION=$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' src/meshpipeline/__init__.py | head -1)" >> "$GITHUB_ENV"
+          echo "MESH_SOURCE_TREE=$(bash tests/integration/source_digest.sh)" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487  # v4.0.0
+      # ONE LINE with the tag spelled out, for the reproducibility scan (see `images`). Cache READ only: the images
+      # lane owns the image-mesh scope, and this build differs from its by the MESH_SOURCE_TREE stamp alone.
+      - name: Build the mesh image
+        run: docker buildx build --load --cache-from "type=gha,scope=image-mesh" --target mesh --build-arg APP_VERSION="$APP_VERSION" --build-arg MESH_SOURCE_TREE="$MESH_SOURCE_TREE" -t meshpipeline-mesh:ci .
+      - name: CAD-repair native tests inside the mesh image
+        env:
+          MESH_IMAGE: meshpipeline-mesh:ci
+        run: bash tests/native/run_tier.sh repair
+
   ui:
     name: UI in a real browser
     needs: [preflight]
@@ -700,6 +741,7 @@ jobs:
       - images
       - integration
       - integration-tier
+      - repair-native
       - ui
       - web
     # `always()` would also fire for a run the concurrency group cancelled, posting a red required
@@ -733,6 +775,7 @@ jobs:
             images=${{ needs.images.result }}
             integration=${{ needs.integration.result }}
             integration-tier=${{ needs.integration-tier.result }}
+            repair-native=${{ needs.repair-native.result }}
             ui=${{ needs.ui.result }}
             web=${{ needs.web.result }}
         run: |

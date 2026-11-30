@@ -595,6 +595,13 @@ class RepairReviewPark(Base):
     )
 
 
+#: Every origin a review item may carry: the v3 minting's four, and 'change_review' - a CRS v5 repair
+#: change past the auto-accept threshold, waiting for a person (pipeline/repair_result.REVIEW_ORIGIN).
+#: The database holds the same list (alembic 0026_review_item_change_origin); an origin missing here
+#: makes every park that carries it fall back to a plain failure.
+REVIEW_ITEM_ORIGINS = ("triage", "stall", "refusal", "survivor", "change_review")
+
+
 class RepairReviewItem(Base):
     """ONE UNSURE DEFECT put to an engineer.
 
@@ -637,7 +644,7 @@ class RepairReviewItem(Base):
     decision_history: Mapped[list | None] = mapped_column(JSONB, nullable=True)
 
     __table_args__: tuple = (
-        CheckConstraint("origin IN ('triage', 'stall', 'refusal', 'survivor')",
+        CheckConstraint("origin IN (" + ", ".join(f"'{o}'" for o in REVIEW_ITEM_ORIGINS) + ")",
                         name="ck_repair_review_items_origin"),
         CheckConstraint("state IN ('open', 'accepted', 'left', 'redirected', 'unreviewed')",
                         name="ck_repair_review_items_state"),

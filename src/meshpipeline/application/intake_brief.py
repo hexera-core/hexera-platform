@@ -209,6 +209,38 @@ def repair_goal_of(session: Any) -> str:
     return "meshing"
 
 
+def auto_accept_of(session: Any) -> bool:
+    """Whether the run was confirmed with "accept repairs without asking": the geometry check's
+    declaration says so in its repair sentence (geometry_confirmation.REPAIR_BYPASS_WORDS). The
+    approval checks the organisation's permission again before it reaches a payload."""
+    from meshpipeline.application.geometry_confirmation import REPAIR_BYPASS_WORDS
+    for message in reversed(getattr(session, "messages", None) or []):
+        text = str(message.get("content") if isinstance(message, dict) else message or "")
+        if "(repair_goal " in text or REPAIR_BYPASS_WORDS in text:
+            return REPAIR_BYPASS_WORDS in text
+    return False
+
+
+def repair_plan_rows(*, auto_accept: bool = False) -> list[dict[str, str]]:
+    """THE REPAIR PLAN a "Repair CAD only" card shows in place of a mesh plan: what we check, what
+    we may change, when a change waits for the customer, and what they get. Plain words only (the
+    beta UX spec's language rule): no op, class or engine names."""
+    from meshpipeline.cad.repair_v4.limits import AUTO_ACCEPT_MM
+    review = ("Repairs are applied without asking - you chose to accept them automatically."
+              if auto_accept else
+              f"Changes over {AUTO_ACCEPT_MM:g} mm wait for your approval before we apply them.")
+    return [
+        {"label": "What we'll check",
+         "text": "Your CAD, for problems that stop it meshing: thin gaps, holes or open surfaces, "
+                 "overlapping parts, intersecting surfaces, tiny or sliver features, damaged "
+                 "geometry and seam problems."},
+        {"label": "What we may change",
+         "text": "Only what fixes those problems. Your original file is kept."},
+        {"label": "Review", "text": review},
+        {"label": "You get", "text": "A repaired STEP file and a repair report. No mesh is made."},
+    ]
+
+
 def _is_fea(purpose: Any) -> bool:
     from meshpipeline.engines import fea_review
     return bool(fea_review.is_fea(purpose))
@@ -269,9 +301,7 @@ def build_brief(session: Any, *, part_matches: dict | None = None) -> dict[str, 
     brief["repair_goal"] = goal
     brief["repair_goal_label"] = _REPAIR_LABELS[goal]
     if goal == "standalone":
-        brief["repair_plan"] = ["Check your CAD for problems that stop it meshing",
-                                "Repair what can be repaired safely",
-                                "Hand back the repaired STEP with a repair report - no mesh is made"]
+        brief["repair_plan"] = repair_plan_rows(auto_accept=auto_accept_of(session))
     # absent stays absent: a field Intake never settled is not a blank row
     brief = {k: v for k, v in brief.items() if v is not None}
     brief["submitted"] = bool(getattr(session, "intake_submitted", False))

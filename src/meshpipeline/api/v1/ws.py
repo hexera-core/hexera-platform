@@ -226,12 +226,19 @@ async def stream_logs(websocket: WebSocket, job_id: str):
         await stream.open()
 
         _backlog = await stream.backlog()
+        # A RUN THAT PARKED FOR REVIEW AND WAS RE-RUN has two closings in one log: the park's, and
+        # the re-run's after it. Only the LAST closing ends the history - stopping at the first
+        # replayed the park's "waiting for your review" over a delivered repair (slug crsv5rv).
+        _parsed = []
         for raw in _backlog:
             try:
-                data = json.loads(raw)
+                _parsed.append((json.loads(raw), raw))
             except (json.JSONDecodeError, TypeError):
                 continue
-            if not await _send(data, raw):
+        _last_closing = max((i for i, (d, _r) in enumerate(_parsed)
+                             if isinstance(d, dict) and d.get("type") == E.CLOSING), default=-1)
+        for i, (data, raw) in enumerate(_parsed):
+            if not await _send(data, raw) and i >= _last_closing:
                 return                        # the run already closed - history is all
         _term = await _is_terminal()
         if _term is not None:

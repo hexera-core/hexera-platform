@@ -116,3 +116,33 @@ def test_pull_request_scope_is_not_full_ci():
     assert scope.full_ci is False
     assert scope.run_python is True
     assert scope.run_images is True
+
+
+def test_repair_code_and_repair_native_tests_select_the_repair_native_lane_on_pull_requests():
+    for path in (
+        "src/meshpipeline/cad/repair_v5/loop.py",
+        "src/meshpipeline/cad/repair_v4/ops/faces.py",
+        "tests/native/test_native_repair_heal.py",
+        "tests/native/test_native_cad_repair.py",
+        "tests/native/run_tier.sh",
+    ):
+        scope = classify([path], event_name="pull_request")
+
+        assert scope.full_ci is False, path
+        assert scope.run_repair_native is True, path
+
+
+def test_other_changes_leave_the_repair_native_lane_off():
+    for paths in (
+        ["src/meshpipeline/runtime/api_server.py"],
+        ["tests/native/test_native_engine_execution.py"],
+        ["tests/unit/cad/repair_v5/test_crossing.py"],
+        ["docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md"],
+        ["devtools/validation/v4_eval/crs_subset.py"],
+    ):
+        assert classify(paths, event_name="pull_request").run_repair_native is False, paths
+
+
+def test_an_undiffable_or_unknown_change_runs_the_repair_native_lane():
+    assert classify([]).run_repair_native is True
+    assert classify(["some/unknown/path.bin"]).run_repair_native is True

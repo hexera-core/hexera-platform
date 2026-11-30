@@ -21,10 +21,13 @@
 import { getReview, postReviewDecision, postReviewRun } from "../api/endpoints.js";
 import { getGeometrySkin } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { PROBLEM_WORDS, isPlain } from "../core/repair_words.js";
+import { CHANGE_WORDS, PROBLEM_WORDS, changeGroupWords, changeRunSaid, deviationLegend, isChangeReview, isPlain }
+  from "../core/repair_words.js";
+import { deviationColour } from "../viewer/repair_view.js";
 import { getRepairSurfaces } from "../api/endpoints.js";
 import { b64f32, b64u32, loadVtk } from "../viewer/geometry_stage.js";
 import { mountCanvas } from "../viewer/scene/canvas.js";
+import { shield } from "../viewer/view_controls.js";
 import { makeOverlay } from "../viewer/scene/overlay.js";
 
 const BACKGROUND = [0.02, 0.02, 0.02], BODY = [0.77, 0.76, 0.72], SEL = "#e22c2c";
@@ -33,8 +36,13 @@ const BACKGROUND = [0.02, 0.02, 0.02], BODY = [0.77, 0.76, 0.72], SEL = "#e22c2c
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+/* A REPAIR CHANGE WAITING FOR APPROVAL (CRS v5 beta, Decision 2, review row): its words and its test live in
+   core/repair_words.js (CHANGE_WORDS, isChangeReview, changeRunSaid); this screen draws them. */
+export { CHANGE_WORDS, changeRunSaid, isChangeReview };
+
 /** What the parked run's page says: how many defects wait, and the promise. */
 export function parkedCopy(review) {
+  if (isChangeReview(review)) return CHANGE_WORDS.parked;
   const open = Number((review || {}).open || 0);
   const groups = ((review || {}).groups || []).length;
   // THE SERVER'S WORDS (final_result._render_parked): the repairs it was sure of were kept, so
@@ -133,6 +141,16 @@ export function truncatedCopy(review) {
 
 const STANDING = '<p class="rv-standing">your earlier answer stays recorded until you replace it.</p>';
 
+/** A waiting change's name: the problem it fixed, in plain words, or the whole part. */
+function changeName(code) {
+  return String(code || "").toLowerCase() === "whole_part" ? CHANGE_WORDS.part : defectName(code);
+}
+
+function changeUnansweredLine(n) {
+  return n ? `${plural(n, "change", "changes")} still unanswered - an unanswered change keeps your original.`
+    : "every change is answered.";
+}
+
 function unansweredLine(n) {
   return n ? `${plural(n, "defect", "defects")} still unanswered - they go through unreviewed.`
     : "every defect is answered.";
@@ -150,7 +168,7 @@ async function mountView(host, sessionId, jobId) {
   // THE SAME BOOT EVERY SCENE GETS, including the three-light rig the geometry stage has always
   // had and this view never did: until now the review rode vtk's default headlight, which lights
   // the part flat from dead ahead. The part is lit here the way it is lit on the stage.
-  const canvas = mountCanvas(host, { background: BACKGROUND });
+  const canvas = mountCanvas(host, { background: BACKGROUND, ignore: ".vt,.v-ov,.rv-ba,.v-legend" });
   const { ren, rw, apiRW, cam } = canvas;
   const scale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);
@@ -179,14 +197,49 @@ async function mountView(host, sessionId, jobId) {
   const rs = await getRepairSurfaces(jobId).catch(() => null);
   const afterActors = rs && rs.repaired ? addSkin(rs.repaired) : [];
   afterActors.forEach((a) => a.setVisibility(false));
+  /* HOW FAR FACES MOVED, on the part as repaired: the colouring the repair view draws (viewer/repair_view.js), against
+     the review threshold - what the person is asked to approve, seen before they answer. */
+  const dev = (rs && rs.deviation) || {};
+  const legend = deviationLegend({ review_threshold_mm: dev.allowed_mm, max_change_mm: dev.max_mm });
+  // where review starts, in the legend's words (`allowedText`, or its `markText` where the legend gives a mark)
+  const reviewAt = legend.allowedText || (legend.markText ? `review over ${legend.markText}` : "");
+  const allowed = Number(dev.allowed_mm) || Number(dev.max_mm) || 1;
+  const moved = afterActors.map((a, i) => {
+    const pt = ((rs && rs.repaired && rs.repaired.patches) || [])[i] || {};
+    if (!pt.deviation_b64) return null;
+    const n = a.getMapper().getInputData().getPoints().getNumberOfPoints(), d = b64f32(pt.deviation_b64);
+    if (d.length !== n) return null;      // a field that does not match the points would colour the wrong faces
+    const rgb = new Uint8Array(n * 3);
+    for (let k = 0; k < n; k++) deviationColour(d[k], allowed, rgb, k * 3);
+    return rgb;
+  });
+  const hasMoved = moved.some(Boolean);
   if (afterActors.length) {
     host.insertAdjacentHTML("beforeend", `<div class="rpv-ctl rv-ba"><div class="rpv-seg" role="group" aria-label="Before or after the repair">`
       + `<button type="button" class="rpv-opt on" data-v="before" aria-pressed="true">Before</button>`
-      + `<button type="button" class="rpv-opt" data-v="after" aria-pressed="false">After</button></div></div>`);
+      + `<button type="button" class="rpv-opt" data-v="after" aria-pressed="false">After</button>`
+      + (hasMoved ? `<button type="button" class="rpv-opt" data-v="moved" aria-pressed="false">${esc(legend.title)}</button>` : "")
+      + "</div></div>"
+      + (hasMoved ? `<div class="v-legend rpv-dev rv-dev" hidden><span class="lg-h"><b>${esc(legend.title)}</b></span>`
+        + (reviewAt ? `<span>${esc(reviewAt)}</span>` : "")
+        + (legend.maxText ? `<span class="mxv">${esc(legend.maxText)}</span>` : "") + "</div>" : ""));
+    // THE SWITCHES ARE THE PAGE'S, NOT THE CAMERA'S: vtk listens on `host`, and a press that reached it captured the
+    // pointer there, so the release and the click landed on `host` - no switch answered a mouse (slug crsv5rv)
+    shield(host.querySelector(".rv-ba"));
     host.querySelectorAll(".rv-ba .rpv-opt").forEach((b) => {
       b.onclick = () => {
-        const after = b.dataset.v === "after";
+        const v = b.dataset.v, after = v !== "before";
         beforeActors.forEach((a) => a.setVisibility(!after)); afterActors.forEach((a) => a.setVisibility(after));
+        afterActors.forEach((a, i) => {
+          const m = a.getMapper();
+          if (v === "moved" && moved[i]) {
+            m.getInputData().getPointData().setScalars(vtk.Common.Core.vtkDataArray.newInstance(
+              { name: "moved", values: moved[i], numberOfComponents: 3 }));
+            m.setScalarModeToUsePointData(); m.setColorModeToDirectScalars(); m.setScalarVisibility(true);
+          } else m.setScalarVisibility(false);
+        });
+        const leg = host.querySelector(".rv-dev");
+        if (leg) leg.hidden = v !== "moved";
         host.querySelectorAll(".rv-ba .rpv-opt").forEach((o) => {
           const on = o === b; o.classList.toggle("on", on); o.setAttribute("aria-pressed", on ? "true" : "false"); });
         rw.render();
@@ -247,6 +300,8 @@ async function mountView(host, sessionId, jobId) {
     focal: () => cam.getFocalPoint(), pin: () => at, partner: () => mateAt,
     visible: () => (place() ? 1 : 0),
     beforeAfter: () => afterActors.length > 0,
+    moved: () => hasMoved,
+    coloured: () => afterActors.some((a) => a.getMapper().getScalarVisibility()),
     camera: () => cam.getPosition(),
   };
   return { show, stop() { overlay.stop(); canvas.ro.disconnect(); delete window._vdbg["review:" + jobId]; } };
@@ -255,7 +310,8 @@ async function mountView(host, sessionId, jobId) {
 /* ---------- the review ---------- */
 
 /** Open the full-screen review for a job. Resolves to a controller once the review is drawn.
- *  `opts.onRun({ok, unanswered, said})` hears "Run it" succeed; `opts.onClose()` the way back to
+ *  `opts.onRun({ok, unanswered, said})` hears "Run it" succeed; `opts.onLost({said})` hears that the
+ *  repair being approved is no longer stored (the caller offers a fresh run); `opts.onClose()` the way back to
  *  the run page. An `offered` review (the run was delivered) is read, not decided. */
 export async function openReview(jobId, opts = {}) {
   document.getElementById("rv-" + jobId)?.remove();
@@ -263,16 +319,18 @@ export async function openReview(jobId, opts = {}) {
   const readonly = review.status !== "open";
   const groups = review.groups || [];
   const itemById = new Map(groups.flatMap((g) => g.items.map((i) => [i.id, i])));
+  const change = isChangeReview(review);
 
   const root = document.createElement("div");
   root.className = "rv"; root.id = "rv-" + jobId;
-  root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Review the unsure defects");
+  root.setAttribute("role", "dialog");
+  root.setAttribute("aria-label", change ? CHANGE_WORDS.title : "Review the unsure defects");
   root.innerHTML = `<header class="rv-head">
-      <b class="rv-title">Review before CAD Repair System runs</b>
+      <b class="rv-title">${change ? esc(CHANGE_WORDS.title) : "Review before CAD Repair System runs"}</b>
       <span class="rv-unanswered"></span>
       ${truncatedCopy(review) ? `<span class="rv-truncated">${esc(truncatedCopy(review))}</span>` : ""}
       <button type="button" class="rv-back">Back to the run</button>
-      ${readonly ? "" : '<button type="button" class="rv-run">Run it</button>'}
+      ${readonly ? "" : `<button type="button" class="rv-run">${change ? esc(CHANGE_WORDS.finish) : "Run it"}</button>`}
     </header>
     <aside class="rv-rail"><ol></ol></aside>
     <main class="rv-main"><div class="rv-view"></div><section class="rv-panel"></section></main>
@@ -312,15 +370,18 @@ export async function openReview(jobId, opts = {}) {
   function paintRail() {
     $(".rv-rail ol").innerHTML = groups.map((g, i) => {
       const cls = i < gi || (phase === "done") ? "done" : i === gi ? "current" : "todo";
-      return `<li class="${cls}" data-group="${esc(g.group_key)}"><b>${esc(defectName(g.defect_code))}</b>`
-        + `<span>${plural(g.count, "defect", "defects")}</span></li>`;
+      return `<li class="${cls}" data-group="${esc(g.group_key)}">`
+        + `<b>${esc(change ? changeName(g.defect_code) : defectName(g.defect_code))}</b>`
+        + `<span>${change ? plural(g.count, "change", "changes") : plural(g.count, "defect", "defects")}</span></li>`;
     }).join("");
-    $(".rv-unanswered").textContent = unansweredLine(unanswered(groups));
+    $(".rv-unanswered").textContent = change ? changeUnansweredLine(unanswered(groups))
+      : unansweredLine(unanswered(groups));
   }
 
   function finishedScreen() {
     phase = "done"; paintRail(); frame(null);
-    panel.innerHTML = `<h2>that is every group</h2><p>${esc(unansweredLine(unanswered(groups)))}
+    panel.innerHTML = change ? `<h2>That is every change</h2><p>${esc(CHANGE_WORDS.done)}</p>`
+      : `<h2>that is every group</h2><p>${esc(unansweredLine(unanswered(groups)))}
       ${readonly ? "" : "run it whenever you are ready."}</p>`;
   }
   function enterGroup(i) {
@@ -350,6 +411,7 @@ export async function openReview(jobId, opts = {}) {
   }
 
   function itemScreen(item) {
+    if (change) return changeScreen(item);
     const partner = partnerOf(item, everyItem), seen = historyLine(item);
     paintRail(); frame(item.camera, partner && partner.item ? partner.item.camera : null); say("");
     const meas = measurementRows(item.measurements).map(([k, v]) => `<li>${esc(k)}: <b>${esc(v)}</b></li>`).join("");
@@ -378,6 +440,29 @@ export async function openReview(jobId, opts = {}) {
     panel.querySelector(".rv-leave").onclick = () => guarded(() => decide(item, "leave", "left"));
     panel.querySelector(".rv-redirect-go").onclick = () => guarded(() => redirect(item));
     if (item.state === "redirected") panel.querySelector(".rv-playback-slot").innerHTML = STANDING;
+  }
+
+  /* ONE CHANGE, ONE QUESTION: approve it, or keep the original. No "try this instead": the change is the repair's own,
+     and the only answers that mean anything here are yes and no. */
+  function changeScreen(item) {
+    paintRail(); frame(item.camera); say("");
+    const meas = measurementRows({ "largest change_mm": (item.measurements || {}).change_mm })
+      .map(([k, v]) => `<li>${esc(k)}: <b>${esc(v)}</b></li>`).join("");
+    panel.innerHTML = `<div class="rv-step">${shownIdx} of ${shownTotal}</div>
+      <article class="rv-item rv-change">
+        <h2>${esc(changeName(item.defect_code))}</h2>
+        <p class="rv-msg">${esc(isPlain(item.message) ? item.message : "This fix changes your part.")}</p>
+        ${meas ? `<ul class="rv-meas">${meas}</ul>` : ""}
+        <p class="rv-prop">${esc(CHANGE_WORDS.item)}</p>
+      </article>
+      ${readonly ? '<div class="rv-controls"><button type="button" class="rv-next">Next</button></div>'
+        : `<div class="rv-controls">
+          <button type="button" class="rv-do">${esc(CHANGE_WORDS.approve)}</button>
+          <button type="button" class="rv-leave">${esc(CHANGE_WORDS.keep)}</button>
+        </div>`}`;
+    if (readonly) { panel.querySelector(".rv-next").onclick = () => { queue.shift(); advance(); }; return; }
+    panel.querySelector(".rv-do").onclick = () => guarded(() => decide(item, "accept", "accepted"));
+    panel.querySelector(".rv-leave").onclick = () => guarded(() => decide(item, "leave", "left"));
   }
 
   /* A GROUP REDIRECT ANSWERS THE MEMBERS IT COVERED (never a paired one - the server leaves those
@@ -441,16 +526,23 @@ export async function openReview(jobId, opts = {}) {
     const direction = g.apply_all_allowed ? sampleDirection(g) : null;
     const fixable = direction === "redirect" || (direction === "accept" && !!g.proposed_op);
     const leaveable = direction === "leave";
-    const why = !g.apply_all_allowed
+    // A CHANGE REVIEW's one answer for the rest approves them or keeps the original - never "fix" or "leave"
+    const cw = change ? changeGroupWords(rest.length) : null;
+    const why = cw ? (!g.apply_all_allowed ? `<p class="rv-why">${esc(cw.paired)}</p>`
+        : leaveable ? `<p class="rv-why">${esc(cw.kept)}</p>` : "")
+      : !g.apply_all_allowed
       ? "<p class=\"rv-why\">these defects come in pairs, and the answer for one changes what its partner means, so each one needs its own answer - there is no fix-all for this group.</p>"
       : leaveable ? "<p class=\"rv-why\">you left every one in the sample as it is, so the one answer on offer for the rest is the same: leave them.</p>"
       : direction === "redirect" ? "<p class=\"rv-why\">the rest get what you asked for in the sample, each one tried on its own.</p>"
       : !g.proposed_op ? "<p class=\"rv-why\">nothing was proposed for this group, so there is nothing to apply to all of it.</p>" : "";
-    panel.innerHTML = `<h2>${plural(rest.length, "more", "more")} like these</h2>
-      <p>that was the sample. ${fixable || leaveable ? "if the rest are the same, one answer covers them." : ""}</p>${why}
+    const fixWord = cw ? esc(cw.approveRest) : `Fix all ${rest.length} the same way`;
+    const leaveWord = cw ? esc(cw.keepRest) : "Leave the rest";
+    panel.innerHTML = `<h2>${cw ? esc(cw.heading) : `${plural(rest.length, "more", "more")} like these`}</h2>
+      <p>${cw ? (fixable || leaveable ? esc(cw.lead) : "")
+        : `that was the sample. ${fixable || leaveable ? "if the rest are the same, one answer covers them." : ""}`}</p>${why}
       <div class="rv-controls">
-        ${fixable ? `<button type="button" class="rv-fixall">Fix all ${rest.length} the same way</button>` : ""}
-        ${leaveable ? `<button type="button" class="rv-leaverest">Leave the rest</button>` : ""}
+        ${fixable ? `<button type="button" class="rv-fixall">${fixWord}</button>` : ""}
+        ${leaveable ? `<button type="button" class="rv-leaverest">${leaveWord}</button>` : ""}
         <button type="button" class="rv-onebyone">Keep reviewing one by one</button>
         <button type="button" class="rv-largest">Show me the largest first</button>
       </div>`;
@@ -482,21 +574,46 @@ export async function openReview(jobId, opts = {}) {
   document.addEventListener("keydown", onKey);
   $(".rv-back").onclick = () => { close(); opts.onClose?.(); };
 
-  const runBtn = $(".rv-run");
-  if (runBtn) runBtn.onclick = () => guarded(async () => {
+  /* AFTER A 410 the one answer left is KEEP MY ORIGINAL: every approved change is answered "keep" and the review
+     finishes - the run goes on with the original, nothing is repaired again. */
+  function lostScreen(text) {
+    phase = "done"; paintRail(); frame(null);
+    panel.innerHTML = `<h2>The repaired part is no longer stored</h2><p class="rv-lost">${esc(text)}</p>
+      <div class="rv-controls"><button type="button" class="rv-keep-lost">${esc(CHANGE_WORDS.keep)}</button></div>`;
+    panel.querySelector(".rv-keep-lost").onclick = () => guarded(async () => {
+      for (const it of everyItem.filter((i) => i.state === "accepted" || i.state === "open")) {
+        const r = await postReviewDecision(jobId, { item_id: it.id, action: "leave" });
+        if (!r.ok) return say(failure(r, "that answer was not saved"));
+        it.state = "left"; it.decided_at = new Date().toISOString();
+      }
+      await finish();
+    });
+  }
+
+  async function finish() {
     const left = unanswered(groups);
     const r = await postReviewRun(jobId).catch(() => ({ ok: false, status: 0, data: {} }));
     if (r.ok) {
-      const said = `running it. ${left ? plural(left, "defect", "defects") + " unanswered went through unreviewed."
+      const said = change ? changeRunSaid(groups)
+        : `running it. ${left ? plural(left, "defect", "defects") + " unanswered went through unreviewed."
         : "every defect was answered."} nothing was changed without you.`;
       close();
       return opts.onRun?.({ ok: true, unanswered: left, said });
     }
     if (r.status === 503) return say("the run could not be resumed just now. your answers are kept - try again in a moment.");
+    /* THE REPAIR THEY APPROVED IS GONE (missing or expired): said plainly, and a fresh run offered -
+       never started for them. The review stays open on one answer: keep the original. */
+    if (r.status === 410) {
+      const text = (r.data || {}).detail || "The repaired part you reviewed is no longer stored, so we can't apply it.";
+      say(text); lostScreen(text);
+      return opts.onLost?.({ said: text });
+    }
     if (r.status === 409) return say(((r.data || {}).detail || "this run is not waiting for a review")
       + " - if it was delivered, run it again from the chat.");
     say("the run could not be started. try again.");
-  });
+  }
+  const runBtn = $(".rv-run");
+  if (runBtn) runBtn.onclick = () => guarded(finish);
 
   paintRail();
   if (!groups.length) finishedScreen(); else enterGroup(0);
@@ -534,7 +651,8 @@ export async function openParked(jobId, anchorEl, opts = {}) {
   if (!review || review.status !== "open") return null;
   const el = document.createElement("div");
   el.className = "rv-parked"; el.id = "rv-parked-" + jobId;
-  el.innerHTML = `<p>${esc(parkedCopy(review))}</p><button type="button" class="rv-parked-open">Review them</button>`;
+  el.innerHTML = `<p>${esc(parkedCopy(review))}</p><button type="button" class="rv-parked-open">`
+    + `${isChangeReview(review) ? esc(CHANGE_WORDS.open) : "Review them"}</button>`;
   el.querySelector("button").onclick = () => openReview(jobId, opts);
   anchorEl.appendChild(el);
   return el;
