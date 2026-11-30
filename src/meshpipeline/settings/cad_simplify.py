@@ -38,8 +38,10 @@ CAD_SIMPLIFY_SCREEN_MARGIN: float = float(optional_env("CAD_SIMPLIFY_SCREEN_MARG
 CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "600"))
 
 #: The most features one attempt removes and verifies, the costliest first (the inspection's
-#: estimated surface cells). Each costs two small local solves.
-CAD_SIMPLIFY_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_MAX_FEATURES", "24"))
+#: estimated surface cells). Each costs two small local solves; pieces the clock does not reach are
+#: left out, never the package check (verify.PACKAGE_RESERVE_DRIVERS). On a 19 x 19 x 5 mm heat sink
+#: 24 kept 24 fillets for 17% fewer planned elements in 110 s, 64 kept 42 for 34% in 183 s.
+CAD_SIMPLIFY_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_MAX_FEATURES", "64"))
 
 #: THE VOLUME CEILING (T0), as a fraction of the part's volume. Filling holes adds material; a
 #: package that moved more than this is refused before anything is solved, because a change that
