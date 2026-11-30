@@ -105,6 +105,8 @@ export function feaConfirmedCard(r) {
     : /^(not checked|the clean check did not run|the geometry was not checked)/i.test(clean) ? "- Not checked"
     : /^the file is a surface/i.test(clean) ? "- A surface, meshed as a shell"
     : "- ⚠ Not clean - we'll still try");
+  // the server appends geometry_confirmation.SIMPLIFY_SENTENCE when the box was ticked
+  if (/(^|\s)Simplify: on\b/.test(r)) lines.push("- Simplify for faster solves: on");
   lines.push("- Every face kept as a named group: set loads and supports in your solver");
   return `**✓ Confirmed${name ? `: ${name}` : ""}**\n${lines.join("\n")}`;
 }

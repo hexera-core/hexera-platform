@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import assert_clean
 
-from meshpipeline.application.geometry_confirmation import fea_confirmation_message
+from meshpipeline.application.geometry_confirmation import SIMPLIFY_SENTENCE, fea_confirmation_message
 
 pytestmark = pytest.mark.ui
 
@@ -52,3 +52,11 @@ def test_a_shell_in_inches_that_is_not_clean_says_so(live):
     assert out["items"][0] == "FEA · shell (mid-surface, plate elements) mesh"
     assert out["items"][1].startswith("235 × 329 × 252 mm (file in inches")
     assert not any("parts" in i for i in out["items"]) and "⚠ Not clean - we'll still try" in out["items"]
+
+
+def test_a_run_that_asked_to_simplify_says_so_on_the_card(live):
+    out = _render(live, f"{_declaration(bodies=1, fea_connection='')} {SIMPLIFY_SENTENCE}")
+    assert "Simplify for faster solves: on" in out["items"]
+    assert "stiffness" not in out["text"]                 # the card carries the choice, not the paragraph
+    plain = _render(live, _declaration(bodies=1, fea_connection=""))
+    assert not any("Simplify" in i for i in plain["items"])
