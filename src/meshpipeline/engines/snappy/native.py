@@ -304,6 +304,8 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
         return s
 
     def _finish() -> dict:
+        # RUN-15: the patches named like OpenFOAM groups get their own names back before anything reads the mesh
+        PN.show(ws)
         log = ws / "snappyHexMesh.log"
         snap_log = log.read_text(errors="replace") if log.exists() else ""
         verdict = ps.classify(ws, stages, foam_version=_foam_version(bashrc),
@@ -397,6 +399,11 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
             _sh("createPatch -overwrite", "createPatch.log",
                 expected=("constant/polyMesh/boundary",))
 
+    # RUN-15 (engines/snappy/patch_names): a patch named like an OpenFOAM group (a body wall named `wall`) is meshed
+    # under a private name - OpenFOAM erases a group that shares a patch's name, and snappyHexMesh's leak-path step
+    # needs the group `wall` - and gets its own name back in _finish
+    from meshpipeline.engines.snappy import patch_names as PN
+    PN.hide(ws)
     # background grid + feature edges (fast, serial). A pre-parallel failure short-circuits.
     if not _sh("blockMesh", "blockMesh.log",
                expected=("constant/polyMesh/points",)).ok:
@@ -419,6 +426,7 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
         if _ready:
             _t_r = _time.monotonic()
             SK.unpack(ws)
+            PN.hide_meshes(ws)          # RUN-15: the kept mesh under the same private names as the dict
             with SK.stage_dict(ws, "layers"):
                 lo = _sh(_mpi, "snappyHexMesh.log")
             if lo.ok or lo.timed_out or oversize or oom:
