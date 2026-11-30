@@ -266,8 +266,85 @@ def test_pick_takes_route_p_after_a_clean_a_and_before_a2_and_b():
     assert P.pick(broken, worse, None, {**some, "route": "P"})[0] == "P"   # the best sound one
 
 
+def _sound(faces_past_70, full, faces=1_000_000, failed=0, route=None):
+    r = {"mesh_ok": not failed, "fatal": [], "failed_checks": failed, "severe_non_ortho_faces": faces_past_70,
+         "faces": faces, "layer_area_full_pct": full}
+    return {**r, "route": route} if route else r
+
+
+def test_far_more_layer_cover_beats_a_clean_mesh_when_its_faces_past_70_are_few():
+    # 123-part run, part 00041362: route A 49 faces past 70 (of ~1 M) with the full stack on 96%; route B clean on 82%
+    a, b = _sound(49, 96.06), _sound(0, 81.87)
+    k, why = P.pick(a, b)
+    assert k == "A" and "96%" in why and "82%" in why and "49 faces past 70" in why
+    # the tail plane: P with 3 faces past 70 on 93% against a clean B on 66%
+    assert P.pick(None, _sound(0, 66.0), None, _sound(3, 93.5, route="P"))[0] == "P"
+
+
+def test_a_near_tie_in_cover_keeps_the_clean_mesh_and_the_route_order():
+    # part 00033015: A 1 face past 70 on 97%, B clean on 95% - B, as before
+    assert P.pick(_sound(1, 97.19), _sound(0, 94.64))[0] == "B"
+    # 00008241: A 33 faces on 98%, B 8 faces on 93% - within 10 points: the fewer faces past 70
+    assert P.pick(_sound(33, 98.47), _sound(8, 93.0))[0] == "B"
+    # equal records: the earlier route
+    assert P.pick(None, _sound(2, 90.0), _sound(2, 90.0), None)[0] == "A2"
+    assert P.pick(_sound(0, 90.0), _sound(0, 95.0))[0] == "A"       # both clean, near: route order
+    assert P.pick(_sound(0, 80.0), _sound(0, 95.0))[0] == "B"       # both clean, 15 points apart: the cover
+
+
+def test_the_cover_lead_needs_few_faces_past_70_and_no_missed_check():
+    # part 00047627: A 30,296 faces past 70 of ~7 M (4e-3) on 93%; B 9 faces on 87% - B
+    assert P.pick(_sound(30296, 93.17, faces=7_300_000), _sound(9, 86.86))[0] == "B"
+    # just over 1 in 10,000 loses the lead, just under keeps it
+    assert P.pick(_sound(101, 96.0), _sound(0, 70.0))[0] == "B"
+    assert P.pick(_sound(100, 96.0), _sound(0, 70.0))[0] == "A"
+    # a missed check still loses to none, whatever its cover
+    assert P.pick(_sound(0, 99.0, failed=1), _sound(0, 60.0))[0] == "B"
+    # no face count known: only a mesh with no face past 70 can lead
+    no_faces = {k: v for k, v in _sound(5, 96.0).items() if k != "faces"}
+    assert P.pick(no_faces, _sound(0, 70.0))[0] == "B"
+    # a mesh that lost its stack (under half the wall) is still weighed after one that kept it
+    assert P.pick(_sound(0, 40.0), _sound(0, 60.0, failed=1))[0] == "B"
+
+
+def test_better_follows_the_cover_lead_and_is_strict():
+    lead, clean = _sound(10, 95.0), _sound(0, 70.0)
+    assert P.better(lead, clean) and not P.better(clean, lead)
+    assert not P.better(clean, dict(clean))
+
+
 def test_no_layer_words_say_the_bare_share_plainly():
     assert P.no_layer_words(None) == ""
     assert P.no_layer_words(99.95) == ""
     assert "2.5% of the wall" in P.no_layer_words(97.5)
     assert "sharp edges" in P.no_layer_words(60.0) and "40% of the wall" in P.no_layer_words(60.0)
+
+
+def test_the_run_weighs_every_built_mesh_and_delivers_the_cover_lead(tmp_path, monkeypatch):
+    # route A misses a check, P passes them all but 3 faces past 70 with the full stack on 93%, A2 gives nothing,
+    # B is clean on 66%: P is delivered and its mesh is the one put back in constant/polyMesh
+    from meshpipeline.engines.bodyfit import runner as R
+    (tmp_path / "bodyfit_cad.json").write_text("{}")
+    monkeypatch.setattr(R.P, "read_spec", lambda ws: {"wall_name": "body", "layers": 5, "first_m": 1e-4,
+                                                      "layer_growth": 1.2, "wall_m": 1e-3})
+    monkeypatch.setattr(R, "_stage", lambda ws, stage, **kw: (0, {"seconds": 1.0}))
+    recs = {"A": {**_sound(0, 95.0, failed=1), "route": "A"}, "B": {**_sound(0, 66.0), "route": "B"}, "P": {}}
+
+    def route(ws, name, spec, **kw):
+        (ws / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+        (ws / "constant" / "polyMesh" / "owner").write_text(name)
+        return dict(recs[name])
+
+    def route_p(ws, spec, *, record, log_lines, **kw):
+        route(ws, "P", spec)
+        R._keep(ws, "P")
+        return {**_sound(3, 93.5), "route": "P"}
+
+    monkeypatch.setattr(R, "_route", route)
+    monkeypatch.setattr(R, "_route_p", route_p)
+    monkeypatch.setattr(R, "_route_a2", lambda *a, **kw: None)
+    monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
+    monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert out["bodyfit"]["pick"]["route"] == "P" and "94%" in out["bodyfit"]["pick"]["why"]
+    assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "P"

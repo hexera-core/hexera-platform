@@ -261,6 +261,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry["failed_checks"] = int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1))
     entry["severe_non_ortho_faces"] = int(q.get("severe_non_ortho_faces") or 0)
     entry["cells"] = q.get("cells") or entry.get("cells")
+    entry["faces"] = q.get("faces")     # LAD-cfd-17's cover lead weighs the faces past 70 as a share of these
     entry["max_non_ortho"] = q.get("max_non_ortho")
     entry["max_skewness"] = q.get("max_skewness")
     entry["quality"] = q
@@ -447,16 +448,13 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
                     _keep(ws, "B")
             else:
                 log_lines.append(f"[bodyfit] route B not started: {int(deadline - time.monotonic())} s left")
+        if not P.clean(a):
+            # LAD-cfd-17: every sound mesh that was built is weighed (a clean one may lose to one with far more layer
+            # cover and a few faces past 70 degrees); the chosen one comes back from where it waited
             choice, why = P.pick(a if "mesh_ok" in a else None, b if b and "mesh_ok" in b else None,
                                  a2 if a2 and "mesh_ok" in a2 else None, p if p and "mesh_ok" in p else None)
             if choice:
                 _restore(ws, choice)
-        elif p is not None and P.clean(p):
-            choice, why = P.pick(None, None, None, p)
-            _restore(ws, str(p["route"]))
-        elif P.clean(a2):
-            choice, why = P.pick(None, None, a2)
-            _restore(ws, "A2")
         built = {"route": choice, "why": why} if choice else None
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
