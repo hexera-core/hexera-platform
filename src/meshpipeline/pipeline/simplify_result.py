@@ -32,6 +32,11 @@ OUTCOME_WORDS = {
 }
 
 
+#: the check gave no answer at all (the part needs a finer solve than it runs), which says nothing about the features
+ABSTAINED_WORDS = ("The part is too large for the simplification check to measure within its limits, so it was "
+                   "meshed as uploaded.")
+
+
 def _pct(x: Any) -> float | None:
     try:
         return round(abs(float(x)) * 100.0, 4)
@@ -62,7 +67,9 @@ def _section(state: Mapping) -> dict:
         if outcome == "refused":
             checked = _checked(attempt)
             out.update(checked)
-            if checked["checked_count"]:
+            if checked["abstained"]:
+                out["said"] = ABSTAINED_WORDS
+            elif checked["checked_count"]:
                 out["said"] = _refused_said(checked)
         return out
     verification = attempt.get("verification")
@@ -117,7 +124,8 @@ def _checked(attempt: Mapping) -> dict:
                for r in rows if r.get("estimate") is not None and _pct(r.get("estimate")) is not None]
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
     return {"checked": checked, "checked_count": len(checked), "held_count": held,
-            "budget_pct": _pct(verification.get("budget", measurements.get("budget")))}
+            "budget_pct": _pct(verification.get("budget", measurements.get("budget"))),
+            "abstained": bool(verification.get("abstained"))}
 
 
 def _refused_said(c: dict) -> str:

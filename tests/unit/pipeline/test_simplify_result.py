@@ -74,6 +74,21 @@ def test_a_refusal_it_could_not_judge_does_not_claim_a_size():
     assert "change the result too much" in bare["said"] and bare["checked_count"] == 0
 
 
+def test_a_check_that_abstained_never_says_the_features_matter():
+    # what the deployed worker gave NIST D2MI 906: the part needs ~927k tets, the check solves 200k
+    abstained = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
+        "budget": 0.001,
+        "operations": [{"feature": "blend10", "kind": "blend", "status": "rejected", "reason": "not_verified"},
+                       {"feature": "hole0", "status": "skipped", "reason": "near_boundary_condition"}],
+        "verification": {"accepted": [], "budget": 0.001,
+                         "abstained": "the part needs about 927005 tets at 0.586 (half its thinnest wall), more "
+                                      "than this check solves (200000)"}}}}
+    s = section({"simplify_requested": True, "simplify_attempt": abstained})
+    assert s["abstained"] is True and s["checked_count"] == 0
+    assert s["said"] == "The part is too large for the simplification check to measure within its limits, so it was meshed as uploaded."
+    assert "too much" not in s["said"] and "tets" not in s["said"]
+
+
 def test_a_simplified_run_lists_what_was_removed_against_the_budget():
     s = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
     assert s["ran"] is True and s["outcome"] == "simplified"
