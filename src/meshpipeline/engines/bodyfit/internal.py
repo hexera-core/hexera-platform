@@ -198,6 +198,45 @@ def build_fluid(ws: Path, job: dict, *, guard_s: float = FLUID_GUARD_S) -> dict:
         return rec
 
 
+#: CFDREQ-61: a wall point is wetted when it lies within this share of the fluid's diagonal of the fluid solid's
+#: faces (the tessellation is made half of it fine): the B-rep staging's wall is a hollow part's whole metal skin, its
+#: outside too, and counted in the plan it made 131564's estimate 6 times the mesh (3.9 M planned, 0.61 M made) so the
+#: budget hold coarsened every passage under the rule
+WET_TOL = 4e-4
+
+
+def wetted(ws: Path, pts: np.ndarray) -> np.ndarray | None:
+    """CFDREQ-61: which staged wall points lie on the fluid solid's faces (bodyfit_fluid.brep) - None when it cannot
+    be read (every point is then counted)."""
+    try:
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.BRepTools import BRepTools
+        from OCP.TopoDS import TopoDS_Shape
+        from scipy.spatial import cKDTree
+
+        from meshpipeline.cad.cad_tessellate import _triangles_of
+        from meshpipeline.cad.inside_space import _surface_distance
+        shape = TopoDS_Shape()
+        if not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
+            return None
+        bb = Bnd_Box()
+        BRepBndLib.Add_s(shape, bb)
+        diag = float(np.linalg.norm(np.array(bb.CornerMax().Coord()) - np.array(bb.CornerMin().Coord())))
+        BRepMesh_IncrementalMesh(shape, 0.5 * WET_TOL * diag, False, 0.3, True)
+        T = np.asarray(_triangles_of(shape), float).reshape(-1, 3, 3)
+        if not len(T):
+            return None
+        d = _surface_distance(np.asarray(pts, float), T, cKDTree(T.mean(axis=1)), k=8)
+        wet = d <= WET_TOL * diag
+        return wet if wet.any() else None
+    except Exception:  # noqa: BLE001 - every point counted, as before
+        logger.debug("bodyfit internal: wetted wall not read", exc_info=True)
+        return None
+
+
 def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     """CFDREQ-60/61: the internal plan from the staged passage field; bodyfit_spec.json (flow "internal")."""
     import meshpipeline.settings.policy as polcfg
@@ -210,6 +249,17 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     if field is None:
         return None
     pts, faces, radius = field
+    # CFDREQ-61: only the wetted wall is planned (the staged wall of a hollow part is its whole metal skin)
+    wet = wetted(ws, pts)
+    if wet is not None:
+        keep = wet[np.asarray(faces)].all(axis=1)
+        if keep.any():
+            logger.info("bodyfit internal plan: %d of %d wall points on the fluid", int(wet.sum()), len(wet))
+            faces = np.asarray(faces)[keep]
+            used = np.unique(faces)
+            remap = np.full(len(pts), -1, dtype=np.int64)
+            remap[used] = np.arange(len(used))
+            pts, radius, faces = np.asarray(pts)[used], np.asarray(radius)[used], remap[faces]
     tris = _boundary_triangles(ws)
     openings = rec.get("openings") or {}
     # each opening's area is its staged LID's (the mouth the flow crosses): the B-rep record's own area is the port

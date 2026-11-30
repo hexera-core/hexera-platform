@@ -184,3 +184,20 @@ def test_the_estimate_counts_the_fill_under_the_growth_law():
     assert thin == pytest.approx(IP.TETS_PER_H3 * 1e-4 / 1e-9, rel=1e-3)   # no room to grow: the wall's size
     deep = IP.volume_cells(1e-4, a, h, np.full(100, 0.05), h_max=1e-2)
     assert deep < 0.2 * thin                                                  # a wide region grows coarser
+
+
+def test_only_the_wetted_wall_is_planned(tmp_path):
+    # a hollow part's staged wall is its whole metal skin: the points outside the fluid solid are not planned
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import internal as BI
+    BRepTools.Write_s(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0.010, 0.1).Shape(),
+                      str(tmp_path / "bodyfit_fluid.brep"))
+    t = np.linspace(0, 2 * math.pi, 12, endpoint=False)
+    inner = np.c_[0.010 * np.cos(t), 0.010 * np.sin(t), np.full(12, 0.05)]
+    outer = np.c_[0.012 * np.cos(t), 0.012 * np.sin(t), np.full(12, 0.05)]
+    wet = BI.wetted(tmp_path, np.vstack([inner, outer]))
+    assert wet is not None and wet[:12].all() and not wet[12:].any()
