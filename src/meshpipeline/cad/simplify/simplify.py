@@ -167,6 +167,51 @@ def t0_checks(before, after) -> dict:
     return m
 
 
+#: why a feature left out to keep the removed material under CAD_SIMPLIFY_MAX_VOLUME_CHANGE is not removed
+VOLUME_CAP_WHY = "removing it with the others moves more material than the volume cap allows"
+
+
+def _only_volume(exc: SimplifyRefused) -> bool:
+    """Whether T0 refused a valid, closed, same-solids shape for its volume alone - the one refusal a smaller set of
+    features can answer."""
+    m = exc.measurements
+    return (bool(m.get("valid")) and bool(m.get("closed")) and m.get("solids_after") == m.get("solids_before")
+            and abs(float(m.get("volume_change") or 0.0)) > scfg.CAD_SIMPLIFY_MAX_VOLUME_CHANGE)
+
+
+def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0: dict):
+    """The removed set cut down to fit the volume cap: each feature's own volume change measured on the original, the
+    smallest kept while their sum stays inside the cap (one large functional bore must not sink every small fillet),
+    then removed together again. (shape, kept ids, {id: why not}) or None when nothing fits."""
+    from meshpipeline.cad.simplify.verify import volume
+
+    v0 = float(t0.get("volume_before") or volume(shape))
+    if v0 <= 0:
+        return None
+    own: dict[str, float] = {}
+    for fid in removed:
+        one, done, _ = remove_features(shape, [(fid, sigs[fid])], tol)
+        if done:
+            own[fid] = (volume(one) - v0) / v0
+    cap = scfg.CAD_SIMPLIFY_MAX_VOLUME_CHANGE
+    keep: list[str] = []
+    total = 0.0
+    for fid in sorted(own, key=lambda f: (abs(own[f]), f)):
+        if abs(total + own[fid]) <= cap:
+            keep.append(fid)
+            total += own[fid]
+    too_much = {fid: VOLUME_CAP_WHY for fid in removed if fid not in keep}
+    if not keep:
+        return None
+    out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol)
+    if not done:
+        return None
+    too_much.update(failed)
+    logger.info("simplify: %d of %d removed features kept inside the %.0f%% volume cap", len(done), len(removed),
+                cap * 100)
+    return out, list(done), too_much
+
+
 def _rows(chosen, skipped, failed, verdict) -> list[dict]:
     """One operation row per candidate the attempt considered: what happened to it, and why."""
     by_id = {v.id: v for v in (verdict.verdicts if verdict is not None else ())}
@@ -241,8 +286,17 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     try:
         measurements["t0"] = t0_checks(shape, simplified)
     except SimplifyRefused as exc:
-        measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None))
-        raise SimplifyRefused(str(exc), measurements=measurements) from None
+        trimmed = _within_volume_cap(shape, removed, sigs, tol, exc.measurements) if _only_volume(exc) else None
+        if trimmed is None:
+            measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None))
+            raise SimplifyRefused(str(exc), measurements=measurements) from None
+        simplified, removed, too_much = trimmed
+        failed.update(too_much)
+        try:
+            measurements["t0"] = t0_checks(shape, simplified)
+        except SimplifyRefused as again:
+            measurements.update(t0=again.measurements, operations=_rows(chosen, skipped, failed, None))
+            raise SimplifyRefused(str(again), measurements=measurements) from None
 
     by_id = {c.id: c for c in chosen}
     to_verify = [V.FeatureToVerify(fid, by_id[fid].kind.value, by_id[fid].radius, by_id[fid].bbox, sigs[fid])

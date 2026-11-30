@@ -12,6 +12,7 @@ import meshpipeline.settings.cad_simplify as scfg  # noqa: E402
 from meshpipeline.cad.simplify import verify as V  # noqa: E402
 from meshpipeline.cad.simplify.contracts import FeatureCandidate, FeatureKind  # noqa: E402
 from meshpipeline.cad.simplify.simplify import (  # noqa: E402
+    VOLUME_CAP_WHY,
     SimplifyRefused,
     SimplifyUnavailable,
     eligible,
@@ -145,6 +146,19 @@ def test_a_package_that_moves_too_much_material_is_refused_before_it_is_solved(t
     with pytest.raises(SimplifyRefused, match="volume") as caught:
         simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen))
     assert seen == [] and caught.value.measurements["t0"]["volume_change"] > 0
+
+
+def test_one_large_feature_over_the_volume_cap_does_not_sink_the_small_ones(tmp_path, monkeypatch):
+    # the plate is 120,000 mm3: the r4 hole is 0.42% of it, the r2 hole 0.10%, the two together 0.52%
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.003)
+    src = _write_plate(tmp_path / "part.step")
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen))
+    assert len(seen) == 1 and len(seen[0]["features"]) == 1          # only the small hole went to the check
+    assert _holes_in(tmp_path / "out.step") == [4.0]                  # the large one is still in the part
+    assert 0 < report.diagnostics["t0"]["volume_change"] <= 0.003
+    big = [r for r in report.operations if r.get("status") == "not_removed"]
+    assert len(big) == 1 and big[0]["reason"] == VOLUME_CAP_WHY and big[0]["radius"] == pytest.approx(4.0)
 
 
 def test_a_check_that_cannot_run_here_is_unavailable_not_a_refusal(tmp_path):
