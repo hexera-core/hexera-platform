@@ -213,10 +213,11 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
                                           "wall_full_stack_share", "wall_reduced_share", "wall_collapsed_share",
                                           "a2_nodes_collapsed", "a2_factor", "wall_bare_share",
                                           "nodes_without_direction", "stitch_faces_shared_by_3_or_more",
-                                          "stitch_boundary_faces_off_every_patch")
+                                          "stitch_boundary_faces_off_every_patch", "prisms", "step_bands",
+                                          "nodes_lowered_flat_top", "nodes_lowered_top_shape")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
-    if route == "P":
+    if route in ("P", "P1"):
         # route P writes its polyMesh itself (prisms + tetrahedra stitched, engines/bodyfit/prism_layers)
         missing = [f for f in _POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
         if rc != 0 or missing:
@@ -245,11 +246,12 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
         t = time.monotonic()
         try:
-            src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=threads)
+            ranks = _snappy_ranks()
+            src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=ranks)
         except subprocess.TimeoutExpired:
             src = -1
             entry["snappy_timed_out"] = True
-        entry["snappy_ranks"] = threads
+        entry["snappy_ranks"] = ranks
         entry["snappy_s"] = round(time.monotonic() - t, 1)
         entry["snappy_rc"] = src
         if src != 0:
@@ -291,6 +293,37 @@ def _restore(ws: Path, route: str) -> None:
     if src.is_dir():
         shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
         shutil.move(str(src), str(ws / "constant" / "polyMesh"))
+
+
+def _route_p(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
+             log_lines: list) -> dict | None:
+    """Route P (LAD-cfd-19), and P1 (the same stack, gmsh's Delaunay filler) when P gave no mesh. The mesh is kept
+    as polyMesh.P / polyMesh.P1; the record of the one that gave a mesh (or P's) is returned."""
+    if int(spec.get("layers") or 0) <= 0 or deadline - time.monotonic() < B_MIN_SECONDS:
+        return None
+    out = None
+    for route in ("P", "P1"):
+        if deadline - time.monotonic() < B_MIN_SECONDS:
+            break
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        record["routes"].append({k: v for k, v in r.items() if k != "quality"})
+        said = "clean" if P.clean(r) else (r.get("why") or r.get("fatal") or "checks missed")
+        log_lines.append(f"[bodyfit] route {route}: {said}")
+        out = r if out is None or "mesh_ok" in r else out
+        if "mesh_ok" in r:
+            _keep(ws, route)
+            break
+    return out
+
+
+def _snappy_ranks() -> int:
+    """REPEATABLE (engines/determinism.py): route B's snappy ranks from the job's configuration (its CPU quota), as
+    snappy's own route reads them - not the cores this process happens to see. The decomposition is part of the
+    result."""
+    from meshpipeline.engines import determinism as det
+    ranks, basis = det.snappy_ranks(det.cpu_quota(), 0)
+    det.note_setting("bodyfit_snappy_ranks", ranks, basis)
+    return int(ranks)
 
 
 #: LAD-cfd-18: at most this many A2 passes, the layers thinned to these factors of the stack near the broken places
@@ -386,7 +419,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         out["bodyfit"] = record
         return out
     built: dict | None = None
-    a = b = a2 = None
+    a = b = a2 = p = None
     timed_out = False
     if rc_s == 0:
         a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
@@ -394,15 +427,24 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
         choice, why = P.pick(a if "mesh_ok" in a else None, None)
         a2 = None
-        if not P.clean(a) and "mesh_ok" in a:
-            # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
-            a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
-                           log_lines=log_lines)
-        if not P.clean(a) and not P.clean(a2):
+        if not P.clean(a):
+            # LAD-cfd-19: route P - our own prisms, stepped where there is no room (P1: the same with gmsh's
+            # Delaunay filler when HXT gave no mesh)
+            a_kept = "mesh_ok" in a
+            if a_kept:
+                _keep(ws, "A")
+            p = _route_p(ws, spec, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
+                         log_lines=log_lines)
+            if not P.clean(p) and a_kept:
+                # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
+                _restore(ws, "A")
+                a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
+                               log_lines=log_lines)
+        if not P.clean(a) and not P.clean(p) and not P.clean(a2):
             # LAD-cfd-17: route B whenever A's mesh missed a check (or has a face past 70 degrees), not only
             # when A gave none
-            if (ws / KEEP_DIR / "polyMesh.A").is_dir():
-                # A2 ran: A is kept already, and what is in constant/ is a pass that was not the best
+            if (ws / KEEP_DIR / "polyMesh.A").is_dir() or "mesh_ok" not in a:
+                # A is kept already (P or A2 ran), and what is in constant/ is not a mesh the pick needs
                 shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
             else:
                 _keep(ws, "A")
@@ -416,9 +458,12 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
             else:
                 log_lines.append(f"[bodyfit] route B not started: {int(deadline - time.monotonic())} s left")
             choice, why = P.pick(a if "mesh_ok" in a else None, b if b and "mesh_ok" in b else None,
-                                 a2 if a2 and "mesh_ok" in a2 else None)
+                                 a2 if a2 and "mesh_ok" in a2 else None, p if p and "mesh_ok" in p else None)
             if choice:
                 _restore(ws, choice)
+        elif p is not None and P.clean(p):
+            choice, why = P.pick(None, None, None, p)
+            _restore(ws, str(p["route"]))
         elif P.clean(a2):
             choice, why = P.pick(None, None, a2)
             _restore(ws, "A2")
@@ -431,12 +476,15 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     rc = 1
     if built is not None:
         rc = 0
-        chosen = {"A": a, "A2": a2, "B": b}.get(built["route"])
+        chosen = {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"])
         q = dict((chosen or {}).get("quality") or {})
         t = time.monotonic()
         q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
-        q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"]}
+        bare = P.no_layer_words(q.get("layer_area_any_pct"))
+        record["pick"]["no_layer_words"] = bare
+        q["bodyfit"] = {"route": built["route"], "why": built["why"], "no_layer_words": bare,
+                        "routes": record["routes"]}
         try:
             t = time.monotonic()
             export_volume_vtk(ws, bashrc=bashrc)

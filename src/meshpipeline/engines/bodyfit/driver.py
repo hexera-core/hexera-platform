@@ -227,8 +227,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if ok:
         pick = rec.get("pick") or {}
         (ws / "bodyfit_outcome.json").write_text(json.dumps(pick, default=str))
-        if pick.get("route") == "B":
-            await _tell(publish, "The body-fitted mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
+        lines: list[str] = [f"The CAD-fitted mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
+        if pick.get("no_layer_words"):
+            lines.append(str(pick["no_layer_words"]))
+        if lines:
+            await _tell(publish, " ".join(lines), "bodyfit:route")
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
         logger.warning("bodyfit: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),

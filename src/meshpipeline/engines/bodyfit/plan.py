@@ -292,19 +292,26 @@ def better(r: Mapping, than: Mapping) -> bool:
     return (not clean(r), *_rank(r)) < (not clean(than), *_rank(than))
 
 
-def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None) -> tuple[str | None, str]:
-    """LAD-cfd-17/18: which route's mesh is delivered - ("A" | "A2" | "B" | None, why in plain words). Each record:
-    {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_full_pct}; None when it was not run or
-    gave no mesh. A clean -> A; A2 clean -> A2; B clean -> B; else the best sound one."""
+def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
+         p: Mapping | None = None) -> tuple[str | None, str]:
+    """LAD-cfd-17/18/19: which route's mesh is delivered - ("A" | "P" | "P1" | "A2" | "B" | None, why in plain
+    words). Each record: {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_full_pct}; None
+    when it was not run or gave no mesh (route P's record names "P" or "P1"). A clean -> A; P clean -> P; A2 clean
+    -> A2; B clean -> B; else the best sound one."""
+    pk = str((p or {}).get("route") or "P")
     if clean(a):
         return "A", "the layers grown on the wall passed every mesh check"
+    if clean(p):
+        return pk, ("the layers grown on the wall did not pass every mesh check, so they were grown again by the "
+                    "second method, which builds every layer cell itself and stops the layers in steps where "
+                    "there is no room; that mesh passed every check")
     if clean(a2):
         return "A2", ("the layers grown on the wall broke in a few places, so they were made thinner there only and "
                       "kept in full everywhere else; that mesh passed every check")
     if clean(b):
         return "B", ("the layers grown on the wall did not pass every mesh check, so the layers were added "
                      "by the second method, which passed them all")
-    sound = [(k, r) for k, r in (("A", a), ("A2", a2), ("B", b)) if r and not r.get("fatal")]
+    sound = [(k, r) for k, r in (("A", a), (pk, p), ("A2", a2), ("B", b)) if r and not r.get("fatal")]
     if not sound:
         return None, "no method gave a mesh without broken cells"
     sound.sort(key=lambda kr: _rank(kr[1]))
@@ -318,6 +325,18 @@ def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None) -> tup
         bits.append(f"its full layer stack on {float(r.get('layer_area_full_pct') or 0.0):.0f}% of the wall")
     return k, ("no method gave a mesh that passed every check; the one delivered has no broken cells"
                + (", " + " and ".join(bits) if bits else ""))
+
+
+def no_layer_words(any_pct) -> str:
+    """The plain line on the wall left without layers (the census's share with at least one layer), or nothing."""
+    if any_pct is None:
+        return ""
+    bare = max(0.0, 100.0 - float(any_pct))
+    if bare < 0.1:
+        return ""
+    said = f"{bare:.1f}" if bare < 10 else f"{bare:.0f}"
+    return (f"The layers stop at the sharp edges and tight corners of your part: {said}% of the wall has no "
+            "layers there.")
 
 
 def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> str:

@@ -44,11 +44,22 @@ def _threads() -> int:
     return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4))
 
 
-def _start(gmsh) -> None:
+def _volume_threads() -> int:
+    """REPEATABLE (same part, same settings -> the same mesh, on any machine; engines/determinism.py): gmsh's volume
+    stages run on determinism.GMSH_THREADS (one), whatever the cores. In parallel the fill differed from run to run
+    (rotor 00008237, route P, three runs: 492,484 / 491,897 / 489,982 tetrahedra; route A likewise); on one thread
+    three runs gave the same mesh to the last tetrahedron (lab, 30 Nov). The surface keeps the cores (surface())."""
+    from meshpipeline.engines import determinism as det
+    return int(det.GMSH_THREADS)
+
+
+def _start(gmsh, threads: int | None = None) -> None:
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 3)
-    gmsh.option.setNumber("General.NumThreads", _threads())
+    gmsh.option.setNumber("General.NumThreads", _threads() if threads is None else int(threads))
+    from meshpipeline.engines import determinism as det
+    gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
 
 
 def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
@@ -79,6 +90,10 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
         gmsh.option.setNumber("Mesh.Algorithm", 6)
+        # repeatable: the curves meshed on one thread. In parallel the same part gave a different wall from run to
+        # run (rotor 00008237: 46,988 / 46,982 / 46,988 triangles, three different files); with the curves on one
+        # thread three runs gave the same file, the surfaces still meshed in parallel (lab, 30 Nov)
+        gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
         gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
         gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
         gmsh.model.mesh.generate(2)
@@ -142,6 +157,9 @@ COLLAPSE_FILE = "bodyfit_collapse.json"
 #: the smallest layer height scale: a stack thinner than this is collapsed, not removed (gmsh grows the same count of
 #: layers over the whole wall; a node's stack can only be made thinner)
 MIN_SCALE = 0.02
+#: route P: the optimisers run on the tetrahedra after the fill (inside nodes only)
+P_ROUTES = ("P", "P1")
+P_OPTIMISERS: tuple[str, ...] = ()   # Netgen after the fill made the rocket worse (4,291 faces past 70 against 2,382)
 
 
 def _collapse(ws: Path, Xn: np.ndarray, sc: np.ndarray, rec: dict) -> np.ndarray:
@@ -324,16 +342,18 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     pm = ws / "constant" / "polyMesh"
     import shutil
     shutil.rmtree(pm, ignore_errors=True)
-    res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of, names, types)
+    res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of, names, types,
+                            cells=stack.step_cells())
     rec.update({f"stitch_{k}": v for k, v in res.items()})
     rec["cells"] = res["cells"]
-    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"]}
+    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"],
+                         "layer cells (step bands merged)": res["layer_cells"]}
 
 
 def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
     import gmsh
-    stack = layered_wall(ws, spec, rec) if route == "P" else None
-    _start(gmsh)
+    stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
+    _start(gmsh, _volume_threads())
     try:
         gmsh.model.add("vol")
         geo = gmsh.model.geo
@@ -405,7 +425,9 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-        gmsh.option.setNumber("Mesh.Algorithm3D", 10)
+        # HXT, except route P1: route P again with gmsh's Delaunay filler, for a fill HXT stopped on (the rotor,
+        # lab 30 Nov: a memory fault inside HXT on the layer top)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 1 if route == "P1" else 10)
         gmsh.option.setNumber("Mesh.Optimize", 1)
         ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
         up, down = (ax, 0) if sign > 0 else (ax, 1), (ax, 1) if sign > 0 else (ax, 0)
@@ -427,6 +449,12 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         rec["elements3d"] = types
         rec["cells"] = int(sum(types.values()))
         if stack is not None:
+            # the tetrahedra on the layer top: Netgen's optimiser moves the inside nodes only (the filler surface,
+            # which the prisms share, stays as it is)
+            t = time.monotonic()
+            for method in P_OPTIMISERS:
+                gmsh.model.mesh.optimize(method)
+            rec["optimise_s"] = round(time.monotonic() - t, 1)
             _fill_and_write(gmsh, ws, spec, stack, base[0][1], rec)
             return 0
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
