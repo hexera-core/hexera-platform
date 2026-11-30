@@ -313,14 +313,14 @@ def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> 
     if open_edges:
         bits.append(f"{open_edges} open edge{'s' if open_edges != 1 else ''}")
     has = f" (it has {' and '.join(bits)})" if bits else ""
-    lead = f"Your file is not one closed solid{has}, so the body-fitted mesher cannot wrap it."
+    lead = f"Your file is not one closed solid{has}, so the CAD-fitted mesher cannot wrap it."
     if user_named:
         return lead + " Upload it as a closed solid, or pick another mesher."
     return lead + " The standard mesher builds this mesh instead."
 
 
 def plan_words(plan: Mapping) -> str:
-    return (f"Body-fitted plan: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
+    return (f"CAD-fitted plan: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
             f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells")
 
 

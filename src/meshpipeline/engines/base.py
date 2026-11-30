@@ -696,6 +696,9 @@ class EngineSpec:
     # an engine whose box is all far field would deliver the ground with zero faces after a full
     # build, so intake refuses it up front, with the way on stated.
     supports_ground_plane: bool = False
+    #: The engine's own plain sentence for that refusal (a user named it for a grounded body), when it has one; empty
+    #: = the generic sentence above.
+    no_ground_words: str = ""
     # Can this engine's workflow emit MORE THAN ONE distinct wall patch - i.e. separate
     # a body into named wall regions (wing vs fuselage)? Default True: engines that split
     # on named surface regions / groups (cfMesh solids, gmsh groups) can. snappy's external
@@ -930,10 +933,11 @@ class EngineSpec:
             out.append(Rejection(
                 code="ground_plane_unsupported", phase="declared", field="patches",
                 actual=_ground,
-                message=f"a ground plane was declared ('{_ground}'), but {self.name} cannot lay "
-                        "the far-field box's floor under the body as a wall - every face of its "
-                        "box is far field. To proceed, mesh the body free in the flow (drop "
-                        f"'{_ground}'), or use an engine that builds a ground plane.",
+                message=self.no_ground_words or (
+                    f"a ground plane was declared ('{_ground}'), but {self.name} cannot lay "
+                    "the far-field box's floor under the body as a wall - every face of its "
+                    "box is far field. To proceed, mesh the body free in the flow (drop "
+                    f"'{_ground}'), or use an engine that builds a ground plane."),
                 fix_hint=f"drop '{_ground}' (body free in the flow) or use an engine that builds "
                          "a ground plane"))
 

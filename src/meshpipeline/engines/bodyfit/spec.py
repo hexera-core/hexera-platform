@@ -107,7 +107,7 @@ SPEC = EngineSpec(
             "prism layers (gmsh, else snappyHexMesh layers-only) and tetrahedra to the far field, delivered as an "
             "OpenFOAM polyMesh through gmshToFoam; lab proof on seven public bodies (bodyfit lab, 29 Nov 2026)."),
         descriptor=(
-            "Body-fitted external-flow meshing (gmsh + OpenFOAM). From a CLOSED CAD solid it meshes the wall on "
+            "CAD-fitted external-flow meshing (gmsh + OpenFOAM). From a CLOSED CAD solid it meshes the wall on "
             "the CAD's own faces - so thin edges, fins and blades keep their shape - grows prism layers on it "
             "(gmsh's own layers; where they would collide, snappyHexMesh adds them on the tetrahedra instead) and "
             "fills the far-field box with tetrahedra that grow away from the body. PRODUCES an OpenFOAM polyMesh "
@@ -119,7 +119,7 @@ SPEC = EngineSpec(
         implemented=True,
         export_formats=("openfoam_polymesh",),
         intake_guidance=(
-            "Body-fitted users think in wall cells and layers: ask whether near-wall prism layers are needed "
+            "CAD-fitted users think in wall cells and layers: ask whether near-wall prism layers are needed "
             "(and how many) and the flow direction. The cell size follows the body itself; there is no size "
             "factor to ask."
         ),
@@ -148,6 +148,11 @@ SPEC = EngineSpec(
                       "follow the body's thin parts, so no hard thin-feature floor is set.",
         ),
         supports_multiple_wall_patches=False,
+        # ENG-11: no ground yet - picked by us, a grounded body is outside its turf (the hex-dominant engines run);
+        # named by the user, this sentence says so and what to do
+        no_ground_words=("The CAD-fitted mesher does not build a ground under the body yet. To go on, turn the "
+                         "ground off so the body sits free in the flow, or pick another mesher that builds the "
+                         "ground."),
         single_wall_patch_reason=("this route meshes the body as one wall surface (its layers are grown over the "
                                   "whole of it at once), so it delivers one wall patch"),
         boundary_limits=(("external", (("wall", 1), ("symmetry", 0), ("empty", 0))),),
@@ -203,7 +208,7 @@ SPEC = EngineSpec(
             timeout_hint=("A mesh that makes no progress for the stall window is stuck, not slow; the next engine "
                           "on the ladder comes next."),
             ok_guidance="Valid mesh (no fatal defects) - call submit_mesh.",
-            fail_label="Body-fitted meshing failed",
+            fail_label="CAD-fitted meshing failed",
             fail_hint="Neither route produced a valid polyMesh.",
             submit_marker="constant/polyMesh/owner",
             submit_ok_key="polymesh",

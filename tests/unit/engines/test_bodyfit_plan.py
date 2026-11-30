@@ -105,7 +105,7 @@ def test_neither_passing_delivers_the_sound_one_with_fewer_misses_then_more_laye
 
 def test_the_not_closed_words_are_plain_and_say_the_way_on():
     w = P.not_closed_words(166, 214, user_named=False)
-    assert w == ("Your file is not one closed solid (it has 166 loose faces and 214 open edges), so the body-fitted "
+    assert w == ("Your file is not one closed solid (it has 166 loose faces and 214 open edges), so the CAD-fitted "
                  "mesher cannot wrap it. The standard mesher builds this mesh instead.")
     w = P.not_closed_words(0, 1, user_named=True)
     assert "(it has 1 open edge)" in w and w.endswith("Upload it as a closed solid, or pick another mesher.")
@@ -201,3 +201,13 @@ def test_a_clean_route_kept_its_stack():
     b = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 0, "layer_area_full_pct": 27.7}
     assert not P.clean(b) and P.pick(a, b)[0] == "A"
     assert P.clean({**b, "layer_area_full_pct": 60.0})
+
+
+def test_a_grounded_body_is_outside_the_turf_and_a_named_run_is_told_why():
+    from meshpipeline.engines.home_turf import verdict
+    from meshpipeline.engines.registry import get_spec
+    spec = get_spec("bodyfit")
+    assert verdict(spec, "external", {"ground": True}).severity == "outside"
+    assert verdict(spec, "external", {"closed": False}).severity == "outside"
+    assert verdict(spec, "external", {"closed": True, "ground": False}).severity != "outside"
+    assert spec.no_ground_words.startswith("The CAD-fitted mesher does not build a ground")
