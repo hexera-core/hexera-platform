@@ -272,6 +272,24 @@ def test_a_reconnecting_client_gets_exactly_what_it_missed_and_nothing_twice(mon
     assert seqs == sorted(set(seqs)), f"an event was delivered twice: {seqs}"
 
 
+def test_a_run_reviewed_and_re_run_replays_through_its_last_closing(monkeypatch):
+    # slug crsv5rv: a repair-only run parked for review (closing 1), was approved and re-run (closing 2). The replay
+    # stopped at the park's closing, so a reload said "waiting for your review" over the delivered repair.
+    import meshpipeline.events as E
+
+    def _ev(seq, wire):
+        wire["seq"] = seq
+        return json.dumps(wire)
+
+    backlog = [_ev(1, E.note("builder", "repairing").wire()), _ev(2, E.closing("waiting for your review").wire()),
+               _ev(3, E.note("builder", "repairing again").wire()), _ev(4, E.closing("repaired").wire())]
+    _wire(monkeypatch, job=SimpleNamespace(owner_id="user-1", status=JobStatus.succeeded), backlog=backlog)
+    client = TestClient(_app)
+    with client.websocket_connect(f"/api/v1/ws/{_VALID_JOB_ID}/stream?since=0") as ws:
+        got = [json.loads(ws.receive_text()) for _ in range(4)]
+    assert [e.get("text") for e in got] == ["repairing", "waiting for your review", "repairing again", "repaired"]
+
+
 def test_the_socket_hands_over_at_the_session_cap_with_code_1012(monkeypatch):
     monkeypatch.setattr(rtcfg, "WS_MAX_SESSION_SECONDS", -1)   # deadline already in the past
     _wire(monkeypatch,

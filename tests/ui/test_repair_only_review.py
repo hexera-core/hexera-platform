@@ -154,6 +154,37 @@ def test_keeping_the_original_says_the_file_stays_as_it_was(live):
     assert "Keeping your original file" in live.evaluate("window.__done[0].said")
 
 
+def test_a_reload_after_an_approved_review_shows_the_re_runs_closing_not_the_parks(live):
+    # slug crsv5rv: the log holds the park's closing and then the re-run's; the replay stopped at the first
+    out = live.evaluate("""(async () => {
+      const real = window.fetch.bind(window);
+      window.fetch = (u, o) => String(u).includes('/ws-ticket') || String(u).includes('/ticket')
+        ? Promise.resolve(new Response(JSON.stringify({ticket: 't'}), {status: 200, headers: {'Content-Type': 'application/json'}}))
+        : real(u, o);
+      const frames = [{type: 'closing', seq: 2, text: 'waiting for your review'},
+                      {type: 'note', seq: 3, stage: 'builder', text: 'again', tone: 'info'},
+                      {type: 'closing', seq: 4, text: 'Your CAD was repaired'}];
+      // a socket like the server's: frames one at a time, none after the page closes it, closed after the last
+      window.WebSocket = class { constructor() { this.closed = false; let i = 0;
+          const next = () => { if (this.closed) return;
+            if (i < frames.length) { this.onmessage && this.onmessage({data: JSON.stringify(frames[i++])}); setTimeout(next, 10); }
+            else { this.closed = true; this.onclose && this.onclose(); } };
+          setTimeout(next, 10); }
+        close() { this.closed = true; } };
+      const S = await import('/static/js/core/state.js');
+      const R = await import('/static/js/realtime/stream.js');
+      S.beginRun('""" + JOB + """');
+      const seen = [];
+      R.configure({onEvent: (e) => seen.push(e.type), onTerminal() {}, onStatus() {}, onPollTrouble() {},
+                   onPollRecovered() {}, onStreamTrouble() {}, onStreamRecovered() {}});
+      const read = await R.replay('""" + JOB + """', 0);
+      return {read, message: S.get.outcomeMessage(), seen};
+    })()""")
+    assert out["read"] is True, out
+    assert out["message"] == "Your CAD was repaired", out
+    assert out["seen"] == ["note"], out
+
+
 def test_a_repair_only_plan_card_is_a_repair_plan_not_a_mesh_plan(live):
     from meshpipeline.application.intake_brief import repair_plan_rows
     plan = {"purpose": "structural", "engine": "gmsh", "mesh_fidelity": "medium", "user_notes": [],
