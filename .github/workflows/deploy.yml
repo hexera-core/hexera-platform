@@ -1102,7 +1102,8 @@ jobs:
           # check is a verdict.
           # as long as CI itself may take: its longest jobs are allowed 45 minutes, and a run waits
           # for runners before they start (40 minutes gave up on CI runs still going)
-          deadline=$(( SECONDS + 70 * 60 ))
+          # 68 + a 6-minute grace (below) stays inside this job's 75-minute limit.
+          deadline=$(( SECONDS + 68 * 60 )); grace=""
           while :; do
             # EVERY ci-gate run for this commit must have concluded, and all of them must have
             # passed. Reading only the latest was wrong: a manual workflow_dispatch of the same
@@ -1142,8 +1143,17 @@ jobs:
               echo "proceed=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            # A GATE THAT IS CONCLUDING IS WAITED FOR. hexera/ci-gate's check exists only once every lane has
+            # finished, and that job is limited to 5 minutes - so a deadline that lands while it is open is
+            # minutes from a verdict. Its last step re-runs a deploy that stopped here, but only one that had
+            # ALREADY stopped when it looked; a deadline in the seconds between that look and the gate's verdict
+            # would leave this deploy red with nothing to release it. So: once, at most 6 minutes more.
+            if [ "${SECONDS}" -ge "${deadline}" ] && [ -z "${grace}" ] && [ "${pending}" -gt 0 ]; then
+              grace=1; deadline=$(( SECONDS + 6 * 60 ))
+              echo "hexera/ci-gate is concluding for ${SHA}; waiting up to 6 minutes for its verdict"
+            fi
             if [ "${SECONDS}" -ge "${deadline}" ]; then
-              echo "::error::hexera/ci-gate did not conclude for ${SHA} within 70 minutes (${done_ok} passed, ${pending} still running, of ${total})."
+              echo "::error::hexera/ci-gate did not conclude for ${SHA} within the wait (${done_ok} passed, ${pending} still running, of ${total})."
               echo "If this is a release tag, it names a commit CI never validated - tag a commit from main instead."
               exit 1
             fi

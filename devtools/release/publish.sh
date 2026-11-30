@@ -261,8 +261,29 @@ PY
 
   docker tag "${C_TAG}" "${target}" || die "${comp}: could not tag ${C_TAG} as ${target}"
   if ! docker push "${target}" >"${WORK}/push-${comp}.log" 2>&1; then
-    sed 's/^/       /' "${WORK}/push-${comp}.log"
-    die "${comp}: push failed"
+    # THE SAME RACE, ONE STEP LATER: both runs found the tag free, the other pushed first, and a
+    # registry that keeps tags immutable refused this push. Read the tag again: if it now names
+    # ANOTHER image and a run tag was given, publish there instead - once. Anything else (the tag
+    # is still free, it is this image, the read fails) is a real push failure.
+    pushed=0
+    if [ -n "${RELEASE_PUBLISH_TAG_ON_CONFLICT:-}" ] && [ "${comp_tag}" != "${RELEASE_PUBLISH_TAG_ON_CONFLICT}" ] \
+       && raced="$(docker manifest inspect "${target}" 2>/dev/null || docker manifest inspect --insecure "${target}" 2>/dev/null)" \
+       && [ -n "${raced}" ]; then
+      raced_config="$(printf '%s' "${raced}" | "${PY}" -c \
+        'import json,sys; print(json.load(sys.stdin).get("config",{}).get("digest",""))' 2>/dev/null)"
+      if [ -n "${raced_config}" ] && ! serves_image "${target}" "${raced_config}" "${C_ID}"; then
+        note "${comp}: ${target} was published by another build of this commit while this one pushed;
+       publishing the validated image ${C_ID:0:19} under ${RELEASE_PUBLISH_TAG_ON_CONFLICT} instead"
+        comp_tag="${RELEASE_PUBLISH_TAG_ON_CONFLICT}"
+        target="${REGISTRY}/${comp}:${comp_tag}"
+        docker tag "${C_TAG}" "${target}" || die "${comp}: could not tag ${C_TAG} as ${target}"
+        docker push "${target}" >"${WORK}/push-${comp}.log" 2>&1 && pushed=1
+      fi
+    fi
+    if [ "${pushed}" != "1" ]; then
+      sed 's/^/       /' "${WORK}/push-${comp}.log"
+      die "${comp}: push failed"
+    fi
   fi
 
   # The digest the registry assigned to what we just pushed.

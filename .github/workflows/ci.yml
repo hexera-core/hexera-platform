@@ -812,7 +812,7 @@ jobs:
           done <<< "$SELECTED_RESULTS"
           exit "$failures"
       # A VERDICT THAT CAME LATE STILL RELEASES ITS DEPLOY. deploy.yml's await-ci fails the moment this gate fails,
-      # and gives up after 70 minutes - so a lane that flaked and was re-run green, or a CI run slower than that
+      # and gives up after 68 minutes - so a lane that flaked and was re-run green, or a CI run slower than that
       # (runners queued), left main's deploy red with nothing to re-run it: nine deploys on main stayed red after
       # their CI went green on a re-run (e.g. 46269681661, 45930085944), six more hit the deadline (39927546173).
       # So when this gate passes for main's head, a deploy of the same commit that stopped AT THE GATE is re-run
