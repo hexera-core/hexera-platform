@@ -26,7 +26,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 MESH_IMAGE="${MESH_IMAGE:-meshpipeline-mesh:native}"
 
-usage() { echo "usage: run_tier.sh {smoke|all|benchmark}" >&2; exit 2; }
+usage() { echo "usage: run_tier.sh {smoke|all|repair|benchmark}" >&2; exit 2; }
 
 # Resolve the tier BEFORE any docker work. Building the mesh image costs minutes, so a typo'd,
 # missing, or over-supplied selector must fail here - having paid for an image only to be told the
@@ -46,6 +46,15 @@ EVIDENCE=()
 case "$MODE" in
   smoke) SELECT=(-m native_smoke); TARGETS=(/srv/tests/native); TIMEOUT=600 ;;
   all)   SELECT=(-m "not native_terminal"); TARGETS=(/srv/tests/native); TIMEOUT=3600 ;;
+  # the CAD-repair slice of `all`: every tests/native/*repair* module. CI runs it on pull requests that touch the
+  # repair code (.github/workflows/ci.yml, `repair-native`), because `all` runs only at release and 33 repair
+  # failures once piled up there unseen (v0.2.8).
+  repair)
+    SELECT=(-m "not native_terminal")
+    TARGETS=()
+    for f in tests/native/*repair*.py; do TARGETS+=("/srv/$f"); done
+    [ "${#TARGETS[@]}" -gt 0 ] || { echo "no tests/native/*repair*.py modules found" >&2; exit 2; }
+    TIMEOUT=3600 ;;
   benchmark)
     SELECT=(-m native)
     TARGETS=(/srv/tests/native/test_native_engine_execution.py

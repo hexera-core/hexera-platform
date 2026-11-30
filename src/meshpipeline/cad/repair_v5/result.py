@@ -60,6 +60,8 @@ _LEFT_AS_IS: dict[str, str] = {
     "cluster_cap": "Left as is: there wasn't enough time to repair every part of this one",
 }
 NOT_FIXED_TEXT = "Couldn't fix this one: every repair we tried either didn't hold or caused a new problem"
+#: CRS v5 fix #2: a repair that moved a badly shaped spot elsewhere without curing it (`skipped_why` "moved")
+MOVED_TEXT = "Improved, but not fixed: the badly shaped spot moved to another place on the part"
 NOT_REACHED_TEXT = "Left as is: there wasn't enough time to repair this one"
 NOT_KEPT_TEXT = ("We found a repair for this, but the repaired part as a whole didn't pass our final check, "
                  "so your original is kept")
@@ -190,6 +192,8 @@ def _status_of(last: dict[str, Any] | None) -> tuple[str, str]:
     why = str(last.get("why") or "")
     if why in _LEFT_AS_IS:
         return "left_as_is", _LEFT_AS_IS[why]
+    if why == "moved":
+        return "not_fixed", MOVED_TEXT
     return "not_fixed", NOT_FIXED_TEXT
 
 
@@ -239,6 +243,8 @@ def problems_from(history: Iterable[dict[str, Any]], *, matches: Iterable[Any] =
 
 VOLUME_FLAG = 0.25     # the spec's gaming flags: a volume change over 25% ...
 SHRINK_FLAG = 0.10     # ... or a bounding box that shrank by over 10% are REVIEW flags (never a refusal)
+#: CLOSE AIR GAPS (owner 2026-11-30): a delivered part in which a gap between faces or bodies was closed is reviewed
+GAP_CLOSED = "gap_closed"
 
 
 def flags_of(volume_ratio: float | None, size_ratio: float | None) -> tuple[str, ...]:
@@ -278,9 +284,10 @@ def _opt(x: Any) -> float | None:
 
 def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: bool, history: Iterable[dict],
             matches: Iterable[Any], seconds: float, spend_usd: float,
-            auto_accept_mm: float | None = None) -> RepairResultV5:
+            auto_accept_mm: float | None = None, gap_closed: bool = False) -> RepairResultV5:
     """The contract for a v5 run. `final_verdict` is the delivered part's full verdict (the input's when nothing was
-    delivered)."""
+    delivered). `gap_closed`: the delivered part's history closes a gap (`gap_close.closed_any`) - CLOSE AIR GAPS
+    (owner 2026-11-30): every closure goes to review, whatever the deviation layer 3 measures for it."""
     clean = bool(getattr(final_verdict, "clean", False))
     problems = problems_from(history, matches=matches, delivered=delivered, clean=clean)
     panel = list(getattr(final_verdict, "panel", None) or ())
@@ -288,7 +295,7 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
     max_change = _opt(getattr(faithful, "max_dev_mm", None))
     volume_ratio = _opt(getattr(faithful, "volume_ratio", None))
     size_ratio = _opt(getattr(faithful, "bbox_ratio", None))
-    flags = flags_of(volume_ratio, size_ratio)
+    flags = flags_of(volume_ratio, size_ratio) + ((GAP_CLOSED,) if delivered and gap_closed else ())
     # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): the only line is the review one - the run's declared threshold, else
     # the product's default (`limits.AUTO_ACCEPT_MM`). It used to fall back to layer 3's bound.
     threshold = auto_accept_mm if auto_accept_mm is not None else AUTO_ACCEPT_MM

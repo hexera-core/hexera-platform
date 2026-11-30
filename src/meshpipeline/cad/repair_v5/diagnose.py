@@ -64,6 +64,7 @@ from meshpipeline.cad.repair_v4.types import Site
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import crossing as X
 from meshpipeline.cad.repair_v5 import facet_local as FL
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import narrow as N
 from meshpipeline.cad.repair_v5 import open_shell as S
 from meshpipeline.cad.repair_v5 import quality as QL
@@ -220,19 +221,19 @@ def _close_cause(p: dict, h_mm: float) -> dict:
     need = (math.ceil(math.pi / math.acos(max(-1.0, 1.0 - gap / (2 * radius)))) if radius and gap > 0 else None)
     keys = ("a", "b", "solid_a", "solid_b", "body_a", "body_b", "surface_a", "surface_b", "gap_mm", "axis_angle_deg", "axis_offset_mm",
             "radius_a_mm", "radius_b_mm", "radius_mm", "plane_axis_tilt_deg", "plane_axis_gap_mm",
-            "split_aligned_coaxial", "point_a", "point_b", "cross")
+            "split_aligned_coaxial", "point_a", "point_b", "cross", "between")
     return {**{k: p[k] for k in keys if k in p}, "h_mm": h_mm, "segments_at_h": n, "sag_at_h_mm": round(sag, 6),
             "gap_over_sag": round(gap / sag, 4) if sag > 0 else None, "segments_needed": need,
             "same_body": _same_body(p)}
 
 
-def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict], min_sicn: dict[str, float | None]
-                  ) -> tuple[str, str, dict]:
+def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict], min_sicn: dict[str, float | None],
+                  diagonal_mm: float | None = None) -> tuple[str, str, dict]:
     """(class or `CHECKER_FAILED`, rule in words, cause) for one site. Pure.
 
     `pairs` are `v5_pair_facts` rows translated to stable ids (`a`/`b` face ids, `body_a`/`body_b`); `hard` the
     layer-1 hard findings on this site's entities as `{code, entities (stable), detail}`; `min_sicn` per failing
-    mesher."""
+    mesher; `diagonal_mm` the part's (the slip size a glue may close: `gap_close.kind_of`)."""
     failures = site.graph.get("failures") or []
     codes = {f["error_kind"] for f in failures if f.get("mesher") == "valid"} | set(site.graph.get("hard_codes") or [])
     codes |= {h["code"] for h in hard}
@@ -270,10 +271,14 @@ def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict
         if close:
             best = min(close, key=lambda p: (not _crossing_members(p), not p.get("split_aligned_coaxial"),
                                              p["gap_mm"]))
+            # CLOSE AIR GAPS (owner 2026-11-30, `gap_close`): the cause kind says air gap (closed, any size) or
+            # material wall (left to the check's thin-wall sizing), and picks the row
+            kind = GC.kind_of(best, h_mm=h_mm, diagonal_mm=diagonal_mm, coaxial=_near_coaxial(best))
             return ("close_faces",
                     f"{kinds} at {_close_reason(best, h_mm)}: faces {best['a']}-{best['b']} "
                     f"{best['gap_mm']:.4g} mm apart (h {h_mm:.4g} mm)",
-                    {**_close_cause(best, h_mm), **_repair_aim(close, best), "close_pairs": len(close)})
+                    {**_close_cause(best, h_mm), **_repair_aim(close, best), "close_pairs": len(close),
+                     **({"kind": kind} if kind else {})})
     if crossing:
         contacts = [p for p in near if p["gap_mm"] <= CONTACT_MM]
         printed = [pt for pt in site.graph.get("points") or [] if "point" in str(pt.get("tag", ""))]
@@ -699,7 +704,8 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
         hard = [h for h in hard_all if d.kind == "validity" and h["code"] == d.code
                 and (mine & set(h["entities"]) or not h["entities"])]
         view = _own_view(site, d)
-        cls, rule, cause = classify_site(view, pairs=pairs, h_mm=h_mm, hard=hard, min_sicn=min_sicn)
+        cls, rule, cause = classify_site(view, pairs=pairs, h_mm=h_mm, hard=hard, min_sicn=min_sicn,
+                                         diagonal_mm=getattr(ws, "part_diag_mm", None))
         if cls == "close_faces" and not faces:
             cause = {**cause, "located_by": "whole_part_scan"}
         out.append(dataclasses.replace(d, cls=cls, cause=cause, rule=rule,

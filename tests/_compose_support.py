@@ -52,6 +52,14 @@ def render(*, project: str | None = None, env: dict[str, str] | None = None,
         # A deliberately minimal environment: the renderer must not inherit whatever the developer
         # happens to export, or the answer changes per machine again.
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(project_dir)}
+        # ...except where `docker compose` itself lives. A Mac (Docker Desktop, Homebrew) installs the
+        # plugin per user, under ~/.docker/cli-plugins, so with HOME moved `docker` had no `compose` and
+        # rendering failed with "unknown flag: --project-directory"; Linux's system plugin path never
+        # noticed. Only the plugins are carried over - no config.json, context or credential.
+        plugins = Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker") / "cli-plugins"
+        if plugins.is_dir():
+            (project_dir / ".docker").mkdir()
+            (project_dir / ".docker" / "cli-plugins").symlink_to(plugins, target_is_directory=True)
         done = subprocess.run(argv, capture_output=True, text=True, timeout=300,
                               env={**base, **(env or {})})
         return Rendered(done.returncode, done.stdout, done.stderr)

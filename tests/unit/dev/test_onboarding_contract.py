@@ -527,7 +527,9 @@ def test_only_setup_and_adopt_write_the_root_env():
     # these losing its rule - would silently revert a value someone entered by hand.
     # --untracked so a writer added but not yet committed is caught by the same rule.
     hits = subprocess.run(
-        ["git", "grep", "-nE", "--untracked",
+        # submodule.recurse off: a developer's global `submodule.recurse=true` makes git refuse --untracked
+        # ("not supported with --recurse-submodules"), and an empty answer read as "no writer at all"
+        ["git", "-c", "submodule.recurse=false", "grep", "-nE", "--untracked",
          r"ENV(_FILE)?\.write_text|>>? *\"?\$\{ROOT\}/\.env|\.env\.example\" \"\$\{ROOT\}/\.env"],
         cwd=REPO, capture_output=True, text=True).stdout.splitlines()
     writers = sorted({h.split(":")[0] for h in hits if not h.startswith("tests/")})

@@ -68,6 +68,19 @@ export function setPlaceholder(text) { $("chat-input").placeholder = text; }
 /** A RUN IS GOING: the box is closed until it ends, and says why. It used to keep "Type your reply…" on a box that
  *  took nothing, or - after a reload - "Upload a geometry file to begin…" beside a run that plainly had one. */
 export const RUN_GOING = "Generating the mesh…";
+/** ...and for a "Repair CAD only" run, which makes no mesh. */
+export const REPAIR_GOING = "Repairing your CAD…";
+/** ...and for a run waiting for the customer's review. */
+export const REVIEW_WAITING = "Waiting for your review…";
+/** A RUN'S STATUS SPEAKS ONLY IN A BOX CLOSED FOR A RUN: one still showing a run prompt. A box open for a reply, or one
+ *  asking something else ("Finish on the panel →"), is left alone. Returns whether the prompt changed. */
+const RUN_PROMPTS = new Set([RUN_GOING, REPAIR_GOING, REVIEW_WAITING]);
+export function promptForRun(text) {
+  const box = $("chat-input");
+  if (!box || !box.disabled || !RUN_PROMPTS.has(box.placeholder)) return false;
+  setPlaceholder(text);
+  return true;
+}
 export function holdForRun() {
   clearNewRunOffer();
   disableInput();

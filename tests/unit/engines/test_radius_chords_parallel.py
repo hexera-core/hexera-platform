@@ -43,7 +43,9 @@ def test_a_failed_worker_leaves_its_points_to_be_cast_here(duct, monkeypatch):
     monkeypatch.setattr(RC, "workers_for", lambda n: 1)
     one = _field(points, faces)
     monkeypatch.setattr(RC, "workers_for", lambda n: 3)
-    monkeypatch.setattr(RC.sys, "executable", "/bin/false")
+    # a worker interpreter that starts and fails at once: `false` from PATH (/bin/false is Linux's, /usr/bin/false a Mac's)
+    import shutil
+    monkeypatch.setattr(RC.sys, "executable", shutil.which("false"))
     assert np.array_equal(one, _field(points, faces), equal_nan=True)
 
 
@@ -51,9 +53,10 @@ def test_few_points_stay_on_one_core_and_many_never_pass_the_pinned_threads(monk
     assert RC.workers_for(RC.PARALLEL_FROM - 1) == 1
     import meshpipeline.engines.determinism as det
     monkeypatch.setattr(det, "MESH_THREADS", 3)
-    monkeypatch.setattr(RC.os, "sched_getaffinity", lambda pid: set(range(64)))
+    # the cores this process may use, as Linux tells them (raising=False: a Mac has no sched_getaffinity to replace)
+    monkeypatch.setattr(RC.os, "sched_getaffinity", lambda pid: set(range(64)), raising=False)
     assert RC.workers_for(60_000) == 3
-    monkeypatch.setattr(RC.os, "sched_getaffinity", lambda pid: {0, 1})
+    monkeypatch.setattr(RC.os, "sched_getaffinity", lambda pid: {0, 1}, raising=False)
     assert RC.workers_for(60_000) == 2
 
 

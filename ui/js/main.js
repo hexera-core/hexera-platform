@@ -27,7 +27,8 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, disableInput, enableInput, holdForRun, mountComposer,
-  offerNewRun, resumeSession, say, setPlaceholder, showRunFile } from "./shell/composer.js";
+  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, promptForRun, resumeSession, say, setPlaceholder, showRunFile }
+  from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
 import { configureDispute, revisionEnded, revisionOf, revisionStep } from "./viewer/dispute.js";
@@ -114,7 +115,12 @@ configureStream({
     Stage.waiting(waitingCopy(job) || (streamDown ? STREAM_DOWN_SUB : ""));
     Stage.clock(job.created_at);
     // "Repair CAD only": the box is the repair's lane alone, from the first status on
-    if ((job.repair_goal || (job.repair || {}).choice) === "standalone") Stage.repairOnly();
+    const repairOnly = (job.repair_goal || (job.repair || {}).choice) === "standalone";
+    if (repairOnly) Stage.repairOnly();
+    // ...and the closed chat box says what is going on: a repair, never "Generating the mesh…"; a run waiting for
+    // review is not generating anything; and a run answered and running on says so again
+    if (job.status === "pending_review") runPrompt(REVIEW_WAITING);
+    else if (LIVE.includes(job.status)) runPrompt(repairOnly ? REPAIR_GOING : RUN_GOING);
     parkedRun(job);
   },
   onPollTrouble: () => Notice.hold("poll",
@@ -131,16 +137,34 @@ configureStream({
   },
 });
 
+/* THE CLOSED CHAT BOX SPEAKS FOR A RUN only when it is that run's box, still closed for it (composer.promptForRun): a
+   box a later upload opened for another part belongs to that conversation and is never overwritten. */
+const LIVE = ["pending", "queued", "running"];
+function runPrompt(text) {
+  if (getState.sessionId() !== getState.runSessionId()) return;
+  promptForRun(text);
+}
+
 /* A RUN PARKED FOR REVIEW. The repair stopped on defects the rules were unsure about: the run
    page says how many and that nothing was changed without the engineer, and opens the review. The
    review's "Run it" resumes the SAME job, so the stream carries on from here. */
 const _parkedShown = new Set();
 function parkedRun(job) {
-  if (!job || job.status !== "pending_review") return;
+  if (!job) return;
+  // the header follows the wait: "Waiting for your review" while parked, the running title again once answered
+  Stage.awaitingReview(job.status === "pending_review", { live: LIVE.includes(job.status) });
+  if (job.status !== "pending_review") return;
   const id = job.job_id || job.id || getState.jobId();
   if (_parkedShown.has(id)) return;
   _parkedShown.add(id);
-  const opts = { onRun: (r) => { _parkedShown.delete(id); Stage.chat("assistant", r.said); } };
+  const opts = { onRun: (r) => { _parkedShown.delete(id); Stage.chat("assistant", r.said); },
+    // the approved repair is gone: say so in the conversation and offer a fresh run, never start one
+    // - offered only while this page still holds the run's own session: a later upload's chat is other geometry
+    onLost: (r) => {
+      if (r.said) Stage.chat("assistant", r.said);
+      const session = getState.sessionId();
+      if (session && session === getState.runSessionId()) offerNewRun();
+    } };
   openParked(id, Stage.col(), opts).then((el) => { el?.querySelector("button")?.click(); });
 }
 

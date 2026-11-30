@@ -191,10 +191,19 @@ def read_named_faces_guarded(path: Path | str, *, timeout_s: float = NAMES_TIMEO
 def _main(argv: list[str]) -> int:
     """The guarded read's own process: prints read_named_faces' answer as one JSON line."""
     import resource
+    import sys
 
     if len(argv) > 1:
         cap = int(argv[1]) * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        # The address-space cap is Linux's to enforce. macOS rejects any RLIMIT_AS below what the interpreter
+        # already maps (hundreds of GB of reserved, unbacked address space: "current limit exceeds maximum
+        # limit"), which made this child die before it started and every call fail on a Mac. There it runs
+        # under its time limit alone.
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        except (ValueError, OSError):
+            if sys.platform.startswith("linux"):
+                raise
     named, frame = read_named_faces(argv[0])
     print(_ANSWER + json.dumps({"named": [[n, [float(v) for v in c], float(a)] for n, c, a in named],
                                 "frame": [[float(v) for v in frame[0]], float(frame[1])]}), flush=True)

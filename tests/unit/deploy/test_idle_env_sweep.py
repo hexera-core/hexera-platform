@@ -22,8 +22,23 @@ def _ago(days: float) -> str:
     return datetime.fromtimestamp(NOW - days * 86400, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+#: the PATH the finder runs under (its stubs go in front): the bash it gets is the one found here
+_SYSTEM_PATH = "/usr/bin:/bin"
+
+
+def _bash_major() -> int:
+    """The major version of the bash `_run` will start - looked up on the same PATH, not the developer's."""
+    got = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True,
+                         env={"PATH": _SYSTEM_PATH})
+    return int(got.stdout.strip() or 0)
+
+
 def _run(tmp_path: Path, history: list[tuple[str, ...]], labels: list[str], **env: str):
     """Run the finder with `gh` answering `history` and every gcloud listing carrying `labels`."""
+    # the script is the sweep workflow's (ubuntu, bash 5) and keeps its tables in associative arrays: a Mac's own
+    # /bin/bash is 3.2, which has none ("declare: -A: invalid option")
+    if _bash_major() < 4:
+        pytest.skip("find-idle-envs.sh needs bash 4 or later (associative arrays); this host's bash is older")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (tmp_path / "history.tsv").write_text("".join("\t".join(row) + "\n" for row in history))
@@ -41,7 +56,7 @@ def _run(tmp_path: Path, history: list[tuple[str, ...]], labels: list[str], **en
         f.chmod(0o755)
     out = tmp_path / "gh_output"
     out.write_text("")
-    full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_OUTPUT": str(out), "NOW": str(NOW), **env}
+    full = {"PATH": f"{bin_dir}:{_SYSTEM_PATH}", "GITHUB_OUTPUT": str(out), "NOW": str(NOW), **env}
     p = subprocess.run(["bash", str(FIND)], env=full, capture_output=True, text=True)
     idle = None
     for line in out.read_text().splitlines():

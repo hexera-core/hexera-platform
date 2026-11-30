@@ -124,10 +124,12 @@ export function bindToolbar(host, { onOpen, onClose } = {}) {
 export const optRow = (label, control, { cls = "", hidden = false } = {}) =>
   `<div class="vo-opt${cls ? " " + cls : ""}"${hidden ? " hidden" : ""}><span class="vo-k">${label}</span>${control}</div>`;
 
-/** A small segmented choice. `opts` is [[value, label]]. */
-export function segHtml(name, opts, value, label) {
-  return `<div class="vo-seg" role="group" aria-label="${label || name}" data-seg="${name}">`
-    + opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${String(v === value)}">${l}</button>`).join("")
+/** A small segmented choice. `opts` is [[value, label, off]]: `off`, when given, is the id of the element that says
+ *  why that option cannot be chosen - the option is disabled and described by it. */
+export function segHtml(name, opts, value, label, cls = "") {
+  return `<div class="vo-seg${cls ? " " + cls : ""}" role="group" aria-label="${label || name}" data-seg="${name}">`
+    + opts.map(([v, l, off]) => `<button type="button" data-v="${v}" aria-pressed="${String(v === value)}"`
+      + `${off ? ` disabled aria-describedby="${off}"` : ""}>${l}</button>`).join("")
     + "</div>";
 }
 /** Wire every segmented choice named `name` under `root`: `fn(value)` on a press. */

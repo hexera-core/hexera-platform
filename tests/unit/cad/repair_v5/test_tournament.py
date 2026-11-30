@@ -12,6 +12,7 @@ from tests.unit.cad.repair_v4.test_b24_seq_arm import _V, _Finding, _Judge, _loc
 from meshpipeline.cad.repair_v4 import seq
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.ops import OpDeclined
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import loop
 from meshpipeline.cad.repair_v5 import tournament as T
 
@@ -300,6 +301,17 @@ for _kind in ("curved_face", "closed_face", "c1_break", "bad_param", "spline_ana
         "overlapping_facets", "facet_crossing_local", cause={"kind": _kind, "aim": ["F1", "F2"],
                                                             "op_params": _LOCAL_PARAMS, "pair": ["F1", "F2"],
                                                             "turn_faces": ["F1"]})
+
+
+# CLOSE AIR GAPS (owner 2026-11-30): close_faces by the measured cause KIND (`gap_close.ROWS`); a two-body slip kind
+# is 0.02 mm apart on a 100 mm part (the glue's slip size is 0.1 mm), every other kind 2 mm
+for _kind in GC.ROWS:
+    _two = _kind.startswith("gap_two")
+    REPRESENTATIVE[f"close_faces:{_kind}"] = _defect(
+        cause={"kind": _kind, "a": "F1", "b": "F2", "gap_mm": 0.02 if "_slip" in _kind else 2.0,
+               "body_a": "B1", "body_b": "B2" if _two else "B1", "segments_needed": 12, "aim": ["F1", "F2"],
+               "face_pairs": [["F1", "F2"]], "aligned_faces": ["F1", "F2"], "coaxial": "_coaxial" in _kind},
+        measurement={"diagonal_mm": 100.0})
 
 
 def test_every_class_menu_row_has_a_representative_defect() -> None:

@@ -623,6 +623,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "fill_gap": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
     "rescale": (
         "units are report-only (owner decision A, 2026-11-25): a wrong rescale silently corrupts a part's "
         "real size, so rescale is in no menu and no generator proposes it"),
@@ -1507,6 +1511,8 @@ _OP_FAMILY: dict[str, str] = {
     "drop_sheet": "remove",
     # round 2 fix G (v5_class_only, the facet_crossing_local class's)
     "split_turn": "face_split", "cut_knife": "remove",
+    # GAP CLOSING / CLOSE AIR GAPS (v5_class_only, the close_faces class's)
+    "fill_gap": "body",
     # v5 class-menu ops (never swept here) and rescale (in no menu): filed so the family map stays total
     "boolean_by_volume": "body", "fragment_drop_small": "body", "drop_duplicate_body": "remove",
     "resolve_cluster": "body",
