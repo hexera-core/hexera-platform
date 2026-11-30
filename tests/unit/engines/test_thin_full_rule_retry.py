@@ -111,3 +111,36 @@ def test_a_full_rule_over_the_limit_still_gets_the_room_the_limit_leaves(tmp_pat
     # under twice what was given, it is the note only
     ws2, man2 = _attempt(tmp_path / "x", 1, cells=3_000_000, full=5_660_000, base=2_680_000)
     assert TB.retry_caveat(ws2, man2, engine="cfmesh") is None
+
+
+def test_a_refused_but_kept_mesh_whose_thin_parts_were_held_gets_the_retry_on_its_engine(tmp_path, monkeypatch):
+    # 00111789 on the lab: thin plan held (1.70 M of a 3.35 M full rule), layer_stack refused the sound mesh, and the
+    # earlier sound mesh was delivered with no thin retry (LAD-cfd-8: layer_stack has no lever on cfMesh)
+    import meshpipeline.agents.builder.settings as bcfg
+    import meshpipeline.settings.policy as polcfg
+    from meshpipeline.pipeline import engine_fallback as EF
+    from meshpipeline.pipeline.graph import route_after_executor
+    monkeypatch.setattr(bcfg, "MAX_BUILDER_RETRIES", 2)
+    monkeypatch.setattr(polcfg, "ENGINE_FALLBACK_ENABLED", True)
+    ws, man = _attempt(tmp_path, 1, cells=1_697_157, full=3_353_961, base=3_100_000)
+    thin = TB.retry_caveat(ws, None, engine="cfmesh")
+    assert thin is not None
+    base = {"job_id": "j", "engine": "cfmesh", "purpose": "external_cfd", "input_kind": "body-surface",
+            "dimensionality": "3D", "intake_patches": [{"name": "body", "type": "wall"},
+                                                         {"name": "farfield", "type": "farfield"}],
+            "engine_params": {}, "request_txt": "External flow.", "review_brief_txt": "", "retry_count": 1,
+            "executor_success": False, "executor_failed_gate": "layer_stack",
+            "executor_failure_cause": "mesh_quality", "builder_deadline_epoch": 0.0,
+            "pipeline_deadline_epoch": 0.0, "engine_ladder": {}}
+    without = {**base, "executor_failure_facts": {}}
+    with_thin = {**base, "executor_failure_facts": {EF.THIN_RETRY_FACT: thin}}
+    assert EF.refusal_without_lever(without) is True, "layer_stack has no lever on cfMesh"
+    assert EF.refusal_without_lever(with_thin) is False, "the thin parts' full rule is the lever"
+    assert route_after_executor(with_thin) == "node_classifier"
+    # no attempt left: the run's best sound mesh, as before
+    spent = {**with_thin, "retry_count": bcfg.MAX_BUILDER_RETRIES + 1}
+    assert route_after_executor(spent) != "node_classifier"
+    # and the next attempt on the same engine plans the full rule from this attempt's records
+    nxt = tmp_path / "attempt_2"
+    nxt.mkdir()
+    assert TB.full_rule_asked(nxt, "cfmesh") is True

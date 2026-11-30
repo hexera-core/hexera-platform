@@ -267,6 +267,8 @@ _REASON_GENERIC = "it did not produce a mesh that passed its checks"
 
 #: The rule (docs/RULES.md, rulebook 75).
 LAD_RETRY_BEARS = "LAD-cfd-8"
+#: the failure fact the executor writes when a refused-but-kept mesh's thin parts can be given more (CFDREQ-46)
+THIN_RETRY_FACT = "thin_retry"
 
 #: WHAT THE NEXT ATTEMPT ON THE SAME ENGINE CHANGES, per blocking gate, for the engines whose plan is
 #: rules-made (the snappy driver, the cfMesh writer): {gate: {engine: the lever, in words}}. An engine
@@ -403,6 +405,10 @@ def refusal_without_lever(state: Mapping) -> bool:
         return False
     gate = str(state.get("executor_failed_gate") or "")
     facts = state.get("executor_failure_facts")
+    if isinstance(facts, Mapping) and facts.get(THIN_RETRY_FACT):
+        # CFDREQ-46 on a refused-but-kept mesh (LAD-cfd-8 amended): its wall missed the thin parts while their plan
+        # was held back, and the full rule (or the room the limit leaves) is the next attempt's lever
+        return False
     return bool(gate) and not lever_bears(gate, str(state.get("engine") or ""),
                                           facts if isinstance(facts, Mapping) else None)
 
