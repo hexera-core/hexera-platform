@@ -729,3 +729,42 @@ refinement); no trimmed end faces to load 1 (DN15).
 nist_ctc_05 and Schenkel are the ones near the 600 s line. (2) Skip the check where the plan says it cannot pay:
 planning the all-candidates part costs 1-13 s, and Nema-17 / PVC elbow spent 76-112 s for under 2%. (3) A tet
 estimate that sees curvature refinement (a 2D mesh first), so a part like ftc_07 is refused in seconds, not minutes.
+
+## 2026-11-30 (evening) - live: a squared inside fillet doubled the mesh; no removal may leave a sharp inside corner
+
+**Live on dev-raymond** (deploy run 46513486202, commit 05384759), tee_dn50_8b, standard load, test account:
+
+| run | simplify | removed | planned | built | time |
+|---|---|---|---|---|---|
+| `3351d6e5` | ticked | 8 holes + 1 inside fillet (r 4), est. 0.000% | 709k | 620k cells | 8 min 19 s (check ~3.5 min) |
+| `3fc96463` | unticked | - | 371k | 323k cells | 3 min 41 s |
+
+The simplified run was WORSE. Its `fea_plan.json` says why: squaring the fillet left a 90-degree inside corner,
+188 mm long. The plan's rules cap it (PLAN-fea-5, 1.5 mm) - planned without the AI step that file reads 294k, so the
+corner alone is cheap - but the AI step (AI-fea-1) then saw a "static stress raiser" and refined every remaining
+fillet to 10 elements per quarter-turn (0.63 mm against 1.05) and the holes to 0.94 mm against 1.57; on the
+unsimplified part it refined nothing. The stiffness check cannot see any of this: a sharp inside corner barely
+moves stiffness, and it is a stress singularity in the customer's stress analysis.
+
+**So the payoff column of the entry above was measured without the AI step and credits removals that make
+corners.** BRepOffset_Analyse counts the inside corners exactly as the plan does (Nema-17 6 -> 8, live tee 0 -> 1).
+Seven of the sixteen kept sets added inside corners: Ahmed x3 (+4 each - every Ahmed blend is an inside fillet, so
+their -85% was all corners), nist_ctc_01 (+6), both tees (+1), and Nema-17 (+2, from two CONVEX rounds: the faces
+beside a removed round were extended until they met at 127 degrees).
+
+**The rule now** (`simplify.eligible`, `simplify.corner_making`): an inside fillet is never a candidate, and a
+removal that leaves more inside corners within two radii of it than were there before is put back, the rest removed
+again from the original. The one-signed bound now checks containment by Boolean too, as the mixed one did.
+
+Rerun (worker image, 4 CPUs): tee_dn50_8b 8 holes in 95 s, planned 370,613 -> 324,329 (-12%), no corner;
+tee_reducing 4 holes in 92 s, 313,945 -> 292,375 (-7%); Nema-17 refused in 0.6 s ("every removal would leave a sharp
+inside corner"); nist_ctc_01 and Ahmed x3 refused (nothing else to remove); the heat sink unchanged (24 rounds, no
+new corner). **The corpus stands at 11 of 47**: heat sink, KFL08, PVC elbow, SK08, Schenkel, nist_ctc_05,
+holeplate_r2, impeller_6radial, impeller_8swept, tee_dn50_8b, tee_reducing - none adding an inside corner.
+
+**What this does not settle.** The AI step is a model's decision; it may refine an unsimplified part one day and
+a simplified one the next. The honest measure of payoff is the built mesh of the run with and without, on the
+deployed product, which is what the next live pair must read.
+
+**Next, in order.** (1) Push, deploy, and rerun the live pair on tee_dn50_8b (holes only now). (2) The same pair on
+impeller_6radial (-41% planned, the largest remaining). (3) Skip the check where the plan says it cannot pay.
