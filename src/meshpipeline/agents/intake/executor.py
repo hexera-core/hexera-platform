@@ -173,7 +173,7 @@ def case_now(st) -> tuple[str, str] | None:
     if _flow.repair_only(getattr(st, "conversation", None) or ()):
         # "REPAIR CAD ONLY": the case planned is the repair's own (flow.REPAIR_CASE), whatever the stage
         # declared for a mesh - so no engine is judged, or swapped in, for a flow nobody will mesh
-        return _flow.REPAIR_CASE["purpose"], _flow.REPAIR_CASE["input_kind"]
+        return str(_flow.REPAIR_CASE["purpose"]), str(_flow.REPAIR_CASE["input_kind"])
     case = tuple(getattr(st, "declared_case", None) or ())
     now = current_purpose(st)
     if case and now == case[0]:
