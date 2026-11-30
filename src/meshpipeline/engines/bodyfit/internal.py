@@ -51,21 +51,20 @@ def _prepared(state, ws: Path):
 
 
 def stage(ws: Path, state, geometry_path: str) -> dict:
-    """The shared internal staging, as every internal engine reads it (engine-local copy of Netgen's): the closed
-    fluid boundary, every patch under its declared name, the openings for the port gate. Raises what the staging
-    raises (a BindError or InternalSurfaceError is the user's to settle)."""
-    from meshpipeline.cad.internal_surface import is_cad, stage_internal, stage_internal_surface
+    """The shared internal staging, as snappyHexMesh and cfMesh read a CAD part (cad/internal_surface.stage_internal:
+    the B-rep path - its declared ports' mouth caps, every other opening sealed - and, where the B-rep cannot separate
+    the fluid, the solid's own surface with the confirmed openings): every patch under its declared name, the openings
+    for the port gate, a point inside the fluid. Raises what the staging raises (a BindError or InternalSurfaceError is
+    the user's to settle). (Netgen's copy goes straight to the surface way for a part; on the lab's parts that refused
+    openings the B-rep path closes - 140625.)"""
+    from meshpipeline.cad.internal_surface import stage_internal
     from meshpipeline.engines.port_binding import bind_intake, declaration_targets
     from meshpipeline.engines.region_check import record_port_openings
     patches = [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)]
     input_kind = str(state.get("input_kind") or "").strip()
     fluid_domain = input_kind == "fluid-domain"
-    t = None
-    if fluid_domain or not is_cad(geometry_path):
-        t = stage_internal(geometry_path, ws, prepared=_prepared(state, ws), intake_patches=patches,
-                           input_kind=input_kind, out_name=STAGED_DIR, declared_ports=declaration_targets(patches))
-    if t is None or not t.get("wall_bounds_fluid", True):
-        t = stage_internal_surface(ws / "input.stl", ws / STAGED_DIR, intake_patches=patches, input_kind=input_kind)
+    t = stage_internal(geometry_path, ws, prepared=_prepared(state, ws), intake_patches=patches,
+                       input_kind=input_kind, out_name=STAGED_DIR, declared_ports=declaration_targets(patches))
     bore = not fluid_domain
     t, wall_name, note = bind_intake(t, patches, bore=bore)
     _write_boundary(ws / FLUID_BOUNDARY, t, wall_name)
@@ -118,14 +117,40 @@ def fluid_job(ws: Path, rec: dict) -> dict:
     for name, o in (rec.get("openings") or {}).items():
         lid = np.asarray(read_stl_triangles(_abs(ws, rec["stls"][name])), float).reshape(-1, 3, 3) \
             if name in (rec.get("stls") or {}) else np.zeros((0, 3, 3))
+        c, n, a = lid_frame(lid, rec.get("interior_point"))
+        if o.get("normal"):
+            n = [float(v) for v in o["normal"]]           # the surface staging's own: out of the fluid
         ports.append({"name": name, "role": (rec.get("roles") or {}).get(name, "outlet"),
-                      "centroid": [float(v) for v in o["centroid"]], "normal": [float(v) for v in o["normal"]],
-                      "area": float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist()})
+                      "centroid": c if c is not None else [float(v) for v in o["centroid"]], "normal": n,
+                      "area": a or float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist()})
     tris = _boundary_triangles(ws)
+    # the staged boundary bounds the fluid only when it was staged from the fluid's side (the B-rep path stages a hollow
+    # part's metal skin, whose volume is the metal's)
+    vol = closed_volume(tris) if len(tris) and rec.get("wall_bounds_fluid") else None
     return {"cad": str(ws / cad["file"]), "scale": float(cad.get("to_metres") or 1.0), "ports": ports,
             "fluid_domain": bool(rec.get("fluid_domain")), "interior_point": rec.get("interior_point"),
-            "staged_volume_m3": closed_volume(tris) if len(tris) else None, "max_faces": MAX_FACES,
-            "parallel": True}
+            "staged_volume_m3": vol, "max_faces": MAX_FACES, "parallel": True}
+
+
+def lid_frame(lid: np.ndarray, interior) -> tuple[list | None, list, float]:
+    """A staged lid's (centroid, unit normal out of the fluid, area): area-weighted over its triangles, the normal
+    turned away from the staging's interior point (the B-rep staging records no normal)."""
+    t = np.asarray(lid, float).reshape(-1, 3, 3)
+    if not len(t):
+        return None, [0.0, 0.0, 1.0], 0.0
+    cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    area = 0.5 * np.linalg.norm(cr, axis=1)
+    A = float(area.sum()) or 1.0
+    c = (t.mean(axis=1) * area[:, None]).sum(axis=0) / A
+    # the lid's normal by its triangles' own windings may be mixed: the plane's normal from the rim points instead
+    P = t.reshape(-1, 3)
+    _u, _s, vt = np.linalg.svd(P - P.mean(axis=0), full_matrices=False)
+    n = vt[2] / (np.linalg.norm(vt[2]) or 1.0)
+    if float(np.dot(cr.sum(axis=0), n)) < 0 and interior is None:
+        n = -n
+    if interior is not None and float(np.dot(c - np.asarray(interior, float), n)) < 0:
+        n = -n
+    return c.tolist(), n.tolist(), float(area.sum())
 
 
 def _boundary_triangles(ws: Path) -> np.ndarray:

@@ -509,7 +509,10 @@ def _seed_points(ports, caps, images, seeds):
         k = next((k for k, c in enumerate(caps) if c.get("declared") and c["name"] == p["name"]), None)
         if k is not None:
             bases += _cap_points(images[k])
-        pts = [b - fr * T * n for b in bases for fr in SEED_DEPTHS]
+        # inside the cap first (the staged normal points out of the fluid); the other side second, as the lab did (a
+        # lid whose normal was read from its plane alone may point either way)
+        pts = [b - fr * T * n for b in bases for fr in SEED_DEPTHS] + [b + fr * T * n for b in bases
+                                                                       for fr in SEED_DEPTHS]
         out.append((p["name"], pts))
     if seeds:
         out.append(("__interior__", list(seeds)))

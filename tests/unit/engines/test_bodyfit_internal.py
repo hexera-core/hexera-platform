@@ -130,3 +130,12 @@ def test_gmsh_stages_mesh_a_straight_pipe(tmp_path):
     assert a["elements3d"].get("Prism 6", 0) > 0
     text = (tmp_path / "bodyfit_iA.msh").read_text()
     assert '"in"' in text and '"out"' in text and '"wall"' in text
+
+
+def test_a_lid_frame_points_out_of_the_fluid():
+    from meshpipeline.engines.bodyfit.internal import lid_frame
+    lid = np.array([[[0, 0, 1], [1, 0, 1], [0, 1, 1]], [[1, 0, 1], [1, 1, 1], [0, 1, 1]]], float)
+    c, n, a = lid_frame(lid, [0.5, 0.5, 0.0])
+    assert np.allclose(c, [0.5, 0.5, 1.0]) and np.allclose(n, [0, 0, 1]) and a == pytest.approx(1.0)
+    _c, n2, _a = lid_frame(lid, [0.5, 0.5, 2.0])
+    assert np.allclose(n2, [0, 0, -1])
