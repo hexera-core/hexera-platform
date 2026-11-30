@@ -148,10 +148,20 @@ PROTECTIVE_LAYER_OPTIMISATION = {"nSmoothNormals": 10, "maxNumIterations": 10,
 #: 00050433 77.2 -> 64.3 degrees, none over 65, the layers kept (64.2 again on a repeat); a target of 60 folded two
 #: faces. At a thin outside edge it tangles (00085486: 87.6 -> 146.5, negative volumes) - so it is a candidate, never the
 #: first mesh: kept only valid, at least MIN_GAIN_DEG better, and with the planned first layer on no less than
-#: QUALITY_COVER_PTS points less of the wall.
+#: QUALITY_COVER_PTS points less of the wall, and with no more of its wall moved off the CAD (QUALITY_DRIFT_*).
 QUALITY_TARGET_MARGIN = 5.0
 QUALITY_TARGET = NEAR_EDGE_NON_ORTHO - QUALITY_TARGET_MARGIN
 QUALITY_COVER_PTS = 1.0
+#: CFDREQ-42: THE WALL STAYS ON THE CAD. The optimiser that squares the cells may also move wall points: a wall face
+#: farther from the CAD than QUALITY_DRIFT_CELLS of its own size is off it, and a re-mesh whose wall has more than
+#: QUALITY_DRIFT_SHARE more of its area off the CAD than the first mesh's is dropped. Measured with the CAD check's own
+#: surfaces and distance (engines/cad_fidelity) against the uploaded geometry (wall_off_cad): abc 00050433's re-mesh
+#: had 0.0759% of its wall more than a quarter face off, against 0.0008% on the first mesh (about 400 faces against 8,
+#: all at the inside corner it squared; the CAD there up to 0.78 mm from the wall at a 1.02 mm wall cell, 0.07 mm on
+#: the first mesh) - the whole-wall figures the CAD check reports were the same (worst 0.468 mm both), so it is dropped;
+#: 00040255's 0.1640% against 0.1624% is kept.
+QUALITY_DRIFT_CELLS = 0.25
+QUALITY_DRIFT_SHARE = 1e-4
 QUALITY_RULE = "CFDREQ-42"
 #: The name the quality re-mesh is recorded and kept under.
 QUALITY_REMESHED = "re-meshed to the mesher's own quality target"
@@ -456,10 +466,47 @@ def quality_case(workspace, q: dict | None, *, step_only: bool = False) -> bool:
             and 0 < cells <= REMESH_MAX_CELLS)
 
 
-def quality_refused(cand: dict | None, first: dict | None, lost: list[str] | None = None) -> str:
+def wall_off_cad(workspace, polymesh: Path | None = None) -> float | None:
+    """CFDREQ-42: the share (0-1) of the wall's area farther from the CAD (the uploaded geometry, in metres) than
+    QUALITY_DRIFT_CELLS of its own face size, on the polyMesh `polymesh` (default the workspace's own) - the CAD
+    check's surfaces and distance (engines/cad_fidelity). None when it cannot be measured."""
+    import numpy as np
+
+    from meshpipeline.engines import cad_fidelity as CF
+    from meshpipeline.engines.cfmesh.polymesh_surface import read_boundary_faces, read_boundary_patches, read_points
+    from meshpipeline.engines.ground_plane import is_ground
+    ws = Path(workspace)
+    pm = Path(polymesh) if polymesh is not None else ws / _POLYMESH
+    try:
+        if not (ws / "input.stl").exists():
+            return None
+        cad = CF.read_stl(ws / "input.stl")
+        walls = [p for p in read_boundary_patches(pm) if p["type"] == "wall" and not is_ground(p["name"], "wall")
+                 and p["n_faces"] > 0]
+        if not walls or not cad.n:
+            return None
+        points = read_points(pm).astype(float)
+        parts = [CF._from_polys(points, [f for f in read_boundary_faces(pm, p["start_face"], p["n_faces"])
+                                         if len(f) >= 3]) for p in walls]
+        wall = CF.join(parts)
+        if not wall.n:
+            return None
+        d = CF._distance(wall.centroids(), cad)
+        a = wall.areas()
+        off = d > QUALITY_DRIFT_CELLS * np.maximum(wall.cell_size, 1e-300)
+        return float(a[off].sum() / max(float(a.sum()), 1e-300))
+    except Exception:  # noqa: BLE001 - evidence, not a verdict: unmeasured is judged as before
+        logger.warning("rescue: the wall's distance to the CAD was not measured", exc_info=True)
+        return None
+
+
+def quality_refused(cand: dict | None, first: dict | None, lost: list[str] | None = None,
+                    off: tuple[float | None, float | None] = (None, None)) -> str:
     """CFDREQ-42: why the quality re-mesh `cand` is not kept over the first mesh `first`, in words ('' when it is
-    kept): it must be measured and valid, keep every opening, be at least MIN_GAIN_DEG better, and keep the planned
-    first layer on no less than QUALITY_COVER_PTS points less of the wall than the first mesh."""
+    kept): it must be measured and valid, keep every opening, be at least MIN_GAIN_DEG better, keep the planned
+    first layer on no less than QUALITY_COVER_PTS points less of the wall than the first mesh, and - `off`, the share
+    of each wall off the CAD (wall_off_cad: first, re-mesh) - have no more than QUALITY_DRIFT_SHARE more of its wall
+    off the CAD. A share not measured is not judged."""
     first = first or {}
     if not measured(cand):
         return "it could not be measured"
@@ -477,6 +524,10 @@ def quality_refused(cand: dict | None, first: dict | None, lost: list[str] | Non
         if now is None or now < base - QUALITY_COVER_PTS:
             return (f"the planned first layer stands on {now if now is not None else 0:.1f}% of the wall, against "
                     f"{base:.1f}% on the first mesh")
+    was, now_off = off
+    if was is not None and now_off is not None and now_off > was + QUALITY_DRIFT_SHARE:
+        return (f"it moves the wall off the CAD: {100 * now_off:.3g}% of the wall lies more than "
+                f"{QUALITY_DRIFT_CELLS:g} of its cell from the CAD, against {100 * was:.3g}% on the first mesh")
     return ""
 
 
@@ -488,7 +539,8 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
            layers: Callable[..., float | None] | None = None,
            passages: Callable[..., tuple[int, bool, str]] | None = None,
            step_only: bool = False,
-           fidelity: Callable[[Path], dict | None] | None = None) -> dict:
+           fidelity: Callable[[Path], dict | None] | None = None,
+           wall_off: Callable[..., float | None] | None = None) -> dict:
     """The quality record of the mesh left in `workspace` after the rescue: `q` itself when the
     mesh is not near its edge (or it is past a rescue's cell limit), else the best measured
     candidate's record, with `rescue` saying what was tried and kept. Each step runs its PLANNED
@@ -758,6 +810,12 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
             cand = _measure(QUALITY_REMESHED)
             lost = _lost() if cand else []
             why_not = quality_refused(cand, best_q, lost)
+            if not why_not:
+                # THE WALL STAYS ON THE CAD: measured only on a re-mesh that passed everything else
+                off_of: Callable[..., float | None] = wall_off if wall_off is not None else wall_off_cad
+                offs = (off_of(ws, scratch / "as_built"), off_of(ws, ws / _POLYMESH))
+                step["wall_off_cad"] = {"first": offs[0], "re-mesh": offs[1]}
+                why_not = quality_refused(cand, best_q, lost, off=offs)
             step.update(_brief(cand) if cand else {"measured": False})
             if why_not:
                 step["dropped"] = why_not

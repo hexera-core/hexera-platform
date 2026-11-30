@@ -161,3 +161,83 @@ def test_internal_cases_are_not_touched(tmp_path):
     assert not RS.quality_case(ws, dict(_FIRST))
     assert not RS.quality_case(_ws(tmp_path / "x", flow=""), dict(_FIRST))
     assert not RS.quality_case(_ws(tmp_path / "y"), dict(_FIRST), step_only=True)
+
+
+def _rescue_off(ws: Path, q: dict, table: dict, layers: dict, offs: dict, calls: list):
+    """_run_rescue with the wall's share off the CAD read from `offs` by mesh marker."""
+    orig = RS.wall_off_cad
+    try:
+        RS.wall_off_cad = lambda w, polymesh=None: offs.get((Path(polymesh) / "owner").read_text())
+        return _run_rescue(ws, q, table, layers, calls)
+    finally:
+        RS.wall_off_cad = orig
+
+
+def test_dropped_when_the_wall_moves_off_the_cad(tmp_path):
+    ws = _ws(tmp_path)
+    calls: list = []
+    out = _rescue_off(ws, dict(_FIRST), {"quality": {"cells": 3_224_557, "max_non_ortho": 64.5, "fatal": []},
+                                         "remeshed": dict(_FIRST, max_non_ortho=77.4),
+                                         "optimised(as built)": dict(_FIRST, max_non_ortho=79.5),
+                                         "optimised(remeshed)": dict(_FIRST, max_non_ortho=79.4)},
+                      {"as built": 99.94, "quality": 99.4},
+                      {"as built": 0.000015, "quality": 0.000761}, calls)
+    assert _kept(ws) == "as built"
+    step = out["rescue"]["tried"][0]
+    assert "off the CAD" in step["dropped"] and step["wall_off_cad"] == {"first": 0.000015, "re-mesh": 0.000761}
+
+
+def test_kept_when_the_wall_stays_on_the_cad(tmp_path):
+    ws = _ws(tmp_path)
+    calls: list = []
+    out = _rescue_off(ws, dict(_FIRST, max_non_ortho=73.3),
+                      {"quality": {"cells": 3_224_557, "max_non_ortho": 65.0, "fatal": []}},
+                      {"as built": 65.0, "quality": 65.1}, {"as built": 0.001561, "quality": 0.001578}, calls)
+    assert _kept(ws) == "quality" and out["rescue"]["kept"] == RS.QUALITY_REMESHED
+
+
+def test_a_wall_share_not_measured_is_not_judged():
+    good = {"cells": 10, "max_non_ortho": 64.0, "fatal": []}
+    first = {"cells": 10, "max_non_ortho": 77.0}
+    assert RS.quality_refused(good, first, off=(None, 0.5)) == ""
+    assert RS.quality_refused(good, first, off=(0.001, None)) == ""
+    assert RS.quality_refused(good, first, off=(0.001, 0.001 + RS.QUALITY_DRIFT_SHARE)) == ""
+    assert "off the CAD" in RS.quality_refused(good, first, off=(0.001, 0.001 + 2 * RS.QUALITY_DRIFT_SHARE))
+
+
+def _cube_polymesh(pm: Path) -> None:
+    pm.mkdir(parents=True)
+    head = "FoamFile\n{{\n    version 2.0;\n    format ascii;\n    class {c};\n    object {o};\n}}\n\n"
+    pts = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (0, 4, 7, 3), (1, 2, 6, 5)]
+    (pm / "points").write_text(head.format(c="vectorField", o="points") + "8\n(\n"
+                               + "".join(f"({x} {y} {z})\n" for x, y, z in pts) + ")\n")
+    (pm / "faces").write_text(head.format(c="faceList", o="faces") + "6\n(\n"
+                              + "".join(f"4({' '.join(map(str, f))})\n" for f in faces) + ")\n")
+    (pm / "owner").write_text(head.format(c="labelList", o="owner") + "6\n(\n" + "0\n" * 6 + ")\n")
+    (pm / "boundary").write_text(head.format(c="polyBoundaryMesh", o="boundary")
+                                 + "1\n(\n    body\n    {\n        type wall;\n        nFaces 6;\n"
+                                   "        startFace 0;\n    }\n)\n")
+
+
+def _cube_stl(path: Path, dx: float) -> None:
+    v = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+    quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (0, 4, 7, 3), (1, 2, 6, 5)]
+    out = ["solid body"]
+    for a, b, c, d in quads:
+        for t in ((a, b, c), (a, c, d)):
+            out.append(" facet normal 0 0 0\n  outer loop")
+            out += [f"   vertex {v[i][0] + dx} {v[i][1]} {v[i][2]}" for i in t]
+            out.append("  endloop\n endfacet")
+    out.append("endsolid body")
+    path.write_text("\n".join(out) + "\n")
+
+
+def test_the_wall_off_the_cad_is_measured_on_the_mesh_itself(tmp_path):
+    _cube_polymesh(tmp_path / "constant" / "polyMesh")
+    assert RS.wall_off_cad(tmp_path) is None, "no CAD on disk: not measured"
+    _cube_stl(tmp_path / "input.stl", 0.0)
+    assert RS.wall_off_cad(tmp_path) == 0.0
+    # the CAD half a face along x: the two faces across x are half a face off it, the other four lie on its faces
+    _cube_stl(tmp_path / "input.stl", 0.5)
+    assert abs(RS.wall_off_cad(tmp_path) - 2.0 / 6.0) < 1e-6
