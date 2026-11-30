@@ -147,3 +147,66 @@ def test_an_edge_hidden_in_a_grown_tolerance_is_refused_and_a_small_growth_passe
     assert Q._hidden_in_tolerance(part, _with_vertex_tolerance(part, 0.001), 120.0) is None
     worn = _with_vertex_tolerance(part, 0.5)                                        # the input already had it
     assert Q._hidden_in_tolerance(worn, worn, 120.0) is None
+
+
+def _rounded_block() -> Any:
+    """A 40 x 30 x 10 block with every edge rounded (r = 1 mm): 12 cylinder rounds and 8 sphere corners, every one
+    meeting its neighbours at 0 deg - one blend. A single round is a sliver at e > 1.6 mm."""
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.TopoDS import TopoDS
+
+    box = BRepPrimAPI_MakeBox(40.0, 30.0, 10.0).Shape()
+    fillet = BRepFilletAPI_MakeFillet(box)
+    for edge in _entities(box, "edge"):
+        fillet.Add(1.0, TopoDS.Edge_s(edge))
+    return fillet.Shape()
+
+
+def _is_round(face: Any) -> bool:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.TopoDS import TopoDS
+
+    return BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() != GeomAbs_Plane
+
+
+@pytest.mark.parametrize("already_broken", [False, True])
+def test_merge_sliver_takes_a_blend_piece_off_with_the_rest_of_its_blend(tmp_path: Path, already_broken: bool) -> None:
+    # the sliver set's probe: 70 of 154 single-face merges were handed back by defeaturing, every one a piece of a
+    # tangent blend; one round cannot come off while its tangent corner pieces stay
+    shape = _with(_rounded_block(), _broken_box()) if already_broken else _rounded_block()
+    assert sum(1 for f in _entities(shape, "face") if _is_round(f)) == 20
+    one = _index(shape, "face", _is_round)
+    answer, out = _call(Q._merge_sliver, shape, tmp_path, "face", one, {"max_dev_mm": 2.0, "feature_deg": 30.0})
+    assert out is not None, answer
+    assert sum(1 for f in _entities(out, "face") if _is_round(f)) == 0      # the whole blend came off
+    assert answer["params"]["measured"]["old_to_new"] <= 2.0
+    assert len(Q._faults(out)) <= len(Q._faults(shape))
+
+
+def test_a_blend_wider_than_the_bound_is_not_taken() -> None:
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad.repair_v5.quality_kernel import _ancestors
+
+    shape = _rounded_block()
+    fmap, emap = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
+    efmap = _ancestors(shape, TopAbs_EDGE, TopAbs_FACE)
+    face = TopoDS.Face_s(fmap.FindKey(_index(shape, "face", _is_round)))
+    assert len(Q._tangent_chain(face, fmap, emap, efmap, 2.0)) == 19       # the rest of the blend
+    assert Q._tangent_chain(face, fmap, emap, efmap, 1e-3) == []
+
+
+def test_a_shell_or_solid_round_a_bad_face_is_not_a_fault_of_its_own() -> None:
+    # a rebuilt solid is a new TShape: counted as a fault, it made every merge on an already-invalid part "add" one
+    # (dev 78cbab541afb F248/F251: no BRepCheck status added, refused invalid_result)
+    from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
+
+    kinds = {f.ShapeType() for f in Q._faults(_broken_box())}
+    assert kinds and not kinds & {TopAbs_SHELL, TopAbs_SOLID}, kinds
