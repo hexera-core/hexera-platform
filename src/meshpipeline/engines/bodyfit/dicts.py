@@ -82,27 +82,89 @@ def case_skeleton() -> dict[str, str]:
     }
 
 
-def block_mesh(plan: Plan, *, patch: str = "domain_box") -> str:
-    """One hex block over the plan's domain, at the plan's background divisions.
+def block_mesh(plan: Plan, *, patch: str = "domain_box",
+               depth_planes: tuple[float, ...] = (), depth_axis: int = 1) -> str:
+    """The background block, or a STACK of them so every named plane lands on a cell face.
 
-    THE VERTEX ORDER IS LOAD-BearING. See trap 3. The first four vertices walk the low face of the
-    THIRD axis in x then y, so the right-hand normal points along +z and the block extrudes toward
-    4567. Get it backwards and blockMesh calls the block "inside-out".
+    WHY A STACK. A coarse direction has to land on a real geometric plane, and a multi-region
+    deliverable has several: the chip interface, the coolant floor, the coolant ceiling. One uniform
+    block can land one of them exactly and leaves the rest wherever the division falls. `depth_planes`
+    names the planes and this writes one block per band between them, each with its own uniform
+    division, so every one is a block boundary.
+
+    HOW MUCH THAT MATTERS. Measured: a single block that left the coolant floor 88.5 nanometres off -
+    0.08% of a cell - still produced 3.1 um of wall error, because the snap does not keep the
+    misalignment on the misaligned axis. It drags the bottom edge of every adjacent sidewall face
+    sideways, tilting them about 12.5 degrees. The floor faces themselves were only 0.55 um out.
+
+    THE VERTEX ORDER IS LOAD-BEARING, TWICE OVER.
+
+      A block's division triple follows its OWN local axes: i is vertex 0->1, j is 0->3 and k is
+      0->4. Order the vertices any other way and (nx ny nz) is applied to scrambled axes, which
+      blockMesh reports as a "Sub-division mismatch" between the shared faces of two stacked
+      blocks. So the vertices are laid out by the LAST axis with the first innermost, which is the
+      canonical OpenFOAM ordering.
+
+      And going 0 -> 1 -> 2 -> 3 the right-hand normal must point toward 4567, or blockMesh calls
+      the block "inside-out" after six negative-pyramid-volume warnings that read like a geometry
+      problem and are not.
+
+    `defaultPatch` takes every face not shared between two blocks, so the outer boundary of a stack
+    needs no hand-written face lists - which for three blocks would be twenty-two of them, each of
+    them wrong-able.
     """
     d = plan.domain
     x0, y0, z0 = d.lo
     x1, y1, z1 = d.hi
-    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
-         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
-    verts = "\n".join("    ({:.12g} {:.12g} {:.12g})".format(*p) for p in v)
-    faces = ("(0 3 2 1)", "(4 5 6 7)", "(0 4 7 3)", "(1 2 6 5)", "(0 1 5 4)", "(3 7 6 2)")
     nx, ny, nz = plan.divisions()
+
+    if not depth_planes:
+        v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+             (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+        verts = "\n".join("    ({:.12g} {:.12g} {:.12g})".format(*p) for p in v)
+        faces = ("(0 3 2 1)", "(4 5 6 7)", "(0 4 7 3)", "(1 2 6 5)", "(0 1 5 4)", "(3 7 6 2)")
+        return (HEAD.format(cls="dictionary", loc="system", obj="blockMeshDict") +
+                "scale 1;\n"
+                "vertices\n(\n" + verts + "\n);\n"
+                f"blocks\n(\n    hex (0 1 2 3 4 5 6 7) ({nx} {ny} {nz}) simpleGrading (1 1 1)\n);\n"
+                "edges ();\n"
+                f"boundary\n(\n    {patch} {{ type patch; faces ( " + " ".join(faces) + " ); }\n);\n"
+                "mergePatchPairs ();\n")
+
+    if depth_axis != 1:
+        raise ValueError(f"a stack is only implemented along y, not {'xyz'[depth_axis]}")
+    levels = sorted({float(d.lo[1]), float(d.hi[1]), *(float(p) for p in depth_planes)})
+    if levels[0] < d.lo[1] - 1e-12 or levels[-1] > d.hi[1] + 1e-12:
+        raise ValueError(f"a depth plane lies outside the domain {d.lo[1]}..{d.hi[1]}")
+    cell = (d.hi[1] - d.lo[1]) / ny
+    counts = [max(1, round((levels[i + 1] - levels[i]) / cell)) for i in range(len(levels) - 1)]
+
+    # Vertices by the LAST axis, with the FIRST innermost: the canonical ordering, so each block's
+    # i is +x, j is +y and k is +z and the division triple means what it says.
+    rows = []
+    for z in (z0, z1):
+        for y in levels:
+            for x in (x0, x1):
+                rows.append((x, y, z))
+    verts = "\n".join("    ({:.12g} {:.12g} {:.12g})".format(*p) for p in rows)
+    span = len(levels) * 2
+
+    def ix(zi, yi, xi):
+        return zi * span + yi * 2 + xi
+
+    blocks = []
+    for i, k in enumerate(counts):
+        b = [ix(0, i, 0), ix(0, i, 1), ix(0, i + 1, 1), ix(0, i + 1, 0),
+             ix(1, i, 0), ix(1, i, 1), ix(1, i + 1, 1), ix(1, i + 1, 0)]
+        blocks.append(f"    hex ({' '.join(str(q) for q in b)}) ({nx} {k} {nz}) "
+                      "simpleGrading (1 1 1)")
     return (HEAD.format(cls="dictionary", loc="system", obj="blockMeshDict") +
             "scale 1;\n"
             "vertices\n(\n" + verts + "\n);\n"
-            f"blocks\n(\n    hex (0 1 2 3 4 5 6 7) ({nx} {ny} {nz}) simpleGrading (1 1 1)\n);\n"
+            "blocks\n(\n" + "\n".join(blocks) + "\n);\n"
             "edges ();\n"
-            f"boundary\n(\n    {patch} {{ type patch; faces ( " + " ".join(faces) + " ); }\n);\n"
+            f"defaultPatch {{ name {patch}; type patch; }}\n"
+            "boundary ();\n"
             "mergePatchPairs ();\n")
 
 
@@ -146,16 +208,20 @@ def refine_one_axis(axis: int, *, cell_set: str) -> str:
             "writeMesh       false;\n")
 
 
-def complement_zone(have: str, want: str) -> str:
-    """Make the second material's cellZone as the complement of the first.
+def complement_zone(have, want: str) -> str:
+    """Make the containing material's cellZone as the complement of every zone that was named.
+
+    `have` is one zone name or several. On the three-region deliverable it is both the coolant and
+    the chip, and the plate metal is what is left: `zones (fluid chip)` then `invert`.
 
     `zoneToCell`, not `cellToCell`: see trap 4. And this is not optional - `splitMeshRegions
     -cellZonesOnly` refuses a mesh with any unzoned cell and names the first one it finds.
     """
+    zones = " ".join([have] if isinstance(have, str) else list(have))
     return (HEAD.format(cls="dictionary", loc="system", obj="topoSetDict") +
             "actions\n(\n"
             f"    {{ name {want}Cells; type cellSet; action new; source zoneToCell;"
-            f" zones ({have}); }}\n"
+            f" zones ({zones}); }}\n"
             f"    {{ name {want}Cells; type cellSet; action invert; }}\n"
             f"    {{ name {want}; type cellZoneSet; action new; source setToCellZone;"
             f" set {want}Cells; }}\n"
@@ -172,54 +238,136 @@ def feature_extract(surface: str) -> str:
             "}\n")
 
 
+def surface_to_cell_zones(zoned, outside_point, *, want: str,
+                          surface_dir: str = "constant/triSurface") -> str:
+    """Make a cellZone per surface from the surface itself, plus the containing material by
+    complement. Needed when `castellatedMesh false` means no castellation made them.
+
+    `useSurfaceOrientation true` is what lets a closed surface say which side is inside, and
+    `outside_point` disambiguates it. `includeCut false` keeps a cell out of the zone unless its
+    centre is genuinely inside, which is what makes each channel a whole number of cells.
+
+    The containing material is still the COMPLEMENT and never a zoned surface, for the same reason
+    as in `snappy`: a surface that contains another cannot carry its own zone.
+    """
+    pairs = tuple(zoned)
+    acts = []
+    for surf, zone in pairs:
+        acts.append(
+            f"    {{ name {zone}Cells; type cellSet; action new; source surfaceToCell;\n"
+            f"      file \"{surface_dir}/{surf}\"; useSurfaceOrientation true;\n"
+            f"      outsidePoints (({outside_point[0]:.12g} {outside_point[1]:.12g} "
+            f"{outside_point[2]:.12g})); includeCut false;\n"
+            "      includeInside true; includeOutside false; nearDistance -1;\n"
+            "      curvature -100; }\n"
+            f"    {{ name {zone}; type cellZoneSet; action new; source setToCellZone;"
+            f" set {zone}Cells; }}\n")
+    names = " ".join(z for _, z in pairs)
+    acts.append(
+        f"    {{ name {want}Cells; type cellSet; action new; source zoneToCell;"
+        f" zones ({names}); }}\n"
+        f"    {{ name {want}Cells; type cellSet; action invert; }}\n"
+        f"    {{ name {want}; type cellZoneSet; action new; source setToCellZone;"
+        f" set {want}Cells; }}\n")
+    return (HEAD.format(cls="dictionary", loc="system", obj="topoSetDict")
+            + "actions\n(\n" + "".join(acts) + ");\n")
+
+
 def min_vol_for(plan: Plan) -> float:
     """The absolute face-pyramid floor, from the plan's own smallest cell edge. See trap 2."""
     return max(1e-30, min(plan.target_m) ** 3 * MIN_VOL_SAFETY)
 
 
-def snappy(plan: Plan, *, surface: str, zone: str, inside_solid: tuple[float, float, float],
+def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
+           surface: str = "", zone: str = "",
+           zoned: tuple[tuple[str, str], ...] = (),
+           castellate: bool = True,
            layers: int = 0, layer_patch: str = "") -> str:
-    """The snap, with one surface carrying one cellZone, and the solid as the complement.
+    """The snap. One entry per ZONED SURFACE, and the material that contains them is the complement.
 
-    `inside_solid` is a point in the material that is NOT the named zone, so the castellation keeps
-    the whole background and simply marks the inside of the closed surface. Put it in the fluid and
-    the solid is deleted, leaving nothing for `complement_zone` to work with.
+    `zoned` is a sequence of (surface file, zone name) pairs; `surface` and `zone` are the
+    one-surface shorthand. The three-region deliverable - plate, coolant, chip - needs two.
 
-    `surface_levels` from the plan go on the surface isotropically, which is right for a passage
+    THE RULE IS: NO ZONED SURFACE MAY CONTAIN ANOTHER. Two nested closed surfaces each carrying
+    `cellZoneInside inside` make every cell of the inner one a member of both zones, the later
+    entry wins, and OpenFOAM floods `already marked as being in zone ...` once per cell. The plate
+    envelope CONTAINS the coolant, which is why the plate is never a zoned surface.
+
+    It is NOT "only one surface", and that is measured: coolant and chip are disjoint - coolant
+    from y 21.610 up, chip from 20.130 down - and a two-zone run produced three regions with the
+    flood line appearing **zero** times (fluid 5,824 / chip 3,328 / solid 17,472, two conformal
+    interfaces, 100% hexahedra, Mesh OK). `plan.zones_are_separable` checks the rule from bounding
+    boxes, before a run rather than after.
+
+    `inside_solid` is a point in the material that is NOT any named zone, so the castellation keeps
+    the whole background and simply marks the inside of each closed surface. Put it in the fluid
+    and the solid is deleted, leaving nothing for `complement_zone` to work with: measured 11,648
+    cells kept against 1,352.
+
+    `surface_levels` from the plan go on every surface isotropically, which is right for a passage
     wide enough not to need anisotropy: the broad serpentine measures 2.112 mm and two levels
     carry it from 4.26 to 17.1 cells across, paid for only near the surface.
+
+    `castellate=False` IS NOT AN OPTIMISATION, IT IS A WAY PAST A HARD BLOCK. snappy aborts in
+    hexRef8 on a mesh `refineMesh` has left transition cells in - `cell 355 of level 0 uses more
+    than 8 points of equal or lower level` - and the trigger, `danglingCellRefine`, has no dict
+    control anywhere in the shipped dicts or in libsnappyHexMesh.so. Since `refineMesh` is the only
+    source of LOCAL refinement on this route, and every structured alternative costs the tensor
+    product (about 557M cells on this plate against 67.7M), turning castellation off is what makes
+    the cell count reachable.
+
+    With it off, the cellZones cannot come from castellation: `surface_to_cell_zones` makes them.
+    Measured on a window with 48 transition cells present - castellate True ABORTS; castellate
+    False finishes with 0 illegal faces, 10,944 cells, max non-orthogonality 30.42 against 74.99,
+    and a wall at 0.427 um area-weighted with a p99 of 0.958 that PASSES where the castellated
+    mesh's 3.109 fails.
+
+    It is a trade and not a free win. castellate False is grid-quantised - every channel is a whole
+    number of cells, which is why its width CV is exactly zero - and its 0.427 um wall is no better
+    than the 0.323 um the delivered cfMesh mesh already achieves. castellate True puts the wall at
+    0.119 um and follows the CAD's own 0.89% width variation, and cannot be used with a localised
+    fine box at all.
     """
+    pairs = tuple(zoned) if zoned else ((surface, zone),)
+    if not all(s and z for s, z in pairs):
+        raise ValueError("snappy needs at least one (surface, zone) pair")
+    if len({z for _, z in pairs}) != len(pairs):
+        raise ValueError(f"two surfaces claim the same zone: {pairs}")
     lv = int(plan.surface_levels)
     mv = min_vol_for(plan)
-    name = surface.rsplit(".", 1)[0]
+    names = [s.rsplit(".", 1)[0] for s, _ in pairs]
     layer_block = "    layers {}\n"
     if layers and layer_patch:
         layer_block = ("    layers\n    {\n"
                        f"        {layer_patch} {{ nSurfaceLayers {layers}; }}\n"
                        "    }\n")
+    geometry = "".join(f"    {s} {{ type triSurfaceMesh; name {n}; }}\n"
+                       for (s, _), n in zip(pairs, names))
+    features = "".join(f'{{ file "{n}.eMesh"; level {lv}; }} ' for n in names)
+    surfaces = "".join(
+        f"        {n}\n        {{\n"
+        f"            level ({lv} {lv});\n"
+        f"            cellZone {z};\n"
+        f"            faceZone {z};\n"
+        "            cellZoneInside inside;\n"
+        "        }\n"
+        for n, (_, z) in zip(names, pairs))
     return (HEAD.format(cls="dictionary", loc="system", obj="snappyHexMeshDict") +
-            "castellatedMesh true;\n"
+            f"castellatedMesh {'true' if castellate else 'false'};\n"
             "snap            true;\n"
             f"addLayers       {'true' if layers else 'false'};\n"
-            f"geometry {{ {surface} {{ type triSurfaceMesh; name {name}; }} }}\n"
+            "geometry\n{\n" + geometry + "}\n"
             "castellatedMeshControls\n{\n"
             "    maxLocalCells 100000000;\n"
             "    maxGlobalCells 2000000000;\n"
             "    minRefinementCells 0;\n"
             "    maxLoadUnbalance 0.10;\n"
             "    nCellsBetweenLevels 3;\n"
-            f'    features ( {{ file "{name}.eMesh"; level {lv}; }} );\n'
-            # ONE surface, carrying ONE cellZone. See trap 5.
-            "    refinementSurfaces\n    {\n"
-            f"        {name}\n        {{\n"
-            f"            level ({lv} {lv});\n"
-            f"            cellZone {zone};\n"
-            f"            faceZone {zone};\n"
-            "            cellZoneInside inside;\n"
-            "        }\n    }\n"
+            f"    features ( {features});\n"
+            "    refinementSurfaces\n    {\n" + surfaces + "    }}\n"
             "    resolveFeatureAngle 30;\n"
-            "    refinementRegions {}\n"
-            "    locationInMesh (%.12g %.12g %.12g);\n" % inside_solid +
+            "    refinementRegions {{}}\n"
+            "    locationInMesh ({:.12g} {:.12g} {:.12g});\n".format(*inside_solid) +
             "    allowFreeStandingZoneFaces true;\n"
             "}\n"
             "snapControls\n{\n"

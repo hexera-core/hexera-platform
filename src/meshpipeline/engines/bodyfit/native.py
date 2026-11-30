@@ -53,9 +53,37 @@ class Stage:
         return self.log or f"log.{self.name}"
 
 
-def stages(plan: Plan, *, surface: str, fluid_zone: str, solid_zone: str,
-           inside_solid: tuple[float, float, float], layers: int = 0) -> list[Stage]:
+def stages(plan: Plan, *, solid_zone: str,
+           inside_solid: tuple[float, float, float],
+           surface: str = "", fluid_zone: str = "",
+           zoned: tuple[tuple[str, str], ...] = (),
+           depth_planes: tuple[float, ...] = (),
+           castellate: bool = False,
+           layers: int = 0) -> list[Stage]:
     """The whole chain for one plan, in order, with every dictionary already rendered.
+
+    `zoned` is a sequence of (surface file, zone name) pairs, one per material that is NOT the
+    containing one; `surface` and `fluid_zone` are the one-surface shorthand. `solid_zone` names the
+    material that CONTAINS the others and is therefore made by complement, never zoned directly -
+    see `dicts.snappy` for why, and `plan.zones_are_separable` for the check.
+
+    The three-region deliverable passes two pairs, which emits one `surfaceFeatureExtract` per
+    surface and one `complement` over both zones.
+
+    `depth_planes` names the measured planes the background must land on - the chip interface, the
+    coolant floor, its ceiling - and `dicts.block_mesh` then writes one block per band. A single
+    block that left the coolant floor 88.5 NANOMETRES off still produced 3.1 um of wall error,
+    because the snap drags the misalignment sideways into the adjacent sidewall faces.
+
+    `castellate` DEFAULTS TO FALSE, and that is a measured necessity rather than a preference.
+    snappy aborts in hexRef8 on a mesh `refineMesh` has left transition cells in, and the trigger -
+    `danglingCellRefine` - has no dict control. `refineMesh` is the only source of LOCAL refinement
+    here, and every structured alternative costs the tensor product (about 557M cells on this plate
+    against 67.7M), so castellation has to go. With it off the zones come from
+    `dicts.surface_to_cell_zones` instead of from castellation, and the measured mesh is better in
+    every way except one: max non-orthogonality 30.42 against 74.99, average 3.00 against 10.35, a
+    wall p99 of 0.958 um that PASSES where the castellated 3.109 fails - and a width CV of exactly
+    zero, because it is grid-quantised, where the castellated mesh follows the CAD's own 0.89%.
 
     The refinements are emitted one axis at a time and in DESCENDING halving count, so the axis
     that needs the most work is done first. The cellSet is recreated before every refinement
@@ -64,8 +92,13 @@ def stages(plan: Plan, *, surface: str, fluid_zone: str, solid_zone: str,
     """
     from meshpipeline.engines.bodyfit import dicts
 
+    pairs = tuple(zoned) if zoned else ((surface, fluid_zone),)
+    if not all(s and z for s, z in pairs):
+        raise ValueError("stages needs at least one (surface, zone) pair")
+
     out: list[Stage] = [
-        Stage("blockMesh", ("blockMesh",), "blockMeshDict", dicts.block_mesh(plan)),
+        Stage("blockMesh", ("blockMesh",), "blockMeshDict",
+              dicts.block_mesh(plan, depth_planes=depth_planes)),
     ]
     order = sorted(range(3), key=lambda i: -plan.axes[i].halvings)
     step = 0
@@ -81,16 +114,28 @@ def stages(plan: Plan, *, surface: str, fluid_zone: str, solid_zone: str,
                 f"refineMeshDict.{plan.axes[i].name}",
                 dicts.refine_one_axis(i, cell_set="fine"),
                 log=f"log.refineMesh.{step}.{plan.axes[i].name}"))
+    first_zone = pairs[0][1]
     out += [
+        # ONE featureEdge extraction per surface, in one dict: surfaceFeatureExtract reads every
+        # entry it is given, and a surface whose corners are not extracted loses the features that
+        # decide a channel's width.
         Stage("surfaceFeatureExtract", ("surfaceFeatureExtract",),
-              "surfaceFeatureExtractDict", dicts.feature_extract(surface)),
+              "surfaceFeatureExtractDict",
+              "".join(dicts.feature_extract(s) if i == 0 else
+                      dicts.feature_extract(s).split("}\n", 1)[1]
+                      for i, (s, _) in enumerate(pairs))),
         Stage("snappyHexMesh", ("snappyHexMesh", "-overwrite"), "snappyHexMeshDict",
-              dicts.snappy(plan, surface=surface, zone=fluid_zone, inside_solid=inside_solid,
+              dicts.snappy(plan, zoned=pairs, inside_solid=inside_solid, castellate=castellate,
                            layers=layers,
-                           layer_patch=f"{fluid_zone}_to_{solid_zone}" if layers else "")),
-        Stage("complement", ("topoSet", "-dict", "system/topoSetDict.complement"),
-              "topoSetDict.complement", dicts.complement_zone(fluid_zone, solid_zone),
-              log="log.topoSet.complement"),
+                           layer_patch=f"{first_zone}_to_{solid_zone}" if layers else "")),
+        # WHERE THE ZONES COME FROM depends on whether castellation ran. Castellation marks them
+        # as it cuts; without it the surfaces have to be asked directly. Either way the containing
+        # material is the COMPLEMENT and never a zoned surface.
+        Stage("zones", ("topoSet", "-dict", "system/topoSetDict.zones"),
+              "topoSetDict.zones",
+              dicts.complement_zone([z for _, z in pairs], solid_zone) if castellate
+              else dicts.surface_to_cell_zones(pairs, inside_solid, want=solid_zone),
+              log="log.topoSet.zones"),
         # -cellZonesOnly, NOT -cellZones. Measured: -cellZones also splits on connectivity and
         # then abandons the zone names, giving 11 regions called domain0..domain10 where
         # -cellZonesOnly gives exactly the Physical Volumes, under their own names.

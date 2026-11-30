@@ -286,13 +286,48 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
     notes = (
         "the across axis is %s at %.4f um, %d cells across a %.2f um passage"
         % (names[across_axis], target[across_axis] * 1e6, cells_across, across_passage_m * 1e6),
-        "a COARSE axis must land on a real geometric plane: putting the depth faces on the "
-        "measured band took the channel floor from 50 um off the CAD to 59 nanometres, and turned "
-        "a failing mesh into Mesh OK with 100% hexahedra",
+        "a COARSE axis must land on a real geometric plane. Measured: a single block that left "
+        "the coolant floor 88.5 NANOMETRES off still cost 3.1 um of wall error, because the snap "
+        "drags the misalignment sideways into the adjacent sidewall faces rather than keeping it "
+        "on the misaligned axis. Name the planes and let block_mesh write one block per band",
     )
     return Plan(domain=domain, axes=tuple(axes), fine=fine,          # type: ignore[arg-type]
                 surface_levels=surface_levels, notes=notes)
 
+
+
+def zones_are_separable(boxes: dict[str, Box], *, tol: float = 0.0) -> str:
+    """Why these surfaces cannot each carry a cellZone, or "" when they can.
+
+    THE RULE IS: NO ZONED SURFACE MAY CONTAIN ANOTHER. Two nested closed surfaces each carrying
+    `cellZoneInside inside` make every cell of the inner one a member of both zones, the later dict
+    entry wins, and OpenFOAM floods `findCellZoneInsideWalk ... but already marked as being in zone
+    <name>` once per cell. The last entry silently takes everything.
+
+    Disjoint surfaces are fine, and that is measured rather than assumed: coolant and chip on this
+    part are disjoint - coolant from y 21.610 up, chip from 20.130 down - and a two-zone run
+    produced three regions with the flood line appearing ZERO times.
+
+    So the material that CONTAINS the others is never a zoned surface. It is the complement, which
+    `dicts.complement_zone` makes with `zoneToCell` over every zone that was.
+
+    Checked on bounding boxes, which is conservative in the right direction: two boxes that do not
+    overlap cannot nest, and two that do overlap might not actually nest, so this can refuse a
+    layout that would have worked. It refuses before a six-hour run rather than after.
+    """
+    names = sorted(boxes)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            A, B = boxes[a], boxes[b]
+            a_in_b = all(A.lo[k] >= B.lo[k] - tol and A.hi[k] <= B.hi[k] + tol for k in range(3))
+            b_in_a = all(B.lo[k] >= A.lo[k] - tol and B.hi[k] <= A.hi[k] + tol for k in range(3))
+            if a_in_b or b_in_a:
+                inner, outer = (a, b) if a_in_b else (b, a)
+                return (f"{outer!r} contains {inner!r}, so they cannot each carry a cellZone: "
+                        f"every cell of {inner!r} would be a member of both and the later dict "
+                        f"entry would silently take all of them. Make {outer!r} the COMPLEMENT "
+                        f"instead")
+    return ""
 
 def refuse_for_memory(plan: Plan, available_bytes: float, *, margin: float = 1.25) -> str:
     """Why this plan cannot run on this machine, or "" when it can.
