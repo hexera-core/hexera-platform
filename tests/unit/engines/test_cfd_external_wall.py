@@ -344,12 +344,13 @@ def test_a_first_layer_the_band_cells_cannot_hold_is_written_on_each_face_s_own_
     assert "the solver should use a wall treatment that works at any y+" in row["note"]
 
 
-@pytest.mark.parametrize("bands, area", [([(1.0, 0.04)], 1.0),            # under 5% of the wall in tight bands
-                                         ([(10.0, 0.5)], 1.0)])            # band cells that hold the layer
-def test_bands_that_hold_the_layer_or_are_a_sliver_leave_the_stack_in_metres(bands, area):
+@pytest.mark.parametrize("bands, area, plain", [([(1.0, 0.04)], 1.0, 3.0),   # under 5% of the wall in tight bands
+                                                ([(10.0, 0.5)], 1.0, 3.0),   # band cells that hold the layer
+                                                ([(0.5, 0.5)], 1.0, 0.8)])   # a layer the plain wall cannot hold
+def test_bands_that_hold_the_layer_or_are_a_sliver_leave_the_stack_in_metres(bands, area, plain):
     ask, out, first = _band_case()
     bands = [(c * first, a) for c, a in bands]
-    assert CR.fit_stack_to_bands(ask, out, wall_cell_m=3.0 * first, bands=bands, wall_area_m2=area) == out
+    assert CR.fit_stack_to_bands(ask, out, wall_cell_m=plain * first, bands=bands, wall_area_m2=area) == out
 
 
 def test_the_y_plus_row_is_judged_on_the_plain_wall_and_says_the_bands(tmp_path):

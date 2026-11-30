@@ -2947,6 +2947,8 @@ def _relative_stack(ask: Ask, text: str, first: float, wall_cell_m: float, thinn
 #: times finer gets the same stack 2^k times thinner (the aircraft of 30 Nov: a 2.11 mm y+ 30 first layer over 0.8 mm
 #: band cells - snappyHexMesh kept layers on 10-25% of the wall)
 BAND_FIT_SHARE = 0.05
+#: ...and only while the plain wall cell can hold the first layer (first over plain cell at most this)
+BAND_FIT_PLAIN_MAX = 1.0
 RULE_BAND_FIT = "CFDREQ-48"
 BAND_FIT_KEY = "band_fit"
 
@@ -2962,7 +2964,9 @@ def fit_stack_to_bands(ask: Ask | None, text: str, *, wall_cell_m: float, bands,
     if not m or not re.search(r"\brelativeSizes\s+false\s*;", text[m.end():]):
         return text
     first = _num(text[m.end():], "firstLayerThickness")
-    if not first or first <= 0:
+    if not first or first <= 0 or first > BAND_FIT_PLAIN_MAX * float(wall_cell_m):
+        # a first layer the plain wall's own cells cannot hold either: written relative it is squeezed everywhere
+        # (measured: 1.5 mm typed over 0.9-1.3 mm plain cells - layers stood, but at y+ 2.6-4.8, not about 20)
         return text
     tight = [(float(c), float(a)) for c, a in bands or () if c and a and FIRST_CAP_REL * float(c) < first]
     share = sum(a for _c, a in tight) / float(wall_area_m2)
