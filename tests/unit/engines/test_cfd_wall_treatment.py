@@ -304,3 +304,24 @@ def test_a_first_cell_thinner_than_asked_is_told_with_the_built_number(tmp_path)
     # at 0.9 of the plan it is the height asked
     q2 = dict(q, layer_first_cell_m=0.9 * 2.72113e-05, layer_first_vs_plan=0.9)
     assert "thinner" not in CR._first_layer_row(tmp_path, {"layers": {}}, q2, {"first_m": 2.72113e-05})["delivered"]
+
+
+def test_a_first_cell_far_thinner_than_a_wall_function_ask_is_not_met(tmp_path):
+    # the aircraft of job b9e4082f: y+ about 30 asked, first layer 2.117 mm, built 0.384 mm (0.18 times) on 99.8% of
+    # the wall - it read "met ... thinner than asked"
+    (tmp_path / "system").mkdir()
+    (tmp_path / "system" / "meshDict").write_text(
+        "boundaryLayers { patchBoundaryLayers { wall { nLayers 3; thicknessRatio 1.2; "
+        "maxFirstLayerThickness 0.002117; } } }\n")
+    q = {"layer_coverage_pct": 99.8, "layer_coverage_basis": "height", "layer_first_planned_m": 0.002117,
+         "layer_area_at_plan_pct": 99.8, "layer_first_cell_m": 0.000384, "layer_first_vs_plan": 0.18}
+    row = CR._first_layer_row(tmp_path, {"layers": {"y_plus": 30.0}}, q, {"first_m": 0.002117})
+    assert row is not None and row["met"] is False
+    assert "0.18 times that - much thinner than asked, so y+ there is about 5.4, not 30" in row["delivered"]
+    assert "under 30 wall functions do not model the wall" in row["delivered"]
+    # on a wall-function ask 0.78 of the plan is short too (y+ about 23, the buffer layer)
+    q78 = dict(q, layer_first_cell_m=0.78 * 0.002117, layer_first_vs_plan=0.78)
+    assert CR._first_layer_row(tmp_path, {"layers": {"y_plus": 30.0}}, q78, {"first_m": 0.002117})["met"] is False
+    # a resolved wall keeps 0.78 as met (finer is fine there) but not 0.18
+    assert CR._first_layer_row(tmp_path, {"layers": {}}, q78, {"first_m": 0.002117})["met"] is True
+    assert CR._first_layer_row(tmp_path, {"layers": {}}, q, {"first_m": 0.002117})["met"] is False

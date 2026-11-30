@@ -1796,6 +1796,9 @@ CFMESH_RESOLVED_GROWTH = 1.3
 #: CFDREQ-16: a built first cell under this share of the asked one is told as thinner than asked (the census still
 #: counts it as a layer at the height asked: finer is fine for the flow, but the number said is the built one)
 THINNER_THAN_ASKED = 0.85
+#: CFDREQ-16/19: a built first cell under this share of the asked one is NOT the layer asked (the row is missed, with
+#: the y+ it gives), on any wall; on a wall-function ask (y+ 30 or more) already under THINNER_THAN_ASKED
+FIRST_CELL_MISSED = 0.5
 #: CFDREQ-16: the cells across the passage's narrowest 5% (2 x passage radius p05 / wall cell) a grown stack needs -
 #: the resolution floor's own number (engines/resolution_policy, LAD-cfd-1)
 GROW_MIN_CELLS_ACROSS = 12
@@ -3902,6 +3905,7 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
     if at_plan is not None and measured_height:
         cover = at_plan
     grown = float(cover) >= 80.0
+    thin_miss = False
     said = (f"first layer {_mm(written)} high, as asked; layers on {MR._g(float(cover))}% of the wall" if as_asked
             else f"first layer {_mm(written)} high, not {_mm(float(planned))}; layers on "
                  f"{MR._g(float(cover))}% of the wall")
@@ -3913,8 +3917,21 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
             # CFDREQ-33: against each face's own plan - a finer face's thinner first cell is the plan, not thinner
             ratio = float(tall["layer_first_vs_plan"])
         from meshpipeline.engines.layer_census import PLAN_FIRST_TOL
+        _yp = _num_or_none((req.get("layers") or {}).get("y_plus"))
+        _wall_fn = _yp is not None and _yp >= WALL_FUNCTION_RANGE[0]
         if ratio > PLAN_FIRST_TOL:
             said += f", {ratio:.3g} times that"
+        elif ratio < FIRST_CELL_MISSED or (_wall_fn and ratio < THINNER_THAN_ASKED):
+            # CFDREQ-16/19: NOT THE LAYER ASKED. A first cell this much thinner is not met, whatever the coverage: the
+            # aircraft of job b9e4082f was built at 0.384 mm against 2.117 mm asked (0.18 times, y+ about 5 for an
+            # ask of 30) and read "met"; on a wall-function ask any first cell under THINNER_THAN_ASKED is short
+            thin_miss = True
+            said += f", {ratio:.2g} times that - much thinner than asked"
+            if _yp is not None:
+                y_built = ratio * _yp
+                said += (f", so y+ there is about {MR._g(round(y_built, 1))}, not {MR._g(_yp)}"
+                         + (" (under 30 wall functions do not model the wall)"
+                            if _wall_fn and y_built < WALL_FUNCTION_RANGE[0] else ""))
         elif ratio < THINNER_THAN_ASKED:
             # thinner than asked is said too: the y+ there is under the one planned (cfMesh thins the first
             # layer of a stack with more layers than its depth holds at that height; transition_005's rescue
@@ -3926,7 +3943,8 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
                      if float(cover) > 0 else " - the layers were not built at the height asked")
     elif as_asked and not grown:
         said += " - the rest of the wall has none, so the first cell there is not this height"
-    out = {"applied": True, "met": bool(as_asked and grown), "measured": float(f"{written:.4g}"), "delivered": said}
+    out = {"applied": True, "met": bool(as_asked and grown and not thin_miss), "measured": float(f"{written:.4g}"),
+           "delivered": said}
     if measured_height:
         out["first_cell_m"] = float(first_cell)
         # CFDREQ-24: the wall share at the planned height with no jump above it, the share under a jump, the ratio
