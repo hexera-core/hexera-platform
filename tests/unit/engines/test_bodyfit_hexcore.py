@@ -79,14 +79,11 @@ def test_a_face_that_is_not_open_far_field_steps_aside():
     assert not use and "symmetry" in words
 
 
-def test_the_finest_cube_follows_finer_wall_triangles():
-    assert HX.finest_cube(0.01, 0.006) == 0.006
-    assert HX.finest_cube(0.01, 0.02) == 0.01
-    assert HX.finest_cube(0.01, None) == 0.01
-    c = HX.plan_core(_spec(), 0.006)
-    assert c["cube_min_m"] == 0.006 and c["cube_max_m"] == pytest.approx(0.006 * 2 ** c["levels"])
+def test_the_finest_cube_is_the_wall_cell():
+    c = HX.plan_core(_spec())
+    assert c["cube_min_m"] == 0.01 and c["cube_max_m"] == pytest.approx(0.01 * 2 ** c["levels"])
     assert c["cube_max_m"] <= 0.32
-    assert c["cut_m"] == pytest.approx(c["stack_m"] + 0.01)    # the band is still one plan wall cell
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + 0.01)    # the band is one wall cell
 
 
 def test_the_words_for_each_filler():
@@ -327,3 +324,46 @@ def test_the_row_says_which_filler_delivered_and_why():
                               "cell_types": {"hexahedra": 3, "tetrahedra": 2}})
     assert cubes["filler"] == HX.CUBES and cubes["cell_types"]["hexahedra"] == 3 and cubes["core"]["levels"] == 5
     assert "cubes" in cubes["sentence"]
+
+
+# ------------------------------------------------------------------------------- route B: the join put back
+_TET = np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.01]])
+_TET_FACES = ((0, 2, 1), (0, 1, 3), (1, 2, 3), (0, 3, 2))
+
+
+def _tet_case(case, pts, join):
+    pm = case / "constant" / "polyMesh"
+    pm.mkdir(parents=True)
+    HB.write_points(pm, pts)
+    for name, cls, rows in (("faces", "faceList", [f"3({a} {b} {c})" for a, b, c in _TET_FACES]),
+                            ("owner", "labelList", ["0"] * 4), ("neighbour", "labelList", [])):
+        (pm / name).write_text(HB._HDR.format(cls=cls, extra="", obj=name)
+                               + "\n".join([str(len(rows)), "(", *rows, ")"]) + "\n")
+    HB.write_boundary(pm, [{"name": join, "nFaces": 1, "startFace": 0, "body": " type patch; nFaces 1; startFace 0; "},
+                           {"name": "body", "nFaces": 3, "startFace": 1, "body": " type wall; nFaces 3; startFace 1; "}])
+
+
+def test_join_points_the_layer_shrink_slid_are_put_back_on_the_cubes(tmp_path):
+    from meshpipeline.engines import cfd_cell_measures as CM
+    core = tmp_path / HX.CORE_DIR / "core"
+    _tet_case(core, _TET + 1e-13, HX.JOIN_CORE)
+    slid = _TET.copy()
+    slid[[0, 1, 2]] += [4e-5, -3e-5, 2e-5]
+    slid[3] += 1e-3                                   # off the join: the shrink's own move stays
+    _tet_case(tmp_path, slid, HX.JOIN_BAND)
+    out = HB.pin_join(tmp_path, {HX.SPEC_KEY: {"cube_min_m": 0.01}})
+    assert out["join_points_put_back"] == 3
+    got = CM.read(tmp_path)["points"]
+    want = CM.read(core)["points"]
+    assert np.array_equal(got[:3], want[:3])
+    assert got[3] == pytest.approx(slid[3])
+
+
+def test_a_join_point_slid_too_far_or_two_onto_one_is_not_put_back():
+    truth = np.array([[0.0, 0, 0], [1.0, 0, 0]])
+    with pytest.raises(ValueError, match="slid"):
+        HB.pin_targets(truth + [0.3, 0, 0], truth, 0.25)
+    with pytest.raises(ValueError, match="one point"):
+        HB.pin_targets(np.array([[0.1, 0, 0], [0.05, 0, 0]]), truth, 0.25)
+    with pytest.raises(ValueError, match="points"):
+        HB.pin_targets(truth[:1], truth, 0.25)

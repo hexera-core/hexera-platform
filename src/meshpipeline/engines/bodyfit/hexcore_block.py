@@ -487,7 +487,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     from meshpipeline.engines import cfd_cell_measures as CM
     tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
     edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).ravel()
-    core = HX.plan_core(spec, float(np.median(edges)) if len(edges) else None)
+    core = HX.plan_core(spec)
     rec: dict = {k: v for k, v in core.items() if k != "distance_levels"}
     rec["wall_edge_median_m"] = float(np.median(edges)) if len(edges) else None
     root = ws / HX.CORE_DIR
@@ -573,6 +573,53 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
 
 
 # ----------------------------------------------------------------------------------------------- per route
+def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float) -> tuple[np.ndarray, np.ndarray]:
+    """For each slid join point of the band, the cubes' join point it came from: the nearest, when nearer than
+    `cap` and claimed by no other point. Returns (index into `truth`, shift); raises ValueError otherwise."""
+    from scipy.spatial import cKDTree
+    moved, truth = np.asarray(moved, float).reshape(-1, 3), np.asarray(truth, float).reshape(-1, 3)
+    if len(moved) != len(truth):
+        raise ValueError(f"the band's join has {len(moved)} points, the cubes' {len(truth)}")
+    d, idx = cKDTree(truth).query(moved, k=1)
+    if len(d) and float(d.max()) >= cap:
+        raise ValueError(f"a join point slid {float(d.max()) * MM:.3g} mm (at most {cap * MM:.3g} mm is put back)")
+    if len(np.unique(idx)) != len(idx):
+        raise ValueError("two join points slid onto one point of the cubes")
+    return idx, d
+
+
+def write_points(pm: Path, pts: np.ndarray) -> None:
+    for ext in ("", ".gz"):
+        (pm / f"points{ext}").unlink(missing_ok=True)
+    with (pm / "points").open("w") as fh:
+        fh.write(_HDR.format(cls="vectorField", extra='location "constant/polyMesh"; ', obj="points"))
+        fh.write(f"{len(pts)}\n(\n" + "\n".join(f"({x:.{WRITE_PRECISION}g} {y:.{WRITE_PRECISION}g} "
+                                               f"{z:.{WRITE_PRECISION}g})" for x, y, z in pts) + "\n)\n")
+
+
+def pin_join(ws: Path, spec: dict) -> dict:
+    """Route B with the cubes (LAD-cfd-20): snappyHexMesh's layer shrink slides the band's join points (the join
+    runs along the wall, so they are free to slip); each is put back on the cubes' own point before the stitch.
+    Returns {join_points_put_back, join_shift_max_mm}; raises ValueError when they cannot be matched."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(ws)
+    if m is None:
+        raise ValueError("the band could not be read")
+    pm = ws / "constant" / "polyMesh"
+    jp = next((p for p in read_boundary(pm) if p["name"] == HX.JOIN_BAND), None)
+    if jp is None or not jp["nFaces"]:
+        raise ValueError("the band has no join")
+    f0, f1 = jp["startFace"], jp["startFace"] + jp["nFaces"] - 1        # a patch's faces are one run
+    ids = np.unique(m["verts"][m["start"][f0]:m["start"][f1] + m["size"][f1]])
+    truth, _ = join_surface(ws / HX.CORE_DIR / "core" / "constant" / "polyMesh", HX.JOIN_CORE)
+    cap = HX.PIN_SHARE * float(spec[HX.SPEC_KEY]["cube_min_m"])
+    idx, d = pin_targets(m["points"][ids], truth, cap)
+    pts = np.array(m["points"], dtype=float)
+    pts[ids] = truth[idx]
+    write_points(pm, pts)
+    return {"join_points_put_back": int((d > 1e-12).sum()), "join_shift_max_mm": round(float(d.max()) * MM, 4)}
+
+
 def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
     """The band (in <case>/constant/polyMesh, from gmshToFoam) merged with the cubes and stitched face to face at
     the join; the emptied join patches dropped. Returns "" or why it stopped."""

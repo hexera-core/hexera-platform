@@ -272,8 +272,12 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
             return entry
         if cubes:
             # LAD-cfd-20: route B's layers are grown on the band alone, so snappyHexMesh never moves a cube; then the
-            # band is stitched to the cubes
-            why = HB.join_core(ws, foam=_foam, bashrc=bashrc, deadline=deadline)
+            # band's join points the shrink slid are put back on the cubes' and the band is stitched to the cubes
+            try:
+                entry.update(HB.pin_join(ws, spec))
+                why = HB.join_core(ws, foam=_foam, bashrc=bashrc, deadline=deadline)
+            except (ValueError, KeyError, OSError, StopIteration) as exc:
+                why = f"the join could not be put back ({exc})"
             if why:
                 entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
                 return entry

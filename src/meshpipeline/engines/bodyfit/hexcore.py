@@ -6,9 +6,9 @@
 
 LAD-cfd-20  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE LAYERS. The wall
             surface and the layer ladder are the CAD-fitted route's own. The air is an octree of cubes
-            in the plan's own far-field box: the finest cube is the wall cell, or the wall triangles'
-            median edge where the curves made them finer (the first cells over the layers must not be
-            coarser than the tetrahedra's), the coarsest the largest power-of-two step of it no longer
+            in the plan's own far-field box: the finest cube is the wall cell (not the wall
+            triangles' median edge: where they are much finer than the wall cell that more than
+            doubled the cells and the cube-size jumps), the coarsest the largest power-of-two step of it no longer
             than the far cell (a largest cell the user typed holds);
             each cube size reaches out to where the tetrahedral fill's cell (wall cell + growth x
             distance) is twice its edge, so a cube is never coarser than the tetrahedra it replaces;
@@ -57,6 +57,9 @@ BETWEEN = 3
 REACH_FACTOR = 2.0
 #: the band between the layer top and the cubes, in wall cells
 BAND_WALL_CELLS = 1.0
+#: route B: a band join point snappyHexMesh's layer shrink slid is put back on the cubes' own point when it moved
+#: less than this share of the finest cube (the join's points are at least that far apart)
+PIN_SHARE = 0.25
 #: a cube is cut when its centre is nearer the body than the cut distance plus this share of its edge (half
 #: its diagonal: the whole cube is then clear of the cut distance)
 HALF_DIAGONAL = 0.866
@@ -128,16 +131,10 @@ def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
     return np.asarray(dist_m, float) < cut_distance(stack_m, wall_m) + HALF_DIAGONAL * np.asarray(edge_m, float)
 
 
-def finest_cube(wall_m: float, wall_edge_m: float | None) -> float:
-    """LAD-cfd-20: the wall cell, or the wall triangles' median edge where the curves made them finer."""
-    w = float(wall_m)
-    return min(w, float(wall_edge_m)) if wall_edge_m and wall_edge_m > 0 else w
-
-
-def plan_core(spec: Mapping, wall_edge_m: float | None = None) -> dict:
-    """LAD-cfd-20: the core's numbers for this plan (metres); `wall_edge_m` is the wall triangles' median edge."""
+def plan_core(spec: Mapping) -> dict:
+    """LAD-cfd-20: the core's numbers for this plan (metres); the finest cube is the plan's wall cell."""
     from meshpipeline.engines.bodyfit import plan as P
-    wall, far = finest_cube(float(spec["wall_m"]), wall_edge_m), float(spec["far_m"])
+    wall, far = float(spec["wall_m"]), float(spec["far_m"])
     n = levels(wall, far)
     cube_max = wall * 2 ** n
     dmin, dmax = list(spec["domain_min"]), list(spec["domain_max"])
@@ -204,6 +201,6 @@ def _cells(n) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["BAND_WALL_CELLS", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "RULE_BUILD", "RULE_CHOICE",
-           "SPEC_KEY", "TETS", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
+__all__ = ["BAND_WALL_CELLS", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "PIN_SHARE", "RULE_BUILD",
+           "RULE_CHOICE", "SPEC_KEY", "TETS", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
            "filler_words", "levels", "near_tie", "plan_core", "wake_level"]
