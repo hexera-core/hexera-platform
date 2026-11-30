@@ -165,3 +165,42 @@ def test_the_new_ops_are_v5_class_only_and_bounded() -> None:
     # below split_angle's 30 deg floor, never unbounded
     assert REGISTRY["split_turn"].params_schema["properties"]["max_deg"]["minimum"] < 30
     assert REGISTRY["cut_knife"].params_schema["properties"]["width_mm"]["maximum"] == 0.1
+
+
+def test_reapproximate_is_aimed_at_the_measured_spline_faces_only() -> None:
+    """Fast loop: on the wave it declined "no_valid_face" 27 of 27 times, every one reproduced on a plane or cylinder;
+    the cause names the spline faces per op (`op_targets`, data), and none makes the op unaimable (no slot spent)."""
+    rows = [{"a": "F1", "b": "F4", "relation": "adjacent", "edge_angle_deg": 20.0, "by_member": {"gmsh_prod": 2}}]
+    faces = {"F1": {"type": "Cylinder", "width_mm": 9.0},
+             "F4": {"type": "BSplineSurface", "c1_breaks": 2, "c0_breaks": 0, "degree": 2, "width_mm": 9.0}}
+    cause = FL.local_cause(rows, faces, h_mm=10.0, member="gmsh_prod", diag_mm=100.0)
+    assert cause is not None and cause["op_targets"]["reapproximate"] == [f for f in cause["aim"] if f == "F4"]
+    d = _mesher(FL.CLASS, aim=["F1", "F4"], op_targets={"reapproximate": ["F4"]})
+    assert seq.params_for("reapproximate", d)[0] == ["F4"]
+    assert seq.params_for("defeature", d)[0] == ["F1", "F4"]          # every other op keeps the whole aim
+    analytic = _mesher(FL.CLASS, aim=["F1"], op_targets={"reapproximate": []})
+    assert seq.aim_reason("reapproximate", analytic) is not None
+    assert seq.aim_reason("split_angle", analytic) is None
+
+
+def test_a_touching_pair_of_curved_faces_gets_split_turn_and_a_planar_one_does_not_spend_a_slot_on_it() -> None:
+    """Fast loop: most "touching" pairs on the wave were a sub-slip GAP between curved faces whose facets sag across
+    it (6d1c4eab6f18: r 4.0 / 4.1 mm cylinders, 0.1 mm apart, h 21 mm), where imprint has no section to cut; the row
+    offers split_turn second. A pair with no curved face names no split_turn target, so it is unaimable."""
+    assert FL.KIND_REPAIRS["touching"][:2] == (("imprint_crossing",), ("split_turn",))
+    rows = [{"a": "F169", "b": "F178", "relation": "touching", "gap_mm": 0.1, "by_member": {"gmsh_prod": 44}}]
+    curved = {"F169": {"type": "Cylinder", "min_radius_mm": 4.0, "deg_per_h": 303.0, "span_deg": 360.0,
+                       "width_mm": 1.94},
+              "F178": {"type": "Cylinder", "min_radius_mm": 4.1, "deg_per_h": 296.0, "span_deg": 360.0,
+                       "width_mm": 8.86}}
+    cause = FL.local_cause(rows, curved, h_mm=21.0, member="gmsh_prod", diag_mm=211.0)
+    assert cause is not None and cause["kind"] == "touching"
+    assert sorted(cause["op_targets"]["split_turn"]) == ["F169", "F178"] == sorted(cause["turn_faces"])
+    faces, params = seq.params_for("split_turn", _mesher(FL.CLASS, **cause))
+    assert sorted(faces) == ["F169", "F178"] and params["max_deg"] < 30
+    flat = FL.local_cause([{**rows[0], "relation": "adjacent", "edge_angle_deg": 170.0}],
+                          {"F169": {"type": "Plane", "width_mm": 9.0}, "F178": {"type": "Plane", "width_mm": 9.0}},
+                          h_mm=21.0, member="gmsh_prod", diag_mm=211.0)
+    assert flat is not None and flat["kind"] == "knife_edge" and flat["op_targets"]["split_turn"] == []
+    assert seq.aim_reason("split_turn", _mesher(FL.CLASS, **flat)) is not None
+    assert seq.aim_reason("cut_knife", _mesher(FL.CLASS, **flat)) is None

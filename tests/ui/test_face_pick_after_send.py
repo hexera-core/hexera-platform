@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import time
 
 import numpy as np
 import pytest
@@ -201,11 +202,25 @@ def _outer(a: float) -> list:
 
 def _pick(live, face: str, point=None) -> None:
     """A real click (the mouse, through the page) on `face` where it shows on the model on top; its chip must come."""
-    before = live.evaluate("window.__t.state().chips.length")
-    xy = live.evaluate(f"window.__t.where({json.dumps(face)}, {json.dumps(point)})")
-    assert xy, f"{face} is seen on the model"
+    # Where to click is read off the view, and the view may still be moving when it is read: the parts model mounts
+    # asynchronously (stage.js _pmPaint) and the stage settles its camera as the panels around it come up. A point
+    # read mid-move put the click on the face beside the one meant (CI 46062792236, 46269681585: the click for Face_1
+    # picked Face_2, so the click for Face_2 dropped it again). So: a model ready to pick, the same point read twice
+    # a beat apart - and the chip that comes must be the face meant.
+    live.wait_for("!window.__t.pv() || window.__t.pv().debug.ready()", timeout=40, what="the model on top ready to pick")
+    where = f"window.__t.where({json.dumps(face)}, {json.dumps(point)})"
+    deadline, xy = time.time() + 20, None
+    while True:
+        a = live.evaluate(where)
+        live.settle(0.15)
+        xy = live.evaluate(where)
+        if a and xy and math.hypot(a[0] - xy[0], a[1] - xy[1]) < 0.5:
+            break
+        assert time.time() < deadline, f"{face} is seen on the model, standing still (read {a}, then {xy})"
+    before = live.evaluate("window.__t.state().chips")
     live.click(xy[0], xy[1])
-    live.wait_for(f"window.__t.state().chips.length === {before + 1}", timeout=10, what=f"a chip for the face clicked ({face})")
+    live.wait_for(f"window.__t.state().chips.length === {len(before) + 1}", timeout=10, what=f"a chip for the face clicked ({face})")
+    assert live.evaluate("window.__t.state().chips") == [*before, face], f"the click on {face} picked another face"
 
 
 def _wait_view(live) -> None:

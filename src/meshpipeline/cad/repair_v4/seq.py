@@ -762,6 +762,14 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             # a mesher defect that re-located onto a BODY (its faces are gone) has no face to aim a face op at
             where = "re-located onto " + "+".join(solids) if solids else "none were located"
             raise NoParameters(f"{op} needs the faces the defect is on, and {where}")
+        named = ((defect.cause or {}).get("op_targets") or {}).get(op)
+        if named is not None:
+            # CRS v5 fast loop: a measured cause may name, per op, which of its faces that op can act on (data, not a
+            # branch: facet_local names the SPLINE faces for reapproximate; crossing names none for defeature at a
+            # crossing between two bodies)
+            faces = [f for f in faces if f in named]
+            if not faces:
+                raise NoParameters(f"{op}: none of the defect's live faces is one the measured cause names for it")
         if op == "unify_same_domain":
             return faces, {"scope": "targets", "keep": []}
         if op == "imprint_crossing":
@@ -888,6 +896,10 @@ def aim_reason(op: str, defect: Defect) -> str | None:
     wants = _AIMS_AT.get(op)
     if wants is None:
         return f"{op} has no aim rule (seq._AIMS_AT)"
+    if ((defect.cause or {}).get("op_targets") or {}).get(op) == []:
+        # CRS v5 fast loop: the measured cause names nothing this op can act on (`op_targets`): unaimable, so it
+        # takes no entrant slot from a repair that can run
+        return f"{op}: the measured cause names nothing it can act on"
     aim = list((defect.cause or {}).get("aim") or [])
     if not wants or any(str(e)[:1] in wants for e in (*aim, *defect.entities)):
         return None

@@ -43,9 +43,16 @@ def test_web_lane_is_counted_by_the_gate():
         "workspace would still post a green required check")
 
 
+def test_the_unit_tier_runs_on_pull_requests_when_python_changed():
+    # owner decision 2026-11-30: regressions reached main because no pull request ran the unit tier
+    cond = _doc()["jobs"]["unit"]["if"]
+    assert "full_ci" not in cond, "the unit tier is reserved for full CI again - pull requests would merge unrun"
+    assert "needs.preflight.outputs.run_python == 'true'" in cond
+
+
 def test_expensive_lanes_are_reserved_for_full_ci():
     jobs = _doc()["jobs"]
-    for name in ("unit", "fea-accuracy", "dependency-scan", "codeql", "images",
+    for name in ("fea-accuracy", "codeql", "images",
                  "integration", "integration-tier", "ui"):
         assert "needs.preflight.outputs.full_ci == 'true'" in jobs[name]["if"], (
             f"{name} runs on pull requests; reserve it for main, scheduled, and manual CI")

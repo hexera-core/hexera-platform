@@ -1102,7 +1102,8 @@ jobs:
           # check is a verdict.
           # as long as CI itself may take: its longest jobs are allowed 45 minutes, and a run waits
           # for runners before they start (40 minutes gave up on CI runs still going)
-          deadline=$(( SECONDS + 70 * 60 ))
+          # 68 + a 6-minute grace (below) stays inside this job's 75-minute limit.
+          deadline=$(( SECONDS + 68 * 60 )); grace=""
           while :; do
             # EVERY ci-gate run for this commit must have concluded, and all of them must have
             # passed. Reading only the latest was wrong: a manual workflow_dispatch of the same
@@ -1142,8 +1143,17 @@ jobs:
               echo "proceed=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            # A GATE THAT IS CONCLUDING IS WAITED FOR. hexera/ci-gate's check exists only once every lane has
+            # finished, and that job is limited to 5 minutes - so a deadline that lands while it is open is
+            # minutes from a verdict. Its last step re-runs a deploy that stopped here, but only one that had
+            # ALREADY stopped when it looked; a deadline in the seconds between that look and the gate's verdict
+            # would leave this deploy red with nothing to release it. So: once, at most 6 minutes more.
+            if [ "${SECONDS}" -ge "${deadline}" ] && [ -z "${grace}" ] && [ "${pending}" -gt 0 ]; then
+              grace=1; deadline=$(( SECONDS + 6 * 60 ))
+              echo "hexera/ci-gate is concluding for ${SHA}; waiting up to 6 minutes for its verdict"
+            fi
             if [ "${SECONDS}" -ge "${deadline}" ]; then
-              echo "::error::hexera/ci-gate did not conclude for ${SHA} within 70 minutes (${done_ok} passed, ${pending} still running, of ${total})."
+              echo "::error::hexera/ci-gate did not conclude for ${SHA} within the wait (${done_ok} passed, ${pending} still running, of ${total})."
               echo "If this is a release tag, it names a commit CI never validated - tag a commit from main instead."
               exit 1
             fi
@@ -1335,9 +1345,15 @@ jobs:
       # RELEASE_PYTHON is the interpreter set up above: the gate otherwise falls through to the
       # repository virtualenv (absent here) and then to whatever python3 the host resolves to.
       - name: Build and validate the release artifact
+        id: validate
         if: steps.reuse.outputs.reused != 'true'
         env:
           RELEASE_PYTHON: ${{ steps.python.outputs.python-path }}
+          # The scratch (build and test logs) dies with this runner either way; kept, the step below can hand it
+          # over when the gate fails. Removed, a red "image build (mesh)" or "native all - 3 failed" said only
+          # "see /tmp/amp-release-*/..." - a file already deleted - and every such failure (eight on main and the
+          # release tags) needed a re-run just to be read.
+          KEEP_WORK: "1"
           RELEASE_VALIDATION_PROFILE: ${{ needs.target.outputs.environment == 'dev' && 'dev-fast' || 'full' }}
           # THE LAYER CACHE, in the registry this run is already authenticated to.
           #
@@ -1374,6 +1390,11 @@ jobs:
         env:
           RELEASE_PYTHON: ${{ steps.python.outputs.python-path }}
           RELEASE_REGISTRY: ${{ needs.target.outputs.registry }}
+          # hexera-dev's one registry serves shared dev AND every personal environment, each deploying
+          # concurrently: a second environment's build of the same commit finding <sha12> taken publishes
+          # under this run's own tag instead of failing (publish.sh). Production's registry is its own, and
+          # a conflict there still stops the release.
+          RELEASE_PUBLISH_TAG_ON_CONFLICT: ${{ needs.target.outputs.environment == 'dev' && format('{0}-run{1}-{2}', github.sha, github.run_id, github.run_attempt) || '' }}
         run: make release-publish
 
       # THE HANDOFF. deploy.sh promotes by digest and builds nothing, so this one file is the
@@ -1389,6 +1410,18 @@ jobs:
           path: deploy/output/release.json
           if-no-files-found: warn
           retention-days: 90
+
+      - name: Keep the release validation's logs (only when it failed)
+        if: failure() && steps.validate.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-validation-logs-${{ needs.target.outputs.environment }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            /tmp/amp-release-*/*.log
+            /tmp/amp-release-*/*.txt
+            /tmp/amp-release-*/results.jsonl
+          if-no-files-found: warn
+          retention-days: 14
 
   provision:
     name: Provision ${{ needs.target.outputs.environment }}
