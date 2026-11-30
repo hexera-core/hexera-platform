@@ -73,8 +73,9 @@ MAX_LAYERS = 15
 TOP_MIN_REL = 0.15
 #: ...and the deepest stack that bridge may make, in wall cells (a deeper one folds the tetrahedra on its top)
 MAX_STACK_REL = 1.5
-#: LAD-cfd-17: the full-stack share of the wall a route's mesh must keep to be weighed first (the layer row's, CFDREQ-28)
-STACK_KEPT_PCT = 80.0
+#: LAD-cfd-17: the full-stack share of the wall a route's mesh must keep to be weighed first - under half the wall is
+#: the layer fault the engine record already counts against a mesher (engines/fitness.FAULT_LAYERS_PCT)
+STACK_KEPT_PCT = 50.0
 MAX_GROWTH = 1.3
 
 #: the cell estimate: a wall triangle of size h covers TRI_AREA_PER_H2 h^2 and carries its prisms; a regular

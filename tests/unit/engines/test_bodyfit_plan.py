@@ -190,3 +190,6 @@ def test_a_route_that_lost_its_stack_is_weighed_after_one_that_kept_it():
     assert k == "A" and "1 check missed" in why
     k, why = P.pick({**a, "layer_area_full_pct": 10.0}, b)
     assert k == "B" and "full layer stack on 1% of the wall" in why
+    # the wing: B kept it on 65% and passed every check; A missed one (skewness 11.6) with 97%
+    k, _ = P.pick({**a, "layer_area_full_pct": 96.6}, {**b, "severe_non_ortho_faces": 3, "layer_area_full_pct": 65.0})
+    assert k == "B"
