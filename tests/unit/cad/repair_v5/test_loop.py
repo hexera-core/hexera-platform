@@ -63,9 +63,12 @@ def test_the_diagnosed_CLASS_sets_the_menu_the_seed_wins_the_tie_and_the_trace_n
     with _patched(_recording(4, tried)):
         out = _run(verify=lambda *a, **k: _local())
     # a near-coaxial pair: the shared-angle split of BOTH faces is the seed (segments from the measured cause: 16),
-    # then the class menu (step 7), then the variants - six entered, the rest logged as over the cap
-    assert [r for r, _ in tried][:5] == list(loop.CLASS_REPAIRS["close_faces:coaxial"])
-    assert len(tried) == 6 and [m.result for m in out.matches.records].count("not_entered") >= 1
+    # then the class menu (step 7), then the variants - six entered
+    # CLOSE AIR GAPS: a two-body air gap the facets can bridge - the splits lead (no surface moves), then the fill
+    row = list(loop.CLASS_REPAIRS["close_faces:gap_two_coaxial_sag"])
+    assert row[0] == ("split_aligned",) and ("fill_gap",) in row
+    assert [r for r, _ in tried][:len(row)] == row
+    assert len(tried) == 6
     assert [m.result for m in out.matches.records if m.tier == "rule_seed"] == ["won"]
     assert out.matches.records[0].params == [{"segments": 16, "scope": "targets"}]
     assert out.clean and out.fallback is None and "class repairs made the part clean" in out.fallback_why
@@ -79,8 +82,8 @@ def test_the_tournament_reads_the_CLASS_row_not_the_code_row_and_logs_every_lose
     tried: list = []
     with _patched(_recording(0, tried)):
         out = _run(verify=lambda *a, **k: _local(gone=False))
-    assert {r for r, _ in tried} == set(loop.CLASS_REPAIRS["close_faces:coaxial"])
-    assert {m.result for m in out.matches.records} == {"still_there", "not_entered"}
+    assert {r for r, _ in tried} == set(loop.CLASS_REPAIRS["close_faces:gap_two_coaxial_sag"])
+    assert "still_there" in {m.result for m in out.matches.records} <= {"still_there", "not_entered"}
     assert out.seq.counters.row()["classes_unrepaired"] == {"close_faces": 1}
 
 

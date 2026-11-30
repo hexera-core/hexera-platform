@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5.result import ProgressMapper, RepairResultV5, from_v5
 
 #: the AI proposer's model rounds per file in the broader repair (as measured: run_arm.py `--max-turns` default)
@@ -340,7 +341,8 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         spend = float(ledger.file_spent_usd(digest))
         result = from_v5(choice=choice, input_verdict=v_in, final_verdict=out_v, delivered=delivered is not None,
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
-                         seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm)
+                         seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
+                         gap_closed=delivered is not None and GC.closed_any(delivered.history))
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),
