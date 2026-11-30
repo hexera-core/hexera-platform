@@ -1,0 +1,177 @@
+# Responsibility: Verify, in a real browser, a "Repair CAD only" run whose repair waits for approval: the header says
+#                 "Waiting for your review" (never "Repair failed"), the review screen opens on the waiting change with
+#                 before/after and "how far faces moved", approving and finishing posts the answers and says the
+#                 repaired STEP follows, keeping the original says so - and the plan card of such a run is a repair
+#                 plan, not a mesh plan.
+# Boundaries: the console's own modules in the page; the review and surfaces routes are stood in for with the API's
+#             shapes (api/v1/repair_review.py, api/v1/simulation.get_repair_surfaces). It reads the DOM, never pixels.
+from __future__ import annotations
+
+import json
+
+import pytest
+from conftest import assert_clean
+
+pytestmark = pytest.mark.ui
+
+JOB = "77777777-7777-4777-b777-777777777777"
+SESSION = "repair-only-session"
+
+
+def _skin() -> dict:
+    from meshpipeline.cad.stl_io import _box_triangles
+    from meshpipeline.render.viewer_pack import stl_response
+    resp = stl_response({"skin": _box_triangles((0.0, 0.0, 0.0), (1.0, 0.5, 0.5))}, {}, "m")
+    resp.update(is_mesh=False, cell_count=0)
+    return resp
+
+
+def _review() -> dict:
+    """The park a repair-only run of 0057_00578564 leaves: one change to the whole part, 0.921 mm, over 0.1 mm -
+    the item pipeline/repair_result.review_items mints, as the review route serves it."""
+    item = {"id": "item-1", "group_key": "change_review:whole_part", "defect_code": "whole_part",
+            "severity": "warning", "entity_type": "part", "entity_index": 0, "fingerprint": "whole_part",
+            "measurements": {"change_mm": 0.921, "allowed_change_mm": 0.1, "volume_ratio": 1.0, "size_ratio": 1.0},
+            "message": "The repair changed your part by up to 0.921 mm overall, more than is applied without your "
+                       "approval", "origin": "change_review", "pairing_key": "", "state": "open", "decision": None,
+            "proposal": {"op": "accept_change", "targets": ["whole_part"], "source": "repair"}, "camera": {}}
+    return {"job_id": JOB, "status": "open", "geometry_session_id": SESSION, "decided": 0, "open": 1,
+            "groups": [{"group_key": item["group_key"], "defect_code": "whole_part", "proposed_op": "accept_change",
+                        "count": 1, "sampled_item_ids": ["item-1"], "apply_all_allowed": True, "items": [item]}]}
+
+
+PRELUDE = """
+const REVIEW = __REVIEW__, SKIN = __SKIN__;
+const b64 = (f) => { const u = new Uint8Array(f.buffer); let s = ''; for (const c of u) s += String.fromCharCode(c); return btoa(s); };
+const after = JSON.parse(JSON.stringify(SKIN));
+after.patches.forEach((p) => { const n = atob(p.positions_b64).length / 12; const d = new Float32Array(n);
+  for (let i = 0; i < n; i++) d[i] = (i % 5) * 0.3; p.deviation_b64 = b64(d); });
+window.__calls = [];
+const real = window.fetch.bind(window);
+const json = (b, status = 200) => new Response(JSON.stringify(b), {status, headers: {'Content-Type': 'application/json'}});
+window.fetch = (u, o) => {
+  const s = String(u), m = (o && o.method) || 'GET';
+  if (s.includes('/check/skin')) return Promise.resolve(json(SKIN));
+  if (s.includes('/repair/surfaces')) return Promise.resolve(json({original: SKIN, repaired: after,
+    deviation: {allowed_mm: 0.1, max_mm: 0.921, measured: true}}));
+  if (s.endsWith('/review/decision')) {
+    const body = JSON.parse(o.body); window.__calls.push({url: s, body});
+    return Promise.resolve(json({kind: body.action === 'accept' ? 'accepted' : 'left'}));
+  }
+  if (s.endsWith('/review/run')) { window.__calls.push({url: s, body: null});
+    return Promise.resolve(json({job_id: 'j', status: 'pending', directives: 1}, 202)); }
+  if (s.endsWith('/review')) return Promise.resolve(json(REVIEW));
+  return real(u, o);
+};
+"""
+
+
+def _prelude() -> str:
+    return PRELUDE.replace("__REVIEW__", json.dumps(_review())).replace("__SKIN__", json.dumps(_skin()))
+
+
+def test_a_waiting_repair_only_run_says_waiting_for_your_review_never_repair_failed(live):
+    out = live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.mount(); Stage.ensureProc(); Stage.repairOnly();
+      const title = () => document.querySelector('.proc-title').textContent;
+      Stage.awaitingReview(true);
+      const waiting = {title: title(), cls: document.querySelector('.proc').className};
+      // the review answered: the same job runs on, under its running title
+      Stage.awaitingReview(false);
+      return {waiting, running: title()};
+    })()""")
+    assert out["waiting"]["title"] == "Waiting for your review", out
+    assert "r-review" in out["waiting"]["cls"] and "r-fail" not in out["waiting"]["cls"]
+    assert out["running"] == "Repairing your CAD"
+
+
+def test_the_review_of_a_waiting_change_shows_before_after_and_how_far_faces_moved_and_approving_finishes(live):
+    live.evaluate("(async () => {" + _prelude() + """
+      const { openParked } = await import('/static/js/review/review.js');
+      window.__done = [];
+      const anchor = document.createElement('div'); document.body.appendChild(anchor);
+      const el = await openParked('""" + JOB + """', anchor, {onRun: (r) => window.__done.push(r)});
+      window.__parked = el.textContent;
+      el.querySelector('button').click();
+    })()""")
+    live.wait_for("!!document.querySelector('.rv .rv-item')", what="the waiting change")
+    out = live.evaluate("""({
+      parked: window.__parked,
+      title: document.querySelector('.rv-title').textContent,
+      item: document.querySelector('.rv-item').textContent,
+      buttons: [...document.querySelectorAll('.rv-controls button')].map(b => b.textContent.trim()),
+      redirect: !!document.querySelector('.rv-redirect'),
+      run: document.querySelector('.rv-run').textContent,
+      rail: document.querySelector('.rv-rail').textContent,
+    })""")
+    assert "more than we apply without your approval" in out["parked"] and "Review the changes" in out["parked"]
+    assert out["title"] == "Review the changes to your part"
+    assert "the whole part" in out["item"] and "0.921 mm" in out["item"]
+    assert out["buttons"] == ["Approve this change", "Keep my original"]
+    assert not out["redirect"], "a waiting change has no 'try this instead'"
+    assert out["run"] == "Finish review" and "1 change" in out["rail"]
+    # BEFORE / AFTER and HOW FAR FACES MOVED, on the same view
+    live.wait_for(f"window._vdbg && window._vdbg['review:{JOB}'] && window._vdbg['review:{JOB}'].moved()",
+                  what="the movement colouring")
+    view = live.evaluate("""(() => {
+      const v = window._vdbg['review:__J__'];
+      const opts = [...document.querySelectorAll('.rv-ba .rpv-opt')].map(b => b.textContent);
+      document.querySelector('.rv-ba .rpv-opt[data-v="moved"]').click();
+      const coloured = v.coloured(), legend = !document.querySelector('.rv-dev').hidden,
+            legendText = document.querySelector('.rv-dev').textContent;
+      document.querySelector('.rv-ba .rpv-opt[data-v="before"]').click();
+      return {opts, beforeAfter: v.beforeAfter(), coloured, legend, legendText, plainAgain: !v.coloured()};
+    })()""".replace("__J__", JOB))
+    assert view["opts"] == ["Before", "After", "How far faces moved"], view
+    assert view["beforeAfter"] and view["coloured"] and view["legend"] and view["plainAgain"]
+    assert "review over 0.1 mm" in view["legendText"] and "largest 0.921 mm" in view["legendText"]
+    # APPROVE, then FINISH: the answer and the run are posted, and the chat says the repaired STEP follows
+    live.evaluate("document.querySelector('.rv-do').click()")
+    live.wait_for("/That is every change/.test(document.querySelector('.rv-panel').textContent)", what="the end")
+    live.evaluate("document.querySelector('.rv-run').click()")
+    live.wait_for("window.__done.length === 1", what="the run resumed")
+    calls = live.evaluate("window.__calls")
+    assert [(c["url"].rsplit("/", 1)[-1], (c["body"] or {}).get("action")) for c in calls] == [
+        ("decision", "accept"), ("run", None)]
+    said = live.evaluate("window.__done[0].said")
+    assert "repaired STEP will be ready" in said, said
+    assert_clean(live, "the change review")
+
+
+def test_keeping_the_original_says_the_file_stays_as_it_was(live):
+    live.evaluate("(async () => {" + _prelude() + """
+      const { openReview } = await import('/static/js/review/review.js');
+      window.__done = [];
+      await openReview('""" + JOB + """', {onRun: (r) => window.__done.push(r)});
+    })()""")
+    live.wait_for("!!document.querySelector('.rv .rv-item')", what="the waiting change")
+    live.evaluate("document.querySelector('.rv-leave').click()")
+    live.wait_for("/That is every change/.test(document.querySelector('.rv-panel').textContent)", what="the end")
+    live.evaluate("document.querySelector('.rv-run').click()")
+    live.wait_for("window.__done.length === 1", what="the run resumed")
+    assert live.evaluate("window.__calls[0].body.action") == "leave"
+    assert "Keeping your original file" in live.evaluate("window.__done[0].said")
+
+
+def test_a_repair_only_plan_card_is_a_repair_plan_not_a_mesh_plan(live):
+    from meshpipeline.application.intake_brief import repair_plan_rows
+    plan = {"purpose": "structural", "engine": "gmsh", "mesh_fidelity": "medium", "user_notes": [],
+            "repair_goal": "standalone", "repair_plan": repair_plan_rows(),
+            "proceed_ask": "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed."}
+    out = live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.mount();
+      Stage.brief(__PLAN__, async () => {}, null, () => {});
+      const card = document.querySelector('.req-card');
+      return {head: card.querySelector('.rc-h').textContent, text: card.textContent,
+              keys: [...card.querySelectorAll('.rc-k')].map(k => k.textContent),
+              hint: document.querySelector('#plan-bar .pb-hint').textContent,
+              proceed: !!document.querySelector('#plan-bar .rc-go')};
+    })()""".replace("__PLAN__", json.dumps(plan)))
+    assert out["head"] == "Repair plan" and "Mesh plan" not in out["text"]
+    assert out["keys"] == ["What we'll check", "What we may change", "Review", "You get"]
+    assert "Engine" not in out["keys"] and "gmsh" not in out["text"].lower()
+    assert "0.1 mm" in out["text"] and "No mesh is made" in out["text"]
+    assert out["proceed"] and out["hint"] == "Press Proceed to start the repair."
+    assert_clean(live, "the repair plan card")

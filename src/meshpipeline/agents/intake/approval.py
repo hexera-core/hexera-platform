@@ -762,7 +762,18 @@ async def confirm_pending_approval(session, session_repo, owner_id: str, session
     # know. The distinction matters: the old wording claimed execution had begun even when the
     # worker later refused the payload.
     return ConfirmOutcome(
-        ConfirmStatus.dispatched,
-        f"Mesh generation accepted and queued for {source_ref.original_filename}. "
-        f"Job ID: {job_id}",
+        ConfirmStatus.dispatched, accepted_line(source_ref.original_filename, job_id, repair_goal),
         job_id=job_id, filename=source_ref.original_filename, dispatched=True)
+
+
+#: What a "Repair CAD only" run says when it is accepted (CRS v5 beta, plain words): what we will do
+#: and what the customer gets - never "mesh generation", which this run does not do.
+REPAIR_ONLY_ACCEPTED = "We'll repair your CAD and give you a fixed STEP file."
+
+
+def accepted_line(filename: str, job_id, repair_goal: dict | None) -> str:
+    """The line a dispatched run is answered with: the repair's own for "Repair CAD only", else
+    the mesh's. The job id rides on both."""
+    if (repair_goal or {}).get("goal") == "standalone":
+        return f"{REPAIR_ONLY_ACCEPTED} File: {filename}. Job ID: {job_id}"
+    return f"Mesh generation accepted and queued for {filename}. Job ID: {job_id}"

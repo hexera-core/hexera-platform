@@ -690,6 +690,9 @@ def analysis_question_due(messages: list) -> bool:
 
     if not fea_declared(messages):
         return False
+    from meshpipeline.agents.intake import flow
+    if flow.repair_only(messages):
+        return False            # "Repair CAD only" meshes nothing: there is no analysis to ask about
     if any(isinstance(m, dict) and m.get("role") == "assistant"
            and (str(m.get("content") or "").strip() == pm.ANALYSIS_QUESTION
                 or str(m.get("content") or "").strip().endswith("\n\n" + pm.ANALYSIS_QUESTION))

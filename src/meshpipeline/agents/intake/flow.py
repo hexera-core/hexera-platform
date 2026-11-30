@@ -456,7 +456,9 @@ def conditions_ask_after_plan(messages: Iterable[Any]) -> bool:
     """CFDREQ-37 (rulebook 122): the conditions question follows this plan - a CFD part was confirmed, the question
     was never asked, and the words do not already settle the conditions (a fluid and its speed named)."""
     msgs = [m for m in messages or () if isinstance(m, dict)]
-    return cfd_declared(msgs) and not conditions_asked(msgs) and not conditions_answered(msgs)
+    # "Repair CAD only" meshes nothing: no flow conditions are ever asked for it
+    return (cfd_declared(msgs) and not repair_only(msgs) and not conditions_asked(msgs)
+            and not conditions_answered(msgs))
 
 
 def conditions_answered(messages: Iterable[Any]) -> bool:
@@ -592,8 +594,29 @@ def cfd_plan_due(messages: Iterable[Any], *, approval_live: bool) -> bool:
         and (conditions_answered(msgs) or _plan_first(msgs))
 
 
+#: "REPAIR CAD ONLY" chosen on the stage: its declaration carries the form's repair sentence
+#: (application/geometry_confirmation.REPAIR_CHOICE_WORDS["standalone"]).
+_REPAIR_ONLY = re.compile(r"\(repair_goal standalone\)")
+
+
+def repair_only(messages: Iterable[Any]) -> bool:
+    """A part confirmed on the stage for "Repair CAD only" (CRS v5 beta, Decision 1): the run repairs the CAD and
+    hands back a STEP, and meshes nothing. Its plan asks nothing a mesh needs - no analysis, no flow conditions, no
+    openings or patch names - so the plan follows the confirmation at once."""
+    decl = latest_declaration(messages)
+    return bool(decl) and _found(_REPAIR_ONLY, decl) is not None
+
+
+def repair_plan_due(messages: Iterable[Any], *, approval_live: bool) -> bool:
+    """The repair-only route's plan is the next step: the part is confirmed for "Repair CAD only" and no plan stands."""
+    msgs = [m for m in messages or () if isinstance(m, dict)]
+    return repair_only(msgs) and not approval_live
+
+
 def plan_due(messages: Iterable[Any], *, approval_live: bool) -> bool:
-    return fea_plan_due(messages, approval_live=approval_live) or cfd_plan_due(messages, approval_live=approval_live)
+    return (repair_plan_due(messages, approval_live=approval_live)
+            or fea_plan_due(messages, approval_live=approval_live)
+            or cfd_plan_due(messages, approval_live=approval_live))
 
 
 def owned(messages: Iterable[Any]) -> bool:
@@ -619,6 +642,8 @@ def return_line(messages: Iterable[Any], *, approval_live: bool, silent: bool = 
     msgs = [m for m in messages or () if isinstance(m, dict)]
     if approval_live:
         return plan_line()
+    if repair_only(msgs):
+        return ""               # a repair-only part has no analysis or flow question open
     if fea_declared(msgs):
         return "" if analysis_said(msgs) else pm.ANALYSIS_QUESTION
     if cfd_declared(msgs):
@@ -707,6 +732,35 @@ def fea_submission(messages, *, engine: str, engine_params: dict) -> dict:
     out = {"domain": domain[:80], "request_txt": request, "review_brief_txt": review, "patches": [],
            "dimensionality": "3D", "purpose": _display("PURPOSE", "structural"),
            "input_kind": _display("INPUT_KIND", "solid-body"),
+           "mesh_engine": engine, "engine_source": "suggested_confirmed", "engine_params": dict(engine_params)}
+    quotes = _quotes(messages)
+    if quotes:
+        out["user_note_quotes"] = quotes
+    return out
+
+
+#: THE REPAIR-ONLY CASE. The run meshes nothing (graph: a standalone repair ends at node_repair_deliver), but a plan
+#: still crosses the same engine, admission and approval gates as every other. The solid-part shape is the one that
+#: needs nothing a mesh asks for - no openings, patches, far field or flow conditions - so a part confirmed on the
+#: flow stage is planned the same way, and the customer is asked none of it.
+REPAIR_CASE = {"purpose": "structural", "input_kind": "solid-body", "patches": [], "extra": {},
+               "repair_only": True}
+
+
+def repair_submission(messages, *, engine: str, engine_params: dict) -> dict:
+    """The repair-only plan's submit_requirements arguments, written by the application: repair the CAD, hand back a
+    STEP and a repair report, mesh nothing. `repair_goal` carries the choice into the run (pipeline/repair_goal)."""
+    part = fea_part_words(messages)
+    what, where = _part_phrase(part, "the assembly" if part["bodies"] > 1 else "the part")
+    request = (f"Repair the CAD of {what}{where} only, as the user chose on the geometry stage: check it for problems "
+               "that stop it meshing, repair what can be repaired, and hand back the repaired STEP with a repair "
+               "report. No mesh is made. The user's own words are kept as notes, word for word.")
+    review = ("The repaired part is one valid solid per body, with no problem left that the repair could fix, and no "
+              "change larger than the review threshold applied without the user's approval.")
+    domain = " ".join(f"{part['name'] or 'part'} CAD repair".split()[:8])
+    out = {"domain": domain[:80], "request_txt": request, "review_brief_txt": review, "patches": [],
+           "dimensionality": "3D", "purpose": _display("PURPOSE", "structural"),
+           "input_kind": _display("INPUT_KIND", "solid-body"), "repair_goal": "standalone",
            "mesh_engine": engine, "engine_source": "suggested_confirmed", "engine_params": dict(engine_params)}
     quotes = _quotes(messages)
     if quotes:
@@ -925,6 +979,8 @@ def turn_mode(messages, *, approval_live: bool, plan_was_shown: bool) -> str:
     if asks_something(latest):
         return MODE_ANSWER_THEN_PLAN if due else MODE_ANSWER
     if due:
+        if repair_only(msgs):
+            return MODE_PLAN    # a repair plan reads no flow conditions: the application submits it
         if plan_was_shown and cfd_declared(msgs) and not plain_step_answer(latest) and not _found(_OK, latest) \
                 and not conditions_only(latest):
             # (flow conditions alone - "make it 50 m/s" - are read in code: the application redoes the plan, CFDREQ-37)
@@ -966,6 +1022,8 @@ class ScriptedPlanTurn:
 
     def _case(self) -> dict | None:
         from meshpipeline.application.geometry_confirmation import fea_declared
+        if repair_only(self.messages):
+            return dict(REPAIR_CASE)
         if fea_declared(self.messages):
             return {"purpose": "structural", "input_kind": "solid-body", "patches": [], "extra": {}}
         return cfd_case(self.messages, self.intake_patches)
@@ -1003,7 +1061,9 @@ class ScriptedPlanTurn:
             if not token:
                 return None
             params = _engine_defaults(engine)
-            args = (fea_submission(self.messages, engine=_vocab_display(engine), engine_params=params)
+            args = (repair_submission(self.messages, engine=_vocab_display(engine), engine_params=params)
+                    if case.get("repair_only") else
+                    fea_submission(self.messages, engine=_vocab_display(engine), engine_params=params)
                     if case["purpose"] == "structural" else
                     cfd_submission(self.messages, case, engine=_vocab_display(engine), engine_params=params))
             return "submit_requirements", {**args, "preview_token": token}

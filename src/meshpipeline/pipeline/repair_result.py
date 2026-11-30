@@ -221,7 +221,7 @@ def review_items(result: Mapping) -> list[dict]:
                              "points": [list(p) for p in (location.get("points") or ())
                                         if isinstance(p, (list, tuple))][:20]},
             "message": (f"Fixing this {type_words(kind)} moved the part by "
-                        f"{_mm(change)}, more than the {_mm(allowed)} allowed without your "
+                        f"{_mm(change)}, more than the {_mm(allowed)} we apply without your "
                         "approval"),
             "origin": REVIEW_ORIGIN,
             "proposal": {"op": ACCEPT_OP, "targets": [pid], "source": "repair"},
@@ -395,7 +395,9 @@ def _section(state: Mapping, *, choice: str) -> dict:
                            # (a review re-run) - a change that needed review is NOT "approved"
                            # merely because it was reviewed for
                            "applied": bool(record.get("applied", True)),
-                           "accepted_by_person": bool(record.get("accepted_by_person"))}
+                           "accepted_by_person": bool(record.get("accepted_by_person")),
+                           # the person kept their original on the review: nothing was applied
+                           "declined_by_person": bool(record.get("declined_by_person"))}
     if not result:
         return {**out, **_v3_section(attempt)}
     allowed = _num(result.get("allowed_change_mm"))

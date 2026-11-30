@@ -319,6 +319,10 @@ th,td{border-color:var(--border)}
 .proc.done.r-repair-warn .sp-hd{fill:var(--warn)}
 .proc.done.r-repair-info .sp-arm{stroke:var(--text-faint)}
 .proc.done.r-repair-info .sp-hd{fill:var(--text-faint)}
+/* waiting for your review: the mark stops turning and takes the warning tone - nothing runs, nothing failed */
+.proc.r-review .proc-orb{animation:none;transform:none}
+.proc.r-review .sp-arm{stroke:var(--warn);stroke-dasharray:none}
+.proc.r-review .sp-hd{fill:var(--warn)}
 .proc.done.r-cancelled .sp-arm{stroke:var(--text-faint)}
 .proc.done.r-cancelled .sp-hd{fill:var(--text-faint)}
 .proc-orb{width:15px;height:15px;border:0;border-radius:0;background:none}

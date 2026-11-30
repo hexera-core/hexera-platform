@@ -230,7 +230,15 @@ export const Stage = {
     // the card keeps ONE live list of what will be applied (the checklist, `.rc-pm`) - the user's own words are
     // already in the conversation, so they are not listed again here
     const live=!!(b.proceed_ask||(b.user_notes||[]).length);
-    const html=`<div class="who">Hexera · your request, as understood</div>
+    // "REPAIR CAD ONLY" IS A REPAIR PLAN, NOT A MESH PLAN (CRS v5 beta, Decision 1): what we check, what we may change,
+    // when a change waits for you and what you get - no engine, detail level or boundary rows, none of which it uses
+    const repairOnly=b.repair_goal==='standalone'&&Array.isArray(b.repair_plan)&&b.repair_plan.length>0;
+    this._briefRepairOnly=repairOnly;
+    if(repairOnly)rows=b.repair_plan.filter(r=>r&&r.label&&r.text).map(r=>
+      `<div class="rc-row"><div class="rc-k">${esc(r.label)}</div><div class="rc-v">${esc(r.text)}</div></div>`).join('');
+    const html=repairOnly?`<div class="who">Hexera · your request, as understood</div>
+      <div class="req-card ok rc-repair"><div class="rc-h">Repair plan</div>${rows}</div>`
+      :`<div class="who">Hexera · your request, as understood</div>
       <div class="req-card${(b.checks||[]).every(c=>c.status==='pass')?' ok':''}">
         ${thermal?`<div class="rc-h">Job sheet</div><p class="rc-sheet">${esc(b.job_sheet)}</p>`
           :'<div class="rc-h">Mesh plan</div>'}${rows}
@@ -281,7 +289,8 @@ export const Stage = {
     count.hidden=!n;
     if(n)count.innerHTML=`<span>${n} requirement${n===1?'':'s'}</span><span class="pb-chev" aria-hidden="true"></span>`;
     if(!n){list.hidden=true;count.setAttribute('aria-expanded','false');}
-    hint.textContent=reading?'Reading…':(n?'':'Type any mesh requirement below, or press Proceed.');},
+    hint.textContent=reading?'Reading…':(n?'':this._briefRepairOnly?'Press Proceed to start the repair.'
+      :'Type any mesh requirement below, or press Proceed.');},
 
   // the plan bar's list element (the checklist lives there at the plan step)
   _pmEl(){const bar=document.getElementById('plan-bar');return bar&&bar.querySelector('.rc-pm');},
@@ -945,6 +954,19 @@ export const Stage = {
     this._repairRow();
     ROW_KEYS.forEach(k=>{this.rows[k].el.hidden=true;});
     const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent='Repairing your CAD';},
+  /* A RUN WAITING FOR YOUR REVIEW (status pending_review): the repair stopped for an approval. The header says so - never
+     "Repair failed", never a running title - and the clock holds, because nothing runs while it waits. `on` false is the
+     review answered: the same job runs on, under its running title again. */
+  awaitingReview(on=true){
+    if(!on&&!(this.proc&&this.proc.classList.contains('r-review')))return;
+    this.ensureProc();if(!this.proc||this._ended)return;
+    this.proc.classList.toggle('r-review',!!on);
+    const t=this.proc.querySelector('.proc-title');
+    if(t)t.textContent=on?'Waiting for your review':this._repairOnly?'Repairing your CAD':'Generating mesh';
+    const s=this.proc.querySelector('#proc-sub');if(s)s.textContent='';
+    const cb=this.proc.querySelector('#proc-cancel');if(cb&&on)cb.hidden=true;
+    this.finished=!!on;
+    this.drawLive();},
 
   /* WHAT A ROW SAYS, always in view: a few plain lines, each kept under a key so a newer word on the
      same thing replaces the older one instead of piling up. */

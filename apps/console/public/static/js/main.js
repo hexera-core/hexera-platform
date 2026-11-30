@@ -136,7 +136,10 @@ configureStream({
    review's "Run it" resumes the SAME job, so the stream carries on from here. */
 const _parkedShown = new Set();
 function parkedRun(job) {
-  if (!job || job.status !== "pending_review") return;
+  if (!job) return;
+  // the header follows the wait: "Waiting for your review" while parked, the running title again once answered
+  Stage.awaitingReview(job.status === "pending_review");
+  if (job.status !== "pending_review") return;
   const id = job.job_id || job.id || getState.jobId();
   if (_parkedShown.has(id)) return;
   _parkedShown.add(id);
