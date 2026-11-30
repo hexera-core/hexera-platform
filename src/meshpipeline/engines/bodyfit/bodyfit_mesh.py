@@ -394,19 +394,49 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     vols = [t for _, t in gmsh.model.getEntities(3)]
     lo = [v * MM for v in spec["domain_min"]]
     hi = [v * MM for v in spec["domain_max"]]
-    box = occ.addBox(lo[0], lo[1], lo[2], hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
-    out, _m = occ.cut([(3, box)], [(3, v) for v in vols])
-    occ.synchronize()
-    fluid = [t for d, t in out if d == 3]
+    span = max(h_ - l_ for l_, h_ in zip(lo, hi, strict=True))
+    tol = 1e-6 * span
+    # LAD-cfd-27: a copy of the body for a second cut, should the first keep the body's own face on the floor
+    spare = occ.copy([(3, v) for v in vols])
+
+    def cut() -> tuple[list[int], dict[int, tuple[int, int] | None]]:
+        box = occ.addBox(lo[0], lo[1], lo[2], hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+        out, _m = occ.cut([(3, box)], [(3, v) for v in vols])
+        occ.synchronize()
+        fl = [t for d, t in out if d == 3]
+        fc: dict[int, tuple[int, int] | None] = {}
+        for _, s in gmsh.model.getBoundary([(3, t) for t in fl], oriented=False):
+            bb = gmsh.model.getBoundingBox(2, abs(s))
+            fc[abs(s)] = _box_face(bb[:3], bb[3:], lo, hi, tol)
+        return fl, fc
+    fluid, faces = cut()
+    over = _floor_overlap(gmsh, faces, spec, lo, hi)
+    if over > 0 and len(fluid) == 1:
+        # the cut kept the body's face lying in the floor as well as the whole floor under it (00061861, 00062024: a
+        # seated body whose part under the floor meets the rest in that plane): the floor covers the contact twice and
+        # the filler fills between the two sheets with flat cells. The same cut with a fuzzy tolerance a hundred
+        # millionth of the box imprints the contact on the floor
+        rec["contact_recut"] = {"floor_overlap_mm2": round(over, 6)}
+        occ.remove([(3, t) for t in fluid], recursive=True)
+        vols = [t for _, t in spare]
+        spare = []
+        gmsh.option.setNumber("Geometry.ToleranceBoolean", CONTACT_FUZZ * span)
+        try:
+            fluid, faces = cut()
+        finally:
+            gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
+        over = _floor_overlap(gmsh, faces, spec, lo, hi)
+        rec["contact_recut"]["floor_overlap_after_mm2"] = round(over, 6)
+    if spare:
+        occ.remove(spare, recursive=True)
+        occ.synchronize()
     rec["fluid_volumes"] = len(fluid)
     if len(fluid) != 1:
         rec["why"] = f"the box less the body gave {len(fluid)} fluid volumes"
         return FAILED
-    tol = 1e-6 * max(h_ - l_ for l_, h_ in zip(lo, hi, strict=True))
-    faces: dict[int, tuple[int, int] | None] = {}
-    for _, s in gmsh.model.getBoundary([(3, fluid[0])], oriented=False):
-        bb = gmsh.model.getBoundingBox(2, abs(s))
-        faces[abs(s)] = _box_face(bb[:3], bb[3:], lo, hi, tol)
+    if over > 0:
+        rec["why"] = CONTACT_WORDS
+        return FAILED
     wall = [s for s, f in faces.items() if f is None]
     rec["wall_faces"] = len(wall)
     if not wall:
@@ -486,10 +516,47 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     used, Tl = np.unique(Tb, return_inverse=True)
     np.savez(ws / BOX_FILE, points=X32[used], tris=Tl.reshape(-1, 3).astype(np.int64), patch=code.astype(np.int64))
     rec["ground_triangles"] = int((code == 0).sum())
+    # LAD-cfd-27, the guard: the floor as meshed is the box's floor less the body's footprint, no more (a floor sheet
+    # under the body is filled with flat cells) and no less
+    ax_ = int(spec["ground"]["axis"])
+    oth = [d for d in range(3) if d != ax_]
+    rect = (hi[oth[0]] - lo[oth[0]]) * (hi[oth[1]] - lo[oth[1]])
+    Xs = X32[Tw]
+    nw = 0.5 * np.cross(Xs[:, 1] - Xs[:, 0], Xs[:, 2] - Xs[:, 0])
+    # the wall faces out of the body: closed with its footprint (facing down into the floor) its area sums to nothing
+    foot = float(nw[:, ax_].sum()) * (1.0 if spec["ground"]["side"] == "min" else -1.0)
+    Xg = X32[np.vstack(patch_tris["ground"])] if patch_tris["ground"] else np.zeros((0, 3, 3))
+    floor_area = float(0.5 * np.linalg.norm(np.cross(Xg[:, 1] - Xg[:, 0], Xg[:, 2] - Xg[:, 0]), axis=1).sum())
+    rec["floor"] = {"area_mm2": round(floor_area, 6), "box_floor_mm2": round(rect, 6), "footprint_mm2": round(foot, 6),
+                    "rule": RULE_CONTACT}
+    if abs(floor_area + foot - rect) > CONTACT_AREA_TOL * rect:
+        rec["why"] = CONTACT_WORDS
+        return FAILED
     contact = np.isclose(X32[np.unique(Tw)][:, int(spec["ground"]["axis"])],
                          float(spec["ground"]["at_m"]) * MM, atol=tol, rtol=0.0)
     rec["contact_nodes"] = int(contact.sum())
     return 0
+
+
+RULE_CONTACT = "LAD-cfd-27"
+#: LAD-cfd-27: the grounded box cut's second try, a fuzzy tolerance of this share of the box (any nonzero value imprinted
+#: the contact on the lab's two bodies: 1e-8 .. 1e-5 alike)
+CONTACT_FUZZ = 1e-8
+#: the floor as meshed against the box's floor less the footprint, as a share of the box's floor
+CONTACT_AREA_TOL = 1e-6
+CONTACT_WORDS = ("the floor under the body could not be cut to the body's footprint (the CAD kernel left the floor "
+                 "whole under it), so the fill would make flat cells there; the CAD-fitted mesher steps aside")
+
+
+def _floor_overlap(gmsh, faces: dict, spec: dict, lo: list, hi: list) -> float:
+    """How much more than the box's floor the floor faces of the cut cover (mm2, 0 when they fit): a cut that kept the
+    body's own face lying in the floor as well as the whole floor under it covers the contact twice."""
+    ax_ = int(spec["ground"]["axis"])
+    oth = [d for d in range(3) if d != ax_]
+    rect = (hi[oth[0]] - lo[oth[0]]) * (hi[oth[1]] - lo[oth[1]])
+    area = sum(gmsh.model.occ.getMass(2, s) for s, f in faces.items()
+               if f is not None and box_patch(spec, *f) == "ground")
+    return max(0.0, float(area) - rect * (1.0 + CONTACT_AREA_TOL))
 
 
 def _write_stl(path: Path, tri: np.ndarray) -> None:
