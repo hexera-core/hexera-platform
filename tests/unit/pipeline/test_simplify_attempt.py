@@ -106,7 +106,7 @@ def test_an_accepted_simplification_is_what_gets_meshed(tmp_path, simplifies, lo
 def test_only_inspections_removable_candidates_are_offered_and_written_beside_the_geometry(tmp_path, simplifies):
     _run(_state(tmp_path))
     source, destination, kw = simplifies[0]
-    assert kw == {"feature_ids": ["hole0"]}
+    assert kw == {"feature_ids": ["hole0"], "picks": None}           # no faces marked: the standard test load
     assert destination.endswith("-simplified.step")
     assert destination.rsplit("/", 1)[0] == source.rsplit("/", 1)[0]
 
@@ -219,3 +219,12 @@ def test_geometry_that_does_not_stage_is_not_promoted(tmp_path, monkeypatch, sim
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_promoted"
     assert "geometry" not in out and "simplify_lineage" not in out
+
+
+def test_the_faces_the_customer_marked_reach_the_simplifier_and_the_record_says_which_load_was_used(tmp_path,
+                                                                                                   simplifies):
+    marked = {"held": [{"id": "Face_1", "sig": {"area_m2": 1e-4, "centroid_m": [0, 0, 0]}}],
+              "loaded": [{"id": "Face_2", "sig": {"area_m2": 1e-4, "centroid_m": [0.1, 0, 0]}}], "diag_m": 0.2}
+    out = _run({**_state(tmp_path), "simplify_faces": marked})
+    assert simplifies[0][2]["picks"] == marked
+    assert out["simplify_attempt"]["load_source"] in ("user", "standard")

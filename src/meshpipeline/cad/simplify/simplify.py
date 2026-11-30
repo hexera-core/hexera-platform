@@ -18,8 +18,9 @@ accepted ones, and that is what is written.
 from __future__ import annotations
 
 import logging
+import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import meshpipeline.settings.cad_simplify as scfg
@@ -167,6 +168,59 @@ def t0_checks(before, after) -> dict:
     return m
 
 
+#: a stage pick is this face of the part when their areas agree to this fraction (the face map's are tessellated)
+PICK_AREA_TOL = 0.02
+#: ... and their centroids to this fraction of the part's diagonal
+PICK_CENTROID_TOL = 0.01
+
+
+def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
+    """The stage's picks ({"held": [{id, sig}], "loaded": [...], "diag_m"}) as 1-based faces of `shape`, and why
+    any could not be found. The scale between them is the part's own diagonal, so it holds whatever unit either
+    side reads in; a pick is its numbered face when that face's area and centroid agree, else the one face of the
+    part that does (a repaired part numbers its faces afresh), else dropped - never guessed."""
+    import re
+
+    from meshpipeline.cad.simplify import verify as V
+
+    sigs = [s for s, _ in V.face_sigs(shape)]
+    bb = V.bbox_of(shape)
+    diag, diag_m = math.dist(bb[:3], bb[3:]), float(picks.get("diag_m") or 0.0)
+    if diag <= 0 or diag_m <= 0:
+        return [], [], "the marked faces came without the part's size, so they could not be matched"
+    s = diag_m / diag
+
+    def fits(k: int, area: float, c: tuple) -> bool:
+        t = sigs[k]
+        return (abs(area - s * s * t.area) <= PICK_AREA_TOL * area
+                and math.dist(c, tuple(s * v for v in t.centroid)) <= PICK_CENTROID_TOL * diag_m)
+
+    def one(p) -> int | None:
+        try:
+            sig = p["sig"]
+            area, c = float(sig["area_m2"]), tuple(float(v) for v in sig["centroid_m"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        m = re.fullmatch(r"Face_(\d+)", str(p.get("id") or ""))
+        if m and 1 <= int(m.group(1)) <= len(sigs) and fits(int(m.group(1)) - 1, area, c):
+            return int(m.group(1))
+        hits = [k + 1 for k in range(len(sigs)) if fits(k, area, c)]
+        return hits[0] if len(hits) == 1 else None
+
+    out: dict[str, list[int]] = {}
+    lost = 0
+    for role in ("held", "loaded"):
+        out[role] = []
+        for p in list(picks.get(role) or [])[:20]:
+            k = one(p) if isinstance(p, Mapping) else None
+            if k is None:
+                lost += 1
+            elif k not in out[role]:
+                out[role].append(k)
+    note = (f"{lost} of the marked faces could not be found on the part that was simplified" if lost else "")
+    return out["held"], out["loaded"], note
+
+
 def _load_case(shape, held: Sequence[int], loaded: Sequence[int]):
     """(load case, "user" | "standard", why the customer's faces were not used or "")."""
     from meshpipeline.cad.simplify import verify as V
@@ -249,7 +303,7 @@ def _rows(chosen, skipped, failed, verdict) -> list[dict]:
 
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
                        verifier: Callable | None = None, held_faces: Sequence[int] = (),
-                       loaded_faces: Sequence[int] = ()) -> SimplifyReport:
+                       loaded_faces: Sequence[int] = (), picks: Mapping | None = None) -> SimplifyReport:
     """Simplify `source` into `destination`, or refuse. The input is never modified.
 
     Raises SimplifyUnavailable when simplification is switched off or the kernel or the solver is
@@ -257,7 +311,9 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     must not be reported as one. `verifier` replaces verify.verify_package (tests). `held_faces` and
     `loaded_faces` are the faces the customer named (1-based, the part's TopExp order, as the face map numbers
     them): the check solves under them and never removes a feature on or next to them; with either empty, or
-    one that is not a face of this part, it uses the standard test load and says so."""
+    one that is not a face of this part, it uses the standard test load and says so. `picks` names them the
+    way the stage does instead (application/geometry_confirmation.confirmed_simplify_faces), resolved against
+    this part by resolve_picks."""
     if not scfg.CAD_SIMPLIFY_ENABLED:
         # REFUSED BEFORE ANY KERNEL CALL. A deployment that has not opted in cannot defeature a
         # customer's CAD by any path through this module.
@@ -280,7 +336,11 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if feature_ids is not None:
         wanted = set(feature_ids)
         candidates = [c for c in candidates if c.id in wanted]
+    pick_note = ""
+    if picks and not (held_faces or loaded_faces):
+        held_faces, loaded_faces, pick_note = resolve_picks(shape, picks)
     lc, load_source, load_note = _load_case(shape, held_faces, loaded_faces)
+    load_note = load_note or pick_note
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}

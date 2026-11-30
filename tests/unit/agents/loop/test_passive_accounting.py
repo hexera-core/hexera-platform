@@ -181,7 +181,7 @@ def test_the_state_carries_append_only_agent_run_history():
     # v16 the mesher's one repair handback plus a standalone job's goal and delivery, v17 the
     # simplification inspection's status and report, v18 the simplification attempt and its
     # lineage; the history field is unchanged
-    assert ps.STATE_SCHEMA_VERSION == 18
+    assert ps.STATE_SCHEMA_VERSION == 19
     hints = typing.get_type_hints(ps.PipelineState, include_extras=True)
     import operator
     assert operator.add in hints["agent_run_records"].__metadata__, "history must be append-only"

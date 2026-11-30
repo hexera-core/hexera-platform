@@ -16,7 +16,10 @@ from meshpipeline.contracts.geometry_source import GeometryState
 # (thread_id = "<job_id>:s<version>"), so a redelivery after a deploy that changed the
 # schema starts FRESH instead of resuming an incompatible checkpoint - the single biggest
 # production-incident source for agent systems (state management).
-STATE_SCHEMA_VERSION = 18  # v18: `simplify_attempt` + `simplify_lineage` - whether the run
+STATE_SCHEMA_VERSION = 19  # v19: `simplify_faces` - the faces the customer marked as held and
+                           # loaded for CAD simplification, as confirmed on the FEA form; the
+                           # check solves under them. Carries every v18 field.
+                           # v18: `simplify_attempt` + `simplify_lineage` - whether the run
                            # defeatured its own geometry behind CAD_SIMPLIFY_ENABLED, what it kept
                            # and what the simulation check estimated, or why it did not
                            # (pipeline/simplify_attempt.py); and, when simplified geometry
@@ -185,6 +188,11 @@ class PipelineState(TypedDict):
     # run start from the stored geometry confirmation (application/geometry_confirmation.
     # confirmed_simplify). True only when they ticked it; the deployment switch must ALSO be on.
     simplify_requested: bool
+    # THE SUPPORTS AND LOADS the customer marked for simplification on the FEA form: {"held": [pick],
+    # "loaded": [pick], "diag_m": float}, each pick the face map's {id, label, sig} (application/
+    # geometry_confirmation.confirmed_simplify_faces). {} when none were marked: the check then uses its
+    # standard test load and says so.
+    simplify_faces: dict
 
     domain:     str
     engine_params: dict   # engine-NATIVE declared params (ParamSpec answers; see data_contract)

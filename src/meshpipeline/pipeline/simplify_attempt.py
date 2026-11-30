@@ -139,7 +139,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
         # (the kernel has no interruption point); the solver children carry the same deadline.
         simplified_report = await asyncio.wait_for(
-            asyncio.to_thread(simplify_step_file, source, destination, feature_ids=feature_ids),
+            asyncio.to_thread(simplify_step_file, source, destination, feature_ids=feature_ids,
+                              picks=dict(state.get("simplify_faces") or {}) or None),
             timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
     except TimeoutError:
         logger.warning("node_simplify_attempt: the simplification exceeded %.1fs - continuing on "
@@ -228,6 +229,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             # every feature's estimate, the driver solve, the budget and what the package spends
             "verification": verification,
             "t0": dict(measured.get("t0") or {}),
+            # the customer's marked supports and loads ("user"), or the standard test load and why
+            "load_source": str(measured.get("load_source") or "standard"),
+            "load_note": str(measured.get("load_note") or ""),
             "summary": simplified_report.summary,
         },
     }

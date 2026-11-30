@@ -222,3 +222,49 @@ def test_named_faces_that_do_not_fit_the_part_fall_back_to_the_standard_load_and
                                 held_faces=[1], loaded_faces=[10_000])
     assert isinstance(seen[0]["load"], V.LoadCase)
     assert report.diagnostics["load_source"] == "standard" and "not faces of this part" in report.diagnostics["load_note"]
+
+
+def _pick(path: Path, k: int, *, name: str | None = None) -> dict:
+    """A stage pick of face k (1-based) as the face map would sign it: metres, from a part read in millimetres."""
+    from meshpipeline.cad.repair.brep import _read_shape
+    sig = V.face_sigs(_read_shape(path))[k - 1][0]
+    return {"id": name or f"Face_{k}", "label": "x",
+            "sig": {"area_m2": sig.area * 1e-6, "centroid_m": [c * 1e-3 for c in sig.centroid]}}
+
+
+def _diag_m(path: Path) -> float:
+    import math
+
+    from meshpipeline.cad.repair.brep import _read_shape
+    b = V.bbox_of(_read_shape(path))
+    return math.dist(b[:3], b[3:]) * 1e-3
+
+
+def test_stage_picks_resolve_to_the_parts_faces_by_number_or_by_what_they_are(tmp_path):
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.simplify import resolve_picks
+    src = _write_plate(tmp_path / "part.step")
+    shape = _read_shape(src)
+    boxes = _faces_of(src)
+    end0 = next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6)
+    end1 = next(i for i, b in enumerate(boxes, 1) if abs(b[0] - 200) < 1e-6 and abs(b[3] - 200) < 1e-6)
+    picks = {"held": [_pick(src, end0)], "loaded": [_pick(src, end1)], "diag_m": _diag_m(src)}
+    assert resolve_picks(shape, picks) == ([end0], [end1], "")
+    renumbered = {**picks, "held": [_pick(src, end0, name=f"Face_{end1}")]}   # a repaired part's numbering moved
+    assert resolve_picks(shape, renumbered) == ([end0], [end1], "")
+    wrong = {**picks, "loaded": [{"id": "Face_1", "sig": {"area_m2": 9.0, "centroid_m": [5, 5, 5]}}]}
+    held, loaded, note = resolve_picks(shape, wrong)
+    assert held == [end0] and loaded == [] and "1 of the marked faces" in note
+    assert resolve_picks(shape, {**picks, "diag_m": 0})[2].startswith("the marked faces came without")
+
+
+def test_stage_picks_put_the_check_under_the_customers_load(tmp_path):
+    src = _write_plate(tmp_path / "part.step")
+    boxes = _faces_of(src)
+    end0 = next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6)
+    end1 = next(i for i, b in enumerate(boxes, 1) if abs(b[0] - 200) < 1e-6 and abs(b[3] - 200) < 1e-6)
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen),
+                                picks={"held": [_pick(src, end0)], "loaded": [_pick(src, end1)],
+                                       "diag_m": _diag_m(src)})
+    assert isinstance(seen[0]["load"], V.UserLoadCase) and report.diagnostics["load_source"] == "user"

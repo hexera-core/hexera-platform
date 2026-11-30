@@ -545,6 +545,27 @@ def confirmed_simplify(session_id: str) -> bool:
     return isinstance(record, dict) and record.get("simplify") is True
 
 
+def confirmed_simplify_faces(session_id: str) -> dict:
+    """The supports and loads the user marked for simplification on the stage: {"held": [...], "loaded": [...],
+    "diag_m": float} as stored at confirmation, only when simplification was ticked too. {} for anything else -
+    the check then uses its standard test load."""
+    import json
+
+    if not session_id:
+        return {}
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(
+            object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - unknown is "none marked"
+        return {}
+    if not isinstance(record, dict) or record.get("simplify") is not True:
+        return {}
+    faces = record.get("simplify_faces")
+    return dict(faces) if isinstance(faces, dict) and faces.get("held") and faces.get("loaded") else {}
+
+
 def confirmed_repair_goal(session_id: str) -> dict:
     """The repair choice the user confirmed on the stage: {"goal": meshing|standalone|off,
     "auto_accept_repairs": bool} - {} when the form said nothing or it cannot be read (the run
@@ -970,5 +991,5 @@ def sizeless_record(record: dict, *, scale_to_metres: float, unit: str) -> dict:
 __all__ = ["BUILT_IN_WALL", "CONFIRMED_MARK", "assembly_sentence", "body_of", "confirmation_message", "declared_case", "distinct_opening_names",
            "renamed_openings_sentence",
            "patches_from", "replace_declaration",
-           "confirmed_simplify", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
+           "confirmed_simplify", "confirmed_simplify_faces", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
            "unit_sentence", "with_declaration"]

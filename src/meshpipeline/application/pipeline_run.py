@@ -921,6 +921,9 @@ async def _run_async(req: JobRequest) -> dict:
         from meshpipeline.application.geometry_confirmation import confirmed_simplify
         initial_state["simplify_requested"] = await asyncio.to_thread(confirmed_simplify,
                                                                       str(session_id or ""))
+        from meshpipeline.application.geometry_confirmation import confirmed_simplify_faces
+        initial_state["simplify_faces"] = await asyncio.to_thread(confirmed_simplify_faces,
+                                                                  str(session_id or ""))
 
         if req.user_dispute:
             # DISPUTE RUN - the user flagged issues on a delivered mesh. The parent resolution, the

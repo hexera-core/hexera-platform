@@ -519,6 +519,9 @@ STATE_FIELDS: dict[str, str] = {
     "simplify_requested":    "the customer's per-run opt-in to CAD simplification, as confirmed on the "
                              "FEA form; simplification runs only when this AND the deployment switch "
                              "are on",
+    "simplify_faces":        "the faces the customer marked as held and loaded for CAD simplification "
+                             "(face-map picks and the part's diagonal in metres); the check solves under "
+                             "them, else under its standard test load",
     "domain":                "descriptive task label (see contract)",
     "engine_params":         "engine-native declared parameters (see contract)",
     "openfoam_workspace":    "the attempt workspace directory the builder/executor share",

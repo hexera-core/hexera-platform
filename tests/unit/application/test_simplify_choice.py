@@ -82,3 +82,19 @@ def test_what_the_form_confirms_is_what_the_run_reads(monkeypatch):
     body = route.ConfirmIn(input_kind="solid-body", flow="external", simplify=True)
     _stored(monkeypatch, {"confirmed_at": 1.0, **body.model_dump()})
     assert conf.confirmed_simplify(SID) is True
+
+
+MARKED = {"held": [{"id": "Face_1", "label": "a", "sig": {"area_m2": 1e-4, "centroid_m": [0, 0, 0]}}],
+          "loaded": [{"id": "Face_2", "label": "b", "sig": {"area_m2": 1e-4, "centroid_m": [0.1, 0, 0]}}],
+          "diag_m": 0.2}
+
+
+def test_the_run_reads_marked_supports_and_loads_only_beside_a_tick(monkeypatch):
+    _stored(monkeypatch, {"simplify": True, "simplify_faces": MARKED})
+    assert conf.confirmed_simplify_faces(SID) == MARKED
+    _stored(monkeypatch, {"simplify": False, "simplify_faces": MARKED})
+    assert conf.confirmed_simplify_faces(SID) == {}                 # not ticked: nothing to solve under
+    _stored(monkeypatch, {"simplify": True, "simplify_faces": {**MARKED, "loaded": []}})
+    assert conf.confirmed_simplify_faces(SID) == {}                 # held alone is no load case
+    _stored(monkeypatch, {"simplify": True})
+    assert conf.confirmed_simplify_faces(SID) == {} and conf.confirmed_simplify_faces("") == {}
