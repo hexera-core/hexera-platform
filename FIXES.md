@@ -68,7 +68,27 @@ All proven by reverting the sources and watching the new tests fail: 10 of 13 ca
       underlying gap (no reconstructed `points`) is not
 - [ ] Re-derive the retired 92% sentence out of old delivered records
 - [ ] Stop the worker deleting a box that is still producing output
-- [ ] `limit_met` None lets an unmeasured run verdict clean
+- [ ] `limit_met` None lets an unmeasured run verdict clean — **REAL, and the naive fix is
+      REFUTED. Do not just flag every None row.** The defect is real: `limit_met` returns None for
+      an unmeasured row and says it "decides nothing", but `missed_limits` and `failed_gating` both
+      select on `is False`, so a None row is in neither list and `verdict` falls through to
+      OUTCOME_CLEAN. An unmeasured production limit is reported as a clean mesh, and an unmeasured
+      GATING row slips through too whenever `valid` is True.
+
+      WHAT WAS TRIED AND WHY IT FAILED. Flagging every None row as unjudged and returning CONCERNS
+      passed 16 targeted tests and then broke three real ones. Measured on the FEA fixture in
+      `tests/unit/engines/test_fea_results.py`, a mesh with every one of its six FEA numbers
+      measured and met still had four None rows: `regions` (a CONJUGATE concept - a gmsh FEA mesh
+      has none), `through_wall_min` (wall thickness, not about this mesh), `elements_under_floor`
+      and `fatal`. `verdict_limits.inputs_for` emits the engine's WHOLE limit roster and leaves
+      `measured: None` for anything the manifest does not carry, so it cannot tell "expected and
+      could not be measured" from "does not apply to this mesh". Shipped, that turns nearly every
+      real verdict into CONCERNS, because every manifest lacks some row of the roster - and a
+      CONCERNS that always fires is worse than the defect.
+
+      WHAT IT ACTUALLY NEEDS: `inputs_for` must mark a row as EXPECTED or NOT APPLICABLE, which is
+      a decision about the limit roster and not a change to `verdict`. Only an expected-and-absent
+      row may move the outcome.
 - [ ] Route `passage_resolution` so the reviewer judges the conjugate engine against its OWN rule
       (`CELLS_ACROSS_BY_FIDELITY`, standard 5) and not the tet-derived 13 it does not size from.
       The mesh delivered 10.5 across — **double its own engine's target**
