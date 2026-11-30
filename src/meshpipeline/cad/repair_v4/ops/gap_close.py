@@ -431,12 +431,13 @@ def _open_slab(fs: Any, fp: Any, points: list[Pt], ps: list[float], pp: list[flo
     zd, xd, yd = _frame(ps, pp)              # z from the shrinking side across the gap
     axes = [(xd.X(), xd.Y(), xd.Z()), (yd.X(), yd.Y(), yd.Z()), (zd.X(), zd.Y(), zd.Z())]
     coords = [[sum(p[k] * a[k] for k in range(3)) for a in axes] for p in points]
-    lo = [min(c[i] for c in coords) for i in range(3)]
-    hi = [max(c[i] for c in coords) for i in range(3)]
+    low = [min(c[i] for c in coords) for i in range(3)]
+    high = [max(c[i] for c in coords) for i in range(3)]
     z_s = sum(ps[k] * axes[2][k] for k in range(3))
-    lo[2], hi[2] = min(lo[2], z_s) - depth, z_s + 0.5 * gap
-    corner = gp_Pnt(*(sum(lo[i] * axes[i][k] for i in range(3)) for k in range(3)))
-    return BRepPrimAPI_MakeBox(gp_Ax2(corner, zd, xd), hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).Shape()
+    low[2], high[2] = min(low[2], z_s) - depth, z_s + 0.5 * gap
+    corner = gp_Pnt(*(sum(low[i] * axes[i][k] for i in range(3)) for k in range(3)))
+    return BRepPrimAPI_MakeBox(gp_Ax2(corner, zd, xd), high[0] - low[0], high[1] - low[1],
+                               high[2] - low[2]).Shape()
 
 
 def _open(payload: dict, old: Any, start: float, *, fa: Any, fb: Any, shrink: Any, partner: Any | None,
