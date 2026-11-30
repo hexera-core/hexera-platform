@@ -31,13 +31,18 @@ BAND_LO = 0.021610178
 BAND_HI = 0.023110000
 WIN_X = (0.01995333, 0.020758368)
 WIN_Z = (0.040400, 0.041205038)
+#: --wide multiplies the window in x and z, to test whether the 4-pitch result extrapolates.
+def _wide(win, k):
+    lo, hi = win
+    return (lo, lo + (hi - lo) * k)
 CHANNEL = 100.63e-6
 
 
 def main(argv) -> int:
     case = Path(argv[1] if len(argv) > 1 else "/home/rehaan/af/eng3")
-    x0, x1 = WIN_X
-    z0, z1 = WIN_Z
+    k = next((float(a.split("=")[1]) for a in argv if a.startswith("--wide=")), 1.0)
+    x0, x1 = _wide(WIN_X, k)
+    z0, z1 = _wide(WIN_Z, k)
     band_cell = (BAND_HI - BAND_LO) / P.DEPTH_CELLS
     y0 = CHIP_TOP - 4 * band_cell
 
