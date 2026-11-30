@@ -1487,7 +1487,23 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rp-pin.sel{outline:2px solid #fff;outline-offset:2px}
 .rp-pin:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .rp-pin[hidden]{display:none!important}
-.rpv-ctl{position:absolute;left:12px;top:12px;z-index:9;display:flex;flex-wrap:wrap;gap:8px}
+.rpv-ctl{position:absolute;left:12px;top:12px;z-index:9;display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px;
+  max-width:calc(100% - 24px)}
+/* THE REPAIR VIEW'S SWITCHES: the console's segmented choice (.vo-seg), sized and inked for a dark canvas - the chosen
+   side is the solid stone of the site's primary button, the other side washes under the pointer, a side that cannot
+   be chosen is faded with its reason said beneath (.rpv-why), and a keyboard focus is ringed */
+.rpv-sw{display:flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:280px}
+.vo-seg.rpv-switch{padding:3px;border:1px solid var(--border-strong);background:var(--overlay-bg);box-shadow:0 1px 3px rgba(0,0,0,.45)}
+.vo-seg.rpv-switch button{height:28px;padding:0 12px;color:var(--text-muted);font-size:var(--fs-sm)}
+.vo-seg.rpv-switch button:not(:disabled):not([aria-pressed="true"]):hover{background:var(--stone-soft);color:var(--text)}
+.vo-seg.rpv-switch button[aria-pressed="true"]{background:var(--primary);color:var(--primary-ink);font-weight:600;cursor:default}
+.vo-seg.rpv-switch button:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
+.rpv-why{margin:0;padding:4px 8px;border-radius:var(--r-md);background:var(--overlay-bg);color:var(--text-muted);
+  font-size:var(--fs-xs);line-height:1.35}
+.v-legend .rpv-review{display:flex;align-items:baseline;gap:6px;color:var(--text);line-height:1.35}
+.v-legend .rpv-review i{flex:none;width:10px;height:10px;border-radius:2px;background:var(--warn);transform:translateY(1px)}
+.v-legend .rpv-review span{display:inline-block}
+.v-legend .rpv-review span::first-letter{text-transform:uppercase}
 .rpv-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--background)}
 .rpv-opt{padding:6px 10px;border:0;border-left:1px solid var(--border);background:none;color:var(--text-muted);
   font:inherit;font-size:var(--fs-sm);cursor:pointer}

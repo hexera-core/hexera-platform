@@ -1,59 +1,79 @@
 // Responsibility: Draw a repaired part in 3D for the repair result - the CAD with every problem pinned where it was
-//                 found (fixed / not fixed / left as is), a "how far faces moved" colouring against the allowed change,
-//                 and a switch between the repaired part and the original.
+//                 found (fixed / not fixed / left as is), a "how far faces moved" colouring against the review
+//                 threshold, and a switch between the repaired part and the original. A switch that cannot be used
+//                 says why under it, in words.
 // Owns: the repair view's scene, its pins and its two switches.
 // Boundaries: it reads the surfaces it is handed (api/v1 repair surfaces, or the geometry check's skin) and the
 //             typed problems; every word it shows comes from core/repair_words.js. It decides nothing about a repair.
 
 import { esc } from "../core/format.js";
-import { LEGEND, deviationLegend, problemName, statusOf } from "../core/repair_words.js";
+import { LEGEND, VIEW_SWITCHES, deviationLegend, deviationSwitchWords, partSwitchWords, problemName, reviewThresholdMm,
+  statusOf } from "../core/repair_words.js";
 import { mountCanvas } from "./scene/canvas.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
+import { bindSeg, segHtml, setSeg } from "./toolbar.js";
+import { shield } from "./view_controls.js";
 
 const BACKGROUND = [0.02, 0.02, 0.02], BODY = [0.77, 0.76, 0.72];
-/* the deviation ramp in the viewer's own inks (viewer.js QUALITY HEATMAP): calm stone where nothing moved, amber
-   as a move nears the allowed change, crimson at it and deep crimson past it */
-const STOPS = [[0, [110, 109, 101]], [0.5, [175, 174, 162]], [0.8, [236, 180, 92]], [1.0, [226, 44, 44]]];
-const PAST = [140, 14, 18];
+/* the deviation ramp in the viewer's own inks, against the REVIEW threshold: calm stone where nothing moved, brighter
+   stone as a move nears the threshold, and the review amber past it. There is no movement limit, so nothing on this
+   ramp is a failure colour: a move past the threshold only waits for the person's review. */
+const STOPS = [[0, [110, 109, 101]], [0.6, [175, 174, 162]], [1.0, [222, 214, 190]]];
+const REVIEW = [241, 189, 99];   // --warn: "needs your review"
 
-/** The colour of a move of `v` mm against `allowed` mm, into out[o..o+2]. Pure, exported for the browser tier. */
-export function deviationColour(v, allowed, out = [0, 0, 0], o = 0) {
+/** The colour of a move of `v` mm against the review threshold `ref` mm, into out[o..o+2]. Pure, exported for the
+ *  browser tier. */
+export function deviationColour(v, ref, out = [0, 0, 0], o = 0) {
   // -1 (or anything negative or missing) is a point the server could not measure: the body's own colour, never "0 mm"
   if (!(Number(v) >= 0)) { for (let k = 0; k < 3; k++) out[o + k] = Math.round(BODY[k] * 255); return out; }
-  const lim = allowed > 0 ? allowed : 1;
+  const lim = ref > 0 ? ref : 1;
   const f = Math.max(0, Number(v) || 0) / lim;
-  if (f > 1.0001) { out[o] = PAST[0]; out[o + 1] = PAST[1]; out[o + 2] = PAST[2]; return out; }
+  if (f > 1.0001) { out[o] = REVIEW[0]; out[o + 1] = REVIEW[1]; out[o + 2] = REVIEW[2]; return out; }
   let i = 1; while (i < STOPS.length - 1 && f > STOPS[i][0]) i++;
   const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i], t = Math.min(1, Math.max(0, (f - a) / ((b - a) || 1)));
   for (let k = 0; k < 3; k++) out[o + k] = ca[k] + (cb[k] - ca[k]) * t;
   return out;
 }
 
-const GRADIENT = "linear-gradient(0deg," + STOPS.map(([f, c]) => `rgb(${c}) ${(f * 100 / 1.25).toFixed(1)}%`)
-  .concat([`rgb(${PAST}) 80.1%`, `rgb(${PAST}) 100%`]).join(",") + ")";
+/* the legend's bar: the ramp up to the threshold at 80%, the review band above it */
+const GRADIENT = "linear-gradient(0deg," + STOPS.map(([f, c]) => `rgb(${c}) ${(f * 80).toFixed(1)}%`)
+  .concat([`rgb(${REVIEW}) 80.1%`, `rgb(${REVIEW}) 100%`]).join(",") + ")";
 
-/** The controls and legends the view puts on its canvas. */
-export function repairViewChrome(job, repair, { hasBefore = false, hasDeviation = false } = {}) {
+/** True when a skin carries a deviation field with at least one measured point (-1 is "not measured"). */
+export function hasMeasuredDeviation(skin) {
+  return ((skin && skin.patches) || []).some((p) => {
+    if (!p.deviation_b64) return false;
+    try { return b64f32(p.deviation_b64).some((v) => v >= 0); } catch { return false; }
+  });
+}
+
+/** The controls and legends the view puts on its canvas. `parts` is {after, before}: why each part cannot be shown,
+ *  "" when it can. `noDeviation` is why the colouring cannot be shown, "" when it can. `which` is the part shown. */
+export function repairViewChrome(job, repair, { parts = { after: "", before: "" }, noDeviation = "", which = "after" } = {}) {
   const dl = deviationLegend(repair);
-  const seg = (name, items) => `<div class="rpv-seg" role="group" aria-label="${esc(name)}">${items.map(([v, l, on, dis]) =>
-    `<button type="button" class="rpv-opt${on ? " on" : ""}" data-v="${esc(v)}" aria-pressed="${on ? "true" : "false"}"`
-    + `${dis ? ` disabled title="${esc(dis)}"` : ""}>${esc(l)}</button>`).join("")}</div>`;
+  const id = String(job).replace(/[^\w-]/g, "");
+  const ref = (k, text) => (text ? `rpv-why-${k}-${id}` : "");
+  // A DISABLED OPTION SAYS WHY UNDER ITS SWITCH, in words: one that explained itself only on hover read as a broken
+  // control (owner, a prod repair-only run)
+  const why = (k, text) => (text ? `<p class="rpv-why" id="${ref(k, text)}">${esc(text)}</p>` : "");
+  const partWhy = parts.before || parts.after;
+  const P = VIEW_SWITCHES.part, C = VIEW_SWITCHES.colour;
   return `<div class="rpv-ctl">
-      ${seg("Which part", [["after", "Repaired", true, ""], ["before", "Original", false,
-        hasBefore ? "" : "The original part is not available for this run"]])}
-      ${seg("Colour", [["pins", "Problems", true, ""], ["dev", "How far faces moved", false,
-        hasDeviation ? "" : "No face positions were recorded for this run"]])}
+      <div class="rpv-sw">${segHtml("part", [["after", esc(P.after), parts.after ? ref("part", partWhy) : ""],
+        ["before", esc(P.before), parts.before ? ref("part", partWhy) : ""]], which, esc(P.label), "rpv-switch")}${why("part", partWhy)}</div>
+      <div class="rpv-sw">${segHtml("colour", [["pins", esc(C.pins), ""], ["dev", esc(C.dev), ref("colour", noDeviation)]],
+        "pins", esc(C.label), "rpv-switch")}${why("colour", noDeviation)}</div>
     </div>
     <div class="rpv-legend" role="list" aria-label="Pin colours">${LEGEND.map((l) =>
       `<span role="listitem"><i class="rpv-dot ${l.key}" aria-hidden="true"></i>${esc(l.label)}</span>`).join("")}</div>
     <div class="v-legend rpv-dev" hidden>
       <span class="lg-h"><b>${esc(dl.title)}</b></span>
       <span class="scale"><span class="ticks">
-        <span style="bottom:100%">${esc(dl.allowed != null ? `over ${Number(dl.allowed.toPrecision(3))} mm` : "")}</span>
-        ${dl.allowed != null ? `<span class="lim" style="bottom:80%">${esc(dl.allowedText)}</span>` : ""}
+        ${dl.allowed != null ? `<span class="lim" style="bottom:80%">${esc(dl.markText)}</span>` : ""}
         <span style="bottom:0">0 mm</span></span>
       <span class="bar" style="background:${GRADIENT}">${dl.allowed != null ? '<i style="bottom:80%"></i>' : ""}</span></span>
+      ${dl.reviewText ? `<span class="rpv-review"><i aria-hidden="true"></i><span>${esc(dl.reviewText)}</span></span>` : ""}
       ${dl.maxText ? `<span class="mxv">${esc(dl.maxText)}</span>` : ""}
     </div>
     <div class="v-hint rpv-hint">Drag to turn · scroll to zoom · click a pin to look at it</div>`;
@@ -89,18 +109,31 @@ function polyOf(pt) {
  * Resolves to a controller {focus(id), set(which), colour(mode), stop()}, or null when nothing can be drawn.
  */
 export async function mountRepairView(host, job, repair, surfaces) {
-  const original = surfaces && surfaces.original, repaired = surfaces && surfaces.repaired;
+  const drawable = (s) => (s && (s.patches || []).length ? s : null);
+  const original = drawable(surfaces && surfaces.original), repaired = drawable(surfaces && surfaces.repaired);
   const main = repaired || original;
-  if (!main || !(main.patches || []).length) return null;
+  if (!main) return null;
   await loadVtk();
-  const allowed = Number(repair && repair.allowed_change_mm) || Number(repair && repair.max_change_mm) || 1;
-  const hasDeviation = !!repaired && (repaired.patches || []).some((p) => p.deviation_b64);
-  host.insertAdjacentHTML("beforeend", repairViewChrome(job, repair, { hasBefore: !!(original && repaired), hasDeviation }));
+  // THE RAMP'S MARK IS THE REVIEW THRESHOLD (#557/#558): there is no movement limit, only a point past which a change
+  // waits for the person
+  const ref = reviewThresholdMm(repair) ?? (Number(repair && repair.max_change_mm) || 1);
+  const hasDeviation = !!repaired && (hasMeasuredDeviation(repaired) || hasMeasuredDeviation(original));
+  // the API's own "no repaired file" (repaired: null) is a part kept as it was; the check's skin says nothing either way
+  const kept = !!surfaces && surfaces.repaired === null && !surfaces.fromCheck;
+  const parts = partSwitchWords({ original: !!original, repaired: !!repaired, kept });
+  host.insertAdjacentHTML("beforeend", repairViewChrome(job, repair, {
+    parts, noDeviation: deviationSwitchWords({ repaired: !!repaired, measured: hasDeviation }),
+    which: repaired ? "after" : "before" }));
+  // THE SWITCHES ARE THE PAGE'S, NOT THE CAMERA'S. vtk binds its pointer listeners on `host` itself, so an
+  // unshielded press on a switch bubbled into it and vtk captured the pointer on `host`: the release then landed on
+  // `host`, and the browser sent the click to `host` instead of the button - no switch ever answered a mouse
+  // (owner, a prod repair-only run; reproduced on a personal slug). view_controls.shield stops that at the switch.
+  shield(host.querySelector(".rpv-ctl"));
   const canvas = mountCanvas(host, { background: BACKGROUND, ignore: ".rpv-ctl,.rpv-legend,.v-legend,.rp-pin" });
   const { ren, rw, cam } = canvas;
   const overlay = makeOverlay(canvas);
 
-  const draw = (skin, deviation) => (skin && skin.patches || []).map((pt) => {
+  const draw = (skin) => (skin && skin.patches || []).map((pt) => {
     const { pd, nPts } = polyOf(pt);
     const mapper = vtk.Rendering.Core.vtkMapper.newInstance(); mapper.setInputData(pd);
     const actor = vtk.Rendering.Core.vtkActor.newInstance(); actor.setMapper(mapper);
@@ -108,19 +141,22 @@ export async function mountRepairView(host, job, repair, surfaces) {
     pr.setAmbient(0.32); pr.setDiffuse(0.76); pr.setSpecular(0.12); pr.setSpecularPower(20);
     ren.addActor(actor);
     let rgb = null;
-    if (deviation && pt.deviation_b64) {
+    if (hasDeviation && pt.deviation_b64) {
       const d = b64f32(pt.deviation_b64);
       // a field that does not match the points is dropped, not trusted: it would colour the wrong faces
       if (d.length === nPts) {
         rgb = new Uint8Array(nPts * 3);
-        for (let i = 0; i < nPts; i++) deviationColour(d[i], allowed, rgb, i * 3);
+        for (let i = 0; i < nPts; i++) deviationColour(d[i], ref, rgb, i * 3);
       }
     }
     return { actor, mapper, pd, rgb };
   });
-  const after = draw(repaired || original, true);
-  const before = repaired && original ? draw(original, false) : [];
-  before.forEach((e) => e.actor.setVisibility(false));
+  // each part is drawn once and shown or hidden; the original carries its own field (where surface was removed or
+  // joined, which no repaired face can show - application/repair_viewer.py BOTH WAYS)
+  const after = draw(repaired);
+  const before = draw(original);
+  [...after, ...before].forEach((e) => e.actor.setVisibility(false));
+  (after.length ? after : before).forEach((e) => e.actor.setVisibility(true));
 
   cam.azimuth(45); cam.elevation(25); ren.resetCamera(); rw.render();
   const bounds = ren.computeVisiblePropBounds().slice();
@@ -147,6 +183,7 @@ export async function mountRepairView(host, job, repair, surfaces) {
     el.setAttribute("aria-label", `Problem ${n}: ${problemName(p.type, p.type_text)}, ${LEGEND.find((l) => l.key === s).label.toLowerCase()}`);
     el.title = `${n}. ${problemName(p.type, p.type_text)} - ${LEGEND.find((l) => l.key === s).label.toLowerCase()}`;
     host.appendChild(el);
+    shield(el);   // a pin is pressed, not orbited from: its click must reach it (see the switches above)
     const w = at.map(toSkin);
     overlay.anchor(el, () => w);
     el.onclick = () => focus(el.dataset.id);
@@ -168,13 +205,13 @@ export async function mountRepairView(host, job, repair, surfaces) {
     return true;
   }
 
-  let which = "after", mode = "pins";
+  let which = after.length ? "after" : "before", mode = "pins";
   function paint() {
-    const showAfter = which === "after" || !before.length;
-    after.forEach((e) => e.actor.setVisibility(showAfter));
-    before.forEach((e) => e.actor.setVisibility(!showAfter));
-    const dev = mode === "dev" && showAfter;
-    after.forEach((e) => {
+    const shown = which === "after" ? after : before;
+    after.forEach((e) => e.actor.setVisibility(shown === after));
+    before.forEach((e) => e.actor.setVisibility(shown === before));
+    const dev = mode === "dev";
+    [...after, ...before].forEach((e) => {
       if (dev && e.rgb) {
         e.pd.getPointData().setScalars(vtk.Common.Core.vtkDataArray.newInstance(
           { name: "deviation", values: e.rgb, numberOfComponents: 3 }));
@@ -182,26 +219,27 @@ export async function mountRepairView(host, job, repair, surfaces) {
       } else e.mapper.setScalarVisibility(false);
     });
     const leg = host.querySelector(".rpv-dev");
-    if (leg) leg.hidden = !dev;
-    host.querySelector(".rpv-legend").hidden = mode === "dev";
-    pins.forEach((q) => { q.el.hidden = mode === "dev"; });
-    host.querySelectorAll(".rpv-opt").forEach((b) => {
-      const on = b.dataset.v === which || b.dataset.v === mode;
-      b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
-    });
+    // the scale is shown only over a part it colours: a part with no field is drawn in its own colour, unexplained
+    if (leg) leg.hidden = !(dev && shown.some((e) => e.rgb));
+    host.querySelector(".rpv-legend").hidden = dev;
+    pins.forEach((q) => { q.el.hidden = dev; });
+    setSeg(host, "part", which); setSeg(host, "colour", mode);
     rw.render(); overlay.tick();
   }
-  const set = (w) => { which = w === "before" && before.length ? "before" : "after"; paint(); };
+  // a side with nothing drawn is never chosen, whoever asks (the switch disables it; the debug handle may not)
+  const set = (w) => { which = w === "before" ? (before.length ? "before" : which) : (after.length ? "after" : which); paint(); };
   const colour = (m) => { mode = m === "dev" && hasDeviation ? "dev" : "pins"; paint(); };
-  host.querySelectorAll(".rpv-opt").forEach((b) => {
-    b.onclick = () => { const v = b.dataset.v; if (v === "after" || v === "before") set(v); else colour(v); };
-  });
+  bindSeg(host, "part", set);
+  bindSeg(host, "colour", colour);
   canvas.setRenderScale(); fit(); paint();
 
   window._vdbg = window._vdbg || {};
   const api = { focus, set, colour,
     state: () => ({ which, mode, pins: pins.length, visiblePins: pins.filter((q) => !q.el.hidden).length,
-      before: before.length, coloured: after.some((e) => e.mapper.getScalarVisibility()),
+      before: before.length, after: after.length,
+      shown: (which === "after" ? after : before).filter((e) => e.actor.getVisibility()).length,
+      hidden: (which === "after" ? before : after).filter((e) => e.actor.getVisibility()).length,
+      coloured: [...after, ...before].some((e) => e.actor.getVisibility() && e.mapper.getScalarVisibility()),
       focal: cam.getFocalPoint() }),
     stop() { overlay.stop(); canvas.dispose(); delete window._vdbg["repair:" + job]; } };
   window._vdbg["repair:" + job] = api;
