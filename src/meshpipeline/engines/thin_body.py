@@ -130,7 +130,7 @@ class ThinPlan:
             return ""
         got = self.across_at_thinnest() or 0.0
         head = (f"the thin parts of your model (down to about {r.thickness_m * 1e3:.3g} mm thick) are meshed with "
-                f"finer cells of their own, about {got:.1f} cells across the thinnest")
+                f"finer cells of their own, {across_words(got)} the thinnest")
         if not self.held:
             return head
         full = self.full_cells + float(base_cells or 0.0)
@@ -183,6 +183,13 @@ def thin_budget(base_cells: float, pass_cells: float, job_cells: float) -> float
     base, room = max(0.0, float(base_cells)), max(0.0, float(pass_cells) - float(base_cells))
     allow = max(SHARE_OF_LIMIT_FLOOR * job, SHARE_OF_PLAN * base)
     return max(0.0, min(room, allow, SHARE_OF_LIMIT * job))
+
+
+def across_words(n: float) -> str:
+    """Cells across a part in plain words: "about 2.1 cells across", and under a tenth of a cell - where "about 0.0"
+    reads as nothing at all - "less than a tenth of a cell across"."""
+    n = max(0.0, float(n))
+    return "less than a tenth of a cell across" if n < 0.1 else f"about {n:.1f} cells across"
 
 
 def sizes_typed(ask) -> bool:
@@ -339,9 +346,9 @@ def typed_words(ask, wall_cell: float, path) -> str:
     if r is None:
         return ""
     return (f"with the cell sizes you gave, the thin parts of your model (down to about {r.thickness_m * 1e3:.3g} mm "
-            f"thick) get about {r.thickness_m / wall_cell:.1f} cells across; give a smaller size there if you want "
+            f"thick) get {across_words(r.thickness_m / wall_cell)}; give a smaller size there if you want "
             "them followed more closely")
 
 
-__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR","SHARE_OF_PLAN", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
+__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
            "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]

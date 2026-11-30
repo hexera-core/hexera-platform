@@ -1216,7 +1216,8 @@ def body_words(body: Mapping) -> str:
     across, t5 = body.get("thin5_cells_across"), body.get("thin5_m")
     under = ""
     if isinstance(across, (int, float)) and isinstance(t5, (int, float)) and float(across) < THIN_CELLS_ACROSS_MIN:
-        under = (f"Thin parts of your CAD, about {_mm(float(t5))} thick, get about {float(across):.1f} cells across; "
+        from meshpipeline.engines.thin_body import across_words
+        under = (f"Thin parts of your CAD, about {_mm(float(t5))} thick, get {across_words(float(across))}; "
                  "the mesh cannot follow them closely.")
     if isinstance(far, (int, float)) and isinstance(t, (int, float)) and thin_hit:
         return (f"The mesh does not follow thin parts of your CAD: up to {_mm(float(far))} away where the part is "

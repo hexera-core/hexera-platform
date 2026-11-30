@@ -51,7 +51,7 @@ def test_a_coarse_mesh_that_misses_a_thin_part_is_a_concern_in_plain_words(tmp_p
         in said
     # VER-22: 0.25 m cells on a 10 mm plate - said in plain words as cells across
     assert body["thin5_cells_across"] < F.THIN_CELLS_ACROSS_MIN
-    assert "Thin parts of your CAD, about 10 mm thick, get about 0.0 cells across" in said
+    assert "Thin parts of your CAD, about 10 mm thick, get less than a tenth of a cell across" in said
 
 
 def test_a_wall_standing_off_a_chunky_body_by_more_than_half_a_percent_of_it_is_a_concern(tmp_path):
@@ -178,3 +178,15 @@ def test_the_body_judgement_stays_small_on_a_million_face_cad():
     tracemalloc.stop()
     assert rec["thin5_m"] == pytest.approx(0.002, rel=0.1)
     assert peak < 700e6, f"{peak / 1e6:.0f} MB"
+
+
+def test_under_a_tenth_of_a_cell_across_is_said_in_plain_words():
+    # the site aircraft: 0.041 cells across its thinnest 5% read as "about 0.0 cells across" - now plain words
+    from meshpipeline.engines.thin_body import across_words
+    assert across_words(0.041) == "less than a tenth of a cell across"
+    assert across_words(0.0) == "less than a tenth of a cell across"
+    assert across_words(0.1) == "about 0.1 cells across" and across_words(0.7) == "about 0.7 cells across"
+    said = F.body_words({"thin5_cells_across": 0.041, "thin5_m": 0.0015})
+    assert said == ("Thin parts of your CAD, about 1.5 mm thick, get less than a tenth of a cell across; the mesh "
+                    "cannot follow them closely.")
+    assert "0.0 cells" not in said
