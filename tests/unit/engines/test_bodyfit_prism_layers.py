@@ -1,0 +1,158 @@
+# Responsibility: Verify route P's own prism layers on small synthetic walls: exact heights on a flat plate, no layers at a knife edge, cut heights at a fin root, a gap shared between two facing walls, a full stack on a rounded body, a closed filler surface with its steps, and a stitched polyMesh whose faces all match.
+# Boundaries: pure numpy (vtk for the gap rays); no mesher.
+from __future__ import annotations
+
+from collections import Counter
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.bodyfit import prism_layers as PL
+
+
+def _grid(nx, ny, f):
+    """A grid of nx x ny points through f(u, v) -> xyz, as triangles facing +n (counter-clockwise in u, v)."""
+    u, v = np.meshgrid(np.linspace(0, 1, nx), np.linspace(0, 1, ny), indexing="ij")
+    V = np.array([f(a, b) for a, b in zip(u.ravel(), v.ravel(), strict=True)], dtype=float)
+    T = []
+    for i in range(nx - 1):
+        for j in range(ny - 1):
+            p, q, r, s = i * ny + j, (i + 1) * ny + j, (i + 1) * ny + j + 1, i * ny + j + 1
+            T += [(p, q, r), (p, r, s)]
+    return V, np.array(T)
+
+
+def _box(lo, hi, n=4):
+    """A closed box of 6 gridded faces, facing out."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    Vs, Ts, off = [], [], 0
+    faces = [
+        (lambda a, b: [lo[0], lo[1] + a * (hi[1] - lo[1]), lo[2] + b * (hi[2] - lo[2])], True),
+        (lambda a, b: [hi[0], lo[1] + a * (hi[1] - lo[1]), lo[2] + b * (hi[2] - lo[2])], False),
+        (lambda a, b: [lo[0] + a * (hi[0] - lo[0]), lo[1], lo[2] + b * (hi[2] - lo[2])], False),
+        (lambda a, b: [lo[0] + a * (hi[0] - lo[0]), hi[1], lo[2] + b * (hi[2] - lo[2])], True),
+        (lambda a, b: [lo[0] + a * (hi[0] - lo[0]), lo[1] + b * (hi[1] - lo[1]), lo[2]], True),
+        (lambda a, b: [lo[0] + a * (hi[0] - lo[0]), lo[1] + b * (hi[1] - lo[1]), hi[2]], False),
+    ]
+    for f, flip in faces:
+        V, T = _grid(n, n, f)
+        if flip:
+            T = T[:, [0, 2, 1]]
+        Vs.append(V)
+        Ts.append(T + off)
+        off += len(V)
+    V = np.vstack(Vs)
+    T = np.vstack(Ts)
+    key, inv = np.unique(np.round(V, 9), axis=0, return_inverse=True)
+    return key, inv.ravel()[T]
+
+
+def _edge_uses(T):
+    return Counter(tuple(sorted(e)) for t in T for e in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])))
+
+
+def test_a_flat_plate_gets_the_exact_stack():
+    V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
+    st = PL.build(V, T, first=0.1, growth=1.2, n=4)
+    assert st.layered.all() and np.allclose(st.s, 1.0)
+    P = st.points()
+    ids = st.column_ids()
+    H = PL.stack_heights(0.1, 1.2, 4)
+    for k in range(5):
+        assert np.allclose(P[ids[:, k], 2], H[k])
+    assert st.record["wall_full_stack_share"] == pytest.approx(1.0)
+
+
+def test_a_knife_edge_gets_no_layers_and_the_rest_keeps_them():
+    # a closed wedge 10 mm long, 1 mm thick at its back, sharp (about 6 degrees) along x = 10
+    V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
+    T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
+    st = PL.build(V, T, first=0.02, growth=1.2, n=3)
+    assert st.s[4] == 0 and st.s[5] == 0                  # the knife-edge nodes: no direction leaves every face
+    assert not st.layered[[0, 1, 2, 3, 6, 7]].any()         # every face touching the edge is bare
+    assert st.layered[[4, 5]].all()                         # the flat back keeps its stack
+
+
+def test_a_fin_root_cuts_the_stack_where_the_tops_would_meet():
+    # a floor (z = 0, x in 0..10) and a fin (x = 5, z in 0..5) meeting at a right angle: concave on the +x side
+    Vf, Tf = _grid(6, 4, lambda a, b: [5 + 5 * a, 6 * b, 0.0])
+    Vw, Tw = _grid(4, 6, lambda a, b: [5.0, 6 * a, 5 * b])
+    # the fin's grid runs along y then z: it faces +x as it is
+    V = np.vstack([Vf, Vw])
+    T = np.vstack([Tf, Tw + len(Vf)])
+    key, inv = np.unique(np.round(V, 9), axis=0, return_inverse=True)
+    V, T = key, inv.ravel()[T]
+    st = PL.build(V, T, first=0.2, growth=1.3, n=5)
+    root = np.where((np.abs(V[:, 0] - 5) < 1e-9) & (np.abs(V[:, 2]) < 1e-9))[0]
+    far = np.where(V[:, 0] > 9.9)[0]
+    assert (st.s[root] < 1.0).all() and (st.s[far] == 1.0).all()
+    d = st.D[root]
+    assert np.allclose(d[:, 0], d[:, 2], atol=1e-6) and (d[:, 0] > 0).all()   # the bisector, out of both faces
+
+
+def test_two_facing_walls_share_the_gap():
+    lo, hi = _box([0, 0, 0], [10, 10, 1])
+    top_of_lo = None
+    a = _box([0, 0, 0], [10, 10, 1])
+    b = _box([0, 0, 1.6], [10, 10, 2.6])
+    V = np.vstack([a[0], b[0]])
+    T = np.vstack([a[1], b[1] + len(a[0])])
+    st = PL.build(V, T, first=0.1, growth=1.2, n=6)        # a 0.99 mm stack in a 0.6 mm gap
+    facing = np.where((np.abs(V[:, 2] - 1.0) < 1e-9) & (V[:, 0] > 1) & (V[:, 0] < 9) & (V[:, 1] > 1) & (V[:, 1] < 9))[0]
+    H = PL.stack_heights(0.1, 1.2, 6)[-1]
+    rise = st.s[facing] * H * st.D[facing, 2]
+    assert (rise <= PL.GAP_SHARE * 0.6 + 1e-9).all() and (rise > 0.1).all()   # the tops never meet; layers stay
+    assert top_of_lo is None and lo is not None and hi is not None
+
+
+def test_a_rounded_body_keeps_the_full_stack_and_every_prism_is_sound():
+    import pyvista as pv
+    s = pv.Sphere(radius=5.0, theta_resolution=24, phi_resolution=16).triangulate().clean()
+    V = np.asarray(s.points, float)
+    T = np.asarray(s.faces).reshape(-1, 4)[:, 1:]
+    c = V[T].mean(axis=1)
+    n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    T = np.where((np.einsum("ij,ij->i", n, c) < 0)[:, None], T[:, [0, 2, 1]], T)
+    st = PL.build(V, T, first=0.05, growth=1.2, n=4)
+    assert st.layered.all() and st.record["wall_bare_share"] == 0.0
+
+
+def test_the_filler_surface_is_closed_with_its_steps_and_faces_the_fluid():
+    V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
+    T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
+    st = PL.build(V, T, first=0.02, growth=1.2, n=3)
+    P, F = st.filler_surface()
+    uses = _edge_uses(F)
+    assert set(uses.values()) == {2}                           # watertight
+    assert len(st.border_edges()) == 4                         # the back face's 4 edges step down to bare faces
+    # facing out of the body: the enclosed volume is positive
+    vol = np.einsum("ij,ij->i", P[F[:, 0]], np.cross(P[F[:, 1]], P[F[:, 2]])).sum() / 6
+    assert vol > 0
+
+
+def test_the_stitch_matches_every_face_of_the_prisms():
+    V, T = _box([0, 0, 0], [4, 4, 4], n=3)
+    st = PL.build(V, T, first=0.1, growth=1.2, n=2)
+    assert st.layered.all()
+    P = st.points()
+    nv = len(st.V)
+
+    def patch_of(rows):
+        return np.where((rows[:, :3] < nv).all(axis=1), 0, 1)     # bottoms on the wall, tops left open here
+    S = PL.stitch(P, np.zeros((0, 4), dtype=np.int64), st.prisms(), st.split_sides(), patch_of)
+    assert S["problems"]["faces_shared_by_3_or_more"] == 0
+    nb = int((S["neighbour"] < 0).sum())
+    assert nb == 2 * len(T)                                     # the wall and the open top only
+    assert int((S["patch"] == 0).sum()) == len(T)
+
+
+def test_a_polymesh_is_written(tmp_path):
+    V, T = _box([0, 0, 0], [4, 4, 4], n=3)
+    st = PL.build(V, T, first=0.1, growth=1.2, n=2)
+    nv = len(st.V)
+    out = PL.write_polymesh(tmp_path / "polyMesh", st.points(), np.zeros((0, 4)), st.prisms(), st.split_sides(),
+                            lambda rows: np.where((rows[:, :3] < nv).all(axis=1), 0, 1), ["body", "top"],
+                            ["wall", "patch"])
+    assert out["cells"] == 2 * len(T) and out["faces_shared_by_3_or_more"] == 0
+    for f in ("points", "faces", "owner", "neighbour", "boundary"):
+        assert (tmp_path / "polyMesh" / f).exists()

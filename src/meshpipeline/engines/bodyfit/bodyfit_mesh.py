@@ -2,7 +2,7 @@
 # Owns: the gmsh steps of the body-fitted route and their record (bodyfit_<stage>.json).
 # Boundaries: one stage per process, so a gmsh crash costs only its stage; it reads the plan (bodyfit_spec.json) and decides nothing the plan did not. Numbers are millimetres inside gmsh (the lab's proven scale) and metres in every file it writes.
 # Collaborates with: engines/bodyfit/runner.py (runs it, converts and checks the result), engines/bodyfit/plan.py (the plan it reads).
-"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|A2|B> [threads]
+"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|A2|P|B> [threads]
 
 surface  import the CAD, test that it is closed solids, mesh the wall on its faces (sizes from the plan),
          every face's triangles turned outward -> bodyfit_surface.stl (mm); exit 3 when it is not closed
@@ -10,6 +10,8 @@ A        the wall surface + prism layers (gmsh boundary-layer extrusion, its hei
          tops would meet) + tetrahedra to the far-field box -> bodyfit_A.msh (metres)
 A2       route A with the layers thinned towards nothing near the places listed in bodyfit_collapse.json
          (where the last pass broke), the full stack everywhere else -> bodyfit_A2.msh (metres)
+P        our own prism layers (engines/bodyfit/prism_layers: a stair-step where a node has no direction or no room)
+         + tetrahedra filled from the stack's closed surface, stitched -> constant/polyMesh (metres)
 B        the wall surface + tetrahedra, no layers -> bodyfit_B.msh (metres)
 """
 from __future__ import annotations
@@ -251,14 +253,103 @@ def _layer_scale(gmsh, surf_tag: int, total: float, rec: dict, ws: Path | None =
     return gmsh.view.getIndex(vt)
 
 
+def _read_wall(ws: Path) -> tuple[np.ndarray, np.ndarray]:
+    """(nodes, triangles) of the wall surface the surface stage wrote (millimetres, welded, facing into the fluid)."""
+    raw = (ws / SURFACE_STL).read_bytes()
+    n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+    rec = np.frombuffer(raw[84:84 + 50 * n], dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))
+    tri = rec["v"].astype(float)
+    V, inv = np.unique(tri.reshape(-1, 3), axis=0, return_inverse=True)
+    return V, inv.reshape(-1, 3)
+
+
+def layered_wall(ws: Path, spec: dict, rec: dict):
+    """ROUTE P'S SEAM: the prism layer stack grown on the wall surface by our own rules (engines/bodyfit/prism_layers,
+    LAD-cfd-19). `.filler_surface()` is the closed triangle surface (layer top + step sides + bare wall, facing into
+    the fluid) the volume filler - the tetrahedra here, or a hex-core band - starts from; `.prisms()` and
+    `.split_sides()` are what prism_layers.write_polymesh stitches with the filler's cells."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    V, T = _read_wall(ws)
+    n = int(spec.get("layers") or 0)
+    return PL.build(V, T, first=float(spec.get("first_m") or 0.0) * MM, growth=float(spec.get("layer_growth") or 1.2),
+                    n=n, rec=rec)
+
+
+def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> None:
+    """Route P after the tetrahedra: prisms + tetrahedra stitched into constant/polyMesh (metres)."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    P = stack.points()
+    from scipy.spatial import cKDTree
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    xyz = xyz.reshape(-1, 3)
+    tags = tags.astype(np.int64)
+    # gmsh may renumber nodes as it meshes: its nodes are matched to the stack's points by position (the surface
+    # nodes are ours, to the last digit), and the rest are the filler's own
+    dist, near = cKDTree(P).query(xyz, k=1)
+    span = float(np.ptp(P, axis=0).max()) or 1.0
+    extra = dist > 1e-9 * span
+    gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+    gidx[tags[~extra]] = near[~extra]
+    gidx[tags[extra]] = len(P) + np.arange(int(extra.sum()))
+    Pall = np.vstack([P, xyz[extra]])
+    rec["filler_nodes_matched"] = int((~extra).sum())
+    et, _e, en = gmsh.model.mesh.getElements(3)
+    tets = np.zeros((0, 4), dtype=np.int64)
+    for k, conn in zip(et, en, strict=True):
+        if int(k) == 4:
+            tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    nv = len(stack.V)
+    lo = np.asarray(spec["domain_min"], float) * MM
+    hi = np.asarray(spec["domain_max"], float) * MM
+    tol = 1e-6 * float((hi - lo).max())
+    ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
+    split_io = bool(spec.get("inlet_name") and spec.get("outlet_name"))
+    names = [spec["wall_name"], *( [spec["inlet_name"], spec["outlet_name"]] if split_io else []), spec["far_name"]]
+    types = ["wall"] + ["patch"] * (len(names) - 1)
+
+    def patch_of(rows):
+        rows = np.asarray(rows)
+        wall = np.where(rows < 0, 0, rows) < nv
+        on_wall = (wall | (rows < 0)).all(axis=1)
+        F = np.where(rows < 0, rows[:, :1], rows)
+        c = Pall[F].mean(axis=1)
+        out = np.full(len(rows), len(names) - 1)
+        if split_io:
+            upf = np.abs(c[:, ax] - (lo[ax] if sign > 0 else hi[ax])) < tol
+            dnf = np.abs(c[:, ax] - (hi[ax] if sign > 0 else lo[ax])) < tol
+            out[upf] = 1
+            out[dnf] = 2
+        onbox = (np.abs(c - lo) < tol).any(axis=1) | (np.abs(c - hi) < tol).any(axis=1)
+        out[~onbox] = -1
+        out[on_wall] = 0
+        return out
+    pm = ws / "constant" / "polyMesh"
+    import shutil
+    shutil.rmtree(pm, ignore_errors=True)
+    res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of, names, types)
+    rec.update({f"stitch_{k}": v for k, v in res.items()})
+    rec["cells"] = res["cells"]
+    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"]}
+
+
 def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
     import gmsh
+    stack = layered_wall(ws, spec, rec) if route == "P" else None
     _start(gmsh)
     try:
         gmsh.model.add("vol")
-        gmsh.merge(str(ws / SURFACE_STL))
-        base = list(gmsh.model.getEntities(2))
         geo = gmsh.model.geo
+        if stack is not None:
+            # route P: the filler starts from the stack's closed surface, its nodes numbered as the stack's points
+            Pp, F = stack.filler_surface()
+            used = np.unique(F)
+            tag = gmsh.model.addDiscreteEntity(2)
+            gmsh.model.mesh.addNodes(2, tag, (used + 1).tolist(), Pp[used].ravel().tolist())
+            gmsh.model.mesh.addElementsByType(tag, 2, [], (F + 1).ravel().tolist())
+            base = [(2, tag)]
+        else:
+            gmsh.merge(str(ws / SURFACE_STL))
+            base = list(gmsh.model.getEntities(2))
         h0 = spec["wall_m"] * MM
         hmin = spec["min_m"] * MM
         hfar = spec["far_m"] * MM
@@ -342,6 +433,9 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             types[gmsh.model.mesh.getElementProperties(int(et))[0]] = int(len(etags))
         rec["elements3d"] = types
         rec["cells"] = int(sum(types.values()))
+        if stack is not None:
+            _fill_and_write(gmsh, ws, spec, stack, base[0][1], rec)
+            return 0
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
         gmsh.option.setNumber("Mesh.Binary", 0)
         gmsh.option.setNumber("Mesh.SaveAll", 0)
