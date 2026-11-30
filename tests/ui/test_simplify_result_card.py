@@ -22,6 +22,12 @@ SIMPLIFIED = section({"simplify_requested": True, "simplify_attempt": {
     "verification": {"budget": 0.001, "estimated_change": -0.00025}, "t0": {"volume_change": 0.001}}})
 DECLINED = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                      "reason": "refused: ledger over budget"}})
+CHECKED = section({"simplify_requested": True, "simplify_attempt": {
+    "attempted": False, "outcome": "refused", "reason": "refused: ledger over budget",
+    "detail": {"measurements": {"budget": 0.001, "operations": [
+        {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.02376},
+        {"feature": "hole6", "kind": "hole", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.02368},
+        {"feature": "blend8", "status": "skipped", "reason": "near_boundary_condition"}]}}}})
 NOT_ASKED = section({"simplify_attempt": {"attempted": False, "outcome": "not_requested"}})
 
 
@@ -68,6 +74,17 @@ def test_a_run_that_asked_and_was_not_simplified_says_why_in_plain_words(live):
     out = _draw(live, {"jdecl": DECLINED})["jdecl"]
     assert out["n"] == 1 and "change the result too much" in out["text"]
     assert "ledger" not in out["text"] and "refused" not in out["text"]
+
+
+def test_a_refusal_lists_what_was_checked_and_by_how_much(live):
+    out = _draw(live, {"jchk": CHECKED})["jchk"]
+    assert out["n"] == 1
+    assert "removing any of them would change stiffness by at least 2.37% (limit 0.10%)" in out["text"]
+    assert "1 other feature sits where the check holds or loads the part" in out["text"]
+    assert "2 checked" in out["text"]
+    assert out["rows"] == ["hole hole4 2.376%", "hole hole6 2.368%"]
+    assert "cut_mismatch" not in out["text"] and "near_boundary" not in out["text"]
+    assert_clean(live, "a refused run's card")
 
 
 def test_a_run_that_did_not_ask_draws_no_card(live):

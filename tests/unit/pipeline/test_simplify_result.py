@@ -38,6 +38,42 @@ def test_asked_but_declined_says_why_in_plain_words():
     assert section({"simplify_requested": True})["outcome"] == "not_run"
 
 
+#: the refusal the deployed worker gave lbracket_a: two bolt holes measured far over budget, the rest held or loaded
+REFUSED_LBRACKET = {
+    "attempted": False, "outcome": "refused", "status": "refused", "reason": "the simplification was refused: x",
+    "detail": {"measurements": {
+        "budget": 0.001,
+        "operations": [
+            {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.02376},
+            {"feature": "hole6", "kind": "hole", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.02368},
+            *({"feature": f, "status": "skipped", "reason": "near_boundary_condition"}
+              for f in ("hole0", "hole1", "hole2", "hole3", "hole5", "hole7", "blend8")),
+        ],
+        "verification": {"accepted": [], "budget": 0.001}}},
+}
+
+
+def test_a_refusal_says_what_was_checked_and_by_how_much():
+    s = section({"simplify_requested": True, "simplify_attempt": REFUSED_LBRACKET})
+    assert s["ran"] is False and s["outcome"] == "refused"
+    assert [r["feature"] for r in s["checked"]] == ["hole4", "hole6"]
+    assert (s["checked_count"], s["held_count"], s["budget_pct"]) == (2, 7, 0.1)
+    assert s["said"] == ("Checked 2 holes with a local simulation: removing any of them would change stiffness by at "
+                         "least 2.37% (limit 0.10%). 7 other features sit where the check holds or loads the part, so "
+                         "they were left alone. The part was meshed as uploaded.")
+    assert "cut_mismatch" not in str(s) and "near_boundary" not in str(s)
+
+
+def test_a_refusal_it_could_not_judge_does_not_claim_a_size():
+    one = {**REFUSED_LBRACKET, "detail": {"measurements": {"budget": 0.001, "operations": [
+        {"feature": "blend2", "kind": "blend", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.0004}]}}}
+    s = section({"simplify_requested": True, "simplify_attempt": one})
+    assert s["said"] == ("Checked 1 fillet with a local simulation; none could be shown to change stiffness by less "
+                         "than 0.10%. The part was meshed as uploaded.")
+    bare = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused"}})
+    assert "change the result too much" in bare["said"] and bare["checked_count"] == 0
+
+
 def test_a_simplified_run_lists_what_was_removed_against_the_budget():
     s = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
     assert s["ran"] is True and s["outcome"] == "simplified"

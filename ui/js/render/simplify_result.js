@@ -30,19 +30,25 @@ function pct(x, digits) {
   return typeof x === "number" && isFinite(x) ? `${x.toFixed(digits)}%` : "";
 }
 
+function rowsHtml(list) {
+  return (Array.isArray(list) ? list : []).map((r) => `<li class="sr-row">`
+    + `<span class="sr-kind">${esc(r.kind || "feature")}</span> <span class="sr-id">${esc(r.feature || "")}</span>`
+    + `${pct(r.estimated_change_pct, 3) ? ` <span class="sr-est">${esc(pct(r.estimated_change_pct, 3))}</span>` : ""}</li>`)
+    .join("");
+}
+
 /** The card as HTML, or "" when there is nothing to say. `file` is the simplified STEP to offer, when delivered. */
 export function simplificationHtml(s, { job = "", file = null } = {}) {
   if (!s || s.asked !== true) return "";
   if (!s.ran) {
+    const checked = rowsHtml(s.checked);
     return `<div class="sr-card" role="note" aria-label="CAD simplification">
       <div class="sr-k">Simplification</div>
       <p class="sr-said">${esc(s.said || "The part was meshed as uploaded.")}</p>
+      ${checked ? `<details class="sr-list"><summary>${esc(String(s.checked.length))} checked</summary><ul>${checked}</ul></details>` : ""}
     </div>`;
   }
-  const rows = (Array.isArray(s.removed) ? s.removed : []).map((r) => `<li class="sr-row">`
-    + `<span class="sr-kind">${esc(r.kind || "feature")}</span> <span class="sr-id">${esc(r.feature || "")}</span>`
-    + `${pct(r.estimated_change_pct, 3) ? ` <span class="sr-est">${esc(pct(r.estimated_change_pct, 3))}</span>` : ""}</li>`)
-    .join("");
+  const rows = rowsHtml(s.removed);
   const est = pct(s.estimated_change_pct, 3), budget = pct(s.budget_pct, 2);
   return `<div class="sr-card" role="region" aria-label="CAD simplification">
       <div class="sr-k">Simplified for a faster solve</div>

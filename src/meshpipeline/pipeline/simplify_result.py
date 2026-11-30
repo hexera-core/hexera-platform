@@ -59,6 +59,11 @@ def _section(state: Mapping) -> dict:
     if not attempt.get("attempted"):
         out.update(outcome=outcome or "not_run",
                    said=OUTCOME_WORDS.get(outcome, "The part was meshed as uploaded."))
+        if outcome == "refused":
+            checked = _checked(attempt)
+            out.update(checked)
+            if checked["checked_count"]:
+                out["said"] = _refused_said(checked)
         return out
     verification = attempt.get("verification")
     verification = verification if isinstance(verification, Mapping) else {}
@@ -80,14 +85,60 @@ def _section(state: Mapping) -> dict:
     return out
 
 
-def _said(n: int, count: dict, verification: Mapping) -> str:
-    est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
+def _what(n: int, count: dict) -> str:
     parts = [f"{count['hole']} hole{'s' if count['hole'] != 1 else ''}" if count["hole"] else "",
              f"{count['fillet']} fillet{'s' if count['fillet'] != 1 else ''}" if count["fillet"] else ""]
-    what = " and ".join(p for p in parts if p) or f"{n} feature{'s' if n != 1 else ''}"
+    if parts[0] or parts[1]:
+        rest = n - count["hole"] - count["fillet"]
+        parts.append(f"{rest} other feature{'s' if rest != 1 else ''}" if rest > 0 else "")
+        return " and ".join(p for p in parts if p)
+    return f"{n} feature{'s' if n != 1 else ''}"
+
+
+def _said(n: int, count: dict, verification: Mapping) -> str:
+    est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
     moved = (f" A local simulation estimates the stiffness changes by {est:.3f}% (limit {budget:.2f}%)."
              if est is not None and budget is not None else "")
-    return f"Removed {what} to make the mesh smaller and the solve faster.{moved}"
+    return f"Removed {_what(n, count)} to make the mesh smaller and the solve faster.{moved}"
+
+
+def _checked(attempt: Mapping) -> dict:
+    """What a refused check measured: each feature it solved for, and how many it left alone because they sit
+    where the check holds or loads the part."""
+    detail = attempt.get("detail")
+    measurements = detail.get("measurements") if isinstance(detail, Mapping) else None
+    measurements = measurements if isinstance(measurements, Mapping) else {}
+    verification = measurements.get("verification")
+    verification = verification if isinstance(verification, Mapping) else {}
+    rows = [r for r in (measurements.get("operations") or []) if isinstance(r, Mapping)]
+    checked = [{"feature": str(r.get("feature") or ""),
+                "kind": KIND_WORDS.get(str(r.get("kind") or ""), str(r.get("kind") or "feature")),
+                "estimated_change_pct": _pct(r.get("estimate"))}
+               for r in rows if r.get("estimate") is not None and _pct(r.get("estimate")) is not None]
+    held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
+    return {"checked": checked, "checked_count": len(checked), "held_count": held,
+            "budget_pct": _pct(verification.get("budget", measurements.get("budget")))}
+
+
+def _refused_said(c: dict) -> str:
+    rows, budget, n = c["checked"], c["budget_pct"], c["checked_count"]
+    count = {k: sum(1 for r in rows if r["kind"] == k) for k in ("hole", "fillet")}
+    smallest = min(r["estimated_change_pct"] for r in rows)
+    limit = f" (limit {budget:.2f}%)" if budget is not None else ""
+    if budget is not None and smallest > budget:
+        which = "it" if n == 1 else "any of them"
+        at_least = "" if n == 1 else "at least "
+        said = (f"Checked {_what(n, count)} with a local simulation: removing {which} would change stiffness by "
+                f"{at_least}{smallest:.2f}%{limit}.")
+    else:
+        under = f"{budget:.2f}%" if budget is not None else "the limit"
+        said = (f"Checked {_what(n, count)} with a local simulation; none could be shown to change stiffness by "
+                f"less than {under}.")
+    held = c["held_count"]
+    if held:
+        said += (f" {held} other feature{'s' if held != 1 else ''} {'sit' if held != 1 else 'sits'} where the check "
+                 f"holds or loads the part, so {'they were' if held != 1 else 'it was'} left alone.")
+    return said + " The part was meshed as uploaded."
 
 
 __all__ = ["KIND_WORDS", "OUTCOME_WORDS", "section"]
