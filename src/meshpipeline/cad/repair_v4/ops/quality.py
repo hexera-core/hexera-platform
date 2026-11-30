@@ -411,7 +411,8 @@ def _merge_units(old: Any, units: list[list[Any]], chains: list[list[Any]] | Non
     todo = [i for i, unit in enumerate(units) if history is None or _left(current, unit)]
     if len(todo) == len(units):
         current, history = old, None          # the batch removed nothing: one unit at a time from the part
-    left, why = [], collections.Counter()
+    left: list[int] = []
+    why: collections.Counter[str] = collections.Counter()
     for i in todo:
         now = [_now(history, f) for f in units[i]]
         if any(f is None for f in now):
