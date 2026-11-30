@@ -396,8 +396,10 @@ async def _erase_bytes(db: AsyncSession, store, org_id: uuid.UUID, at: datetime)
     # deliverable until approved - so its objects are found by the job id they are kept under,
     # whether or not the park naming them ever committed.
     from meshpipeline.artifact_keys import held_keys
-    for job_id in list((await db.execute(job_ids)).scalars()):
-        for key in held_keys(str(job_id)):
+    held = (await db.execute(select(SimulationJob.id, SimulationJob.execution_generation)
+                             .where(_erased_rows(SimulationJob, org_id)))).all()
+    for job_id, generation in held:
+        for key in held_keys(str(job_id), int(generation or 0)):
             _delete_if_present(store, key)
     # Upload intents that never became a source still name a stored object each.
     keys = (await db.execute(select(ArtifactReconciliation.object_key).distinct().where(

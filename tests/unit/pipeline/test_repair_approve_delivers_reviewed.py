@@ -367,8 +367,8 @@ def test_a_missing_object_is_not_retried(tmp_path, monkeypatch):
 # ------------------------------------------------------------------------------------ account erasure
 
 def test_account_erasure_deletes_a_held_repair_by_its_job_even_without_a_park(tmp_path, monkeypatch):
-    """The held objects have no artifact row, so erasure finds them by the job id they are kept under - also when
-    the park that named them never committed."""
+    """The held objects have no artifact row, so erasure derives them from the job id and its execution generation
+    - also when the park that named them never committed, and for a generation a takeover replaced."""
     from datetime import UTC, datetime
 
     from sqlalchemy.sql import Select
@@ -380,10 +380,11 @@ def test_account_erasure_deletes_a_held_repair_by_its_job_even_without_a_park(tm
     _repairs(monkeypatch, PARKED, b"\n")
     state = _state(tmp_path)
     out = asyncio.run(node_repair_attempt(state))
-    ref = asyncio.run(repair_held.store(job_id=JOB, state={**state, **out}))
-    assert ref is not None and (ref["step_key"], ref["record_key"]) == held_keys(JOB)
+    old = asyncio.run(repair_held.store(job_id=JOB, state={**state, **out}, generation=0))
+    ref = asyncio.run(repair_held.store(job_id=JOB, state={**state, **out}, generation=1))
+    assert old is not None and ref is not None and old["step_key"] != ref["step_key"]
     store = get_object_store()
-    assert all(store.exists(object_key=k) for k in held_keys(JOB))
+    assert all(store.exists(object_key=k) for k in held_keys(JOB, 1))
 
     class _Rows:
         def __init__(self, rows):
@@ -392,11 +393,15 @@ def test_account_erasure_deletes_a_held_repair_by_its_job_even_without_a_park(tm
         def scalars(self):
             return iter(self.rows)
 
+        def all(self):
+            return list(self.rows)
+
     class _Db:
         async def execute(self, stmt):
-            if isinstance(stmt, Select) and stmt.column_descriptions[0].get("entity") is SimulationJob \
-                    and stmt.column_descriptions[0].get("name") == "id":
-                return _Rows([uuid.UUID(JOB)])
+            cols = stmt.column_descriptions if isinstance(stmt, Select) else []
+            if [c.get("name") for c in cols] == ["id", "execution_generation"] \
+                    and cols[0].get("entity") is SimulationJob:
+                return _Rows([(uuid.UUID(JOB), 1)])
             return _Rows([])
 
         async def delete(self, row):
@@ -406,4 +411,17 @@ def test_account_erasure_deletes_a_held_repair_by_its_job_even_without_a_park(tm
             return None
 
     asyncio.run(ps._erase_bytes(_Db(), store, uuid.uuid4(), datetime.now(UTC)))
-    assert not any(store.exists(object_key=k) for k in held_keys(JOB))
+    assert not any(store.exists(object_key=k) for k in held_keys(JOB, 1))
+
+
+def test_a_replaced_generation_never_overwrites_the_parked_repair(tmp_path, monkeypatch):
+    """A worker whose lease was taken over writes under its own generation's keys: the repair the current
+    generation parked is still the one approval delivers."""
+    item, ref, held_bytes = _park_and_hold(tmp_path, monkeypatch)
+    stale = tmp_path / "stale-repaired.step"
+    stale.write_bytes(b"a replaced worker's repair")
+    report = repair_held.report_path_for(stale)
+    report.write_text("{}")
+    asyncio.run(repair_held.store(job_id=JOB, generation=7, state={
+        "repair_attempt": {"held_path": str(stale), "held_report_path": str(report)}}))
+    assert get_object_store().get_bytes(object_key=ref["step_key"]) == held_bytes

@@ -3,8 +3,8 @@
 # Owns: the held repair's two objects (the repaired part's bytes and its record: the repair report, which carries
 #       the result contract RepairResultV5 with its problems), the reference a park's items carry to them, and
 #       the check that what comes back is byte for byte what was stored.
-# Boundaries: object storage only, under the job's own fixed keys (artifact_keys.held_*), which account erasure
-#             deletes by job id. No artifact row: a held part is not a deliverable until a person approves it, and is
+# Boundaries: object storage only, under the job's own per-generation keys (artifact_keys.held_*), which account
+#             erasure derives from the job alone. No artifact row: a held part is not a deliverable until a person approves it, and is
 #             then delivered as the job's repaired CAD by the ordinary terminal path. `store` never raises (a park without a held repair still parks, and
 #             approving it says the repair is gone); `restore` raises HeldRepairLost and nothing else.
 # Collaborates with: pipeline/repair_attempt.py (writes the held report beside the held part, restores both on the
@@ -90,20 +90,20 @@ def _sha256(path: Path) -> str:
     return sha256_of(path)[0]
 
 
-def _store_sync(*, job_id: str, held_step: Path, report_file: Path) -> dict:
+def _store_sync(*, job_id: str, generation: int, held_step: Path, report_file: Path) -> dict:
     from meshpipeline.artifact_keys import held_cad_key, held_record_key
     from meshpipeline.contracts.object_storage import get_object_store
 
     store = get_object_store()
     suffix = (held_step.suffix or ".step").lower()
     step_sha = _sha256(held_step)
-    step_key = held_cad_key(job_id)
+    step_key = held_cad_key(job_id, generation)
     store.upload_file(local_path=held_step, object_key=step_key, content_type="application/octet-stream")
     record = {"version": VERSION, "step_key": step_key, "step_sha256": step_sha, "suffix": suffix,
               "report": json.loads(report_file.read_text())}
     body = json.dumps(record, sort_keys=True, default=str).encode()
     record_sha = hashlib.sha256(body).hexdigest()
-    record_key = held_record_key(job_id)
+    record_key = held_record_key(job_id, generation)
     fd, name = tempfile.mkstemp(prefix="held_repair_", suffix=".json")
     os.close(fd)
     scratch = Path(name)
@@ -116,7 +116,7 @@ def _store_sync(*, job_id: str, held_step: Path, report_file: Path) -> dict:
             "record_sha256": record_sha, "suffix": suffix}
 
 
-async def store(*, job_id: str, state: Mapping) -> dict | None:
+async def store(*, job_id: str, state: Mapping, generation: int = 0) -> dict | None:
     """Store the held repair a parking run leaves (`repair_attempt.held_path` and its report), and return the
     reference its review items carry - or None when there is nothing held, or it could not be stored. NEVER
     RAISES: a park without its held repair still parks; approving it then says plainly the repair is gone."""
@@ -130,7 +130,8 @@ async def store(*, job_id: str, state: Mapping) -> dict | None:
             logger.warning("repair held: a waiting repair left no held part to store - job_id=%s", job_id)
         return None
     try:
-        ref = await asyncio.to_thread(_store_sync, job_id=str(job_id), held_step=Path(held),
+        ref = await asyncio.to_thread(_store_sync, job_id=str(job_id), generation=int(generation),
+                                      held_step=Path(held),
                                       report_file=Path(report))
     except Exception as exc:  # noqa: BLE001 - see the docstring
         logger.warning("repair held: the held repair could not be stored (%s) - job_id=%s",

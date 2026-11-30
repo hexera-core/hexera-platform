@@ -67,27 +67,29 @@ def returned_cad_key(job: str, digest: str, suffix: str = ".step") -> str:
     return f"{_PREFIX}/{job}/returned-{digest[:16]}{safe}"
 
 
-def held_cad_key(job: str) -> str:
+def held_cad_key(job: str, generation: int = 0) -> str:
     """Where a repaired part HELD FOR REVIEW lives (application/repair_held.py): the exact bytes the
     person reviews, never offered for download, and never under a `repaired-` name - until a person
     approves them these bytes are not the job's repaired CAD.
 
-    ONE FIXED KEY PER JOB, not content-addressed, so account erasure can find it from the job id
-    alone (application/privacy_service._erase_bytes), even when the park naming it never committed.
-    A job has at most one open park, and the reference stores the bytes' digest, so a later write
-    under the same key is refused as "not the reviewed part" rather than delivered."""
-    return f"{_PREFIX}/{job}/held-repair.cad"
+    ONE KEY PER EXECUTION GENERATION of the job, not content-addressed: account erasure derives every
+    key from the job's id and its generation alone (application/privacy_service._erase_bytes), even
+    when the park naming them never committed. Per generation, because a takeover fences the old
+    generation for good: a replaced worker whose upload stalled writes under ITS generation's key,
+    never over the repair the current generation parked."""
+    return f"{_PREFIX}/{job}/held-repair-g{int(generation)}.cad"
 
 
-def held_record_key(job: str) -> str:
-    """Where the held repair's record (its repair report and result contract) lives. Fixed per job,
-    like `held_cad_key`."""
-    return f"{_PREFIX}/{job}/held-repair.json"
+def held_record_key(job: str, generation: int = 0) -> str:
+    """Where the held repair's record (its repair report and result contract) lives. Keyed like
+    `held_cad_key`."""
+    return f"{_PREFIX}/{job}/held-repair-g{int(generation)}.json"
 
 
-def held_keys(job: str) -> tuple[str, str]:
-    """Every object a held repair of `job` may leave."""
-    return held_cad_key(job), held_record_key(job)
+def held_keys(job: str, generations: int = 0) -> list[str]:
+    """Every object a held repair of `job` may have left, through execution generation `generations`."""
+    return [key for g in range(max(int(generations), 0) + 1)
+            for key in (held_cad_key(job, g), held_record_key(job, g))]
 
 
 def mesh_hints_key(job: str, digest: str) -> str:

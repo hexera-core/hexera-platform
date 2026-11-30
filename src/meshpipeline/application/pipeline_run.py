@@ -1362,7 +1362,8 @@ async def _run_async(req: JobRequest) -> dict:
                     # never a second one. No row - it is not a deliverable until approved.
                     if final_state.get("repair_review_wait"):
                         from meshpipeline.application import repair_held as _held
-                        _held_ref = await _held.store(job_id=job_id, state=final_state)
+                        _held_ref = await _held.store(job_id=job_id, state=final_state,
+                                                      generation=_generation)
             except _StaleFenced:
                 jlog.warning("Worker FENCED at repair report registration (the job was cancelled "
                              "or taken over) - producing no terminal side effects. job_id=%s",
