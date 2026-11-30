@@ -7,6 +7,43 @@ Legend: `[x]` done and proven · `[~]` written, not yet verified or shipped · `
 
 ---
 
+## STATUS, 30 Nov 2026: the route changed and this tracker is now two trackers
+
+Corintis require **body-fitted walls** and **12-15 cells across the 100.6 um fin channels**. A
+Cartesian octree cannot give the first at any setting, and reaching the second through one costs a
+background block and its grading shells. **The cfMesh conjugate path is FROZEN**, and the work
+moved to `rehaan/body-fitted`. The plan is `docs/semiconductor/BODY_FITTED_PLAN.md`.
+
+**What that does to the items below.** Everything about honesty, reporting, gates, the reviewer,
+the viewer, delivery and the ECXML reader is **route-independent and still live**. Everything
+about cfMesh's octree sizing, its layer pass and its staircase is **moot**: real findings that
+can no longer be spent on. Each open item is marked.
+
+### Landed 30 Nov, all pushed on `rehaan/semiconductor-conjugate`
+
+- [x] The figure that names why a stack is short read zero on the three worst runs — `f23129a7`
+- [x] A fixture I said was measured was partly invented; an advisory row said FAIL — `a2af8127`
+- [x] The panel's whole account of five failed checks was "Did not pass" — `d8f26eb2`
+- [x] The panel can now say WHICH checks did not pass — `eb182899`
+- [x] The naive fix for the unmeasured-limit verdict is refuted, and the tracker says why — `6bdaa5cd`
+- [x] A stopped beacon is not a departed machine; the worker deleted the box on it — `6ea47770`
+- [x] **Deploy** — `dev-rehaan-mesh` is off the rolled-back digest and on
+      `sha256:0d5bb9ae`, run 46445029842, 35 min. Built `6ea47770`, so the vmtk fix below is NOT
+      in this image
+- [x] vmtk reported a wall name the mesh it shipped did not carry — `45701cd4`
+- [x] Both verdict-changing gates DECIDED NO, with reasons — see section 6
+
+### Decided 30 Nov, do not re-open
+
+- Acceptance is **CHT convergence**, not checkMesh. Every criterion below is a proxy for it.
+- Illegal faces do not gate. Non-orthogonality limit 70 not applied.
+- `port_a` is the OUTLET and `port_b` the INLET, confirmed by the customer.
+- The ECXML's 25 heat sources are the **operating case**.
+- Layer count is **our call**.
+- The deliverable is the **mesh only**; the convergence evidence is ours to produce.
+
+---
+
 ## 1. Already shipped
 
 - [x] Review aid no longer deletes a finished mesh — `SLAB_CLIP_CEILING_CELLS`, commit `ce748c34`
@@ -61,9 +98,9 @@ All proven by reverting the sources and watching the new tests fail: 10 of 13 ca
       by NOTHING: 0 mentions in `finalize.py` and 0 in `mesh_facts.py`, two independent
       stops. Published as `checkmesh_failed_names` (NOT under the count's name) and only
       when every region printed a verdict, so `[]` stays readable as "judged and clean"
-- [ ] Add a pre-layer checkMesh — and run both passes parallel, which is a net time **win**. This
+- [ ] **MOOT under the body-fitted route.** Add a pre-layer checkMesh — and run both passes parallel, which is a net time **win**. This
       is also the measurement that would pin all five failed checks to the layer pass outright
-- [ ] Make `CONJUGATE_FINE_CELL_M` per-part instead of deployment-wide
+- [ ] **MOOT under the body-fitted route.** Make `CONJUGATE_FINE_CELL_M` per-part instead of deployment-wide
 - [ ] Viewer per-face heatmap skipped on every delivered mesh — the sentence is fixed, the
       underlying gap (no reconstructed `points`) is not
 - [ ] Re-derive the retired 92% sentence out of old delivered records
@@ -93,7 +130,11 @@ All proven by reverting the sources and watching the new tests fail: 10 of 13 ca
       WHAT IT ACTUALLY NEEDS: `inputs_for` must mark a row as EXPECTED or NOT APPLICABLE, which is
       a decision about the limit roster and not a change to `verdict`. Only an expected-and-absent
       row may move the outcome.
-- [ ] Route `passage_resolution` so the reviewer judges the conjugate engine against its OWN rule
+- [ ] **STILL LIVE, and now the root cause.** Route `passage_resolution` so an engine is
+      judged against its OWN rule. `engines/passage.py: PASSAGE_CELLS_ACROSS = 13` sits
+      inside the customer's 12-15; the conjugate engine ignored it, sized from
+      `CELLS_ACROSS_BY_FIDELITY` (4-8) and reported the shortfall UNGATED. That is how we
+      came to quote 4 across to a customer who wanted 13
       (`CELLS_ACROSS_BY_FIDELITY`, standard 5) and not the tet-derived 13 it does not size from.
       The mesh delivered 10.5 across — **double its own engine's target**
 
@@ -114,12 +155,12 @@ better. What follows is what the measurements actually allow.
 - [x] ~~`MIN_THICKNESS_OF_STACK` / `nBufferCellsNoExtrude` not reaching the dict~~ — **checked,
       no defect.** Both reach it (`layers.py:709`, `:947`, `:959`); the logs showing `3e-06`
       predate `4cc09eb2`, which is what replaced it
-- [ ] **The one real lead left: the 28x isolated-point gap.** 2,371,211 isolated points where
+- [ ] **MOOT under the body-fitted route** (cfMesh's own layer pass). The 28x isolated-point gap: 2,371,211 isolated points where
       extrusion stopped on ours against 82,412 on bl8, with near-identical interface face counts
       (16,582,198 vs 16,619,777). The difference is in the mesh the layers grow ON, not the layer
       settings — 15 configurations swept, every shipped value verified as reaching the dictionary.
       Chasing it needs a measurement run, not an edit
-- [ ] Tighten the solid's fine band to 3.5 cells — ~8.4M cells recovered
+- [ ] **MOOT under the body-fitted route.** Tighten the solid's fine band to 3.5 cells — ~8.4M cells recovered
 
 **And the trend runs against us with resolution**, which is why the 2-across sweep's "failure
 modes eliminated" never transferred: 2 failed checks at 2 across, 4 at 8 across, **5 at delivery**.
