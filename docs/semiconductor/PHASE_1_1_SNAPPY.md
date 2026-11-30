@@ -1,0 +1,187 @@
+# Phase 1.1: snappyHexMesh, measured on the real part
+
+2026-11-30. Every number here came out of a run on `/home/rehaan/corintis_in` geometry today, on
+this laptop, and every one is reproducible with two committed commands:
+
+```
+.venv/bin/python3 -I devtools/semiconductor/bodyfit_probe.py <case> --config=anisotropic --yfit
+.venv/bin/python3 -I devtools/semiconductor/bodyfit.py <case>/constant/polyMesh coolant
+```
+
+---
+
+## 1. The verdict
+
+| Requirement | Verdict | The number that decided it |
+|---|---|---|
+| **Body-fitted walls** | **PASS on the bulk, with a tail** | Area-weighted wall position error **0.059 um** on axis-parallel channels and **0.479 um** on 23 degree channels, against cfMesh's 11 to 22 um quantisation of every wall. p99 is 1.88 and 3.99 um, so the tail does not clear a 1 um bar |
+| **12 to 15 cells across** | **PASS** | 13.00 across a measured 100.63 um channel, at a 7.7408 um cell |
+| **Conformal chip interface** | **NOT YET TESTED** | Blocked on the cellZone split, which is still open |
+
+**The thing that was supposed to kill this route does not.** I predicted that an anisotropic
+blockMesh background is axis-locked, so a 23 degree wall against a 100.63 um coarse-axis cell would
+quantise by 39 um and be worse than the cfMesh cell the route exists to replace. **Measured: it does
+not happen.** The snap rotates faces onto the angled wall. On the angled window the mesh's own
+off-axis wall normals run 0.74 to 27.75 degrees with a median of **23.873**, against the CAD's
+median of **22.454** over the same window. A staircase would have read 0.000%.
+
+So the open risk on this route moves. It is no longer "can it represent the wall". It is **"can a
+conjugate case converge on the skewness the angled segments cost"**, and that is exactly the bar
+Corintis set.
+
+---
+
+## 2. Aligning the background to the measured band is free, and it is worth a lot
+
+The fin band is prismatic over y **21.610162 to 23.110000 mm**, bisected to a 63 nanometre window
+by `prismatic_check.py --bands --bisect`. Putting the block's y faces exactly there costs nothing
+and takes the channel floor and ceiling out of the snap entirely.
+
+| Window | y block | Cells | Hex | Poly | Max non-orth | **Avg non-orth** | Max skew | Skew faces | checkMesh |
+|---|---|---|---|---|---|---|---|---|---|
+| axis-parallel | overhangs the band | 1352 | 1350 | 2 | 74.90 | **18.98** | 12.83 | 30 of 4431 | Failed 1 |
+| axis-parallel | **on the band** | 1456 | **1456** | **0** | 74.99 | **11.15** | **2.76** | **0** | **Mesh OK** |
+| angled 23 deg | overhangs the band | 2535 | 2309 | 24 | 75.00 | 25.77 | 14.70 | 584 of 8523 | Failed 1 |
+| angled 23 deg | **on the band** | 1064 | 971 | 3 | 75.00 | **19.99** | **8.69** | 317 of 3665 | Failed 1 |
+
+And on position:
+
+| Window | y block | Median | p95 | p99 | **Area-weighted mean** | Worst face | Area over 1 um |
+|---|---|---|---|---|---|---|---|
+| axis-parallel | overhangs | 0.0117 um | 19.21 | 49.60 | **1.1159 um** | 50.09 um | 5.78% |
+| axis-parallel | **on the band** | **0.0000 um** | **0.036** | 1.88 | **0.0590 um** | 8.24 um | **0.90%** |
+| angled 23 deg | overhangs | 0.0958 um | 32.38 | 61.84 | **2.8931 um** | 77.99 um | 26.76% |
+| angled 23 deg | **on the band** | **0.0000 um** | **0.636** | 3.99 | **0.4793 um** | 9.34 um | 10.81% |
+
+**Where the 50 um error was, before the fix.** Every one of the eight worst faces sat at
+y = 21.668 mm with a normal of (0, -1, 0): the channel FLOOR, left on the castellation boundary one
+cell above the CAD, because the y cell is 115 um and the snap would not pull a face 58 um. The
+sidewalls in the same mesh were 0.13 um out. **An anisotropic background is accurate only in the
+direction it is fine in**, so every coarse direction has to land on a real geometric plane. The band
+is one; the chip interface at y = 20.1 mm is another.
+
+---
+
+## 3. What "body-fitted" costs, honestly
+
+Nothing here passes a 1 micron bar on **every** face. On the band-aligned configurations the
+area-weighted mean is 0.059 and 0.479 um and the p99 is 1.88 and 3.99 um, and 0.90% and 10.81% of
+the wall area sits over 1 um. The 10.81% on the angled window is the 9.8% angled population: the
+residual error lives on the angled walls, and it is at the **4 micron** scale, not the 39 micron
+scale I predicted.
+
+The comparison that matters is against what we have already delivered:
+
+| | Wall position against the CAD |
+|---|---|
+| Delivered cfMesh plate | Quantised to the lattice. One 100.6 um channel came out as **three** populations, 88.014 um (36.1%), 110.017 um (52.7%), 132.021 um (6.4%) |
+| CAD | Unimodal, **CV 0.89%** |
+| snappy, band-aligned, measured | Wall clusters **0.002 and 0.005 um** from the CAD ray. Channel measures 100.169 um against the CAD's 100.60 |
+
+Slot flow goes as width cubed, so the two channels cfMesh made 88 and 132 um differ by 3.4x in
+conductance where the CAD made them identical. That defect is gone.
+
+**The gate gates on the area-weighted mean and the p99, and reports the max without gating on it.**
+What a conjugate case feels is the wetted area and the hydraulic diameter, and both are area
+integrals; a handful of slivers out of thousands of faces is a mesh-quality problem and `checkMesh`
+is what judges that. Gating on the raw max would have failed a mesh whose wall is on the CAD to 59
+nanometres.
+
+---
+
+## 4. Why the angle metric cannot be the gate, measured
+
+The obvious test is "how much of the wall points along an axis", and on this part it is inverted.
+
+| | Within 0.5 deg of an axis, fin band |
+|---|---|
+| Delivered cfMesh wall | **100.0000%** over 11,900,872 faces |
+| The CAD itself | **90.17%** (9.83% off-axis, clustered 22 to 26 deg) |
+
+A perfect body-fitted mesh scores about 90 and a pure staircase scores 100, so the metric would
+**pass the mesh it exists to reject**. GATE 2 therefore compares the mesh's off-axis area share to
+**the CAD's share in the same window**, and reports N/A when the CAD there has no angled wall at
+all. On the reference window it correctly says N/A. On the angled window it reads CAD 12.51% against
+mesh 97.71%.
+
+The published 92.84% figure reproduces on no sidecar and nothing in `src/` or `devtools/` computes
+it. Retracted.
+
+---
+
+## 5. The configuration, with every non-default justified
+
+Reference window: four channel pitches in x starting on a measured wall,
+x 19.95333..20.758368 mm, z 40.400..41.205038 mm. Angled window: x 36.0975..36.9025 mm,
+z 52.0975..52.9025 mm, found by binning the off-axis wall area of the real surface into 1 mm
+blocks. y, both: **21.610162..23.110000 mm**, the measured band.
+
+| Setting | Value | Why |
+|---|---|---|
+| background | 7.7408 x 107.13 x 100.63 um | Fine only ACROSS the channel. 13.00 across at 7.7408; the 50 um length scale is across, the gradient scale along and through is millimetres |
+| `writePrecision` | **12** | The repo scaffold does not set it and OpenFOAM defaults to 6. At x ~= 20 mm with a 7.74 um cell the merge distance is 1.97e-11 m, and snappy **refuses to start**: "Change to binary writeFormat, or increase the writePrecision". Taking the first suggestion breaks the viewer and the boundary index, so take the second |
+| `minVol` | **4.64e-20**, from the cell | The shipped `meshQualityDict` has `minVol 1e-13`, an ABSOLUTE face-pyramid volume, **2,156,011x** too large for a 7.74 um cell. Every face of a perfect mesh reads illegal and layers go to 0% at exit code 0 |
+| `minTetQuality` | 1e-15, unchanged | Volume over length cubed: dimensionless and scale-invariant, so it was never the blocker. Clearing it only disables inverted-cell detection |
+| `nSolveIter` / `nRelaxIter` | 100 / 8 | Not the tutorials' 30 / 5. The snap has to move points up to half a cell inside a 13-cell gap |
+| `includedAngle` | 150 | The value the shipped multiregion runner already uses. The channel corners are the features that set the width |
+| `nLayerIter` / `nRelaxedIter` | 10 / 3 | Not 50 / 20. Measured 11.0x faster with better coverage on the full part |
+| `locationInMesh` | chord-scanned | Found by casting a ray through the real surface and taking the middle of the longest coolant segment inside the window. Guessing it is how a run silently meshes the wrong material |
+
+**The one line in the log that is a verdict** is the final `Finished meshing ...`.
+`Detected 0 illegal faces` appears at line 780 of a run that ends at line 3136 with
+`Finished meshing with 25 illegal faces`, and the exit code was 0 on every failure measured.
+
+---
+
+## 6. Scale, and the machine that does not exist
+
+| Configuration | Across | Window cells | x4453 to the fin field |
+|---|---|---|---|
+| isotropic, 30.96 um | 3.23 | 35,152 | 157M, and **25 illegal faces** |
+| isotropic, 15.48 um | 6.46 | 281,216 | 1.25e9 |
+| isotropic, 7.7408 um | 12.95 | 2,249,728 | **10.0e9. Dead** |
+| anisotropic, band-aligned | 13.00 | 1,456 (coolant only) | see below |
+
+The anisotropic window meshes only the coolant, so its 1,456 cells are not a whole-mesh figure.
+The background is 11,648 cells for a 0.6481 mm2 footprint, which is **51.9M** over the 2886 mm2 fin
+field before any bulk metal. The research's own anisotropic whole-mesh figure is **169.3M**
+(`RESEARCH_BOUNDARY_LAYERS.md:634`). The 80 to 130M in `BODY_FITTED_PLAN.md` section 2 is our own
+estimate, not the customer's number, and comparing a fluid-band floor to it is a category error.
+
+Time: the band-aligned anisotropic window meshes in **0.76 s**. The 4453x extrapolation is 56
+minutes serial for the fluid band, and the isotropic 324 s run is 401 hours. Parallel snappy may not
+be available at all: `RESEARCH_BOUNDARY_LAYERS.md:977` has it aborting in
+`fvMeshDistribute::findNonEmptyPatch` on a region whose only patches are mapped or coupled, which is
+the enclosed chip region, and `:984` has `reconstructParMesh -overwrite` returning exit 1 in this
+build.
+
+`mesh-bench` was handed back and its disk archived. **No machine currently exists that can convert
+or deliver this.** Provisioning it is a Phase 2 item with a number attached: `gmshToFoam` needs 970
+bytes per cell in one serial process, so 51.9M is 50 GB and 130M is 126 GB.
+
+---
+
+## 7. Still open on this route
+
+1. **The cellZone split.** Every run so far puts all cells in ONE region:
+   `For cellZone coolant found point (...) in global region 0 out of 1 regions.` The window is cut
+   out of the middle of the plate, so the coolant surface is open at the window faces and no
+   inside test can separate it. `Selected for keeping : 11648 cells` (nothing removed) proves
+   snappy never formed a closed barrier. **Test the free fix first**: run the repo's own
+   `render_refinement_surfaces` form against the full already-watertight surfaces,
+   `/home/rehaan/corintis_fitted/fluid.stl` (edges_once 0, edges_twice 78,501) and
+   `/home/rehaan/clean_stl/clean_block.stl` (watertight, bottom face at y = 20.1 mm), so the
+   inside test has a closed barrier with no boolean at all.
+2. **Buy back the angled segments' skewness.** 317 highly skew faces of 3,665 and 2 illegal faces
+   on the angled window, against 0 of 4,766 on the axis-parallel one. Single-variable runs, each
+   about a second: z cell equal to the x cell in the angled region only; `nSmoothSurfaceNormals`;
+   `featureAngle`; `simpleGrading` in y.
+3. **The conformal interface.** y = 20.1 mm is exactly the bottom face of `clean_block.stl`, so the
+   same trick that fixed the floor applies: put a cell plane there and snappy snaps nothing.
+4. **Non-commensurate cells are untested.** Both cells ever run, 7.7408 (pitch/26) and 15.48
+   (pitch/13), were commensurate with the pitch, and the wall positions came out identical to
+   0.01 um at both. That points at the SNAP, not commensurability, setting the width. One 8.5 um
+   run settles whether `base_cell` must be constrained to the pitch at all.
+5. **A level-0 background cannot cover a 177.6 mm plate at 7.74 um.** The scale-out needs an
+   anisotropic base plus isotropic levels, with the per-axis divisions computed for the real bbox
+   and the blockMesh RAM stated before anything is launched.

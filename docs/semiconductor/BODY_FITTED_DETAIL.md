@@ -47,7 +47,29 @@ that decides it.** See 1.0.
 
 Five things that were open. I am closing them here so no later step re-opens them.
 
-### D1. The route gate is decided by ONE experiment, and it runs first
+### D1. **ANSWERED 30 Nov, and it went the other way.** See `PHASE_1_1_SNAPPY.md`
+
+The prediction below was wrong and the measurement is in `PHASE_1_1_SNAPPY.md`. snappy's snap is
+**not** axis-locked: on a window centred on the 23 degree segments the mesh's own off-axis wall
+normals run 0.74 to 27.75 degrees with a median of **23.873**, against the CAD's **22.454** over the
+same window. A staircase would have read 0.000%. The predicted 39 um quantisation does not happen;
+the residual error on the angled walls is at the **4 micron** scale.
+
+Two things came out of it that matter more than the prediction did:
+
+- **Aligning the background to the measured band is free and worth a lot.** Putting the block's y
+  faces exactly on 21.610162 and 23.110000 mm takes the channel floor and ceiling out of the snap:
+  axis-parallel window goes from Failed-1-check, average non-orthogonality 18.98, max skewness 12.83
+  and a **50 um** floor error, to **Mesh OK**, 100% hexahedra, average 11.15, max skewness 2.76 and
+  an area-weighted wall error of **59 nanometres**. An anisotropic background is accurate only in
+  the direction it is fine in, so every coarse direction has to land on a real geometric plane.
+- **The open risk moves to quality, not representation.** The angled segments cost 317 highly skew
+  faces of 3,665 against 0 of 4,766 on the axis-parallel window. Which is exactly the bar Corintis
+  set: a conjugate case converging.
+
+The original reasoning is kept below because the experiment was designed from it.
+
+### D1 as originally written: the route gate is decided by ONE experiment, and it runs first
 
 **9.49% of the fin band wall area is not axis-parallel.** Measured on the CAD, 26,514 triangles in
 the band: 90.5106% within 0.5 deg of an axis, and the remaining 9.4894% clusters tightly at
