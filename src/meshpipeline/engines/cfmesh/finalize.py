@@ -161,6 +161,11 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
         q.update(wall_function_cover(ws, q))
     except Exception:
         logger.exception("finalize: wall-function first-cell cover failed (non-fatal)")
+    # RUN-18: the plan's cell need (what the part needs, the limit it was built to, whether it was held under it)
+    from meshpipeline.engines.cell_need import read_need
+    _need_rec = read_need(ws)
+    if _need_rec:
+        q["cell_need"] = _need_rec
     _lap("layers")
     patch_entities, bbox = {}, (0.0,) * 6
     _review_tris: dict = {}   # per-patch triangles → precomputed reviewer camera views

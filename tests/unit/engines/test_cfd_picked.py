@@ -12,6 +12,14 @@ import pytest
 from meshpipeline.engines import cfd_picked as CP
 from meshpipeline.engines import cfd_requirements as CR
 
+
+@pytest.fixture(autouse=True)
+def _job_limit_at_the_standard_machine(monkeypatch):
+    # RUN-18: these scenarios are written for one job's limit at the standard machine's 8 M - the size built without
+    # asking is set to it, so they test a plan held at the job limit, whatever that limit is
+    import meshpipeline.settings.policy as _p
+    monkeypatch.setattr(_p, "CELL_BUILD_WITHOUT_ASKING", _p.CELL_HARD_LIMIT)
+
 HDR = 'FoamFile {{ version 2.0; format ascii; class {cls}; object {obj}; }}\n'
 
 

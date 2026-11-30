@@ -44,9 +44,11 @@ PARALLEL_COS = 0.8
 #: a layer cell is at most this many times as tall as the layer cell below it: prism stacks grow
 #: by their expansion ratio (1.1-1.5); the jump to the background cell is far larger
 GROWTH_MAX = 2.0
-#: meshes above this are not walked (time and memory where the mesh was built: a 6.7M-cell cfMesh
-#: tee took 43 s and peaked at 5.5 GB, so 12M cells is about 10 GB of the mesh job's 32)
-CENSUS_MAX_CELLS = 12_000_000
+#: meshes above this are not walked. RUN-18: a flow mesh is built to 20 M without asking, so the census reaches past
+#: it - the memory guard below (CENSUS_BYTES_PER_CELL against CENSUS_MEMORY_SHARE of this process's memory) is what
+#: stops a walk the machine cannot hold, and says so: about 10 GB at 20 M cells, inside the 32 GB mesh job's share
+#: (12.8 GB) and a big machine's, not the 16 GB worker's (6.4 GB: there a 20 M mesh reads "not walked", RUN-17)
+CENSUS_MAX_CELLS = 24_000_000
 #: RUN-17: the census's working set per cell, read lean and walked a block at a time (1.93 GB at its peak on a
 #: 4.36 M-cell cfMesh mesh, a read and one walk - 4.88 GB before; with margin)
 CENSUS_BYTES_PER_CELL = 500

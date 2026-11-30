@@ -12,6 +12,14 @@ import meshpipeline.pipeline.executor as ex
 import meshpipeline.settings.policy as polcfg
 from meshpipeline.errors import SystemFailure  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _job_limit_at_the_standard_machine(monkeypatch):
+    # RUN-18: these scenarios are written for one job's limit at the standard machine's 8 M - the size built without
+    # asking is set to it, so they test a plan held at the job limit, whatever that limit is
+    import meshpipeline.settings.policy as _p
+    monkeypatch.setattr(_p, "CELL_BUILD_WITHOUT_ASKING", _p.CELL_HARD_LIMIT)
+
 MANIFEST = {
     "schema_version": 1,
     "geometry": {"domain_box": [[0, 0, 0], [1, 1, 1]]},

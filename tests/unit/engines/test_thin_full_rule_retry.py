@@ -55,7 +55,7 @@ def test_the_delivery_and_the_policy_name_the_same_kind():
     assert FR._THIN_SHORT == TB.THIN_SHORT
 
 
-def _render(ws, box, max_cells):
+def _render(ws, box, max_cells, plan_cells=None):
     import pyvista as pv
 
     from meshpipeline.engines.snappy import snappy_runner as R
@@ -71,20 +71,33 @@ def _render(ws, box, max_cells):
            "distance_bands": [(0.04, 3), (0.12, 2)], "resolve_feature_angle": 30.0}
     R.render_snappy_case(ws, surface_name="body", feature_file="body.eMesh", analysis=analysis, recommendation=rec,
                          domain_min=[-1.0, -2.0, -2.0], domain_max=[2.0, 2.0, 2.0],
-                         strategy={"n_layers": 3, "max_cells": max_cells})
+                         strategy={"n_layers": 3, "max_cells": max_cells,
+                                   **({"_plan_cells": plan_cells} if plan_cells else {})})
     return json.loads((ws / TB.FILE).read_text())
 
 
 def test_snappy_gives_the_thin_parts_their_full_rule_on_the_next_attempt(tmp_path):
     # a 3 mm plate (full rule fits one job) on a pass whose own budget held its thin parts back (a coarser re-plan)
     plate = ((0.0, -0.3, 0.0), (0.1, 0.3, 0.003))
-    first = _render(tmp_path / "attempt_1", plate, 400_000)
+    first = _render(tmp_path / "attempt_1", plate, 400_000, plan_cells=4_000_000)
     assert first["held"] and first["engine"] == "snappy" and first["limit"] > 0 and not first["full_rule"]
     (tmp_path / "attempt_1" / "mesh_manifest.json").write_text(json.dumps(
         {"quality": {"cad_fidelity": {"verdicts": {"follows_body": "concern"}}}}))
     second = _render(tmp_path / "attempt_2", plate, 400_000)
     assert second["full_rule"] is True
     assert not second["held"] and second["cells"] == second["full_cells"] > first["cells"]
+
+
+def test_the_first_plan_takes_the_full_rule_when_it_fits_the_job_limit(tmp_path):
+    # RUN-18: the aircraft of 30 Nov reached its thin parts' rule only on a retry; now the first plan has all the room
+    # the job limit leaves over the base, whatever the planner's own budget (400 k here), and says what it needs
+    from meshpipeline.engines import cell_need as CN
+    plate = ((0.0, -0.3, 0.0), (0.1, 0.3, 0.003))
+    first = _render(tmp_path / "attempt_1", plate, 400_000)
+    assert not first["held"] and first["cells"] == first["full_cells"] and not first["full_rule"]
+    need = CN.read_need(tmp_path / "attempt_1")
+    assert need["held"] is False and need["need"] >= first["full_cells"]
+    assert need["words"].startswith("this part needs about")
 
 
 def test_the_router_sends_the_sound_mesh_to_another_attempt_while_one_is_left(tmp_path):

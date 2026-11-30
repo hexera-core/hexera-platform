@@ -786,6 +786,14 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             # CFDREQ-3 x RUN-9: the user's count up to the largest machine - a plan past the standard machine's
             # cells runs on a bigger one (machine_for_plan)
             cell_budget = _ask.budget(int(cell_budget or _polr.CELL_HARD_LIMIT), hard=_MM.ceiling_cells())
+    # RUN-18: what the plan may GROW to for what the part needs (its thin parts, narrow passages, a finer wall) - the
+    # user's own count, else the size built without asking; `cell_budget` stays the base plan's sizing budget
+    # (a budget under the standard machine's - a pass cut coarser, a caller's own - stays the limit it set)
+    import meshpipeline.settings.policy as _pol_n
+    from meshpipeline.engines import cell_need as _CN
+    _theirs = _ask is not None and (_ask.user_budget() or _ask.floor is not None)
+    _grow_lim = (int(cell_budget) if cell_budget and (_theirs or int(cell_budget) < int(_pol_n.CELL_HARD_LIMIT))
+                 else int(_CN.job_limit(_ask)))
 
     # maxCellSize = COARSE background cell. factor is (largest extent / cell);
     # higher factor = finer background. cfMesh refines DOWN from this, so a
@@ -899,8 +907,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             _n_grow = CR.MAX_BRIDGE_LAYERS
             _cost = internal_estimate(max_cell=max_cell, wall_cell=octree_cell(max_cell, _fine), thickness=0.0,
                                       n_layers=_n_grow, wall_area=_wall_a, typical_radius=_r_t)
-            import meshpipeline.settings.policy as _polg
-            _lim = int(cell_budget) if cell_budget else int(_polg.CELL_HARD_LIMIT)
+            _lim = _grow_lim                    # RUN-18
             if _wall_a > 0.0 and 0.0 < _cost <= _lim:
                 strategy = dict(strategy, wall_cell=_fine)
                 _ask.layer_note = (f"the passage is {_across:.1f} wall cells across at its narrowest: 12 are needed "
@@ -1001,8 +1008,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                         wall = float(sum(float(_areas[i]) for i in ids))
                         b["layer_cells"] = _n_layers * wall * (1.0 / c ** 2 - 1.0 / wall_cell ** 2)
             return boxes
-        import meshpipeline.settings.policy as _pol
-        _limit = int(cell_budget) if cell_budget else int(_pol.CELL_HARD_LIMIT)
+        _limit = _grow_lim                     # RUN-18: the narrow passages grow the plan up to it
         if _areas is not None:
             _thick_m = float(_caps.get("refinement_thickness") or 0.0)
             _base = (GS.fill_cells(_areas, passage_field[1], max_cell)
@@ -1064,8 +1070,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
         if _TB.sizes_typed(_ask):
             _thin_note = _TB.typed_words(_ask, _w_eff, thin_surface)
         else:
-            import meshpipeline.settings.policy as _pol_t
-            _t_lim = float(cell_budget) if cell_budget else float(_pol_t.CELL_HARD_LIMIT)
+            _t_lim = float(_grow_lim)          # RUN-18: the thin parts grow the plan up to it
             _t_lay = max(0, int(strategy.get("n_layers", 0)))
             _t_base = float((plan or {}).get("estimated_cells") or estimate_cells(
                 volume=vol, max_cell=max_cell, wall_cell=_w_eff, wall_area=wall_area, n_layers=_t_lay) or 0.0)
@@ -1075,9 +1080,9 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             # CFDREQ-46: the attempt after one whose wall missed the thin parts while their plan was held back plans
             # them at their full rule, within the one-job limit
             _t_full = _TB.full_rule_asked(ws, "cfmesh")
+            # RUN-18: the full rule in the FIRST plan - all the room the limit leaves over the base
             _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff,
-                                budget_cells=(_TB.full_budget(_t_base, _t_lim) if _t_full
-                                              else _TB.thin_budget(_t_base, _t_lim, _t_lim)), n_layers=_t_lay,
+                                budget_cells=_TB.full_budget(_t_base, _t_lim), n_layers=_t_lay,
                                 cost_scale=_TB.CFMESH_BAND_SCALE)   # CFDREQ-47: cfMesh's bands, as measured
             if _thin is not None:
                 _thin_text = _TB.cfmesh_surfaces(_thin, max_cell=max_cell, tri_dir=ws / "constant" / "triSurface")
@@ -1093,6 +1098,9 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                 _thin_note = _thin.note(base_cells=_t_base, limit=_t_lim)
                 _thin.write(ws, engine="cfmesh", max_cell_m=max_cell, base_cells=int(_t_base), limit=int(_t_lim),
                             full_rule=bool(_t_full))
+                # RUN-18: what this part needs, said plainly; held under it, what is short and what to type
+                _thin_note = _CN.write_need(ws, base_cells=_t_base, thin=_thin, limit=_t_lim,
+                                            theirs=_CN.user_count(_ask) is not None) or _thin_note
         if not _thin_note:
             (ws / _TB.FILE).unlink(missing_ok=True)
     # the builder's own regions stop at the ceiling; a narrow passage's box is sized for it
@@ -1178,12 +1186,11 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
     _field_areas = (passage_field[2] if passage_field is not None and len(passage_field) > 2 else None)
     if plan is None and (bool(passage_radius) or bool(port_widths)) and (
             internal_wall_area or _field_areas is not None):
-        import meshpipeline.settings.policy as _pol_b
         from meshpipeline.engines.gap_sizing import box_cost
         _user_count = _ask is not None and (_ask.user_budget() or _ask.floor is not None)
         _thick_m = float(_caps.get("refinement_thickness") or 0.0) if _caps else 0.0
         _n_lay = max(0, int(strategy.get("n_layers", 0)))
-        _limit = int(cell_budget) if cell_budget else int(_pol_b.CELL_HARD_LIMIT)
+        _limit = _grow_lim                     # RUN-18
         _field_r = passage_field[1] if (passage_field is not None and _field_areas is not None) else None
 
         def _priced(w: float, m: float) -> float:

@@ -2109,7 +2109,9 @@ def _priced(ask: Ask, area: float, cell: float, coarser, *, wall_cell: float, sh
     """CFDREQ-36: the picked place's cell - as asked when the whole mesh then fits the run's cell limit, else made
     coarser (by `coarser`) to the finest that fits. (cell, the estimate at the size asked when it was held coarser,
     else None)."""
-    limit = float(ask.cell_limit(_hard()))
+    # RUN-18: the picked places grow the plan up to the size built without asking (snappyHexMesh, cfMesh)
+    from meshpipeline.engines.cell_need import engine_limit
+    limit = float(ask.cell_limit(engine_limit(ask.engine)))
 
     def est(c: float) -> dict:
         return picked_estimate(asked_m=c, wall_cell_m=wall_cell, layers=layers, limit=limit, area_m2=area,

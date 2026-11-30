@@ -123,7 +123,7 @@ def test_a_size_the_user_typed_wins():
     assert not TB.sizes_typed(None)
 
 
-def _snappy_case(tmp_path, tris_box, n=10, max_cells=None):
+def _snappy_case(tmp_path, tris_box, n=10, max_cells=None, plan_cells=None):
     import pyvista as pv
 
     from meshpipeline.engines.snappy import snappy_runner as R
@@ -140,7 +140,8 @@ def _snappy_case(tmp_path, tris_box, n=10, max_cells=None):
            "distance_bands": [(0.04, 3), (0.12, 2)], "resolve_feature_angle": 30.0}
     summary = R.render_snappy_case(ws, surface_name="body", feature_file="body.eMesh", analysis=analysis,
                                    recommendation=rec, domain_min=[-1.0, -2.0, -2.0], domain_max=[2.0, 2.0, 2.0],
-                                   strategy={"n_layers": 3, **({"max_cells": max_cells} if max_cells else {})})
+                                   strategy={"n_layers": 3, **({"max_cells": max_cells} if max_cells else {}),
+                                             **({"_plan_cells": plan_cells} if plan_cells else {})})
     return ws, summary, (ws / "system" / "snappyHexMeshDict").read_text()
 
 
@@ -200,7 +201,9 @@ def test_a_pass_replanned_smaller_gets_a_smaller_thin_plan(tmp_path):
     big = (0.0, -0.3, 0.0), (0.4, 0.3, 0.001)
     ws1, _, _ = _snappy_case(tmp_path / "a", big)
     first = json.loads((ws1 / TB.FILE).read_text())
-    ws2, _, _ = _snappy_case(tmp_path / "b", big, max_cells=int(first["budget"] * 0.2) + 200_000)
+    # (RUN-18: a re-plan carries the plan's first budget, _plan_cells, above the pass's own)
+    ws2, _, _ = _snappy_case(tmp_path / "b", big, max_cells=int(first["budget"] * 0.2) + 200_000,
+                             plan_cells=10 ** 8)
     second = json.loads((ws2 / TB.FILE).read_text())
     assert second["budget"] < first["budget"]
     assert second["cells"] < first["cells"] or second["cells"] == 0

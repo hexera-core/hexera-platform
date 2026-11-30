@@ -7,9 +7,18 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 
 import meshpipeline.engines.gap_sizing as G
 from meshpipeline.cad.inside_space import opening_necks
+
+
+@pytest.fixture(autouse=True)
+def _job_limit_at_the_standard_machine(monkeypatch):
+    # RUN-18: these scenarios are written for one job's limit at the standard machine's 8 M - the size built without
+    # asking is set to it, so they test a plan held at the job limit, whatever that limit is
+    import meshpipeline.settings.policy as _p
+    monkeypatch.setattr(_p, "CELL_BUILD_WITHOUT_ASKING", _p.CELL_HARD_LIMIT)
 
 MM = 1e-3
 # a chamber (x 0-10 mm) joined to a pocket (x 12-20 mm) only by a slit 0.3 mm high (x 10-12, y 4.85-5.15 mm);

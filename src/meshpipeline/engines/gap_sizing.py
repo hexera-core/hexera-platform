@@ -26,7 +26,7 @@ ones that did not fit were dropped with a one-line note; the mesh then ran for u
 gate refused it for the very spots that were dropped (19 of 59 dev-side failures of the round-4
 lab sweep). Now the cost of meeting the rule everywhere is worked out BEFORE meshing:
   * it fits the plan's budget - meshed as planned;
-  * it fits the compute limit (CELL_HARD_LIMIT, the only cell-count gate) - the run's budget is
+  * it fits the compute limit (RUN-18's job_limit: the size built without asking, or the user's count) - the run's budget is
     raised to what the rule needs, and the run says so;
   * it does not fit even the limit - the narrow spots are refined to as many cells across as
     the limit holds, and the run says so with the user's choices (GapPlan.options): accept fewer
@@ -521,8 +521,8 @@ def estimate_from_traits(traits, *, limit: int | None = None) -> GapEstimate | N
     if not isinstance(cells, (int, float)) or isinstance(cells, bool) or cells <= 0:
         return None
     if limit is None:
-        import meshpipeline.settings.policy as polcfg
-        limit = int(polcfg.CELL_HARD_LIMIT)
+        from meshpipeline.engines.cell_need import job_limit
+        limit = int(job_limit())
     return GapEstimate(cells=float(cells), limit=int(limit), narrowest_m=get("narrowest_gap"),
                        narrowest_rel=get("narrowest_gap_rel"))
 

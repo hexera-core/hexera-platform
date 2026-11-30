@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import meshpipeline.engines.snappy.settings as scfg
 import meshpipeline.settings.policy as polcfg
+from meshpipeline.engines.cell_need import job_limit as _job_limit
 from meshpipeline.engines.cfd_requirements import guarded as _guarded
 from meshpipeline.engines.gap_sizing import LIMITED, OVER_LIMIT, accepted_fewer
 from meshpipeline.engines.ground_contact import describe as describe_contact
@@ -452,11 +453,11 @@ def _ask_budget(ask, budget: int, prev) -> int:
 
 def _plan_limit(ask) -> int | None:
     """CFDREQ-3: the most cells this pass's plan may grow to when the user set a count (their own count - our gap
-    boxes never raise it past theirs), else None (the standard machine's, CELL_HARD_LIMIT, as always)."""
+    boxes never raise it past theirs), else None (RUN-18: the size built without asking, cell_need.job_limit)."""
     if ask is None or not (ask.user_budget() or ask.floor is not None):
         return None
     from meshpipeline.contracts import mesh_machine as MM
-    return min(int(ask.cell_limit(int(polcfg.CELL_HARD_LIMIT))), MM.ceiling_cells())
+    return min(int(ask.cell_limit(_job_limit())), MM.ceiling_cells())
 
 
 def _route_big(workspace: Path, budget: int, *, job_id: str = "", attempt: int = 0) -> dict | None:
@@ -1673,6 +1674,9 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 strategy = {**strategy, "max_cells": int(summary["max_cells"]),
                             _PLAN_MAX_CELLS: int(strategy.get(_PLAN_MAX_CELLS) or strategy.get("max_cells") or 0)}
                 _write_plan_memory(workspace, strategy)
+                # RUN-18 x RUN-9: the plan grew to what the part needs (its thin parts, gaps, the body at its floor) -
+                # the machine is picked again on the cells it now plans, before it meshes
+                _route_big(workspace, int(summary["max_cells"]), job_id=job_id, attempt=attempt)
             # the honest record travels with the case: the manifest reports the per-region
             # layer decisions this pass actually authored (stale records are removed)
             LP.write_layer_policy(workspace, _policy)
@@ -2093,7 +2097,7 @@ def _gap_plan(field, *, wall_cell: float, target: float, budget: int, band_m: fl
               n_layers: int = 0, limit: int | None = None):
     """The pass's gap plan (engines/gap_sizing.plan_gaps): the narrow spots of the staged wall
     (`field`), boxed at `target` cells across from `wall_cell` (the cell at the wall), costed and
-    checked against the pass's `budget` and the compute limit (`limit`, CELL_HARD_LIMIT unless
+    checked against the pass's `budget` and the compute limit (`limit`, RUN-18's job_limit unless
     the pass is held lower) BEFORE meshing. The mesh without the boxes is costed on the same field
     - the fluid at the background cell (`base_cell`), the wall's own cell (`surface_cell`) a few
     cells deep, the near-wall band (`band_m` deep, at `near_cell`) - and never under the plan's own
@@ -2103,7 +2107,7 @@ def _gap_plan(field, *, wall_cell: float, target: float, budget: int, band_m: fl
     the measured wall (the shell-side heat exchanger: 715 k priced, 684 k made), and a narrow
     spot's finer wall carries its own (_layer_cells). A failed reading plans nothing."""
     from meshpipeline.engines import gap_sizing as GS
-    limit = int(polcfg.CELL_HARD_LIMIT if limit is None else limit)
+    limit = int(_job_limit() if limit is None else limit)
     empty = GS.GapPlan(GS.NO_NARROW, budget_in=int(budget), budget=int(budget), limit=limit)
     if field is None:
         return empty
@@ -2185,7 +2189,7 @@ def _near_band(gated: dict | None, R, *, wall_cell: float, budget_cells: float, 
         return default, "", False
     depth, note = R.plan_near_band(wall_cell=wall_cell, default_depth=default,
                                    budget_cells=budget_cells, areas=inputs[0], radius=inputs[1],
-                                   n_layers=n_layers, hard_cells=polcfg.CELL_HARD_LIMIT)
+                                   n_layers=n_layers, hard_cells=_job_limit())
     return (depth, note, True) if note else (default, "", False)
 
 
@@ -2966,6 +2970,9 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                               *(strategy.get("local_boxes") or [])],
                 near_band_depth=_band_m if _band_set else None,
                 distance_regions=_narrow_surfaces_, requirements=_ask)
+            if int(summary.get("max_cells") or 0) > int(_budget or 0):
+                # RUN-18 x RUN-9: the plan grew to what the part needs - the machine is picked on what it now plans
+                _route_big(workspace, int(summary["max_cells"]), job_id=job_id, attempt=attempt)
             if _ask is not None and attempt == 1:
                 await _say_requirements(publish, _ask.lines(), job_id=str(job_id or ""))
             _stop_on_repeated_case(workspace, _reviewed_ws, job_id=job_id,

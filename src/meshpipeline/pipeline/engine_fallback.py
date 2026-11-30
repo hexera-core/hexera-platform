@@ -995,7 +995,7 @@ def classify(state: Mapping) -> Failure | None:
                            "than our floor", StopClass.CHECK_FAILED.value)
         if _rp.note_caveats(state.get("requirement_caveats")):
             return Failure(NEVER, "over_cell_limit",
-                           "the mesh is sound and bigger than one standard job is sized for",
+                           "the mesh is sound and bigger than one job is built to",
                            StopClass.CHECK_FAILED.value)
         if state.get("requirement_caveats"):
             # said by the caveat itself: every near miss read "the far-field domain came out short of the size you

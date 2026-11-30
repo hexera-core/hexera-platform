@@ -1091,6 +1091,8 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     # review that asked for a resolved wake could never be answered by a rebuild (job 679ae2a9).
     # No request (an internal case, a caller that owns no flow) authors the historical dict.
     _wake = None
+    _wake_raise = 0.0                    # RUN-18: the cells the near wake and the near-body box raised the budget by
+    from meshpipeline.engines import cell_need as _CN
     if wake is not None:
         _wake = plan_wake(body_min=analysis["bbox_min"], body_max=analysis["bbox_max"],
                           domain_min=domain_min, domain_max=domain_max,
@@ -1117,10 +1119,11 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                         _near.level, _near.cell_m * 1e3, _near.cells / 1e6)
         _extra = (_wake.raised if _wake.near else 0.0) + (_near.cells if _near is not None else 0.0)
         if _extra > 0 and not (_ask is not None and _ask.user_budget()):
-            import meshpipeline.settings.policy as _pol_w
-            _lim = int(strategy.get("_cell_limit") or _pol_w.CELL_HARD_LIMIT)
+            # RUN-18: within the user's count, else the size built without asking
+            _lim = int(strategy.get("_cell_limit") or _CN.job_limit(_ask))
             _was_cells = max_cells
             max_cells = int(min(float(_lim), float(max_cells) + _extra))
+            _wake_raise = float(max_cells - _was_cells)
             if max_cells > _was_cells:
                 logger.info("render_snappy_case: cell budget %d -> %d for the near wake and the near-body box",
                             _was_cells, max_cells)
@@ -1171,8 +1174,8 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
         if _TB.sizes_typed(_ask):
             _thin_note = _TB.typed_words(_ask, base_actual / (2 ** smax), _wall_stl)
         else:
-            import meshpipeline.settings.policy as _pol_t
-            _t_lim = int(strategy.get("_cell_limit") or _pol_t.CELL_HARD_LIMIT)
+            # RUN-18: the thin parts grow the plan up to the user's count, else the size built without asking
+            _t_lim = int(strategy.get("_cell_limit") or _CN.job_limit(_ask))
             _t_lay = max([n_layers, *layer_counts.values()]) if _any_layers else 0
             # CFDREQ-51: the base as the case will build it - the wall's faces at their priced factor, castellated
             # and layered (the lab's 12 bodies: 0.63-1.15 of what they built, was 0.70-1.57; the aircraft of 30 Nov
@@ -1181,17 +1184,21 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                 castellated=_body_cast(),
                 budget=10 ** 12, area=analysis.get("surface_area"), wall_cell=base_actual / (2 ** smax),
                 n_layers=_t_lay, face_factor=_face_k) or float(_planned_cells)
-            _t_used = _TB.retry_base(ws, float(_t_base) + float(max(0, max_cells - _planned_cells)))
+            _t_used = _TB.retry_base(ws, float(_t_base) + _wake_raise + float(max(0, max_cells - _planned_cells)))
             # held to THIS PASS's budget (the planner's, cut on a coarser retry), not the job's limit alone: a retry
             # re-planned smaller gets a smaller thin plan (pass 3 of a drone rebuilt the same 3.37 M-cell plan)
             # CFDREQ-46: the attempt after one whose wall missed the thin parts while their plan was held back plans
             # them at their full rule, within the one-job limit
             _t_full = _TB.full_rule_asked(ws, "snappy")
+            # RUN-18: THE FULL RULE IN THE FIRST PLAN - the thin parts get all the room the limit leaves over the base,
+            # so a part that needs its thin parts at the rule gets them on attempt 1; only a pass re-planned coarser
+            # (a timeout, the size brake: its budget cut under the plan's first) keeps the pass's own share
+            _t_cut = int(strategy.get("_plan_cells") or 0) > int(_planned_cells) > 0
             _thin = _TB.for_stl(_wall_stl, wall_cell=base_actual / (2 ** smax),
-                                budget_cells=(_TB.full_budget(_t_used, float(_t_lim))
-                                              if _t_full else
-                                              _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
-                                                              float(_t_lim))), n_layers=_t_lay,
+                                budget_cells=(_TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
+                                                              float(_t_lim))
+                                              if _t_cut and not _t_full else _TB.full_budget(_t_used, float(_t_lim))),
+                                n_layers=_t_lay,
                                 cost_scale=_TB.SNAPPY_BAND_SCALE)   # CFDREQ-49: snappyHexMesh's bands, as measured
             if _thin is not None:
                 _thin_plan = _thin
@@ -1203,6 +1210,9 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                 _thin_note = _thin.note(base_cells=_t_used, limit=_t_lim)
                 _thin.write(ws, engine="snappy", wall_level=smax, base_cells=int(_t_used), limit=int(_t_lim),
                             full_rule=bool(_t_full))
+                # RUN-18: what this part needs, said plainly; held under it, the plan's note says what and what to type
+                _thin_note = _CN.write_need(ws, base_cells=_t_used, thin=_thin, limit=_t_lim,
+                                            theirs=_CN.user_count(_ask) is not None) or _thin_note
                 from meshpipeline.engines import cfd_requirements as _CRb
                 if (_CRb.BAND_FIT_MODE == "split" and _thin.kept and not _names and _any_layers
                         and not _CRb.band_fit_off(_ask)):
@@ -1252,8 +1262,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     # "no requirements at all", a wall-function or y+ request (RM5's "OK" mode) turned the pricing off
     _their_count = _ask is not None and bool(_ask.user_budget())
     if _need is not None and _at_floor and _need > SIZE_BRAKE_MARGIN * max_cells and not _their_count:
-        import meshpipeline.settings.policy as _pol_e
-        _hard = int(_pol_e.CELL_HARD_LIMIT)
+        _hard = int(strategy.get("_cell_limit") or _CN.job_limit(_ask))     # RUN-18
         _was = max_cells
         max_cells = int(min(max(float(max_cells), _need), float(_hard)))
         _final = final_estimate(castellated=_cast_est, budget=max_cells, area=analysis.get("surface_area"),
@@ -1465,15 +1474,15 @@ def _plan_body_gaps(field, *, wall_cell: float, budget: int, base_cells: float |
     """(gap plan, the cell ceiling to mesh with) for the gaps between an external body's parts
     (engines/gap_sizing.plan_gaps on the body gap field): the boxes put 13 across every gap the
     wall cell leaves short, the ceiling rises to what they cost within the compute limit (`limit`:
-    the user's own count when they set one, CFDREQ-3; else the standard machine's CELL_HARD_LIMIT),
+    the user's own count when they set one, CFDREQ-3; else RUN-18's size built without asking),
     and over it the gaps get as many as the limit holds. The wall layers snappy adds after
     refinement are priced too - `n_layers` per wall face on the body's `wall_area`, and on each
     gap's finer wall - so the ceiling leaves room for them under the limit, as the internal plan
     does. (None, budget) when the plan cannot be made."""
     import numpy as np
 
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.engines import gap_sizing as GS
+    from meshpipeline.engines.cell_need import job_limit as _job_limit
     from meshpipeline.engines.passage import narrow_passage_regions
     try:
         pts, half, areas = field
@@ -1499,7 +1508,7 @@ def _plan_body_gaps(field, *, wall_cell: float, budget: int, base_cells: float |
                                             * (1.0 / c ** 2 - 1.0 / wall_cell ** 2))
             return boxes
         plan = GS.plan_gaps(at, cell_m=wall_cell, budget=int(budget),
-                            limit=int(limit or polcfg.CELL_HARD_LIMIT), base_cells=base_cells,
+                            limit=int(limit or _job_limit()), base_cells=base_cells,
                             accept_fewer=True, whole_box=True, base_after=after)
     except Exception:  # noqa: BLE001 - a plan we cannot make leaves the case as planned
         logger.warning("render_snappy_case: the body-gap plan failed - meshing as planned",

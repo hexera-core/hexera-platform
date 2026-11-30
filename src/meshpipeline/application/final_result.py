@@ -802,7 +802,7 @@ def _render_outcome(fr: FinalResult) -> str:
                          else "Delivered with a note on its narrowest gaps:"
                          if kinds and kinds <= {NARROW_PASSAGES, _RESOLUTION_SHORT}
                          else "Delivered with a note on its size:"
-                         if kinds == {_OVER_CELL_LIMIT}
+                         if kinds and kinds <= {_OVER_CELL_LIMIT, PART_NEEDS_MORE}
                          else "Delivered with a concern about its size:"
                          if kinds == {PHYSICAL_SCALE}
                          else "Delivered on a wrapped surface:"
@@ -865,6 +865,9 @@ def _render_outcome(fr: FinalResult) -> str:
                     # a sound mesh short of one of our own bars: the note says it all
                     from meshpipeline.engines.resolution_policy import note_lines
                     lines.extend(note_lines(c))
+                elif kind == PART_NEEDS_MORE:
+                    # RUN-18: the next best, and told - what the part needs and what to type
+                    lines.append(f"  - {str(c.get('words') or '').strip()}")
                 elif kind == CAD_FIDELITY:
                     lines.extend(_cad_fidelity_lines(c))
                 elif kind == GATE_CONCERN:
@@ -879,7 +882,7 @@ def _render_outcome(fr: FinalResult) -> str:
             # the narrow-gap note says everything it needs in its own lines; the closing speaks
             # for the rest
             core = kinds - {NARROW_PASSAGES, PHYSICAL_SCALE, _RESOLUTION_SHORT, _OVER_CELL_LIMIT,
-                            WRAPPED_SURFACE, CAD_FIDELITY, GATE_CONCERN}
+                            WRAPPED_SURFACE, CAD_FIDELITY, GATE_CONCERN, PART_NEEDS_MORE}
             if WRAPPED_SURFACE in kinds and not core:
                 from meshpipeline.pipeline.cfd_wrap import WRAPPED_SURFACE_CLOSING
                 lines.append(WRAPPED_SURFACE_CLOSING)
@@ -1780,6 +1783,26 @@ _RESOLUTION_SHORT = "resolution_short"
 #: engines/thin_body.THIN_SHORT (CFDREQ-46)
 _THIN_SHORT = "thin_parts_short"
 _OVER_CELL_LIMIT = "over_cell_limit"
+
+
+#: RUN-18: the caveat kind a sound mesh carries when the part needs more cells than were built - past the size we
+#: build without asking, or the user's own count: what it needs, roughly how long, what was left short, what to type
+PART_NEEDS_MORE = "part_needs_more"
+
+
+def part_needs_more_caveat(outcome: RunOutcome) -> dict | None:
+    """RUN-18, the one predicate for the size note: the delivered mesh's quality record carries the plan's cell need
+    (engines/cell_need, `cell_need`); when its plan was held under what the part needs, the delivery says so in the
+    plan's own words. None unless the executor validated the mesh with no gate failed. Never in the graph state, so
+    it can never start a retry."""
+    if not outcome.executor_success or outcome.failed_gate:
+        return None
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
+    need = q.get("cell_need") if isinstance(q.get("cell_need"), Mapping) else None
+    if not need or not need.get("held") or not str(need.get("words") or "").strip():
+        return None
+    return {"kind": PART_NEEDS_MORE, "rule": "RUN-18", "needs_cells": need.get("need"),
+            "built_to_cells": need.get("limit"), "words": str(need["words"]).strip()}
 
 
 #: The caveat kind a delivery carries when its mesh was built on the WRAPPED surface: every engine

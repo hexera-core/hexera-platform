@@ -174,7 +174,7 @@ def factor_of(workspace) -> float:
 # #
 
 #: What the cell-limit gate proves, in the engineer's words (GateSpec.proves).
-CELL_LIMIT_PROVES = ("The mesh fits one standard job's cell limit (a bigger sound mesh is still "
+CELL_LIMIT_PROVES = ("The mesh fits the cells one job is built to (a bigger sound mesh is still "
                      "delivered, with a note)")
 
 
@@ -183,11 +183,22 @@ def gate_cell_limit(ctx) -> tuple[bool, str]:
     flow engine: over the limit, a sound mesh is delivered with the note - the size is what the
     geometry needed, and a retry could only shrink it. It used to sit inside each engine's manifest
     check and fail the run ("the mesh is TOO FINE. COARSEN it"; 7 dev files of the census)."""
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.contracts.failure_cause import FailureCause
     from meshpipeline.engines.gates import refuse
-    n = _num((ctx.manifest_or_load() or {}).get("cell_count"))
-    limit = int(polcfg.CELL_HARD_LIMIT)
+    mf = ctx.manifest_or_load() or {}
+    n = _num(mf.get("cell_count"))
+    # RUN-18: on snappyHexMesh and cfMesh the limit is the size built without asking, or the user's own count; the
+    # other flow engines keep the standard machine's
+    from meshpipeline.engines.cell_need import engine_limit
+    limit = int(engine_limit(str(mf.get("engine") or getattr(ctx, "engine", "") or "")))
+    try:
+        from meshpipeline.engines.cfd_requirements import requirements_for
+        cells = (requirements_for(ctx.workspace) or {}).get("cells") or {}
+        theirs = _num(cells.get("ceiling")) or _num(cells.get("target"))
+        if theirs:
+            limit = max(limit, int(theirs))
+    except Exception:  # noqa: BLE001 - an unread request is no count of the user's
+        pass
     if n is None or n <= limit:
         return True, ""
     # RUN-9: the machine it was meshed on, when that was a bigger one sized for the count asked for
@@ -198,7 +209,7 @@ def gate_cell_limit(ctx) -> tuple[bool, str]:
     except Exception:  # noqa: BLE001 - an unread machine is the standard one
         carried = limit
     return False, refuse(
-        f"[CELL_LIMIT] the mesh has {int(n):,} cells, over one standard job's {limit:,}. It is "
+        f"[CELL_LIMIT] the mesh has {int(n):,} cells, over the {limit:,} one job is built to. It is "
         "delivered as it is when it is otherwise sound (a note, not a failure): the size is what "
         "the geometry's sizing rules, or the user's own count, asked for.",
         FailureCause.CELL_BUDGET, cells=int(n), limit=limit,
@@ -249,13 +260,13 @@ def caveat(gate_key: str, facts: Mapping | None, manifest: Mapping | None, *,
     q = q if isinstance(q, Mapping) else {}
     # every engine's note carries the mesh's size against the limit (the snappy gate already
     # states them; the others do not), so the ladder can tell whether a rung has room
-    import meshpipeline.settings.policy as polcfg
+    from meshpipeline.engines.cell_need import engine_limit
     if _num(facts.get("cells")) is None and isinstance(manifest, Mapping):
         n = _num(manifest.get("cell_count"))
         if n is not None:
             facts["cells"] = int(n)
     if _num(facts.get("cell_limit")) is None:
-        facts["cell_limit"] = int(polcfg.CELL_HARD_LIMIT)
+        facts["cell_limit"] = int(engine_limit(engine))
     kind = NOTE_GATES.get(str(gate_key or ""), RESOLUTION_SHORT)
     out: dict[str, Any] = {"kind": kind, "gate": str(gate_key or ""), "engine": engine,
                            "rule": LAD_DELIVER_SOUND if kind == RESOLUTION_SHORT else LAD_CELL_LIMIT}
@@ -837,8 +848,8 @@ def note_lines(c: Mapping) -> list[str]:
         # (never "the size your geometry needs": a count the user asked for makes a mesh this big
         # too, and is theirs - Areen, 14 Nov)
         return [f"  - The mesh has {cells / 1e6:.1f} M cells, more than the {limit / 1e6:.0f} M "
-                "one standard job is sized for." if cells and limit else
-                "  - The mesh has more cells than one standard job is sized for.",
+                "one job is built to." if cells and limit else
+                "  - The mesh has more cells than one job is built to.",
                 "    It is sound, so it is delivered as it is. Make sure your solver machine has "
                 "the memory for it."]
     x, floor = _num(c.get("cells_across")), _num(c.get("floor")) or 12.0

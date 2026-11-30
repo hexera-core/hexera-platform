@@ -4,9 +4,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 import meshpipeline.settings.policy as polcfg
 from meshpipeline.engines import resolution_policy as rp
 from meshpipeline.engines.gates import GateCtx, cause_of, facts_of
+
+
+@pytest.fixture(autouse=True)
+def _job_limit_at_the_standard_machine(monkeypatch):
+    # RUN-18: these scenarios are written for one job's limit at the standard machine's 8 M - the size built without
+    # asking is set to it, so they test a plan held at the job limit, whatever that limit is
+    import meshpipeline.settings.policy as _p
+    monkeypatch.setattr(_p, "CELL_BUILD_WITHOUT_ASKING", _p.CELL_HARD_LIMIT)
 
 
 def _note(cells_across=8.0, needed=12.0, cells=1_000_000, **extra) -> dict:
