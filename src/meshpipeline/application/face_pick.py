@@ -126,6 +126,17 @@ def verify(session_id: str, faces: list) -> tuple[list[dict], list[str]]:
     return kept, dropped
 
 
+def part_diag_m(session_id: str) -> float:
+    """The part's diagonal in metres, from the session's face map in the unit in force (as signature reads it); 0.0
+    when the check kept no map. What lets a pick be matched to the part a run reads in another unit."""
+    import numpy as np
+
+    fm, scale = current(session_id)
+    if fm is None or not len(fm.xyz):
+        return 0.0
+    return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
+
+
 def refused(dropped: list[str]) -> str:
     """The one plain line a message or note is refused with when a face picked with it is not on the model."""
     names = [str(d) for d in dropped if str(d)] or ["A picked face"]

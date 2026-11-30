@@ -98,3 +98,55 @@ def test_the_run_reads_marked_supports_and_loads_only_beside_a_tick(monkeypatch)
     assert conf.confirmed_simplify_faces(SID) == {}                 # held alone is no load case
     _stored(monkeypatch, {"simplify": True})
     assert conf.confirmed_simplify_faces(SID) == {} and conf.confirmed_simplify_faces("") == {}
+
+
+def _verify_from_map(session_id, faces):
+    known = {"Face_1": {"area_m2": 1e-4, "centroid_m": [0, 0, 0], "normal": [-1, 0, 0]},
+             "Face_2": {"area_m2": 1e-4, "centroid_m": [0.1, 0, 0], "normal": [1, 0, 0]}}
+    kept = [{"id": f["id"], "label": f"Face {f['id'][5:]}", "sig": known[f["id"]]} for f in faces if f["id"] in known]
+    return kept, [f.get("label") or f["id"] for f in faces if f["id"] not in known]
+
+
+@pytest.fixture
+def face_map(monkeypatch):
+    from meshpipeline.application import face_pick
+    monkeypatch.setattr(face_pick, "verify", _verify_from_map)
+    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.2)
+
+
+def _body(**kw):
+    return route.ConfirmIn(input_kind="solid-body", flow="external", simplify=True, **kw)
+
+
+def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map):
+    import asyncio
+    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "client words"}],
+                                                     simplify_loaded=[{"id": "Face_2"}])))
+    assert [f["id"] for f in out["held"]] == ["Face_1"] and out["held"][0]["label"] == "Face 1"   # the map's words
+    assert out["loaded"][0]["sig"]["centroid_m"] == [0.1, 0, 0] and out["diag_m"] == 0.2
+    assert route.marked_faces_sentence(out) == ("Simplification solves under the supports and loads marked on the "
+                                                "part: 1 held face, 1 loaded face.")
+
+
+def test_marking_needs_the_tick_and_both_lists(face_map):
+    import asyncio
+    held = [{"id": "Face_1"}]
+    assert asyncio.run(route._marked_faces(SID, _body(simplify_held=held))) == {}
+    unticked = route.ConfirmIn(input_kind="solid-body", flow="external", simplify_held=held,
+                               simplify_loaded=[{"id": "Face_2"}])
+    assert asyncio.run(route._marked_faces(SID, unticked)) == {}
+
+
+def test_a_face_not_on_the_model_or_marked_twice_refuses_the_confirmation(face_map):
+    import asyncio
+
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as gone:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                   simplify_loaded=[{"id": "Face_9", "label": "Face 9"}])))
+    assert gone.value.status_code == 422 and "Face 9 is not on the model" in gone.value.detail
+    with pytest.raises(HTTPException) as twice:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}], simplify_loaded=[{"id": "Face_1"}])))
+    assert twice.value.status_code == 422 and "both" in twice.value.detail
+    with pytest.raises(ValueError):
+        _body(simplify_held=[{"id": "Face_1; drop"}])                # the id pattern holds at the edge

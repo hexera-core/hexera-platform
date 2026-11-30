@@ -20,6 +20,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 import meshpipeline.settings.geometry_check as gcfg
+from meshpipeline.api.schemas.chat import MAX_FACES, FaceRef
 from meshpipeline.api.security import org_dep, owner_dep
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,31 @@ class ConfirmedOpening(BaseModel):
     def _a_positive_size(cls, v):
         import math
         return v if v is not None and math.isfinite(v) and v > 0 else None
+
+
+def marked_faces_sentence(faces: dict) -> str:
+    """What the declaration says about the supports and loads marked for simplification."""
+    h, n = len(faces.get("held") or []), len(faces.get("loaded") or [])
+    return (f"Simplification solves under the supports and loads marked on the part: {h} held "
+            f"face{'s' if h != 1 else ''}, {n} loaded face{'s' if n != 1 else ''}.")
+
+
+async def _marked_faces(session_id: str, body) -> dict:
+    """The supports and loads marked for simplification, re-read against the session's face map: {"held", "loaded",
+    "diag_m"}, or {} when simplification is not ticked or either list is empty. A face not on the map, or one marked
+    both held and loaded, refuses the confirmation (422) in plain words."""
+    if not (body.simplify and body.simplify_held and body.simplify_loaded):
+        return {}
+    from meshpipeline.application import face_pick
+    if {f.id for f in body.simplify_held} & {f.id for f in body.simplify_loaded}:
+        raise HTTPException(422, "A face cannot be both where the part is held and where it is loaded.")
+    held, dropped = await asyncio.to_thread(face_pick.verify, session_id, [f.model_dump() for f in body.simplify_held])
+    loaded, dropped_l = await asyncio.to_thread(face_pick.verify, session_id,
+                                                [f.model_dump() for f in body.simplify_loaded])
+    if dropped or dropped_l:
+        raise HTTPException(422, face_pick.refused(dropped + dropped_l))
+    diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
+    return {"held": held, "loaded": loaded, "diag_m": diag_m}
 
 
 class ConfirmIn(BaseModel):
@@ -198,6 +224,10 @@ class ConfirmIn(BaseModel):
     #: deployment has CAD simplification on (the proposal's `simplify_available`); read into the
     #: run from the stored confirmation (application/geometry_confirmation.confirmed_simplify).
     simplify: bool = False
+    #: WHERE THE PART IS HELD AND LOADED, marked on the stage for simplification only (NOTE-17 picks): the check
+    #: solves under them and never removes a feature on them. Both or neither; re-read against the face map.
+    simplify_held: list[FaceRef] = Field(default_factory=list, max_length=MAX_FACES)
+    simplify_loaded: list[FaceRef] = Field(default_factory=list, max_length=MAX_FACES)
 
     @field_validator("extents")
     @classmethod
@@ -1064,6 +1094,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     _simplify_said = simplify_sentence(body.simplify)
     if _simplify_said:
         message = f"{message} {_simplify_said}"      # ...and its simplification choice
+    simplify_faces = await _marked_faces(str(session_id), body)
+    if simplify_faces:
+        message = f"{message} {marked_faces_sentence(simplify_faces)}"
     patches = patches_from(body)
 
     # The stored copy goes first. If the store is down the user sees an error and nothing has
@@ -1075,7 +1108,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # the copy says the scale its sizes are in - the unit in force, which every length above was
     # re-read into - so a later change of unit re-reads it from that, never from a guess
     record = {"confirmed_at": time.time(), "owner_id": owner_id, "message": message,
-              "patches": patches, **body.model_dump(), "scale_to_m": float(scale)}
+              "patches": patches, **body.model_dump(), "scale_to_m": float(scale),
+              "simplify_faces": simplify_faces}
     ours = json.dumps(record).encode()
     _put_bytes(store, key, ours)
 
