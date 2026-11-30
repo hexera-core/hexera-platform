@@ -53,6 +53,30 @@ def test_a_wall_over_the_plan_is_meshed_again_coarser_in_its_small_details(tmp_p
     assert "small curved details" in rec["wall_refit_words"]
 
 
+def test_the_small_edge_is_a_low_percentile_of_the_wall_edges():
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.01, 0, 0], [0, 0.01, 0]], float)
+    T = np.array([[0, 1, 2]] * 18 + [[0, 3, 4]] * 2)                          # two tiny triangles in twenty
+    assert BM.small_edge(X, T) < 0.02 and BM.small_edge(X, T[:18]) == pytest.approx(1.0)
+    assert BM.small_edge(X, np.zeros((0, 3), np.int64)) == 0.0
+
+
+def test_a_refit_starts_from_the_small_edges_when_the_size_floor_does_not_bind(tmp_path):
+    # round holes r = 2 mm: their curvature asks ~0.5 mm triangles, far above the 0.01 mm floor, so a floor raised
+    # from 0.01 mm (even MAX_COARSEN times) would not change the wall; the first refit must cut it
+    def build(occ):
+        plate = occ.addBox(0, 0, 0, 0.3, 0.2, 0.01)
+        holes = [occ.addCylinder(0.02 + 0.03 * i, 0.02 + 0.03 * j, -0.01, 0, 0, 0.03, 0.002)
+                 for i in range(9) for j in range(6)]
+        occ.cut([(3, plate)], [(3, h) for h in holes])
+    _case(tmp_path, build, wall_m=0.02, min_m=0.00001, estimated_cells=1_000, budget=1_000, wall_area_m2=0.13)
+    assert BM.main([str(tmp_path), "surface", "2"]) == 0
+    rec = json.loads((tmp_path / "bodyfit_surface.json").read_text())
+    steps, small = rec["wall_min_steps_mm"], rec["wall_small_edges_mm"]
+    assert steps[0][0] == pytest.approx(0.01) and small[0] > 10 * steps[0][0]
+    assert steps[0][1] >= 2 * small[0]                                        # coarsened from the edges as meshed
+    assert steps[1][2] < steps[0][2] / 2                                      # 580,950 -> 164,262 triangles (lab)
+
+
 def test_a_wall_inside_the_plan_is_meshed_once(tmp_path):
     _case(tmp_path, lambda occ: occ.addBox(0, 0, 0, 0.1, 0.1, 0.1))
     assert BM.main([str(tmp_path), "surface", "2"]) == 0

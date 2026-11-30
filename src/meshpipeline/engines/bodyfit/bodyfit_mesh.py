@@ -41,6 +41,30 @@ FOLD_DEG = 0.01
 #: the measured mesh bigger than the plan and its budget allowed (a 9 MB road vehicle, 00097247: 4.06 M wall
 #: triangles from a 2.7 M-cell plan - 343 s for the wall alone, and the run's 100 minutes gone in the fill)
 WALL_REFITS = 3
+#: a refit coarsens from the wall's small edges as meshed (this percentile of its triangles' edge lengths) when they are
+#: above the MeshSizeMin asked: the curves' own sizes, not MeshSizeMin, set the smallest triangles then, and raising a
+#: MeshSizeMin that does not bind changes nothing (heat sink 00025560: 703,298 wall triangles after the first and the
+#: second refit alike, 0.022 -> 0.045 -> 0.090 mm; only the third, to 0.18 mm, cut them, to 559,106)
+SMALL_EDGE_PCT = 5.0
+
+
+def small_edge(X: np.ndarray, T: np.ndarray) -> float:
+    """The wall's small edge length: the SMALL_EDGE_PCT percentile of its triangles' edge lengths (model units);
+    0.0 for no triangles."""
+    if not len(T):
+        return 0.0
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    return float(np.percentile(np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1), SMALL_EDGE_PCT))
+
+
+def _wall_mesh(gmsh, wall: list[int] | None) -> tuple[np.ndarray, np.ndarray]:
+    """(points indexed by node tag, triangles as node tags) of the 2D mesh on `wall` (None = every surface)."""
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(tags.max()) + 1 if len(tags) else 1, 3))
+    X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
+    tris = [np.asarray(gmsh.model.mesh.getElementsByType(2, s)[1], dtype=np.int64).reshape(-1, 3)
+            for s in ([s for _, s in gmsh.model.getEntities(2)] if wall is None else wall)]
+    return X, (np.vstack(tris) if tris else np.zeros((0, 3), np.int64))
 
 
 def wall_cells(spec: dict, triangles: int) -> int:
@@ -58,8 +82,9 @@ def wall_cells(spec: dict, triangles: int) -> int:
 def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     """The 2D mesh, fitted to the plan: when the wall's triangles (on `wall`, None = every surface) make the
     measured mesh (wall_cells) bigger than both the plan's estimate and its budget, the smallest size the curves may
-    ask (MeshSizeMin) is made coarser - by the overshoot's square root, between 2 and plan.MAX_COARSEN times, never
-    past the wall cell - and the wall meshed again, at most WALL_REFITS times. The record says so."""
+    ask (MeshSizeMin) is made coarser - from that ask or the wall's small edges as meshed (small_edge), whichever is
+    larger, by the overshoot's square root, between 2 and plan.MAX_COARSEN times, never past the wall cell - and the
+    wall meshed again, at most WALL_REFITS times. The record says so."""
     from meshpipeline.engines.bodyfit import plan as P
     h = float(spec["wall_m"]) * MM
     hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
@@ -74,7 +99,9 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
         rec.update(wall_estimated_cells=est, wall_refits=k)
         if est <= allowed or k == WALL_REFITS or hmin >= h * 0.999:
             break
-        new = min(h, hmin * min(float(P.MAX_COARSEN), max(2.0, (est / allowed) ** 0.5)))
+        q = small_edge(*_wall_mesh(gmsh, wall))
+        rec.setdefault("wall_small_edges_mm", []).append(round(q, 6))
+        new = min(h, max(hmin, q) * min(float(P.MAX_COARSEN), max(2.0, (est / allowed) ** 0.5)))
         rec.setdefault("wall_min_steps_mm", []).append([round(hmin, 6), round(new, 6), int(n)])
         hmin = new
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
