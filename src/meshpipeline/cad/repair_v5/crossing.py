@@ -35,6 +35,11 @@ PARALLEL_DEG = 1.0
 KIND_ORDER = ("duplicate_faces", "true_crossing", "near_coincident")
 #: at most this many measured pairs ride on a cause (the trace stays readable)
 MAX_CAUSE_PAIRS = 6
+#: a crossing between TWO bodies names no face for defeature (`op_targets`, read by `seq.params_for`/`aim_reason`):
+#: removing one body's feature where the other body sits grows it into that body - on the wave snap-nrm-202611290944
+#: defeature at cfe077313b04's crossing made "body_overlap on B1/B4, B1/B5" both times it ran, and elsewhere it ran
+#: 42-177 s to a timeout. The two bodies are conformalise's and imprint_crossing's.
+ACROSS_BODIES_TARGETS: dict[str, list[str]] = {"defeature": []}
 
 
 def tolerance_mm(diag: float | None) -> float:
@@ -60,15 +65,40 @@ def crossing_kind(row: dict, tol: float) -> str | None:
     return None
 
 
-def attach_crossing(defect: Defect, rows: list[dict], tol: float) -> Defect:
+def _across(pair: dict) -> dict:
+    """The cause's body facts for a pair across TWO bodies (`body_a`/`body_b`, and no defeature target:
+    `ACROSS_BODIES_TARGETS`); nothing for a pair within one body. Pure."""
+    if not (pair.get("body_a") and pair.get("body_b") and pair["body_a"] != pair["body_b"]):
+        return {}
+    return {"body_a": pair["body_a"], "body_b": pair["body_b"],
+            "op_targets": {op: list(faces) for op, faces in ACROSS_BODIES_TARGETS.items()}}
+
+
+def at_points(defect: Defect, point_pairs: list[dict]) -> Defect:
+    """`defect` aimed at the face pairs nearest the points its mesher printed (fix 5), when no crossing kind was
+    measured: the class menu's face ops then act on the two faces at the failure, not on every face within h of it,
+    and the body ops on their two bodies. Unchanged without a pair. Pure."""
+    if not point_pairs:
+        return defect
+    first = point_pairs[0]
+    aim = list(dict.fromkeys(f for p in point_pairs for f in (p["a"], p["b"])))
+    cause = {**(defect.cause or {}), "aim": aim, "point_pairs": point_pairs[:MAX_CAUSE_PAIRS]}
+    cause.update(_across(first))
+    return dataclasses.replace(defect, cause=cause, rule=f"{defect.rule}; at the mesher's point: {first['a']} and "
+                                                         f"{first['b']} ({len(point_pairs)} point(s))")
+
+
+def attach_crossing(defect: Defect, rows: list[dict], tol: float, point_pairs: list[dict] | None = None) -> Defect:
     """`defect` with its crossing kind, the measured pairs, the duplicate pairs (across bodies: what
-    remove_duplicate_faces can merge) and the AIM (the faces of the pairs of that kind). Rows carry stable ids
-    (`a`/`b` faces, `body_a`/`body_b`). Unchanged when no row is a crossing. Pure."""
+    remove_duplicate_faces can merge) and the AIM (the faces of the pairs of that kind, those at a mesher's point
+    first). Rows carry stable ids (`a`/`b` faces, `body_a`/`body_b`). With no row a crossing, aimed at the point
+    pairs (`at_points`), else unchanged. Pure."""
     kinds = {k: [r for r in rows if crossing_kind(r, tol) == k] for k in KIND_ORDER}
     kind = next((k for k in KIND_ORDER if kinds[k]), None)
     if kind is None:
-        return defect
-    picked = kinds[kind]
+        return at_points(defect, point_pairs or [])
+    at = {frozenset((p["a"], p["b"])) for p in point_pairs or []}
+    picked = sorted(kinds[kind], key=lambda r: frozenset((r["a"], r["b"])) not in at)
     aim = list(dict.fromkeys(f for r in picked for f in (r["a"], r["b"])))
     dups = [[r["a"], r["b"]] for r in kinds["duplicate_faces"]
             if r.get("body_a") and r.get("body_b") and r["body_a"] != r["body_b"]]
@@ -78,8 +108,7 @@ def attach_crossing(defect: Defect, rows: list[dict], tol: float) -> Defect:
                                                  "normal_angle_deg", "section_mm", "box_dev_mm")}
                           for r in picked[:MAX_CAUSE_PAIRS]],
              "duplicate_pairs": dups[:MAX_CAUSE_PAIRS]}
-    if first.get("body_a") and first.get("body_b") and first["body_a"] != first["body_b"]:
-        cause.update(body_a=first["body_a"], body_b=first["body_b"])
+    cause.update(_across(first))
     what = {"duplicate_faces": "duplicate of", "true_crossing": "crosses", "near_coincident": "lies on"}[kind]
     rule = (f"{defect.rule}; measured {kind}: {first['a']} {what} {first['b']}"
             + (f" ({len(picked)} pairs)" if len(picked) > 1 else ""))
@@ -93,28 +122,48 @@ def _faces_of(defect: Defect) -> list[str]:
     return list(dict.fromkeys(f for f in (*named, *contacts) if isinstance(f, str) and f[:1] == "F"))
 
 
-def measure_crossings(pool: Any, ws: Any, defects: list[Defect]) -> list[Defect]:
+def measure_crossings(pool: Any, ws: Any, defects: list[Defect], *, h_mm: float | None = None) -> list[Defect]:
     """`defects` with every surface_crossing defect's crossing measured (`v5_crossing_facts`, one call per distinct
     face set) and attached. A failed measurement leaves the defect as diagnosed."""
     from meshpipeline.cad.repair_v4.sites import _call, _reverse
 
     reverse = _reverse(ws)
     tol = tolerance_mm(getattr(ws, "part_diag_mm", None))
-    answers: dict[tuple[str, ...], list[dict]] = {}
+    answers: dict[tuple, tuple[list[dict], list[dict]]] = {}
     out: list[Defect] = []
     for d in defects:
         faces = [f for f in _faces_of(d) if f in ws.indices] if d.cls == CLASS else []
-        if not faces:
+        points = points_of(d) if d.cls == CLASS else []
+        if not faces and not points:
             out.append(d)
             continue
-        key = tuple(sorted(faces))
+        key = (tuple(sorted(faces)), tuple(tuple(p) for p in points))
         if key not in answers:
             got = _call(pool, "v5_crossing_facts", {"brep_path": ws.brep_path, "tol_mm": tol,
                                                     "part_diag_mm": getattr(ws, "part_diag_mm", None),
-                                                    "faces": [ws.indices[f] for f in faces]})
-            answers[key] = translate((got or {}).get("pairs") or [], reverse)
-        out.append(attach_crossing(d, answers[key], tol))
+                                                    "faces": [ws.indices[f] for f in faces], "points": points,
+                                                    "point_reach_mm": point_reach_mm(h_mm, tol)})
+            answers[key] = (translate((got or {}).get("pairs") or [], reverse),
+                            translate((got or {}).get("point_pairs") or [], reverse))
+        rows, at = answers[key]
+        out.append(attach_crossing(d, rows, tol, at))
     return out
+
+
+def points_of(defect: Defect) -> list[list[float]]:
+    """The points a mesher located at this defect (printed first), mm, each once."""
+    cause = defect.cause or {}
+    got = [p.get("xyz") for p in [*(cause.get("printed_points") or []), *(cause.get("located_points") or [])]]
+    return [list(map(float, p)) for p in dict.fromkeys(tuple(p) for p in got if p and len(p) == 3)][:4]
+
+
+#: a mesher's point (a crossing triangle's centroid) lies within about one element of the faces that cross: the
+#: faces paired with it are searched within this share of h, never under a millimetre
+POINT_REACH_OF_H = 0.5
+
+
+def point_reach_mm(h_mm: float | None, tol: float) -> float:
+    return max(1.0, 10.0 * tol, POINT_REACH_OF_H * float(h_mm or 0.0))
 
 
 def translate(raw: list[dict], reverse: dict) -> list[dict]:

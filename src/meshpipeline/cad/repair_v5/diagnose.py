@@ -288,7 +288,10 @@ def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict
             return ("surface_crossing", f"{kinds}: {why}",
                     {"pairs": [{k: p.get(k) for k in ("a", "b", "gap_mm", "normal_angle_deg", "point_a", "surface_a",
                                                          "surface_b", "body_a", "body_b")} for p in contacts[:3]],
-                     "contacts": len(contacts), "printed_points": printed[:4]})
+                     "contacts": len(contacts), "printed_points": printed[:4],
+                     # fix 5: every point a mesher located here (HXT's crossing triangles too), for `crossing` to
+                     # map onto the face pair nearest it
+                     "located_points": [pt for pt in site.graph.get("points") or [] if pt.get("xyz")][:4]})
     if mesh_kinds & QUALITY_KINDS or site.kind == "sliver":
         soft = site.graph.get("soft") or []
         return ("low_quality", f"{'/'.join(sorted(mesh_kinds)) or 'sliver'} at site {site.id}",
@@ -755,4 +758,4 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
     out = O.attach_overlap_facts(out, O.measure_overlap(pool, ws, out), reverse)
     # v5 step 9: a surface_crossing defect's KIND (duplicate faces, true crossing, near-coincident) from one
     # measurement of the faces at it (`crossing.measure_crossings`); the kind picks the rule seed and aims the menu
-    return order(X.measure_crossings(pool, ws, out))
+    return order(X.measure_crossings(pool, ws, out, h_mm=h_mm))

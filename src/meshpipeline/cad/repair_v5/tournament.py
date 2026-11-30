@@ -360,6 +360,9 @@ MIN_SLICE_S = 30.0
 #: an applied candidate whose local check would get less than this before the loop's deadline is not checked (a
 #: SLICE stop: the check cannot finish, and the loop's wall is a hard cap)
 MIN_LOCAL_S = 5.0
+#: no entrant (nor the paid tier) is started with less than this left of its tournament's slice: an op given 1-3 s is
+#: killed before it can apply anything (fix 5, measured on fa37bbd5673b: conformalise took ~8 s where it applied)
+MIN_START_S = 10.0
 #: why an entrant was stopped by its tournament's slice (`Match.reason_key`); the defect may get a second turn
 SLICE = Q.SLICE
 #: CRS v5 r2 fix I: an overlap cluster plays at most this many pair tournaments per round (the most any cluster of
@@ -589,7 +592,11 @@ class Tournament:
         return now + min(left, max(MIN_SLICE_S, share))
 
     def _in_slice(self) -> bool:
-        return self._slice_end is None or self.clock() < self._slice_end
+        """Is there slice left to START something in? At least `MIN_START_S` (CRS v5 fast loop, fix 5: the paid tier's
+        entrants started with 1 s of slice left, so each op ran under a 1-3 s timeout and was killed - conformalise
+        "exceeded 1.0s" three times on fa37bbd5673b; such an entrant is now `not_run` on the slice, and the defect
+        keeps its second turn)."""
+        return self._slice_end is None or self.clock() < self._slice_end - MIN_START_S
 
     @staticmethod
     def _entrants(brief: Brief, sources: Sequence[EntrantSource], seen: set[tuple]) -> list[Entrant]:

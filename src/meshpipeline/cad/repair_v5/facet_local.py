@@ -86,9 +86,14 @@ KIND_REPAIRS: dict[str, tuple[tuple[str, ...], ...]] = {
                           ("defeature",)),
     "knife_edge": (("cut_knife",), ("split_turn",), ("defeature",), ("unify_same_domain",), ("reapproximate",)),
     "sliver": (("defeature",), ("unify_same_domain",), ("split_angle",)),
-    "touching": (("imprint_crossing",), ("defeature",), ("unify_same_domain",), ("split_angle",),
+    # fast loop: split_turn second. On the wave most "touching" pairs are not in contact but a sub-slip gap (0.05 -
+    # 0.1 mm) between curved faces whose facets sag across it (6d1c4eab6f18: r 4.0/4.1 mm cylinders at h 21 mm, ~300
+    # deg per element); imprint has no section to cut there. split_turn cut the predictor's crossings 1385 -> 265
+    "touching": (("imprint_crossing",), ("split_turn",), ("defeature",), ("unify_same_domain",), ("split_angle",),
                  ("reapproximate",)),
 }
+#: the surface types `reapproximate` can refit (on a plane or cylinder it is a no-op or declines)
+SPLINE_TYPES = ("BSplineSurface", "BezierSurface")
 #: the general row (a crossing no measured property explains)
 GENERAL_ROW: tuple[tuple[str, ...], ...] = (("split_turn",), ("split_angle",), ("reapproximate",),
                                             ("unify_same_domain",), ("defeature",))
@@ -350,6 +355,14 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
                       if any(r["relation"] == rel for r in local)},
         "predicted_before": by_member, "watch": sorted({f for r in local for f in (r["a"], r["b"])})[:2 * MAX_AIM_FACES],
         "h_mm": h_mm, "op_params": params, "turn_faces": turning,
+        # reapproximate refits a SPLINE carrier: on an analytic face (plane, cylinder) it is a no-op or declines. On
+        # the wave snap-nrm-202611290944 it declined "no_valid_face" in 27 of its 27 tries here, every one reproduced
+        # on a plane or cylinder (and 75e9d59b46e2's cylinder F1 sank the call for its B-spline F4). Only the measured
+        # spline faces are its targets (`seq.params_for`); none makes it unaimable (`seq.aim_reason`): no slot spent
+        # split_turn acts on the curved faces of the local pairs (`turn_faces`): with none (planar pairs) it is
+        # unaimable rather than a NoParameters entrant (e91b70f1e37c, de9ad40118a4: knife rows on planes)
+        "op_targets": {"reapproximate": [f for f in aim if (faces.get(f) or {}).get("type") in SPLINE_TYPES],
+                       "split_turn": list(turning)},
     }
 
 
