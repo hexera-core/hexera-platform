@@ -473,7 +473,8 @@ def _done(state, out: dict) -> dict:
                                     fixed=int(counts.get("fixed") or 0))
 
 
-def _held_lost(state, answer: str | None, why: str, *, route: str = "") -> dict:
+def _held_lost(state, answer: str | None, why: str, *, route: str = "",
+               unreachable: bool = False) -> dict:
     """The run whose held repair could not be restored (application/repair_held.HeldRepairLost).
 
     KEPT ORIGINAL: nothing is lost - the original stands and the run goes on as the person chose.
@@ -493,7 +494,9 @@ def _held_lost(state, answer: str | None, why: str, *, route: str = "") -> dict:
             "waiting_for_review": False, "applied": False, "choice": goal_request.choice_of(state)}
         return {**declined, "repair_review_candidates": []}
     lost = _declined(f"the repair the person approved could not be restored: {why}",
-                     outcome=repair_result.CANDIDATE_LOST, route=route)
+                     outcome=repair_result.CANDIDATE_LOST, route=route,
+                     # the store failing is OUR failure, said as such - not "no longer stored"
+                     detail={"unreachable": True} if unreachable else None)
     return {**lost, "repair_review_candidates": []}
 
 
@@ -659,7 +662,8 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
                         timeout=timeout_s)
                 except TimeoutError as exc:
                     # never "the repair ran out of time, meshing the original": nothing repaired
-                    raise repair_held.HeldRepairLost("the held repair could not be read in time") from exc
+                    raise repair_held.HeldRepairUnreachable(
+                        "the held repair could not be read in time") from exc
         finally:
             if relay is not None:
                 await relay.stop()
@@ -668,7 +672,8 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
                 await _park_trace(str(job_id), {"investigation_trace": item.value})
     except repair_held.HeldRepairLost as exc:
         _shadow_row(job_id, shadow_plan, "not_executed")
-        return _held_lost(state, answer, str(exc), route=advice.route)
+        return _held_lost(state, answer, str(exc), route=advice.route,
+                          unreachable=isinstance(exc, repair_held.HeldRepairUnreachable))
     except TimeoutError:
         logger.warning("node_repair_attempt: the repair exceeded %.1fs - continuing on the "
                        "original - job_id=%s", timeout_s, job_id)

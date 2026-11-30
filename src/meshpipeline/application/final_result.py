@@ -727,8 +727,8 @@ def render_message(fr: FinalResult) -> str:
     if repair.get("candidate_lost") and fr.status != TerminalStatus.cancelled:
         # THE REPAIR THE PERSON APPROVED COULD NOT BE RESTORED: said plainly, with the re-run offered
         # - the run did not repair again on its own (application/repair_held.py)
-        from meshpipeline.application.repair_held import LOST_TEXT
-        return LOST_TEXT
+        from meshpipeline.application.repair_held import LOST_TEXT, UNREACHABLE_TEXT
+        return UNREACHABLE_TEXT if repair.get("candidate_unreachable") else LOST_TEXT
     if fr.review_parked > 0 and fr.status == TerminalStatus.failed:
         # A REPAIR CHANGE WAITING FOR APPROVAL is not a defect the rules were unsure about: it says
         # what approving and keeping the original each give the customer

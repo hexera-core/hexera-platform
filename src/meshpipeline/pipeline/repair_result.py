@@ -402,7 +402,8 @@ def _section(state: Mapping, *, choice: str) -> dict:
         return base
     if attempt.get("outcome") == CANDIDATE_LOST:
         # THE APPROVED REPAIR COULD NOT BE RESTORED: nothing was applied, and the closing says so
-        return {**base, "candidate_lost": True}
+        return {**base, "candidate_lost": True,
+                "candidate_unreachable": bool(_sub(attempt, "detail").get("unreachable"))}
     record = _sub(attempt, "result")
     # the review decision's copy, else the engine's own on the attempt record (PR 1 writes it there
     # on every exit, a refused repair included - `repair_attempt.repair_result_v5`)

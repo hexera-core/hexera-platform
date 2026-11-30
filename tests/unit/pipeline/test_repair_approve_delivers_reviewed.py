@@ -283,3 +283,127 @@ def test_a_bypass_run_never_holds_anything(tmp_path, monkeypatch):
     assert not out.get("repair_review_wait") and "held_path" not in out["repair_attempt"]
     assert out["repair_attempt"]["result"]["auto_accepted"] is True
     assert asyncio.run(repair_held.store(job_id=JOB, state={**state, **out})) is None
+
+
+# ------------------------------------------------------------------------------- a store that blips
+
+class _Flaky:
+    """The unit tier's store, failing its first `fails` reads the way an unreachable provider does."""
+
+    def __init__(self, inner, fails: int):
+        self.inner, self.fails, self.reads = inner, fails, 0
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def _blip(self):
+        from meshpipeline.contracts.object_storage import StorageError
+        self.reads += 1
+        if self.reads <= self.fails:
+            raise StorageError("the provider did not answer")
+
+    def get_bytes(self, *, object_key):
+        self._blip()
+        return self.inner.get_bytes(object_key=object_key)
+
+    def download_file(self, *, object_key, destination):
+        self._blip()
+        return self.inner.download_file(object_key=object_key, destination=destination)
+
+
+def _flaky(monkeypatch, fails: int) -> _Flaky:
+    from meshpipeline.contracts import object_storage
+    store = _Flaky(get_object_store(), fails)
+    object_storage.set_object_store(store)
+    monkeypatch.setattr(repair_held, "READ_BACKOFF_S", (0.0,))
+    return store
+
+
+def test_a_brief_store_outage_still_delivers_the_approved_repair(tmp_path, monkeypatch):
+    item, ref, held_bytes = _park_and_hold(tmp_path, monkeypatch)
+    _never_repairs(monkeypatch)
+    store = _flaky(monkeypatch, fails=repair_held.READ_TRIES - 1)
+    out = asyncio.run(node_repair_attempt(_state(tmp_path, _answered(item, "accepted"))))
+    record = out["repair_attempt"]
+    assert record["attempted"] is True and record["result"]["accepted_by_person"]
+    assert Path(record["repaired_path"]).read_bytes() == held_bytes
+    assert store.reads > repair_held.READ_TRIES - 1
+
+
+def test_a_store_that_stays_down_is_said_as_ours_never_as_a_lost_part(tmp_path, monkeypatch):
+    item, _ref, _held = _park_and_hold(tmp_path, monkeypatch)
+    _never_repairs(monkeypatch)
+    store = _flaky(monkeypatch, fails=10_000)
+    state = _state(tmp_path, _answered(item, "accepted"))
+    out = asyncio.run(node_repair_attempt(state))
+    assert out["repair_attempt"]["outcome"] == RR.CANDIDATE_LOST
+    assert store.reads == repair_held.READ_TRIES
+    section = RR.section({**state, **out}, choice="standalone")
+    assert section["candidate_lost"] and section["candidate_unreachable"]
+    from meshpipeline.application import final_result as fr
+    closing = fr.render_message(fr.with_repair(fr.build_final_result(
+        job_id=JOB, owner_id="o", status=fr.TerminalStatus.failed, engine="", purpose="", dimensionality="",
+        requested_mesh_fidelity="", effective_mesh_fidelity="", mesh_fidelity_source="", fidelity_policy_version="",
+        approved_snapshot_id="", executor_success=False, reviewer_verdict="", failed_gate="", api_failure="",
+        attempts=0, attempts_max=1, attempts_made=0, required_ready=False, delivered_types=[],
+        optional_warnings=[]), section))
+    assert closing == repair_held.UNREACHABLE_TEXT and "no longer stored" not in closing
+
+
+def test_a_missing_object_is_not_retried(tmp_path, monkeypatch):
+    item, ref, _held = _park_and_hold(tmp_path, monkeypatch)
+    get_object_store().delete_object(object_key=ref["record_key"])
+    slept: list = []
+    from meshpipeline.contracts.object_storage import ObjectNotFound
+
+    def gone():
+        raise ObjectNotFound("gone")
+
+    with pytest.raises(repair_held.HeldRepairLost) as caught:
+        repair_held._read(gone, "record", sleep=slept.append)
+    assert not isinstance(caught.value, repair_held.HeldRepairUnreachable) and slept == []
+
+
+# ------------------------------------------------------------------------------------ account erasure
+
+def test_account_erasure_deletes_a_held_repair_by_its_job_even_without_a_park(tmp_path, monkeypatch):
+    """The held objects have no artifact row, so erasure finds them by the job id they are kept under - also when
+    the park that named them never committed."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy.sql import Select
+
+    from meshpipeline.application import privacy_service as ps
+    from meshpipeline.artifact_keys import held_keys
+    from meshpipeline.persistence.models import SimulationJob
+
+    _repairs(monkeypatch, PARKED, b"\n")
+    state = _state(tmp_path)
+    out = asyncio.run(node_repair_attempt(state))
+    ref = asyncio.run(repair_held.store(job_id=JOB, state={**state, **out}))
+    assert ref is not None and (ref["step_key"], ref["record_key"]) == held_keys(JOB)
+    store = get_object_store()
+    assert all(store.exists(object_key=k) for k in held_keys(JOB))
+
+    class _Rows:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def scalars(self):
+            return iter(self.rows)
+
+    class _Db:
+        async def execute(self, stmt):
+            if isinstance(stmt, Select) and stmt.column_descriptions[0].get("entity") is SimulationJob \
+                    and stmt.column_descriptions[0].get("name") == "id":
+                return _Rows([uuid.UUID(JOB)])
+            return _Rows([])
+
+        async def delete(self, row):
+            return None
+
+        async def flush(self):
+            return None
+
+    asyncio.run(ps._erase_bytes(_Db(), store, uuid.uuid4(), datetime.now(UTC)))
+    assert not any(store.exists(object_key=k) for k in held_keys(JOB))

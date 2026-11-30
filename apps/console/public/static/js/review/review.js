@@ -574,8 +574,23 @@ export async function openReview(jobId, opts = {}) {
   document.addEventListener("keydown", onKey);
   $(".rv-back").onclick = () => { close(); opts.onClose?.(); };
 
-  const runBtn = $(".rv-run");
-  if (runBtn) runBtn.onclick = () => guarded(async () => {
+  /* AFTER A 410 the one answer left is KEEP MY ORIGINAL: every approved change is answered "keep" and the review
+     finishes - the run goes on with the original, nothing is repaired again. */
+  function lostScreen(text) {
+    phase = "done"; paintRail(); frame(null);
+    panel.innerHTML = `<h2>The repaired part is no longer stored</h2><p class="rv-lost">${esc(text)}</p>
+      <div class="rv-controls"><button type="button" class="rv-keep-lost">${esc(CHANGE_WORDS.keep)}</button></div>`;
+    panel.querySelector(".rv-keep-lost").onclick = () => guarded(async () => {
+      for (const it of everyItem.filter((i) => i.state === "accepted" || i.state === "open")) {
+        const r = await postReviewDecision(jobId, { item_id: it.id, action: "leave" });
+        if (!r.ok) return say(failure(r, "that answer was not saved"));
+        it.state = "left"; it.decided_at = new Date().toISOString();
+      }
+      await finish();
+    });
+  }
+
+  async function finish() {
     const left = unanswered(groups);
     const r = await postReviewRun(jobId).catch(() => ({ ok: false, status: 0, data: {} }));
     if (r.ok) {
@@ -587,15 +602,18 @@ export async function openReview(jobId, opts = {}) {
     }
     if (r.status === 503) return say("the run could not be resumed just now. your answers are kept - try again in a moment.");
     /* THE REPAIR THEY APPROVED IS GONE (missing or expired): said plainly, and a fresh run offered -
-       never started for them. The review stays open, so keeping the original is still one answer away. */
+       never started for them. The review stays open on one answer: keep the original. */
     if (r.status === 410) {
-      say((r.data || {}).detail || "The repaired part you reviewed is no longer stored, so we can't apply it.");
-      return opts.onLost?.({ said: (r.data || {}).detail || "" });
+      const text = (r.data || {}).detail || "The repaired part you reviewed is no longer stored, so we can't apply it.";
+      say(text); lostScreen(text);
+      return opts.onLost?.({ said: text });
     }
     if (r.status === 409) return say(((r.data || {}).detail || "this run is not waiting for a review")
       + " - if it was delivered, run it again from the chat.");
     say("the run could not be started. try again.");
-  });
+  }
+  const runBtn = $(".rv-run");
+  if (runBtn) runBtn.onclick = () => guarded(finish);
 
   paintRail();
   if (!groups.length) finishedScreen(); else enterGroup(0);

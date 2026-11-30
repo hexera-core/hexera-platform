@@ -238,7 +238,10 @@ def test_approving_a_repair_that_is_no_longer_stored_says_so_and_offers_a_fresh_
     assert LOST_TEXT == LOST
     lost = _prelude().replace(
         "return Promise.resolve(json({job_id: 'j', status: 'pending', directives: 1}, 202)); }",
-        "return Promise.resolve(json({detail: " + json.dumps(LOST) + "}, 410)); }")
+        # the approval meets the 410; keeping the original afterwards resumes the run
+        "return Promise.resolve(window.__calls.filter(c => c.url.endsWith('/review/run')).length === 1"
+        " ? json({detail: " + json.dumps(LOST) + "}, 410)"
+        " : json({job_id: 'j', status: 'pending', directives: 1}, 202)); }")
     live.evaluate("(async () => {" + lost + """
       const { openParked } = await import('/static/js/review/review.js');
       window.__done = []; window.__lost = [];
@@ -260,6 +263,16 @@ def test_approving_a_repair_that_is_no_longer_stored_says_so_and_offers_a_fresh_
     assert out["open"] and out["done"] == 0, "nothing resumed: the review stays open and no run started"
     assert out["calls"] == ["decision", "run"], out
     assert out["runEnabled"], "the review can still be finished another way (keep the original)"
+    # THE ONE ANSWER LEFT: keep the original - every approved change is answered "keep", and the run resumes
+    panel = live.evaluate("document.querySelector('.rv-panel').textContent")
+    assert "no longer stored" in panel and "Keep my original" in panel, panel
+    live.evaluate("document.querySelector('.rv-keep-lost').click()")
+    live.wait_for("window.__done.length === 1", what="the run resumed with the original")
+    calls = live.evaluate("window.__calls")
+    assert [(c["url"].rsplit("/", 1)[-1], (c["body"] or {}).get("action")) for c in calls] == [
+        ("decision", "accept"), ("run", None), ("decision", "leave"), ("run", None)], calls
+    assert "Keeping your original file" in live.evaluate("window.__done[0].said")
+    assert not live.evaluate("!!document.querySelector('.rv')"), "the review closed once the run resumed"
     assert_clean(live, "an approved repair that is gone")
 
 
