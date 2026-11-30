@@ -30,6 +30,103 @@ FAILED = 4
 MM = 1000.0
 
 
+#: the wall cannot be a tetrahedral mesh's boundary: an edge where two of its faces lie flat on each other (a zero-angle
+#: edge), or an edge shared by more than two of its triangles (pieces of the body touching along a line or a face)
+FOLDED = 5
+#: a fold: two wall triangles on one edge whose solid angle there is under this (degrees) - the faces lie on each other.
+#: The lab's folded rocket (00043928) read 0.000 on all 131 such edges, the sharpest real edge on the board parts (a
+#: turbine blade's trailing edge, 00021166) 0.997; HXT refuses only the exact zero ("exactly self-intersecting facets")
+FOLD_DEG = 0.01
+#: at most this many times the wall is meshed again with its smallest curved details coarser when its triangles make
+#: the measured mesh bigger than the plan and its budget allowed (a 9 MB road vehicle, 00097247: 4.06 M wall
+#: triangles from a 2.7 M-cell plan - 343 s for the wall alone, and the run's 100 minutes gone in the fill)
+WALL_REFITS = 3
+
+
+def wall_cells(spec: dict, triangles: int) -> int:
+    """The plan's cell estimate with the wall as meshed: each wall triangle over the plan's count adds at least its
+    prisms and the tetrahedron standing on its top (a lower bound - the finer fill round it is left out)."""
+    from meshpipeline.engines.bodyfit import plan as P
+    est = int(spec.get("estimated_cells") or 0)
+    h, area = float(spec.get("wall_m") or 0.0), float(spec.get("wall_area_m2") or 0.0)
+    if h <= 0 or area <= 0:
+        return est
+    planned = area / (P.TRI_AREA_PER_H2 * h * h)
+    return int(est + max(0.0, triangles - planned) * (int(spec.get("layers") or 0) + 1))
+
+
+def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
+    """The 2D mesh, fitted to the plan: when the wall's triangles (on `wall`, None = every surface) make the
+    measured mesh (wall_cells) bigger than both the plan's estimate and its budget, the smallest size the curves may
+    ask (MeshSizeMin) is made coarser - by the overshoot's square root, between 2 and plan.MAX_COARSEN times, never
+    past the wall cell - and the wall meshed again, at most WALL_REFITS times. The record says so."""
+    from meshpipeline.engines.bodyfit import plan as P
+    h = float(spec["wall_m"]) * MM
+    hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
+    allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.SOFT_BUDGET))
+    for k in range(WALL_REFITS + 1):
+        gmsh.model.mesh.generate(2)
+        if wall is None:
+            n = len(gmsh.model.mesh.getElementsByType(2)[0])
+        else:
+            n = sum(len(gmsh.model.mesh.getElementsByType(2, s)[0]) for s in wall)
+        est = wall_cells(spec, n)
+        rec.update(wall_estimated_cells=est, wall_refits=k)
+        if est <= allowed or k == WALL_REFITS or hmin >= h * 0.999:
+            break
+        new = min(h, hmin * min(float(P.MAX_COARSEN), max(2.0, (est / allowed) ** 0.5)))
+        rec.setdefault("wall_min_steps_mm", []).append([round(hmin, 6), round(new, 6), int(n)])
+        hmin = new
+        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+        gmsh.model.mesh.clear()
+    if rec.get("wall_refits"):
+        rec["wall_refit_words"] = (
+            f"the small curved details of your part were meshed coarser (no wall cell under {hmin / MM * 1000:.3g} mm) "
+            f"to keep the mesh near {P._cells(allowed)} cells")
+
+
+def _shared_edges_words(n: int) -> str:
+    """The plain reason for a wall whose edges are shared by more than two of its triangles (parts of the body that
+    touch along a line or a face): HXT stops on it ("duplicated facets", lab 00115811: 27 such edges)."""
+    return (f"{int(n)} edges of the part are shared by more than two of its faces (pieces of it touch along a line or a "
+            "face); no tetrahedral mesh can have that as its wall, so the CAD-fitted mesher steps aside for this part")
+
+
+def _folded(gmsh, rec: dict, wall: list[int] | None) -> bool:
+    """Whether the wall (the oriented 2D mesh on `wall`, None = every surface) folds: two triangles on one edge lying
+    on each other (FOLD_DEG). Recorded with where; such a wall is no tetrahedral mesh's boundary."""
+    tris = []
+    for _, s in gmsh.model.getEntities(2):
+        if wall is not None and s not in wall:
+            continue
+        _t, en = gmsh.model.mesh.getElementsByType(2, s)
+        tris.append(np.asarray(en, dtype=np.int64).reshape(-1, 3))
+    if not tris:
+        return False
+    T = np.vstack(tris)
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(tags.max()) + 1, 3))
+    X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    tri = np.tile(np.arange(len(T)), 3)
+    key = np.sort(E, axis=1)
+    o = np.lexsort((key[:, 1], key[:, 0]))
+    ks, ts = key[o], tri[o]
+    i = np.where(np.all(ks[1:] == ks[:-1], axis=1))[0]
+    n = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
+    dot = np.einsum("ij,ij->i", n[ts[i]], n[ts[i + 1]])
+    fold = np.degrees(np.arccos(np.clip(-dot, -1.0, 1.0))) < FOLD_DEG
+    rec["folded_edges"] = int(fold.sum())
+    if not fold.any():
+        return False
+    at = X[ks[i[fold], 0]]
+    rec["folded_at_mm"] = at[:5].round(3).tolist()
+    rec["why"] = (f"two faces of the part lie flat on each other along {int(fold.sum())} wall edges (a zero-angle "
+                  "edge); no tetrahedron fills that, so the CAD-fitted mesher steps aside for this part")
+    return True
+
+
 def _record(ws: Path, stage: str, rec: dict) -> None:
     (ws / f"bodyfit_{stage}.json").write_text(json.dumps(rec, indent=1, default=float))
 
@@ -98,7 +195,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
         gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
         gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
-        gmsh.model.mesh.generate(2)
+        _mesh_wall(gmsh, spec, rec, None)
         ntag, ncoord, _ = gmsh.model.mesh.getNodes()
         X = np.zeros((int(ntag.max()) + 1, 3))
         X[ntag] = ncoord.reshape(-1, 3)
@@ -116,7 +213,12 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             rec.update(closed=False, why="open edges")
             return NOT_CLOSED
         rec["closed"] = True
+        if rec["non_manifold_edges"]:
+            rec["why"] = _shared_edges_words(rec["non_manifold_edges"])
+            return FOLDED
         rec["faces_flipped"] = _orient(gmsh, X, T, per)
+        if _folded(gmsh, rec, None):
+            return FOLDED
         gmsh.option.setNumber("Mesh.StlOneSolidPerSurface", 0)
         gmsh.option.setNumber("Mesh.Binary", 1)
         for v in gmsh.model.getEntities(3):
@@ -214,7 +316,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
     gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
-    gmsh.model.mesh.generate(2)
+    _mesh_wall(gmsh, spec, rec, wall)
     ntag, ncoord, _ = gmsh.model.mesh.getNodes()
     X = np.zeros((int(ntag.max()) + 1, 3))
     X[ntag] = ncoord.reshape(-1, 3)
@@ -232,11 +334,16 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     _u, counts = np.unique(e, axis=0, return_counts=True)
     rec.update(triangles=int(sum(len(per[s]) for s in wall)), box_triangles=int(len(T) - sum(len(per[s]) for s in wall)),
                open_edges=int((counts == 1).sum()), non_manifold_edges=int((counts > 2).sum()))
-    if rec["open_edges"] or rec["non_manifold_edges"]:
+    if rec["non_manifold_edges"]:
+        rec["why"] = _shared_edges_words(rec["non_manifold_edges"])
+        return FOLDED
+    if rec["open_edges"]:
         rec["why"] = "the wall and the floor did not close on each other"
         return FAILED
     rec["closed"] = True
     rec["faces_flipped"] = _orient(gmsh, X, T, per, fluid=True)
+    if _folded(gmsh, rec, wall):
+        return FOLDED
     per = triangles()
     # the points as the wall's STL keeps them (single precision), so the box's contact nodes are the wall's exactly
     X32 = X.astype(np.float32).astype(float)

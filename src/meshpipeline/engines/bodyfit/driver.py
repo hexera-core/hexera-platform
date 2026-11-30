@@ -277,6 +277,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         lines: list[str] = [f"The CAD-fitted mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
         if pick.get("no_layer_words"):
             lines.append(str(pick["no_layer_words"]))
+        refit = (rec.get("surface") or {}).get("wall_refit_words")
+        if refit:
+            lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
         if lines:
             await _tell(publish, " ".join(lines), "bodyfit:route")
     else:
