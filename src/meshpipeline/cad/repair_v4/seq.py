@@ -730,10 +730,6 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             where = "re-located onto " + "+".join(solids) if solids else "none were located"
             raise NoParameters(f"{op} needs the faces the defect is on, and {where}")
         if op == "unify_same_domain":
-            # the sliver ladder: a sliver merges with the neighbour its cause measured (a lone face unifies nothing)
-            partner = (defect.cause or {}).get("neighbour")
-            if partner and partner not in faces and (live is None or partner in live):
-                faces = [*faces, partner]
             return faces, {"scope": "targets", "keep": []}
         if op == "imprint_crossing":
             # v5 step 9: the crossing faces (the detector's aim); partners per face = the pairs it measured (>= 1)
