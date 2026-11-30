@@ -24,9 +24,10 @@ Nothing near the points (or no points: Netgen locates no low-quality element) le
 
 MOVED (the local check): a low-quality defect IS its worst elements. After a repair, when the failing member still
 fails on the region but every worst element is now more than `MOVED_OF_E` x e from where they were AND the region's
-min SICN is strictly better, this defect is gone and what is left is another one (the next round finds it). Reported
-as `moved` in the detail, never as a pass; the end-of-round full check (min SICN is a key of the score) keeps or
-reverts the round as for every other defect.
+min SICN is strictly better, the element MOVED. CRS v5 fix #2: that is not gone (snap-nrm wave: 84148b671b4f's
+"gone" moved 8 mm and gmsh_prod still failed at SICN 0.0004). Such a candidate is kept as progress
+(`tournament.MOVED`), never as a pass; the next round re-diagnoses the element where it went, and the end-of-round full
+check (min SICN is a key of the score) keeps or reverts the round as for every other defect.
 """
 
 from __future__ import annotations

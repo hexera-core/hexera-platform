@@ -15,6 +15,9 @@ class Scope:
     run_python: bool
     run_images: bool
     run_web: bool
+    #: the CAD-repair native tests in the mesh image (ci.yml `repair-native`): a pull request that touches the repair
+    #: code or those tests. The full native tier runs only at release, where 33 repair failures once piled up unseen.
+    run_repair_native: bool = False
 
 
 WEB_PATHS = {
@@ -42,6 +45,23 @@ IMAGE_PATHS = {
     "docker-compose.yml",
     "pyproject.toml",
 }
+
+
+#: the tier's own runner files count as repair inputs: a change to how the tier runs must run it
+REPAIR_NATIVE_PATHS = {
+    "tests/native/assert_mesh_image_current.sh",
+    "tests/native/conftest.py",
+    "tests/native/run_tier.sh",
+}
+
+
+def _needs_repair_native(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith("src/meshpipeline/cad/")
+        or (path.startswith("tests/native/") and "repair" in name)
+        or path in REPAIR_NATIVE_PATHS
+    )
 
 
 def _is_doc(path: str) -> bool:
@@ -96,7 +116,7 @@ def classify(paths: list[str], *, event_name: str = "") -> Scope:
     full_ci = event_name != "pull_request"
     if not paths:
         return Scope(docs_only=False, full_ci=full_ci, run_python=True, run_images=True,
-                     run_web=True)
+                     run_web=True, run_repair_native=True)
 
     if all(_is_doc(path) for path in paths):
         return Scope(docs_only=True, full_ci=full_ci, run_python=False, run_images=False,
@@ -123,7 +143,7 @@ def classify(paths: list[str], *, event_name: str = "") -> Scope:
             known = True
         if not known:
             return Scope(docs_only=False, full_ci=full_ci, run_python=True, run_images=True,
-                         run_web=True)
+                         run_web=True, run_repair_native=True)
 
     return Scope(
         docs_only=False,
@@ -131,6 +151,7 @@ def classify(paths: list[str], *, event_name: str = "") -> Scope:
         run_python=run_python,
         run_images=run_images,
         run_web=run_web,
+        run_repair_native=any(_needs_repair_native(path) for path in paths),
     )
 
 
@@ -145,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         args = args[2:]
     scope = classify(args, event_name=event_name)
-    for key in ("docs_only", "full_ci", "run_python", "run_images", "run_web"):
+    for key in ("docs_only", "full_ci", "run_python", "run_images", "run_web", "run_repair_native"):
         value = getattr(scope, key)
         print(f"{key}={'true' if value else 'false'}")
     return 0

@@ -93,6 +93,25 @@ def plan_review(state: dict, *, status: JobStatus,
                       geometry_session_id=str(state.get("session_id") or ""))
 
 
+def with_held(plan: ReviewPlan | None, ref: dict | None) -> ReviewPlan | None:
+    """The park with the HELD REPAIR's reference on each waiting change's proposal
+    (application/repair_held.py), so the answer resumes the run with the repair the person reviewed.
+    Only a park's change-review items carry it; with no reference the plan is unchanged, and
+    approving it then says plainly the repair is gone (api/v1/repair_review.run_review)."""
+    if plan is None or not plan.park or not ref:
+        return plan
+    from dataclasses import replace
+
+    from meshpipeline.pipeline.repair_result import REVIEW_ORIGIN
+
+    def _held(item: dict) -> dict:
+        if item.get("origin") != REVIEW_ORIGIN or not isinstance(item.get("proposal"), dict):
+            return item
+        return {**item, "proposal": {**item["proposal"], "candidate": dict(ref)}}
+
+    return replace(plan, items=[_held(dict(i)) for i in plan.items])
+
+
 async def with_proposals(plan: ReviewPlan | None, job_id: str,
                          stopped_because: str = "") -> ReviewPlan | None:
     """The plan with the LLM's proposals filled in for items the rules had nothing for.
