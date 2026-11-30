@@ -57,8 +57,12 @@ def test_over_the_budget_the_smallest_cells_go_first_then_cells_across_then_ever
     assert held["cells_across"] == IP.CELLS_ACROSS    # ...which was enough
     assert held["estimated_cells"] <= int(0.9 * base["estimated_cells"])
     assert held["notes"] and "smallest wall cells" in held["notes"][0]
+    # over the budget but under the cell limit: the 12 across the resolution gate holds are kept, the count said
     tight = IP.make_sizes(radius=R, soft_budget=1000, **kw)
-    assert tight["cells_across"] < IP.CELLS_ACROSS_MIN and "under the 12" in tight["notes"][0]
+    assert tight["cells_across"] == IP.CELLS_ACROSS_MIN and "fewer would leave under 12" in tight["notes"][-1]
+    # past the cell limit only, every size coarser, under the 12, said
+    over = IP.make_sizes(radius=R, soft_budget=1000, **{**kw, "cell_limit": 1000})
+    assert over["cells_across"] < IP.CELLS_ACROSS_MIN and "under the 12" in over["notes"][0]
 
 
 def test_the_users_wall_size_wins():

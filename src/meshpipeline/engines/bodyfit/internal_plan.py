@@ -5,7 +5,7 @@
 """THE CAD-FITTED PLAN FOR INTERNAL FLOW, in rules.
 
 CFDREQ-61  CELLS ACROSS THE LOCAL PASSAGE, PER CAD FACE. At every wall point of the staged fluid boundary the
-           cell size is 2 r / CELLS_ACROSS, r the local passage radius the product measures there
+           cell size is 2 r / CELLS_ACROSS (13, the product's own density), r the local passage radius the product measures there
            (engines/passage.staged_passage_field, held to each declared opening's half-width near it - the
            reading the resolution gate judges the mesh by, floor 12 across). No cell is larger than the widest
            opening over CEILING_DIVISIONS, none smaller than the narrowest opening over FLOOR_DIVISIONS (a
@@ -29,8 +29,9 @@ import numpy as np
 RULE_SIZE = "CFDREQ-61"
 RULE_LAYERS = "CFDREQ-60"
 SIZE_FILE = "bodyfit_size.txt"
-#: CFDREQ-61
-CELLS_ACROSS = 16.0
+#: CFDREQ-61: the product's own density (engines/passage.PASSAGE_CELLS_ACROSS, what gmsh and VMTK size to) - 16 overshot
+#: it; and the floor the budget hold keeps, just over the resolution gate's 12 (PASSAGE_FLOOR_CELLS)
+CELLS_ACROSS = 13.0
 CELLS_ACROSS_MIN = 12.5
 CEILING_DIVISIONS = 8.0
 FLOOR_DIVISIONS = 40.0
@@ -152,9 +153,11 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             across = max(CELLS_ACROSS_MIN, across * (est / soft) ** (-1.0 / 3.0) / 1.01)
             h = sizes(across, lo=floor)
             est = estimate_sized(volume_m3, areas, h, layers)
-        # 3. every size coarser together
+        # 3. every size coarser together - under the resolution gate's 12 across, so only past the cell LIMIT: between
+        # the budget and the limit the 12 across are kept and the count is said
+        hard = int(cell_limit)
         for _ in range(16):
-            if est <= soft or scale >= MAX_COARSEN:
+            if est <= hard or scale >= MAX_COARSEN:
                 break
             scale = min(MAX_COARSEN, scale * max(1.05, (est / soft) ** 0.5))
             h = sizes(across, scale, lo=floor)
@@ -169,7 +172,10 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
                         f"{across / scale:.1f} cells across, under the 12 we aim for")
         if bits:
             notes.append(f"to keep the mesh near {soft:,} cells, " + "; ".join(bits))
-        if est > soft:
+        if soft < est <= hard:
+            notes.append(f"it is about {est:,} cells, over the {soft:,} we aim for: fewer would leave under 12 "
+                         "cells across the narrowest passages")
+        elif est > hard:
             notes.append(f"it is still about {est:,} cells: the passages are too narrow for the budget at any "
                          "coarser size we allow")
     h_typ = area_percentile(h, areas, 50.0)
