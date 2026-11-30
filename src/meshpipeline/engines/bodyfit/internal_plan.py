@@ -219,13 +219,21 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             across = max(CELLS_ACROSS_MIN, across * (est / soft) ** (-1.0 / 3.0) / 1.01)
             h = sizes(across, lo=floor)
             est = est_of(h)
-        # 3. every size coarser together - under the resolution gate's 12 across, so only past the cell LIMIT: between
-        # the budget and the limit the 12 across are kept and the count is said
+        # 3. past the cell LIMIT only: the narrowest passages give first - the floor back up toward the openings' own
+        # (narrowest opening / FLOOR_DIVISIONS), so the wide passages keep their cells across (123852: every cell
+        # 1.7 times coarser otherwise)
         hard = int(cell_limit)
+        floor_open = min(d_min / FLOOR_DIVISIONS, ceiling)
+        while min_m is None and est > hard and floor < floor_open * 0.999:
+            floor = min(floor_open, floor * 1.15)
+            h = sizes(across, lo=floor)
+            est = est_of(h)
+        # 4. every size coarser together - under the resolution gate's 12 across, so only past the cell LIMIT: between
+        # the budget and the limit the 12 across are kept and the count is said
         for _ in range(16):
             if est <= hard or scale >= MAX_COARSEN:
                 break
-            scale = min(MAX_COARSEN, scale * max(1.05, (est / soft) ** 0.5))
+            scale = min(MAX_COARSEN, scale * max(1.05, (est / hard) ** 0.5))
             h = sizes(across, scale, lo=floor)
             est = est_of(h, scale)
         bits = []
@@ -237,7 +245,7 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             bits.append(f"every cell {scale:.2g} times coarser, so the narrowest passages have about "
                         f"{across / scale:.1f} cells across, under the 12 we aim for")
         if bits:
-            notes.append(f"to keep the mesh near {soft:,} cells, " + "; ".join(bits))
+            notes.append(f"to keep the mesh near {soft if est <= soft else hard:,} cells, " + "; ".join(bits))
         if soft < est <= hard:
             notes.append(f"it is about {est:,} cells, over the {soft:,} we aim for: fewer would leave under 12 "
                          "cells across the narrowest passages")

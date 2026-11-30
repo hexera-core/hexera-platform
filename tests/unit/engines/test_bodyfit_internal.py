@@ -210,3 +210,16 @@ def test_the_floor_never_starves_the_passage_the_gate_judges():
     s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.055, 0.055], volume_m3=3e-5, wall_area_m2=6e-3,
                       layers=5, cell_limit=10 ** 12)
     assert s["h_min_m"] == pytest.approx(0.012 / IP.CELLS_ACROSS)
+
+
+def test_past_the_cell_limit_the_narrowest_passages_give_first():
+    P, F, R = _field()
+    R = R.copy()
+    R[: len(R) // 10] = 0.003                       # a few narrow passages behind wide openings
+    kw = {"points": P, "faces": F, "port_diameters": [0.05, 0.05], "volume_m3": 3e-5, "wall_area_m2": 6e-3,
+          "layers": 10}
+    free = IP.make_sizes(radius=R, cell_limit=10 ** 12, **kw)
+    held = IP.make_sizes(radius=R, soft_budget=10, cell_limit=int(0.8 * free["estimated_cells"]), **kw)
+    assert held["floor_m"] > free["floor_m"]                       # the narrow passages coarser...
+    # ...the wide ones only at the cells-across floor (12.5), never coarsened together
+    assert held["h_max_m"] == pytest.approx(free["h_max_m"] * IP.CELLS_ACROSS / IP.CELLS_ACROSS_MIN)
