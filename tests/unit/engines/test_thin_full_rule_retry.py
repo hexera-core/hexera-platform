@@ -33,7 +33,7 @@ def test_a_wall_that_missed_held_thin_parts_asks_for_another_attempt(tmp_path):
 
 
 @pytest.mark.parametrize("change", [{"verdict": "pass"}, {"held": False, "cells": 1_194_391},
-                                    {"full": 9_000_000}, {"base": 7_500_000}])
+                                    {"full": 9_000_000, "cells": 4_000_000}, {"base": 7_500_000, "cells": 400_000}])
 def test_no_attempt_when_it_followed_was_not_held_or_does_not_fit(tmp_path, change):
     ws, man = _attempt(tmp_path, 1, **change)
     assert TB.retry_caveat(ws, man, engine="cfmesh") is None
@@ -98,3 +98,16 @@ def test_the_router_sends_the_sound_mesh_to_another_attempt_while_one_is_left(tm
     # no attempt left: the mesh goes on to review and delivery, with the CAD check's note only
     spent = {**state, "retry_count": bcfg.MAX_BUILDER_RETRIES + 1}
     assert route_after_executor(spent) != "node_classifier"
+
+
+def test_a_full_rule_over_the_limit_still_gets_the_room_the_limit_leaves(tmp_path):
+    # the aircraft of job b9e4082f: 1.64 M given, full rule 5.66 M on a 2.68 M plan (8.34 M > 8 M): 5.32 M are left
+    ws, man = _attempt(tmp_path, 1, cells=1_640_000, full=5_660_000, base=2_680_000)
+    c = TB.retry_caveat(ws, man, engine="cfmesh")
+    assert c is not None and c["full_fits"] is False and c["total_cells"] == 8_000_000
+    assert "all the room one job leaves them" in c["words"]
+    # and the next attempt takes it: all the limit leaves over the plan without them
+    assert TB.full_budget(2_680_000, 8e6) == 5_320_000
+    # under twice what was given, it is the note only
+    ws2, man2 = _attempt(tmp_path / "x", 1, cells=3_000_000, full=5_660_000, base=2_680_000)
+    assert TB.retry_caveat(ws2, man2, engine="cfmesh") is None

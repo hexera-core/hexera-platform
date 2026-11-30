@@ -194,6 +194,9 @@ RULE_FULL = "CFDREQ-46"
 #: the full rule fits one job (resolution_policy.retry_can_change sends it to another attempt; its words are the CAD
 #: check's own, so the delivery and the verdict count it once - as the CAD-fidelity row)
 THIN_SHORT = "thin_parts_short"
+#: ...also when the full rule is over the one-job limit, if the room the limit leaves is at least this many times what
+#: the thin parts were given (the next attempt then takes all of it; the thickest regions give up cells first)
+ROOM_GAIN = 2.0
 #: what the CAD check's body verdict reads on a wall that does not follow the part (engines/cad_fidelity, VER-20/22)
 _CONCERN = "concern"
 
@@ -230,13 +233,21 @@ def retry_caveat(workspace, manifest: dict | None, *, engine: str = "") -> dict 
     if not rec or verdict != _CONCERN:
         return None
     short, total, limit = full_rule_short(rec)
-    if not short or not (0.0 < total <= limit):
+    base, given = float(rec.get("base_cells") or 0.0), float(rec.get("cells") or 0.0)
+    room = limit - base
+    fits = 0.0 < total <= limit
+    # the full rule over the limit: still another attempt when the room the limit leaves is at least ROOM_GAIN times
+    # what the thin parts were given (the aircraft of job b9e4082f: 1.64 M given, full rule 5.66 M, 5.32 M left)
+    gains = room > 0.0 and room >= ROOM_GAIN * max(given, 1.0)
+    if not short or not (fits or gains):
         return None
+    use = total if fits else limit
+    share = "their full share" if fits else "all the room one job leaves them"
     return {"kind": THIN_SHORT, "gate": "cad_fidelity", "rule": RULE_FULL, "engine": str(engine or ""),
-            "cells": int(rec.get("cells") or 0), "full_cells": int(rec.get("full_cells") or 0),
-            "total_cells": int(total), "cell_limit": int(limit), "thinnest_mm": rec.get("thinnest_mm"),
+            "cells": int(given), "full_cells": int(rec.get("full_cells") or 0), "full_fits": bool(fits),
+            "total_cells": int(use), "cell_limit": int(limit), "thinnest_mm": rec.get("thinnest_mm"),
             "words": (f"the mesh does not follow the thin parts of your CAD, and their finer cells were held back: "
-                      f"the next attempt gives them their full share (about {total / 1e6:.3g} M cells in all, within "
+                      f"the next attempt gives them {share} (about {use / 1e6:.3g} M cells in all, within "
                       f"the {limit / 1e6:.3g} M one job builds)")}
 
 
@@ -428,4 +439,4 @@ def typed_words(ask, wall_cell: float, path) -> str:
 
 __all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "RULE_FULL", "THIN_SHORT", "full_budget",
            "full_rule_asked", "full_rule_short", "retry_caveat", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
-           "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]
+           "ROOM_GAIN", "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]
