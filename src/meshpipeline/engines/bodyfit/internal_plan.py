@@ -37,6 +37,10 @@ FLOOR_DIVISIONS = 40.0
 FACE_PERCENTILE = 10.0
 FACE_MEDIAN_SHARE = 0.35
 SOFT_BUDGET = 4_000_000
+#: CFDREQ-18 on this route: the thickest wall-function first layer as a share of the wall triangle - the first
+#: tetrahedron over a layer is about 0.44 of the triangle high (the CFD board's last-layer-to-core reading on the lab's
+#: bend and tee: a 1.48 mm layer under 2.56 mm triangles read 1.31, past the 1.2 band)
+TET_FIRST_CAP_REL = 0.45
 #: the size file holds at most this many wall points
 SIZE_POINTS_MAX = 40_000
 #: the cell estimate (engines/bodyfit/plan's calibration): a gmsh tetrahedral fill makes about TETS_PER_H3 cells per
@@ -80,9 +84,10 @@ def face_size(sizes) -> float:
 
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
                layers: int, cell_limit: int, soft_budget: int | None = None, wall_m: float | None = None,
-               min_m: float | None = None, max_m: float | None = None) -> dict:
+               min_m: float | None = None, max_m: float | None = None, cells_across: float = CELLS_ACROSS) -> dict:
     """CFDREQ-61 on the measured field: {sizes (per point), cells_across, ceiling_m, floor_m, h_typ_m, h_narrow_m,
-    estimated_cells, notes}."""
+    estimated_cells, notes}. `cells_across`: the plan's aim (CFDREQ-18 may lower it so a wall-function first layer fits
+    under the wall cells)."""
     pts = np.asarray(points, float)
     r = np.asarray(radius, float)
     areas = point_areas(pts, faces)
@@ -96,7 +101,8 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
         floor = float(min_m)
     floor = min(floor, ceiling)
     notes: list[str] = []
-    across, scale = CELLS_ACROSS, 1.0
+    aim = float(cells_across)
+    across, scale = aim, 1.0
 
     def sizes(n_across: float, sc: float = 1.0) -> np.ndarray:
         if wall_m is not None:
@@ -125,7 +131,7 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
                 est = estimate_cells(volume_m3, wall_area_m2, h_typ, layers)
             notes.append(f"the cell limit ({int(cell_limit):,}) coarsens the narrowest passages to about "
                          f"{across / scale:.1f} cells across")
-        elif across < CELLS_ACROSS:
+        elif across < aim:
             notes.append(f"the plan's budget ({soft:,} cells) lowers it to {across:.1f} cells across the passage")
     return {"sizes": h, "cells_across": round(across / scale, 2), "ceiling_m": ceiling, "floor_m": floor,
             "h_typ_m": h_typ, "h_narrow_m": area_percentile(h, areas, 5.0), "h_min_m": float(np.min(h)),

@@ -198,16 +198,25 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     max_m = float(ask.max_m) if ask is not None and ask.max_m is not None else None
     budget = IP.SOFT_BUDGET if ask is None else ask.budget(IP.SOFT_BUDGET, hard=int(polcfg.CELL_HARD_LIMIT))
     vol = float(fluid.get("volume_m3") or closed_volume(tris))
+    roles = rec.get("roles") or {}
+    inlet = next((n for n, r in roles.items() if r == "inlet"), None)
+    d_in = IP.hydraulic_diameter(float((openings.get(inlet) or {}).get("area") or 0.0)) if inlet else 0.0
+    across = IP.CELLS_ACROSS
+    if ask is not None and d_in > 0.0:
+        # CFDREQ-18: with wall functions the cells across the bore come down so the first layer fits under the wall
+        # triangles (never under 13 across) - the same rule as snappyHexMesh's and cfMesh's, on this route's cap
+        from meshpipeline.engines import cfd_requirements as CR
+        across = float(CR.wall_function_bore_cells(ask, bore_D=d_in, cells_across=int(IP.CELLS_ACROSS),
+                                                   cap_rel=IP.TET_FIRST_CAP_REL))
     s = IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
                       wall_area_m2=wall_area, layers=n_guess, cell_limit=int(polcfg.CELL_HARD_LIMIT),
-                      soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m)
+                      soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
+    if ask is not None and getattr(ask, "wall_level_note", ""):
+        s["notes"].append(str(ask.wall_level_note))
     if ask is not None and min_m is not None:
         ask.done("min_edge", f"no cell edge aimed under {P._mm(min_m)}")
     if ask is not None and max_m is not None:
         ask.done("max_edge", f"no cell edge aimed over {P._mm(max_m)}")
-    roles = rec.get("roles") or {}
-    inlet = next((n for n, r in roles.items() if r == "inlet"), None)
-    d_in = IP.hydraulic_diameter(float((openings.get(inlet) or {}).get("area") or 0.0)) if inlet else 0.0
     ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
     lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter")
     n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"])
