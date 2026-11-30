@@ -47,6 +47,10 @@ GROWTH_MAX = 2.0
 #: meshes above this are not walked (time and memory where the mesh was built: a 6.7M-cell cfMesh
 #: tee took 43 s and peaked at 5.5 GB, so 12M cells is about 10 GB of the mesh job's 32)
 CENSUS_MAX_CELLS = 12_000_000
+#: RUN-17: the census's working set per cell (read + one walk: 4.88 GB on a 4.36 M-cell cfMesh mesh, with margin)
+CENSUS_BYTES_PER_CELL = 1300
+#: ...and the share of this process's memory it may hold (the 16 GB worker: about 4.9 M cells)
+CENSUS_MEMORY_SHARE = 0.4
 #: the deepest stack walked, whatever was asked
 MAX_STACK = 30
 #: CFDREQ-14: a wall face has the layer asked when its first cell is at most this many times the first layer the
@@ -344,6 +348,13 @@ def _read_mesh(polymesh) -> tuple[tuple | None, str]:
         n_cells = int(owner.max()) + 1 if len(owner) else 0
         if n_cells > CENSUS_MAX_CELLS:
             return None, f"{n_cells:,} cells, above the census limit of {CENSUS_MAX_CELLS:,}"
+        # RUN-17: the walk's working set against this process's memory - on the 16 GB worker the census of a big mesh
+        # must not be what kills it (measured: 4.88 GB at its peak on a 4.36 M-cell cfMesh mesh, a read and one walk)
+        from meshpipeline.engines.cfd_cell_measures import _limit_bytes
+        need, have = CENSUS_BYTES_PER_CELL * n_cells, _limit_bytes()
+        if need > CENSUS_MEMORY_SHARE * have:
+            return None, (f"not walked: a mesh of {n_cells:,} cells needs about {need / 2**30:.1f} GB to walk, more "
+                          f"than {CENSUS_MEMORY_SHARE:.0%} of the {have / 2**30:.0f} GB here (RUN-17)")
         neigh = _labels(pm / "neighbour")
         P = _points(pm / "points")
         offs, dat = _faces(pm / "faces")
