@@ -119,6 +119,12 @@ def main() -> int:
                                                  "stem": f"report_{split}_minus{k}"}
     (rep / "post_summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
     print(json.dumps(summary, sort_keys=True, default=str))
+    # a refused or unreliable primary report fails the step, so the launcher (and the nightly) say NOT a measurement;
+    # a passing sensitivity report (the wave minus the refused files) is evidence beside it, never a substitute
+    refused = sorted(k for k, v in summary.items() if isinstance(v, dict) and v.get("report_rc", 0) != 0)
+    if refused:
+        print(f"report.py refused or flagged split(s) {refused}: see reports/report_<split>.err", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -200,6 +200,13 @@ def test_a_side_waits_for_quota_then_takes_it(monkeypatch):
     monkeypatch.setattr(crs_subset, "free_quotas", lambda exclude, taken: {"us-west1": 0})
     with pytest.raises(SystemExit, match="REFUSED"):
         crs_subset.allocate_waiting(16, _slots, set(), wait_min=0)
+    with pytest.raises(SystemExit, match="ref exited 1"):
+        crs_subset.allocate_waiting(16, _slots, set(), wait_min=5, abort=lambda: "ref exited 1")
+
+
+def test_the_second_side_is_given_the_quota_minus_the_first():
+    assert crs_subset.spec_vcpu("us-west1:88:a,b us-west4:32:c us-west1:8:a") == {"us-west1": 96, "us-west4": 32}
+    assert crs_subset.spec_vcpu("") == {}
 
 
 def test_prior_walls_and_the_vm_prefix(tmp_path):

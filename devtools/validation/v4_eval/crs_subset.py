@@ -167,10 +167,11 @@ def allocate(units: int, free: dict[str, int], slots_of) -> list[tuple[str, int,
 
 
 def allocate_waiting(units: int, slots_of, exclude: set[str], taken: dict[str, int] | None = None,
-                     wait_min: float = QUOTA_WAIT_MIN) -> list[tuple[str, int, list[int]]]:
+                     wait_min: float = QUOTA_WAIT_MIN, abort=lambda: "") -> list[tuple[str, int, list[int]]]:
     """allocate() on the live quota (minus `exclude` and the vCPU in `taken`, which the other side was just given),
     re-reading it every QUOTA_POLL_S until it fits or `wait_min` has passed. Six fix agents share the quota: a run
-    that waits twenty minutes for another to finish beats one that refuses and is relaunched by hand."""
+    that waits twenty minutes for another to finish beats one that refuses and is relaunched by hand. `abort()`
+    returning a reason (the other side of the pair failed) ends the wait at once: half a pair measures nothing."""
     deadline = time.time() + wait_min * 60.0
     while True:
         free = free_quotas(exclude, taken)
@@ -180,7 +181,23 @@ def allocate_waiting(units: int, slots_of, exclude: set[str], taken: dict[str, i
             if time.time() >= deadline:
                 raise
             print(f"waiting for quota ({exc}); next look in {QUOTA_POLL_S} s", flush=True)
-            time.sleep(QUOTA_POLL_S)
+            end = time.time() + QUOTA_POLL_S
+            while True:
+                why = abort()
+                if why:
+                    raise SystemExit(f"stopped waiting for quota: {why}") from exc
+                if time.time() >= end:
+                    break
+                time.sleep(min(5.0, max(0.0, end - time.time())))
+
+
+def spec_vcpu(spec: str) -> dict[str, int]:
+    """The vCPU per region a REGIONS spec (<region>:<vcpu>:<zones> ...) asks for."""
+    out: dict[str, int] = {}
+    for part in spec.split():
+        region, vcpu = part.split(":")[:2]
+        out[region] = out.get(region, 0) + int(vcpu)
+    return out
 
 
 def regions_spec(alloc: list[tuple[str, int, list[int]]]) -> str:
@@ -282,10 +299,9 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
         spec_ref, spec_base = a.regions_ref, a.regions_base
     else:
         print(f"free C2D vCPU per region: {free_quotas()}")
-        alloc_ref = [] if a.regions_ref else allocate_waiting(units, slots_of, set())
-        taken = {r: v for r, v, _ in alloc_ref}
-        spec_ref = a.regions_ref or regions_spec(alloc_ref)
-        spec_base = a.regions_base or regions_spec(allocate_waiting(units, slots_of, set(), taken))
+        # the side picked second is given the free quota minus what the first side holds, fixed or picked
+        spec_ref = a.regions_ref or regions_spec(allocate_waiting(units, slots_of, set(), spec_vcpu(a.regions_base)))
+        spec_base = a.regions_base or regions_spec(allocate_waiting(units, slots_of, set(), spec_vcpu(spec_ref)))
     total_usd = n_dev * float(profile_value("FILE_USD_CAP")) + 2.5
     slowest = max((walls.get(f["sha256"], 1800.0) for f in json.loads(dev.read_text())["files"]), default=0.0)
     meta = {"subset": a.subset, "ref_arg": a.ref, "base_arg": a.base, "ref": ref, "base": base, "ts": ts, "tag": tag,
@@ -325,8 +341,13 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
             capacity = "capacity for" in out or "QUOTA REFUSED" in out
             if v.returncode != 0 and capacity and not sides[k]["fixed"] and sides[k]["try"] < MAX_TRIES:
                 bad_regions.update(x.split(":")[0] for x in sides[k]["spec"].split())
+                def other_failed(k: str = k) -> str:
+                    return next((f"{o} exited {w.poll()}" for o, w in procs.items()
+                                 if o != k and w.poll() not in (None, 0)), "")
+
                 try:
-                    sides[k]["spec"] = regions_spec(allocate_waiting(units, slots_of, bad_regions))
+                    sides[k]["spec"] = regions_spec(allocate_waiting(units, slots_of, bad_regions,
+                                                                     abort=other_failed))
                 except SystemExit as exc:
                     print(f"{k}: no region left to retry in ({exc})")
                 else:

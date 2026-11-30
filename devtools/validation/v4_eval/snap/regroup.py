@@ -50,7 +50,8 @@ PER_GROUP = ("arms", "arms_run", "n_shards", "shard", "shard_plan", "model_throt
              "ledger_path", "wave_id", "exit_code", "wall_seconds", "verdict_cache", "started_at", "ended_at")
 #: the arms that make paid model calls. report.load_wave REFUSES a wave with one of these whose shards do not
 #: carry `ledger: "shard"`, so the merged shard must carry it, and only when every model group really did.
-MODEL_ARMS = ("search_ai",)
+#: v5 is one (its fallback is search_ai; evalspec.ARMS marks it uses_model), so its groups' wave_backoff counts too.
+MODEL_ARMS = ("search_ai", "v5")
 
 
 class RegroupRefused(RuntimeError):
