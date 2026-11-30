@@ -310,7 +310,7 @@ _REASON_BY_GATE: dict[str, str] = {
     "layer_stack": "its boundary-layer stack was kept on too little of the wall",
 }
 #: The engines whose next attempt is planned by rules alone (GATE_LEVERS speaks for them).
-RULES_PLANNED = frozenset({"snappy", "cfmesh"})
+RULES_PLANNED = frozenset({"snappy", "cfmesh", "bodyfit"})
 #: THE REFUSALS A SOUND MESH MAY STILL BE DELIVERED ON, as a concern, when no retry can change them:
 #: the mesh is valid and solves, and misses a bar of ours - how closely it follows the CAD, an
 #: opening's built area, its cells' shape inside the solver's hard limits, a short trial solve.

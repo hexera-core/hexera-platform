@@ -7,6 +7,7 @@ from typing import Final
 
 #: Mesh engines. Keys are the registry names (the folder under `engines/`).
 MESH_ENGINES: Final[dict[str, str]] = {
+    "bodyfit":            "Body-fitted",
     "cfmesh":             "cfMesh",
     "gmsh":               "Gmsh",
     "netgen":             "Netgen",

@@ -1,0 +1,163 @@
+# Responsibility: Verify the body-fitted route's pure rules: the wall cell (PLAN-cfd-9), the layer stack (CFDREQ-50), the A-then-B pick (LAD-cfd-17), the not-closed words, the box faces and the native record's reading.
+# Boundaries: pure functions and small files only; no mesher runs.
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.bodyfit import plan as P
+
+
+def test_the_wall_cell_follows_the_body_size_not_its_length_along_the_flow():
+    # a rotor: 100 mm across, 19 mm along the flow - sized on its 100 mm, never on the 19 mm
+    h, why = P.wall_size(0.100, None)
+    assert h == pytest.approx(0.100 / P.WALL_DIVISIONS)
+    assert "size" in why
+
+
+def test_a_thin_part_makes_the_wall_cell_finer_but_never_under_the_floor():
+    h, why = P.wall_size(0.064, 0.0004)          # a 0.4 mm fin on a 64 mm body: 0.8 mm cells, not 1 mm
+    assert h == pytest.approx(0.0008)
+    assert "narrowest width" in why
+    h, why = P.wall_size(0.064, 1e-6)            # a sliver reading: held at D / 400
+    assert h == pytest.approx(0.064 / P.MIN_WALL_DIVISIONS)
+    h, _ = P.wall_size(0.064, 0.05)              # a thick body: the size rule alone
+    assert h == pytest.approx(0.001)
+
+
+def test_the_far_and_wake_cells_scale_with_the_ruler_and_never_go_under_the_wall_cell():
+    assert P.far_size(0.06, 0.001) == pytest.approx(0.03)
+    assert P.far_size(0.001, 0.002) == pytest.approx(0.002)
+    assert P.wake_size(0.064, 0.001) == pytest.approx(0.002)
+    assert P.wake_size(0.640, 0.001) == pytest.approx(0.02)
+
+
+def test_the_wake_box_runs_downstream_of_the_body_inside_the_domain():
+    lo, hi = P.wake_box([0, 0, 0], [1, 0.2, 0.1], 0, 1, 1.0, [-10, -10, -10], [1.5, 10, 10])
+    assert lo[0] == 0 and hi[0] == 1.5                       # cut at the outlet
+    assert lo[1] == pytest.approx(-0.1) and hi[1] == pytest.approx(0.3)
+    lo, hi = P.wake_box([0, 0, 0], [1, 0.2, 0.1], 0, -1, 1.0, [-10, -10, -10], [10, 10, 10])
+    assert hi[0] == 1 and lo[0] == pytest.approx(-2.0)       # flow toward -x: the wake is on the low side
+
+
+def test_the_budget_coarsens_the_wall_cell_and_says_so():
+    h, est, words = P.fit_budget(wall_m=0.001, budget=1000, estimate=lambda hh: int(4000 * (0.001 / hh) ** 2))
+    assert h > 0.001 and est <= 1000 and "coarser" in words
+    h, est, words = P.fit_budget(wall_m=0.001, budget=10**9, estimate=lambda hh: 5000)
+    assert h == 0.001 and words == ""
+
+
+def test_with_nothing_asked_the_stack_is_ours():
+    lay = P.layer_plan(None, 0.001, 0.06, "the body's length along the flow")
+    assert lay["layers"] == P.DEFAULT_LAYERS
+    top = lay["first_m"] * lay["growth"] ** (lay["layers"] - 1)
+    assert top == pytest.approx(P.LAST_LAYER_REL * 0.001)
+
+
+def _ask(layers: dict, physics: dict | None = None, rows=()):
+    from meshpipeline.engines.cfd_requirements import Ask
+    return Ask({"layers": layers, "physics": physics or {}, "rows": list(rows)}, "bodyfit")
+
+
+def test_a_count_and_first_height_the_user_gave_are_built():
+    ask = _ask({"count": 6, "first_mm": 0.02, "growth": 1.15},
+               rows=[{"id": "r1", "field": "layers:count", "asked": "6 layers"},
+                     {"id": "r2", "field": "layers:first_height", "asked": "0.02 mm"}])
+    lay = P.layer_plan(ask, 0.001, 0.06, "the body's length along the flow")
+    assert lay["layers"] == 6 and lay["first_m"] == pytest.approx(2e-5) and lay["growth"] == 1.15
+    assert ask.rows["r1"]["status"] == "applied" and ask.rows["r2"]["status"] == "applied"
+
+
+def test_a_resolved_wall_from_the_conditions_gets_a_y_plus_one_first_layer():
+    ask = _ask({"y_plus": 1.0, "treatment": "resolved"}, {"fluid": "air", "velocity_ms": 40.0, "flow": "external"},
+               rows=[{"id": "c1", "field": "layers:y_plus", "asked": "y+ about 1"}])
+    lay = P.layer_plan(ask, 0.002, 1.0, "the body's length along the flow")
+    assert 1e-6 < lay["first_m"] < 5e-5
+    assert lay["layers"] >= 5
+    assert ask.rows["c1"]["status"] in ("applied", "nearest")
+
+
+def test_no_layers_asked_builds_none():
+    ask = _ask({"count": 0}, rows=[{"id": "r1", "field": "layers:count", "asked": "no layers"}])
+    assert P.layer_plan(ask, 0.001, 0.06, "x")["layers"] == 0
+
+
+def test_route_a_passing_every_check_is_delivered_and_b_is_not_needed():
+    assert P.pick({"mesh_ok": True, "fatal": []}, None)[0] == "A"
+
+
+def test_route_b_is_delivered_when_a_missed_a_check_and_b_passed():
+    k, why = P.pick({"mesh_ok": False, "fatal": [], "failed_checks": 1}, {"mesh_ok": True, "fatal": []})
+    assert k == "B" and "second method" in why
+
+
+def test_neither_passing_delivers_the_sound_one_with_fewer_misses_then_more_layers():
+    a = {"mesh_ok": False, "fatal": ["negative volumes"], "failed_checks": 3}
+    b = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_any_pct": 50}
+    assert P.pick(a, b)[0] == "B"
+    a = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "layer_area_any_pct": 99}
+    assert P.pick(a, b)[0] == "A"
+    assert P.pick({"mesh_ok": False, "fatal": ["x"]}, {"mesh_ok": False, "fatal": ["y"]})[0] is None
+    assert P.pick(None, None)[0] is None
+
+
+def test_the_not_closed_words_are_plain_and_say_the_way_on():
+    w = P.not_closed_words(166, 214, user_named=False)
+    assert w == ("Your file is not one closed solid (it has 166 loose faces and 214 open edges), so the body-fitted "
+                 "mesher cannot wrap it. The standard mesher builds this mesh instead.")
+    w = P.not_closed_words(0, 1, user_named=True)
+    assert "(it has 1 open edge)" in w and w.endswith("Upload it as a closed solid, or pick another mesher.")
+
+
+def test_the_spec_round_trips(tmp_path):
+    P.write_spec(tmp_path, {"wall_m": 0.001, "layers": 5})
+    assert P.read_spec(tmp_path) == {"wall_m": 0.001, "layers": 5}
+    assert P.read_spec(tmp_path / "nowhere") == {}
+
+
+def test_the_width_measure_reads_a_plate_thickness():
+    from meshpipeline.engines.bodyfit.staging import narrowest_width, surface_facts
+    # a 100 x 50 x 2 mm plate as 12 triangles (metres)
+    lo, hi = np.array([0, 0, 0]), np.array([0.1, 0.05, 0.002])
+    c = [np.array([(lo, hi)[i][0], (lo, hi)[j][1], (lo, hi)[k][2]]) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+    q = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    tris = np.array([[c[a], c[b], c[d]] for a, b, cc, d in q for (a, b, d) in ((a, b, cc), (a, cc, d))])
+    f = surface_facts(tris)
+    assert f["extent"] == pytest.approx(0.1)
+    assert f["area"] == pytest.approx(2 * (0.1 * 0.05 + 0.1 * 0.002 + 0.05 * 0.002))
+    assert narrowest_width(tris) == pytest.approx(0.002, rel=0.05)
+
+
+def test_the_review_surface_names_the_body_and_the_box(tmp_path):
+    from meshpipeline.cad.stl_io import read_stl_solids
+    from meshpipeline.engines.bodyfit.driver import _review_stl
+    tri = np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], float)
+    _review_stl(tmp_path, tri, "body", "farfield", [-1, -1, -1], [2, 2, 2])
+    solids = read_stl_solids(tmp_path / "bodyfit_review.stl")
+    assert set(solids) == {"body", "farfield"} and len(solids["farfield"]) == 12
+
+
+def test_the_patch_names_are_the_intakes():
+    from meshpipeline.engines.bodyfit.driver import _names
+    assert _names([{"name": "car", "type": "wall"}, {"name": "far", "type": "farfield"}]) == {
+        "wall_name": "car", "far_name": "far"}
+    got = _names([{"name": "car", "type": "wall"}, {"name": "in", "type": "inlet"}, {"name": "out", "type": "outlet"}])
+    assert got == {"wall_name": "car", "far_name": "farfield", "inlet_name": "in", "outlet_name": "out"}
+    assert _names([]) == {"wall_name": "body", "far_name": "farfield"}
+
+
+def test_the_layers_only_dict_carries_the_plan(tmp_path):
+    from meshpipeline.engines.bodyfit.runner import snappy_layers_dict
+    d = snappy_layers_dict({"domain_min": [-1, -1, -1], "domain_max": [1, 1, 1], "layers": 7, "layer_growth": 1.2,
+                            "first_m": 1.5e-5, "wall_name": "body"})
+    assert "castellatedMesh false; snap false; addLayers true;" in d
+    assert "body { nSurfaceLayers 7; }" in d and "firstLayerThickness 1.5e-05;" in d
+
+
+def test_the_finalize_counts_layers_against_the_plan(tmp_path):
+    from meshpipeline.engines.bodyfit.finalize import planned_first_of, requested_layers_for
+    (tmp_path / P.SPEC_FILE).write_text(json.dumps({"layers": 8, "first_m": 2e-5}))
+    assert requested_layers_for(tmp_path) == (8, 0, 8)
+    assert planned_first_of(tmp_path) == pytest.approx(2e-5)

@@ -42,6 +42,12 @@
   }
  },
  "engine_scope": {
+  "bodyfit": [
+   "read_file",
+   "list_directory",
+   "submit_mesh",
+   "run_mesh"
+  ],
   "cfmesh": [
    "read_file",
    "list_directory",

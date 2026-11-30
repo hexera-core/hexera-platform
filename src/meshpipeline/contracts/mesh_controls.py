@@ -25,6 +25,7 @@ LANES: dict[str, tuple[str, str]] = {
     "fea_solid": ("gmsh", "fea"), "shell": ("gmsh", "fea"), "gmsh_flow": ("gmsh", "flow"),
     "snappy": ("snappy", "flow"), "cfmesh": ("cfmesh", "flow"), "snappy_multiregion": ("snappy_multiregion", "flow"),
     "vmtk": ("vmtk", "flow"), "snapgrid": ("snapgrid", "electronics"), "netgen": ("netgen", "flow"),
+    "bodyfit": ("bodyfit", "flow"),
 }
 #: what a Control's `where` may name: the whole mesh, or a feature kind (the selector the shell audit asks for)
 WHERE = ("mesh", "hole", "bolt_hole", "fillet", "bend", "flange", "edge", "face", "part", "gap", "wall")
@@ -70,7 +71,7 @@ class Control:
 
 _NO_FLOW_WALLS = NotHere("a flow mesh has cells, not elements through a wall")
 _NO_SHELL_WALL = NotHere("a shell is one element through its thickness by design")
-_FLOW_LANES = ("gmsh_flow", "snappy", "cfmesh", "snappy_multiregion", "vmtk", "snapgrid", "netgen")
+_FLOW_LANES = ("gmsh_flow", "snappy", "cfmesh", "snappy_multiregion", "vmtk", "snapgrid", "netgen", "bodyfit")
 _NOT_SNAPPY = NotHere("this mesher sizes cells across a passage by its own rule; a number of yours is not a setting "
                       "it has yet")
 
@@ -104,7 +105,7 @@ CONTROLS: dict[str, Control] = {c.key: c for c in (
             lanes={"snappy": "meshpipeline.engines.control_appliers.snappy_cells_across",
                    "vmtk": "meshpipeline.engines.control_appliers.vmtk_cells_across",
                    "cfmesh": "meshpipeline.engines.control_appliers.cfmesh_cells_across",
-                   **dict.fromkeys(("gmsh_flow", "snappy_multiregion", "snapgrid", "netgen"), _NOT_SNAPPY),
+                   **dict.fromkeys(("gmsh_flow", "snappy_multiregion", "snapgrid", "netgen", "bodyfit"), _NOT_SNAPPY),
                    "fea_solid": NotHere("a solid has no flow passage"), "shell": NotHere("a shell has no flow passage")},
             verify="setting", rule=RULE, asked="{value} cells across the passage",
             subject=("pipe", "pipes", "bore", "bores", "passage", "passages", "duct", "ducts", "channel", "channels",
@@ -116,7 +117,7 @@ CONTROLS: dict[str, Control] = {c.key: c for c in (
             examples=("surface refinement level 3", "4 levels at the surface"), routes=("flow",), stage="mesh",
             lanes={"snappy": "meshpipeline.engines.control_appliers.snappy_surface_level",
                    **{lane: NotHere("this mesher has no refinement levels") for lane in
-                      ("gmsh_flow", "vmtk", "snapgrid", "netgen")},
+                      ("gmsh_flow", "vmtk", "snapgrid", "netgen", "bodyfit")},
                    "cfmesh": NotHere("this mesher sizes the wall by a cell size; give a size at the walls instead"),
                    "snappy_multiregion": NotHere("this mesher sets its levels per region from the parts"),
                    "fea_solid": NotHere("a solid mesh has no refinement levels"),
@@ -138,7 +139,8 @@ CONTROLS: dict[str, Control] = {c.key: c for c in (
                    "gmsh_flow": Legacy("engines/cfd_requirements.gmsh_sizes (tells it has no such setting)"),
                    "vmtk": Legacy("engines/cfd_requirements.vmtk_spec (tells it has no such setting)"),
                    "snapgrid": Legacy("engines/cfd_requirements.snapgrid_plan (tells it has no such setting)"),
-                   "netgen": Legacy("engines/cfd_requirements.netgen_inputs (tells it has no such setting)")},
+                   "netgen": Legacy("engines/cfd_requirements.netgen_inputs (tells it has no such setting)"),
+                   "bodyfit": Legacy("engines/bodyfit/driver.plan_case (tells it has no such setting)")},
             verify="meshpipeline.engines.shell_places.told", rule="SHMESH-52", asked="a size in one named place"),
 )}
 

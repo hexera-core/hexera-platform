@@ -1,4 +1,99 @@
 {
+ "bodyfit": {
+  "axes": [
+   "near_wall_layers_generated",
+   "tet_cell_quality",
+   "wall_fidelity"
+  ],
+  "criteria": [
+   "fatal",
+   "layer_coverage_pct",
+   "max_non_ortho",
+   "rc",
+   "timed_out"
+  ],
+  "deliverable": [
+   "bodyfit_report.json",
+   "bodyfit_spec.json",
+   "constant/polyMesh",
+   "export_ensight.zip",
+   "export_fluent.zip",
+   "system/controlDict",
+   "system/snappyHexMeshDict"
+  ],
+  "deliverable_kind": "Deliverable",
+  "export_formats": [
+   "openfoam_polymesh"
+  ],
+  "gates": [
+   [
+    "manifest_valid",
+    true,
+    "MANIFEST"
+   ],
+   [
+    "quality_floor",
+    true,
+    "MESH"
+   ],
+   [
+    "cell_limit",
+    false,
+    "MESH"
+   ],
+   [
+    "resolution_floor",
+    false,
+    "MESH"
+   ],
+   [
+    "patch_contract",
+    true,
+    "GROUPS"
+   ],
+   [
+    "port_areas",
+    true,
+    "GROUPS"
+   ],
+   [
+    "boundary_types",
+    true,
+    "GROUPS"
+   ],
+   [
+    "wall_function_layer",
+    true,
+    "MESH"
+   ],
+   [
+    "layer_stack",
+    true,
+    "MESH"
+   ],
+   [
+    "cad_fidelity",
+    true,
+    "GEOMETRY"
+   ]
+  ],
+  "input_contract": {
+   "input_kind": "solid",
+   "internal_from_surface": false,
+   "min_thickness_ratio": 0.0,
+   "rationale": "It meshes the faces of a CLOSED CAD solid (tested before any cell is made); its wall cells follow the body's thin parts, so no hard thin-feature floor is set.",
+   "require_no_self_intersection": false
+  },
+  "required_run_files": [
+   "bodyfit_spec.json"
+  ],
+  "tools": [
+   "list_directory",
+   "read_file",
+   "run_mesh",
+   "submit_mesh"
+  ]
+ },
  "cfmesh": {
   "axes": [
    "cut_cell_transition_quality",

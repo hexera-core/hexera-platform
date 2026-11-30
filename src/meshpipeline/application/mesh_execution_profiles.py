@@ -51,7 +51,7 @@ _HIGH_MEMORY_CEILINGS = {
     "requested_cells": 100_000_000,
     "region_count": 512,
 }
-_LAYERED_ENGINES = frozenset({"cfmesh", "gmsh", "snappy", "snappy_multiregion", "vmtk"})
+_LAYERED_ENGINES = frozenset({"bodyfit", "cfmesh", "gmsh", "snappy", "snappy_multiregion", "vmtk"})
 def select_profile(workload: MeshWorkload) -> ProfileDecision:
     evidence_names = (*_STANDARD_CEILINGS, "boundary_layers")
     known = [getattr(workload, name) for name in evidence_names]

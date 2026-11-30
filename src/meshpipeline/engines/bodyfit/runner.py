@@ -1,0 +1,345 @@
+# Responsibility: Run a body-fitted plan where the mesh is built (the mesh image): the closed-solid test and wall surface, route A, route B when A misses a check, the pick, and an OpenFOAM case measured the way every polyMesh engine is measured; and give the pipeline the engine's runtime names.
+# Owns: the native run (bodyfit_mesh.py stages, gmshToFoam, the wall retype, snappyHexMesh layers-only for route B, checkMesh, the layer census, the volume export), its time and its record.
+# Boundaries: no plan is chosen here (engines/bodyfit/plan.py); the OpenFOAM-family finalize, quality reading and solvability are this bundle's engine-local copies of cfMesh's.
+# Collaborates with: engines/dispatch.py (_run_bodyfit_local), engines/bodyfit/adapter.py (forwards here), engines/bodyfit/finalize.py (calls back by name: check_mesh, write_manifest, read_stl_solids, inspect_stl, export_volume_vtk, build_review_msh, review_geometry_stls).
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from meshpipeline.cad.cad_tessellate import tessellate_to_stl as _cad_tessellate_to_stl
+
+# THE ENGINE'S DECLARED NAMESPACE (as in engines/cfmesh/cfmesh_runner.py): the finalize resolves these by name
+# off the engine it is handed, so each import below is used at run time.
+from meshpipeline.cad.stl_io import inspect_stl, read_stl_solids  # noqa: F401
+from meshpipeline.engines.bodyfit import plan as P
+from meshpipeline.engines.bodyfit.finalize import finalize  # noqa: F401  (engine-adapter seam)
+from meshpipeline.engines.bodyfit.foam_exec import (  # noqa: F401
+    _DEFAULT_BASHRC,
+    _foam_env,
+    check_mesh,
+    export_volume_vtk,
+)
+from meshpipeline.engines.bodyfit.solvability import check_solvability  # noqa: F401  (engine-adapter seam)
+from meshpipeline.engines.bodyfit.staging import stage_cad
+from meshpipeline.engines.domain_extent_gate import (  # noqa: F401  (engine-adapter seam)
+    extent_gate_for_request as check_domain_extents,
+)
+from meshpipeline.engines.manifest import write_manifest  # noqa: F401
+from meshpipeline.render.review_artifacts import build_review_msh  # noqa: F401
+from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
+
+logger = logging.getLogger(__name__)
+
+name = "bodyfit"
+
+REVIEW_STL = "bodyfit_review.stl"
+REPORT_FILE = "bodyfit_report.json"
+QUALITY_FILE = "mesh_quality.json"
+TIMING_FILE = "mesh_timing.json"
+LOG_FILE = "log.bodyfit"
+MODULE = "meshpipeline.engines.bodyfit.bodyfit_mesh"
+NOT_CLOSED_RC = 3
+#: what route B needs left of the run's time to be worth starting
+B_MIN_SECONDS = 120
+_POLYMESH = ("points", "faces", "owner", "neighbour", "boundary")
+_HDR = "FoamFile\n{{\n    version 2.0; format ascii; class dictionary; object {obj};\n}}\n"
+
+
+def tessellate_to_stl(geom_path, out_stl, *, context=None, prepared=None,
+                      stage_timeout_s: float | None = None):
+    """The engine seam's tessellation: the CAD kept beside the case with its metre factor (the mesh script
+    meshes the B-rep itself), and the shared OCC tessellation in metres for the plan, the review and the
+    CAD-fidelity gate."""
+    out_stl = Path(out_stl)
+    stage_cad(geom_path, out_stl.parent, prepared)
+    return _cad_tessellate_to_stl(Path(geom_path), out_stl, prepared=prepared)
+
+
+def review_geometry_stls(workspace, internal_flow: bool = False) -> list:
+    """The surface the reviewer navigates by: the body under its wall name and the far-field box (written with
+    the plan), else the staged surface."""
+    ws = Path(workspace)
+    return [ws / REVIEW_STL] if (ws / REVIEW_STL).exists() else [ws / "input.stl"]
+
+
+def run_cartesian_mesh(workspace, *, timeout: int, context=None) -> dict:
+    """The uniform run seam: to the mesh executor (the mesh image runs _run_bodyfit_local)."""
+    from meshpipeline.contracts.mesh_execution import run_mesh
+    return run_mesh(workspace, engine="bodyfit", timeout=timeout)
+
+
+def retype_walls(polymesh: Path, walls: list[str]) -> list[str]:
+    """gmshToFoam writes every patch as `type patch`; the wall becomes `type wall`."""
+    b = polymesh / "boundary"
+    text = b.read_text()
+    changed: list[str] = []
+    for w in walls:
+        pat = re.compile(r"(^\s*" + re.escape(w) + r"\s*\n\s*\{[^}]*?)\btype\s+\w+\s*;", re.M)
+        new, n = pat.subn(r"\1type            wall;", text)
+        if n:
+            text, changed = new, [*changed, w]
+    text = re.sub(r"^\s*physicalType\s+\w+\s*;\s*\n", "", text, flags=re.M)
+    b.write_text(text)
+    return changed
+
+
+def _drop_empty_default(polymesh: Path) -> None:
+    b = polymesh / "boundary"
+    text = b.read_text()
+    m = re.search(r"^\s*defaultFaces\s*\n\s*\{([^}]*)\}\s*\n", text, re.M)
+    if not m or not re.search(r"nFaces\s+0\s*;", m.group(1)):
+        return
+    text = text[:m.start()] + text[m.end():]
+    count = re.search(r"^(\d+)\s*\n\(", text, re.M)
+    if count:
+        text = text[:count.start(1)] + str(int(count.group(1)) - 1) + text[count.end(1):]
+    b.write_text(text)
+
+
+def _foam(ws: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
+    with (ws / log).open("w") as fh:
+        proc = run_guarded(["bash", "-lc", f"source {bashrc} >/dev/null 2>&1 && {cmd}"], cwd=str(ws),
+                           env=_foam_env(), stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)))
+    return int(proc.returncode)
+
+
+def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
+    from meshpipeline.contracts.native_time import STALL_WINDOW_S
+    with (ws / LOG_FILE).open("a") as fh:
+        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage], cwd=str(ws),
+                           env=scrubbed_subprocess_env({"BODYFIT_THREADS": str(threads), "OMP_NUM_THREADS": str(threads)}),
+                           stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)), stall_s=STALL_WINDOW_S)
+    try:
+        rec = json.loads((ws / f"bodyfit_{stage}.json").read_text())
+    except (OSError, ValueError):
+        rec = {"ok": False, "why": f"the {stage} step stopped (exit {proc.returncode})"}
+    return int(proc.returncode), rec
+
+
+def _write_system(ws: Path) -> None:
+    (ws / "system").mkdir(exist_ok=True)
+    if not (ws / "system" / "controlDict").exists():
+        from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
+        write_case_skeleton(ws)
+
+
+def snappy_layers_dict(spec: dict) -> str:
+    """Route B: snappyHexMesh in layers-only mode on the tetrahedra (no castellation, no snap) - the lab's
+    settings, the plan's stack in metres."""
+    lo, hi = spec["domain_min"], spec["domain_max"]
+    inside = [lo[d] + 0.02 * (hi[d] - lo[d]) for d in range(3)]
+    n, g, h1 = int(spec["layers"]), float(spec["layer_growth"]), float(spec["first_m"])
+    return _HDR.format(obj="snappyHexMeshDict") + f"""castellatedMesh false; snap false; addLayers true;
+geometry {{}}
+castellatedMeshControls {{ maxLocalCells 10000000; maxGlobalCells 50000000; minRefinementCells 0; nCellsBetweenLevels 2;
+ features (); refinementSurfaces {{}} resolveFeatureAngle 30; refinementRegions {{}}
+ locationInMesh ({inside[0]:.9g} {inside[1]:.9g} {inside[2]:.9g}); allowFreeStandingZoneFaces true; }}
+snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }}
+addLayersControls {{ relativeSizes false; layers {{ {spec['wall_name']} {{ nSurfaceLayers {n}; }} }}
+ expansionRatio {g:.6g}; firstLayerThickness {h1:.6g}; minThickness {0.1 * h1:.6g}; nGrow 0; featureAngle 130;
+ slipFeatureAngle 30; nRelaxIter 5; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
+ maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3; minMedialAxisAngle 90; nBufferCellsNoExtrude 0;
+ nLayerIter 20; nRelaxedIter 10; }}
+meshQualityControls {{ maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-30;
+ minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.05; minVolRatio 0.01;
+ minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; relaxed {{ maxNonOrtho 75; }} }}
+mergeTolerance 1e-6;
+"""
+
+
+def _check(ws: Path, *, bashrc: str) -> dict:
+    (ws / QUALITY_FILE).unlink(missing_ok=True)
+    return check_mesh(ws, bashrc=bashrc)
+
+
+def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> dict:
+    from meshpipeline.engines.layer_census import census
+    if layers <= 0:
+        return {}
+    per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m)
+    if not per:
+        return {"layers_requested": layers, "layer_coverage_source": "unmeasured", "layer_census_note": why}
+    faces = sum(v["faces"] for v in per.values()) or 1
+    area = sum(v["area_m2"] for v in per.values()) or 1.0
+    return {"layers_requested": layers, "layer_coverage_source": "census",
+            "layer_coverage_pct": round(sum(v["coverage_pct"] * v["faces"] for v in per.values()) / faces, 2),
+            "layers_mean": round(sum(v["mean_layers"] * v["area_m2"] for v in per.values()) / area, 3),
+            "layer_area_full_pct": round(100.0 * sum(v["area_with_full_layers"] * v["area_m2"]
+                                                     for v in per.values()) / area, 2),
+            "layer_area_any_pct": round(100.0 * sum(v["area_with_any_layer"] * v["area_m2"]
+                                                    for v in per.values()) / area, 2)}
+
+
+def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+    """One route, from the wall surface to a checked polyMesh in constant/polyMesh (kept or not by the caller)."""
+    t0 = time.monotonic()
+    entry: dict = {"route": route}
+    rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads)
+    entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "layer_total_mm",
+                                          "bl_scale_share_reduced", "bl_scale_min", "bl_untangle_bad_left")
+                  if rec.get(k) is not None})
+    msh = ws / f"bodyfit_{route}.msh"
+    if rc != 0 or not msh.exists():
+        entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
+        entry["seconds"] = round(time.monotonic() - t0, 1)
+        return entry
+    pm = ws / "constant" / "polyMesh"
+    shutil.rmtree(pm, ignore_errors=True)
+    (ws / "constant").mkdir(exist_ok=True)
+    crc = _foam(ws, f"gmshToFoam {msh.name}", f"log.gmshToFoam.{route}", bashrc=bashrc,
+                timeout=deadline - time.monotonic())
+    msh.unlink(missing_ok=True)
+    missing = [f for f in _POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+    if crc != 0 or missing:
+        entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
+        return entry
+    retype_walls(pm, [spec["wall_name"]])
+    _drop_empty_default(pm)
+    if route == "B" and int(spec.get("layers") or 0) > 0:
+        left = deadline - time.monotonic()
+        (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
+        t = time.monotonic()
+        try:
+            src = _foam(ws, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc, timeout=left)
+        except subprocess.TimeoutExpired:
+            src = -1
+            entry["snappy_timed_out"] = True
+        entry["snappy_s"] = round(time.monotonic() - t, 1)
+        entry["snappy_rc"] = src
+        if src != 0:
+            entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
+            return entry
+    q = _check(ws, bashrc=bashrc)
+    entry["mesh_ok"] = bool(q.get("mesh_ok"))
+    entry["fatal"] = list(q.get("fatal") or [])
+    entry["failed_checks"] = int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1))
+    entry["cells"] = q.get("cells") or entry.get("cells")
+    entry["max_non_ortho"] = q.get("max_non_ortho")
+    entry["max_skewness"] = q.get("max_skewness")
+    entry["quality"] = q
+    if not entry["fatal"] and not entry["mesh_ok"]:
+        # a route that missed a check is weighed against the other one by its layer cover too
+        entry.update({k: v for k, v in _census(ws, [spec["wall_name"]], int(spec.get("layers") or 0),
+                                               spec.get("first_m")).items()
+                      if k in ("layer_area_any_pct", "layer_area_full_pct")})
+    entry["seconds"] = round(time.monotonic() - t0, 1)
+    return entry
+
+
+def _keep(ws: Path, route: str) -> None:
+    dst = ws / "constant" / f"polyMesh.{route}"
+    shutil.rmtree(dst, ignore_errors=True)
+    if (ws / "constant" / "polyMesh").is_dir():
+        shutil.move(str(ws / "constant" / "polyMesh"), str(dst))
+
+
+def _restore(ws: Path, route: str) -> None:
+    src = ws / "constant" / f"polyMesh.{route}"
+    if src.is_dir():
+        shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+        shutil.move(str(src), str(ws / "constant" / "polyMesh"))
+
+
+def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_BASHRC, **_ignored) -> dict:
+    import os
+
+    from meshpipeline.sandbox.safe_exec import NativeOutcome, describe_native_result
+    ws = Path(workspace)
+    t0 = time.monotonic()
+    deadline = t0 + float(timeout)
+    spec = P.read_spec(ws)
+    if not spec or not (ws / "bodyfit_cad.json").exists():
+        return {"rc": 1, "timed_out": False,
+                "log_tail": "bodyfit: no plan (bodyfit_spec.json) or no staged CAD - the mesher was not started"}
+    # the cores this process may use (a container's cpuset), not the machine's
+    threads = max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else int(os.cpu_count() or 4))
+    _write_system(ws)
+    record: dict = {"plan": {k: spec.get(k) for k in ("wall_m", "far_m", "layers", "first_m", "layer_growth",
+                                                      "estimated_cells")}, "routes": []}
+    timing: dict = {}
+    log_lines: list[str] = []
+    rc_s, surf = _stage(ws, "surface", timeout=deadline - time.monotonic(), threads=threads)
+    record["surface"] = surf
+    timing["surface_s"] = surf.get("seconds")
+    if rc_s == NOT_CLOSED_RC:
+        record["not_closed"] = {"loose_faces": int(surf.get("loose_faces") or 0),
+                                "open_edges": int(surf.get("open_edges") or 0), "why": surf.get("why")}
+        (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+        words = P.not_closed_words(record["not_closed"]["loose_faces"], record["not_closed"]["open_edges"],
+                                   user_named=False)
+        out = describe_native_result(returncode=NOT_CLOSED_RC, args=[MODULE], stage="bodyfit",
+                                     output=f"[BODYFIT_NOT_CLOSED] {words}")
+        out["bodyfit"] = record
+        return out
+    built: dict | None = None
+    a = b = None
+    timed_out = False
+    if rc_s == 0:
+        a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        record["routes"].append({k: v for k, v in a.items() if k != "quality"})
+        log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
+        choice, why = P.pick(a if "mesh_ok" in a else None, None)
+        if choice != "A":
+            _keep(ws, "A")
+            if deadline - time.monotonic() >= B_MIN_SECONDS:
+                b = _route(ws, "B", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+                record["routes"].append({k: v for k, v in b.items() if k != "quality"})
+                log_lines.append(f"[bodyfit] route B: {'mesh OK' if b.get('mesh_ok') else b.get('why') or b.get('fatal') or 'checks missed'}")
+                timed_out = bool(b.get("snappy_timed_out"))
+                if "mesh_ok" in b:
+                    _keep(ws, "B")
+            else:
+                log_lines.append(f"[bodyfit] route B not started: {int(deadline - time.monotonic())} s left")
+            choice, why = P.pick(a if "mesh_ok" in a else None, b if b and "mesh_ok" in b else None)
+            if choice:
+                _restore(ws, choice)
+        built = {"route": choice, "why": why} if choice else None
+        record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
+    else:
+        log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
+    for r in ("A", "B"):
+        shutil.rmtree(ws / "constant" / f"polyMesh.{r}", ignore_errors=True)
+    q: dict = {}
+    rc = 1
+    if built is not None:
+        rc = 0
+        chosen = a if built["route"] == "A" else b
+        q = dict((chosen or {}).get("quality") or {})
+        t = time.monotonic()
+        q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
+        timing["layer_census_s"] = round(time.monotonic() - t, 1)
+        q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"]}
+        try:
+            t = time.monotonic()
+            export_volume_vtk(ws, bashrc=bashrc)
+            timing["foamToVTK_s"] = round(time.monotonic() - t, 1)
+        except Exception:  # noqa: BLE001 - an export never loses a mesh
+            logger.warning("bodyfit: foamToVTK failed", exc_info=True)
+        (ws / QUALITY_FILE).write_text(json.dumps(q, default=str))
+        record["built"] = {"route": built["route"], "cells": q.get("cells")}
+    timing["total_s"] = round(time.monotonic() - t0, 1)
+    record["timing"] = timing
+    (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    (ws / TIMING_FILE).write_text(json.dumps(timing))
+    tail = ""
+    if (ws / LOG_FILE).exists():
+        tail = "\n".join((ws / LOG_FILE).read_text(errors="replace").splitlines()[-40:])
+    out = describe_native_result(returncode=rc, args=[MODULE], stage="bodyfit",
+                                 output="\n".join([*log_lines, tail]).strip(),
+                                 outcome=NativeOutcome.timed_out if timed_out and rc else None)
+    if q:
+        out["quality"] = q
+    out["timing"] = timing
+    out["bodyfit"] = record
+    return out
+
+
+__all__ = ["REVIEW_STL", "REPORT_FILE", "retype_walls", "review_geometry_stls", "run_cartesian_mesh",
+           "snappy_layers_dict", "tessellate_to_stl"]

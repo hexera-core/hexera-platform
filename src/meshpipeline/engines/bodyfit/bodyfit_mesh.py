@@ -1,0 +1,330 @@
+# Responsibility: Mesh a closed CAD body in external flow with gmsh where the mesh is built (the mesh image): the closed-solid test and the wall surface on the CAD's own faces, then route A (gmsh prism layers + tetrahedra) or route B (plain tetrahedra, for snappyHexMesh to add the layers).
+# Owns: the gmsh steps of the body-fitted route and their record (bodyfit_<stage>.json).
+# Boundaries: one stage per process, so a gmsh crash costs only its stage; it reads the plan (bodyfit_spec.json) and decides nothing the plan did not. Numbers are millimetres inside gmsh (the lab's proven scale) and metres in every file it writes.
+# Collaborates with: engines/bodyfit/runner.py (runs it, converts and checks the result), engines/bodyfit/plan.py (the plan it reads).
+"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|B>
+
+surface  import the CAD, test that it is closed solids, mesh the wall on its faces (sizes from the plan),
+         every face's triangles turned outward -> bodyfit_surface.stl (mm); exit 3 when it is not closed
+A        the wall surface + prism layers (gmsh boundary-layer extrusion, its height cut where the layer
+         tops would meet) + tetrahedra to the far-field box -> bodyfit_A.msh (metres)
+B        the wall surface + tetrahedra, no layers -> bodyfit_B.msh (metres)
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+SURFACE_STL = "bodyfit_surface.stl"
+NOT_CLOSED = 3
+FAILED = 4
+MM = 1000.0
+
+
+def _record(ws: Path, stage: str, rec: dict) -> None:
+    (ws / f"bodyfit_{stage}.json").write_text(json.dumps(rec, indent=1, default=float))
+
+
+def _threads() -> int:
+    try:
+        return max(1, int(os.environ.get("BODYFIT_THREADS") or (os.cpu_count() or 4)))
+    except ValueError:
+        return 4
+
+
+def _start(gmsh) -> None:
+    gmsh.initialize(interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 1)
+    gmsh.option.setNumber("General.Verbosity", 3)
+    gmsh.option.setNumber("General.NumThreads", _threads())
+
+
+def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
+    import gmsh
+
+    from meshpipeline.cad.iges_read import gmsh_import_path
+    _start(gmsh)
+    try:
+        gmsh.model.add("surf")
+        gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
+        with gmsh_import_path(ws / cad["file"]) as imported:
+            gmsh.model.occ.importShapes(str(imported))
+        gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
+        gmsh.model.occ.synchronize()
+        vols = gmsh.model.getEntities(3)
+        loose = [s for _, s in gmsh.model.getEntities(2) if not len(gmsh.model.getAdjacencies(2, s)[0])]
+        rec.update(volumes=len(vols), loose_faces=len(loose))
+        if not vols or loose:
+            rec.update(closed=False, open_edges=0, why="no closed solid" if not vols else "loose faces")
+            return NOT_CLOSED
+        if len(vols) > 1:
+            gmsh.model.occ.fuse([vols[0]], vols[1:])
+            gmsh.model.occ.removeAllDuplicates()
+            gmsh.model.occ.synchronize()
+        h, hmin = spec["wall_m"] * MM, spec["min_m"] * MM
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
+        gmsh.option.setNumber("Mesh.MeshSizeMax", h)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
+        gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
+        gmsh.model.mesh.generate(2)
+        ntag, ncoord, _ = gmsh.model.mesh.getNodes()
+        X = np.zeros((int(ntag.max()) + 1, 3))
+        X[ntag] = ncoord.reshape(-1, 3)
+        per = {}
+        for _, s in gmsh.model.getEntities(2):
+            et, _t, en = gmsh.model.mesh.getElements(2, s)
+            tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
+            per[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
+        T = np.vstack(list(per.values()))
+        e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+        _u, counts = np.unique(e, axis=0, return_counts=True)
+        rec.update(triangles=int(len(T)), open_edges=int((counts == 1).sum()),
+                   non_manifold_edges=int((counts > 2).sum()))
+        if rec["open_edges"]:
+            rec.update(closed=False, why="open edges")
+            return NOT_CLOSED
+        rec["closed"] = True
+        rec["faces_flipped"] = _orient(gmsh, X, T, per)
+        gmsh.option.setNumber("Mesh.StlOneSolidPerSurface", 0)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        for v in gmsh.model.getEntities(3):
+            gmsh.model.removeEntities([v])
+        gmsh.write(str(ws / SURFACE_STL))
+        return 0
+    finally:
+        gmsh.finalize()
+
+
+def _orient(gmsh, X, T, per) -> int:
+    """Every CAD face's triangles out of the body: a few points just off each face's largest triangles, tested
+    inside or outside the closed shell (the lab's test); a face whose points fall inside is turned."""
+    import pyvista as pv
+    shell = pv.PolyData(X, np.hstack([np.full((len(T), 1), 3), T]).ravel())
+    diag = float(np.linalg.norm(X[T.ravel()].max(axis=0) - X[T.ravel()].min(axis=0)))
+    tests, owners = [], []
+    for s, t in per.items():
+        if not len(t):
+            continue
+        a, b, c = X[t[:, 0]], X[t[:, 1]], X[t[:, 2]]
+        n = np.cross(b - a, c - a)
+        area = 0.5 * np.linalg.norm(n, axis=1)
+        k = np.argsort(-area)[:5]
+        nn = n[k] / np.maximum(np.linalg.norm(n[k], axis=1)[:, None], 1e-30)
+        eps = np.minimum(1e-3 * diag, 0.05 * np.sqrt(area[k]))[:, None]
+        tests.append((a[k] + b[k] + c[k]) / 3 + eps * nn)
+        owners += [s] * len(k)
+    sel = pv.PolyData(np.vstack(tests)).select_enclosed_points(shell, tolerance=1e-9, check_surface=False)
+    inside = np.asarray(sel["SelectedPoints"]).astype(bool)
+    owners_a = np.asarray(owners)
+    flip = [s for s in per if (owners_a == s).any() and inside[owners_a == s].mean() > 0.5]
+    if flip:
+        gmsh.model.mesh.reverse([(2, s) for s in flip])
+    return len(flip)
+
+
+def _layer_scale(gmsh, surf_tag: int, total: float, rec: dict) -> int:
+    """The layer height scale per wall node (0-1): cut where neighbouring normals converge (two layer tops would
+    meet in a concave corner), where a ray along the normal meets the body again within reach (a gap), and where
+    a layer-top triangle would fold - smoothed to its neighbours and handed to gmsh as a view. Returns the view
+    index."""
+    import vtk
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    tags, xyz, _ = gmsh.model.mesh.getNodes(2, surf_tag, includeBoundary=True)
+    idx = {int(t): i for i, t in enumerate(tags)}
+    Xn = xyz.reshape(-1, 3)
+    _et, _t, en = gmsh.model.mesh.getElements(2, surf_tag)
+    Tt = np.vectorize(idx.get)(en[0].reshape(-1, 3))
+    a_, b_, c_ = Xn[Tt[:, 0]], Xn[Tt[:, 1]], Xn[Tt[:, 2]]
+    fn = np.cross(b_ - a_, c_ - a_)
+    Nn = np.zeros_like(Xn)
+    for k in range(3):
+        np.add.at(Nn, Tt[:, k], fn)
+    Nn /= np.maximum(np.linalg.norm(Nn, axis=1)[:, None], 1e-300)
+    E_ = np.unique(np.sort(np.vstack([Tt[:, [0, 1]], Tt[:, [1, 2]], Tt[:, [2, 0]]]), axis=1), axis=0)
+    d = Xn[E_[:, 1]] - Xn[E_[:, 0]]
+    dn = Nn[E_[:, 1]] - Nn[E_[:, 0]]
+    dd = np.einsum("ij,ij->i", d, dn)
+    l2 = np.einsum("ij,ij->i", d, d)
+    tstar = np.where(dd < 0, -l2 / np.where(dd < 0, dd, -1), np.inf)
+    sc = np.ones(len(Xn))
+    lim = np.minimum(1.0, 0.4 * tstar / total)
+    np.minimum.at(sc, E_[:, 0], lim)
+    np.minimum.at(sc, E_[:, 1], lim)
+    rec["bl_share_corner_limited"] = float(np.mean(sc < 0.999))
+    vp = vtk.vtkPoints()
+    vp.SetData(numpy_to_vtk(Xn.copy(), deep=True))
+    ca = vtk.vtkCellArray()
+    ca.SetCells(len(Tt), numpy_to_vtkIdTypeArray(
+        np.hstack([np.full((len(Tt), 1), 3), Tt]).ravel().astype(np.int64), deep=True))
+    pd_ = vtk.vtkPolyData()
+    pd_.SetPoints(vp)
+    pd_.SetPolys(ca)
+    loc = vtk.vtkStaticCellLocator()
+    loc.SetDataSet(pd_)
+    loc.BuildLocator()
+    tt = vtk.reference(0.0)
+    xx = [0.0] * 3
+    pc = [0.0] * 3
+    sid = vtk.reference(0)
+    cid = vtk.reference(0)
+    reach, eps = 3.0 * total, 1e-4 * total
+    ng = 0
+    for i in range(len(Xn)):
+        if loc.IntersectWithLine(Xn[i] + eps * Nn[i], Xn[i] + reach * Nn[i], 1e-12, tt, xx, pc, sid, cid):
+            sc[i] = min(sc[i], 0.45 * float(np.linalg.norm(np.array(xx) - Xn[i])) / total)
+            ng += 1
+    rec["bl_gap_limited_nodes"] = ng
+    for _ in range(5):
+        nb = np.ones(len(Xn)) * 2
+        np.minimum.at(nb, E_[:, 0], sc[E_[:, 1]])
+        np.minimum.at(nb, E_[:, 1], sc[E_[:, 0]])
+        sc = np.minimum(sc, 0.5 * (sc + nb))
+    sc = np.maximum(sc, 0.02)
+    fnu = fn / np.maximum(np.linalg.norm(fn, axis=1)[:, None], 1e-300)
+    A0 = 0.5 * np.linalg.norm(fn, axis=1)
+    bad = np.zeros(len(Tt), bool)
+    for _ in range(40):
+        Y = Xn + (total * sc)[:, None] * Nn
+        ft = np.cross(Y[Tt[:, 1]] - Y[Tt[:, 0]], Y[Tt[:, 2]] - Y[Tt[:, 0]])
+        At = 0.5 * np.linalg.norm(ft, axis=1)
+        cosang = np.einsum("ij,ij->i", ft, fnu) / np.maximum(2 * At, 1e-300)
+        bad = (cosang < 0.5) | (At < 0.2 * A0)
+        if not bad.any():
+            break
+        sc[np.unique(Tt[bad].ravel())] *= 0.7
+    rec["bl_untangle_bad_left"] = int(bad.sum())
+    rec["bl_scale_share_reduced"] = float(np.mean(sc < 0.999))
+    rec["bl_scale_min"] = float(sc.min())
+    vt = gmsh.view.add("blscale")
+    gmsh.view.addModelData(vt, 0, "vol", "NodeData", tags.tolist(), [[float(s)] for s in sc])
+    return gmsh.view.getIndex(vt)
+
+
+def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
+    import gmsh
+    _start(gmsh)
+    try:
+        gmsh.model.add("vol")
+        gmsh.merge(str(ws / SURFACE_STL))
+        base = list(gmsh.model.getEntities(2))
+        geo = gmsh.model.geo
+        h0 = spec["wall_m"] * MM
+        hmin = spec["min_m"] * MM
+        hfar = spec["far_m"] * MM
+        lo = [v * MM for v in spec["domain_min"]]
+        hi = [v * MM for v in spec["domain_max"]]
+        layer_vols: list[int] = []
+        inner = [s[1] for s in base]
+        if route == "A" and int(spec.get("layers") or 0) > 0:
+            n, g, h1 = int(spec["layers"]), float(spec["layer_growth"]), float(spec["first_m"]) * MM
+            hs = np.cumsum(h1 * g ** np.arange(n))
+            rec["layer_total_mm"] = float(hs[-1])
+            gmsh.option.setNumber("Geometry.ExtrudeReturnLateralEntities", 0)
+            vidx = _layer_scale(gmsh, base[0][1], float(hs[-1]), rec)
+            e = geo.extrudeBoundaryLayer(base, [1] * n, hs.tolist(), True, False, vidx)
+            inner = [x[1] for x in e if x[0] == 2]
+            layer_vols = [x[1] for x in e if x[0] == 3]
+        p = {}
+        for i in range(2):
+            for j in range(2):
+                for k in range(2):
+                    p[i, j, k] = geo.addPoint([lo, hi][i][0], [lo, hi][j][1], [lo, hi][k][2], hfar)
+
+        def face(corners):
+            ls = [geo.addLine(p[a], p[b]) for a, b in zip(corners, corners[1:] + corners[:1], strict=True)]
+            return geo.addPlaneSurface([geo.addCurveLoop(ls)])
+        fc = {(0, 0): face([(0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)]),
+              (0, 1): face([(1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0)]),
+              (1, 0): face([(0, 0, 0), (0, 0, 1), (1, 0, 1), (1, 0, 0)]),
+              (1, 1): face([(0, 1, 0), (1, 1, 0), (1, 1, 1), (0, 1, 1)]),
+              (2, 0): face([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]),
+              (2, 1): face([(0, 0, 1), (0, 1, 1), (1, 1, 1), (1, 0, 1)])}
+        geo.removeAllDuplicates()
+        geo.synchronize()
+        vfl = geo.addVolume([geo.addSurfaceLoop(list(fc.values())), geo.addSurfaceLoop(inner)])
+        geo.synchronize()
+        f1 = gmsh.model.mesh.field.add("Distance")
+        gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
+        f2 = gmsh.model.mesh.field.add("MathEval")
+        gmsh.model.mesh.field.setString(f2, "F", f"min({hfar:.9g}, {h0:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
+        fields = [f2]
+        if spec.get("wake_min") and spec.get("wake_max"):
+            wl = [v * MM for v in spec["wake_min"]]
+            wh = [v * MM for v in spec["wake_max"]]
+            fb = gmsh.model.mesh.field.add("Box")
+            gmsh.model.mesh.field.setNumber(fb, "VIn", float(spec["wake_m"]) * MM)
+            gmsh.model.mesh.field.setNumber(fb, "VOut", hfar)
+            for key, v in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"), [*wl, *wh], strict=True):
+                gmsh.model.mesh.field.setNumber(fb, key, v)
+            gmsh.model.mesh.field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
+            fields.append(fb)
+        fm = gmsh.model.mesh.field.add("Min")
+        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", fields)
+        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 10)
+        gmsh.option.setNumber("Mesh.Optimize", 1)
+        ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
+        up, down = (ax, 0) if sign > 0 else (ax, 1), (ax, 1) if sign > 0 else (ax, 0)
+        sides = [fc[(d, s)] for d in range(3) for s in range(2) if d != ax]
+        gmsh.model.addPhysicalGroup(2, [s[1] for s in base], name=spec["wall_name"])
+        if spec.get("inlet_name") and spec.get("outlet_name"):
+            gmsh.model.addPhysicalGroup(2, [fc[up]], name=spec["inlet_name"])
+            gmsh.model.addPhysicalGroup(2, [fc[down]], name=spec["outlet_name"])
+            gmsh.model.addPhysicalGroup(2, sides, name=spec["far_name"])
+        else:
+            gmsh.model.addPhysicalGroup(2, [fc[up], fc[down], *sides], name=spec["far_name"])
+        gmsh.model.addPhysicalGroup(3, [vfl, *layer_vols], name="fluid")
+        t = time.monotonic()
+        gmsh.model.mesh.generate(3)
+        rec["volume_s"] = round(time.monotonic() - t, 1)
+        types = {}
+        for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
+            types[gmsh.model.mesh.getElementProperties(int(et))[0]] = int(len(etags))
+        rec["elements3d"] = types
+        rec["cells"] = int(sum(types.values()))
+        gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+        gmsh.option.setNumber("Mesh.Binary", 0)
+        gmsh.option.setNumber("Mesh.SaveAll", 0)
+        gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / MM)
+        gmsh.write(str(ws / f"bodyfit_{route}.msh"))
+        return 0
+    finally:
+        gmsh.finalize()
+
+
+def main(argv: list[str]) -> int:
+    ws, stage = Path(argv[0]), argv[1]
+    spec = json.loads((ws / "bodyfit_spec.json").read_text())
+    rec: dict = {"stage": stage}
+    t0 = time.monotonic()
+    rc = FAILED
+    try:
+        if stage == "surface":
+            cad = json.loads((ws / "bodyfit_cad.json").read_text())
+            rc = surface(ws, spec, cad, rec)
+        else:
+            rc = volume(ws, spec, stage, rec)
+    except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides
+        rec["why"] = f"gmsh stopped: {type(exc).__name__}: {str(exc)[:300]}"
+        rc = FAILED
+    rec["ok"] = rc == 0
+    rec["seconds"] = round(time.monotonic() - t0, 1)
+    _record(ws, stage, rec)
+    print("BODYFIT", json.dumps(rec, default=float), flush=True)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
