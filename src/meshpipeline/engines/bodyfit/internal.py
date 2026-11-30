@@ -317,7 +317,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
                            cap_rel=IP.TET_FIRST_CAP_REL)
     if ask is not None and ask.wall_level_note:
         s["notes"].append(str(ask.wall_level_note))
-    n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"])
+    n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
     plan = {"flow": "internal", "rule_size": IP.RULE_SIZE, "rule_layers": IP.RULE_LAYERS, "rule_routes": "LAD-cfd-25",
             "wall_name": rec.get("wall_name") or "wall", "ports": [{"name": n, "role": roles.get(n, "outlet")}

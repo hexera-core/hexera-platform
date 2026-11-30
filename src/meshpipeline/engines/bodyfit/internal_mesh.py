@@ -55,7 +55,8 @@ def size_law(ws: Path, spec: dict, lo: list[float] | None = None):
     the smaller of gmsh's own size (curvature) and the law, never under lo[0] (the wall refit's floor)."""
     from meshpipeline.engines.bodyfit import internal_plan as IP
     P, H = IP.read_sizes(ws / spec["size_file"])
-    law = IP.SizeLaw(P * MM, H * MM, float(spec["max_m"]) * MM, float(spec.get("size_growth") or IP.SIZE_GROWTH))
+    law = IP.SizeLaw(P * MM, H * MM, float(spec["max_m"]) * MM, float(spec.get("size_growth") or IP.SIZE_GROWTH),
+                     hold=IP.read_hold(ws / spec["size_file"]) * MM)
     floor = lo if lo is not None else [0.0]
 
     def cb(_dim, _tag, x, y, z, lc):
@@ -161,7 +162,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         _t, xyz, _p = gmsh.model.mesh.getNodes(2, -1, includeBoundary=True)
         if len(xyz):
             Ps, Hs = IP.read_sizes(ws / spec["size_file"])
-            law = IP.SizeLaw(Ps * MM, Hs * MM, hmax)
+            law = IP.SizeLaw(Ps * MM, Hs * MM, hmax, hold=IP.read_hold(ws / spec["size_file"]) * MM)
             hs = law.many(xyz.reshape(-1, 3))
             rec["face_size_mm"] = [float(hs.min()), float(np.median(hs)), float(hs.max())]
         for n in names:

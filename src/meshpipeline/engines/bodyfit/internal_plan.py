@@ -138,14 +138,17 @@ def estimate_sized(volume_m3: float, areas, sizes, layers: int, radius=None, h_m
 
 class SizeLaw:
     """CFDREQ-61 in the mesher: the cell size at any point is the smallest, over the wall points near it, of that
-    point's planned size grown at SIZE_GROWTH per cell over the distance to it (a size h grows by (growth - 1) x the
-    distance), never over h_max. On the wall it is the wall's own size; across a wide region it grows to the wide
-    region's size; a narrow passage's fine size reaches only as far as its growth carries it."""
+    point's planned size, HELD across its own passage (to the passage's half-width: the size spans the passage, 131564's
+    5 mm passages came out 0.37 mm at the wall and 0.9 mm at their middle, 6 across) and grown beyond it at
+    SIZE_GROWTH per cell (a size h grows by (growth - 1) x the distance past the hold), never over h_max. On the wall
+    it is the wall's own size; across a wide region it grows to the wide region's size; a narrow passage's fine size
+    reaches only as far as its growth carries it past the passage."""
 
-    def __init__(self, points, sizes, h_max: float, growth: float = SIZE_GROWTH, k: int = 8):
+    def __init__(self, points, sizes, h_max: float, growth: float = SIZE_GROWTH, k: int = 8, hold=None):
         from scipy.spatial import cKDTree
         self.P = np.asarray(points, float)
         self.h = np.asarray(sizes, float)
+        self.hold = np.zeros(len(self.P)) if hold is None else np.asarray(hold, float)
         self.h_max = float(h_max)
         self.s = max(float(growth) - 1.0, 0.0)
         self.k = int(min(k, len(self.P)))
@@ -155,11 +158,12 @@ class SizeLaw:
         X = np.asarray(X, float).reshape(-1, 3)
         d, i = self.tree.query(X, k=self.k)
         d, i = d.reshape(len(X), -1), i.reshape(len(X), -1)
-        return np.minimum((self.h[i] + self.s * d).min(axis=1), self.h_max)
+        return np.minimum((self.h[i] + self.s * np.maximum(d - self.hold[i], 0.0)).min(axis=1), self.h_max)
 
     def __call__(self, x: float, y: float, z: float) -> float:
         d, i = self.tree.query((x, y, z), k=self.k)
-        return float(min(float(np.min(self.h[np.atleast_1d(i)] + self.s * np.atleast_1d(d))), self.h_max))
+        i, d = np.atleast_1d(i), np.atleast_1d(d)
+        return float(min(float(np.min(self.h[i] + self.s * np.maximum(d - self.hold[i], 0.0))), self.h_max))
 
 
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
@@ -260,24 +264,33 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             "volume_cells": volume_cells(volume_m3, areas, h, r, ceiling * scale), "size_growth": SIZE_GROWTH}
 
 
-def write_sizes(path, points, sizes) -> int:
-    """The size file: a bounded, evenly thinned sample of the wall points and their sizes (metres)."""
+def write_sizes(path, points, sizes, radius=None) -> int:
+    """The size file: a bounded, evenly thinned sample of the wall points, their sizes and (when given) their local
+    passage radius - how far each size holds before it grows (metres)."""
     pts, h = np.asarray(points, float), np.asarray(sizes, float)
+    rr = np.zeros(len(pts)) if radius is None else np.asarray(radius, float)
     if len(pts) > SIZE_POINTS_MAX:
         keep = np.linspace(0, len(pts) - 1, SIZE_POINTS_MAX).astype(np.int64)
-        pts, h = pts[keep], h[keep]
+        pts, h, rr = pts[keep], h[keep], rr[keep]
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(f"{len(pts)}\n")
-        for p, s in zip(pts, h, strict=True):
-            fh.write(f"{p[0]:.10g} {p[1]:.10g} {p[2]:.10g} {s:.10g}\n")
+        for p, s, q in zip(pts, h, rr, strict=True):
+            fh.write(f"{p[0]:.10g} {p[1]:.10g} {p[2]:.10g} {s:.10g} {q:.10g}\n")
     return int(len(pts))
 
 
 def read_sizes(path) -> tuple[np.ndarray, np.ndarray]:
     rows = open(path, encoding="utf-8").read().split("\n")
     n = int(rows[0])
-    a = np.array([[float(v) for v in rows[1 + i].split()] for i in range(n)]) if n else np.zeros((0, 4))
+    a = np.array([[float(v) for v in rows[1 + i].split()[:4]] for i in range(n)]) if n else np.zeros((0, 4))
     return a[:, :3], a[:, 3]
+
+
+def read_hold(path) -> np.ndarray:
+    """The size file's passage radius per point - how far each size holds (zeros for a file without it)."""
+    rows = open(path, encoding="utf-8").read().split("\n")
+    n = int(rows[0])
+    return np.array([float(r.split()[4]) if len(r.split()) > 4 else 0.0 for r in rows[1:1 + n]])
 
 
 def hydraulic_diameter(area_m2: float) -> float:
@@ -295,4 +308,4 @@ def plan_words(plan: dict) -> str:
 
 __all__ = ["CELLS_ACROSS", "RULE_LAYERS", "RULE_SIZE", "SIZE_FILE", "SIZE_GROWTH", "SizeLaw", "area_percentile",
            "estimate_cells", "volume_cells",
-           "face_size", "hydraulic_diameter", "make_sizes", "plan_words", "read_sizes", "write_sizes"]
+           "face_size", "hydraulic_diameter", "make_sizes", "plan_words", "read_hold", "read_sizes", "write_sizes"]

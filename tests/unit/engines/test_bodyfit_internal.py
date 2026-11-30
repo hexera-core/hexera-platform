@@ -223,3 +223,11 @@ def test_past_the_cell_limit_the_narrowest_passages_give_first():
     assert held["floor_m"] > free["floor_m"]                       # the narrow passages coarser...
     # ...the wide ones only at the cells-across floor (12.5), never coarsened together
     assert held["h_max_m"] == pytest.approx(free["h_max_m"] * IP.CELLS_ACROSS / IP.CELLS_ACROSS_MIN)
+
+
+def test_a_size_holds_across_its_own_passage_before_it_grows(tmp_path):
+    law = IP.SizeLaw(np.array([[0.0, 0, 0]]), np.array([1.0]), h_max=50.0, growth=1.2, hold=np.array([5.0]))
+    assert law(4.0, 0.0, 0.0) == pytest.approx(1.0)              # inside the passage: its own size
+    assert law(15.0, 0.0, 0.0) == pytest.approx(3.0)             # 10 past it: 1 + 0.2 x 10
+    n = IP.write_sizes(tmp_path / "s.txt", np.zeros((2, 3)), np.ones(2), np.array([0.5, 0.7]))
+    assert n == 2 and np.allclose(IP.read_hold(tmp_path / "s.txt"), [0.5, 0.7])
