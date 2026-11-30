@@ -206,10 +206,16 @@ jobs:
   # construction, and tests/unit/hygiene/test_test_sharding_is_total.py asserts that against THIS
   # matrix's shard count - so raising the count below without the partition still being total is
   # itself a test failure.
+  #
+  # ON PULL REQUESTS TOO (owner decision, 2026-11-30). Reserving it for main (#348) meant a regression was
+  # first seen AFTER the merge: about 30 red runs on main between 27 Oct and 29 Nov were unit, integration or UI
+  # failures no pull request ever ran, each followed by a "Fix main after #NNN". The unit tier is the cheap one
+  # (about 100 runner-minutes, ~20-25 min wall, on 6 shards) and runs only when Python changed; integration, UI,
+  # images, FEA accuracy and CodeQL stay reserved for full CI.
   unit:
     name: Unit suite (${{ matrix.shard }}/6)
     needs: [preflight]
-    if: needs.preflight.outputs.run_python == 'true' && needs.preflight.outputs.full_ci == 'true'
+    if: needs.preflight.outputs.run_python == 'true'
     strategy:
       # A cancelled sibling is not an answer to "does this shard pass", and with the suite split
       # four ways the whole point is to see ALL of the failures in one run rather than the first.
