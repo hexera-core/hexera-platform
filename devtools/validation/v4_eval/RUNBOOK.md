@@ -515,3 +515,85 @@ gcloud logging read "$BASE"' AND jsonPayload.message:"\"file_sha256\":\"<sha>\""
 
 `jsonPayload.container.metadata.crs_vm` selects one VM. Non-JSON lines (the engine's own prints) arrive in the same
 log; adding `jsonPayload.message:"\"event\":"` keeps only events.
+
+## Fast loop (CRS v5): subset runs and the nightly wave
+
+A full paired wave takes 6 to 7 hours. A fix is measured first on **its bucket's files**, as a paired run of
+REF (your branch) against BASE (main before your change), both v5, on the same files at the same time. The subset
+runner does that in one command and prints the honest-metric table.
+
+```bash
+make crs-subset SUBSET=low_quality REF=HEAD BASE=origin/main
+python3 devtools/validation/v4_eval/crs_subset.py --list                           # the subsets and their sizes
+python3 devtools/validation/v4_eval/crs_subset.py --subset smoke --ref HEAD --base origin/main --dry-run
+python3 devtools/validation/v4_eval/crs_subset.py --compare ~/archductor/snap-runs/subset-<name>-<ts>-<tag>
+```
+
+REF and BASE must resolve in the checkout you run from (push or fetch the branch first). The runner needs `gcloud`
+logged in to `hexera-dev`; it runs no Docker on the Mac.
+
+**The subsets** (`subsets/`, built by `subsets/build_subsets.py` from the why-analysis of wave snap-nrm-202611290944,
+`docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md`). Each is a split file in the provisional v2 format, with
+entries copied verbatim; `notes` holds each file's bucket, the classes v5 left and the wall the wave measured.
+
+| subset | files | what |
+|---|---|---|
+| `crossing_sliver` | 11 | facet_crossing_local left, cause sliver (fix 1). 4 are the shaft-in-bore part |
+| `low_quality` | 32 | low_quality left (fix 2) |
+| `close_faces_thin_wall` | 9 | close_faces left, a thin wall inside one body (fix 3a) |
+| `close_faces_air_gap` | 13 | close_faces left, a gap between faces or bodies (fix 3b) |
+| `overlap_multibody` | 22 | overlap left on a part of 2+ solids (fix 4) |
+| `surface_crossing` | 8 | surface_crossing left (fix 5) |
+| `timed_out` | 14 | primary cause: the class loop ran out of time |
+| `clean_control_10` | 10 | a fixed seeded sample of the 40 clean files; the clean side of every bucket run |
+| `smoke` | 15 + 5 clean | two short files per bucket, one v5-repaired regression guard (2a387cc52f65), 5 controls |
+
+A file can sit in several buckets (the appendix lists every class left). A subset list is never edited in place:
+a changed list is a new name.
+
+**What a run does.** It launches two copies of the versioned snap launcher (`snap/launch.sh`, profile
+`snap/profiles/subset.env`) at once, one per commit, each with groups `dev_v5` and `clean_v5` of the
+`fast_v5_dev`/`fast_v5_clean` waves (v5 only: `ALLOW_ARM_SUBSET=1`, so any v5 commit can be BASE). Every dev file is
+its own shard (`TARGET_MIN=1`), so a run lasts about as long as its slowest file plus boot and collect. The
+shared verdict cache is on, the budgets are the commit's own (1800 s file wall x budget scale), VMs are c2d (4 vCPU
+per shard, panel threads 4, load at most 1.5 x vCPU), named `dev-crsv5-sub-*`, and deleted on the way out. The runner
+reads the live C2D quota of each region and gives REF and BASE disjoint slices of it, one region per side where one
+fits. A side refused for capacity (no zone had the machine, the quota moved) is relaunched in another region, up to
+4 tries; any other failure of one side stops the other. The honest table is written to `<run dir>/table.md` and
+`table.json`, and printed:
+
+- repaired X of N broken for REF and BASE (input broken, output valid + 4/4, not gaming-flagged; report.py's
+  `ArmRow.repaired`), with input-clean dev files left out;
+- per-file flips (repaired on one side, conclusive and not repaired on the other) and status changes;
+- clean-control regressions (must be 0), inconclusive / excluded / missing counts, and the deviation spread of the
+  repaired files (buckets, median, max, how many would wait for review above 0.1 mm).
+
+Exit 0 means both sides finished clean; exit 1 still prints the table from whatever rows came back, headed
+**NOT A MEASUREMENT**. The subset walls (the slowest file per subset, from the wave): smoke 28 min,
+crossing_sliver 26 min, low_quality 76 min, close_faces_thin_wall 76 min, close_faces_air_gap 49 min,
+overlap_multibody 67 min, surface_crossing 67 min, timed_out 76 min; add about 10 to 15 min for boot and collect.
+
+`subset_compare.py` builds the same table from any two sides, e.g. two arms of one wave:
+
+```bash
+python3 devtools/validation/v4_eval/subset_compare.py --a v5=<out>:v5 --b search_ai=<out>:search_ai \
+    --dev-split <dev.json> --clean-split <clean.json> --md table.md
+```
+
+### The nightly full wave
+
+`make crs-nightly-wave` (`nightly_wave.sh`) runs the full paired wave, v5 at `origin/main` against search_ai on all
+150 dev and 40 clean files (profile `snap/profiles/nightly.env`, the snap-nrm-202611290944 settings), sized on the
+walls that wave measured (`subsets/wave_walls.json`), on regions picked from the live quota. It is not scheduled; a
+human triggers it. It takes about 6 to 7 hours and writes the honest table and report.py's reports to
+`gs://dev-crsv3-transfer-224734058693/eval/nightly/<ts>/` (`honest.md`, `honest.json`, `reports/`), and the stamp
+to `gs://dev-crsv3-transfer-224734058693/eval/nightly/LATEST`. `NIGHTLY_REF=<ref>` runs another commit and `--dry-run`
+plans it without a VM.
+
+### The launcher, versioned
+
+`snap/` is a copy of the untracked `.superpowers/sdd/2026-11-22-crs-search-repair-plan/snap-v4/` launcher (and
+`snap-v1r/image_label.py`), which keeps working unchanged. It carries the 2026-11-29 fixes: the VMDONE poll follows
+the VM's own run time (`MAX_RUN` + 30 min, not a fixed 4 h), and per-shard model caps round DOWN to the cent. The
+copy adds only opt-in switches: `PROFILE` may be a path; `LABEL`, `RUN_DIR`, `VM_PREFIX`, `VM_OWNER` override the
+profile; `PRIOR_WALLS` stands in for `PRIOR_ROWS`; `ALLOW_ARM_SUBSET=1`; `POST=0` skips regroup and report.
