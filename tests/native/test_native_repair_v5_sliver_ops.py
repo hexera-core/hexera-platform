@@ -123,3 +123,27 @@ def test_collapse_edge_collapses_a_short_edge(tmp_path: Path, already_broken: bo
     assert sum(1 for e in _entities(out, "edge") if _length(e) < 0.01) < sum(
         1 for e in _entities(shape, "edge") if _length(e) < 0.01)
     assert len(Q._faults(out)) <= len(Q._faults(shape))     # read back from a file: no identity to match by
+
+
+def _with_vertex_tolerance(shape: Any, tol: float) -> Any:
+    """A copy of `shape` whose first vertex carries tolerance `tol` (what FixSmall leaves when it hides an edge)."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.TopAbs import TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    copy = BRepBuilderAPI_Copy(shape).Shape()
+    BRep_Builder().UpdateVertex(TopoDS.Vertex_s(TopExp_Explorer(copy, TopAbs_VERTEX).Current()), tol)
+    return copy
+
+
+def test_an_edge_hidden_in_a_grown_tolerance_is_refused_and_a_small_growth_passes() -> None:
+    # the low-quality agent's handover (84148b671b4f: a 0.45 mm vertex where a 0.9 mm edge was "collapsed")
+    part = _prism()
+    assert Q._hidden_in_tolerance(part, part, 120.0) is None
+    why = Q._hidden_in_tolerance(part, _with_vertex_tolerance(part, 0.45), 120.0)   # line 0.12 mm
+    assert why is not None and why.startswith("tolerance_grown")
+    assert Q._hidden_in_tolerance(part, _with_vertex_tolerance(part, 0.001), 120.0) is None
+    worn = _with_vertex_tolerance(part, 0.5)                                        # the input already had it
+    assert Q._hidden_in_tolerance(worn, worn, 120.0) is None

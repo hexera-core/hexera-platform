@@ -185,6 +185,34 @@ def _faults(shape: Any) -> list[Any]:
     return bad or [shape]
 
 
+#: layer 1's large-tolerance line as a share of the part's diagonal (`brep_faults.LARGE_TOLERANCE_FRACTION`)
+LARGE_TOLERANCE_FRACTION = 1e-3
+
+
+def _max_tolerance(shape: Any) -> float:
+    """The largest vertex or edge tolerance of `shape` (mm)."""
+    from OCP.ShapeAnalysis import ShapeAnalysis_ShapeTolerance
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
+
+    measure = ShapeAnalysis_ShapeTolerance()
+    return max(float(measure.Tolerance(shape, 1, TopAbs_VERTEX)), float(measure.Tolerance(shape, 1, TopAbs_EDGE)))
+
+
+def _hidden_in_tolerance(old: Any, new: Any, diag_mm: float) -> str | None:
+    """Why `new` only HID an entity inside a grown tolerance, or None. The low-quality agent's measurement (handed
+    over, snap-nrm wave 84148b671b4f: a 0.905 mm edge on a 99.5 mm part): ShapeFix_Wire::FixSmall "collapsed" it by
+    growing the merged vertex's tolerance to 0.45 mm (the input's largest 0.0005 mm); nothing moved, and the local
+    check read self_intersection where that sphere met the next face. Refused when a tolerance grows past layer 1's
+    large-tolerance line AND past the input's own largest; a growth under the line (a 0.002 mm edge on a large part)
+    passes."""
+    before, after = _max_tolerance(old), _max_tolerance(new)
+    line = LARGE_TOLERANCE_FRACTION * diag_mm if diag_mm and diag_mm > 0 else 0.0
+    if after > max(before, line):
+        return (f"tolerance_grown: a tolerance of {after:.4g} mm (the input's largest {before:.4g} mm, layer 1's line "
+                f"{line:.4g} mm): the edge was hidden inside a tolerance, not collapsed")
+    return None
+
+
 def _history_image(history: Any) -> Any:
     """old sub-shape -> what `history` made of it (a BRepTools_History)."""
     return lambda sub: list(history.Modified(sub))
@@ -454,6 +482,9 @@ def _collapse_edge(payload: dict) -> dict:
 
     if _worse(old, new, image):
         return _decline("invalid_result: the collapsed shape fails BRepCheck where the part did not")
+    hidden = _hidden_in_tolerance(old, new, ws_kernel.part_diagonal(payload, old))
+    if hidden is not None:
+        return _decline(hidden)
 
     history = _history_from_lookup(old, lookup)
     if not (history.HasRemoved() or history.HasModified()):
