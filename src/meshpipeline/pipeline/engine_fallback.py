@@ -969,6 +969,18 @@ class Failure:
         return d
 
 
+def near_miss_words(caveats) -> str:
+    """The half-sentence for a sound mesh sent on by a requirement near miss: the first caveat's own words."""
+    for c in caveats or ():
+        if isinstance(c, Mapping) and str(c.get("gate") or "") == "domain_extent":
+            return _REASON_BY_CAUSE[FailureCause.DOMAIN_EXTENT]
+        if isinstance(c, Mapping):
+            w = str(c.get("words") or c.get("message") or c.get("said") or "").strip()
+            if w:
+                return w
+    return "a requirement you set came out near but not at what you asked"
+
+
 def classify(state: Mapping) -> Failure | None:
     """What stopped the attempt whose result the state now holds, or None when it did not fail."""
     from meshpipeline.contracts.failure_cause import StopClass, stop_class_of
@@ -986,8 +998,9 @@ def classify(state: Mapping) -> Failure | None:
                            "the mesh is sound and bigger than one standard job is sized for",
                            StopClass.CHECK_FAILED.value)
         if state.get("requirement_caveats"):
-            return Failure(NEVER, "requirements_near_miss",
-                           "the far-field domain came out short of the size you asked for",
+            # said by the caveat itself: every near miss read "the far-field domain came out short of the size you
+            # asked for" - the aircraft of 30 Nov (run eight) ended attempt 1 on CFDREQ-46's thin-parts caveat so
+            return Failure(NEVER, "requirements_near_miss", near_miss_words(state.get("requirement_caveats")),
                            StopClass.CHECK_FAILED.value)
         if str(state.get("reviewer_verdict", "") or "").upper() == "FAIL":
             # a validated mesh the review did not pass: never the engine's own failing. With no

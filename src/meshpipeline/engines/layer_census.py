@@ -57,6 +57,9 @@ MAX_STACK = 30
 #: CFDREQ-14: a wall face has the layer asked when its first cell is at most this many times the first layer the
 #: mesher was given (the same 1.5 the resolved-wall target reads the first cell by)
 PLAN_FIRST_TOL = 1.5
+#: CFDREQ-48 amended: a first cell within this band of the height ASKED is at the ask (the wall share the
+#: first-layer and y+ rows judge a stack sized on each face by)
+ASK_BAND = (0.7, 1.3)
 
 _ASCII = re.compile(rb"format\s+ascii\s*;")
 _PARENS = bytes.maketrans(b"()", b"  ")
@@ -343,8 +346,19 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             # read the y+ met with 71% of its wall under a 3.3x jump); the jump is said, never counted as the layer
             y_share = (at_height | at_plan) & ~jump
             seen = np.isfinite(ratio) & (at_height | at_plan)
+            # CFDREQ-48 amended: THE SHARE OF THE WALL AT THE FIRST LAYER ASKED - each face's first cell against the height
+            # asked itself (ASK_BAND), never against a face's own thinner plan; and, on a stack sized on each face, the
+            # plain faces and the finer ones (curves, edges, thin parts) apart, with their first cell over the ask
+            ask = float(planned_first_m)
+            at_ask = (first_cell >= ASK_BAND[0] * ask) & (first_cell <= ASK_BAND[1] * ask)
+            res[name]["area_at_ask"] = round(float(A[at_ask].sum() / total), 4)
             if plain_cell_m:
                 res[name]["planned_plain_cell_m"] = float(plain_cell_m)
+                fin = finer >= 1
+                for tag, msk in (("plain", ~fin), ("finer", fin)):
+                    res[name][f"{tag}_area"] = round(float(A[msk].sum() / total), 4)
+                    res[name][f"{tag}_first_vs_ask"] = (round(float(_median(first_cell[msk], A[msk]) or 0.0) / ask, 3)
+                                                        if msk.any() else None)
             res[name].update({
                 "planned_first_m": float(planned_first_m),
                 "area_at_plan": round(float(A[at_plan].sum() / total), 4),
@@ -522,7 +536,8 @@ def height_quality(per: dict) -> dict:
     if s.get("first_cell_m") is not None:
         out["layer_first_cell_m"] = s["first_cell_m"]
         out["layer_first_vs_plan"] = s.get("first_vs_plan")
-    for k in ("area_first_at_plan_pct", "area_under_jump_pct", "next_over_first"):
+    for k in ("area_first_at_plan_pct", "area_under_jump_pct", "next_over_first", "area_at_ask_pct",
+              "plain_area_pct", "plain_first_vs_ask", "finer_area_pct", "finer_first_vs_ask"):
         if s.get(k) is not None:
             out[f"layer_{k}"] = s[k]
     return out
@@ -559,6 +574,16 @@ def wall_summary(per: dict) -> dict:
             out["first_vs_plan"] = round(out["first_cell_m"] / p, 2)
         # CFDREQ-24: the wall share at the planned height with no jump to the cell above, the share under one, and
         # the cell above over the first cell (the largest patch's median)
+        if all("area_at_ask" in v for v in planned):
+            out["area_at_ask_pct"] = round(100.0 * sum(float(v["area_at_ask"]) * float(v["area_m2"])
+                                                       for v in planned) / area, 2)
+        for tag in ("plain", "finer"):
+            have = [v for v in planned if v.get(f"{tag}_area") is not None]
+            if have:
+                a = sum(float(v[f"{tag}_area"]) * float(v["area_m2"]) for v in have)
+                out[f"{tag}_area_pct"] = round(100.0 * a / area, 2)
+                big = max(have, key=lambda v: float(v[f"{tag}_area"]) * float(v["area_m2"]))
+                out[f"{tag}_first_vs_ask"] = big.get(f"{tag}_first_vs_ask")
         if all("area_first_at_plan" in v for v in planned):
             for k in ("area_first_at_plan", "area_under_jump"):
                 out[f"{k}_pct"] = round(100.0 * sum(float(v.get(k) or 0.0) * float(v["area_m2"])
@@ -633,6 +658,6 @@ def requested_layers_for(workspace) -> tuple[int, int, int]:
     return (stated or in_dict), stated, in_dict
 
 
-__all__ = ["CENSUS_MAX_CELLS", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "census",
+__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "census",
            "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
            "wall_summary"]

@@ -8826,6 +8826,32 @@
   "roots": []
  },
  {
+  "context": "engines/thin_body.py::_wall_faces::search#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/thin_body.py",
+  "qualname": "_wall_faces",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "_re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/thin_body.py::_wall_faces::search#2|NotAPublisher|not-a-publisher|",
+  "path": "engines/thin_body.py",
+  "qualname": "_wall_faces",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 2,
+  "receiver": "_re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
   "context": "engines/vmtk/lumen_staging.py::stage_lumen::check#1|NotAPublisher|not-a-publisher|",
   "path": "engines/vmtk/lumen_staging.py",
   "qualname": "stage_lumen",

@@ -159,6 +159,7 @@ class ThinPlan:
                 "cells_across_asked": CELLS_ACROSS, "regions": len(self.regions), "kept": len(self.kept),
                 "held": self.held, "cells": int(self.cells), "full_cells": int(self.full_cells),
                 "budget": int(self.budget), "knife_triangles": int(self.knife_triangles),
+                "n_layers": int(self.n_layers),
                 "thinnest_mm": round(thin.thickness_m * 1e3, 4) if thin is not None else None,
                 "across_at_thinnest": round(self.across_at_thinnest() or 0.0, 2) if thin is not None else None,
                 "levels": sorted({r.bump for r in self.regions})}
@@ -293,7 +294,38 @@ def built_base(workspace) -> float | None:
     got = CM.counts(workspace)
     if not rec or not got or not got.get("cells"):
         return None
-    return max(0.0, float(got["cells"]) - float(rec.get("cells") or 0.0))
+    return max(0.0, float(got["cells"]) - float(rec.get("cells") or 0.0)) + missing_layer_cells(workspace, rec)
+
+
+def _wall_faces(workspace) -> int:
+    """The wall patches' faces of an attempt's mesh (its boundary file), 0 unread."""
+    import re as _re
+    try:
+        text = (Path(workspace) / "constant" / "polyMesh" / "boundary").read_text(errors="replace")
+    except OSError:
+        return 0
+    n = 0
+    for body in _re.findall(r"\{([^{}]*)\}", text):
+        if _re.search(r"\btype\s+wall\s*;", body):
+            m = _re.search(r"\bnFaces\s+(\d+)\s*;", body)
+            n += int(m.group(1)) if m else 0
+    return n
+
+
+def missing_layer_cells(workspace, rec: dict | None = None) -> float:
+    """CFDREQ-49 amended: the layer cells an attempt's stack did not build - its plan's layer count on the wall faces
+    the layers missed (the wall's faces times the uncovered share, from the attempt's measured layer coverage). The
+    next attempt's stack is planned to stand (CFDREQ-48), so its base must hold them: the aircraft of 30 Nov built
+    4.88 M with layers on 24.5% of the wall, 8.73 M at its full rule with layers on 10%, and 12.1 M once the stack
+    stood on 90% - over the 8 M limit. 0 when the count, the faces or the coverage cannot be read."""
+    rec = rec if rec is not None else _json(Path(workspace) / FILE)
+    n = int((rec or {}).get("n_layers") or 0)
+    faces = _wall_faces(workspace)
+    q = (_json(Path(workspace) / "mesh_manifest.json").get("quality") or {})
+    cover = q.get("layer_coverage_pct") if isinstance(q, dict) else None
+    if n <= 0 or faces <= 0 or not isinstance(cover, (int, float)) or isinstance(cover, bool):
+        return 0.0
+    return float(n) * float(faces) * max(0.0, 1.0 - float(cover) / 100.0)
 
 
 def retry_base(workspace, planned_base: float) -> float:

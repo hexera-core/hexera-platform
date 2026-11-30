@@ -59,3 +59,38 @@ def test_the_retry_caveat_judges_the_room_on_the_built_base(tmp_path):
     # a mesh whose built base leaves under twice the given: no retry
     ws2, man2 = _attempt(tmp_path / "b", 1, built=6_500_000, bands=1_580_000)
     assert TB.retry_caveat(ws2, man2, engine="snappy") is None
+
+
+def _boundary(ws, wall_faces):
+    (ws / "constant" / "polyMesh" / "boundary").write_text(
+        "FoamFile { class polyBoundaryMesh; object boundary; }\n2\n(\n"
+        f"body {{ type wall; inGroups 1(wall); nFaces {wall_faces}; startFace 100; }}\n"
+        "farfield { type patch; nFaces 5000; startFace 9000000; }\n)\n")
+
+
+def test_the_layers_the_attempt_before_missed_are_counted_in_the_base(tmp_path):
+    # the aircraft of 30 Nov: attempt 1 built 4.88 M with its stack on 24.5% of the wall; the full-rule attempt came to
+    # 8.73 M with almost no layers (run seven) and 12.1 M once the stack stood on 90% of the wall (run eight, CFDREQ-48)
+    # - the 3 layers on about 1.25 M wall faces (12.1 - 8.73 = 3.37 M at 90%). Attempt 1's wall faces: 1.0 M here.
+    ws, man = _attempt(tmp_path, 1, built=4_883_554, bands=1_580_000)
+    rec = json.loads((ws / TB.FILE).read_text())
+    (ws / TB.FILE).write_text(json.dumps({**rec, "n_layers": 3}))
+    _boundary(ws, 1_000_000)
+    (ws / "mesh_manifest.json").write_text(json.dumps({**man, "quality": {**man["quality"],
+                                                                          "layer_coverage_pct": 24.5}}))
+    missing = TB.missing_layer_cells(ws)
+    assert missing == pytest.approx(3 * 1_000_000 * 0.755)
+    base = TB.built_base(ws)
+    assert base == pytest.approx(4_883_554 - 1_580_000 + missing)
+    # base and the full rule now read as the mesh run eight built (11.8 M against 12.1 M), not 8.73 M
+    assert base + 6_260_000 == pytest.approx(12.1e6, rel=0.05)
+    # so no full-rule attempt: the room the limit leaves (2.4 M) is under twice what the bands were given
+    assert TB.retry_caveat(ws, man, engine="snappy") is None
+    # and any attempt budgeted on that base stays under the limit by construction
+    assert base + TB.full_budget(base, 8e6) <= 8e6
+
+
+def test_no_coverage_or_no_count_adds_no_layer_cells(tmp_path):
+    ws, _man = _attempt(tmp_path, 1, built=4_883_554, bands=1_580_000)
+    _boundary(ws, 1_000_000)
+    assert TB.missing_layer_cells(ws) == 0.0          # the record has no layer count, the manifest no coverage

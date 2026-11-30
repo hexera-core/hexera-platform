@@ -3977,6 +3977,9 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
     if got is None:
         return None
     fl, cover = got
+    if fl.get(RELATIVE_UNMEASURED):
+        # CFDREQ-48 amended: a stack sized on each face whose first cells were not measured is not judged on its setting
+        return {**fl, "met": None}
     # CFDREQ-24: the y+ holds where the first cell is at the planned height with no jump to the cell above - the
     # layer's shape (taller than its wall faces are wide) is no reason to say it is not there
     share = _num_or_none(fl.get("area_first_at_plan_pct"))
@@ -3984,20 +3987,22 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         cover = share
     under = _num_or_none(fl.get("area_under_jump_pct")) or 0.0
     cell = _num_or_none(fl.get("first_cell_m"))
-    fit = p.get(BAND_FIT_KEY) if isinstance(p.get(BAND_FIT_KEY), Mapping) else None
-    per_face = _num_or_none(fl.get("first_vs_plan"))
+    at_ask = _num_or_none(fl.get("area_at_ask_pct"))
+    plain_r = _num_or_none(fl.get("plain_first_vs_ask"))
     band_said = ""
-    if fit is not None and per_face:
-        # CFDREQ-48: JUDGED PER REGION - the plain wall on the first layer asked (each face against its own plan), the
-        # thin bands said with the y+ their thinner stack gives
-        cell = float(first) * per_face
-        said = (f"on the built mesh the plain wall's first cell is {_mm(cell)} (median, each face against its own "
-                "plan)")
-        band_ratio = float(fit.get("finest_band_cell_m") or 0.0) / max(float(fit.get("wall_cell_m") or 1.0), 1e-30)
-        if band_ratio > 0:
-            band_said = (f"; on the thin parts ({MR._g(round(100.0 * float(fit.get('share') or 0.0)))}% of the wall) "
-                         f"the cells are smaller than that layer, so their stack is thinner in step - y+ about "
-                         f"{MR._g(round(expected * per_face * band_ratio, 1))} on the finest - and the solver should use a "
+    if at_ask is not None and plain_r:
+        # CFDREQ-48 amended: JUDGED PER REGION, ON THE HEIGHT ASKED. The plain wall's first cell gives the y+ said; the
+        # share of the wall whose first cell is at the asked height (ASK_BAND) is the share the row needs - a finer
+        # face's thinner layer (a stack sized on each face) is said with its own y+, never counted as the ask
+        cell = float(first) * plain_r
+        cover, share = at_ask, at_ask
+        said = (f"on the built mesh the plain wall's first cell is {_mm(cell)} (median, "
+                f"{MR._g(_num_or_none(fl.get('plain_area_pct')) or 0.0)}% of the wall)")
+        finer_r, finer_a = _num_or_none(fl.get("finer_first_vs_ask")), _num_or_none(fl.get("finer_area_pct"))
+        if finer_r and finer_a:
+            band_said = (f"; on the faces finer than the plain cell (curves, edges, thin parts: {MR._g(finer_a)}% of "
+                         f"the wall) the layers are thinner in step - first cell {MR._g(round(finer_r, 2))} times the "
+                         f"height asked, y+ about {MR._g(round(expected * finer_r, 1))} - and the solver should use a "
                          "wall treatment that works at any y+")
     elif cell:
         said = f"on the built mesh the wall's first cell is {_mm(cell)} (median)"
@@ -4015,7 +4020,10 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         hi = min(WALL_FUNCTION_RANGE[1], Y_PLUS_ASKED_BAND[1] * asked)
         said += f", not {MR._g(asked)} (y+ {MR._g(lo)} to {MR._g(hi)} meets it"
         said += (", and under 30 wall functions do not model the wall)" if y < WALL_FUNCTION_RANGE[0] else ")")
-    if share is None:
+    if at_ask is not None and plain_r:
+        said += (f"; the first cell is at the height asked ({ASK_BAND_WORDS}) on {MR._g(cover)}% of the wall"
+                 + ("" if cover >= Y_PLUS_WALL_SHARE else f", under the {MR._g(Y_PLUS_WALL_SHARE)}% the row needs"))
+    elif share is None:
         said += f"; layers of that height stand on {MR._g(cover)}% of the wall"
     else:
         said += f"; a first cell of that height stands on {MR._g(cover)}% of the wall"
@@ -4059,6 +4067,40 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
     first_cell = first_cell or 0.0
     if at_plan is not None and measured_height:
         cover = at_plan
+    relative = planned_plain_cell_of(workspace)
+    _yp_ask = _num_or_none((req.get("layers") or {}).get("y_plus"))
+    if relative and ((_yp_ask is not None and _yp_ask >= WALL_FUNCTION_RANGE[0]) or BAND_FIT_KEY in p):
+        # CFDREQ-48 amended: A STACK SIZED ON EACH FACE IS JUDGED ON THE HEIGHT ASKED. Faces finer than the plain wall
+        # cell (curves, edges, thin parts) get the layer thinner in step, so the setting alone says nothing about the
+        # share of the wall at the height asked: measured, that share is the row's (80%); unmeasured, it is not judged.
+        # The aircraft of 30 Nov (run eight, 12.1 M cells, over the census's limit) read "met - first layer 2.109 mm
+        # high, as asked" while the lab's 00111789 had its first cell at the ask on 28% of the wall (79% before)
+        at_ask = _num_or_none(tall.get("layer_area_at_ask_pct"))
+        plain_r = _num_or_none(tall.get("layer_plain_first_vs_ask"))
+        head = (f"first layer {_mm(written)} set on the plain wall"
+                + (", as asked" if as_asked else f", not {_mm(float(planned))}")
+                + f"; faces finer than its {_mm(float(relative))} cells (curves, edges, thin parts) get the layer "
+                  "thinner in step")
+        if not measured_height or at_ask is None or not plain_r:
+            return ({"applied": True, "met": None, "measured": float(f"{written:.4g}"), RELATIVE_UNMEASURED: True,
+                     "delivered": head + "; the built first cells were not measured, so the share of the wall at the "
+                                         "height asked is not known"}, float(cover))
+        finer_r = _num_or_none(tall.get("layer_finer_first_vs_ask"))
+        plain_a = _num_or_none(tall.get("layer_plain_area_pct")) or 0.0
+        finer_a = _num_or_none(tall.get("layer_finer_area_pct")) or 0.0
+        said = (head + f"; on the built mesh the first cell is at the height asked ({ASK_BAND_WORDS}) on "
+                f"{MR._g(at_ask)}% of the wall: plain faces ({MR._g(plain_a)}% of the wall) "
+                f"{MR._g(round(plain_r, 2))} times the height asked"
+                + (f", finer faces ({MR._g(finer_a)}%) {MR._g(round(finer_r, 2))} times" if finer_r and finer_a else ""))
+        ok = as_asked and at_ask >= Y_PLUS_WALL_SHARE and THINNER_THAN_ASKED <= plain_r <= PLAN_FIRST_TOL_ROW
+        if at_ask < Y_PLUS_WALL_SHARE:
+            said += f" - under the {MR._g(Y_PLUS_WALL_SHARE)}% the row needs"
+        out = {"applied": True, "met": bool(ok), "measured": float(f"{written:.4g}"), "delivered": said,
+               "first_cell_m": float(first_cell)}
+        for k in (*_AT_HEIGHT_KEYS, *_ASK_KEYS):
+            if (v := _num_or_none(tall.get(k))) is not None:
+                out[k.removeprefix("layer_")] = v
+        return out, float(at_ask)
     grown = float(cover) >= 80.0
     thin_miss = False
     said = (f"first layer {_mm(written)} high, as asked; layers on {MR._g(float(cover))}% of the wall" if as_asked
@@ -4122,6 +4164,14 @@ def _num_or_none(v) -> float | None:
 #: CFDREQ-24: the census's reading of the first cell at the planned height and the cell above it (height_quality)
 _AT_HEIGHT_KEYS = ("layer_area_first_at_plan_pct", "layer_area_under_jump_pct", "layer_next_over_first")
 _PLAN_KEYS = ("layer_area_at_plan_pct", "layer_first_cell_m", "layer_first_vs_plan")
+#: CFDREQ-48 amended: the census's share of the wall at the height ASKED, and the plain and finer faces apart
+_ASK_KEYS = ("layer_area_at_ask_pct", "layer_plain_area_pct", "layer_plain_first_vs_ask", "layer_finer_area_pct",
+             "layer_finer_first_vs_ask")
+#: ...a fact on the first-layer facts of a stack sized on each face whose first cells were not measured
+RELATIVE_UNMEASURED = "relative_unmeasured"
+ASK_BAND_WORDS = "0.7 to 1.3 times it"
+#: the plain wall's first cell over the ask at most this to count as the height asked (layer_census.PLAN_FIRST_TOL)
+PLAN_FIRST_TOL_ROW = 1.5
 
 
 def built_first_cells(workspace, q: Mapping, planned_m: float) -> dict:
@@ -4136,7 +4186,7 @@ def built_first_cells(workspace, q: Mapping, planned_m: float) -> dict:
         try:
             if abs(float(q["layer_first_planned_m"]) - float(planned_m)) <= 0.01 * float(planned_m):
                 return {k: q.get(k) for k in ("layer_area_at_plan_pct", "layer_first_cell_m", "layer_first_vs_plan",
-                                              *_AT_HEIGHT_KEYS) if k in q or k in _PLAN_KEYS}
+                                              *_AT_HEIGHT_KEYS, *_ASK_KEYS) if k in q or k in _PLAN_KEYS}
         except (TypeError, ValueError):
             pass
     from meshpipeline.engines import layer_census as LC

@@ -353,16 +353,41 @@ def test_bands_that_hold_the_layer_or_are_a_sliver_leave_the_stack_in_metres(ban
     assert CR.fit_stack_to_bands(ask, out, wall_cell_m=plain * first, bands=bands, wall_area_m2=area) == out
 
 
-def test_the_y_plus_row_is_judged_on_the_plain_wall_and_says_the_bands(tmp_path):
+def _relative_case(tmp_path):
     ask, out, first = _band_case()
     fit = CR.fit_stack_to_bands(ask, out, wall_cell_m=3.0 * first, bands=[(first / 2, 0.6)], wall_area_m2=1.0)
     (tmp_path / "system").mkdir()
     (tmp_path / "system" / "snappyHexMeshDict").write_text(fit)
-    p = dict(_y_row(ask), first_m=first, y_plus_expected=30.0)
-    q = {"layer_coverage_pct": 60.0, "layer_coverage_basis": "height", "layer_first_planned_m": first,
-         "layer_area_at_plan_pct": 90.0, "layer_first_cell_m": first / 6.0, "layer_first_vs_plan": 1.0,
-         "layer_area_first_at_plan_pct": 90.0}
+    return dict(_y_row(ask), first_m=first, y_plus_expected=30.0), first
+
+
+def _q(first, **ask):
+    return {"layer_coverage_pct": 90.0, "layer_coverage_basis": "height", "layer_first_planned_m": first,
+            "layer_area_at_plan_pct": 90.0, "layer_first_cell_m": first / 2.0, "layer_first_vs_plan": 1.0,
+            "layer_area_first_at_plan_pct": 90.0, **ask}
+
+
+def test_a_stack_on_each_face_is_judged_on_the_share_of_the_wall_at_the_height_asked(tmp_path):
+    # the lab's 00111789 relative: plain faces (34% of the wall) at 0.97 of the ask, finer faces at a quarter of it -
+    # the first cell at the ask on 28.5% of the wall: not met, whatever each face's own plan says
+    p, first = _relative_case(tmp_path)
+    q = _q(first, layer_area_at_ask_pct=28.5, layer_plain_area_pct=34.4, layer_plain_first_vs_ask=0.97,
+           layer_finer_area_pct=65.6, layer_finer_first_vs_ask=0.25)
     row = CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, q, p)
-    assert row is not None and row["met"] is True, row
-    assert "plain wall's first cell" in row["delivered"] and "on the thin parts (60% of the wall)" in row["delivered"]
-    assert "y+ about 5 on the finest" in row["delivered"]
+    assert row is not None and row["met"] is False, row
+    d = row["delivered"]
+    assert "plain wall's first cell" in d and "34.4% of the wall" in d and "y+ about 29" in d
+    assert "on 28.5% of the wall, under the 80% the row needs" in d
+    assert "finer than the plain cell (curves, edges, thin parts: 65.6% of the wall)" in d and "y+ about 7.5" in d
+    # most of the wall at the ask: met
+    q2 = _q(first, layer_area_at_ask_pct=86.0, layer_plain_area_pct=90.0, layer_plain_first_vs_ask=1.0,
+            layer_finer_area_pct=10.0, layer_finer_first_vs_ask=0.5)
+    assert CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, q2, p)["met"] is True
+
+
+def test_a_stack_on_each_face_whose_cells_were_not_measured_is_not_called_met(tmp_path):
+    # the aircraft's run eight: 12.1 M cells, over the census's limit - the row read "met ... as asked" on the setting
+    p, first = _relative_case(tmp_path)
+    row = CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, {"layer_coverage_pct": 89.98}, p)
+    assert row is not None and row["met"] is None
+    assert "not measured, so the share of the wall at the height asked is not known" in row["delivered"]
