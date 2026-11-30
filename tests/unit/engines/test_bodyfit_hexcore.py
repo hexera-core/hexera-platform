@@ -1,0 +1,287 @@
+"""The hex core of the CAD-fitted route (LAD-cfd-20 / LAD-cfd-21): the cube sizes, the cut, the pinch repair, the
+join split, the choice and its words, the per-route fallback to tetrahedra."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.bodyfit import hexcore as HX
+from meshpipeline.engines.bodyfit import hexcore_block as HB
+
+
+def _spec(**kw) -> dict:
+    s = {"wall_m": 0.01, "far_m": 0.32, "min_m": 0.0005, "growth_rate": 0.15, "domain_min": [-1.0, -0.5, -0.5],
+         "domain_max": [3.0, 0.5, 0.5], "layers": 5, "first_m": 0.001, "layer_growth": 1.2, "wake_m": 0.02,
+         "wake_min": [0.0, -0.1, -0.1], "wake_max": [2.0, 0.1, 0.1], "flow_axis": 0, "flow_sign": 1,
+         "wall_name": "body", "far_name": "farfield"}
+    s.update(kw)
+    return s
+
+
+# ------------------------------------------------------------------------------------------- sizes (LAD-cfd-20)
+def test_levels_reach_the_far_cell_and_never_past_it():
+    assert HX.levels(0.01, 0.32) == 5
+    assert HX.levels(0.01, 0.33) == 5          # never coarser than the far cell
+    assert HX.levels(0.01, 0.0099) == 0
+    assert HX.levels(0.01, 1e9) == HX.MAX_LEVELS
+
+
+def test_block_counts_round_the_box_into_coarse_cubes():
+    assert HX.block_counts([0, 0, 0], [3.2, 1.0, 0.31], 0.32) == [10, 3, 1]
+    assert HX.block_counts([0, 0, 0], [0.01, 0.01, 0.01], 1.0) == [1, 1, 1]
+
+
+def test_each_cube_size_reaches_to_where_the_tetrahedra_are_twice_its_edge():
+    lv = HX.distance_levels(0.01, 0.15, 3)
+    assert [k for _r, k in lv] == [3, 2, 1]
+    r = [d for d, _k in lv]
+    assert r == sorted(r)
+    for d, k in lv:
+        edge = 0.01 * 2 ** (3 - k)
+        assert 0.01 + 0.15 * d == pytest.approx(2 * edge)
+
+
+def test_the_wake_keeps_cubes_no_larger_than_its_cell():
+    assert HX.wake_level(0.32, 0.02, 5) == 4                  # 0.32 / 2^4 = 0.02
+    assert HX.wake_level(0.32, 0.03, 5) == 4
+    assert HX.wake_level(0.32, 0.5, 5) == 0
+    assert HX.wake_level(0.32, 1e-9, 5) == 5
+
+
+def test_the_cut_takes_cubes_within_the_stack_and_one_wall_cell():
+    assert HX.cut_distance(0.004, 0.01) == pytest.approx(0.014)
+    cut = HX.cut_cells([0.01, 0.02, 0.05], [0.01, 0.01, 0.01], 0.004, 0.01)
+    assert cut.tolist() == [True, True, False]                # 0.02 < 0.014 + 0.00866
+
+
+def test_plan_core_from_the_plan():
+    c = HX.plan_core(_spec())
+    assert c["levels"] == 5 and c["cube_max_m"] == pytest.approx(0.32)
+    assert c["block_counts"] == [12, 3, 3]
+    assert c["stack_m"] == pytest.approx(0.001 * (1.2 ** 5 - 1) / 0.2)
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + 0.01)
+    assert c["wake_level"] == 4
+    assert HX.plan_core(_spec(layers=0))["stack_m"] == 0.0
+
+
+# ------------------------------------------------------------------------------------------- choice (LAD-cfd-21)
+def test_the_cubes_are_chosen_on_an_open_box_that_grows():
+    assert HX.choose(_spec()) == (True, "")
+
+
+def test_cells_that_barely_grow_step_aside_to_tetrahedra():
+    use, words = HX.choose(_spec(far_m=0.03))
+    assert not use and "save nothing" in words
+
+
+def test_a_face_that_is_not_open_far_field_steps_aside():
+    use, words = HX.choose(_spec(), ["farfield", "symmetry"])
+    assert not use and "symmetry" in words
+
+
+def test_flagged_places_inside_the_stack_are_the_layers_fault():
+    assert HX.layers_fault([0.001, 0.004], 0.004, 0.01)
+    assert not HX.layers_fault([0.001, 0.009], 0.004, 0.01)   # past the stack + a quarter wall cell
+    assert HX.layers_fault([], 0.004, 0.01)
+    assert not HX.layers_fault([0.0001], 0.0, 0.01)          # no layers: nothing is theirs
+
+
+def test_the_words_for_each_filler():
+    assert "cubes" in HX.filler_words({"why": HX.WHY_CUBES, "cells": 250_000})
+    assert "250 thousand" in HX.filler_words({"why": HX.WHY_CUBES, "cells": 250_000})
+    assert HX.filler_words({"why": HX.WHY_RULE, "words": "x"}).startswith("Plain tetrahedra fill the air: x")
+    assert "could not be built" in HX.filler_words({"why": HX.WHY_STOP})
+    assert "came out better" in HX.filler_words({"why": HX.WHY_WORSE})
+    assert HX.filler_words(None) == ""
+
+
+# ------------------------------------------------------------------------------------------- a small grid mesh
+def _grid(n: int) -> dict:
+    """An n x n x n grid of unit cubes as a polyMesh dict (cfd_cell_measures.read's keys); boundary faces last."""
+    P = np.array([(i, j, k) for k in range(n + 1) for j in range(n + 1) for i in range(n + 1)], float)
+
+    def pid(i, j, k):
+        return i + (n + 1) * (j + (n + 1) * k)
+
+    def cid(i, j, k):
+        return i + n * (j + n * k)
+    internal, boundary = [], []
+    for k in range(n):
+        for j in range(n):
+            for i in range(n):
+                c = cid(i, j, k)
+                for ax in range(3):
+                    for side in (0, 1):
+                        o = [i, j, k]
+                        o[ax] += side
+                        u, w = [a for a in range(3) if a != ax]
+                        q = []
+                        for du, dw in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                            x = list(o)
+                            x[u] += du
+                            x[w] += dw
+                            q.append(pid(*x))
+                        nb = [i, j, k]
+                        nb[ax] += 1 if side else -1
+                        if 0 <= nb[ax] < n:
+                            if side:
+                                internal.append((q, c, cid(*nb)))
+                        else:
+                            boundary.append((q, c))
+    faces = [f for f, _o, _n in internal] + [f for f, _o in boundary]
+    own = np.array([o for _f, o, _n in internal] + [o for _f, o in boundary])
+    nei = np.array([nb for _f, _o, nb in internal])
+    size = np.full(len(faces), 4)
+    return {"points": P, "verts": np.array(faces).ravel(), "start": np.arange(len(faces)) * 4, "size": size,
+            "owner": own, "neighbour": nei, "n_cells": n ** 3}
+
+
+def _cid(n, i, j, k):
+    return i + n * (j + n * k)
+
+
+def test_one_cube_cut_out_leaves_a_sound_surface():
+    m = _grid(3)
+    removed = np.zeros(27, bool)
+    removed[_cid(3, 1, 1, 1)] = True
+    f, _kept = HB.interface(m["owner"], m["neighbour"], removed)
+    assert len(f) == 6
+    assert not HB.pinched_faces(m["verts"], m["start"], m["size"], f).any()
+
+
+def test_two_cubes_meeting_on_an_edge_are_pinched_and_repaired():
+    n = 5
+    m = _grid(n)
+    removed = np.zeros(n ** 3, bool)
+    a, b = _cid(n, 1, 1, 2), _cid(n, 2, 2, 2)
+    removed[[a, b]] = True
+    f, _kept = HB.interface(m["owner"], m["neighbour"], removed)
+    assert HB.pinched_faces(m["verts"], m["start"], m["size"], f).any()
+    out, rec = HB.cut_and_repair(m, removed, np.array([a, b]))
+    assert out[[a, b]].all() and out.sum() > 2
+    f, _kept = HB.interface(m["owner"], m["neighbour"], out)
+    assert not HB.pinched_faces(m["verts"], m["start"], m["size"], f).any()
+    assert rec["pinch_rounds"][-1] == 0
+
+
+def test_two_cubes_meeting_at_a_corner_are_a_bow_tie():
+    n = 5
+    m = _grid(n)
+    removed = np.zeros(n ** 3, bool)
+    removed[[_cid(n, 1, 1, 1), _cid(n, 2, 2, 2)]] = True
+    f, _kept = HB.interface(m["owner"], m["neighbour"], removed)
+    bad = HB.pinched_faces(m["verts"], m["start"], m["size"], f)
+    assert bad.sum() == 6                                     # the three faces of each cube at the shared corner
+
+
+def test_a_cut_away_from_the_body_is_put_back():
+    n = 5
+    m = _grid(n)
+    removed = np.zeros(n ** 3, bool)
+    body, stray = _cid(n, 1, 1, 1), _cid(n, 3, 3, 3)
+    removed[[body, stray]] = True
+    out, rec = HB.cut_and_repair(m, removed, np.array([body]))
+    assert out[body] and not out[stray]
+    assert rec["shells"] == 1 and rec["restored_cells"] == 1
+
+
+# ------------------------------------------------------------------------------------------- the join split
+def _normal(P, v):
+    return np.cross(P[v[1]] - P[v[0]], P[v[2]] - P[v[0]])
+
+
+def test_a_square_becomes_two_triangles_in_its_plane_facing_its_way():
+    P = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    tris = HB.split_face(np.array([0, 1, 2, 3]), P)
+    assert len(tris) == 2
+    for t in tris:
+        assert _normal(P, t)[2] > 0
+    assert sum(0.5 * np.linalg.norm(_normal(P, t)) for t in tris) == pytest.approx(1.0)
+
+
+def test_an_outline_with_a_hanging_point_is_cut_with_no_new_point():
+    P = np.array([[0, 0, 0], [0.5, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    tris = HB.split_face(np.arange(5), P)
+    assert len(tris) == 3
+    assert {int(x) for t in tris for x in t} == set(range(5))
+    for t in tris:
+        assert _normal(P, t)[2] > 1e-12
+    assert sum(0.5 * np.linalg.norm(_normal(P, t)) for t in tris) == pytest.approx(1.0)
+
+
+def test_wall_distance_is_exact_on_a_triangle():
+    tri = np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], float)
+    d = HB.WallDistance(tri)(np.array([[0.2, 0.2, 0.5], [2.0, 0.0, 0.0], [-1.0, -1.0, 0.0]]))
+    assert d == pytest.approx([0.5, 1.0, np.sqrt(2.0)])
+
+
+# ------------------------------------------------------------------------------------------- the per-route fallback
+class _Routes:
+    def __init__(self, cubes: dict, tets: dict):
+        self.out = {HX.CUBES: cubes, HX.TETS: tets}
+        self.calls: list[str] = []
+
+    def __call__(self, ws, route, spec, *, filler, **_kw):
+        self.calls.append(filler)
+        pm = ws / "constant" / "polyMesh"
+        pm.mkdir(parents=True, exist_ok=True)
+        (pm / "which").write_text(filler)
+        return dict(self.out[filler], route=route)
+
+
+CLEAN = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 0, "layer_area_full_pct": 90.0}
+MISSED = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "severe_non_ortho_faces": 0, "layer_area_full_pct": 90.0}
+
+
+def _filled(tmp_path, routes, spec=None):
+    return HB.filled(routes, tmp_path, "A", spec or _spec(hexcore={"stack_m": 0.004}), bashrc="", deadline=0.0,
+                     threads=1)
+
+
+def test_clean_cubes_are_kept_and_the_tetrahedra_never_run(tmp_path):
+    r = _Routes(CLEAN, CLEAN)
+    e = _filled(tmp_path, r)
+    assert r.calls == [HX.CUBES] and e["filler"] == HX.CUBES and e["filler_why"] == HX.WHY_CUBES
+
+
+def test_a_stopped_hex_core_step_gives_the_tetrahedra_at_once(tmp_path):
+    r = _Routes({"why": "hex core: stitchMesh rc 1"}, CLEAN)
+    e = _filled(tmp_path, r)
+    assert r.calls == [HX.CUBES, HX.TETS]
+    assert e["filler"] == HX.TETS and e["filler_why"] == HX.WHY_STOP and "stitchMesh" in e["filler_words"]
+
+
+def test_a_miss_inside_the_layers_keeps_the_cubes(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB, "flagged_in_layers", lambda ws, spec: True)
+    r = _Routes(MISSED, CLEAN)
+    e = _filled(tmp_path, r)
+    assert r.calls == [HX.CUBES] and e["filler"] == HX.CUBES
+
+
+def test_a_miss_in_the_cubes_runs_the_tetrahedra_and_keeps_the_better(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB, "flagged_in_layers", lambda ws, spec: False)
+    r = _Routes(MISSED, CLEAN)
+    e = _filled(tmp_path, r)
+    assert r.calls == [HX.CUBES, HX.TETS]
+    assert e["filler"] == HX.TETS and e["filler_why"] == HX.WHY_WORSE
+    assert (tmp_path / "constant" / "polyMesh" / "which").read_text() == HX.TETS
+
+
+def test_a_tie_keeps_the_cubes_and_their_mesh(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB, "flagged_in_layers", lambda ws, spec: False)
+    r = _Routes(MISSED, MISSED)
+    e = _filled(tmp_path, r)
+    assert e["filler"] == HX.CUBES
+    assert (tmp_path / "constant" / "polyMesh" / "which").read_text() == HX.CUBES
+
+
+def test_the_row_says_which_filler_delivered_and_why():
+    by_rule = HB.filler_record({"hexcore": {"ok": False, "why": HX.WHY_RULE, "words": "w"}}, {"cells": 10})
+    assert by_rule["filler"] == HX.TETS and by_rule["why"] == HX.WHY_RULE
+    stopped = HB.filler_record({"hexcore": {"ok": False, "why": "blockMesh rc 1", "words": "w"}}, None)
+    assert stopped["why"] == HX.WHY_STOP
+    cubes = HB.filler_record({"hexcore": {"ok": True, "levels": 5}},
+                             {"filler": HX.CUBES, "filler_why": HX.WHY_CUBES, "cells": 5,
+                              "cell_types": {"hexahedra": 3, "tetrahedra": 2}})
+    assert cubes["filler"] == HX.CUBES and cubes["cell_types"]["hexahedra"] == 3 and cubes["core"]["levels"] == 5
+    assert "cubes" in cubes["sentence"]

@@ -1,0 +1,193 @@
+# Responsibility: Say, by rule, whether the CAD-fitted mesh fills the open air with cubes (the hex core) or with plain tetrahedra, and size the cubes: the finest and coarsest cube, how far out each size reaches, the wake's cubes, where the cubes stop short of the body - and the plain words for each outcome.
+# Owns: the hex-core rules (LAD-cfd-20 the build's sizes, LAD-cfd-21 the choice and the fallback), the core plan stored in the spec under SPEC_KEY, the filler's words.
+# Boundaries: pure - numbers in, numbers out; it runs no mesher and reads no file. The core is built by engines/bodyfit/hexcore_block.py, the thin band of tetrahedra by engines/bodyfit/hexcore_band.py.
+# Collaborates with: engines/bodyfit/runner.py (asks for the choice once a wall surface exists), engines/bodyfit/plan.py (the wall cell, growth, far and wake cells, the layer stack).
+"""THE HEX CORE, IN RULES.
+
+LAD-cfd-20  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE LAYERS. The wall
+            surface and the layer ladder are the CAD-fitted route's own. The air is an octree of cubes
+            in the plan's own far-field box: the finest cube is the wall cell, the coarsest the largest
+            power-of-two step of it no longer than the far cell (a largest cell the user typed holds);
+            each cube size reaches out to where the tetrahedral fill's cell (wall cell + growth x
+            distance) is twice its edge, so a cube is never coarser than the tetrahedra it replaces;
+            at most BETWEEN cubes of one size before the next; the near wake keeps the cubes no larger
+            than the plan's wake cell. Every cube within the layer stack plus one wall cell of the body
+            is taken out, then every cube that leaves the cut surface pinched (an edge or a corner shared
+            by faces that do not form one sheet), and stray islands of cubes. Each square face of the
+            stepped join is split into two triangles in its own plane (the cube keeps its shape, as a
+            seven-face cell), and gmsh fills the band between the layer top and the join with
+            tetrahedra; the band and the cubes are stitched face to face.
+LAD-cfd-21  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TETRAHEDRA. They are used
+            unless the box has a face that is not open far field (a ground, a symmetry plane), or the
+            cells barely grow into the air (a far cell under MIN_GROWTH_STEPS wall cells: cubes save
+            nothing). Per layer route: a hex-core step that stops gives the same route with plain
+            tetrahedra at once; a hex-core mesh that passes every check is kept; one that misses a
+            check is kept only when every place checkMesh flagged lies inside the layer stack (the
+            layers' fault, which the tetrahedra share: the same extrusion on the same wall) - with a
+            flagged place in the band or the cubes the route is built with tetrahedra too and the
+            better of the two is kept (LAD-cfd-17's order; a tie keeps the cubes). The core is
+            built once per run and every route fills with it; a core that cannot be built gives
+            tetrahedra for the whole run. The record says which filler was delivered and why.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+
+RULE_BUILD = "LAD-cfd-20"
+RULE_CHOICE = "LAD-cfd-21"
+#: where the core's plan and record are carried in the run's spec (set by the runner once the core is built)
+SPEC_KEY = "hexcore"
+#: the folder beside the case the core is built in (removed at the end of the run)
+CORE_DIR = "_hexcore"
+#: the join's patch on the cubes' side and on the band's side, and the cubes' (unused) body patch
+JOIN_CORE = "hexcore_join"
+JOIN_BAND = "hexcore_join_band"
+BODY_PATCH = "hexcore_body"
+#: the join surface handed to gmsh (millimetres, as gmsh meshes)
+JOIN_FILE = "hexcore_join.npz"
+
+#: LAD-cfd-20
+BETWEEN = 3
+#: a cube size reaches out to where the tetrahedral fill's cell is REACH_FACTOR times its edge
+REACH_FACTOR = 2.0
+#: the band between the layer top and the cubes, in wall cells
+BAND_WALL_CELLS = 1.0
+#: a cube is cut when its centre is nearer the body than the cut distance plus this share of its edge (half
+#: its diagonal: the whole cube is then clear of the cut distance)
+HALF_DIAGONAL = 0.866
+MAX_LEVELS = 10
+#: LAD-cfd-21: the far cell must be at least this many wall cells for the cubes to save anything
+MIN_GROWTH_STEPS = 4.0
+#: a flagged place this far past the layer stack's height (in wall cells) is the filler's, not the layers'
+LAYER_REACH_WALL_CELLS = 0.25
+#: the box's faces the cubes can carry (the open far field and its inlet and outlet)
+OPEN_KINDS = ("farfield", "inlet", "outlet", "patch")
+
+#: the fillers a route is delivered with, and why
+CUBES = "cubes"
+TETS = "tets"
+WHY_CUBES = "cubes"
+WHY_RULE = "tets_by_rule"
+WHY_STOP = "tets_after_hexcore_stop"
+WHY_WORSE = "tets_better_than_cubes"
+
+
+def levels(wall_m: float, far_m: float) -> int:
+    """How many times the coarsest cube is halved to reach the wall cell: the largest n with wall x 2^n no longer
+    than the far cell (at most MAX_LEVELS)."""
+    w, f = float(wall_m), float(far_m)
+    if w <= 0 or f < w:
+        return 0
+    return int(min(MAX_LEVELS, math.floor(math.log2(f / w) + 1e-9)))
+
+
+def block_counts(domain_min: Sequence[float], domain_max: Sequence[float], cube_m: float) -> list[int]:
+    """The coarse block's cells along each axis: the box's span over the coarsest cube, rounded (the box is the
+    plan's own, so a cell is off a cube by at most a few percent)."""
+    return [max(1, int(round((float(b) - float(a)) / float(cube_m)))) for a, b in zip(domain_min, domain_max,
+                                                                                       strict=True)]
+
+
+def distance_levels(wall_m: float, growth_rate: float, n_levels: int) -> list[tuple[float, int]]:
+    """(distance from the wall in metres, refinement level) pairs, finest first: level k (cube edge wall x
+    2^(n-k)) reaches to where the tetrahedral fill's cell (wall + rate x distance) is REACH_FACTOR times that
+    edge."""
+    out = []
+    w, g = float(wall_m), float(growth_rate)
+    for k in range(n_levels, 0, -1):
+        edge = w * 2 ** (n_levels - k)
+        r = max((REACH_FACTOR * edge - w) / g, 0.0) if g > 0 else 0.0
+        out.append((r, k))
+    return out
+
+
+def wake_level(cube_max_m: float, wake_m: float, n_levels: int) -> int:
+    """The refinement level whose cube is no larger than the plan's wake cell (0 when the coarsest already is)."""
+    if wake_m <= 0 or cube_max_m <= wake_m:
+        return 0
+    return int(min(n_levels, math.ceil(math.log2(float(cube_max_m) / float(wake_m)) - 1e-9)))
+
+
+def cut_distance(stack_m: float, wall_m: float) -> float:
+    """Where the cubes stop: the layer stack's height plus the band (BAND_WALL_CELLS wall cells)."""
+    return float(stack_m) + BAND_WALL_CELLS * float(wall_m)
+
+
+def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
+    """The cubes the cut takes out: those whose centre is within the cut distance plus half their diagonal of the
+    body (numpy arrays of centre distance and edge, one per cube)."""
+    import numpy as np
+    return np.asarray(dist_m, float) < cut_distance(stack_m, wall_m) + HALF_DIAGONAL * np.asarray(edge_m, float)
+
+
+def plan_core(spec: Mapping) -> dict:
+    """LAD-cfd-20: the core's numbers for this plan (metres)."""
+    from meshpipeline.engines.bodyfit import plan as P
+    wall, far = float(spec["wall_m"]), float(spec["far_m"])
+    n = levels(wall, far)
+    cube_max = wall * 2 ** n
+    dmin, dmax = list(spec["domain_min"]), list(spec["domain_max"])
+    counts = block_counts(dmin, dmax, cube_max)
+    stack = 0.0
+    if int(spec.get("layers") or 0) > 0 and float(spec.get("first_m") or 0) > 0:
+        stack = P.stack_height(float(spec["first_m"]), float(spec.get("layer_growth") or 1.2), int(spec["layers"]))
+    wake = wake_level(cube_max, float(spec.get("wake_m") or 0.0), n) if spec.get("wake_min") else 0
+    return {"rule": RULE_BUILD, "levels": n, "cube_min_m": wall, "cube_max_m": cube_max, "block_counts": counts,
+            "distance_levels": distance_levels(wall, float(spec.get("growth_rate") or P.GROWTH_RATE), n),
+            "wake_level": wake, "stack_m": stack, "cut_m": cut_distance(stack, wall), "between": BETWEEN}
+
+
+def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
+    """LAD-cfd-21: (cubes or not, why in plain words when not). `patch_kinds` are the kinds the box's faces carry
+    (empty: the CAD-fitted box, which is all open far field)."""
+    odd = sorted({str(k) for k in patch_kinds if str(k) not in OPEN_KINDS})
+    if odd:
+        return False, (f"the box has a {' and a '.join(odd)} face, which the cube fill does not build yet, so plain "
+                       "tetrahedra fill the air")
+    wall, far = float(spec.get("wall_m") or 0.0), float(spec.get("far_m") or 0.0)
+    if wall <= 0 or far < MIN_GROWTH_STEPS * wall:
+        return False, ("the cells barely grow away from the body here, so cubes would save nothing and plain "
+                       "tetrahedra fill the air")
+    return True, ""
+
+
+def layers_fault(dist_m, stack_m: float, wall_m: float) -> bool:
+    """LAD-cfd-21: whether every flagged place (its distance from the wall) lies inside the layer stack - the
+    layers' fault, which a tetrahedral fill shares. No layers: nothing is the layers'."""
+    import numpy as np
+    d = np.asarray(dist_m, float)
+    if not len(d):
+        return True
+    if stack_m <= 0:
+        return False
+    return bool((d <= float(stack_m) + LAYER_REACH_WALL_CELLS * float(wall_m)).all())
+
+
+def filler_words(filler: Mapping | None) -> str:
+    """The one line the user reads about how the air was filled ("" when nothing was recorded)."""
+    if not filler:
+        return ""
+    why = str(filler.get("why") or "")
+    if why == WHY_CUBES:
+        return ("The air away from the body is filled with cubes, with a thin band of tetrahedra over the layers"
+                + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
+    said = str(filler.get("words") or "").strip()
+    if why == WHY_STOP:
+        return "Plain tetrahedra fill the air: " + (said or "the cube fill could not be built for this part") + "."
+    if why == WHY_WORSE:
+        return ("Plain tetrahedra fill the air: the mesh with cubes missed a check away from the layers, and the "
+                "one with tetrahedra came out better.")
+    if why == WHY_RULE:
+        return "Plain tetrahedra fill the air: " + (said or "the cube fill does not suit this part") + "."
+    return ""
+
+
+def _cells(n) -> str:
+    n = float(n)
+    return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
+
+
+__all__ = ["BAND_WALL_CELLS", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "RULE_BUILD", "RULE_CHOICE",
+           "SPEC_KEY", "TETS", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
+           "filler_words", "layers_fault", "levels", "plan_core", "wake_level"]

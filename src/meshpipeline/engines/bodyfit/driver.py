@@ -225,6 +225,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         (ws / "bodyfit_outcome.json").write_text(json.dumps(pick, default=str))
         if pick.get("route") == "B":
             await _tell(publish, "The body-fitted mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
+        said = str((rec.get("filler") or {}).get("sentence") or "")
+        if said:
+            # LAD-cfd-21: how the air was filled, in one line (cubes, or plain tetrahedra and why)
+            await _tell(publish, said, "bodyfit:filler")
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
         logger.warning("bodyfit: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),

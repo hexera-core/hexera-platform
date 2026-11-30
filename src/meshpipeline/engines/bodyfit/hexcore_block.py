@@ -1,0 +1,667 @@
+# Responsibility: Build the hex core of a CAD-fitted mesh where the mesh is built (the mesh image): the octree of cubes in the plan's box (blockMesh + snappyHexMesh castellation only), the cut short of the body with its pinch repair, the join's squares split in their plane, the join surface for the band; then, per layer route, stitch the band of tetrahedra to the cubes - and fall back to plain tetrahedra by LAD-cfd-21.
+# Owns: the core case (<case>/_hexcore), its record, the join on both sides, the per-route filler choice.
+# Boundaries: the rules and words are engines/bodyfit/hexcore.py's; the band is gmsh's (engines/bodyfit/hexcore_band.py inside the bodyfit_mesh.py stage); the layer routes, the checks and the pick stay engines/bodyfit/runner.py's. OpenFOAM commands run through the runner's own guarded call, handed in.
+# Collaborates with: engines/bodyfit/runner.py (prepare before route A, join_core inside each route, filled around each route), engines/bodyfit/bad_cells.py (where a mesh is flagged), engines/cfd_cell_measures.py (the polyMesh reader).
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+from meshpipeline.engines.bodyfit import hexcore as HX
+
+logger = logging.getLogger(__name__)
+
+MM = 1000.0
+_HDR = "FoamFile\n{{\n    version 2.0; format ascii; class {cls}; {extra}object {obj};\n}}\n"
+#: the core's points (and, once it is chosen, the case's) are written to this many digits, so the two sides of the
+#: join are the same points when they are stitched
+WRITE_PRECISION = 12
+#: snappy's own refinement files, which no later tool reads and subsetMesh would carry stale
+_SNAPPY_EXTRA = ("cellLevel", "pointLevel", "level0Edge", "surfaceIndex", "refinementHistory")
+_ZONES = ("faceZones", "pointZones", "cellZones")
+
+Foam = Callable[..., int]
+
+
+# ----------------------------------------------------------------------------------------------- pure geometry
+def read_binary_stl(path: Path) -> np.ndarray:
+    """(n, 3, 3) triangles of a binary STL (gmsh writes the wall surface binary)."""
+    raw = Path(path).read_bytes()
+    n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+    dt = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    return np.frombuffer(raw[84:84 + 50 * n], dtype=dt)["v"].astype(float)
+
+
+def _closest_on_triangles(p, a, b, c):
+    """The closest point of each triangle (a, b, c) to each point p (rows paired)."""
+    ab, ac, ap = b - a, c - a, p - a
+
+    def dot(x, y):
+        return np.einsum("ij,ij->i", x, y)
+    d1, d2 = dot(ab, ap), dot(ac, ap)
+    res = np.empty_like(p)
+    done = (d1 <= 0) & (d2 <= 0)
+    res[done] = a[done]
+    bp = p - b
+    d3, d4 = dot(ab, bp), dot(ac, bp)
+    m = ~done & (d3 >= 0) & (d4 <= d3)
+    res[m] = b[m]
+    done |= m
+    vc = d1 * d4 - d3 * d2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m = ~done & (vc <= 0) & (d1 >= 0) & (d3 <= 0)
+        v = d1 / (d1 - d3)
+        res[m] = a[m] + v[m, None] * ab[m]
+        done |= m
+        cp = p - c
+        d5, d6 = dot(ab, cp), dot(ac, cp)
+        m = ~done & (d6 >= 0) & (d5 <= d6)
+        res[m] = c[m]
+        done |= m
+        vb = d5 * d2 - d1 * d6
+        m = ~done & (vb <= 0) & (d2 >= 0) & (d6 <= 0)
+        w = d2 / (d2 - d6)
+        res[m] = a[m] + w[m, None] * ac[m]
+        done |= m
+        va = d3 * d6 - d5 * d4
+        m = ~done & (va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0)
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        res[m] = b[m] + w[m, None] * (c[m] - b[m])
+        done |= m
+        m = ~done
+        den = 1.0 / (va + vb + vc)
+        res[m] = a[m] + ab[m] * (vb * den)[m, None] + ac[m] * (vc * den)[m, None]
+    bad = ~np.isfinite(res).all(axis=1)
+    if bad.any():
+        cand = np.stack([a[bad], b[bad], c[bad]], axis=1)
+        k = np.argmin(np.linalg.norm(cand - p[bad][:, None], axis=2), axis=1)
+        res[bad] = cand[np.arange(len(k)), k]
+    return res
+
+
+class WallDistance:
+    """Distance from points to a triangle surface: the nearest triangle centres and the triangles round the
+    nearest vertex as candidates, the exact point-triangle distance over them."""
+
+    def __init__(self, tris: np.ndarray, k: int = 16):
+        from scipy.spatial import cKDTree
+        t = np.asarray(tris, float).reshape(-1, 3, 3)
+        X, inv = np.unique(t.reshape(-1, 3), axis=0, return_inverse=True)
+        self.X, self.T = X, inv.reshape(-1, 3).astype(np.int64)
+        self.tc = cKDTree(self.X[self.T].mean(axis=1))
+        self.tv = cKDTree(self.X)
+        self.k = int(min(k, len(self.T)))
+        order = np.argsort(self.T.ravel(), kind="stable")
+        vt, vs = order // 3, self.T.ravel()[order]
+        start = np.searchsorted(vs, np.arange(len(self.X) + 1))
+        deg = int(max(1, np.diff(start).max()))
+        inc = np.full((len(self.X), min(deg, 16)), -1, np.int64)
+        for j in range(inc.shape[1]):
+            has = start[:-1] + j < start[1:]
+            inc[has, j] = vt[start[:-1][has] + j]
+        self.inc = inc
+
+    def __call__(self, P, chunk: int = 100_000) -> np.ndarray:
+        P = np.asarray(P, float).reshape(-1, 3)
+        D = np.empty(len(P))
+        for s in range(0, len(P), chunk):
+            p = P[s:s + chunk]
+            _, ct = self.tc.query(p, k=self.k)
+            ct = np.asarray(ct).reshape(len(p), -1)
+            _, nv = self.tv.query(p, k=1)
+            cand = np.hstack([ct, self.inc[nv]])
+            n = cand.shape[1]
+            pp = np.repeat(p, n, axis=0)
+            cc = cand.ravel()
+            valid = cc >= 0
+            t = self.T[np.where(valid, cc, 0)]
+            q = _closest_on_triangles(pp, self.X[t[:, 0]], self.X[t[:, 1]], self.X[t[:, 2]])
+            d = np.linalg.norm(q - pp, axis=1)
+            d[~valid] = np.inf
+            D[s:s + chunk] = d.reshape(len(p), n).min(axis=1)
+        return D
+
+
+def cell_boxes(m: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(centre, largest box edge) of every cell of a read polyMesh (cfd_cell_measures.read's dict)."""
+    nc, size = int(m["n_cells"]), m["size"]
+    fid = np.repeat(np.arange(len(size)), size)
+    X = m["points"][m["verts"]]
+    lo, hi = np.full((nc, 3), np.inf), np.full((nc, 3), -np.inf)
+    own, nei = m["owner"], m["neighbour"]
+    np.minimum.at(lo, own[fid], X)
+    np.maximum.at(hi, own[fid], X)
+    inner = fid < len(nei)
+    np.minimum.at(lo, nei[fid[inner]], X[inner])
+    np.maximum.at(hi, nei[fid[inner]], X[inner])
+    return 0.5 * (lo + hi), (hi - lo).max(axis=1)
+
+
+def interface(own: np.ndarray, nei: np.ndarray, removed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(the internal faces between a removed and a kept cell, the kept cell of each)."""
+    a, b = removed[own[:len(nei)]], removed[nei]
+    f = np.where(a != b)[0]
+    return f, np.where(a[f], nei[f], own[f])
+
+
+def pinched_faces(verts: np.ndarray, start: np.ndarray, size: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Which of `faces` leave the surface they make pinched: an edge not shared by exactly two of them, or a corner
+    whose faces do not form one sheet through their shared edges (a bow-tie). Boolean, one per face."""
+    faces = np.asarray(faces, np.int64)
+    if not len(faces):
+        return np.zeros(0, bool)
+    sz = size[faces]
+    occ_face = np.repeat(np.arange(len(faces)), sz)
+    first = np.cumsum(sz) - sz
+    local = np.arange(int(sz.sum())) - np.repeat(first, sz)
+    occ_vert = verts[np.repeat(start[faces], sz) + local]
+    nxt = np.where(local + 1 < np.repeat(sz, sz), np.arange(len(occ_vert)) + 1, np.repeat(first, sz))
+    a, b = occ_vert, occ_vert[nxt]
+    big = int(max(a.max(), b.max())) + 1
+    key = np.minimum(a, b) * big + np.maximum(a, b)
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    uniq, idx, cnt = np.unique(ks, return_index=True, return_counts=True)
+    bad = np.zeros(len(faces), bool)
+    bad_rows = order[np.repeat(cnt != 2, cnt)]
+    bad[occ_face[bad_rows]] = True
+    # corners: the occurrences of one point joined across each two-face edge; one sheet = one group per point
+    two = idx[cnt == 2]
+    r1, r2 = order[two], order[two + 1]
+    same = a[r1] == a[r2]
+    pa = np.concatenate([r1, nxt[r1]])
+    pb = np.concatenate([np.where(same, r2, nxt[r2]), np.where(same, nxt[r2], r2)])
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    n = len(occ_vert)
+    g = coo_matrix((np.ones(len(pa)), (pa, pb)), shape=(n, n))
+    _nc, comp = connected_components(g, directed=False)
+    pairs = np.unique(np.stack([occ_vert, comp], axis=1), axis=0)
+    pv, groups = np.unique(pairs[:, 0], return_counts=True)
+    bow = pv[groups > 1]
+    if len(bow):
+        bad[np.unique(occ_face[np.isin(occ_vert, bow)])] = True
+    return bad
+
+
+def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    g = coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n))
+    return connected_components(g, directed=False)[1]
+
+
+def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = 30) -> tuple[np.ndarray, dict]:
+    """LAD-cfd-20's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
+    air the band could not reach); then, round by round, every kept cube with a pinched face on the cut surface
+    is taken out too; last, kept cubes cut off from the main body of cubes go with the band. Returns (removed,
+    record)."""
+    own, nei, nc = m["owner"], m["neighbour"], int(m["n_cells"])
+    removed = removed.copy()
+    rec: dict = {"cut_cells": int(removed.sum())}
+    both = removed[own[:len(nei)]] & removed[nei]
+    lab = _components(nc, own[:len(nei)][both], nei[both])
+    touching = np.unique(lab[body_cells[removed[body_cells]]]) if len(body_cells) else np.zeros(0, np.int64)
+    stray = removed & ~np.isin(lab, touching)
+    removed[stray] = False
+    rec["shells"] = int(len(touching))
+    rec["restored_cells"] = int(stray.sum())
+    fix = []
+    for _ in range(rounds):
+        f, kept = interface(own, nei, removed)
+        bad = pinched_faces(m["verts"], m["start"], m["size"], f)
+        fix.append(int(bad.sum()))
+        if not bad.any():
+            break
+        removed[np.unique(kept[bad])] = True
+    rec["pinch_rounds"] = fix
+    keep = ~removed
+    both = keep[own[:len(nei)]] & keep[nei]
+    lab = _components(nc, own[:len(nei)][both], nei[both])
+    if keep.any():
+        main = np.bincount(lab[keep]).argmax()
+        island = keep & (lab != main)
+        removed[island] = True
+        rec["island_cells"] = int(island.sum())
+    rec["removed_cells"] = int(removed.sum())
+    return removed, rec
+
+
+def ear_clip(P3: np.ndarray) -> list[tuple[int, int, int]]:
+    """A flat polygon (corners in order, some on a straight line) cut into triangles with no new point."""
+    idx = list(range(len(P3)))
+    n_ = np.zeros(3)
+    for j in range(len(P3)):
+        c = np.cross(P3[(j + 1) % len(P3)] - P3[j], P3[(j + 2) % len(P3)] - P3[j])
+        n_ = n_ + c
+    out = []
+    while len(idx) > 3:
+        best = None
+        for j in range(len(idx)):
+            a, b, c = idx[j - 1], idx[j], idx[(j + 1) % len(idx)]
+            s = float(np.dot(np.cross(P3[b] - P3[a], P3[c] - P3[b]), n_))
+            if s > 1e-12 * float(np.dot(n_, n_)) and (best is None or s > best[0]):
+                best = (s, j)
+        if best is None:
+            break
+        j = best[1]
+        out.append((idx[j - 1], idx[j], idx[(j + 1) % len(idx)]))
+        idx.pop(j)
+    out.append((idx[0], idx[1], idx[2]))
+    return out
+
+
+def split_face(v: np.ndarray, pts: np.ndarray) -> list[np.ndarray]:
+    """One face of the join as triangles in its own plane: a square into two, a longer outline by ear clipping
+    (the corners keep their order, so each triangle faces the way the face did)."""
+    v = np.asarray(v, np.int64)
+    if len(v) == 3:
+        return [v]
+    if len(v) == 4:
+        return [v[[0, 1, 2]], v[[0, 2, 3]]]
+    P3 = pts[v]
+    k = len(v)
+    n_ = sum(np.cross(P3[(j + 1) % k] - P3[j], P3[(j + 2) % k] - P3[j]) for j in range(k))
+    turn = [float(np.dot(np.cross(P3[j] - P3[j - 1], P3[(j + 1) % k] - P3[j]), n_)) for j in range(k)]
+    tol = 1e-9 * float(np.dot(n_, n_))
+    # a fan from a point on a straight run (a hanging point of a finer neighbour) leaves no flat triangle on a
+    # convex outline; the corners after them; ear clipping when no fan is sound
+    for i in sorted(range(k), key=lambda j: abs(turn[j])):
+        fan = [(i, (i + j) % k, (i + j + 1) % k) for j in range(1, k - 1)]
+        if all(float(np.dot(np.cross(P3[b] - P3[a], P3[c] - P3[a]), n_)) > tol for a, b, c in fan):
+            return [v[list(t)] for t in fan]
+    return [v[list(t)] for t in ear_clip(P3)]
+
+
+# ----------------------------------------------------------------------------------------------- polyMesh files
+def read_boundary(pm: Path) -> list[dict]:
+    text = (Path(pm) / "boundary").read_text(errors="replace")
+    body = text[text.index("}", text.index("FoamFile")) + 1:]
+    out = []
+    for mt in re.finditer(r"([A-Za-z_][\w\-\.]*)\s*\{([^}]*)\}", body):
+        nf, sf = re.search(r"nFaces\s+(\d+)", mt.group(2)), re.search(r"startFace\s+(\d+)", mt.group(2))
+        if nf and sf:
+            t = re.search(r"\btype\s+(\w+)", mt.group(2))
+            out.append({"name": mt.group(1), "type": t.group(1) if t else "patch", "nFaces": int(nf.group(1)),
+                        "startFace": int(sf.group(1)), "body": mt.group(2)})
+    return out
+
+
+def write_boundary(pm: Path, patches: list[dict]) -> None:
+    rows = [_HDR.format(cls="polyBoundaryMesh", extra='location "constant/polyMesh"; ', obj="boundary"),
+            f"{len(patches)}\n("]
+    for p in patches:
+        body = re.sub(r"nFaces\s+\d+\s*;", f"nFaces {int(p['nFaces'])};", p["body"])
+        body = re.sub(r"startFace\s+\d+\s*;", f"startFace {int(p['startFace'])};", body)
+        rows.append(f"    {p['name']}\n    {{{body}}}")
+    rows.append(")\n")
+    (Path(pm) / "boundary").write_text("\n".join(rows))
+
+
+def drop_empty(pm: Path, names: tuple[str, ...]) -> list[str]:
+    """Remove the named patches that carry no face (the join after stitching, the cubes' unused body patch)."""
+    patches = read_boundary(pm)
+    gone = [p["name"] for p in patches if p["name"] in names and p["nFaces"] == 0]
+    if gone:
+        write_boundary(pm, [p for p in patches if p["name"] not in gone])
+    return gone
+
+
+def split_join(pm: Path, patch: str) -> dict:
+    """Each face of the join patch cut into triangles in its plane (the cube keeps its shape and becomes a
+    seven-face cell); faces, owner and boundary rewritten (ascii). Returns {join_faces, join_triangles}."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(pm.parent.parent)
+    if m is None:
+        raise ValueError("the cubes could not be read")
+    patches = read_boundary(pm)
+    jp = next(p for p in patches if p["name"] == patch)
+    verts, start, size, own, pts = m["verts"], m["start"], m["size"], m["owner"], m["points"]
+    s0, s1 = jp["startFace"], jp["startFace"] + jp["nFaces"]
+    faces: list[np.ndarray] = []
+    owner: list[int] = []
+    for f in range(len(own)):
+        v = verts[start[f]:start[f] + size[f]]
+        if s0 <= f < s1:
+            parts = split_face(v, pts)
+            faces += parts
+            owner += [int(own[f])] * len(parts)
+        else:
+            faces.append(v)
+            owner.append(int(own[f]))
+    added = len(faces) - len(own)
+    for p in patches:
+        if p["name"] == patch:
+            p["nFaces"] += added
+        elif p["startFace"] > jp["startFace"]:
+            p["startFace"] += added
+    for x in ("faces", "owner") + _SNAPPY_EXTRA + _ZONES:
+        for ext in ("", ".gz"):
+            (pm / f"{x}{ext}").unlink(missing_ok=True)
+    with (pm / "faces").open("w") as fh:
+        fh.write(_HDR.format(cls="faceList", extra='location "constant/polyMesh"; ', obj="faces"))
+        fh.write(f"{len(faces)}\n(\n")
+        fh.write("\n".join(f"{len(v)}({' '.join(map(str, v.tolist()))})" for v in faces))
+        fh.write("\n)\n")
+    with (pm / "owner").open("w") as fh:
+        note = f'note "nPoints:{len(pts)} nCells:{int(m["n_cells"])} nFaces:{len(faces)} nInternalFaces:{len(m["neighbour"])}"; '
+        fh.write(_HDR.format(cls="labelList", extra=note + 'location "constant/polyMesh"; ', obj="owner"))
+        fh.write(f"{len(owner)}\n(\n" + "\n".join(map(str, owner)) + "\n)\n")
+    write_boundary(pm, patches)
+    return {"join_faces": int(s1 - s0), "join_triangles": int(s1 - s0 + added)}
+
+
+def join_surface(pm: Path, patch: str) -> tuple[np.ndarray, np.ndarray]:
+    """(points, triangles over them) of the join patch, as written (metres)."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(pm.parent.parent)
+    if m is None:
+        raise ValueError("the cubes could not be read")
+    jp = next(p for p in read_boundary(pm) if p["name"] == patch)
+    fs = np.arange(jp["startFace"], jp["startFace"] + jp["nFaces"])
+    if not len(fs) or (m["size"][fs] != 3).any():
+        raise ValueError("the join is not all triangles")
+    tri = m["verts"][m["start"][fs][:, None] + np.arange(3)[None, :]]
+    used, inv = np.unique(tri.ravel(), return_inverse=True)
+    return m["points"][used], inv.reshape(-1, 3)
+
+
+def write_cell_set(pm: Path, name: str, ids: np.ndarray) -> None:
+    (pm / "sets").mkdir(parents=True, exist_ok=True)
+    with (pm / "sets" / name).open("w") as fh:
+        fh.write(_HDR.format(cls="cellSet", extra='location "constant/polyMesh/sets"; ', obj=name))
+        fh.write(f"{len(ids)}\n(\n" + "\n".join(map(str, np.asarray(ids).tolist())) + "\n)\n")
+
+
+def set_precision(control_dict: Path, digits: int = WRITE_PRECISION) -> None:
+    """The case's controlDict writes points to `digits` digits (the two sides of the join must be the same)."""
+    text = control_dict.read_text()
+    if re.search(r"^\s*writePrecision\s+\d+\s*;", text, re.M):
+        text = re.sub(r"^(\s*writePrecision\s+)\d+(\s*;)", rf"\g<1>{digits}\2", text, flags=re.M)
+    else:
+        text = text.rstrip() + f"\nwritePrecision {digits};\n"
+    control_dict.write_text(text)
+
+
+# ----------------------------------------------------------------------------------------------- the core case
+#: the block's six faces by (axis, low/high side), as blockMesh numbers the corners
+_FACES = {(0, 0): "(0 4 7 3)", (0, 1): "(1 2 6 5)", (1, 0): "(0 1 5 4)", (1, 1): "(3 7 6 2)",
+            (2, 0): "(0 3 2 1)", (2, 1): "(4 5 6 7)"}
+
+
+def block_mesh_dict(spec: dict, core: dict) -> str:
+    lo, hi = spec["domain_min"], spec["domain_max"]
+    V = [(lo[0], lo[1], lo[2]), (hi[0], lo[1], lo[2]), (hi[0], hi[1], lo[2]), (lo[0], hi[1], lo[2]),
+         (lo[0], lo[1], hi[2]), (hi[0], lo[1], hi[2]), (hi[0], hi[1], hi[2]), (lo[0], hi[1], hi[2])]
+    ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
+    F = _FACES
+    up, down = ((ax, 0), (ax, 1)) if sign > 0 else ((ax, 1), (ax, 0))
+    sides = " ".join(F[(d, s)] for d in range(3) for s in range(2) if d != ax)
+    if spec.get("inlet_name") and spec.get("outlet_name"):
+        bnd = (f"{spec['inlet_name']} {{ type patch; faces ({F[up]}); }} "
+               f"{spec['outlet_name']} {{ type patch; faces ({F[down]}); }} "
+               f"{spec['far_name']} {{ type patch; faces ({sides}); }}")
+    else:
+        bnd = f"{spec['far_name']} {{ type patch; faces ({F[up]} {F[down]} {sides}); }}"
+    n = core["block_counts"]
+    return (_HDR.format(cls="dictionary", extra="", obj="blockMeshDict") + "scale 1;\nvertices ("
+            + " ".join("({:.12g} {:.12g} {:.12g})".format(*v) for v in V) + ");\n"
+            + f"blocks ( hex (0 1 2 3 4 5 6 7) ({n[0]} {n[1]} {n[2]}) simpleGrading (1 1 1) );\nedges ();\n"
+            + f"boundary ( {bnd} );\n")
+
+
+def castellate_dict(spec: dict, core: dict) -> str:
+    """snappyHexMesh, castellation only: the body's cells at the finest cube, the cube sizes by distance
+    (LAD-cfd-20), the wake box at its level."""
+    lo, hi = spec["domain_min"], spec["domain_max"]
+    n = core["block_counts"]
+    cell = [(float(hi[d]) - float(lo[d])) / n[d] for d in range(3)]
+    inside = [float(lo[d]) + f * cell[d] for d, f in zip(range(3), (0.37, 0.41, 0.43), strict=True)]
+    k = int(core["levels"])
+    dist = " ".join(f"({r:.9g} {lv})" for r, lv in core["distance_levels"])
+    geo = f'{HX.BODY_PATCH} {{ type triSurfaceMesh; file "{HX.BODY_PATCH}.stl"; }}'
+    regions = f"{HX.BODY_PATCH} {{ mode distance; levels ({dist}); }}"
+    if int(core.get("wake_level") or 0) > 0 and spec.get("wake_min") and spec.get("wake_max"):
+        wl, wh = spec["wake_min"], spec["wake_max"]
+        geo += (" hexcore_wake { type searchableBox; min (" + " ".join(f"{v:.9g}" for v in wl) + "); max ("
+                + " ".join(f"{v:.9g}" for v in wh) + "); }")
+        regions += f" hexcore_wake {{ mode inside; levels ((1e15 {int(core['wake_level'])})); }}"
+    return _HDR.format(cls="dictionary", extra="", obj="snappyHexMeshDict") + f"""castellatedMesh true; snap false; addLayers false;
+geometry {{ {geo} }}
+castellatedMeshControls {{ maxLocalCells 200000000; maxGlobalCells 400000000; minRefinementCells 0; maxLoadUnbalance 0.1;
+ nCellsBetweenLevels {int(core['between'])}; features (); refinementSurfaces {{ {HX.BODY_PATCH} {{ level ({k} {k}); }} }}
+ resolveFeatureAngle 30; refinementRegions {{ {regions} }}
+ locationInMesh ({inside[0]:.9g} {inside[1]:.9g} {inside[2]:.9g}); allowFreeStandingZoneFaces true; }}
+snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }}
+addLayersControls {{ relativeSizes true; layers {{}} expansionRatio 1.2; finalLayerThickness 0.3; minThickness 0.1; nGrow 0;
+ featureAngle 60; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10; maxFaceThicknessRatio 0.5;
+ maxThicknessToMedialRatio 0.3; minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50; }}
+meshQualityControls {{ maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-30;
+ minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.05; minVolRatio 0.01;
+ minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; }}
+mergeTolerance 1e-6;
+"""
+
+
+def _write_stl(path: Path, tris: np.ndarray, name: str) -> None:
+    rows = [f"solid {name}"]
+    for a, b, c in tris:
+        nrm = np.cross(b - a, c - a)
+        ln = float(np.linalg.norm(nrm)) or 1.0
+        rows.append(" facet normal {:.6e} {:.6e} {:.6e}\n  outer loop".format(*(nrm / ln)))
+        rows += ["   vertex {:.12e} {:.12e} {:.12e}".format(*q) for q in (a, b, c)]
+        rows.append("  endloop\n endfacet")
+    rows.append(f"endsolid {name}")
+    path.write_text("\n".join(rows) + "\n")
+
+
+def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> None:
+    (core_dir / "system").mkdir(parents=True, exist_ok=True)
+    (core_dir / "constant" / "triSurface").mkdir(parents=True, exist_ok=True)
+    (core_dir / "system" / "controlDict").write_text(
+        _HDR.format(cls="dictionary", extra="", obj="controlDict")
+        + "application snappyHexMesh; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;\n"
+          f"writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision {WRITE_PRECISION};\n"
+          "writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;\n")
+    (core_dir / "system" / "fvSchemes").write_text(
+        _HDR.format(cls="dictionary", extra="", obj="fvSchemes")
+        + "ddtSchemes { default steadyState; } gradSchemes { default Gauss linear; } divSchemes { default none; }\n"
+          "laplacianSchemes { default Gauss linear corrected; } interpolationSchemes { default linear; }\n"
+          "snGradSchemes { default corrected; }\n")
+    (core_dir / "system" / "fvSolution").write_text(_HDR.format(cls="dictionary", extra="", obj="fvSolution"))
+    (core_dir / "system" / "blockMeshDict").write_text(block_mesh_dict(spec, core))
+    (core_dir / "system" / "snappyHexMeshDict").write_text(castellate_dict(spec, core))
+    _write_stl(core_dir / "constant" / "triSurface" / f"{HX.BODY_PATCH}.stl", tris_m, HX.BODY_PATCH)
+
+
+def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float) -> dict:
+    """LAD-cfd-20: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
+    (JOIN_FILE). Returns the record: {ok, why, words, levels, cubes, seven_face_cubes, seconds, ...}."""
+    t0 = time.monotonic()
+    from meshpipeline.engines import cfd_cell_measures as CM
+    core = HX.plan_core(spec)
+    rec: dict = {k: v for k, v in core.items() if k != "distance_levels"}
+    root = ws / HX.CORE_DIR
+    shutil.rmtree(root, ignore_errors=True)
+    cdir = root / "core"
+    tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
+    _write_case(cdir, spec, core, tris)
+
+    def stop(why: str, words: str = "") -> dict:
+        rec.update(ok=False, why=why, words=words or "the cube fill could not be built for this part",
+                   seconds=round(time.monotonic() - t0, 1))
+        return rec
+    for cmd, log in (("blockMesh", "log.blockMesh"), ("snappyHexMesh -overwrite", "log.snappyHexMesh")):
+        rc = foam(cdir, cmd, log, bashrc=bashrc, timeout=deadline - time.monotonic())
+        if rc != 0:
+            return stop(f"{cmd.split()[0]} rc {rc}")
+    pm = cdir / "constant" / "polyMesh"
+    for x in _SNAPPY_EXTRA:
+        for ext in ("", ".gz"):
+            (pm / f"{x}{ext}").unlink(missing_ok=True)
+    m = CM.read(cdir)
+    if m is None:
+        return stop("the cubes could not be read")
+    rec["octree_cells"] = int(m["n_cells"])
+    centre, edge = cell_boxes(m)
+    dist = WallDistance(tris)(centre)
+    removed = HX.cut_cells(dist, edge, core["stack_m"], float(spec["wall_m"]))
+    patches = read_boundary(pm)
+    own = m["owner"]
+
+    def owners(names) -> np.ndarray:
+        out = [own[p["startFace"]:p["startFace"] + p["nFaces"]] for p in patches if p["name"] in names]
+        return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
+    body_cells = owners({HX.BODY_PATCH})
+    removed, cut = cut_and_repair(m, removed, body_cells)
+    rec.update(cut)
+    box_cells = owners({p["name"] for p in patches if p["name"] != HX.BODY_PATCH})
+    if removed[box_cells].any():
+        return stop("the cut reached the box", "the body sits too near the edge of the box for the cube fill")
+    if cut["shells"] != 1:
+        return stop(f"{cut['shells']} separate bands", "the part is in pieces too far apart for one band of "
+                                                       "tetrahedra round them, which the cube fill does not build yet")
+    keep = np.where(~removed)[0]
+    write_cell_set(pm, "hexcore_keep", keep)
+    rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.JOIN_CORE} -overwrite", "log.subsetMesh", bashrc=bashrc,
+              timeout=deadline - time.monotonic())
+    shutil.rmtree(pm / "sets", ignore_errors=True)
+    if rc != 0:
+        return stop(f"subsetMesh rc {rc}")
+    left = {p["name"]: p["nFaces"] for p in read_boundary(pm)}
+    if left.get(HX.BODY_PATCH):
+        return stop("cubes left on the body")
+    if not left.get(HX.JOIN_CORE):
+        return stop("no join")
+    drop_empty(pm, (HX.BODY_PATCH,))
+    try:
+        rec.update(split_join(pm, HX.JOIN_CORE))
+        pts, tri = join_surface(pm, HX.JOIN_CORE)
+    except (OSError, ValueError, StopIteration) as exc:
+        return stop(f"join: {exc}")
+    np.savez(ws / HX.JOIN_FILE, points=pts * MM, tris=tri, cube_min_mm=float(core["cube_min_m"]) * MM)
+    rec["cubes"] = int(len(keep))
+    rec.update(ok=True, why="", words="", seconds=round(time.monotonic() - t0, 1))
+    return rec
+
+
+def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float) -> None:
+    """LAD-cfd-21 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
+    record) only when the core is built; record["hexcore"] says what happened either way."""
+    use, words = HX.choose(spec)
+    if not use:
+        record["hexcore"] = {"ok": False, "why": HX.WHY_RULE, "words": words}
+        return
+    try:
+        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline)
+    except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
+        logger.warning("bodyfit: hex core stopped", exc_info=True)
+        rec = {"ok": False, "why": f"stopped: {type(exc).__name__}: {str(exc)[:200]}",
+               "words": "the cube fill could not be built for this part"}
+    record["hexcore"] = rec
+    if rec.get("ok"):
+        set_precision(ws / "system" / "controlDict")
+        spec[HX.SPEC_KEY] = rec
+
+
+# ----------------------------------------------------------------------------------------------- per route
+def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
+    """The band (in <case>/constant/polyMesh, from gmshToFoam) merged with the cubes and stitched face to face at
+    the join; the emptied join patches dropped. Returns "" or why it stopped."""
+    pm = ws / "constant" / "polyMesh"
+    rc = foam(ws, f"mergeMeshes -overwrite . {HX.CORE_DIR}/core", "log.mergeMeshes", bashrc=bashrc,
+              timeout=deadline - time.monotonic())
+    if rc != 0:
+        return f"mergeMeshes rc {rc}"
+    rc = foam(ws, f"stitchMesh -perfect -overwrite {HX.JOIN_CORE} {HX.JOIN_BAND}", "log.stitchMesh", bashrc=bashrc,
+              timeout=deadline - time.monotonic())
+    if rc != 0:
+        return f"stitchMesh rc {rc}"
+    for x in _ZONES:
+        for ext in ("", ".gz"):
+            (pm / f"{x}{ext}").unlink(missing_ok=True)
+    shutil.rmtree(pm / "sets", ignore_errors=True)
+    left = {p["name"]: p["nFaces"] for p in read_boundary(pm)}
+    if left.get(HX.JOIN_CORE) or left.get(HX.JOIN_BAND):
+        return f"the join was not stitched ({left.get(HX.JOIN_CORE)} + {left.get(HX.JOIN_BAND)} faces left)"
+    drop_empty(pm, (HX.JOIN_CORE, HX.JOIN_BAND, HX.BODY_PATCH))
+    return ""
+
+
+def flagged_in_layers(ws: Path, spec: dict) -> bool:
+    """LAD-cfd-21: whether every place checkMesh flagged on the mesh in constant/polyMesh lies inside the layer
+    stack (the layers' fault). Unreadable sets count as not."""
+    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    try:
+        places, _counts = bad_places(ws)
+        tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
+    except (OSError, ValueError):
+        return False
+    if not len(places):
+        return True
+    d = WallDistance(tris)(places)
+    return HX.layers_fault(d, float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0), float(spec["wall_m"]))
+
+
+def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
+    """LAD-cfd-21 around one layer route: with the cubes first; with plain tetrahedra when a hex-core step stopped,
+    or when the cubes' mesh missed a check outside the layer stack - then the better of the two (a tie keeps the
+    cubes). The kept mesh is left in constant/polyMesh with its checkMesh sets; the entry says its filler."""
+    from meshpipeline.engines.bodyfit import plan as P
+    cubes = route_fn(ws, route, spec, filler=HX.CUBES, **kw)
+    cubes["filler"] = HX.CUBES
+    if "mesh_ok" not in cubes:
+        tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
+        tets.update(filler=HX.TETS, filler_why=HX.WHY_STOP,
+                    filler_words=f"the cube fill stopped on this route ({cubes.get('why') or 'no mesh'})",
+                    other_filler=_brief(cubes))
+        return tets
+    if P.clean(cubes) or (not cubes.get("fatal") and flagged_in_layers(ws, spec)):
+        cubes["filler_why"] = HX.WHY_CUBES
+        return cubes
+    stash = ws / HX.CORE_DIR / "polyMesh.cubes"
+    shutil.rmtree(stash, ignore_errors=True)
+    shutil.move(str(ws / "constant" / "polyMesh"), str(stash))
+    tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
+    if "mesh_ok" in tets and P.better(tets, cubes):
+        shutil.rmtree(stash, ignore_errors=True)
+        tets.update(filler=HX.TETS, filler_why=HX.WHY_WORSE, other_filler=_brief(cubes))
+        return tets
+    shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+    shutil.move(str(stash), str(ws / "constant" / "polyMesh"))
+    cubes.update(filler_why=HX.WHY_CUBES, other_filler=_brief(tets))
+    return cubes
+
+
+def _brief(r: dict) -> dict:
+    return {k: r.get(k) for k in ("filler", "why", "mesh_ok", "fatal", "failed_checks", "severe_non_ortho_faces",
+                                  "cells", "cell_types", "layer_area_full_pct", "layer_area_any_pct", "seconds")
+            if r.get(k) is not None}
+
+
+def filler_record(record: dict, built: dict | None) -> dict:
+    """Which filler delivered the built route (its record, None when nothing was built) and why - the run's row:
+    {filler, why, words, cells, cell_types, core, sentence}."""
+    core = record.get("hexcore") or {}
+    entry = built or {}
+    if not core.get("ok"):
+        why = HX.WHY_RULE if core.get("why") == HX.WHY_RULE else HX.WHY_STOP
+        out = {"filler": HX.TETS, "why": why, "words": core.get("words") or ""}
+    else:
+        out = {"filler": entry.get("filler") or HX.CUBES, "why": entry.get("filler_why") or HX.WHY_CUBES,
+               "words": entry.get("filler_words") or ""}
+    out.update(cells=entry.get("cells"), cell_types=entry.get("cell_types"),
+               core={k: core.get(k) for k in ("ok", "why", "levels", "cube_min_m", "cube_max_m", "octree_cells",
+                                             "cubes", "join_triangles", "seconds") if core.get(k) is not None})
+    out["sentence"] = HX.filler_words(out)
+    return out
+
+
+__all__ = ["WallDistance", "build_core", "cut_and_repair", "ear_clip", "filled", "filler_record", "join_core",
+           "pinched_faces", "prepare", "split_face"]

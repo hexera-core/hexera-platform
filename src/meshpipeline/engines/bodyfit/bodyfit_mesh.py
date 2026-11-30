@@ -34,6 +34,8 @@ def _record(ws: Path, stage: str, rec: dict) -> None:
 
 #: the threads gmsh meshes on: the runner passes its cores (the third argument), else this process's own
 THREADS = [0]
+#: LAD-cfd-20: the volume stages close on the hex core's join (argument "hexcore") instead of the far-field box
+HEXCORE = [False]
 
 
 def _threads() -> int:
@@ -273,6 +275,11 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             e = geo.extrudeBoundaryLayer(base, [1] * n, hs.tolist(), True, False, vidx)
             inner = [x[1] for x in e if x[0] == 2]
             layer_vols = [x[1] for x in e if x[0] == 3]
+        if HEXCORE[0]:
+            # LAD-cfd-20: the air past a thin band is the hex core's cubes - the band closes on their join, not the box
+            from meshpipeline.engines.bodyfit.hexcore_band import close_on_join
+            return close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
+                                 bare_tags=list(locals().get("bare_tags") or []))
         p = {}
         for i in range(2):
             for j in range(2):
@@ -349,6 +356,7 @@ def main(argv: list[str]) -> int:
     ws, stage = Path(argv[0]), argv[1]
     if len(argv) > 2 and argv[2].isdigit():
         THREADS[0] = int(argv[2])
+    HEXCORE[0] = "hexcore" in argv[3:]
     spec = json.loads((ws / "bodyfit_spec.json").read_text())
     rec: dict = {"stage": stage}
     t0 = time.monotonic()

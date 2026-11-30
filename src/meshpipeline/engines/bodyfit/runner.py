@@ -18,6 +18,8 @@ from meshpipeline.cad.cad_tessellate import tessellate_to_stl as _cad_tessellate
 # THE ENGINE'S DECLARED NAMESPACE (as in engines/cfmesh/cfmesh_runner.py): the finalize resolves these by name
 # off the engine it is handed, so each import below is used at run time.
 from meshpipeline.cad.stl_io import inspect_stl, read_stl_solids  # noqa: F401
+from meshpipeline.engines.bodyfit import hexcore as HX
+from meshpipeline.engines.bodyfit import hexcore_block as HB
 from meshpipeline.engines.bodyfit import plan as P
 from meshpipeline.engines.bodyfit.finalize import finalize  # noqa: F401  (engine-adapter seam)
 from meshpipeline.engines.bodyfit.foam_exec import (  # noqa: F401
@@ -48,6 +50,8 @@ MODULE = "meshpipeline.engines.bodyfit.bodyfit_mesh"
 NOT_CLOSED_RC = 3
 #: what route B needs left of the run's time to be worth starting
 B_MIN_SECONDS = 120
+#: the cell kinds checkMesh counts, carried on every route's record (LAD-cfd-21's rows)
+CELL_TYPES = ("hexahedra", "prisms", "pyramids", "tetrahedra", "polyhedra")
 _POLYMESH = ("points", "faces", "owner", "neighbour", "boundary")
 _HDR = "FoamFile\n{{\n    version 2.0; format ascii; class dictionary; object {obj};\n}}\n"
 
@@ -110,10 +114,11 @@ def _foam(ws: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
     return int(proc.returncode)
 
 
-def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
+def _stage(ws: Path, stage: str, *, timeout: float, threads: int, extra: tuple[str, ...] = ()) -> tuple[int, dict]:
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
     with (ws / LOG_FILE).open("a") as fh:
-        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads))], cwd=str(ws),
+        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads)), *extra],
+                           cwd=str(ws),
                            env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}),
                            stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)), stall_s=STALL_WINDOW_S)
     try:
@@ -200,11 +205,17 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
                                                     for v in per.values()) / area, 2)}
 
 
-def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int,
+           filler: str = "") -> dict:
     """One route, from the wall surface to a checked polyMesh in constant/polyMesh (kept or not by the caller)."""
+    if not filler and spec.get(HX.SPEC_KEY):
+        # LAD-cfd-21: the cubes fill the air first, plain tetrahedra when they cannot (engines/bodyfit/hexcore_block)
+        return HB.filled(_route, ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+    cubes = filler == HX.CUBES
     t0 = time.monotonic()
     entry: dict = {"route": route}
-    rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads)
+    rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads,
+                     extra=("hexcore",) if cubes else ())
     entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "layer_total_mm",
                                           "bl_scale_share_reduced", "bl_scale_min", "bl_untangle_bad_left",
                                           "wall_full_stack_share", "wall_reduced_share", "wall_collapsed_share",
@@ -227,6 +238,12 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         return entry
     retype_walls(pm, [spec["wall_name"]])
     _drop_empty_default(pm)
+    if cubes:
+        # LAD-cfd-20: the band of tetrahedra stitched to the cubes at the join
+        why = HB.join_core(ws, foam=_foam, bashrc=bashrc, deadline=deadline)
+        if why:
+            entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
+            return entry
     if route == "B" and int(spec.get("layers") or 0) > 0:
         left = deadline - time.monotonic()
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
@@ -251,6 +268,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry["cells"] = q.get("cells") or entry.get("cells")
     entry["max_non_ortho"] = q.get("max_non_ortho")
     entry["max_skewness"] = q.get("max_skewness")
+    entry["cell_types"] = {k: q[k] for k in CELL_TYPES if q.get(k) is not None}
     entry["quality"] = q
     if not entry["fatal"]:
         # every sound route is weighed by its layer cover too (LAD-cfd-17: a clean route kept its stack)
@@ -369,6 +387,9 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     a = b = a2 = None
     timed_out = False
     if rc_s == 0:
+        # LAD-cfd-21: the hex core is chosen by rule and built once; every route then fills with it
+        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline)
+        timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
         a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
@@ -407,6 +428,11 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
     shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
+    shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
+    (ws / HX.JOIN_FILE).unlink(missing_ok=True)
+    if record.get("hexcore"):
+        # LAD-cfd-21: which filler delivered the mesh and why, with its cells by type (the run's row)
+        record["filler"] = HB.filler_record(record, {"A": a, "A2": a2, "B": b}.get(built["route"]) if built else None)
     q: dict = {}
     rc = 1
     if built is not None:
@@ -416,7 +442,8 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         t = time.monotonic()
         q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
-        q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"]}
+        q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"],
+                        "filler": record.get("filler")}
         try:
             t = time.monotonic()
             export_volume_vtk(ws, bashrc=bashrc)
