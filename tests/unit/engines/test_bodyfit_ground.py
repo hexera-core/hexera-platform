@@ -186,6 +186,8 @@ def test_the_run_skips_gmsh_layers_on_the_ground_and_weighs_p_and_b(tmp_path, mo
     monkeypatch.setattr(R, "_route_p", route_p)
     monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
     monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
+    # with A not run, the fill probe (LAD-cfd-21) runs first: here the bare wall fills
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 1.0})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
     assert "A" not in ran and ran == ["P", "B"]
     first = out["bodyfit"]["routes"][0]

@@ -348,3 +348,114 @@ def test_the_run_weighs_every_built_mesh_and_delivers_the_cover_lead(tmp_path, m
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
     assert out["bodyfit"]["pick"]["route"] == "P" and "94%" in out["bodyfit"]["pick"]["why"]
     assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "P"
+
+
+def _runner_case(tmp_path, monkeypatch, recs: dict, **spec):
+    """The native run with each route's result faked (`recs`: name -> record, or an exception to raise from the
+    route's steps); returns (runner, the routes started in order)."""
+    from meshpipeline.engines.bodyfit import runner as R
+    (tmp_path / "bodyfit_cad.json").write_text("{}")
+    monkeypatch.setattr(R.P, "read_spec", lambda ws: {"wall_name": "body", "layers": 5, "first_m": 1e-4,
+                                                      "layer_growth": 1.2, "wall_m": 1e-3, **spec})
+    monkeypatch.setattr(R, "_stage", lambda ws, stage, **kw: (0, {"seconds": 1.0}))
+    started: list[str] = []
+
+    def once(ws, name, spec_, **kw):
+        started.append(name)
+        r = recs[name]
+        if isinstance(r, BaseException):
+            raise r
+        if callable(r):
+            r = r()
+        if "mesh_ok" in r:
+            (ws / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+            (ws / "constant" / "polyMesh" / "owner").write_text(name)
+        return {**r, "route": name}
+    monkeypatch.setattr(R, "_route_once", once)
+    monkeypatch.setattr(R, "_route_a2", lambda *a, **kw: None)
+    monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
+    monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
+    return R, started
+
+
+def _routes_of(out):
+    return {r["route"]: r for r in out["bodyfit"]["routes"]}
+
+
+@pytest.mark.parametrize("stop", ["memory", "time", "stall"])
+def test_a_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkeypatch, stop):
+    import subprocess
+
+    from meshpipeline.sandbox.safe_exec import MemoryExpired, StalledExpired
+    exc = {"memory": MemoryExpired(["P"], 60, used_gib=19.5, limit_gib=20.0),
+           "time": subprocess.TimeoutExpired(["P"], 60),
+           "stall": StalledExpired(["P"], 60, silence_s=900.0, ran_s=1000.0)}[stop]
+    # route A built a sound mesh (one check missed); P and P1 stop; B misses a check too: the run goes on, A is kept
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": _sound(0, 95.0, failed=1), "P": exc, "P1": exc,
+                                                      "B": _sound(0, 60.0, failed=2)})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started == ["A", "P", "P1", "B"]
+    routes = _routes_of(out)
+    assert routes["P"]["stopped"] == stop and routes["P1"]["stopped"] == stop
+    assert {"memory": "memory guard", "time": "time limit", "stall": "no progress"}[stop] in routes["P"]["why"]
+    assert out["bodyfit"]["pick"]["route"] == "A" and (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "A"
+    assert not out.get("out_of_memory")                   # a mesh was built: nothing to move up a machine
+
+
+def test_nothing_built_and_a_route_out_of_memory_says_so_for_a_bigger_machine(tmp_path, monkeypatch):
+    from meshpipeline.sandbox.safe_exec import MemoryExpired
+    mem = MemoryExpired(["P"], 60, used_gib=19.5, limit_gib=20.0)
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": {"why": "gmsh stopped"}, "P": mem, "P1": mem,
+                                                      "B": {"why": "gmsh stopped"}})
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 1.0})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert out["rc"] != 0 and out["out_of_memory"] and out["used_gib"] == pytest.approx(19.5)
+
+
+def test_a_wall_hxt_cannot_fill_skips_p_and_b_and_keeps_p1(tmp_path, monkeypatch):
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": {"why": "gmsh stopped: HXT 3D mesh failed"},
+                                                      "P": _sound(0, 99.0), "P1": _sound(0, 80.0, failed=1),
+                                                      "B": _sound(0, 70.0)})
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": False, "why": "HXT 3D mesh failed", "seconds": 9.0})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started == ["A", "P1"]                         # P and B fill with HXT: not started
+    routes = _routes_of(out)
+    assert "fill probe" in routes["P"]["why"] and "fill probe" in routes["B"]["why"]
+    assert out["bodyfit"]["fill_probe"]["ok"] is False and out["bodyfit"]["pick"]["route"] == "P1"
+
+
+def test_a_wall_hxt_fills_runs_every_route(tmp_path, monkeypatch):
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": {"why": "gmsh stopped"}, "P": {"why": "stopped"},
+                                                      "P1": {"why": "stopped"}, "B": _sound(0, 70.0)})
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 9.0})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started == ["A", "P", "P1", "B"] and out["bodyfit"]["pick"]["route"] == "B"
+
+
+def test_past_their_share_of_the_jobs_time_with_no_mesh_the_routes_step_aside(tmp_path, monkeypatch):
+    import time as _t
+
+    def slow_a():
+        _t.sleep(0.5)
+        return {"why": "gmsh stopped"}
+    # a 1-second job: the routes' share (0.35 s) is gone when A comes back with nothing
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": _sound(0, 99.0), "P1": _sound(0, 99.0),
+                                                      "B": _sound(0, 99.0)}, time_budget_s=1.0)
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 0.0})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started == ["A"] and out["rc"] != 0
+    assert out["bodyfit"]["clock"]["stepped_aside"] and out["bodyfit"]["clock"]["budget_s"] == 1.0
+    assert "steps aside" in str(out.get("log_tail") or out)
+
+
+def test_with_a_sound_mesh_built_the_share_does_not_stop_the_better_routes(tmp_path, monkeypatch):
+    import time as _t
+
+    def slow_a():
+        _t.sleep(0.5)
+        return _sound(0, 60.0, failed=1)
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": _sound(0, 97.0), "P1": _sound(0, 97.0),
+                                                      "B": _sound(0, 99.0)}, time_budget_s=1.0)
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started[:2] == ["A", "P"] and out["bodyfit"]["pick"]["route"] == "P"
+    assert not out["bodyfit"]["clock"].get("stepped_aside")
