@@ -24,6 +24,10 @@ STARTUP = (REPO / "deploy" / "gcp" / "worker" / "startup.sh").read_text(encoding
 #: metadata key -> the worker's environment variable it becomes
 WORKER_KEYS = {
     "deployment-id": "DEPLOYMENT_ID",
+    "postgres-host": "POSTGRES_HOST",
+    "postgres-port": "POSTGRES_PORT",
+    "postgres-db": "POSTGRES_DB",
+    "postgres-user": "POSTGRES_USER",
     "minio-endpoint": "MINIO_ENDPOINT",
     "minio-public-endpoint": "MINIO_PUBLIC_ENDPOINT",
     "minio-access-key": "MINIO_ACCESS_KEY",
@@ -129,3 +133,71 @@ def test_an_unstated_or_absent_key_leaves_the_env_object_alone(tmp_path):
     # have (the metadata server's 404) both append nothing - and neither stops the boot
     lines = _run_loop({"minio-endpoint": "", "minio-bucket": ""}, tmp_path)
     assert lines == ["MINIO_ENDPOINT=localhost:9000", "MINIO_BUCKET=mesh-artifacts"]
+
+
+# #541: the DATABASE endpoint, for the same reason as the store. .env.example says
+# POSTGRES_HOST=localhost / POSTGRES_DB=meshpipeline, so a personal environment's worker dialled its
+# own loopback, dead-lettered every job it took and left the job `pending` (crsv5ship, crsv5b).
+
+def test_the_worker_gets_the_database_the_api_gets():
+    entries = _metadata_entries()
+    api_db = set(re.findall(r'"(POSTGRES_[A-Z_]+)=\$\{', API))
+    assert api_db == {"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER"}, api_db
+    assert api_db <= set(WORKER_KEYS.values())
+    assert "${MIGRATE_DB_HOST" in entries["postgres-host"]
+    assert "MIGRATE_DB_NAME" in entries["postgres-db"]
+    assert "MIGRATE_DB_USER" in entries["postgres-user"]
+    assert "MIGRATE_DB_PORT" in entries["postgres-port"]
+    # endpoints only: the password stays a Secret Manager NAME
+    assert not any("POSTGRES_PASSWORD" in v for v in entries.values())
+
+
+def test_a_stated_database_overrides_the_env_objects_localhost(tmp_path):
+    env_file = tmp_path / "worker.env"
+    env_file.write_text("POSTGRES_HOST=localhost\nPOSTGRES_DB=meshpipeline\n", encoding="utf-8")
+    attrs = {"postgres-host": "10.66.0.3", "postgres-port": "5432", "postgres-db": "meshpipeline_x",
+             "postgres-user": "meshpipeline"}
+    cases = "".join(f'    {k}) printf %s {v!r} ;;\n' for k, v in attrs.items())
+    script = ("set -euo pipefail\nmd() {\n  case \"$1\" in\n" + cases + "    *) return 22 ;;\n  esac\n}\n"
+              + _append_loop().replace("/etc/hexera/worker.env", str(env_file)))
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    last = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines())
+    assert last["POSTGRES_HOST"] == "10.66.0.3"
+    assert last["POSTGRES_DB"] == "meshpipeline_x"
+
+
+def _boot_guard() -> str:
+    start = STARTUP.index('if [ -z "${DATABASE_URL}" ]; then')
+    return STARTUP[start:STARTUP.index("\nfi\n", start) + len("\nfi\n")]
+
+
+def _run_guard(tmp_path: Path, env_text: str, database_url: str = "") -> subprocess.CompletedProcess:
+    env_file = tmp_path / "worker.env"
+    env_file.write_text(env_text, encoding="utf-8")
+    script = (f"set -euo pipefail\nDATABASE_URL={database_url!r}\nENV_URI=gs://b/worker.env\n"
+              + _boot_guard().replace("/etc/hexera/worker.env", str(env_file)))
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+
+def test_a_worker_pointed_at_its_own_loopback_refuses_to_start(tmp_path):
+    for text in ("POSTGRES_HOST=localhost\n", "POSTGRES_HOST=127.0.0.1\n", "POSTGRES_DB=x\n",
+                 "POSTGRES_HOST=10.0.0.5\nPOSTGRES_HOST=localhost\n"):
+        done = _run_guard(tmp_path, text)
+        assert done.returncode != 0 and "FATAL" in done.stderr, text
+
+
+def test_a_reachable_database_or_a_dsn_boots(tmp_path):
+    assert _run_guard(tmp_path, "POSTGRES_HOST=localhost\nPOSTGRES_HOST=10.66.0.3\n").returncode == 0
+    assert _run_guard(tmp_path, "POSTGRES_HOST=localhost\n", database_url="postgresql://h/db").returncode == 0
+
+
+def test_the_guard_runs_after_every_endpoint_is_appended_and_before_any_container():
+    guard = _boot_guard()
+    assert STARTUP.index(_append_loop()) < STARTUP.index(guard) < STARTUP.index("--name hexera-worker")
+
+
+def test_the_fleet_stage_refuses_a_local_database_before_it_rolls():
+    check = FLEET.index("WHERE THE WORKERS' DATABASE IS")
+    assert check < FLEET.index("gc compute instance-templates create")
+    assert "localhost|127.*|::1" in FLEET[check:check + 2500]
