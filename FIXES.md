@@ -56,7 +56,11 @@ All proven by reverting the sources and watching the new tests fail: 10 of 13 ca
 
 - [ ] Deploy the mesh image — gets off the rolled-back digest `290bbc82189e`. **Nothing else
       ships until this does**
-- [ ] Carry the failed-check NAMES all the way to the panel, so "FAILED 5" says which five
+- [x] Carry the failed-check NAMES all the way to the panel, so "FAILED 5" says which five
+      — they were parsed, carried onto RegionReport and across `native._as_dict`, then read
+      by NOTHING: 0 mentions in `finalize.py` and 0 in `mesh_facts.py`, two independent
+      stops. Published as `checkmesh_failed_names` (NOT under the count's name) and only
+      when every region printed a verdict, so `[]` stays readable as "judged and clean"
 - [ ] Add a pre-layer checkMesh — and run both passes parallel, which is a net time **win**. This
       is also the measurement that would pin all five failed checks to the layer pass outright
 - [ ] Make `CONJUGATE_FINE_CELL_M` per-part instead of deployment-wide

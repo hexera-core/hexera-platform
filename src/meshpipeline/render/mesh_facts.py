@@ -225,6 +225,10 @@ _TEXT_METRICS: Final[tuple[str, ...]] = (
     # `fluid_to_solid`, and it is the one patch the mesh exists for; a layer figure with no patch
     # beside it could be about any of the nine boundaries.
     "layer_patch",
+    # checkMESH'S OWN LAST WORD, "ok" or "failed", and ABSENT when a region printed neither. The
+    # panel already draws `mesh_ok`; this is the reading it came from, beside the named checks
+    # below, so "Did not pass" and "which five" are the same row's story rather than two.
+    "checkmesh_verdict",
 )
 #: Declared FINDINGS: a list of lines, each a sentence a reader can act on. EMPTY SURVIVES, and
 #: that is the whole reason this group is not filtered on truthiness. `[]` is "this was judged and
@@ -256,6 +260,13 @@ _LINE_METRICS: Final[tuple[str, ...]] = (
     # its verdict also yields `[]`. Carried as a finding list so an absent key stays
     # distinguishable from an empty one.
     "fatal",
+    # WHICH CHECKS checkMesh FAILED, in its own words, region-prefixed. The engine published
+    # "Failed 5 mesh checks" and the panel's entire account of it was "Did not pass": the five
+    # names were parsed, carried onto RegionReport and across native._as_dict, and then read by
+    # NOTHING - grep said 0 in finalize.py and 0 in this file. `[]` here means every region was
+    # judged and named nothing, and an ABSENT key means a region printed no verdict at all, which
+    # is why finalize publishes this only when every region it has a row for was judged.
+    "checkmesh_failed_names",
     # WHERE THE LAYER PASS FELL UNDER THIS ENGINE'S OWN FLOORS, in `layers.shortfalls`' own words,
     # computed once inside `conjugate.build` against the pass's own `cells_added` - a number no
     # other artifact holds, so a second reader could not get the same answer. Three lines on the

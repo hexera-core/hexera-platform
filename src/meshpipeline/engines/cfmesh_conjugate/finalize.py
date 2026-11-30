@@ -236,10 +236,24 @@ def quality_of(ws: Path, report: dict) -> dict:
     fatal: list[str] = []
     non_ortho: list[float] = []
     skew: list[float] = []
+    # WHICH CHECKS FAILED, AND IN WHICH REGION. Region-prefixed exactly as `fatal` is below: the
+    # coolant and the metal are checked separately and "Concave cells found" in one of them is a
+    # different fact from the same line in the other. `checkmesh_errors` is the LIST on the region
+    # dict - `checkmesh_failed_checks` there is the COUNT, which conjugate.py:1581-1594 records as
+    # a name that has already misled one reader.
+    cm_names: list[str] = []
+    cm_judged = 0
+    cm_failed = 0
     for name in (FLUID_REGION, SOLID_REGION):
         r = regions.get(name)
         if not isinstance(r, dict):
             continue
+        verdict = str(r.get("checkmesh_verdict") or "")
+        if verdict:
+            cm_judged += 1
+            if verdict == "failed":
+                cm_failed += 1
+            cm_names += [f"{name}:{line}" for line in (r.get("checkmesh_errors") or [])]
         fatal += [f"{name}:{f}" for f in (r.get("fatal") or [])]
         if r.get("max_non_ortho") is not None:
             non_ortho.append(float(r["max_non_ortho"]))
@@ -448,6 +462,15 @@ def quality_of(ws: Path, report: dict) -> dict:
         q["max_non_ortho"] = max(non_ortho)
     if skew:
         q["max_skewness"] = max(skew)
+    # PUBLISHED ONLY IF EVERY REGION WAS JUDGED. `_LINE_METRICS` lets a reader take `[]` as "this
+    # was judged and it passed", which is only true if nothing publishes `[]` without judging - so
+    # one region whose checkMesh printed no verdict makes the key ABSENT rather than empty. That
+    # distinction is the whole reason the three-state verdict went in; `fatal` already carries
+    # NO_VERDICT for the same case.
+    if rows and cm_judged == len(rows):
+        q["checkmesh_failed_names"] = cm_names
+        q["checkmesh_verdict"] = "failed" if cm_failed else "ok"
+
     _carry_mesh_wide(q, rows)
     # AND WHETHER CHECKMESH SAID SO, which this did not ask. `report["ok"]` is whether the native
     # run had problems and `fatal` is _FATAL's four markers; neither is checkMesh's own verdict.
