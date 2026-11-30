@@ -177,11 +177,12 @@ def _outward_normal(face) -> tuple[np.ndarray, float]:
     """The face's area-weighted mean outward normal (not unit: its length says how flat the face is) and its area,
     from a tessellation."""
     from OCP.BRep import BRep_Tool
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_REVERSED
     from OCP.TopLoc import TopLoc_Location
+
+    from meshpipeline.cad.occ_box import incremental_mesh
     bb = bbox_of(face)
-    BRepMesh_IncrementalMesh(face, max(1e-6, 0.01 * math.dist(bb[:3], bb[3:])), False, 0.3, False)
+    incremental_mesh(face, max(1e-6, 0.01 * math.dist(bb[:3], bb[3:])), 0.3, parallel=False)
     loc = TopLoc_Location()
     tri = BRep_Tool.Triangulation_s(face, loc)
     if tri is None:
