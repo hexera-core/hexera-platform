@@ -132,6 +132,12 @@ def fluid_job(ws: Path, rec: dict) -> dict:
             "staged_volume_m3": vol, "max_faces": MAX_FACES, "parallel": True}
 
 
+def _lid(ws: Path, rec: dict, name: str) -> np.ndarray:
+    from meshpipeline.cad.stl_io import read_stl_triangles
+    p = (rec.get("stls") or {}).get(name)
+    return np.asarray(read_stl_triangles(_abs(ws, p)), float).reshape(-1, 3, 3) if p else np.zeros((0, 3, 3))
+
+
 def lid_frame(lid: np.ndarray, interior) -> tuple[list | None, list, float]:
     """A staged lid's (centroid, unit normal out of the fluid, area): area-weighted over its triangles, the normal
     turned away from the staging's interior point (the B-rep staging records no normal)."""
@@ -203,8 +209,11 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     pts, faces, radius = field
     tris = _boundary_triangles(ws)
     openings = rec.get("openings") or {}
-    diam = [IP.hydraulic_diameter(float(o.get("flow_area") or o.get("area") or 0.0)) for o in openings.values()]
-    diam = [d for d in diam if d > 0.0]
+    # each opening's area is its staged LID's (the mouth the flow crosses): the B-rep record's own area is the port
+    # face's, a metal end ring on a bored part (the 40.9 mm bend read 18.6 mm from its ring)
+    lid_area = {n: lid_frame(_lid(ws, rec, n), None)[2] for n in openings}
+    area_of = {n: (lid_area.get(n) or float(o.get("flow_area") or o.get("area") or 0.0)) for n, o in openings.items()}
+    diam = [IP.hydraulic_diameter(a) for a in area_of.values() if a > 0.0]
     wall_area = float(0.5 * np.linalg.norm(np.cross(pts[faces[:, 1]] - pts[faces[:, 0]],
                                                     pts[faces[:, 2]] - pts[faces[:, 0]]), axis=1).sum())
     ask = None
@@ -225,7 +234,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     vol = float(fluid.get("volume_m3") or closed_volume(tris))
     roles = rec.get("roles") or {}
     inlet = next((n for n, r in roles.items() if r == "inlet"), None)
-    d_in = IP.hydraulic_diameter(float((openings.get(inlet) or {}).get("area") or 0.0)) if inlet else 0.0
+    d_in = IP.hydraulic_diameter(float(area_of.get(inlet) or 0.0)) if inlet else 0.0
     across = IP.CELLS_ACROSS
     if ask is not None and d_in > 0.0:
         # CFDREQ-18: with wall functions the cells across the bore come down so the first layer fits under the wall
