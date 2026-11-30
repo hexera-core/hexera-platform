@@ -243,6 +243,8 @@ export function terminalResult(job, outcomeText) {
     notes: job.review_notes || [],
     // THE CAD REPAIR, typed (contract RepairResultV5): shown whenever a repair ran, beside the mesh or as the result
     repair: repairOf(job),
+    // CAD SIMPLIFICATION (pipeline/simplify_result.section): shown only when the run asked for it
+    simplification: (job && job.simplification && job.simplification.asked === true) ? job.simplification : null,
     // the conversation the run came from: its checked part is what the repair view draws when it has nothing newer
     sessionId: job.session_id || "",
   };

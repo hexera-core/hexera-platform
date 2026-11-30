@@ -21,6 +21,7 @@ import { beginRun, get as getState, isTerminalStatus, set as setState, waitingCo
 import { CheckProgress } from "./render/check_progress.js";
 import { Notice } from "./render/notice.js";
 import { openRepairPanel, openRepairResult } from "./render/repair.js";
+import { openSimplificationCard } from "./render/simplify_result.js";
 import { Stage, closeLightbox, openLightbox, setCancelHandler, setMeshPartialHandler, setResultHandler }
   from "./render/stage.js";
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
@@ -206,6 +207,9 @@ setResultHandler((data, anchor) => {
     // beside the delivered mesh, as a "Repair" tab next to it (owner default 2026-11-26)
     openRepairResult(job, anchor, data, { tabWith: document.getElementById("viewer-" + job) });
   }
+  // CAD SIMPLIFICATION: what was removed for a faster solve and what it is estimated to cost, under the run - or why
+  // a run that asked was meshed as uploaded
+  if (data.simplification) openSimplificationCard(job, anchor, data.simplification, data.files || []);
   // A QUIET WAY BACK to the defects the repair was unsure about, only when the run was delivered
   // and the server says it holds an offered review (it answers nothing otherwise).
   offerReview(job, anchor, { onRun: (r) => Stage.chat("assistant", r.said) });

@@ -1,0 +1,70 @@
+// Responsibility: The job's CAD simplification card under the run: what was removed to make the solve faster and what
+//                 the local simulation check estimated it costs, or - for a run that asked and was not simplified - why.
+// Owns: the card's markup from the job's `simplification` section (pipeline/simplify_result.section).
+// Boundaries: words come from the API (`said`) or are counts and percentages; the simplified file itself is one of the
+//             run's downloads and is listed with them. It draws nothing for a run that did not ask.
+
+import { esc, fmtBytes } from "../core/format.js";
+import { bindFreshDownloads, downloadAttrs } from "./download.js";
+
+const attr = (s) => esc(s).replace(/"/g, "&quot;");
+
+/** The simplified STEP among the run's files, or null. */
+export function simplifiedFile(files) {
+  return (files || []).find((f) => f && f.type === "simplified_cad") || null;
+}
+
+function downloadHtml(job, f) {
+  if (!f) return "";
+  return `<a class="v-dlbtn sr-dl" href="${attr(f.url || "#")}"${downloadAttrs(job, f)} download target="_blank"
+      rel="noopener"><b>Simplified STEP</b><span>${fmtBytes(f.size)}</span></a>`;
+}
+
+/** The job's `simplification` section when the run asked for simplification, else null (nothing to show). */
+export function simplificationOf(job) {
+  const s = job && job.simplification;
+  return s && typeof s === "object" && s.asked === true ? s : null;
+}
+
+function pct(x, digits) {
+  return typeof x === "number" && isFinite(x) ? `${x.toFixed(digits)}%` : "";
+}
+
+/** The card as HTML, or "" when there is nothing to say. `file` is the simplified STEP to offer, when delivered. */
+export function simplificationHtml(s, { job = "", file = null } = {}) {
+  if (!s || s.asked !== true) return "";
+  if (!s.ran) {
+    return `<div class="sr-card" role="note" aria-label="CAD simplification">
+      <div class="sr-k">Simplification</div>
+      <p class="sr-said">${esc(s.said || "The part was meshed as uploaded.")}</p>
+    </div>`;
+  }
+  const rows = (Array.isArray(s.removed) ? s.removed : []).map((r) => `<li class="sr-row">`
+    + `<span class="sr-kind">${esc(r.kind || "feature")}</span> <span class="sr-id">${esc(r.feature || "")}</span>`
+    + `${pct(r.estimated_change_pct, 3) ? ` <span class="sr-est">${esc(pct(r.estimated_change_pct, 3))}</span>` : ""}</li>`)
+    .join("");
+  const est = pct(s.estimated_change_pct, 3), budget = pct(s.budget_pct, 2);
+  return `<div class="sr-card" role="region" aria-label="CAD simplification">
+      <div class="sr-k">Simplified for a faster solve</div>
+      <p class="sr-said">${esc(s.said || "")}</p>
+      ${est && budget ? `<p class="sr-meter">Estimated stiffness change <b>${esc(est)}</b> of a <b>${esc(budget)}</b> limit</p>` : ""}
+      ${rows ? `<details class="sr-list"><summary>${esc(String(s.removed_count ?? s.removed.length))} removed</summary><ul>${rows}</ul></details>` : ""}
+      ${downloadHtml(job, file)}
+    </div>`;
+}
+
+/** Draw the card after `anchorEl` for a run that asked for simplification, with the simplified STEP from `files`
+ *  when it was delivered. Idempotent in the job id. */
+export function openSimplificationCard(job, anchorEl, s, files = []) {
+  if (!s || !anchorEl) return null;
+  const existing = document.getElementById("simplify-" + job);
+  if (existing) return existing;
+  const html = simplificationHtml(s, { job, file: s.ran ? simplifiedFile(files) : null });
+  if (!html) return null;
+  const box = document.createElement("div");
+  box.id = "simplify-" + job;
+  box.innerHTML = html;
+  bindFreshDownloads(box);
+  anchorEl.after(box);
+  return box;
+}
