@@ -46,8 +46,21 @@ def wall_cells(spec: dict, triangles: int) -> int:
     tetrahedron, plus the volume's tetrahedra at the plan's typical size (internal_plan's estimate)."""
     from meshpipeline.engines.bodyfit import internal_plan as IP
     h = max(float(spec.get("wall_m") or 0.0), 1e-12)
-    return int(IP.TETS_PER_H3 * float(spec.get("volume_m3") or 0.0) / h ** 3
-               + (int(spec.get("layers") or 0) + 1) * int(triangles))
+    tets = int(spec.get("volume_cells") or 0) or int(IP.TETS_PER_H3 * float(spec.get("volume_m3") or 0.0) / h ** 3)
+    return int(tets + (int(spec.get("layers") or 0) + 1) * int(triangles))
+
+
+def size_law(ws: Path, spec: dict, lo: list[float] | None = None):
+    """CFDREQ-61's growth law (internal_plan.SizeLaw) on the plan's size file, in millimetres, as gmsh's size callback:
+    the smaller of gmsh's own size (curvature) and the law, never under lo[0] (the wall refit's floor)."""
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    P, H = IP.read_sizes(ws / spec["size_file"])
+    law = IP.SizeLaw(P * MM, H * MM, float(spec["max_m"]) * MM, float(spec.get("size_growth") or IP.SIZE_GROWTH))
+    floor = lo if lo is not None else [0.0]
+
+    def cb(_dim, _tag, x, y, z, lc):
+        return max(min(float(lc), law(x, y, z)), floor[0])
+    return cb
 
 
 def _threads() -> int:
@@ -69,7 +82,6 @@ def _fluid(ws: Path) -> dict:
 
 def surface(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
-    from scipy.spatial import cKDTree
 
     from meshpipeline.engines.bodyfit import internal_plan as IP
     fl = _fluid(ws)
@@ -109,36 +121,15 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         if missing:
             rec["why"] = "no CAD face found for the opening " + ", ".join(missing)
             return FAILED
-        # CFDREQ-61: each CAD face one size, from the plan's sizes nearest a coarse mesh of it
-        P, H = IP.read_sizes(ws / spec["size_file"])
-        P, H = P * MM, H * MM
+        # CFDREQ-61: the wall sized point by point by the plan's growth law (internal_plan.SizeLaw): each wall point's
+        # own size where it is, grown at the law's rate away from it - a CAD face spanning a narrow passage and a wide
+        # chamber is fine only where it is narrow (one size per face filled 123852's chamber at its passages' size)
         hmin, hmax = float(spec["min_m"]) * MM, float(spec["max_m"]) * MM
+        floor = [hmin]
         gmsh.option.setNumber("Mesh.MeshSizeMax", hmax)
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
         gmsh.option.setNumber("Mesh.Algorithm", 6)
-        gmsh.model.mesh.generate(2)
-        tree = cKDTree(P)
-        face_h: dict[int, float] = {}
-        for s in role:
-            _t, xyz, _p = gmsh.model.mesh.getNodes(2, s, includeBoundary=True)
-            pts = xyz.reshape(-1, 3)
-            if not len(pts):
-                continue
-            _d, k = tree.query(pts, k=min(4, len(P)))
-            face_h[s] = float(np.clip(IP.face_size(H[np.asarray(k).ravel()]), hmin, hmax))
-        gmsh.model.mesh.clear()
-        fids = []
-        for s, h in face_h.items():
-            f = gmsh.model.mesh.field.add("Constant")
-            gmsh.model.mesh.field.setNumbers(f, "SurfacesList", [s])
-            gmsh.model.mesh.field.setNumber(f, "VIn", h)
-            gmsh.model.mesh.field.setNumber(f, "VOut", 1e22)
-            gmsh.model.mesh.field.setNumber(f, "IncludeBoundary", 1)
-            fids.append(f)
-        fm = gmsh.model.mesh.field.add("Min")
-        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", fids)
-        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
+        gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         gmsh.model.mesh.generate(2)
@@ -159,13 +150,20 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             if not allowed or est <= allowed or k == WALL_REFITS or lo >= h_typ * 0.999:
                 break
             lo = min(h_typ, lo * min(MAX_COARSEN, max(2.0, (est / allowed) ** 0.5)))
+            floor[0] = lo
             gmsh.option.setNumber("Mesh.MeshSizeMin", lo)
             gmsh.model.mesh.clear()
             gmsh.model.mesh.generate(2)
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
-        rec["face_size_mm"] = [min(face_h.values()), max(face_h.values())] if face_h else None
+        # the wall's triangle sizes as meshed (mm): the record of what the law gave
+        _t, xyz, _p = gmsh.model.mesh.getNodes(2, -1, includeBoundary=True)
+        if len(xyz):
+            Ps, Hs = IP.read_sizes(ws / spec["size_file"])
+            law = IP.SizeLaw(Ps * MM, Hs * MM, hmax)
+            hs = law.many(xyz.reshape(-1, 3))
+            rec["face_size_mm"] = [float(hs.min()), float(np.median(hs)), float(hs.max())]
         for n in names:
             tags = [s for s, r in role.items() if r == n]
             gmsh.model.addPhysicalGroup(2, tags, name=n)
@@ -235,9 +233,12 @@ def _gen3(gmsh, rec: dict) -> None:
     raise RuntimeError("every 3D algorithm failed")
 
 
-def _volume_options(gmsh, spec: dict) -> None:
-    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+def _volume_options(gmsh, spec: dict, ws: Path) -> None:
+    """The fill sized by CFDREQ-61's growth law (size_law), not by the boundary's sizes carried inward: from each wall
+    point's size it grows at the law's rate to the region's size."""
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+    gmsh.model.mesh.setSizeCallback(size_law(ws, spec))
     gmsh.option.setNumber("Mesh.MeshSizeMax", float(spec["max_m"]) * MM)
     gmsh.option.setNumber("Mesh.MeshSizeMin", float(spec["min_m"]) * MM * 0.5)
     gmsh.option.setNumber("Mesh.Optimize", 1)
@@ -267,7 +268,7 @@ def route_b(ws: Path, spec: dict, rec: dict) -> int:
         vol = geo.addVolume([geo.addSurfaceLoop(surfs)])
         geo.synchronize()
         gmsh.model.addPhysicalGroup(3, [vol], name="fluid")
-        _volume_options(gmsh, spec)
+        _volume_options(gmsh, spec, ws)
         t = time.monotonic()
         _gen3(gmsh, rec)
         rec["volume_s"] = round(time.monotonic() - t, 1)
@@ -407,7 +408,7 @@ def route_a(ws: Path, spec: dict, rec: dict) -> int:
                 caps += [gmsh.model.geo.addSurfaceFilling([cl]) for cl in cls]
         core = gmsh.model.geo.addVolume([gmsh.model.geo.addSurfaceLoop([t[1] for t in top] + caps)])
         gmsh.model.geo.synchronize()
-        _volume_options(gmsh, spec)
+        _volume_options(gmsh, spec, ws)
         t = time.monotonic()
         _gen3(gmsh, rec)
         rec["volume_s"] = round(time.monotonic() - t, 1)
@@ -497,7 +498,7 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         geo = gmsh.model.geo
         geo.addVolume([geo.addSurfaceLoop([tag])])
         geo.synchronize()
-        _volume_options(gmsh, spec)
+        _volume_options(gmsh, spec, ws)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1 if delaunay else 10)
         t0 = time.monotonic()
         gmsh.model.mesh.generate(3)

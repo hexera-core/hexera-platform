@@ -279,6 +279,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
             "budget": int(budget), "size_notes": s["notes"], "bore_m": d_in, "cells_across_aim": across,
+            # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
+            "size_growth": float(s.get("size_growth") or IP.SIZE_GROWTH), "volume_cells": int(s.get("volume_cells") or 0),
             "asked": ask is not None,
             # the external plan's keys the shared runner's record reads
             "far_m": float(s["ceiling_m"])}
@@ -312,6 +314,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     async def aside(code: str, words: str, facts: dict | None = None):
         # INS-51: said once, plainly; no staging refusal is recorded, so the next engine runs (SW-2)
         logger.warning("bodyfit internal: stepped aside (%s) - job_id=%s: %s", code, job_id, words)
+        if (facts or {}).get("problem"):
+            # INS-53: the problem the stage shows, on the run's log too (the record of why, kept with every run)
+            logger.warning("bodyfit internal: problem %s", json.dumps((facts or {})["problem"], default=str))
         await _tell(publish, words, "bodyfit:aside")
         (ws / OUTCOME_FILE).write_text(json.dumps({"stepped_aside": code, "words": words, **(facts or {})},
                                                   default=str))

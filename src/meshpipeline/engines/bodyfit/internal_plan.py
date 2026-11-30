@@ -10,9 +10,10 @@ CFDREQ-61  CELLS ACROSS THE LOCAL PASSAGE, PER CAD FACE. At every wall point of 
            reading the resolution gate judges the mesh by, floor 12 across). No cell is larger than the widest
            opening over CEILING_DIVISIONS, none smaller than the narrowest opening over FLOOR_DIVISIONS (a
            crevice finer than that is not chased: the gate sets the side passages the flow can go round aside).
-           Each CAD face of the fluid solid takes one size: FACE_PERCENTILE of the sizes nearest it by area, never
-           under FACE_MEDIAN_SHARE of their median (one crevice must not size a whole face: 11.8 M cells in the
-           lab). Over SOFT_BUDGET the cells across are lowered toward CELLS_ACROSS_MIN; only past the cell limit
+           The mesher sizes every point by the growth law (SizeLaw): the smallest, over the wall points near it, of
+           that point's size grown by (SIZE_GROWTH - 1) of the distance to it, never over the ceiling - the wall
+           point by point and the fill the same way, so a narrow passage's fine size reaches only as far as its
+           growth carries it (face_size, one size per CAD face, is kept for the record only). Over SOFT_BUDGET the cells across are lowered toward CELLS_ACROSS_MIN; only past the cell limit
            is everything coarsened below it, and said. The user's sizes win: a wall or mesh size typed is every
            face's size, a smallest and a largest cell clamp the sizes.
 CFDREQ-60  THE LAYERS ON AN INTERNAL WALL. The stack is the CAD-fitted route's (CFDREQ-50, plan.layer_plan) on the
@@ -52,6 +53,11 @@ SIZE_POINTS_MAX = 40_000
 #: h^3 of volume, a wall triangle covers TRI_AREA_PER_H2 h^2 and carries one prism per layer
 TETS_PER_H3 = 0.4 / 0.118
 TRI_AREA_PER_H2 = 0.433
+#: CFDREQ-61: away from the wall each cell is at most this much bigger than the one before it (the stack's own
+#: growth, CFDREQ-50): the fill grows from the wall's size to the region's. Before it the fill took the wall's size
+#: everywhere (gmsh extending the boundary's sizes): 123852's 145 mm wide chamber was filled at about 1.8 mm like
+#: its 12 mm passages, 4.2-5.0 M cells where today's product makes 67 k.
+SIZE_GROWTH = 1.2
 
 
 def area_percentile(values, weights, q: float) -> float:
@@ -93,13 +99,63 @@ def wall_triangles(areas, sizes) -> float:
     return float(np.sum(np.asarray(areas, float) / (TRI_AREA_PER_H2 * h * h)))
 
 
-def estimate_sized(volume_m3: float, areas, sizes, layers: int) -> int:
+def volume_cells(volume_m3: float, areas, sizes, radius, h_max: float, growth: float = SIZE_GROWTH) -> int:
+    """CFDREQ-61's tetrahedra under the growth law: from each wall point a column as deep as its passage's half-width,
+    its cells growing from the point's size at the law's rate up to h_max; the columns scaled to the fluid's volume
+    (they overlap where passages curve). A uniform size h gives TETS_PER_H3 x volume / h^3, as before."""
+    a = np.asarray(areas, float)
+    h = np.maximum(np.asarray(sizes, float), 1e-12)
+    r = np.maximum(np.asarray(radius, float), 0.0)
+    if not len(a) or float(volume_m3) <= 0.0:
+        return 0
+    hm = max(float(h_max), float(h.max()))
+    s = max(float(growth) - 1.0, 1e-6)
+    x_cap = np.clip((hm - h) / s, 0.0, None)                # the depth where a column reaches h_max
+    xg = np.minimum(r, x_cap)
+    per = (1.0 / (2.0 * s)) * (1.0 / h ** 2 - 1.0 / (h + s * xg) ** 2) + np.maximum(r - x_cap, 0.0) / hm ** 3
+    depth = float((a * r).sum())
+    if depth <= 0.0:
+        return int(TETS_PER_H3 * float(volume_m3) / float(area_percentile(h, a, 50.0)) ** 3)
+    return int(TETS_PER_H3 * float(volume_m3) / depth * float((a * per).sum()))
+
+
+def estimate_sized(volume_m3: float, areas, sizes, layers: int, radius=None, h_max: float | None = None) -> int:
     """CFDREQ-61's estimate on the sizes as planned point by point: the prisms on every wall triangle (a narrow
     passage's small triangles counted as they are, not at the median size: 131564 came out at 6.6 M cells), and the
-    tetrahedra of the volume at the area-median size."""
+    tetrahedra of the volume - under the growth law when the passage radius is given (volume_cells), else at the
+    area-median size."""
     tris = wall_triangles(areas, sizes)
-    h_typ = area_percentile(sizes, areas, 50.0)
-    return int(TETS_PER_H3 * float(volume_m3) / max(h_typ, 1e-12) ** 3 + (max(0, int(layers)) + 1) * tris)
+    if radius is not None and h_max is not None:
+        tets = volume_cells(volume_m3, areas, sizes, radius, h_max)
+    else:
+        tets = int(TETS_PER_H3 * float(volume_m3) / max(area_percentile(sizes, areas, 50.0), 1e-12) ** 3)
+    return int(tets + (max(0, int(layers)) + 1) * tris)
+
+
+class SizeLaw:
+    """CFDREQ-61 in the mesher: the cell size at any point is the smallest, over the wall points near it, of that
+    point's planned size grown at SIZE_GROWTH per cell over the distance to it (a size h grows by (growth - 1) x the
+    distance), never over h_max. On the wall it is the wall's own size; across a wide region it grows to the wide
+    region's size; a narrow passage's fine size reaches only as far as its growth carries it."""
+
+    def __init__(self, points, sizes, h_max: float, growth: float = SIZE_GROWTH, k: int = 8):
+        from scipy.spatial import cKDTree
+        self.P = np.asarray(points, float)
+        self.h = np.asarray(sizes, float)
+        self.h_max = float(h_max)
+        self.s = max(float(growth) - 1.0, 0.0)
+        self.k = int(min(k, len(self.P)))
+        self.tree = cKDTree(self.P)
+
+    def many(self, X) -> np.ndarray:
+        X = np.asarray(X, float).reshape(-1, 3)
+        d, i = self.tree.query(X, k=self.k)
+        d, i = d.reshape(len(X), -1), i.reshape(len(X), -1)
+        return np.minimum((self.h[i] + self.s * d).min(axis=1), self.h_max)
+
+    def __call__(self, x: float, y: float, z: float) -> float:
+        d, i = self.tree.query((x, y, z), k=self.k)
+        return float(min(float(np.min(self.h[np.atleast_1d(i)] + self.s * np.atleast_1d(d))), self.h_max))
 
 
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
@@ -136,8 +192,11 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             return np.full(len(r), float(wall_m))
         return np.clip(2.0 * r / n_across, lo, ceiling) * sc
 
+    def est_of(hh: np.ndarray, sc: float = 1.0) -> int:
+        return estimate_sized(volume_m3, areas, hh, layers, radius=r, h_max=ceiling * sc)
+
     h = sizes(across)
-    est = estimate_sized(volume_m3, areas, h, layers)
+    est = est_of(h)
     soft = min(int(cell_limit), SOFT_BUDGET if soft_budget is None else int(soft_budget))
     if est > soft and wall_m is None:
         # 1. the smallest wall cells coarser (min_m the user typed is theirs: never raised)
@@ -145,14 +204,14 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
         while min_m is None and est > soft and floor < small * 0.999:
             floor = min(small, floor * 1.25)
             h = sizes(across, lo=floor)
-            est = estimate_sized(volume_m3, areas, h, layers)
+            est = est_of(h)
         # 2. fewer cells across every passage, toward the floor of the resolution check
         for _ in range(12):
             if est <= soft or across <= CELLS_ACROSS_MIN:
                 break
             across = max(CELLS_ACROSS_MIN, across * (est / soft) ** (-1.0 / 3.0) / 1.01)
             h = sizes(across, lo=floor)
-            est = estimate_sized(volume_m3, areas, h, layers)
+            est = est_of(h)
         # 3. every size coarser together - under the resolution gate's 12 across, so only past the cell LIMIT: between
         # the budget and the limit the 12 across are kept and the count is said
         hard = int(cell_limit)
@@ -161,7 +220,7 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
                 break
             scale = min(MAX_COARSEN, scale * max(1.05, (est / soft) ** 0.5))
             h = sizes(across, scale, lo=floor)
-            est = estimate_sized(volume_m3, areas, h, layers)
+            est = est_of(h, scale)
         bits = []
         if floor > floor0 * 1.0001:
             bits.append(f"the smallest wall cells were made coarser ({floor0 * 1e3:.3g} to {floor * 1e3:.3g} mm)")
@@ -182,7 +241,8 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     return {"sizes": h, "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
             "h_typ_m": h_typ, "h_narrow_m": area_percentile(h, areas, 5.0), "h_min_m": float(np.min(h)),
             "h_max_m": float(np.max(h)), "estimated_cells": int(est), "budget": int(soft),
-            "wall_triangles": int(wall_triangles(areas, h)), "notes": notes}
+            "wall_triangles": int(wall_triangles(areas, h)), "notes": notes,
+            "volume_cells": volume_cells(volume_m3, areas, h, r, ceiling * scale), "size_growth": SIZE_GROWTH}
 
 
 def write_sizes(path, points, sizes) -> int:
@@ -218,5 +278,6 @@ def plan_words(plan: dict) -> str:
     return s
 
 
-__all__ = ["CELLS_ACROSS", "RULE_LAYERS", "RULE_SIZE", "SIZE_FILE", "area_percentile", "estimate_cells",
+__all__ = ["CELLS_ACROSS", "RULE_LAYERS", "RULE_SIZE", "SIZE_FILE", "SIZE_GROWTH", "SizeLaw", "area_percentile",
+           "estimate_cells", "volume_cells",
            "face_size", "hydraulic_diameter", "make_sizes", "plan_words", "read_sizes", "write_sizes"]

@@ -166,3 +166,21 @@ def test_the_wall_as_meshed_counts_its_layers_and_a_tetrahedron_per_triangle():
     spec = {"wall_m": 0.01, "volume_m3": 0.0, "layers": 10}
     assert wall_cells(spec, 1000) == 11_000
     assert wall_cells({**spec, "volume_m3": 1e-3}, 0) == int(IP.TETS_PER_H3 * 1e-3 / 1e-6)
+
+
+def test_the_fill_grows_away_from_the_wall_at_the_plans_rate():
+    # CFDREQ-61's growth law: a narrow passage's fine size reaches only as far as its growth carries it
+    law = IP.SizeLaw(np.array([[0.0, 0, 0], [100.0, 0, 0]]), np.array([1.0, 10.0]), h_max=8.0, growth=1.2)
+    assert law(0.0, 0.0, 0.0) == pytest.approx(1.0)
+    assert law(10.0, 0.0, 0.0) == pytest.approx(3.0)            # 1 + 0.2 x 10
+    assert law(100.0, 0.0, 0.0) == pytest.approx(8.0)           # the wide wall's 10 held to the region's 8
+    assert np.allclose(law.many([[0, 0, 0], [10, 0, 0]]), [1.0, 3.0])
+
+
+def test_the_estimate_counts_the_fill_under_the_growth_law():
+    a = np.full(100, 1e-4)
+    h = np.full(100, 1e-3)
+    thin = IP.volume_cells(1e-4, a, h, np.full(100, 1e-6), h_max=1e-2)
+    assert thin == pytest.approx(IP.TETS_PER_H3 * 1e-4 / 1e-9, rel=1e-3)   # no room to grow: the wall's size
+    deep = IP.volume_cells(1e-4, a, h, np.full(100, 0.05), h_max=1e-2)
+    assert deep < 0.2 * thin                                                  # a wide region grows coarser
