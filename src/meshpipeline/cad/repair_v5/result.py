@@ -60,6 +60,8 @@ _LEFT_AS_IS: dict[str, str] = {
     "cluster_cap": "Left as is: there wasn't enough time to repair every part of this one",
 }
 NOT_FIXED_TEXT = "Couldn't fix this one: every repair we tried either didn't hold or caused a new problem"
+#: CRS v5 fix #2: a repair that moved a badly shaped spot elsewhere without curing it (`skipped_why` "moved")
+MOVED_TEXT = "Improved, but not fixed: the badly shaped spot moved to another place on the part"
 NOT_REACHED_TEXT = "Left as is: there wasn't enough time to repair this one"
 NOT_KEPT_TEXT = ("We found a repair for this, but the repaired part as a whole didn't pass our final check, "
                  "so your original is kept")
@@ -190,6 +192,8 @@ def _status_of(last: dict[str, Any] | None) -> tuple[str, str]:
     why = str(last.get("why") or "")
     if why in _LEFT_AS_IS:
         return "left_as_is", _LEFT_AS_IS[why]
+    if why == "moved":
+        return "not_fixed", MOVED_TEXT
     return "not_fixed", NOT_FIXED_TEXT
 
 

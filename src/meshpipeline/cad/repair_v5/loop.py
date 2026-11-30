@@ -230,9 +230,10 @@ def predicting(base: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def moving(base: Callable[..., Any]) -> Callable[..., Any]:
-    """`base` (the local check), and for a low_quality MESHER defect that the member still fails on: gone when the
-    worst elements left the defect's region with a better min SICN (`narrow.moved`, round 2 fix E) - the defect at
-    this place is fixed, the failure left is another defect. Said as `moved` in the detail, never as a pass."""
+    """`base` (the local check), and for a low_quality MESHER defect that the member still fails on: `moved` in the
+    detail when the worst elements left the defect's region with a better min SICN (`narrow.moved`, round 2 fix E).
+    CRS v5 fix #2: that is NOT gone - the defect is resolved only when the member passes. The tournament keeps such a
+    candidate as `moved` progress, never as a repair, and the next round re-diagnoses the element where it went."""
     def verify(pool: Any, ws_before: Workspace, ws_after: Workspace, defect: Defect, touched: Any = None,
                **kw: Any) -> Any:
         local = base(pool, ws_before, ws_after, defect, touched, **kw)
@@ -243,7 +244,7 @@ def moving(base: Callable[..., Any]) -> Callable[..., Any]:
             return local
         import dataclasses
 
-        return dataclasses.replace(local, gone=True, detail={**local.detail, "moved": why, "remeasured": why})
+        return dataclasses.replace(local, detail={**local.detail, "moved": why, "remeasured": why})
     return verify
 
 
