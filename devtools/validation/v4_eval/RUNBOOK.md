@@ -590,10 +590,11 @@ human triggers it. It takes about 6 to 7 hours and writes the honest table and r
 to `gs://dev-crsv3-transfer-224734058693/eval/nightly/LATEST`. `NIGHTLY_REF=<ref>` runs another commit and `--dry-run`
 plans it without a VM.
 
-### The launcher, versioned
+### The launcher lives here
 
-`snap/` is a copy of the untracked `.superpowers/sdd/2026-11-22-crs-search-repair-plan/snap-v4/` launcher (and
-`snap-v1r/image_label.py`), which keeps working unchanged. It carries the 2026-11-29 fixes: the VMDONE poll follows
-the VM's own run time (`MAX_RUN` + 30 min, not a fixed 4 h), and per-shard model caps round DOWN to the cent. The
-copy adds only opt-in switches: `PROFILE` may be a path; `LABEL`, `RUN_DIR`, `VM_PREFIX`, `VM_OWNER` override the
-profile; `PRIOR_WALLS` stands in for `PRIOR_ROWS`; `ALLOW_ARM_SUBSET=1`; `POST=0` skips regroup and report.
+`snap/` is THE wave launcher. It was moved into the repo on 2026-11-30 from the untracked
+`.superpowers/sdd/2026-11-22-crs-search-repair-plan/snap-v4/` (and `snap-v1r/image_label.py`); those untracked copies
+are superseded. Launch from `snap/`, fix it here, and keep no copy elsewhere. It carries the 2026-11-29 fixes: the
+VMDONE poll follows the VM's own run time (`MAX_RUN` + 30 min, not a fixed 4 h), and per-shard model caps round DOWN
+to the cent. Its switches are opt-in: `PROFILE` may be a path; `LABEL`, `RUN_DIR`, `VM_PREFIX`, `VM_OWNER` override
+the profile; `PRIOR_WALLS` stands in for `PRIOR_ROWS`; `ALLOW_ARM_SUBSET=1`; `POST=0` skips regroup and report.

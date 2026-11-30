@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""(Versioned copy of snap-v4/prep.py. Adds --prior-walls, --vm-prefix and --allow-arm-subset, all opt-in: see
+"""(Part of the in-repo wave launcher, see launch.sh. --prior-walls, --vm-prefix and --allow-arm-subset are opt-in: see
 `main` and devtools/validation/v4_eval/RUNBOOK.md, "Fast loop".)
 
 Snapshot v4 launch prep: PER-ARM shard groups, packed onto several VMs in several regions.

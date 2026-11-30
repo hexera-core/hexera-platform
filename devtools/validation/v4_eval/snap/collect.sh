@@ -1,5 +1,5 @@
 #!/bin/bash
-# (versioned copy of snap-v4/collect.sh; adds POST=0, see launch.sh)
+# (part of the in-repo wave launcher, see launch.sh; POST=0 skips regroup/report)
 # Snapshot v4 collect/post, ON the first VM. Pulls every VM's out/ from the bucket, regroups and reports in the
 # image, and pushes the result back. Each step reports its OWN status to stdout and nothing uses `set -e`: pilot 3
 # failed here in about 5 s with no diagnosis at all, because one chained command's exit code ended the whole

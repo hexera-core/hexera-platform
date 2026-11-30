@@ -36,8 +36,12 @@ SUBSETS = HERE / "subsets"
 REPO = HERE.parents[2]
 PROJECT = "hexera-dev"
 PROFILE = SNAP / "profiles" / "subset.env"
-#: US regions and the zones that OFFER c2d-standard-56 (`gcloud compute machine-types list --filter=name=c2d-standard-56`,
-#: 2026-11-30; us-south1 has C2D quota but no c2d machines). northamerica-* would make a VM name over 63 characters.
+#: Regions and the zones that OFFER c2d-standard-56 (`gcloud compute machine-types list --filter=name=c2d-standard-56`,
+#: 2026-11-30; us-south1 and us-east5 have C2D quota but no c2d machines), in order of preference. northamerica-* would
+#: make a VM name over 63 characters. The europe-* regions come LAST: every fix agent's runs share the US C2D quota
+#: (~700 vCPU), and two sides of a 30-file subset ask for ~360 of it. Europe adds 500 vCPU of the same machine type;
+#: the bucket and the image registry are in us-central1, which costs a minute of image pull and slower verdict-cache
+#: gets there, so a side lands in Europe only when the US cannot hold it (the table prints each side's regions).
 REGION_ZONES: tuple[tuple[str, str], ...] = (
     ("us-west1", "us-west1-a,us-west1-b,us-west1-c"),
     ("us-west4", "us-west4-a,us-west4-b,us-west4-c"),
@@ -46,11 +50,19 @@ REGION_ZONES: tuple[tuple[str, str], ...] = (
     ("us-central1", "us-central1-b,us-central1-a,us-central1-c,us-central1-f"),
     ("us-east1", "us-east1-b,us-east1-c,us-east1-d"),
     ("us-west3", "us-west3-c"),
+    ("europe-west4", "europe-west4-a,europe-west4-b,europe-west4-c"),
+    ("europe-west1", "europe-west1-b,europe-west1-c,europe-west1-d"),
+    ("europe-west2", "europe-west2-a,europe-west2-b,europe-west2-c"),
+    ("europe-west3", "europe-west3-a,europe-west3-b,europe-west3-c"),
+    ("europe-central2", "europe-central2-a,europe-central2-b"),
 )
 #: minutes of boot, image pull, staging and collect on top of the slowest file (measured on the waves: ~5 to 9 min)
 OVERHEAD_MIN = 12.0
 #: launches per side when a region has no capacity (each try excludes the regions that refused)
 MAX_TRIES = 4
+#: minutes a side waits for free quota (other runs finishing) before it refuses; polled every QUOTA_POLL_S
+QUOTA_WAIT_MIN = float(os.environ.get("CRS_SUBSET_QUOTA_WAIT_MIN", "60"))
+QUOTA_POLL_S = 120
 
 
 def profile_value(key: str) -> str:
@@ -103,6 +115,16 @@ def free_quota(region: str) -> int:
         return 0
 
 
+def free_quotas(exclude: set[str] | frozenset[str] = frozenset(), taken: dict[str, int] | None = None) -> dict[str, int]:
+    """free_quota of every REGION_ZONES region at once, minus `taken`; 0 for an excluded region."""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    regions = [r for r, _ in REGION_ZONES]
+    with ThreadPoolExecutor(len(regions)) as pool:
+        live = dict(zip(regions, pool.map(free_quota, regions), strict=True))
+    return {r: (0 if r in exclude else live[r] - (taken or {}).get(r, 0)) for r in regions}
+
+
 def allocate(units: int, free: dict[str, int], slots_of) -> list[tuple[str, int, list[int]]]:
     """(region, vCPU, machine sizes) covering `units` shard slots from the free quota, largest machines first and the
     smallest machine that covers what is left last. The sizes come out non-increasing, so prep.vms_for, which fills a
@@ -126,9 +148,9 @@ def allocate(units: int, free: dict[str, int], slots_of) -> list[tuple[str, int,
         return sizes, need
 
     # ONE region when one can hold the whole side (fewest VMs, one image pull region), the tightest fit first
-    whole = [(sum(s), i, r) for i, (r, _) in enumerate(REGION_ZONES) for s, n in [fill(free.get(r, 0), units)]
-             if n <= 0]
-    order = [min(whole)[2]] if whole else [r for r, _ in REGION_ZONES]
+    whole = [(r.startswith("europe-"), sum(s), i, r) for i, (r, _) in enumerate(REGION_ZONES)
+             for s, n in [fill(free.get(r, 0), units)] if n <= 0]
+    order = [min(whole)[3]] if whole else [r for r, _ in REGION_ZONES]
     out = []
     left = units
     for region in order:
@@ -142,6 +164,23 @@ def allocate(units: int, free: dict[str, int], slots_of) -> list[tuple[str, int,
         raise SystemExit(f"REFUSED: the free C2D quota covers {units - left} of {units} shard slots for this side "
                          f"(free now: {free}). Wait for other runs to finish or pass --regions.")
     return out
+
+
+def allocate_waiting(units: int, slots_of, exclude: set[str], taken: dict[str, int] | None = None,
+                     wait_min: float = QUOTA_WAIT_MIN) -> list[tuple[str, int, list[int]]]:
+    """allocate() on the live quota (minus `exclude` and the vCPU in `taken`, which the other side was just given),
+    re-reading it every QUOTA_POLL_S until it fits or `wait_min` has passed. Six fix agents share the quota: a run
+    that waits twenty minutes for another to finish beats one that refuses and is relaunched by hand."""
+    deadline = time.time() + wait_min * 60.0
+    while True:
+        free = free_quotas(exclude, taken)
+        try:
+            return allocate(units, free, slots_of)
+        except SystemExit as exc:
+            if time.time() >= deadline:
+                raise
+            print(f"waiting for quota ({exc}); next look in {QUOTA_POLL_S} s", flush=True)
+            time.sleep(QUOTA_POLL_S)
 
 
 def regions_spec(alloc: list[tuple[str, int, list[int]]]) -> str:
@@ -207,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
         prep = _prep()
         thr = prep.unit_threads(int(profile_value("PANEL_THREADS")), int(profile_value("WORKERS")))
         vps_, lf_ = float(profile_value("VCPU_PER_SHARD")), float(profile_value("LOAD_FACTOR"))
-        free_ = {r: free_quota(r) for r, _ in REGION_ZONES}
+        free_ = free_quotas()
         print(regions_spec(allocate(a.pick_units, free_, lambda s: prep.slots_for(s, vps_, thr, lf_))))
         return 0
     if a.list:
@@ -242,10 +281,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
     if a.regions_ref and a.regions_base:
         spec_ref, spec_base = a.regions_ref, a.regions_base
     else:
-        free = {r: free_quota(r) for r, _ in REGION_ZONES}
-        print(f"free C2D vCPU per region: {free}")
-        spec_ref = a.regions_ref or regions_spec(allocate(units, free, slots_of))
-        spec_base = a.regions_base or regions_spec(allocate(units, free, slots_of))
+        print(f"free C2D vCPU per region: {free_quotas()}")
+        alloc_ref = [] if a.regions_ref else allocate_waiting(units, slots_of, set())
+        taken = {r: v for r, v, _ in alloc_ref}
+        spec_ref = a.regions_ref or regions_spec(alloc_ref)
+        spec_base = a.regions_base or regions_spec(allocate_waiting(units, slots_of, set(), taken))
     total_usd = n_dev * float(profile_value("FILE_USD_CAP")) + 2.5
     slowest = max((walls.get(f["sha256"], 1800.0) for f in json.loads(dev.read_text())["files"]), default=0.0)
     meta = {"subset": a.subset, "ref_arg": a.ref, "base_arg": a.base, "ref": ref, "base": base, "ts": ts, "tag": tag,
@@ -285,9 +325,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
             capacity = "capacity for" in out or "QUOTA REFUSED" in out
             if v.returncode != 0 and capacity and not sides[k]["fixed"] and sides[k]["try"] < MAX_TRIES:
                 bad_regions.update(x.split(":")[0] for x in sides[k]["spec"].split())
-                free = {r: (0 if r in bad_regions else free_quota(r)) for r, _ in REGION_ZONES}
                 try:
-                    sides[k]["spec"] = regions_spec(allocate(units, free, slots_of))
+                    sides[k]["spec"] = regions_spec(allocate_waiting(units, slots_of, bad_regions))
                 except SystemExit as exc:
                     print(f"{k}: no region left to retry in ({exc})")
                 else:

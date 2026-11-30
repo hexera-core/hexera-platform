@@ -185,6 +185,23 @@ def test_a_side_spreads_over_regions_when_none_holds_it_and_is_refused_when_all_
         crs_subset.allocate(40, {"us-west1": 60}, _slots)
 
 
+def test_a_us_region_wins_over_a_tighter_europe_fit():
+    free = {"europe-west4": 88, "us-west3": 100}
+    assert [r for r, _, _ in crs_subset.allocate(16, free, _slots)] == ["us-west3"]
+    free = {"europe-west4": 100, "us-west1": 8}
+    assert [r for r, _, _ in crs_subset.allocate(16, free, _slots)] == ["europe-west4"]
+
+
+def test_a_side_waits_for_quota_then_takes_it(monkeypatch):
+    looks = iter([{"us-west1": 0}, {"us-west1": 100}])
+    monkeypatch.setattr(crs_subset, "free_quotas", lambda exclude, taken: next(looks))
+    monkeypatch.setattr(crs_subset, "QUOTA_POLL_S", 0)
+    assert [r for r, _, _ in crs_subset.allocate_waiting(16, _slots, set(), wait_min=5)] == ["us-west1"]
+    monkeypatch.setattr(crs_subset, "free_quotas", lambda exclude, taken: {"us-west1": 0})
+    with pytest.raises(SystemExit, match="REFUSED"):
+        crs_subset.allocate_waiting(16, _slots, set(), wait_min=0)
+
+
 def test_prior_walls_and_the_vm_prefix(tmp_path):
     p = tmp_path / "w.json"
     p.write_text(json.dumps({"walls": {"a" * 64: {"v5": 12.5}}}))

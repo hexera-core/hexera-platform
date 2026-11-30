@@ -1,7 +1,7 @@
 #!/bin/bash
-# VERSIONED COPY (2026-11-30) of the untracked snap-v4 launcher (.superpowers/sdd/2026-11-22-crs-search-repair-plan/
-# snap-v4/launch.sh, which keeps working unchanged). Differences, all opt-in through the environment so the profiles
-# behave as before: PROFILE may be a path to an .env file; LABEL, RUN_DIR, VM_PREFIX and VM_OWNER override the
+# THE CRS wave launcher (moved into the repo 2026-11-30 from the untracked .superpowers/sdd/2026-11-22-crs-search-
+# repair-plan/snap-v4/, which is superseded: launch from here, edit here, keep no other copy). Switches, all opt-in
+# through the environment so a profile behaves as it did: PROFILE may be a path to an .env file; LABEL, RUN_DIR, VM_PREFIX and VM_OWNER override the
 # defaults; PRIOR_WALLS (a JSON of sha256 -> measured seconds, e.g. a subset manifest) may stand in for PRIOR_ROWS;
 # ALLOW_ARM_SUBSET=1 lets the groups run some of a wave's arms (the paired-commit subset runs run only `v5`);
 # POST=0 skips the regroup/report step, which needs every arm of the wave. Driven by crs_subset.py and nightly_wave.sh
@@ -12,9 +12,9 @@
 # own (arm group, shard) units, syncs partial rows every 10 min, regroups and reports, DELETES every VM, and EXITS
 # NON-ZERO if any of that failed.
 #
-#   bash snap-v4/launch.sh <commit> [v4] [--dry-run]
+#   bash devtools/validation/v4_eval/snap/launch.sh <commit> <profile name or .env path> [--dry-run]
 #
-# A separate launcher, so snap-v1r/launch.sh keeps running its wave untouched. What is new here:
+# What it does beyond the earlier snap-v1r launcher:
 #   * PER-ARM GROUPS, each sized to its own measured work; search_ai is capped at the in-flight ceiling by prep.py.
 #   * MULTI-REGION: REGIONS is a profile variable, not a hardcoded zone list. Every VM is c2d in every region, so
 #     one benchmark's wall_s stays comparable.
@@ -26,10 +26,11 @@
 # zone, exit code and outcome are files, because an array of arrays is exactly what this needed and could not have.
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(git -C "$HERE" rev-parse --show-toplevel)
-COMMIT_ARG=${1:?usage: launch.sh <commit> [profile] [--dry-run]}; PROFILE=v4; DRY=0
+COMMIT_ARG=${1:?usage: launch.sh <commit> <profile> [--dry-run]}; PROFILE=; DRY=0
 for x in "${@:2}"; do case $x in --dry-run) DRY=1;; *) PROFILE=$x;; esac; done
 KEYS="LABEL VM_PREFIX VM_OWNER PRIOR_ROWS PRIOR_WALLS ALLOW_ARM_SUBSET POST REGIONS TARGET_MIN TOTAL_USD MAX_RUN IMAGE IMAGE_COMMIT OPS ARM_GROUPS FILE_TIMEOUT_S SEARCH_WALL_S VCPU_PER_SHARD WORKERS PANEL_THREADS KERNEL_POOL_WORKERS LOAD_FACTOR MEM_RESERVE_MB"
 for k in $KEYS; do eval "OVR_$k=\${$k:-}"; done
+[ -n "$PROFILE" ] || { echo "usage: launch.sh <commit> <profile> [--dry-run]; profiles: $(ls "$HERE/profiles")" >&2; exit 2; }
 if [ -f "$PROFILE" ]; then source "$PROFILE"; else source "$HERE/profiles/$PROFILE.env"; fi
 for k in $KEYS; do eval "v=\$OVR_$k"; [ -n "$v" ] && eval "$k=\$v"; done
 OPS=${OPS:-}
