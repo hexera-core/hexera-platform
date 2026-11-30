@@ -23,7 +23,8 @@ from typing import Any
 from meshpipeline.cad.repair_v4.kernel_calls import register
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 
-#: Wall budget inside one call, under the pool's timeout so a partial answer beats a kill.
+#: Wall budget inside one call, under the pool's timeout so a partial answer beats a kill. `sites_proximity` and
+#: `sites_distance` take a smaller one from the payload's `budget_s` (v5's diagnosis caps, `limits.DIAGNOSIS_CALL_CAP_S`).
 CALL_BUDGET_S = 60.0
 MAX_CANDIDATE_PAIRS = 3000
 MAX_GRAPH_NODES = 40
@@ -184,7 +185,7 @@ def sites_proximity(payload: dict) -> dict:
     failure on a VALID part: 18 of 35 located failures sit on such a face. They are kept now, and because they
     are at distance 0 they sort to the front of the capped list, ahead of the merely near pairs. Faces that
     share an EDGE are still excluded: they are legitimate neighbours, not a defect."""
-    deadline = time.monotonic() + CALL_BUDGET_S
+    deadline = time.monotonic() + float(payload.get("budget_s") or CALL_BUDGET_S)
     shape = read_brep(payload["brep_path"])
     faces = _maps(shape)["face"]
     limit = float(payload["max_dist"])
@@ -228,7 +229,7 @@ def sites_proximity(payload: dict) -> dict:
 @register("sites_distance")
 def sites_distance(payload: dict) -> dict:
     """Exact distance between each pair of entity refs, and whether they touch (share a vertex)."""
-    deadline = time.monotonic() + CALL_BUDGET_S
+    deadline = time.monotonic() + float(payload.get("budget_s") or CALL_BUDGET_S)
     shape = read_brep(payload["brep_path"])
     maps = _maps(shape)
     out: list[dict] = []

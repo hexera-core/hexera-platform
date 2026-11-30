@@ -10,6 +10,7 @@ from typing import Any
 from tests.unit.cad.repair_v4.test_b24_seq_arm import _local, _patched
 from tests.unit.cad.repair_v5.test_tournament import _WS, _apply, _defect, _volume
 
+from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq
 from meshpipeline.cad.repair_v4.ops import OpFailed
 from meshpipeline.cad.repair_v5 import conformal as C
@@ -124,6 +125,37 @@ def test_the_diagnosis_pool_clips_timeouts_and_starts_nothing_past_its_share() -
     clock.t = 51.0
     got = dp.call("v5_pair_facts", {}, timeout_s=120.0)
     assert not got.ok and got.status == "timeout" and len(seen) == 1 and spent["skipped:v5_pair_facts"] == 1
+
+
+def test_the_diagnosis_window_is_a_share_with_a_floor_in_seconds_never_past_the_loop() -> None:
+    assert LIM.diagnosis_window_s(300.0) == LIM.DIAGNOSIS_MIN_S                  # 75 s share < the floor
+    assert LIM.diagnosis_window_s(2000.0) == LIM.DIAGNOSIS_SHARE * 2000.0        # the share wins on a long loop
+    assert LIM.diagnosis_window_s(50.0) == 50.0                                  # never longer than the loop
+
+
+def test_an_expensive_measurement_is_capped_and_leaves_the_reserve_to_the_cheap_ones() -> None:
+    assert LIM.diagnosis_call_s("v5_brep_facts", 1.0) is None                    # cheap: no cap of its own
+    assert LIM.diagnosis_call_s("v5_pair_facts", 500.0) == LIM.DIAGNOSIS_PAIR_SITE_S
+    room = LIM.DIAGNOSIS_CHEAP_RESERVE_S + LIM.DIAGNOSIS_EXPENSIVE_MIN_S + 1.0
+    assert LIM.diagnosis_call_s("v5_pair_facts", room) == LIM.DIAGNOSIS_EXPENSIVE_MIN_S + 1.0
+    assert LIM.diagnosis_call_s("v5_pair_facts", LIM.DIAGNOSIS_CHEAP_RESERVE_S + 1.0) == 0.0
+
+
+def test_the_diagnosis_pool_hands_a_capped_call_its_budget_and_skips_it_inside_the_reserve() -> None:
+    clock, seen, spent = _Clock(), [], {}
+    pool = SimpleNamespace(call=lambda fn, payload, *, timeout_s: seen.append((fn, payload, timeout_s)) or "ok")
+    dp = loop.DiagnosisPool(pool, 100.0, clock, spent)
+    assert dp.call("v5_pair_facts", {"faces": [1]}, timeout_s=120.0) == "ok"
+    fn, payload, timeout = seen[-1]
+    assert payload == {"faces": [1], "budget_s": LIM.DIAGNOSIS_PAIR_SITE_S}
+    assert LIM.DIAGNOSIS_PAIR_SITE_S < timeout < 100.0
+    dp.call("v5_close_scan", {"budget_s": 60.0}, timeout_s=120.0)          # a payload budget is lowered, never raised
+    assert seen[-1][1]["budget_s"] == LIM.DIAGNOSIS_CALL_CAP_S["v5_close_scan"]
+    clock.t = 100.0 - LIM.DIAGNOSIS_CHEAP_RESERVE_S + 1.0                  # inside the reserve
+    got = dp.call("v5_pair_facts", {}, timeout_s=120.0)
+    assert not got.ok and spent["skipped:v5_pair_facts"] == 1 and len(seen) == 2
+    assert dp.call("v5_brep_facts", {}, timeout_s=120.0) == "ok"           # the cheap one still starts
+    assert seen[-1][0] == "v5_brep_facts" and seen[-1][1] == {}
 
 
 def test_close_pair_facts_are_reused_only_where_no_op_touched_the_region() -> None:
