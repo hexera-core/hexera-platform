@@ -118,7 +118,7 @@ def test_faces_with_a_collapsed_corner_are_made_plain_as_before():
     R = rng.integers(0, 6, (4000, 4))
     R[rng.random(4000) < 0.4, 3] = -1
     O = np.arange(4000)
-    a, ao = PL._without_collapsed(R, O)
+    a, ao = PL._without_collapsed(R.copy(), O.copy())          # (it works in place)
     b, bo = _plain_rows_reference(R, O)
     assert np.array_equal(a, b) and np.array_equal(ao, bo)
 
@@ -198,3 +198,110 @@ def test_the_polymesh_text_is_the_same_characters(tmp_path):
     assert all(r == f"{len(v)}({' '.join(v)})" for r in rows for v in [r[r.index("(") + 1:-1].split()])
     mids = {m for v in C["hanging"].values() for m in v}
     assert mids and any(int(x) in mids for r in rows for x in r[r.index("(") + 1:-1].split())   # hanging points written
+
+
+def _cell_angles_reference(stack):
+    """The earlier cell_angles: every level's centres over the whole wall, every face measured."""
+    n, T = stack.n, stack.T
+    P, ids, lay = stack.points(), stack.column_ids(), stack.layered
+    t1, t2, e = PL._pairs(T)
+    both = lay[t1] & lay[t2]
+    t1, t2, e = t1[both], t2[both], e[both]
+    ang, who, skw = [], [], []
+    cen = [P[ids[T, k]].mean(axis=1) * 0.5 + P[ids[T, k + 1]].mean(axis=1) * 0.5 for k in range(n)]
+    for k in range(n):
+        a0, b0, a1, b1 = P[ids[e[:, 0], k]], P[ids[e[:, 1], k]], P[ids[e[:, 0], k + 1]], P[ids[e[:, 1], k + 1]]
+        nq = np.cross(b1 - a0, a1 - b0)
+        live = np.linalg.norm(nq, axis=1) > 0
+        ang.append(np.where(live, PL._angle(nq, cen[k][t2] - cen[k][t1]), 0.0))
+        skw.append(np.where(live, PL._skew(np.stack([a0, b0, b1, a1], axis=1), nq, cen[k][t1], cen[k][t2]), 0.0))
+        who.append(np.hstack([T[t1], T[t2]]))
+    tl = np.where(lay)[0]
+    for k in range(n - 1):
+        q = P[ids[T[tl], k + 1]]
+        nt = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+        ang.append(PL._angle(nt, cen[k + 1][tl] - cen[k][tl]))
+        skw.append(PL._skew(q, nt, cen[k][tl], cen[k + 1][tl]))
+        who.append(np.hstack([T[tl], T[tl]]))
+    side = np.concatenate([np.full(len(a), i < n) for i, a in enumerate(ang)])
+    return np.concatenate(ang), np.vstack(who), side, np.concatenate(skw)
+
+
+def _bumpy_stack():
+    V, T = _grid(14, 12, lambda a, b: [10 * a, 8 * b, 1.5 * np.sin(4 * a) * np.cos(3 * b)])
+    st = PL.build(V, T, first=0.05, growth=1.3, n=4)
+    st.layered[::7] = False                                         # some bare triangles: steps among the faces
+    return st
+
+
+def test_cell_angles_measure_as_before():
+    st = _bumpy_stack()
+    got, want = PL.cell_angles(st), _cell_angles_reference(st)
+    for g, w in zip(got, want, strict=True):
+        assert np.array_equal(g, w)
+
+
+def test_the_face_check_kept_between_passes_gives_the_numbers_of_a_full_measure():
+    st = _bumpy_stack()
+    fc = PL._FaceCheck()
+    fc.update(st)
+    rng = np.random.default_rng(5)
+    for _ in range(3):
+        nodes = rng.choice(len(st.V), 9, replace=False)
+        st.s[nodes] *= 0.7                                          # a pass lowers a few columns
+        fc.update(st)
+        fresh = PL._FaceCheck()
+        fresh.update(st)
+        for a, b in zip(fc.real + fc.flat, fresh.real + fresh.flat, strict=True):
+            assert np.array_equal(a, b)
+        w1, n1, o1 = fc.bad(st.T)
+        w2, n2, o2 = fresh.bad(st.T)
+        assert n1 == n2 and o1 == o2 and np.array_equal(w1, w2)
+    st.layered[3] = False                                           # the layered set changed: measured afresh
+    fc.update(st)
+    fresh = PL._FaceCheck()
+    fresh.update(st)
+    assert all(np.array_equal(a, b) for a, b in zip(fc.real, fresh.real, strict=True))
+
+
+def test_the_step_tables_are_as_before():
+    st = _bumpy_stack()
+    st.bands = np.array([0, 2, st.n])
+    C = st.step_cells()
+    # the earlier step triangles, row by row
+    t = st.T[st.layered]
+    ids, lv, m = st.column_ids(), st.band_levels(), int(st.layered.sum())
+    border = {(int(a), int(b)) for a, b in st.border_edges()}
+    per = np.array([[(int(x), int(y)) in border for x, y in ((r[0], r[1]), (r[1], r[2]), (r[2], r[0]))]
+                    for r in t], dtype=bool).reshape(-1, 3)
+    extra, cells = [], []
+    for j in np.where(per.any(axis=1))[0]:
+        r = t[j]
+        for e, (x, y) in enumerate(((r[0], r[1]), (r[1], r[2]), (r[2], r[0]))):
+            if per[j, e]:
+                for g, g1 in zip(lv[:-1], lv[1:], strict=True):
+                    for f in ((ids[x, g], ids[y, g], ids[y, g1]), (ids[x, g], ids[y, g1], ids[x, g1])):
+                        if len(set(f)) == 3:
+                            extra.append(f)
+                            cells.append(C["cell_of"][g * m + j])
+    assert len(extra) and np.array_equal(C["extra"], np.array(extra).reshape(-1, 3))
+    assert np.array_equal(C["extra_cell"], np.array(cells))
+    assert np.array_equal(st.split_sides()[:m], per)
+    tri_of_edge = {}
+    for t_ in np.where(st.layered)[0]:
+        r = st.T[t_]
+        for x, y in ((r[0], r[1]), (r[1], r[2]), (r[2], r[0])):
+            tri_of_edge[(int(x), int(y))] = t_
+    owners = [tri_of_edge[(int(a), int(b))] for a, b in st.border_edges()]
+    assert np.array_equal(st._owner_of_directed(st.border_edges()), np.array(owners))
+
+
+def test_gap_rays_in_worker_processes_give_the_same_distances(monkeypatch):
+    V, T = _cat(_box([0, 0, 0], [6, 2, 2], 7), _box([0, 0, 2.3], [6, 2, 4], 7))    # a slot: rays meet the other wall
+    D = np.zeros_like(V)
+    D[:, 2] = np.where(V[:, 2] > 2.15, -1.0, 1.0)
+    one = PL._gap_limits(V, T, D, 3.0)
+    monkeypatch.setattr(PL, "GAP_WORKERS", 3)
+    monkeypatch.setattr(PL, "GAP_PER_WORKER", 10)
+    many = PL._gap_limits(V, T, D, 3.0)
+    assert np.isfinite(one).any() and np.array_equal(one, many)

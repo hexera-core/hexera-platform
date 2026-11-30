@@ -673,6 +673,8 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     from meshpipeline.engines.bodyfit import prism_layers as PL
     V, T = _read_wall(ws)
     n = int(spec.get("layers") or 0)
+    # the gap rays on the stage's cores (each ray's answer is its own: the same on any count)
+    PL.GAP_WORKERS = max(1, int(THREADS[0] or 1))
     return PL.build(V, T, first=float(spec.get("first_m") or 0.0) * MM, growth=float(spec.get("layer_growth") or 1.2),
                     n=n, rec=rec, floor=floor_mm(spec))
 
@@ -685,6 +687,16 @@ def floor_mm(spec: dict) -> tuple[int, float, int] | None:
     return int(g["axis"]), float(g["at_m"]) * MM, (1 if g["side"] == "min" else -1)
 
 
+def _give_back_memory() -> None:
+    """Freed memory handed back to the machine (glibc keeps a freed heap for itself otherwise: gmsh's mesh, cleared,
+    still counted against the stage through the stitch). Nothing where there is no glibc."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> None:
     """Route P after the tetrahedra: prisms + tetrahedra stitched into constant/polyMesh (metres)."""
     from meshpipeline.engines.bodyfit import prism_layers as PL
@@ -695,8 +707,10 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     tags = tags.astype(np.int64)
     # gmsh may renumber nodes as it meshes: its nodes are matched to the stack's points by position (the surface
     # nodes are ours, to the last digit), and the rest are the filler's own
-    dist, near = cKDTree(P).query(xyz, k=1)
     span = float(np.ptp(P, axis=0).max()) or 1.0
+    # only a match within the tolerance matters: the search stops there (the far field's nodes, nowhere near the
+    # wall, took 33 s to place against the stack's points on 00047627; the same matches either way)
+    dist, near = cKDTree(P).query(xyz, k=1, distance_upper_bound=2e-9 * span)
     extra = dist > 1e-9 * span
     gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
     gidx[tags[~extra]] = near[~extra]
@@ -708,6 +722,11 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     for k, conn in zip(et, en, strict=True):
         if int(k) == 4:
             tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    # gmsh's own copy of the mesh is not needed again: it goes before the stitch (on the heat sink 00025560 gmsh
+    # held 1.7 GB through the stitch, the stage's peak)
+    del xyz, tags, gidx, et, en, dist, near, extra
+    gmsh.clear()
+    _give_back_memory()
     nv = len(stack.V)
     lo = np.asarray(spec["domain_min"], float) * MM
     hi = np.asarray(spec["domain_max"], float) * MM
@@ -786,6 +805,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
                       "not run on a body on the ground")
         return FAILED
     stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
+    _give_back_memory()
     _start(gmsh, _volume_threads())
     try:
         gmsh.model.add("vol")
