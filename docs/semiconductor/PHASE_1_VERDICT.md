@@ -1,5 +1,25 @@
 # Phase 1: the route gate, decided
 
+
+> **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
+> measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
+> exactly from the channel floor to its ceiling puts both on the domain BOUNDARY, so they leave the
+> wall patch and the error reported over it is a **sidewall** error. Measured: y-normal faces went
+> from 40 on an overhanging block to **0** on an aligned one.
+>
+> The honest figure for a patch that CONTAINS the floor - which every delivered mesh does - is
+> **0.118 to 0.126 um area-weighted with a p99 near 3.1 um**, measured on the three-region meshes.
+> That is still about **100x** better than the 11 to 22 um a cut-cell mesh quantises EVERY wall by,
+> and the channel widths are still unimodal at CV 0.43 to 0.57% against trimodal 88 / 110 / 132 um.
+> The route's case stands. The number does not.
+>
+> What aligning the band genuinely bought is QUALITY, and that part is independently measured from
+> checkMesh: Failed-1-check to **Mesh OK**, average non-orthogonality 18.98 to **11.15**, max
+> skewness 12.83 to **2.76**, 100% hexahedra. Those readings never involved the wall patch.
+>
+> `measure.wall_position_error` now reports the per-axis area share and `gates.gate_position` says
+> in words when a patch has no faces normal to the depth axis, so this cannot recur quietly.
+
 2026-11-30. Both candidates were tested on the real Corintis geometry, today, on this laptop.
 
 ## The verdict
@@ -10,7 +30,7 @@
 
 | Gate | snappy | Gmsh swept |
 |---|---|---|
-| Body-fitted walls | **PASS.** Delivered interface on the CAD to an area-weighted **0.0002 um** over 784 faces, 0 of 784 over a 1 um bar | untested at scale; conformal by construction in the proof |
+| Body-fitted walls | **PASS.** On a patch containing the channel floor: area-weighted **0.118 um**, p99 3.1 um, about 100x better than a cut-cell wall. The 0.0002 um first reported was floor-free - see the correction below | untested at scale; conformal by construction in the proof |
 | 12 to 15 cells across | **PASS. 13.00** across a measured 100.63 um channel; widths unimodal at CV 0.57% | **6.72** reached, and the 12-across sweep was not run |
 | Conformal chip interface | **PASS**, proven three ways: 784 faces each side, areas equal to 4.0e-16 relative, identical coordinate hashes at 10 pm | by construction, but the real part's ports and manifold are in no band of its plan |
 | Affordable at full scale | **PASS. 67.7M** cells for the fin band plus plate metal | **no supported estimate.** The 80-130M figure came from the recipe that is refuted |
@@ -149,7 +169,10 @@ is exactly the enclosed chip region, and `:984` has `reconstructParMesh -overwri
 - The across-channel count is a chord scan, measured by the engine, never a mean-edge-length
   division.
 - The background must land on real geometric planes in every COARSE direction. Measured: putting
-  the y faces on the band took the channel floor from **50 um** off the CAD to **59 nanometres**,
+  the y faces on the band took the channel floor from **50 um** off the CAD OUT OF THE WALL
+  PATCH ALTOGETHER, onto the domain boundary - so the 59 nanometres that followed is a
+  sidewall figure. What it genuinely bought is quality: Mesh OK, average non-orthogonality
+  18.98 to 11.15, max skewness 12.83 to 2.76,
   and turned a failing mesh into Mesh OK with 100% hexahedra.
 - `minVol` from the cell, never the shipped absolute 1e-13 which is 2,156,011x too large here.
 - `writePrecision 12`, because snappy refuses to start at the default 6 on this geometry.

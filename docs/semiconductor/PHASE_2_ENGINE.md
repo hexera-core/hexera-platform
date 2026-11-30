@@ -1,5 +1,25 @@
 # Phase 2: the bodyfit engine
 
+
+> **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
+> measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
+> exactly from the channel floor to its ceiling puts both on the domain BOUNDARY, so they leave the
+> wall patch and the error reported over it is a **sidewall** error. Measured: y-normal faces went
+> from 40 on an overhanging block to **0** on an aligned one.
+>
+> The honest figure for a patch that CONTAINS the floor - which every delivered mesh does - is
+> **0.118 to 0.126 um area-weighted with a p99 near 3.1 um**, measured on the three-region meshes.
+> That is still about **100x** better than the 11 to 22 um a cut-cell mesh quantises EVERY wall by,
+> and the channel widths are still unimodal at CV 0.43 to 0.57% against trimodal 88 / 110 / 132 um.
+> The route's case stands. The number does not.
+>
+> What aligning the band genuinely bought is QUALITY, and that part is independently measured from
+> checkMesh: Failed-1-check to **Mesh OK**, average non-orthogonality 18.98 to **11.15**, max
+> skewness 12.83 to **2.76**, 100% hexahedra. Those readings never involved the wall patch.
+>
+> `measure.wall_position_error` now reports the per-axis area share and `gates.gate_position` says
+> in words when a patch has no faces normal to the depth axis, so this cannot recur quietly.
+
 2026-11-30. `src/meshpipeline/engines/bodyfit/`.
 
 ## What is built, and what it has been proven on
@@ -26,6 +46,9 @@ split      regions=2
 checkMesh  10,752 cells, 100% hexahedra, 0 polyhedra, Mesh OK
            average non-orthogonality 9.38, max skewness 3.61
 POSITION   784 faces, area-weighted 0.0004 um, p99 0.0235, max 0.0705
+           ^ SIDEWALLS ONLY: this patch has 0% of its area normal to y, so the channel
+             floor and ceiling are not in it. A three-region mesh that CONTAINS the floor
+             measures 0.118 um area-weighted with a p99 of 3.1 um
 ACROSS     7 walls, median 100.6401 um, CV 0.5739%, ONE population, 13.001 across
 ANGLE      N/A, correctly: the CAD in this window is 0.0000% off-axis
 CONFORMAL  784 faces each side, areas equal to 1.203e-15, hashes identical
@@ -134,7 +157,7 @@ product can select an engine that cannot yet deliver.
 |---|---|
 | The background is a power of two above the TARGET, per axis | choose the background first and the fine cell is whatever falls out, which is how a customer was told four cells across |
 | The background rounds toward the metal's own scale, UP | rounding down is 121.6M cells against 67.7M for the same fine box and the same 13.00 across |
-| Every COARSE axis lands on a real geometric plane | putting the depth faces on the measured band took the channel floor from **50 um** off the CAD to **59 nanometres**, and turned a failing mesh into Mesh OK with 100% hexahedra |
+| Every COARSE axis lands on a real geometric plane | it turned a failing mesh into **Mesh OK** with 100% hexahedra, average non-orthogonality 18.98 to **11.15** and max skewness 12.83 to **2.76**. It did NOT take the floor from 50 um to 59 nm: it moved the floor onto the domain boundary and out of the wall patch, so the 59 nm was a sidewall figure |
 | The across-channel count is a chord scan | an edge-length division reports under 1 across on a mesh with a true 13, and that mis-measurement is what started this |
 | `minVol` comes from the cell | the shipped absolute 1e-13 is 2,156,011x too large here, and every face of a perfect mesh reads illegal at exit code 0 |
 | `writePrecision 12` | snappy REFUSES TO START at the default 6 on this geometry, and offers binary, which breaks the viewer and the boundary index |
@@ -144,7 +167,7 @@ product can select an engine that cannot yet deliver.
 | `-cellZonesOnly`, not `-cellZones` | `-cellZones` also splits on connectivity and abandons the zone names: 11 regions called domain0..domain10 |
 | The verdict is the FINAL `Finished meshing ...` line | `Detected 0 illegal faces` appears at line 780 of the 3,136-line log that ends with 25 of them |
 | Layers are judged on cells added | a layer pass reported 281,216 -> 281,216 at exit code 0 with no error |
-| The position gate is area-weighted, the max reported | a conjugate case feels area integrals, and gating on the max fails a mesh whose wall is on the CAD to 59 nanometres over a few slivers |
+| The position gate is area-weighted, the max reported, AND it names the walls it judged | a conjugate case feels area integrals, so gating on the max fails a mesh over a few slivers. And it must say when a patch has no depth-axis faces: three headline numbers were quoted off floor-free patches before it did |
 | The angle gate is referenced to the CAD, and answers N/A | referenced to the axes it scores a staircase 100% and the CAD 90.17%, so it would pass the mesh it exists to reject |
 
 ---

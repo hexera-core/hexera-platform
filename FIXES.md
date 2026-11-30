@@ -64,7 +64,8 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
       21.610162..23.110000, not 20.1102..23.1102: a tilt test alone would have handed Phase 1.2 a
       3.0 mm extent instead of 1.5 mm
 - [x] **Phase 1.1 passes all three requirements.** The delivered conjugate interface is on the CAD
-      to an area-weighted **0.0002 um** over 784 faces, 0 of 784 over a 1 um bar; **13.00** cells
+      to an area-weighted **0.118 um** on a patch that contains the channel floor (the
+      0.0002 um first reported was a floor-free patch, corrected same day); **13.00** cells
       across; conformal proven three ways (784 faces each side, areas equal to 4.0e-16 relative,
       identical coordinate hashes at 10 pm). `docs/semiconductor/PHASE_1_1_SNAPPY.md` — `cd30b4f4`
 - [x] **Phase 0.1, the mesh register.** 51 boundary indexes, 17 payloads, 63 manifests, all

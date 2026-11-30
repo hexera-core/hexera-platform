@@ -178,14 +178,20 @@ to reject.
 
 The honest evidence of the staircase is POSITION, not angle **(measured)**:
 
-| | Channel width |
+| | Channel width, measured on the DELIVERED index 30 Nov |
 |---|---|
-| CAD | 100.60 um, unimodal, CV 0.89% |
-| Delivered cfMesh | **trimodal: 88.014 um (36.1%), 110.017 um (52.7%), 132.021 um (6.4%)** |
-| snappy, band-aligned | **100.639 um, unimodal, CV 0.57%**, walls on the CAD to 0.001 um |
+| CAD | 100.63 um, unimodal, CV 0.89% |
+| Delivered cfMesh | **92.57% at 100.6 um**, 5.17% at 125.8, 2.26% at 75.4 |
+| New route | 100.65 um, unimodal, CV 0.44% |
 
-Slot flow goes as width cubed, so cfMesh made two identical channels differ by 3.4x in
-conductance. See `PHASE_1_1_SNAPPY.md`.
+**CORRECTED 30 Nov.** The trimodal 88 / 110 / 132 figure belongs to a **22.0035 um** cell and was
+fixed before delivery - see `MESH_QUANTISATION.md` and `ROUTE_TO_FINAL_MESH.md`. The delivered cell
+is 25.1578 um and **100.63 / 25.1578 = 4.0000 exactly**, so its lattice is commensurate and 92.6% of
+channels are right. The 7.4% that land a cell off differ by 4.6x in conductance from each other.
+
+**So the route change rests on RESOLUTION and nothing else**: 3.9988 cells across against the 12 to
+15 they asked for. Which is what they said. See `PHASE_1_1_SNAPPY.md` and
+`/home/rehaan/af/CORRECTIONS.md`.
 
 So the route
 changes, not the settings. Work moved to branch `rehaan/body-fitted`.

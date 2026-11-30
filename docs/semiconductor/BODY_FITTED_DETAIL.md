@@ -1,5 +1,25 @@
 # Body-fitted route: every phase, in depth
 
+
+> **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
+> measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
+> exactly from the channel floor to its ceiling puts both on the domain BOUNDARY, so they leave the
+> wall patch and the error reported over it is a **sidewall** error. Measured: y-normal faces went
+> from 40 on an overhanging block to **0** on an aligned one.
+>
+> The honest figure for a patch that CONTAINS the floor - which every delivered mesh does - is
+> **0.118 to 0.126 um area-weighted with a p99 near 3.1 um**, measured on the three-region meshes.
+> That is still about **100x** better than the 11 to 22 um a cut-cell mesh quantises EVERY wall by,
+> and the channel widths are still unimodal at CV 0.43 to 0.57% against trimodal 88 / 110 / 132 um.
+> The route's case stands. The number does not.
+>
+> What aligning the band genuinely bought is QUALITY, and that part is independently measured from
+> checkMesh: Failed-1-check to **Mesh OK**, average non-orthogonality 18.98 to **11.15**, max
+> skewness 12.83 to **2.76**, 100% hexahedra. Those readings never involved the wall patch.
+>
+> `measure.wall_position_error` now reports the per-axis area share and `gates.gate_position` says
+> in words when a patch has no faces normal to the depth axis, so this cannot recur quietly.
+
 Opened 2026-11-30. Companion to `BODY_FITTED_PLAN.md`, which is the one-page version. This is
 the working document: every step, what it measures, what it is done when, and which of the two
 routes it decides.
@@ -61,7 +81,9 @@ Two things came out of it that matter more than the prediction did:
   faces exactly on 21.610162 and 23.110000 mm takes the channel floor and ceiling out of the snap:
   axis-parallel window goes from Failed-1-check, average non-orthogonality 18.98, max skewness 12.83
   and a **50 um** floor error, to **Mesh OK**, 100% hexahedra, average 11.15, max skewness 2.76 and
-  an area-weighted wall error of **59 nanometres**. An anisotropic background is accurate only in
+  an area-weighted wall error of **59 nanometres** - which is a SIDEWALL-ONLY figure, because
+  aligning the block moved the floor onto the domain boundary and out of the wall patch; a
+  patch containing the floor measures 0.118 um. An anisotropic background is accurate only in
   the direction it is fine in, so every coarse direction has to land on a real geometric plane.
 - **The open risk moves to quality, not representation.** The angled segments cost 317 highly skew
   faces of 3,665 against 0 of 4,766 on the axis-parallel window. Which is exactly the bar Corintis

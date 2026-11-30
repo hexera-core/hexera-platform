@@ -319,23 +319,46 @@ def _point_triangle(p, A, B, C):
 
 def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = None,
                         depth_axis: int = 1) -> dict:
-    """How far this patch sits from the CAD, area-weighted and as a distribution.
+    """How far this patch sits from the CAD, area-weighted, as a distribution, AND PER AXIS.
 
     THE GATE IS AREA-WEIGHTED, and the raw maximum is reported without gating on it. What a
     conjugate case feels is the wetted area and the hydraulic diameter, and both are area
     integrals; a handful of slivers out of thousands of faces is a mesh-quality problem and
-    checkMesh is what judges that. Gating on the max would have failed a mesh whose wall sits on
-    the CAD to 59 nanometres.
+    checkMesh is what judges that.
+
+    AND IT REPORTS WHICH WALLS IT MEASURED, because omitting that produced three wrong headline
+    numbers. A block whose depth axis runs exactly from the channel floor to its ceiling puts both
+    of them on the domain BOUNDARY, so they leave the wall patch entirely and the error reported
+    over it is a SIDEWALL error wearing the wall's name. Measured across six meshes built today:
+
+        patch with the floor INSIDE the domain   y-normal area 1.16 to 3.05%,  p99  3.1 to 49.6 um
+        patch with the floor on the boundary     y-normal area 0.00%,          p99 0.01 to  1.9 um
+
+    So `area_share` carries the share of patch area normal to each axis, and a share of zero on an
+    axis means that axis's walls are NOT IN THIS MEASUREMENT. Any mesh a customer receives contains
+    the floor.
     """
     import numpy as np
     keep = np.ones(len(p), dtype=bool)
     if band is not None:
         keep = ((p.centre[:, depth_axis] >= band[0]) & (p.centre[:, depth_axis] <= band[1]))
-    c, a = p.centre[keep], p.area[keep]
+    c, a, u = p.centre[keep], p.area[keep], p.normal[keep]
     if not len(c):
-        return {"faces": 0, "why": "no faces in the band"}
+        return {"faces": 0, "area_share": (0.0, 0.0, 0.0), "why": "no faces in the band"}
     d = distance_to_surface(c, tri)
     w = a / a.sum()
+    # Share of area whose normal lies along each axis, within a degree. The three need not sum to
+    # one: a snapped wall at 23 degrees belongs to none of them, and that is itself informative.
+    share = tuple(float(a[np.abs(u[:, i]) > np.cos(np.radians(1.0))].sum() / a.sum())
+                  for i in range(3))
+    per_axis = {}
+    for i, name in enumerate("xyz"):
+        m = np.abs(u[:, i]) > np.cos(np.radians(1.0))
+        if m.sum():
+            per_axis[name] = {"faces": int(m.sum()),
+                              "area_share": float(a[m].sum() / a.sum()),
+                              "mean_m": float(d[m].mean()),
+                              "max_m": float(d[m].max())}
     return {
         "faces": int(len(d)),
         "area_weighted_mean_m": float((d * w).sum()),
@@ -343,6 +366,9 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
         "p95_m": float(np.percentile(d, 95)),
         "p99_m": float(np.percentile(d, 99)),
         "max_m": float(d.max()),
+        "area_share": share,
+        "per_axis": per_axis,
+        "depth_axis": depth_axis,
         "why": "",
     }
 

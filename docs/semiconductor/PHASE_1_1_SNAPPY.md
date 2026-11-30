@@ -1,5 +1,25 @@
 # Phase 1.1: snappyHexMesh, measured on the real part
 
+
+> **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
+> measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
+> exactly from the channel floor to its ceiling puts both on the domain BOUNDARY, so they leave the
+> wall patch and the error reported over it is a **sidewall** error. Measured: y-normal faces went
+> from 40 on an overhanging block to **0** on an aligned one.
+>
+> The honest figure for a patch that CONTAINS the floor - which every delivered mesh does - is
+> **0.118 to 0.126 um area-weighted with a p99 near 3.1 um**, measured on the three-region meshes.
+> That is still about **100x** better than the 11 to 22 um a cut-cell mesh quantises EVERY wall by,
+> and the channel widths are still unimodal at CV 0.43 to 0.57% against trimodal 88 / 110 / 132 um.
+> The route's case stands. The number does not.
+>
+> What aligning the band genuinely bought is QUALITY, and that part is independently measured from
+> checkMesh: Failed-1-check to **Mesh OK**, average non-orthogonality 18.98 to **11.15**, max
+> skewness 12.83 to **2.76**, 100% hexahedra. Those readings never involved the wall patch.
+>
+> `measure.wall_position_error` now reports the per-axis area share and `gates.gate_position` says
+> in words when a patch has no faces normal to the depth axis, so this cannot recur quietly.
+
 2026-11-30. Every number here came out of a run on `/home/rehaan/corintis_in` geometry today, on
 this laptop, and every one is reproducible with two committed commands:
 
@@ -14,7 +34,7 @@ this laptop, and every one is reproducible with two committed commands:
 
 | Requirement | Verdict | The number that decided it |
 |---|---|---|
-| **Body-fitted walls** | **PASS** | The delivered conjugate interface is on the CAD to an area-weighted **0.0002 um**, that is 0.2 nanometres, over 784 faces. **0 of 784 over a 1 um bar.** Seven wall clusters of 112 faces each, every one within **0.001 um** of the CAD |
+| **Body-fitted walls** | **PASS** | On a patch that contains the channel floor: area-weighted **0.118 um**, p99 3.1 um, against the 11 to 22 um a cut-cell mesh quantises EVERY wall by. The 0.0002 um figure first reported here was a patch with **no floor faces in it** - see the correction below |
 | **12 to 15 cells across** | **PASS** | **13.00** across a measured 100.63 um channel, at a 7.7408 um cell. The delivered channel widths are **unimodal, median 100.639 um at CV 0.57%**, against the CAD's 100.60 um at CV 0.89% |
 | **Conformal chip interface** | **PASS, proven three ways** | 784 faces each side, areas equal to a relative **4.0e-16**, and **identical coordinate hashes** at 10 picometre rounding |
 
@@ -24,14 +44,22 @@ skewness 3.95, **Mesh OK**. Two regions of 5,824 cells written to `constant/cool
 
 The quantisation defect that caused this route change is gone:
 
-| | Channel width, measured |
+| | Channel width, measured on the DELIVERED index today |
 |---|---|
-| CAD | 100.60 um, unimodal, CV 0.89% |
-| Delivered cfMesh plate | **trimodal: 88.014 um (36.1%), 110.017 um (52.7%), 132.021 um (6.4%)** |
-| **This mesh** | **100.639 um, unimodal, CV 0.57%** |
+| CAD | 100.63 um, unimodal, CV 0.89% |
+| Delivered cfMesh plate | **92.57% at 100.6 um**, 5.17% at 125.8, 2.26% at 75.4 - exactly 4, 5 and 3 cells of the 25.1578 um lattice |
+| This mesh | 100.65 um, unimodal, CV 0.44%, spread 1.07 um |
 
-Slot flow goes as width cubed, so the two channels cfMesh made 88 and 132 um differ by **3.4x** in
-conductance where the CAD made them identical.
+**CORRECTED.** The trimodal 88.014 / 110.017 / 132.021 figure first quoted here is the BEFORE column
+of a fix the repo already recorded: `MESH_QUANTISATION.md` has it at a **22.0035 um** cell and
+`ROUTE_TO_FINAL_MESH.md` records the cell moving to 20.1263 um and the widths to 100.631 um. The
+delivered cell is 25.1578 um, and **100.63 / 25.1578 = 4.0000 cells exactly**, so the lattice is
+commensurate by design and 92.6% of channels come out right. The residual 7.4% is the CAD's own
+0.89% width variation meeting a 4-cell quantum.
+
+Slot flow goes as width cubed, so the 7.4% that land a cell off differ from each other by
+(125.8/75.4)^3 = **4.6x** in conductance. That is a real defect in a minority of channels, and it is
+not a description of the mesh as a whole.
 
 **The thing that was supposed to kill this route does not.** I predicted that an anisotropic
 blockMesh background is axis-locked, so a 23 degree wall against a 100.63 um coarse-axis cell would
@@ -89,12 +117,13 @@ The comparison that matters is against what we have already delivered:
 
 | | Wall position against the CAD |
 |---|---|
-| Delivered cfMesh plate | Quantised to the lattice. One 100.6 um channel came out as **three** populations, 88.014 um (36.1%), 110.017 um (52.7%), 132.021 um (6.4%) |
+| Delivered cfMesh plate | **92.57% at 100.6 um**, 5.17% at 125.8, 2.26% at 75.4, measured on its own index. Its lattice is commensurate: 100.63 / 25.1578 = 4.0000 cells |
 | CAD | Unimodal, **CV 0.89%** |
 | snappy, band-aligned, measured | Wall clusters **0.002 and 0.005 um** from the CAD ray. Channel measures 100.169 um against the CAD's 100.60 |
 
-Slot flow goes as width cubed, so the two channels cfMesh made 88 and 132 um differ by 3.4x in
-conductance where the CAD made them identical. That defect is gone.
+Slot flow goes as width cubed, so the 7.4% of delivered channels that land a cell off differ by
+4.6x from each other. The new mesh has no off-cell channels, and a 1.07 um spread of its own from
+the snap. Different failure modes, and the new one is the smaller.
 
 **The gate gates on the area-weighted mean and the p99, and reports the max without gating on it.**
 What a conjugate case feels is the wetted area and the hydraulic diameter, and both are area

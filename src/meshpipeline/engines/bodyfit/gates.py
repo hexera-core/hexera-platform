@@ -84,6 +84,20 @@ def gate_position(error: dict) -> Verdict:
     why = (f"area-weighted {awm * 1e6:.4f} um and p99 {p99 * 1e6:.4f} um against a "
            f"{POSITION_BAR_M * 1e6:.1f} um bar, over {error['faces']:,} faces; worst single face "
            f"{mx * 1e6:.4f} um, which is reported and not gated")
+
+    # WHICH WALLS WERE MEASURED, in words. A patch whose depth-axis share is zero does not contain
+    # the channel floor or ceiling, because a block running exactly from floor to ceiling puts both
+    # on the domain boundary. Three headline numbers were quoted off such patches before this said
+    # so, and any mesh a customer receives contains the floor.
+    share = error.get("area_share")
+    axis = int(error.get("depth_axis", 1))
+    if share is not None and share[axis] <= 0.0:
+        why += (f"; THIS PATCH HAS NO FACES NORMAL TO {'xyz'[axis]}, so the channel floor and "
+                f"ceiling are not in this measurement and this is a SIDEWALL error. A block whose "
+                f"{'xyz'[axis]} runs from floor to ceiling puts both on the domain boundary")
+    elif share is not None:
+        why += (f"; {100 * share[axis]:.2f}% of the area is normal to {'xyz'[axis]}, so the floor "
+                f"and ceiling ARE in this measurement")
     return Verdict("wall position", not over, why)
 
 

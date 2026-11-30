@@ -152,9 +152,10 @@ def main(argv) -> int:
     if flags.get("--conformal"):
         case, ra, rb = flags["--conformal"].split(",")
         conf = M.conformality(Path(case), ra, rb)
-        print("CONFORMAL  %s faces, areas %.3e relative, hashes %s"
-              % (conf["faces"], conf["area_rel_diff"],
-                 "identical" if conf["hash_match"] else "DIFFERENT"))
+        print("CONFORMAL  %s faces, areas %.3e relative, worst face-centre distance %.3e m "
+              "against a %.3e m tolerance"
+              % (conf["faces"], conf["area_rel_diff"], conf["worst_centre_distance_m"],
+                 conf["tol_m"]))
         verdicts.append(G.gate_conformal(conf))
 
     ok, lines = G.judge(*verdicts)
