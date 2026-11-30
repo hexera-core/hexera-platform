@@ -38,16 +38,16 @@ import pytest
 
 from meshpipeline.engines.bodyfit import native
 from meshpipeline.engines.bodyfit.plan import (
+    DEPTH_CELLS,
     FLOOR_CELLS_ACROSS,
     GRID_FIT_BAR,
-    DEPTH_CELLS,
     TARGET_CELLS_ACROSS,
     Axis,
     Box,
     Plan,
     Refined,
-    plan_for_passages,
     commensurate_domain,
+    plan_for_passages,
     refuse_for_depth_planes,
     refuse_for_grid_fit,
 )
