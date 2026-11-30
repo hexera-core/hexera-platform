@@ -16,8 +16,10 @@ then published `isolated[0]`. Three of those four runs therefore published 0, in
 worst, and that zero is quoted in two comment blocks in this repo as evidence that featureAngle
 180 fixes the mechanism. Over the whole pass 120 and 180 are 3.9% apart, so it does not.
 
-THE FIGURES BELOW ARE THE REAL PER-ITERATION LISTS off those logs, not invented shapes, because
-the thing being pinned is precisely that the first element is unrepresentative of the rest.
+THE FIGURES BELOW ARE THE REAL PER-ITERATION LISTS, read off those logs with a grep and not
+reconstructed, because the thing being pinned is precisely that the first element is
+unrepresentative of the rest. (The first version of BL8 here was part-invented to make its sum
+reach the measured total; see its own note.)
 
 Each sum is over the iterations that pass actually ran, and all four logs ran ten. The engine
 ships LAYER_ITER, so these magnitudes are not what a shipped run prints - the SHAPE is what
@@ -35,7 +37,13 @@ FA180 = [0, 2247689, 4274, 20612, 4782, 3074, 2555, 2302, 2421, 1232]
 #: plate_facts, featureAngle 120: almost all of it up front.
 FA120 = [2371211, 8833, 141, 122, 170, 64, 60, 60, 84, 72]
 #: bl8, featureAngle 180, the run that actually kept its stack (2.84 of 3).
-BL8 = [0, 82412, 4274, 3812, 2740, 2464, 2160, 1832, 1448, 1138]
+#:
+#: READ OFF THE LOG, AND THE FIRST VERSION OF THIS LINE WAS NOT. It said
+#: [0, 82412, 4274, 3812, 2740, 2464, 2160, 1832, 1448, 1138]: the first two values real, the rest
+#: reconstructed to make the sum reach the measured 102,280, and 4274 lifted from 0ff6f9e5's list
+#: rather than this one. The total matched, so every assertion here passed - which is the whole
+#: reason a fixture has to be checked against its source and not against itself.
+BL8 = [0, 82412, 10590, 5801, 1279, 1044, 683, 165, 217, 89]
 
 
 def _log(isolated: list[int]) -> str:

@@ -35,9 +35,20 @@ PATCH = "fluid_to_solid"
 
 
 def log(*, faces: int, iters: list[tuple[int, int, int]], target: int = 3,
-        isolated: int = 0, mesh_layers: str = "2", thickness_pct: str = "79.8",
+        isolated: int | list[int] = 0, mesh_layers: str = "2", thickness_pct: str = "79.8",
         illegal: int = 8) -> str:
-    """A layer log with `iters` of (extruding, removed, added). Shaped like the real thing."""
+    """A layer log with `iters` of (extruding, removed, added). Shaped like the real thing.
+
+    `isolated` IS PER ITERATION, which it was not. snappyHexMesh prints that counter once per
+    iteration and featureAngle decides WHICH iteration absorbs the loss rather than whether it
+    happens, so a single value repeated on every block cannot represent the one thing the
+    counter is read for: PLATE emitted 2,371,211 three times and its pass total came to
+    7,113,633, which describes nothing. An int is still accepted and still repeated, for the
+    cases that do not care.
+    """
+    iso = list(isolated) if isinstance(isolated, list) else [int(isolated)] * len(iters)
+    if len(iso) != len(iters):
+        raise ValueError(f"{len(iso)} isolated counts for {len(iters)} iterations")
     asked = target * faces
     out = [
         "Layer thickness specified as first layer thickness.",
@@ -54,7 +65,7 @@ def log(*, faces: int, iters: list[tuple[int, int, int]], target: int = 3,
             "--------------------------",
             "displacementMedialAxis : Removing isolated regions ...",
             "    - if partially extruded faces make angle < 60",
-            f"displacementMedialAxis : Number of isolated points extrusion stopped : {isolated}",
+            f"displacementMedialAxis : Number of isolated points extrusion stopped : {iso[n]}",
             f"Extruding {ext} out of {faces} faces ({100.0 * ext / faces:.4f}%)."
             f" Removed extrusion at {rem} faces.",
             f"Added {add} out of {asked} cells ({100.0 * add / asked:.4f}%).",
@@ -72,14 +83,23 @@ def log(*, faces: int, iters: list[tuple[int, int, int]], target: int = 3,
     return "\n".join(out)
 
 
-#: The delivered plate, from /home/rehaan/plate_facts/snappyHexMesh.log
-PLATE = log(faces=16582198, isolated=2371211, mesh_layers="2", thickness_pct="79.8", illegal=8,
+#: The delivered plate, from /home/rehaan/plate_facts/snappyHexMesh.log. The isolated counts are
+#: that log's own first three of ten, read off it with a grep: 2,371,211 then 8,833 then 141. The
+#: whole log sums to 2,380,817; these three to 2,380,185, which is what a three-iteration fixture
+#: can honestly claim.
+PLATE = log(faces=16582198, isolated=[2371211, 8833, 141],
+            mesh_layers="2", thickness_pct="79.8", illegal=8,
             iters=[(15066630, 281058, 34518913),
                    (15031050, 11332, 33188196),
                    (15030462, 74, 33117875)])
 
-#: bl8, the run the 0.75 floor is calibrated on, from /home/rehaan/qa/bl8/snappy.log
-BL8 = log(faces=16619777, isolated=0, mesh_layers="2.84", thickness_pct="94.6", illegal=2888,
+#: bl8, the run the 0.75 floor is calibrated on, from /home/rehaan/qa/bl8/snappy.log. Its first
+#: three of ten are 0, 82,412 and 10,590 - NOT a flat zero, which is what this fixture used to
+#: say. bl8 loses nothing in the first addition and 102,280 over the whole pass (93,002 in these
+#: three), and reading only the first of them is what produced the claim that featureAngle 180
+#: removes this loss. It moves it.
+BL8 = log(faces=16619777, isolated=[0, 82412, 10590],
+          mesh_layers="2.84", thickness_pct="94.6", illegal=2888,
           iters=[(16153727, 340361, 49859331),
                  (15998406, 46013, 47734446),
                  (15880692, 30066, 47232886)])
@@ -106,14 +126,25 @@ def test_the_up_front_loss_is_where_this_part_loses_its_stack():
 
 
 def test_the_same_part_at_a_wider_feature_angle_loses_nothing_up_front():
+    """UP FRONT being the operative words, and this test used to overstate them. It asserted
+    `isolated_points_stopped == 0`, which was the first iteration's reading standing in for the
+    pass, and that zero is what got quoted in three source comments as evidence that featureAngle
+    180 removes the mechanism. It does not: bl8 loses nothing in the FIRST addition and 102,280
+    over the pass. Both are asserted, so the name is now true rather than nearly true."""
     got = LY.read_layer_log(BL8)
     assert got["layers_at_iteration_0"] == pytest.approx(3.0, abs=1e-6)
     assert got["cells_added_first_iter_pct"] == pytest.approx(100.0, abs=1e-4)
-    assert got["isolated_points_stopped"] == 0
+    assert got["isolated_points_first_iter"] == 0
+    assert got["isolated_points_stopped"] == 93002, "the pass total, not the first iteration"
 
 
 def test_the_mechanism_travels_in_its_own_words():
-    assert LY.read_layer_log(PLATE)["isolated_points_stopped"] == 2371211
+    """And it travels as the WHOLE PASS. This asserted 2,371,211, which is the first iteration -
+    the figure that reads 0 on three of the four real logs of this part, including the two worst."""
+    got = LY.read_layer_log(PLATE)
+    assert got["isolated_points_first_iter"] == 2371211
+    assert got["isolated_points_stopped"] == 2380185, "the pass total, not the first iteration"
+    assert got["isolated_points_iterations"] == 3
 
 
 # ------------------------------------------------------------------ the bar's blind spot

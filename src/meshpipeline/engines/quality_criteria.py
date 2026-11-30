@@ -131,8 +131,22 @@ def render_report(rows: list[dict], *, include_advisory: bool = True) -> str:
     for r in rows:
         if not include_advisory and not r["gating"]:
             continue
-        status = {True: "PASS", False: "FAIL", None: "n/a"}[r["passed"]]
+        # THE STAMP SAYS WHICH KIND OF ROW IT IS, because FAIL on a row that cannot refuse the
+        # mesh is a claim the row is not entitled to make. Job af095180's reviewer raised
+        # `passage_resolution`, which is `gating=False` and has never refused anything, and what
+        # it was handed read "[FAIL] Every passage has the cells across it the flow fidelity asks
+        # for (advisory)": a requirement-shaped label, FAIL, and the word advisory third. The 13
+        # in that sentence is not even this engine's rule - it is 2 / VMTK's edge_length_factor,
+        # and cfMesh corrects it UP to 15.
+        #
+        # GATING ROWS ARE UNTOUCHED. PASS and FAIL still mean exactly what they meant, so nothing
+        # that can refuse a mesh is softened by this; only a row that cannot is stopped from
+        # borrowing the word. A shortfall on an advisory row reads NOTE, which is what it is.
+        # This is not measured to move any verdict - a reviewer is a model reading prose, and the
+        # last change to this axis rewrote the rationale and the concern came back anyway.
         kind = "required" if r["gating"] else "advisory"
+        status = ({True: "PASS", False: "FAIL", None: "n/a"} if r["gating"]
+                  else {True: "PASS", False: "NOTE", None: "n/a"})[r["passed"]]
         lines.append(
             f"- [{status}] {r['label']} ({kind}): measured={r['measured']} "
             f"bar={r['ok_when']} - {r['rationale']} (source: {r['evidence_url']})")

@@ -202,10 +202,22 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
 
 
 def test_a_mesh_that_passes_reads_calm_with_nothing_drawn_on_it(live, tmp_path):
-    # A good mesh has no hotspot at all - the payload's list is the faces OVER the bar. Its heatmap
-    # is the calm colour on every face, the dark cell edges over it, and nothing else.
+    # A good mesh still NAMES its worst faces - they are places the camera can be sent - and every
+    # one of them carries `over_bar` false. This asserted the list was EMPTY, which is the one
+    # thing it no longer means: both hotspot producers now agree that `[]` means "nothing to
+    # measure", because viewer.js reads one list from both and an empty one makes it tell the
+    # reader "this mesh shipped no per-face quality" over a mesh whose per-face quality was
+    # measured, published and painted.
+    #
+    # WHAT THIS TEST IS FOR IS UNCHANGED AND IS BELOW: the heatmap is the calm colour on every
+    # face, the dark cell edges over it, and NOTHING ELSE. `buildAreas` filters on `value > lim`,
+    # so an under-bar hotspot draws no area and no marker - and the assertions from `areas == []`
+    # down are the browser proving that rather than a comment claiming it.
     payload = _payload(tmp_path, shear=0.0)
-    assert not [h for h in payload["quality_fields"]["hotspots"] if h["metric"] == "non_ortho"]
+    hot = [h for h in payload["quality_fields"]["hotspots"] if h["metric"] == "non_ortho"]
+    assert hot, "a measured mesh names no worst face, so Worst cannot be offered"
+    assert all(h["over_bar"] is False for h in hot), (
+        f"a mesh with nothing over the bar has a hotspot claiming it is over one: {hot}")
     _open(live, payload, "good-job")
     state = live.evaluate("""(() => {
       document.querySelector('#v-facts-good-job .mx-c.live[data-metric=non_ortho]').click();
