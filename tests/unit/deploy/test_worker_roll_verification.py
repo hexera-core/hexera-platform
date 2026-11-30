@@ -103,6 +103,7 @@ _ENV = {
     "APP_IMAGE": _APP_IMAGE, "DEPLOYMENT_ID": "t", "GCP_PROJECT_ID": "fake-proj",
     "GCP_PROJECT_NUMBER": "224734058693", "GCP_REGION": "us-central1", "MESH_SERVICE_ACCOUNT": "t-mesh", "REDIS_URL": "redis://10.0.0.3:6379",
     "WORKER_ENV_URI": "gs://fake-bucket/worker.env", "WORKER_MIG": "t-workers",
+    "MIGRATE_DB_HOST": "10.0.0.5",  # the fleet stage refuses a database it cannot place (#541)
     "WORKER_MIG_ZONE": "us-central1-a", "WORKER_SERVICE_ACCOUNT": "t-worker",
     # a fast clock for the test: replace after 0 s, give up after 3 s, look every second
     "WORKER_ROLL_FORCE_AFTER_SECONDS": "0", "WORKER_ROLL_TIMEOUT_SECONDS": "3",

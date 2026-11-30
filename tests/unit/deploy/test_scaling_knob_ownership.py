@@ -91,6 +91,7 @@ _FLEET_ENV = {
     "GCP_REGION": "europe-west1",
     "MESH_SERVICE_ACCOUNT": "t-mesh",
     "REDIS_URL": "redis://10.0.0.3:6379",
+    "MIGRATE_DB_HOST": "10.0.0.5",  # the fleet stage refuses a database it cannot place (#541)
     "WORKER_ENV_URI": "gs://fake-bucket/worker.env",
     "WORKER_MIG": "t-workers",
     "WORKER_MIG_ZONE": "europe-west1-b",

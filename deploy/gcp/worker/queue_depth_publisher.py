@@ -315,8 +315,17 @@ NO_CONSUMER_GRACE_SECONDS = 600
 CONSUMERS_METRIC_TYPE = "custom.googleapis.com/hexera/queue_consumers"
 
 
+def _bare_queue(prefix: str, queue: str) -> str:
+    """The queue as a worker names it. QUEUE_NAMES carries the Redis KEY - `dev-<slug>:simulation_jobs`
+    in a personal environment - but a worker's presence key holds celery's own queue name, which has
+    no prefix. Matching on the key doubled the prefix, so every personal environment reported
+    0 live consumers beside running workers (dev-areen, 29 Nov) and raised NO CONSUMER falsely."""
+    return queue[len(prefix):] if prefix and queue.startswith(prefix) else queue
+
+
 def presence_pattern(prefix: str, queue: str) -> str:
-    return _glob_escape(prefix + PRESENCE_KEY_TEMPLATE.format(queue=queue, node="")) + "*"
+    bare = _bare_queue(prefix, queue)
+    return _glob_escape(prefix + PRESENCE_KEY_TEMPLATE.format(queue=bare, node="")) + "*"
 
 
 def consumer_counts(client, queues: list[str], prefix: str = "") -> dict[str, int]:

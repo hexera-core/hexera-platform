@@ -60,12 +60,17 @@ chmod 600 /etc/hexera/worker.env
   echo "CELERY_RESULT_BACKEND=${REDIS_URL}"
   echo "REDIS_KEY_PREFIX=${REDIS_KEY_PREFIX}"
 } >> /etc/hexera/worker.env
-# ...and so are the object store and the deployment's own names (create-worker-fleet.sh), because
-# the env object is .env.example in a personal environment: published once, never refreshed, and
-# pointing the store at localhost:9000. Each is appended only when the template states it, so an
+# ...and so are the database endpoint, the object store and the deployment's own names
+# (create-worker-fleet.sh), because the env object is .env.example in a personal environment:
+# published once, never refreshed, and pointing the database at localhost:5432 and the store at
+# localhost:9000. Each is appended only when the template states it, so an
 # empty value leaves the env object's own line in force. `|| true`: a template made before these
 # keys existed has no such attribute, and the metadata server answers 404.
 for pair in "deployment-id:DEPLOYMENT_ID" \
+            "postgres-host:POSTGRES_HOST" \
+            "postgres-port:POSTGRES_PORT" \
+            "postgres-db:POSTGRES_DB" \
+            "postgres-user:POSTGRES_USER" \
             "minio-endpoint:MINIO_ENDPOINT" \
             "minio-public-endpoint:MINIO_PUBLIC_ENDPOINT" \
             "minio-access-key:MINIO_ACCESS_KEY" \
@@ -129,6 +134,20 @@ done
 project="$(md_project || true)"
 if [ -n "${project}" ]; then
   echo "GCP_PROJECT_ID=${project}" >> /etc/hexera/worker.env
+fi
+
+# A WORKER THAT CANNOT REACH THE DATABASE MUST NOT TAKE WORK. One whose database is this VM's own
+# loopback took every job off the queue, failed it before the claim, dead-lettered it and could not
+# record the failure - the job stayed `pending` with nothing queued (#541). Refusing to start keeps
+# the job queued and makes the roll in create-worker-fleet.sh step 7 fail on this VM, by name.
+# The LAST line for a name is the one docker's --env-file keeps.
+if [ -z "${DATABASE_URL}" ]; then
+  pg_host="$(sed -n 's/^POSTGRES_HOST=//p' /etc/hexera/worker.env | tail -n 1)"
+  case "${pg_host}" in
+    ""|localhost|127.*|::1)
+      echo "FATAL: the worker's database is '${pg_host:-<unset>}' - this VM's own loopback. The template states no postgres-host and ${ENV_URI} carries no reachable POSTGRES_HOST; refusing to start a worker that would dead-letter every job" >&2
+      exit 1 ;;
+  esac
 fi
 
 # CREDENTIALS are fetched by NAME, under this instance's own identity, and only ever exist in a
