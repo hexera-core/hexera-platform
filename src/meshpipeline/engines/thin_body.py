@@ -307,6 +307,41 @@ def retry_base(workspace, planned_base: float) -> float:
     return max(float(planned_base or 0.0), float(got or 0.0))
 
 
+BAND_SPLIT_PREFIX = "_band"
+
+
+def split_wall_bands(plan: ThinPlan, stl_path, surface_name: str, feature_dict=None) -> dict[str, float]:
+    """CFDREQ-48 split mode: the wall surface rewritten as named solids - the plain wall under its own name and each
+    kept band level as <wall>_band<k> (a triangle in several regions goes to its finest) - so snappyHexMesh makes a
+    patch of each and the layers can be sized per patch; the feature extraction is told to take only the geometry's
+    own edges (geometricTestOnly), so a band border is never a feature to snap to. {band name: area m2}."""
+    from meshpipeline.cad.ingest.surface import write_ascii_solids
+    if plan.tris is None or not plan.kept:
+        return {}
+    T = np.asarray(plan.tris, dtype=float).reshape(-1, 3, 3)
+    level = np.zeros(len(T), dtype=int)
+    for r in plan.kept:
+        if r.bump > 0 and len(r.ids):
+            level[r.ids] = np.maximum(level[r.ids], int(r.bump))
+    if not (level > 0).any() or not (level == 0).any():
+        return {}
+    area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    solids = {surface_name: T[level == 0]}
+    out: dict[str, float] = {}
+    for b in sorted(set(level[level > 0].tolist())):
+        name = f"{surface_name}{BAND_SPLIT_PREFIX}{b}"
+        solids[name] = T[level == b]
+        out[name] = float(area[level == b].sum())
+    write_ascii_solids(Path(stl_path), solids)
+    if feature_dict is not None and Path(feature_dict).exists():
+        import re as _re
+        fd = Path(feature_dict).read_text()
+        if "geometricTestOnly" not in fd:
+            Path(feature_dict).write_text(_re.sub(r"extractFromSurfaceCoeffs\s*\{",
+                                                  "extractFromSurfaceCoeffs { geometricTestOnly yes;", fd))
+    return out
+
+
 def full_budget(base_cells: float, job_cells: float) -> float:
     """CFDREQ-46: the thin parts' budget at their full rule - all the one-job limit leaves over the plan without them
     (no share of the plan, no half of the limit, not the pass's own budget)."""

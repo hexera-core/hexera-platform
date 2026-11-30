@@ -3000,6 +3000,86 @@ def fit_stack_to_bands(ask: Ask | None, text: str, *, wall_cell_m: float, bands,
     return out
 
 
+#: CFDREQ-48's mode (lab comparison of 30 Nov): "relative" writes the whole stack on each face's own cells;
+#: "split" leaves the plain wall's stack in metres and gives the thin bands - their own patches of the body
+#: (thin_body.split_wall_bands), folded back into the wall after meshing - a stack in metres sized on their own cells
+BAND_FIT_MODE = "relative"
+#: split mode: a band's first layer is at most this share of its own cell
+BAND_FIRST_REL = 0.5
+
+
+def _block_end(text: str, start: int) -> int:
+    """The index just past the brace that closes the one opened at or after `start`."""
+    i = text.index("{", start)
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def fit_band_patches(ask: Ask | None, text: str, *, wall_cell_m: float, band_cells: Mapping[str, float],
+                     wall_area_m2: float, band_areas: Mapping[str, float] | None = None) -> str:
+    """CFDREQ-48 split mode: the plain wall keeps the stack in metres as planned; each band patch (name -> its own
+    cell, metres) whose cell cannot hold the first layer gets a stack in metres sized on its own cell - first layer
+    BAND_FIRST_REL of it, the same count and growth, minThickness a tenth of it. The layers block is moved after the
+    global keys so every reader of the global first layer still reads the plain wall's."""
+    if ask is None or not band_cells or not wall_cell_m:
+        return text
+    m = re.search(r"addLayersControls\s*\{", text)
+    if not m or not re.search(r"\brelativeSizes\s+false\s*;", text[m.end():]):
+        return text
+    first = _num(text[m.end():], "firstLayerThickness")
+    if not first or first <= 0:
+        return text
+    total = _num(text[m.end():], "thickness")
+    tight = {n: float(c) for n, c in band_cells.items() if c and FIRST_CAP_REL * float(c) < first}
+    if not tight:
+        return text
+    end = _block_end(text, m.start())
+    block = text[m.start():end]
+    lm = re.search(r"\blayers\s*\{", block)
+    if not lm:
+        return text
+    lend = _block_end(block, lm.start())
+    layers = block[lm.start():lend]
+    for name, cell in tight.items():
+        f = BAND_FIRST_REL * cell
+        extra = f"firstLayerThickness {f:.6g}; minThickness {0.1 * f:.6g};"
+        if total is not None:
+            extra += f" thickness {total * f / first:.6g};"
+        layers = re.sub(rf"(\b{re.escape(name)}\s*\{{\s*nSurfaceLayers\s+\d+\s*;)", rf"\1 {extra}", layers, count=1)
+    rest = block[:lm.start()] + block[lend:]
+    close = rest.rstrip().rfind("}")
+    block = rest[:close] + " " + layers + " " + rest[close:]
+    out = text[:m.start()] + block + text[end:]
+    finest = min(tight.values())
+    share = (sum(float((band_areas or {}).get(n, 0.0)) for n in tight) / float(wall_area_m2)) if wall_area_m2 else 0.0
+    _yp = getattr(ask, "y_plus", None)
+    yp = float(_yp) if _yp else None
+    band_first = BAND_FIRST_REL * finest
+    words = (f"on the thin parts of your model the cells are smaller than the {_mm(first)} first layer"
+             + (f" y+ {MR._g(yp)} needs" if yp else "") + f", so their layers start thinner (down to {_mm(band_first)}"
+             + (f", y+ about {MR._g(round(yp * band_first / first, 1))} there" if yp else "")
+             + ") and the solver should use a wall treatment that works at any y+; everywhere else the "
+             + (f"y+ {MR._g(yp)} layer" if yp else "first layer asked") + " stands")
+    rid = ask.rid("layers:y_plus") or ask.rid("layers:first_height")
+    if rid and rid in ask.rows:
+        row = ask.rows[rid]
+        row[BAND_FIT_KEY] = {"rule": RULE_BAND_FIT, "mode": "split", "share": round(share, 4),
+                             "finest_band_cell_m": finest, "wall_cell_m": float(wall_cell_m), "first_m": float(first),
+                             "band_first_m": band_first}
+        row["note"] = f"{row['note']}; {words}" if row.get("note") else words
+    ask.layer_note = f"{ask.layer_note}; {words}" if ask.layer_note else words
+    logger.warning("snappy: %s (split) - %d thin-band patch(es) get a stack sized on their own cells (finest first "
+                   "layer %.4g m); the plain wall keeps %.4g m", RULE_BAND_FIT, len(tight), band_first, first)
+    return out
+
+
 def _mark_relative_on_retry(text: str, wall_cell_m: float) -> str:
     """CFDREQ-33 amended: the stack stays in metres (relativeSizes false) and the dictionary says, in a comment, that
     it may be written relative on the plain wall cell - the layer-stack gate reads it (relative_on_retry) and the
