@@ -8168,6 +8168,21 @@
   ]
  },
  {
+  "context": "engines/snappy/drivers.py::_tell_leak_writer_fault::warn#1|ExecutionEventPublisher|execution-owned|engines/snappy/drivers.py::parameter",
+  "path": "engines/snappy/drivers.py",
+  "qualname": "_tell_leak_writer_fault",
+  "semantic": "warn",
+  "method": "awarn",
+  "ordinal": 1,
+  "receiver": "publish",
+  "authority": "ExecutionEventPublisher",
+  "lifecycle": "execution-owned",
+  "gated_required": true,
+  "roots": [
+   "engines/snappy/drivers.py::parameter"
+  ]
+ },
+ {
   "context": "engines/snappy/finalize.py::_polymesh_boundary_foam_types::search#1|NotAPublisher|not-a-publisher|",
   "path": "engines/snappy/finalize.py",
   "qualname": "_polymesh_boundary_foam_types",
@@ -8266,6 +8281,32 @@
   "method": "search",
   "ordinal": 1,
   "receiver": "_MPI_LAUNCH_FAILED",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/snappy/parallel_stages.py::leak_writer_fault::search#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/snappy/parallel_stages.py",
+  "qualname": "leak_writer_fault",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "_LEAK_WRITER_FAULT",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/snappy/parallel_stages.py::leak_writer_fault::search#2|NotAPublisher|not-a-publisher|",
+  "path": "engines/snappy/parallel_stages.py",
+  "qualname": "leak_writer_fault",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 2,
+  "receiver": "_OUTSIDE_POINTS",
   "authority": "NotAPublisher",
   "lifecycle": "not-a-publisher",
   "gated_required": false,

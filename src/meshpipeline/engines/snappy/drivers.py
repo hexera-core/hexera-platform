@@ -229,6 +229,25 @@ async def _stop_on_launch_failure(workspace: Path, result, publish: ExecutionEve
     return True
 
 
+#: RUN-14: what the user is told when snappyHexMesh's leak-path step failed and the pass was meshed again without
+#: the sealed-space points (engines/snappy/native._leak_recovery)
+LEAK_WRITER_WORDS = ("Your model has an opening into a closed space inside it. The mesher could not seal that "
+                     "opening in this run, so the mesh also fills that inside space.")
+LEAK_WRITER_FAILED_WORDS = ("The mesher stopped while it traced an opening into a closed space inside your model, "
+                            "and the run made again without that step did not finish either.")
+
+
+async def _tell_leak_writer_fault(result, publish: ExecutionEventPublisher, *, attempt: int, job_id) -> None:
+    """RUN-14: the pass's leak-path writer fault, said once in plain words (never "a setup issue")."""
+    fault = (result or {}).get("leak_writer_fault") if isinstance(result, dict) else None
+    if not fault:
+        return
+    logger.warning("snappy pass %d: %s; made again without the sealed-space points: %s (job_id=%s)", attempt,
+                   fault.get("words"), "meshed" if fault.get("recovered") else "still failed", job_id)
+    await publish.awarn(LEAK_WRITER_WORDS if fault.get("recovered") else LEAK_WRITER_FAILED_WORDS,
+                        op_id=f"snappy:leak-writer:{attempt}")
+
+
 def _inherit_durable_plan_fields(strategy: dict, workspace: Path) -> dict:
     """Fields that are FACTS about the request - not per-attempt choices - must survive
     re-planning. A revised plan that omits reference_length_m silently changes the RULER the
@@ -1730,6 +1749,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 return False
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
+            await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             _meshed_any = True
             if result.get("timed_out"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
@@ -2987,6 +3007,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                 return False
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
+            await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             if result.get("timed_out"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
                 # the attempt is replayed as an infrastructure failure
