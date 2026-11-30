@@ -614,6 +614,9 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         want = {k: cause[k] for k in _CAUSE_PARAMS[op] if cause.get(k) is not None}
         prefix = "B" if op == "drop_solid" else "E" if op == "collapse_edge" else "F"
         aimed = [e for e in aim if str(e)[:1] == prefix]
+        if op == "collapse_edge" and not aimed:
+            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS
+            aimed = [e for e in cause.get("ends") or [] if live is None or e in live]
         if op == "drop_solid":
             aimed = aimed[:1]             # the small solid only, never the partner a tiny_solid cause names
         if op == "refit_cluster":
@@ -784,6 +787,10 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             if not faces:
                 raise NoParameters(f"{op}: none of the defect's live faces is one the measured cause names for it")
         if op == "unify_same_domain":
+            # the sliver ladder: a sliver merges with the neighbour its cause measured (a lone face unifies nothing)
+            partner = (defect.cause or {}).get("neighbour")
+            if partner and partner not in faces and (live is None or partner in live):
+                faces = [*faces, partner]
             return faces, {"scope": "targets", "keep": []}
         if op == "imprint_crossing":
             # v5 step 9: the crossing faces (the detector's aim); partners per face = the pairs it measured (>= 1)
@@ -916,6 +923,8 @@ def aim_reason(op: str, defect: Defect) -> str | None:
         # takes no entrant slot from a repair that can run
         return f"{op}: the measured cause names nothing it can act on"
     aim = list((defect.cause or {}).get("aim") or [])
+    if op == "collapse_edge":
+        aim += list((defect.cause or {}).get("ends") or [])   # the sliver ladder: a sliver face's short ends
     if not wants or any(str(e)[:1] in wants for e in (*aim, *defect.entities)):
         return None
     key = _MEASURED_AIM.get(op)
