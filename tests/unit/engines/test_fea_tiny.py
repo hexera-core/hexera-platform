@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,7 @@ def test_a_sliver_at_a_capped_corner_collapses_too(tmp_path):
     assert q["fea_set_aside"]["elements"] == 0 < q_off["fea_set_aside"]["elements"] and q["min_sicn"] > q_off["min_sicn"]
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="the kernel arithmetic of the macOS (arm64) gmsh/OpenCASCADE wheels differs from the linux/amd64 builds the product meshes on; this case reads differently there (passes on Linux CI)")
 def test_a_curved_strip_is_merged_and_the_quadratic_mesh_still_lies_on_the_cylinder(tmp_path, monkeypatch):
     import numpy as np
 

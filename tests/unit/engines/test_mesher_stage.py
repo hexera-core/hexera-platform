@@ -17,10 +17,23 @@ from meshpipeline.engines.mesher_stage import read_stage
 def _log(ws, name, text, age=0.0):
     p = ws / name
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text)
+    # Whole or not at all: a beacon thread may read this log at any moment, and `write_text` truncates
+    # before it writes, so a reader between the two saw an empty snappy log (stage "snappy") - a stage a
+    # mesher, which only ever appends, never shows (CI run 45930085872: 'snappy' != 'snapping').
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text)
     t = time.time() - age
-    os.utime(p, (t, t))
+    os.utime(tmp, (t, t))
+    os.replace(tmp, p)
     return p
+
+
+def _until(cond, within_s=10.0):
+    """Wait for `cond()` rather than for a fixed time: a loaded machine may run the beacon late."""
+    end = time.monotonic() + within_s
+    while not cond():
+        assert time.monotonic() < end, "the beacon did not write in time"
+        time.sleep(0.01)
 
 
 def test_no_log_yet_is_no_stage(tmp_path):
@@ -93,9 +106,10 @@ def test_the_beacon_writes_the_stage_as_it_moves_on(tmp_path, monkeypatch):
     stop = threading.Event()
     t = threading.Thread(target=mesh_runner._beacon, args=(str(tmp_path), "gs://b/k/out.tar.gz", stop))
     t.start()
-    time.sleep(0.15)
+    _until(lambda: len(written) >= 1)
     _log(tmp_path, "snappyHexMesh.log", "Refinement phase\nMorphing phase\n")
-    time.sleep(0.15)
+    _until(lambda: len(written) >= 2)
+    time.sleep(0.1)                       # a few more beats: a stage that has not moved is not said again
     stop.set()
     t.join(2)
     assert [w["key"] for w in written] == ["castellating", "snapping"]

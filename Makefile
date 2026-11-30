@@ -32,6 +32,16 @@ SHELL := /bin/bash
 DOCKER_DEFAULT_PLATFORM ?= linux/amd64
 export DOCKER_DEFAULT_PLATFORM
 
+# macOS only (Linux ignores it): the CAD and mesh code forks without exec (midsurface, shell_adapter, passage,
+# shell_run, fea_parallel2d), and macOS's Objective-C runtime kills such a child outright when another thread of the
+# parent was inside a class's +initialize at the moment of the fork ("may have been in progress in another thread when
+# fork() was called ... Crashing instead"). Whether a thread was is timing, so the unit tier failed on a loaded Mac and
+# passed on a quiet one: the child died, its pipe read EOFError, and a shell mesh, an assembly join or a guarded name
+# read was reported as failed. The runtime reads this once, at process start - setting it from Python is too late.
+ifeq ($(shell uname -s),Darwin)
+export OBJC_DISABLE_INITIALIZE_FORK_SAFETY := YES
+endif
+
 VENV := .venv
 PY   := $(if $(wildcard $(VENV)/bin/python),$(VENV)/bin/python,python3)
 RUFF := $(if $(wildcard $(VENV)/bin/ruff),$(VENV)/bin/ruff,ruff)

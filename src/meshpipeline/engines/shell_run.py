@@ -374,7 +374,10 @@ def kept_clock_s(plain_s: float) -> float:
 #: or one shared with other work, decides as a quiet one does: an attempt waiting for the core is not stopped for
 #: waiting. (The plate with a 30 mm boss, testlab-2: the attempt 15-16 s of wall on one core or six, its all-shell mesh
 #: 0.2-0.5 s, so MIXED-26's 60 s floor; the unit shard's failures were MIXED-28's hang, not this.) MIXED-12's 300 s
-#: guard stays in wall seconds, the last stop. Without /proc the clocks fall back to wall seconds, as before.
+#: guard stays in wall seconds, the last stop. Without /proc (macOS) the CPU seconds are read from `ps` (the live tree
+#: only: what its processes reaped is not counted there, so that clock can only run slow, never trip early); where
+#: neither can tell, the clocks fall back to wall seconds, as before. A wall clock on a loaded developer machine read
+#: 90 s on an attempt of 15 s of work and dropped the kept regions (the unit tier, eight shards at once, on macOS).
 KEPT_BY_CPU = True
 WAIT_POLL_S = 0.5               # how often the attempt's CPU seconds are read while it runs
 
@@ -385,9 +388,61 @@ def _cpu_self() -> float:
     return float(t.user + t.system + t.children_user + t.children_system)
 
 
+def _ps(*args: str) -> list[str] | None:
+    """`ps` with `args`, its lines; None when it cannot be run (no /proc: macOS)."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["ps", *args], capture_output=True, text=True, timeout=10.0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.splitlines() if out.returncode == 0 else None
+
+
+def _ps_seconds(text: str) -> float:
+    """`ps`'s TIME column ("[[dd-]hh:]mm:ss.ss") in seconds."""
+    days, _, clock = text.strip().rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60.0 + float(part)
+    return total + 86400.0 * float(days or 0)
+
+
+def _cpu_group_ps(pid: int) -> float | None:
+    """MIXED-27 without /proc: CPU seconds of process `pid` and every live process under it, read from `ps`; None when
+    `ps` cannot tell or does not list `pid`."""
+    lines = _ps("-A", "-o", "pid=,ppid=,time=")
+    if lines is None:
+        return None
+    cpu: dict[int, float] = {}
+    kids: dict[int, list[int]] = {}
+    try:
+        for ln in lines:
+            f = ln.split()
+            if len(f) != 3:
+                continue
+            cpu[int(f[0])] = _ps_seconds(f[2])
+            kids.setdefault(int(f[1]), []).append(int(f[0]))
+    except ValueError:
+        return None
+    if int(pid) not in cpu:
+        return None
+    total, todo, seen = 0.0, [int(pid)], set()
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        total += cpu.get(p, 0.0)
+        todo.extend(kids.get(p, ()))
+    return total
+
+
 def _cpu_group(pid: int) -> float | None:
-    """MIXED-27: CPU seconds of process `pid` and every live process under it (each with the children it reaped), or
-    None when /proc cannot tell."""
+    """MIXED-27: CPU seconds of process `pid` and every live process under it (each with the children it reaped, where
+    /proc tells them), or None when neither /proc nor `ps` can tell."""
+    if not os.path.isdir("/proc/self"):
+        return _cpu_group_ps(pid)
     tick = float(os.sysconf("SC_CLK_TCK"))
     total, todo, seen = 0, [int(pid)], set()
     while todo:
@@ -415,20 +470,27 @@ def _cpu_group(pid: int) -> float | None:
 #: (testlab-2, the unit shard that failed): the attempt forked from a process with 32 or 12 threads hung in its first
 #: gmsh OCC call (`gmsh.model.occ.synchronize`, fea_driver._metre_box) until MIXED-26's 60 s clock or the 600 s guard
 #: stopped it, and the thick region was left out; forked from a process with one thread it finished in 15 s. So when
-#: this process runs more than one thread (/proc/self/task), the attempt is started by "spawn" (a fresh interpreter,
+#: this process runs more than one thread (/proc/self/task; `ps -M` without /proc, as Python's own count does not see
+#: a native pool - on macOS it read 1 beside gmsh's 4 and the forked attempt hung to the 600 s guard), the attempt is
+#: started by "spawn" (a fresh interpreter,
 #: no inherited pools); with one thread it is forked as before. A callable that cannot be handed to a fresh
 #: interpreter (not picklable) is forked as before. KEPT_START "fork" / "spawn" forces one way.
 KEPT_START = "auto"
 
 
 def _threads() -> int:
-    """The threads this process runs (the OS's count, which sees native pools; Python's where /proc cannot tell)."""
+    """The threads this process runs: the OS's count, which sees native pools (/proc, else `ps -M`: macOS); Python's
+    where neither can tell."""
     try:
         return len(os.listdir("/proc/self/task"))
     except OSError:
-        import threading
+        pass
+    lines = _ps("-M", "-p", str(os.getpid()))
+    if lines and len(lines) > 1:
+        return len(lines) - 1                 # a header, then one line a thread
+    import threading
 
-        return threading.active_count()
+    return threading.active_count()
 
 
 def _start_kind(fn) -> str:
@@ -453,11 +515,13 @@ def _child_main(tx, fn) -> None:
 
     os.setsid()            # its own group: a stop takes the solid mesher's workers with it
     mx.STEP = lambda name: tx.send(("step", name, time.time()))
+    # with its result, the time read before it is handed over and the CPU seconds it spent (its own and its reaped
+    # children's): read here, they do not depend on the parent seeing a process that is already exiting (MIXED-27)
     try:
-        tx.send(("ok", fn(), time.time()))         # the time read before the result is handed over
+        tx.send(("ok", fn(), time.time(), _cpu_self()))
     except BaseException as exc:  # noqa: BLE001 - handed to the parent
         tx.send(("err", exc if isinstance(exc, mr._Stop) else RuntimeError(f"{type(exc).__name__}: {exc}"[:300]),
-                 time.time()))
+                 time.time(), _cpu_self()))
 
 
 def _fork(fn) -> dict:
@@ -501,8 +565,14 @@ def _wait(h: dict, budget_s: float, ws: Path, grow_s: float | None = None, clock
 
     def used() -> float:
         # MIXED-27: the clocks count the attempt's own CPU seconds (wall seconds where /proc cannot tell)
-        cpu = _cpu_group(p.pid) if p.pid and h.get("by_cpu") else None
-        return time.time() - h["t0"] if cpu is None else cpu
+        if not (p.pid and h.get("by_cpu")):
+            return time.time() - h["t0"]
+        cpu = _cpu_group(p.pid)
+        # no reading (a `ps` call lost on a loaded Mac, or a child already exiting): the last one stands. A wall
+        # reading mixed in through max() would stand for work never done (13.7 s put on an attempt bounded at
+        # 0.5 s); the child's own count comes with its result (_child_main), and MIXED-12's wall guard still
+        # bounds a child that never answers
+        return spent if cpu is None else cpu
 
     got, growing, slow, spent = None, None, "", 0.0
     while got is None:
@@ -525,6 +595,8 @@ def _wait(h: dict, budget_s: float, ws: Path, grow_s: float | None = None, clock
             growing = spent if msg[1] == mx.GROW_STEP else None
             continue
         got = msg
+        if len(msg) > 3:
+            spent = max(spent, float(msg[3]))
         h["done_s"] = round(float(msg[2]) - h["t0"], 1)
         h["done_cpu_s"] = round(spent, 1) if h.get("by_cpu") else None
     p.join(5.0 if got is not None else 0.0)        # a stopped child is not waited for (it would cost 5 s more)

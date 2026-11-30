@@ -22,7 +22,16 @@ def _ago(days: float) -> str:
     return datetime.fromtimestamp(NOW - days * 86400, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _bash_major() -> int:
+    got = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True)
+    return int(got.stdout.strip() or 0)
+
+
 def _run(tmp_path: Path, history: list[tuple[str, ...]], labels: list[str], **env: str):
+    # the script is the sweep workflow's (ubuntu, bash 5) and keeps its tables in associative arrays: a Mac's own
+    # /bin/bash is 3.2, which has none ("declare: -A: invalid option")
+    if _bash_major() < 4:
+        pytest.skip("find-idle-envs.sh needs bash 4 or later (associative arrays); this host's bash is older")
     """Run the finder with `gh` answering `history` and every gcloud listing carrying `labels`."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
