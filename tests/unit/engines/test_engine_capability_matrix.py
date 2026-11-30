@@ -44,6 +44,7 @@ EXPECTED: dict[tuple[str, str], set[str]] = {
     ("vmtk", "internal"): {"cad", "surface"},
     ("netgen", "internal"): {"cad", "surface"},
     ("bodyfit", "external"): {"cad"},
+    ("bodyfit", "internal"): {"cad"},
     ("snappy_multiregion", "multi-region"): {"cad", "surface"},
     ("snapgrid", "multi-region"): {"cad"},
 }

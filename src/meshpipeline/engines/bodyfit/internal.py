@@ -211,7 +211,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     s = IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
                       wall_area_m2=wall_area, layers=n_guess, cell_limit=int(polcfg.CELL_HARD_LIMIT),
                       soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
-    if ask is not None and getattr(ask, "wall_level_note", ""):
+    if ask is not None and ask.wall_level_note:
         s["notes"].append(str(ask.wall_level_note))
     if ask is not None and min_m is not None:
         ask.done("min_edge", f"no cell edge aimed under {P._mm(min_m)}")
