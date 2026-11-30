@@ -1,4 +1,4 @@
-"""The hex core of the CAD-fitted route (LAD-cfd-20 / LAD-cfd-21): the cube sizes, the cut, the pinch repair, the
+"""The hex core of the CAD-fitted route (LAD-cfd-21 / LAD-cfd-22): the cube sizes, the cut, the pinch repair, the
 join split, the choice and its words, the per-route fallback to tetrahedra."""
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _spec(**kw) -> dict:
     return s
 
 
-# ------------------------------------------------------------------------------------------- sizes (LAD-cfd-20)
+# ------------------------------------------------------------------------------------------- sizes (LAD-cfd-21)
 def test_levels_reach_the_far_cell_and_never_past_it():
     assert HX.levels(0.01, 0.32) == 5
     assert HX.levels(0.01, 0.33) == 5          # never coarser than the far cell
@@ -64,7 +64,7 @@ def test_plan_core_from_the_plan():
     assert HX.plan_core(_spec(layers=0))["stack_m"] == 0.0
 
 
-# ------------------------------------------------------------------------------------------- choice (LAD-cfd-21)
+# ------------------------------------------------------------------------------------------- choice (LAD-cfd-22)
 def test_the_cubes_are_chosen_on_an_open_box_that_grows():
     assert HX.choose(_spec()) == (True, "")
 
@@ -72,6 +72,11 @@ def test_the_cubes_are_chosen_on_an_open_box_that_grows():
 def test_cells_that_barely_grow_step_aside_to_tetrahedra():
     use, words = HX.choose(_spec(far_m=0.03))
     assert not use and "save nothing" in words
+
+
+def test_a_body_on_the_ground_steps_aside_to_tetrahedra():
+    use, words = HX.choose(_spec(ground={"name": "ground"}))
+    assert not use and "ground" in words
 
 
 def test_a_face_that_is_not_open_far_field_steps_aside():
@@ -268,7 +273,7 @@ def test_an_a2_pass_keeps_its_thinning_for_the_weighing(tmp_path):
     assert (tmp_path / HX.CORE_DIR / e["hexcore_collapse"]).exists()
 
 
-def _settle(tmp_path, entry, routes, route="A", left=1e9):
+def _settle(tmp_path, entry, routes, route="A", left=1e9, oq_of=lambda ws: None):
     import time
     (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
     pm = tmp_path / "constant" / "polyMesh"
@@ -276,7 +281,7 @@ def _settle(tmp_path, entry, routes, route="A", left=1e9):
     (pm / "which").write_text(HX.CUBES)
     record: dict = {"routes": []}
     HB.settle(routes, tmp_path, route, entry, _spec(), record=record, bashrc="", deadline=time.monotonic() + left,
-              threads=1, min_left=120)
+              threads=1, min_left=120, oq_of=oq_of)
     return record
 
 
@@ -304,6 +309,29 @@ def test_a_near_tie_keeps_the_cubes_and_their_mesh(tmp_path):
     _settle(tmp_path, cubes, r)
     assert cubes["filler"] == HX.CUBES and "kept" in cubes["filler_compared"]
     assert (tmp_path / "constant" / "polyMesh" / "which").read_text() == HX.CUBES
+
+
+def _oq(values):
+    return lambda ws: values[(ws / "constant" / "polyMesh" / "which").read_text()]
+
+
+def test_clean_cubes_with_slivers_lose_to_tetrahedra_without(tmp_path):
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(CLEAN, filler=HX.CUBES, route="A2")
+    _settle(tmp_path, entry, r, route="A", oq_of=_oq({HX.CUBES: 0.003, HX.TETS: 0.25}))
+    assert r.calls == [HX.TETS] and entry["filler"] == HX.TETS and entry["filler_why"] == HX.WHY_WORSE
+    assert entry["other_filler"]["min_orthogonal_quality"] == 0.003
+
+
+def test_slivers_in_both_keep_the_cubes(tmp_path):
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(CLEAN, filler=HX.CUBES)
+    _settle(tmp_path, entry, r, oq_of=_oq({HX.CUBES: 0.003, HX.TETS: 0.005}))
+    assert entry["filler"] == HX.CUBES and "kept" in entry["filler_compared"]
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(CLEAN, filler=HX.CUBES)
+    _settle(tmp_path, entry, r, oq_of=_oq({HX.CUBES: 0.2, HX.TETS: 0.3}))
+    assert r.calls == []                     # clean and above the floor: never weighed
 
 
 def test_no_time_left_keeps_the_cubes_unweighed(tmp_path):

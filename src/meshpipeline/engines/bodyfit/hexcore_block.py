@@ -1,4 +1,4 @@
-# Responsibility: Build the hex core of a CAD-fitted mesh where the mesh is built (the mesh image): the octree of cubes in the plan's box (blockMesh + snappyHexMesh castellation only), the cut short of the body with its pinch repair, the join's squares split in their plane, the join surface for the band; then, per layer route, stitch the band of tetrahedra to the cubes - and fall back to plain tetrahedra by LAD-cfd-21.
+# Responsibility: Build the hex core of a CAD-fitted mesh where the mesh is built (the mesh image): the octree of cubes in the plan's box (blockMesh + snappyHexMesh castellation only), the cut short of the body with its pinch repair, the join's squares split in their plane, the join surface for the band; then, per layer route, stitch the band of tetrahedra to the cubes - and fall back to plain tetrahedra by LAD-cfd-22.
 # Owns: the core case (<case>/_hexcore), its record, the join on both sides, the per-route filler choice.
 # Boundaries: the rules and words are engines/bodyfit/hexcore.py's; the band is gmsh's (engines/bodyfit/hexcore_band.py inside the bodyfit_mesh.py stage); the layer routes, the checks and the pick stay engines/bodyfit/runner.py's. OpenFOAM commands run through the runner's own guarded call, handed in.
 # Collaborates with: engines/bodyfit/runner.py (prepare before route A, join_core inside each route, filled around each route), engines/bodyfit/bad_cells.py (where a mesh is flagged), engines/cfd_cell_measures.py (the polyMesh reader).
@@ -198,7 +198,7 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = 30) -> tuple[np.ndarray, dict]:
-    """LAD-cfd-20's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
+    """LAD-cfd-21's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
     air the band could not reach); then, round by round, every kept cube with a pinched face on the cut surface
     is taken out too; last, kept cubes cut off from the main body of cubes go with the band. Returns (removed,
     record)."""
@@ -418,7 +418,7 @@ def block_mesh_dict(spec: dict, core: dict) -> str:
 
 def castellate_dict(spec: dict, core: dict) -> str:
     """snappyHexMesh, castellation only: the body's cells at the finest cube, the cube sizes by distance
-    (LAD-cfd-20), the wake box at its level."""
+    (LAD-cfd-21), the wake box at its level."""
     lo, hi = spec["domain_min"], spec["domain_max"]
     n = core["block_counts"]
     cell = [(float(hi[d]) - float(lo[d])) / n[d] for d in range(3)]
@@ -481,7 +481,7 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
 
 
 def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float) -> dict:
-    """LAD-cfd-20: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
+    """LAD-cfd-21: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
     (JOIN_FILE). Returns the record: {ok, why, words, levels, cubes, seven_face_cubes, seconds, ...}."""
     t0 = time.monotonic()
     from meshpipeline.engines import cfd_cell_measures as CM
@@ -554,7 +554,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
 
 
 def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float) -> None:
-    """LAD-cfd-21 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
+    """LAD-cfd-22 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
     record) only when the core is built; record["hexcore"] says what happened either way."""
     use, words = HX.choose(spec)
     if not use:
@@ -598,7 +598,7 @@ def write_points(pm: Path, pts: np.ndarray) -> None:
 
 
 def pin_join(ws: Path, spec: dict) -> dict:
-    """Route B with the cubes (LAD-cfd-20): snappyHexMesh's layer shrink slides the band's join points (the join
+    """Route B with the cubes (LAD-cfd-21): snappyHexMesh's layer shrink slides the band's join points (the join
     runs along the wall, so they are free to slip); each is put back on the cubes' own point before the stitch.
     Returns {join_points_put_back, join_shift_max_mm}; raises ValueError when they cannot be matched."""
     from meshpipeline.engines import cfd_cell_measures as CM
@@ -649,7 +649,7 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
 
 
 def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
-    """LAD-cfd-21 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped.
+    """LAD-cfd-22 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped.
     An A2 pass's thinning (bodyfit_collapse.json) is kept beside the core so the delivered pass can be rebuilt."""
     cubes = route_fn(ws, route, spec, filler=HX.CUBES, **kw)
     cubes["filler"] = HX.CUBES
@@ -674,15 +674,27 @@ def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw
     return tets
 
 
+def min_orthogonal_quality(ws: Path) -> float | None:
+    """The smallest orthogonal quality (Fluent's) of the case's polyMesh; None when it is not measured (unreadable or
+    past the cell measures' size limit)."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    return CM.worst_of(CM.measure(ws)).get("orthogonal_quality")
+
+
 def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | None, spec: dict, *, record: dict,
-           bashrc: str, deadline: float, threads: int, min_left: float) -> None:
-    """LAD-cfd-21 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check is weighed
-    against the same route with tetrahedra; the tetrahedra replace it (the entry is updated in place) only when
-    better by LAD-cfd-17's order and not a near tie."""
+           bashrc: str, deadline: float, threads: int, min_left: float,
+           oq_of: Callable[[Path], float | None] = min_orthogonal_quality) -> None:
+    """LAD-cfd-22 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check, or has a
+    cell under the orthogonal-quality floor, is weighed against the same route with tetrahedra; the tetrahedra
+    replace it (the entry is updated in place) when better by LAD-cfd-17's order and not a near tie, or when only
+    the cubes have cells under the floor and the tetrahedra are no worse by the checks."""
     import time
 
     from meshpipeline.engines.bodyfit import plan as P
-    if not entry or entry.get("filler") != HX.CUBES or P.clean(entry):
+    if not entry or entry.get("filler") != HX.CUBES:
+        return
+    entry["min_orthogonal_quality"] = oq_of(ws)
+    if P.clean(entry) and not HX.under_floor(entry):
         return
     if deadline - time.monotonic() < min_left:
         entry["filler_compared"] = "not weighed against tetrahedra: too little time left"
@@ -699,9 +711,12 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
     shutil.move(str(ws / "constant" / "polyMesh"), str(stash))
     tets = route_fn(ws, route, spec, filler=HX.TETS, bashrc=bashrc, deadline=deadline, threads=threads)
     collapse.unlink(missing_ok=True)
+    if "mesh_ok" in tets:
+        tets["min_orthogonal_quality"] = oq_of(ws)
     record.setdefault("routes", []).append({k: v for k, v in tets.items() if k != "quality"} | {"filler": HX.TETS,
                                                                                                "weighed": True})
-    if "mesh_ok" in tets and P.better(tets, entry) and not HX.near_tie(entry, tets):
+    if "mesh_ok" in tets and ((P.better(tets, entry) and not HX.near_tie(entry, tets))
+                              or HX.slivers_lose(entry, tets)):
         shutil.rmtree(stash, ignore_errors=True)
         cubes = _brief(entry)
         entry.clear()
@@ -714,6 +729,7 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
 
 def _brief(r: dict) -> dict:
     return {k: r.get(k) for k in ("filler", "why", "mesh_ok", "fatal", "failed_checks", "severe_non_ortho_faces",
+                                  "min_orthogonal_quality",
                                   "cells", "cell_types", "layer_area_full_pct", "layer_area_any_pct", "seconds")
             if r.get(k) is not None}
 

@@ -1,0 +1,194 @@
+# Responsibility: Verify the body-fitted route's ground plane on synthetic bodies: the floor laid by the product's own rules (seated at the lowest point, raised into a grazing body), the wall cut where it meets the floor, route P's stack ending on the floor, and a closed mesh with the ground as a wall patch - a block on the ground, a wheel touching it, a car-like body with a gap under it.
+# Boundaries: gmsh in process (the mesh image's stages called directly); checkMesh only where OpenFOAM 11 is installed.
+from __future__ import annotations
+
+import json
+import subprocess
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.bodyfit import plan as P
+from meshpipeline.engines.bodyfit import prism_layers as PL
+from meshpipeline.engines.bodyfit.driver import GroundUnusable, ground_of, plan_case
+
+_PATCHES = [{"name": "body", "type": "wall"}, {"name": "farfield", "type": "farfield"},
+            {"name": "ground", "type": "wall"}]
+_OF = Path("/opt/openfoam11/etc/bashrc")
+
+
+def _body(kind: str, ws: Path) -> None:
+    """A synthetic CAD body in metres (B-rep + its tessellation), and the staging records the route reads."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        if kind == "block":                       # a box standing on its flat underside: seated
+            occ.addBox(0, 0, 0, 0.4, 0.2, 0.15)
+        elif kind == "wheel":                     # a cylinder lying on its side: it meets the floor along a line
+            occ.addCylinder(0, 0, 0.1, 0, 0.08, 0, 0.1)
+        else:                                     # a block on four wheels, a gap under it
+            b = occ.addBox(0, 0, 0.06, 0.6, 0.25, 0.14)
+            wheels = [occ.addCylinder(x, y, 0.05, 0, 0.04, 0, 0.05) for x in (0.1, 0.5) for y in (-0.01, 0.22)]
+            occ.fuse([(3, b)], [(3, w) for w in wheels])
+        occ.synchronize()
+        gmsh.write(str(ws / "bodyfit_input.brep"))
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 0.01)
+        gmsh.model.mesh.generate(2)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.write(str(ws / "input.stl"))
+    finally:
+        gmsh.finalize()
+    (ws / "bodyfit_cad.json").write_text(json.dumps({"file": "bodyfit_input.brep", "to_metres": 1.0}))
+    (ws / "far_field_request.json").write_text(json.dumps({"flow_axis": "+x"}))
+
+
+def _case(tmp_path: Path, kind: str) -> tuple[Path, dict]:
+    """A planned grounded case, its box and cells made small so the test runs in seconds."""
+    ws = tmp_path / kind
+    ws.mkdir()
+    _body(kind, ws)
+    spec = plan_case(ws, {"intake_patches": _PATCHES, "up_axis": "+z"})
+    ext = float(spec["extent_m"])
+    bmin, bmax = np.array(spec["body_min"]), np.array(spec["body_max"])
+    dmin, dmax = list(bmin - ext), list(bmax + [2 * ext, ext, ext])
+    dmin[2] = spec["ground"]["at_m"]
+    spec.update(domain_min=dmin, domain_max=dmax, wake_min=None, wake_max=None, wall_m=ext / 25, min_m=ext / 400,
+                far_m=ext / 4, layers=3, first_m=ext / 1000, layer_growth=1.2)
+    return ws, P.write_spec(ws, spec)
+
+
+def _polymesh(d: Path):
+    def body(name):
+        txt = (d / name).read_text()
+        return txt[txt.index("\n(\n") + 3: txt.rindex("\n)")].split("\n")
+    pts = np.array([[float(x) for x in r.strip("()").split()] for r in body("points")])
+    faces = [[int(x) for x in r[r.index("(") + 1: -1].split()] for r in body("faces")]
+    own = np.array([int(r) for r in body("owner")])
+    nei = np.array([int(r) for r in body("neighbour")])
+    import re
+    bnd = {m.group(1): (m.group(2), int(m.group(3)), int(m.group(4))) for m in re.finditer(
+        r"(\w+)\s*\{\s*type\s+(\w+);\s*nFaces\s+(\d+);\s*startFace\s+(\d+);", (d / "boundary").read_text())}
+    return pts, faces, own, nei, bnd
+
+
+def test_the_ground_is_laid_by_the_products_floor_rules(tmp_path):
+    from meshpipeline.engines.bodyfit.staging import body_triangles
+    from meshpipeline.engines.ground_contact import MAX_PENETRATION_SHARE
+    for kind in ("block", "wheel"):
+        ws = tmp_path / kind
+        ws.mkdir()
+        _body(kind, ws)
+        tris = body_triangles(ws)
+        g = ground_of(tris, {"intake_patches": _PATCHES, "up_axis": "+z"}, 0)
+        assert g["name"] == "ground" and g["axis"] == 2 and g["side"] == "min"
+        if kind == "block":                       # seated: the floor at the lowest point
+            assert g["contact"] == "seated" and g["at_m"] == pytest.approx(0.0, abs=1e-9)
+        else:                                     # grazing: raised into it, never past the product's cap
+            assert g["contact"] == "grazing" and 0.0 < g["at_m"] <= MAX_PENETRATION_SHARE * 0.2 + 1e-6
+    assert ground_of(tris, {"intake_patches": _PATCHES[:2]}, 0) is None
+    with pytest.raises(GroundUnusable, match="into the ground"):
+        ground_of(tris, {"intake_patches": _PATCHES, "up_axis": "+z"}, 2)
+    g = ground_of(tris, {"intake_patches": _PATCHES, "up_axis": "-y"}, 0)
+    assert g["axis"] == 1 and g["side"] == "max"
+
+
+def test_route_p_ends_its_stack_on_the_floor_and_the_floor_stops_the_columns():
+    # a box open at its foot (z = 0): the foot nodes get no layers, the stack tapers to them, and a column leaning
+    # down towards the floor is cut by the gap rule
+    from tests.unit.engines.test_bodyfit_prism_layers import _box
+    V, T = _box([0, 0, 0], [4, 2, 2], n=6)
+    T = T[~(V[T][:, :, 2] < 1e-9).all(axis=1)]           # the foot face removed: the wall meets the floor there
+    st = PL.build(V, T, first=0.02, growth=1.2, n=5, floor=(2, 0.0, 1))
+    foot = np.abs(V[:, 2]) < 1e-9
+    assert foot.any() and (st.s[foot] == 0).all() and st.record["nodes_on_ground"] == int(foot.sum())
+    ring = np.unique(T[(foot[T]).any(axis=1)].ravel())
+    ring = ring[~foot[ring]]
+    assert (st.s[ring] <= PL.STEP_FOOT + 1e-12).all()   # the taper beside the floor
+    assert (st.points()[:, 2] >= -1e-9).all()            # no layer point under the floor
+    gap = PL._floor_gap(np.array([[0, 0, 1.0], [0, 0, 1.0]]), np.array([[0, 0, -1.0], [1.0, 0, 0]]), (2, 0.0, 1))
+    assert gap[0] == pytest.approx(1.0) and np.isinf(gap[1])
+    assert PL.build(V, T, first=0.02, growth=1.2, n=5).record.get("nodes_on_ground") is None   # default unchanged
+
+
+@pytest.mark.parametrize("kind", ["block", "wheel", "car"])
+def test_a_body_on_the_ground_meshes_closed_with_a_ground_wall(tmp_path, kind):
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    ws, spec = _case(tmp_path, kind)
+    floor = float(spec["ground"]["at_m"])
+    assert BM.main([str(ws), "surface"]) == 0
+    srec = json.loads((ws / "bodyfit_surface.json").read_text())
+    assert srec["open_edges"] == 0 and srec["contact_nodes"] > 0 and srec["ground_triangles"] > 0
+    assert BM.main([str(ws), "A"]) != 0                    # gmsh's own layers are not run on the ground
+    assert BM.main([str(ws), "P"]) == 0
+    pts, faces, own, nei, bnd = _polymesh(ws / "constant" / "polyMesh")
+    assert bnd["ground"][0] == "wall" and bnd["ground"][1] > 0 and bnd["body"][0] == "wall"
+    tol = 1e-6 * float(np.ptp(pts, axis=0).max())
+    _t, n, start = bnd["ground"]
+    assert all(np.allclose(pts[faces[i]][:, 2], floor, atol=tol) for i in range(start, start + n))
+    _t, n, start = bnd["body"]
+    wall_z = np.concatenate([pts[faces[i]][:, 2] for i in range(start, start + n)])
+    assert wall_z.min() >= floor - tol                    # nothing of the wall under the floor
+    # every cell closed: its face area vectors sum to nothing and each of its edges is used twice
+    ncell = int(max(own.max(), nei.max())) + 1
+    area = np.zeros((ncell, 3))
+    edges: list[Counter] = [Counter() for _ in range(ncell)]
+    for i, f in enumerate(faces):
+        a = sum(np.cross(pts[f[k]], pts[f[(k + 1) % len(f)]]) for k in range(len(f))) / 2
+        for c, sg in [(own[i], 1.0)] + ([(nei[i], -1.0)] if i < len(nei) else []):
+            area[c] += sg * a
+            for k in range(len(f)):
+                edges[c][tuple(sorted((f[k], f[(k + 1) % len(f)])))] += 1
+    assert np.abs(area).max() < 1e-9 and all(set(e.values()) == {2} for e in edges)
+    _t, n, start = bnd["ground"]
+    gc = np.array([pts[faces[i]].mean(axis=0) for i in range(start, start + n)])
+    under = (gc[:, 0] > 0.2) & (gc[:, 0] < 0.4) & (gc[:, 1] > 0.05) & (gc[:, 1] < 0.15)
+    if kind == "car":
+        assert under.any()                                # the fluid runs under the body: the floor is there
+    if kind == "block":
+        assert not under.any()                            # the block stands on it: its footprint is no floor
+    rec = json.loads((ws / "bodyfit_P.json").read_text())
+    assert rec["nodes_on_ground"] > 0 and rec["stitch_faces_shared_by_3_or_more"] == 0
+    if _OF.exists():
+        from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
+        write_case_skeleton(ws)
+        out = subprocess.run(["bash", "-lc", f"source {_OF} >/dev/null 2>&1 && cd {ws} && checkMesh"],
+                             capture_output=True, text=True).stdout
+        assert "Mesh OK." in out
+    assert BM.main([str(ws), "B"]) == 0
+    msh = (ws / "bodyfit_B.msh").read_text()
+    assert '"ground"' in msh and '"body"' in msh and '"farfield"' in msh
+
+
+def test_the_run_skips_gmsh_layers_on_the_ground_and_weighs_p_and_b(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import runner as R
+    (tmp_path / "bodyfit_cad.json").write_text("{}")
+    monkeypatch.setattr(R.P, "read_spec", lambda ws: {"wall_name": "body", "layers": 3, "first_m": 1e-4,
+                                                      "layer_growth": 1.2, "wall_m": 1e-3,
+                                                      "ground": {"name": "ground", "axis": 2, "side": "min"}})
+    monkeypatch.setattr(R, "_stage", lambda ws, stage, **kw: (0, {"seconds": 1.0}))
+    ran: list[str] = []
+
+    def route(ws, name, spec, **kw):
+        ran.append(name)
+        return {"route": name, "mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 0,
+                "faces": 1000, "layer_area_full_pct": 60.0}
+
+    def route_p(ws, spec, *, record, log_lines, **kw):
+        ran.append("P")
+        return {"route": "P", "mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 9,
+                "faces": 1000, "layer_area_full_pct": 90.0}
+
+    monkeypatch.setattr(R, "_route", route)
+    monkeypatch.setattr(R, "_route_p", route_p)
+    monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
+    monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert "A" not in ran and ran == ["P", "B"]
+    first = out["bodyfit"]["routes"][0]
+    assert first["route"] == "A" and "ground" in first["why"]
+    # P: 9 faces past 70 of 1,000 is over 1 in 10,000 - the clean B is delivered, and the line says nothing of A
+    assert out["bodyfit"]["pick"]["route"] == "B" and "did not pass" not in out["bodyfit"]["pick"]["why"]

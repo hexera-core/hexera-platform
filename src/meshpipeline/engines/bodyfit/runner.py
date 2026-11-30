@@ -50,7 +50,7 @@ MODULE = "meshpipeline.engines.bodyfit.bodyfit_mesh"
 NOT_CLOSED_RC = 3
 #: what route B needs left of the run's time to be worth starting
 B_MIN_SECONDS = 120
-#: the cell kinds checkMesh counts, carried on every route's record (LAD-cfd-21's rows)
+#: the cell kinds checkMesh counts, carried on every route's record (LAD-cfd-22's rows)
 CELL_TYPES = ("hexahedra", "prisms", "pyramids", "tetrahedra", "polyhedra")
 _POLYMESH = ("points", "faces", "owner", "neighbour", "boundary")
 _HDR = "FoamFile\n{{\n    version 2.0; format ascii; class dictionary; object {obj};\n}}\n"
@@ -209,7 +209,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
            filler: str = "") -> dict:
     """One route, from the wall surface to a checked polyMesh in constant/polyMesh (kept or not by the caller)."""
     if not filler and spec.get(HX.SPEC_KEY):
-        # LAD-cfd-21: the cubes fill the air first, plain tetrahedra when they cannot (engines/bodyfit/hexcore_block)
+        # LAD-cfd-22: the cubes fill the air first, plain tetrahedra when they cannot (engines/bodyfit/hexcore_block)
         return HB.filled(_route, ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
     cubes = filler == HX.CUBES
     t0 = time.monotonic()
@@ -221,10 +221,11 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
                                           "wall_full_stack_share", "wall_reduced_share", "wall_collapsed_share",
                                           "a2_nodes_collapsed", "a2_factor", "wall_bare_share",
                                           "nodes_without_direction", "stitch_faces_shared_by_3_or_more",
-                                          "stitch_boundary_faces_off_every_patch")
+                                          "stitch_boundary_faces_off_every_patch", "prisms", "step_bands",
+                                          "nodes_lowered_flat_top", "nodes_lowered_top_shape")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
-    if route == "P":
+    if route in ("P", "P1"):
         # route P writes its polyMesh itself (prisms + tetrahedra stitched, engines/bodyfit/prism_layers)
         missing = [f for f in _POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
         if rc != 0 or missing:
@@ -246,11 +247,11 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         if crc != 0 or missing:
             entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
             return entry
-        retype_walls(pm, [spec["wall_name"]])
+        retype_walls(pm, [spec["wall_name"], *([str(spec["ground"]["name"])] if spec.get("ground") else [])])
         _drop_empty_default(pm)
     layered_b = route == "B" and int(spec.get("layers") or 0) > 0
     if cubes and not layered_b:
-        # LAD-cfd-20: the band of tetrahedra stitched to the cubes at the join
+        # LAD-cfd-21: the band of tetrahedra stitched to the cubes at the join
         why = HB.join_core(ws, foam=_foam, bashrc=bashrc, deadline=deadline)
         if why:
             entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
@@ -260,18 +261,19 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
         t = time.monotonic()
         try:
-            src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=threads)
+            ranks = _snappy_ranks()
+            src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=ranks)
         except subprocess.TimeoutExpired:
             src = -1
             entry["snappy_timed_out"] = True
-        entry["snappy_ranks"] = threads
+        entry["snappy_ranks"] = ranks
         entry["snappy_s"] = round(time.monotonic() - t, 1)
         entry["snappy_rc"] = src
         if src != 0:
             entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
             return entry
         if cubes:
-            # LAD-cfd-20: route B's layers are grown on the band alone, so snappyHexMesh never moves a cube; then the
+            # LAD-cfd-21: route B's layers are grown on the band alone, so snappyHexMesh never moves a cube; then the
             # band's join points the shrink slid are put back on the cubes' and the band is stitched to the cubes
             try:
                 entry.update(HB.pin_join(ws, spec))
@@ -288,6 +290,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry["failed_checks"] = int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1))
     entry["severe_non_ortho_faces"] = int(q.get("severe_non_ortho_faces") or 0)
     entry["cells"] = q.get("cells") or entry.get("cells")
+    entry["faces"] = q.get("faces")     # LAD-cfd-17's cover lead weighs the faces past 70 as a share of these
     entry["max_non_ortho"] = q.get("max_non_ortho")
     entry["max_skewness"] = q.get("max_skewness")
     entry["cell_types"] = {k: q[k] for k in CELL_TYPES if q.get(k) is not None}
@@ -318,6 +321,37 @@ def _restore(ws: Path, route: str) -> None:
     if src.is_dir():
         shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
         shutil.move(str(src), str(ws / "constant" / "polyMesh"))
+
+
+def _route_p(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
+             log_lines: list) -> dict | None:
+    """Route P (LAD-cfd-19), and P1 (the same stack, gmsh's Delaunay filler) when P gave no mesh. The mesh is kept
+    as polyMesh.P / polyMesh.P1; the record of the one that gave a mesh (or P's) is returned."""
+    if int(spec.get("layers") or 0) <= 0 or deadline - time.monotonic() < B_MIN_SECONDS:
+        return None
+    out = None
+    for route in ("P", "P1"):
+        if deadline - time.monotonic() < B_MIN_SECONDS:
+            break
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        record["routes"].append({k: v for k, v in r.items() if k != "quality"})
+        said = "clean" if P.clean(r) else (r.get("why") or r.get("fatal") or "checks missed")
+        log_lines.append(f"[bodyfit] route {route}: {said}")
+        out = r if out is None or "mesh_ok" in r else out
+        if "mesh_ok" in r:
+            _keep(ws, route)
+            break
+    return out
+
+
+def _snappy_ranks() -> int:
+    """REPEATABLE (engines/determinism.py): route B's snappy ranks from the job's configuration (its CPU quota), as
+    snappy's own route reads them - not the cores this process happens to see. The decomposition is part of the
+    result."""
+    from meshpipeline.engines import determinism as det
+    ranks, basis = det.snappy_ranks(det.cpu_quota(), 0)
+    det.note_setting("bodyfit_snappy_ranks", ranks, basis)
+    return int(ranks)
 
 
 #: LAD-cfd-18: at most this many A2 passes, the layers thinned to these factors of the stack near the broken places
@@ -406,26 +440,40 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         out["bodyfit"] = record
         return out
     built: dict | None = None
-    a = b = a2 = None
+    a: dict | None = None
+    b = a2 = p = None
     timed_out = False
     if rc_s == 0:
-        # LAD-cfd-21: the hex core is chosen by rule and built once; every route then fills with it
+        # LAD-cfd-22: the hex core is chosen by rule and built once; every route then fills with it
         HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline)
         timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
-        a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        if spec.get("ground"):
+            # a body on the ground: gmsh's own layers cannot end on the floor, so routes A and A2 are not run
+            a = {"route": "A", "why": "not run on a body on the ground (gmsh's layers cannot end on the floor)"}
+        else:
+            a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
         choice, why = P.pick(a if "mesh_ok" in a else None, None)
         a2 = None
-        if not P.clean(a) and "mesh_ok" in a:
-            # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
-            a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
-                           log_lines=log_lines)
-        if not P.clean(a) and not P.clean(a2):
+        if not P.clean(a):
+            # LAD-cfd-19: route P - our own prisms, stepped where there is no room (P1: the same with gmsh's
+            # Delaunay filler when HXT gave no mesh)
+            a_kept = "mesh_ok" in a
+            if a_kept:
+                _keep(ws, "A")
+            p = _route_p(ws, spec, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
+                         log_lines=log_lines)
+            if not P.clean(p) and a_kept:
+                # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
+                _restore(ws, "A")
+                a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
+                               log_lines=log_lines)
+        if not P.clean(a) and not P.clean(p) and not P.clean(a2):
             # LAD-cfd-17: route B whenever A's mesh missed a check (or has a face past 70 degrees), not only
             # when A gave none
-            if (ws / KEEP_DIR / "polyMesh.A").is_dir():
-                # A2 ran: A is kept already, and what is in constant/ is a pass that was not the best
+            if (ws / KEEP_DIR / "polyMesh.A").is_dir() or "mesh_ok" not in a:
+                # A is kept already (P or A2 ran), and what is in constant/ is not a mesh the pick needs
                 shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
             else:
                 _keep(ws, "A")
@@ -438,38 +486,42 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
                     _keep(ws, "B")
             else:
                 log_lines.append(f"[bodyfit] route B not started: {int(deadline - time.monotonic())} s left")
+        if not P.clean(a):
+            # LAD-cfd-17: every sound mesh that was built is weighed (a clean one may lose to one with far more layer
+            # cover and a few faces past 70 degrees); the chosen one comes back from where it waited
             choice, why = P.pick(a if "mesh_ok" in a else None, b if b and "mesh_ok" in b else None,
-                                 a2 if a2 and "mesh_ok" in a2 else None)
+                                 a2 if a2 and "mesh_ok" in a2 else None, p if p and "mesh_ok" in p else None)
             if choice:
                 _restore(ws, choice)
-        elif P.clean(a2):
-            choice, why = P.pick(None, None, a2)
-            _restore(ws, "A2")
         built = {"route": choice, "why": why} if choice else None
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
     if built is not None and spec.get(HX.SPEC_KEY):
-        # LAD-cfd-21: a delivered cube mesh that missed a check is weighed once against the same route with tetrahedra
-        HB.settle(_route, ws, built["route"], {"A": a, "A2": a2, "B": b}.get(built["route"]), spec, record=record,
+        # LAD-cfd-22: a delivered cube mesh that missed a check is weighed once against the same route with tetrahedra
+        HB.settle(_route, ws, built["route"], {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"]), spec,
+                  record=record,
                   bashrc=bashrc, deadline=deadline, threads=threads, min_left=B_MIN_SECONDS)
     shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
     shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
     (ws / HX.JOIN_FILE).unlink(missing_ok=True)
     if record.get("hexcore"):
-        # LAD-cfd-21: which filler delivered the mesh and why, with its cells by type (the run's row)
-        record["filler"] = HB.filler_record(record, {"A": a, "A2": a2, "B": b}.get(built["route"]) if built else None)
+        # LAD-cfd-22: which filler delivered the mesh and why, with its cells by type (the run's row)
+        record["filler"] = HB.filler_record(record, {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"])
+                                            if built else None)
     q: dict = {}
     rc = 1
     if built is not None:
         rc = 0
-        chosen = {"A": a, "A2": a2, "B": b}.get(built["route"])
+        chosen = {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"])
         q = dict((chosen or {}).get("quality") or {})
         t = time.monotonic()
         q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
-        q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"],
-                        "filler": record.get("filler")}
+        bare = P.no_layer_words(q.get("layer_area_any_pct"))
+        record["pick"]["no_layer_words"] = bare
+        q["bodyfit"] = {"route": built["route"], "why": built["why"], "no_layer_words": bare,
+                        "routes": record["routes"], "filler": record.get("filler")}
         try:
             t = time.monotonic()
             export_volume_vtk(ws, bashrc=bashrc)

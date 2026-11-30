@@ -1,4 +1,4 @@
-# Responsibility: Close a CAD-fitted gmsh volume on the hex core's join instead of the far-field box: the thin band of tetrahedra between the layer top (or the bare wall) and the cubes' stepped surface (LAD-cfd-20).
+# Responsibility: Close a CAD-fitted gmsh volume on the hex core's join instead of the far-field box: the thin band of tetrahedra between the layer top (or the bare wall) and the cubes' stepped surface (LAD-cfd-21).
 # Owns: the band's gmsh volume, its size field, its named surfaces (the wall, the band's side of the join) and its mesh file.
 # Boundaries: runs inside the bodyfit_mesh.py stage process (gmsh already started, the wall and the layers already built by that stage); it changes no layer and decides nothing - the join surface comes from engines/bodyfit/hexcore_block.py.
 # Collaborates with: engines/bodyfit/bodyfit_mesh.py (hands over after the layers), engines/bodyfit/runner.py (converts the file and joins it to the cubes).
@@ -109,10 +109,11 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
     pm = ws / "constant" / "polyMesh"
     shutil.rmtree(pm, ignore_errors=True)
     res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of,
-                            [spec["wall_name"], HX.JOIN_BAND], ["wall", "patch"])
+                            [spec["wall_name"], HX.JOIN_BAND], ["wall", "patch"], cells=stack.step_cells())
     rec.update({f"stitch_{k}": v for k, v in res.items()})
     rec["cells"] = res["cells"]
-    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"]}
+    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"],
+                         "layer cells (step bands merged)": res.get("layer_cells")}
 
 
 __all__ = ["close_on_join"]

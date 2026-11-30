@@ -20,6 +20,7 @@ NOT_STAGED = "bodyfit_not_staged"
 NOT_EXTERNAL = "bodyfit_not_external"
 NOT_CLOSED = "bodyfit_not_closed"
 BUILD_FAILED = "bodyfit_build_failed"
+GROUND_UNUSABLE = "bodyfit_ground_unusable"
 #: what the remote mesher receives
 PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_input.step", "bodyfit_input.stp",
            "bodyfit_input.iges", "bodyfit_input.igs", "bodyfit_input.brep", "system", "request.txt",
@@ -42,8 +43,9 @@ def _names(patches) -> dict:
     return out
 
 
-def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax) -> None:
-    """The reviewer's surface: the body under its wall name and the box under the far field's (metres)."""
+def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax, ground: dict | None = None) -> None:
+    """The reviewer's surface: the body under its wall name and the box under the far field's, its floor under the
+    ground's when the body stands on one (metres)."""
     import numpy as np
 
     from meshpipeline.engines.bodyfit.runner import REVIEW_STL
@@ -65,8 +67,43 @@ def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax) -> None:
     quads = [(C(0, 0, 0), C(0, 0, 1), C(0, 1, 1), C(0, 1, 0)), (C(1, 0, 0), C(1, 1, 0), C(1, 1, 1), C(1, 0, 1)),
              (C(0, 0, 0), C(1, 0, 0), C(1, 0, 1), C(0, 0, 1)), (C(0, 1, 0), C(0, 1, 1), C(1, 1, 1), C(1, 1, 0)),
              (C(0, 0, 0), C(0, 1, 0), C(1, 1, 0), C(1, 0, 0)), (C(0, 0, 1), C(1, 0, 1), C(1, 1, 1), C(0, 1, 1))]
-    box = [t for q in quads for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))]
-    (ws / REVIEW_STL).write_text(solid(wall, tris) + solid(far, box))
+    floor = 2 * int(ground["axis"]) + (0 if ground["side"] == "min" else 1) if ground else -1
+    box = [t for i, q in enumerate(quads) if i != floor for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))]
+    text = solid(wall, tris) + solid(far, box)
+    if ground:
+        q = quads[floor]
+        text += solid(str(ground["name"]), [(q[0], q[1], q[2]), (q[0], q[2], q[3])])
+    (ws / REVIEW_STL).write_text(text)
+
+
+class GroundUnusable(ValueError):
+    """The declared ground cannot be laid with the flow as declared (the flow runs into it)."""
+
+
+def ground_of(tris, state, flow_ax: int) -> dict | None:
+    """LAD-cfd-20: THE GROUND THE INTAKE DECLARED, laid as the product lays it (engines/ground_plane, engines/ground_contact): the
+    wall named ground (its name as the user wrote it), the box face under the up axis the user confirmed (INS-9), at
+    the height the contact measure gives in that up frame - the lowest point of a body whose sides rise steeply from
+    the floor, a little into one that curls down onto it (MIN_/MAX_PENETRATION_SHARE of its height, to
+    MIN_CONTACT_ANGLE_DEG). None when no ground was declared."""
+    from meshpipeline.engines.ground_contact import measure_contact
+    from meshpipeline.engines.ground_plane import floor_of, ground_patch_name, to_up_frame, up_word
+    name = ground_patch_name((state or {}).get("intake_patches") or [])
+    if not name:
+        return None
+    floor = floor_of((state or {}).get("up_axis"))
+    axis, side = int(floor[0]), str(floor[1])
+    if int(flow_ax) == axis:
+        letter = "xyz"[axis]
+        raise GroundUnusable(
+            f"The ground '{name}' lies under the body, across {letter} (up is {up_word(floor)}), but the flow was "
+            f"declared along {letter} - into the ground. Say which way along the ground the flow travels, or say "
+            f"which way is up in the file, or drop '{name}' if the body is free in the flow.")
+    c = measure_contact(to_up_frame(tris, floor))
+    return {"name": name, "axis": axis, "side": side,
+            "at_m": float(c.floor_z) if side == "min" else -float(c.floor_z),
+            "contact": c.kind, "penetration_m": float(c.penetration_m),
+            "contact_angle_deg": float(c.contact_angle_deg), "capped": bool(c.capped)}
 
 
 def plan_case(ws: Path, state) -> dict | None:
@@ -92,7 +129,16 @@ def plan_case(ws: Path, state) -> dict | None:
     ruler_from = "your reference length" if ff.get("reference_length_m") else "the body's length along the flow"
     dmin, dmax = FF.far_field_box(bmin, bmax, margins, flow_axis=flow_axis,
                                   reference_length_m=ff.get("reference_length_m"))
-    blockage = FF.grow_for_blockage(dmin, dmax, ax, FF.projected_areas(tris)[ax], ruler_m=ruler)
+    dmin, dmax = list(dmin), list(dmax)
+    ground = ground_of(tris, state, ax)
+    fixed: set = set()
+    if ground:
+        # INS-9 and the snappy route's floor (snappy_runner._lay_floor): the box's floor under the confirmed up axis,
+        # at the height the contact measure gives (a seated body's lowest point, a little into a grazing one); the
+        # blockage growth never moves it
+        (dmin if ground["side"] == "min" else dmax)[ground["axis"]] = ground["at_m"]
+        fixed.add((ground["axis"], ground["side"]))
+    blockage = FF.grow_for_blockage(dmin, dmax, ax, FF.projected_areas(tris)[ax], fixed=fixed, ruler_m=ruler)
     width = S.narrowest_width(tris)
     h, why = P.wall_size(facts["extent"], width)
     ask = None
@@ -139,9 +185,9 @@ def plan_case(ws: Path, state) -> dict | None:
             "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
             "estimated_cells": estimate(h, int(lay["layers"])),
-            "budget": int(budget), "coarsened": coarse_words, "blockage": blockage}
+            "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground}
     (ws / "geom_box.json").write_text(json.dumps({"domain_min": list(dmin), "domain_max": list(dmax)}))
-    _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax)
+    _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
     if ask is not None:
         from meshpipeline.engines import cfd_requirements as CR
         for e in ask.local:
@@ -180,7 +226,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if not (ws / CAD_RECORD).exists():
         logger.warning("bodyfit: no staged CAD in %s - job_id=%s", ws, job_id)
         return await stop(NOT_STAGED)
-    plan = await asyncio.to_thread(plan_case, ws, state or {})
+    try:
+        plan = await asyncio.to_thread(plan_case, ws, state or {})
+    except GroundUnusable as exc:
+        await _tell(publish, str(exc), "bodyfit:ground-unusable")
+        (ws / "bodyfit_outcome.json").write_text(json.dumps({"ground_unusable": str(exc)}))
+        return await stop(GROUND_UNUSABLE)
     if plan is None:
         return await stop(NOT_STAGED)
     words = P.plan_words(plan)
@@ -223,11 +274,17 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if ok:
         pick = rec.get("pick") or {}
         (ws / "bodyfit_outcome.json").write_text(json.dumps(pick, default=str))
-        if pick.get("route") == "B":
-            await _tell(publish, "The body-fitted mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
+        lines: list[str] = [f"The CAD-fitted mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
+        if pick.get("no_layer_words"):
+            lines.append(str(pick["no_layer_words"]))
+        refit = (rec.get("surface") or {}).get("wall_refit_words")
+        if refit:
+            lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
+        if lines:
+            await _tell(publish, " ".join(lines), "bodyfit:route")
         said = str((rec.get("filler") or {}).get("sentence") or "")
         if said:
-            # LAD-cfd-21: how the air was filled, in one line (cubes, or plain tetrahedra and why)
+            # LAD-cfd-22: how the air was filled, in one line (cubes, or plain tetrahedra and why)
             await _tell(publish, said, "bodyfit:filler")
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
@@ -238,4 +295,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
 
 
-__all__ = ["BUILD_FAILED", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "drive", "plan_case"]
+__all__ = ["BUILD_FAILED", "GROUND_UNUSABLE", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "GroundUnusable", "drive",
+           "ground_of", "plan_case"]

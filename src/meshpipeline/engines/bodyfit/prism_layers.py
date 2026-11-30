@@ -11,24 +11,40 @@
    concave corner, at CONVERGE_SHARE of where the tops would meet), where a ray along the direction meets the wall
    again (a gap, a fin root: GAP_SHARE of the gap), and where a layer-top triangle would fold; then no node more
    than NEIGHBOUR_RATIO times its layered neighbour's height. A node under MIN_SCALE gets no layers.
-3. STAIR-STEP. A wall triangle is layered when all three of its nodes are; the others are bare wall. Each prism is
+   Then two shape rules, each a lower height rather than a bare wall: the top layer no taller than FLAT_TOP of the
+   width of the smallest wall face at the node (a taller cell is not a layer cell - the layer census reads it so -
+   and it is the stretched cell the filler then has to meet), and every layer-top triangle within TOP_SHAPE_AREA of
+   its wall triangle's area with its smallest angle at least TOP_SHAPE_ANGLE of the wall triangle's (on a sharp
+   convex edge the tops fan out, in a concave corner they crowd: the stack there is lowered, TOP_SHAPE_CUT a pass).
+3. TAPER AND COLLAPSE. A wall triangle carries layer cells when any of its nodes has a stack; a node with none is a
+   collapsed column (every level is the wall node itself), so the triangle's cells are pyramids or tetrahedra that
+   fan down to it, and the layer top comes down to the wall without a cliff (STEP_FOOT keeps that slope gentle).
+   A stair-step - a wall triangle with no layer cells beside one with them - is left only where a cell could not be
+   made sound by lowering its column. Each prism is
    checked as it is built (positive volume on all six corner tetrahedra, its top facing as its base, its top's area
    in a sane band); a triangle with a failing prism becomes bare and the check runs again.
 4. THE FILLER SURFACE (`LayerStack.filler_surface`): the layer top over the layered triangles, the step's side quads
    each split into two triangles on the same diagonal the prism uses, and the bare wall - one closed triangle
    surface, facing into the fluid, for a triangle-only filler (gmsh HXT) or the hex-core band.
-5. STITCH (`write_polymesh`): prisms (a stepped prism's side is its two triangles: a polyhedron to OpenFOAM) and the
-   filler's cells matched face by face into one polyMesh.
+5. THE STEP IN BANDS. On the step's side the thin low levels would hand the filler needle triangles (a level's
+   height against a wall edge's length) and the filler's cells there would be slivers. So the levels are grouped into
+   bands (`step_bands`: from the wall up, a band closes once it is STEP_BAND_SHARE of the step's typical edge long),
+   the step's side is two triangles per band, and on a triangle at the step each band's prisms are one cell (a
+   polyhedron: per-level faces towards its layered neighbours, two triangles towards the filler). The column's points
+   inside a band sit on the band's edges as hanging points, in every face that uses that edge.
+6. STITCH (`write_polymesh`): prisms (a stepped prism's side is its two triangles: a polyhedron to OpenFOAM), the
+   banded step cells and the filler's cells matched face by face into one polyMesh.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 RULE = "LAD-cfd-19"
-VISIBLE_COS = 0.17          # about 80 degrees off a face's normal at most
+VISIBLE_COS = 0.42          # about 65 degrees off a face's normal at most (a column leaning further makes the faces
+                            # between its levels too far out of square: lab, 30 Nov, rocket)
 SMOOTH_COS = 0.94           # a node whose faces are all within about 20 degrees of each other is smoothed
 SMOOTH_PASSES = 3
 CONVERGE_SHARE = 0.4
@@ -40,6 +56,24 @@ TOP_FACING_COS = 0.3
 MAX_REPAIRS = 12
 UNTANGLE_PASSES = 12
 UNTANGLE_CUT = 0.6
+STEP_BAND_SHARE = 0.6       # a step band is at least this share of the step's median edge long
+FLAT_TOP = 0.45             # the top layer's height against the width (square root of the area) of its wall face
+TOP_SHAPE_AREA = (0.5, 2.0)
+TOP_SHAPE_ANGLE = 0.6
+TOP_SHAPE_CUT = 0.75
+TOP_SHAPE_PASSES = 10
+STEP_FOOT = 0.15           # a layered node beside a node with no layers: at most this share of the stack (a taper)
+PRISM_CUT = 0.75            # a failing prism lowers its column by this before its triangle is made bare
+CELL_ANGLE_MAX = 60.0       # degrees: a face between two layer cells this far out of square lowers its columns
+CELL_ANGLE_PASSES = 10
+CELL_SKEW_MAX = 3.0         # checkMesh calls a face past 4 highly skewed
+CELL_ANGLE_OVER_FLAT = 5.0  # degrees the stack's height may add to a face's angle before its columns are lowered
+#: the layer top's slope against the wall at most between two nodes; None = no such limit. OFF: at 0.36 (about 20
+#: degrees) the board's rotor went 421 -> 134 faces past 70, but the tail plane (0 -> 3) and the car (0 -> 3) lost
+#: their clean meshes and the pick then took route B with far less layer cover (board bfP_3/bfQ_3, 30 Nov)
+SLOPE_MAX: float | None = None
+SMOOTH_HEIGHT_PASSES = 8    # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
+SMOOTH_HEIGHT_SLACK = 0.15
 
 
 @dataclass
@@ -52,18 +86,26 @@ class LayerStack:
     H: np.ndarray                 # (n + 1,) the stack's level heights, H[0] = 0
     layered: np.ndarray           # (nt,) bool: the triangle carries prisms
     record: dict = field(default_factory=dict)
+    bands: np.ndarray | None = None   # level boundaries of the step's bands (0 ... n); None = every level
+
+    def band_levels(self) -> np.ndarray:
+        return np.arange(self.n + 1) if self.bands is None else np.asarray(self.bands, dtype=np.int64)
 
     @property
     def n(self) -> int:
         return len(self.H) - 1
 
-    def column_ids(self) -> np.ndarray:
-        """(nv, n + 1) point id of each node's level; level 0 is the wall node itself, -1 where a node has no
-        column."""
-        nv, n = len(self.V), self.n
-        ids = np.full((nv, n + 1), -1, dtype=np.int64)
-        ids[:, 0] = np.arange(nv)
+    def live_nodes(self) -> np.ndarray:
+        """The nodes with a column of their own: in a layered triangle, with a stack."""
         nodes = np.unique(self.T[self.layered].ravel())
+        return nodes[self.s[nodes] > 0]
+
+    def column_ids(self) -> np.ndarray:
+        """(nv, n + 1) point id of each node's level; level 0 is the wall node itself, and every level of a node with
+        no column of its own (a collapsed column) is the wall node too."""
+        nv, n = len(self.V), self.n
+        ids = np.repeat(np.arange(nv, dtype=np.int64)[:, None], n + 1, axis=1)
+        nodes = self.live_nodes()
         k = nv
         for lev in range(1, n + 1):
             ids[nodes, lev] = np.arange(k, k + len(nodes))
@@ -75,7 +117,7 @@ class LayerStack:
         ids = self.column_ids()
         P = np.zeros((int(ids.max()) + 1, 3))
         P[: len(self.V)] = self.V
-        nodes = np.where(ids[:, 1] >= 0)[0] if self.n else np.zeros(0, dtype=np.int64)
+        nodes = self.live_nodes() if self.n else np.zeros(0, dtype=np.int64)
         for lev in range(1, self.n + 1):
             P[ids[nodes, lev]] = self.V[nodes] + self.D[nodes] * (self.s[nodes] * self.H[lev])[:, None]
         return P
@@ -99,21 +141,37 @@ class LayerStack:
 
     def filler_surface(self) -> tuple[np.ndarray, np.ndarray]:
         """THE SEAM: (points, triangles) of the closed surface the volume filler starts from, facing into the fluid -
-        the layer top over the layered triangles, each step side quad as two triangles on the prism's own diagonal,
-        and the bare wall. Points are the stack's own (`points()`), so a filler that keeps them stitches exactly."""
+        the layer top over the layered triangles (down to the wall at collapsed columns), each step side quad as two
+        triangles on the prism's own diagonal, and the bare wall. Points are the stack's own (`points()`), so a
+        filler that keeps them stitches exactly."""
+        P, tri, _own = self.filler_surface_owned()
+        return P, tri
+
+    def filler_surface_owned(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """`filler_surface` and, per triangle, the wall triangle it stands on."""
         ids = self.column_ids()
         P = self.points()
         n = self.n
-        tops = ids[self.T[self.layered]][:, :, n] if n else self.T[self.layered]
-        bare = self.T[~self.layered]
-        sides = []
+        tl = np.where(self.layered)[0]
+        tops = ids[self.T[tl]][:, :, n] if n else self.T[tl]
+        bt = np.where(~self.layered)[0]
+        tri_of_edge = {}
+        for t_ in tl:
+            r = self.T[t_]
+            for x, y in ((r[0], r[1]), (r[1], r[2]), (r[2], r[0])):
+                tri_of_edge[(int(x), int(y))] = t_
+        sides, owners = [], []
+        lv = self.band_levels()
         for a, b in self.border_edges():
-            for k in range(n):
-                a0, b0, a1, b1 = ids[a, k], ids[b, k], ids[a, k + 1], ids[b, k + 1]
-                sides.append((a0, b0, b1))
-                sides.append((a0, b1, a1))
-        tri = np.vstack([tops, np.array(sides, dtype=np.int64).reshape(-1, 3), bare])
-        return P, tri
+            for k, k1 in zip(lv[:-1], lv[1:], strict=True):
+                a0, b0, a1, b1 = ids[a, k], ids[b, k], ids[a, k1], ids[b, k1]
+                for f in ((a0, b0, b1), (a0, b1, a1)):
+                    if len(set(f)) == 3:                       # a collapsed column's side is no triangle
+                        sides.append(f)
+                        owners.append(tri_of_edge[(int(a), int(b))])
+        tri = np.vstack([tops, np.array(sides, dtype=np.int64).reshape(-1, 3), self.T[bt]])
+        own = np.concatenate([tl, np.array(owners, dtype=np.int64), bt])
+        return P, tri, own
 
     def split_sides(self) -> np.ndarray:
         """(m, 3) bool per prism of `prisms()`: its side on edge (a,b), (b,c), (c,a) faces a bare triangle - a step
@@ -123,6 +181,54 @@ class LayerStack:
         per = np.array([[(int(x), int(y)) in border for x, y in ((r[0], r[1]), (r[1], r[2]), (r[2], r[0]))]
                         for r in t], dtype=bool).reshape(-1, 3)
         return np.tile(per, (self.n, 1))
+
+    def step_cells(self) -> dict:
+        """The stack's cells for the stitch, with the step in bands: {prisms (m,6) per level as `prisms()`, cell_of (m,)
+        the cell each prism belongs to (a band of a step triangle is one cell), skip (m,3) prism sides written by the
+        band instead, extra (k,3) the band's step triangles, extra_cell (k,), hanging {(u, v): [points between]}}."""
+        ids = self.column_ids()
+        pr = self.prisms()
+        t = self.T[self.layered]
+        m = len(t)
+        n = self.n
+        lv = self.band_levels()
+        border = {(int(a), int(b)) for a, b in self.border_edges()}
+        per = np.array([[(int(x), int(y)) in border for x, y in ((r[0], r[1]), (r[1], r[2]), (r[2], r[0]))]
+                        for r in t], dtype=bool).reshape(-1, 3)
+        at_step = per.any(axis=1)
+        cell = np.arange(n * m, dtype=np.int64)
+        band_of = np.searchsorted(lv, np.arange(n), side="right") - 1
+        for k in range(n):
+            g = lv[band_of[k]]
+            cell[k * m + np.where(at_step)[0]] = g * m + np.where(at_step)[0]
+        _, cell_of = np.unique(cell, return_inverse=True)
+        skip = np.tile(per, (n, 1))
+        extra, extra_cell = [], []
+        jj = np.where(at_step)[0]
+        for j in jj:
+            r = t[j]
+            for e, (x, y) in enumerate(((r[0], r[1]), (r[1], r[2]), (r[2], r[0]))):
+                if not per[j, e]:
+                    continue
+                for g, g1 in zip(lv[:-1], lv[1:], strict=True):
+                    c = cell_of[g * m + j]
+                    for f in ((ids[x, g], ids[y, g], ids[y, g1]), (ids[x, g], ids[y, g1], ids[x, g1])):
+                        if len(set(f)) == 3:
+                            extra.append(f)
+                            extra_cell.append(c)
+        hanging: dict = {}
+        nodes = np.unique(np.array(sorted(border), dtype=np.int64).ravel()) if border else np.zeros(0, np.int64)
+        nodes = nodes[self.s[nodes] > 0]
+        for g, g1 in zip(lv[:-1], lv[1:], strict=True):
+            if g1 - g < 2:
+                continue
+            for a in nodes:
+                mid = [int(ids[a, k]) for k in range(g + 1, g1)]
+                hanging[(int(ids[a, g]), int(ids[a, g1]))] = mid
+                hanging[(int(ids[a, g1]), int(ids[a, g]))] = mid[::-1]
+        return {"prisms": pr, "cell_of": cell_of.astype(np.int64), "skip": skip,
+                "extra": np.array(extra, dtype=np.int64).reshape(-1, 3),
+                "extra_cell": np.array(extra_cell, dtype=np.int64), "hanging": hanging}
 
     def prisms(self) -> np.ndarray:
         """(m, 6) prisms (a, b, c bottom; a', b', c' top) of every layered triangle and level."""
@@ -224,7 +330,9 @@ def _gap_limits(V, T, D, reach: float, extra=None) -> np.ndarray:
 
 def _prism_ok(P0, P1) -> np.ndarray:
     """(m,) whether each prism (bottom P0 (m,3,3), top P1) is sound: every corner tetrahedron positive, the top facing
-    as the bottom, the top's area within TOP_AREA_BAND of the bottom's."""
+    as the bottom, the top's area within TOP_AREA_BAND of the bottom's. A collapsed corner (top = bottom: a pyramid or
+    a tetrahedron) is left out of the corner test; a prism with every corner collapsed is not sound."""
+    live = np.linalg.norm(P1 - P0, axis=2) > 0
     nb = np.cross(P0[:, 1] - P0[:, 0], P0[:, 2] - P0[:, 0])
     nt = np.cross(P1[:, 1] - P1[:, 0], P1[:, 2] - P1[:, 0])
     ab, at = np.linalg.norm(nb, axis=1), np.linalg.norm(nt, axis=1)
@@ -232,9 +340,10 @@ def _prism_ok(P0, P1) -> np.ndarray:
     ok &= np.einsum("ij,ij->i", nb, nt) > TOP_FACING_COS * ab * at
     r = at / np.maximum(ab, 1e-300)
     ok &= (r > TOP_AREA_BAND[0]) & (r < TOP_AREA_BAND[1])
+    ok &= live.any(axis=1)
     for j in range(3):
-        ok &= np.einsum("ij,ij->i", nb, P1[:, j] - P0[:, 0]) > 0
-        ok &= np.einsum("ij,ij->i", nt, P0[:, j] - P1[:, 0]) < 0
+        ok &= ~live[:, j] | (np.einsum("ij,ij->i", nb, P1[:, j] - P0[:, 0]) > 0)
+        ok &= ~live[:, j] | (np.einsum("ij,ij->i", nt, P0[:, j] - P1[:, 0]) < 0)
     return ok
 
 
@@ -299,24 +408,226 @@ def crossing_triangles(P, F) -> np.ndarray:
 def _owners_of_filler(stack: LayerStack) -> np.ndarray:
     """The wall triangle each filler triangle stands on: a top its layered triangle, a step side the layered triangle
     of its border edge, a bare triangle itself."""
-    tl = np.where(stack.layered)[0]
-    out = [tl]
-    if stack.n:
-        tri_of_edge = {}
-        for t_ in tl:
-            r = stack.T[t_]
-            for x, y in ((r[0], r[1]), (r[1], r[2]), (r[2], r[0])):
-                tri_of_edge[(int(x), int(y))] = t_
-        sides = [tri_of_edge[(int(a), int(b))] for a, b in stack.border_edges() for _k in range(2 * stack.n)]
-        out.append(np.array(sides, dtype=np.int64))
-    out.append(np.where(~stack.layered)[0])
-    return np.concatenate(out)
+    return stack.filler_surface_owned()[2]
+
+
+def step_bands(stack: LayerStack, rec: dict) -> np.ndarray:
+    """Level boundaries of the step's bands: from the wall up, a band closes once it is STEP_BAND_SHARE of the step's
+    median edge long; a thin rest on top joins the band under it."""
+    n = stack.n
+    be = stack.border_edges()
+    if n == 0 or not len(be):
+        return np.arange(n + 1)
+    L = float(np.median(np.linalg.norm(stack.V[be[:, 1]] - stack.V[be[:, 0]], axis=1)))
+    want = STEP_BAND_SHARE * L
+    out = [0]
+    for k in range(1, n + 1):
+        if stack.H[k] - stack.H[out[-1]] >= want:
+            out.append(k)
+    if out[-1] != n:
+        if len(out) > 1:
+            out[-1] = n
+        else:
+            out.append(n)
+    rec["step_bands"] = out
+    rec["step_edge_median_mm"] = round(L, 6)
+    return np.array(out, dtype=np.int64)
+
+
+def _pairs(T) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(t1, t2, edge (a, b) as wound in t1) of every edge two triangles share."""
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    tri = np.tile(np.arange(len(T)), 3)
+    key = np.sort(E, axis=1)
+    order = np.lexsort((key[:, 1], key[:, 0]))
+    ks, ts, es = key[order], tri[order], E[order]
+    same = np.where(np.all(ks[1:] == ks[:-1], axis=1))[0]
+    return ts[same], ts[same + 1], es[same]
+
+
+def _skew(corners, n, c1, c2) -> np.ndarray:
+    """checkMesh's face skewness (OpenFOAM primitiveMeshTools::faceSkewness): how far the face centre is from where
+    the line between the two cell centres crosses the face, against the face's own reach in that direction (at
+    least 0.2 of the line). `corners` (m, k, 3): the face's points. A thin side face between two skinny wall
+    triangles whose columns differ in height reads skewed though its angle is small (rotor, lab 30 Nov: 4.2 at 7
+    degrees)."""
+    fc = corners.mean(axis=1)
+    d = c2 - c1
+    cpf = fc - c1
+    den = np.einsum("ij,ij->i", n, d)
+    sv = cpf - (np.einsum("ij,ij->i", n, cpf) / np.where(np.abs(den) > 1e-300, den, 1e-300))[:, None] * d
+    svh = sv / np.maximum(np.linalg.norm(sv, axis=1), 1e-300)[:, None]
+    fd = 0.2 * np.linalg.norm(d, axis=1)
+    for j in range(corners.shape[1]):
+        fd = np.maximum(fd, np.abs(np.einsum("ij,ij->i", svh, corners[:, j] - fc)))
+    return np.linalg.norm(sv, axis=1) / np.maximum(fd, 1e-300)
+
+
+def _angle(n, d) -> np.ndarray:
+    c = np.abs(np.einsum("ij,ij->i", n, d)) / np.maximum(np.linalg.norm(n, axis=1) * np.linalg.norm(d, axis=1),
+                                                         1e-300)
+    return np.degrees(np.arccos(np.clip(c, 0.0, 1.0)))
+
+
+def cell_angles(stack: LayerStack) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The out-of-square angle (checkMesh's non-orthogonality, degrees) and the skewness of every face between two
+    layer cells: (angles, the wall nodes of the two cells either side (k, 6), side face or not, skewness), side faces
+    then level faces."""
+    n = stack.n
+    T = stack.T
+    if n == 0 or not stack.layered.any():
+        return np.zeros(0), np.zeros((0, 6), dtype=np.int64), np.zeros(0, bool), np.zeros(0)
+    P = stack.points()
+    ids = stack.column_ids()
+    lay = stack.layered
+    t1, t2, e = _pairs(T)
+    both = lay[t1] & lay[t2]
+    t1, t2, e = t1[both], t2[both], e[both]
+    ang, who, skw = [], [], []
+    cen = [P[ids[T, k]].mean(axis=1) * 0.5 + P[ids[T, k + 1]].mean(axis=1) * 0.5 for k in range(n)]
+    for k in range(n):
+        a0, b0, a1, b1 = P[ids[e[:, 0], k]], P[ids[e[:, 1], k]], P[ids[e[:, 0], k + 1]], P[ids[e[:, 1], k + 1]]
+        nq = np.cross(b1 - a0, a1 - b0)                    # the quad's normal (its diagonals)
+        live = np.linalg.norm(nq, axis=1) > 0
+        ang.append(np.where(live, _angle(nq, cen[k][t2] - cen[k][t1]), 0.0))
+        skw.append(np.where(live, _skew(np.stack([a0, b0, b1, a1], axis=1), nq, cen[k][t1], cen[k][t2]), 0.0))
+        who.append(np.hstack([T[t1], T[t2]]))
+    tl = np.where(lay)[0]
+    for k in range(n - 1):
+        q = P[ids[T[tl], k + 1]]
+        nt = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+        ang.append(_angle(nt, cen[k + 1][tl] - cen[k][tl]))
+        skw.append(_skew(q, nt, cen[k][tl], cen[k + 1][tl]))
+        who.append(np.hstack([T[tl], T[tl]]))
+    side = np.concatenate([np.full(len(a), i < n) for i, a in enumerate(ang)])   # the first n blocks: side faces
+    return np.concatenate(ang), np.vstack(who), side, np.concatenate(skw)
+
+
+def _ratio_limit(s: np.ndarray, E: np.ndarray, ds: np.ndarray | None = None) -> np.ndarray:
+    """No layered node more than NEIGHBOUR_RATIO times a layered neighbour's height, and none over STEP_FOOT beside a
+    node with no layers: the stack tapers down to a step, it does not end in a cliff. `ds` (per edge): the most two
+    neighbours' scales may differ (SLOPE_MAX of the edge's length against the stack) - the layer top never slopes
+    more than that against the wall, so its faces stay parallel to the wall's."""
+    for _ in range(2000):
+        a, b = s[E[:, 0]], s[E[:, 1]]
+        both = (a > 0) & (b > 0)
+        new = s.copy()
+        np.minimum.at(new, E[(a > 0) & (b == 0), 0], STEP_FOOT)
+        np.minimum.at(new, E[(b > 0) & (a == 0), 1], STEP_FOOT)
+        np.minimum.at(new, E[both, 0], NEIGHBOUR_RATIO * b[both])
+        np.minimum.at(new, E[both, 1], NEIGHBOUR_RATIO * a[both])
+        if ds is not None:
+            np.minimum.at(new, E[:, 0], b + ds)
+            np.minimum.at(new, E[:, 1], a + ds)
+        if np.allclose(new, s):
+            break
+        s = new
+    return s
+
+
+def _min_angle(P0, P1, P2) -> np.ndarray:
+    out = np.full(len(P0), np.pi)
+    for a, b, c in ((P0, P1, P2), (P1, P2, P0), (P2, P0, P1)):
+        u, v = b - a, c - a
+        cos = np.einsum("ij,ij->i", u, v) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1), 1e-300)
+        out = np.minimum(out, np.arccos(np.clip(cos, -1.0, 1.0)))
+    return out
+
+
+def _shape_heights(V, T, D, s, H, E, rec, ds=None) -> np.ndarray:
+    """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
+    triangle would be stretched, crowded or turned."""
+    n = len(H) - 1
+    if n == 0:
+        return s
+    _, area = _face_normals(V, T)
+    root = np.full(len(V), np.inf)
+    np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
+    top_layer = float(H[-1] - H[-2])
+    flat = np.minimum(1.0, FLAT_TOP * root / max(top_layer, 1e-300))
+    rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
+    s = _ratio_limit(np.minimum(s, flat), E, ds)
+    s[s < MIN_SCALE] = 0.0
+    base_ang = _min_angle(V[T[:, 0]], V[T[:, 1]], V[T[:, 2]])
+    lowered = 0
+    for it in range(TOP_SHAPE_PASSES):
+        Ptop = V + D * (s * H[-1])[:, None]
+        live = (s[T] > 0).any(axis=1)
+        _, a_top = _face_normals(Ptop, T)
+        r = a_top / np.maximum(area, 1e-300)
+        ang = _min_angle(Ptop[T[:, 0]], Ptop[T[:, 1]], Ptop[T[:, 2]])
+        bad = live & ((r < TOP_SHAPE_AREA[0]) | (r > TOP_SHAPE_AREA[1]) | (ang < TOP_SHAPE_ANGLE * base_ang))
+        rec[f"top_shape_bad_pass_{it}"] = int(bad.sum())
+        if not bad.any():
+            break
+        nodes = np.unique(T[bad].ravel())
+        lowered += len(nodes)
+        s[nodes] *= TOP_SHAPE_CUT
+        s[s < MIN_SCALE] = 0.0
+        s = _ratio_limit(s, E, ds)
+    rec["nodes_lowered_top_shape"] = int(lowered)
+    # a wrinkled layer top hands the filler a wrinkled surface: the peaks are lowered (never a node raised)
+    before = s.copy()
+    for _ in range(SMOOTH_HEIGHT_PASSES):
+        both = (s[E[:, 0]] > 0) & (s[E[:, 1]] > 0)
+        tot = np.zeros(len(s))
+        cnt = np.zeros(len(s))
+        np.add.at(tot, E[both, 0], s[E[both, 1]])
+        np.add.at(tot, E[both, 1], s[E[both, 0]])
+        np.add.at(cnt, E[both, 0], 1.0)
+        np.add.at(cnt, E[both, 1], 1.0)
+        cap = (1.0 + SMOOTH_HEIGHT_SLACK) * tot / np.maximum(cnt, 1.0)
+        s = np.where(cnt > 0, np.minimum(s, cap), s)
+    s[s < MIN_SCALE] = 0.0
+    rec["nodes_lowered_smooth"] = int((s < before - 1e-12).sum())
+    rec["top_wrinkle_p99_deg"] = _wrinkle(V, T, D, s, H)
+    return s
+
+
+def _wrinkle(V, T, D, s, H) -> float:
+    """How much more the layer top folds than the wall across an edge (99th percentile, degrees)."""
+    Ptop = V + D * (s * H[-1])[:, None]
+    live = (s[T] > 0).any(axis=1)
+
+    def normals(P):
+        n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+        return n / np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
+    nw, nt = normals(V), normals(Ptop)
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    tri = np.tile(np.arange(len(T)), 3)
+    key = np.sort(E, axis=1)
+    order = np.lexsort((key[:, 1], key[:, 0]))
+    ks, ts = key[order], tri[order]
+    same = np.where(np.all(ks[1:] == ks[:-1], axis=1))[0]
+    a, b = ts[same], ts[same + 1]
+    ok = live[a] & live[b]
+    if not ok.any():
+        return 0.0
+    aw = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", nw[a[ok]], nw[b[ok]]), -1, 1)))
+    at = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", nt[a[ok]], nt[b[ok]]), -1, 1)))
+    return round(float(np.percentile(at - aw, 99)), 2)
+
+
+def _on_floor(V, floor) -> np.ndarray:
+    """The wall nodes on the floor (a body on the ground: where its wall meets the floor), to the STL's precision."""
+    tol = 1e-6 * max(float(np.ptp(V, axis=0).max()), float(np.abs(V).max()), 1e-30)
+    return np.abs(V[:, int(floor[0])] - float(floor[1])) <= tol
+
+
+def _floor_gap(V, D, floor) -> np.ndarray:
+    """The distance along each node's direction to the floor plane (inf for a direction away from it)."""
+    ax, at, side = int(floor[0]), float(floor[1]), int(floor[2])
+    above = np.maximum(side * (V[:, ax] - at), 0.0)
+    down = -side * D[:, ax]
+    return np.where(down > 1e-12, above / np.where(down > 1e-12, down, 1.0), np.inf)
 
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
-          gap_wall=None) -> LayerStack:
+          gap_wall=None, floor: tuple[int, float, int] | None = None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
-    meet, when it is not the wall itself."""
+    meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
+    a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
+    tapers down to them as to a sharp edge) and the gap rays meet the floor as they meet the wall. None: unchanged."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -336,22 +647,25 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         np.minimum.at(s, E[:, 1], lim)
         gap = _gap_limits(V, T, D, 3.0 * total, gap_wall)
         s = np.minimum(s, GAP_SHARE * gap / total)
+        if floor is not None:
+            s = np.minimum(s, GAP_SHARE * _floor_gap(V, D, floor) / total)
+    if floor is not None:
+        on = _on_floor(V, floor)
+        s[on] = 0.0
+        rec["nodes_on_ground"] = int(on.sum())
     s[~visible] = 0.0
     s[s < MIN_SCALE] = 0.0
-    # no layered node more than NEIGHBOUR_RATIO times a layered neighbour's height
-    for _ in range(200):
-        a, b = s[E[:, 0]], s[E[:, 1]]
-        both = (a > 0) & (b > 0)
-        new = s.copy()
-        np.minimum.at(new, E[both, 0], NEIGHBOUR_RATIO * b[both])
-        np.minimum.at(new, E[both, 1], NEIGHBOUR_RATIO * a[both])
-        if np.allclose(new, s):
-            break
-        s = new
+    ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
+    s = _ratio_limit(s, E, ds)
     s[s < MIN_SCALE] = 0.0
-    layered = (s[T] > 0).all(axis=1)
-    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=layered, record=rec)
-    # every prism checked as it is built; a triangle with a failing prism is bare
+    s = _shape_heights(V, T, D, s, H, E, rec, ds)
+    forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
+
+    def carries(s_):
+        return (s_[T] > 0).any(axis=1) & ~forced
+    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec)
+    # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
+    # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
         if not stack.layered.any() or n == 0:
             break
@@ -366,7 +680,51 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         rec[f"prisms_failed_pass_{it}"] = int(bad.sum())
         if not bad.any():
             break
-        stack.layered[tl[bad]] = False
+        if it == MAX_REPAIRS - 1:
+            forced[tl[bad]] = True
+            stack.layered = carries(stack.s)
+            break
+        nodes = np.unique(T[tl[bad]].ravel())
+        stack.s[nodes] *= PRISM_CUT
+        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.s = _ratio_limit(stack.s, E, ds)
+        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.layered = carries(stack.s)
+    # the faces between layer cells checked as checkMesh will: a face out of square past CELL_ANGLE_MAX lowers the
+    # columns of its two cells (down to a collapsed column, whose cells are pyramids and tetrahedra)
+    lowered = 0
+    for it in range(CELL_ANGLE_PASSES):
+        if n == 0 or not stack.layered.any():
+            break
+        ang, who, side, skew = cell_angles(stack)
+        # the same faces with the stack squashed flat: what the wall's own triangles give (a skewed wall triangle
+        # pair is out of square at any height, and no lowering mends it)
+        flat_ang, _w, _s, flat_skew = cell_angles(replace(stack, s=stack.s * 1e-3))
+        if it == 0:
+            rec["cell_angle_level_faces_over"] = int((~side & (ang > CELL_ANGLE_MAX)).sum())
+        # side faces only: between two levels of one column the angle is the column's lean, which a lower column
+        # does not change (VISIBLE_COS bounds it)
+        bad = side & (ang > CELL_ANGLE_MAX) & (ang > flat_ang + CELL_ANGLE_OVER_FLAT)
+        bad |= (skew > CELL_SKEW_MAX) & (skew > flat_skew + 0.5)
+        rec[f"cell_angle_bad_pass_{it}"] = int(bad.sum())
+        if not bad.any():
+            break
+        # the two cells' columns brought towards the lowest of them (an even height across the face is what squares
+        # it; lowering every column alike keeps the same shape, only smaller)
+        w = who[bad]
+        sw = stack.s[w]
+        live = sw > 0
+        low = np.where(live, sw, np.inf).min(axis=1, keepdims=True)
+        target = np.where(live & (sw > low), np.maximum(low, PRISM_CUT * sw), sw)
+        before = stack.s.copy()
+        np.minimum.at(stack.s, w.ravel(), target.ravel())
+        lowered += int((stack.s < before).sum())
+        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.s = _ratio_limit(stack.s, E, ds)
+        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.layered = carries(stack.s)
+    rec["nodes_lowered_cell_angle"] = int(lowered)
+    stack.bands = step_bands(stack, rec)
     # the filler surface may not cross itself: where it does (two layer tops meeting across a slot, a top through a
     # step), the stack is cut on the triangles involved, and a node cut under MIN_SCALE has no layers
     for it in range(UNTANGLE_PASSES):
@@ -381,14 +739,17 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         nodes = np.unique(stack.T[owners].ravel())
         stack.s[nodes] *= UNTANGLE_CUT
         stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.layered &= (stack.s[T] > 0).all(axis=1)
+        stack.s = _ratio_limit(stack.s, E, ds)
+        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.layered = carries(stack.s)
         P = stack.points()
         ids = stack.column_ids()
         tl = np.where(stack.layered)[0]
         bad_p = np.zeros(len(tl), bool)
         for k in range(n):
             bad_p |= ~_prism_ok(P[ids[T[tl], k]], P[ids[T[tl], k + 1]])
-        stack.layered[tl[bad_p]] = False
+        forced[tl[bad_p]] = True
+        stack.layered = carries(stack.s)
     # a node left in no layered triangle has no column
     used = np.zeros(len(V), bool)
     used[T[stack.layered].ravel()] = True
@@ -396,7 +757,10 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     _, area = _face_normals(V, T)
     tot = float(area.sum()) or 1.0
     smin = stack.s[T].min(axis=1)
+    smax = stack.s[T].max(axis=1)
     rec["wall_bare_share"] = float(area[~stack.layered].sum() / tot)
+    rec["wall_collapsed_share"] = float(area[stack.layered & (smin == 0) & (smax > 0)].sum() / tot)
+    rec["wall_stepped_share"] = float(area[forced].sum() / tot)
     rec["wall_full_stack_share"] = float(area[stack.layered & (smin >= 0.999)].sum() / tot)
     rec["wall_reduced_share"] = float(area[stack.layered & (smin < 0.999)].sum() / tot)
     rec["prisms"] = int(stack.layered.sum()) * n
@@ -407,11 +771,14 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
 # the stitch: prisms + filler cells -> one polyMesh
 # #
 
-def _rows_of(tets, prisms, split: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _rows_of(tets, prisms, split: np.ndarray, cells: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(faces (F, 4) padded with -1, owning cell (F,)) of every cell: tets first (cells 0..), then prisms. `split`
-    (m, 3) bool: the prism's side on edge (a,b), (b,c), (c,a) is two triangles (a0, b0, b1), (a0, b1, a1)."""
+    (m, 3) bool: the prism's side on edge (a,b), (b,c), (c,a) is two triangles (a0, b0, b1), (a0, b1, a1). `cells`
+    (`LayerStack.step_cells`): prisms grouped into cells, sides skipped and the bands' step triangles instead."""
     rows, own = [], []
     nt = len(tets)
+    if cells is not None:
+        split = split & ~cells["skip"]
 
     def add(r, o):
         r = np.asarray(r, dtype=np.int64)
@@ -423,7 +790,7 @@ def _rows_of(tets, prisms, split: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         if nt:
             add(tets[:, f], np.arange(nt))
     if len(prisms):
-        pc = nt + np.arange(len(prisms))
+        pc = nt + (np.arange(len(prisms)) if cells is None else cells["cell_of"])
         a, b, c, a1, b1, c1 = (prisms[:, j] for j in range(6))
         add(np.stack([a, c, b], 1), pc)
         add(np.stack([a1, b1, c1], 1), pc)
@@ -432,17 +799,45 @@ def _rows_of(tets, prisms, split: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
             if sp.any():
                 add(np.stack([x0[sp], y0[sp], y1[sp]], 1), pc[sp])
                 add(np.stack([x0[sp], y1[sp], x1[sp]], 1), pc[sp])
-            q = ~sp
+            q = ~sp if cells is None else ~(split[:, j] | cells["skip"][:, j])
             if q.any():
                 add(np.stack([x0[q], y0[q], y1[q], x1[q]], 1), pc[q])
-    return np.vstack(rows), np.concatenate(own)
+    if cells is not None and len(cells["extra"]):
+        add(cells["extra"], nt + cells["extra_cell"])
+    return _without_collapsed(np.vstack(rows), np.concatenate(own))
 
 
-def stitch(P, tets, prisms, split: np.ndarray, patch_of) -> dict:
+def _without_collapsed(R: np.ndarray, O: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Face rows with a repeated point (a collapsed column's corner) made plain: a quad with one repeat is a
+    triangle, a face with fewer than three points is dropped."""
+    pad = R < 0
+    rep_ = np.zeros(len(R), bool)
+    for i in range(4):
+        for j in range(i + 1, 4):
+            rep_ |= (R[:, i] == R[:, j]) & ~pad[:, i] & ~pad[:, j]
+    if not rep_.any():
+        return R, O
+    keep = ~rep_
+    fixed, fo = [], []
+    for r, o in zip(R[rep_].tolist(), O[rep_].tolist(), strict=True):
+        v = []
+        for x in r:
+            if x >= 0 and x not in v:
+                v.append(x)
+        if len(v) >= 3:
+            fixed.append(v + [-1] * (4 - len(v)))
+            fo.append(o)
+    if not fixed:
+        return R[keep], O[keep]
+    return (np.vstack([R[keep], np.array(fixed, dtype=np.int64)]),
+            np.concatenate([O[keep], np.array(fo, dtype=np.int64)]))
+
+
+def stitch(P, tets, prisms, split: np.ndarray, patch_of, cells: dict | None = None) -> dict:
     """Match every cell face (prisms and the filler's tets over the same points P) into one polyMesh topology:
     {faces (F,4) -1 padded, owner, neighbour (-1 boundary), patch (-1 internal), problems}. `patch_of(rows)` ->
     patch index per boundary face row ((k,4) padded), -1 when a boundary face lies where no patch is."""
-    R, O = _rows_of(tets, prisms, split)
+    R, O = _rows_of(tets, prisms, split, cells)
     key = np.sort(np.where(R < 0, np.iinfo(np.int64).max, R), axis=1)
     order = np.lexsort(key.T[::-1])
     k = key[order]
@@ -455,6 +850,8 @@ def stitch(P, tets, prisms, split: np.ndarray, patch_of) -> dict:
     second = np.where(gs >= 2, order[np.minimum(np.where(start)[0] + 1, len(order) - 1)], -1)
     pair = gs == 2
     a, b = first[pair], second[pair]
+    inside = O[a] == O[b]           # between two levels of one band cell: not a face
+    a, b = a[~inside], b[~inside]
     oa, ob = O[a], O[b]
     own = np.minimum(oa, ob)
     nei = np.maximum(oa, ob)
@@ -474,38 +871,68 @@ def stitch(P, tets, prisms, split: np.ndarray, patch_of) -> dict:
 
 def _orient(P, faces, owner, cc) -> np.ndarray:
     """faces turned so each normal points out of its owner cell (Newell normal against the owner's centre)."""
+    W = faces.shape[1]
     n = np.zeros((len(faces), 3))
     ln = (faces >= 0).sum(axis=1)
     F = np.where(faces < 0, faces[:, :1], faces)
-    for k in range(4):
+    for k in range(W):
         p = P[F[:, k]]
-        q = P[F[:, (k + 1) % 4]]
-        use = (k < ln) & True
-        nxt = np.where(((k + 1) % 4 < ln)[:, None], q, P[F[:, 0]])
-        n += np.where(use[:, None], np.cross(p, nxt), 0.0)
+        nxt = np.where(((k + 1) < ln)[:, None], P[F[:, (k + 1) % W]], P[F[:, 0]])
+        n += np.where((k < ln)[:, None], np.cross(p, nxt), 0.0)
     fc = np.where((faces >= 0)[:, :, None], P[F], 0.0).sum(axis=1) / ln[:, None]
     flip = np.einsum("ij,ij->i", n, fc - cc[owner]) < 0
     out = faces.copy()
-    tri = ln == 3
-    out[flip & tri, :3] = faces[flip & tri][:, [2, 1, 0]]
-    out[flip & ~tri] = faces[flip & ~tri][:, [3, 2, 1, 0]]
+    for L in np.unique(ln[flip]):
+        sel = flip & (ln == L)
+        out[sel, :L] = faces[sel][:, L - 1::-1]
+    return out
+
+
+def _with_hanging(faces: np.ndarray, hanging: dict) -> np.ndarray:
+    """faces with the hanging points put on the edges they sit on (u -> v consecutive in a face: the points between)."""
+    if not hanging:
+        return faces
+    ends = np.array(sorted({u for u, _v in hanging}), dtype=np.int64)
+    cand = np.where(np.isin(faces, ends).sum(axis=1) >= 2)[0]
+    grown: dict = {}
+    for i in cand.tolist():
+        r = [int(x) for x in faces[i] if x >= 0]
+        new = []
+        for k, u in enumerate(r):
+            new.append(u)
+            new += hanging.get((u, r[(k + 1) % len(r)]), [])
+        if len(new) > len(r):
+            grown[i] = new
+    if not grown:
+        return faces
+    W = max(faces.shape[1], max(len(v) for v in grown.values()))
+    out = np.full((len(faces), W), -1, dtype=np.int64)
+    out[:, :faces.shape[1]] = faces
+    for i, r in grown.items():
+        out[i, :len(r)] = r
     return out
 
 
 def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_names: list[str],
-                   patch_types: list[str], scale: float = 1e-3) -> dict:
+                   patch_types: list[str], scale: float = 1e-3, cells: dict | None = None) -> dict:
     """Stitch tets (k,4) and prisms (m,6) over points P (millimetres) into an ascii OpenFOAM polyMesh in `out_dir`,
-    in metres (`scale`). Returns the counts and the stitch's problems."""
+    in metres (`scale`). `cells` (`LayerStack.step_cells`) bands the step. Returns the counts and the stitch's
+    problems."""
     tets = np.asarray(tets, dtype=np.int64).reshape(-1, 4)
     prisms = np.asarray(prisms, dtype=np.int64).reshape(-1, 6)
-    S = stitch(P, tets, prisms, np.asarray(split, dtype=bool).reshape(-1, 3), patch_of)
-    ncell = len(tets) + len(prisms)
+    S = stitch(P, tets, prisms, np.asarray(split, dtype=bool).reshape(-1, 3), patch_of, cells)
+    cell_of = np.arange(len(prisms)) if cells is None else cells["cell_of"]
+    npc = int(cell_of.max()) + 1 if len(prisms) else 0
+    ncell = len(tets) + npc
     cc = np.zeros((ncell, 3))
     if len(tets):
         cc[:len(tets)] = P[tets].mean(axis=1)
     if len(prisms):
-        cc[len(tets):] = P[prisms].mean(axis=1)
+        acc = np.zeros((npc, 3))
+        np.add.at(acc, cell_of, P[prisms].mean(axis=1))
+        cc[len(tets):] = acc / np.bincount(cell_of, minlength=npc)[:, None]
     faces = _orient(P, S["faces"], S["owner"], cc)
+    faces = _with_hanging(faces, {} if cells is None else cells["hanging"])
     own, nei, patch = S["owner"], S["neighbour"], S["patch"]
     internal = np.where(nei >= 0)[0]
     internal = internal[np.lexsort((nei[internal], own[internal]))]
@@ -526,8 +953,8 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
     with open(out / "faces", "w") as fh:
         fh.write(hdr("faceList", "faces") + f"{len(order)}\n(\n")
         fs = faces[order]
-        fh.write("".join(f"3({r[0]} {r[1]} {r[2]})\n" if r[3] < 0 else f"4({r[0]} {r[1]} {r[2]} {r[3]})\n"
-                         for r in fs.tolist()) + ")\n")
+        fh.write("".join(f"{len(v)}({' '.join(map(str, v))})\n" for v in ([x for x in r if x >= 0]
+                                                                           for r in fs.tolist())) + ")\n")
     with open(out / "owner", "w") as fh:
         fh.write(hdr("labelList", "owner", True) + f"{len(order)}\n(\n")
         fh.write("".join(f"{int(x)}\n" for x in own[order]) + ")\n")
@@ -542,8 +969,10 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
         start += len(idx)
     with open(out / "boundary", "w") as fh:
         fh.write(hdr("polyBoundaryMesh", "boundary") + f"{len(rows)}\n(\n" + "".join(rows) + ")\n")
-    return {"cells": int(ncell), "tets": int(len(tets)), "prisms": int(len(prisms)), "faces": int(len(order)),
+    return {"cells": int(ncell), "tets": int(len(tets)), "prisms": int(len(prisms)), "layer_cells": int(npc),
+            "faces": int(len(order)),
             "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"]}
 
 
-__all__ = ["LayerStack", "RULE", "build", "crossing_triangles", "stack_heights", "stitch", "write_polymesh"]
+__all__ = ["LayerStack", "RULE", "build", "cell_angles", "crossing_triangles", "stack_heights", "step_bands", "stitch",
+           "write_polymesh"]
