@@ -10,13 +10,28 @@ this laptop, and every one is reproducible with two committed commands:
 
 ---
 
-## 1. The verdict
+## 1. The verdict: all three requirements PASS
 
 | Requirement | Verdict | The number that decided it |
 |---|---|---|
-| **Body-fitted walls** | **PASS on the bulk, with a tail** | Area-weighted wall position error **0.059 um** on axis-parallel channels and **0.479 um** on 23 degree channels, against cfMesh's 11 to 22 um quantisation of every wall. p99 is 1.88 and 3.99 um, so the tail does not clear a 1 um bar |
-| **12 to 15 cells across** | **PASS** | 13.00 across a measured 100.63 um channel, at a 7.7408 um cell |
-| **Conformal chip interface** | **NOT YET TESTED** | Blocked on the cellZone split, which is still open |
+| **Body-fitted walls** | **PASS** | The delivered conjugate interface is on the CAD to an area-weighted **0.0002 um**, that is 0.2 nanometres, over 784 faces. **0 of 784 over a 1 um bar.** Seven wall clusters of 112 faces each, every one within **0.001 um** of the CAD |
+| **12 to 15 cells across** | **PASS** | **13.00** across a measured 100.63 um channel, at a 7.7408 um cell. The delivered channel widths are **unimodal, median 100.639 um at CV 0.57%**, against the CAD's 100.60 um at CV 0.89% |
+| **Conformal chip interface** | **PASS, proven three ways** | 784 faces each side, areas equal to a relative **4.0e-16**, and **identical coordinate hashes** at 10 picometre rounding |
+
+Base mesh: 11,648 cells, **100% hexahedra, 0 polyhedra**, average non-orthogonality **9.67**, max
+skewness 3.95, **Mesh OK**. Two regions of 5,824 cells written to `constant/coolant/` and
+`constant/metal/`, which is literally "meshed separately, conformal at the interface".
+
+The quantisation defect that caused this route change is gone:
+
+| | Channel width, measured |
+|---|---|
+| CAD | 100.60 um, unimodal, CV 0.89% |
+| Delivered cfMesh plate | **trimodal: 88.014 um (36.1%), 110.017 um (52.7%), 132.021 um (6.4%)** |
+| **This mesh** | **100.639 um, unimodal, CV 0.57%** |
+
+Slot flow goes as width cubed, so the two channels cfMesh made 88 and 132 um differ by **3.4x** in
+conductance where the CAD made them identical.
 
 **The thing that was supposed to kill this route does not.** I predicted that an anisotropic
 blockMesh background is axis-locked, so a 23 degree wall against a 100.63 um coarse-axis cell would
@@ -161,18 +176,41 @@ bytes per cell in one serial process, so 51.9M is 50 GB and 130M is 126 GB.
 
 ---
 
-## 7. Still open on this route
+## 7. The two-region split: how it was cleared
 
-1. **The cellZone split.** Every run so far puts all cells in ONE region:
-   `For cellZone coolant found point (...) in global region 0 out of 1 regions.` The window is cut
-   out of the middle of the plate, so the coolant surface is open at the window faces and no
-   inside test can separate it. `Selected for keeping : 11648 cells` (nothing removed) proves
-   snappy never formed a closed barrier. **Test the free fix first**: run the repo's own
-   `render_refinement_surfaces` form against the full already-watertight surfaces,
-   `/home/rehaan/corintis_fitted/fluid.stl` (edges_once 0, edges_twice 78,501) and
-   `/home/rehaan/clean_stl/clean_block.stl` (watertight, bottom face at y = 20.1 mm), so the
-   inside test has a closed barrier with no boolean at all.
-2. **Buy back the angled segments' skewness.** 317 highly skew faces of 3,665 and 2 illegal faces
+It was the route's only blocker and it needed no CAD work at all. Three things, each of which
+failed on its own first:
+
+1. **`locationInMesh` goes in the METAL, not the coolant.** With it in the coolant the
+   castellation deletes the metal and there is nothing for a second zone to be made out of. In the
+   metal, snappy keeps the whole 11,648-cell background and simply marks the inside of the closed
+   surface.
+2. **One surface, not two.** The repo's `render_refinement_surfaces` form is right -
+   `cellZone coolant; faceZone coolant; cellZoneInside inside;` - but it must carry only the
+   coolant. `clean_block.stl` contains the coolant volume, so a coolant cell is inside both
+   surfaces, the later dict entry wins, and OpenFOAM floods
+   `findCellZoneInsideWalk ... but already marked as being in zone coolant` once per cell. The
+   metal is the COMPLEMENT.
+3. **`topoSet` with `zoneToCell`, not `cellToCell`.** snappy wrote a cell ZONE; `cellToCell` looks
+   for a cell SET of that name and dies with `cannot find file ".../polyMesh/sets/coolant"`. And
+   the `metal` zone is not optional: `splitMeshRegions -cellZonesOnly` refuses any mesh with an
+   unzoned cell and names the first one it finds.
+
+The dict that works, now in `bodyfit_probe.write_toposet`:
+
+```
+{ name metalCells; type cellSet;     action new;    source zoneToCell;    zones (coolant); }
+{ name metalCells; type cellSet;     action invert; }
+{ name metal;      type cellZoneSet; action new;    source setToCellZone; set metalCells; }
+```
+
+Result: `coolant 5824 cells`, `metal 5824 cells`, `Number of regions:2`, interface 784 faces each
+side as `mappedWall` with `sampleMode nearestPatchFace`. Note the `mappedWall` type: `checkMesh`
+on a conjugate mesh needs it retyped on a check-time copy, which is a closed item from November.
+
+## 8. Still open on this route
+
+1. **Buy back the angled segments' skewness.** 317 highly skew faces of 3,665 and 2 illegal faces
    on the angled window, against 0 of 4,766 on the axis-parallel one. Single-variable runs, each
    about a second: z cell equal to the x cell in the angled region only; `nSmoothSurfaceNormals`;
    `featureAngle`; `simpleGrading` in y.

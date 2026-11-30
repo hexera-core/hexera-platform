@@ -344,7 +344,7 @@ def main(argv):
     # slivers out of thousands of faces is a mesh-quality problem, and checkMesh is what judges
     # that. Gating on the max would have failed a mesh whose wall is on the CAD to 59 nanometres.
     slivers = int((dist > POSITION_BAR_UM).sum())
-    print("  area-weighted mean  %.4f um   bar %.1f um" % (awm, POSITION_BAR_UM))
+    print(f"  area-weighted mean  {awm:.4f} um   bar {POSITION_BAR_UM:.1f} um")
     print("  worst single face   %.4f um   (%d of %d faces over the bar, %.3f%% of area)"
           % (dist.max(), slivers, len(dist), 100.0 * a[dist > POSITION_BAR_UM].sum() / a.sum()))
     g1 = awm <= POSITION_BAR_UM and p99 <= POSITION_BAR_UM

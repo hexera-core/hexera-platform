@@ -56,6 +56,7 @@ All lengths on the command line are MILLIMETRES. Everything written into the cas
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -162,8 +163,31 @@ def write_feature_dict(case: Path) -> None:
         "}\n")
 
 
-def write_snappy_dict(case: Path, level: int, inside_pt, min_vol: float) -> None:
-    """The snap dict, with every number that is not a tutorial default justified in place."""
+def write_snappy_dict(case: Path, level: int, inside_pt, min_vol: float,
+                      zones: bool = False) -> None:
+    """The snap dict, with every number that is not a tutorial default justified in place.
+
+    zones=True asks for the TWO-REGION form the repo already ships
+    (multiregion_runner.render_refinement_surfaces): `cellZone` + `faceZone` + `cellZoneInside
+    inside`, which marks every cell inside the closed coolant surface as a zone instead of
+    deleting the outside. It needs a CLOSED surface, which /home/rehaan/corintis_fitted/fluid.stl
+    is (edges_once 0, edges_twice 78,501), and a locationInMesh in the METAL so nothing is
+    removed.
+
+    What it must NOT do is put both materials' surfaces in the dict with cellZoneInside on each.
+    clean_block.stl contains the coolant volume, so a coolant cell is inside both surfaces, the
+    later entry wins, and OpenFOAM floods `findCellZoneInsideWalk ... but already marked as being
+    in zone coolant` once per cell. The metal zone is the COMPLEMENT, and topoSet makes it after
+    meshing, which is what native.NATIVE_STAGES already does.
+    """
+    surf = ("    refinementSurfaces\n    {\n        coolant\n        {\n"
+            "            level (%d %d);\n"
+            "            cellZone coolant;\n"
+            "            faceZone coolant;\n"
+            "            cellZoneInside inside;\n"
+            "        }\n    }\n" % (level, level)) if zones else (
+            "    refinementSurfaces { coolant { level (%d %d); patchInfo { type wall; } } }\n"
+            % (level, level))
     (case / "system" / "snappyHexMeshDict").write_text(
         "FoamFile\n{\n    version 2.0; format ascii; class dictionary;\n"
         "    location system; object snappyHexMeshDict;\n}\n"
@@ -178,8 +202,7 @@ def write_snappy_dict(case: Path, level: int, inside_pt, min_vol: float) -> None
         "    maxLoadUnbalance 0.10;\n"
         "    nCellsBetweenLevels 3;\n"
         '    features ( { file "coolant.eMesh"; level %d; } );\n' % level +
-        "    refinementSurfaces { coolant { level (%d %d); patchInfo { type wall; } } }\n"
-        % (level, level) +
+        surf +
         "    resolveFeatureAngle 30;\n"
         "    refinementRegions {{}}\n"
         "    locationInMesh ({:.12g} {:.12g} {:.12g});\n".format(*tuple(inside_pt)) +
@@ -235,6 +258,49 @@ def write_snappy_dict(case: Path, level: int, inside_pt, min_vol: float) -> None
         "mergeTolerance 1e-8;\n")
 
 
+def write_toposet(case: Path) -> None:
+    """Make the metal zone as the COMPLEMENT of the coolant zone.
+
+    snappy marks only what is inside the closed surface, so after meshing exactly one zone exists.
+    The other material is everything else, and that is a set operation, not a second surface: two
+    `cellZoneInside inside` entries on nested surfaces make every coolant cell a member of both and
+    OpenFOAM floods `already marked as being in zone coolant` once per cell.
+
+    It has to be `zoneToCell`, not `cellToCell`. snappy wrote a cell ZONE; `cellToCell` looks for
+    a cell SET of that name and dies with `cannot find file ".../polyMesh/sets/coolant"`. And the
+    `metal` zone is not optional: `splitMeshRegions -cellZonesOnly` refuses a mesh with any
+    unzoned cell, naming the first one it finds.
+    """
+    (case / "system" / "topoSetDict.zoned").write_text(
+        "FoamFile\n{\n    version 2.0; format ascii; class dictionary;\n"
+        "    location system; object topoSetDict;\n}\n"
+        "actions\n(\n"
+        "    { name metalCells; type cellSet; action new; source zoneToCell;"
+        " zones (coolant); }\n"
+        "    { name metalCells; type cellSet; action invert; }\n"
+        "    { name metal; type cellZoneSet; action new; source setToCellZone;"
+        " set metalCells; }\n"
+        ");\n")
+
+
+def read_cell_zones(case: Path) -> list[tuple[str, int]]:
+    """Per-zone cell counts out of constant/polyMesh/cellZones.
+
+    Read the `cellLabels List<label> N` counts, NEVER the `names 2 ( coolant metal )` header: the
+    header is present and correct even when both zones are empty, and that trap cost one wrong
+    read during planning.
+    """
+    f = case / "constant" / "polyMesh" / "cellZones"
+    if not f.exists():
+        return []
+    t = f.read_text(errors="replace")
+    out = []
+    for m in re.finditer(r"([A-Za-z_][\w]*)\s*\{[^}]*?cellLabels\s+List<label>\s*(\d+)",
+                         t, re.S):
+        out.append((m.group(1), int(m.group(2))))
+    return out
+
+
 def _read_stl(path: str):
     import numpy as np
     with open(path, "rb") as f:
@@ -244,7 +310,7 @@ def _read_stl(path: str):
     return raw[:, :48].copy().view("<f4").reshape(n, 4, 3)[:, 1:, :].astype(float)
 
 
-def find_inside_point(stl: str, window_mm, y_m):
+def find_inside_point(stl: str, window_mm, y_m, metal: bool = False):
     """A point inside the coolant, found by chord-scanning the real surface.
 
     snappy keeps the side of the surface that locationInMesh falls on, so this decides whether the
@@ -276,7 +342,17 @@ def find_inside_point(stl: str, window_mm, y_m):
     inwin = [(a, b) for a, b in segs if b > x0 and a < x1]
     if not inwin:
         raise SystemExit(f"coolant crossings exist but none inside the window x {x0 * 1e3:.4f}..{x1 * 1e3:.4f} mm")
-    a, b = max(inwin, key=lambda s: min(s[1], x1) - max(s[0], x0))
+    if metal:
+        # The gaps BETWEEN coolant segments are metal. Take the middle of the widest one that
+        # falls inside the window, so the castellation keeps the whole window instead of deleting
+        # the metal and leaving nothing for the second zone to be made out of.
+        gaps = [(segs[i][1], segs[i + 1][0]) for i in range(len(segs) - 1)]
+        gw = [(g0, g1) for g0, g1 in gaps if g1 > x0 and g0 < x1]
+        if not gw:
+            raise SystemExit("no metal gap inside the window; pick another window")
+        a, b = max(gw, key=lambda s: min(s[1], x1) - max(s[0], x0))
+    else:
+        a, b = max(inwin, key=lambda s: min(s[1], x1) - max(s[0], x0))
     xm = 0.5 * (max(a, x0) + min(b, x1))
     print("ray at y=%.6f z=%.6f: %d crossings, %d coolant segments, %d in window"
           % (yc, zc, len(xs), len(segs), len(inwin)))
@@ -361,8 +437,10 @@ def main(argv):
     print(f"across    {CHANNEL_UM / (cell_x * 1e6 / (2 ** level)):.2f} cells over a {CHANNEL_UM:.2f} um channel at the final cell")
     print(f"minVol    {min_vol:.3g}  (the shipped 1e-13 is {1e-13 / min_vol:.0f}x too large here)")
 
-    inside = find_inside_point(COOLANT_STL, win, (y0, y1))
-    print("inside    ({:.9f} {:.9f} {:.9f})".format(*inside))
+    zones = "--zones" in flags
+    inside = find_inside_point(COOLANT_STL, win, (y0, y1), metal=zones)
+    print("inside    ({:.9f} {:.9f} {:.9f})   {}".format(
+        *inside, "in the METAL, so nothing is removed" if zones else "in the COOLANT"))
 
     if case.exists():
         shutil.rmtree(case)
@@ -371,7 +449,9 @@ def main(argv):
     write_skeleton(case)
     write_block_mesh(case, box, div)
     write_feature_dict(case)
-    write_snappy_dict(case, level, inside, min_vol)
+    write_snappy_dict(case, level, inside, min_vol, zones=zones)
+    if zones:
+        write_toposet(case)
     print("case written")
 
     if "--no-run" in flags:
@@ -382,11 +462,38 @@ def main(argv):
               "surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1; "
               "snappyHexMesh -overwrite > log.snappyHexMesh 2>&1; "
               "checkMesh -constant > log.checkMesh 2>&1; true")
+    if zones:
+        stages = ("blockMesh > log.blockMesh 2>&1; "
+                  "surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1; "
+                  "snappyHexMesh -overwrite > log.snappyHexMesh 2>&1; "
+                  "topoSet -dict system/topoSetDict.zoned > log.topoSet 2>&1; "
+                  "splitMeshRegions -cellZonesOnly -overwrite > log.split 2>&1; "
+                  "checkMesh -constant -allRegions > log.checkMesh 2>&1; true")
     # -u is NOT optional: the image runs as uid 1000 and a root-owned case refuses every log write.
     cmd = ("docker run --rm -u %d:%d -v %s:/case -w /case --entrypoint bash %s "
            "-lc 'source %s; %s'" % (uid, uid, case.resolve(), IMAGE, BASHRC, stages))
     sh(cmd, check=False)
     report(case)
+    if zones:
+        zl = read_cell_zones(case)
+        print("--- cellZones ---")
+        if not zl:
+            print("   none written")
+        for n, k in zl:
+            print("   %-12s %d cells" % (n, k))
+        for log in ("log.topoSet", "log.split"):
+            f = case / log
+            if not f.exists():
+                print(f"   MISSING {log}")
+                continue
+            for line in f.read_text(errors="replace").splitlines():
+                if any(w in line for w in ("Number of regions", "Only one region",
+                                           "Sizes of interfaces", "already marked",
+                                           "out of 1 regions", "FATAL", "Writing", "Created")):
+                    print(f"   {log}: {line.strip()[:140]}")
+                    break
+            else:
+                continue
     return 0
 
 
