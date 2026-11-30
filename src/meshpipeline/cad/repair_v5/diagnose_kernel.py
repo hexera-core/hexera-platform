@@ -1,5 +1,6 @@
 # Responsibility: The one kernel measurement v5 diagnosis adds: the geometry of each face pair near a failure site.
-# Owns: `v5_pair_facts` (registered kernel fn) and the pure `pair_facts_of` it is built from.
+# Owns: `v5_pair_facts` (registered kernel fn), the pure `pair_facts_of` it is built from, and `between` (air or
+#       material between two faces of one body).
 # Boundaries: measures, never decides. The class rule lives in diagnose.py; the thresholds that say "coaxial" for
 #             `split_aligned` are that op's own (ops/imprint.py), read here, not copied.
 """Face-pair geometry for defect diagnosis.
@@ -24,6 +25,36 @@ CALL_BUDGET_S = 60.0
 MAX_NAMED_FACES = 12
 MAX_PARTNERS_PER_FACE = 6
 _CURVED = ("cylinder", "cone")
+#: = sites_kernel.CONTACT_MM
+CONTACT_MM = 1e-7
+#: closest-point solutions whose midpoint is classified, solutions inside both faces first
+BETWEEN_SOLUTIONS = 6
+
+
+def between(fa: Any, fb: Any, solid: Any) -> str | None:
+    """What lies between two faces of one `solid`: "material" (a closest-point midpoint inside it - a wall),
+    "air" (midpoints outside it - a slot, a groove, a clearance), or None (every midpoint on its boundary: unknown).
+    Solutions interior to both faces are read first: a coaxial tube's first solutions sit on the faces' edges, where
+    the midpoint is on the solid and says nothing (the same order verdict.thin_sizing reads walls in)."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_OUT
+
+    m = BRepExtrema_DistShapeShape(fa, fb)
+    if not m.IsDone() or m.NbSolution() < 1:
+        return None
+    order = sorted(range(1, m.NbSolution() + 1), key=lambda k: (
+        not (m.SupportTypeShape1(k) == BRepExtrema_IsInFace and m.SupportTypeShape2(k) == BRepExtrema_IsInFace), k))
+    air = False
+    for k in order[:BETWEEN_SOLUTIONS]:
+        pa, pb = m.PointOnShape1(k), m.PointOnShape2(k)
+        mid = gp_Pnt((pa.X() + pb.X()) / 2, (pa.Y() + pb.Y()) / 2, (pa.Z() + pb.Z()) / 2)
+        state = BRepClass3d_SolidClassifier(solid, mid, 1e-7).State()
+        if state == TopAbs_IN:
+            return "material"
+        air = air or state == TopAbs_OUT
+    return "air" if air else None
 
 
 def _kind(face: Any) -> str:
@@ -189,7 +220,12 @@ def v5_pair_facts(payload: dict) -> dict:
             if facts["gap_mm"] is None or facts["gap_mm"] > limit:
                 continue
             seen.add((min(a, b), max(a, b)))
-            found.append({"a": a, "b": b, "solid_a": solid.get(a), "solid_b": solid.get(b), **facts})
+            row = {"a": a, "b": b, "solid_a": solid.get(a), "solid_b": solid.get(b), **facts}
+            if solid.get(a) is not None and solid.get(a) == solid.get(b) and facts["gap_mm"] > CONTACT_MM:
+                # CLOSE AIR GAPS (owner 2026-11-30): a pair of ONE body is an air gap (closed) or a material wall
+                # (valid; the check sizes it) - `repair_v5.gap_close`
+                row["between"] = between(fa, fb, maps["solid"].FindKey(solid[a]))
+            found.append(row)
         found.sort(key=lambda p: (p["gap_mm"], p["b"]))
         out += found[:MAX_PARTNERS_PER_FACE]
     return {"pairs": out, "truncated": truncated, "diagonal_mm": round(diag, 6)}

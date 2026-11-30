@@ -1,0 +1,179 @@
+"""CLOSE AIR GAPS (owner 2026-11-30) and fix #3 of the why-unrepaired analysis: an air gap is closed (any size, each
+closure reviewed), a material wall is left to the check's thin-wall sizing; tweak never runs on one body; the splits
+enter an air gap's row only where the facet sag can bridge the gap; the check's wall scan reaches the failing walls."""
+
+from __future__ import annotations
+
+import pytest
+
+from meshpipeline.cad.repair_v4 import limits, seq
+from meshpipeline.cad.repair_v4.local_verify import Defect
+from meshpipeline.cad.repair_v4.ops import REGISTRY
+from meshpipeline.cad.repair_v4.types import Site
+from meshpipeline.cad.repair_v4.verdict import thin_sizing as TS
+from meshpipeline.cad.repair_v5 import diagnose as D
+from meshpipeline.cad.repair_v5 import gap_close as GC
+from meshpipeline.cad.repair_v5 import loop as L
+from meshpipeline.cad.repair_v5.result import GAP_CLOSED, from_v5
+
+# --- the cause kind --------------------------------------------------------------------------------------------
+
+
+def _pair(gap: float, *, bodies: tuple = ("B1", "B1"), between: str | None = None, **geo: float) -> dict:
+    p = {"a": "F1", "b": "F2", "gap_mm": gap, "body_a": bodies[0], "body_b": bodies[1], **geo}
+    if between is not None:
+        p["between"] = between
+    return p
+
+
+def test_a_wall_of_one_body_is_a_wall_and_its_row_never_closes_or_moves_it() -> None:
+    # 37b6afa4cf69 (abc 0055_00555512): F279/F285, a 1.5875 mm tube wall of one solid, material between
+    tube = _pair(1.5875, between="material", radius_a_mm=6.35, radius_b_mm=4.7625)
+    assert GC.kind_of(tube, h_mm=43.71, diagonal_mm=437.1, coaxial=True) == "wall_coaxial"
+    assert GC.kind_of(_pair(0.294, between="material"), h_mm=10.1, diagonal_mm=101.0, coaxial=False) == "wall"
+    for kind in ("wall", "wall_coaxial"):
+        ops = {r[0] for r in GC.ROWS[kind]}
+        assert not ops & {"tweak", "glue_gap", "fill_gap"}
+
+
+def test_an_air_gap_is_closed_glue_only_a_slip_apart_tweak_only_two_bodies_not_coaxial() -> None:
+    one = GC.kind_of(_pair(1.49, between="air"), h_mm=6.39, diagonal_mm=63.9, coaxial=False)
+    assert one == "gap_one"
+    assert [r[0] for r in GC.ROWS[one]] == ["fill_gap", "defeature"]
+    # unknown between (edge solutions only): an air gap for the row - fill_gap measures the midpoints itself
+    assert GC.kind_of(_pair(1.5, between=None), h_mm=21.0, diagonal_mm=210.0, coaxial=False) == "gap_one"
+    slip = GC.kind_of(_pair(0.03, bodies=("B1", "B2")), h_mm=50.0, diagonal_mm=400.0, coaxial=False)
+    assert slip == "gap_two_slip"
+    assert [r[0] for r in GC.ROWS[slip]] == ["glue_gap", "fill_gap", "tweak", "defeature"]
+    # 80c009cb7456's F3/F6: 5.08 mm, r 233.7 / 228.6 at h 182.2 - 9 segments sag 14 mm, so the splits stay
+    wide = GC.kind_of(_pair(5.08, bodies=("B1", "B2"), radius_a_mm=233.7, radius_b_mm=228.6), h_mm=182.2,
+                      diagonal_mm=1822.0, coaxial=True)
+    assert wide == "gap_two_coaxial_sag"
+    assert [r[0] for r in GC.ROWS[wide]] == ["fill_gap", "split_aligned", "split_by_proximity", "defeature"]
+    assert [r[0] for r in GC.ROWS["gap_two_coaxial"]] == ["fill_gap", "defeature"]
+    assert GC.kind_of(_pair(0.0, bodies=("B1", "B2")), h_mm=5.0, diagonal_mm=50.0, coaxial=False) is None
+
+
+def test_no_row_of_one_body_offers_tweak() -> None:
+    for kind, row in GC.ROWS.items():
+        if kind.startswith(("wall", "gap_one")):
+            assert ("tweak",) not in row, kind
+        assert len(row) <= 6, kind
+
+
+def test_splits_enter_an_air_gap_row_only_when_the_facet_sag_can_bridge_the_gap() -> None:
+    # a flat pair has no sag: no split can help (split_by_proximity itself declines "not curved enough")
+    assert not GC.sag_bridges(_pair(0.14), 31.0)
+    # r 20 mm at h 43.7: 7 segments, sag 1.98 mm - bridges 1.6 mm, not 3 mm
+    assert GC.sag_bridges(_pair(1.6, radius_a_mm=20.0), 43.7)
+    assert not GC.sag_bridges(_pair(3.0, radius_a_mm=20.0), 43.7)
+    sag = GC.kind_of(_pair(1.6, bodies=("B1", "B2"), radius_a_mm=20.0, radius_b_mm=21.6), h_mm=43.7,
+                     diagonal_mm=437.0, coaxial=True)
+    assert sag == "gap_two_coaxial_sag"
+    assert {"split_aligned", "split_by_proximity"} <= {r[0] for r in GC.ROWS[sag]}
+    for kind, row in GC.ROWS.items():
+        if kind.startswith("gap") and not kind.endswith("_sag"):
+            assert not {r[0] for r in row} & {"split_aligned", "split_by_proximity", "split_angle"}, kind
+
+
+def test_the_slip_size_is_the_one_definition_and_a_closure_moves_at_most_its_gap_and_margin() -> None:
+    for diag in (10.0, 100.0, 5000.0):
+        assert GC.slip_mm(diag) == pytest.approx(limits.coincidence_tolerance(diag))
+    assert GC.move_limit_mm(2.0) == pytest.approx(3.2)
+
+
+# --- the class table, diagnose and params_for ---------------------------------------------------------------------
+
+
+def test_every_kind_has_its_row_in_the_class_table_and_the_kind_picks_it() -> None:
+    for kind, row in GC.ROWS.items():
+        assert L.CLASS_REPAIRS[f"close_faces:{kind}"] == row
+    d = Defect("S@F1", "mesher", "other", ("F1",), member="gmsh_prod", cls="close_faces",
+               cause={"kind": "gap_one", "coaxial": True})
+    assert L.table_key(d) == "close_faces:gap_one"
+
+
+def test_classify_site_puts_the_kind_on_a_close_faces_cause() -> None:
+    site = Site("S@F1", "self_overlap", ["F1"], [], ["gmsh_default"], None,
+                {"failures": [{"mesher": "gmsh_default", "error_kind": "overlapping_facets"}]}, None)
+    pairs = [{"a": "F1", "b": "F2", "gap_mm": 0.294, "solid_a": 1, "solid_b": 1, "body_a": "B1", "body_b": "B1",
+              "between": "air", "cross": {"gmsh_default": 3}}]
+    cls, _rule, cause = D.classify_site(site, pairs=pairs, h_mm=10.0, hard=[], min_sicn={}, diagonal_mm=100.0)
+    assert cls == "close_faces" and cause["kind"] == "gap_one" and cause["between"] == "air"
+
+
+def test_tweak_takes_the_measured_pairs_two_bodies_over_a_defect_relocated_onto_one() -> None:
+    d = Defect("S@B1", "mesher", "overlapping_facets", ("B1",), cls="close_faces",
+               cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B2", "gap_mm": 0.02},
+               measurement={"diagonal_mm": 50.0})
+    assert seq.params_for("tweak", d) == (["B1", "B2"], {"max_mm": pytest.approx(0.05)})
+    same = Defect("S@B1", "mesher", "overlapping_facets", ("B1",), cls="close_faces",
+                  cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B1", "gap_mm": 0.02})
+    with pytest.raises(seq.NoParameters):
+        seq.params_for("tweak", same)
+
+
+def test_fill_closes_any_size_and_glue_only_a_slip_apart() -> None:
+    d = Defect("S@F3", "mesher", "other", ("F3",), cls="close_faces",
+               cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B2", "gap_mm": 5.08},
+               measurement={"diagonal_mm": 1822.0})
+    assert seq.params_for("fill_gap", d) == (["F3", "F9"], {"max_mm": pytest.approx(1.6 * 5.08)})
+    with pytest.raises(seq.NoParameters, match="slip apart"):
+        seq.params_for("glue_gap", d)
+    near = Defect("S@F3", "mesher", "other", ("F3",), cls="close_faces",
+                  cause={"a": "F3", "b": "F9", "body_a": "B1", "body_b": "B2", "gap_mm": 0.0122},
+                  measurement={"diagonal_mm": 41.6})
+    assert seq.params_for("glue_gap", near)[0] == ["F3", "F9"]
+    assert seq.aim_reason("fill_gap", d) is None
+
+
+def test_the_closing_ops_are_registered_class_only_with_no_size_limit() -> None:
+    for name in GC.CLOSING_OPS:
+        op = REGISTRY[name]
+        assert op.v5_class_only
+        assert "maximum" not in op.params_schema["properties"]["max_mm"]
+    # search_ai's proposer still sees tweak with its slip bound: its surface is unchanged
+    assert REGISTRY["tweak"].params_schema["properties"]["max_mm"]["maximum"] == 0.1
+
+
+# --- review ------------------------------------------------------------------------------------------------------
+
+
+def _verdict(clean: bool = True, dev: float = 0.0) -> object:
+    faithful = type("F", (), {"max_dev_mm": dev, "volume_ratio": 1.0, "bbox_ratio": 1.0})()
+    return type("V", (), {"clean": clean, "panel": [], "faithful": faithful})()
+
+
+def test_a_delivered_closure_goes_to_review_whatever_layer_3_measured() -> None:
+    kw = {"choice": "v5", "input_verdict": _verdict(False), "history": (), "matches": (), "seconds": 1.0,
+          "spend_usd": 0.0}
+    closed = from_v5(final_verdict=_verdict(dev=0.01), delivered=True, gap_closed=True, **kw)
+    assert GAP_CLOSED in closed.flags and closed.needs_review and not closed.auto_accepted
+    plain = from_v5(final_verdict=_verdict(dev=0.01), delivered=True, **kw)
+    assert GAP_CLOSED not in plain.flags and not plain.needs_review
+    assert GAP_CLOSED not in from_v5(final_verdict=_verdict(False), delivered=False, gap_closed=True, **kw).flags
+
+
+def test_closed_any_reads_the_delivered_history() -> None:
+    assert GC.closed_any([{"op": "split_angle"}, {"op": "fill_gap"}])
+    assert not GC.closed_any([type("Diff", (), {"op": "tweak"})()])
+
+
+def test_the_closure_flag_has_customer_words() -> None:
+    from meshpipeline.contracts.repair_plain import FLAG_WORDS
+
+    assert GAP_CLOSED in FLAG_WORDS
+
+
+# --- the check's wall scan --------------------------------------------------------------------------------------
+
+
+def test_box_separation_is_zero_when_boxes_meet_and_the_gap_between_them_otherwise() -> None:
+    assert TS.box_separation((0, 0, 0, 1, 1, 1), (0.5, 0.5, 0.5, 2, 2, 2)) == 0.0
+    assert TS.box_separation((0, 0, 0, 1, 1, 1), (1, 4, 1, 2, 5, 2)) == pytest.approx(3.0)
+    assert TS.box_separation((0, 0, 0, 1, 1, 1), (4, 5, 1, 5, 6, 2)) == pytest.approx(5.0)
+
+
+def test_the_wall_scan_reads_past_corners_and_its_version_moved() -> None:
+    assert TS.config()["version"] >= 10
+    assert TS.WALL_SCAN_FACTOR * TS.MAX_WALLS >= 208     # 37b6afa4cf69: its wall is read after 184 corners

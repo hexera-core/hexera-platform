@@ -38,6 +38,7 @@ from meshpipeline.cad.repair_v5 import conformal as C
 from meshpipeline.cad.repair_v5 import diagnose as D
 from meshpipeline.cad.repair_v5 import events as EV
 from meshpipeline.cad.repair_v5 import facet_local as FL
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import narrow as N
 from meshpipeline.cad.repair_v5 import open_shell as S
 from meshpipeline.cad.repair_v5 import quality as QL
@@ -121,6 +122,11 @@ CLASS_REPAIRS.update({
     # split_closed on a closed one, split_continuity at a C1 break, reapproximate a bad parameterisation, to_canonical
     # a spline that is really analytic, unify_same_domain across a near-tangent edge, imprint touching faces
     **{f"{FL.CLASS}:{kind}": row for kind, row in FL.KIND_REPAIRS.items()},
+    # CLOSE AIR GAPS (owner 2026-11-30, `gap_close`): close_faces by the measured cause KIND. An air gap (two bodies,
+    # or one body with air between) is CLOSED, any size: glue (a slip apart), fill, tweak (two bodies, not coaxial);
+    # the splits only where the facet sag can bridge the gap (they left it "still there" 106 times in
+    # snap-nrm-202611290944). A material wall of one body keeps the splits and defeature - never tweak (one body)
+    **{f"close_faces:{kind}": row for kind, row in GC.ROWS.items()},
 })
 
 #: the prefix an `unknown` defect's table key carries: `unknown:<code>`. A class name and a code can be the same
@@ -209,6 +215,13 @@ def predicting(base: Callable[..., Any]) -> Callable[..., Any]:
         if not local and (defect.cls != "close_faces" or not (defect.cause or {}).get("face_pairs")):
             return base(pool, ws_before, ws_after, defect, touched, **kw)
         import dataclasses
+
+        last = (getattr(ws_after, "history", None) or [None])[-1]
+        if getattr(last, "op", None) in GC.CLOSING_OPS:
+            # a gap closure makes the pair TOUCH (a shared face, or a fill between them): the predictor's 2D meshes of
+            # what the faces became would count the shared face against itself. The local mesh decides
+            got = base(pool, ws_before, ws_after, defect, touched, **kw)
+            return dataclasses.replace(got, detail={**got.detail, "fast_check": "skipped: the gap was closed"})
 
         from meshpipeline.cad.repair_v4.local_verify import LocalResult
 
