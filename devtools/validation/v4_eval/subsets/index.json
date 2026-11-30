@@ -1,0 +1,50 @@
+{
+ "subsets": {
+  "clean_control_10": {
+   "clean": "clean_control_10.json",
+   "dev": null,
+   "files": 10
+  },
+  "close_faces_air_gap": {
+   "clean": "clean_control_10.json",
+   "dev": "close_faces_air_gap.json",
+   "files": 13
+  },
+  "close_faces_thin_wall": {
+   "clean": "clean_control_10.json",
+   "dev": "close_faces_thin_wall.json",
+   "files": 9
+  },
+  "crossing_sliver": {
+   "clean": "clean_control_10.json",
+   "dev": "crossing_sliver.json",
+   "files": 11
+  },
+  "low_quality": {
+   "clean": "clean_control_10.json",
+   "dev": "low_quality.json",
+   "files": 32
+  },
+  "overlap_multibody": {
+   "clean": "clean_control_10.json",
+   "dev": "overlap_multibody.json",
+   "files": 22
+  },
+  "smoke": {
+   "clean": "smoke_clean_5.json",
+   "dev": "smoke.json",
+   "files": 15
+  },
+  "surface_crossing": {
+   "clean": "clean_control_10.json",
+   "dev": "surface_crossing.json",
+   "files": 8
+  },
+  "timed_out": {
+   "clean": "clean_control_10.json",
+   "dev": "timed_out.json",
+   "files": 14
+  }
+ },
+ "wave": "snap-nrm-202611290944"
+}
