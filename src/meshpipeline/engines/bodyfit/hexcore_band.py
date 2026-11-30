@@ -80,6 +80,10 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     return 0
 
 
+#: a point is on the floor when it is this share of the model's span from it (bodyfit_mesh's own box tolerance)
+FLOOR_TOL = 1e-6
+
+
 def _floor_of(j) -> tuple[int, float] | None:
     return (int(j["floor_axis"]), float(j["floor_mm"])) if "floor_axis" in j.files else None
 
@@ -171,7 +175,7 @@ def _floor_piece(gmsh, j, tris: np.ndarray, off: int, inner: list[int], h_mm: fl
     if Ti:
         rims.append(boundary_edges(np.vstack(Ti)))
     span = float(np.ptp(X[tags_all], axis=0).max()) or 1.0
-    tol = 1e-6 * span
+    tol = FLOOR_TOL * span
     loops: list[np.ndarray] = []
     for E in rims:
         if not len(E):
@@ -284,8 +288,10 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
         out[on_join[F].all(axis=1)] = 1
         out[(F < nv).all(axis=1)] = 0
         if floor is not None:
-            # every corner on the floor: the ground (a wall face never lies in it - the body was cut there)
-            out[(np.abs(Pall[F][:, :, floor[0]] - floor[1]) < 1e-9 * span).all(axis=1)] = 2
+            # every corner on the floor: the ground (a wall face never lies in it - the body was cut there). The wall's
+            # contact nodes are the surface STL's single-precision points, off a floor that is not at 0 by up to 1e-7
+            # of its height (board part 00061861: faces left on no patch, "open cells"), hence the box's tolerance
+            out[(np.abs(Pall[F][:, :, floor[0]] - floor[1]) < FLOOR_TOL * span).all(axis=1)] = 2
         return out
     pm = ws / "constant" / "polyMesh"
     shutil.rmtree(pm, ignore_errors=True)
