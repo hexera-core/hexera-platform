@@ -94,12 +94,15 @@ class QualityFault:
 
 #: THE SLIVER LADDER, one for every sliver cause (low_quality's sliver and small face, facet_crossing_local's sliver):
 #: merge the face into the neighbour it continues into (its neighbours extended over it, the deviation measured);
-#: collapse its short ends; remove it (defeaturing, else ShapeFix_FixSmallFace's strip/spot collapse, and its small
-#: edges by ShapeFix_Wireframe); defeature it at the located faces; refit it with that neighbour as one surface;
-#: unify it with a co-surface neighbour (ShapeUpgrade_UnifySameDomain); refine a close pair's facets. A rung the
-#: cause cannot size is an explicit NoParameters in the match log, never a silent omission.
-SLIVER_LADDER: tuple[tuple[str, ...], ...] = (("merge_sliver",), ("collapse_edge",), ("remove_small",), ("defeature",),
-                                              ("refit_cluster",), ("unify_same_domain",), ("split_by_proximity",))
+#: remove it (defeaturing, else ShapeFix_FixSmallFace's strip/spot collapse, and its small edges by
+#: ShapeFix_Wireframe); defeature it at the located faces; collapse its short ends; refine a close pair's facets;
+#: refit it with that neighbour as one surface. A rung the cause cannot size is an explicit NoParameters in the match
+#: log, never a silent omission. AT MOST `tournament.MAX_ENTRANTS` (6) rungs, in the order the paired subset run
+#: (sliver_all, REF b5a2c0f69) found them surviving on sliver defects - merge 14, remove_small 12, defeature 12,
+#: collapse (ends) a few, split_by_proximity 1, refit_cluster 1 - so the largest parts (3 entrants) get the three that
+#: earned it; unify_same_domain (1 survivor in 46, 0 on the crossing strips) is left out.
+SLIVER_LADDER: tuple[tuple[str, ...], ...] = (("merge_sliver",), ("remove_small",), ("defeature",), ("collapse_edge",),
+                                              ("split_by_proximity",), ("refit_cluster",))
 
 
 def sliver_params(row: dict, reverse: dict, e: float, *, protect: bool) -> dict:

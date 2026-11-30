@@ -30,8 +30,12 @@ def test_every_sliver_cause_runs_the_same_ladder() -> None:
     assert QL.SLIVER_LADDER[0] == ("merge_sliver",)
     # the rungs the owner asked for, each one op (no copies, no class-specific variants)
     assert {r[0] for r in QL.SLIVER_LADDER} >= {"merge_sliver", "collapse_edge", "remove_small", "defeature",
-                                                "refit_cluster", "unify_same_domain"}
+                                                "refit_cluster"}
     assert all(len(r) == 1 for r in QL.SLIVER_LADDER)
+    # every rung can enter: the tournament admits at most MAX_ENTRANTS (Greptile: a 7th rung never ran)
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    assert len(QL.SLIVER_LADDER) <= T.MAX_ENTRANTS
 
 
 def test_sliver_params_size_the_merge_the_ends_and_the_neighbour() -> None:
@@ -77,8 +81,6 @@ def test_every_rung_is_aimed_from_the_crossing_cause() -> None:
     assert edges == ["E21", "E22"] and params == {"max_length_mm": QL.SIZE_MARGIN * 4.0}
     assert seq.params_for("remove_small", d, live=live) == (["F7"], {"max_width_mm": QL.SIZE_MARGIN * 4.2})
     assert seq.params_for("refit_cluster", d, live=live)[0] == ["F7", "F8"]
-    # a lone face unifies with nothing: the measured neighbour rides along
-    assert seq.params_for("unify_same_domain", d, live=live) == (["F7", "F8"], {"scope": "targets", "keep": []})
     # a dead end is not aimed at
     assert seq.params_for("collapse_edge", d, live=live - {"E22"})[0] == ["E21"]
 
