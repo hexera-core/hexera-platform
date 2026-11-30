@@ -22,14 +22,16 @@ CFDREQ-50   THE LAYER STACK IS THE PRODUCT'S. The first layer is the one the use
             gave them, else the stack grows until its last layer is about STACK_TOP_REL of the wall
             cell (cfd_requirements.stack_count), or - on a laminar wall - fills its boundary layer
             (cfd_requirements.laminar_stack). With nothing asked: DEFAULT_LAYERS layers growing
-            DEFAULT_GROWTH, the last one LAST_LAYER_REL of the wall cell.
+            DEFAULT_GROWTH, the last one LAST_LAYER_REL of the wall cell. A stack whose last layer would stop under
+            TOP_MIN_REL of the wall cell gets more layers (to MAX_LAYERS), then a faster growth (to MAX_GROWTH).
 LAD-cfd-17  ROUTE A, THEN ROUTE B, IN ONE ATTEMPT. A grows the layers with gmsh's own extrusion
             (fast, the whole wall covered, but nothing stops two layer tops meeting at a fin root or
             a knife edge); B fills the same wall with plain tetrahedra and lets snappyHexMesh add the
             layers, shrinking them where they would collide. A whose mesh passes every check is
-            delivered and B is never run. Otherwise B runs, and B passing every check is delivered.
-            Otherwise the one with no broken cell and the fewest failed checks (then the more layer
-            cover) is delivered with its checks said; neither without broken cells: nothing is
+            delivered and B is never run (every check passed and no face past 70 degrees of non-orthogonality).
+            Otherwise B runs, and B passing every check that way is delivered.
+            Otherwise the one with no broken cell, the fewest failed checks, then the fewest faces past 70
+            degrees, then the more layer cover, is delivered with its checks said; neither without broken cells: nothing is
             delivered and the run moves on.
 """
 from __future__ import annotations
@@ -63,7 +65,10 @@ MAX_COARSEN = 4.0
 DEFAULT_LAYERS = 5
 DEFAULT_GROWTH = 1.2
 LAST_LAYER_REL = 0.4
-MAX_LAYERS = 12
+MAX_LAYERS = 15
+#: the slowest the last layer may meet the wall cell (CFDREQ-50), and the fastest growth used to get there
+TOP_MIN_REL = 0.35
+MAX_GROWTH = 1.3
 
 #: the cell estimate: a wall triangle of size h covers TRI_AREA_PER_H2 h^2 and carries its prisms; a regular
 #: tetrahedron of edge s fills TET_VOLUME_PER_S3 s^3, and gmsh's fill makes about TETS_PER_VOLUME times as many
@@ -201,6 +206,8 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str) -> dict:
             (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
                 rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     n = max(1, min(MAX_LAYERS, int(n)))
+    if treatment != "none" and n_ask is None:
+        n, g = reach_core(float(first), float(wall_m), n, g, growth_fixed=ask.layer_growth is not None)
     if n_ask is not None:
         ask.done("layers:count", f"{n} prism layers on the body")
     if ask.first_m is not None:
@@ -210,6 +217,22 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str) -> dict:
                                               "first layer, count and growth")
     return {"layers": n, "first_m": float(first), "growth": g, "treatment": treatment,
             "words": f"{n} layers growing {g:g}, the first {_mm(first)} high"}
+
+
+def reach_core(first_m: float, wall_m: float, n: int, growth: float, *, growth_fixed: bool = False) -> tuple[int, float]:
+    """CFDREQ-50: (layers, growth) so the last layer is at least TOP_MIN_REL of the wall cell - a stack that stops
+    far under the first tetrahedron leaves a jump in cell size the solver feels (the CFD board's last-layer-to-core
+    band, 0.3-1.2). More layers first, up to MAX_LAYERS; then a faster growth, up to MAX_GROWTH (never a growth the
+    user set)."""
+    top = TOP_MIN_REL * float(wall_m)
+    g = float(growth)
+    if first_m <= 0 or first_m * g ** (n - 1) >= top:
+        return n, g
+    while n < MAX_LAYERS and first_m * g ** (n - 1) < top:
+        n += 1
+    if first_m * g ** (n - 1) < top and not growth_fixed and n > 1:
+        g = min(MAX_GROWTH, (top / first_m) ** (1.0 / (n - 1)))
+    return n, g
 
 
 def fit_budget(*, wall_m: float, budget: int, estimate) -> tuple[float, int, str]:
@@ -227,24 +250,33 @@ def fit_budget(*, wall_m: float, budget: int, estimate) -> tuple[float, int, str
     return h, est, words
 
 
+def clean(r: Mapping | None) -> bool:
+    """A route's mesh that passes every checkMesh check with no face past 70 degrees of non-orthogonality."""
+    return bool(r and r.get("mesh_ok") and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0))
+
+
 def pick(a: Mapping | None, b: Mapping | None) -> tuple[str | None, str]:
     """LAD-cfd-17: which route's mesh is delivered - ("A" | "B" | None, why in plain words). Each
-    record: {mesh_ok, fatal: [...], failed_checks, layer_area_any_pct}; None when it was not run or
-    gave no mesh."""
-    if a and a.get("mesh_ok") and not a.get("fatal"):
+    record: {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_any_pct}; None when it
+    was not run or gave no mesh."""
+    if clean(a):
         return "A", "the layers grown on the wall passed every mesh check"
-    if b and b.get("mesh_ok") and not b.get("fatal"):
+    if clean(b):
         return "B", ("the layers grown on the wall did not pass every mesh check, so the layers were added "
                      "by the second method, which passed them all")
     sound = [(k, r) for k, r in (("A", a), ("B", b)) if r and not r.get("fatal")]
     if not sound:
         return None, "neither method gave a mesh without broken cells"
-    sound.sort(key=lambda kr: (int(kr[1].get("failed_checks") or 0),
+    sound.sort(key=lambda kr: (int(kr[1].get("failed_checks") or 0), int(kr[1].get("severe_non_ortho_faces") or 0),
                                -float(kr[1].get("layer_area_any_pct") or 0.0)))
     k, r = sound[0]
     n = int(r.get("failed_checks") or 0)
-    return k, (f"no method passed every mesh check; the one delivered has no broken cells and "
-               f"{n} check{'s' if n != 1 else ''} missed")
+    s = int(r.get("severe_non_ortho_faces") or 0)
+    bits = [f"{n} check{'s' if n != 1 else ''} missed"] if n else []
+    if s:
+        bits.append(f"{s} face{'s' if s != 1 else ''} past 70 degrees of non-orthogonality")
+    return k, ("no method gave a mesh that passed every check; the one delivered has no broken cells and "
+               + " and ".join(bits))
 
 
 def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> str:

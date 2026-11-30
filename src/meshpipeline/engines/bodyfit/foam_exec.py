@@ -85,6 +85,9 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") ->
     # how many of checkMesh's checks failed (route A is delivered only with none, LAD-cfd-17)
     mf = re.search(r"Failed\s+(\d+)\s+mesh\s+checks", out)
     q["failed_checks"] = int(mf.group(1)) if mf else 0
+    # faces past checkMesh's 70-degree line: a warning to checkMesh, a corrector to the solver (LAD-cfd-17 weighs it)
+    ms = re.search(r"Number of severely non-orthogonal \(> 70 degrees\) faces:\s*(\d+)", out)
+    q["severe_non_ortho_faces"] = int(ms.group(1)) if ms else 0
     # skewness LOCALIZATION: fraction of faces flagged skewed. A production external-aero mesh has
     # a few skewed faces at the wing-body junction (a known limit of octree-hex+prism meshers) and
     # is fully solvable; this fraction - not the single worst value - is the honest quality signal.

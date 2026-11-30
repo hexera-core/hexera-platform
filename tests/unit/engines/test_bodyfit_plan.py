@@ -161,3 +161,20 @@ def test_the_finalize_counts_layers_against_the_plan(tmp_path):
     (tmp_path / P.SPEC_FILE).write_text(json.dumps({"layers": 8, "first_m": 2e-5}))
     assert requested_layers_for(tmp_path) == (8, 0, 8)
     assert planned_first_of(tmp_path) == pytest.approx(2e-5)
+
+
+def test_a_thin_first_layer_still_meets_the_wall_cell():
+    n, g = P.reach_core(1.5e-5, 0.0005, 10, 1.2)
+    assert 1.5e-5 * g ** (n - 1) >= P.TOP_MIN_REL * 0.0005 * (1 - 1e-9)
+    assert n <= P.MAX_LAYERS and g <= P.MAX_GROWTH
+    assert P.reach_core(1.5e-5, 0.0005, 10, 1.2, growth_fixed=True)[1] == 1.2
+    assert P.reach_core(1e-4, 0.0005, 5, 1.2) == (5, 1.2)            # already there: unchanged
+
+
+def test_a_route_a_mesh_with_faces_past_70_degrees_sends_the_run_to_route_b():
+    a = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 1248}
+    assert P.pick(a, None)[0] == "A"                       # B not run or no mesh: the sound A, said
+    assert "past 70 degrees" in P.pick(a, None)[1]
+    assert P.pick(a, {"mesh_ok": True, "fatal": [], "severe_non_ortho_faces": 0})[0] == "B"
+    b = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 3000}
+    assert P.pick(a, b)[0] == "A"

@@ -154,6 +154,29 @@ mergeTolerance 1e-6;
 """
 
 
+def _snappy_layers(ws: Path, *, bashrc: str, timeout: float, ranks: int) -> int:
+    """snappyHexMesh layers-only on the tetrahedra: on `ranks` cores (decomposePar, mpirun, reconstructParMesh, as the
+    snappy engine runs it), serial on one. Returns the exit code of the step that stopped, 0 when all ran."""
+    deadline = time.monotonic() + float(timeout)
+    if ranks < 2:
+        return _foam(ws, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc, timeout=timeout)
+    (ws / "system" / "decomposeParDict").write_text(
+        _HDR.format(obj="decomposeParDict") + f"numberOfSubdomains {int(ranks)}; method scotch;\n")
+    for pd in ws.glob("processor*"):
+        shutil.rmtree(pd, ignore_errors=True)
+    rc = _foam(ws, "decomposePar -force", "log.decomposePar", bashrc=bashrc, timeout=deadline - time.monotonic())
+    if rc == 0:
+        rc = _foam(ws, f"mpirun --allow-run-as-root --oversubscribe -np {int(ranks)} snappyHexMesh -overwrite -parallel",
+                   "log.snappyHexMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
+    if rc == 0:
+        shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+        rc = _foam(ws, "reconstructParMesh -constant -mergeTol 1e-6", "log.reconstructParMesh", bashrc=bashrc,
+                   timeout=deadline - time.monotonic())
+    for pd in ws.glob("processor*"):
+        shutil.rmtree(pd, ignore_errors=True)
+    return rc
+
+
 def _check(ws: Path, *, bashrc: str) -> dict:
     (ws / QUALITY_FILE).unlink(missing_ok=True)
     return check_mesh(ws, bashrc=bashrc)
@@ -207,10 +230,11 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
         t = time.monotonic()
         try:
-            src = _foam(ws, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc, timeout=left)
+            src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=threads)
         except subprocess.TimeoutExpired:
             src = -1
             entry["snappy_timed_out"] = True
+        entry["snappy_ranks"] = threads
         entry["snappy_s"] = round(time.monotonic() - t, 1)
         entry["snappy_rc"] = src
         if src != 0:
@@ -220,11 +244,12 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry["mesh_ok"] = bool(q.get("mesh_ok"))
     entry["fatal"] = list(q.get("fatal") or [])
     entry["failed_checks"] = int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1))
+    entry["severe_non_ortho_faces"] = int(q.get("severe_non_ortho_faces") or 0)
     entry["cells"] = q.get("cells") or entry.get("cells")
     entry["max_non_ortho"] = q.get("max_non_ortho")
     entry["max_skewness"] = q.get("max_skewness")
     entry["quality"] = q
-    if not entry["fatal"] and not entry["mesh_ok"]:
+    if not entry["fatal"] and not P.clean(entry):
         # a route that missed a check is weighed against the other one by its layer cover too
         entry.update({k: v for k, v in _census(ws, [spec["wall_name"]], int(spec.get("layers") or 0),
                                                spec.get("first_m")).items()
@@ -286,7 +311,9 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
         choice, why = P.pick(a if "mesh_ok" in a else None, None)
-        if choice != "A":
+        if not P.clean(a):
+            # LAD-cfd-17: route B whenever A's mesh missed a check (or has a face past 70 degrees), not only
+            # when A gave none
             _keep(ws, "A")
             if deadline - time.monotonic() >= B_MIN_SECONDS:
                 b = _route(ws, "B", spec, bashrc=bashrc, deadline=deadline, threads=threads)
