@@ -532,6 +532,22 @@ python3 devtools/validation/v4_eval/crs_subset.py --compare ~/archductor/snap-ru
 REF and BASE must resolve in the checkout you run from (push or fetch the branch first). The runner needs `gcloud`
 logged in to `hexera-dev`; it runs no Docker on the Mac.
 
+**Run it detached.** A run outlives an agent tool's background limit (often 30 min), and a killed runner cannot
+delete its VMs (SIGKILL skips launch.sh's trap). From an agent:
+
+```bash
+nohup python3 -u devtools/validation/v4_eval/crs_subset.py --subset <name> --ref <ref> --base <base> \
+    > /tmp/<tag>-subset.out 2>&1 < /dev/null & disown
+```
+
+and poll the file. If a runner was killed anyway, delete its VMs:
+`gcloud compute instances list --project hexera-dev --filter='name~<tag>'`, where `<tag>` is the 4-hex tag at the end of
+the run directory's name (`subset-<name>-<ts>-<tag>`); every VM of the run carries it.
+
+**Quota.** Every fix agent shares the C2D quota (~700 vCPU in the US). A side that cannot be placed waits up to 60 min
+(`CRS_SUBSET_QUOTA_WAIT_MIN`) for other runs to free quota, and lands in `europe-*` only when no US region holds it
+(staging there takes ~5 min instead of ~1, which the wall time shows).
+
 **The subsets** (`subsets/`, built by `subsets/build_subsets.py` from the why-analysis of wave snap-nrm-202611290944,
 `docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md`). Each is a split file in the provisional v2 format, with
 entries copied verbatim; `notes` holds each file's bucket, the classes v5 left and the wall the wave measured.
