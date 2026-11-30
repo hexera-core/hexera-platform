@@ -395,3 +395,29 @@ def test_a_body_hovering_over_the_floor_leaves_the_floor_a_core():
     edge = PL._node_edge(V, PL._edges(T))[under]
     rise = st.s[under] * st.H[-1] * -st.D[under, 2]
     assert (0.6 - rise >= np.minimum(PL.SLOT_CORE * edge, (1 - PL.SLOT_FLOOR) * 0.6) - 1e-9).all() and (rise > 0).all()
+
+
+def test_a_level_face_past_the_limit_lowers_its_columns(monkeypatch):
+    # LEVEL_FACE_CHECK: a level face (between two levels of one column) past LEVEL_ANGLE_MAX and past its squashed
+    # angle by CELL_ANGLE_OVER_FLAT lowers its triangle's columns by PRISM_CUT; with the check off it stays
+    V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
+    real = PL.cell_angles
+    calls = {"n": 0}
+
+    def tilted(stack):
+        ang, who, side, skew = real(stack)
+        flat = bool(stack.s.max() < 0.01)
+        calls["n"] += 0 if flat else 1
+        if not flat and calls["n"] == 1:
+            ang = ang.copy()
+            ang[np.where(~side)[0][0]] = PL.LEVEL_ANGLE_MAX + 10.0     # the first level face of the first triangle
+        return ang, who, side, skew
+    monkeypatch.setattr(PL, "cell_angles", tilted)
+    st = PL.build(V, T, first=0.1, growth=1.2, n=4)
+    tri = st.T[st.layered][0]
+    assert PL.LEVEL_FACE_CHECK and st.record["cell_angle_level_bad_pass_0"] == 1
+    assert np.allclose(st.s[tri], PL.PRISM_CUT) and st.s.max() == 1.0
+    calls["n"] = 0
+    monkeypatch.setattr(PL, "LEVEL_FACE_CHECK", False)
+    st0 = PL.build(V, T, first=0.1, growth=1.2, n=4)
+    assert np.allclose(st0.s, 1.0) and st0.record["cell_angle_level_bad_pass_0"] == 0

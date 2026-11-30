@@ -72,6 +72,12 @@ CELL_ANGLE_MAX = 60.0       # degrees: a face between two layer cells this far o
 CELL_ANGLE_PASSES = 10
 CELL_SKEW_MAX = 3.0         # checkMesh calls a face past 4 highly skewed
 CELL_ANGLE_OVER_FLAT = 5.0  # degrees the stack's height may add to a face's angle before its columns are lowered
+#: the level faces (between two levels of one column) checked too: where a triangle's columns lean far and fan out (a
+#: convex edge) its level faces tilt more the higher they stand, so a lower column does square them (00068032: 480
+#: prism-prism faces past 70, mid-stack on triangles at a convex edge, columns 55-57 deg off the wall and 17-19 deg
+#: apart; checked past 68 deg: 560 -> 35 faces past 70, full stack 81.3 -> 78.1%; past 60: 26 but 74.1%; lab 1 Dec)
+LEVEL_FACE_CHECK = True
+LEVEL_ANGLE_MAX = 68.0      # degrees: a level face past this (and past its flat angle + CELL_ANGLE_OVER_FLAT)
 #: the layer top's slope against the wall at most between two nodes; None = no such limit. OFF: at 0.36 (about 20
 #: degrees) the board's rotor went 421 -> 134 faces past 70, but the tail plane (0 -> 3) and the car (0 -> 3) lost
 #: their clean meshes and the pick then took route B with far less layer cover (board bfP_3/bfQ_3, 30 Nov)
@@ -775,13 +781,22 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         flat_ang, _w, _s, flat_skew = cell_angles(replace(stack, s=stack.s * 1e-3))
         if it == 0:
             rec["cell_angle_level_faces_over"] = int((~side & (ang > CELL_ANGLE_MAX)).sum())
-        # side faces only: between two levels of one column the angle is the column's lean, which a lower column
-        # does not change (VISIBLE_COS bounds it)
+        # side faces: brought to an even height across the face; level faces (between two levels of one column)
+        # below, when their columns fan out
         bad = side & (ang > CELL_ANGLE_MAX) & (ang > flat_ang + CELL_ANGLE_OVER_FLAT)
         bad |= (skew > CELL_SKEW_MAX) & (skew > flat_skew + 0.5)
+        # a level face whose columns fan out (a convex edge) tilts more the higher it stands: past LEVEL_ANGLE_MAX and
+        # more than the squashed stack's angle, its triangle's columns are lowered alike (LEVEL_FACE_CHECK)
+        lvl = (~side & (ang > LEVEL_ANGLE_MAX) & (ang > flat_ang + CELL_ANGLE_OVER_FLAT)) if LEVEL_FACE_CHECK else \
+            np.zeros(len(ang), bool)
         rec[f"cell_angle_bad_pass_{it}"] = int(bad.sum())
-        if not bad.any():
+        rec[f"cell_angle_level_bad_pass_{it}"] = int(lvl.sum())
+        if not bad.any() and not lvl.any():
             break
+        before = stack.s.copy()
+        if lvl.any():
+            cols = np.unique(who[lvl][:, :3].ravel())
+            stack.s[cols] *= PRISM_CUT
         # the two cells' columns brought towards the lowest of them (an even height across the face is what squares
         # it; lowering every column alike keeps the same shape, only smaller)
         w = who[bad]
@@ -789,7 +804,6 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         live = sw > 0
         low = np.where(live, sw, np.inf).min(axis=1, keepdims=True)
         target = np.where(live & (sw > low), np.maximum(low, PRISM_CUT * sw), sw)
-        before = stack.s.copy()
         np.minimum.at(stack.s, w.ravel(), target.ravel())
         lowered += int((stack.s < before).sum())
         stack.s[stack.s < MIN_SCALE] = 0.0
