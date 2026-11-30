@@ -527,3 +527,28 @@ def test_a_sliver_is_judged_in_the_fill_only():
     assert HX.under_floor({"min_orthogonal_quality": 0.003})                       # nothing placed: the whole mesh
     assert not HX.under_floor({"min_orthogonal_quality": 0.003, "fill_min_orthogonal_quality": 0.1})
     assert HX.under_floor({"min_orthogonal_quality": 0.003, "fill_min_orthogonal_quality": 0.004})
+
+
+def test_a_build_stopped_by_memory_ends_that_build_only(tmp_path):
+    import subprocess
+
+    class Stop(subprocess.TimeoutExpired):
+        def __init__(self):
+            super().__init__(["x"], 1.0)
+            self.used_gib = 21.0
+    calls = []
+
+    def route_fn(ws, route, spec, *, filler, **kw):
+        calls.append(filler)
+        if filler == HX.TETS:
+            raise Stop()
+        return {"route": route, "why": "hex core: the join could not be put back"}
+    e = HB.filled(route_fn, tmp_path, "P1", _spec())
+    assert calls == [HX.CUBES, HX.TETS] and "mesh_ok" not in e and "out of memory" in e["why"]
+
+    def cubes_stop(ws, route, spec, *, filler, **kw):
+        calls.append(filler)
+        raise Stop()
+    calls.clear()
+    e = HB.filled(cubes_stop, tmp_path, "P", _spec())
+    assert calls == [HX.CUBES] and e["stopped"] == "memory"      # the same route with tetrahedra is not tried

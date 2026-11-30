@@ -688,11 +688,30 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
     return ""
 
 
+def _guarded(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, filler: str, **kw) -> dict:
+    """One build of a route; a stage stopped by the run's memory guard or its clock (a TimeoutExpired, MemoryExpired
+    among them) ends this build only - the route records it and the run goes on to its next route, never losing the
+    meshes it already has (board part 00050662: the tetrahedral rebuild of route P1 ran out of memory and the whole
+    CAD-fitted attempt was lost, with route A2 still to come)."""
+    import subprocess
+    try:
+        return route_fn(ws, route, spec, filler=filler, **kw)
+    except subprocess.TimeoutExpired as exc:
+        memory = getattr(exc, "used_gib", None) is not None
+        logger.warning("bodyfit: route %s with %s stopped (%s)", route, filler, type(exc).__name__)
+        return {"route": route, "why": f"the build with {filler} stopped: " + ("out of memory" if memory else "out of time"),
+                "stopped": "memory" if memory else "time"}
+
+
 def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
-    """LAD-cfd-22 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped.
-    An A2 pass's thinning (bodyfit_collapse.json) is kept beside the core so the delivered pass can be rebuilt."""
-    cubes = route_fn(ws, route, spec, filler=HX.CUBES, **kw)
+    """LAD-cfd-22 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped
+    - not when the build itself ran out of memory or time, which the same route with tetrahedra would too (it is
+    known to break on this body). An A2 pass's thinning (bodyfit_collapse.json) is kept beside the core so the
+    delivered pass can be rebuilt."""
+    cubes = _guarded(route_fn, ws, route, spec, HX.CUBES, **kw)
     cubes["filler"] = HX.CUBES
+    if cubes.get("stopped"):
+        return cubes
     if "mesh_ok" in cubes:
         cubes["filler_why"] = HX.WHY_CUBES
         src = ws / "bodyfit_collapse.json"
@@ -704,11 +723,11 @@ def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw
             # route B is the last route: its cube mesh with broken cells (the join put back over a squeezed band)
             # is rebuilt with tetrahedra, as no later route would give the part a mesh - unless every broken place
             # is inside snappy's layers, which the tetrahedra would grow the same way
-            tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
+            tets = _guarded(route_fn, ws, route, spec, HX.TETS, **kw)
             tets.update(filler=HX.TETS, filler_why=HX.WHY_WORSE, other_filler=_brief(cubes))
             return tets
         return cubes
-    tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
+    tets = _guarded(route_fn, ws, route, spec, HX.TETS, **kw)
     tets.update(filler=HX.TETS, filler_why=HX.WHY_STOP,
                 filler_words=f"the cube fill stopped on this route ({cubes.get('why') or 'no mesh'})",
                 other_filler=_brief(cubes))
@@ -797,7 +816,7 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
     stash = ws / HX.CORE_DIR / "polyMesh.cubes"
     shutil.rmtree(stash, ignore_errors=True)
     shutil.move(str(ws / "constant" / "polyMesh"), str(stash))
-    tets = route_fn(ws, route, spec, filler=HX.TETS, bashrc=bashrc, deadline=deadline, threads=threads)
+    tets = _guarded(route_fn, ws, route, spec, HX.TETS, bashrc=bashrc, deadline=deadline, threads=threads)
     collapse.unlink(missing_ok=True)
     if "mesh_ok" in tets:
         tets["fill_min_orthogonal_quality"] = oq_of(ws)
