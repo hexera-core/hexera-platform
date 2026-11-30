@@ -35,7 +35,6 @@ from meshpipeline.cad.repair_v4.verdict import wall
 from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import conformal as C
-from meshpipeline.cad.repair_v5 import converge as CV
 from meshpipeline.cad.repair_v5 import diagnose as D
 from meshpipeline.cad.repair_v5 import events as EV
 from meshpipeline.cad.repair_v5 import facet_local as FL
@@ -234,7 +233,7 @@ def moving(base: Callable[..., Any]) -> Callable[..., Any]:
     """`base` (the local check), and for a low_quality MESHER defect that the member still fails on: `moved` in the
     detail when the worst elements left the defect's region with a better min SICN (`narrow.moved`, round 2 fix E).
     CRS v5 fix #2: that is NOT gone - the defect is resolved only when the member passes. The tournament keeps such a
-    candidate as `moved` progress (`converge.Follow` chases the element first), never as a repair."""
+    candidate as `moved` progress, never as a repair, and the next round re-diagnoses the element where it went."""
     def verify(pool: Any, ws_before: Workspace, ws_after: Workspace, defect: Defect, touched: Any = None,
                **kw: Any) -> Any:
         local = base(pool, ws_before, ws_after, defect, touched, **kw)
@@ -437,12 +436,9 @@ def repair_v5(
     stage = run_stage if run_stage is not None else Q.stage_runner()
     matches = T.MatchLog()
     local_check = predicting(remeasuring(moving(verify if verify is not None else Q.verify_local), original))
-    menu_of = lambda d: table.get(table_key(d), ())  # noqa: E731
-    runner = T.Tournament(menu_of=menu_of, verify=local_check, guard=guard,
+    runner = T.Tournament(menu_of=lambda d: table.get(table_key(d), ()), verify=local_check, guard=guard,
                           run_stage=stage, log=matches, sources=tuple(sources), budget=budget, clock=clock,
                           deadline=t0 + loop_wall, trace=trace, panel_credit_s=panel_s,
-                          # CRS v5 fix #2: a low_quality candidate that only MOVED the worst element is chased there
-                          follow=CV.Follow(menu_of=menu_of, h_mm=h_mm, run_stage=stage),
                           **{k: seq_kwargs[k] for k in ("op_timeout_s", "local_timeout_s") if k in seq_kwargs})
 
     def diagnosed(pool: Any, ws: Workspace, verdict: Any, sites: list, defects: list[Defect]) -> list[Defect]:

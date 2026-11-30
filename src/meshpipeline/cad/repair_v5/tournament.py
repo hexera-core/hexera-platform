@@ -24,9 +24,10 @@ HEATS, per candidate, on its own copy (ops never mutate the state they are given
   (b) local validity on the touched bodies: dropped when the defect's code remains or a new hard code appears;
   (c) local mesh with the failing member on the touched bodies (mesher defects; `verify_local` does b and c).
 RANK: defect gone > no new failures > least geometric deviation > least volume change > rule seed > cheapest.
-MOVED (CRS v5 fix #2): a low_quality candidate whose local mesh still fails but whose worst element moved away
-with a better min SICN is `moved`: `follow` (`converge.Follow`) chases the element first; if it still fails, the
-candidate is kept as progress only when nothing was repaired (best SICN first), and the defect is never `fixed`.
+MOVED (CRS v5 fix #2): a candidate whose local check says the failure only MOVED (`loop.moving`: the worst element
+left with a better min SICN, the member still failing) is kept as progress only when nothing repaired the defect
+(best SICN first): the round's full check keeps or reverts it, the next round re-diagnoses the element where it went,
+and the defect is never `fixed` for it.
 Every entrant runs (no early stop on a surviving seed, owner 2026-11-29: the least change wins), except on the largest
 parts (`budget_for`: sequential, first survivor) where the budget forbids it.
 
@@ -433,9 +434,6 @@ class Tournament:
     #: this, move `deadline` later - a full check is not paid for out of the defects' slices
     panel_credit_s: float = 0.0
     _credit: float = 0.0
-    #: CRS v5 fix #2 (`converge.Follow`): called on a candidate whose local check says `moved`, to chase the worst
-    #: element inside the candidate; returns (extended applied, its local result, what it did) or None
-    follow: Callable[..., Any] | None = None
 
     def _deadline(self) -> float | None:
         return None if self.deadline is None else self.deadline + self._credit
@@ -757,12 +755,8 @@ class Tournament:
         e, m = run.entrant, run.match
         t0 = self.clock()
         timeout = self._op_timeout()
-        from meshpipeline.cad.repair_v5.converge import keep_valid_overrides
-
         try:
-            # CRS v5 fix #2: v5 asks every removal to keep the part valid (`converge.keep_valid_overrides`)
-            overrides = keep_valid_overrides(e.repair, e.overrides)
-            kw: dict[str, Any] = {"overrides": overrides} if overrides else {}
+            kw: dict[str, Any] = {"overrides": e.overrides} if e.overrides else {}
             applied = Q.apply_repair(pool, ws, e.repair, defect, timeout_s=timeout, pair=pair,
                                      run_stage=self.run_stage, **kw)
         except (*Q.APPLY_FAILED, *Q.UNAVAILABLE) as why:
@@ -801,21 +795,6 @@ class Tournament:
             m.wall_s = round(self.clock() - t0, 3)
             return run
         run.checked, run.local_s = True, float(local.seconds or 0.0)
-        chased = self._chase(pool, ws, applied, defect, local) if pair is None else None
-        if chased is not None:
-            applied, local, chase_line = chased
-            m.params = list(applied.params)
-            m.deviation_mm = deviation_of(applied.diffs)
-            if chase_line:
-                local = dataclasses.replace(local, detail={**(local.detail or {}), "chased": chase_line,
-                                                           "remeasured": chase_line})
-            guarded = self.guard(pool, ws, applied.ws)
-            m.volume_change = guarded.volume_change
-            if guarded.refused:
-                self._set(run, applied=True, key=guarded.refused.split(":", 1)[0], reason=guarded.refused,
-                          heat="guard", result="guard_refused")
-                m.wall_s = round(self.clock() - t0, 3)
-                return run
         run.gone, run.new_hard = bool(local.gone), bool(local.new_hard)
         detail = local.detail or {}
         m.predicted_before, m.predicted_after = detail.get("predicted_before"), detail.get("predicted_after")
@@ -842,18 +821,6 @@ class Tournament:
             run.ws = applied.ws
         m.wall_s = round(self.clock() - t0, 3)
         return run
-
-    def _chase(self, pool: Any, ws: Workspace, applied: Any, defect: Defect, local: LocalResult) -> Any:
-        """CRS v5 fix #2: hand a `moved` candidate to `follow` (`converge.Follow`), inside this candidate's slice."""
-        if self.follow is None or local.gone or local.new_hard or not (local.detail or {}).get("moved"):
-            return None
-        try:
-            return self.follow(pool, ws, applied, defect, local, verify=self.verify, op_timeout=self._op_timeout,
-                               local_timeout=self._local_timeout,
-                               in_time=lambda: self._in_slice() and not self._file_wall_spent())
-        except (*Q.APPLY_FAILED, *Q.UNAVAILABLE) as why:
-            EV.failure("heat_chase_failed", why, severity="WARNING", **EV.defect_fields(defect))
-            return None
 
     @staticmethod
     def _rank(run: _Run, index: int) -> tuple:

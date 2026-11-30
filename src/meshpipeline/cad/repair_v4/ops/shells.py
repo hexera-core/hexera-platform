@@ -159,9 +159,6 @@ class RemoveSmall(_ShellOp):
             # the real upper limit is min(0.1, 0.001 x diagonal), which needs the part; the kernel
             # enforces it and rejects anything above
             "max_width_mm": {"type": "number", "minimum": 1e-6},
-            # CRS v5 fix #2: refuse a removal that breaks the part (`introduced_fault`). Opt-in, so v4's searches and
-            # the staged healer (every arm's baseline) keep the op exactly as they measured it
-            "keep_valid": {"type": "boolean"},
         },
         "required": ["max_width_mm"],
         "additionalProperties": False,
@@ -312,50 +309,6 @@ def _history_from_lookup(old: Any, lookup: Any) -> Any:
     return history
 
 
-#: layer 1's large-tolerance line as a share of the part's diagonal (`valid_kernel.LARGE_TOLERANCE_FRACTION`; v5's
-#: `brep_faults.LARGE_TOLERANCE_FRACTION`): an edit that grows a tolerance past it has made a fault v5 itself flags
-LARGE_TOLERANCE_FRACTION = 1e-3
-
-
-def _max_tolerance(shape: Any) -> float:
-    """The largest vertex or edge tolerance of `shape` (mm)."""
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    worst = 0.0
-    for kind, cast in ((TopAbs_VERTEX, TopoDS.Vertex_s), (TopAbs_EDGE, TopoDS.Edge_s)):
-        ex = TopExp_Explorer(shape, kind)
-        while ex.More():
-            worst = max(worst, float(BRep_Tool.Tolerance_s(cast(ex.Current()))))
-            ex.Next()
-    return worst
-
-
-def introduced_fault(old: Any, new: Any, diag_mm: float) -> str | None:
-    """Why the edit from `old` to `new` broke the part, or None. CRS v5 fix #2 (low_quality), measured on the
-    snap-nrm wave's 84148b671b4f (a 0.905 mm edge, 99.5 mm part): `remove_small` (ShapeFix_Wireframe) and
-    `collapse_edge` (ShapeFix_Wire::FixSmall) both "removed" the edge by growing its vertices' tolerance to cover it
-    (0.41 / 0.45 mm, against the input's 0.0005 mm) - no geometry moved, so the tolerance cannot be limited back
-    (measured: brep_invalid after ShapeFix_ShapeTolerance), and the local check read brep_invalid (remove_small: four
-    faces unorientable) or self_intersection (collapse_edge: the 0.45 mm sphere meets the next face). Refused here:
-    - a BRepCheck-valid part made invalid;
-    - a tolerance grown past layer 1's large-tolerance line (`LARGE_TOLERANCE_FRACTION` x diagonal) and past the
-      input's own largest: the edge was hidden in a tolerance sphere, not collapsed.
-    A tolerance the input already had, or a growth under the line (a 0.002 mm edge collapsed on a large part), passes."""
-    from OCP.BRepCheck import BRepCheck_Analyzer
-
-    if BRepCheck_Analyzer(old).IsValid() and not BRepCheck_Analyzer(new).IsValid():
-        return "invalidated: the result is not BRepCheck-valid"
-    before, after = _max_tolerance(old), _max_tolerance(new)
-    line = LARGE_TOLERANCE_FRACTION * diag_mm if diag_mm and diag_mm > 0 else 0.0
-    if after > max(before, line):
-        return (f"tolerance_grown: a tolerance of {after:.4g} mm (the input's largest {before:.4g} mm, layer 1's line "
-                f"{line:.4g} mm): the entity was hidden inside a tolerance, not removed")
-    return None
-
-
 def _width(sub: Any, kind: str) -> float:
     """How narrow a target is, never UNDER-measuring (a removal is declared exempt from fidelity).
     An edge: its length. A face: the larger of (a) the inertia width sqrt(12 x I_min / area) - the
@@ -454,10 +407,6 @@ def _remove_small(payload: dict) -> dict:
         via.append("fix_small_edges")
     if history is None or not (history.HasRemoved() or history.HasModified()):
         return {"declined": f"no_change: nothing at or under {max_width} mm to remove at {[t['id'] for t in payload['targets']]}"}
-    if params.get("keep_valid"):
-        broke = introduced_fault(old, shape, ws_kernel.part_diagonal(payload, old))
-        if broke is not None:
-            return {"declined": broke}
     params["via"] = via
     # Work still to do: a caller must see it, since the shape can pass BRepCheck with these left
     remaining = _count_small(shape, max_width)

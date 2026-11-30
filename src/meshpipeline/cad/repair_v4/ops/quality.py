@@ -25,7 +25,7 @@ import time
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register as register_kernel_fn
-from meshpipeline.cad.repair_v4.ops.shells import _entities, _history_from_lookup, _record, _run, introduced_fault
+from meshpipeline.cad.repair_v4.ops.shells import _entities, _history_from_lookup, _record, _run
 from meshpipeline.cad.repair_v4.types import Site, StableId
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 from meshpipeline.cad.repair_v4.workspace import Diff, Workspace
@@ -327,11 +327,6 @@ def _collapse_edge(payload: dict) -> dict:
     new = settle.Shape()
     if not _valid(new):
         return _decline("invalid_result: the collapsed shape fails BRepCheck")
-    # CRS v5 fix #2: FixSmall merges the two vertices by growing the merged vertex's tolerance over the edge; past
-    # layer 1's tolerance line that is no collapse, and the sphere meets the next face (self_intersection)
-    hidden = introduced_fault(old, new, ws_kernel.part_diagonal(payload, old))
-    if hidden is not None:
-        return _decline(hidden)
 
     def lookup(sub: Any) -> Any:
         mid = context.Apply(sub)
