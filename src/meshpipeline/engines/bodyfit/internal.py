@@ -254,7 +254,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     if ask is not None and max_m is not None:
         ask.done("max_edge", f"no cell edge aimed over {P._mm(max_m)}")
     ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
-    lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter")
+    lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
+                       cap_rel=IP.TET_FIRST_CAP_REL)
     n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"])
     est = IP.estimate_cells(vol, wall_area, float(s["h_typ_m"]), int(lay["layers"]))
     plan = {"flow": "internal", "rule_size": IP.RULE_SIZE, "rule_layers": IP.RULE_LAYERS, "rule_routes": "LAD-cfd-25",

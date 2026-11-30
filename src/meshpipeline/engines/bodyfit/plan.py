@@ -175,7 +175,7 @@ def stack_height(first_m: float, growth: float, n: int) -> float:
     return float(first_m) * n if g <= 1.0001 else float(first_m) * (g ** n - 1.0) / (g - 1.0)
 
 
-def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str) -> dict:
+def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None) -> dict:
     """CFDREQ-50: {layers, first_m, growth, treatment, words} for this wall cell. `ask` is the
     attempt's cfd_requirements.Ask, or None (nothing asked: the default stack)."""
     if ask is None:
@@ -205,7 +205,9 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str) -> dict:
         n, first, _across = CR.laminar_stack(float(ask.fallback["bl_delta_m"]), float(wall_m), g, n_fixed=n_ask)
         treatment = "resolved"
     else:
-        fit = CR.wall_fit(ask, float(first), float(wall_m))
+        # INTERNAL (bodyfit-internal): cap_rel - the thickest first layer as a share of the wall cell, when the caller's
+        # cells over the stack are not the wall cell (CFDREQ-60: tetrahedra 0.44 of a triangle high)
+        fit = CR.wall_fit(ask, float(first), float(wall_m), **({"cap_rel": float(cap_rel)} if cap_rel else {}))
         first = float(fit["first_m"])
         treatment = str(fit["treatment"])
         n = n_ask or CR.stack_count(first, float(wall_m), g)
