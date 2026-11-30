@@ -314,6 +314,7 @@ SEQ_SHARE = 0.5
 #: which no guard or full check of it is started - both data in `limits.py` (the pre-round budget)
 CONFORMAL_SHARE = LIM.PRE_ROUND_STEPS_SHARE
 CONFORMAL_CHECK_BY_SHARE = LIM.PRE_ROUND_CHECK_BY_SHARE
+CONFORMAL_END_SHARE = LIM.PRE_ROUND_END_SHARE
 #: locating and diagnosing the round's defects: past this share the remaining kernel measurements are not started
 #: (each degrades its cause, as a failed measurement always did) so the defects still get their tournaments. r2h: a
 #: defect whose measurement was cut keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`
@@ -482,6 +483,7 @@ def repair_v5(
     pre_round = (C.ConformalPass(judge=judge, original=original, log=matches, guard=guard, clock=clock,
                                  deadline=t0 + loop_wall, trace=trace, budget_s=CONFORMAL_SHARE * loop_wall,
                                  check_by_s=CONFORMAL_CHECK_BY_SHARE * loop_wall,
+                                 end_s=CONFORMAL_END_SHARE * loop_wall,
                                  **{k: seq_kwargs[k] for k in ("op_timeout_s",) if k in seq_kwargs})
                  if conformal else None)
     outcome = Q.repair_sequentially(

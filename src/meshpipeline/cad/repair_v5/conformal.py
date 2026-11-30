@@ -254,6 +254,9 @@ class ConformalPass:
     #: (`limits.PRE_ROUND_CHECK_BY_SHARE` x the class loop's wall): the pass is reverted unchecked and the
     #: tournaments keep their time (None: no bound but `deadline`)
     check_by_s: float | None = None
+    #: the seconds into ONE round's pass at which its full check's kernel calls are cut (`limits.PRE_ROUND_END_SHARE`
+    #: x the class loop's wall); a check that reaches it reverts the pass unchecked (a timeout is never cached)
+    end_s: float | None = None
     _until: float | None = None
     #: this round's seconds by sub-phase (the steps, the loss guard, the keep rule's full check), said on the row
     _spent: dict[str, float] = field(default_factory=dict)
@@ -499,8 +502,12 @@ class ConformalPass:
             self._final(records, cause, True, "not_checked", "the class loop's wall: no full check started", step,
                         guarded.volume_change)
             return None
+        cut: dict[str, float] = {}
+        end = None if self.end_s is None else self._t0 + self.end_s
+        checker = pool if end is None else Q.DeadlinePool(
+            pool, end, self.clock, cut, why="not started: the conformal pass's share of the class loop's wall is spent")
         try:
-            after = self.judge.full(pool, current, self.original)
+            after = self.judge.full(checker, current, self.original)
         except (*Q.UNAVAILABLE, InconclusiveVerdict) as why:  # type: ignore[misc]
             self._final(records, cause, True, "not_checked", f"the full check could not be had: {why}", step,
                         guarded.volume_change)
@@ -508,6 +515,12 @@ class ConformalPass:
         counters.full_checks += 1
         counters.full_s += self.clock() - t0
         self._spent["full check"] = self.clock() - t0
+        if end is not None and (self.clock() >= end - 1.0 or any(k.startswith("skipped:") for k in cut)):
+            # a clipped call may have read as a mesher failure (or a crossing gone): never judged on it
+            self._final(records, cause, True, "not_checked",
+                        f"the full check reached the pass's end ({self.end_s:.0f} s): reverted unchecked, the class "
+                        f"loop's tournaments take its defects", step, guarded.volume_change)
+            return None
         if getattr(after, "inconclusive", False):
             self._final(records, cause, True, "not_checked", "the full check was inconclusive", step,
                         guarded.volume_change)

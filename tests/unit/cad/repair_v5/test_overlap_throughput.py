@@ -162,9 +162,48 @@ def test_within_its_share_the_pass_is_guarded_and_judged(monkeypatch: pytest.Mon
     assert got is not None and guarded and judge.calls == 1
 
 
+class _SlowJudge:
+    """A full check whose one kernel call takes `call_s` (clipped by the pool it is handed), then a clean verdict."""
+
+    def __init__(self, clock: _Clock, call_s: float) -> None:
+        self.clock, self.call_s, self.timeouts = clock, call_s, []
+
+    def full(self, pool: Any, ws: Any, original: str) -> Any:
+        class _Inner:
+            def call(inner, fn: str, payload: dict, *, timeout_s: float) -> Any:  # noqa: N805
+                self.timeouts.append(timeout_s)
+                self.clock.t += min(self.call_s, timeout_s)
+        pool._pool = _Inner() if hasattr(pool, "_pool") else pool
+        pool.call("check_valid", {}, timeout_s=900.0)
+        return _verdict()
+
+
+def _clipped(monkeypatch: pytest.MonkeyPatch, call_s: float) -> Any:
+    monkeypatch.setitem(REGISTRY, "tweak", _Op("tweak"))
+    monkeypatch.setitem(REGISTRY, "conformalise", _Op("conformalise"))
+    clock, lines = _Clock(), []
+    judge = _SlowJudge(clock, call_s)
+    cp = C.ConformalPass(judge=judge, original="o.step", guard=lambda *a: Guarded(None, 0.0), clock=clock,
+                         check_by_s=50.0, end_s=100.0)
+    got = cp(_Pool(), _ws(), _verdict(kinds=("edge_through_face",)), counters=seq.SeqCounters(), step=lines.append)
+    return got, judge, lines
+
+
+def test_a_full_check_that_reaches_the_pass_end_is_cut_and_the_pass_reverted(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, judge, lines = _clipped(monkeypatch, call_s=400.0)
+    assert got is None and judge.timeouts == [100.0]                 # the 900 s call clipped to the pass's end
+    assert any("the full check reached the pass's end" in line for line in lines)
+
+
+def test_a_full_check_that_ends_in_time_judges_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, _judge, _lines = _clipped(monkeypatch, call_s=20.0)
+    assert got is not None
+
+
 def test_the_pre_round_budget_is_data_in_limits() -> None:
     assert loop.CONFORMAL_SHARE == limits.PRE_ROUND_STEPS_SHARE
     assert loop.CONFORMAL_CHECK_BY_SHARE == limits.PRE_ROUND_CHECK_BY_SHARE > limits.PRE_ROUND_STEPS_SHARE
+    assert loop.CONFORMAL_END_SHARE == limits.PRE_ROUND_END_SHARE > limits.PRE_ROUND_CHECK_BY_SHARE
 
 
 # --- the loss guard's point-set screen (pure) -------------------------------------------------------------------
