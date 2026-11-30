@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 RULE_ROUTES = "LAD-cfd-25"
 MODULE = "meshpipeline.engines.bodyfit.internal_mesh"
+#: route P on an internal wall: HXT, then the same stack with gmsh's Delaunay filler when HXT gave no mesh
+P_ROUTES = ("iP", "iP1")
 #: the passage measure's budget (a tetrahedral wall carries many faces: Netgen's)
 PASSAGE_BUDGET_S = 600.0
 
@@ -76,21 +78,29 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
                   if rec.get(k) is not None})
     msh = ws / f"bodyfit_{route}.msh"
     pm = ws / "constant" / "polyMesh"
-    if rc != 0 or not msh.exists():
-        entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
-        entry["seconds"] = round(time.monotonic() - t0, 1)
-        return entry
-    shutil.rmtree(pm, ignore_errors=True)
-    (ws / "constant").mkdir(exist_ok=True)
-    crc = R._foam(ws, f"gmshToFoam {msh.name}", f"log.gmshToFoam.{route}", bashrc=bashrc,
-                  timeout=deadline - time.monotonic())
-    msh.unlink(missing_ok=True)
-    missing = [f for f in R._POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
-    if crc != 0 or missing:
-        entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
-        return entry
-    R.retype_walls(pm, [spec["wall_name"]])
-    R._drop_empty_default(pm)
+    if route in P_ROUTES:
+        # route iP writes its polyMesh itself (prisms + tetrahedra stitched, every patch typed)
+        missing = [f for f in R._POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+        if rc != 0 or missing:
+            entry["why"] = entry.get("why") or f"the layer stack or its fill stopped (exit {rc})"
+            entry["seconds"] = round(time.monotonic() - t0, 1)
+            return entry
+    else:
+        if rc != 0 or not msh.exists():
+            entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
+            entry["seconds"] = round(time.monotonic() - t0, 1)
+            return entry
+        shutil.rmtree(pm, ignore_errors=True)
+        (ws / "constant").mkdir(exist_ok=True)
+        crc = R._foam(ws, f"gmshToFoam {msh.name}", f"log.gmshToFoam.{route}", bashrc=bashrc,
+                      timeout=deadline - time.monotonic())
+        msh.unlink(missing_ok=True)
+        missing = [f for f in R._POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+        if crc != 0 or missing:
+            entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
+            return entry
+        R.retype_walls(pm, [spec["wall_name"]])
+        R._drop_empty_default(pm)
     if route == "iB" and int(spec.get("layers") or 0) > 0:
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
         t = time.monotonic()
@@ -137,39 +147,46 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     rc_s, surf = _stage(ws, "isurface", timeout=deadline - time.monotonic(), threads=threads)
     record["surface"] = surf
     timing["surface_s"] = surf.get("seconds")
-    a = b = None
+    a = b = pr = None
     built = None
     timed_out = False
     layers = int(spec.get("layers") or 0)
+
+    def kept(r: dict | None) -> dict | None:
+        return r if r is not None and "mesh_ok" in r else None
+
+    def run_route(route: str) -> dict:
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        record["routes"].append({k: v for k, v in r.items() if k != "quality"})
+        log_lines.append(f"[bodyfit] route {route}: {'clean' if P.clean(r) else r.get('why') or r.get('fatal') or 'checks missed'}")
+        if "mesh_ok" in r:
+            R._keep(ws, route)
+        else:
+            shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+        return r
     if rc_s == 0:
         if layers > 0:
-            a = _route(ws, "iA", spec, bashrc=bashrc, deadline=deadline, threads=threads)
-            record["routes"].append({k: v for k, v in a.items() if k != "quality"})
-            log_lines.append(f"[bodyfit] route iA: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
-        if not P.clean(a):
-            if a is not None and "mesh_ok" in a:
-                R._keep(ws, "iA")
-            else:
-                shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+            # LAD-cfd-25: route P first (our own layers, none on an opening's rim), iP1 when HXT gave no mesh
+            for route in P_ROUTES:
+                if deadline - time.monotonic() < R.B_MIN_SECONDS:
+                    break
+                pr = run_route(route)
+                if "mesh_ok" in pr:
+                    break
+            if not P.clean(kept(pr)) and deadline - time.monotonic() >= R.B_MIN_SECONDS:
+                a = run_route("iA")
+        if not P.clean(kept(pr)) and not P.clean(kept(a)):
             if deadline - time.monotonic() >= R.B_MIN_SECONDS:
-                b = _route(ws, "iB", spec, bashrc=bashrc, deadline=deadline, threads=threads)
-                record["routes"].append({k: v for k, v in b.items() if k != "quality"})
-                log_lines.append(f"[bodyfit] route iB: {'mesh OK' if b.get('mesh_ok') else b.get('why') or b.get('fatal') or 'checks missed'}")
+                b = run_route("iB")
                 timed_out = bool(b.get("snappy_timed_out"))
-                if "mesh_ok" in b:
-                    R._keep(ws, "iB")
             else:
                 log_lines.append(f"[bodyfit] route iB not started: {int(deadline - time.monotonic())} s left")
-        sa = a if a is not None and "mesh_ok" in a else None
-        sb = b if b is not None and "mesh_ok" in b else None
-        choice, why = P.pick(sa, sb)
-        route = {"A": "iA", "B": "iB"}.get(choice or "")
-        if route and not P.clean(a):
-            # iA clean stays where it was built; otherwise each route's mesh waits in the keep folder
-            R._restore(ws, route)
-        if route:
-            built = {"route": route, "why": why}
-        record["pick"] = {"route": route, "why": why, "rule": RULE_ROUTES}
+        choice, why = P.pick(kept(a), kept(b), None, kept(pr))
+        picked = {"A": "iA", "B": "iB"}.get(choice or "", choice)
+        if picked:
+            R._restore(ws, picked)
+            built = {"route": picked, "why": why}
+        record["pick"] = {"route": picked, "why": why, "rule": RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] fluid surface: {surf.get('why') or 'failed'}")
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
@@ -177,7 +194,7 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     rc = 1
     if built is not None:
         rc = 0
-        chosen = {"iA": a, "iB": b}.get(built["route"])
+        chosen = {"iA": a, "iB": b, "iP": pr, "iP1": pr}.get(built["route"])
         q = dict((chosen or {}).get("quality") or {})
         t = time.monotonic()
         try:

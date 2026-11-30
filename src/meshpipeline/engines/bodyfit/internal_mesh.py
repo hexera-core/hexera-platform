@@ -2,13 +2,15 @@
 # Owns: the internal gmsh stages and their record (bodyfit_<stage>.json); which face is wall and which is which opening.
 # Boundaries: one stage per process (a gmsh crash costs only its stage); it reads the plan (bodyfit_spec.json), the size file and the fluid record and decides nothing they did not. Millimetres inside gmsh, metres in every file it writes.
 # Collaborates with: engines/bodyfit/internal_run.py (runs it, converts and checks), engines/bodyfit/fluid_solid.py (the solid and its caps), engines/bodyfit/internal_plan.py (the sizes), engines/bodyfit/bodyfit_mesh.py (the outward test of a closed surface).
-"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iA|iB> [threads]
+"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iP|iP1|iA|iB> [threads]
 
 isurface  import the fluid solid, name its faces (each opening's cap by the fluid record, the rest wall), size each
           CAD face from the plan's passage field (CFDREQ-61), mesh it -> bodyfit_isurface.msh (mm, named groups)
 iA        the wall (triangles turned into the fluid) + prism layers (gmsh extrusion, heights cut where layer tops
           would meet) + caps rebuilt on the layer top's rim + tetrahedra -> bodyfit_iA.msh (metres)
 iB        the whole surface + tetrahedra, no layers -> bodyfit_iB.msh (metres)
+iP, iP1   route P's own prism layers (none on an opening's rim) + tetrahedra (HXT; iP1 Delaunay), stitched
+          -> constant/polyMesh (metres)
 LAD-cfd-25: each route's tetrahedra are tried with HXT, then gmsh's Delaunay, then the frontal method.
 """
 from __future__ import annotations
@@ -433,6 +435,123 @@ def route_a(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.finalize()
 
 
+def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
+    """Route iP (LAD-cfd-25, the external route P's layers on an internal wall): the stack grown by
+    engines/bodyfit/prism_layers on the wall's own triangles, NO layers at the nodes on an opening's rim (the stack
+    tapers to them, bare_nodes), the filler surface (layer top, step sides, bare wall) closed by the openings' own
+    staged triangles, tetrahedra inside it (HXT; iP1: gmsh's Delaunay), stitched into constant/polyMesh with the wall
+    and each opening under its declared name."""
+    import gmsh
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    n = int(spec.get("layers") or 0)
+    if n <= 0:
+        rec["why"] = "no layers planned"
+        return FAILED
+    _start(gmsh)
+    try:
+        gmsh.model.add("read")
+        X, patches = _load_patches(gmsh, ws, spec)
+    finally:
+        gmsh.finalize()
+    wall_name = spec["wall_name"]
+    ports = {k: v for k, v in patches.items() if k != wall_name and len(v)}
+    allT = np.vstack([patches[wall_name], *ports.values()])
+    grp = np.concatenate([np.zeros(len(patches[wall_name]), int),
+                          *[np.full(len(v), i + 1) for i, v in enumerate(ports.values())]])
+    allT = _outward(X, allT, grp)[:, ::-1]            # every triangle turned INTO the fluid
+    Tw = allT[grp == 0]
+    wn = np.unique(Tw)
+    remap = -np.ones(int(X.shape[0]), dtype=np.int64)
+    remap[wn] = np.arange(len(wn))
+    V, T = X[wn], remap[Tw]
+    cap_nodes = np.unique(allT[grp > 0])
+    bare = np.zeros(len(V), dtype=bool)
+    bare[remap[cap_nodes[remap[cap_nodes] >= 0]]] = True
+    rec["rim_nodes_bare"] = int(bare.sum())
+    g, h1 = float(spec["layer_growth"]), float(spec["first_m"]) * MM
+    stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare)
+    Pp, F = stack.filler_surface()
+    # the openings' own triangles close the filler surface: their rim nodes are the wall's (bare: every level of
+    # them is the wall node), the rest new points after the stack's
+    inner = cap_nodes[remap[cap_nodes] < 0]
+    idx = remap.copy()
+    idx[inner] = len(Pp) + np.arange(len(inner))
+    Pall0 = np.vstack([Pp, X[inner]])
+    cap_keys: dict[tuple, int] = {}
+    capF = []
+    for i in range(len(ports)):
+        tri = idx[allT[grp == i + 1]]
+        capF.append(tri)
+        for r in tri:
+            cap_keys[tuple(sorted(int(v) for v in r))] = i + 1
+    Fall = np.vstack([F, *capF])
+    used = np.unique(Fall)
+    _start(gmsh)
+    try:
+        gmsh.model.add("iP")
+        tag = gmsh.model.addDiscreteEntity(2)
+        gmsh.model.mesh.addNodes(2, tag, (used + 1).tolist(), Pall0[used].ravel().tolist())
+        gmsh.model.mesh.addElementsByType(tag, 2, [], (Fall + 1).ravel().tolist())
+        geo = gmsh.model.geo
+        geo.addVolume([geo.addSurfaceLoop([tag])])
+        geo.synchronize()
+        _volume_options(gmsh, spec)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 1 if delaunay else 10)
+        t0 = time.monotonic()
+        gmsh.model.mesh.generate(3)
+        rec["volume_s"] = round(time.monotonic() - t0, 1)
+        tags, xyz, _pp = gmsh.model.mesh.getNodes()
+        xyz = xyz.reshape(-1, 3)
+        tags = tags.astype(np.int64)
+        dist, near = cKDTree(Pall0).query(xyz, k=1)
+        span = float(np.ptp(Pall0, axis=0).max()) or 1.0
+        extra = dist > 1e-9 * span
+        gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+        gidx[tags[~extra]] = near[~extra]
+        gidx[tags[extra]] = len(Pall0) + np.arange(int(extra.sum()))
+        Pall = np.vstack([Pall0, xyz[extra]])
+        tets = np.zeros((0, 4), dtype=np.int64)
+        for k_, conn in zip(*gmsh.model.mesh.getElements(3)[::2], strict=True):
+            if int(k_) == 4:
+                tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    finally:
+        gmsh.finalize()
+    if not len(tets):
+        rec["why"] = "the filler made no tetrahedra"
+        return FAILED
+    nv = len(stack.V)
+    names = [wall_name, *ports]
+    types = ["wall"] + ["patch"] * len(ports)
+
+    def patch_of(rows):
+        rows = np.asarray(rows)
+        out = np.full(len(rows), -1)
+        for j, r in enumerate(rows):
+            v = r[r >= 0]
+            key = tuple(sorted(int(x) for x in v))
+            if key in cap_keys:
+                out[j] = cap_keys[key]
+            elif (v < nv).all():
+                out[j] = 0
+        return out
+    pm = ws / "constant" / "polyMesh"
+    import shutil
+    shutil.rmtree(pm, ignore_errors=True)
+    res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of, names, types,
+                            cells=stack.step_cells())
+    rec.update({f"stitch_{k}": v for k, v in res.items()})
+    rec["cells"] = res["cells"]
+    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"]}
+    off = int((res.get("problems") or {}).get("boundary_faces_off_every_patch") or
+              res.get("boundary_faces_off_every_patch") or 0)
+    if off:
+        rec["why"] = f"{off} boundary faces belong to no patch"
+        return FAILED
+    return 0
+
+
 def _rim_loops(gmsh, top) -> list[list[int]]:
     """The layer top's rim curves grouped into closed loops (one per rim of an opening)."""
     trim = gmsh.model.getBoundary(top, combined=False, oriented=False)
@@ -472,6 +591,8 @@ def main(argv: list[str]) -> int:
             rc = route_a(ws, spec, rec)
         elif stage == "iB":
             rc = route_b(ws, spec, rec)
+        elif stage in ("iP", "iP1"):
+            rc = route_p(ws, spec, rec, delaunay=stage == "iP1")
         else:
             rec["why"] = f"no stage {stage}"
     except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides

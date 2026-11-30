@@ -131,13 +131,20 @@ def test_gmsh_stages_mesh_a_straight_pipe(tmp_path):
     spec = {"flow": "internal", "wall_name": "wall", "size_file": IP.SIZE_FILE, "min_m": 0.0005, "max_m": 0.004,
             "layers": 3, "first_m": 0.0003, "layer_growth": 1.2, "interior_point": [0, 0, L / 2]}
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
-    for stage in ("isurface", "iB", "iA"):
+    for stage in ("isurface", "iB", "iA", "iP"):
         assert IM.main([str(tmp_path), stage, "2"]) == 0, json.loads((tmp_path / f"bodyfit_{stage}.json").read_text())
     a = json.loads((tmp_path / "bodyfit_iA.json").read_text())
     assert a["port_surfaces"]["in"] >= 1 and a["port_surfaces"]["out"] >= 1
     assert a["elements3d"].get("Prism 6", 0) > 0
     text = (tmp_path / "bodyfit_iA.msh").read_text()
     assert '"in"' in text and '"out"' in text and '"wall"' in text
+    # route P: our own layers, none on the openings' rims, the caps closing the fill; every boundary face on a patch
+    rp = json.loads((tmp_path / "bodyfit_iP.json").read_text())
+    assert rp["ok"] and rp["rim_nodes_bare"] > 0 and rp["elements3d"]["Prism 6"] > 0
+    assert rp["stitch_boundary_faces_off_every_patch"] == 0 and rp["stitch_faces_shared_by_3_or_more"] == 0
+    boundary = (tmp_path / "constant" / "polyMesh" / "boundary").read_text()
+    for name in ("wall", "in", "out"):
+        assert name in boundary
 
 
 def test_a_lid_frame_points_out_of_the_fluid():
