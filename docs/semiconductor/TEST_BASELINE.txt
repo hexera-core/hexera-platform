@@ -1,0 +1,40 @@
+# The Phase 2 test baseline, captured 2026-11-30 at commit a5ed93ab.
+#
+# pytest tests/unit/engines tests/unit/render tests/unit/pipeline -p no:randomly -q
+# in a git worktree at HEAD, which carries no .env - a real .env makes about 172 local tests
+# fail that pass in CI, so a baseline taken in the working tree is not one.
+#
+#   1 failed, 5764 passed, 47 skipped, 248 warnings in 733.86s
+#
+# The one failure is pre-existing:
+#   tests/unit/engines/test_case_contract_preflight.py::test_the_composition_root_installs_the_pre_flight
+#
+# Every later claim about this suite is measured against those three numbers.
+
+................................................sss...................F. [ 13%]
+........s.sssssssss..................................................... [ 35%]
+..........................s..........sssssssssssssssssss..........s..... [ 38%]
+...............................................sss...................... [ 61%]
+................................................................ssss.... [ 83%]
+................ssssss.................................................. [ 85%]
+=================================== FAILURES ===================================
+______________ test_the_composition_root_installs_the_pre_flight _______________
+
+    def test_the_composition_root_installs_the_pre_flight():
+        src = (Path(__file__).resolve().parents[3] / "src" / "meshpipeline" / "runtime"
+               / "composition.py").read_text()
+>       assert "mesh_execution.set_launch_check(launch_check)" in src
+E       AssertionError: assert 'mesh_execution.set_launch_check(launch_check)' in '# Responsibility: Bind every declared contract to the concrete adapter this deployment is configured for.\n# Boundari...f, lazily.\n    model_capacity.set_capacity_controller(RedisCapacityController())\n\n    install_pipeline_launcher()\n'
+
+tests/unit/engines/test_case_contract_preflight.py:251: AssertionError
+=============================== warnings summary ===============================
+tests/unit/engines/test_cfd_progress_every_engine.py::test_a_layered_fill_the_brake_stopped_goes_on_to_the_layer_free_fill
+  /home/rehaan/bf/wt/src/meshpipeline/engines/vmtk/vmtk_runner.py:293: UserWarning: The VTK reader `vtkXMLPolyDataReader` in pyvista reader `XMLPolyDataReader('/tmp/pytest-of-rehaan/pytest-39/test_a_layered_fill_the_brake_0/lumen.vtp')` raised an error while reading the file.
+  	"No update piece number has been set in the information for output port 0 on algorithm vtkXMLPolyDataReader (0x10eef5b0)."
+    return pv.read(str(path))
+
+tests/unit/engines/test_cfd_progress_every_engine.py::test_a_layered_fill_the_brake_stopped_goes_on_to_the_layer_free_fill
+  /home/rehaan/bf/wt/src/meshpipeline/engines/vmtk/vmtk_runner.py:293: UserWarning: The VTK reader `vtkXMLUnstructuredGridReader` in pyvista reader `XMLUnstructuredGridReader('/tmp/pytest-of-rehaan/pytest-39/test_a_layered_fill_the_brake_0/mesh.vtu')` raised an error while reading the file.
+  	"No update piece number has been set in the information for output port 0 on algorithm vtkXMLUnstructuredGridReader (0x11072b40)."
+    return pv.read(str(path))
+
