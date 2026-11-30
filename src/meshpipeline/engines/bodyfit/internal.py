@@ -255,7 +255,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "ruler_m": ruler, "volume_m3": vol, "wall_area_m2": wall_area, "layers": int(lay["layers"]),
             "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
-            "budget": int(budget), "size_notes": s["notes"],
+            "budget": int(budget), "size_notes": s["notes"], "bore_m": d_in, "cells_across_aim": across,
+            "asked": ask is not None,
             # the external plan's keys the shared runner's record reads
             "far_m": float(s["ceiling_m"])}
     if ask is not None:
