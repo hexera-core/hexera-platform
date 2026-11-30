@@ -34,6 +34,18 @@ CONVERGE_SHARE = 0.4
 GAP_SHARE = 0.25
 MIN_SCALE = 0.05
 THREADS = [0]
+#: the wall as meshed held to the plan: at most this many re-meshes, each its smallest size at most MAX_COARSEN times
+WALL_REFITS = 3
+MAX_COARSEN = 4.0
+
+
+def wall_cells(spec: dict, triangles: int) -> int:
+    """The cells a wall of `triangles` triangles makes on this plan: each carries its layers and about one
+    tetrahedron, plus the volume's tetrahedra at the plan's typical size (internal_plan's estimate)."""
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    h = max(float(spec.get("wall_m") or 0.0), 1e-12)
+    return int(IP.TETS_PER_H3 * float(spec.get("volume_m3") or 0.0) / h ** 3
+               + (int(spec.get("layers") or 0) + 1) * int(triangles))
 
 
 def _threads() -> int:
@@ -128,14 +140,33 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         gmsh.model.mesh.generate(2)
+
+        def count() -> int:
+            return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
+        ntri = count()
+        # CFDREQ-61: THE WALL AS MESHED IS HELD TO THE PLAN (as the external wall is: bodyfit_mesh._mesh_wall). Its real
+        # triangles carry the layers and a tetrahedron each; over both the plan's estimate and its budget the smallest
+        # size the curves may ask is made coarser by the overshoot's square root (2 to MAX_COARSEN times, never past
+        # the plan's typical wall cell) and the wall meshed again, at most WALL_REFITS times
+        allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or 0))
+        h_typ = float(spec.get("wall_m") or 0.0) * MM
+        lo = hmin
+        for k in range(WALL_REFITS + 1):
+            est = wall_cells(spec, ntri)
+            rec["wall_estimate"] = est
+            if not allowed or est <= allowed or k == WALL_REFITS or lo >= h_typ * 0.999:
+                break
+            lo = min(h_typ, lo * min(MAX_COARSEN, max(2.0, (est / allowed) ** 0.5)))
+            gmsh.option.setNumber("Mesh.MeshSizeMin", lo)
+            gmsh.model.mesh.clear()
+            gmsh.model.mesh.generate(2)
+            ntri = count()
+            rec["wall_refits"] = k + 1
+            rec["wall_min_mm"] = lo
         rec["face_size_mm"] = [min(face_h.values()), max(face_h.values())] if face_h else None
         for n in names:
             tags = [s for s, r in role.items() if r == n]
             gmsh.model.addPhysicalGroup(2, tags, name=n)
-        ntri = 0
-        for s, r in role.items():
-            if r:
-                ntri += sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1])
         rec["triangles"] = int(ntri)
         gmsh.option.setNumber("Mesh.SaveAll", 0)
         gmsh.option.setNumber("Mesh.Binary", 1)

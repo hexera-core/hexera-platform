@@ -45,12 +45,20 @@ def test_a_crevice_is_floored_and_one_crevice_never_sizes_a_face():
     assert face >= IP.FACE_MEDIAN_SHARE * float(np.median(s["sizes"])) - 1e-12
 
 
-def test_over_the_budget_the_cells_across_come_down_but_not_under_the_floor():
+def test_over_the_budget_the_smallest_cells_go_first_then_cells_across_then_everything():
     P, F, R = _field()
-    s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=10.0, wall_area_m2=6e-3,
-                      layers=5, cell_limit=10 ** 12, soft_budget=1000)
-    assert s["cells_across"] == pytest.approx(IP.CELLS_ACROSS_MIN)
-    assert any("budget" in n for n in s["notes"])
+    R = R.copy()
+    R[:40] = 0.0005                                  # a crevice: the smallest sizes
+    kw = {"points": P, "faces": F, "port_diameters": [0.02, 0.02], "volume_m3": 3e-5, "wall_area_m2": 6e-3,
+          "layers": 10, "cell_limit": 10 ** 12}
+    base = IP.make_sizes(radius=R, **kw)
+    held = IP.make_sizes(radius=R, soft_budget=int(0.9 * base["estimated_cells"]), **kw)
+    assert held["floor_m"] > base["floor_m"]          # the crevice coarser first
+    assert held["cells_across"] == IP.CELLS_ACROSS    # ...which was enough
+    assert held["estimated_cells"] <= int(0.9 * base["estimated_cells"])
+    assert held["notes"] and "smallest wall cells" in held["notes"][0]
+    tight = IP.make_sizes(radius=R, soft_budget=1000, **kw)
+    assert tight["cells_across"] < IP.CELLS_ACROSS_MIN and "under the 12" in tight["notes"][0]
 
 
 def test_the_users_wall_size_wins():
@@ -139,3 +147,10 @@ def test_a_lid_frame_points_out_of_the_fluid():
     assert np.allclose(c, [0.5, 0.5, 1.0]) and np.allclose(n, [0, 0, 1]) and a == pytest.approx(1.0)
     _c, n2, _a = lid_frame(lid, [0.5, 0.5, 2.0])
     assert np.allclose(n2, [0, 0, -1])
+
+
+def test_the_wall_as_meshed_counts_its_layers_and_a_tetrahedron_per_triangle():
+    from meshpipeline.engines.bodyfit.internal_mesh import wall_cells
+    spec = {"wall_m": 0.01, "volume_m3": 0.0, "layers": 10}
+    assert wall_cells(spec, 1000) == 11_000
+    assert wall_cells({**spec, "volume_m3": 1e-3}, 0) == int(IP.TETS_PER_H3 * 1e-3 / 1e-6)

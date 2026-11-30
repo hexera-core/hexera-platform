@@ -34,7 +34,9 @@ LAD-cfd-17  ROUTE A, THEN ROUTE B, IN ONE ATTEMPT. A grows the layers with gmsh'
             Otherwise B runs, and B passing every check that way is delivered.
             Otherwise the one with no broken cell that kept its full stack on STACK_KEPT_PCT of the wall, then
             the fewest failed checks, the fewest faces past 70 degrees, the more full-stack cover, is delivered with its checks said; neither without broken cells: nothing is
-            delivered and the run moves on.
+            delivered and the run moves on. THE COVER LEAD: among sound meshes with no missed check, one
+            whose full-stack cover is COVER_LEAD_POINTS higher wins over a cleaner one while its faces past
+            70 degrees stay at most SEVERE_SHARE_MAX of its faces; a missed check always loses to none.
 """
 from __future__ import annotations
 
@@ -48,6 +50,7 @@ RULE_SIZE = "PLAN-cfd-9"
 RULE_LAYERS = "CFDREQ-50"
 RULE_ROUTES = "LAD-cfd-17"
 RULE_A2 = "LAD-cfd-18"
+RULE_GROUND = "LAD-cfd-20"
 
 #: PLAN-cfd-9
 WALL_DIVISIONS = 64.0
@@ -281,50 +284,130 @@ def keeps_stack(r: Mapping) -> bool:
     return full is None or float(full) >= STACK_KEPT_PCT
 
 
-def _rank(r: Mapping) -> tuple:
-    return (not keeps_stack(r), int(r.get("failed_checks") or 0), int(r.get("severe_non_ortho_faces") or 0),
-            -float(r.get("layer_area_full_pct") or 0.0))
+#: LAD-cfd-17, the cover lead: among sound meshes with no missed check, one whose full-stack cover is this many points
+#: higher wins over a cleaner one, as long as its faces past 70 degrees are at most SEVERE_SHARE_MAX of its faces.
+#: From the 123-part run (routes A and B, 30 Nov; the 8 parts where both gave a sound mesh with no missed check):
+#: the two differ by 3-9 points when both layers are alike (00033015: 97 vs 95; 00008241: 98 vs 93; 00047627: 93
+#: vs 87; 00055908: 84 vs 75) and by 14-28 points when route B lost the stack at the sharp edges (00041362: 96 vs
+#: 82; 00048098: 96 vs 74; 00071867: 97 vs 69) - the route P boards showed the same (tail plane 93 vs 66).
+COVER_LEAD_POINTS = 10.0
+#: ...and those three high-cover meshes had 49, 74 and 43 faces past 70 degrees: 1.9e-5 to 7.4e-5 of their faces
+#: (2 faces a cell); meshes whose layers broke had 4.2e-3 (00047627 route A, 30,296 faces) and 4.7e-2 (00055908
+#: route A, 65,716), and route B's low-cover meshes 2.3e-4 to 3.4e-4. 1 in 10,000 sits between the two groups.
+SEVERE_SHARE_MAX = 1e-4
+#: the routes in their order, and the plain name of each in the user's line
+ROUTE_ORDER = ("A", "P", "P1", "A2", "B")
+ROUTE_WORDS = {"A": "the layers grown on the wall",
+               "P": "the layers built cell by cell", "P1": "the layers built cell by cell",
+               "A2": "the layers thinned where they broke",
+               "B": "the layers added after the fill"}
+
+
+def severe_share(r: Mapping) -> float | None:
+    """The faces past 70 degrees as a share of the mesh's faces (checkMesh's `faces:`); None when the face count is
+    not known and some face is past 70."""
+    s = int(r.get("severe_non_ortho_faces") or 0)
+    if not s:
+        return 0.0
+    n = int(r.get("faces") or 0)
+    return s / n if n > 0 else None
+
+
+def _leads(r: Mapping) -> bool:
+    """A mesh that may win on its layer cover: no missed check and few enough faces past 70 degrees."""
+    sh = severe_share(r)
+    return (not int(r.get("failed_checks") or 0) and r.get("layer_area_full_pct") is not None
+            and sh is not None and sh <= SEVERE_SHARE_MAX)
+
+
+def _ordered(cands: list[tuple[str, Mapping]]) -> list[tuple[str, Mapping]]:
+    """LAD-cfd-17's order of the sound meshes (no broken cell; broken ones last): the ones that kept the full stack
+    on STACK_KEPT_PCT of the wall first, then the fewest missed checks - a missed check always loses to none. Among
+    the best of those with no missed check, a mesh whose full-stack cover is COVER_LEAD_POINTS or more under that of
+    one with few faces past 70 degrees (_leads) is set behind. Then the clean one (no face past 70) in route order,
+    then the fewest faces past 70, the more cover, the earlier route."""
+    def pos(k: str) -> int:
+        return ROUTE_ORDER.index(k) if k in ROUTE_ORDER else len(ROUTE_ORDER)
+
+    def tier(r: Mapping) -> tuple:
+        return (bool(r.get("fatal")), not keeps_stack(r), int(r.get("failed_checks") or 0))
+
+    def tail(kr: tuple[str, Mapping]) -> tuple:
+        k, r = kr
+        if clean(r):
+            return (0, 0, 0.0, pos(k))
+        return (1, int(r.get("severe_non_ortho_faces") or 0), -float(r.get("layer_area_full_pct") or 0.0), pos(k))
+
+    out = sorted(cands, key=lambda kr: (tier(kr[1]), tail(kr)))
+    if not out:
+        return out
+    best = [kr for kr in out if tier(kr[1]) == tier(out[0][1])]
+    rest = out[len(best):]
+    if not tier(best[0][1])[0] and not tier(best[0][1])[2]:
+        tops = [float(r["layer_area_full_pct"]) for _, r in best if _leads(r)]
+        if tops:
+            line = max(tops) - COVER_LEAD_POINTS
+            ahead = [kr for kr in best if kr[1].get("layer_area_full_pct") is None
+                     or float(kr[1]["layer_area_full_pct"]) > line]
+            best = ahead + [kr for kr in best if kr not in ahead]
+    return best + rest
 
 
 def better(r: Mapping, than: Mapping) -> bool:
-    """Whether one route's mesh ranks before another: no broken cell, then clean, then LAD-cfd-17's order (kept
-    stack, fewer missed checks, fewer faces past 70 degrees, more full-stack cover)."""
-    if bool(r.get("fatal")) != bool(than.get("fatal")):
-        return not r.get("fatal")
-    return (not clean(r), *_rank(r)) < (not clean(than), *_rank(than))
+    """Whether one route's mesh ranks strictly before another by LAD-cfd-17's order (a tie keeps the other)."""
+    return _ordered([("1", than), ("0", r)])[0][0] == "0" and _ordered([("0", r), ("1", than)])[0][0] == "0"
+
+
+def _plain(k: str) -> str:
+    return ROUTE_WORDS.get(k, ROUTE_WORDS["P"] if k.startswith("P") else "the layers")
 
 
 def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
          p: Mapping | None = None) -> tuple[str | None, str]:
     """LAD-cfd-17/18/19: which route's mesh is delivered - ("A" | "P" | "P1" | "A2" | "B" | None, why in plain
-    words). Each record: {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, layer_area_full_pct}; None
-    when it was not run or gave no mesh (route P's record names "P" or "P1"). A clean -> A; P clean -> P; A2 clean
-    -> A2; B clean -> B; else the best sound one."""
+    words). Each record: {mesh_ok, fatal: [...], failed_checks, severe_non_ortho_faces, faces,
+    layer_area_full_pct}; None when it was not run or gave no mesh (route P's record names "P" or "P1"). The first
+    clean one in route order (A, P, A2, B) unless a sound one with no missed check kept the full stack on
+    COVER_LEAD_POINTS more of the wall with at most SEVERE_SHARE_MAX of its faces past 70 degrees; else the best
+    sound one (_ordered)."""
     pk = str((p or {}).get("route") or "P")
-    if clean(a):
-        return "A", "the layers grown on the wall passed every mesh check"
-    if clean(p):
-        return pk, ("the layers grown on the wall did not pass every mesh check, so they were grown again by the "
-                    "second method, which builds every layer cell itself and stops the layers in steps where "
-                    "there is no room; that mesh passed every check")
-    if clean(a2):
-        return "A2", ("the layers grown on the wall broke in a few places, so they were made thinner there only and "
-                      "kept in full everywhere else; that mesh passed every check")
-    if clean(b):
+    cands = [(k, r) for k, r in (("A", a), (pk, p), ("A2", a2), ("B", b)) if r]
+    ranked = _ordered(cands)
+    if not ranked or ranked[0][1].get("fatal"):
+        return None, "no method gave a mesh without broken cells"
+    k, r = ranked[0]
+    if clean(r):
+        if k == "A":
+            return "A", "the layers grown on the wall passed every mesh check"
+        if a is None and k in (pk, "B"):
+            # route A gave no mesh or was not run (a body on the ground): no "did not pass" to tell
+            return k, (("the layers were built cell by cell and stopped in steps where there is no room"
+                        if k == pk else "the layers were added after the fill")
+                       + "; that mesh passed every check")
+        if k == pk:
+            return pk, ("the layers grown on the wall did not pass every mesh check, so they were grown again by "
+                        "the second method, which builds every layer cell itself and stops the layers in steps "
+                        "where there is no room; that mesh passed every check")
+        if k == "A2":
+            return "A2", ("the layers grown on the wall broke in a few places, so they were made thinner there only "
+                          "and kept in full everywhere else; that mesh passed every check")
         return "B", ("the layers grown on the wall did not pass every mesh check, so the layers were added "
                      "by the second method, which passed them all")
-    sound = [(k, r) for k, r in (("A", a), (pk, p), ("A2", a2), ("B", b)) if r and not r.get("fatal")]
-    if not sound:
-        return None, "no method gave a mesh without broken cells"
-    sound.sort(key=lambda kr: _rank(kr[1]))
-    k, r = sound[0]
-    n = int(r.get("failed_checks") or 0)
+    full = float(r.get("layer_area_full_pct") or 0.0)
     s = int(r.get("severe_non_ortho_faces") or 0)
+    beaten = [(kk, rr) for kk, rr in ranked[1:] if clean(rr)]
+    if beaten and _leads(r):
+        kk, rr = beaten[0]
+        return k, (f"{_plain(k)} kept the full layer stack on {full:.0f}% of the wall, against "
+                   f"{float(rr.get('layer_area_full_pct') or 0.0):.0f}% for {_plain(kk)}, which passed every check; "
+                   f"it passed every check too, with {s} face{'s' if s != 1 else ''} past 70 degrees of "
+                   "non-orthogonality (fewer than 1 in 10,000), so the mesh with more layers was delivered")
+    n = int(r.get("failed_checks") or 0)
     bits = [f"{n} check{'s' if n != 1 else ''} missed"] if n else []
     if s:
         bits.append(f"{s} face{'s' if s != 1 else ''} past 70 degrees of non-orthogonality")
     if not keeps_stack(r):
-        bits.append(f"its full layer stack on {float(r.get('layer_area_full_pct') or 0.0):.0f}% of the wall")
+        bits.append(f"its full layer stack on {full:.0f}% of the wall")
     return k, ("no method gave a mesh that passed every check; the one delivered has no broken cells"
                + (", " + " and ".join(bits) if bits else ""))
 

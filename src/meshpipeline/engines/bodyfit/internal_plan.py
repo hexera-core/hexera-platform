@@ -37,6 +37,10 @@ FLOOR_DIVISIONS = 40.0
 FACE_PERCENTILE = 10.0
 FACE_MEDIAN_SHARE = 0.35
 SOFT_BUDGET = 4_000_000
+#: the budget hold: the smallest share of the wall (%) whose cells are made coarser first, and the most every size
+#: is made coarser after the cells across reach their floor (the external plan's MAX_COARSEN)
+SMALL_SHARE = 10.0
+MAX_COARSEN = 4.0
 #: CFDREQ-18 on this route: the thickest wall-function first layer as a share of the wall triangle - the first
 #: tetrahedron over a layer is about 0.44 of the triangle high (the CFD board's last-layer-to-core reading on the lab's
 #: bend and tee: a 1.48 mm layer under 2.56 mm triangles read 1.31, past the 1.2 band)
@@ -82,12 +86,33 @@ def face_size(sizes) -> float:
     return float(max(np.percentile(s, FACE_PERCENTILE), FACE_MEDIAN_SHARE * np.median(s)))
 
 
+def wall_triangles(areas, sizes) -> float:
+    """The wall triangles a size per wall point gives: each point's share of the wall over the triangle of its size."""
+    h = np.maximum(np.asarray(sizes, float), 1e-12)
+    return float(np.sum(np.asarray(areas, float) / (TRI_AREA_PER_H2 * h * h)))
+
+
+def estimate_sized(volume_m3: float, areas, sizes, layers: int) -> int:
+    """CFDREQ-61's estimate on the sizes as planned point by point: the prisms on every wall triangle (a narrow
+    passage's small triangles counted as they are, not at the median size: 131564 came out at 6.6 M cells), and the
+    tetrahedra of the volume at the area-median size."""
+    tris = wall_triangles(areas, sizes)
+    h_typ = area_percentile(sizes, areas, 50.0)
+    return int(TETS_PER_H3 * float(volume_m3) / max(h_typ, 1e-12) ** 3 + (max(0, int(layers)) + 1) * tris)
+
+
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
                layers: int, cell_limit: int, soft_budget: int | None = None, wall_m: float | None = None,
                min_m: float | None = None, max_m: float | None = None, cells_across: float = CELLS_ACROSS) -> dict:
     """CFDREQ-61 on the measured field: {sizes (per point), cells_across, ceiling_m, floor_m, h_typ_m, h_narrow_m,
     estimated_cells, notes}. `cells_across`: the plan's aim (CFDREQ-18 may lower it so a wall-function first layer fits
-    under the wall cells)."""
+    under the wall cells).
+
+    THE BUDGET IS HELD (as the external plan holds it): over the budget (`soft_budget`, the product's 4 M or the
+    user's count; never past `cell_limit`) the smallest wall cells are made coarser first - the floor raised, at most
+    to the size of the smallest SMALL_SHARE of the wall (crevices and side passages the resolution check sets aside);
+    then the cells across every passage come down toward CELLS_ACROSS_MIN; then every size is made coarser together,
+    at most MAX_COARSEN times. Each step that ran is said in plain words."""
     pts = np.asarray(points, float)
     r = np.asarray(radius, float)
     areas = point_areas(pts, faces)
@@ -100,42 +125,58 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     if min_m is not None:
         floor = float(min_m)
     floor = min(floor, ceiling)
+    floor0 = floor
     notes: list[str] = []
     aim = float(cells_across)
     across, scale = aim, 1.0
 
-    def sizes(n_across: float, sc: float = 1.0) -> np.ndarray:
+    def sizes(n_across: float, sc: float = 1.0, lo: float = floor) -> np.ndarray:
         if wall_m is not None:
             return np.full(len(r), float(wall_m))
-        return np.clip(2.0 * r / n_across, floor, ceiling) * sc
+        return np.clip(2.0 * r / n_across, lo, ceiling) * sc
 
     h = sizes(across)
-    h_typ = area_percentile(h, areas, 50.0)
-    est = estimate_cells(volume_m3, wall_area_m2, h_typ, layers)
+    est = estimate_sized(volume_m3, areas, h, layers)
     soft = min(int(cell_limit), SOFT_BUDGET if soft_budget is None else int(soft_budget))
     if est > soft and wall_m is None:
+        # 1. the smallest wall cells coarser (min_m the user typed is theirs: never raised)
+        small = area_percentile(h, areas, SMALL_SHARE)
+        while min_m is None and est > soft and floor < small * 0.999:
+            floor = min(small, floor * 1.25)
+            h = sizes(across, lo=floor)
+            est = estimate_sized(volume_m3, areas, h, layers)
+        # 2. fewer cells across every passage, toward the floor of the resolution check
         for _ in range(12):
             if est <= soft or across <= CELLS_ACROSS_MIN:
                 break
             across = max(CELLS_ACROSS_MIN, across * (est / soft) ** (-1.0 / 3.0) / 1.01)
-            h = sizes(across)
-            h_typ = area_percentile(h, areas, 50.0)
-            est = estimate_cells(volume_m3, wall_area_m2, h_typ, layers)
-        if est > cell_limit:
-            for _ in range(12):
-                if est <= cell_limit:
-                    break
-                scale *= (est / cell_limit) ** (1.0 / 3.0) * 1.01
-                h = sizes(across, scale)
-                h_typ = area_percentile(h, areas, 50.0)
-                est = estimate_cells(volume_m3, wall_area_m2, h_typ, layers)
-            notes.append(f"the cell limit ({int(cell_limit):,}) coarsens the narrowest passages to about "
-                         f"{across / scale:.1f} cells across")
-        elif across < aim:
-            notes.append(f"the plan's budget ({soft:,} cells) lowers it to {across:.1f} cells across the passage")
-    return {"sizes": h, "cells_across": round(across / scale, 2), "ceiling_m": ceiling, "floor_m": floor,
+            h = sizes(across, lo=floor)
+            est = estimate_sized(volume_m3, areas, h, layers)
+        # 3. every size coarser together
+        for _ in range(16):
+            if est <= soft or scale >= MAX_COARSEN:
+                break
+            scale = min(MAX_COARSEN, scale * max(1.05, (est / soft) ** 0.5))
+            h = sizes(across, scale, lo=floor)
+            est = estimate_sized(volume_m3, areas, h, layers)
+        bits = []
+        if floor > floor0 * 1.0001:
+            bits.append(f"the smallest wall cells were made coarser ({floor0 * 1e3:.3g} to {floor * 1e3:.3g} mm)")
+        if across < aim:
+            bits.append(f"about {across:.1f} cells across each passage instead of {aim:g}")
+        if scale > 1.0001:
+            bits.append(f"every cell {scale:.2g} times coarser, so the narrowest passages have about "
+                        f"{across / scale:.1f} cells across, under the 12 we aim for")
+        if bits:
+            notes.append(f"to keep the mesh near {soft:,} cells, " + "; ".join(bits))
+        if est > soft:
+            notes.append(f"it is still about {est:,} cells: the passages are too narrow for the budget at any "
+                         "coarser size we allow")
+    h_typ = area_percentile(h, areas, 50.0)
+    return {"sizes": h, "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
             "h_typ_m": h_typ, "h_narrow_m": area_percentile(h, areas, 5.0), "h_min_m": float(np.min(h)),
-            "h_max_m": float(np.max(h)), "estimated_cells": int(est), "notes": notes}
+            "h_max_m": float(np.max(h)), "estimated_cells": int(est), "budget": int(soft),
+            "wall_triangles": int(wall_triangles(areas, h)), "notes": notes}
 
 
 def write_sizes(path, points, sizes) -> int:

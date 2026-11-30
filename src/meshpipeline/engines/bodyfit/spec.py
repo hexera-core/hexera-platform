@@ -85,7 +85,7 @@ def _target_obligations(manifest, engine_params, purpose):
 
 # WHERE THE BODY-FITTED ROUTE IS AT HOME (engines/home_turf.py reads these; ENG-11). It meshes the CAD's own
 # faces, so a thin edge, a fin or a blade keeps its shape where a hex-dominant mesher's cubes stair-step it; it
-# needs one CLOSED solid to do it, and it builds no ground under a body.
+# needs one CLOSED solid to do it. A body on the ground stands on the box's floor, laid as the snappy route lays it.
 HOME_TURF = (
     # INTERNAL (bodyfit-internal): a flow through a part is meshed on the fluid built as one closed CAD solid
     # (engines/bodyfit/fluid_solid.py, INS-50); where that cannot be built it steps aside (INS-51)
@@ -99,8 +99,6 @@ HOME_TURF = (
     TurfRow("closed", "is", False, "outside",
             "It meshes the faces of one closed solid; a file with loose faces or open edges is not one, so the "
             "hex-dominant meshers wrap it instead.", flow="external"),
-    TurfRow("ground", "is", True, "outside",
-            "It builds an all far-field box and lays no ground under the body."),
     TurfRow("thin_wall_fraction", ">", 0.05, "home",
             "Much of the body is thin (fins, blades, sharp edges): its wall is meshed on the CAD's own faces, so "
             "thin parts keep their shape instead of being stair-stepped by cubes.", flow="external"),
@@ -118,7 +116,8 @@ SPEC = EngineSpec(
             "the CAD's own faces - so thin edges, fins and blades keep their shape - grows prism layers on it "
             "(gmsh's own layers; where they would collide, snappyHexMesh adds them on the tetrahedra instead) and "
             "fills the far-field box with tetrahedra that grow away from the body. PRODUCES an OpenFOAM polyMesh "
-            "(tetrahedra + wall prisms) with the body as its wall patch and the box as the far field. It needs one "
+            "(tetrahedra + wall prisms) with the body as its wall patch and the box as the far field; a body on the "
+            "ground stands on the box's floor, a wall patch named ground. It needs one "
             "closed solid: loose faces or open edges are not something it can wrap. "
             # INTERNAL (bodyfit-internal)
             "For flow THROUGH a CAD part it builds the fluid as one closed CAD solid between the confirmed "
@@ -168,11 +167,9 @@ SPEC = EngineSpec(
                       "follow the body's thin parts, so no hard thin-feature floor is set.",
         ),
         supports_multiple_wall_patches=False,
-        # ENG-11: no ground yet - picked by us, a grounded body is outside its turf (the hex-dominant engines run);
-        # named by the user, this sentence says so and what to do
-        no_ground_words=("The CAD-fitted mesher does not build a ground under the body yet. To go on, turn the "
-                         "ground off so the body sits free in the flow, or pick another mesher that builds the "
-                         "ground."),
+        # ENG-11: the floor of its box is the ground under a body standing on it (the product's floor rules,
+        # engines/ground_plane + engines/ground_contact; no layers on the ground, as the snappy route)
+        supports_ground_plane=True,
         single_wall_patch_reason=("this route meshes the body as one wall surface (its layers are grown over the "
                                   "whole of it at once), so it delivers one wall patch"),
         boundary_limits=(("external", (("wall", 1), ("symmetry", 0), ("empty", 0))),

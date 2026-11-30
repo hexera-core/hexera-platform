@@ -244,11 +244,11 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
                                                    cap_rel=IP.TET_FIRST_CAP_REL))
     logger.info("bodyfit internal plan: inlet %s, bore %.4g m, cells across aimed %s (asked: %s, treatment %s, y+ %s)",
                 inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
-    s = IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
-                      wall_area_m2=wall_area, layers=n_guess, cell_limit=int(polcfg.CELL_HARD_LIMIT),
-                      soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
-    if ask is not None and ask.wall_level_note:
-        s["notes"].append(str(ask.wall_level_note))
+    def sized(layers: int) -> dict:
+        return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
+                             wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
+                             soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
+    s = sized(n_guess)
     if ask is not None and min_m is not None:
         ask.done("min_edge", f"no cell edge aimed under {P._mm(min_m)}")
     if ask is not None and max_m is not None:
@@ -256,8 +256,16 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
     lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
                        cap_rel=IP.TET_FIRST_CAP_REL)
+    if int(lay["layers"]) != n_guess:
+        # CFDREQ-61's budget holds the cells the stack really makes (a resolved wall carries 10-15 layers, not the 5
+        # guessed): sized again with the planned count, the stack planned again on the new wall cell
+        s = sized(int(lay["layers"]))
+        lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
+                           cap_rel=IP.TET_FIRST_CAP_REL)
+    if ask is not None and ask.wall_level_note:
+        s["notes"].append(str(ask.wall_level_note))
     n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"])
-    est = IP.estimate_cells(vol, wall_area, float(s["h_typ_m"]), int(lay["layers"]))
+    est = int(s["estimated_cells"])
     plan = {"flow": "internal", "rule_size": IP.RULE_SIZE, "rule_layers": IP.RULE_LAYERS, "rule_routes": "LAD-cfd-25",
             "wall_name": rec.get("wall_name") or "wall", "ports": [{"name": n, "role": roles.get(n, "outlet")}
                                                                   for n in openings],
@@ -300,6 +308,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 
     async def aside(code: str, words: str, facts: dict | None = None):
         # INS-51: said once, plainly; no staging refusal is recorded, so the next engine runs (SW-2)
+        logger.warning("bodyfit internal: stepped aside (%s) - job_id=%s: %s", code, job_id, words)
         await _tell(publish, words, "bodyfit:aside")
         (ws / OUTCOME_FILE).write_text(json.dumps({"stepped_aside": code, "words": words, **(facts or {})},
                                                   default=str))
