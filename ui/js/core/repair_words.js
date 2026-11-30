@@ -411,12 +411,37 @@ export function traceSentence(row) {
       : `${head} → ${row.did} → ${row.result}`;
 }
 
-/** The deviation heatmap's legend: how far faces moved, against the review threshold. */
+/** The deviation heatmap's legend: how far faces moved, against the review threshold. Nothing on it is a failure:
+ *  there is no movement limit, and a change past the threshold only waits for the person's review. */
 export function deviationLegend(r) {
   // the scale's mark is the REVIEW threshold (a change past it waits for a person), not a limit
   const res = r || {}, al = reviewThresholdMm(res), mx = num(res.max_change_mm);
   return { title: "How far faces moved", top: al != null ? Math.max(al, mx || 0) : mx || 0, allowed: al,
-    allowedText: al != null ? `review over ${mm(al)}` : "", maxText: mx != null ? `largest ${mm(mx)}` : "" };
+    markText: al != null ? mm(al) : "", reviewText: al != null ? reviewWords(al) : "",
+    maxText: mx != null ? `largest ${mm(mx)}` : "" };
+}
+
+/** The repair view's two switches: their labels, and why one cannot be used, said under it in words. */
+export const VIEW_SWITCHES = {
+  part: { label: "Which part", after: "Repaired", before: "Original" },
+  colour: { label: "Colour", pins: "Problems", dev: "How far faces moved" },
+};
+
+/** Why each side of "Which part" cannot be shown, from what the view was handed: {after, before}, "" for a side that
+ *  can. `kept` is true when the run said it produced no repaired file (the part was kept as it was). */
+export function partSwitchWords({ original = false, repaired = false, kept = false } = {}) {
+  return {
+    after: repaired ? "" : kept ? "Nothing was changed, so there is no repaired part to show."
+      : "The repaired part wasn't saved with this run's view.",
+    before: original ? "" : "The original part wasn't saved with this run's view.",
+  };
+}
+
+/** Why "How far faces moved" cannot be shown; "" when it can. */
+export function deviationSwitchWords({ repaired = false, measured = false } = {}) {
+  if (repaired && measured) return "";
+  if (!repaired) return "There is no repaired part to compare with your original.";
+  return "How far faces moved wasn't measured for this run.";
 }
 
 /* ---------- the deliverables ---------- */
