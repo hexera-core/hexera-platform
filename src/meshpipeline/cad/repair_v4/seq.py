@@ -774,10 +774,6 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             if not faces:
                 raise NoParameters(f"{op}: none of the defect's live faces is one the measured cause names for it")
         if op == "unify_same_domain":
-            # the sliver ladder: a sliver merges with the neighbour its cause measured (a lone face unifies nothing)
-            partner = (defect.cause or {}).get("neighbour")
-            if partner and partner not in faces and (live is None or partner in live):
-                faces = [*faces, partner]
             return faces, {"scope": "targets", "keep": []}
         if op == "imprint_crossing":
             # v5 step 9: the crossing faces (the detector's aim); partners per face = the pairs it measured (>= 1)
