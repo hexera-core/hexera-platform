@@ -44,7 +44,8 @@ def _old_chain(tmp_path: Path) -> Path:
     out = tmp_path / "old_versions"
     out.mkdir()
     for f in VERSIONS.glob("*.py"):
-        if f.name.startswith(("0023_", "0024_", "0025_")):
+        # the old chain stopped at our 0024: every revision from 0023 on is rebuilt below or did not exist yet
+        if f.name[:4].isdigit() and int(f.name[:4]) >= 23:
             continue
         shutil.copy(f, out / f.name)
     ours = (VERSIONS / f"{OURS_0023}.py").read_text(encoding="utf-8")
@@ -73,7 +74,8 @@ def _main_path_fingerprint() -> tuple:
     assert _head_in_db() == MAIN_0023
     command.upgrade(_config(), OURS_0024)
     before_reconcile = _schema_fingerprint()
-    command.upgrade(_config(), "head")
+    # up to the reconcile, not "head": later revisions (0026 on) change the schema on both paths alike
+    command.upgrade(_config(), RECONCILE)
     assert _head_in_db() == RECONCILE
     after = _schema_fingerprint()
     # ON MAIN'S PATH THE RECONCILING REVISION CHANGES NOTHING
@@ -92,7 +94,7 @@ def test_a_database_that_ran_our_revisions_first_reaches_the_same_schema(tmp_pat
     assert _head_in_db() == OURS_0024
     assert not _organizations_has_bypass_column(), "the old chain should not have main's column"
     # the NEW chain, from the revision that database is stamped at: only the reconcile runs
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), RECONCILE)
     assert _head_in_db() == RECONCILE
     dev_path = _schema_fingerprint()
     assert _organizations_has_bypass_column()
