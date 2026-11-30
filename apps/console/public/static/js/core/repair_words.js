@@ -444,6 +444,57 @@ export function deviationSwitchWords({ repaired = false, measured = false } = {}
   return "How far faces moved wasn't measured for this run.";
 }
 
+/* ---------- a repair change waiting for approval ---------- */
+
+/* THE REVIEW OF A WAITING CHANGE (CRS v5 beta, Decision 2, review row). The repair fixed the part, but a change is larger
+   than we apply without the customer's say: the review's items (origin "change_review", pipeline/repair_result.py) are
+   changes to approve or refuse, not defects the rules were unsure about, and the review screen says so in these words. */
+export const CHANGE_ORIGIN = "change_review";
+
+/** Whether every item of a review is a repair change waiting for approval (never a mix with unsure defects). */
+export function isChangeReview(review) {
+  const items = ((review || {}).groups || []).flatMap((g) => g.items || []);
+  return items.length > 0 && items.every((i) => i.origin === CHANGE_ORIGIN);
+}
+
+/** The words of a change review, in one place. */
+export const CHANGE_WORDS = {
+  title: "Review the changes to your part",
+  parked: "Some fixes change your part more than we apply without your approval. Your original file is unchanged "
+    + "until you review them.",
+  open: "Review the changes",
+  approve: "Approve this change",
+  keep: "Keep my original",
+  finish: "Finish review",
+  item: "Approving keeps this change in your repaired file.",
+  part: "the whole part",
+  done: "Approve every change to get your repaired file. If you keep your original for any change, none of them is "
+    + "applied and your file stays as it was.",
+};
+
+/** The words of the screen after a sample of like changes: one answer for the rest is an approval or a refusal, never
+ *  a request for a new fix (the defect review's "Fix all … the same way" / "Leave the rest"). */
+export function changeGroupWords(n) {
+  const rest = n === 1 ? "the other change" : `the other ${n} changes`;
+  return {
+    heading: n === 1 ? "1 more change like these" : `${n} more changes like these`,
+    lead: "Those were examples. If the rest are the same, one answer covers them.",
+    approveRest: `Approve ${rest}`,
+    keepRest: `Keep my original for ${rest}`,
+    kept: "You kept your original for every example, so the one answer on offer for the rest is the same.",
+    paired: "These changes come in pairs, so each one needs its own answer.",
+  };
+}
+
+/** What the run says once a change review is finished: what happens next, from the answers given. Any change kept as
+ *  it was keeps the whole file as it was (pipeline/repair_result.accepted_by_person: never "some means all"). */
+export function changeRunSaid(groups) {
+  const items = (groups || []).flatMap((g) => g.items || []);
+  return items.length && items.every((i) => i.state === "accepted")
+    ? "Applying the changes you approved. Your repaired STEP will be ready when the repair finishes."
+    : "Keeping your original file: the changes were not applied. The repair report will say what we found.";
+}
+
 /* ---------- the deliverables ---------- */
 
 /** The repair's files, in the order a customer uses them, with the name the list shows. Any other type belongs to

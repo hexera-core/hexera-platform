@@ -107,6 +107,16 @@ def classify(message: str, engine: str = "") -> str:
 #: same every time. A typed yes still starts the run; the button sends "Proceed". No "above" or
 #: "below": a plan redone in place is drawn above the line, a new one under it.
 PROCEED_ASK = "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed."
+#: ...and for "Repair CAD only", which makes no mesh: the same step, never asking for mesh requirements.
+#: Which one a conversation gets is flow.plan_line's call (flow.repair_only).
+REPAIR_PROCEED_ASK = "Here's the repair plan. Say go or press Proceed."
+PROCEED_ASKS = (PROCEED_ASK, REPAIR_PROCEED_ASK)
+
+
+def ends_with_proceed_ask(text: object) -> bool:
+    """Whether a message ends with either plan line."""
+    t = str(text or "").rstrip()
+    return any(t.endswith(line) for line in PROCEED_ASKS)
 #: Said above the line when the user's last message was read as a change and changed nothing -
 #: a chatty yes ("ha, we're going in circles - yes, go ahead!") is not a bare yes, and without this
 #: the user saw the same plan again with no idea why.
@@ -762,7 +772,18 @@ async def confirm_pending_approval(session, session_repo, owner_id: str, session
     # know. The distinction matters: the old wording claimed execution had begun even when the
     # worker later refused the payload.
     return ConfirmOutcome(
-        ConfirmStatus.dispatched,
-        f"Mesh generation accepted and queued for {source_ref.original_filename}. "
-        f"Job ID: {job_id}",
+        ConfirmStatus.dispatched, accepted_line(source_ref.original_filename, job_id, repair_goal),
         job_id=job_id, filename=source_ref.original_filename, dispatched=True)
+
+
+#: What a "Repair CAD only" run says when it is accepted (CRS v5 beta, plain words): what we will do
+#: and what the customer gets - never "mesh generation", which this run does not do.
+REPAIR_ONLY_ACCEPTED = "We'll repair your CAD and give you a fixed STEP file."
+
+
+def accepted_line(filename: str, job_id, repair_goal: dict | None) -> str:
+    """The line a dispatched run is answered with: the repair's own for "Repair CAD only", else
+    the mesh's. The job id rides on both."""
+    if (repair_goal or {}).get("goal") == "standalone":
+        return f"{REPAIR_ONLY_ACCEPTED} File: {filename}. Job ID: {job_id}"
+    return f"Mesh generation accepted and queued for {filename}. Job ID: {job_id}"
