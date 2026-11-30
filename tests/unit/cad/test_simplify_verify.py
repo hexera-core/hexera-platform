@@ -204,6 +204,32 @@ class _Runner:
                 "planes": {"CX0": [1.0, 0.0, 0.0], "CX1": [-1.0, 0.0, 0.0]}}
 
 
+class _TimedRunner(_Runner):
+    """The default answers, with a driver that reports how long it took."""
+
+    def __init__(self, solve_s: float):
+        super().__init__()
+        self.solve_s = solve_s
+
+    def __call__(self, spec, budget_s):
+        out = super().__call__(spec, budget_s)
+        if spec["kind"] == V.DRIVER:
+            out.update(mesh_s=0.0, solve_s=self.solve_s)
+        return out
+
+
+def test_the_pieces_leave_the_package_check_its_time():
+    plate, simplified, feats = _package()
+    slow = _TimedRunner(solve_s=60.0)              # the package check needs ~150 s and only 120 s are left
+    pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=slow, jobs=1)
+    assert [s["kind"] for s in slow.specs] == [V.DRIVER] and pv.accepted == ()
+    fast = _TimedRunner(solve_s=1.0)
+    pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=fast, jobs=1)
+    assert [s["kind"] for s in fast.specs].count(V.PIECE) == 2 * len(feats)
+
+
 def test_one_driver_solve_then_two_pieces_per_feature_cut_from_the_original():
     plate, simplified, feats = _package()
     runner = _Runner()

@@ -82,6 +82,10 @@ PIECE_JOBS = 2
 PACKAGE_CHECK = True
 #: seconds of the deadline kept back from each child, so a child killed on time still answers
 CHILD_MARGIN_S = 2.0
+#: the per-feature pieces leave this many driver solves' worth of the deadline for the package check (two global
+#: solves of about the driver's size): pieces that ate the whole clock would leave every accepted feature unmeasured
+#: together, and an unmeasured package keeps nothing
+PACKAGE_RESERVE_DRIVERS = 2.5
 
 DRIVER = "driver"
 PIECE = "piece"
@@ -897,8 +901,11 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             pending.append((f, {**base, "brep": str(wd / "orig.brep"), "work": str(wd / "o")},
                             {**base, "brep": str(wd / "simp.brep"), "work": str(wd / "s")}))
 
+        driver_s = float(drv.get("mesh_s") or 0.0) + float(drv.get("solve_s") or 0.0)
+        reserve = PACKAGE_RESERVE_DRIVERS * driver_s if PACKAGE_CHECK else 0.0
+
         def _run(spec: dict) -> dict:
-            budget_s = left()
+            budget_s = left() - reserve
             if budget_s <= 0:
                 return {"ok": False, "why": "out of time"}
             try:
