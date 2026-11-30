@@ -67,7 +67,11 @@ All proven by reverting the sources and watching the new tests fail: 10 of 13 ca
 - [ ] Viewer per-face heatmap skipped on every delivered mesh — the sentence is fixed, the
       underlying gap (no reconstructed `points`) is not
 - [ ] Re-derive the retired 92% sentence out of old delivered records
-- [ ] Stop the worker deleting a box that is still producing output
+- [x] Stop the worker deleting a box that is still producing output — `gce_vm.vm_state`
+      asks GCE directly before anything is destroyed, and a box that answers RUNNING (or
+      cannot be asked) is left alone on BOTH exits: the `gone` delete and the timeout one.
+      The first version of the guard only reached the first, so a live box fell through and
+      was deleted anyway with a different reason
 - [ ] `limit_met` None lets an unmeasured run verdict clean — **REAL, and the naive fix is
       REFUTED. Do not just flag every None row.** The defect is real: `limit_met` returns None for
       an unmeasured row and says it "decides nothing", but `missed_limits` and `failed_gating` both

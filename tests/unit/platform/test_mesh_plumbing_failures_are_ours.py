@@ -63,12 +63,26 @@ def exchange(monkeypatch, tmp_path):
     from meshpipeline.contracts import progress_clock
     monkeypatch.setattr(progress_clock, "touch", lambda: None)
     monkeypatch.setattr(G, "delete_vm", lambda ref, why: seen["deleted"].append(why) or True)
+    # WHAT GCE SAYS ABOUT THE BOX, stubbed because the guard that reads it would otherwise reach
+    # the real API: this fixture's VmReference names an instance that does not exist, so an
+    # unstubbed `vm_state` got a genuine 404 and every test here silently depended on credentials
+    # and the network. "gone" is the default because it is the premise of the existing tests - a
+    # machine that went away - and now they say so instead of inferring it from a beacon.
+    seen["vm_asked"] = []
+
+    def _vm_state(ref):
+        seen["vm_asked"].append(ref.instance_name)
+        return seen["vm_says"]
+
+    seen["vm_says"] = "gone"
+    monkeypatch.setattr(G, "vm_state", _vm_state)
     monkeypatch.setattr(C, "cancel_execution", lambda op, engine, why: seen["cancelled"].append(why) or True)
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "fea_plan.json").write_text("{}")
 
-    def run(*, alive=lambda t: False, on_vm=True, trigger=None):
+    def run(*, alive=lambda t: False, on_vm=True, trigger=None, vm="gone"):
+        seen["vm_says"] = vm
         from meshpipeline.adapters.mesh_execution import gcs_exchange
         bucket = _Bucket(clock, alive)
         monkeypatch.setattr(gcs_exchange, "storage_client", lambda: SimpleNamespace(bucket=lambda n: bucket))
@@ -128,6 +142,42 @@ def test_a_machine_that_goes_away_part_way_is_ours_not_a_mesh_too_big(exchange):
     assert _ours(out) == "gone"
     assert waited == pytest.approx(3600 + C.WAIT_STALL_S, abs=30)
     assert seen["deleted"] == ["it stopped answering"]
+
+
+def test_a_quiet_machine_that_is_still_running_is_not_deleted(exchange):
+    """THE DEFECT THIS CLOSES. A stopped beacon was taken as proof the machine went away, and the
+    box was deleted on it. Measured false: commit 468ccbeb held the interpreter inside one VTK
+    clip_box so the beacon thread could not pulse, and three FINISHED 279-million-cell meshes were
+    deleted off machines that were alive - one wrote its log 46 minutes after its last pulse and
+    survived only because deletion-protection made the delete return HTTP 400.
+
+    Not stopped by the timeout branch either: the first version of this guard only reached the
+    `gone` delete, so a live box fell through and was deleted anyway with a different reason."""
+    out, _waited, seen = exchange(alive=lambda t: t < 1_000_000.0 + 3600, vm="running")
+    assert seen["deleted"] == [], (
+        f"a machine GCE reports as RUNNING was deleted anyway: {seen['deleted']}")
+    assert seen["cancelled"] == []
+    assert seen["vm_asked"], "the guard never asked GCE whether the machine was there"
+    # ...and it is reported as what it is: out of time, not a machine that went away
+    assert out.get("timed_out") is True, out
+    assert "gone:" not in str(out.get("log_tail") or "")
+
+
+def test_a_machine_nobody_could_ask_about_is_not_deleted_either(exchange):
+    """None is "nobody knows", not a death certificate. An auth failure or a 500 must not license
+    the destructive act - acting on absent information is the whole defect being fixed here."""
+    out, _waited, seen = exchange(alive=lambda t: t < 1_000_000.0 + 3600, vm=None)
+    assert seen["deleted"] == [], (
+        f"a machine whose state could not be read was deleted: {seen['deleted']}")
+    assert out.get("timed_out") is True, out
+
+
+def test_a_machine_gce_confirms_is_gone_is_still_deleted(exchange):
+    """THE OTHER DIRECTION, which matters as much: the guard must not stop the worker cleaning up
+    a box that really has gone. If this ever fails, the fix has turned a leak into the default."""
+    out, _waited, seen = exchange(alive=lambda t: t < 1_000_000.0 + 3600, vm="gone")
+    assert seen["deleted"] == ["it stopped answering"], seen["deleted"]
+    assert _ours(out) == "gone"
 
 
 def test_a_remote_heard_late_in_its_start_window_is_never_cut_by_it(exchange):

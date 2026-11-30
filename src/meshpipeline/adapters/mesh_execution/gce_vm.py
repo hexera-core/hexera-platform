@@ -590,6 +590,51 @@ def _insert_failed(resp, *, zone: str) -> str:
         time.sleep(CONFIRM_EVERY_S)
 
 
+def vm_state(ref: VmReference) -> str | None:
+    """"running" if the instance is there and not stopping, "gone" if it is not, None if the
+    question could not be answered.
+
+    WHY THIS EXISTS. The worker decides a remote is GONE from its beacon alone - pulsed, then
+    silent for WAIT_STALL_S - and deletes the VM on it. That inference was measured false:
+    commit 468ccbeb made the review step hold the interpreter inside one VTK `clip_box`, the
+    beacon thread could not pulse, and three finished 279-million-cell meshes were deleted off
+    machines that were ALIVE and still writing (one wrote its log 46 minutes after its last
+    pulse, and survived only because deletion-protection made the delete return HTTP 400).
+
+    So a stopped beacon has two causes - a dead mesher, or a live one not scheduling Python - and
+    this is the second signal that tells them apart.
+
+    NONE IS NOT "GONE". An auth failure, a timeout or a 500 means nobody knows, and the defect
+    being fixed is precisely a destructive act taken on information that was not there. A caller
+    must treat None as "do not destroy", never as a death certificate.
+    """
+    import requests as _rq
+
+    from meshpipeline.adapters.mesh_execution.cloud_run_client import _access_token
+    try:
+        resp = _rq.get(f"https://compute.googleapis.com/compute/v1/{ref.instance_name}",
+                       headers={"Authorization": f"Bearer {_access_token()}"}, timeout=30)
+    except Exception as exc:  # noqa: BLE001 - an unanswered question, not a verdict
+        logger.warning("mesh VM %s state unknown: %s",
+                       ref.instance_name.rsplit("/", 1)[-1], type(exc).__name__)
+        return None
+    if resp.status_code == 404:
+        return "gone"
+    if not (200 <= resp.status_code < 300):
+        logger.warning("mesh VM %s state unknown: HTTP %s",
+                       ref.instance_name.rsplit("/", 1)[-1], resp.status_code)
+        return None
+    try:
+        status = str((resp.json() or {}).get("status") or "")
+    except Exception:  # noqa: BLE001
+        return None
+    # TERMINATED and STOPPING are not running; everything else GCE reports for a live instance
+    # (PROVISIONING, STAGING, RUNNING, REPAIRING, SUSPENDING...) is a machine that still exists.
+    if status in ("TERMINATED", "STOPPING", "SUSPENDED", ""):
+        return "gone"
+    return "running"
+
+
 def delete_vm(ref: VmReference, *, why: str) -> bool:
     """Delete a VM whose result nobody will collect. Best effort, never raises."""
     import requests as _rq
@@ -611,4 +656,4 @@ def delete_vm(ref: VmReference, *, why: str) -> bool:
 __all__ = ["LABEL", "LIFETIME_MARGIN_S", "RETURNED_SHARE_OF_WORKSPACE", "RETURN_SECONDS_PER_GIB",
            "RETURN_SECONDS_PER_GIB_ONE_CORE", "RETURN_SERIAL_SHARE", "STARTUP_SCRIPT",
            "VmReference", "cpus_of", "delete_vm", "disk_gb_for", "instance_body", "instance_name",
-           "lifetime_seconds", "return_margin_s", "seconds_per_gib", "trigger_vm"]
+           "lifetime_seconds", "return_margin_s", "seconds_per_gib", "trigger_vm", "vm_state"]

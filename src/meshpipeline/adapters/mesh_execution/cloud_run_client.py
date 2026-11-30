@@ -779,12 +779,44 @@ def _exchange(workspace, *, engine: str, timeout: int, operation_key: str,
             return _fail(engine, f"{NEVER_HEARD_MARKER} {where} was started but its mesher never reported in "
                                  f"{int(start_s or 0) // 60} minutes (it did not boot, or could not pull its image)")
         if result is None and heard.get("gone"):
-            # GONE: it was meshing, pulsing every minute, then fell silent - its machine went away under
-            # it (a VM preempted or deleted, a task killed). Ours, never the mesh's size
+            # GONE: it was meshing, pulsing every minute, then fell silent. The comment that stood
+            # here said that meant "its machine went away under it", and THAT WAS MEASURED FALSE:
+            # commit 468ccbeb made the review step hold the interpreter inside one VTK clip_box,
+            # the beacon thread could not pulse, and three FINISHED 279-million-cell meshes were
+            # deleted off machines that were alive and still writing. One wrote its log 46 minutes
+            # after its last pulse and survived only because deletion-protection made the delete
+            # return HTTP 400.
+            #
+            # So the beacon is asked for a second opinion before anything is destroyed. A VM that
+            # answers RUNNING has not gone away, and the silence is a blocked process - a thing to
+            # wait out, not a thing to delete a mesh over. An UNANSWERABLE question is not a death
+            # certificate either: `vm_state` returns None for an auth failure or a 500 and that is
+            # treated as "do not destroy", because acting destructively on absent information is
+            # the whole defect.
             where = f"a {machine.get('machine')} VM" if on_vm and machine else "the mesh job"
-            _stop(operation, engine=engine, why="it stopped answering")
-            return _fail(engine, f"{GONE_MARKER} {where} stopped answering part way through the mesh "
-                                 f"(no word for {WAIT_STALL_S // 60} minutes)")
+            # `operation` IS the VmReference on the VM route - that is how _stop tells the two
+            # routes apart - so it is what gets asked. There is no "ref" on the machine dict:
+            # `mesh_machine.read` does not produce one, and reading a field with no producer is
+            # the same class of fault as the one above.
+            from meshpipeline.adapters.mesh_execution.gce_vm import VmReference as _VmRef
+            from meshpipeline.adapters.mesh_execution.gce_vm import vm_state as _vm_state
+            alive = _vm_state(operation) if isinstance(operation, _VmRef) else None
+            if alive in ("running", None):
+                why = ("is still RUNNING" if alive == "running"
+                       else "could not be asked whether it is still there")
+                logger.warning(
+                    "mesh %s went quiet for %d min but the machine %s - NOT deleting it; it has "
+                    "its own lifetime limit and removes itself when it finishes",
+                    engine, WAIT_STALL_S // 60, why)
+                # AND THE TIMEOUT BRANCH BELOW MUST NOT STOP IT EITHER. The first version of this
+                # guard only reached the `gone` delete, so a live box fell through to
+                # `_stop(... "no result within the deadline")` and was deleted anyway - the reason
+                # changed and the outcome did not.
+                heard["quiet_not_gone"] = why
+            else:
+                _stop(operation, engine=engine, why="it stopped answering")
+                return _fail(engine, f"{GONE_MARKER} {where} stopped answering part way through "
+                                     f"the mesh (no word for {WAIT_STALL_S // 60} minutes)")
         if result is None:
             # Reached only once the run is dispatched (a refused or ambiguous submission raised
             # above), so this is a run out of time, never one that did not start.
@@ -796,7 +828,16 @@ def _exchange(workspace, *, engine: str, timeout: int, operation_key: str,
             # travels back (the claim records the run as accepted, exactly as before); the one
             # price is that a same-identity replay collecting it waits out its own deadline for a
             # late result that will not come, and then reads the same timeout.
-            _stop(operation, engine=engine, why=f"no result within the {wait_s}s deadline")
+            # NOT STOPPED IF THE MACHINE WAS CONFIRMED ALIVE (or could not be asked). See the
+            # `gone` branch above: a beacon that stopped is not a machine that went away, and
+            # three finished 279-million-cell meshes were deleted off live boxes on that
+            # inference. A VM left alone here is not stranded - `gce_vm.trigger_vm` gives it a
+            # lifetime limit and its startup script deletes the instance when it finishes.
+            if not heard.get("quiet_not_gone"):
+                _stop(operation, engine=engine, why=f"no result within the {wait_s}s deadline")
+            else:
+                logger.warning("mesh %s not stopped: the machine %s", engine,
+                               heard["quiet_not_gone"])
             return {**_timed_out(engine, wait_s, operation), "ran_on": ran_on}
         # A recognised mesh result, checked rather than assumed. Anything else - a JSON scalar, a
         # list, a document without the verdict - is an exchange we do not understand, and the one
