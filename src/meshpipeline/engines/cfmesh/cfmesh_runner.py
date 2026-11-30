@@ -1073,7 +1073,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             # them at their full rule, within the one-job limit
             _t_full = _TB.full_rule_asked(ws, "cfmesh")
             _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff,
-                                budget_cells=(_TB.full_budget(_t_base, _t_lim) if _t_full
+                                budget_cells=(_TB.full_budget(_TB.retry_base(ws, _t_base), _t_lim) if _t_full
                                               else _TB.thin_budget(_t_base, _t_lim, _t_lim)), n_layers=_t_lay,
                                 cost_scale=_TB.CFMESH_BAND_SCALE)   # CFDREQ-47: cfMesh's bands, as measured
             if _thin is not None:

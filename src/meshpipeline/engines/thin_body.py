@@ -61,6 +61,12 @@ REGION_PERCENTILE = 25.0
 #: 3-4) and, on its full-rule retry, 1.87 (levels 1-4: 3.69 M planned, the mesh came to 9.24 M over the 8 M limit)
 CFMESH_BAND_SCALE = 1.9
 RULE_CFMESH_BANDS = "CFDREQ-47"
+#: CFDREQ-49: snappyHexMesh's bands, measured the same way on the lab's snappyHexMesh meshes: abc 00111789 0.72,
+#: 00046824 0.83, 00054680 1.00, 00116175 1.14 (each against the same body without bands), 00049962 1.20 (its two
+#: attempts, 1.23 M and 6.00 M planned) and the aircraft of 30 Nov 0.82 (1.58 M and 6.26 M planned, 4.88 M and 8.73 M
+#: built). Priced at the highest, so a plan that fits by its price fits as built.
+SNAPPY_BAND_SCALE = 1.2
+RULE_BUILT_BASE = "CFDREQ-49"
 #: the most levels a region is refined past the wall (each halves the cell: 16 times finer at 4)
 MAX_LEVEL_BUMP = 4
 #: the refinement reaches this many of the region's own cells off its faces (CFDREQ-34's picked-face band)
@@ -243,6 +249,10 @@ def retry_caveat(workspace, manifest: dict | None, *, engine: str = "") -> dict 
         return None
     short, total, limit = full_rule_short(rec)
     base, given = float(rec.get("base_cells") or 0.0), float(rec.get("cells") or 0.0)
+    built = built_base(workspace)
+    if built is not None and built > base:
+        # CFDREQ-49: the room the limit leaves is judged on the cells this mesh really built without its bands
+        total, base = total + (built - base), built
     room = limit - base
     fits = 0.0 < total <= limit
     # the full rule over the limit: still another attempt when the room the limit leaves is at least ROOM_GAIN times
@@ -273,6 +283,28 @@ def full_rule_asked(workspace, engine: str) -> bool:
     if not rec or str(rec.get("engine") or "") != str(engine):
         return False
     return retry_caveat(prev, None, engine=engine) is not None
+
+
+def built_base(workspace) -> float | None:
+    """CFDREQ-49: the cells an attempt's mesh really holds without its thin bands - its mesh's cells (the owner
+    file's note; cfMesh's estimate errs high) less the band cells its plan priced (FILE). None without both."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    rec = _json(Path(workspace) / FILE)
+    got = CM.counts(workspace)
+    if not rec or not got or not got.get("cells"):
+        return None
+    return max(0.0, float(got["cells"]) - float(rec.get("cells") or 0.0))
+
+
+def retry_base(workspace, planned_base: float) -> float:
+    """CFDREQ-49: the base a full-rule attempt (full_rule_asked) is budgeted on - the larger of the plan's own estimate
+    and what the attempt before really built without its bands (the aircraft of 30 Nov: planned 1.26 M, built 3.3 M,
+    so the full rule's 6.26 M came to 8.73 M, over the 8 M limit)."""
+    import re as _re
+    ws = Path(workspace)
+    m = _re.fullmatch(r"attempt_(\d+)", ws.name)
+    got = built_base(ws.parent / f"attempt_{int(m.group(1)) - 1}") if m is not None and int(m.group(1)) >= 2 else None
+    return max(float(planned_base or 0.0), float(got or 0.0))
 
 
 def full_budget(base_cells: float, job_cells: float) -> float:

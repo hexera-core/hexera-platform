@@ -1173,9 +1173,11 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
             # them at their full rule, within the one-job limit
             _t_full = _TB.full_rule_asked(ws, "snappy")
             _thin = _TB.for_stl(_wall_stl, wall_cell=base_actual / (2 ** smax),
-                                budget_cells=(_TB.full_budget(_t_used, float(_t_lim)) if _t_full else
+                                budget_cells=(_TB.full_budget(_TB.retry_base(ws, _t_used), float(_t_lim))
+                                              if _t_full else
                                               _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
-                                                              float(_t_lim))), n_layers=_t_lay)
+                                                              float(_t_lim))), n_layers=_t_lay,
+                                cost_scale=_TB.SNAPPY_BAND_SCALE)   # CFDREQ-49: snappyHexMesh's bands, as measured
             if _thin is not None:
                 _thin_plan = _thin
                 _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
