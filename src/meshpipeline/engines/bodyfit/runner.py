@@ -113,8 +113,8 @@ def _foam(ws: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
 def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
     with (ws / LOG_FILE).open("a") as fh:
-        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage], cwd=str(ws),
-                           env=scrubbed_subprocess_env({"BODYFIT_THREADS": str(threads), "OMP_NUM_THREADS": str(threads)}),
+        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads))], cwd=str(ws),
+                           env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}),
                            stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)), stall_s=STALL_WINDOW_S)
     try:
         rec = json.loads((ws / f"bodyfit_{stage}.json").read_text())

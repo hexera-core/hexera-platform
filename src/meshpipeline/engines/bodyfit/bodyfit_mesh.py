@@ -2,7 +2,7 @@
 # Owns: the gmsh steps of the body-fitted route and their record (bodyfit_<stage>.json).
 # Boundaries: one stage per process, so a gmsh crash costs only its stage; it reads the plan (bodyfit_spec.json) and decides nothing the plan did not. Numbers are millimetres inside gmsh (the lab's proven scale) and metres in every file it writes.
 # Collaborates with: engines/bodyfit/runner.py (runs it, converts and checks the result), engines/bodyfit/plan.py (the plan it reads).
-"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|B>
+"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|B> [threads]
 
 surface  import the CAD, test that it is closed solids, mesh the wall on its faces (sizes from the plan),
          every face's triangles turned outward -> bodyfit_surface.stl (mm); exit 3 when it is not closed
@@ -30,11 +30,14 @@ def _record(ws: Path, stage: str, rec: dict) -> None:
     (ws / f"bodyfit_{stage}.json").write_text(json.dumps(rec, indent=1, default=float))
 
 
+#: the threads gmsh meshes on: the runner passes its cores (the third argument), else this process's own
+THREADS = [0]
+
+
 def _threads() -> int:
-    try:
-        return max(1, int(os.environ.get("BODYFIT_THREADS") or (os.cpu_count() or 4)))
-    except ValueError:
-        return 4
+    if THREADS[0] > 0:
+        return THREADS[0]
+    return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4))
 
 
 def _start(gmsh) -> None:
@@ -306,6 +309,8 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
 
 def main(argv: list[str]) -> int:
     ws, stage = Path(argv[0]), argv[1]
+    if len(argv) > 2 and argv[2].isdigit():
+        THREADS[0] = int(argv[2])
     spec = json.loads((ws / "bodyfit_spec.json").read_text())
     rec: dict = {"stage": stage}
     t0 = time.monotonic()

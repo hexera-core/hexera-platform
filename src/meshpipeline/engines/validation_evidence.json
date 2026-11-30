@@ -250,6 +250,21 @@
           "summary": "carotid right-04-icas STL through the lab's product path: 1,088,019 cells, 5 prism layers on 100% of the wall, two separate passages solved with one pressure each, delivered with one advisory (worst non-orthogonality 66.9), mesh stage 408 s - where cfMesh delivered 16.1M cells in 2,206 s over the cell limit"
         }
       ]
+    },
+    {
+      "engine": "bodyfit",
+      "input_kind": "body-surface",
+      "output_kind": "fluid-volume",
+      "supported": true,
+      "tier": "T5",
+      "deliveries": [
+        {
+          "purpose": "external_cfd (CAD toy car body 00033015, closed solid)",
+          "job": "cfd-board-bf11-00033015",
+          "date": "2026-11-30",
+          "summary": "ABC 00033015 STEP through the board's product path on testlab-1 (geometry check, intake as the fixed questionnaire writes it, engine named bodyfit, builder driver, native run in the mesh image d2e114b8 with gmsh + OpenFOAM, every executor gate; the board path has no AI reviewer): route A delivered, 10 prism layers on 100% of the wall, checkMesh OK, wall 0.05 mm from the CAD both ways, board verdict good; with Ahmed, the cylinder and a fan blade also good in the same label (bf11, tree 7475fec1)"
+        }
+      ]
     }
   ]
 }

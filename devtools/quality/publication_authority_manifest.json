@@ -5842,6 +5842,19 @@
   "roots": []
  },
  {
+  "context": "engines/bodyfit/foam_exec.py::check_mesh::search#5|NotAPublisher|not-a-publisher|",
+  "path": "engines/bodyfit/foam_exec.py",
+  "qualname": "check_mesh",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 5,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
   "context": "engines/bodyfit/polymesh_surface.py::_data_start::search#1|NotAPublisher|not-a-publisher|",
   "path": "engines/bodyfit/polymesh_surface.py",
   "qualname": "_data_start",
