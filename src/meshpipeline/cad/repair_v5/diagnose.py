@@ -677,6 +677,10 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
     scanned: dict | None = None
     site_faces: dict[str, list[str]] = {}
     out: list[Defect] = []
+    # cheap first: the local crossing check (a fraction of a second per site) before the pair facts (up to their
+    # whole budget per site), so a spent diagnosis share never decides the class (`facet_local.measure_first`)
+    FL.measure_first(pool, ws, defects, {d.id: [e for e in s.entities if e[:1] == "F" and e in ws.indices]
+                                         for d in defects if (s := _site_of(d, by_id)) is not None}, h_mm=h_mm)
     for d in defects:
         site = _site_of(d, by_id)
         if site is None:

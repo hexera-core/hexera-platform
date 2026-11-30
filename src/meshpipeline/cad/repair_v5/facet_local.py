@@ -496,6 +496,24 @@ def attach_local(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str
     return out
 
 
+def measure_first(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str, list[str]], *, h_mm: float) -> int:
+    """CHEAP FIRST (diagnosis order): measure `v5_local_cross` on the site faces of every defect this class could take
+    by its kind - a fraction of a second per site - BEFORE the per-site pair measurement, which may spend its whole
+    budget. `attach_local` then reads the cache. Without this, the 7 copies of one shaft-in-bore part on
+    snap-nrm-202611290944 were classified by how long `sites_proximity` happened to take: at 40 s the diagnosis share
+    was spent and the 0.6 s check skipped (close_faces), at 27-33 s it ran (facet_crossing_local). A defect with no
+    site face (a whole-part scan, up to `PREDICT_BUDGET_S`) is left to `attach_local`. Returns the calls made."""
+    calls = 0
+    for d in defects:
+        if d.kind != "mesher" or d.code not in KINDS_EXPLAINED:
+            continue
+        faces = [ws.indices[f] for f in _faces_for(d, site_faces.get(d.id) or []) if f in ws.indices]
+        if faces:
+            _call_local(pool, ws, faces, h_mm=h_mm)
+            calls += 1
+    return calls
+
+
 def predicted_after(pool: Any, ws_before: Any, ws_after: Any, defect: Defect) -> dict[str, int] | None:
     """Local crossings per member on `ws_after` among what the defect's crossing faces became (carried through the
     repair's history), with their first ring. None when nothing could be measured. The class's FAST LOCAL CHECK."""

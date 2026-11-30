@@ -83,6 +83,38 @@ def test_every_rung_is_aimed_from_the_crossing_cause() -> None:
     assert seq.params_for("collapse_edge", d, live=live - {"E22"})[0] == ["E21"]
 
 
+def test_the_cheap_local_check_runs_first_and_attach_local_reads_it_whatever_time_is_left() -> None:
+    from types import SimpleNamespace
+
+    from meshpipeline.cad.repair_v4.worker_pool import CallResult
+
+    calls: list[str] = []
+    answer = {"faces": {"7": _sliver_row()}, "members": ["gmsh_prod"],
+              "pairs": [{"a": 7, "b": 8, "relation": "adjacent", "edge_angle_deg": 5.0, "by_member": {"gmsh_prod": 3}}]}
+
+    class Pool:
+        spent = False                     # after measure_first, the diagnosis share is spent: nothing else starts
+
+        def call(self, fn: str, payload: dict, *, timeout_s: float) -> CallResult:
+            calls.append(fn)
+            if self.spent:
+                return CallResult(ok=False, value=None, error="spent", status="timeout", seconds=0.0)
+            return CallResult(ok=True, value=answer, error=None, status="ok", seconds=0.1)
+
+    ids = {"F7": "fp", "F8": "fp", "E21": "fp", "E22": "fp"}
+    ws = SimpleNamespace(brep_path=f"/tmp/cheap-first-{id(calls)}.brep", indices={"F7": 7, "F8": 8, "E21": 21,
+                         "E22": 22}, ids=ids, part_diag_mm=500.0)
+    mesher = Defect("S@F7", "mesher", "overlapping_facets", ("F7",), member="gmsh_prod", cls="close_faces",
+                    cause={}, rule="r")
+    validity = Defect("S@B1", "validity", "brep_invalid", ("B1",), cls="invalid_brep_tolerance", rule="r")
+    pool = Pool()
+    assert FL.measure_first(pool, ws, [mesher, validity], {"S@F7": ["F7", "F8"]}, h_mm=40.0) == 1
+    pool.spent = True
+    [got, _] = FL.attach_local(pool, ws, [mesher, validity], {"S@F7": ["F7", "F8"]}, h_mm=40.0)
+    assert calls == ["v5_local_cross"]                  # attach_local read the cache: no second call
+    assert got.cls == FL.CLASS and got.cause["kind"] == "sliver"
+
+
 def test_a_low_quality_sliver_fault_carries_its_ends_onto_the_defect() -> None:
     facts = {"e_mm": 10.0, "narrow_faces": [_sliver_row()]}
     [fault] = QL.faults_of(facts, REVERSE, h_mm=100.0)
