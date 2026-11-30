@@ -96,7 +96,8 @@ class JobStatus_(BaseModel):
     # over_allowed}), `counts`, `meshers_passing`/`meshers_total`, `max_change_mm`,
     # `allowed_change_mm`, `review_threshold_mm` (where review starts - a threshold, not a cap),
     # `volume_ratio`, `size_ratio`, `flags`, `seconds`, `spend_usd`,
-    # `needs_review`, `auto_accepted`, `review_bypass`, `waiting_for_review`. Plain words only.
+    # `needs_review`, `auto_accepted`, `review_bypass`, `waiting_for_review`, `applied`,
+    # `accepted_by_person`, `declined_by_person`. Plain words only.
     # Before the run ends it carries the choice the run was dispatched with and `ran: false`.
     repair: dict | None = None
 

@@ -133,6 +133,12 @@ def said_after_stage(conversation) -> list[str] | None:
 SOME_FLOW = "flow"
 
 
+def _plan_line(conversation, payload=None) -> str:
+    """The plan step's line for this plan (flow.plan_line: a repair-only one asks for no mesh requirements)."""
+    from meshpipeline.agents.intake import flow as _flow
+    return _flow.plan_line(conversation or (), payload)
+
+
 def _flow_purpose(topology: str) -> str:
     return {"internal": "internal_cfd", "external": "external_cfd"}.get(topology, SOME_FLOW)
 
@@ -169,6 +175,11 @@ def case_now(st) -> tuple[str, str] | None:
     """(purpose, input kind) of the case the user wants meshed now: the stage's while it is the latest word on the
     analysis, the part itself for a structural request made since, (purpose, "") for a flow named since; None when
     nothing says (current_purpose)."""
+    from meshpipeline.agents.intake import flow as _flow
+    if _flow.repair_only(getattr(st, "conversation", None) or ()):
+        # "REPAIR CAD ONLY": the case planned is the repair's own (flow.REPAIR_CASE), whatever the stage
+        # declared for a mesh - so no engine is judged, or swapped in, for a flow nobody will mesh
+        return str(_flow.REPAIR_CASE["purpose"]), str(_flow.REPAIR_CASE["input_kind"])
     case = tuple(getattr(st, "declared_case", None) or ())
     now = current_purpose(st)
     if case and now == case[0]:
@@ -804,7 +815,12 @@ class IntakeToolExecutor:
         # evidence, whatever the model suggested. The user's answer still decides.
         recd = st.recommendation
         model_pick = eng
-        if (not chosen_by_user and recd is not None and recd.engine
+        # "REPAIR CAD ONLY" meshes nothing: the recommendation ranks meshers for the part's flow,
+        # and swapping one in for the repair plan's solid-part shape was refused by the admission
+        # as purpose_incompatible - the model was then handed the turn (slug crsv5rv, 0057)
+        from meshpipeline.agents.intake import flow as _flow
+        repair_only = _flow.repair_only(st.conversation)
+        if (not chosen_by_user and not repair_only and recd is not None and recd.engine
                 and recd.engine in self._engines and recd.engine != eng
                 and es.state_of(sel) != es.CONFIRMED):
             logger.info("Intake: the model proposed %s; the measured recommendation %s is "
@@ -1221,7 +1237,8 @@ class IntakeToolExecutor:
         # THE PLAN STEP'S ONE LINE (agents/intake/flow PLAN): the card shows the plan, the notes and
         # Proceed; the chat says one line - and, on a plan redone, what changed (or that nothing did)
         st.submit_summary = ((f"{changed}\n\n" if changed else "")
-                             + (f"{ap.NOTHING_CHANGED}\n\n" if unchanged else "") + ap.PROCEED_ASK)
+                             + (f"{ap.NOTHING_CHANGED}\n\n" if unchanged else "")
+                             + _plan_line(st.conversation, payload))
         st.approval = ap.create(
             owner_id=st.owner_id, session_id=st.session_id,
             selection_id=str((st.selection or {}).get("id") or ""),

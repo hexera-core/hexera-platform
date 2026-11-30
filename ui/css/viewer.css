@@ -205,6 +205,8 @@
   font:var(--fs-xs)/1 var(--sans);cursor:pointer;white-space:nowrap}
 .vo-seg button:hover{color:var(--text)}
 .vo-seg button[aria-pressed="true"]{background:var(--overlay-on);color:var(--text)}
+.vo-seg button:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px}
+.vo-seg button:disabled,.vo-seg button:disabled:hover{color:var(--text-faint);opacity:.45;cursor:not-allowed}
 .vo-select{height:26px;padding:0 6px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--overlay-well);
   color:var(--text);font:var(--fs-sm)/1 var(--sans);cursor:pointer}
 .vo-range{width:150px;accent-color:var(--stone)}

@@ -38,7 +38,9 @@ async def _brief(session, owner_id: str):
     # the approval question the console says again once the notes are finalized and their parts shown
     if brief is not None and getattr(session, "job_id", None) is None \
             and ap.is_live((getattr(session, "intake_gate", None) or {}).get("approval")):
-        brief["proceed_ask"] = ap.PROCEED_ASK
+        # (the line the chat said: a "Repair CAD only" plan's asks for no mesh requirements - flow.plan_line)
+        brief["proceed_ask"] = (ap.REPAIR_PROCEED_ASK if brief.get("repair_goal") == "standalone"
+                                else ap.PROCEED_ASK)
     return brief
 
 
