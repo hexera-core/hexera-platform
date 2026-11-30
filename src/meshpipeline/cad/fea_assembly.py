@@ -1198,10 +1198,19 @@ def _names_main(argv: list[str]) -> int:
     """The guarded read's own process: names <file> [memory MB]; prints the names as one JSON line."""
     import json
     import resource
+    import sys
 
     if len(argv) > 1:
         cap = int(argv[1]) * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        # The address-space cap is Linux's to enforce. macOS rejects any RLIMIT_AS below what the interpreter
+        # already maps (hundreds of GB of reserved, unbacked address space: "current limit exceeds maximum
+        # limit"), which made this child die before it started and every call fail on a Mac. There it runs
+        # under its time limit alone.
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        except (ValueError, OSError):
+            if sys.platform.startswith("linux"):
+                raise
     rows = read_body_names_here(argv[0])
     print(_NAMES + json.dumps([[n, [float(x) for x in c], float(v)] for n, c, v in rows]), flush=True)
     return 0

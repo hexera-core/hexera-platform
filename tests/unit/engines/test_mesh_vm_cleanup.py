@@ -28,6 +28,14 @@ from meshpipeline.contracts import mesh_machine as MM
 BASH = shutil.which("bash")
 
 
+#: A startup script still running after this much SIMULATED time is a runaway (the longest scenario here is about two
+#: hours of a job's hold); see the `sleep` shim.
+SIM_LIMIT_S = 6 * 3600
+#: The wall-clock backstop for a run that stops advancing even the simulated clock. A held VM's simulated hours are
+#: about 500 polls of real processes: 17-25 s on a quiet Mac, past 60 s on a loaded one (eight test shards at once).
+HELD_WALL_S = 180
+
+
 def _shims(tmp: Path, *, delete_code: str, container_runs_s: int, timeout: int = 100,
            margin: int = G.CONTAINER_MARGIN_S, held_until: int | None = None, released_at: int | None = None,
            next_run_at: int | None = None, next_image: str = "img") -> tuple[dict, Path]:
@@ -42,14 +50,14 @@ def _shims(tmp: Path, *, delete_code: str, container_runs_s: int, timeout: int =
     (tmp / "run").write_text(f"r1|gs://b/in1|gs://b/out1|cfmesh|{timeout}|1|false||img")
     if next_run_at is not None:
         (tmp / "next").write_text(f"r2|gs://b/in2|gs://b/out2|cfmesh|{timeout}|1|false||{next_image}")
-    hand_over = (f"[ -f {tmp}/next ] && [ \"$(cat {clock})\" -ge {next_run_at} ] && mv {tmp}/next {tmp}/run\n"
+    hand_over = (f"[ -f {tmp}/next ] && [ \"$(< {clock})\" -ge {next_run_at} ] && mv {tmp}/next {tmp}/run\n"
                  if next_run_at is not None else "")
     lease = tmp / "lease"
     if held_until is not None:
         lease.write_text("1000|1000")
-        hand_over += f"[ \"$(cat {clock})\" -lt {held_until} ] && [ -f {lease} ] && echo \"$(cat {clock})|1000\" > {lease}\n"
+        hand_over += f"[ \"$(< {clock})\" -lt {held_until} ] && [ -f {lease} ] && echo \"$(< {clock})|1000\" > {lease}\n"
     if released_at is not None:
-        hand_over += f"[ \"$(cat {clock})\" -ge {released_at} ] && rm -f {lease}\n"
+        hand_over += f"[ \"$(< {clock})\" -ge {released_at} ] && rm -f {lease}\n"
     lease_url = "https://storage.googleapis.com/storage/v1/b/b/o/vm-holds%2Fjob-1?alt=media" if held_until else ""
     scripts = {
         # the metadata server and the Compute Engine API: curl answers by URL
@@ -59,7 +67,7 @@ case "$*" in
   *-X\\ DELETE*) echo -n "{delete_code}" ;;
   *instance/attributes/mesh-run*) cat {tmp}/run ;;
   *instance/attributes/hold-lease*) echo -n "{lease_url}" ;;
-  *storage.googleapis.com*) if [ -f {lease} ]; then echo -n "$(cat {lease})|200"; else echo -n "|404"; fi ;;
+  *storage.googleapis.com*) if [ -f {lease} ]; then echo -n "$(< {lease})|200"; else echo -n "|404"; fi ;;
   *instance/service-accounts/default/token*) echo -n '{{"access_token":"tok"}}' ;;
   *instance/name*) echo -n mesh-big-x ;;
   *instance/zone*) echo -n projects/p/zones/z ;;
@@ -70,14 +78,20 @@ esac
         "docker": f"""#!/bin/bash
 echo "docker $*" >> {log}
 case "$1" in
-  run) echo $(( $(cat {clock}) + {container_runs_s} )) > {tmp}/ends ;;
-  inspect) [ -f {tmp}/ends ] && [ "$(cat {clock})" -lt "$(cat {tmp}/ends)" ] ;;
+  run) echo $(( $(< {clock}) + {container_runs_s} )) > {tmp}/ends ;;
+  inspect) [ -f {tmp}/ends ] && [ "$(< {clock})" -lt "$(< {tmp}/ends)" ] ;;
   stop|kill) rm -f {tmp}/ends ;;
 esac
 """,
-        # time: `date +%s` reads the clock, and `sleep N` moves it on
-        "date": f"#!/bin/bash\ncat {clock}\n",
-        "sleep": f"#!/bin/bash\necho $(( $(cat {clock}) + $1 )) > {clock}\n{hand_over}",
+        # time: `date +%s` reads the clock, and `sleep N` moves it on. Files are read with `$(< f)`, not `$(cat f)`:
+        # a simulated hour is thousands of these calls, and a `cat` process for each made the startup script's run
+        # take 25 s on a quiet Mac and pass its 60 s limit on a loaded one
+        "date": f"#!/bin/bash\necho \"$(< {clock})\"\n",
+        # ...and a script still looping past SIM_LIMIT_S of simulated time is stopped HERE: a runaway is caught in
+        # the simulation's own seconds, the same on a loaded host as on a quiet one
+        "sleep": (f"#!/bin/bash\necho $(( $(< {clock}) + $1 )) > {clock}\n{hand_over}"
+                  f"[ \"$(< {clock})\" -gt {1000 + SIM_LIMIT_S} ] && {{ echo \"runaway past the simulated limit\" >> {log}; "
+                  f"kill -KILL $PPID; }}\nexit 0\n"),
         "shutdown": f"#!/bin/bash\necho \"shutdown $*\" >> {log}\n",
         "poweroff": f"#!/bin/bash\necho \"poweroff $*\" >> {log}\n",
         "logger": f"#!/bin/bash\necho \"logger $*\" >> {log}\n",
@@ -352,7 +366,7 @@ def _run_held(tmp: Path, **kw) -> list[str]:
     env, log = _shims(tmp, **kw)
     script = tmp / "startup.sh"
     script.write_text(G.STARTUP_SCRIPT)
-    subprocess.run([BASH, str(script)], env=env, timeout=60, check=False, capture_output=True)
+    subprocess.run([BASH, str(script)], env=env, timeout=HELD_WALL_S, check=False, capture_output=True)
     return log.read_text().splitlines() if log.exists() else []
 
 

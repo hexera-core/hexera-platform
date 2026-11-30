@@ -15,6 +15,12 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "devtools" / "validation" / "in_container.sh"
 RECORD = REPO / "devtools" / "validation" / "assert_record.py"
 
+# in_container.sh runs only inside the validation image (devtools/validation/run.sh): GNU tar, a task workspace under
+# /tmp - where pytest's tmp_path is on Linux and not on a Mac (/var/folders) - and the image's interpreter. Driven on
+# a Mac it was refused before its first step, every test here.
+pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="in_container.sh is the Linux validation image's own script (GNU tar, /tmp)")
+
 #: Printed by the interpreter the runner hands the tier to, from inside the copied checkout. Every
 #: question this suite asks is answered from THERE, not from the fixture on disk.
 PROBE = (

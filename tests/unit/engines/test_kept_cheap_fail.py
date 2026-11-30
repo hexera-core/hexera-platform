@@ -75,11 +75,16 @@ def test_a_growth_past_its_bound_stops_the_attempt_and_says_so(tmp_path):
         _burn(5.0)
         return 1
 
-    t0 = time.time()
+    from meshpipeline.engines.determinism import guard_trips
+
     with pytest.raises(mr._Stop) as got:
         sr._guarded(slow, 30.0, tmp_path, grow_s=0.5)
-    assert time.time() - t0 < 4.0
     assert str(got.value) == sr.KEPT_GROW.format(s=0.5)
+    # stopped by the growth's bound, long before the 5 s of work it asked for: read in the work it had done (CPU
+    # seconds, MIXED-27), not in wall seconds, which a loaded machine stretches (4.2 s for 0.5 s of work, seen)
+    trip = guard_trips(tmp_path)[-1]
+    assert trip["by"] == "MIXED-25" and trip["budget_s"] == 0.5
+    assert trip.get("cpu_s", trip["wall_s"]) < 4.0, trip
 
 
 def test_a_growth_inside_its_bound_leaves_the_attempt_to_finish(tmp_path):

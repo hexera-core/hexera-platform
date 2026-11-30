@@ -81,11 +81,17 @@ def test_a_join_past_its_time_leaves_the_shell_as_before_and_says_so(tmp_path, m
     monkeypatch.setattr(shell_run, "KEPT_START", "fork")       # the patched build reaches the child (MIXED-28)
     monkeypatch.setattr(shell_run, "KEPT_BUDGET_S", 2.0)
     monkeypatch.setattr(shell_run, "KEPT_PER_EXTRACT", 0.0)    # past MIXED-16: the attempt is started
-    started = time.time()
+    import json
+
     ws, rec = _run(tmp_path)
-    assert time.time() - started < 28
     assert rec["made"] is True and "kept_solid" not in rec and rec["left_out"]["thick"] == 1
     assert "(it took longer than the 2 s allowed), so they are left out." in rec["words"]
+    # stopped by the guard, not waited out: the trip is recorded, before the 30 s the attempt asked for. Read from
+    # the attempt's own record, not the whole run's wall clock, which a loaded machine stretches past 28 s (seen:
+    # 34.8 s for a run whose guard stopped the attempt at 17.7 s)
+    trips = json.loads((ws / "guard_trips.json").read_text())
+    trip = next(t for t in trips if t.get("where") == "shell_thick_kept")
+    assert trip["by"] == "MIXED-12" and trip["budget_s"] == 2.0 and trip["wall_s"] < 30, trip
 
 
 def test_a_join_is_not_started_when_its_extraction_already_says_it_cannot_fit_its_time():

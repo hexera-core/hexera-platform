@@ -1,6 +1,8 @@
 # Responsibility: Prove the snap-grid ECXML mesher's corrections from the hard-case sweep: buried cylinders keep their host (no sealed air) and are snapped to their true shape; cylinders that touch along a line share no face.
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import pytest
 from tests.unit.cad.ecxml_models import Ecxml
@@ -178,8 +180,12 @@ def test_the_budget_takes_cells_out_of_the_layers_one_at_a_time():
 
 
 # ------------------------------------------------------------------------------ memory ---------
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the job's memory is read from /proc and the cgroup")
+def test_the_memory_a_job_may_use_is_read_from_this_machine():
+    assert (G.available_memory() or 0) > 0
+
+
 def test_a_budget_the_memory_cannot_hold_is_lowered_before_anything_is_built(tmp_path):
-    assert (G.available_memory() or 0) > 0             # read from this machine
     fits = 150_000
     memory = (G.BASE_BYTES + G.BYTES_PER_CELL * fits) / G.MEMORY_SHARE
     src = tmp_path / "model.ecxml"
