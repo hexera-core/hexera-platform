@@ -89,27 +89,128 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     h = float(spec["wall_m"]) * MM
     hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
     allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.SOFT_BUDGET))
+    crossed: int | None = None
+    prev = hmin
+
+    def count() -> int:
+        if wall is None:
+            return len(gmsh.model.mesh.getElementsByType(2)[0])
+        return sum(len(gmsh.model.mesh.getElementsByType(2, s)[0]) for s in wall)
+
     for k in range(WALL_REFITS + 1):
         gmsh.model.mesh.generate(2)
-        if wall is None:
-            n = len(gmsh.model.mesh.getElementsByType(2)[0])
-        else:
-            n = sum(len(gmsh.model.mesh.getElementsByType(2, s)[0]) for s in wall)
+        n = count()
+        if k and crossed is not None:
+            c = len(wall_crossings(*_wall_mesh(gmsh, wall)))
+            if c > crossed:
+                # a re-mesh never hands on a wall worse than the one it replaced: back to the last size floor
+                rec["wall_refit_undone"] = {"crossing_triangles": c, "before": crossed, "min_mm": round(hmin, 6)}
+                hmin = prev
+                gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+                gmsh.model.mesh.clear()
+                gmsh.model.mesh.generate(2)
+                n = count()
+                rec.update(wall_estimated_cells=wall_cells(spec, n), wall_refits=k - 1)
+                break
         est = wall_cells(spec, n)
         rec.update(wall_estimated_cells=est, wall_refits=k)
         if est <= allowed or k == WALL_REFITS or hmin >= h * 0.999:
             break
-        q = small_edge(*_wall_mesh(gmsh, wall))
+        Xw, Tw = _wall_mesh(gmsh, wall)
+        if crossed is None:
+            crossed = len(wall_crossings(Xw, Tw))
+        q = small_edge(Xw, Tw)
         rec.setdefault("wall_small_edges_mm", []).append(round(q, 6))
         new = min(h, max(hmin, q) * min(float(P.MAX_COARSEN), max(2.0, (est / allowed) ** 0.5)))
         rec.setdefault("wall_min_steps_mm", []).append([round(hmin, 6), round(new, 6), int(n)])
-        hmin = new
+        prev, hmin = hmin, new
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.model.mesh.clear()
     if rec.get("wall_refits"):
         rec["wall_refit_words"] = (
             f"the small curved details of your part were meshed coarser (no wall cell under {hmin / MM * 1000:.3g} mm) "
             f"to keep the mesh near {P._cells(allowed)} cells")
+
+
+#: candidate pairs past this: the search gives up (the wall is not judged; the record says so)
+CROSS_PAIRS_MAX = 40_000_000
+
+
+def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
+    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with -
+    the wall crosses itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
+    segment and a facet intersect"). prism_layers.crossing_triangles' test; the candidate pairs (bounding spheres that
+    meet) from k-d trees over size classes (radii within a factor 2) instead of one locator query per triangle
+    (lab, turbine blade 00021166: 147,676 triangles, 180 crossing; the query loop took 40 s)."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit.prism_layers import _seg_hits_tri
+    none = np.zeros(0, dtype=np.int64)
+    T = np.asarray(T, dtype=np.int64)
+    if len(T) < 2:
+        return none
+    P3 = X[T]
+    lo, hi = P3.min(axis=1), P3.max(axis=1)
+    c = P3.mean(axis=1)
+    r = np.linalg.norm(P3 - c[:, None, :], axis=2).max(axis=1)
+    r0 = max(float(r[r > 0].min()) if (r > 0).any() else 1.0, 1e-300)
+    level = np.floor(np.log2(np.maximum(r, r0) / r0)).astype(np.int64)
+    classes = [np.where(level == v)[0] for v in np.unique(level)]
+    trees = [cKDTree(c[i]) for i in classes]
+    pa, pb, total = [], [], 0
+    for x, (ia, ta) in enumerate(zip(classes, trees, strict=True)):
+        ra = float(r[ia].max())
+        for ib, tb in zip(classes[x:], trees[x:], strict=True):
+            d = ra + float(r[ib].max())
+            if ib is ia:
+                q = ta.query_pairs(d, output_type="ndarray")
+                a_, b_ = ia[q[:, 0]], ia[q[:, 1]]
+            else:
+                m = ta.sparse_distance_matrix(tb, d, output_type="ndarray")
+                a_, b_ = ia[m["i"]], ib[m["j"]]
+            total += len(a_)
+            if total > CROSS_PAIRS_MAX:
+                if rec is not None:
+                    rec["crossing_check"] = f"skipped: over {CROSS_PAIRS_MAX} candidate pairs"
+                return none
+            # bounding spheres that meet, boxes that meet, no corner shared
+            k = np.einsum("ij,ij->i", c[a_] - c[b_], c[a_] - c[b_]) <= (r[a_] + r[b_]) ** 2
+            a_, b_ = a_[k], b_[k]
+            k = np.all((lo[a_] <= hi[b_]) & (lo[b_] <= hi[a_]), axis=1)
+            a_, b_ = a_[k], b_[k]
+            Ta, Tb = T[a_], T[b_]
+            k = ~((Ta[:, :, None] == Tb[:, None, :]).any(axis=(1, 2)))
+            pa.append(a_[k])
+            pb.append(b_[k])
+    a, b = np.concatenate(pa), np.concatenate(pb)
+    share = (T[a][:, :, None] == T[b][:, None, :]).any(axis=(1, 2))
+    a, b = a[~share], b[~share]
+    hit = np.zeros(len(a), bool)
+    for s in range(0, len(a), 2_000_000):
+        x_, y_ = a[s:s + 2_000_000], b[s:s + 2_000_000]
+        h = np.zeros(len(x_), bool)
+        for x, y in ((x_, y_), (y_, x_)):
+            T0 = X[T[y]]
+            for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+                h |= _seg_hits_tri(X[T[x][:, e0]], X[T[x][:, e1]], T0[:, 0], T0[:, 1], T0[:, 2])
+        hit[s:s + 2_000_000] = h
+    return np.unique(np.concatenate([a[hit], b[hit]]))
+
+
+def _crosses(gmsh, rec: dict, wall: list[int] | None) -> bool:
+    """Whether the wall (the 2D mesh on `wall`, None = every surface) crosses itself (wall_crossings). Recorded with
+    where; the CAD-fitted mesher steps aside (every route's fill stops on such a wall: lab 00021166, A/P/P1/B in
+    21 minutes, all "a segment and a facet intersect")."""
+    X, T = _wall_mesh(gmsh, wall)
+    c = wall_crossings(X, T, rec)
+    rec["crossing_triangles"] = int(len(c))
+    if not len(c):
+        return False
+    rec["crossing_at_mm"] = X[T[c[:5]]].mean(axis=1).round(3).tolist()
+    rec["why"] = (f"the wall meshed on your part's faces crosses itself at {len(c)} triangles (faces of the part touch "
+                  "or pass through each other there); no tetrahedral mesh can have that as its wall, so the CAD-fitted "
+                  "mesher steps aside for this part")
+    return True
 
 
 def _shared_edges_words(n: int) -> str:
@@ -244,7 +345,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             rec["why"] = _shared_edges_words(rec["non_manifold_edges"])
             return FOLDED
         rec["faces_flipped"] = _orient(gmsh, X, T, per)
-        if _folded(gmsh, rec, None):
+        if _folded(gmsh, rec, None) or _crosses(gmsh, rec, None):
             return FOLDED
         gmsh.option.setNumber("Mesh.StlOneSolidPerSurface", 0)
         gmsh.option.setNumber("Mesh.Binary", 1)
@@ -369,7 +470,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         return FAILED
     rec["closed"] = True
     rec["faces_flipped"] = _orient(gmsh, X, T, per, fluid=True)
-    if _folded(gmsh, rec, wall):
+    if _folded(gmsh, rec, wall) or _crosses(gmsh, rec, wall):
         return FOLDED
     per = triangles()
     # the points as the wall's STL keeps them (single precision), so the box's contact nodes are the wall's exactly
