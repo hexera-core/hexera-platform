@@ -27,6 +27,7 @@ import { deviationColour } from "../viewer/repair_view.js";
 import { getRepairSurfaces } from "../api/endpoints.js";
 import { b64f32, b64u32, loadVtk } from "../viewer/geometry_stage.js";
 import { mountCanvas } from "../viewer/scene/canvas.js";
+import { shield } from "../viewer/view_controls.js";
 import { makeOverlay } from "../viewer/scene/overlay.js";
 
 const BACKGROUND = [0.02, 0.02, 0.02], BODY = [0.77, 0.76, 0.72], SEL = "#e22c2c";
@@ -167,7 +168,7 @@ async function mountView(host, sessionId, jobId) {
   // THE SAME BOOT EVERY SCENE GETS, including the three-light rig the geometry stage has always
   // had and this view never did: until now the review rode vtk's default headlight, which lights
   // the part flat from dead ahead. The part is lit here the way it is lit on the stage.
-  const canvas = mountCanvas(host, { background: BACKGROUND });
+  const canvas = mountCanvas(host, { background: BACKGROUND, ignore: ".vt,.v-ov,.rv-ba,.v-legend" });
   const { ren, rw, apiRW, cam } = canvas;
   const scale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);
@@ -200,6 +201,8 @@ async function mountView(host, sessionId, jobId) {
      the review threshold - what the person is asked to approve, seen before they answer. */
   const dev = (rs && rs.deviation) || {};
   const legend = deviationLegend({ review_threshold_mm: dev.allowed_mm, max_change_mm: dev.max_mm });
+  // where review starts, in the legend's words (`allowedText`, or its `markText` where the legend gives a mark)
+  const reviewAt = legend.allowedText || (legend.markText ? `review over ${legend.markText}` : "");
   const allowed = Number(dev.allowed_mm) || Number(dev.max_mm) || 1;
   const moved = afterActors.map((a, i) => {
     const pt = ((rs && rs.repaired && rs.repaired.patches) || [])[i] || {};
@@ -218,8 +221,11 @@ async function mountView(host, sessionId, jobId) {
       + (hasMoved ? `<button type="button" class="rpv-opt" data-v="moved" aria-pressed="false">${esc(legend.title)}</button>` : "")
       + "</div></div>"
       + (hasMoved ? `<div class="v-legend rpv-dev rv-dev" hidden><span class="lg-h"><b>${esc(legend.title)}</b></span>`
-        + (legend.allowedText ? `<span>${esc(legend.allowedText)}</span>` : "")
+        + (reviewAt ? `<span>${esc(reviewAt)}</span>` : "")
         + (legend.maxText ? `<span class="mxv">${esc(legend.maxText)}</span>` : "") + "</div>" : ""));
+    // THE SWITCHES ARE THE PAGE'S, NOT THE CAMERA'S: vtk listens on `host`, and a press that reached it captured the
+    // pointer there, so the release and the click landed on `host` - no switch answered a mouse (slug crsv5rv)
+    shield(host.querySelector(".rv-ba"));
     host.querySelectorAll(".rv-ba .rpv-opt").forEach((b) => {
       b.onclick = () => {
         const v = b.dataset.v, after = v !== "before";

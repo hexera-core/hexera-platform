@@ -177,18 +177,27 @@ def test_the_review_of_a_waiting_change_shows_before_after_and_how_far_faces_mov
     # BEFORE / AFTER and HOW FAR FACES MOVED, on the same view
     live.wait_for(f"window._vdbg && window._vdbg['review:{JOB}'] && window._vdbg['review:{JOB}'].moved()",
                   what="the movement colouring")
+    # THE SWITCHES ANSWER A REAL MOUSE (slug crsv5rv): vtk listens on the view, and a press that reached it captured
+    # the pointer there, so the click landed on the view and no switch answered. A script's .click() never showed it.
+    def press(v: str) -> None:
+        box = live.evaluate(f"""(() => {{ const r = document.querySelector('.rv-ba .rpv-opt[data-v="{v}"]')
+          .getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()""")
+        live.click(*box)
+        live.settle(0.3)
+
+    opts = live.evaluate("[...document.querySelectorAll('.rv-ba .rpv-opt')].map(b => b.textContent)")
+    assert opts == ["Before", "After", "How far faces moved"], opts
+    press("moved")
     view = live.evaluate("""(() => {
-      const v = window._vdbg['review:__J__'];
-      const opts = [...document.querySelectorAll('.rv-ba .rpv-opt')].map(b => b.textContent);
-      document.querySelector('.rv-ba .rpv-opt[data-v="moved"]').click();
-      const coloured = v.coloured(), legend = !document.querySelector('.rv-dev').hidden,
-            legendText = document.querySelector('.rv-dev').textContent;
-      document.querySelector('.rv-ba .rpv-opt[data-v="before"]').click();
-      return {opts, beforeAfter: v.beforeAfter(), coloured, legend, legendText, plainAgain: !v.coloured()};
+      const v = window._vdbg['review:__J__'], dev = document.querySelector('.rv-dev');
+      return {beforeAfter: v.beforeAfter(), coloured: v.coloured(), legend: !dev.hidden, legendText: dev.textContent,
+              pressed: document.querySelector('.rv-ba .rpv-opt[data-v="moved"]').getAttribute('aria-pressed')};
     })()""".replace("__J__", JOB))
-    assert view["opts"] == ["Before", "After", "How far faces moved"], view
-    assert view["beforeAfter"] and view["coloured"] and view["legend"] and view["plainAgain"]
+    assert view["pressed"] == "true", view
+    assert view["beforeAfter"] and view["coloured"] and view["legend"], view
     assert "review over 0.1 mm" in view["legendText"] and "largest 0.921 mm" in view["legendText"]
+    press("before")
+    assert live.evaluate(f"!window._vdbg['review:{JOB}'].coloured() && document.querySelector('.rv-dev').hidden")
     # APPROVE, then FINISH: the answer and the run are posted, and the chat says the repaired STEP follows
     live.evaluate("document.querySelector('.rv-do').click()")
     live.wait_for("/That is every change/.test(document.querySelector('.rv-panel').textContent)", what="the end")
