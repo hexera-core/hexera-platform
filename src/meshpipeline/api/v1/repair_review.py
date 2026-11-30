@@ -448,9 +448,50 @@ def _engineer_directive(item) -> dict | None:
         return None
     own = item.proposal if isinstance(item.proposal, dict) else {}
     targets = list(own.get("targets") or ([item.fingerprint] if item.fingerprint else []))
-    return {"op": proposal["op"], "targets": targets, "defect_code": item.defect_code,
-            "defect_fingerprint": item.fingerprint, "source": "engineer",
-            "item_id": str(item.id)}
+    out = {"op": proposal["op"], "targets": targets, "defect_code": item.defect_code,
+           "defect_fingerprint": item.fingerprint, "source": "engineer",
+           "item_id": str(item.id)}
+    # AN APPROVED CHANGE NAMES THE HELD REPAIR it approves (application/repair_held.py): the run
+    # resumes with that repair, never a second one
+    if isinstance(own.get("candidate"), dict):
+        out["candidate"] = dict(own["candidate"])
+    return out
+
+
+def _held_ref(items: list) -> dict | None:
+    """The held repair a change review's items name (application/repair_held.py), or None."""
+    from meshpipeline.application.repair_held import reference
+    from meshpipeline.pipeline.repair_result import REVIEW_ORIGIN
+    for item in items:
+        proposal = item.proposal if isinstance(item.proposal, dict) else {}
+        if getattr(item, "origin", "") == REVIEW_ORIGIN and reference(proposal.get("candidate")):
+            return reference(proposal.get("candidate"))
+    return None
+
+
+async def _approved_repair_or_410(items: list) -> dict | None:
+    """When the person APPROVED every waiting change, the held repair they approved must still be
+    there: the resumed run delivers it and never repairs again, so a missing one is said plainly
+    (410, the park stays open and the original can still be kept) rather than discovered by the
+    run. Returns the held reference, or None when this is not an approval of a change review."""
+    import asyncio
+
+    from meshpipeline.application import repair_held
+    from meshpipeline.pipeline.repair_result import REVIEW_ORIGIN
+
+    changes = [i for i in items if getattr(i, "origin", "") == REVIEW_ORIGIN]
+    if not changes or any(i.state != "accepted" for i in changes):
+        return None
+    ref = _held_ref(changes)
+    try:
+        there = ref is not None and await asyncio.to_thread(repair_held.present, ref)
+    except Exception as exc:  # noqa: BLE001 - not knowing is not "gone"
+        logger.warning("review run: the held repair could not be checked (%s)", type(exc).__name__)
+        raise HTTPException(503, "The repair run could not be resumed just now. Your decisions "
+                                 "are kept; try again in a moment.") from exc
+    if not there:
+        raise HTTPException(410, repair_held.LOST_TEXT)
+    return ref
 
 
 @router.post("/{job_id}/review/run", status_code=202)
@@ -468,6 +509,8 @@ async def run_review(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         # overwritten as `unreviewed` below.
         park = await _open_park_or_409(db, job, job_id, lock=True)
         items = await repo.items_for(db, job_id, park.id)
+        # an approval checks the repair it approves is still held BEFORE anything changes
+        held = await _approved_repair_or_410(items) or _held_ref(items)
         decided = sorted((i for i in items if i.state in ("accepted", "redirected")),
                          key=lambda i: (i.decided_at is None, i.decided_at))
         directives = _replay_directives(park.kept_operations)
@@ -477,7 +520,7 @@ async def run_review(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         # accepted every change, and does not ask them again about one they declined
         from meshpipeline.pipeline.repair_result import LEAVE_OP, REVIEW_ORIGIN
         directives += [{"op": LEAVE_OP, "targets": [str(i.fingerprint)], "item_id": str(i.id),
-                        "source": "engineer"}
+                        "source": "engineer", **({"candidate": held} if held else {})}
                        for i in items if getattr(i, "origin", "") == REVIEW_ORIGIN
                        and i.state != "accepted"]
 

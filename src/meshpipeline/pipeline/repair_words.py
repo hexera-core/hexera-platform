@@ -259,6 +259,9 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
         # CRS v5 beta "Bypass permission": a fix past the allowance, no bypass, no review here
         return _with_review("Some fixes would change your part more than is applied without "
                             f"your approval; {_ORIGINAL}")
+    if outcome == "candidate_lost":
+        # the approved repair could not be restored (application/repair_held.py): the run ends
+        return "The repaired part you reviewed is no longer stored, so nothing was applied"
     if outcome == "not_promoted":
         return _with_review(f"The repaired file failed our checks; {_ORIGINAL}")
     if outcome == "not_proved":

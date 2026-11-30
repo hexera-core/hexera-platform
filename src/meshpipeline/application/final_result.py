@@ -724,6 +724,11 @@ def render_message(fr: FinalResult) -> str:
     """The closing message: the account of the outcome, then the fallback ladder's line - on a
     success that another engine built, which one and why; on a mesh failure, the one offer."""
     repair = fr.repair if isinstance(fr.repair, Mapping) else {}
+    if repair.get("candidate_lost") and fr.status != TerminalStatus.cancelled:
+        # THE REPAIR THE PERSON APPROVED COULD NOT BE RESTORED: said plainly, with the re-run offered
+        # - the run did not repair again on its own (application/repair_held.py)
+        from meshpipeline.application.repair_held import LOST_TEXT, UNREACHABLE_TEXT
+        return UNREACHABLE_TEXT if repair.get("candidate_unreachable") else LOST_TEXT
     if fr.review_parked > 0 and fr.status == TerminalStatus.failed:
         # A REPAIR CHANGE WAITING FOR APPROVAL is not a defect the rules were unsure about: it says
         # what approving and keeping the original each give the customer
@@ -778,10 +783,11 @@ def render_standalone(repair: Mapping) -> str:
         return (f"We found fixes{tally} that need your approval, but we could not set up the "
                 "review, so nothing was applied. Your original STEP is unchanged; please run the "
                 "repair again.")
+    if repair.get("applied") is False and repair.get("declined_by_person"):
+        # whatever the held repair's record still says: the person's answer is the ending
+        return ("You kept your original CAD, so the repair's changes were not applied. Your "
+                "original STEP is unchanged; the repair report says what we found.")
     if changed and repair.get("applied") is False:
-        if repair.get("declined_by_person"):
-            return ("You kept your original CAD, so the repair's changes were not applied. Your "
-                    "original STEP is unchanged; the repair report says what we found.")
         return (f"We found fixes{tally}, but they change your part more than we apply without "
                 "your approval, so they were not applied. Your original STEP is unchanged; the "
                 "repair report says what we found.")

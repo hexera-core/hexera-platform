@@ -226,6 +226,56 @@ def test_keeping_the_original_says_the_file_stays_as_it_was(live):
     assert "Keeping your original file" in live.evaluate("window.__done[0].said")
 
 
+LOST = ("The repaired part you reviewed is no longer stored, so we can't apply it. Your original file is unchanged. "
+        "Run the repair again to get a fresh result to review.")
+
+
+def test_approving_a_repair_that_is_no_longer_stored_says_so_and_offers_a_fresh_run_never_starts_one(live):
+    """api/v1/repair_review.run_review answers 410 when the held repair an approval names is gone
+    (application/repair_held.py): the review says so in plain words, stays open so the original can still be kept,
+    and the page is told to offer a fresh run - nothing is resumed or re-run for the person."""
+    from meshpipeline.application.repair_held import LOST_TEXT
+    assert LOST_TEXT == LOST
+    lost = _prelude().replace(
+        "return Promise.resolve(json({job_id: 'j', status: 'pending', directives: 1}, 202)); }",
+        # the approval meets the 410; keeping the original afterwards resumes the run
+        "return Promise.resolve(window.__calls.filter(c => c.url.endsWith('/review/run')).length === 1"
+        " ? json({detail: " + json.dumps(LOST) + "}, 410)"
+        " : json({job_id: 'j', status: 'pending', directives: 1}, 202)); }")
+    live.evaluate("(async () => {" + lost + """
+      const { openParked } = await import('/static/js/review/review.js');
+      window.__done = []; window.__lost = [];
+      const anchor = document.createElement('div'); document.body.appendChild(anchor);
+      const el = await openParked('""" + JOB + """', anchor,
+        {onRun: (r) => window.__done.push(r), onLost: (r) => window.__lost.push(r)});
+      el.querySelector('button').click();
+    })()""")
+    live.wait_for("!!document.querySelector('.rv .rv-item')", what="the waiting change")
+    live.evaluate("document.querySelector('.rv-do').click()")
+    live.wait_for("/That is every change/.test(document.querySelector('.rv-panel').textContent)", what="the end")
+    live.evaluate("document.querySelector('.rv-run').click()")
+    live.wait_for("window.__lost.length === 1", what="the page told the repair is gone")
+    out = live.evaluate("""({note: document.querySelector('.rv-note').textContent, open: !!document.querySelector('.rv'),
+      done: window.__done.length, lost: window.__lost[0].said,
+      runEnabled: !document.querySelector('.rv-run').disabled,
+      calls: window.__calls.map(c => c.url.split('/').pop())})""")
+    assert out["note"] == LOST and out["lost"] == LOST, out
+    assert out["open"] and out["done"] == 0, "nothing resumed: the review stays open and no run started"
+    assert out["calls"] == ["decision", "run"], out
+    assert out["runEnabled"], "the review can still be finished another way (keep the original)"
+    # THE ONE ANSWER LEFT: keep the original - every approved change is answered "keep", and the run resumes
+    panel = live.evaluate("document.querySelector('.rv-panel').textContent")
+    assert "no longer stored" in panel and "Keep my original" in panel, panel
+    live.evaluate("document.querySelector('.rv-keep-lost').click()")
+    live.wait_for("window.__done.length === 1", what="the run resumed with the original")
+    calls = live.evaluate("window.__calls")
+    assert [(c["url"].rsplit("/", 1)[-1], (c["body"] or {}).get("action")) for c in calls] == [
+        ("decision", "accept"), ("run", None), ("decision", "leave"), ("run", None)], calls
+    assert "Keeping your original file" in live.evaluate("window.__done[0].said")
+    assert not live.evaluate("!!document.querySelector('.rv')"), "the review closed once the run resumed"
+    assert_clean(live, "an approved repair that is gone")
+
+
 def test_a_reload_after_an_approved_review_shows_the_re_runs_closing_not_the_parks(live):
     # slug crsv5rv: the log holds the park's closing and then the re-run's; the replay stopped at the first
     out = live.evaluate("""(async () => {
