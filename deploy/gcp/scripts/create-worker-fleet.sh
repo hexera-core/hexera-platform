@@ -150,7 +150,9 @@ WORKER_JOBS_PER_INSTANCE="${WORKER_JOBS_PER_INSTANCE:-1}"
 # at most this many instances removed per window - see create-queue-depth-publisher.sh step 7
 WORKER_SCALE_IN_MAX_REPLICAS="${WORKER_SCALE_IN_MAX_REPLICAS:-1}"
 WORKER_SCALE_IN_WINDOW_SECONDS="${WORKER_SCALE_IN_WINDOW_SECONDS:-1800}"
-QUEUE_NAME="${QUEUE_NAME:-simulation_jobs}"
+# Under the deployment's key prefix, exactly as create-queue-depth-publisher.sh derives it: the
+# autoscaler filter below names this as the series' task_id, and the publisher writes the prefixed one.
+QUEUE_NAME="${QUEUE_NAME:-${REDIS_KEY_PREFIX:-}simulation_jobs}"
 # queued + running, not queued alone - see create-queue-depth-publisher.sh for why
 METRIC="custom.googleapis.com/hexera/worker_demand"
 
@@ -285,6 +287,30 @@ else
   log "worker settings ${WORKER_ENV_URI}  (published from .env.example)"
 fi
 
+# WHERE THE WORKERS' DATABASE IS, checked before anything rolls (#541). The template's postgres-host
+# (step 3, from MIGRATE_DB_HOST) wins over the env object; without one the object's POSTGRES_HOST is
+# what a worker dials, and .env.example's is localhost. A worker pointed at its own loopback takes
+# jobs it can only dead-letter, so a deploy that would build one stops here instead.
+case "${MIGRATE_DB_HOST:-}" in
+  localhost|127.*|::1)
+    die "MIGRATE_DB_HOST=${MIGRATE_DB_HOST} names a LOCAL database, which no worker VM can reach.
+   It should be the Cloud SQL instance's private address - bootstrap-env.sh resolves it from
+   CLOUDSQL_INSTANCE." ;;
+esac
+if [ -z "${MIGRATE_DB_HOST:-}" ] && [ -z "${WORKER_DATABASE_URL:-}" ]; then
+  _env_pg_host="$(gcloud storage cat "${WORKER_ENV_URI}" --project "${GCP_PROJECT_ID}" 2>/dev/null \
+    | sed -n 's/^POSTGRES_HOST=//p' | tail -n 1 || true)"
+  case "${_env_pg_host}" in
+    ""|localhost|127.*|::1)
+      die "the workers would dial database '${_env_pg_host:-<unset>}': no MIGRATE_DB_HOST is resolved
+   for the template, and ${WORKER_ENV_URI} says POSTGRES_HOST=${_env_pg_host:-<nothing>}. Every job
+   would be taken off the queue and dead-lettered. Set CLOUDSQL_INSTANCE (or MIGRATE_DB_HOST)." ;;
+  esac
+  log "worker database ${_env_pg_host}  (from ${WORKER_ENV_URI} - no MIGRATE_DB_HOST to state it)"
+else
+  log "worker database ${MIGRATE_DB_HOST:-<WORKER_DATABASE_URL>}/${MIGRATE_DB_NAME:-meshpipeline}  (template metadata)"
+fi
+
 # `database-url` IS DELIBERATELY EMPTY unless a deployment states one, and that is a trade-off worth
 # naming. startup.sh treats metadata as authoritative for the database endpoint, but a DSN that
 # authenticates carries the password - in metadata, in the clear, which is exactly what moving the
@@ -292,13 +318,14 @@ fi
 # settings/providers.py makes DATABASE_URL, when set, THE database and ignores the POSTGRES_* parts
 # entirely, so a passwordless DSN would override the password the instance just fetched and the
 # worker would authenticate with nothing. Empty leaves DATABASE_URL falsy, so the worker composes
-# its connection from POSTGRES_* in the env object plus POSTGRES_PASSWORD from Secret Manager - the
+# its connection from POSTGRES_* (the template's postgres-* keys, step 3, over the env object's
+# lines) plus POSTGRES_PASSWORD from Secret Manager - the
 # only arrangement where metadata holds no credential and the connection still authenticates.
 WORKER_DATABASE_URL="${WORKER_DATABASE_URL:-}"
 case "${WORKER_DATABASE_URL}" in
   *"@"*) die "WORKER_DATABASE_URL carries credentials, and instance metadata is readable by anyone
    holding compute.instances.get. Leave it unset: the worker then reads POSTGRES_HOST/PORT/DB/USER
-   from the env object and POSTGRES_PASSWORD from Secret Manager." ;;
+   from the template (MIGRATE_DB_*) and POSTGRES_PASSWORD from Secret Manager." ;;
 esac
 
 # The rotation policy is checked HERE, before anything is created: a refusal that arrives after a
@@ -699,6 +726,17 @@ WORKER_METADATA=(
   # does the database and the broker. The ACCESS KEY ID is the public half of the HMAC pair, a plain
   # value on the API service too; the secret half stays a Secret Manager NAME (minio-secret-key-secret).
   "deployment-id=${DEPLOYMENT_ID:-}"
+  # THE DATABASE ENDPOINT, from the same MIGRATE_DB_* the API service is given (create-api-service.sh
+  # POSTGRES_*). The env object above is .env.example in a personal environment, which says
+  # POSTGRES_HOST=localhost and POSTGRES_DB=meshpipeline - so a dev-<slug> worker dialled
+  # localhost:5432, took each job off the queue, failed it before the claim, dead-lettered it in Redis
+  # and could not write the failure to the database: the job stayed `pending` with an empty queue, and
+  # the idle VM removed itself ten minutes later (#541; crsv5ship 26 Nov, crsv5b 29 Nov). Endpoints,
+  # not credentials: the password stays a Secret Manager NAME (postgres-password-secret).
+  "postgres-host=${MIGRATE_DB_HOST:-}"
+  "postgres-port=${MIGRATE_DB_HOST:+${MIGRATE_DB_PORT:-5432}}"
+  "postgres-db=${MIGRATE_DB_HOST:+${MIGRATE_DB_NAME:-meshpipeline}}"
+  "postgres-user=${MIGRATE_DB_HOST:+${MIGRATE_DB_USER:-meshpipeline}}"
   "minio-endpoint=${MINIO_ENDPOINT:-}"
   "minio-public-endpoint=${MINIO_PUBLIC_ENDPOINT:-${MINIO_ENDPOINT:-}}"
   "minio-access-key=${MINIO_ACCESS_KEY:-}"

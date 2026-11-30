@@ -130,6 +130,10 @@ def test_the_publisher_counts_exactly_the_keys_the_worker_writes(monkeypatch):
         assert fnmatch.fnmatchcase(key, pattern)
         # another queue's consumer is not this queue's
         assert not fnmatch.fnmatchcase(wl.presence_key(prefix, "simulation_jobs", "celery@x"), pattern)
+        # ...and the publisher is handed the queue's Redis KEY (QUEUE_NAMES is prefixed), while the
+        # worker writes celery's own queue name: the two still meet (dev-areen counted 0 beside 3 VMs)
+        keyed = mod.presence_pattern(prefix, f"{prefix}geometry_checks").replace("\\", "")
+        assert fnmatch.fnmatchcase(key, keyed)
 
 
 # ---------------------------------------------------------------------------------------------
