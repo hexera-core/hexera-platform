@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
@@ -300,18 +301,19 @@ def _quality_remeasured(pool: Any, ws_before: Workspace, ws_after: Workspace, de
 
 
 #: the class loop's wall as a share of the search wall, ON TOP of it (CRS v5 r2: the fallback keeps the whole search
-#: wall, so v5 never gives search_ai less time than its own arm has)
-SEQ_SHARE = 0.5
+#: wall, so v5 never gives search_ai less time than its own arm has). Data in `limits.py` (the owner's split)
+SEQ_SHARE = LIM.CLASS_LOOP_SHARE
 # --- CRS v5 r2: PHASE SHARES of the class loop's wall (`wall_s * seq_share`), per round, so every class gets a turn.
 # Measured on the step-13 wave (4a263b160, 95 dev rows; 45 files left 222 defects never tried): of those 45 files'
 # wall, the conformal pass took 13%, diagnosis (sites + detectors) 13%, tournaments 16%; on 14 files the pass alone
 # and on 3 the diagnosis alone (9ceb64b12b9c: 1219 s) used the loop's whole share before any defect was tried.
 #: the conformal pass's measurements and steps (its own full check, the keep rule, runs after)
 CONFORMAL_SHARE = 0.25
-#: locating and diagnosing the round's defects: past this share the remaining kernel measurements are not started
-#: (each degrades its cause, as a failed measurement always did) so the defects still get their tournaments. r2h: a
-#: defect whose measurement was cut keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`
-DIAGNOSIS_SHARE = 0.25
+#: locating and diagnosing the round's defects: past this window (`limits.diagnosis_window_s`: a share of the loop's
+#: wall with a floor in seconds) the remaining kernel measurements are not started (each degrades its cause, as a
+#: failed measurement always did) so the defects still get their tournaments. r2h: a defect whose measurement was cut
+#: keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`. Data in `limits.py` (the diagnosis budget)
+DIAGNOSIS_SHARE = LIM.DIAGNOSIS_SHARE
 # --- CRS v5 r2h: every phase in its own bounded share (owner decision 2026-11-26). Step-14 wave (df39e5e29, 145 v5
 # files, 160,823 s): fallback 50.0%, staged healer 14.6%, tournaments 11.8%, diagnosis 5.0%, conformal 4.9%, input
 # verdict 4.6%, final gates 3.6%, heal confirm 2.6%, round panels 1.8%; the loss guard alone 17% (26,646 s).
@@ -329,6 +331,30 @@ DELIVER_RESERVE_FACTOR = 1.25
 #: one phase's pool: calls clipped to the phase's end, none started after it (moved to `seq` in CRS v5 r2h, where
 #: `apply_repair` bounds a whole repair with it too)
 DeadlinePool = Q.DeadlinePool
+
+
+class DiagnosisPool(DeadlinePool):
+    """The diagnosis window's pool: a `DeadlinePool` whose EXPENSIVE calls (`limits.DIAGNOSIS_CALL_CAP_S`) each run
+    at most their cap and end the reserve before the window closes, so the cheap measurements after them still start
+    (`limits.diagnosis_call_s`). A capped call gets the seconds as its `budget_s` too: it returns what it measured so
+    far instead of being killed. An expensive call with no room is not started (`skipped:<fn>`)."""
+
+    def call(self, fn_name: str, payload: dict, *, timeout_s: float) -> Any:
+        allowed = LIM.diagnosis_call_s(fn_name, self._until - self._clock())
+        if allowed is None:
+            return super().call(fn_name, payload, timeout_s=timeout_s)
+        if allowed <= 0:
+            from meshpipeline.cad.repair_v4.worker_pool import CallResult
+
+            self.spent["skipped:" + fn_name] = self.spent.get("skipped:" + fn_name, 0.0) + 1
+            return CallResult(ok=False, value=None, status="timeout", seconds=0.0,
+                              error="not started: the diagnosis window keeps its last seconds for the cheap checks")
+        budget = min(float(payload.get("budget_s") or allowed), allowed)
+        # the pool's kill stays a little past the kernel's own budget, so the partial answer comes back
+        return super().call(fn_name, {**payload, "budget_s": budget},
+                            timeout_s=min(timeout_s, allowed + LIM.DIAGNOSIS_CHEAP_RESERVE_S / 2))
+
+
 def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None) -> tuple[float, str]:
     """(the class loop's wall, why it was shortened or ""). r2h: the delivery (its full panel) keeps `reserve_s` of
     the FILE wall: the loop plus its full checks' share (`PANEL_SHARE`) must end in time for it. On the r2h VM run
@@ -344,7 +370,7 @@ def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | 
 
 
 #: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing)
-MIN_FALLBACK_S = 60.0
+MIN_FALLBACK_S = LIM.MIN_FALLBACK_S
 
 #: (start state, its full verdict, wall seconds left) -> a `search.SearchResult`-shaped result
 Fallback = Callable[[Workspace, Any, float], Any]
@@ -426,10 +452,10 @@ def repair_v5(
     pair_cache: D.PairCache = {}             # per-site close-pair facts, reused across rounds (CRS v5 r2)
 
     def timed_sites(pool: Any, ws: Workspace, verdict: Any) -> list:
-        # the round's diagnosis window opens with locating its sites (CRS v5 r2: `DIAGNOSIS_SHARE`)
-        diag_window["until"] = min(clock() + DIAGNOSIS_SHARE * loop_wall, t0 + loop_wall + panel_s)
+        # the round's diagnosis window opens with locating its sites (`limits.diagnosis_window_s`)
+        diag_window["until"] = min(clock() + LIM.diagnosis_window_s(loop_wall), t0 + loop_wall + panel_s)
         diag_window["spent"] = {}
-        return sites_of(DeadlinePool(pool, diag_window["until"], clock, diag_window["spent"]), ws, verdict)
+        return sites_of(DiagnosisPool(pool, diag_window["until"], clock, diag_window["spent"]), ws, verdict)
 
     table = v5_table(legacy=Q.RULE_TABLE)
     stage = run_stage if run_stage is not None else Q.stage_runner()
@@ -452,7 +478,7 @@ def repair_v5(
                 trace.record("v5_brep_facts", **facts)
 
         until = diag_window["until"] if diag_window["until"] is not None else t0 + loop_wall
-        timed = DeadlinePool(pool, until, clock, diag_window["spent"])
+        timed = DiagnosisPool(pool, until, clock, diag_window["spent"])
         out = (diagnose(pool, ws, verdict, sites, defects) if diagnose is not None
                else D.diagnose(timed, ws, verdict, sites, defects, h_mm=h_mm, source_step=original, report=report,
                             pair_cache=pair_cache))

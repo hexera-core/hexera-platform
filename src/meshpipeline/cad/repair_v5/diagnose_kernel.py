@@ -20,6 +20,7 @@ from typing import Any
 from meshpipeline.cad.repair_v4.kernel_calls import register
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 
+#: `v5_pair_facts`'s own budget; the payload's `budget_s` lowers it (v5's per-site cap, `limits.DIAGNOSIS_PAIR_SITE_S`)
 CALL_BUDGET_S = 60.0
 MAX_NAMED_FACES = 12
 MAX_PARTNERS_PER_FACE = 6
@@ -149,7 +150,7 @@ def v5_pair_facts(payload: dict) -> dict:
     from OCP.BRepBndLib import BRepBndLib
     from OCP.TopoDS import TopoDS
 
-    deadline = time.monotonic() + CALL_BUDGET_S
+    deadline = time.monotonic() + float(payload.get("budget_s") or CALL_BUDGET_S)
     shape = read_brep(payload["brep_path"])
     maps = _maps(shape)
     faces = maps["face"]

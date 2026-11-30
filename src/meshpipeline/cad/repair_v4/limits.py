@@ -97,3 +97,56 @@ def budget_scale(faces: int | None, solids: int | None = None) -> float:
     span = math.log(BUDGET_SCALE_CEIL_FACES / BUDGET_SCALE_FLOOR_FACES)
     frac = math.log(faces / BUDGET_SCALE_FLOOR_FACES) / span
     return round(min(BUDGET_SCALE_MAX, 1.0 + (BUDGET_SCALE_MAX - 1.0) * frac), 4)
+
+
+#: CRS v5 CLASS LOOP / FALLBACK SPLIT (`repair_v5.loop`). OWNER DECISION, values unchanged by moving them here: the
+#: class loop may use this share of the (size-scaled) search wall, ON TOP of it, and the fallback search then gets the
+#: whole search wall (only the file wall bounds it); a fallback with less than the minimum left is not started.
+#: Measured on wave snap-nrm-202611290944 (7c00602ed, 109 broken conclusive dev files): on the 74 unrepaired files the
+#: fallback took 53% of all their wall (64,639 s, median 769 s per file) and cleaned none of them; on the 35 repaired it
+#: produced 13, each within 61-506 s of its own start. Tune here, never in code.
+CLASS_LOOP_SHARE = 0.5
+MIN_FALLBACK_S = 60.0
+
+#: CRS v5 DIAGNOSIS BUDGET, per class-loop round. The window for locating sites and measuring causes is the larger of
+#: a share of the class loop's wall and a floor in seconds (never past the loop's own end). Inside it, the EXPENSIVE
+#: measurements (below, each with its own per-call cap in seconds) are clipped so that they end
+#: `DIAGNOSIS_CHEAP_RESERVE_S` before the window closes: the cheap measurements that follow them (B-rep facts, local
+#: crossings, shells, quality, narrow regions, overlap and crossing kinds; 1-11 s at the median) always start. A
+#: capped call is handed the seconds as its `budget_s` and returns what it measured so far (`truncated`), not a kill.
+#: Measured on wave snap-nrm-202611290944: 38 of the 74 unrepaired files had a diagnosis measurement not started
+#: (window 75 s on a 300 s loop); 50 defects in 14 files were classed by error code alone because of it, and all 8
+#: surface_crossing files lost their crossing measurement. The time went to the expensive calls: sites_proximity
+#: (102 calls, p50 32 s, p90 60 s), v5_pair_facts (91 calls, one per site, p50 13 s, p90 60 s), sites_distance
+#: (p50 14 s, p90 60 s), v5_close_scan (p50 12 s, p90 60 s), v5_facet_cross (p50 7 s, p90 18 s).
+DIAGNOSIS_SHARE = 0.25
+DIAGNOSIS_MIN_S = 120.0
+DIAGNOSIS_CHEAP_RESERVE_S = 20.0
+#: an expensive call with less than this to run is not started (it could not measure anything useful)
+DIAGNOSIS_EXPENSIVE_MIN_S = 5.0
+#: THE PER-SITE PAIR MEASUREMENT's cap (`v5_pair_facts`, one call per site): its p50 is 13 s, but one site's 60 s
+#: call used to spend the window before a 0.6 s local check could run
+DIAGNOSIS_PAIR_SITE_S = 15.0
+DIAGNOSIS_CALL_CAP_S: dict[str, float] = {
+    "sites_proximity": 45.0,
+    "sites_distance": 20.0,
+    "v5_pair_facts": DIAGNOSIS_PAIR_SITE_S,
+    "v5_close_scan": 20.0,
+    "v5_facet_cross": 20.0,
+}
+
+
+def diagnosis_window_s(loop_wall_s: float) -> float:
+    """Seconds of one round's diagnosis window for a class loop of `loop_wall_s`: max(share, floor), never more than
+    the loop's wall itself."""
+    return min(loop_wall_s, max(DIAGNOSIS_SHARE * loop_wall_s, DIAGNOSIS_MIN_S))
+
+
+def diagnosis_call_s(fn_name: str, left_s: float) -> float | None:
+    """Seconds an expensive diagnosis call `fn_name` may run with `left_s` left in the window, 0.0 when it must not
+    start (the reserve for the cheap measurements would be eaten), or None for a cheap call (no cap of its own)."""
+    cap = DIAGNOSIS_CALL_CAP_S.get(fn_name)
+    if cap is None:
+        return None
+    allowed = min(cap, left_s - DIAGNOSIS_CHEAP_RESERVE_S)
+    return allowed if allowed >= DIAGNOSIS_EXPENSIVE_MIN_S else 0.0
