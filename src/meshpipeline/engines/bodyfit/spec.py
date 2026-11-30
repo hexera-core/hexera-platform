@@ -146,9 +146,9 @@ SPEC = EngineSpec(
         capabilities=(MeshCapability("body-surface", "fluid-volume", topologies=("external",),
                                      dimensionalities=("3D",)),
                       # INTERNAL (bodyfit-internal): the fluid built as one closed CAD solid (INS-50)
+                      # (a fluid-domain upload is built by fluid_solid.py too, but not offered until it has its
+                      # delivered evidence, engines/validation_evidence.json)
                       MeshCapability("body-surface", "fluid-volume", topologies=("internal",),
-                                     dimensionalities=("3D",)),
-                      MeshCapability("fluid-domain", "fluid-volume", topologies=("internal",),
                                      dimensionalities=("3D",))),
         accepts=(FlowSupport("external", ("cad",),
                              designed_for="closed CAD bodies in external flow, above all thin ones: wings, "
