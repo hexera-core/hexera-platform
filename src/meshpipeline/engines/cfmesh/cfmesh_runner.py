@@ -505,6 +505,51 @@ def external_wall_cell(surface_area_m2: float, cell_budget: int, n_layers: int,
     return min(cell, L / 20.0)
 
 
+#: CFDREQ-45: THE BUILDER'S SIZES HAVE A FLOOR. A model-chosen wall cell or background (far) cell on an external body
+#: may be finer than the product's own rule (external_wall_cell; the background at its largest extent over
+#: BACKGROUND_FACTOR), never coarser than this many times it - two octree levels. Measured on the 123 external board
+#: parts (batch 5, testlab-4): the 20 cfMesh meshes landed at 0.7-1.7 x the rule's wall cell (median 1.1), snappy's
+#: 225 at median 2.7 x (p90 5.1 x), while the builder's "default L/20" is 20 x the rule at the median (p10 5 x) - a
+#: 1.3 m aircraft came out at 35 mm wall cells and 29 k cells in all
+EXTERNAL_SIZE_FLOOR_MULTIPLE = 4.0
+#: the background's own rule: the domain's largest extent over this many cells (the strategy's max_cell_factor default)
+BACKGROUND_FACTOR = 40.0
+RULE_SIZE_FLOOR = "CFDREQ-45"
+
+
+def external_size_floor(ask, strategy: dict, *, rule_wall: float, largest_extent: float) -> tuple[dict, str]:
+    """CFDREQ-45: the builder's `strategy` with its wall_cell no coarser than EXTERNAL_SIZE_FLOOR_MULTIPLE x
+    `rule_wall` and its background no coarser than that multiple of the rule's (max_cell_factor no lower than
+    BACKGROUND_FACTOR / the multiple), and one plain sentence when the floor acted ("" when it did not). A size or a
+    cell count the user typed wins: nothing is changed then (their words are told by CFDREQ-1)."""
+    from meshpipeline.engines.thin_body import sizes_typed
+    if ask is not None and (sizes_typed(ask) or ask.user_budget()):
+        return strategy, ""
+    out = dict(strategy or {})
+    said: list[str] = []
+    w = out.get("wall_cell")
+    top = EXTERNAL_SIZE_FLOOR_MULTIPLE * float(rule_wall or 0.0)
+    if w is not None and top > 0.0 and float(w) > top * (1.0 + 1e-9):
+        out["wall_cell"] = top
+        said.append(f"the cells on your model are {_mm_words(top)}, not the {_mm_words(float(w))} first planned")
+    f = out.get("max_cell_factor")
+    f_min = BACKGROUND_FACTOR / EXTERNAL_SIZE_FLOOR_MULTIPLE
+    if f is not None and float(f) < f_min and largest_extent > 0.0:
+        out["max_cell_factor"] = f_min
+        said.append(f"the cells far from it are {_mm_words(largest_extent / f_min)}, not "
+                    f"{_mm_words(largest_extent / max(float(f), 4.0))}")
+    if not said:
+        return out, ""
+    logger.warning("cfMesh: %s - the builder's sizes held to %g x the rule's (wall rule %.4g m): %s",
+                   RULE_SIZE_FLOOR, EXTERNAL_SIZE_FLOOR_MULTIPLE, float(rule_wall), "; ".join(said))
+    text = " and ".join(said) + ": that is the coarsest our sizing rule allows for a model this size"
+    return out, text[0].upper() + text[1:]
+
+
+def _mm_words(m: float) -> str:
+    return f"{m:.3g} m" if m >= 1.0 else f"{m * 1e3:.3g} mm"
+
+
 def snap_to_octree(max_cell: float, wall_cell: float) -> float:
     """The octree cell (max_cell / 2^n) no finer than `wall_cell`, nudged up so cfMesh stops at that
     level: it refines a cell while it is larger than the size asked."""
@@ -745,7 +790,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
     # maxCellSize = COARSE background cell. factor is (largest extent / cell);
     # higher factor = finer background. cfMesh refines DOWN from this, so a
     # coarse background keeps even a large far-field cheap.
-    factor = max(4.0, float(strategy.get("max_cell_factor", 40.0)))
+    factor = max(4.0, float(strategy.get("max_cell_factor", BACKGROUND_FACTOR)))
     max_cell = max(ext) / factor
     # BUDGET CLAMP: keep the background grid under 40% of the cell budget so the
     # wall shell + any objectRefinements have headroom. Coarsen (raise) max_cell
@@ -2112,11 +2157,16 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
         body_walls=body_walls(_patches) or None)
     strategy = dict(strategy or {})
     _sized_here = strategy.get("wall_cell") is None
+    _rule_wall = external_wall_cell(analysis.get("surface_area") or 0.0, cell_budget,
+                                    int(strategy.get("n_layers", 0) or 0), float(analysis["L"]))
     if _sized_here:
         # no size from the builder: spend the budget on the wall, measured from its area
-        strategy = {**strategy, "wall_cell": external_wall_cell(
-            analysis.get("surface_area") or 0.0, cell_budget,
-            int(strategy.get("n_layers", 0) or 0), float(analysis["L"]))}
+        strategy = {**strategy, "wall_cell": _rule_wall}
+    # CFDREQ-45: the builder's own sizes may go finer than the rule, never more than a few times coarser
+    from meshpipeline.engines import cfd_requirements as _CRf
+    strategy, _floor_said = external_size_floor(
+        _CRf.Ask.of(workspace, "cfmesh"), strategy, rule_wall=_rule_wall,
+        largest_extent=max(float(dmax[i]) - float(dmin[i]) for i in range(3)))
     summary = render_cfmesh_case(
         workspace, surface_file=prep["surface_file"], wall_patch=wall_patch,
         patches=_patches, body_bbox=prep["body_bbox"], L=analysis["L"],
@@ -2146,8 +2196,11 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
                             "No setting of this engine makes it fit - STOP and end your turn."))}
     _clear_run_too_long(workspace)
     _thin_said = summary.get("thin_note")
+    if _floor_said:
+        summary["size_floor_note"] = _floor_said
     return {"success": True, "wrote": ["system/meshDict"], "topology": "external", **summary,
             "next": "meshDict written (valid + budget-clamped). "
+                    + (f"Tell the user, in these words: {_floor_said}. " if _floor_said else "")
                     + (f"Tell the user, in these words: {_thin_said[0].upper() + _thin_said[1:]}. " if _thin_said else "")
                     + "Call run_mesh NOW. Reconfigure ONLY in response to a concrete run_mesh failure."}
 
