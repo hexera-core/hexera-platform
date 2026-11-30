@@ -82,13 +82,14 @@ def _section(state: Mapping) -> dict:
     t0_raw = attempt.get("t0")
     t0: Mapping[str, Any] = t0_raw if isinstance(t0_raw, Mapping) else {}
     count = {k: sum(1 for r in removed if r["kind"] == k) for k in ("hole", "fillet")}
-    out.update(ran=True, outcome="simplified", removed=removed, removed_count=len(removed),
+    load = "user" if attempt.get("load_source") == "user" else "standard"
+    out.update(ran=True, outcome="simplified", removed=removed, removed_count=len(removed), load_source=load,
                holes=count["hole"], fillets=count["fillet"],
                estimated_change_pct=_pct(verification.get("estimated_change")),
                budget_pct=_pct(verification.get("budget")),
                volume_change_pct=(None if t0.get("volume_change") is None
                                   else round(float(t0["volume_change"]) * 100.0, 4)),
-               said=_said(len(removed), count, verification))
+               said=_said(len(removed), count, verification, load, bool(attempt.get("load_note"))))
     return out
 
 
@@ -102,11 +103,18 @@ def _what(n: int, count: dict) -> str:
     return f"{n} feature{'s' if n != 1 else ''}"
 
 
-def _said(n: int, count: dict, verification: Mapping) -> str:
+def _said(n: int, count: dict, verification: Mapping, load: str = "standard", lost: bool = False) -> str:
     est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
-    moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
-             f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more."
-             if est is not None and budget is not None else "")
+    if est is None or budget is None:
+        moved = ""
+    elif load == "user":
+        moved = (f" Under the supports and loads you marked, a local simulation estimates the stiffness changes by "
+                 f"{est:.3f}% (limit {budget:.2f}%).")
+    else:
+        moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
+                 f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more.")
+        if lost:
+            moved += " The faces you marked could not all be found on the part, so the standard load was used."
     return f"Removed {_what(n, count)} to make the mesh smaller and the solve faster.{moved}"
 
 

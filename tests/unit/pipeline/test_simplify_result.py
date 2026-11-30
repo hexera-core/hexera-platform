@@ -119,3 +119,14 @@ def test_the_section_survives_the_final_result_and_is_served():
     assert simplification_section_of(again.to_dict()) == sec
     assert simplification_section_of({}) is None and simplification_section_of(None) is None
 
+
+
+def test_a_run_checked_under_the_customers_marked_loads_says_so_without_the_standard_load_caveat():
+    s = section({"simplify_requested": True, "simplify_attempt": {**SIMPLIFIED, "load_source": "user"}})
+    assert s["load_source"] == "user"
+    assert "Under the supports and loads you marked" in s["said"] and "standard" not in s["said"]
+    lost = section({"simplify_requested": True,
+                    "simplify_attempt": {**SIMPLIFIED, "load_source": "standard", "load_note": "1 of the marked"}})
+    assert lost["load_source"] == "standard" and "could not all be found" in lost["said"]
+    plain = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
+    assert plain["load_source"] == "standard" and "could not all be found" not in plain["said"]

@@ -1,0 +1,122 @@
+# Responsibility: Verify marking where the part is held and loaded for CAD simplification on the FEA stage: shown only
+# once "Simplify for faster solves" is ticked, a click on the part before Proceed marks a face for the role that is on
+# (never a chat chip), and the confirmation carries both lists - or neither, when the box is unticked again.
+# Boundaries: the shipped stage in a real browser on a tube skin built through the worker's own code; the server's
+# face lookup and the confirmation are stood in for.
+from __future__ import annotations
+
+import json
+
+import pytest
+from conftest import assert_clean
+from test_face_pick import _click, _face
+from test_fea_stage_simplify import _check
+from test_geometry_stage_open_ends import R_IN, R_OUT, _skin, _tube
+
+pytestmark = pytest.mark.ui
+
+
+def _open(live, sid: str) -> None:
+    live.evaluate("""(async () => {
+      const SKIN = __SKIN__, CHECK = __CHECK__, FACE = __FACE__;
+      const real = window.fetch.bind(window);
+      const json = (x) => Promise.resolve(new Response(JSON.stringify(x), {status: 200, headers: {'Content-Type': 'application/json'}}));
+      window.__asked = []; window.__seq = 0;
+      window.fetch = (u, o) => {
+        const s = String(u);
+        if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
+        if (s.includes('/geometry/__S__/check/faces/at')) {
+          window.__asked.push(JSON.parse(o.body));
+          if (window.__seq) { window.__seq++; return json({...FACE, id: 'Face_' + window.__seq, label: 'Face ' + window.__seq}); }
+          return json(FACE);
+        }
+        return real(u, o);
+      };
+      window.__confirmed = window.__confirmed || {};
+      window.__chips = await import('/static/js/shell/chips.js');
+      const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
+      await openGeometryStage('__S__', CHECK,
+        async (body) => { window.__confirmed['__S__'] = body; return {message: 'ok'}; },
+        {anchorEl: document.getElementById('stage'), fallback: () => {}});
+    })()""".replace("__SKIN__", json.dumps(_skin(_tube(R_OUT, R_IN))))
+                  .replace("__CHECK__", json.dumps(_check(simplify_available=True)))
+                  .replace("__FACE__", json.dumps(_face())).replace("__S__", sid), timeout=60)
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the stage to initialise")
+
+
+def _tick(live, sid: str, on: bool) -> None:
+    live.evaluate(f"""(() => {{ const c = document.querySelector('#gstage-{sid} input[name="fea-simplify"]');
+      if (c.checked !== {str(on).lower()}) c.click(); }})()""")
+
+
+def _press(live, sid: str, role: str) -> None:
+    live.evaluate(f"document.querySelector('#gstage-{sid} .sc-mark[data-role=\"{role}\"]').click()")
+
+
+def _marks(live, sid: str) -> dict:
+    return live.evaluate(f"""(() => {{
+      const m = document.querySelector('#gstage-{sid} .sc-marks');
+      const ids = (b) => window.__chips.items(b).filter((i) => i.kind === 'face').map((i) => i.value.id);
+      return {{shown: !!m && !m.hidden, held: ids('simp-held'), loaded: ids('simp-loaded'), chat: ids('chat'),
+               asked: window.__asked.length,
+               pressed: [...document.querySelectorAll('#gstage-{sid} .sc-mark[aria-pressed="true"]')].map((b) => b.dataset.role),
+               hint: (document.querySelector('#gstage-{sid} .sc-hint') || {{}}).textContent || ''}};
+    }})()""")
+
+
+def _confirm(live, sid: str) -> dict:
+    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
+    return live.evaluate(f"window.__confirmed['{sid}']")
+
+
+def test_the_held_and_loaded_faces_are_marked_on_the_part_and_confirmed(live):
+    sid = "simpmarks"
+    _open(live, sid)
+    assert _marks(live, sid)["shown"] is False                    # hidden until the box is ticked
+    _tick(live, sid, True)
+    assert _marks(live, sid)["shown"] is True
+    _click(live, sid)                                              # no role on: a click means what it always did
+    assert _marks(live, sid)["asked"] == 0
+    _press(live, sid, "held")
+    m = _marks(live, sid)
+    assert m["pressed"] == ["held"] and "Click faces on the part" in m["hint"]
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    live.evaluate("window.__seq = 1")                              # the next face is another one
+    _press(live, sid, "loaded")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-loaded').length === 1", timeout=10, what="the loaded face to be marked")
+    m = _marks(live, sid)
+    assert m["held"] == ["Face_12"] and m["loaded"] == ["Face_2"] and m["chat"] == [] and m["pressed"] == ["loaded"]
+    body = _confirm(live, sid)
+    assert body["simplify"] is True
+    assert body["simplify_held"] == [{"id": "Face_12", "label": "Face 12 · round Ø15 mm"}]
+    assert body["simplify_loaded"] == [{"id": "Face_2", "label": "Face 2"}]
+    assert_clean(live, "marking supports and loads for simplification")
+
+
+def test_unticking_drops_the_marks_and_sends_none(live):
+    sid = "simpmarksoff"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    _tick(live, sid, False)
+    m = _marks(live, sid)
+    assert m["shown"] is False and m["held"] == [] and m["pressed"] == []
+    body = _confirm(live, sid)
+    assert body["simplify"] is False and "simplify_held" not in body and "simplify_loaded" not in body
+
+
+def test_held_alone_is_not_sent_as_a_load_case(live):
+    sid = "simpheldonly"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    body = _confirm(live, sid)
+    assert body["simplify"] is True and "simplify_held" not in body
+

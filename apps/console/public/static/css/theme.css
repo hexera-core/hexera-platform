@@ -1454,6 +1454,11 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rc-opt-h{display:block;color:var(--text-faint);font-size:var(--fs-sm)}
 .rc-auto{margin-top:8px;border-style:dashed}
 .rc-auto:has(input:disabled){opacity:.55;cursor:default}
+.sc-marks{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.sc-marks[hidden]{display:none}
+.sc-role{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.sc-mark[aria-pressed="true"]{border-color:var(--accent);color:var(--text)}
+.sc-row .box-chips{margin:0}
 
 /* THE REPAIR LANE (render/stage.js): a row like the others; its count sits beside its name */
 .rr-repair .tl-name .ct{color:var(--text-muted);font-variant-numeric:tabular-nums}

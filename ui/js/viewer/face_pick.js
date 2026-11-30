@@ -30,6 +30,14 @@ const views = new Set();                         // {ren, rw, skin}: where the p
 const lit = new Map();                           // chip key -> {id, box, hl: {pts, tris}, actors: Map(view -> [actor])}
 const kept = new Map();                          // face id -> the same, for a face already sent: drawn quiet
 let asking = false, unwatch = null;
+/* MARKING FOR SIMPLIFICATION (render/simplify_choice.js): while a role is on ("simp-held" | "simp-loaded"), a click on
+ * the drawn part picks a face before Proceed too, and its chip goes in that role's own row, not under a chat box. */
+let marking = null;
+export const MARK_BOXES = ["simp-held", "simp-loaded"];
+
+/** Turn marking on for a role, or off (null). */
+export function setMarking(role) { marking = MARK_BOXES.includes(role) ? role : null; }
+export function markingRole() { return marking; }
 
 /** A press and its release are one click (not a turn of the model). */
 export function isClick(down, up) {
@@ -83,7 +91,7 @@ function inView(view, pts) {
 
 /** A click on the part is a face pick now: the stage is drawn and settled. */
 export function ready() {
-  return !!(stage && stage.box && stage.box.isConnected && stage.box.classList.contains("iv-plain"));
+  return !!(stage && stage.box && stage.box.isConnected && (stage.box.classList.contains("iv-plain") || marking));
 }
 
 /** A view the picked faces are drawn in. Returns its detach (call it before the view is disposed). */
@@ -125,7 +133,7 @@ export function hitOn(index, ray) {
 }
 
 function chipOf(id) {
-  for (const box of ["chat", "notes"]) {
+  for (const box of ["chat", "notes", ...MARK_BOXES]) {
     const it = chips.items(box).find((i) => i.kind === "face" && i.value && i.value.id === id);
     if (it) return { box, key: it.key };
   }
@@ -144,8 +152,11 @@ export async function pickAt(hit) {
   if (!f || !f.id || !ready()) return null;
   const had = chipOf(f.id);
   if (had) { chips.remove(had.box, had.key); return { dropped: f.id }; }
-  const box = chips.active();
-  if (chips.items(box).filter((i) => i.kind === "face").length >= MAX_FACES) { say(box, TOO_MANY_FACES); return { full: true }; }
+  const box = marking || chips.active();
+  if (chips.items(box).filter((i) => i.kind === "face").length >= MAX_FACES) {
+    if (!marking) say(box, TOO_MANY_FACES);
+    return { full: true };
+  }
   const label = String(f.label || f.id).slice(0, 80);
   const key = chips.add(box, { kind: "face", label, title: label, value: { id: f.id, label }, onRemove: (it) => unlight(it.key) });
   light(key, box, f);

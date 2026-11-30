@@ -10,7 +10,7 @@
 // meshed as itself. It fetches nothing and starts no run; the stage and the card both use it, and confirming
 // is the callback they were handed.
 import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
-import { readSimplifyChoice, simplifyChoiceHtml } from "./simplify_choice.js";
+import { bindSimplifyChoice, readSimplifyChoice, simplifyChoiceHtml } from "./simplify_choice.js";
 import { esc } from "../core/format.js";
 import { bindUnit, shown, unitBoxHtml, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
 
@@ -772,6 +772,7 @@ function askElements(form, input) {
  *  after the unit is picked when the size makes it doubtful. `done()` runs once the server has the answer. */
 export function bindFeaPanel(root, f, p, { confirm, done }) {
   bindUnit(root, p);
+  bindSimplifyChoice(root);
   const form = root.querySelector(".fea-form") || root;
   // THE FOLDS, one listener for the form, so a fold drawn again later opens too: a fold's button, or a pair's
   // line anywhere but its own controls

@@ -6,6 +6,8 @@
 //             the worker decides what is safe to remove, feature by feature, with a local simulation check.
 
 import { esc } from "../core/format.js";
+import * as chips from "../shell/chips.js";
+import { MARK_BOXES, setMarking } from "../viewer/face_pick.js";
 
 /** The words, kept in one place so the stage and its tests say the same thing. */
 export const SIMPLIFY_WORDS = {
@@ -14,6 +16,17 @@ export const SIMPLIFY_WORDS = {
     + "with a local simulation under a standard test load and removed only if stiffness changes by under 0.1%. "
     + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",
 };
+
+/** The optional supports and loads, marked on the part for the check (render below, read with the box). */
+export const MARK_WORDS = {
+  intro: "Optional: mark where the part is held and where it is loaded. The check then uses your loads instead of the "
+    + "standard one, and never removes a feature on a face you mark.",
+  held: "Mark where it's held",
+  loaded: "Mark where it's loaded",
+  marking: "Click faces on the part. Click a face again to unmark it.",
+  done: "Done marking",
+};
+const ROLE_BOX = { held: "simp-held", loaded: "simp-loaded" };
 
 /** Whether the stage offers the box, and whether it starts ticked (what was confirmed before; unticked otherwise). */
 export function simplifyOf(p) {
@@ -32,11 +45,55 @@ export function simplifyChoiceHtml(p) {
         <span>${esc(SIMPLIFY_WORDS.label)}
           <span class="rc-opt-h" id="sc-help">${esc(SIMPLIFY_WORDS.help)}</span></span>
       </label>
+      <div class="sc-marks"${c.on ? "" : " hidden"}>
+        <p class="rc-opt-h sc-intro">${esc(MARK_WORDS.intro)}</p>
+        ${["held", "loaded"].map((r) => `<div class="sc-role" data-role="${r}">
+          <button type="button" class="v-btn v-quiet sc-mark" data-role="${r}" aria-pressed="false">${esc(MARK_WORDS[r])}</button>
+          <div class="sc-row" data-role="${r}"></div></div>`).join("")}
+        <p class="rc-opt-h sc-hint" aria-live="polite"></p>
+      </div>
     </fieldset>`;
 }
 
-/** What the form says: `{simplify: true|false}` where the box is shown, {} where it is not. */
+/** Wire the box: ticking it shows the marking, each role's button turns picking on the part on for that role (and
+ *  off for the other), unticking it ends marking and drops the marks. */
+export function bindSimplifyChoice(root) {
+  const set = root && root.querySelector ? root.querySelector(".sc-choice") : null;
+  if (!set) return;
+  const box = set.querySelector('input[name="fea-simplify"]'), marks = set.querySelector(".sc-marks");
+  const hint = set.querySelector(".sc-hint");
+  for (const [role, name] of Object.entries(ROLE_BOX)) {
+    const row = set.querySelector(`.sc-row[data-role="${role}"]`);
+    if (row) chips.mount(name, row);
+  }
+  const press = (role) => {
+    for (const b of set.querySelectorAll(".sc-mark")) {
+      const on = b.dataset.role === role;
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.textContent = on ? MARK_WORDS.done : MARK_WORDS[b.dataset.role];
+    }
+    setMarking(role ? ROLE_BOX[role] : null);
+    if (hint) hint.textContent = role ? MARK_WORDS.marking : "";
+  };
+  set.addEventListener("click", (e) => {
+    const b = e.target && e.target.closest ? e.target.closest(".sc-mark") : null;
+    if (!b || !set.contains(b)) return;
+    press(b.getAttribute("aria-pressed") === "true" ? null : b.dataset.role);
+  });
+  if (box) box.addEventListener("change", () => {
+    if (marks) marks.hidden = !box.checked;
+    if (!box.checked) { press(null); for (const name of MARK_BOXES) chips.clear(name, { silent: false }); }
+  });
+}
+
+/** What the form says: `{simplify}` where the box is shown, with the marked faces (`simplify_held`,
+ *  `simplify_loaded`, as {id, label}) when it is ticked and both were marked; {} where it is not shown. */
 export function readSimplifyChoice(root) {
   const box = root && root.querySelector ? root.querySelector('input[name="fea-simplify"]') : null;
-  return box ? { simplify: !!box.checked } : {};
+  if (!box) return {};
+  setMarking(null);
+  const out = { simplify: !!box.checked };
+  const held = chips.payload(ROLE_BOX.held).faces, loaded = chips.payload(ROLE_BOX.loaded).faces;
+  if (out.simplify && held.length && loaded.length) Object.assign(out, { simplify_held: held, simplify_loaded: loaded });
+  return out;
 }
