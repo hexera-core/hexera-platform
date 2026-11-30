@@ -543,7 +543,10 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
 
     job_id = state.get("job_id", "unknown")
     report = dict(state.get("repair_report") or {})
-    if not report:
+    # A RUN ANSWERING A CHANGE REVIEW (see below) acts on the repair the person reviewed, never on
+    # this run's own inspection: an inspection that failed or abstained this time must not discard it
+    answered = repair_result.review_answer(state.get("repair_directives") or ()) is not None
+    if not report and not answered:
         return _declined("this run carries no inspection to act on", outcome="no_report")
     if not rcfg.CAD_REPAIR_ENABLED:
         return _declined("CAD repair is switched off in this deployment", outcome="off")
@@ -569,7 +572,7 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
     engine = str(state.get("engine", "") or "")
     advice = recommend(repair_status=str(state.get("repair_status", "") or ""),
                        report=report, target_engine=engine)
-    if advice.route != ROUTE_CONSERVATIVE_REPAIR:
+    if advice.route != ROUTE_CONSERVATIVE_REPAIR and not answered:
         # Triage declined to recommend an automatic repair: abstained, or routed this to a person
         # or to the customer. Either way it is not ours to attempt.
         # A DIRECTED RE-RUN STILL ANSWERS EVERY DIRECTIVE: none was tried, so each is not_reached.

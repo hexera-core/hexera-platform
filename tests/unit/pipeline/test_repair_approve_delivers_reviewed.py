@@ -425,3 +425,24 @@ def test_a_replaced_generation_never_overwrites_the_parked_repair(tmp_path, monk
     asyncio.run(repair_held.store(job_id=JOB, generation=7, state={
         "repair_attempt": {"held_path": str(stale), "held_report_path": str(report)}}))
     assert get_object_store().get_bytes(object_key=ref["step_key"]) == held_bytes
+
+
+@pytest.mark.parametrize("inspection", ["abstained", "missing"])
+def test_an_inspection_that_fails_on_the_answered_run_never_discards_the_approved_repair(
+        tmp_path, monkeypatch, inspection):
+    """The answered run inspects the upload again; an inspection that times out (triage abstains) or left no
+    report must not stop it delivering the repair the person approved."""
+    item, _ref, held_bytes = _park_and_hold(tmp_path, monkeypatch)
+    _never_repairs(monkeypatch)
+    state = _state(tmp_path, _answered(item, "accepted"))
+    if inspection == "missing":
+        state["repair_report"] = {}
+    else:
+        state["repair_status"] = "inconclusive"
+        from meshpipeline.cad.repair.triage import ROUTE_CONSERVATIVE_REPAIR, recommend
+        advice = recommend(repair_status="inconclusive", report=state["repair_report"], target_engine="snappy")
+        assert advice.route != ROUTE_CONSERVATIVE_REPAIR, "the stand-in inspection must make triage decline"
+    out = asyncio.run(node_repair_attempt(state))
+    record = out["repair_attempt"]
+    assert record["attempted"] is True and record["result"]["accepted_by_person"], record.get("reason")
+    assert Path(record["repaired_path"]).read_bytes() == held_bytes
