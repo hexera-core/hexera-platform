@@ -41,7 +41,14 @@ THE CONFIGURATIONS, and why there are only two that matter.
   whole route change exists to replace. Measure that, do not argue it.
 
   usage: bodyfit_probe.py <case dir> [--config=isotropic|anisotropic] [--level=N]
-                          [--window=x0,x1,z0,z1]  [--cell=UM] [--yfit] [--ny=N] [--no-run]
+                          [--window=x0,x1,z0,z1]  [--cell=UM] [--zcell=UM] [--yfit] [--ny=N]
+                          [--zones] [--no-run]
+
+    --zcell   the cell ALONG the channel, in um. Default is the channel width, 100.63 um, which is
+              an aspect of 13 against the 7.74 um across-channel cell. Aspect is what the angled
+              segments cost: measured 317 highly skew faces of 3,665 at aspect 48.6, 324 at 98.7,
+              and ZERO at 4.1. This is the dial for finding what intermediate aspect is both clean
+              and affordable.
 
     --yfit    put the block y faces EXACTLY on the measured band, 21.610162 and 23.110000 mm, so
               the channel floor and ceiling land on cell faces and need no snap at all. Without
@@ -416,8 +423,8 @@ def main(argv):
         # Fine only across the channel (x). Coarse along it (z, one cell per channel width) and
         # through its depth (y, 14 cells over the 1.51 mm band).
         ny = int(flags.get("--ny", "14") or 14)
-        div = (max(1, round(sx / base)), ny,
-               max(1, round(sz / (CHANNEL_UM * 1e-6 * (2 ** level)))))
+        zc = float(flags.get("--zcell") or CHANNEL_UM) * 1e-6 * (2 ** level)
+        div = (max(1, round(sx / base)), ny, max(1, round(sz / zc)))
     else:
         print("--config must be isotropic or anisotropic")
         return 2

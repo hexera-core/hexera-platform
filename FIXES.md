@@ -78,6 +78,26 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
       conformal mesh is about. Fixed as a gap rule in `_plate`, 8 tests, 6 of which fail on the
       version before it. `docs/semiconductor/ECXML_CHIP.md`
 
+- [x] **Phase 1 decided: the route is snappyHexMesh on an anisotropic background, localised by
+      single-axis `refineMesh`.** 67.7M cells for the fin band plus plate metal at 13.00 across,
+      against the delivered 328,714,251 at a median 3.9988: 3.94x fewer cells at 3.25x the
+      resolution. `docs/semiconductor/PHASE_1_VERDICT.md` — `a5ed93ab`
+- [x] **The scale-out lever, which nobody had checked.** snappy's own refinement halves all three
+      axes at once, so it cannot take a coarse background to a fine cell in x alone, and a
+      background fine in x over the whole 177.5 mm plate is 9.0e9 cells. `refineMesh` with
+      `directions ( tan1 )` doubles ONE axis inside a cellSet and it IS in the image: measured
+      25,000 -> 25,357 -> 26,022 -> 27,320 cells with the max aspect ratio going 1 -> 2 -> 4 -> 8
+      and checkMesh OK at every step
+- [x] **Phase 2: the engine's plan, dicts, stage chain, measurement and gates**, all five modules
+      with 57 tests, driving a two-region conformal mesh on the real coolant surface from the
+      engine's own code. `docs/semiconductor/PHASE_2_ENGINE.md` — `fd141ecc`, `f089b0e6`
+- [x] **The across-channel count is a chord scan in the ENGINE**, not an edge-length division and
+      not a devtools script. An edge-length division reports under 1 across on a mesh with a true
+      13, and that mis-measurement is what started all of this
+- [x] **The Phase 2 test baseline is a file**: 1 failed, 5764 passed, 47 skipped on
+      `tests/unit/engines render pipeline`, in a worktree with no `.env`. The one failure is
+      pre-existing. `docs/semiconductor/TEST_BASELINE.txt`
+
 ### Decided, do not re-open
 
 - **One root case, three region directories.** `splitMeshRegions` already produces separate
@@ -93,6 +113,14 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
   axis-parallel in that band and a staircase is 100%.
 
 ### Blocking, and new
+
+- [ ] **REGISTRATION IS DEFERRED, and the repo's own contract is why.** `EngineSpec` says a
+      capability is either production-supported, T5-backed, artifact-reconciled and selectable, or
+      it does not exist. This engine has never delivered a mesh, has no machine to run on, and its
+      chip interface extent is 2.02x uncertain, so there is no `spec.py` and no catalog row.
+      `registry._discover` cannot see a package without one, so nothing can select it. What
+      registration then costs is read off the roster and written down in
+      `PHASE_2_ENGINE.md`, in one commit, against the baseline above
 
 - [ ] **No machine exists that can convert the deliverable.** `gmshToFoam` needs **970 bytes per
       cell** in one serial process, so 51.9M is 50 GB and 130M is **126 GB**. `mesh-bench` was
