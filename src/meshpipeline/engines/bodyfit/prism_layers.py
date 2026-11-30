@@ -9,7 +9,9 @@
    sharper than the cone allows) gets no layers. Away from sharp edges the direction is smoothed over a few rings.
 2. HEIGHT. One stack (first height, growth, count) scaled per node: cut where two nodes' directions converge (a
    concave corner, at CONVERGE_SHARE of where the tops would meet), where a ray along the direction meets the wall
-   again (a gap, a fin root: GAP_SHARE of the gap), and where a layer-top triangle would fold; then no node more
+   again (a gap, a fin root: GAP_SHARE of the gap, and - LAD-cfd-26, THE SLOT - no more than leaves the filler a core
+   of SLOT_CORE x the wall edge between the two tops, never under SLOT_FLOOR of the gap - a thin stack, not a bare
+   wall; the floor of a grounded body counts as a wall with no stack), and where a layer-top triangle would fold; then no node more
    than NEIGHBOUR_RATIO times its layered neighbour's height. A node under MIN_SCALE gets no layers.
    Then two shape rules, each a lower height rather than a bare wall: the top layer no taller than FLAT_TOP of the
    width of the smallest wall face at the node (a taller cell is not a layer cell - the layer census reads it so -
@@ -44,6 +46,7 @@ from pathlib import Path
 import numpy as np
 
 RULE = "LAD-cfd-19"
+RULE_SLOT = "LAD-cfd-26"
 VISIBLE_COS = 0.42          # about 65 degrees off a face's normal at most (a column leaning further makes the faces
                             # between its levels too far out of square: lab, 30 Nov, rocket)
 SMOOTH_COS = 0.94           # a node whose faces are all within about 20 degrees of each other is smoothed
@@ -69,6 +72,12 @@ CELL_ANGLE_MAX = 60.0       # degrees: a face between two layer cells this far o
 CELL_ANGLE_PASSES = 10
 CELL_SKEW_MAX = 3.0         # checkMesh calls a face past 4 highly skewed
 CELL_ANGLE_OVER_FLAT = 5.0  # degrees the stack's height may add to a face's angle before its columns are lowered
+#: the level faces (between two levels of one column) checked too: where a triangle's columns lean far and fan out (a
+#: convex edge) its level faces tilt more the higher they stand, so a lower column does square them (00068032: 480
+#: prism-prism faces past 70, mid-stack on triangles at a convex edge, columns 55-57 deg off the wall and 17-19 deg
+#: apart; checked past 68 deg: 560 -> 35 faces past 70, full stack 81.3 -> 78.1%; past 60: 26 but 74.1%; lab 1 Dec)
+LEVEL_FACE_CHECK = True
+LEVEL_ANGLE_MAX = 68.0      # degrees: a level face past this (and past its flat angle + CELL_ANGLE_OVER_FLAT)
 #: the layer top's slope against the wall at most between two nodes; None = no such limit. OFF: at 0.36 (about 20
 #: degrees) the board's rotor went 421 -> 134 faces past 70, but the tail plane (0 -> 3) and the car (0 -> 3) lost
 #: their clean meshes and the pick then took route B with far less layer cover (board bfP_3/bfQ_3, 30 Nov)
@@ -79,7 +88,17 @@ SLOPE_MAX: float | None = None
 #: height over the edge (0.006 at the knife edges of 00045950, the board's worst cell; 400 of its cells under 0.1).
 #: One cell over the whole taper has the wall triangle and the top as its faces and stands as high as the taper.
 COLLAPSED_ONE_CELL = True
-SMOOTH_HEIGHT_PASSES = 8   # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
+#: LAD-cfd-26, A SLOT (a ray from the node meets the wall again): the filler's core between the two layer tops at least
+#: this share of the wall edge there - at GAP_SHARE alone a slot about a cell wide kept a tenth of itself for the
+#: filler and its tets were flat (00052596: 14,664 of its 14,829 faces past 70; lab 30 Nov). None = GAP_SHARE only.
+SLOT_CORE: float | None = 0.5
+SLOT_FLOOR = 0.2            # the stack keeps at least this share of a slot too thin for the full core
+#: a switch, OFF: a slot narrower than this share of the wall edge gets no layers, the stack tapering to it. Measured
+#: worse than the thin stack: taking the stack off a spot puts crowded taper cells and fill tets on the raw wall beside
+#: it (a 0.3 mm slot in 1 mm cells: 24-34 faces past 70 bare, 0 with a 0.1-of-the-gap stack; 00026497 any-layer cover
+#: 98.9 -> 95.6%; lab 30 Nov). None = never bare: a thin stack is the rule.
+SLOT_BARE: float | None = None
+SMOOTH_HEIGHT_PASSES = 8  # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
 SMOOTH_HEIGHT_SLACK = 0.15
 
 
@@ -704,6 +723,33 @@ def _wrinkle(V, T, D, s, H) -> float:
     return round(float(np.percentile(at - aw, 99)), 2)
 
 
+def _node_edge(V, E) -> np.ndarray:
+    """The mean length of the wall edges at each node (the size the filler's first cells take there)."""
+    L = np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1)
+    tot = np.zeros(len(V))
+    cnt = np.zeros(len(V))
+    for k in range(2):
+        np.add.at(tot, E[:, k], L)
+        np.add.at(cnt, E[:, k], 1.0)
+    return tot / np.maximum(cnt, 1.0)
+
+
+def _slot_height(gap, edge, sides: float) -> np.ndarray:
+    """LAD-cfd-26: the most a stack may stand in a slot `gap` wide whose other side carries a stack too (`sides` 2)
+    or none (1, the floor): GAP_SHARE of the gap, and no more than leaves the filler a core of SLOT_CORE x the wall
+    edge there - down to SLOT_FLOOR of the gap (a thin stack); SLOT_BARE, off, would leave a thinner slot bare."""
+    h = GAP_SHARE * gap
+    if SLOT_CORE is None:
+        return h
+    fin = np.isfinite(gap)
+    g = np.where(fin, gap, 0.0)
+    core = (g - SLOT_CORE * edge) / sides
+    out = np.where(fin, np.minimum(h, np.maximum(core, SLOT_FLOOR * g)), np.inf)
+    if SLOT_BARE is not None:
+        out = np.where(fin & (g < SLOT_BARE * edge), 0.0, out)
+    return out
+
+
 def _on_floor(V, floor) -> np.ndarray:
     """The wall nodes on the floor (a body on the ground: where its wall meets the floor), to the STL's precision."""
     tol = 1e-6 * max(float(np.ptp(V, axis=0).max()), float(np.abs(V).max()), 1e-30)
@@ -734,6 +780,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     D, visible = directions(V, T, rec)
     E = _edges(T)
     s = np.ones(len(V))
+    slot_cut = np.zeros(len(V), bool)               # LAD-cfd-26 bound tighter than GAP_SHARE here
+    slot_gap = np.full(len(V), np.inf)
     if total > 0:
         d = V[E[:, 1]] - V[E[:, 0]]
         dn = D[E[:, 1]] - D[E[:, 0]]
@@ -743,10 +791,21 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         lim = np.minimum(1.0, CONVERGE_SHARE * tstar / total)
         np.minimum.at(s, E[:, 0], lim)
         np.minimum.at(s, E[:, 1], lim)
-        gap = _gap_limits(V, T, D, 3.0 * total, gap_wall)
-        s = np.minimum(s, GAP_SHARE * gap / total)
+        edge = _node_edge(V, E)
+        # the rays reach as far as a slot can bind: two stacks and the core
+        reach = 3.0 * total if SLOT_CORE is None else max(3.0 * total, 2.0 * total + SLOT_CORE * float(edge.max()))
+        gap = _gap_limits(V, T, D, reach, gap_wall)
+        gaps = [(gap, 2.0)]
         if floor is not None:
-            s = np.minimum(s, GAP_SHARE * _floor_gap(V, D, floor) / total)
+            # the floor has no layers of its own: the core is what this stack leaves
+            gaps.append((_floor_gap(V, D, floor), 1.0))
+        for g_, sides in gaps:
+            hs = _slot_height(g_, edge, sides)
+            cut = hs < np.minimum(GAP_SHARE * g_, total) - 1e-12
+            slot_cut |= cut
+            slot_gap = np.where(cut, np.minimum(slot_gap, g_), slot_gap)
+            s = np.minimum(s, hs / total)
+        rec["nodes_cut_slot_core"] = int(slot_cut.sum())
     if floor is not None:
         on = _on_floor(V, floor)
         s[on] = 0.0
@@ -806,13 +865,22 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         flat_ang, _w, _s, flat_skew = cell_angles(replace(stack, s=stack.s * 1e-3))
         if it == 0:
             rec["cell_angle_level_faces_over"] = int((~side & (ang > CELL_ANGLE_MAX)).sum())
-        # side faces only: between two levels of one column the angle is the column's lean, which a lower column
-        # does not change (VISIBLE_COS bounds it)
+        # side faces: brought to an even height across the face; level faces (between two levels of one column)
+        # below, when their columns fan out
         bad = side & (ang > CELL_ANGLE_MAX) & (ang > flat_ang + CELL_ANGLE_OVER_FLAT)
         bad |= (skew > CELL_SKEW_MAX) & (skew > flat_skew + 0.5)
+        # a level face whose columns fan out (a convex edge) tilts more the higher it stands: past LEVEL_ANGLE_MAX and
+        # more than the squashed stack's angle, its triangle's columns are lowered alike (LEVEL_FACE_CHECK)
+        lvl = (~side & (ang > LEVEL_ANGLE_MAX) & (ang > flat_ang + CELL_ANGLE_OVER_FLAT)) if LEVEL_FACE_CHECK else \
+            np.zeros(len(ang), bool)
         rec[f"cell_angle_bad_pass_{it}"] = int(bad.sum())
-        if not bad.any():
+        rec[f"cell_angle_level_bad_pass_{it}"] = int(lvl.sum())
+        if not bad.any() and not lvl.any():
             break
+        before = stack.s.copy()
+        if lvl.any():
+            cols = np.unique(who[lvl][:, :3].ravel())
+            stack.s[cols] *= PRISM_CUT
         # the two cells' columns brought towards the lowest of them (an even height across the face is what squares
         # it; lowering every column alike keeps the same shape, only smaller)
         w = who[bad]
@@ -820,7 +888,6 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         live = sw > 0
         low = np.where(live, sw, np.inf).min(axis=1, keepdims=True)
         target = np.where(live & (sw > low), np.maximum(low, PRISM_CUT * sw), sw)
-        before = stack.s.copy()
         np.minimum.at(stack.s, w.ravel(), target.ravel())
         lowered += int((stack.s < before).sum())
         stack.s[stack.s < MIN_SCALE] = 0.0
@@ -868,6 +935,16 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     rec["wall_full_stack_share"] = float(area[stack.layered & (smin >= 0.999)].sum() / tot)
     rec["wall_reduced_share"] = float(area[stack.layered & (smin < 0.999)].sum() / tot)
     rec["prisms"] = int(stack.layered.sum()) * n
+    # LAD-cfd-26 for the user and the first-cell judgement: where a slot thinned the layers or left them out, how
+    # thin, and the widest gap that did it ("in gaps narrower than about N mm the layers are thinner")
+    in_slot = slot_cut[T].any(axis=1)
+    live = slot_cut & (stack.s > 0)
+    rec["slot_rule"] = RULE_SLOT
+    rec["wall_slot_thinned_share"] = float(area[in_slot & stack.layered & (smin < 0.999)].sum() / tot)
+    rec["wall_slot_bare_share"] = float(area[in_slot & (smax == 0)].sum() / tot)
+    rec["slot_scale_min"] = float(stack.s[live].min()) if live.any() else None
+    rec["slot_first_layer_min_mm"] = float(stack.s[live].min() * H[1]) if live.any() and n else None
+    rec["slot_gap_max_mm"] = float(slot_gap[slot_cut].max()) if slot_cut.any() else None
     return stack
 
 
