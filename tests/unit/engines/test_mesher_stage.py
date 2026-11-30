@@ -106,12 +106,14 @@ def test_the_beacon_writes_the_stage_as_it_moves_on(tmp_path, monkeypatch):
     stop = threading.Event()
     t = threading.Thread(target=mesh_runner._beacon, args=(str(tmp_path), "gs://b/k/out.tar.gz", stop))
     t.start()
-    _until(lambda: len(written) >= 1)
-    _log(tmp_path, "snappyHexMesh.log", "Refinement phase\nMorphing phase\n")
-    _until(lambda: len(written) >= 2)
-    time.sleep(0.1)                       # a few more beats: a stage that has not moved is not said again
-    stop.set()
-    t.join(2)
+    try:
+        _until(lambda: len(written) >= 1)
+        _log(tmp_path, "snappyHexMesh.log", "Refinement phase\nMorphing phase\n")
+        _until(lambda: len(written) >= 2)
+        time.sleep(0.1)                   # a few more beats: a stage that has not moved is not said again
+    finally:
+        stop.set()                        # a wait that failed must not leave the beacon looping past the test
+        t.join(2)
     assert [w["key"] for w in written] == ["castellating", "snapping"]
 
 
