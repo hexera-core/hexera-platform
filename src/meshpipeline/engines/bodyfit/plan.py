@@ -50,6 +50,7 @@ RULE_SIZE = "PLAN-cfd-9"
 RULE_LAYERS = "CFDREQ-50"
 RULE_ROUTES = "LAD-cfd-17"
 RULE_A2 = "LAD-cfd-18"
+RULE_GROUND = "LAD-cfd-20"
 
 #: PLAN-cfd-9
 WALL_DIVISIONS = 64.0
@@ -376,6 +377,11 @@ def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
     if clean(r):
         if k == "A":
             return "A", "the layers grown on the wall passed every mesh check"
+        if a is None and k in (pk, "B"):
+            # route A gave no mesh or was not run (a body on the ground): no "did not pass" to tell
+            return k, (("the layers were built cell by cell and stopped in steps where there is no room"
+                        if k == pk else "the layers were added after the fill")
+                       + "; that mesh passed every check")
         if k == pk:
             return pk, ("the layers grown on the wall did not pass every mesh check, so they were grown again by "
                         "the second method, which builds every layer cell itself and stops the layers in steps "

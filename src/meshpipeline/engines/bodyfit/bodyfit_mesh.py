@@ -84,6 +84,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             gmsh.model.occ.fuse([vols[0]], vols[1:])
             gmsh.model.occ.removeAllDuplicates()
             gmsh.model.occ.synchronize()
+        if spec.get("ground"):
+            return _surface_grounded(gmsh, ws, spec, rec)
         h, hmin = spec["wall_m"] * MM, spec["min_m"] * MM
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
@@ -125,9 +127,156 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.finalize()
 
 
-def _orient(gmsh, X, T, per) -> int:
+#: a body on the ground: the box's triangles (ground with the contact cut out of it, far field, inlet, outlet), written
+#: by the surface stage beside the wall surface - millimetres, the points rounded as the wall's STL rounds them
+BOX_FILE = "bodyfit_box.npz"
+BOX_PATCHES = ("ground", "far", "inlet", "outlet")
+
+
+def _box_face(bb_lo, bb_hi, lo, hi, tol) -> tuple[int, int] | None:
+    """(axis, 0 = min side | 1 = max side) of the box plane a face lies in, or None (a face of the body)."""
+    for d in range(3):
+        for side, plane in ((0, lo[d]), (1, hi[d])):
+            if abs(bb_lo[d] - plane) < tol and abs(bb_hi[d] - plane) < tol:
+                return d, side
+    return None
+
+
+def box_patch(spec: dict, d: int, side: int) -> str:
+    """The patch a box face is (one of BOX_PATCHES): the floor under a body on the ground, the faces the flow enters
+    and leaves by when the intake split the far field into an inlet and an outlet, else the far field."""
+    g = spec.get("ground") or {}
+    if g and d == int(g["axis"]) and side == (0 if g["side"] == "min" else 1):
+        return "ground"
+    ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
+    if spec.get("inlet_name") and spec.get("outlet_name") and d == ax:
+        return "inlet" if side == (0 if sign > 0 else 1) else "outlet"
+    return "far"
+
+
+def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
+    """LAD-cfd-20, THE BODY ON THE GROUND (the floor where the plan put it, engines/ground_contact's height): the fluid is the
+    far-field box less the body, cut in the CAD kernel - what lies under the floor goes, and where the body meets the
+    floor the floor has the contact cut out of it, its edge the wall's own. The wall, the floor and the box's other
+    faces are meshed in one model, so the floor's nodes along the contact are the wall's. The wall (open along the
+    contact) -> SURFACE_STL; the box -> BOX_FILE."""
+    occ = gmsh.model.occ
+    vols = [t for _, t in gmsh.model.getEntities(3)]
+    lo = [v * MM for v in spec["domain_min"]]
+    hi = [v * MM for v in spec["domain_max"]]
+    box = occ.addBox(lo[0], lo[1], lo[2], hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+    out, _m = occ.cut([(3, box)], [(3, v) for v in vols])
+    occ.synchronize()
+    fluid = [t for d, t in out if d == 3]
+    rec["fluid_volumes"] = len(fluid)
+    if len(fluid) != 1:
+        rec["why"] = f"the box less the body gave {len(fluid)} fluid volumes"
+        return FAILED
+    tol = 1e-6 * max(h_ - l_ for l_, h_ in zip(lo, hi, strict=True))
+    faces: dict[int, tuple[int, int] | None] = {}
+    for _, s in gmsh.model.getBoundary([(3, fluid[0])], oriented=False):
+        bb = gmsh.model.getBoundingBox(2, abs(s))
+        faces[abs(s)] = _box_face(bb[:3], bb[3:], lo, hi, tol)
+    wall = [s for s, f in faces.items() if f is None]
+    rec["wall_faces"] = len(wall)
+    if not wall:
+        rec["why"] = "the body lies wholly under the floor"
+        return FAILED
+    h, hmin, hfar = spec["wall_m"] * MM, spec["min_m"] * MM, spec["far_m"] * MM
+    field = gmsh.model.mesh.field
+    f1 = field.add("Distance")
+    field.setNumbers(f1, "SurfacesList", wall)
+    field.setNumber(f1, "Sampling", 40)
+    f2 = field.add("MathEval")
+    field.setString(f2, "F", f"min({hfar:.9g}, {h:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
+    fields = [f2]
+    if spec.get("wake_min") and spec.get("wake_max"):
+        wl = [v * MM for v in spec["wake_min"]]
+        wh = [v * MM for v in spec["wake_max"]]
+        fb = field.add("Box")
+        field.setNumber(fb, "VIn", float(spec["wake_m"]) * MM)
+        field.setNumber(fb, "VOut", hfar)
+        for key, v in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"), [*wl, *wh], strict=True):
+            field.setNumber(fb, key, v)
+        field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
+        fields.append(fb)
+    fm = field.add("Min")
+    field.setNumbers(fm, "FieldsList", fields)
+    field.setAsBackgroundMesh(fm)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
+    gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    gmsh.option.setNumber("Mesh.Algorithm", 6)
+    # repeatable: curves AND surfaces on one thread here - with the distance field the surfaces meshed in parallel
+    # gave a different wall run to run (the lab's car on the ground: three runs, three walls; on one thread, one)
+    gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
+    gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
+    gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
+    gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
+    gmsh.model.mesh.generate(2)
+    ntag, ncoord, _ = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(ntag.max()) + 1, 3))
+    X[ntag] = ncoord.reshape(-1, 3)
+
+    def triangles() -> dict:
+        per_ = {}
+        for s in faces:
+            et, _t, en = gmsh.model.mesh.getElements(2, s)
+            tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
+            per_[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
+        return per_
+    per = triangles()
+    T = np.vstack(list(per.values()))
+    e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    _u, counts = np.unique(e, axis=0, return_counts=True)
+    rec.update(triangles=int(sum(len(per[s]) for s in wall)), box_triangles=int(len(T) - sum(len(per[s]) for s in wall)),
+               open_edges=int((counts == 1).sum()), non_manifold_edges=int((counts > 2).sum()))
+    if rec["open_edges"] or rec["non_manifold_edges"]:
+        rec["why"] = "the wall and the floor did not close on each other"
+        return FAILED
+    rec["closed"] = True
+    rec["faces_flipped"] = _orient(gmsh, X, T, per, fluid=True)
+    per = triangles()
+    # the points as the wall's STL keeps them (single precision), so the box's contact nodes are the wall's exactly
+    X32 = X.astype(np.float32).astype(float)
+    Tw = np.vstack([per[s] for s in wall])
+    _write_stl(ws / SURFACE_STL, X32[Tw])
+    patch_tris: dict[str, list[np.ndarray]] = {p: [] for p in BOX_PATCHES}
+    for s, f in faces.items():
+        if f is not None and len(per[s]):
+            patch_tris[box_patch(spec, *f)].append(per[s])
+    Tb = np.vstack([np.vstack(v) for v in patch_tris.values() if v])
+    code = np.concatenate([np.full(sum(len(x) for x in v), k) for k, v in enumerate(patch_tris.values()) if v])
+    used, Tl = np.unique(Tb, return_inverse=True)
+    np.savez(ws / BOX_FILE, points=X32[used], tris=Tl.reshape(-1, 3).astype(np.int64), patch=code.astype(np.int64))
+    rec["ground_triangles"] = int((code == 0).sum())
+    contact = np.isclose(X32[np.unique(Tw)][:, int(spec["ground"]["axis"])],
+                         float(spec["ground"]["at_m"]) * MM, atol=tol, rtol=0.0)
+    rec["contact_nodes"] = int(contact.sum())
+    return 0
+
+
+def _write_stl(path: Path, tri: np.ndarray) -> None:
+    """A binary STL of triangles (n, 3, 3), as gmsh writes one (single precision)."""
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
+    rows = np.zeros(len(tri), dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))
+    rows["n"], rows["v"] = n, tri
+    path.write_bytes(b"bodyfit".ljust(80, b" ") + np.uint32(len(tri)).tobytes() + rows.tobytes())
+
+
+def read_box(ws: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(points mm, triangles, patch index into BOX_PATCHES) of a grounded body's box (BOX_FILE)."""
+    z = np.load(ws / BOX_FILE)
+    return z["points"].astype(float), z["tris"].astype(np.int64), z["patch"].astype(np.int64)
+
+
+def _orient(gmsh, X, T, per, fluid: bool = False) -> int:
     """Every CAD face's triangles out of the body: a few points just off each face's largest triangles, tested
-    inside or outside the closed shell (the lab's test); a face whose points fall inside is turned."""
+    inside or outside the closed shell (the lab's test); a face whose points fall inside is turned. `fluid`: the
+    shell is the fluid's (box less body), and a face whose points fall OUTSIDE it is turned - every face then faces
+    into the fluid."""
     import pyvista as pv
     shell = pv.PolyData(X, np.hstack([np.full((len(T), 1), 3), T]).ravel())
     diag = float(np.linalg.norm(X[T.ravel()].max(axis=0) - X[T.ravel()].min(axis=0)))
@@ -145,6 +294,8 @@ def _orient(gmsh, X, T, per) -> int:
         owners += [s] * len(k)
     sel = pv.PolyData(np.vstack(tests)).select_enclosed_points(shell, tolerance=1e-9, check_surface=False)
     inside = np.asarray(sel["SelectedPoints"]).astype(bool)
+    if fluid:
+        inside = ~inside
     owners_a = np.asarray(owners)
     flip = [s for s in per if (owners_a == s).any() and inside[owners_a == s].mean() > 0.5]
     if flip:
@@ -288,7 +439,15 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     V, T = _read_wall(ws)
     n = int(spec.get("layers") or 0)
     return PL.build(V, T, first=float(spec.get("first_m") or 0.0) * MM, growth=float(spec.get("layer_growth") or 1.2),
-                    n=n, rec=rec)
+                    n=n, rec=rec, floor=floor_mm(spec))
+
+
+def floor_mm(spec: dict) -> tuple[int, float, int] | None:
+    """A body on the ground: (axis, the floor's place in millimetres, +1 when the fluid is on the floor's + side)."""
+    g = spec.get("ground") or {}
+    if not g:
+        return None
+    return int(g["axis"]), float(g["at_m"]) * MM, (1 if g["side"] == "min" else -1)
 
 
 def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> None:
@@ -322,6 +481,11 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     split_io = bool(spec.get("inlet_name") and spec.get("outlet_name"))
     names = [spec["wall_name"], *( [spec["inlet_name"], spec["outlet_name"]] if split_io else []), spec["far_name"]]
     types = ["wall"] + ["patch"] * (len(names) - 1)
+    far_idx = len(names) - 1
+    floor = floor_mm(spec)
+    if floor is not None:
+        names.append(str(spec["ground"]["name"]))
+        types.append("wall")
 
     def patch_of(rows):
         rows = np.asarray(rows)
@@ -329,7 +493,7 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
         on_wall = (wall | (rows < 0)).all(axis=1)
         F = np.where(rows < 0, rows[:, :1], rows)
         c = Pall[F].mean(axis=1)
-        out = np.full(len(rows), len(names) - 1)
+        out = np.full(len(rows), far_idx)
         if split_io:
             upf = np.abs(c[:, ax] - (lo[ax] if sign > 0 else hi[ax])) < tol
             dnf = np.abs(c[:, ax] - (hi[ax] if sign > 0 else lo[ax])) < tol
@@ -338,6 +502,10 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
         onbox = (np.abs(c - lo) < tol).any(axis=1) | (np.abs(c - hi) < tol).any(axis=1)
         out[~onbox] = -1
         out[on_wall] = 0
+        if floor is not None:
+            # every corner on the floor: the ground (a wall face never lies in it - the body was cut there - and a
+            # floor triangle whose corners are all on the contact would otherwise read as wall)
+            out[(np.abs(Pall[F][:, :, floor[0]] - floor[1]) < tol).all(axis=1)] = len(names) - 1
         return out
     pm = ws / "constant" / "polyMesh"
     import shutil
@@ -350,13 +518,44 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
                          "layer cells (step bands merged)": res["layer_cells"]}
 
 
+def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str, int]:
+    """A grounded body's box (BOX_FILE) as discrete surfaces, one per patch: its nodes on the contact are the wall
+    surface's own (`pts[used]`, gmsh tags used + 1, matched by position), the rest numbered after them."""
+    from scipy.spatial import cKDTree
+    Xb, Tb, code = read_box(ws)
+    span = float(np.ptp(Xb, axis=0).max()) or 1.0
+    dist, near = cKDTree(pts[used]).query(Xb, k=1)
+    hit = dist <= 1e-9 * span
+    tag_of = np.empty(len(Xb), dtype=np.int64)
+    tag_of[hit] = used[near[hit]] + 1
+    first = int(len(pts)) + 1
+    tag_of[~hit] = first + np.arange(int((~hit).sum()))
+    out: dict[str, int] = {}
+    for k, name in enumerate(BOX_PATCHES):
+        m = code == k
+        if not m.any():
+            continue
+        tag = gmsh.model.addDiscreteEntity(2)
+        if not out:
+            gmsh.model.mesh.addNodes(2, tag, tag_of[~hit].tolist(), Xb[~hit].ravel().tolist())
+        gmsh.model.mesh.addElementsByType(tag, 2, [], tag_of[Tb[m]].ravel().tolist())
+        out[name] = tag
+    return out
+
+
 def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
     import gmsh
+    grounded = bool(spec.get("ground"))
+    if grounded and route in ("A", "A2"):
+        rec["why"] = ("gmsh's own layers cannot end on the ground (their side would cut the floor's mesh); route A is "
+                      "not run on a body on the ground")
+        return FAILED
     stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
     _start(gmsh, _volume_threads())
     try:
         gmsh.model.add("vol")
         geo = gmsh.model.geo
+        box_tags: dict[str, int] = {}
         if stack is not None:
             # route P: the filler starts from the stack's closed surface, its nodes numbered as the stack's points
             Pp, F = stack.filler_surface()
@@ -365,6 +564,16 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             gmsh.model.mesh.addNodes(2, tag, (used + 1).tolist(), Pp[used].ravel().tolist())
             gmsh.model.mesh.addElementsByType(tag, 2, [], (F + 1).ravel().tolist())
             base = [(2, tag)]
+            if grounded:
+                box_tags = _box_entities(gmsh, ws, Pp, used)
+        elif grounded:
+            # the wall as the surface stage left it (open along the contact), and the box meshed with it
+            Vw, Tw = _read_wall(ws)
+            tag = gmsh.model.addDiscreteEntity(2)
+            gmsh.model.mesh.addNodes(2, tag, (np.arange(len(Vw)) + 1).tolist(), Vw.ravel().tolist())
+            gmsh.model.mesh.addElementsByType(tag, 2, [], (Tw + 1).ravel().tolist())
+            base = [(2, tag)]
+            box_tags = _box_entities(gmsh, ws, Vw, np.arange(len(Vw)))
         else:
             gmsh.merge(str(ws / SURFACE_STL))
             base = list(gmsh.model.getEntities(2))
@@ -384,25 +593,31 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             e = geo.extrudeBoundaryLayer(base, [1] * n, hs.tolist(), True, False, vidx)
             inner = [x[1] for x in e if x[0] == 2]
             layer_vols = [x[1] for x in e if x[0] == 3]
-        p = {}
-        for i in range(2):
-            for j in range(2):
-                for k in range(2):
-                    p[i, j, k] = geo.addPoint([lo, hi][i][0], [lo, hi][j][1], [lo, hi][k][2], hfar)
+        fc: dict = {}
+        if grounded:
+            # the wall and the box are one closed boundary (the body stands on the floor)
+            vfl = geo.addVolume([geo.addSurfaceLoop([*inner, *box_tags.values()])])
+            geo.synchronize()
+        else:
+            p = {}
+            for i in range(2):
+                for j in range(2):
+                    for k in range(2):
+                        p[i, j, k] = geo.addPoint([lo, hi][i][0], [lo, hi][j][1], [lo, hi][k][2], hfar)
 
-        def face(corners):
-            ls = [geo.addLine(p[a], p[b]) for a, b in zip(corners, corners[1:] + corners[:1], strict=True)]
-            return geo.addPlaneSurface([geo.addCurveLoop(ls)])
-        fc = {(0, 0): face([(0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)]),
-              (0, 1): face([(1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0)]),
-              (1, 0): face([(0, 0, 0), (0, 0, 1), (1, 0, 1), (1, 0, 0)]),
-              (1, 1): face([(0, 1, 0), (1, 1, 0), (1, 1, 1), (0, 1, 1)]),
-              (2, 0): face([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]),
-              (2, 1): face([(0, 0, 1), (0, 1, 1), (1, 1, 1), (1, 0, 1)])}
-        geo.removeAllDuplicates()
-        geo.synchronize()
-        vfl = geo.addVolume([geo.addSurfaceLoop(list(fc.values())), geo.addSurfaceLoop(inner)])
-        geo.synchronize()
+            def face(corners):
+                ls = [geo.addLine(p[a], p[b]) for a, b in zip(corners, corners[1:] + corners[:1], strict=True)]
+                return geo.addPlaneSurface([geo.addCurveLoop(ls)])
+            fc = {(0, 0): face([(0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)]),
+                  (0, 1): face([(1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0)]),
+                  (1, 0): face([(0, 0, 0), (0, 0, 1), (1, 0, 1), (1, 0, 0)]),
+                  (1, 1): face([(0, 1, 0), (1, 1, 0), (1, 1, 1), (0, 1, 1)]),
+                  (2, 0): face([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]),
+                  (2, 1): face([(0, 0, 1), (0, 1, 1), (1, 1, 1), (1, 0, 1)])}
+            geo.removeAllDuplicates()
+            geo.synchronize()
+            vfl = geo.addVolume([geo.addSurfaceLoop(list(fc.values())), geo.addSurfaceLoop(inner)])
+            geo.synchronize()
         f1 = gmsh.model.mesh.field.add("Distance")
         gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
         f2 = gmsh.model.mesh.field.add("MathEval")
@@ -431,13 +646,19 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.Optimize", 1)
         ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
         up, down = (ax, 0) if sign > 0 else (ax, 1), (ax, 1) if sign > 0 else (ax, 0)
-        sides = [fc[(d, s)] for d in range(3) for s in range(2) if d != ax]
         gmsh.model.addPhysicalGroup(2, [s[1] for s in base], name=spec["wall_name"])
-        if spec.get("inlet_name") and spec.get("outlet_name"):
+        if grounded:
+            names = {"ground": spec["ground"]["name"], "far": spec["far_name"],
+                     "inlet": spec.get("inlet_name"), "outlet": spec.get("outlet_name")}
+            for key, tag_ in box_tags.items():
+                gmsh.model.addPhysicalGroup(2, [tag_], name=str(names[key]))
+        elif spec.get("inlet_name") and spec.get("outlet_name"):
+            sides = [fc[(d, s)] for d in range(3) for s in range(2) if d != ax]
             gmsh.model.addPhysicalGroup(2, [fc[up]], name=spec["inlet_name"])
             gmsh.model.addPhysicalGroup(2, [fc[down]], name=spec["outlet_name"])
             gmsh.model.addPhysicalGroup(2, sides, name=spec["far_name"])
         else:
+            sides = [fc[(d, s)] for d in range(3) for s in range(2) if d != ax]
             gmsh.model.addPhysicalGroup(2, [fc[up], fc[down], *sides], name=spec["far_name"])
         gmsh.model.addPhysicalGroup(3, [vfl, *layer_vols], name="fluid")
         t = time.monotonic()

@@ -203,14 +203,14 @@ def test_a_clean_route_kept_its_stack():
     assert P.clean({**b, "layer_area_full_pct": 60.0})
 
 
-def test_a_grounded_body_is_outside_the_turf_and_a_named_run_is_told_why():
+def test_a_grounded_body_is_in_the_turf_and_an_open_file_is_not():
     from meshpipeline.engines.home_turf import verdict
     from meshpipeline.engines.registry import get_spec
     spec = get_spec("bodyfit")
-    assert verdict(spec, "external", {"ground": True}).severity == "outside"
+    assert verdict(spec, "external", {"ground": True}).severity != "outside"     # it lays the ground (ENG-11)
     assert verdict(spec, "external", {"closed": False}).severity == "outside"
     assert verdict(spec, "external", {"closed": True, "ground": False}).severity != "outside"
-    assert spec.no_ground_words.startswith("The CAD-fitted mesher does not build a ground")
+    assert spec.supports_ground_plane and not spec.no_ground_words
 
 
 def test_a2_comes_between_a_clean_route_a_and_route_b():

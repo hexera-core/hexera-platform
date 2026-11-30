@@ -608,10 +608,26 @@ def _wrinkle(V, T, D, s, H) -> float:
     return round(float(np.percentile(at - aw, 99)), 2)
 
 
+def _on_floor(V, floor) -> np.ndarray:
+    """The wall nodes on the floor (a body on the ground: where its wall meets the floor), to the STL's precision."""
+    tol = 1e-6 * max(float(np.ptp(V, axis=0).max()), float(np.abs(V).max()), 1e-30)
+    return np.abs(V[:, int(floor[0])] - float(floor[1])) <= tol
+
+
+def _floor_gap(V, D, floor) -> np.ndarray:
+    """The distance along each node's direction to the floor plane (inf for a direction away from it)."""
+    ax, at, side = int(floor[0]), float(floor[1]), int(floor[2])
+    above = np.maximum(side * (V[:, ax] - at), 0.0)
+    down = -side * D[:, ax]
+    return np.where(down > 1e-12, above / np.where(down > 1e-12, down, 1.0), np.inf)
+
+
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
-          gap_wall=None) -> LayerStack:
+          gap_wall=None, floor: tuple[int, float, int] | None = None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
-    meet, when it is not the wall itself."""
+    meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
+    a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
+    tapers down to them as to a sharp edge) and the gap rays meet the floor as they meet the wall. None: unchanged."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -631,9 +647,15 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         np.minimum.at(s, E[:, 1], lim)
         gap = _gap_limits(V, T, D, 3.0 * total, gap_wall)
         s = np.minimum(s, GAP_SHARE * gap / total)
+        if floor is not None:
+            s = np.minimum(s, GAP_SHARE * _floor_gap(V, D, floor) / total)
+    if floor is not None:
+        on = _on_floor(V, floor)
+        s[on] = 0.0
+        rec["nodes_on_ground"] = int(on.sum())
     s[~visible] = 0.0
     s[s < MIN_SCALE] = 0.0
-    ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
+    ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     s = _ratio_limit(s, E, ds)
     s[s < MIN_SCALE] = 0.0
     s = _shape_heights(V, T, D, s, H, E, rec, ds)

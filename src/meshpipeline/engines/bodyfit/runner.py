@@ -236,7 +236,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         if crc != 0 or missing:
             entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
             return entry
-        retype_walls(pm, [spec["wall_name"]])
+        retype_walls(pm, [spec["wall_name"], *([str(spec["ground"]["name"])] if spec.get("ground") else [])])
         _drop_empty_default(pm)
     if route == "B" and int(spec.get("layers") or 0) > 0:
         left = deadline - time.monotonic()
@@ -410,10 +410,15 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         out["bodyfit"] = record
         return out
     built: dict | None = None
-    a = b = a2 = p = None
+    a: dict | None = None
+    b = a2 = p = None
     timed_out = False
     if rc_s == 0:
-        a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        if spec.get("ground"):
+            # a body on the ground: gmsh's own layers cannot end on the floor, so routes A and A2 are not run
+            a = {"route": "A", "why": "not run on a body on the ground (gmsh's layers cannot end on the floor)"}
+        else:
+            a = _route(ws, "A", spec, bashrc=bashrc, deadline=deadline, threads=threads)
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route A: {'mesh OK' if a.get('mesh_ok') else a.get('why') or a.get('fatal') or 'checks missed'}")
         choice, why = P.pick(a if "mesh_ok" in a else None, None)
