@@ -45,9 +45,12 @@ RULE_EDGES = "CFDREQ-44"
 #: cad_fidelity.THIN_CELLS_ACROSS_MIN): 4 spent the whole one-job budget on nearly every thin body (a 173 mm wing
 #: 1.5 M -> 7.4 M cells and 82 minutes a pass; a 1.3 m drone 6.7 M cells, three passes of 18-21 minutes)
 CELLS_ACROSS = 2.0
-#: THE THIN PARTS' SHARE OF THE JOB: their refinement adds at most this many times the cells the plan had without it
-#: ... and never more than this share of the one-job limit (thin_budget)
+#: THE THIN PARTS' SHARE OF THE JOB (thin_budget): their refinement may always add this share of the one-job limit,
+#: or this many times the cells the plan had without it when that is more - a tiny plan (a model-led cfMesh builder's
+#: 29 k-cell aircraft) must not starve the fix: its full rule (1.19 M cells) fits a quarter of 8 M with room to spare
+SHARE_OF_LIMIT_FLOOR = 0.25
 SHARE_OF_PLAN = 1.0
+#: ... never more than this share of the one-job limit, nor more than the pass's own budget leaves
 SHARE_OF_LIMIT = 0.5
 #: the reading a region is sized on: this area-weighted percentile of its faces' thickness (a wedge thins to
 #: its edge - its thinnest reading is the edge, not the part)
@@ -171,11 +174,15 @@ class ThinPlan:
 
 
 def thin_budget(base_cells: float, pass_cells: float, job_cells: float) -> float:
-    """The cells the thin parts' refinement may add: what the pass's own budget leaves over the plan without it, no
-    more than SHARE_OF_PLAN times that plan, never more than SHARE_OF_LIMIT of the one-job limit. A pass re-planned
-    with a smaller budget (a coarser retry) gets a smaller thin plan, never the same one again."""
+    """The cells the thin parts' refinement may add: SHARE_OF_LIMIT_FLOOR of the one-job limit, or SHARE_OF_PLAN times
+    the plan without it when that is more - never more than what the pass's own budget leaves over that plan, never
+    more than SHARE_OF_LIMIT of the one-job limit. Not relative to the plan alone: a tiny plan strangled the fix (a
+    29 k-cell cfMesh aircraft held its thin parts to 9 k cells while their full rule, 1.19 M, fitted easily). A pass
+    re-planned with a smaller budget (a coarser retry) gets a smaller thin plan, never the same one again."""
+    job = max(0.0, float(job_cells))
     base, room = max(0.0, float(base_cells)), max(0.0, float(pass_cells) - float(base_cells))
-    return max(0.0, min(room, SHARE_OF_PLAN * base, SHARE_OF_LIMIT * float(job_cells)))
+    allow = max(SHARE_OF_LIMIT_FLOOR * job, SHARE_OF_PLAN * base)
+    return max(0.0, min(room, allow, SHARE_OF_LIMIT * job))
 
 
 def sizes_typed(ask) -> bool:
@@ -336,5 +343,5 @@ def typed_words(ask, wall_cell: float, path) -> str:
             "them followed more closely")
 
 
-__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_PLAN", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
+__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR","SHARE_OF_PLAN", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
            "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]
