@@ -742,7 +742,9 @@ def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
     from meshpipeline.engines import cfd_cell_measures as CM
     try:
         m = CM.read(ws)
-        fig = CM.measure_read(m) if m is not None else None
+        if m is None:
+            return None
+        fig = CM.measure_read(m)
         if fig is None:
             return None
         oq = np.asarray(fig["orthogonal_quality"], float)
