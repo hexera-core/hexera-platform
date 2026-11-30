@@ -104,7 +104,8 @@ def _what(n: int, count: dict) -> str:
 
 def _said(n: int, count: dict, verification: Mapping) -> str:
     est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
-    moved = (f" A local simulation estimates the stiffness changes by {est:.3f}% (limit {budget:.2f}%)."
+    moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
+             f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more."
              if est is not None and budget is not None else "")
     return f"Removed {_what(n, count)} to make the mesh smaller and the solve faster.{moved}"
 

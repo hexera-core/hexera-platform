@@ -11,7 +11,8 @@ import { esc } from "../core/format.js";
 export const SIMPLIFY_WORDS = {
   label: "Simplify for faster solves",
   help: "Small holes and fillets that barely change the result may be removed before meshing. Each one is checked "
-    + "with a local simulation and kept only if stiffness changes by under 0.1%. You get the simplified STEP too.",
+    + "with a local simulation under a standard test load and removed only if stiffness changes by under 0.1%. "
+    + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",
 };
 
 /** Whether the stage offers the box, and whether it starts ticked (what was confirmed before; unticked otherwise). */

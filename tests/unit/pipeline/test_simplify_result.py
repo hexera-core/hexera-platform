@@ -98,8 +98,9 @@ def test_a_simplified_run_lists_what_was_removed_against_the_budget():
     assert (s["removed_count"], s["holes"], s["fillets"]) == (3, 2, 1)
     assert s["estimated_change_pct"] == 0.031 and s["budget_pct"] == 0.1
     assert s["volume_change_pct"] == 0.12
-    assert s["said"] == ("Removed 2 holes and 1 fillet to make the mesh smaller and the solve faster. A local "
-                         "simulation estimates the stiffness changes by 0.031% (limit 0.10%).")
+    assert s["said"] == ("Removed 2 holes and 1 fillet to make the mesh smaller and the solve faster. Under a "
+                         "standard test load a local simulation estimates the stiffness changes by 0.031% (limit "
+                         "0.10%); loads on or next to a removed feature can move your result more.")
 
 
 def test_a_broken_record_gives_a_smaller_section_never_an_error():

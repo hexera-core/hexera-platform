@@ -515,8 +515,9 @@ def repair_choice_sentence(choice: str | None, auto_accept: bool = False) -> str
 
 #: CAD simplification's per-run choice, in the words the intake reads (the FEA form's box).
 SIMPLIFY_SENTENCE = ("Simplify: on - small holes and fillets that barely change the result may be removed "
-                     "before meshing, each one checked by a local simulation (under 0.1% change in "
-                     "stiffness), and the simplified STEP is delivered with the mesh.")
+                     "before meshing, each one checked by a local simulation under a standard test load (under "
+                     "0.1% change in stiffness; loads on or next to a removed feature can move the result more), "
+                     "and the simplified STEP is delivered with the mesh.")
 
 
 def simplify_sentence(asked: bool) -> str:
