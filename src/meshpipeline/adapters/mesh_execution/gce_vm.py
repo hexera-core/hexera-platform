@@ -489,6 +489,55 @@ class _NameTaken(Exception):
     """A held VM's name is taken by a VM that did not take this run."""
 
 
+#: RUN-16: Compute Engine ACCEPTS an insert (HTTP 200, an operation) and refuses it a moment later in that operation
+#: (job of the aircraft, 30 Nov: "Quota 'C2D_CPUS' exceeded. Limit: 100.0 in region us-central1" - and the run then
+#: waited VM_START_S, 30 minutes, for a VM that never existed, three passes running). The operation is watched for
+#: this long after the insert; its error is the answer.
+INSERT_WATCH_S = 120
+INSERT_POLL_S = 3.0
+RULE_REFUSED = "RUN-16"
+#: a refusal for the whole region: another zone of it does not help
+_REGION_REFUSALS = ("QUOTA_EXCEEDED", "quotaExceeded", "Quota '")
+#: a refusal for one zone: the next zone is tried
+_ZONE_REFUSALS = ("ZONE_RESOURCE_POOL_EXHAUSTED", "does not exist in zone", "not available", "RESOURCE_AVAILABILITY",
+                  "UNSUPPORTED_OPERATION", "STOCKOUT")
+
+
+class MachineRefused(RuntimeError):
+    """RUN-16: Compute Engine refused the machine (no quota in the region, none free in any zone) - told within
+    seconds, so the run falls back (mesh_machine.fallback) or moves on, never waits for a VM that never came."""
+
+
+def _operation_error(op: dict) -> str:
+    errs = ((op or {}).get("error") or {}).get("errors") or []
+    return "; ".join(f"{e.get('code', '')}: {e.get('message', '')}".strip(": ") for e in errs if isinstance(e, dict))
+
+
+def _watch_insert(resp, *, token: str) -> str:
+    """RUN-16: the error Compute Engine gave the accepted insert's operation ('' when it went on, or when there is no
+    operation to read): read at once, then every INSERT_POLL_S until it is DONE or INSERT_WATCH_S has passed."""
+    import requests as _rq
+    try:
+        op = resp.json()
+    except Exception:  # noqa: BLE001 - an answer without an operation is the accepted insert as before
+        return ""
+    if not isinstance(op, dict):
+        return ""
+    waited = 0.0
+    while True:
+        err = _operation_error(op)
+        if err or str(op.get("status") or "") == "DONE" or not op.get("selfLink") or waited >= INSERT_WATCH_S:
+            return err
+        time.sleep(INSERT_POLL_S)
+        waited += INSERT_POLL_S
+        try:
+            got = _rq.get(str(op["selfLink"]), headers={"Authorization": f"Bearer {token}"}, timeout=30)
+            if 200 <= got.status_code < 300:
+                op = got.json()
+        except Exception:  # noqa: BLE001 - a read that failed is read again; past the watch the insert stands
+            logger.debug("VM insert operation not read", exc_info=True)
+
+
 def _insert(*, name: str, holder: str, machine: str, image: str, account: str, input_uri: str,
             output_uri: str, engine: str, timeout: int, disk_gb: int) -> VmReference:
     import requests as _rq
@@ -507,6 +556,17 @@ def _insert(*, name: str, holder: str, machine: str, image: str, account: str, i
             raise SubmissionIndeterminate(
                 f"{engine}: the VM request failed in transport ({type(exc).__name__}); it may exist") from None
         if 200 <= resp.status_code < 300:
+            # RUN-16: accepted is not started - the operation says whether Compute Engine refused it after all
+            refused = _watch_insert(resp, token=_access_token())
+            if refused:
+                last = f"{refused} in {zone}"
+                logger.warning("mesh for %s: Compute Engine refused the %s VM in %s: %s (%s)", engine, machine, zone,
+                               refused[:300], RULE_REFUSED)
+                if any(k in refused for k in _REGION_REFUSALS):
+                    raise MachineRefused(f"no {machine} VM could be started: {refused[:300]}")
+                if any(k in refused for k in _ZONE_REFUSALS):
+                    continue
+                raise MachineRefused(f"no {machine} VM could be started: {refused[:300]}")
             ref = VmReference(f"projects/{provcfg.GCP_PROJECT_ID}/zones/{zone}/instances/{name}")
             logger.warning("mesh for %s runs on a %s VM in %s (%s, %s%s)", engine, machine, zone, name, RULE,
                            f", held for job {holder}" if holder else "")
@@ -519,11 +579,12 @@ def _insert(*, name: str, holder: str, machine: str, image: str, account: str, i
             return VmReference(f"projects/{provcfg.GCP_PROJECT_ID}/zones/{zone}/instances/{name}")
         text = resp.text[:400]
         last = f"HTTP {resp.status_code} in {zone}"
-        if any(k in text for k in ("ZONE_RESOURCE_POOL_EXHAUSTED", "does not exist in zone", "not available",
-                                   "RESOURCE_AVAILABILITY", "UNSUPPORTED_OPERATION")):
+        if any(k in text for k in _ZONE_REFUSALS):
             continue
+        if any(k in text for k in _REGION_REFUSALS):
+            raise MachineRefused(f"no {machine} VM could be started: {text[:300]}")
         break
-    raise RuntimeError(f"no {machine} VM could be started ({last})")
+    raise MachineRefused(f"no {machine} VM could be started ({last})")
 
 
 def trigger_vm(*, input_uri: str, output_uri: str, engine: str, timeout: int, operation_key: str,
