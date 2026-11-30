@@ -1079,7 +1079,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         group_change = 0.0
         group_package: dict = {}
         if BOUND_FIRST and PACKAGE_CHECK and features and all(f.adds is not None for f in features):
-            bound = _bound_package(t_orig, features, w_all=float(w_global), runner=runner, root=root, h=h,
+            bound = _bound_package(t_orig, t_simp, features, w_all=float(w_global), runner=runner, root=root, h=h,
                                    mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left)
             if bound.get("ok") and bound["bound"] <= budget:
                 detail = (f"inside the bound of every subset of the removed features: "
@@ -1261,7 +1261,7 @@ def _contained(t_orig, shape, adds: bool) -> str:
     return ""
 
 
-def _bound_package(t_orig, features: Sequence[FeatureToVerify], *, w_all: float, runner, root: Path, h: float,
+def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all: float, runner, root: Path, h: float,
                    mode: int, lc: AnyLoadCase, max_tets: int, tol: float, left: Callable[[], float]) -> dict:
     """The monotone bound (module docstring): W of the trimmed original, of the whole package (the driver's), and,
     when the removals both add and take away material, of the original with only the adding ones removed and with
@@ -1290,7 +1290,12 @@ def _bound_package(t_orig, features: Sequence[FeatureToVerify], *, w_all: float,
     groups = {True: [f for f in features if f.adds], False: [f for f in features if not f.adds]}
     sides: dict[bool, float] = {}
     if not groups[True] or not groups[False]:
-        sides[bool(groups[True])] = change           # one-signed: the package is the bound
+        # one-signed: the package is the bound - once the Booleans agree that it is one-signed (the labels come
+        # from the recogniser's convexity, and a wrong one would make the bound no bound)
+        not_one_signed = _contained(t_orig, t_simp, bool(groups[True]))
+        if not_one_signed:
+            return {**out, "ok": False, "why": f"the package: {not_one_signed}"}
+        sides[bool(groups[True])] = change
     else:
         # a group measured is kept in `out` even when the other then fails: on its own it is a package
         # measured, and one-signed, so the check can still keep it (verify_package)

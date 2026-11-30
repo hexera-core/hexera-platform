@@ -518,6 +518,16 @@ def test_a_group_that_is_not_one_signed_is_not_bounded_and_the_pieces_decide_its
     assert pv.package["ok"] and pv.package.get("method") != "bound"
 
 
+def test_a_one_signed_package_is_bounded_only_when_the_booleans_agree_with_its_labels():
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate, adds={"hole0": False, "hole1": False})   # filled holes said to take material
+    runner = _VolumeRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    assert not pv.driver["bound"]["ok"] and "the package: removing them adds" in pv.driver["bound"]["why"]
+    assert [s["kind"] for s in runner.specs].count(V.PIECE) == 2 * len(feats)     # the pieces decide
+    assert pv.package.get("method") != "bound"
+
+
 def test_a_bound_over_the_budget_hands_the_original_s_solve_to_the_package_check():
     # each hole's piece reads about 0.42%, both together 0.84%: over a 0.6% budget, so the bound fails and the
     # ledger keeps one - and the package check reuses the original the bound already solved

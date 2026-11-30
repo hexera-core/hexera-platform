@@ -6,9 +6,17 @@
 
 The chosen candidates are removed in ONE BRepAlgoAPI_Defeaturing call; when that call fails as a
 whole, one feature at a time on the running shape, keeping each that comes out valid. A feature is
-never chosen when it is a slot end (OCCT hands a 180-degree concave round back unchanged), or when
-it sits within the load case's trimmed end bands plus its own zone: there its faces carry the
-boundary condition, and removing it changes the problem rather than the discretisation.
+never chosen when it is a slot end (OCCT hands a 180-degree concave round back unchanged), when it
+is an inside fillet, or when it sits within the load case's trimmed end bands plus its own zone: there
+its faces carry the boundary condition, and removing it changes the problem rather than the
+discretisation.
+
+AN INSIDE FILLET STAYS. Squaring one off leaves a sharp inside corner: a stress singularity in the
+customer's stress analysis, which the FEA plan must refine (PLAN-fea-5, capped corners) and its AI
+step treats as a stress raiser. Live on dev-raymond (30 Nov), tee_dn50_8b with 8 holes and one 4 mm
+inside fillet removed planned 709k elements and built 620k cells against 371k and 323k unsimplified:
+the AI step refined every remaining fillet and hole because of the new corner. The stiffness check
+cannot see this - the corner barely moves stiffness.
 
 The T0 checks run on the defeatured part before anything is solved; the T2 check
 (verify.verify_package) then judges each removed feature from one driver solve. When it accepts
@@ -22,6 +30,8 @@ import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+
+import numpy as np
 
 import meshpipeline.settings.cad_simplify as scfg
 from meshpipeline.cad.simplify.contracts import FeatureCandidate, FeatureKind, SimplifyReport
@@ -69,6 +79,8 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
     for c in candidates:
         if c.kind is FeatureKind.slot_end or not c.removable:
             skipped.append({"feature": c.id, "reason": "not_removable"})
+        elif c.kind is FeatureKind.blend and c.concave:
+            skipped.append({"feature": c.id, "reason": "inside_corner"})
         elif near_ends(c.bbox, lc, zone_pad(c.radius, diag)):
             skipped.append({"feature": c.id, "reason": "near_boundary_condition"})
         else:
@@ -277,6 +289,56 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
     return out, list(done), too_much
 
 
+#: an edge whose faces meet within this angle of tangent is not a corner (BRepOffset_Analyse's tangency angle)
+CORNER_TANGENT_DEG = 5.0
+#: a removed feature's surroundings, for counting the inside corners around it: its box padded by this many radii
+CORNER_PAD_RADII = 2.0
+
+
+def concave_edge_points(shape) -> list[tuple[float, float, float]]:
+    """The midpoint of every edge where the part's faces meet in a sharp INSIDE corner - what the FEA plan refines
+    as a capped corner (PLAN-fea-5). OpenCASCADE's own classification (BRepOffset_Analyse), tangent within
+    CORNER_TANGENT_DEG."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepOffset import BRepOffset_Analyse
+    from OCP.ChFiDS import ChFiDS_Concave
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    analyse = BRepOffset_Analyse(shape, math.radians(CORNER_TANGENT_DEG))
+    edges = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, edges)
+    out = []
+    for i in range(1, edges.Extent() + 1):
+        e = TopoDS.Edge_s(edges.FindKey(i))
+        if any(t.Type() == ChFiDS_Concave for t in analyse.Type(e)):
+            c = BRepAdaptor_Curve(e)
+            q = c.Value(0.5 * (c.FirstParameter() + c.LastParameter()))
+            out.append((q.X(), q.Y(), q.Z()))
+    return out
+
+
+def corner_making(original, simplified, features) -> list[str]:
+    """The removed features whose surroundings have more sharp inside corners after the removal than before: a
+    rounded edge squared off, or faces extended over a removed round until they meet (Nema-17: two convex rounds
+    left two 127-degree inside corners). Each is a stress singularity in the customer's stress analysis, and the
+    stiffness check cannot see it."""
+    before, after = np.asarray(concave_edge_points(original)), np.asarray(concave_edge_points(simplified))
+
+    def inside(points, lo, hi) -> int:
+        return int(np.all((points >= lo) & (points <= hi), axis=1).sum()) if len(points) else 0
+
+    making = []
+    for f in features:
+        pad = CORNER_PAD_RADII * f.radius
+        lo, hi = np.asarray(f.bbox[:3]) - pad, np.asarray(f.bbox[3:]) + pad
+        if inside(after, lo, hi) > inside(before, lo, hi):
+            making.append(f.id)
+    return making
+
+
 def adds_material(c) -> bool | None:
     """Whether removing the candidate adds material: a hole is filled, a convex round is squared off (True); a
     concave fillet's corner is cut away (False). None for anything else. The check's bound rests on it and checks
@@ -368,9 +430,22 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     tol = 1e-5 * diag
 
     simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol)
+    if removed:
+        # NO NEW INSIDE CORNER: a removal that leaves one is put back, and the rest removed again from the original
+        by_cid = {c.id: c for c in chosen}
+        making = corner_making(shape, simplified, [by_cid[fid] for fid in removed])
+        if making:
+            failed.update(dict.fromkeys(making, "removing it leaves a sharp inside corner"))
+            rest = [fid for fid in removed if fid not in making]
+            simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol)
+                                             if rest else (shape, [], {}))
+            failed.update(refailed)
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
-        raise SimplifyRefused("the kernel removed none of the chosen features", measurements=measurements)
+        corner = "removing it leaves a sharp inside corner"
+        why = ("every removal would leave a sharp inside corner" if failed and set(failed.values()) == {corner}
+               else "the kernel removed none of the chosen features")
+        raise SimplifyRefused(why, measurements=measurements)
     try:
         measurements["t0"] = t0_checks(shape, simplified)
     except SimplifyRefused as exc:

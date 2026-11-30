@@ -174,8 +174,8 @@ def test_a_check_that_cannot_run_here_is_unavailable_not_a_refusal(tmp_path):
 # WHAT IT MAY CHOOSE
 
 
-def _candidate(fid, kind, cells, *, x=100.0, removable=True):
-    return FeatureCandidate(id=fid, kind=kind, faces=(1,), radius=2.0, radius_ratio=0.01, concave=True,
+def _candidate(fid, kind, cells, *, x=100.0, removable=True, concave=True):
+    return FeatureCandidate(id=fid, kind=kind, faces=(1,), radius=2.0, radius_ratio=0.01, concave=concave,
                             area=1.0, centroid=(x, 30.0, 5.0), bbox=(x - 2, 28.0, 0.0, x + 2, 32.0, 10.0),
                             feature_size=0.5, est_surface_cells=cells, removable=removable)
 
@@ -184,11 +184,21 @@ def test_a_slot_end_is_never_chosen_and_the_costliest_go_first_up_to_the_cap():
     lc = V.load_case((0, 0, 0, 200, 60, 10))
     cands = [_candidate("hole0", FeatureKind.hole, 10), _candidate("hole1", FeatureKind.hole, 50),
              _candidate("slot2", FeatureKind.slot_end, 999, removable=False),
-             _candidate("blend3", FeatureKind.blend, 30)]
+             _candidate("blend3", FeatureKind.blend, 30, concave=False)]
     chosen, skipped = eligible(cands, lc, 210.0, max_features=2)
     assert [c.id for c in chosen] == ["hole1", "blend3"]
     assert {s["feature"]: s["reason"] for s in skipped} == {"slot2": "not_removable",
                                                             "hole0": "over_feature_cap"}
+
+
+def test_an_inside_fillet_is_never_chosen_a_round_on_an_outside_edge_is():
+    # squaring an inside fillet leaves a sharp inside corner - a stress singularity the FEA plan must refine
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    cands = [_candidate("fillet0", FeatureKind.blend, 90, concave=True),
+             _candidate("round1", FeatureKind.blend, 10, concave=False)]
+    chosen, skipped = eligible(cands, lc, 210.0, max_features=24)
+    assert [c.id for c in chosen] == ["round1"]
+    assert skipped == [{"feature": "fillet0", "reason": "inside_corner"}]
 
 
 # THE CUSTOMER'S SUPPORTS AND LOADS
@@ -268,3 +278,46 @@ def test_stage_picks_put_the_check_under_the_customers_load(tmp_path):
                                 picks={"held": [_pick(src, end0)], "loaded": [_pick(src, end1)],
                                        "diag_m": _diag_m(src)})
     assert isinstance(seen[0]["load"], V.UserLoadCase) and report.diagnostics["load_source"] == "user"
+
+
+def _ribbed(fillet_inside: bool, round_outside: bool):
+    """A plate with a rib; the rib's two inside corners filleted, its top outside edge rounded - as asked."""
+    pytest.importorskip("OCP")
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    part = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape(),
+                            BRepPrimAPI_MakeBox(gp_Pnt(90, 0, 10), gp_Pnt(110, 60, 30)).Shape()).Shape()
+    fillet = BRepFilletAPI_MakeFillet(part)
+    ex = TopExp_Explorer(part, TopAbs_EDGE)
+    while ex.More():
+        c = BRepAdaptor_Curve(TopoDS.Edge_s(ex.Current()))
+        a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+        along_y = abs(a.X() - b.X()) < 1e-6 and abs(a.Z() - b.Z()) < 1e-6
+        if along_y and fillet_inside and abs(a.Z() - 10) < 1e-6 and min(abs(a.X() - 90), abs(a.X() - 110)) < 1e-6:
+            fillet.Add(3.0, TopoDS.Edge_s(ex.Current()))
+        if along_y and round_outside and abs(a.Z() - 30) < 1e-6 and abs(a.X() - 110) < 1e-6:
+            fillet.Add(3.0, TopoDS.Edge_s(ex.Current()))
+        ex.Next()
+    return fillet.Shape() if fillet_inside or round_outside else part
+
+
+def test_squaring_an_inside_fillet_makes_an_inside_corner_and_squaring_an_outside_round_does_not():
+    from meshpipeline.cad.simplify.recognise import recognise
+    from meshpipeline.cad.simplify.simplify import concave_edge_points, corner_making
+    part = _ribbed(fillet_inside=True, round_outside=True)
+    assert len(concave_edge_points(_ribbed(False, False))) == 2          # the rib's two sharp inside corners
+    assert len(concave_edge_points(part)) == 0                           # filleted, there are none
+    cands, _ = recognise(part)
+    index = V.face_sigs(part)
+    by_kind = {c.concave: c for c in cands if c.kind is FeatureKind.blend}
+    for concave, makes in ((True, True), (False, False)):
+        c = by_kind[concave]
+        squared, why = V.defeature(part, [index[i - 1][1] for i in c.faces])
+        assert squared is not None, why
+        assert corner_making(part, squared, [c]) == ([c.id] if makes else [])
