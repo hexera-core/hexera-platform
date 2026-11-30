@@ -19,6 +19,7 @@
 3. TAPER AND COLLAPSE. A wall triangle carries layer cells when any of its nodes has a stack; a node with none is a
    collapsed column (every level is the wall node itself), so the triangle's cells are pyramids or tetrahedra that
    fan down to it, and the layer top comes down to the wall without a cliff (STEP_FOOT keeps that slope gentle).
+   Such a triangle's levels are one cell, wall to top (COLLAPSED_ONE_CELL): a fan cell a level high is flat.
    A stair-step - a wall triangle with no layer cells beside one with them - is left only where a cell could not be
    made sound by lowering its column. Each prism is
    checked as it is built (positive volume on all six corner tetrahedra, its top facing as its base, its top's area
@@ -72,7 +73,13 @@ CELL_ANGLE_OVER_FLAT = 5.0  # degrees the stack's height may add to a face's ang
 #: degrees) the board's rotor went 421 -> 134 faces past 70, but the tail plane (0 -> 3) and the car (0 -> 3) lost
 #: their clean meshes and the pick then took route B with far less layer cover (board bfP_3/bfQ_3, 30 Nov)
 SLOPE_MAX: float | None = None
-SMOOTH_HEIGHT_PASSES = 8    # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
+#: a triangle with a collapsed corner (a node with no layers) is ONE cell from the wall to its top, not a cell per
+#: level: per level its cells are pyramids and tetrahedra a level high and a wall edge long whose faces towards the
+#: levels above and below lie almost flat on each other - Fluent's orthogonal quality there is about the level's
+#: height over the edge (0.006 at the knife edges of 00045950, the board's worst cell; 400 of its cells under 0.1).
+#: One cell over the whole taper has the wall triangle and the top as its faces and stands as high as the taper.
+COLLAPSED_ONE_CELL = True
+SMOOTH_HEIGHT_PASSES = 8   # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
 SMOOTH_HEIGHT_SLACK = 0.15
 
 
@@ -201,6 +208,11 @@ class LayerStack:
         for k in range(n):
             g = lv[band_of[k]]
             cell[k * m + np.where(at_step)[0]] = g * m + np.where(at_step)[0]
+        if COLLAPSED_ONE_CELL:
+            # a triangle with a collapsed corner: its column is one cell, wall to top (see COLLAPSED_ONE_CELL)
+            fan = np.where((self.s[t] <= 0).any(axis=1))[0]
+            for k in range(n):
+                cell[k * m + fan] = fan
         _, cell_of = np.unique(cell, return_inverse=True)
         skip = np.tile(per, (n, 1))
         extra, extra_cell = [], []

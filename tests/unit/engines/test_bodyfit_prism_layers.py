@@ -243,7 +243,28 @@ def test_collapsed_columns_give_closed_cells(tmp_path):
             for k in range(len(f)):
                 edges[c][tuple(sorted((f[k], f[(k + 1) % len(f)])))] += 1
     assert np.abs(area).max() < 1e-9 and all(set(e.values()) == {2} for e in edges)
-    assert set(nfaces.tolist()) >= {4, 5}                       # tetrahedra and pyramids at the knife edge
+    fan = (st.s[T] <= 0).any(axis=1)
+    assert fan.sum() == 6 and out["layer_cells"] == 6 + 4 * 2  # each fan triangle ONE cell; the back two per level
+    assert sorted(nfaces.tolist())[-1] > 6                      # a fan cell: wall, top, a side face per level
+
+
+def test_a_collapsed_column_is_one_cell_from_the_wall_to_its_top():
+    # a plate 10 mm wide with thin first layers; one edge's nodes get no layers: per level its fan cells were
+    # pyramids 0.01 mm high on 2 mm edges, Fluent's orthogonal quality about 0.005; one cell over the taper is far better
+    V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
+    edge = V[:, 0] > 9.99
+    st = PL.build(V, T, first=0.01, growth=1.2, n=8, bare_nodes=edge)
+    C = st.step_cells()
+    fan = np.where((st.s[st.T[st.layered]] <= 0).any(axis=1))[0]
+    m = int(st.layered.sum())
+    assert len(fan) and all(len({C["cell_of"][k * m + j] for k in range(st.n)}) == 1 for j in fan)
+    keep = PL.COLLAPSED_ONE_CELL
+    try:
+        PL.COLLAPSED_ONE_CELL = False
+        C0 = st.step_cells()
+    finally:
+        PL.COLLAPSED_ONE_CELL = keep
+    assert len(set(C0["cell_of"].tolist())) == len(set(C["cell_of"].tolist())) + (st.n - 1) * len(fan)
 
 
 def test_a_tube_with_bare_rims_closes_with_its_caps_and_keeps_sound_prisms():
