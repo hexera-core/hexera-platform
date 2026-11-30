@@ -319,6 +319,10 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         s["notes"].append(str(ask.wall_level_note))
     n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
+    logger.info("bodyfit internal plan numbers: %s", json.dumps({
+        "estimated_cells": est, "volume_cells": int(s.get("volume_cells") or 0),
+        "wall_triangles": int(s.get("wall_triangles") or 0), "layers": int(lay["layers"]),
+        "floor_mm": round(float(s["floor_m"]) * 1e3, 4), "cells_across": s["cells_across"]}))
     plan = {"flow": "internal", "rule_size": IP.RULE_SIZE, "rule_layers": IP.RULE_LAYERS, "rule_routes": "LAD-cfd-25",
             "wall_name": rec.get("wall_name") or "wall", "ports": [{"name": n, "role": roles.get(n, "outlet")}
                                                                   for n in openings],
@@ -328,7 +332,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "ruler_m": ruler, "volume_m3": vol, "wall_area_m2": wall_area, "layers": int(lay["layers"]),
             "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
-            "budget": int(budget), "size_notes": s["notes"], "bore_m": d_in, "cells_across_aim": across,
+            "budget": int(budget), "cell_limit": int(polcfg.CELL_HARD_LIMIT), "size_notes": s["notes"],
+            "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
             # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
             "size_growth": float(s.get("size_growth") or IP.SIZE_GROWTH), "volume_cells": int(s.get("volume_cells") or 0),
             "asked": ask is not None,

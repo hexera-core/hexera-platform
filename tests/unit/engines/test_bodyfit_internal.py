@@ -48,7 +48,7 @@ def test_a_crevice_is_floored_and_one_crevice_never_sizes_a_face():
 def test_over_the_budget_the_smallest_cells_go_first_then_cells_across_then_everything():
     P, F, R = _field()
     R = R.copy()
-    R[:40] = 0.0005                                  # a crevice: the smallest sizes
+    R[:12] = 0.0005                                  # a crevice under the gate's 5% of the wall: the smallest sizes
     kw = {"points": P, "faces": F, "port_diameters": [0.02, 0.02], "volume_m3": 3e-5, "wall_area_m2": 6e-3,
           "layers": 10, "cell_limit": 10 ** 12}
     base = IP.make_sizes(radius=R, **kw)
@@ -177,13 +177,55 @@ def test_the_fill_grows_away_from_the_wall_at_the_plans_rate():
     assert np.allclose(law.many([[0, 0, 0], [10, 0, 0]]), [1.0, 3.0])
 
 
-def test_the_estimate_counts_the_fill_under_the_growth_law():
+def test_the_estimate_counts_the_fill_held_across_each_passage():
     a = np.full(100, 1e-4)
     h = np.full(100, 1e-3)
-    thin = IP.volume_cells(1e-4, a, h, np.full(100, 1e-6), h_max=1e-2)
-    assert thin == pytest.approx(IP.TETS_PER_H3 * 1e-4 / 1e-9, rel=1e-3)   # no room to grow: the wall's size
-    deep = IP.volume_cells(1e-4, a, h, np.full(100, 0.05), h_max=1e-2)
-    assert deep < 0.2 * thin                                                  # a wide region grows coarser
+    uniform = IP.FILL_MADE_PER_LAW * IP.TETS_PER_H3 * 1e-4 / 1e-9
+    assert IP.volume_cells(1e-4, a, h, np.full(100, 1e-6), h_max=1e-2) == pytest.approx(uniform, rel=1e-3)
+    # the law holds a size across its own passage: a deep column stays at its size (it grew inside it before)
+    assert IP.volume_cells(1e-4, a, h, np.full(100, 0.05), h_max=1e-2) == pytest.approx(uniform, rel=1e-3)
+    # half the wall twice as fine across a passage as deep: the volume they span counts at their size
+    h2 = h.copy()
+    h2[:50] = 0.5e-3
+    mixed = IP.volume_cells(1e-4, a, h2, np.full(100, 0.01), h_max=1e-2)
+    assert mixed == pytest.approx(uniform * (8 + 1) / 2, rel=1e-3)
+
+
+def test_a_fine_passage_reaches_the_wall_points_near_it():
+    P = np.array([[0.0, 0, 0], [1.0, 0, 0], [30.0, 0, 0]])
+    nbr = IP.wall_neighbours(P)
+    h = IP.law_at_wall(nbr, np.array([0.5, 4.0, 4.0]), np.array([2.0, 2.0, 2.0]), h_max=10.0)
+    assert np.allclose(h, [0.5, 0.5, 4.0])          # 1 away, inside the 0.5's passage: held; 30 away: its own
+
+
+def test_the_estimate_matches_the_meshes_the_lab_made():
+    # CFDREQ-61's calibration, measured on tree 0681eacdd (lab 2026-11-30): (law's wall triangles, made) and (held
+    # columns' tetrahedra, made) on 123852 and 131564: the triangles within a tenth, the fill never much under what
+    # gmsh made (the cell limit is a hard line) and at most about twice over it
+    for law_tris, made in ((351_345, 385_534), (283_946, 302_192)):
+        assert made / (IP.TRI_MADE_PER_LAW * law_tris) == pytest.approx(1.0, abs=0.1)
+    for law_tets, made in ((2_171_732, 2_208_480), (3_227_578, 1_557_194)):
+        assert 0.45 <= made / (IP.FILL_MADE_PER_LAW * law_tets) <= 1.05
+
+
+def test_over_the_budget_the_passage_the_gate_judges_keeps_its_cells_across():
+    # a tenth of the wall in 6 mm passages behind 50 mm openings, a budget the plan is over but the limit it is under:
+    # the 6 mm passages (the gate's 5th percentile) keep 12.5 across - only past the limit do they give first
+    P, F, R = _field()
+    R = R.copy()
+    R[: len(R) // 10] = 0.003
+    kw = {"points": P, "faces": F, "port_diameters": [0.05, 0.05], "volume_m3": 3e-5, "wall_area_m2": 6e-3,
+          "layers": 10}
+    free = IP.make_sizes(radius=R, cell_limit=10 ** 12, **kw)
+    held = IP.make_sizes(radius=R, soft_budget=int(0.5 * free["estimated_cells"]), cell_limit=10 ** 12, **kw)
+    assert held["estimated_cells"] > held["budget"]
+    assert 2 * 0.003 / held["h_min_m"] >= IP.CELLS_ACROSS_MIN - 1e-6
+
+
+def test_the_wall_as_meshed_is_held_to_the_cell_limit():
+    from meshpipeline.engines.bodyfit.internal_mesh import wall_allowed
+    assert wall_allowed({"estimated_cells": 5_000_000, "budget": 4_000_000, "cell_limit": 8_000_000}) == 8_000_000
+    assert wall_allowed({"estimated_cells": 5_000_000, "budget": 4_000_000}) == 5_000_000
 
 
 def test_only_the_wetted_wall_is_planned(tmp_path):

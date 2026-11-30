@@ -50,6 +50,14 @@ def wall_cells(spec: dict, triangles: int) -> int:
     return int(tets + (int(spec.get("layers") or 0) + 1) * int(triangles))
 
 
+def wall_allowed(spec: dict) -> int:
+    """CFDREQ-61: the cells the wall as meshed may take the mesh to before it is meshed again coarser - the cell LIMIT
+    (between the budget and the limit the plan keeps 12 across the narrowest passages, and so does the wall: 123852's
+    wall refit to its budget doubled the narrowest passages' cells); a plan without one, its estimate or budget."""
+    lim = int(spec.get("cell_limit") or 0)
+    return lim if lim > 0 else max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or 0))
+
+
 def size_law(ws: Path, spec: dict, lo: list[float] | None = None):
     """CFDREQ-61's growth law (internal_plan.SizeLaw) on the plan's size file, in millimetres, as gmsh's size callback:
     the smaller of gmsh's own size (curvature) and the law, never under lo[0] (the wall refit's floor)."""
@@ -139,10 +147,10 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
         ntri = count()
         # CFDREQ-61: THE WALL AS MESHED IS HELD TO THE PLAN (as the external wall is: bodyfit_mesh._mesh_wall). Its real
-        # triangles carry the layers and a tetrahedron each; over both the plan's estimate and its budget the smallest
+        # triangles carry the layers and a tetrahedron each; past the cell limit (wall_allowed) the smallest
         # size the curves may ask is made coarser by the overshoot's square root (2 to MAX_COARSEN times, never past
         # the plan's typical wall cell) and the wall meshed again, at most WALL_REFITS times
-        allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or 0))
+        allowed = wall_allowed(spec)
         h_typ = float(spec.get("wall_m") or 0.0) * MM
         lo = hmin
         for k in range(WALL_REFITS + 1):
