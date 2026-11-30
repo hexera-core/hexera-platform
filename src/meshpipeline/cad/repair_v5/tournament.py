@@ -24,6 +24,9 @@ HEATS, per candidate, on its own copy (ops never mutate the state they are given
   (b) local validity on the touched bodies: dropped when the defect's code remains or a new hard code appears;
   (c) local mesh with the failing member on the touched bodies (mesher defects; `verify_local` does b and c).
 RANK: defect gone > no new failures > least geometric deviation > least volume change > rule seed > cheapest.
+MOVED (CRS v5 fix #2): a low_quality candidate whose local mesh still fails but whose worst element moved away
+with a better min SICN is `moved`: `follow` (`converge.Follow`) chases the element first; if it still fails, the
+candidate is kept as progress only when nothing was repaired (best SICN first), and the defect is never `fixed`.
 Every entrant runs (no early stop on a surviving seed, owner 2026-11-29: the least change wins), except on the largest
 parts (`budget_for`: sequential, first survivor) where the budget forbids it.
 
@@ -366,21 +369,29 @@ MIN_PAIR_S = 1.0
 CLUSTER_CAP = "cluster_cap"
 
 
+#: CRS v5 fix #2: a low_quality candidate that moved the worst element away (better min SICN) while the member still
+#: fails. Kept as PROGRESS when nothing repaired the defect - the round's full check keeps or reverts it and the next
+#: round re-diagnoses the element where it went - but never counted as a repair (`Match.result`, `skipped_why`)
+MOVED = "moved"
+
+
 @dataclass
 class _Run:
     entrant: Entrant
     match: Match
-    ws: Workspace | None = None          # the candidate's state when it survived
+    ws: Workspace | None = None          # the candidate's state when it survived (or moved: `partial`)
     gone: bool = False
     new_hard: bool = False
     checked: bool = False                # a local check was had (for the counters)
     local_s: float = 0.0
+    partial: bool = False                # fix #2: moved, not repaired
+    sicn: float | None = None            # the member's min SICN on the region after it (a moved candidate's rank)
 
 
 def _take(run: _Run, done: _Run) -> None:
     """Copy a finished heat (run on a private copy) back onto the run the tournament logs."""
     run.match, run.ws, run.gone, run.new_hard = done.match, done.ws, done.gone, done.new_hard
-    run.checked, run.local_s = done.checked, done.local_s
+    run.checked, run.local_s, run.partial, run.sicn = done.checked, done.local_s, done.partial, done.sicn
 
 
 def pairs_by_volume(defect: Defect) -> list[Pair]:
@@ -422,6 +433,9 @@ class Tournament:
     #: this, move `deadline` later - a full check is not paid for out of the defects' slices
     panel_credit_s: float = 0.0
     _credit: float = 0.0
+    #: CRS v5 fix #2 (`converge.Follow`): called on a candidate whose local check says `moved`, to chase the worst
+    #: element inside the candidate; returns (extended applied, its local result, what it did) or None
+    follow: Callable[..., Any] | None = None
 
     def _deadline(self) -> float | None:
         return None if self.deadline is None else self.deadline + self._credit
@@ -437,6 +451,12 @@ class Tournament:
             counters.skipped_why[why] += 1
             counters.sliced = why == SLICE      # the loop may give it a second turn (and then un-counts this skip)
             return ws
+        if why == MOVED:
+            # fix #2: progress, not a repair - the state is kept for the round's full check, the defect stays unrepaired
+            counters.tally("skipped", defect)
+            counters.skipped_why[MOVED] += 1
+            counters.kept_in_round += 1
+            return won
         counters.tally("fixed", defect)
         counters.kept_in_round += 1
         return won
@@ -460,7 +480,7 @@ class Tournament:
             games = self._games
             won, why = self.play(pool, current, defect, pair=pair, counters=counters, step=step)
             played += self._games - games
-            if won is None:
+            if won is None or why == MOVED:
                 counters.pairs_skipped += 1
                 counters.skipped_why[why] += 1
                 continue
@@ -518,7 +538,7 @@ class Tournament:
         if paid and self._in_slice() and not any(r.match.reason_key == WALL for r in entered):
             # the PAID tier (the agent), after the free heats and told what they did; it decides whether to enter.
             # Its own cap (<= 3) is the source's; the part-size budget still bounds how many run and how.
-            solved = any(r.ws is not None for r in entered)
+            solved = any(r.ws is not None and not r.partial for r in entered)
             extra = self._entrants(dataclasses.replace(brief, tried=tuple(r.match for r in runs), solved=solved),
                                    paid, seen)
             if extra:
@@ -533,11 +553,14 @@ class Tournament:
         survivors = [r for r in entered if r.ws is not None]
         winner = min(survivors, key=lambda r: self._rank(r, entrants.index(r.entrant)), default=None)
         for r in survivors:
-            r.match.result = "won" if r is winner else "survived"
+            # fix #2: a moved candidate is `moved` whether it ranks first or not - only a pass is ever "won"
+            r.match.result = MOVED if r.partial else "won" if r is winner else "survived"
             if r is not winner:
-                r.match.reason = "ranked below the winner"
-        verdict = (f"won by [{winner.entrant.tier}] {winner.match.op}" if winner is not None
-                   else "unrepaired: no candidate survived the heats")
+                r.match.reason = f"ranked below the winner; {r.match.reason}" if r.partial else "ranked below the winner"
+        verdict = ("unrepaired: no candidate survived the heats" if winner is None
+                   else f"not repaired, improved: [{winner.entrant.tier}] {winner.match.op} moved the worst element "
+                        f"(the member still fails; the round's full check keeps or reverts it)" if winner.partial
+                   else f"won by [{winner.entrant.tier}] {winner.match.op}")
         step(f"{head} -> tournament of {len(entered)} ({budget.why}): {verdict}")
         for run in runs:
             run.match.tournament = self._games
@@ -551,7 +574,7 @@ class Tournament:
         if winner is None:
             sliced = any(r.match.reason_key == SLICE for r in entered)
             return None, WALL if walled else SLICE if sliced else "no_survivor" if aimable else "unaimable"
-        return winner.ws, ""
+        return winner.ws, MOVED if winner.partial else ""
 
     # -- CRS v5 r2: the tournament's slice of the class loop's wall --
 
@@ -696,7 +719,7 @@ class Tournament:
                 continue
             if run.match.reason_key == WALL:
                 stop = "the file's wall"
-            elif budget.early_stop and run.ws is not None:
+            elif budget.early_stop and run.ws is not None and not run.partial:
                 # the LARGEST parts only (> LARGE_PART_MAX_FACES): one entrant at a time is a memory/wall budget, and
                 # here the first survivor wins. Everywhere else every entrant runs and the least change wins.
                 stop = "an earlier entrant survived every heat (sequential early stop)"
@@ -734,8 +757,12 @@ class Tournament:
         e, m = run.entrant, run.match
         t0 = self.clock()
         timeout = self._op_timeout()
+        from meshpipeline.cad.repair_v5.converge import keep_valid_overrides
+
         try:
-            kw: dict[str, Any] = {"overrides": e.overrides} if e.overrides else {}
+            # CRS v5 fix #2: v5 asks every removal to keep the part valid (`converge.keep_valid_overrides`)
+            overrides = keep_valid_overrides(e.repair, e.overrides)
+            kw: dict[str, Any] = {"overrides": overrides} if overrides else {}
             applied = Q.apply_repair(pool, ws, e.repair, defect, timeout_s=timeout, pair=pair,
                                      run_stage=self.run_stage, **kw)
         except (*Q.APPLY_FAILED, *Q.UNAVAILABLE) as why:
@@ -774,6 +801,21 @@ class Tournament:
             m.wall_s = round(self.clock() - t0, 3)
             return run
         run.checked, run.local_s = True, float(local.seconds or 0.0)
+        chased = self._chase(pool, ws, applied, defect, local) if pair is None else None
+        if chased is not None:
+            applied, local, chase_line = chased
+            m.params = list(applied.params)
+            m.deviation_mm = deviation_of(applied.diffs)
+            if chase_line:
+                local = dataclasses.replace(local, detail={**(local.detail or {}), "chased": chase_line,
+                                                           "remeasured": chase_line})
+            guarded = self.guard(pool, ws, applied.ws)
+            m.volume_change = guarded.volume_change
+            if guarded.refused:
+                self._set(run, applied=True, key=guarded.refused.split(":", 1)[0], reason=guarded.refused,
+                          heat="guard", result="guard_refused")
+                m.wall_s = round(self.clock() - t0, 3)
+                return run
         run.gone, run.new_hard = bool(local.gone), bool(local.new_hard)
         detail = local.detail or {}
         m.predicted_before, m.predicted_after = detail.get("predicted_before"), detail.get("predicted_after")
@@ -785,6 +827,12 @@ class Tournament:
         mesh = defect.kind == Q.MESHER and bool(defect.member)
         if local.new_hard:
             self._set(run, applied=True, key="new_defect", reason=local.line(), heat="validity", result="new_defect")
+        elif not local.gone and detail.get("moved"):
+            # fix #2: the worst element moved away and the member still fails: progress, never a repair
+            self._set(run, applied=True, key=MOVED, reason=local.line(), heat="mesh", result=MOVED)
+            run.ws, run.partial = applied.ws, True
+            sicn = detail.get("member_min_sicn")
+            run.sicn = float(sicn) if sicn is not None else None
         elif not local.gone:
             self._set(run, applied=True, key="still_there", reason=local.line(), heat="mesh" if mesh else "validity",
                       result="still_there")
@@ -795,8 +843,22 @@ class Tournament:
         m.wall_s = round(self.clock() - t0, 3)
         return run
 
+    def _chase(self, pool: Any, ws: Workspace, applied: Any, defect: Defect, local: LocalResult) -> Any:
+        """CRS v5 fix #2: hand a `moved` candidate to `follow` (`converge.Follow`), inside this candidate's slice."""
+        if self.follow is None or local.gone or local.new_hard or not (local.detail or {}).get("moved"):
+            return None
+        try:
+            return self.follow(pool, ws, applied, defect, local, verify=self.verify, op_timeout=self._op_timeout,
+                               local_timeout=self._local_timeout,
+                               in_time=lambda: self._in_slice() and not self._file_wall_spent())
+        except (*Q.APPLY_FAILED, *Q.UNAVAILABLE) as why:
+            EV.failure("heat_chase_failed", why, severity="WARNING", **EV.defect_fields(defect))
+            return None
+
     @staticmethod
     def _rank(run: _Run, index: int) -> tuple:
+        """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then least change."""
         m = run.match
-        return (not run.gone, run.new_hard, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
+        sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
+        return (not run.gone, run.new_hard, sicn, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
                 round((m.volume_change or 0.0) / VOLUME_TIE), not run.entrant.seed, len(run.entrant.repair), index)

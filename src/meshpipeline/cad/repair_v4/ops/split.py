@@ -239,14 +239,16 @@ def _split_by_proximity(payload: dict) -> dict:
     diagonal = ws_kernel.part_diagonal(payload, old)  # lane C13
     size = gap_split._mesh_size(diagonal)
     area = sum(float(_face_area(faces.FindKey(i))) for i in range(1, faces.Extent() + 1))
-    edges: list = []
+    groups: list[tuple[list[int], list]] = []      # (pair, its iso-edges), in the caller's order
     done: set[int] = set()
+    count = 0
     for a, b in payload["pairs"]:
         fa, fb = faces.FindKey(a), faces.FindKey(b)
         extrema = BRepExtrema_DistShapeShape(fa, fb)
         if not extrema.IsDone():
             return {"declined": f"unmeasurable: no distance between faces {a} and {b}"}
         gap = float(extrema.Value())
+        mine: list = []
         for index, face in ((a, fa), (b, fb)):
             if index in done:
                 continue
@@ -254,28 +256,61 @@ def _split_by_proximity(payload: dict) -> dict:
             plan = gap_split.split_plan(face, gap_mm=max(gap, 1e-9), mesh_size=size,
                                         part_area_mm2=area, diagonal_mm=diagonal,
                                         sag_share=payload["target_ratio"])
-            edges.extend(gap_split.iso_edges(face, plan))
-        if len(edges) > MAX_ISO_EDGES:
+            mine.extend(gap_split.iso_edges(face, plan))
+        count += len(mine)
+        if count > MAX_ISO_EDGES:
             return {"declined": f"too_fine: more than {MAX_ISO_EDGES} iso-curves needed"}
-    if not edges:
+        if mine:
+            groups.append(([a, b], mine))
+    if not groups:
         return {"declined": "no_change: no face of the pairs is curved enough to sag across its gap"}
-    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
-    arguments.Append(old)
-    for edge in edges:
-        tools.Append(edge)
-    splitter = BRepAlgoAPI_Splitter()
-    splitter.SetArguments(arguments)
-    splitter.SetTools(tools)
-    splitter.SetToFillHistory(True)
-    splitter.SetRunParallel(False)  # identical runs must give identical shapes
-    try:
-        splitter.Build()
-    except Exception as exc:  # noqa: BLE001 - a kernel refusal is a decline, as in gap_split
-        return {"declined": f"split_failed: the splitter raised {type(exc).__name__}"}
-    if not splitter.IsDone():
-        return {"declined": "split_failed: the splitter reported errors"}
-    return _finish(old, splitter.Shape(), splitter.History(), payload, op="split_by_proximity",
-                   params={"target_ratio": payload["target_ratio"]}, start=start)
+
+    def split_with(shape: Any, edges: list) -> tuple[Any, Any] | str:
+        arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+        arguments.Append(shape)
+        for edge in edges:
+            tools.Append(edge)
+        splitter = BRepAlgoAPI_Splitter()
+        splitter.SetArguments(arguments)
+        splitter.SetTools(tools)
+        splitter.SetToFillHistory(True)
+        splitter.SetRunParallel(False)  # identical runs must give identical shapes
+        try:
+            splitter.Build()
+        except Exception as exc:  # noqa: BLE001 - a kernel refusal is a decline, as in gap_split
+            return f"split_failed: the splitter raised {type(exc).__name__}"
+        if not splitter.IsDone():
+            return "split_failed: the splitter reported errors"
+        new = splitter.Shape()
+        # CRS v5 fix #2: the split's new edges get pcurves whose SameParameter flag the geometry may not honour, as the
+        # divide family's do (`settle_same_parameter`); without this the low_quality rule seed read "invalidated" on
+        # every try at 84148b671b4f's narrow faces (snap-nrm wave: 8 declines, the rule seed never applied)
+        settle_same_parameter(shape, new)
+        return new, splitter.History()
+
+    params: dict[str, Any] = {"target_ratio": payload["target_ratio"]}
+    whole = split_with(old, [e for _, edges in groups for e in edges])
+    if isinstance(whole, str):
+        return {"declined": whole}
+    if len(groups) > 1 and (guard(old, whole[0]) or "").startswith("invalidated"):
+        # ONE PAIR CAN SPOIL THE REST: split pair by pair, keeping each pair's split only while the part stays valid,
+        # and say which pairs were left (a decline of all of them was the old answer)
+        current, history, dropped = old, None, []
+        for pair, edges in groups:
+            got = split_with(current, edges)
+            if isinstance(got, str) or guard(current, got[0]) is not None:
+                dropped.append(pair)
+                continue
+            if history is None:
+                history = got[1]
+            else:
+                history.Merge(got[1])
+            current = got[0]
+        if history is None:
+            return {"declined": "invalidated: the result is not BRepCheck-valid, for every pair on its own too"}
+        whole = (current, history)
+        params["pairs_left_unsplit"] = dropped
+    return _finish(old, whole[0], whole[1], payload, op="split_by_proximity", params=params, start=start)
 
 
 @register_kernel_fn("op_unify_same_domain")
