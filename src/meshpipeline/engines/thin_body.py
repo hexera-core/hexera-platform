@@ -55,6 +55,12 @@ SHARE_OF_LIMIT = 0.5
 #: the reading a region is sized on: this area-weighted percentile of its faces' thickness (a wedge thins to
 #: its edge - its thinnest reading is the edge, not the part)
 REGION_PERCENTILE = 25.0
+#: CFDREQ-47: cfMesh's bands cost this many times the CELLS_PER_FACE estimate - its octree refines a thicker shell
+#: than snappyHexMesh's distance band and grades 2:1 out of it. Measured on the lab's cfMesh meshes (cells with the
+#: bands less cells without them, over the plan's band cells): abc 00054680 1.26 (levels 1-4), 00046824 1.62 (levels
+#: 3-4) and, on its full-rule retry, 1.87 (levels 1-4: 3.69 M planned, the mesh came to 9.24 M over the 8 M limit)
+CFMESH_BAND_SCALE = 1.9
+RULE_CFMESH_BANDS = "CFDREQ-47"
 #: the most levels a region is refined past the wall (each halves the cell: 16 times finer at 4)
 MAX_LEVEL_BUMP = 4
 #: the refinement reaches this many of the region's own cells off its faces (CFDREQ-34's picked-face band)
@@ -79,6 +85,8 @@ class Region:
     bump: int                 # levels given (0 = dropped)
     area_m2: float
     ids: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64), repr=False)
+    #: the engine's own measured cells per band face over CELLS_PER_FACE (CFMESH_BAND_SCALE; snappyHexMesh 1)
+    scale: float = 1.0
 
     def cell_m(self, wall_cell: float) -> float:
         return wall_cell / 2.0 ** self.bump
@@ -88,7 +96,8 @@ class Region:
         if b <= 0:
             return 0.0
         h = wall_cell / 2.0 ** b
-        return (CELLS_PER_FACE + max(0, int(n_layers))) * self.area_m2 * (1.0 / h ** 2 - 1.0 / wall_cell ** 2)
+        return (self.scale * (CELLS_PER_FACE + max(0, int(n_layers))) * self.area_m2
+                * (1.0 / h ** 2 - 1.0 / wall_cell ** 2))
 
 
 @dataclass
@@ -317,7 +326,8 @@ def _key(path) -> tuple | None:
         return None
 
 
-def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=None) -> ThinPlan | None:
+def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=None,
+         cost_scale: float = 1.0) -> ThinPlan | None:
     """The thin regions of the wall `tris` (metres) for a wall meshed at `wall_cell`, held to `budget_cells`
     (the cells left under the one-job limit). None when no part of the wall is thinner than CELLS_ACROSS wall
     cells, or the probe could not run: the plan is then exactly what it was."""
@@ -361,7 +371,7 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
         need = max(1, min(MAX_LEVEL_BUMP, need))
         v = T[ids].reshape(-1, 3)
         regions.append(Region(lo=v.min(axis=0).tolist(), hi=v.max(axis=0).tolist(), thickness_m=tk, need=need,
-                              bump=need, area_m2=float(aa.sum()), ids=ids))
+                              bump=need, area_m2=float(aa.sum()), ids=ids, scale=float(cost_scale)))
     if not regions:
         return None
     p = ThinPlan(wall_cell=wall_cell, regions=regions, budget=max(0.0, float(budget_cells)),
@@ -415,12 +425,13 @@ def cfmesh_surfaces(p: ThinPlan, *, max_cell: float, tri_dir, rel_dir: str = "co
     return text
 
 
-def for_stl(path, *, wall_cell: float, budget_cells: float, n_layers: int = 0) -> ThinPlan | None:
+def for_stl(path, *, wall_cell: float, budget_cells: float, n_layers: int = 0,
+            cost_scale: float = 1.0) -> ThinPlan | None:
     """plan() on a staged STL (degenerate facets dropped, as the probe's other readers stage it). Never raises."""
     try:
         from meshpipeline.cad.thin_features import staged_triangles
         return plan(staged_triangles(path), wall_cell=wall_cell, budget_cells=budget_cells, n_layers=n_layers,
-                    key=_key(path))
+                    key=_key(path), cost_scale=cost_scale)
     except Exception:  # noqa: BLE001 - a measurement is an improvement, never a failure
         logger.warning("thin regions: not planned", exc_info=True)
         return None
@@ -437,6 +448,6 @@ def typed_words(ask, wall_cell: float, path) -> str:
             "them followed more closely")
 
 
-__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "RULE_FULL", "THIN_SHORT", "full_budget",
+__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "RULE_FULL", "THIN_SHORT", "CFMESH_BAND_SCALE", "RULE_CFMESH_BANDS", "full_budget",
            "full_rule_asked", "full_rule_short", "retry_caveat", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
            "ROOM_GAIN", "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]

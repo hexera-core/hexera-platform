@@ -144,3 +144,27 @@ def test_a_refused_but_kept_mesh_whose_thin_parts_were_held_gets_the_retry_on_it
     nxt = tmp_path / "attempt_2"
     nxt.mkdir()
     assert TB.full_rule_asked(nxt, "cfmesh") is True
+
+
+#: CFDREQ-47: the lab's cfMesh meshes - (band cells the plan priced, band cells the mesh built: cells with the bands
+#: less cells without them)
+CFMESH_BANDS_MEASURED = {"00054680 levels 1-4": (858_662, 4_543_066 - 3_457_413),
+                         "00046824 levels 3-4": (1_241_920, 4_358_624 - 2_348_847),
+                         "00046824 retry, levels 1-4": (3_686_501, 9_236_294 - 2_348_847)}
+
+
+def test_cfmesh_bands_are_priced_at_what_cfmesh_builds():
+    for name, (planned, built) in CFMESH_BANDS_MEASURED.items():
+        assert planned * TB.CFMESH_BAND_SCALE >= built * 0.99, name
+    tris = _plate_tris()
+    plain = TB.plan(tris, wall_cell=0.036, budget_cells=1e12)
+    cf = TB.plan(tris, wall_cell=0.036, budget_cells=1e12, cost_scale=TB.CFMESH_BAND_SCALE)
+    assert cf.full_cells == pytest.approx(TB.CFMESH_BAND_SCALE * plain.full_cells)
+    # held to a budget, the cfMesh plan fits it by construction, at its own price
+    held = TB.plan(tris, wall_cell=0.036, budget_cells=0.5 * cf.full_cells, cost_scale=TB.CFMESH_BAND_SCALE)
+    assert held.held and held.cells <= 0.5 * cf.full_cells
+
+
+def _plate_tris():
+    from tests.unit.engines.test_thin_body import _plate
+    return _plate(0.004)
