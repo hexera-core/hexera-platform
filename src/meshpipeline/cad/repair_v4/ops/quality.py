@@ -166,8 +166,9 @@ def _valid(shape: Any) -> bool:
     return bool(BRepCheck_Analyzer(shape).IsValid())
 
 
-def _faults(shape: Any) -> int:
-    """How many vertices, edges, faces, shells and solids of `shape` BRepCheck finds invalid (0: valid)."""
+def _faults(shape: Any) -> list[Any]:
+    """The vertices, edges, faces, shells and solids of `shape` BRepCheck finds invalid ([] when it is valid; the
+    shape itself when BRepCheck names no sub-shape)."""
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX
     from OCP.TopExp import TopExp
@@ -175,23 +176,38 @@ def _faults(shape: Any) -> int:
 
     check = BRepCheck_Analyzer(shape)
     if check.IsValid():
-        return 0
-    bad = 0
+        return []
+    bad = []
     for kind in (TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID):
         subs = TopTools_IndexedMapOfShape()
         TopExp.MapShapes_s(shape, kind, subs)
-        bad += sum(1 for i in range(1, subs.Extent() + 1) if not check.IsValid(subs.FindKey(i)))
-    return max(bad, 1)
+        bad += [subs.FindKey(i) for i in range(1, subs.Extent() + 1) if not check.IsValid(subs.FindKey(i))]
+    return bad or [shape]
 
 
-def _worse(old: Any, new: Any) -> bool:
-    """Is `new` LESS valid than `old`? An edit is refused for the faults it ADDS, not for the ones the part already
-    had: on the snap-nrm wave (202611290944) merge_sliver / collapse_edge declined "invalid_result" on bcf201b55323,
-    78cbab541afb, e8ed99fcd877 and 782680a42964 with exactly the input's own invalid faces left (2, 2, 1, 1) -
-    measured on the VM: the merge and the collapse themselves added none."""
-    if _valid(new):
+def _history_image(history: Any) -> Any:
+    """old sub-shape -> what `history` made of it (a BRepTools_History)."""
+    return lambda sub: list(history.Modified(sub))
+
+
+def _worse(old: Any, new: Any, image: Any = None) -> bool:
+    """Does `new` carry a BRepCheck fault that is not one `old` already had - the same sub-shape, or what the edit made
+    of it (`image`: old sub-shape -> its replacements)? An edit is refused for the faults it ADDS, never for the ones
+    the part already had: on the snap-nrm wave (202611290944) merge_sliver / collapse_edge declined "invalid_result"
+    on bcf201b55323, 78cbab541afb, e8ed99fcd877 and 782680a42964 with exactly the input's own invalid faces left
+    (2, 2, 1, 1) - measured on the VM: the merge and the collapse themselves added none. Faults are matched by
+    identity through the edit, so an old fault repaired cannot pay for a new one."""
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    added = _faults(new)
+    if not added:
         return False
-    return _faults(new) > _faults(old)
+    carried = TopTools_IndexedMapOfShape()
+    for sub in _faults(old):
+        carried.Add(sub)
+        for piece in (image(sub) if image is not None else ()):
+            carried.Add(piece)
+    return any(not carried.Contains(sub) for sub in added)
 
 
 def _settled(old: Any, new: Any, history: Any) -> tuple[Any, Any] | None:
@@ -200,15 +216,13 @@ def _settled(old: Any, new: Any, history: Any) -> tuple[Any, Any] | None:
     that does not help either."""
     from OCP.ShapeFix import ShapeFix_Shape
 
-    if not _worse(old, new):
+    if not _worse(old, new, _history_image(history)):
         return new, history
     settle = ShapeFix_Shape(new)
     settle.Perform()
     fixed = settle.Shape()
-    if _worse(old, fixed):
-        return None
     history.Merge(_history_from_lookup(new, settle.Context().Apply))
-    return fixed, history
+    return None if _worse(old, fixed, _history_image(history)) else (fixed, history)
 
 
 def _decline(why: str) -> dict:
@@ -271,35 +285,48 @@ def _now(history: Any, face: Any) -> Any | None:
     return face if not pieces else pieces[0] if len(pieces) == 1 else None
 
 
+def _left(shape: Any, faces: list[Any]) -> bool:
+    """Is any of `faces` still a face of `shape` (OCCT handed it back instead of merging it)? Defeaturing's history
+    names a merged sliver MODIFIED into the neighbour that grew over it, not removed, so presence is the test."""
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    present = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, present)
+    return any(present.Contains(f) for f in faces)
+
+
 def _merge_units(old: Any, units: list[list[Any]]) -> tuple[Any, Any, list[int]] | str:
     """Remove every unit (a sliver, or a step's wall and floor) from `old` at once; when that adds a BRepCheck fault
     even after a settle (`_settled`), ONE UNIT AT A TIME, keeping each removal only while it adds none - one sliver
-    that cannot be merged no longer spoils the rest. (result, history, the units left) or why nothing could be."""
+    that cannot be merged no longer spoils the rest. OCCT may report success and leave a face in place (`defeature`
+    says so): a unit whose faces the history does not remove is retried on its own, and reported when it stays.
+    (result, history, the units left) or why nothing could be."""
     whole = _defeatured(old, [f for unit in units for f in unit])
-    if whole is None and len(units) == 1:
-        return "defeaturing_failed: the neighbours could not be extended over the sliver"
-    if whole is not None:
-        kept = _settled(old, *whole)
-        if kept is not None:
-            return kept[0], kept[1], []
-        if len(units) == 1:
-            return "invalid_result: the merged shape fails BRepCheck where the part did not"
-    current, history, left = old, None, []
-    for i, unit in enumerate(units):
-        now = [_now(history, f) for f in unit]
+    kept = _settled(old, *whole) if whole is not None else None
+    current, history = (kept[0], kept[1]) if kept is not None else (old, None)
+    todo = [i for i, unit in enumerate(units) if history is None or _left(current, unit)]
+    if len(todo) == len(units):
+        current, history = old, None          # the batch removed nothing: one unit at a time from the part
+    left = []
+    for i in todo:
+        now = [_now(history, units[i][k]) for k in range(len(units[i]))]
         step = _defeatured(current, [f for f in now if f is not None]) if all(f is not None for f in now) else None
-        kept = _settled(current, *step) if step is not None else None
-        if kept is None:
+        got = _settled(current, *step) if step is not None else None
+        if got is None or _left(got[0], now):
             left.append(i)
             continue
-        current = kept[0]
+        current = got[0]
         if history is None:
-            history = kept[1]
+            history = got[1]
         else:
-            history.Merge(kept[1])
+            history.Merge(got[1])
     if history is None:
-        return ("invalid_result: the merged shape fails BRepCheck where the part did not, for every sliver on its "
-                "own too")
+        if whole is None and len(units) == 1:
+            return "defeaturing_failed: the neighbours could not be extended over the sliver"
+        return ("invalid_result: the merged shape fails BRepCheck where the part did not, or defeaturing left the "
+                "sliver in place, for every sliver on its own too")
     return current, history, left
 
 
@@ -416,12 +443,17 @@ def _collapse_edge(payload: dict) -> dict:
     settle = ShapeFix_Shape(merged)
     settle.Perform()
     new = settle.Shape()
-    if _worse(old, new):
-        return _decline("invalid_result: the collapsed shape fails BRepCheck where the part did not")
 
     def lookup(sub: Any) -> Any:
         mid = context.Apply(sub)
         return mid if mid.IsNull() else settle.Context().Apply(mid)
+
+    def image(sub: Any) -> list[Any]:
+        got = lookup(sub)
+        return [] if got is None or got.IsNull() else [got, *_sub(got, sub.ShapeType())]
+
+    if _worse(old, new, image):
+        return _decline("invalid_result: the collapsed shape fails BRepCheck where the part did not")
 
     history = _history_from_lookup(old, lookup)
     if not (history.HasRemoved() or history.HasModified()):

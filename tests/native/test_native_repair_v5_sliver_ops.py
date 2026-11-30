@@ -91,10 +91,12 @@ def _call(fn: Any, shape: Any, tmp_path: Path, kind: str, index: int, params: di
 
 def test_worse_counts_the_faults_an_edit_adds_not_the_ones_the_part_had() -> None:
     good, broken = _prism(), _with(_prism(), _broken_box())
-    assert Q._faults(good) == 0 and Q._faults(broken) >= 1
+    assert not Q._faults(good) and Q._faults(broken)
     assert not Q._worse(good, good)
     assert not Q._worse(broken, broken)            # the part's own fault: not added
     assert Q._worse(good, broken)                  # a valid part made invalid
+    # a DIFFERENT broken box: its fault is a new sub-shape, so the old fault cannot pay for it
+    assert Q._worse(broken, _with(_prism(), _broken_box()))
 
 
 @pytest.mark.parametrize("already_broken", [False, True])
@@ -107,7 +109,7 @@ def test_merge_sliver_merges_a_narrow_side_face_into_its_neighbour(tmp_path: Pat
     assert out is not None, answer
     assert len(_entities(out, "face")) < faces_before
     assert not any(0 < _area(f) < 1.0 for f in _entities(out, "face"))
-    assert not Q._worse(shape, out)
+    assert len(Q._faults(out)) <= len(Q._faults(shape))     # read back from a file: no identity to match by
     assert answer["params"]["measured"]["old_to_new"] <= 1.0
 
 
@@ -120,4 +122,4 @@ def test_collapse_edge_collapses_a_short_edge(tmp_path: Path, already_broken: bo
     assert out is not None, answer
     assert sum(1 for e in _entities(out, "edge") if _length(e) < 0.01) < sum(
         1 for e in _entities(shape, "edge") if _length(e) < 0.01)
-    assert not Q._worse(shape, out)
+    assert len(Q._faults(out)) <= len(Q._faults(shape))     # read back from a file: no identity to match by
