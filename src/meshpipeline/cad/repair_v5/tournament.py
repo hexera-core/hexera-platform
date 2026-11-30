@@ -364,6 +364,10 @@ MAX_CLUSTER_PAIRS = 16
 MIN_PAIR_S = 1.0
 #: why a cluster's pair was not played: the cluster's per-round cap (`MAX_CLUSTER_PAIRS`)
 CLUSTER_CAP = "cluster_cap"
+#: CRS v5 overlap throughput (wave snap-nrm-202611290944: 17 of the 23 invalid files with overlaps never got to play
+#: their pairs): a cluster of this many pairs or more is first played WHOLE, under this cause kind (its menu row)
+MIN_WHOLE_PAIRS = 2
+WHOLE_CLUSTER = "whole_cluster"
 
 
 @dataclass
@@ -446,6 +450,12 @@ class Tournament:
         """A body_overlap cluster, one tournament PER PAIR (owner note 1): one bad pair never blocks the rest. At most
         `MAX_CLUSTER_PAIRS` pair tournaments per round, and none started without wall to run an entrant in: the
         pairs not played are counted and said in ONE line (the next round re-diagnoses what is left)."""
+        whole = self._whole(pool, ws, defect, counters=counters, step=step)
+        if whole is not None:
+            counters.pairs_fixed += len(defect.pairs)
+            counters.kept_in_round += 1
+            counters.tally("fixed", defect)
+            return whole
         current, gone, played = ws, 0, 0
         pairs = pairs_by_volume(defect)
         for k, pair in enumerate(pairs):
@@ -473,6 +483,19 @@ class Tournament:
             counters.tally("skipped", defect)
             step(f"{Q.defect_line(defect)} -> cluster partly repaired: {gone} of {len(defect.pairs)} pairs")
         return current
+
+    def _whole(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
+               step: Callable[[str], None]) -> Workspace | None:
+        """CRS v5 overlap throughput: a cluster of `MIN_WHOLE_PAIRS` or more pairs first gets ONE tournament over the
+        WHOLE cluster (its row `overlap_self_intersection:whole_cluster`: one General Fuse, one guard, one local
+        check). Its winner's state, or None - and then the pairs are played one by one, as before."""
+        if len(defect.pairs) < MIN_WHOLE_PAIRS or self._cluster_stop(0) is not None:
+            return None
+        whole = dataclasses.replace(defect, cause={**(defect.cause or {}), "kind": WHOLE_CLUSTER})
+        won, why = self.play(pool, ws, whole, counters=counters, step=step)
+        if won is None:
+            step(f"{Q.defect_line(defect)} -> the whole cluster at once: {why}; pair by pair")
+        return won
 
     def _cluster_stop(self, played: int) -> tuple[str, str] | None:
         """(reason key, why) the cluster's NEXT pair is not played, or None. Measured on the round-2 wave (df39e5e29):

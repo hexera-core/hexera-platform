@@ -571,6 +571,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "resolve_cluster": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
     "rebuild_boundary_edge": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
@@ -1505,6 +1509,7 @@ _OP_FAMILY: dict[str, str] = {
     "split_turn": "face_split", "cut_knife": "remove",
     # v5 class-menu ops (never swept here) and rescale (in no menu): filed so the family map stays total
     "boolean_by_volume": "body", "fragment_drop_small": "body", "drop_duplicate_body": "remove",
+    "resolve_cluster": "body",
     "rebuild_boundary_edge": "edge", "rebuild_seam": "edge", "sew_gap": "shell", "split_non_manifold": "shell",
     "rescale": "condition",
 }

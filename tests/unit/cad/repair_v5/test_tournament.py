@@ -219,6 +219,10 @@ REPRESENTATIVE: dict[str, Defect] = {
     "overlap_self_intersection:duplicate_body": _defect("body_overlap", "overlap_self_intersection", "validity",
                                                         entities=("B1", "B2"), pairs=(("B1", "B2"),),
                                                         cause={"kind": "duplicate_body", "duplicates": ["B1|B2"]}),
+    # overlap throughput: a cluster of two or more pairs, played whole first (`Tournament._whole`)
+    "overlap_self_intersection:whole_cluster": _defect("body_overlap", "overlap_self_intersection", "validity",
+                                                       entities=("B1", "B2", "B3"), pairs=(("B1", "B2"), ("B2", "B3")),
+                                                       cause={"kind": "whole_cluster"}),
     "overlap_self_intersection:self_intersection": _defect("self_intersection", "overlap_self_intersection",
                                                            "validity", entities=("B1",),
                                                            cause={"aim": ["F3", "F4"]}),

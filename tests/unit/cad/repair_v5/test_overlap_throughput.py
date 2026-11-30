@@ -1,0 +1,117 @@
+"""CRS v5 overlap throughput on multi-body parts (fix 4 of the snap-nrm-202611290944 why-analysis), on fakes and pure
+functions: a cluster of overlap pairs is played WHOLE first (one General Fuse, one guard, one check) and pair by pair
+only when that fails; the pieces are given to bodies by volume and identity; the conformal pass resolves its clusters
+the same way; and the loss guard's point-set screen spares a Boolean for a body whose faces were only split."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from tests.unit.cad.repair_v4.test_b24_seq_arm import _local, _patched
+from tests.unit.cad.repair_v5.test_tournament import _WS, _apply, _defect, _volume
+
+from meshpipeline.cad.repair_v4 import seq
+from meshpipeline.cad.repair_v4.loss_kernel import same_shape
+from meshpipeline.cad.repair_v5 import conformal as C
+from meshpipeline.cad.repair_v5 import loop
+from meshpipeline.cad.repair_v5 import tournament as T
+from meshpipeline.cad.repair_v5.overlap_kernel import piece_groups
+
+
+def _cluster(n: int) -> Any:
+    pairs = tuple((f"B{k}", f"B{k + 1}") for k in range(1, n + 1))
+    return _defect("body_overlap", "overlap_self_intersection", "validity",
+                   entities=tuple(sorted({b for p in pairs for b in p})), pairs=pairs)
+
+
+def _menu(d: Any) -> Any:
+    return loop.CLASS_REPAIRS[loop.table_key(d)]
+
+
+# --- the tournament: whole cluster first ------------------------------------------------------------------------
+
+
+def test_a_cluster_is_played_whole_first_and_one_win_fixes_every_pair() -> None:
+    tried: list = []
+    t = T.Tournament(menu_of=_menu, verify=lambda *a, **k: _local(), guard=_volume({}))
+    counters, lines = seq.SeqCounters(), []
+    with _patched(_apply(tried)):
+        out = t(None, _WS(), _cluster(151), counters=counters, step=lines.append)
+    assert [r for r, _ in tried] == [("resolve_cluster",)]          # ONE op for 151 pairs, no pair tournament
+    assert t._games == 1 and out.brep_path.endswith("/resolve_cluster.brep")
+    assert counters.pairs_fixed == 151 and counters.fixed == {"body_overlap": 1} and counters.kept_in_round == 1
+
+
+def test_a_whole_cluster_that_does_not_survive_falls_back_to_the_pairs() -> None:
+    def verify(pool: Any, before: Any, after: Any, defect: Any, touched: Any = None, **kw: Any) -> Any:
+        return _local(gone="resolve_cluster" not in after.brep_path)
+    tried: list = []
+    t = T.Tournament(menu_of=_menu, verify=verify, guard=_volume({}))
+    counters, lines = seq.SeqCounters(), []
+    with _patched(_apply(tried)):
+        t(None, _WS(), _cluster(2), counters=counters, step=lines.append)
+    assert tried[0][0] == ("resolve_cluster",) and len({r for r, _ in tried[1:]}) > 1
+    assert any("the whole cluster at once: no_survivor; pair by pair" in line for line in lines)
+    assert counters.pairs_fixed == 2
+
+
+def test_a_single_pair_is_not_played_whole() -> None:
+    tried: list = []
+    t = T.Tournament(menu_of=_menu, verify=lambda *a, **k: _local(), guard=_volume({}))
+    with _patched(_apply(tried)):
+        t(None, _WS(), _cluster(1), counters=seq.SeqCounters(), step=lambda line: None)
+    assert ("resolve_cluster",) not in [r for r, _ in tried]
+
+
+def test_the_whole_cluster_is_aimed_at_every_live_body_of_the_cluster() -> None:
+    whole = _cluster(3)
+    targets, params = seq.params_for("resolve_cluster", whole, live={"B1", "B2", "B4"})
+    assert targets == ["B1", "B2", "B4"] and params == {}
+
+
+# --- the kernel's rule: which body each piece goes to (pure) ----------------------------------------------------
+
+
+def test_an_overlap_piece_goes_to_the_larger_body_so_the_smaller_is_cut() -> None:
+    # pieces: A only, B only, A&B (10% of B): the shared piece stays with A, so B is cut by A
+    groups, how = piece_groups([[0], [1], [0, 1]], [90.0, 89.0, 10.0], [100.0, 99.0], [], 0.5)
+    assert groups == [0, 1, 0] and how == {"fused": [], "cut": 1}
+
+
+def test_a_body_mostly_inside_another_is_fused_into_it_and_a_duplicate_is_dropped() -> None:
+    # B is 80% inside A: one group; C duplicates A: one group too
+    groups, how = piece_groups([[0], [0, 1], [1], [0, 2]], [100.0, 8.0, 2.0, 50.0], [158.0, 10.0, 50.0],
+                               [(0, 2)], 0.5)
+    assert set(groups) == {0} and how["fused"] == [[0, 1], [0, 2]]
+
+
+def test_three_bodies_in_a_chain_resolve_every_pair_at_once() -> None:
+    owners = [[0], [0, 1], [1], [1, 2], [2]]
+    groups, how = piece_groups(owners, [50.0, 1.0, 50.0, 1.0, 80.0], [51.0, 52.0, 81.0], [], 0.5)
+    assert groups == [0, 1, 1, 2, 2] and how["cut"] == 2
+
+
+# --- the conformal pass: its clusters ---------------------------------------------------------------------------
+
+
+def test_overlap_clusters_are_connected_components_most_pairs_first() -> None:
+    got = C.overlap_clusters([("B1", "B2"), ("B5", "B6"), ("B2", "B3"), ("B3", "B1")])
+    assert got == [(["B1", "B2", "B3"], 3), (["B5", "B6"], 1)]
+
+
+# --- the loss guard's point-set screen (pure) -------------------------------------------------------------------
+
+
+def _shape(v: float = 1000.0, dx: float = 0.0, inertia: float = 1.0e5) -> tuple:
+    return (v, (5.0 + dx, 5.0, 5.0), (inertia, inertia, inertia, 0.0, 0.0, 0.0), (dx, 0.0, 0.0, 10.0 + dx, 10.0, 10.0))
+
+
+def test_a_body_whose_faces_were_only_split_passes_the_point_set_screen() -> None:
+    assert same_shape(_shape(), _shape(v=1000.0 * (1 + 1e-12)))
+
+
+def test_a_moved_shrunk_or_reshaped_body_does_not() -> None:
+    assert not same_shape(_shape(), _shape(dx=1e-3))                    # moved 1e-3 mm on a 17 mm body
+    assert not same_shape(_shape(), _shape(v=999.0))                     # lost volume
+    assert not same_shape(_shape(), _shape(inertia=1.01e5))              # same volume and box, other shape
+    assert not same_shape((0.0, (0, 0, 0), (0,) * 6, ()), _shape())       # nothing to compare

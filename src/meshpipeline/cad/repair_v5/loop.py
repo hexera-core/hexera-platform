@@ -108,6 +108,9 @@ CLASS_REPAIRS.update({
     # v5 step 8 (overlap.py's detectors): a cluster holding a DUPLICATE body drops the copy first
     "overlap_self_intersection:duplicate_body": (("drop_duplicate_body",), ("boolean_by_volume",),
                                                  ("fragment_drop_small",)),
+    # a cluster of two or more pairs, played WHOLE first (`tournament.Tournament._whole`): one General Fuse, every
+    # piece kept by volume and body identity; the pair tournaments run only when it does not survive
+    f"overlap_self_intersection:{T.WHOLE_CLUSTER}": (("resolve_cluster",),),
     # a self-intersecting SOLID (layer 1 names the body; the detector aims at its interference faces): rebuild it
     # from its own faces and drop the slivers, then the face ops at the located faces
     "overlap_self_intersection:self_intersection": (("fragment_drop_small",), ("rebuild_face",), ("defeature",)),
