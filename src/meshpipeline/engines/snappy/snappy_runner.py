@@ -1168,9 +1168,13 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
             _t_used = float(_t_base) + float(max(0, max_cells - _planned_cells))
             # held to THIS PASS's budget (the planner's, cut on a coarser retry), not the job's limit alone: a retry
             # re-planned smaller gets a smaller thin plan (pass 3 of a drone rebuilt the same 3.37 M-cell plan)
+            # CFDREQ-46: the attempt after one whose wall missed the thin parts while their plan was held back plans
+            # them at their full rule, within the one-job limit
+            _t_full = _TB.full_rule_asked(ws, "snappy")
             _thin = _TB.for_stl(_wall_stl, wall_cell=base_actual / (2 ** smax),
-                                budget_cells=_TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
-                                                             float(_t_lim)), n_layers=_t_lay)
+                                budget_cells=(_TB.full_budget(_t_used, float(_t_lim)) if _t_full else
+                                              _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
+                                                              float(_t_lim))), n_layers=_t_lay)
             if _thin is not None:
                 _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
                                                               base_cell=base_actual,
@@ -1178,7 +1182,8 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                 if _thin.kept:
                     max_cells = int(min(float(_t_lim), float(max_cells) + _thin.cells))
                 _thin_note = _thin.note(base_cells=_t_used, limit=_t_lim)
-                _thin.write(ws, engine="snappy", wall_level=smax)
+                _thin.write(ws, engine="snappy", wall_level=smax, base_cells=int(_t_used), limit=int(_t_lim),
+                            full_rule=bool(_t_full))
     if not _thin_note:
         (ws / _TB.FILE).unlink(missing_ok=True)
 

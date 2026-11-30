@@ -773,6 +773,17 @@ async def node_executor(state: PipelineState) -> dict:
             executor_output += f"\n{_fb}"
         logger.warning("Executor: sound mesh with note(s) %s - job_id=%s",
                        [k for k, _ in _noted], job_id)
+    if executor_success and workspace:
+        # CFDREQ-46: a sound mesh whose wall missed the thin parts while their plan was held back, the full rule within
+        # one job: another attempt on this engine gives them their full rule (resolution_policy.retry_can_change)
+        from meshpipeline.engines import thin_body as _TB
+        _thin_short = _TB.retry_caveat(workspace, mesh_manifest, engine=str(state.get("engine") or ""))
+        if _thin_short is not None:
+            requirement_caveats.append(_thin_short)
+            executor_output += f"\n{_thin_short['words'][0].upper()}{_thin_short['words'][1:]} ({_TB.RULE_FULL})."
+            logger.warning("Executor: the wall missed the thin parts while their plan was held back (%s cells of a %s "
+                           "full rule) - another attempt gets the full rule if one is left (%s) - job_id=%s",
+                           _thin_short["cells"], _thin_short["full_cells"], _TB.RULE_FULL, job_id)
     if executor_success:
         # every sound mesh of the run is kept on the list a later attempt cannot take from it: a
         # retry that comes out broken never throws an earlier sound mesh away (LAD-cfd-3)

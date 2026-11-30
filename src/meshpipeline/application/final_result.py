@@ -783,8 +783,9 @@ def _render_outcome(fr: FinalResult) -> str:
         # a measured verdict with nothing missed says nothing here (the closing line names it),
         # and the reviewer's notes are told after the verdict, apart from it
         all_kinds = {(c or {}).get("kind") or "domain_extent" for c in fr.requirement_caveats}
+        # CFDREQ-46's thin-parts retry caveat is said by the CAD-fidelity caveat's own lines, never twice
         shown = [c for c in fr.requirement_caveats
-                 if (c or {}).get("kind") != REVIEWER_NOTES
+                 if (c or {}).get("kind") not in (REVIEWER_NOTES, _THIN_SHORT)
                  and not ((c or {}).get("kind") == MEASURED_VERDICT
                           and not _measured_rows(c, all_kinds))]
         if shown:
@@ -1776,6 +1777,8 @@ def narrow_passage_caveat(outcome: RunOutcome) -> dict | None:
 #: The notes a SOUND mesh short of one of our own bars is delivered with (engines/resolution_policy:
 #: LAD-cfd-3 the narrowest gap under the floor, LAD-cfd-4 more cells than one job is sized for).
 _RESOLUTION_SHORT = "resolution_short"
+#: engines/thin_body.THIN_SHORT (CFDREQ-46)
+_THIN_SHORT = "thin_parts_short"
 _OVER_CELL_LIMIT = "over_cell_limit"
 
 

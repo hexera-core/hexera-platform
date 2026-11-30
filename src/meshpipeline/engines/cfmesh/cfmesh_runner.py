@@ -1069,8 +1069,12 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             _t_lay = max(0, int(strategy.get("n_layers", 0)))
             _t_base = float((plan or {}).get("estimated_cells") or estimate_cells(
                 volume=vol, max_cell=max_cell, wall_cell=_w_eff, wall_area=wall_area, n_layers=_t_lay) or 0.0)
-            _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=_TB.thin_budget(_t_base, _t_lim, _t_lim),
-                                n_layers=_t_lay)
+            # CFDREQ-46: the attempt after one whose wall missed the thin parts while their plan was held back plans
+            # them at their full rule, within the one-job limit
+            _t_full = _TB.full_rule_asked(ws, "cfmesh")
+            _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff,
+                                budget_cells=(_TB.full_budget(_t_base, _t_lim) if _t_full
+                                              else _TB.thin_budget(_t_base, _t_lim, _t_lim)), n_layers=_t_lay)
             if _thin is not None:
                 _thin_text = _TB.cfmesh_surfaces(_thin, max_cell=max_cell, tri_dir=ws / "constant" / "triSurface")
                 _thin_cells = _thin.cells if _thin_text else 0.0
@@ -1083,7 +1087,8 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                         dict_parts[_at] = dict_parts[_at][:-2] + _thin_text + "}\n"
 
                 _thin_note = _thin.note(base_cells=_t_base, limit=_t_lim)
-                _thin.write(ws, engine="cfmesh", max_cell_m=max_cell)
+                _thin.write(ws, engine="cfmesh", max_cell_m=max_cell, base_cells=int(_t_base), limit=int(_t_lim),
+                            full_rule=bool(_t_full))
         if not _thin_note:
             (ws / _TB.FILE).unlink(missing_ok=True)
     # the builder's own regions stop at the ceiling; a narrow passage's box is sized for it

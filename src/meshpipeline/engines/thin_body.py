@@ -185,6 +185,82 @@ def thin_budget(base_cells: float, pass_cells: float, job_cells: float) -> float
     return max(0.0, min(room, allow, SHARE_OF_LIMIT * job))
 
 
+# #
+# CFDREQ-46: another attempt, at the full rule, when the wall missed the thin parts
+# #
+
+RULE_FULL = "CFDREQ-46"
+#: the requirement caveat a sound mesh gets when its wall missed the thin parts while their plan was held back and
+#: the full rule fits one job (resolution_policy.retry_can_change sends it to another attempt; its words are the CAD
+#: check's own, so the delivery and the verdict count it once - as the CAD-fidelity row)
+THIN_SHORT = "thin_parts_short"
+#: what the CAD check's body verdict reads on a wall that does not follow the part (engines/cad_fidelity, VER-20/22)
+_CONCERN = "concern"
+
+
+def _json(path) -> dict:
+    try:
+        out = json.loads(Path(path).read_text())
+    except (OSError, ValueError, TypeError):
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
+def _follows_body(manifest: dict) -> str:
+    q = manifest.get("quality") if isinstance(manifest, dict) else None
+    fid = (q or {}).get("cad_fidelity") if isinstance(q, dict) else None
+    v = (fid or {}).get("verdicts") if isinstance(fid, dict) else None
+    return str((v or {}).get("follows_body") or "") if isinstance(v, dict) else ""
+
+
+def full_rule_short(rec: dict) -> tuple[bool, float, float]:
+    """(the plan's thin parts got less than their full rule, the cells that full rule makes in all, the one-job
+    limit) from a thin plan record (FILE)."""
+    cells, full = float(rec.get("cells") or 0.0), float(rec.get("full_cells") or 0.0)
+    base, limit = float(rec.get("base_cells") or 0.0), float(rec.get("limit") or 0.0)
+    return (bool(rec.get("held")) or full > cells * (1.0 + 1e-6)), base + full, limit
+
+
+def retry_caveat(workspace, manifest: dict | None, *, engine: str = "") -> dict | None:
+    """CFDREQ-46: the caveat that sends a SOUND mesh to another attempt on the same engine - its wall missed the thin
+    parts (follows_body a concern), their plan was held back, and the full rule fits the one-job limit; None
+    otherwise (then the mesh is delivered with the CAD check's note only)."""
+    rec = _json(Path(workspace) / FILE)
+    verdict = _follows_body(manifest or {}) or _follows_body(_json(Path(workspace) / "mesh_manifest.json"))
+    if not rec or verdict != _CONCERN:
+        return None
+    short, total, limit = full_rule_short(rec)
+    if not short or not (0.0 < total <= limit):
+        return None
+    return {"kind": THIN_SHORT, "gate": "cad_fidelity", "rule": RULE_FULL, "engine": str(engine or ""),
+            "cells": int(rec.get("cells") or 0), "full_cells": int(rec.get("full_cells") or 0),
+            "total_cells": int(total), "cell_limit": int(limit), "thinnest_mm": rec.get("thinnest_mm"),
+            "words": (f"the mesh does not follow the thin parts of your CAD, and their finer cells were held back: "
+                      f"the next attempt gives them their full share (about {total / 1e6:.3g} M cells in all, within "
+                      f"the {limit / 1e6:.3g} M one job builds)")}
+
+
+def full_rule_asked(workspace, engine: str) -> bool:
+    """CFDREQ-46: whether this attempt plans the thin parts at their FULL rule - the attempt before it (attempt_<n-1>,
+    beside it) was made on the same engine, its wall missed the thin parts and their plan was held back."""
+    import re as _re
+    ws = Path(workspace)
+    m = _re.fullmatch(r"attempt_(\d+)", ws.name)
+    if m is None or int(m.group(1)) < 2:
+        return False
+    prev = ws.parent / f"attempt_{int(m.group(1)) - 1}"
+    rec = _json(prev / FILE)
+    if not rec or str(rec.get("engine") or "") != str(engine):
+        return False
+    return retry_caveat(prev, None, engine=engine) is not None
+
+
+def full_budget(base_cells: float, job_cells: float) -> float:
+    """CFDREQ-46: the thin parts' budget at their full rule - all the one-job limit leaves over the plan without them
+    (no share of the plan, no half of the limit, not the pass's own budget)."""
+    return max(0.0, float(job_cells) - max(0.0, float(base_cells)))
+
+
 def across_words(n: float) -> str:
     """Cells across a part in plain words: "about 2.1 cells across", and under a tenth of a cell - where "about 0.0"
     reads as nothing at all - "less than a tenth of a cell across"."""
@@ -350,5 +426,6 @@ def typed_words(ask, wall_cell: float, path) -> str:
             "them followed more closely")
 
 
-__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
+__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "RULE_FULL", "THIN_SHORT", "full_budget",
+           "full_rule_asked", "full_rule_short", "retry_caveat", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
            "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]
