@@ -67,7 +67,8 @@ const real = window.fetch.bind(window);
 const json = (b, status = 200) => new Response(JSON.stringify(b), {status, headers: {'Content-Type': 'application/json'}});
 window.fetch = (u, o) => {
   const s = String(u);
-  if (s.includes('/repair/surfaces')) return Promise.resolve(window.__noSurfaces ? json({}, 404) : json({original: SKIN, repaired: after}));
+  if (s.includes('/repair/surfaces')) return Promise.resolve(window.__noSurfaces ? json({}, 404)
+    : json(window.__surfaces ? window.__surfaces(SKIN, after) : {original: SKIN, repaired: after}));
   if (s.includes('/check/skin')) return Promise.resolve(json(SKIN));
   // the job read again as the panel opens: by default it says nothing newer
   if (/\\/api\\/v1\\/simulation\\/[^/?]+$/.test(s)) return Promise.resolve(json(window.__job || {status: 'succeeded'}));
@@ -400,6 +401,153 @@ def test_the_view_says_so_when_there_is_nothing_to_draw(live):
     text = live.evaluate(f"document.getElementById('repair-{JOB}').textContent")
     # no file was delivered, but the report is still offered from the run's own routes
     assert "Repair report (HTML)" in text and "Repair report (JSON)" in text
+
+
+#: the switches as the page shows them: each option's label, pressed, disabled, the reason it points at, and what
+#: sits under its centre (a control a click cannot reach is a control the user cannot use)
+_SWITCHES = """(() => {
+  const box = document.getElementById('repair-__JOB__');
+  box.querySelector('.rpv-ctl').scrollIntoView({block: 'center'});
+  return [...box.querySelectorAll('.rpv-ctl button[data-v]')].map((b) => {
+    const r = b.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const why = b.getAttribute('aria-describedby') && document.getElementById(b.getAttribute('aria-describedby'));
+    const cs = getComputedStyle(b);
+    return {v: b.dataset.v, label: b.textContent, pressed: b.getAttribute('aria-pressed') === 'true',
+            disabled: b.disabled, x: cx, y: cy, reachable: document.elementFromPoint(cx, cy) === b,
+            bg: cs.backgroundColor, cursor: cs.cursor, opacity: cs.opacity,
+            why: why ? why.textContent : '', whyShown: !!why && why.offsetHeight > 0 && getComputedStyle(why).visibility !== 'hidden'};
+  });
+})()"""
+
+
+def _switches(live) -> dict:
+    return {s["v"]: s for s in live.evaluate(_SWITCHES.replace("__JOB__", JOB))}
+
+
+def test_the_switches_answer_a_real_click_and_show_which_side_is_chosen(live):
+    # owner, a prod repair-only run: "I'm not able to click Original or How far faces moved ... it's not apparent if
+    # they are clicked, or if they can be clicked"
+    _open_result(live, {"pass": True, "repair": _repair(), "files": FILES, "sessionId": SESSION})
+    live.wait_for(f"!!(window._vdbg||{{}})['repair:{JOB}']", what="the repair view")
+    state = f"window._vdbg['repair:{JOB}'].state()"
+    sw = _switches(live)
+    assert [sw[k]["label"] for k in ("after", "before", "pins", "dev")] == [
+        "Repaired", "Original", "Problems", "How far faces moved"]
+    assert all(s["reachable"] and not s["disabled"] and not s["why"] for s in sw.values()), sw
+    # chosen is unmistakable: the chosen side's ink is not the other side's; the other side says it can be pressed
+    assert sw["after"]["pressed"] and not sw["before"]["pressed"]
+    assert sw["after"]["bg"] != sw["before"]["bg"], "the chosen side looks like the side not chosen"
+    assert sw["before"]["cursor"] == "pointer" and sw["dev"]["cursor"] == "pointer"
+
+    # HOW FAR FACES MOVED, by the browser's own mouse: the faces coloured, the pins put away, the scale shown
+    live.click(sw["dev"]["x"], sw["dev"]["y"])
+    live.wait_for(f"{state}.mode === 'dev'", what="How far faces moved to answer a click")
+    s = live.evaluate(state)
+    assert s["coloured"] and s["visiblePins"] == 0, s
+    legend = live.evaluate(f"(() => {{ const l = document.querySelector('#repair-{JOB} .rpv-dev');"
+                           " return {shown: !l.hidden && l.offsetHeight > 0, text: l.textContent}; })()")
+    assert legend["shown"]
+    # the scale reads against the review threshold, and says what it means
+    assert "changes over 0.1 mm need your review" in legend["text"]
+    # no limit and no failure: nothing on the scale says a move is over a cap or wrong
+    assert not re.search(r"allowed|limit|fail", legend["text"]), legend["text"]
+    sw = _switches(live)
+    assert sw["dev"]["pressed"] and not sw["pins"]["pressed"]
+
+    # ORIGINAL: the original is drawn, the repaired part is not
+    live.click(sw["before"]["x"], sw["before"]["y"])
+    live.wait_for(f"{state}.which === 'before'", what="Original to answer a click")
+    s = live.evaluate(state)
+    assert s["shown"] > 0 and s["hidden"] == 0, s
+    sw = _switches(live)
+    assert sw["before"]["pressed"] and not sw["after"]["pressed"]
+
+    # and back: Repaired is drawn coloured again, Problems puts the pins back
+    live.click(sw["after"]["x"], sw["after"]["y"])
+    live.wait_for(f"{state}.which === 'after'", what="Repaired to answer a click")
+    s = live.evaluate(state)
+    assert s["coloured"] and s["shown"] > 0 and s["hidden"] == 0, s
+    live.click(sw["pins"]["x"], sw["pins"]["y"])
+    live.wait_for(f"{state}.mode === 'pins'", what="Problems to answer a click")
+    s = live.evaluate(state)
+    assert not s["coloured"] and s["visiblePins"] == s["pins"] > 0
+
+    # a pin answers the mouse the same way: the camera goes to problem 3
+    pin = live.evaluate(f"""(() => {{
+      const p = document.querySelector('#repair-{JOB} .rp-pin[data-id="p3"]');
+      const r = p.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return {{x, y, reachable: document.elementFromPoint(x, y) === p}};
+    }})()""")
+    assert pin["reachable"], pin
+    live.click(pin["x"], pin["y"])
+    live.wait_for(f"Math.abs({state}.focal[0] - 0.3) < 1e-3", what="a pin to answer a click")
+
+    # a keyboard focus is ringed
+    ring = live.evaluate(f"""(() => {{
+      const b = document.querySelector('#repair-{JOB} .rpv-ctl button[data-v="before"]');
+      b.focus({{focusVisible: true}});
+      const cs = getComputedStyle(b);
+      return {{focused: document.activeElement === b, visible: b.matches(':focus-visible'), outline: cs.outlineStyle}};
+    }})()""")
+    assert ring["focused"] and (not ring["visible"] or ring["outline"] != "none"), ring
+    assert_clean(live, "the repair view's switches")
+
+
+def test_the_review_colour_past_the_threshold_is_never_the_failure_red(live):
+    out = live.evaluate("""(async () => {
+      const { deviationColour } = await import('/static/js/viewer/repair_view.js');
+      return {past: deviationColour(0.5, 0.1), at: deviationColour(0.1, 0.1), none: deviationColour(0, 0.1)};
+    })()""")
+    r, g, b = out["past"]
+    # amber, not crimson: green is well up, unlike the old 140,14,18 / 226,44,44 ends of the ramp
+    assert g > 150 and r > b, out
+    assert out["past"] != out["at"] != out["none"]
+
+
+@pytest.mark.parametrize("case,surfaces,reasons", [
+    # the run kept the part as it was: the API says repaired is null
+    ("kept", "(SKIN) => ({original: SKIN, repaired: null})",
+     {"after": "Nothing was changed", "dev": "no repaired part to compare"}),
+    # a delivered repair whose field was never measured: every point -1
+    ("unmeasured", """(SKIN, after) => { const a = JSON.parse(JSON.stringify(after));
+        a.patches.forEach((p) => { const n = atob(p.deviation_b64).length / 4;
+          p.deviation_b64 = b64(new Float32Array(n).fill(-1)); });
+        return {original: SKIN, repaired: a}; }""",
+     {"dev": "wasn't measured"}),
+])
+def test_a_switch_that_cannot_be_used_says_why_on_the_page(live, case, surfaces, reasons):
+    _open_result(live, {"pass": True, "repair": _repair(), "files": FILES, "sessionId": SESSION},
+                 extra=f"window.__surfaces = {surfaces};")
+    live.wait_for(f"!!(window._vdbg||{{}})['repair:{JOB}']", what="the repair view")
+    sw = _switches(live)
+    for k, s in sw.items():
+        if k in reasons:
+            assert s["disabled"] and reasons[k] in s["why"] and s["whyShown"], (case, k, s)
+            assert s["cursor"] == "not-allowed" and float(s["opacity"]) < 1, (case, k, s)
+        else:
+            assert not s["disabled"], (case, k, s)
+    if case == "kept":
+        # the one part drawn is the original, and the switch says so rather than calling it "Repaired"
+        assert sw["before"]["pressed"] and not sw["after"]["pressed"]
+    # a click on a disabled side changes nothing
+    k = next(iter(reasons))
+    before = live.evaluate(f"window._vdbg['repair:{JOB}'].state()")
+    live.click(sw[k]["x"], sw[k]["y"])
+    live.settle(0.2)
+    after = live.evaluate(f"window._vdbg['repair:{JOB}'].state()")
+    assert (before["which"], before["mode"]) == (after["which"], after["mode"])
+    assert_clean(live, f"the repair view with a switch it cannot use ({case})")
+
+
+def test_the_checks_own_part_is_never_called_the_repaired_one(live):
+    # no repair view was stored: the view draws the check's skin (the upload) and says the repaired part is missing
+    _open_result(live, {"pass": True, "repair": _repair(), "files": FILES, "sessionId": SESSION},
+                 extra="window.__noSurfaces = true;")
+    live.wait_for(f"!!(window._vdbg||{{}})['repair:{JOB}']", what="the repair view")
+    sw = _switches(live)
+    assert sw["before"]["pressed"] and sw["after"]["disabled"]
+    assert "wasn't saved" in sw["after"]["why"] and sw["after"]["whyShown"]
+    assert sw["dev"]["disabled"] and sw["dev"]["whyShown"]
 
 
 # ----------------------------------------------------------- the language rule ----

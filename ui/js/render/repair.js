@@ -140,7 +140,8 @@ async function surfacesFor(job, data) {
   if (s && (s.repaired || s.original)) return s;
   if (!data.sessionId) return null;
   const skin = await getGeometrySkin(data.sessionId).catch(() => null);
-  return skin ? { original: skin } : null;
+  // the check's skin is the upload alone: it says nothing about whether a repaired part exists
+  return skin ? { original: skin, fromCheck: true } : null;
 }
 
 /**
