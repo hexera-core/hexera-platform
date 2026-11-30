@@ -47,6 +47,7 @@ def test_bands_that_hold_the_layer_keep_the_stack_as_planned():
 
 
 def test_snappy_splits_the_wall_into_band_patches_and_folds_them_back(tmp_path, monkeypatch):
+    # class_regions False: the drivers' value whenever the layer policy did not split the wall (the usual case)
     import json
 
     import pyvista as pv
@@ -68,7 +69,7 @@ def test_snappy_splits_the_wall_into_band_patches_and_folds_them_back(tmp_path, 
            "distance_bands": [(0.04, 3), (0.12, 2)], "resolve_feature_angle": 30.0}
     R.render_snappy_case(ws, surface_name="body", feature_file="body.eMesh", analysis=analysis, recommendation=rec,
                          domain_min=[-1.0, -2.0, -2.0], domain_max=[2.0, 2.0, 2.0],
-                         strategy={"n_layers": 3, "max_cells": 4_000_000})
+                         strategy={"n_layers": 3, "max_cells": 4_000_000}, class_regions=False)
     rec_thin = json.loads((ws / TB.FILE).read_text())
     assert rec_thin["kept"] >= 1
     solids = read_stl_solids(ws / "constant" / "triSurface" / "body.stl")

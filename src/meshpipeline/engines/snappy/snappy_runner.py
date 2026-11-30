@@ -1190,7 +1190,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                 _thin.write(ws, engine="snappy", wall_level=smax, base_cells=int(_t_used), limit=int(_t_lim),
                             full_rule=bool(_t_full))
                 from meshpipeline.engines import cfd_requirements as _CRb
-                if _CRb.BAND_FIT_MODE == "split" and _thin.kept and not _names and _any_layers and class_regions:
+                if _CRb.BAND_FIT_MODE == "split" and _thin.kept and not _names and _any_layers:
                     # CFDREQ-48 split mode: the bands become patches of their own (folded back after meshing) so
                     # their layers are sized on their own cells and the plain wall keeps its stack as planned
                     _band_split = _TB.split_wall_bands(_thin, _wall_stl, surface_name,
@@ -1383,8 +1383,8 @@ mergeTolerance 1e-6; debug 0;
     # Only the layer policy's OWN split is folded back: a user who declared walls "car" and
     # "car_thin" on a multi-part surface meant two patches, and merging them would drop one.
     _synthetic = ([r for r in _names if r in (f"{surface_name}_thin", f"{surface_name}_razor",
-                                              f"{surface_name}_repair") or r in _band_split]
-                  if class_regions else [])
+                                              f"{surface_name}_repair")]
+                  if class_regions else []) + [r for r in _names if r in _band_split]   # CFDREQ-48 split mode
     _cp = ws / "system" / "createPatchDict"
     if _synthetic:
         _cp.write_text(
