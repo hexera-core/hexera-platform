@@ -77,9 +77,21 @@ def main(argv) -> int:
     print(f"zone rule  {why or 'the two zoned surfaces are separable'}")
     if why:
         return 1
+    # MemAvailable, NOT `SC_AVPHYS_PAGES`. AVPHYS is the kernel's `free` column, which excludes
+    # reclaimable page cache: on this box it read 0.5 GB while `free` reported 11 GB available,
+    # and the memory refusal then killed a 317,000-cell probe that fits twenty times over. The
+    # number a plan has to fit in is what the kernel will HAND BACK, which is MemAvailable.
+    def _available() -> float:
+        try:
+            for line in open("/proc/meminfo"):
+                if line.startswith("MemAvailable:"):
+                    return float(line.split()[1]) * 1024.0
+        except OSError:
+            pass
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
     for name, fn in (("resolution", lambda: P.refuse_for_resolution(plan, CHANNEL)),
-                     ("memory", lambda: P.refuse_for_memory(
-                         plan, os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")))):
+                     ("memory", lambda: P.refuse_for_memory(plan, _available()))):
         w = fn()
         print(f"{name:<10} {w or 'fits'}"[:150])
         if w:

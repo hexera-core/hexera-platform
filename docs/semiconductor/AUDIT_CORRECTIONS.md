@@ -72,13 +72,27 @@ give, and nothing between. At 4 pitches 12 cells landed on the channel to five d
 which is why the width CV measured exactly 0.00%. At 5x the cell came out 6.2% finer and the
 channels split between 12 and 13.
 
-**The plate is not the probe.** 177.5 mm over 358 divisions is 7.74693 um, so 13 cells is 100.710 um
-against a 100.63 um channel: **+0.08%**, with the next whole number 7.6% away and therefore
-unreachable. The plate should come out unimodal at 13 cells across. That is arithmetic, not a
-measured mesh, and I am saying so.
+**And I then went one step too far with it, which three more runs caught.** I wrote that the plate
+"should come out unimodal", reasoning that at +0.08% the next whole number is 7.6% away. That is
+wrong, and `--wide=8` proves it: a window commensurate on BOTH axes to **-0.0002%**, 64 pitches
+long, comes out at **two populations and CV 2.16%**. The same cell at 32 pitches comes out at one
+population and CV 0.00%. So the number of populations is set by how many pitches the window spans,
+not by the commensurability - it is the part's own measured +-1% pitch variation accumulating
+against a fixed grid until it passes half a cell, which is the FIRST explanation I gave this route
+and then retracted.
 
-It is also a lever nobody had. The bias is set by how well the delivered cell divides the channel,
-and the delivered cell is set by the domain. `Plan.width_quantisation` reports it.
+**Both explanations are right, about different halves of the measurement:**
+
+| | sets | fixed by |
+|---|---|---|
+| the delivered cell against the nominal pitch | the **bias** | `commensurate_domain`, exactly |
+| the part's own pitch variation | the **spread**, and the wall maximum | nothing on this route |
+
+Full measurement in `COMMENSURABILITY.md`, including the cleanest result of the four runs: **each
+axis's walls are spoiled by that axis's own error and nothing else.** With x exact and z 0.99% out,
+the x-normal wall sits at 1.06 um and the z-normal wall at 13.45 um; with z exact and x 1.56% out,
+it is 0.63 um and 2.02 um; with both exact, 0.75 and 0.63. And `GRID_FIT_BAR` was 2%, which passes
+the 0.99% that cost 13.45 um, so it was forty times too loose and is now 0.1%.
 
 ## 3. Every `Mesh OK` this chain reported was a check of the wrong mesh
 
@@ -264,16 +278,27 @@ Four things to read off that:
 
 ## What is still open
 
-1. **The plate has not been meshed on this route.** Everything above is a probe window or
-   arithmetic. 52.95M cells needs about 106 GB in one process and no box is provisioned.
-2. **The layer path has never run end to end.** The six keys are in now, so the next run is the
+1. **The plate has not been meshed on this route**, and its cell count is not one number yet.
+   `plan.total_cells()` prices a UNIFORM background while the chain ships a BLOCK STACK, so that
+   every measured plane is a block boundary. On a uniform background the plate reads 52,950,580
+   un-padded and 67,690,010 padded, and the whole difference is one background row in y: the band
+   is 1.5 mm against a 428.6 um background, which is 3.5 cells, and `boxToCell` takes 3 or 4
+   depending on the phase. **Three rows under-cover the band by 208 um.** Neither figure is the
+   stack's, and the stack is what gets built - so the plate is somewhere between about 53M and
+   68M and I am not quoting one number until it is computed the way the chain meshes. Either way
+   it needs about 85 to 110 GB in one process and no box is provisioned.
+
+2. **The largest window built so far is 845,312 cells** (`--wide=8`, 64 pitches), all three regions
+   Mesh OK and both interfaces conformal to 0.000e+00. The next step up is the plate and there is
+   nothing in between.
+3. **The layer path has never run end to end.** The six keys are in now, so the next run is the
    first real test of it.
-3. **The three-region case needs rebuilding** with the chip's own ladder, and re-checking per region.
-4. **`prismatic_check`'s band ladder resolves nothing finer than span/23**, so a groove thinner than
+4. **The three-region case needs rebuilding** with the chip's own ladder, and re-checking per region.
+5. **`prismatic_check`'s band ladder resolves nothing finer than span/23**, so a groove thinner than
    one ladder step is dropped while the devtool prints a confident sweep-band count. Three wrong
    verdicts come out of it. Not fixed.
-5. **The ECXML gap rule**, above.
-6. **Nine docs still carry retracted figures.** I have corrected the numbers this document lists;
+6. **The ECXML gap rule**, above.
+7. **Nine docs still carry retracted figures.** I have corrected the numbers this document lists;
    the Gmsh 2.5D boundary-layer route is still presented as live in four places, including the plan
    of record, and `RESEARCH_BOUNDARY_LAYERS.md` still says the part is prismatic in z when every
    measurement says y.

@@ -82,11 +82,20 @@ ALONG_CELLS_PER_WIDTH = 1.0
 #:     domain 177.500 mm, background 495.41 um   358.3 divisions -> 358   delivered 0.08% coarse
 #:     domain   0.805 mm, background 495.41 um     1.6 divisions ->   2   delivered 19% FINE
 #:
-#: 2% is the bar because the across count has 3 cells of slack inside the customer's 12 to 15 and
-#: 2% of 13 is a quarter of a cell. A plan over it is not wrong, it is just not describable by its
-#: target, so it is refused and the caller either moves the domain onto the grid or quotes
-#: `delivered_m`.
-GRID_FIT_BAR = 0.02
+#: 0.1%, and that is measured rather than chosen. Four windows of the same part, same recipe:
+#:
+#:     window   x cell error   z cell error   x-normal wall   z-normal wall   widths
+#:     k=4        -0.0002%       -0.0002%        0.75 um         0.63 um      1 pop, CV 0.00%
+#:     k=4.923    -0.0000%       +0.9862%        1.06 um        13.45 um      1 pop, CV 0.00%
+#:     k=5        +1.5622%       -0.0002%        2.02 um         0.63 um      2 pop, CV 3.19%
+#:     k=8        -0.0002%       -0.0002%           (1.80 um area-weighted)   2 pop, CV 2.16%
+#:
+#: EACH AXIS'S WALLS ARE SPOILED BY THAT AXIS'S OWN ERROR, and nothing else. 0.99% on z cost
+#: 13.45 um on the z-normal wall while the x-normal wall stayed at 1.06; 1.56% on x cost 2.02 um
+#: on the x-normal wall while z stayed at 0.63. A 2% bar - which is what this was - passes the
+#: 0.99% that cost 13.45 um, so it was forty times too loose. 0.1% refuses it and admits the
+#: -0.0002% that `commensurate_domain` reaches.
+GRID_FIT_BAR = 0.001
 
 #: Peak resident bytes per output cell. Everything about whether a plan is runnable comes off this
 #: one number, so it is named once and re-measured on each new box rather than carried over - see
@@ -265,6 +274,56 @@ class Plan:
         return tuple(bg[i] / (2 ** self.axes[i].halvings)
                      for i in range(3))                             # type: ignore[return-value]
 
+    def bands(self, depth_planes: tuple[float, ...]) -> list[dict]:
+        """What a BLOCK STACK actually builds, band by band, which is not what `delivered_m` says.
+
+        `dicts.block_mesh(depth_planes=...)` writes one block per band so every measured plane is a
+        cell face, and it has to give each band a WHOLE number of rows. So the depth axis's cell is
+        per band, and `delivered_m` - which is the uniform-background figure - stops being the
+        cell the mesh has. Measured on the real plate with the chip interface, the coolant floor
+        and its ceiling named:
+
+            band                       extent      rows   row        the band s own cell
+            20.1102 .. 20.130178 mm     19.978 um    1     19.978 um   19.978 um  (thin)
+            20.130178 .. 21.610178    1480.000       4    370.000     370.000
+            21.610178 .. 23.110178    1500.000       4    375.000      93.750  <- the fin band, 16 cells
+            23.110178 .. 61.9462    38836.022      91    426.769     426.769
+
+        The halvings apply only INSIDE the fine box, so only the fin band divides further.
+        So the fin band comes out at **16 cells of 93.750 um** where the plan asked for 14 of
+        107.143 and reports 106.724. Same class of error as the headline one, one axis over: a
+        number that was chosen rather than read.
+
+        AND 14 IS UNREACHABLE AT TWO HALVINGS, which is arithmetic and not bad luck: the band gets
+        `rows` background rows and `rows * 2 ** halvings` cells, so the count through the depth is
+        always a multiple of `2 ** halvings`. 14 is not a multiple of 4. 16 is more than was asked
+        for and therefore fine; what is not fine is reporting 14.
+
+        `ROWS ARE ROUNDED UP`, not to nearest, because the background cell is a CEILING: it is the
+        coarsest the surrounding metal may be. Rounding to nearest gave the 1,480 um band three
+        rows of 493.333 um, which is 23% coarser than the 400 um it was sized for.
+        """
+        lo, hi = self.domain.lo[self.depth_axis], self.domain.hi[self.depth_axis]
+        levels = sorted({float(lo), float(hi), *(float(p) for p in depth_planes)})
+        bg = self.axes[self.depth_axis].background_m
+        gain = 2 ** self.axes[self.depth_axis].halvings
+        flo = self.fine.lo[self.depth_axis]
+        fhi = self.fine.hi[self.depth_axis]
+        out = []
+        for a, b in zip(levels[:-1], levels[1:]):
+            rows = max(1, math.ceil((b - a) / bg - 1e-9))
+            # The halvings apply ONLY inside the fine box, so outside it a band's cell is
+            # its row and nothing divides it further.
+            inside = a >= flo - 1e-12 and b <= fhi + 1e-12
+            g = gain if inside else 1
+            out.append({"lo": a, "hi": b, "extent_m": b - a, "rows": rows,
+                        "row_m": (b - a) / rows,
+                        "in_fine": inside,
+                        "cell_m": (b - a) / rows / g,
+                        "cells": rows * g,
+                        "thin": (b - a) < bg / 2})
+        return out
+
     def grid_fit(self) -> tuple[tuple[str, float, float, float], ...]:
         """Per axis: (name, target, delivered, signed relative error)."""
         got = self.delivered_m
@@ -374,10 +433,14 @@ class Plan:
         cell over forty pitches" - does not survive the arithmetic, because both populations are
         exact multiples of one cell.
 
-        On the real plate, 177.5 mm over 358 divisions gives 7.74693 um, so 13 cells is 100.710 um
-        against a 100.63 um channel: **+0.08%**, with the next option 7.6% away and therefore
-        unreachable. The plate should come out unimodal. That is arithmetic and not a measured
-        mesh, and it is the one number on this route that the domain size, not the mesher, decides.
+        AND THE SPREAD IS NOT THIS. Commensurability sets the median; the part's own pitch
+        variation sets the spread. Measured: at 32 pitches the widths are ONE population at
+        CV 0.00%, and at 64 pitches, with the SAME cell commensurate to -0.0002%, they are TWO at
+        CV 2.16% - because the part's measured pitch runs 99.53 to 101.52 um and that accumulates
+        against a fixed grid until it passes half a cell. So the first explanation this route was
+        given (the pitch varies and the phase drifts) and the second (the delivered cell changed)
+        are BOTH right, about different halves of the measurement, and neither alone accounts for
+        it. See `commensurate_domain`.
         """
         cell = self.delivered_m[self.across_axis]
         n = passage_m / cell
@@ -417,6 +480,42 @@ class Plan:
                        % self.surface_levels)
         out += list(self.notes)
         return out
+
+
+def commensurate_domain(domain: Box, axes: tuple[Axis, Axis, Axis], *,
+                        grow_only: bool = True) -> Box:
+    """The same domain, moved so EVERY axis divides into a whole number of background cells.
+
+    THE CHEAPEST LEVER ON THIS ROUTE, and it is worth saying what it buys and what it does not.
+
+    `blockMesh` divides the domain by an integer count, so the cell it builds is only the cell that
+    was asked for when the extent is a whole multiple of the background. Make it one and the cell
+    is exact. Measured on four windows of the real part, the MEDIAN channel width then lands on the
+    channel to five decimal places, and the walls normal to each axis come back to the snap's own
+    residual - 0.75 um and 0.63 um, against 2.02 um and 13.45 um when that axis was off by 1.56%
+    and 0.99%.
+
+    WHAT IT DOES NOT BUY is a single width population. At 32 pitches the widths are one population
+    at CV 0.00%; at 64 pitches, with the SAME cell commensurate to -0.0002%, they are two at
+    CV 2.16%. That is the part's own pitch variation - measured at 99.53 to 101.52 um, +-1% -
+    accumulating against a fixed grid until it exceeds half a cell, and no choice of domain fixes
+    it. So commensurability sets the BIAS and the part sets the SPREAD.
+
+    On the real plate the padding is small and outside the part: x grows 351.9 um to 359 divisions
+    and z grows 32.5 um to 251, which is 0.2% and 0.03% of each dimension. `grow_only` keeps it
+    that way - shrinking would clip the part - at the cost of up to one background cell of material
+    that is not there, on an outer face.
+    """
+    lo = domain.lo
+    ext = domain.extent()
+    hi = []
+    for i in range(3):
+        bg = axes[i].background_m
+        n = max(1, round(ext[i] / bg))
+        if grow_only and n * bg < ext[i]:
+            n += 1
+        hi.append(lo[i] + n * bg)
+    return Box(domain.name, lo, tuple(hi))      # type: ignore[arg-type]
 
 
 #: The cell the surrounding metal needs, which sets how coarse the background may be. A plate
@@ -567,6 +666,43 @@ def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
         return (f"{got:.2f} cells across a {passage_m * 1e6:.2f} um passage is under the declared "
                 f"floor of {FLOOR_CELLS_ACROSS}")
     return ""
+
+
+def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...], *,
+                            bar: float = GRID_FIT_BAR) -> str:
+    """Why a block stack cannot be described by this plan's depth cell, or "" when it can.
+
+    A stack gives each band a whole number of rows, so the depth cell is per band and
+    `Plan.delivered_m` is the uniform-background figure. This says so in numbers rather than
+    letting the plan report a cell no band has. See `Plan.bands`.
+    """
+    if not depth_planes:
+        return ""
+    want = plan.target_m[plan.depth_axis]
+    bad = []
+    for b in plan.bands(depth_planes):
+        if b["thin"]:
+            bad.append(
+                "the band %.6f..%.6f mm is only %.3f um, under half a background cell, so it "
+                "forces one row of %.3f um against a %.1f um cell on the other axes - an aspect "
+                "ratio of %.0f. On this part that band is the 19.998 um the chip and the plate "
+                "INTERPENETRATE by, which is a fault in the CAD and not in the plan"
+                % (b["lo"] * 1e3, b["hi"] * 1e3, b["extent_m"] * 1e6, b["row_m"] * 1e6,
+                   plan.delivered_background_m[plan.across_axis] * 1e6,
+                   max(b["row_m"], plan.delivered_background_m[plan.across_axis])
+                   / min(b["row_m"], plan.delivered_background_m[plan.across_axis])))
+    for b in plan.bands(depth_planes):
+        if not b["in_fine"]:
+            continue
+        if abs(b["cell_m"] / want - 1.0) > bar:
+            bad.append(
+                "the fine band gets %d cells of %.4f um through its depth, not the %d of %.4f um "
+                "this plan asked for and reports: a band takes a whole number of rows, so the "
+                "count is always a multiple of 2**%d and %d is not one"
+                % (b["cells"], b["cell_m"] * 1e6,
+                   round(b["extent_m"] / want), want * 1e6,
+                   plan.axes[plan.depth_axis].halvings, round(b["extent_m"] / want)))
+    return "; ".join(bad)
 
 
 def refuse_for_grid_fit(plan: Plan, *, bar: float = GRID_FIT_BAR) -> str:

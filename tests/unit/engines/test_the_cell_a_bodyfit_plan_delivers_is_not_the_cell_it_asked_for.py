@@ -40,12 +40,15 @@ from meshpipeline.engines.bodyfit import native
 from meshpipeline.engines.bodyfit.plan import (
     FLOOR_CELLS_ACROSS,
     GRID_FIT_BAR,
+    DEPTH_CELLS,
     TARGET_CELLS_ACROSS,
     Axis,
     Box,
     Plan,
     Refined,
     plan_for_passages,
+    commensurate_domain,
+    refuse_for_depth_planes,
     refuse_for_grid_fit,
 )
 
@@ -116,7 +119,14 @@ def test_the_plate_delivers_very_nearly_what_it_asked_for_because_the_domain_is_
 
 
 def test_a_plan_whose_domain_does_not_divide_onto_its_background_is_refused_not_quoted():
-    assert refuse_for_grid_fit(_plate_plan()) == ""
+    # The PLATE is refused too, at the 0.1% bar, and that is the point: its y is 0.39% out and
+    # its x 0.08%, and 0.99% on one axis was measured costing 13.45 um on that axis's walls.
+    plate = refuse_for_grid_fit(_plate_plan())
+    assert plate and "y asked" in plate
+    assert refuse_for_grid_fit(plan_for_passages(
+        commensurate_domain(_plate_plan().domain, _plate_plan().axes),
+        _plate_plan().fine, CHANNEL, BAND)) == "", (
+        "and commensurate_domain is what clears it")
     why = refuse_for_grid_fit(_window_plan())
     assert why and "will not have the cell this plan asked for" in why
     assert "delivered_m" in why
@@ -292,3 +302,136 @@ def test_the_plate_is_not_the_probe_and_its_bias_is_a_twentieth_of_the_published
     assert abs(byn[12][1]) > 0.07, (
         "and the next option is 7.6% away, which no channel on this part reaches, so the plate "
         "should come out unimodal where the probe came out bimodal")
+
+
+# ------------------------------------- the domain moved onto its own grid, which is the whole lever
+def test_padding_the_domain_onto_its_background_makes_every_cell_exact():
+    """`blockMesh` divides the domain by an integer count, so the cell is only the cell that was
+    asked for when the extent is a whole multiple of the background. Measured on four windows of
+    the real part: commensurate gives a median channel width on the channel to five decimals, and
+    each axis's walls back at the snap's own residual - 0.75 um and 0.63 um, against 2.02 and 13.45
+    when those axes were 1.56% and 0.99% out."""
+    p = _plate_plan()
+    assert any(abs(e) > 1e-4 for _, _, _, e in p.grid_fit())
+    p2 = plan_for_passages(commensurate_domain(p.domain, p.axes), p.fine, CHANNEL, BAND)
+    for name, asked, got, err in p2.grid_fit():
+        assert err == pytest.approx(0.0, abs=1e-12), f"{name} is {err:+.3e} out"
+        assert got == pytest.approx(asked, rel=1e-12)
+    assert p2.cells_across(CHANNEL) == pytest.approx(TARGET_CELLS_ACROSS, rel=1e-9)
+    # and 13 whole cells then land exactly on the channel
+    byn = {k: b for k, _, b in p2.width_quantisation(CHANNEL)}
+    assert byn[13] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_the_padding_only_ever_grows_the_domain_and_by_less_than_one_background_cell():
+    """Shrinking would clip the part. Growing adds up to one background cell of material that is
+    not there, on an outer face: 351.9 um in x and 32.5 um in z on the real plate, which is 0.2%
+    and 0.03% of each dimension."""
+    p = _plate_plan()
+    d2 = commensurate_domain(p.domain, p.axes)
+    assert d2.lo == p.domain.lo, "the low face carries the measured planes and must not move"
+    for i in range(3):
+        grew = d2.hi[i] - p.domain.hi[i]
+        assert grew >= 0.0, f"axis {i} shrank, which would clip the part"
+        assert grew < p.axes[i].background_m, f"axis {i} grew by more than one background cell"
+    assert (d2.hi[0] - p.domain.hi[0]) * 1e6 == pytest.approx(351.9, abs=0.5)
+    assert (d2.hi[2] - p.domain.hi[2]) * 1e6 == pytest.approx(32.5, abs=0.5)
+
+
+def test_padding_an_already_commensurate_domain_changes_nothing():
+    lo = (0.0, 0.0, 0.0)
+    dom = Box("d", lo, (0.01, 0.01, 0.01))
+    one = (Axis("x", 1e-4, 0), Axis("y", 1e-4, 0), Axis("z", 1e-4, 0))
+    p = Plan(domain=dom, axes=one, fine=Box("f", lo, (0.005, 0.005, 0.005)))
+    assert commensurate_domain(p.domain, p.axes).hi == pytest.approx(dom.hi)
+
+
+def test_the_grid_fit_bar_refuses_the_error_that_cost_thirteen_microns():
+    """0.99% on z was measured putting the z-normal wall 13.45 um off the CAD while the x-normal
+    wall stayed at 1.06. A 2% bar - which is what this was - passes it."""
+    assert GRID_FIT_BAR < 0.0099, (
+        f"{GRID_FIT_BAR} admits the 0.99% that cost 13.45 um on that axis's walls")
+    assert GRID_FIT_BAR > 2e-6, "and it must admit the -0.0002% that commensurate_domain reaches"
+
+
+# ------------------------------- the block stack, whose depth cell is not the one the plan reports
+#: The measured planes a plate stack lands on - the chip interface, the coolant floor, its ceiling.
+CHIP_TOP = 0.020130178
+BAND_LO = 0.021610178
+BAND_HI = 0.023110178
+
+
+def _stacked_plate():
+    dom = Box("plate", (0.0, 0.0201102, 0.0), (0.1775, 0.0619462, 0.101))
+    fine = Box("fine", (0.0361, BAND_LO, 0.0286), (0.0938, BAND_HI, 0.0786))
+    return plan_for_passages(dom, fine, CHANNEL, BAND)
+
+
+def test_a_block_stack_gives_the_fin_band_sixteen_cells_where_the_plan_reports_fourteen():
+    """Same class of error as the headline one, one axis over. `block_mesh(depth_planes=...)` has to
+    give each band a WHOLE number of rows, so the depth cell is per band and `delivered_m` - the
+    uniform-background figure - stops being a cell any band has."""
+    p = _stacked_plate()
+    bands = p.bands((CHIP_TOP, BAND_LO, BAND_HI))
+    assert len(bands) == 4
+    fine = [b for b in bands if b["in_fine"]]
+    assert len(fine) == 1
+    assert fine[0]["rows"] == 4
+    assert fine[0]["cells"] == 16, "four rows at two halvings is sixteen cells, not fourteen"
+    assert fine[0]["cell_m"] * 1e6 == pytest.approx(93.750, abs=0.001)
+    # and the plan reports a cell no band has
+    assert p.delivered_m[p.depth_axis] * 1e6 == pytest.approx(106.724, abs=0.001)
+    assert p.target_m[p.depth_axis] * 1e6 == pytest.approx(107.143, abs=0.001)
+
+
+def test_fourteen_cells_through_the_depth_is_unreachable_at_two_halvings():
+    """Arithmetic, not bad luck: a band gets `rows` rows and `rows * 2**halvings` cells, so the
+    count is always a multiple of 2**halvings and 14 is not a multiple of 4."""
+    p = _stacked_plate()
+    h = p.axes[p.depth_axis].halvings
+    assert h == 2
+    assert DEPTH_CELLS % (2 ** h) != 0
+    for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)):
+        assert b["cells"] % (2 ** h if b["in_fine"] else 1) == 0
+
+
+def test_the_halvings_do_not_apply_outside_the_fine_box():
+    """A band outside the fine box keeps its row as its cell; nothing divides it further. Reporting
+    otherwise claimed a 19.978 um band held four cells of 4.994 um."""
+    p = _stacked_plate()
+    for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)):
+        if not b["in_fine"]:
+            assert b["cells"] == b["rows"]
+            assert b["cell_m"] == pytest.approx(b["row_m"])
+
+
+def test_band_rows_round_up_because_the_background_cell_is_a_ceiling():
+    """Rounding to nearest gave the 1,480 um band three rows of 493.333 um, which is 23% coarser
+    than the 400 um metal cell it was sized for. The background is the coarsest the metal may be."""
+    p = _stacked_plate()
+    bg = p.axes[p.depth_axis].background_m
+    for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)):
+        if b["extent_m"] > bg:
+            assert b["row_m"] <= bg + 1e-15, (
+                f"a band row of {b['row_m'] * 1e6:.3f} um is coarser than the {bg * 1e6:.3f} um "
+                f"background it was sized for")
+
+
+def test_a_stack_whose_depth_cell_is_not_the_plans_is_refused_with_both_numbers():
+    p = _stacked_plate()
+    assert refuse_for_depth_planes(p, ()) == "", "no planes, no stack, nothing to refuse"
+    why = refuse_for_depth_planes(p, (CHIP_TOP, BAND_LO, BAND_HI))
+    assert "16 cells of 93.7500 um" in why
+    assert "14 of 107.1429 um" in why
+    assert "multiple of 2**2" in why
+
+
+def test_the_chip_interpenetration_band_is_refused_by_name():
+    """A 19.978 um band against a 495.8 um cell on the other axes is an aspect ratio of 25, and
+    that band is the 20 um the chip and the plate interpenetrate by - a fault in the CAD."""
+    p = _stacked_plate()
+    why = refuse_for_depth_planes(p, (CHIP_TOP, BAND_LO, BAND_HI))
+    assert "INTERPENETRATE" in why
+    assert "aspect ratio of 25" in why
+    thin = [b for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)) if b["thin"]]
+    assert len(thin) == 1 and thin[0]["extent_m"] * 1e6 == pytest.approx(19.978, abs=0.01)

@@ -143,8 +143,13 @@ def block_mesh(plan: Plan, *, patch: str = "domain_box",
     levels = sorted({float(d.lo[1]), float(d.hi[1]), *(float(p) for p in depth_planes)})
     if levels[0] < d.lo[1] - 1e-12 or levels[-1] > d.hi[1] + 1e-12:
         raise ValueError(f"a depth plane lies outside the domain {d.lo[1]}..{d.hi[1]}")
-    cell = (d.hi[1] - d.lo[1]) / ny
-    counts = [max(1, round((levels[i + 1] - levels[i]) / cell)) for i in range(len(levels) - 1)]
+    # THE ROW COUNTS COME FROM THE PLAN, so the dict and the plan cannot disagree about what
+    # this mesh is. They used to be computed here with `round` on the uniform cell, which gave
+    # the 1,480 um band 3 rows of 493.333 um - 23% coarser than the 400 um it was sized for -
+    # while `plan.bands` said 4 of 370.000. `plan.bands` rounds UP, because the background is
+    # the COARSEST the surrounding metal may be, and `plan.refuse_for_depth_planes` reports
+    # what the stack then delivers against what was asked for.
+    counts = [b["rows"] for b in plan.bands(tuple(depth_planes))]
 
     # Vertices by the LAST axis, with the FIRST innermost: the canonical ordering, so each block's
     # i is +x, j is +y and k is +z and the division triple means what it says.
