@@ -310,7 +310,8 @@ async function mountView(host, sessionId, jobId) {
 /* ---------- the review ---------- */
 
 /** Open the full-screen review for a job. Resolves to a controller once the review is drawn.
- *  `opts.onRun({ok, unanswered, said})` hears "Run it" succeed; `opts.onClose()` the way back to
+ *  `opts.onRun({ok, unanswered, said})` hears "Run it" succeed; `opts.onLost({said})` hears that the
+ *  repair being approved is no longer stored (the caller offers a fresh run); `opts.onClose()` the way back to
  *  the run page. An `offered` review (the run was delivered) is read, not decided. */
 export async function openReview(jobId, opts = {}) {
   document.getElementById("rv-" + jobId)?.remove();
@@ -585,6 +586,12 @@ export async function openReview(jobId, opts = {}) {
       return opts.onRun?.({ ok: true, unanswered: left, said });
     }
     if (r.status === 503) return say("the run could not be resumed just now. your answers are kept - try again in a moment.");
+    /* THE REPAIR THEY APPROVED IS GONE (missing or expired): said plainly, and a fresh run offered -
+       never started for them. The review stays open, so keeping the original is still one answer away. */
+    if (r.status === 410) {
+      say((r.data || {}).detail || "The repaired part you reviewed is no longer stored, so we can't apply it.");
+      return opts.onLost?.({ said: (r.data || {}).detail || "" });
+    }
     if (r.status === 409) return say(((r.data || {}).detail || "this run is not waiting for a review")
       + " - if it was delivered, run it again from the chat.");
     say("the run could not be started. try again.");

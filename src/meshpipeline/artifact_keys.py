@@ -67,6 +67,19 @@ def returned_cad_key(job: str, digest: str, suffix: str = ".step") -> str:
     return f"{_PREFIX}/{job}/returned-{digest[:16]}{safe}"
 
 
+def held_cad_key(job: str, digest: str, suffix: str = ".step") -> str:
+    """Where a repaired part HELD FOR REVIEW lives (application/repair_held.py): the exact bytes the
+    person reviews, never offered for download. Content-addressed, and never under a `repaired-`
+    name: until a person approves them these bytes are not the job's repaired CAD."""
+    safe = suffix if suffix.startswith(".") else f".{suffix}"
+    return f"{_PREFIX}/{job}/held-{digest[:16]}{safe}"
+
+
+def held_record_key(job: str, digest: str) -> str:
+    """Where the held repair's record (its repair report and result contract) lives. Content-addressed."""
+    return f"{_PREFIX}/{job}/held-repair-{digest[:16]}.json"
+
+
 def mesh_hints_key(job: str, digest: str) -> str:
     """Where a returned STEP's mesh-size hints sidecar lives. Content-addressed."""
     return f"{_PREFIX}/{job}/mesh-hints-{digest[:16]}.json"

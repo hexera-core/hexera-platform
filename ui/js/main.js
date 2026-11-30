@@ -157,7 +157,9 @@ function parkedRun(job) {
   const id = job.job_id || job.id || getState.jobId();
   if (_parkedShown.has(id)) return;
   _parkedShown.add(id);
-  const opts = { onRun: (r) => { _parkedShown.delete(id); Stage.chat("assistant", r.said); } };
+  const opts = { onRun: (r) => { _parkedShown.delete(id); Stage.chat("assistant", r.said); },
+    // the approved repair is gone: say so in the conversation and offer a fresh run, never start one
+    onLost: (r) => { if (r.said) Stage.chat("assistant", r.said); offerNewRun(); } };
   openParked(id, Stage.col(), opts).then((el) => { el?.querySelector("button")?.click(); });
 }
 

@@ -473,6 +473,30 @@ def _done(state, out: dict) -> dict:
                                     fixed=int(counts.get("fixed") or 0))
 
 
+def _held_lost(state, answer: str | None, why: str, *, route: str = "") -> dict:
+    """The run whose held repair could not be restored (application/repair_held.HeldRepairLost).
+
+    KEPT ORIGINAL: nothing is lost - the original stands and the run goes on as the person chose.
+    APPROVED: the run ENDS here (graph.route_after_repair_attempt), saying plainly that the repair
+    they approved is gone and offering a re-run. It never repairs again on its own: a fresh repair
+    is not the one they reviewed."""
+    from meshpipeline.pipeline import repair_result
+
+    logger.warning("node_repair_attempt: the held repair could not be restored (%s) - answer=%s "
+                   "- job_id=%s", why, answer, state.get("job_id", "unknown"))
+    if answer == repair_result.KEPT_ORIGINAL:
+        declined = _declined("the person kept their original on the review", outcome="needs_review",
+                             route=route)
+        declined["repair_attempt"]["result"] = {
+            "engine_result": None, "needs_review": True, "review_bypass": False,
+            "auto_accepted": False, "accepted_by_person": False, "declined_by_person": True,
+            "waiting_for_review": False, "applied": False, "choice": goal_request.choice_of(state)}
+        return {**declined, "repair_review_candidates": []}
+    lost = _declined(f"the repair the person approved could not be restored: {why}",
+                     outcome=repair_result.CANDIDATE_LOST, route=route)
+    return {**lost, "repair_review_candidates": []}
+
+
 def _review_decision(state, result: dict | None, directives) -> dict:
     """Whether the engine's result may be applied, and how that was decided (CRS v5 beta,
     "Bypass permission"). The record rides on `repair_attempt.result` into the job's section.
@@ -509,6 +533,7 @@ def _review_decision(state, result: dict | None, directives) -> dict:
 async def _attempt(state: PipelineState, *, lane=None) -> dict:
     import asyncio
 
+    from meshpipeline.application import repair_held
     from meshpipeline.cad.repair.triage import ROUTE_CONSERVATIVE_REPAIR, recommend
     from meshpipeline.pipeline import repair_result
     from meshpipeline.pipeline.geometry_state import materialized as _materialized
@@ -556,6 +581,13 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
     # same place and re-derives the repair, which is why the derived identity is deterministic.
     destination = source.with_name(f"{source.stem}-repaired{source.suffix}")
 
+    # A RUN ANSWERING A CHANGE REVIEW NEVER REPAIRS AGAIN (application/repair_held.py). The repair is
+    # not deterministic, so a second repair is not the one the person reviewed: approved, the held
+    # repair is restored - the very bytes and result the review showed - and delivered or meshed;
+    # kept, the original stands. A held repair that cannot be restored ends the run saying so.
+    answer = repair_result.review_answer(state.get("repair_directives") or ())
+    held_ref = repair_result.held_candidate(state.get("repair_directives") or ())
+
     # OPTIONAL MODEL GUIDANCE. OFF TOUCHES NOTHING. SHADOW asks and only records; LIVE adds its
     # proposals after the engineer's and replay directives, which keep their place. All of them
     # enter the same RepairPlanner and the kernel judges each directive exactly the same way.
@@ -564,7 +596,7 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
     # it is read by `_review_decision`, and never handed to the planner as one.
     directives = repair_result.without_acceptances(state.get("repair_directives") or ())
     shadow_plan = None
-    if posture != "off":
+    if posture != "off" and answer is None:
         plan = await _prepass(report, job_id)
         if posture == "shadow":
             shadow_plan = plan if plan is not None else _EmptyPlan()
@@ -600,7 +632,7 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
     # (pipeline/repair_progress.py), and its clock is v5's file wall plus v3's (the automatic fallback's).
     timeout_s = repair_timeout_s()
     relay = None
-    if rcfg.CAD_REPAIR_ENGINE == "v5" and _accepts(repair_step_file, "on_progress"):
+    if answer is None and rcfg.CAD_REPAIR_ENGINE == "v5" and _accepts(repair_step_file, "on_progress"):
         from meshpipeline.pipeline.repair_progress import ProgressRelay
         # ...as the narration rows the lane already draws AND as the typed `repair_progress`
         # events the repair view reads (the lane's own Lane, which numbers and re-says them)
@@ -612,16 +644,31 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
         # delaying a mesh that was viable all along. The thread is abandoned on expiry (the kernel
         # offers no interruption point) and the run proceeds on the original.
         try:
-            repair_report = await asyncio.wait_for(
-                asyncio.to_thread(repair_step_file, source, destination,
-                                  directives=directives, goal=goal, **extra),
-                timeout=timeout_s)
+            if answer is None:
+                repair_report = await asyncio.wait_for(
+                    asyncio.to_thread(repair_step_file, source, destination,
+                                      directives=directives, goal=goal, **extra),
+                    timeout=timeout_s)
+            else:
+                # THE REVIEWED REPAIR, restored and checked byte for byte; the part itself only
+                # when it was approved (kept, only its report is read, for what it found)
+                try:
+                    repair_report = await asyncio.wait_for(
+                        asyncio.to_thread(repair_held.restore, held_ref, destination,
+                                          with_step=answer == repair_result.APPROVED),
+                        timeout=timeout_s)
+                except TimeoutError as exc:
+                    # never "the repair ran out of time, meshing the original": nothing repaired
+                    raise repair_held.HeldRepairLost("the held repair could not be read in time") from exc
         finally:
             if relay is not None:
                 await relay.stop()
-        for item in repair_report.measurements:
+        for item in repair_report.measurements if answer is None else ():
             if item.name == "investigation_trace" and isinstance(item.value, dict):
                 await _park_trace(str(job_id), {"investigation_trace": item.value})
+    except repair_held.HeldRepairLost as exc:
+        _shadow_row(job_id, shadow_plan, "not_executed")
+        return _held_lost(state, answer, str(exc), route=advice.route)
     except TimeoutError:
         logger.warning("node_repair_attempt: the repair exceeded %.1fs - continuing on the "
                        "original - job_id=%s", timeout_s, job_id)
@@ -840,6 +887,13 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
         # THE HELD FILE: not delivered and not meshed, but drawn beside the original on the review
         # screen (application/repair_viewer.py) so the person sees what they are approving.
         goal_record["held_path"] = str(destination)
+        # ...and ITS REPORT beside it: the terminal path stores both with the park
+        # (application/repair_held.py), so the answered run restores this repair, not a new one
+        goal_record["held_report_path"] = repair_held.write_report(repair_report.to_dict(),
+                                                                   destination)
+    elif answer == repair_result.APPROVED:
+        # THE APPROVED REPAIR, restored: which held repair this run delivers
+        goal_record["restored_from"] = dict(held_ref or {})
     if goal is not None:
         goal_record["goal"] = goal.value
         # THE THRESHOLD AS ASKED, recorded whether or not the seam below carries it yet: a reader
