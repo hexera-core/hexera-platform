@@ -169,6 +169,99 @@ def _boundary_triangles(ws: Path) -> np.ndarray:
     return np.concatenate(arrs) if arrs else np.zeros((0, 3, 3))
 
 
+#: CFDREQ-61: the fluid solid is tessellated for its passage field at this share of its diagonal
+SOLID_FIELD_DEFLECTION = 1.5e-4
+
+
+def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """CFDREQ-61: the passage field read on the FLUID SOLID's own tessellation (bodyfit_fluid.brep): every face wound
+    out of the fluid as the B-rep orients it (no vote), the caps at the openings left out (a chord through an opening
+    reads no passage), edges halved to the staged field's spacing. (points, radius); None when it cannot be read."""
+    try:
+        import pyvista as pv
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.BRepTools import BRepTools
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+        from meshpipeline.engines import passage as PA
+        from meshpipeline.engines.radius_field import local_radius
+        from meshpipeline.engines.vmtk.rims import _halve_long_edges
+        fl = json.loads((ws / "bodyfit_fluid.json").read_text())
+        capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
+                          float).reshape(-1, 3)
+        bb = np.asarray(fl.get("bbox_m") or [], float)
+        shape = TopoDS_Shape()
+        if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
+            return None
+        diag = float(np.linalg.norm(bb[3:] - bb[:3]))
+        BRepMesh_IncrementalMesh(shape, SOLID_FIELD_DEFLECTION * diag, False, 0.3, True)
+        P: list = []
+        F: list = []
+        ex = TopExp_Explorer(shape, TopAbs_FACE)
+        while ex.More():
+            face = TopoDS.Face_s(ex.Current())
+            ex.Next()
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, g)
+            cm = g.CentreOfMass()
+            c = np.array([cm.X(), cm.Y(), cm.Z()])
+            if len(capc) and float(np.min(np.linalg.norm(capc - c, axis=1))) < 1e-4 * diag + 1e-6:
+                continue
+            loc = TopLoc_Location()
+            tri = BRep_Tool.Triangulation_s(face, loc)
+            if tri is None:
+                continue
+            tr = loc.Transformation()
+            base = len(P)
+            for k in range(1, tri.NbNodes() + 1):
+                q = tri.Node(k).Transformed(tr)
+                P.append((q.X(), q.Y(), q.Z()))
+            rev = face.Orientation() == TopAbs_REVERSED
+            for k in range(1, tri.NbTriangles() + 1):
+                a, b, cc = tri.Triangle(k).Get()
+                F.append([base + a - 1, base + cc - 1, base + b - 1] if rev
+                         else [base + a - 1, base + b - 1, base + cc - 1])
+        if len(F) < 4:
+            return None
+        m = pv.PolyData(np.asarray(P, float), np.hstack([np.full((len(F), 1), 3), np.asarray(F)]).ravel()).clean()
+        p0 = np.asarray(m.points, float)
+        f0 = np.asarray(m.faces).reshape(-1, 4)[:, 1:]
+        h = max(diag * PA.FIELD_EDGE_FRACTION,
+                float(np.sqrt(PA.point_areas(p0, f0).sum() / (0.6 * PA.FIELD_MAX_POINTS))))
+        pts, faces = p0, f0
+        for _ in range(24):
+            pts, faces = _halve_long_edges(p0, f0, h)
+            if len(pts) <= PA.FIELD_MAX_POINTS:
+                break
+            h *= 1.5
+        pts, faces = np.asarray(pts, float), np.asarray(faces, np.int64)
+        r = local_radius(pts, faces, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
+        return pts, np.asarray(r, float)
+    except Exception:  # noqa: BLE001 - the staged field alone, as before
+        logger.debug("bodyfit internal: the fluid solid's passage field was not read", exc_info=True)
+        return None
+
+
+def plan_field(pts, radius, solid) -> tuple[np.ndarray, str]:
+    """CFDREQ-61: the passage radius each wall point is sized from - the FLUID SOLID's reading at the nearest of its
+    points when it was read (the geometry the mesh is built from and the resolution gate measures), else the staged
+    wall's. Against the reading on delivered meshes (wound as meshed) the staged wall agreed within a factor 1.5 on
+    1% (136432) and 29% (123852) of the wall area - it read 123852's 12.2 mm side tubes as its 70 mm outlet and put
+    3.8 mm 'passages' where the mesh has none - and the fluid solid's on 95% and 91%. (radius, which field)."""
+    r = np.asarray(radius, float)
+    if solid is None or not len(solid[0]) or not len(r):
+        return r, "staged wall"
+    from scipy.spatial import cKDTree
+    rs = np.asarray(solid[1], float)[cKDTree(np.asarray(solid[0], float)).query(np.asarray(pts, float))[1]]
+    return rs, "fluid solid"
+
+
 def closed_volume(tris: np.ndarray) -> float:
     a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
     return float(abs(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) / 6.0)
@@ -260,6 +353,12 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             remap = np.full(len(pts), -1, dtype=np.int64)
             remap[used] = np.arange(len(used))
             pts, radius, faces = np.asarray(pts)[used], np.asarray(radius)[used], remap[faces]
+    # CFDREQ-61: the passage field read on the fluid solid itself (plan_field)
+    r_staged = np.asarray(radius, float)
+    radius, field_of = plan_field(pts, r_staged, solid_passage_field(ws))
+    logger.info("bodyfit internal plan: passage field from the %s (radius median %.3g mm, 5th %.3g; the staged wall "
+                "read %.3g, %.3g)", field_of, 1e3 * float(np.median(radius)), 1e3 * float(np.percentile(radius, 5)),
+                1e3 * float(np.median(r_staged)), 1e3 * float(np.percentile(r_staged, 5)))
     tris = _boundary_triangles(ws)
     openings = rec.get("openings") or {}
     # each opening's area is its staged LID's (the mouth the flow crosses): the B-rep record's own area is the port
@@ -459,4 +558,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 
 
 __all__ = ["BUILD_FAILED", "FLUID_GUARD_S", "MAX_FACES", "PAYLOAD", "STAGING_REFUSED", "STEPPED_ASIDE",
-           "build_fluid", "closed_volume", "drive", "fluid_job", "plan_case", "stage"]
+           "build_fluid", "closed_volume", "drive", "fluid_job", "plan_case", "plan_field",
+           "solid_passage_field", "stage"]

@@ -273,3 +273,35 @@ def test_a_size_holds_across_its_own_passage_before_it_grows(tmp_path):
     assert law(15.0, 0.0, 0.0) == pytest.approx(3.0)             # 10 past it: 1 + 0.2 x 10
     n = IP.write_sizes(tmp_path / "s.txt", np.zeros((2, 3)), np.ones(2), np.array([0.5, 0.7]))
     assert n == 2 and np.allclose(IP.read_hold(tmp_path / "s.txt"), [0.5, 0.7])
+
+
+def test_the_plan_reads_its_passages_on_the_fluid_solid(tmp_path, monkeypatch):
+    # CFDREQ-61: the fluid solid's own faces, wound out of the fluid, the caps at the openings left out: a 20 mm bore
+    # reads its 10 mm radius (the staged wall read 123852's 12.2 mm side tubes as its 70 mm outlet)
+    pytest.importorskip("OCP")
+    pytest.importorskip("pyvista")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import internal as BI
+    r, L = 0.01, 0.1
+    from meshpipeline.engines import passage as PA
+    monkeypatch.setattr(PA, "FIELD_EDGE_FRACTION", 1.0 / 40.0)     # a coarse read: seconds, not minutes
+    monkeypatch.setattr(PA, "FIELD_MAX_POINTS", 3000)
+    BRepTools.Write_s(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), r, L).Shape(),
+                      str(tmp_path / "bodyfit_fluid.brep"))
+    (tmp_path / "bodyfit_fluid.json").write_text(json.dumps({
+        "bbox_m": [-r, -r, 0.0, r, r, L],
+        "caps": [{"name": "in", "role": "inlet", "face_centroids": [[0.0, 0.0, 0.0]]},
+                 {"name": "out", "role": "outlet", "face_centroids": [[0.0, 0.0, L]]}]}))
+    field = BI.solid_passage_field(tmp_path)
+    assert field is not None
+    pts, rr = field
+    assert np.all(np.abs(np.hypot(pts[:, 0], pts[:, 1]) - r) < 1e-3)          # the bore only, no cap points
+    assert float(np.median(rr)) == pytest.approx(r, rel=0.1)
+    # the plan sizes from it at its own points; without it, from the staged wall
+    probe = np.array([[r, 0.0, L / 2]])
+    got, which = BI.plan_field(probe, np.array([0.035]), field)
+    assert which == "fluid solid" and got[0] == pytest.approx(r, rel=0.1)
+    assert BI.plan_field(probe, np.array([0.035]), None)[1] == "staged wall"
