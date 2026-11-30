@@ -575,12 +575,17 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
     """The band (in <case>/constant/polyMesh, from gmshToFoam) merged with the cubes and stitched face to face at
     the join; the emptied join patches dropped. Returns "" or why it stopped."""
     pm = ws / "constant" / "polyMesh"
+    # stitchMesh writes its mesh-flux field to 0/; the next route's stitch would read it at the old patch sizes
+    (ws / "0" / "meshPhi").unlink(missing_ok=True)
     rc = foam(ws, f"mergeMeshes -overwrite . {HX.CORE_DIR}/core", "log.mergeMeshes", bashrc=bashrc,
               timeout=deadline - time.monotonic())
     if rc != 0:
         return f"mergeMeshes rc {rc}"
     rc = foam(ws, f"stitchMesh -perfect -overwrite {HX.JOIN_CORE} {HX.JOIN_BAND}", "log.stitchMesh", bashrc=bashrc,
               timeout=deadline - time.monotonic())
+    (ws / "0" / "meshPhi").unlink(missing_ok=True)
+    if (ws / "0").is_dir() and not any((ws / "0").iterdir()):
+        (ws / "0").rmdir()
     if rc != 0:
         return f"stitchMesh rc {rc}"
     for x in _ZONES:
