@@ -53,6 +53,7 @@ from meshpipeline.cad.ingest.ecxml_build import (
     _Tol,
     _um,
     _unique_namer,
+    _volume_spans,
     length_words,
 )
 
@@ -140,6 +141,7 @@ def _place(model: EcxmlModel, collapse) -> Placement:
         if not o.active and o.kind not in ("assembly", "heatsink"):
             records["inactive"].append({"name": o.name, "kind": o.kind, "path": list(o.path)})
     heatsink_parts: dict[tuple, list[Obj]] = {}
+    spans = _volume_spans(objs, snapped)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):
@@ -202,7 +204,7 @@ def _place(model: EcxmlModel, collapse) -> Placement:
         elif k == "enclosure":
             parts.append(_enclosure(o, box, noise))
         elif k == "solid2dBlock":
-            if not _plate(o, box, domain, noise, parts, records, notes):
+            if not _plate(o, box, domain, noise, parts, records, notes, spans):
                 fate[o.order] = "boundary patch or baffle"
                 extra.append(_flat(o, box))
         elif k in ("grille", "rectangular2dFan", "source2dBlock"):

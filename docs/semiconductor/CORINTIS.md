@@ -132,8 +132,14 @@ Answered on the same call, closing items 1 to 5 of the list below:
 
 - **Conjugate**, not conduction. (closes 1)
 - **`port_a` is the OUTLET and `port_b` the INLET**, from them, not by exclusion. (closes 6)
-- The ECXML's 25 heat sources and their powers are the **operating case**, not placeholders.
-  (closes 5 - the zeros we read are our reader's problem, not an absent power map)
+- The ECXML's 25 heat sources are the **operating case**. **CORRECTED 30 Nov: their FOOTPRINTS
+  are, and their WATTS are not in the file.** Measured: all **44** `<powerDissipation>` elements
+  read exactly 0, `powerDissipation` is the only power-bearing field, and the file's root `<name>`
+  is `dfsi_units W_m2`, which reads as a companion DFSI power map in W/m2 that we do not have. So
+  item 5 below is NOT closed, and it blocks Phase 3. See `ECXML_CHIP.md` section 4.
+
+  This is NOT the same situation as the voids: the voids ARE declared in the file and our reader
+  dropped one of them. The powers are genuinely absent.
 - **Laminar.**
 - **Layer count is ours to choose.**
 - There are supposed to be **fills for the two voids in the chip stack, in the ECXML itself**. She
@@ -147,7 +153,7 @@ scales and 4 is the worse one:
 | Passage | Width **(measured)** | Cells across, as delivered |
 |---|---|---|
 | Broad: serpentine and manifold | 2.11 mm | **12** |
-| Thin: fin channels | 100.6 um | **4.46** |
+| Thin: fin channels | 100.601 um (median) | **3.9988** (median; 3.51% of channels at only 3) |
 
 Our own product rule is `engines/passage.py: PASSAGE_CELLS_ACROSS = 13`, which sits inside her
 12-15. The conjugate engine ignores it, sizes from `CELLS_ACROSS_BY_FIDELITY` (4 to 8), and
@@ -157,7 +163,31 @@ refused. See `BODY_FITTED_PLAN.md`.
 ### What this costs
 
 cfMesh cannot produce a body-fitted wall at any setting - its walls are a cut-cell staircase by
-construction, 92.84% of wetted area within half a degree of an axis **(measured)**. So the route
+construction.
+
+**CORRECTION, 30 Nov.** The 92.84% figure that used to stand here reproduces on no sidecar and
+nothing in `src/` or `devtools/` computes it. Measured on `sidecar/deliver`, patch
+`fluid_to_solid`, 16,619,777 faces: **98.9574%** within half a degree of an axis. cbox8 98.9607%,
+cbox2b 98.2675%.
+
+**And the angle is the wrong metric anyway.** In the fin band the delivered cfMesh wall is
+**100.0000%** within half a degree over 11,900,872 faces, while **the CAD itself is 90.17%**,
+because the channel sidewalls genuinely ARE axis-parallel. So a perfect body-fitted mesh scores
+about 90 and a pure staircase scores 100: the test is inverted and would pass the mesh it exists
+to reject.
+
+The honest evidence of the staircase is POSITION, not angle **(measured)**:
+
+| | Channel width |
+|---|---|
+| CAD | 100.60 um, unimodal, CV 0.89% |
+| Delivered cfMesh | **trimodal: 88.014 um (36.1%), 110.017 um (52.7%), 132.021 um (6.4%)** |
+| snappy, band-aligned | **100.639 um, unimodal, CV 0.57%**, walls on the CAD to 0.001 um |
+
+Slot flow goes as width cubed, so cfMesh made two identical channels differ by 3.4x in
+conductance. See `PHASE_1_1_SNAPPY.md`.
+
+So the route
 changes, not the settings. Work moved to branch `rehaan/body-fitted`.
 
 ## What is still unknown

@@ -793,6 +793,7 @@ def build(model: EcxmlModel) -> EcxmlBuild:
         if not o.active and o.kind not in ("assembly", "heatsink"):
             records["inactive"].append({"name": o.name, "kind": o.kind, "path": list(o.path)})
     heatsink_parts: dict[tuple, list[Obj]] = {}
+    spans = _volume_spans(objs, snapped)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):
@@ -846,7 +847,7 @@ def build(model: EcxmlModel) -> EcxmlBuild:
         elif k == "enclosure":
             parts.append(_enclosure(o, box, noise))
         elif k == "solid2dBlock":
-            if not _plate(o, box, domain_box, noise, parts, records, notes):
+            if not _plate(o, box, domain_box, noise, parts, records, notes, spans):
                 fate[o.order] = "boundary patch or baffle"
         elif k in ("grille", "rectangular2dFan", "source2dBlock"):
             _face_object(o, box, domain_box, noise, records)
@@ -958,8 +959,14 @@ def build(model: EcxmlModel) -> EcxmlBuild:
         regions.append({
             "name": p.name, "type": "solid", "kind": p.kind,
             "material": p.material, "power_W": p.power,
+            # The box AS BUILT, not as declared. For almost every object those are the same
+            # thing, but a solid2dBlock's thickness comes from the gap at its plane rather than
+            # from its own `<size>` (see `_plate`), so reporting the declared box here would make
+            # the sidecar a second source of truth that disagrees with the geometry beside it.
+            # A multi-object part is a heat sink, whose per-object boxes are its own pieces.
             "objects": [{"name": o.name, "path": list(o.path), "kind": o.kind,
-                         "box_m": snapped(o).as_dict(), "power_W": o.power,
+                         "box_m": (p.box if len(p.objects) == 1 else snapped(o)).as_dict(),
+                         "power_W": o.power,
                          "material": o.material or None} for o in p.objects],
             "volume_m3": _volume(shape), "centroid_m": _centroid(shape),
             "surface_area_m2": _area(shape),
@@ -1197,8 +1204,60 @@ def _rect(o: Obj, box: _Box, clip: _Box | None = None) -> dict:
             "thickness_m": box.hi[axis] - box.lo[axis], "order": o.order}
 
 
+#: The object kinds whose box is entirely material. A 2D plate's thickness is read off the gap
+#: these leave, so this list decides what counts as "the stack". An enclosure is NOT here: its box
+#: is mostly air and only its wall slabs are material, and a plate inside an enclosure sits in the
+#: air, not against a wall.
+_VOLUME_KINDS = ("solid3dBlock", "printedCircuitBoard", "twoResistorModel", "solidCylinder")
+
+
+def _volume_spans(objs, snapped) -> list[_Box]:
+    """Every volume object's box, computed BEFORE anything is placed.
+
+    This is a pre-pass on purpose. `_plate` reads the gap its plate sits against, and a gap that
+    were read off the parts placed SO FAR would depend on where in the file the plate happens to be
+    declared. On the first real customer's chip the order happens to work; relying on that is how a
+    second file breaks.
+    """
+    out = []
+    for o in objs:
+        if o.kind not in _VOLUME_KINDS or not o.active:
+            continue
+        if o.props.get("heatsink"):
+            continue
+        out.append(snapped(o))
+    return out
+
+
+def _gap_against(box: _Box, axis: int, plane: float, spans: list[_Box], domain: _Box,
+                 noise: float) -> tuple[float, float]:
+    """The free span above and below `plane` along `axis`, over the plate's own footprint.
+
+    "Over its own footprint" is the whole point: a plate 70 x 78.6 mm wide sits against whatever
+    the stack puts directly under it, and a body somewhere else in the model is not that. So only
+    the volumes that overlap the plate in both cross directions count.
+
+    A volume that straddles the plane closes that side to zero. The domain closes the far end, so
+    a plate on an open face reads the distance to the domain rather than infinity.
+    """
+    cross = [i for i in range(3) if i != axis]
+    up = domain.hi[axis] - plane
+    down = plane - domain.lo[axis]
+    for s in spans:
+        if not all(min(s.hi[i], box.hi[i]) - max(s.lo[i], box.lo[i]) > noise for i in cross):
+            continue
+        lo_a, hi_a = s.lo[axis], s.hi[axis]
+        if lo_a < plane - noise and hi_a > plane + noise:
+            return 0.0, 0.0                  # the plane is inside a solid: no gap either side
+        if lo_a >= plane - noise:
+            up = min(up, lo_a - plane)
+        if hi_a <= plane + noise:
+            down = min(down, plane - hi_a)
+    return max(0.0, up), max(0.0, down)
+
+
 def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], records: dict,
-           notes: list[str]) -> bool:
+           notes: list[str], spans: list[_Box] | None = None) -> bool:
     """A solid2dBlock: a wall patch on the domain's side, a thin solid inside the domain, or a
     baffle (sidecar only). True when it became a solid."""
     face = _on_domain_face(o, box, domain, noise)
@@ -1216,12 +1275,43 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
     span = min(box.hi[i] - box.lo[i] for i in range(3) if i != axis)
     if noise < thickness <= span:
         # a plate is thinner than it is wide; anything else in the normal size is not a thickness
+        #
+        # THE THICKNESS IS THE GAP, NOT THE DECLARATION. Icepak writes a sentinel in a 2D block's
+        # size along its own normal: the first real customer's chip declares 1 mm there against a
+        # 70 um gap, and the comment at the size reader already records 3333 metres having been
+        # seen. Taking that literally built the underfill a millimetre UPWARD from the interposer,
+        # through four other solids and 181 um into the TIM, leaving the void it belonged in as
+        # air: 623x the thermal resistance there, and 60.3% of the TIM overwritten, on the one
+        # surface a chip-to-plate conformal mesh is about.
+        #
+        # So: keep the declaration when it fits the gap on the side it was declared toward, and
+        # only override it when building it as declared would drive the plate through other
+        # solids. A plate whose declaration fits is untouched, which is the case the same file
+        # also contains - its 50 um underfill declares its true thickness and comes out right.
+        lo_a, hi_a = box.lo[axis], box.hi[axis]
+        up, down = _gap_against(box, axis, lo_a, spans or [], domain, noise)
+        if thickness > up + noise and (up > noise or down > noise):
+            side = "up" if up >= down else "down"
+            fitted = up if side == "up" else down
+            if side == "up":
+                lo_a, hi_a = box.lo[axis], box.lo[axis] + fitted
+            else:
+                lo_a, hi_a = box.lo[axis] - fitted, box.lo[axis]
+            box = _Box([lo_a if i == axis else box.lo[i] for i in range(3)],
+                       [hi_a if i == axis else box.hi[i] for i in range(3)])
+            notes.append(
+                f"{o.label}: the file gives this 2D plate a size of {thickness * 1e6:,.0f} um "
+                f"along its own normal, which no gap at its plane matches "
+                f"({up * 1e6:,.0f} um above, {down * 1e6:,.0f} um below). That size is a sentinel "
+                f"from the authoring tool, so the plate is built {fitted * 1e6:,.0f} um "
+                f"{'above' if side == 'up' else 'below'} its plane, filling the gap it was "
+                f"declared for")
         part = _Part(name="", kind="solid2dBlock", objects=[o], box=box, order=o.order,
                      material=o.material or None, power=o.power or 0.0, wall=True,
                      make=_box_maker(box))
         part.walls.append((axis, box.lo[axis], box.hi[axis], box))
         part.notes.append("a 2D plate in the authoring tool, built as a solid of the thickness the "
-                          "file gives it so that it blocks the flow and conducts")
+                          "gap at its plane gives it so that it blocks the flow and conducts")
         parts.append(part)
         return True
     records["baffles"].append({

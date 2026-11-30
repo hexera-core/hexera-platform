@@ -38,9 +38,93 @@ can no longer be spent on. Each open item is marked.
 - Acceptance is **CHT convergence**, not checkMesh. Every criterion below is a proxy for it.
 - Illegal faces do not gate. Non-orthogonality limit 70 not applied.
 - `port_a` is the OUTLET and `port_b` the INLET, confirmed by the customer.
-- The ECXML's 25 heat sources are the **operating case**.
+- The 25 heat-source **FOOTPRINTS** are the operating case. **Their WATTS are not in the
+  file**: all 44 `powerDissipation` elements read 0 and the root `<name>` is
+  `dfsi_units W_m2`. Measured 30 Nov. This is a question for them, not for us.
 - Layer count is **our call**.
 - The deliverable is the **mesh only**; the convergence evidence is ours to produce.
+
+---
+
+## 0. Body-fitted route, `rehaan/body-fitted`
+
+The cfMesh conjugate path is frozen. These are the items on the route that replaces it.
+
+### Landed 30 Nov
+
+- [x] **The plan**, one page and in depth — `465df932`, `a38f769d`
+- [x] **Phase 0.2 and 0.3**, the requirements of record and this tracker — `11b9cbb1`, `c8ffbe86`
+- [x] **Phase 0.4, the taper gate, PASSES.** Two independent instruments on the real STEP:
+      8524 planar faces in the fin core, every one exactly horizontal or vertical to 1.047e-14
+      against a 1e-9 bar, zero tilted, zero cones, five cylinder axes 0.000000 deg off Y; and a
+      ray-cast chord scan at three heights giving identical wall positions. Zero taper over the
+      full 1.4998 mm depth. `devtools/semiconductor/prismatic_check.py` — `cd74bf71`
+- [x] The same instrument found the part is **TWO stacked prisms**, break bisected to
+      (21.610115, 21.610178) mm, a 63 nanometre window. The sweepable extent is
+      21.610162..23.110000, not 20.1102..23.1102: a tilt test alone would have handed Phase 1.2 a
+      3.0 mm extent instead of 1.5 mm
+- [x] **Phase 1.1 passes all three requirements.** The delivered conjugate interface is on the CAD
+      to an area-weighted **0.0002 um** over 784 faces, 0 of 784 over a 1 um bar; **13.00** cells
+      across; conformal proven three ways (784 faces each side, areas equal to 4.0e-16 relative,
+      identical coordinate hashes at 10 pm). `docs/semiconductor/PHASE_1_1_SNAPPY.md` — `cd30b4f4`
+- [x] **Phase 0.5, the chip voids.** Both fills ARE declared in the file; our reader built one of
+      them 1 mm upward through four other solids, leaving the 70 um void as air (623x the
+      resistance) and overwriting 60.3% of the TIM, which is the chip-to-plate interface the
+      conformal mesh is about. Fixed as a gap rule in `_plate`, 8 tests, 6 of which fail on the
+      version before it. `docs/semiconductor/ECXML_CHIP.md`
+
+### Decided, do not re-open
+
+- **One root case, three region directories.** `splitMeshRegions` already produces separate
+  polyMesh directories coupled by matched interface faces, which is literally what they asked
+  for, and a second case directory breaks three route-independent readers.
+- **12-15 across is a CHORD SCAN**, never a mean-edge-length division. `passage.measure_passage`
+  divides by the mean WALL edge length, which on an anisotropic wall is the tangential and depth
+  edges, so a mesh with a true 13 across reports under 1. That mis-measurement is how a customer
+  came to be quoted four.
+- **Three retractions**, all because the measurement does not support them: the 92.84% staircase
+  figure reproduces on no sidecar; "4.46 across" is a median of 3.9988 at a 25.1578 um cell, not
+  22 um; and the angle metric cannot gate body-fittedness at all, because the CAD is 90.17%
+  axis-parallel in that band and a staircase is 100%.
+
+### Blocking, and new
+
+- [ ] **No machine exists that can convert the deliverable.** `gmshToFoam` needs **970 bytes per
+      cell** in one serial process, so 51.9M is 50 GB and 130M is **126 GB**. `mesh-bench` was
+      handed back and its disk archived; this laptop has 15.4 GB and caps at about 15M cells.
+      Blocks Phase 2 delivery, and it is a provisioning item with a number attached
+- [ ] **The chip interface extent is 2.02x uncertain.** `chip.ecxml` makes the chip body
+      70.0 x 78.6 mm and the TIM that bonds it 49.9 x 59.2354 mm; our own requirements doc said
+      49.8 x 54.8 mm. A conformal interface needs a cell plane at a known extent. Ask them
+- [ ] **The power map is not in the chip file.** Blocks Phase 3: the acceptance test is a
+      converging conjugate case and a conjugate case needs a heat load. Ask them, and in the
+      meantime run the ladder on a stated load with its provenance beside it
+
+### Open on the route
+
+- [ ] Buy back the angled segments' skewness: **317 highly skew faces of 3,665** on a window
+      centred at 23 deg, against **0 of 4,766** on an axis-parallel one. Single-variable runs,
+      about a second each
+- [ ] Raise the across-channel chord scan into the ENGINE as a gate, not a devtools script
+- [ ] Wire the 4-to-6.5-cells-across snap floor into `engines/preflight.py` as a refusal. Level 1
+      at 3.23 across gives 25 illegal faces; level 2 at 6.46 is clean
+- [ ] `render_snappy_multiregion_dict` hard-codes `minVol 1e-13`, an ABSOLUTE face-pyramid volume
+      that is **2,156,011x** too large for a 7.74 um cell. `snappy_runner.layer_min_vol` already
+      computes the scale-aware bar and the multiregion renderer does not call it. Every face of a
+      perfect mesh reads illegal and layers go to 0% at exit code 0
+- [ ] The repo case scaffold does not set `writePrecision`, and OpenFOAM defaults to 6 digits. At
+      x ~ 20 mm with a 7.74 um cell snappy REFUSES TO START, offering binary writeFormat as the
+      fix. Binary breaks the viewer and the boundary index, so the scaffold must raise the
+      precision
+- [ ] `multiregion_runner.background_box` rounds divisions per axis independently, so the cells
+      are neither cubic nor the requested size: measured 7.855 x 7.9925 x 7.751 um at level 10
+- [ ] `configure_mesh` derives the base cell as `diag / 40.0`, which on a 208.6 mm diagonal is
+      5.214 mm, and 5.214 / 2^L is never the commensurate 7.7408 um. The base cell must be an input
+- [ ] Raise an unoccupied gap in a declared stack into a GATE. The data is already in
+      `sidecar["thin_gaps"]` and the build report said "Smallest gap between parts: 70 um (air
+      between Interposer_1 and chip_substrate_3_1)" all along, and nothing read it. The existing
+      fill check cannot catch it: "solids plus air fill the domain to 0.0e+00" passes, because air
+      is a legitimate fill
 
 ---
 

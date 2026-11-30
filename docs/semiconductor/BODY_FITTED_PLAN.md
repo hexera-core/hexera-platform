@@ -13,12 +13,12 @@ Everything below came from Corintis on 2026-11-30 unless marked. Nothing here is
 | | Requirement | Note |
 |---|---|---|
 | Walls | **Body-fitted** | Hard, unqualified. cfMesh gives a cut-cell staircase by construction |
-| Resolution | **12–15 cells across the fin channels** | Channel is 100.6 µm, so a **6.7–8.4 µm** cell. We shipped 22 µm, 4.46 across |
+| Resolution | **12-15 cells across the fin channels** | Channel measures 100.601 um (median), so a **6.7-8.4 um** cell. We shipped a **25.1578 um** cell at a median of **3.9988** across, with 3.51% of channels at only 3 |
 | Structure | Plate and chip meshed **separately**, **conformal** at the interface | Confirmed conformal, not mapped |
 | Scope | **The whole plate** | Not a representative section. They run end-to-end sims |
 | Physics | Laminar | Re ~34–800, Dh 187 µm |
 | Ports | `port_a` = OUTLET, `port_b` = INLET | Confirmed by them, no longer our inference |
-| Powers | The ECXML's 25 heat sources are the **operating case** | Not placeholders |
+| Powers | The 25 heat-source **FOOTPRINTS** are the operating case | **The watts are NOT in the file.** All 44 `powerDissipation` elements read 0; root `<name>` is `dfsi_units W_m2`. Blocks Phase 3 |
 | Layers | **Our call** | No count specified |
 | Deliverable | **Mesh only** | They build the case |
 | Acceptance | **A CHT case converges** | Not checkMesh. No validation data exists or is coming |
@@ -35,7 +35,7 @@ The part has two passage scales and we quoted the worse one as if it were the wh
 | Passage | Width | Cells across, as delivered |
 |---|---|---|
 | Broad (serpentine, manifold) | 2.11 mm | **12** |
-| Thin (fin channels) | 100.6 µm | **4.46** |
+| Thin (fin channels) | 100.601 um (median) | **3.9988** (median) |
 
 Our own product rule, `engines/passage.py: PASSAGE_CELLS_ACROSS = 13`, sits inside her 12–15
 range. The conjugate engine ignores it and sizes from `CELLS_ACROSS_BY_FIDELITY` (4–8), reporting
@@ -52,7 +52,7 @@ wall, ~13 across, 14 layers through the channel depth. The fin field measures 57
 | Part | Cells | Today |
 |---|---|---|
 | Coolant: fin field at 13 across, 14 z layers | 29M | — |
-| Coolant at the top of her range + finer z | **40–60M** | 102.6M at 4.46 across |
+| Coolant at the top of her range + finer z | **40-60M** | 102.6M at 3.9988 across |
 | Metal: in-plane spacing it inherits + graded z layers | **26–51M** | 199.4M |
 | Manifold + chip, separate volumes | **10–20M** | 15.7M chip |
 | **Total** | **~80–130M** | **317.7M** |
@@ -116,8 +116,16 @@ Whichever passes is the route. The other becomes v2.
 ## 5. Phase 2 — Build the engine
 
 - A new engine under `src/meshpipeline/engines/` for the chosen route
-- **Plate + coolant** as one mesh; **chip** as its own mesh, conformal on the flat
-  49.8 × 54.8 mm interface at y = 20.1 mm
+- **One root case, three region directories** (`constant/fluid`, `constant/solid`,
+  `constant/chip`), cut apart by `splitMeshRegions`, which is what "meshed separately, conformal at
+  the interface" means and is proven conformal to identical coordinate hashes. NOT a second case
+  directory: three route-independent readers glob `constant/<region>/polyMesh` at the workspace
+  root. See `BODY_FITTED_DETAIL.md` D2.
+- The interface plane is y = 20.1 mm, which is exactly the bottom face of `clean_block.stl`, so a
+  background cell plane there needs no snap at all.
+- **The interface EXTENT is unresolved and it matters.** `chip.ecxml` makes the chip body
+  **70.0 × 78.6 mm** and the TIM that bonds it **49.9 × 59.2354 mm**. Neither is the 49.8 × 54.8 mm
+  this doc used to state. Ask them which is the bonded interface. See `ECXML_CHIP.md` section 6.
 - 12–15 across the fins throughout the field
 - Budget and measure the conversion path, which is the real ceiling
 
