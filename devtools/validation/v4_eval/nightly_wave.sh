@@ -5,7 +5,7 @@
 #   bash devtools/validation/v4_eval/nightly_wave.sh [--dry-run]
 #   NIGHTLY_REF=<git ref> bash devtools/validation/v4_eval/nightly_wave.sh       # another commit than origin/main
 #
-# Runs the versioned snap launcher (snap/launch.sh, profile snap/profiles/nightly.env): about 6-7 h on ~24 shard slots
+# Runs the versioned snap launcher (snap/launch.sh, profile snap/profiles/nightly.env): about 6-7 h on ~28 shard slots
 # (snap-nrm-202611290944 took that long). REGIONS is picked from the live C2D quota unless given. Afterwards:
 #   gs://dev-crsv3-transfer-224734058693/eval/nightly/<ts>/honest.md       the honest-metric table (subset_compare.py)
 #   gs://dev-crsv3-transfer-224734058693/eval/nightly/<ts>/honest.json
@@ -21,8 +21,9 @@ COMMIT=$(git -C "$REPO" rev-parse --verify "${NIGHTLY_REF:-origin/main}^{commit}
 TS=$(date -u +%Y%m%d%H%M)
 RUNS=${SNAP_RUNS:-$HOME/archductor/snap-runs}; RUN=$RUNS/nightly-$TS
 mkdir -p "$RUNS"
-# 24 shard slots = what snap-nrm-202611290944 ran on (dev_v5 12, dev_ai 10, one per clean group) at TARGET_MIN=200
-REGIONS=${REGIONS:-$(python3 -I "$HERE/crs_subset.py" --pick-units "${NIGHTLY_UNITS:-24}")} \
+# 28 shard slots: prep plans 27 at TARGET_MIN=200 on subsets/wave_walls.json (dev_v5 14, dev_ai 11, one per clean
+# group; it REFUSES and names the target that fits if the walls ever need more), plus one spare
+REGIONS=${REGIONS:-$(python3 -I "$HERE/crs_subset.py" --pick-units "${NIGHTLY_UNITS:-28}")} \
   || { echo "no REGIONS: $REGIONS" >&2; exit 1; }
 echo "nightly wave: commit $COMMIT, regions $REGIONS, run dir $RUN"
 LABEL=nightly RUN_DIR="$RUN" REGIONS="$REGIONS" PRIOR_WALLS="$HERE/subsets/wave_walls.json" \
