@@ -365,12 +365,18 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if ok:
         pick = (result.get("bodyfit") or {}).get("pick") or {}
         (ws / OUTCOME_FILE).write_text(json.dumps(pick, default=str))
-        if pick.get("route") == "B":
+        logger.info("bodyfit internal: delivered route %s - %s", pick.get("route"), pick.get("why"))
+        if pick.get("route") == "iB":
             await _tell(publish, "The CAD-fitted mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
         logger.warning("bodyfit internal: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),
                        tail[-1] if tail else "")
+        for r in ((result.get("bodyfit") or {}).get("routes") or []):
+            # each route's own end, for the record (which route stopped where)
+            logger.warning("bodyfit internal: route %s - %s", r.get("route"), {k: r.get(k) for k in (
+                "why", "mesh_ok", "fatal", "failed_checks", "severe_non_ortho_faces", "layer_area_full_pct", "cells",
+                "snappy_rc", "seconds") if r.get(k) not in (None, [], "")})
     await run.fence("deliver builder outcome")
     outcome = run.outcome(produced_deliverable=ok, exhausted=not ok, failure_marker="" if ok else BUILD_FAILED)
     return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
