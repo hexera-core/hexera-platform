@@ -48,7 +48,10 @@ CHUNK = 4096
 #: threads that compute element batches (the worker has 4 vCPUs)
 THREADS = 4
 #: Chebyshev smoothing degree and the slice of the spectrum it damps, as fractions of the largest
-#: eigenvalue of D^-1 K (PETSc's defaults for multigrid smoothing, which the bench used)
+#: eigenvalue of D^-1 K. The bench used PETSc's [0.1, 1.1]; the P1 level already takes everything smooth, so the
+#: smoother is aimed higher: on Schenkel (266k tets, the slowest part measured, a slender lever) [0.3, 1.1]
+#: with two P1 sweeps took 40 iterations and 49 s against 70 and 73 s; the heat sink (101k) and lbracket_c (304k)
+#: were unchanged (27 against 29, 16 against 17 iterations). Degree 3 took MORE iterations (76).
 CHEB_DEGREE = 2
 #: the AMG hierarchy stops coarsening below this many unknowns and factorises the rest (sparse LU; pyamg's default
 #: dense pseudo-inverse took 65 s on 6k unknowns)
@@ -56,7 +59,9 @@ MAX_COARSE = 500
 #: the P1 hierarchy's strength-of-connection threshold. Measured on lbracket_c at 304k tets: 0.0 took 25
 #: iterations, 0.02 took 17, 0.08 (with MAX_COARSE 500) 16.
 STRENGTH = 0.08
-CHEB_LOWER, CHEB_UPPER = 0.1, 1.1
+CHEB_LOWER, CHEB_UPPER = 0.3, 1.1
+#: block Gauss-Seidel sweeps before and after each P1 level (one: Schenkel 50 iterations with [0.3, 1.1]; two: 40)
+P1_SWEEPS = 2
 
 
 def _dshape(xi: float, eta: float, zeta: float) -> np.ndarray:
@@ -260,8 +265,8 @@ class TwoLevel:
         self.ml = pyamg.smoothed_aggregation_solver(
             coarse, B=rigid_body_modes(xyz[corners]), strength=("symmetric", {"theta": STRENGTH}),
             smooth=("jacobi", {"omega": 4.0 / 3.0}), max_coarse=MAX_COARSE, coarse_solver="splu", keep=False,
-            presmoother=("block_gauss_seidel", {"sweep": "forward"}),
-            postsmoother=("block_gauss_seidel", {"sweep": "backward"}))
+            presmoother=("block_gauss_seidel", {"sweep": "forward", "iterations": P1_SWEEPS}),
+            postsmoother=("block_gauss_seidel", {"sweep": "backward", "iterations": P1_SWEEPS}))
         self.coarse = self.ml.aspreconditioner(cycle="V")
         self.lmax = self._lmax()
 
@@ -399,8 +404,23 @@ def solve_meshed(m, bcs: Sequence[tuple[np.ndarray, int, np.ndarray]], *, reacti
         rows = idx[np.asarray(nodes, dtype=np.int64)]
         fixed[rows, dof - 1] = True
         values[rows, dof - 1] = np.broadcast_to(vals, rows.shape)
+    conn = idx[m.conn]
+    used = np.zeros(n, dtype=bool)
+    used[conn.ravel()] = True
+    keep = np.flatnonzero(used)
     try:
-        s = solve(m.xyz, idx[m.conn], fixed, values, deadline=t0 + budget_s)
+        if len(keep) == n:
+            s = solve(m.xyz, conn, fixed, values, deadline=t0 + budget_s)
+        else:
+            # gmsh's frontal 3D mesher can leave nodes that no element uses (80 of 689k on nist_stc_06): they carry
+            # no stiffness, so the system is solved on the others; theirs read no force and no displacement (NaN,
+            # so a saved field leaves them out)
+            new = np.full(n, -1, dtype=np.int64)
+            new[keep] = np.arange(len(keep))
+            s = solve(m.xyz[keep], new[conn], fixed[keep], values[keep], deadline=t0 + budget_s)
+            u, f = np.full((n, 3), np.nan), np.zeros((n, 3))
+            u[keep], f[keep] = s.u, s.f
+            s = Solution(u, f, s.energy, s.iterations, s.residual, s.inverted, s.times)
     except OutOfTime:
         return {"ok": False, "why": "the solve ran past its time"}
     except (RuntimeError, np.linalg.LinAlgError, ValueError) as exc:

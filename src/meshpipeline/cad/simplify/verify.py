@@ -27,6 +27,17 @@ THE VERDICT (approved for slice 2): a feature is accepted when |est| <= margin x
 0.1%: with one shared driver that margin made no false accept on nist_ftc_09); the package keeps
 accepted features, least error first, while the sum of their |est| stays inside the budget. For FEA
 the sum of member errors bounded the package's true error on every part measured.
+
+THE BOUND, TRIED FIRST (_bound_package). Both load cases are displacement control - faces clamped or moved,
+no applied force - so the strain energy W = min over admissible fields of the energy can only grow when
+material is added: the best field of the larger part, restricted to the smaller, is admissible there and
+stores less. Removing a hole or a convex round ADDS material (A); removing a concave fillet takes it away
+(R). Any subset of the removals gives a part that holds orig - R and lies inside orig + A, so its W lies
+between W(orig - R) and W(orig + A). When both are within the budget of W(orig), every subset - the whole
+package included - is, and no feature needs a piece: two to four global solves instead of two pieces per
+feature (impeller_6radial: each piece meshed larger than the whole driver, 62 s a feature). Containment
+is checked by Booleans before it is relied on; otherwise, or when the bound is over the budget, the
+per-feature pieces decide as above.
 """
 from __future__ import annotations
 
@@ -90,6 +101,17 @@ CHILD_MARGIN_S = 2.0
 #: solves of about the driver's size): pieces that ate the whole clock would leave every accepted feature unmeasured
 #: together, and an unmeasured package keeps nothing
 PACKAGE_RESERVE_DRIVERS = 2.5
+#: the mesher settings tried in turn when a mesh fails, as (high-order optimiser, gmsh Algorithm3D). The
+#: optimiser ABORTS the process on some curved parts (KFL08) -> straight-sided; gmsh's Delaunay rejects some
+#: surface meshes as self-intersecting ("PLC Error": nist_stc_06's trimmed original, at every size and 2D
+#: algorithm tried) where the frontal algorithm meshes the same surfaces. Every solve whose answers are compared
+#: uses ONE mode: a pair meshed two ways would measure the mesher, not the feature.
+MESH_MODES: tuple[tuple[int, int], ...] = ((1, 1), (0, 1), (1, 4))
+#: try the monotone bound (_bound_package) before the per-feature pieces. Off only in tests that study the pieces.
+BOUND_FIRST = True
+#: a group's part may leave this fraction of the group's own volume change on the wrong side of the original (the
+#: containment the bound rests on); more, and the group is not one-signed and the bound is not used
+CONTAIN_TOL = 0.01
 
 DRIVER = "driver"
 PIECE = "piece"
@@ -485,7 +507,7 @@ def _brep_volume(path: str) -> float | None:
 
 
 def mesh_brep(brep: str, h: float, pick: Callable[[Sequence[float]], str | None],
-              ho: int = 1) -> Meshed | str:
+              ho: int = 1, alg3d: int = 1) -> Meshed | str:
     """Mesh a BREP with 10-node tets; `pick(bbox)` names each surface's node set. The reason as a
     string when there is no mesh, or one that does not fill the part (harness.mesh_brep)."""
     import gmsh
@@ -506,7 +528,7 @@ def mesh_brep(brep: str, h: float, pick: Callable[[Sequence[float]], str | None]
         # without the optimiser curved 10-node tets fold (CalculiX "nonpositive jacobian");
         # straight-sided quadratic elements cannot, at the price of a faceted boundary
         gmsh.option.setNumber("Mesh.SecondOrderLinear", 0 if ho else 1)
-        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+        gmsh.option.setNumber("Mesh.Algorithm3D", alg3d)
         picked: dict[str, list[int]] = {}
         for _, t in gmsh.model.getEntities(2):
             name = pick(gmsh.model.getBoundingBox(2, t))
@@ -529,8 +551,13 @@ def mesh_brep(brep: str, h: float, pick: Callable[[Sequence[float]], str | None]
     conn = np.asarray(en, dtype=np.int64).reshape(-1, 10)[:, list(GMSH_TET10_TO_SOLVER)]
     m = Meshed(np.asarray(tags, dtype=np.int64), np.asarray(xyz, dtype=float).reshape(-1, 3),
                np.asarray(et, dtype=np.int64), conn, sets, time.monotonic() - t0)
+    if not np.isfinite(m.xyz).all():
+        # a nist_stc_06 piece failed in the field lookup with "'x' must be finite": the mesh's own coordinates are
+        # the only input there that can be NaN (gmsh's high-order optimiser, most likely), and the volume test
+        # below passed them, as any comparison with NaN is false
+        return "the mesher left nodes at no finite position"
     v_cad, v_mesh = _brep_volume(brep), mesh_volume(m)
-    if v_cad and abs(v_mesh - v_cad) > MESH_VOLUME_TOLERANCE * abs(v_cad):
+    if v_cad and not abs(v_mesh - v_cad) <= MESH_VOLUME_TOLERANCE * abs(v_cad):
         return (f"mesh volume {v_mesh:.6g} differs from the CAD volume {v_cad:.6g} by "
                 f"{(v_mesh - v_cad) / v_cad:+.2%}")
     return m
@@ -731,7 +758,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
     """Mesh and solve one job in THIS process. The child's body; callable in-process with a fake
     `mesher` and `solver` so the boundary conditions and the reading can be tested without either.
 
-    spec: kind (driver|piece), brep, h, ho, lc, max_tets, work; a piece adds region, tol and
+    spec: kind (driver|piece), brep, h, ho, alg3d, lc, max_tets, work; a piece adds region, tol and
     drive (an npz of the driver's xyz and u near the region); a driver adds field (where to save
     its own xyz and u)."""
     budget = (deadline - time.monotonic()) if deadline is not None else float(spec.get("budget_s", 3600))
@@ -744,7 +771,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
 
         def pick(b):
             return plane_of(b, region, tol, lc)
-    m = mesher(str(spec["brep"]), float(spec["h"]), pick, int(spec.get("ho", 1)))
+    m = mesher(str(spec["brep"]), float(spec["h"]), pick, int(spec.get("ho", 1)), int(spec.get("alg3d", 1)))
     if isinstance(m, str):
         return {"ok": False, "why": m}
     out: dict = {"nodes": len(m.tags), "elements": len(m.conn), "mesh_s": m.seconds}
@@ -768,7 +795,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
             return {**out, **r, "ok": False}
         if not r["reactions"]["NLOAD"][lc.bend_dir]:
             return {**out, "ok": False, "why": "no reaction at the displaced end"}
-        np.savez(spec["field"], xyz=m.xyz, u=r["u"])
+        _save_field(spec["field"], m.xyz, r["u"])
         return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
                 "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
     cut_sets = sorted(k for k in m.sets if k.startswith("C"))
@@ -785,6 +812,13 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
         return {**out, **r, "ok": False}
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "planes": r["reactions"], "solver": r.get("solver")}
+
+
+def _save_field(path, xyz: np.ndarray, u: np.ndarray) -> None:
+    """The driver's displacement field for the pieces, without the nodes no element uses (no displacement, NaN)."""
+    u = np.asarray(u, dtype=float)
+    ok = np.isfinite(u).all(axis=1)
+    np.savez(path, xyz=xyz[ok], u=u[ok])
 
 
 def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solver, remaining: float) -> dict:
@@ -804,7 +838,7 @@ def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solv
         return {**out, **r, "ok": False}
     if not float(np.dot(np.asarray(r["reactions"]["NLOAD"], dtype=float), d)):
         return {**out, "ok": False, "why": "no reaction at the loaded faces"}
-    np.savez(spec["field"], xyz=m.xyz, u=r["u"])
+    _save_field(spec["field"], m.xyz, r["u"])
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
 
@@ -871,6 +905,9 @@ class FeatureToVerify:
     radius: float
     bbox: tuple[float, float, float, float, float, float]
     faces: tuple[FaceSig, ...]
+    #: removing it adds material (a hole, a convex round) - True - or takes it away (a concave fillet) - False;
+    #: None when not known, and then no bound is tried
+    adds: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -933,9 +970,11 @@ class PackageVerdict:
 
 
 def judge(estimates: Sequence[FeatureEstimate], *, budget: float, margin: float,
-          cut_limit: float = CUT_MISMATCH_LIMIT) -> tuple[tuple[FeatureVerdict, ...], float, float]:
+          cut_limit: float = CUT_MISMATCH_LIMIT, spent: float = 0.0,
+          change: float = 0.0) -> tuple[tuple[FeatureVerdict, ...], float, float]:
     """Each feature's verdict, then the ledger: accepted features enter least error first while the
-    summed |estimate| stays within the budget. Returns (verdicts, spent, signed change)."""
+    summed |estimate| stays within the budget. `spent` and `change` are what is already kept (a group
+    the bound measured). Returns (verdicts, spent, signed change)."""
     verdicts: dict[str, FeatureVerdict] = {}
     screened: list[FeatureEstimate] = []
     for e in estimates:
@@ -949,7 +988,6 @@ def judge(estimates: Sequence[FeatureEstimate], *, budget: float, margin: float,
             verdicts[e.id] = FeatureVerdict(e.id, False, "over_screen", e.estimate)
         else:
             screened.append(e)
-    spent, change = 0.0, 0.0
     for e in sorted(screened, key=lambda x: (abs(x.estimate or 0.0), x.id)):
         cost = abs(e.estimate or 0.0)
         if spent + cost <= budget:
@@ -1015,36 +1053,69 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         root = Path(td)
         write_brep(t_simp, root / "driver.brep")
         drv: dict = {}
-        ho = 1
-        # gmsh's high-order optimiser ABORTS the process on some curved parts (measured on KFL08):
-        # one retry straight-sided; every piece then uses the driver's mode, because a piece meshed
-        # the other way would measure the element type, not the feature
-        for ho in (1, 0):
+        mode = 0
+        # the mesher's modes in turn (MESH_MODES); every piece then uses the driver's mode
+        for mode, (ho, alg3d) in enumerate(MESH_MODES):
             if left() <= 0:
                 drv = {"ok": False, "why": "out of time before the driver solve"}
                 break
-            drv = runner({"kind": DRIVER, "brep": str(root / "driver.brep"), "h": h, "ho": ho,
-                          "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"driver{ho}"),
-                          "field": str(root / f"driver{ho}" / "field.npz")}, left())
-            # a mesh too large to solve is as large straight-sided: no retry for that
-            if drv.get("ok") or drv.get("timed_out") or "tets is more" in str(drv.get("why", "")):
+            drv = runner({"kind": DRIVER, "brep": str(root / "driver.brep"), "h": h, "ho": ho, "alg3d": alg3d,
+                          "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"driver{mode}"),
+                          "field": str(root / f"driver{mode}" / "field.npz")}, left())
+            if not _retry_mesh(drv):
                 break
+        ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
-                           ho=ho)
+                           ho=ho, alg3d=alg3d)
         w_global = drv.get("energy")
         if not drv.get("ok") or not w_global:
             return _abstain(features, f"the driver solve failed: {drv.get('why', 'no energy')}",
                             budget=budget, margin=margin, driver=driver_info)
+        tol = 1e-4 * diag
+        known_original: tuple[float, int] | None = None
+        # a group the bound measured inside the budget on its own: kept without pieces, and the ledger starts
+        # from what it spends (only when the other group is over: both inside is the whole bound)
+        grouped: dict[str, FeatureVerdict] = {}
+        group_change = 0.0
+        group_package: dict = {}
+        if BOUND_FIRST and PACKAGE_CHECK and features and all(f.adds is not None for f in features):
+            bound = _bound_package(t_orig, features, w_all=float(w_global), runner=runner, root=root, h=h,
+                                   mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left)
+            if bound.get("ok") and bound["bound"] <= budget:
+                detail = (f"inside the bound of every subset of the removed features: "
+                          f"{bound['bound']:.4%} against {budget:.2%}")
+                return PackageVerdict(
+                    tuple(FeatureVerdict(f.id, True, "accepted", None, detail) for f in features),
+                    tuple(FeatureEstimate(f.id, True, why="bounded with its group, not solved alone") for f in features),
+                    budget, margin, spent=float(bound["bound"]), estimated_change=float(bound["change"]),
+                    driver=driver_info, package=bound)
+            driver_info["bound"] = {k: v for k, v in bound.items() if k != "w_original_mode"}
+            if bound.get("w_original"):
+                known_original = (float(bound["w_original"]), int(bound["w_original_mode"]))
+            mixed = any(f.adds for f in features) and not all(f.adds for f in features)
+            if mixed:
+                for adds, key in ((True, "adds"), (False, "removes")):
+                    if bound.get(key) is not None and abs(float(bound[key])) <= budget:
+                        group_change = float(bound[key])
+                        detail = (f"inside the bound of its group ({'holes and rounds' if adds else 'fillets'}"
+                                  f" removed together: {group_change:+.4%})")
+                        grouped = {f.id: FeatureVerdict(f.id, True, "accepted", None, detail)
+                                   for f in features if f.adds == adds}
+                        w_o = float(bound["w_original"])
+                        group_package = {"ok": True, "method": "bound_group", "change": group_change,
+                                         "w_original": w_o, "w_package": w_o * (1.0 - group_change),
+                                         "reused_driver": False, "ho": bound["ho"], "alg3d": bound["alg3d"]}
         field_npz = np.load(drv["field"])
         gxyz, gu = field_npz["xyz"], field_npz["u"]
 
         h_loc = h / REFINE
-        tol = 1e-4 * diag
         pending: list[tuple[FeatureToVerify, dict, dict]] = []
         results: dict[str, FeatureEstimate] = {}
         # THE GEOMETRY IS PREPARED HERE, ONE FEATURE AT A TIME: OpenCASCADE Booleans on one shared
         # shape are not something to run from several threads. Only the solves run in parallel.
         for f in features:
+            if f.id in grouped:
+                continue
             zpad = zone_pad(f.radius, diag)
             pad = max(REGION_K * f.radius, zpad + 4 * h_loc)
             region = (f.bbox[0] - pad, f.bbox[1] - pad, f.bbox[2] - pad,
@@ -1078,13 +1149,14 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 results[f.id] = FeatureEstimate(f.id, False, why="the driver has no nodes in its region")
                 continue
             np.savez(wd / "drive.npz", xyz=gxyz[near], u=gu[near])
-            base = {"kind": PIECE, "h": h_loc, "ho": ho, "lc": lc.to_dict(), "max_tets": max_tets,
+            base = {"kind": PIECE, "h": h_loc, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(), "max_tets": max_tets,
                     "region": list(region), "tol": tol, "drive": str(wd / "drive.npz")}
             pending.append((f, {**base, "brep": str(wd / "orig.brep"), "work": str(wd / "o")},
                             {**base, "brep": str(wd / "simp.brep"), "work": str(wd / "s")}))
 
         driver_s = float(drv.get("mesh_s") or 0.0) + float(drv.get("solve_s") or 0.0)
-        reserve = PACKAGE_RESERVE_DRIVERS * driver_s if PACKAGE_CHECK else 0.0
+        # the original's solve already made by the bound is not reserved again
+        reserve = (PACKAGE_RESERVE_DRIVERS - (1.0 if known_original else 0.0)) * driver_s if PACKAGE_CHECK else 0.0
 
         def _run(spec: dict) -> dict:
             budget_s = left() - reserve
@@ -1105,16 +1177,25 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             po, ps = answers[2 * n], answers[2 * n + 1]
             results[f.id] = _estimate(f.id, po, ps, float(w_global))
 
+        for fid in grouped:
+            results[fid] = FeatureEstimate(fid, True, why="bounded with its group, not solved alone")
         estimates = tuple(results.get(f.id, FeatureEstimate(f.id, False, why="not reached")) for f in features)
-        verdicts, spent, change = judge(estimates, budget=budget, margin=margin)
+        rest = tuple(e for e in estimates if e.id not in grouped)
+        judged, spent, change = judge(rest, budget=budget, margin=margin, spent=abs(group_change),
+                                      change=group_change)
+        by_id = {**grouped, **{v.id: v for v in judged}}
+        verdicts = tuple(by_id[f.id] for f in features)
         accepted = {v.id for v in verdicts if v.accepted}
         if not accepted or not PACKAGE_CHECK:
             return PackageVerdict(verdicts, estimates, budget, margin, spent=spent,
                                   estimated_change=change, driver=driver_info)
-        package = _check_package(t_orig, [f for f in features if f.id in accepted],
-                                 every=accepted == {f.id for f in features}, w_all=float(w_global),
-                                 runner=runner, root=root, h=h, ho=ho, lc=lc, max_tets=max_tets,
-                                 tol=tol, left=left)
+        if accepted == set(grouped):
+            package = group_package           # that group alone, already measured
+        else:
+            package = _check_package(t_orig, [f for f in features if f.id in accepted],
+                                     every=accepted == {f.id for f in features}, w_all=float(w_global),
+                                     runner=runner, root=root, h=h, mode=mode, lc=lc, max_tets=max_tets,
+                                     tol=tol, left=left, known_original=known_original)
     if not package.get("ok") or abs(float(package.get("change") or 0.0)) > budget:
         # THE PACKAGE DECIDES. The sum of the members is not a bound (KP08 measured 1.16x it, the
         # devlog), so a package that measures over the budget - or that could not be measured - keeps
@@ -1132,45 +1213,159 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                           estimated_change=float(package["change"]), driver=driver_info, package=package)
 
 
-def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, w_all: float, runner,
-                   root: Path, h: float, ho: int, lc: AnyLoadCase, max_tets: int, tol: float,
-                   left: Callable[[], float]) -> dict:
-    """The accepted features removed TOGETHER, measured: one solve of the trimmed original and, unless
-    the accepted set is every feature (the driver already solved that part), one of the trimmed
-    original with only the accepted ones removed - both loaded as the driver is, at the driver's size.
-    Returns {ok, change, w_original, w_package, reused_driver} or {ok: False, why}."""
-    def solve(shape, name: str) -> dict:
-        budget_s = left()
-        if budget_s <= 0:
-            return {"ok": False, "why": "out of time"}
-        write_brep(shape, root / f"{name}.brep")
-        try:
-            return runner({"kind": DRIVER, "brep": str(root / f"{name}.brep"), "h": h, "ho": ho,
-                           "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / name),
-                           "field": str(root / name / "field.npz")}, budget_s)
-        except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
-            return {"ok": False, "why": type(exc).__name__}
+def _retry_mesh(r: Mapping) -> bool:
+    """A failed job that another mesher mode might answer: not one that ran out of time, and not a mesh too large
+    to solve (it is as large meshed any other way)."""
+    return not (r.get("ok") or r.get("timed_out") or "tets is more" in str(r.get("why", ""))
+                or "out of time" in str(r.get("why", "")))
 
-    orig = solve(t_orig, "package_original")
+
+def _solve_whole(runner, root: Path, name: str, m: int, *, h: float, lc: AnyLoadCase, max_tets: int,
+                 left: Callable[[], float]) -> dict:
+    """One global solve of root/<name>.brep, loaded as the driver is, in mesher mode `m`."""
+    budget_s = left()
+    if budget_s <= 0:
+        return {"ok": False, "why": "out of time"}
+    ho, alg3d = MESH_MODES[m]
+    try:
+        return runner({"kind": DRIVER, "brep": str(root / f"{name}.brep"), "h": h, "ho": ho, "alg3d": alg3d,
+                       "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"{name}{m}"),
+                       "field": str(root / f"{name}{m}" / "field.npz")}, budget_s)
+    except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
+        return {"ok": False, "why": type(exc).__name__}
+
+
+def _solve_original(t_orig, runner, root: Path, mode: int, **kw) -> tuple[dict, int]:
+    """The trimmed original, in the driver's mode or, when it does not mesh so, the next ones. (answer, mode)"""
+    write_brep(t_orig, root / "package_original.brep")
+    orig: dict = {}
+    m = mode
+    for m in range(mode, len(MESH_MODES)):
+        orig = _solve_whole(runner, root, "package_original", m, **kw)
+        if not _retry_mesh(orig):
+            break
+    return orig, m
+
+
+def _contained(t_orig, shape, adds: bool) -> str:
+    """'' when `shape` holds the trimmed original (adds) or lies inside it (not adds), to CONTAIN_TOL of the
+    volume between them; else why not."""
+    both = common(shape, t_orig)
+    if both is None:
+        return "the Boolean against the original failed"
+    v_o, v_g, v_c = volume(t_orig), volume(shape), volume(both)
+    outside = (v_o - v_c) if adds else (v_g - v_c)
+    if outside > CONTAIN_TOL * abs(v_g - v_o) + 1e-9 * abs(v_o):
+        return (f"{'removing them takes away' if adds else 'removing them adds'} {outside:.4g} of material as well"
+                f" (net {v_g - v_o:+.4g})")
+    return ""
+
+
+def _bound_package(t_orig, features: Sequence[FeatureToVerify], *, w_all: float, runner, root: Path, h: float,
+                   mode: int, lc: AnyLoadCase, max_tets: int, tol: float, left: Callable[[], float]) -> dict:
+    """The monotone bound (module docstring): W of the trimmed original, of the whole package (the driver's), and,
+    when the removals both add and take away material, of the original with only the adding ones removed and with
+    only the removing ones. Returns {ok, change, bound, w_original, w_package, adds, removes, reused_driver, ho,
+    alg3d, method: "bound"} or {ok: False, why}; either carries w_original and w_original_mode once the original
+    has solved, for the package check to reuse."""
+    kw: dict[str, Any] = {"h": h, "lc": lc, "max_tets": max_tets, "left": left}
+    orig, m = _solve_original(t_orig, runner, root, mode, **kw)
     w_o = orig.get("energy")
     if not orig.get("ok") or not w_o:
         return {"ok": False, "why": f"the original did not solve: {orig.get('why', 'no energy')}"}
-    w_p: float | None
-    if every:
-        w_p = w_all
+    w_o = float(w_o)
+    out: dict = {"w_original": w_o, "w_original_mode": m}
+
+    def change_of(name: str) -> float | None:
+        r = _solve_whole(runner, root, name, m, **kw)
+        return -(float(r["energy"]) - w_o) / w_o if r.get("ok") and r.get("energy") else None
+
+    if m == mode:
+        change: float | None = -(w_all - w_o) / w_o
+    else:                                   # the driver was meshed another way: the package again, in this mode
+        (root / "package.brep").write_bytes((root / "driver.brep").read_bytes())
+        change = change_of("package")
+    if change is None:
+        return {**out, "ok": False, "why": "the package did not solve"}
+    groups = {True: [f for f in features if f.adds], False: [f for f in features if not f.adds]}
+    sides: dict[bool, float] = {}
+    if not groups[True] or not groups[False]:
+        sides[bool(groups[True])] = change           # one-signed: the package is the bound
     else:
+        # a group measured is kept in `out` even when the other then fails: on its own it is a package
+        # measured, and one-signed, so the check can still keep it (verify_package)
+        for adds, group in groups.items():
+            key = "adds" if adds else "removes"
+            faces = find_faces(t_orig, [s for f in group for s in f.faces], tol)
+            if faces is None:
+                return {**out, "ok": False, "why": f"the {key} group's features were not found again"}
+            shape, why = defeature(t_orig, faces)
+            if shape is None:
+                return {**out, "ok": False, "why": f"the {key} group could not be removed together: {why}"}
+            not_one_signed = _contained(t_orig, shape, adds)
+            if not_one_signed:
+                return {**out, "ok": False, "why": f"the {key} group: {not_one_signed}"}
+            name = f"bound_{key}"
+            write_brep(shape, root / f"{name}.brep")
+            c = change_of(name)
+            if c is None:
+                return {**out, "ok": False, "why": f"{name} did not solve"}
+            sides[adds] = c
+            out[key] = c
+            out["ho"], out["alg3d"] = MESH_MODES[m]
+    ho, alg3d = MESH_MODES[m]
+    return {**out, "ok": True, "method": "bound", "change": change, "bound": max(abs(c) for c in sides.values()),
+            "w_package": w_o * (1.0 - change), "adds": sides.get(True), "removes": sides.get(False),
+            "reused_driver": m == mode, "ho": ho, "alg3d": alg3d}
+
+
+def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, w_all: float, runner,
+                   root: Path, h: float, mode: int, lc: AnyLoadCase, max_tets: int, tol: float,
+                   left: Callable[[], float], known_original: tuple[float, int] | None = None) -> dict:
+    """The accepted features removed TOGETHER, measured: one solve of the trimmed original and, unless
+    the accepted set is every feature (the driver already solved that part), one of the trimmed
+    original with only the accepted ones removed - both loaded as the driver is, at the driver's size.
+    When the original does not mesh in the driver's mode, both are solved again in the next modes - the
+    driver's own answer is then not reused, as it was meshed the other way. `known_original` is (W, mode) of
+    the original already solved (by _bound_package).
+    Returns {ok, change, w_original, w_package, reused_driver, alg3d, ho} or {ok: False, why}."""
+    package_shape = None
+    if not every:
         faces = find_faces(t_orig, [s for f in accepted for s in f.faces], tol)
         if faces is None:
             return {"ok": False, "why": "the accepted features were not found again"}
-        shape, why = defeature(t_orig, faces)
-        if shape is None:
+        package_shape, why = defeature(t_orig, faces)
+        if package_shape is None:
             return {"ok": False, "why": f"the accepted features could not be removed together: {why}"}
-        pkg = solve(shape, "package")
+        write_brep(package_shape, root / "package.brep")
+    kw: dict[str, Any] = {"h": h, "lc": lc, "max_tets": max_tets, "left": left}
+
+    def solve(name: str, m: int) -> dict:
+        return _solve_whole(runner, root, name, m, **kw)
+
+    if known_original is not None:
+        w_o: Any = known_original[0]
+        m = known_original[1]
+    else:
+        orig, m = _solve_original(t_orig, runner, root, mode, **kw)
+        w_o = orig.get("energy")
+        if not orig.get("ok") or not w_o:
+            return {"ok": False, "why": f"the original did not solve: {orig.get('why', 'no energy')}"}
+    reused = every and m == mode
+    w_p: float | None
+    if reused:
+        w_p = w_all
+    else:
+        if package_shape is None:          # every feature, but the driver was meshed another way
+            src = root / "driver.brep"
+            (root / "package.brep").write_bytes(src.read_bytes())
+        pkg = solve("package", m)
         w_p = pkg.get("energy")
         if not pkg.get("ok") or not w_p:
             return {"ok": False, "why": f"the package did not solve: {pkg.get('why', 'no energy')}"}
+    ho, alg3d = MESH_MODES[m]
     return {"ok": True, "change": -(float(w_p) - float(w_o)) / float(w_o), "w_original": float(w_o),
-            "w_package": float(w_p), "reused_driver": bool(every)}
+            "w_package": float(w_p), "reused_driver": reused, "ho": ho, "alg3d": alg3d}
 
 
 def _estimate(fid: str, po: Mapping, ps: Mapping, w_global: float) -> FeatureEstimate:

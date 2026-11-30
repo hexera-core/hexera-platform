@@ -259,13 +259,23 @@ def test_a_part_too_large_to_verify_abstains_without_solving():
     assert all(v.reason == "not_verified" for v in pv.verdicts)
 
 
-def test_a_failed_driver_is_retried_straight_sided_then_abstains():
+def test_a_failed_driver_is_retried_in_each_mesher_mode_then_abstains():
     plate, simplified, feats = _package()
     runner = _Runner(driver={"ok": False, "why": "worker died"})
     pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner)
-    assert [s["ho"] for s in runner.specs] == [1, 0]
+    assert [(s["ho"], s["alg3d"]) for s in runner.specs] == list(V.MESH_MODES)
     assert "driver solve failed" in pv.abstained and pv.accepted == ()
+
+
+def test_a_driver_too_large_or_out_of_time_is_not_retried():
+    plate, simplified, feats = _package()
+    for answer in ({"ok": False, "why": "600000 tets is more than this check solves"},
+                   {"ok": False, "why": "timed out", "timed_out": True}):
+        runner = _Runner(driver=answer)
+        V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
+                         deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner)
+        assert len(runner.specs) == 1
 
 
 def test_without_calculix_the_check_is_unavailable_not_failed(monkeypatch):
@@ -299,10 +309,11 @@ class _PackageRunner(_Runner):
     """A driver whose energy follows its part: the trimmed original answers `w_original`, the fully
     simplified part `w_all`, a part with only some features removed `w_some`."""
 
-    def __init__(self, *, w_original=1.0e6, w_all=1.0e6, w_some=1.0e6, fail_original=False):
+    def __init__(self, *, w_original=1.0e6, w_all=1.0e6, w_some=1.0e6, fail_original=False, plc_modes=()):
         super().__init__()
         self.w = {"package_original": w_original, "driver": w_all, "package": w_some}
         self.fail_original = fail_original
+        self.plc_modes = set(plc_modes)          # (ho, alg3d) in which the trimmed original does not mesh
         self.volumes: dict[str, float] = {}
 
     def __call__(self, spec, budget_s):
@@ -314,6 +325,8 @@ class _PackageRunner(_Runner):
         self.volumes[name] = V._brep_volume(spec["brep"])     # read now: the check's directory goes with it
         if name == "package_original" and self.fail_original:
             return {"ok": False, "why": "worker died"}
+        if name == "package_original" and (spec["ho"], spec["alg3d"]) in self.plc_modes:
+            return {"ok": False, "why": "Exception: PLC Error:  A segment and a facet intersect at point"}
         return {**out, "energy": self.w[name]}
 
 
@@ -332,6 +345,19 @@ def test_every_feature_kept_reuses_the_driver_and_reports_the_measured_change():
     assert pv.package["ok"] and pv.package["reused_driver"] is True
     assert pv.estimated_change == pytest.approx(-0.0009)
     assert pv.to_dict()["package"]["change"] == pytest.approx(-0.0009)
+
+
+def test_an_original_that_does_not_mesh_is_solved_with_its_package_in_the_next_mesher_mode():
+    # every feature kept, but the trimmed original meshes only frontally: the driver's answer, meshed the
+    # default way, is not compared with it - the simplified part is solved again in the original's mode
+    runner = _PackageRunner(w_original=1.0e6, w_all=1.0e6 * (1 + 0.0009), plc_modes=V.MESH_MODES[:2])
+    feats, pv = _verify(runner)
+    solved = [(Path(s["brep"]).stem, s["ho"], s["alg3d"]) for s in runner.specs if s["kind"] == V.DRIVER]
+    assert solved == [("driver", 1, 1), ("package_original", 1, 1), ("package_original", 0, 1),
+                      ("package_original", 1, 4), ("package", 1, 4)]
+    assert runner.volumes["package"] == pytest.approx(runner.volumes["driver"])
+    assert pv.package["ok"] and pv.package["reused_driver"] is False and pv.package["alg3d"] == 4
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
 
 
 def test_a_package_that_measures_over_budget_keeps_nothing():
@@ -374,6 +400,164 @@ def test_the_package_check_can_be_studied_off():
     finally:
         mod.PACKAGE_CHECK = old
     assert sorted(pv.accepted) == sorted(f.id for f in feats) and pv.package == {}
+
+
+# THE BOUND: under displacement control W only grows with material, so the two one-signed groups bound every subset
+
+
+def _ribbed_plate():
+    """A plate with two holes (removing them adds material) and a rib whose two inner corners are filleted
+    (removing them takes it away)."""
+    pytest.importorskip("OCP")
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    part = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape(),
+                            BRepPrimAPI_MakeBox(gp_Pnt(90, 0, 10), gp_Pnt(110, 60, 30)).Shape()).Shape()
+    fillet = BRepFilletAPI_MakeFillet(part)
+    ex = TopExp_Explorer(part, TopAbs_EDGE)
+    while ex.More():
+        c = BRepAdaptor_Curve(TopoDS.Edge_s(ex.Current()))
+        a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+        if all(abs(q.Z() - 10) < 1e-6 for q in (a, b)) and abs(a.X() - b.X()) < 1e-6 and min(
+                abs(a.X() - 90), abs(a.X() - 110)) < 1e-6:
+            fillet.Add(3.0, TopoDS.Edge_s(ex.Current()))
+        ex.Next()
+    part = fillet.Shape()
+    for x in (40.0, 160.0):
+        part = BRepAlgoAPI_Cut(part, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 30, -1), gp_Dir(0, 0, 1)),
+                                                              4.0, 12.0).Shape()).Shape()
+    return part
+
+
+def _features(part, *, adds=None):
+    from meshpipeline.cad.simplify.recognise import recognise
+    from meshpipeline.cad.simplify.simplify import adds_material
+    cands, _ = recognise(part)
+    index = V.face_sigs(part)
+    feats = [V.FeatureToVerify(c.id, c.kind.value, c.radius, c.bbox, tuple(index[i - 1][0] for i in c.faces),
+                               adds=(adds or {}).get(c.id, adds_material(c))) for c in cands]
+    simplified, why = V.defeature(part, [index[i - 1][1] for c in cands for i in c.faces])
+    assert simplified is not None, why
+    return simplified, feats
+
+
+class _VolumeRunner(_Runner):
+    """Every whole-part solve answers its part's volume: an energy that, like the real one under displacement
+    control, only grows with material. Pieces answer as _Runner's do."""
+
+    def __init__(self):
+        super().__init__()
+        self.volumes: dict[str, float] = {}
+
+    def __call__(self, spec, budget_s):
+        out = super().__call__(spec, budget_s)
+        if spec["kind"] != V.DRIVER:
+            return out
+        name = Path(spec["brep"]).stem
+        self.volumes[name] = V._brep_volume(spec["brep"])
+        return {**out, "energy": self.volumes[name]}
+
+    def solved(self):
+        return [Path(s["brep"]).stem for s in self.specs if s["kind"] == V.DRIVER]
+
+
+def _bound_verify(part, simplified, feats, runner, *, budget, margin=0.5):
+    return V.verify_package(part, simplified, feats, budget=budget, margin=margin,
+                            deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+
+
+def test_removals_that_all_add_material_are_bounded_by_the_package_itself_and_need_no_piece():
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    assert all(f.adds for f in feats)
+    runner = _VolumeRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    assert runner.solved() == ["driver", "package_original"]          # two global solves, no piece
+    v_o, v_s = runner.volumes["package_original"], runner.volumes["driver"]
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["method"] == "bound" and pv.estimated_change == pytest.approx(-(v_s - v_o) / v_o)
+    assert pv.spent == pytest.approx(abs(pv.estimated_change))
+    assert all("bound" in v.detail and v.estimate is None for v in pv.verdicts)
+
+
+def test_removals_that_both_add_and_take_material_are_bounded_by_each_group_alone():
+    part = _ribbed_plate()
+    simplified, feats = _features(part)
+    assert {f.adds for f in feats} == {True, False}
+    runner = _VolumeRunner()
+    pv = _bound_verify(part, simplified, feats, runner, budget=0.02)
+    assert runner.solved() == ["driver", "package_original", "bound_adds", "bound_removes"]
+    v = runner.volumes
+    # the holes filled: two 8 mm holes 10 deep more; the fillets cut away: two corners of (1 - pi/4) r^2 x 60 less
+    assert v["bound_adds"] - v["package_original"] == pytest.approx(2 * np.pi * 16 * 10, rel=1e-3)
+    assert v["package_original"] - v["bound_removes"] == pytest.approx(2 * (1 - np.pi / 4) * 9 * 60, rel=1e-3)
+    assert pv.package["bound"] == pytest.approx((v["bound_adds"] - v["package_original"]) / v["package_original"])
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    # the whole package lies between the two groups, as every subset must
+    assert pv.package["removes"] >= pv.package["change"] >= pv.package["adds"]
+
+
+def test_a_group_that_is_not_one_signed_is_not_bounded_and_the_pieces_decide_its_features():
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate, adds={"hole1": False})      # a filled hole said to take material away
+    runner = _VolumeRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    assert not pv.driver["bound"]["ok"] and "the removes group: removing them adds" in pv.driver["bound"]["why"]
+    assert "bound_removes" not in runner.solved()
+    # hole0's group (removing it adds material, as said) was measured before: kept on that, with no piece
+    assert [Path(s["brep"]).parent.name for s in runner.specs if s["kind"] == V.PIECE] == ["hole1", "hole1"]
+    by_id = {v.id: v for v in pv.verdicts}
+    assert by_id["hole0"].accepted and "its group" in by_id["hole0"].detail
+    assert by_id["hole1"].accepted and by_id["hole1"].estimate is not None
+    assert pv.package["ok"] and pv.package.get("method") != "bound"
+
+
+def test_a_bound_over_the_budget_hands_the_original_s_solve_to_the_package_check():
+    # each hole's piece reads about 0.42%, both together 0.84%: over a 0.6% budget, so the bound fails and the
+    # ledger keeps one - and the package check reuses the original the bound already solved
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    runner = _VolumeRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.006, margin=1.0)
+    assert pv.driver["bound"]["ok"] is True and pv.driver["bound"]["bound"] > 0.006
+    assert len(pv.accepted) == 1
+    assert runner.solved() == ["driver", "package_original", "package"]
+
+
+def test_a_group_inside_the_budget_alone_is_kept_and_only_the_other_group_gets_pieces():
+    # the two fillets cut away 0.16% of this part's W, the two holes filled add 0.70%: over a 0.3% budget the
+    # fillets are kept on their group's own measurement, and only the holes are solved piece by piece
+    part = _ribbed_plate()
+    simplified, feats = _features(part)
+    runner = _VolumeRunner()
+    pv = _bound_verify(part, simplified, feats, runner, budget=0.003)
+    fillets = {f.id for f in feats if f.adds is False}
+    assert runner.solved() == ["driver", "package_original", "bound_adds", "bound_removes"]   # no extra package solve
+    assert sorted(Path(s["brep"]).parent.name for s in runner.specs if s["kind"] == V.PIECE) == sorted(
+        2 * [f.id for f in feats if f.adds])
+    assert set(pv.accepted) == fillets                    # each hole's piece reads ~0.35%, over the 0.15% screen
+    assert pv.package["method"] == "bound_group" and pv.estimated_change == pytest.approx(pv.driver["bound"]["removes"])
+
+
+def test_the_ledger_adds_to_a_kept_group_from_what_that_group_spent_and_the_package_decides():
+    part = _ribbed_plate()
+    simplified, feats = _features(part)
+    runner = _VolumeRunner()
+    pv = _bound_verify(part, simplified, feats, runner, budget=0.006, margin=1.0)
+    holes = [v for v in pv.verdicts if v.id.startswith("hole")]
+    # fillets 0.16% + one hole ~0.35% fit 0.6%, the second hole does not
+    assert sorted(v.reason for v in holes) == ["accepted", "over_budget"]
+    assert {f.id for f in feats if f.adds is False} < set(pv.accepted) and len(pv.accepted) == 3
+    # the original was solved once, by the bound; the package check solved only the kept set
+    assert runner.solved() == ["driver", "package_original", "bound_adds", "bound_removes", "package"]
+    v = runner.volumes
+    assert pv.estimated_change == pytest.approx(-(v["package"] - v["package_original"]) / v["package_original"])
 
 
 # SUPPORTS AND LOADS THE CUSTOMER NAMED ON FACES

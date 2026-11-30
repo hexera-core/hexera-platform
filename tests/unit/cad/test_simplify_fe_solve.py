@@ -186,3 +186,22 @@ def test_without_the_iterative_solver_a_mesh_too_large_for_calculix_is_refused(m
     monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 1)
     r = V.solve(m, tmp_path, [], reaction_sets=["NLOAD"], want_field=False, budget_s=60)
     assert r["ok"] is False and "not installed" in r["why"]
+
+
+def test_a_node_no_element_uses_is_left_out_of_the_solve_and_the_answer_is_unchanged():
+    # gmsh's frontal mesher left 80 such nodes on nist_stc_06; the solve once failed on a shape mismatch
+    xyz, conn = _box(8, 2, 2)
+    lo, hi = np.flatnonzero(np.isclose(xyz[:, 0], 0.0)), np.flatnonzero(np.isclose(xyz[:, 0], 4.0))
+
+    def run(points, sets):
+        m = _meshed(points, conn, sets)
+        fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+        bcs = [(fix, k, np.zeros(len(fix))) for k in (1, 2, 3)] + [(load, 2, np.full(len(load), 1e-3))]
+        return F.solve_meshed(m, bcs, reaction_sets=["NLOAD"], want_field=True, budget_s=60)
+
+    clean = run(xyz, {"NFIX": lo, "NLOAD": hi})
+    orphan = len(xyz)
+    stray = run(np.vstack([xyz, [[4.0, 0.5, 0.5]]]), {"NFIX": lo, "NLOAD": np.append(hi, orphan)})
+    assert stray["ok"] and stray["energy"] == pytest.approx(clean["energy"], rel=1e-10)
+    assert np.allclose(stray["reactions"]["NLOAD"], clean["reactions"]["NLOAD"], rtol=1e-9)
+    assert np.isnan(stray["u"][orphan]).all() and np.allclose(stray["u"][:orphan], clean["u"])

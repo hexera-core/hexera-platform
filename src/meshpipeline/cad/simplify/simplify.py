@@ -277,6 +277,17 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
     return out, list(done), too_much
 
 
+def adds_material(c) -> bool | None:
+    """Whether removing the candidate adds material: a hole is filled, a convex round is squared off (True); a
+    concave fillet's corner is cut away (False). None for anything else. The check's bound rests on it and checks
+    it by Booleans (verify._bound_package)."""
+    if c.kind == FeatureKind.hole:
+        return True
+    if c.kind == FeatureKind.blend:
+        return not c.concave
+    return None
+
+
 def _rows(chosen, skipped, failed, verdict) -> list[dict]:
     """One operation row per candidate the attempt considered: what happened to it, and why."""
     by_id = {v.id: v for v in (verdict.verdicts if verdict is not None else ())}
@@ -376,8 +387,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             raise SimplifyRefused(str(again), measurements=measurements) from None
 
     by_id = {c.id: c for c in chosen}
-    to_verify = [V.FeatureToVerify(fid, by_id[fid].kind.value, by_id[fid].radius, by_id[fid].bbox, sigs[fid])
-                 for fid in removed]
+    to_verify = [V.FeatureToVerify(fid, by_id[fid].kind.value, by_id[fid].radius, by_id[fid].bbox, sigs[fid],
+                                   adds=adds_material(by_id[fid])) for fid in removed]
     verify = verifier or V.verify_package
     try:
         verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
