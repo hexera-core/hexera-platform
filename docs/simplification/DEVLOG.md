@@ -581,3 +581,69 @@ says when simplification was asked for.
 the removable set and used as the check's load case - the open item that now limits accuracy. (2) A faster global
 solve in the worker (scipy and pyamg are in the image; the bench's PETSc path is not), which is what the size cap
 waits on. (3) Then raise the feature cap.
+
+## 2026-11-30 - customer-marked supports and loads; an iterative solver in the worker lifts the size cap to 500k
+
+**Supports and loads (next item 1, done).** With "Simplify for faster solves" ticked, the FEA stage offers "Mark where
+it's held" and "Mark where it's loaded"; the faces are re-read against the face map at confirmation, carried in
+the run's state (v19) and resolved on the worker by index, then by area and centroid after a repair. The check then
+clamps the held faces and moves the loaded ones along their mean inward normal, and never removes a feature on or
+next to either. Heat sink, base held and fin tops loaded: nothing removed (correct - those rounds move the answer
+about 0.2%). One end held, the opposite end loaded: 24 fillets removed, estimate +0.0011% against a converged
+re-solve of +0.001%. Without marks the standard load is used and the card says so.
+
+**The solver (next item 2, done).** `cad/simplify/fe_solve.py` ports the bench's `fast_solve` to what the worker image
+already has (numpy, scipy, pyamg - no numba, MKL or PETSc): CalculiX's C3D10 with its 4-point rule, Dirichlet by
+elimination, reactions from the unmodified stiffness, conjugate gradients to 1e-9 under the bench's P2 -> P1
+two-level preconditioner (Chebyshev/3x3 block Jacobi on P2, one smoothed-aggregation V-cycle on the Galerkin P1
+operator). `verify.solve` uses it from 10k tets, CalculiX below, and CalculiX again if the iterative solve fails on a
+mesh CalculiX can hold (<= 200k).
+
+Against CalculiX (1 thread) on the same driver meshes, worker image, 4 CPUs / 16 GB:
+
+| part | tets | relative energy diff | iterative | CalculiX |
+|---|---|---|---|---|
+| SHF08 | 35,650 | 5.2e-8 | 8.0 s | 17.4 s |
+| lbracket_a | 45,446 | 3.6e-8 | 9.4 s | 14.1 s |
+| KP08 housing | 65,658 | 1.1e-7 | 16.0 s | 26.9 s |
+| lbracket_c | 78,370 | 6.2e-8 | 13.9 s | 48.1 s |
+| heat sink 19x19 | 100,883 | 6.3e-8 | 23.2 s | 22.0 s |
+| d2mi 906 | 585,237 | - | **84 s, 6.8 GB** | failed at the 16 GB limit after 500 s |
+
+Reactions agree to <= 5e-6, the displacement field to <= 5e-7. lbracket_c refined to 629k tets: 62 s (assemble 17,
+setup 20, 21 iterations 24), 6.5 GB peak.
+
+What it took, measured on the way: pyamg's default coarse solver (a dense pseudo-inverse, 65 s on 6k unknowns) ->
+sparse LU; per-batch `bincount` over the whole pattern -> batched B^T D B on 4 threads and one `np.add.at` (assembly
+34 s -> 7.5 s at 304k); scipy's BSR product is 3x slower than CSR, and four CSR row slabs on threads 1.7x faster than
+one; building the slabs straight from the blocks and forming P^T K P slab by slab took the peak from 12.4 to 6.5 GB at
+629k. Strength 0.08 with a 500-unknown coarse level beat 0.0 (16 iterations against 25 at 304k). Chebyshev degree
+1/2/3 made no difference worth keeping; the P1 V-cycle is most of an iteration.
+
+`CAD_SIMPLIFY_MAX_SOLVE_TETS` 200k -> 500k: every part the corpus screen refused for size short of a million tets
+falls under it.
+
+**Re-screen of the 13 parts the 200k cap refused** (deployed settings plus this code, worker image, two at a time):
+
+| part | outcome | kept | package check (two global solves) | wall |
+|---|---|---|---|---|
+| ahmed 00/25/35 | simplified | 4 blends each | +0.004% / -0.022% / -0.030% | 133-135 s |
+| tee_dn50_8b | simplified | 7 holes | -0.0012% | 314 s |
+| tee_reducing | simplified | 4 holes | +0.0002% | 275 s |
+| impeller_6radial | simplified | 6 blends | +0.084% | 577 s |
+| Nema-17 bracket | simplified | 2 blends | -0.040% | 98 s |
+| Schenkel | simplified | 2 holes | -0.072% | 409 s |
+| PVC elbow | none within budget | - | - | 95 s |
+| impeller_8swept | none: the package check timed out | - | - | 593 s |
+| DN15 flange | no trimmed end faces to load | - | - | 22 s |
+| nist_ftc_07 | gmsh: 1D mesh not a closed loop | - | - | 107 s |
+| nist_stc_06 | gmsh PLC error on the original | - | - | 231 s |
+
+8 of 13 simplified, every package measured inside the 0.1% budget. With the 1 of 47 the deployed check simplified
+before, that is 9 of 47. Two runs used most of the 600 s; on an e2-standard-4 (2 physical cores) they may time out,
+which leaves the part as uploaded.
+
+**Next, in order.** (1) Deploy and run one of these parts live (tee_dn50_8b) to read the worker's own times. (2) The
+payoff of these eight with the product mesher. (3) The gmsh failures on the trimmed solving copy (3 of the 5 misses)
+- a straight-sided retry exists for the driver; the package check's original solve has none. (4) Raise the feature
+cap where marks are given.
