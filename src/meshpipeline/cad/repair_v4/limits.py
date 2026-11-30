@@ -67,6 +67,17 @@ def coincidence_tolerance(diagonal_mm: float) -> float:
 CHECKER_CALL_TIMEOUT_S = 900.0
 
 
+#: CRS v5 PRE-ROUND BUDGET: the conformal pass at the top of every class-loop round, in shares of the class loop's
+#: wall (`repair_v5.loop`), so the tournaments keep the rest. The pass's measurements and steps stop at the first
+#: share; no loss guard and no keep-rule full check is STARTED after the pass has run the second (the pass is
+#: reverted, unchecked, and the class loop's tournaments take its defects). Measured on wave snap-nrm-202611290944 and
+#: the overlap-throughput branch (d6edae84d): 9d0d49a626e9 spent 789 s in the pass (steps 153 s, guard 279 s, full
+#: check 358 s) and 0 s on repairs; 4be89ef716e4 (80 faces, loop wall 300 s) spent 587 s (steps 76 s, guard 139 s,
+#: full check 372 s on a reverted state) and reached its defects on the file's wall.
+PRE_ROUND_STEPS_SHARE = 0.25
+PRE_ROUND_CHECK_BY_SHARE = 0.5
+
+
 def fill_span_allowed(span: float, diagonal: float) -> bool:
     """True when a loop spanning `span` (same unit as `diagonal`) is within the fill cap. The op's refusal is the
     negation of this, so `span > MAX_FILL_SPAN_RATIO * diagonal` is written exactly once."""

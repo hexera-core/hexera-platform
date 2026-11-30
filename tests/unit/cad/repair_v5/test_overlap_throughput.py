@@ -7,15 +7,20 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from tests.unit.cad.repair_v4.test_b24_seq_arm import _local, _patched
+from tests.unit.cad.repair_v5.test_conformal import _Judge, _Op, _Pool, _verdict, _ws
 from tests.unit.cad.repair_v5.test_tournament import _WS, _apply, _defect, _volume
 
-from meshpipeline.cad.repair_v4 import seq
+from meshpipeline.cad.repair_v4 import limits, seq
 from meshpipeline.cad.repair_v4.loss_kernel import same_shape
+from meshpipeline.cad.repair_v4.ops import REGISTRY
+from meshpipeline.cad.repair_v4.workspace import Diff
 from meshpipeline.cad.repair_v5 import conformal as C
 from meshpipeline.cad.repair_v5 import loop
 from meshpipeline.cad.repair_v5 import tournament as T
 from meshpipeline.cad.repair_v5.overlap_kernel import piece_groups
+from meshpipeline.cad.repair_v5.tournament import Guarded
 
 
 def _cluster(n: int) -> Any:
@@ -97,6 +102,69 @@ def test_three_bodies_in_a_chain_resolve_every_pair_at_once() -> None:
 def test_overlap_clusters_are_connected_components_most_pairs_first() -> None:
     got = C.overlap_clusters([("B1", "B2"), ("B5", "B6"), ("B2", "B3"), ("B3", "B1")])
     assert got == [(["B1", "B2", "B3"], 3), (["B5", "B6"], 1)]
+
+
+def test_after_a_resolved_cluster_the_other_pairs_are_carried_not_re_measured() -> None:
+    # B1+B2 were the cluster (resolved: B1 is now B9); the B3-B4 pair and its volumes move to the new indices
+    diff = Diff(op="resolve_cluster", params={}, modified={"B1": ["B9"]}, generated={}, removed=[], declared_added=[],
+                declared_removed=[], seconds=0.0)
+    before, after = _ws(("B1", "B2", "B3", "B4")), _ws(("B2", "B3", "B4", "B9"), [diff], name="w1")
+    measured = {"pairs": [{"a": 1, "b": 2, "gap_mm": 0.0, "overlap_mm3": 3.0},
+                          {"a": 3, "b": 4, "gap_mm": 0.0, "overlap_mm3": 5.0}],
+                "volumes": {"1": 10.0, "2": 20.0, "3": 30.0, "4": 40.0}, "truncated": ""}
+    got = C.carry_pairs(measured, before, after, {"B1", "B2"})
+    assert got["pairs"] == [{"a": 2, "b": 3, "gap_mm": 0.0, "overlap_mm3": 5.0}]
+    assert got["volumes"] == {"2": 30.0, "3": 40.0}
+
+
+# --- the pre-round budget: no guard or full check started past the pass's share ---------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _pass(monkeypatch: pytest.MonkeyPatch, *, check_by_s: float, guard_s: float) -> Any:
+    monkeypatch.setitem(REGISTRY, "tweak", _Op("tweak"))
+    monkeypatch.setitem(REGISTRY, "conformalise", _Op("conformalise"))
+    clock, guarded = _Clock(), []
+
+    def guard(*a: Any) -> Guarded:
+        guarded.append(1)
+        clock.t += guard_s
+        return Guarded(None, 0.0)
+
+    judge, lines = _Judge(_verdict()), []
+    cp = C.ConformalPass(judge=judge, original="o.step", guard=guard, clock=clock, check_by_s=check_by_s)
+    got = cp(_Pool(), _ws(), _verdict(kinds=("edge_through_face",)), counters=seq.SeqCounters(), step=lines.append)
+    return got, cp, guarded, judge, lines
+
+
+def test_a_pass_past_its_share_starts_no_guard_and_no_full_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, cp, guarded, judge, lines = _pass(monkeypatch, check_by_s=0.0, guard_s=0.0)
+    assert got is None and not guarded and judge.calls == 0
+    assert cp.log.records[-1].result == "not_checked"
+    assert any("no loss guard started" in line for line in lines)
+
+
+def test_a_guard_that_runs_past_the_share_starts_no_full_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, _cp, guarded, judge, lines = _pass(monkeypatch, check_by_s=100.0, guard_s=150.0)
+    assert got is None and guarded and judge.calls == 0
+    assert any("no full check started" in line for line in lines)
+
+
+def test_within_its_share_the_pass_is_guarded_and_judged(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, _cp, guarded, judge, _lines = _pass(monkeypatch, check_by_s=100.0, guard_s=10.0)
+    assert got is not None and guarded and judge.calls == 1
+
+
+def test_the_pre_round_budget_is_data_in_limits() -> None:
+    assert loop.CONFORMAL_SHARE == limits.PRE_ROUND_STEPS_SHARE
+    assert loop.CONFORMAL_CHECK_BY_SHARE == limits.PRE_ROUND_CHECK_BY_SHARE > limits.PRE_ROUND_STEPS_SHARE
 
 
 # --- the loss guard's point-set screen (pure) -------------------------------------------------------------------
