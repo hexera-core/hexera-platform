@@ -30,6 +30,8 @@ def _body(kind: str, ws: Path) -> None:
             occ.addBox(0, 0, 0, 0.4, 0.2, 0.15)
         elif kind == "wheel":                     # a cylinder lying on its side: it meets the floor along a line
             occ.addCylinder(0, 0, 0.1, 0, 0.08, 0, 0.1)
+        elif kind == "float":                     # a box 5 cm over the floor: no contact at all
+            occ.addBox(0, 0, 0.05, 0.4, 0.2, 0.15)
         else:                                     # a block on four wheels, a gap under it
             b = occ.addBox(0, 0, 0.06, 0.6, 0.25, 0.14)
             wheels = [occ.addCylinder(x, y, 0.05, 0, 0.04, 0, 0.05) for x in (0.1, 0.5) for y in (-0.01, 0.22)]
@@ -52,6 +54,8 @@ def _case(tmp_path: Path, kind: str) -> tuple[Path, dict]:
     ws.mkdir()
     _body(kind, ws)
     spec = plan_case(ws, {"intake_patches": _PATCHES, "up_axis": "+z"})
+    if kind == "float":
+        spec["ground"].update(at_m=0.0, contact="gap")
     ext = float(spec["extent_m"])
     bmin, bmax = np.array(spec["body_min"]), np.array(spec["body_max"])
     dmin, dmax = list(bmin - ext), list(bmax + [2 * ext, ext, ext])
@@ -114,14 +118,22 @@ def test_route_p_ends_its_stack_on_the_floor_and_the_floor_stops_the_columns():
     assert PL.build(V, T, first=0.02, growth=1.2, n=5).record.get("nodes_on_ground") is None   # default unchanged
 
 
-@pytest.mark.parametrize("kind", ["block", "wheel", "car"])
+@pytest.mark.parametrize("kind", ["block", "wheel", "car", "float"])
 def test_a_body_on_the_ground_meshes_closed_with_a_ground_wall(tmp_path, kind):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     ws, spec = _case(tmp_path, kind)
     floor = float(spec["ground"]["at_m"])
     assert BM.main([str(ws), "surface"]) == 0
     srec = json.loads((ws / "bodyfit_surface.json").read_text())
-    assert srec["open_edges"] == 0 and srec["contact_nodes"] > 0 and srec["ground_triangles"] > 0
+    assert srec["open_edges"] == 0 and srec["ground_triangles"] > 0
+    assert (srec["contact_nodes"] > 0) == (kind != "float") and "contact_recut" not in srec
+    # LAD-cfd-27: the floor as meshed is the box's floor less the footprint (the block's 0.08 m2, none floating)
+    fl = srec["floor"]
+    assert fl["area_mm2"] + fl["footprint_mm2"] == pytest.approx(fl["box_floor_mm2"], rel=1e-7)
+    if kind == "block":
+        assert fl["footprint_mm2"] == pytest.approx(0.4 * 0.2 * 1e6, rel=1e-6)
+    if kind == "float":
+        assert fl["footprint_mm2"] == pytest.approx(0.0, abs=1e-6 * fl["box_floor_mm2"])
     assert BM.main([str(ws), "A"]) != 0                    # gmsh's own layers are not run on the ground
     assert BM.main([str(ws), "P"]) == 0
     pts, faces, own, nei, bnd = _polymesh(ws / "constant" / "polyMesh")
@@ -146,12 +158,12 @@ def test_a_body_on_the_ground_meshes_closed_with_a_ground_wall(tmp_path, kind):
     _t, n, start = bnd["ground"]
     gc = np.array([pts[faces[i]].mean(axis=0) for i in range(start, start + n)])
     under = (gc[:, 0] > 0.2) & (gc[:, 0] < 0.4) & (gc[:, 1] > 0.05) & (gc[:, 1] < 0.15)
-    if kind == "car":
+    if kind in ("car", "float"):
         assert under.any()                                # the fluid runs under the body: the floor is there
     if kind == "block":
         assert not under.any()                            # the block stands on it: its footprint is no floor
     rec = json.loads((ws / "bodyfit_P.json").read_text())
-    assert rec["nodes_on_ground"] > 0 and rec["stitch_faces_shared_by_3_or_more"] == 0
+    assert (rec["nodes_on_ground"] > 0) == (kind != "float") and rec["stitch_faces_shared_by_3_or_more"] == 0
     if _OF.exists():
         from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
         write_case_skeleton(ws)
@@ -206,3 +218,49 @@ def test_the_case_contract_reads_the_ground_the_plan_lays(tmp_path):
     spec["ground"] = {"name": "Ground", "axis": 2, "side": "min", "at_m": 0.0}
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
     assert _bodyfit_boundary(tmp_path).patches == {"body": "wall", "farfield": "farfield", "Ground": "wall"}
+
+
+def test_a_floor_left_whole_under_the_body_is_cut_again_or_steps_aside(tmp_path, monkeypatch):
+    # LAD-cfd-27: the CAD kernel's box cut kept the body's own face lying in the floor AND the whole floor under it on
+    # two board bodies (00061861, 00062024: the floor faces covered 291.6 / 170.0 mm2 more than the box's floor, and the
+    # fill made flat cells between the two sheets). Such a cut is made again with a fuzzy tolerance; a floor that
+    # still covers more than the box steps aside with the plain reason
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(interruptible=False)
+    try:
+        occ = gmsh.model.occ
+        occ.addBox(0, 0, 0, 10, 10, 5)
+        occ.addRectangle(2, 2, 0, 3, 3)                   # a face lying in the floor, as the kept body face did
+        occ.synchronize()
+        spec = {"ground": {"axis": 2, "side": "min"}, "flow_axis": 0}
+        floor = [s for _, s in gmsh.model.getEntities(2) if abs(gmsh.model.getBoundingBox(2, s)[5]) < 1e-6]
+        assert len(floor) == 2
+        faces = dict.fromkeys(floor, (2, 0))
+        assert BM._floor_overlap(gmsh, faces, spec, [0, 0, 0], [10, 10, 5]) == pytest.approx(9.0, abs=1e-3)
+        whole = next(s for s in floor if occ.getMass(2, s) > 50)
+        assert BM._floor_overlap(gmsh, {whole: (2, 0)}, spec, [0, 0, 0], [10, 10, 5]) == 0.0
+    finally:
+        gmsh.finalize()
+    calls = []
+    real = BM._floor_overlap
+
+    def first_overlaps(*a, **k):                         # the first cut reads as the board's two did
+        calls.append(1)
+        return 291.6 if len(calls) == 1 else real(*a, **k)
+    monkeypatch.setattr(BM, "_floor_overlap", first_overlaps)
+    ws, _spec = _case(tmp_path, "block")
+    assert BM.main([str(ws), "surface"]) == 0
+    srec = json.loads((ws / "bodyfit_surface.json").read_text())
+    assert srec["contact_recut"] == {"floor_overlap_mm2": 291.6, "floor_overlap_after_mm2": 0.0}
+    assert srec["open_edges"] == 0 and srec["fluid_volumes"] == 1
+    fl = srec["floor"]
+    assert fl["area_mm2"] + fl["footprint_mm2"] == pytest.approx(fl["box_floor_mm2"], rel=1e-7)
+    monkeypatch.setattr(BM, "_floor_overlap", lambda *a, **k: 291.6)
+    ws2 = tmp_path / "again"
+    ws2.mkdir()
+    for f in ws.iterdir():
+        if f.is_file():
+            (ws2 / f.name).write_bytes(f.read_bytes())
+    assert BM.main([str(ws2), "surface"]) == BM.FAILED
+    assert json.loads((ws2 / "bodyfit_surface.json").read_text())["why"] == BM.CONTACT_WORDS

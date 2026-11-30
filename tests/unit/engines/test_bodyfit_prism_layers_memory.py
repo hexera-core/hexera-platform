@@ -1,6 +1,8 @@
-# Responsibility: Verify that route P's memory and speed work changed no answer: the self-crossing check in blocks finds the same triangles as every pair judged at once (spheres through each other, near-parallel sheets, boxes), any block size gives the same pairs, the stitch's plain faces and tables match the earlier straightforward ones, and the polyMesh text is the same characters.
+# Responsibility: Verify that route P's memory and speed work changed no answer: the self-crossing check in blocks finds the same triangles as every pair judged at once (spheres through each other, near-parallel sheets, boxes), any block size gives the same pairs, the stitch's plain faces and tables match the earlier straightforward ones, and the polyMesh text is the same characters; the level-face check kept between passes flags and builds what measuring every face does.
 # Boundaries: pure numpy on small synthetic walls; no mesher.
 from __future__ import annotations
+
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -262,6 +264,74 @@ def test_the_face_check_kept_between_passes_gives_the_numbers_of_a_full_measure(
     fresh = PL._FaceCheck()
     fresh.update(st)
     assert all(np.array_equal(a, b) for a, b in zip(fc.real, fresh.real, strict=True))
+
+
+def _sawtooth():
+    """A wall of sharp ridges and valleys (convex and concave edges): columns at a ridge lean far and fan out."""
+    return _grid(25, 9, lambda a, b: [10 * a, 8 * b, 2.5 * abs(2 * ((3 * a) % 1.0) - 1)])
+
+
+def _level_reference(stack):
+    """LEVEL_FACE_CHECK as first written: every face measured (the earlier cell_angles) on the stack and on it squashed
+    flat; the wall nodes of the triangles with a level face past the limits, and how many."""
+    ang, who, side, _skw = _cell_angles_reference(stack)
+    flat_ang = _cell_angles_reference(replace(stack, s=stack.s * 1e-3))[0]
+    lvl = ~side & (ang > PL.LEVEL_ANGLE_MAX) & (ang > flat_ang + PL.CELL_ANGLE_OVER_FLAT)
+    return np.unique(who[lvl][:, :3].ravel()), int(lvl.sum())
+
+
+@pytest.mark.parametrize("limit", [68.0, 40.0, 20.0])
+def test_the_level_face_check_kept_between_passes_flags_what_measuring_every_face_flags(limit, monkeypatch):
+    # LEVEL_FACE_CHECK inside _FaceCheck: the level faces kept between passes and measured again only next to a
+    # changed column flag the same faces and columns as every face measured afresh, and as the check first written
+    monkeypatch.setattr(PL, "LEVEL_ANGLE_MAX", limit)
+    V, T = _sawtooth()
+    st = PL.build(V, T, first=0.2, growth=1.3, n=5)
+    st.s[:] = np.where(st.s > 0, 1.0, 0.0)                         # the full stack back: level faces to flag
+    fc = PL._FaceCheck()
+    fc.update(st)
+    rng = np.random.default_rng(11)
+    flagged = 0
+    for _ in range(4):
+        cols, nl = fc.level_bad(st.T)
+        want_cols, want_n = _level_reference(st)
+        fresh = PL._FaceCheck()
+        fresh.update(st)
+        fresh_cols, fresh_n = fresh.level_bad(st.T)
+        assert nl == want_n == fresh_n
+        assert np.array_equal(cols, want_cols) and np.array_equal(cols, fresh_cols)
+        flagged += nl
+        lower = cols if len(cols) else rng.choice(len(st.V), 9, replace=False)
+        st.s[lower] *= PL.PRISM_CUT                                 # a pass lowers the flagged columns
+        fc.update(st)
+    if limit < 68.0:
+        assert flagged > 0
+    monkeypatch.setattr(PL, "LEVEL_FACE_CHECK", False)
+    cols, nl = fc.level_bad(st.T)
+    assert nl == 0 and not len(cols)
+
+
+class _MeasureEveryFace(PL._FaceCheck):
+    """The face check measuring every face on every pass (nothing kept between passes)."""
+
+    def update(self, stack):
+        self.s = None
+        super().update(stack)
+
+
+@pytest.mark.parametrize("limit", [68.0, 40.0, 20.0])
+def test_route_p_with_the_level_faces_kept_between_passes_builds_what_measuring_every_face_builds(limit,
+                                                                                                 monkeypatch):
+    monkeypatch.setattr(PL, "LEVEL_ANGLE_MAX", limit)
+    for name, (V, T) in (("sawtooth", _sawtooth()), ("box", _box([0, 0, 0], [4, 3, 2], 6))):
+        kept = PL.build(V, T, first=0.2, growth=1.3, n=5)
+        with monkeypatch.context() as m:
+            m.setattr(PL, "_FaceCheck", _MeasureEveryFace)
+            every = PL.build(V, T, first=0.2, growth=1.3, n=5)
+        assert np.array_equal(kept.s, every.s) and np.array_equal(kept.layered, every.layered)
+        assert kept.record == every.record
+        if name == "sawtooth" and limit < 68.0:                     # the check did lower columns
+            assert sum(v for k, v in kept.record.items() if k.startswith("cell_angle_level_bad_pass_")) > 0
 
 
 def test_the_step_tables_are_as_before():
