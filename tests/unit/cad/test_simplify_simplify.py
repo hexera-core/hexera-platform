@@ -52,9 +52,9 @@ def _holes_in(path: Path) -> list[float]:
 
 def _verifier(accept, seen=None):
     """A check that accepts the features whose radius is in `accept`, each at a small estimate."""
-    def verify(original, simplified, features, *, budget, margin, deadline, max_tets):
+    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None):
         if seen is not None:
-            seen.append({"features": [f.id for f in features], "budget": budget, "margin": margin,
+            seen.append({"features": [f.id for f in features], "budget": budget, "margin": margin, "load": load,
                          "simplified_volume": V.volume(simplified), "original_volume": V.volume(original)})
         est = tuple(V.FeatureEstimate(f.id, True, estimate=-1e-5, cut_mismatch=0.0) for f in features)
         ok = {f.id: round(f.radius, 6) in accept for f in features}
@@ -189,3 +189,36 @@ def test_a_slot_end_is_never_chosen_and_the_costliest_go_first_up_to_the_cap():
     assert [c.id for c in chosen] == ["hole1", "blend3"]
     assert {s["feature"]: s["reason"] for s in skipped} == {"slot2": "not_removable",
                                                             "hole0": "over_feature_cap"}
+
+
+# THE CUSTOMER'S SUPPORTS AND LOADS
+
+
+def _faces_of(path: Path):
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import _faces
+    return [V.bbox_of(f) for f in _faces(_read_shape(path))[0]]
+
+
+def test_named_faces_reach_the_check_and_keep_the_features_on_them(tmp_path):
+    src = _write_plate(tmp_path / "part.step")
+    boxes = _faces_of(src)
+    held = next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6)
+    bore4 = next(i for i, b in enumerate(boxes, 1) if abs((b[0] + b[3]) / 2 - 80.0) < 0.5 and b[3] - b[0] < 10)
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen),
+                                held_faces=[held], loaded_faces=[bore4])
+    assert isinstance(seen[0]["load"], V.UserLoadCase)
+    assert report.diagnostics["load_source"] == "user"
+    rows = {r["feature"]: r for r in report.operations}
+    assert any(r.get("reason") == "near_boundary_condition" and r.get("status") == "skipped" for r in rows.values())
+    assert _holes_in(tmp_path / "out.step") == [4.0]              # the loaded bore stays; the small hole went
+
+
+def test_named_faces_that_do_not_fit_the_part_fall_back_to_the_standard_load_and_say_so(tmp_path):
+    src = _write_plate(tmp_path / "part.step")
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen),
+                                held_faces=[1], loaded_faces=[10_000])
+    assert isinstance(seen[0]["load"], V.LoadCase)
+    assert report.diagnostics["load_source"] == "standard" and "not faces of this part" in report.diagnostics["load_note"]

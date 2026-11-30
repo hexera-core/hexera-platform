@@ -167,6 +167,17 @@ def t0_checks(before, after) -> dict:
     return m
 
 
+def _load_case(shape, held: Sequence[int], loaded: Sequence[int]):
+    """(load case, "user" | "standard", why the customer's faces were not used or "")."""
+    from meshpipeline.cad.simplify import verify as V
+    if held or loaded:
+        try:
+            return V.user_load_case(shape, held, loaded), "user", ""
+        except ValueError as exc:
+            return V.load_case(V.bbox_of(shape)), "standard", str(exc)
+    return V.load_case(V.bbox_of(shape)), "standard", ""
+
+
 #: why a feature left out to keep the removed material under CAD_SIMPLIFY_MAX_VOLUME_CHANGE is not removed
 VOLUME_CAP_WHY = "removing it with the others moves more material than the volume cap allows"
 
@@ -237,12 +248,16 @@ def _rows(chosen, skipped, failed, verdict) -> list[dict]:
 
 
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
-                       verifier: Callable | None = None) -> SimplifyReport:
+                       verifier: Callable | None = None, held_faces: Sequence[int] = (),
+                       loaded_faces: Sequence[int] = ()) -> SimplifyReport:
     """Simplify `source` into `destination`, or refuse. The input is never modified.
 
     Raises SimplifyUnavailable when simplification is switched off or the kernel or the solver is
     missing, and SimplifyRefused when nothing could be kept - the two are not the same answer and
-    must not be reported as one. `verifier` replaces verify.verify_package (tests)."""
+    must not be reported as one. `verifier` replaces verify.verify_package (tests). `held_faces` and
+    `loaded_faces` are the faces the customer named (1-based, the part's TopExp order, as the face map numbers
+    them): the check solves under them and never removes a feature on or next to them; with either empty, or
+    one that is not a face of this part, it uses the standard test load and says so."""
     if not scfg.CAD_SIMPLIFY_ENABLED:
         # REFUSED BEFORE ANY KERNEL CALL. A deployment that has not opted in cannot defeature a
         # customer's CAD by any path through this module.
@@ -265,10 +280,12 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if feature_ids is not None:
         wanted = set(feature_ids)
         candidates = [c for c in candidates if c.id in wanted]
-    lc = V.load_case(V.bbox_of(shape))
+    lc, load_source, load_note = _load_case(shape, held_faces, loaded_faces)
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES)
-    measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "budget": scfg.CAD_SIMPLIFY_BUDGET,
-                          "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
+    measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
+                          "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
+    if load_note:
+        measurements["load_note"] = load_note
     if not chosen:
         measurements["operations"] = _rows([], skipped, {}, None)
         raise SimplifyRefused("no candidate feature may be removed from this part", measurements=measurements)
@@ -305,7 +322,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     try:
         verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
                          margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=deadline,
-                         max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS))
+                         max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), load=lc)
     except V.VerifyUnavailable as exc:
         raise SimplifyUnavailable(f"the simulation check cannot run here: {exc}") from exc
     measurements["verification"] = verdict.to_dict()

@@ -374,3 +374,90 @@ def test_the_package_check_can_be_studied_off():
     finally:
         mod.PACKAGE_CHECK = old
     assert sorted(pv.accepted) == sorted(f.id for f in feats) and pv.package == {}
+
+
+# SUPPORTS AND LOADS THE CUSTOMER NAMED ON FACES
+
+
+def _face_at(shape, axis: int, value: float) -> int:
+    """The 1-based index of the planar face of `shape` lying on the plane `axis` = `value`."""
+    from meshpipeline.cad.simplify.recognise import _faces
+    for i, f in enumerate(_faces(shape)[0], start=1):
+        b = V.bbox_of(f)
+        if abs(b[axis] - value) < 1e-6 and abs(b[axis + 3] - value) < 1e-6:
+            return i
+    raise AssertionError("no such face")
+
+
+def _bore(shape, x: float) -> int:
+    from meshpipeline.cad.simplify.recognise import _faces
+    for i, f in enumerate(_faces(shape)[0], start=1):
+        b = V.bbox_of(f)
+        if abs((b[0] + b[3]) / 2 - x) < 0.5 and b[5] - b[2] > 5 and b[3] - b[0] < 10:
+            return i
+    raise AssertionError("no such bore")
+
+
+def test_named_faces_make_a_load_case_that_pushes_the_loaded_face_into_the_part():
+    plate = _plate_with_holes()
+    held, loaded = _face_at(plate, 0, 0.0), _face_at(plate, 0, 200.0)
+    lc = V.user_load_case(plate, [held], [loaded])
+    assert np.allclose(lc.direction, (-1.0, 0.0, 0.0), atol=1e-6)
+    assert lc.fixed[0][0] == pytest.approx(0.0, abs=1e-6) and lc.loaded[0][3] == pytest.approx(200.0, abs=1e-6)
+    again = V.load_case_from_dict(lc.to_dict())
+    assert isinstance(again, V.UserLoadCase) and again == lc
+    assert isinstance(V.load_case_from_dict(V.load_case((0, 0, 0, 200, 60, 10)).to_dict()), V.LoadCase)
+
+
+def test_a_loaded_bore_has_no_direction_of_its_own_so_it_is_pushed_across_the_part():
+    plate = _plate_with_holes()
+    lc = V.user_load_case(plate, [_face_at(plate, 0, 0.0)], [_bore(plate, 120.0)])
+    assert np.allclose(lc.direction, (0.0, 1.0, 0.0), atol=1e-6)     # the plate's second-longest axis
+
+
+def test_faces_that_are_not_this_parts_are_refused():
+    plate = _plate_with_holes()
+    with pytest.raises(ValueError):
+        V.user_load_case(plate, [1], [])
+    with pytest.raises(ValueError):
+        V.user_load_case(plate, [1], [1])
+    with pytest.raises(ValueError):
+        V.user_load_case(plate, [1], [10_000])
+
+
+def test_a_feature_on_or_next_to_a_named_face_is_near_the_boundary_and_one_far_from_it_is_not():
+    plate = _plate_with_holes()
+    lc = V.user_load_case(plate, [_face_at(plate, 0, 0.0)], [_bore(plate, 80.0)])
+    near = (76.0, 26.0, 0.0, 84.0, 34.0, 10.0)                    # the loaded bore itself
+    far = (116.0, 26.0, 0.0, 124.0, 34.0, 10.0)
+    assert V.near_ends(near, lc, V.zone_pad(4.0, 200.0)) and not V.near_ends(far, lc, V.zone_pad(4.0, 200.0))
+    assert V.trim(plate, lc, 200.0) is plate                      # nothing is cut off a named case
+
+
+def test_the_driver_under_named_faces_clamps_them_and_moves_the_loaded_ones_as_one(tmp_path):
+    lc = V.UserLoadCase(((0, 0, 0, 0, 60, 10),), ((200, 0, 0, 200, 60, 10),), (-1.0, 0.0, 0.0), 200.0)
+    seen: list = []
+    out = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": lc.to_dict(),
+                     "work": str(tmp_path / "d"), "field": str(tmp_path / "d" / "f.npz")},
+                    mesher=lambda *a: _mesh({"NFIX": [1, 2], "NLOAD": [2, 9, 10]}),
+                    solver=_solver(seen, planes={"NLOAD": [-3.0, 0.0, 0.0]}))
+    assert out["ok"]
+    bcs = seen[0]["bcs"]
+    assert [(list(n), d) for n, d, _ in bcs] == [([1, 2], 1), ([1, 2], 2), ([1, 2], 3),
+                                                 ([9, 10], 1), ([9, 10], 2), ([9, 10], 3)]   # node 2 stays held
+    assert np.allclose(bcs[3][2], -0.2) and np.allclose(bcs[4][2], 0.0) and np.allclose(bcs[5][2], 0.0)
+    nothing = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": lc.to_dict(),
+                         "work": str(tmp_path / "e"), "field": str(tmp_path / "e" / "f.npz")},
+                        mesher=lambda *a: _mesh({"NFIX": [1, 2]}), solver=_solver([]))
+    assert not nothing["ok"] and "named faces" in nothing["why"]
+
+
+def test_the_driver_names_mesh_surfaces_by_the_named_faces_boxes_and_a_piece_drives_them():
+    lc = V.UserLoadCase(((0, 0, 0, 0, 60, 10),), ((200, 0, 0, 200, 60, 10),), (-1.0, 0.0, 0.0), 200.0)
+    pick = V._driver_pick(lc)
+    assert pick((0, 0, 0, 0, 60, 10)) == "NFIX" and pick((200, 0, 0, 200, 60.05, 10)) == "NLOAD"
+    assert pick((0, 0, 0, 200, 60, 0)) is None
+    region = (150.0, -5.0, -5.0, 260.0, 65.0, 15.0)
+    assert V.plane_of((150, 0, 0, 150, 60, 10), region, 1e-6, lc) == "CX0"
+    assert V.plane_of((200, 10, 2, 200, 50, 8), region, 1e-6, lc) == "TRIM"     # part of the loaded face
+    assert V.plane_of((160, 0, 10, 200, 60, 10), region, 1e-6, lc) is None

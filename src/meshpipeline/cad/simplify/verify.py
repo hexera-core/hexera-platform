@@ -60,6 +60,10 @@ TRIM_FRACTION = 0.03
 SIZE_DIVISOR = 30.0
 #: a local piece is meshed this much finer than the driver
 REFINE = 2.0
+#: a mesh surface is a face the customer named when their bounding boxes agree to this fraction of the diagonal
+USER_FACE_TOL = 1e-3
+#: loaded faces whose mean normal is shorter than this (a whole bore, a full cylinder) give no push direction
+MIN_LOAD_DIRECTION = 0.3
 #: a local region pads the feature by at least this many radii
 REGION_K = 3.0
 #: the cut check: the largest change of any cut plane's resultant, relative to the largest
@@ -125,6 +129,104 @@ class LoadCase:
                    int(d["bend_dir"]))
 
 
+@dataclass(frozen=True, slots=True)
+class UserLoadCase:
+    """Supports and loads the customer named on faces of the part: the held faces clamped, the loaded faces moved
+    together along `direction` by 1e-3 of `length`. Nothing is trimmed: the named faces carry the conditions."""
+    fixed: tuple[tuple[float, ...], ...]     # bounding boxes of the held faces, in the part's units
+    loaded: tuple[tuple[float, ...], ...]    # ... and of the loaded faces
+    direction: tuple[float, float, float]    # unit vector the loaded faces move along (into the part by default)
+    length: float                            # the part's diagonal
+
+    @property
+    def tol(self) -> float:
+        return USER_FACE_TOL * self.length
+
+    def to_dict(self) -> dict:
+        return {"kind": "user", "fixed": [list(b) for b in self.fixed], "loaded": [list(b) for b in self.loaded],
+                "direction": list(self.direction), "length": self.length}
+
+    @classmethod
+    def from_dict(cls, d: Mapping) -> UserLoadCase:
+        return cls(tuple(tuple(float(v) for v in b) for b in d["fixed"]),
+                   tuple(tuple(float(v) for v in b) for b in d["loaded"]),
+                   tuple(float(v) for v in d["direction"]),  # type: ignore[arg-type]
+                   float(d["length"]))
+
+
+AnyLoadCase = LoadCase | UserLoadCase
+
+
+def load_case_from_dict(d: Mapping) -> AnyLoadCase:
+    return UserLoadCase.from_dict(d) if d.get("kind") == "user" else LoadCase.from_dict(d)
+
+
+def _same_box(a: Sequence[float], b: Sequence[float], tol: float) -> bool:
+    return all(abs(float(a[i]) - float(b[i])) <= tol for i in range(6))
+
+
+def _boxes_touch(a: Sequence[float], b: Sequence[float], pad: float) -> bool:
+    return all(a[i] - pad <= b[i + 3] and b[i] - pad <= a[i + 3] for i in range(3))
+
+
+def _inside(a: Sequence[float], b: Sequence[float], tol: float) -> bool:
+    return all(a[i] >= b[i] - tol and a[i + 3] <= b[i + 3] + tol for i in range(3))
+
+
+def _outward_normal(face) -> tuple[np.ndarray, float]:
+    """The face's area-weighted mean outward normal (not unit: its length says how flat the face is) and its area,
+    from a tessellation."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.TopLoc import TopLoc_Location
+    bb = bbox_of(face)
+    BRepMesh_IncrementalMesh(face, max(1e-6, 0.01 * math.dist(bb[:3], bb[3:])), False, 0.3, False)
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is None:
+        return np.zeros(3), 0.0
+    trsf = loc.Transformation()
+    nodes = [tri.Node(i).Transformed(trsf) for i in range(1, tri.NbNodes() + 1)]
+    pts = np.array([(q.X(), q.Y(), q.Z()) for q in nodes])
+    total, area = np.zeros(3), 0.0
+    for i in range(1, tri.NbTriangles() + 1):
+        a, b, c = tri.Triangle(i).Get()
+        n = np.cross(pts[b - 1] - pts[a - 1], pts[c - 1] - pts[a - 1]) / 2.0
+        total += n
+        area += float(np.linalg.norm(n))
+    if face.Orientation() == TopAbs_REVERSED:
+        total = -total
+    return (total / area if area > 0 else total), area
+
+
+def user_load_case(shape, held: Sequence[int], loaded: Sequence[int]) -> UserLoadCase:
+    """The load case from the faces the customer named (1-based, in the part's TopExp face order): held faces
+    clamped, loaded faces pushed along their mean inward normal - or across the part's second-longest axis when the
+    loaded faces have no clear direction (a whole bore). Raises ValueError for a pick that is not a face of `shape`."""
+    from meshpipeline.cad.simplify.recognise import _faces
+    faces, _ = _faces(shape)
+    held, loaded = [int(i) for i in held], [int(i) for i in loaded]
+    if not held or not loaded:
+        raise ValueError("a user load case needs at least one held and one loaded face")
+    if any(not 1 <= i <= len(faces) for i in held + loaded) or set(held) & set(loaded):
+        raise ValueError("the named faces are not faces of this part, or a face is both held and loaded")
+    bb = bbox_of(shape)
+    total, weight = np.zeros(3), 0.0
+    for i in loaded:
+        n, area = _outward_normal(faces[i - 1])
+        total += n * area
+        weight += area
+    mean = total / weight if weight > 0 else total
+    if float(np.linalg.norm(mean)) >= MIN_LOAD_DIRECTION:
+        direction = -mean / float(np.linalg.norm(mean))
+    else:
+        direction = np.zeros(3)
+        direction[load_case(bb).bend_dir] = 1.0
+    return UserLoadCase(tuple(bbox_of(faces[i - 1]) for i in held), tuple(bbox_of(faces[i - 1]) for i in loaded),
+                        (float(direction[0]), float(direction[1]), float(direction[2])), math.dist(bb[:3], bb[3:]))
+
+
 def load_case(bbox: Sequence[float]) -> LoadCase:
     x0, y0, z0, x1, y1, z1 = (float(v) for v in bbox)
     ext = np.array([x1 - x0, y1 - y0, z1 - z0])
@@ -138,9 +240,12 @@ def zone_pad(radius: float, diag: float) -> float:
     return 2.0 * float(radius) + 0.02 * float(diag)
 
 
-def near_ends(bbox: Sequence[float], lc: LoadCase, pad: float) -> bool:
-    """Within the trimmed end bands plus `pad`: such a feature's faces carry or crowd the boundary
-    condition, so removing it changes the problem rather than the discretisation."""
+def near_ends(bbox: Sequence[float], lc: AnyLoadCase, pad: float) -> bool:
+    """Within the trimmed end bands plus `pad` (or within `pad` of a face the customer named): such a feature's
+    faces carry or crowd the boundary condition, so removing it changes the problem rather than the
+    discretisation."""
+    if isinstance(lc, UserLoadCase):
+        return any(_boxes_touch(bbox, b, pad + lc.tol) for b in lc.fixed + lc.loaded)
     return bbox[lc.axis] < lc.lo_cut + pad or bbox[lc.axis + 3] > lc.hi_cut - pad
 
 
@@ -192,8 +297,11 @@ def common(shape, tool):
     return c.Shape() if c.IsDone() else None
 
 
-def trim(shape, lc: LoadCase, diag: float):
-    """The solving copy: the part cut by two planes across its longest axis (harness.prepare)."""
+def trim(shape, lc: AnyLoadCase, diag: float):
+    """The solving copy: the part cut by two planes across its longest axis (harness.prepare); the part itself
+    when the customer named its supports and loads."""
+    if isinstance(lc, UserLoadCase):
+        return shape
     bb = bbox_of(shape)
     lo = [v - 0.01 * diag for v in bb[:3]]
     hi = [v + 0.01 * diag for v in bb[3:]]
@@ -525,7 +633,15 @@ def solve_ccx(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: 
     return out
 
 
-def _driver_pick(lc: LoadCase):
+def _driver_pick(lc: AnyLoadCase):
+    if isinstance(lc, UserLoadCase):
+        def pick_user(b):
+            if any(_same_box(b, f, lc.tol) for f in lc.fixed):
+                return "NFIX"
+            if any(_same_box(b, f, lc.tol) for f in lc.loaded):
+                return "NLOAD"
+            return None
+        return pick_user
     tol = 1e-5 * (lc.hi - lc.lo)
 
     def pick(b):
@@ -539,10 +655,17 @@ def _driver_pick(lc: LoadCase):
     return pick
 
 
-def plane_of(b: Sequence[float], region: Sequence[float], tol: float, lc: LoadCase | None) -> str | None:
+def plane_of(b: Sequence[float], region: Sequence[float], tol: float, lc: AnyLoadCase | None) -> str | None:
     """Which cut plane a piece's surface lies on ('CX0'...'CZ1'), 'TRIM' for one of the load case's
     trimmed end faces, or None for a surface of the part itself (local._plane_of). A trimmed face
     inside a region is DRIVEN like a cut face: left free, holes 23 mm from the clamp read 6x low."""
+    if isinstance(lc, UserLoadCase):
+        for k, ax in enumerate("XYZ"):
+            if b[k + 3] - b[k] <= tol:
+                for side, val in (("0", region[k]), ("1", region[k + 3])):
+                    if abs(b[k] - val) <= tol:
+                        return f"C{ax}{side}"
+        return "TRIM" if any(_inside(b, f, lc.tol) for f in lc.fixed + lc.loaded) else None
     if lc is not None and b[lc.axis + 3] - b[lc.axis] <= tol:
         for val in (lc.lo_cut, lc.hi_cut):
             if abs(b[lc.axis] - val) <= tol:
@@ -578,7 +701,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve_ccx, deadline: floa
     drive (an npz of the driver's xyz and u near the region); a driver adds field (where to save
     its own xyz and u)."""
     budget = (deadline - time.monotonic()) if deadline is not None else float(spec.get("budget_s", 3600))
-    lc = LoadCase.from_dict(spec["lc"])
+    lc = load_case_from_dict(spec["lc"])
     kind = spec["kind"]
     if kind == DRIVER:
         pick = _driver_pick(lc)
@@ -598,7 +721,10 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve_ccx, deadline: floa
     work.mkdir(parents=True, exist_ok=True)
     if kind == DRIVER:
         if not m.sets.get("NFIX") or not m.sets.get("NLOAD"):
-            return {**out, "ok": False, "why": "no trimmed end faces to load"}
+            return {**out, "ok": False, "why": "no trimmed end faces to load" if isinstance(lc, LoadCase)
+                    else "the named faces were not found in the mesh"}
+        if isinstance(lc, UserLoadCase):
+            return _user_driver(m, lc, work, spec, out, solver, remaining)
         delta = 1e-3 * (lc.hi - lc.lo)
         fix = np.asarray(m.sets["NFIX"])
         bcs = [(fix, 1, np.zeros(len(fix))), (fix, 2, np.zeros(len(fix))), (fix, 3, np.zeros(len(fix))),
@@ -625,6 +751,28 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve_ccx, deadline: floa
         return {**out, **r, "ok": False}
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "planes": r["reactions"]}
+
+
+def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solver, remaining: float) -> dict:
+    """The driver under the customer's conditions: held faces clamped, loaded faces moved by 1e-3 of the diagonal
+    along the load direction (all three components prescribed, so the loaded faces move as one). A node on both
+    keeps the clamp."""
+    fix = np.asarray(m.sets["NFIX"], dtype=np.int64)
+    load = np.asarray(sorted(set(m.sets["NLOAD"]) - set(m.sets["NFIX"])), dtype=np.int64)
+    if not len(load):
+        return {**out, "ok": False, "why": "the loaded faces are all held"}
+    d, delta = np.asarray(lc.direction, dtype=float), 1e-3 * lc.length
+    bcs = [(fix, k + 1, np.zeros(len(fix))) for k in range(3)]
+    bcs += [(load, k + 1, np.full(len(load), delta * d[k])) for k in range(3)]
+    m.sets["NLOAD"] = [int(n) for n in load]
+    r = solver(m, work, bcs, reaction_sets=["NLOAD"], want_field=True, budget_s=remaining)
+    if not r.get("ok"):
+        return {**out, **r, "ok": False}
+    if not float(np.dot(np.asarray(r["reactions"]["NLOAD"], dtype=float), d)):
+        return {**out, "ok": False, "why": "no reaction at the loaded faces"}
+    np.savez(spec["field"], xyz=m.xyz, u=r["u"])
+    return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
+            "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"])}
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -799,7 +947,7 @@ def _abstain(features, why: str, *, budget: float, margin: float, driver=None) -
 
 def verify_package(original, simplified, features: Sequence[FeatureToVerify], *, budget: float,
                    margin: float, deadline: float, max_tets: int, runner=None,
-                   jobs: int = PIECE_JOBS) -> PackageVerdict:
+                   jobs: int = PIECE_JOBS, load: AnyLoadCase | None = None) -> PackageVerdict:
     """Every removed feature's estimate from ONE driver solve of `simplified`, and the verdicts.
 
     `original` and `simplified` are whole, untrimmed shapes; the trim is made here. `runner(spec,
@@ -814,7 +962,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     features = list(features)
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
-    lc = load_case(bb)
+    lc: AnyLoadCase = load if load is not None else load_case(bb)
     t_orig, t_simp = trim(original, lc, diag), trim(simplified, lc, diag)
     wall = wall_thickness(t_orig, diag)
     h = mesh_size(diag, wall)
@@ -951,7 +1099,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
 
 def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, w_all: float, runner,
-                   root: Path, h: float, ho: int, lc: LoadCase, max_tets: int, tol: float,
+                   root: Path, h: float, ho: int, lc: AnyLoadCase, max_tets: int, tol: float,
                    left: Callable[[], float]) -> dict:
     """The accepted features removed TOGETHER, measured: one solve of the trimmed original and, unless
     the accepted set is every feature (the driver already solved that part), one of the trimmed
