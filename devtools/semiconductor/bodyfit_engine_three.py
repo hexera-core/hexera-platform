@@ -49,14 +49,29 @@ def main(argv) -> int:
     domain = P.Box("window", (x0, y0, z0), (x1, BAND_HI, z1))
     fine = (domain if "--nofine" in sys.argv
             else P.Box("band", (x0, BAND_LO, z0), (x1, BAND_HI, z1)))
+    # THE CHIP NEEDS ITS OWN LADDER. Its slab here is 4 depth cells thick, which is ONE cell of
+    # the 428.53 um background - and that is exactly how the three-region case came out with a
+    # one-cell chip region: six faces, no internal faces, every stage exit 0. Two y halvings give
+    # it four cells through its thickness, which is what a conduction problem through a die needs.
+    chip_box = P.Box("chip", (x0, y0, z0), (x1, CHIP_TOP, z1))
+    chip_halvings = (0, int(next((a.split("=")[1] for a in argv if a.startswith("--chipy=")), 2)), 0)
     plan = P.plan_for_passages(domain, fine, CHANNEL, BAND_HI - BAND_LO,
-                               across_axis=0, depth_axis=1, metal_cell_m=CHANNEL)
+                               across_axis=0, depth_axis=1, metal_cell_m=CHANNEL,
+                               extra=() if "--nochipfine" in sys.argv
+                               else (P.Refined(chip_box, chip_halvings),))
     print("\n".join(plan.describe()))
+    print("grid fit   " + ", ".join("%s asked %.4f um gets %.4f um (%+.2f%%)"
+                                    % (n, t * 1e6, g * 1e6, e * 100)
+                                    for n, t, g, e in plan.grid_fit()))
+    print("quantised  " + ", ".join("%d cells = %.4f um (%+.3f%%)" % (k, w * 1e6, b * 100)
+                                    for k, w, b in plan.width_quantisation(CHANNEL)))
+    why = P.refuse_for_grid_fit(plan)
+    print("grid       " + (why[:140] if why else "the domain divides onto this background"))
 
     # THE ZONE RULE, checked before anything runs.
     boxes = {
         "coolant": P.Box("coolant", (x0, BAND_LO, z0), (x1, BAND_HI, z1)),
-        "chip": P.Box("chip", (x0, y0, z0), (x1, CHIP_TOP, z1)),
+        "chip": chip_box,
     }
     why = P.zones_are_separable(boxes)
     print(f"zone rule  {why or 'the two zoned surfaces are separable'}")
@@ -121,12 +136,24 @@ def main(argv) -> int:
                      if p.is_dir() and p.name not in ("triSurface", "polyMesh",
                                                       "extendedFeatureEdgeMesh"))
     print(f"regions    {len(regions)}: " + ", ".join(regions))
-    cm = case / "log.checkMesh"
-    if cm.exists():
-        for line in cm.read_text(errors="replace").splitlines():
-            if any(w in line for w in ("cells:", "hexahedra", "polyhedra:", "Max aspect",
-                                       "non-orthogonality", "Max skewness", "Mesh OK", "Failed")):
-                print("check      " + line.strip())
+    # ONE checkMesh PER DELIVERED REGION. `-allRegions` reads constant/regionProperties, which
+    # this chain never wrote, so it warned once and checked the PRE-SPLIT root mesh - every
+    # `Mesh OK` the chain ever reported was the wrong mesh.
+    for region in regions:
+        cm = case / f"log.checkMesh.{region}"
+        if not cm.exists():
+            print(f"check      {region}: no log")
+            continue
+        t = cm.read_text(errors="replace")
+        if "No regionProperties" in t:
+            print(f"check      {region}: WRONG MESH - fell back to the default region")
+        keep = [ln.strip() for ln in t.splitlines()
+                if any(w in ln for w in ("cells:", "Number of regions", "Max aspect",
+                                         "non-orthogonality", "Max skewness", "Mesh OK",
+                                         "Failed", "severely non-orthogonal"))]
+        print(f"check      {region}: " + " | ".join(keep[:7]))
+        for ln in keep[7:]:
+            print(f"             {ln}")
 
     print()
     if (case / "constant" / "fluid" / "polyMesh").exists():
@@ -146,7 +173,23 @@ def main(argv) -> int:
             keep &= (thi[:, i] >= c[:, i].min() - 3e-3) & (tlo[:, i] <= c[:, i].max() + 3e-3)
         err = M.wall_position_error(p, tri[keep], band=(BAND_LO, BAND_HI))
         across = M.cells_across(p, 0, CHANNEL, band=(BAND_LO, BAND_HI))
-        vs = [G.gate_position(err), G.gate_across(across, min(plan.target_m))]
+        # THE CELL COMES OFF THE MESH, not off the plan. `min(plan.target_m)` is the cell that was
+        # ASKED for, and feeding it here made the across arm a channel-width check wearing a
+        # cell-count name: it printed 13.0000 on this very case, whose own internal face planes
+        # say 8.3858 um and therefore 12. The root mesh, because a region mesh's internal faces
+        # stop at every wall and its plane count mixes the channels with the fins.
+        pitch = M.cell_pitch(case / "constant" / "polyMesh", 0, passage_m=CHANNEL,
+                             band=(BAND_LO, BAND_HI))
+        if pitch["pitch_m"] is None:
+            print("cell       could not be measured: " + pitch["why"][:120])
+            cell = min(plan.target_m)
+        else:
+            cell = pitch["pitch_m"]
+            print("cell       %.4f um MEASURED: %d internal face planes over %.4f um is %d cells "
+                  "(asked for %.4f um, flat over %d of %d tolerances)"
+                  % (cell * 1e6, pitch["planes"], pitch["span_m"] * 1e6, pitch["cells"],
+                     min(plan.target_m) * 1e6, pitch["plateau"], len(pitch["scan"])))
+        vs = [G.gate_position(err), G.gate_across(across, cell)]
         for a, b in (("fluid", "solid"), ("chip", "solid")):
             if (case / "constant" / a).exists() and (case / "constant" / b).exists():
                 vs.append(G.gate_conformal(M.conformality(case, a, b)))

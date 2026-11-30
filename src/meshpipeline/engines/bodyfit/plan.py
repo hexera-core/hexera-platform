@@ -12,7 +12,7 @@ is cfMesh's measured figure and does not transfer either.
 THE THREE FACTS THE SIZING TURNS ON, all measured on the real Corintis plate on 2026-11-30.
 
   1. A channel needs 12 to 15 cells ACROSS it and nothing much along it or through its depth. The
-     channel is 100.63 um wide, 1.4998 mm deep and millimetres long, so resolving it isotropically
+     channel is 100.63 um wide, 1.500 mm deep and millimetres long, so resolving it isotropically
      at 7.74 um is 193x more cells than resolving it across only. Isotropic at 12.95 across is
      10.0e9 cells for the fin band alone; anisotropic is 51.9M.
 
@@ -29,9 +29,12 @@ So: the ANISOTROPY comes from blockMesh and the LOCALITY comes from refineMesh, 
 A plan is a coarse anisotropic background plus a per-axis refinement count for each named box.
 
 AND THE BACKGROUND IS CHOSEN FROM THE TARGET, NOT THE OTHER WAY ROUND. Each axis's background cell
-is the target cell times a power of two, so the target is reached exactly. Pick the background
-first and the fine cell is whatever falls out, which is how a customer comes to be told a number
-the mesh does not have.
+is the target cell times a power of two, so the target is reached exactly - EXCEPT that blockMesh
+takes an integer division count and divides the DOMAIN by it, so what the mesh actually gets is
+`extent / divisions / 2 ** halvings` and not the target. See `delivered_m`, which is the only cell
+size anything downstream may quote. Asking for 13.00 across a 100.63 um channel and reporting 13.00
+without reading what blockMesh built is how a customer comes to be told a number the mesh does not
+have - it happened on this route and the real figure was 12.00.
 """
 from __future__ import annotations
 
@@ -48,6 +51,8 @@ CASE_LAYOUT = "constant/<region>/polyMesh"
 #: Cells across a passage. The customer's own range is 12 to 15 and the product's own rule,
 #: `engines/passage.py: PASSAGE_CELLS_ACROSS`, is 13, which sits inside it. 13 is the target here
 #: for that reason and not by preference.
+#:
+#: IT IS A TARGET AND NOT A RESULT. `cells_across` answers off `delivered_m`, never off this.
 TARGET_CELLS_ACROSS = 13
 FLOOR_CELLS_ACROSS = 12
 CEILING_CELLS_ACROSS = 15
@@ -63,12 +68,25 @@ CEILING_CELLS_ACROSS = 15
 SNAP_FLOOR_CELLS_ACROSS = 6.5
 
 #: Cells through a channel's depth. The depth is a millimetre-scale gradient direction, so this
-#: buys accuracy nowhere near as fast as the across-channel count; 14 over 1.4998 mm is 107.13 um.
+#: buys accuracy nowhere near as fast as the across-channel count; 14 over 1.500 mm is 107.14 um.
 DEPTH_CELLS = 14
 
 #: Cells along a channel. One per channel width keeps the cell from being needlessly long without
 #: paying for resolution the flow does not need.
 ALONG_CELLS_PER_WIDTH = 1.0
+
+#: How far the cell blockMesh delivers may sit from the cell the plan asked for before the plan is
+#: refused rather than quoted. The gap is pure integer rounding - `round(extent / background)` -
+#: so it is small on a real domain and large on a probe window:
+#:
+#:     domain 177.500 mm, background 495.41 um   358.3 divisions -> 358   delivered 0.08% coarse
+#:     domain   0.805 mm, background 495.41 um     1.6 divisions ->   2   delivered 19% FINE
+#:
+#: 2% is the bar because the across count has 3 cells of slack inside the customer's 12 to 15 and
+#: 2% of 13 is a quarter of a cell. A plan over it is not wrong, it is just not describable by its
+#: target, so it is refused and the caller either moves the domain onto the grid or quotes
+#: `delivered_m`.
+GRID_FIT_BAR = 0.02
 
 #: Peak resident bytes per output cell. Everything about whether a plan is runnable comes off this
 #: one number, so it is named once and re-measured on each new box rather than carried over - see
@@ -82,13 +100,15 @@ ALONG_CELLS_PER_WIDTH = 1.0
 #:     1.610 mm   23,296    74.0 MB      3,176    snappy / split
 #:     3.220 mm   46,592   107.5 MB      2,306    snappy / split
 #:
-#: The per-cell figure falls because about 48 MB of it is fixed - OpenFOAM's startup, the 2.6 MB
-#: surface and its feature mesh - so the number that extrapolates is the MARGINAL one: 15.4 MB for
-#: 12,544 more cells is 1,228 B/cell, and 33.5 MB for 23,296 more is 1,438.
+#: The per-cell figure falls because a fixed part of it does not scale with the mesh - OpenFOAM's
+#: startup, the 2.6 MB surface and its feature mesh. Fitted on these three points that intercept is
+#: 45.4 MB from the first pair and 40.5 MB from the second, so "about 40 to 45 MB", and the number
+#: that extrapolates is the MARGINAL one: 15.4 MB for 12,544 more cells is 1,228 B/cell, and
+#: 33.5 MB for 23,296 more is 1,438.
 #:
 #: SO 1,610 STAYS, and deliberately. It is above the measured marginal slope, the slope itself is
 #: an extrapolation across three orders of magnitude, and a constant that decides a refusal errs
-#: toward refusing. At 1,438 the plate plan is 97 GB rather than 109, which changes no decision:
+#: toward refusing. At 1,438 the plate plan is 76 GB rather than 85, which changes no decision:
 #: either way it does not fit a 13 GB laptop and needs a box that does not exist yet.
 PEAK_BYTES_PER_CELL = 1610.0
 
@@ -111,25 +131,70 @@ class Axis:
         return self.target_m * (2 ** self.halvings)
 
     def __post_init__(self) -> None:
-        if self.target_m <= 0:
-            raise ValueError(f"{self.name}: target cell must be positive, got {self.target_m}")
+        if not math.isfinite(self.target_m) or self.target_m <= 0:
+            raise ValueError(f"{self.name}: target cell must be a positive finite length, got "
+                             f"{self.target_m}")
         if not 0 <= self.halvings <= 12:
             raise ValueError(f"{self.name}: {self.halvings} halvings is outside 0..12")
 
 
 @dataclass(frozen=True)
 class Box:
-    """A named region of the domain that gets refined, in metres."""
+    """A named region of the domain that gets refined, in metres.
+
+    ORDERED AND NON-EMPTY, checked on construction. An inverted or zero-extent box is not a smaller
+    plan, it is a plan whose arithmetic is meaningless: a zero-extent domain divides to one cell per
+    axis and passes every refusal in this module, and a fine box outside the domain still prices
+    its full refined cell count. Both were reachable before this check and neither raised.
+    """
 
     name: str
     lo: tuple[float, float, float]
     hi: tuple[float, float, float]
+
+    def __post_init__(self) -> None:
+        for i, ax in enumerate("xyz"):
+            a, b = self.lo[i], self.hi[i]
+            if not (math.isfinite(a) and math.isfinite(b)):
+                raise ValueError(f"box {self.name!r}: {ax} bound is not finite ({a}, {b})")
+            if b <= a:
+                raise ValueError(f"box {self.name!r}: {ax} runs {a} to {b}, which is empty or "
+                                 f"inverted. A box with no extent prices as one cell and passes "
+                                 f"every refusal in this module")
 
     def extent(self) -> tuple[float, float, float]:
         return tuple(self.hi[i] - self.lo[i] for i in range(3))     # type: ignore[return-value]
 
     def volume(self) -> float:
         return math.prod(max(0.0, self.hi[i] - self.lo[i]) for i in range(3))
+
+    def inside(self, other: Box, *, tol: float = 0.0) -> bool:
+        """Is this box wholly within `other`."""
+        return all(self.lo[i] >= other.lo[i] - tol and self.hi[i] <= other.hi[i] + tol
+                   for i in range(3))
+
+
+@dataclass(frozen=True)
+class Refined:
+    """A second box with its own per-axis halvings, for a material the fine box does not cover.
+
+    WHY THIS EXISTS, measured. A plan used to carry exactly ONE fine box, so on the three-region
+    deliverable - plate, coolant, chip - the chip got no refinement at all and lived at the
+    background cell. Built end to end, every stage exited 0, `splitMeshRegions` reported 3 regions,
+    and the chip region was ONE CELL: six faces, no internal faces. The only trace anywhere was
+    `cellSet chipCells now size 1`, in a log no chain code reads.
+
+    A silicon die is a conduction problem through its own thickness, so it needs its own ladder -
+    typically a y refinement and nothing in x or z, which is the opposite shape from the coolant's.
+    """
+
+    box: Box
+    halvings: tuple[int, int, int]
+
+    def __post_init__(self) -> None:
+        if len(self.halvings) != 3 or any(not 0 <= h <= 12 for h in self.halvings):
+            raise ValueError(f"{self.box.name}: halvings {self.halvings} must be three counts in "
+                             f"0..12")
 
 
 @dataclass(frozen=True)
@@ -143,7 +208,28 @@ class Plan:
     #: The broad serpentine measures 2.112 mm, where the background already gives 4.26 across, so
     #: two isotropic levels bring it to 17.1 - and a 2.1 mm passage does not want a 7.74 um cell.
     surface_levels: int = 0
+    #: Which axis a passage is narrow along, and which it is swept along. NAMED, because
+    #: `cells_across` used to answer off the smallest target over all three axes, which let a plan
+    #: that resolved its passage at 6.6 across report the depth axis's count instead and pass.
+    across_axis: int = 0
+    depth_axis: int = 1
+    #: Further boxes with their own ladders - see `Refined`.
+    extra: tuple[Refined, ...] = field(default_factory=tuple)
     notes: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if len(self.axes) != 3:
+            raise ValueError(f"a plan has three axes, got {len(self.axes)}")
+        if self.across_axis == self.depth_axis or not all(
+                0 <= i <= 2 for i in (self.across_axis, self.depth_axis)):
+            raise ValueError(f"across_axis {self.across_axis} and depth_axis {self.depth_axis} "
+                             f"must differ and be in 0..2")
+        for b in (self.fine, *(r.box for r in self.extra)):
+            if not b.inside(self.domain):
+                raise ValueError(
+                    f"box {b.name!r} {b.lo} .. {b.hi} is not inside the domain "
+                    f"{self.domain.lo} .. {self.domain.hi}. `boxToCell` selects nothing outside "
+                    f"the mesh, so this plan would price cells the run cannot build")
 
     @property
     def background_m(self) -> tuple[float, float, float]:
@@ -159,26 +245,63 @@ class Plan:
         return tuple(max(1, round(ext[i] / self.axes[i].background_m))
                      for i in range(3))                             # type: ignore[return-value]
 
+    @property
+    def delivered_background_m(self) -> tuple[float, float, float]:
+        """The background cell blockMesh ACTUALLY builds: the domain over an integer count."""
+        ext, d = self.domain.extent(), self.divisions()
+        return tuple(ext[i] / d[i] for i in range(3))               # type: ignore[return-value]
+
+    @property
+    def delivered_m(self) -> tuple[float, float, float]:
+        """The fine cell the mesh ACTUALLY gets, per axis.
+
+        THE ONLY CELL SIZE ANYTHING DOWNSTREAM MAY QUOTE. `target_m` is a request; this is what
+        `extent / round(extent / background) / 2 ** halvings` comes to. On the 805 um probe window
+        the two differ by 8.3858 um against 7.7408, which is 12.00 cells across a 100.63 um channel
+        and not the 13.00 that was published - the window is 6.500000 background cells, a perfect
+        rounding tie, so 13 was not reachable at all.
+        """
+        bg = self.delivered_background_m
+        return tuple(bg[i] / (2 ** self.axes[i].halvings)
+                     for i in range(3))                             # type: ignore[return-value]
+
+    def grid_fit(self) -> tuple[tuple[str, float, float, float], ...]:
+        """Per axis: (name, target, delivered, signed relative error)."""
+        got = self.delivered_m
+        return tuple((self.axes[i].name, self.axes[i].target_m, got[i],
+                      got[i] / self.axes[i].target_m - 1.0) for i in range(3))
+
     def background_cells(self) -> int:
         d = self.divisions()
         return d[0] * d[1] * d[2]
 
-    def fine_box_divisions(self) -> tuple[int, int, int]:
-        """How many BACKGROUND cells the fine box spans.
+    def _centres_in(self, box: Box) -> tuple[int, int, int]:
+        """How many background cell CENTRES fall inside a box, per axis.
 
-        AN OVER-COUNT WHEN THE BOX IS NOT GRID-ALIGNED, and that is on purpose. `boxToCell` selects
-        cells whose CENTRE falls inside the box, so the two agree only when the box lands on the
-        background grid. Measured: a box 1.6 background cells wide was predicted at 2 and selected
-        1, a 2x over-count at that scale. On the real plate's fine box - 116.5 cells wide - the
-        error is at most one cell per axis, about 1%.
+        EXACT, where this used to be `round(extent / background)` and over-counted by 27.8% on the
+        real plate: `boxToCell` selects a cell when its CENTRE is inside the box, and a span of 3.5
+        background cells rounds to 4 while the grid offers 3. Measured against the mesher itself on
+        the probe case: the rounding form predicted 16 cells and `refineMesh` read 8 from the set.
 
-        Over-counting is the SAFE direction, because this feeds `refuse_for_memory`: predicting
-        more cells than there turn out to be refuses a plan that would have fitted, where
-        under-counting runs one that will not.
+        The centres are at `domain.lo + (k + 0.5) * h` with `h = extent / divisions`, so the count
+        is an integer range and not an estimate. A relative epsilon keeps a centre that lands
+        exactly on a bound from flipping on the last bit - OpenFOAM's `boundBox::contains` is
+        inclusive, so an exact hit is IN.
         """
-        ext = self.fine.extent()
-        return tuple(max(1, round(ext[i] / self.axes[i].background_m))
-                     for i in range(3))                             # type: ignore[return-value]
+        d, L, ext = self.divisions(), self.domain.lo, self.domain.extent()
+        out = []
+        for i in range(3):
+            h = ext[i] / d[i]
+            eps = 1e-9
+            k_lo = math.ceil((box.lo[i] - L[i]) / h - 0.5 - eps)
+            k_hi = math.floor((box.hi[i] - L[i]) / h - 0.5 + eps)
+            k_lo, k_hi = max(0, k_lo), min(d[i] - 1, k_hi)
+            out.append(max(0, k_hi - k_lo + 1))
+        return tuple(out)                                           # type: ignore[return-value]
+
+    def fine_box_divisions(self) -> tuple[int, int, int]:
+        """How many BACKGROUND cells the fine box spans - see `_centres_in`."""
+        return self._centres_in(self.fine)
 
     def fine_cells(self) -> int:
         """Cells inside the fine box after every per-axis refinement."""
@@ -186,45 +309,109 @@ class Plan:
         gain = 2 ** sum(a.halvings for a in self.axes)
         return d[0] * d[1] * d[2] * gain
 
+    def extra_cells(self) -> int:
+        """Cells the extra boxes add beyond the coarse cells they replace."""
+        total = 0
+        for r in self.extra:
+            d = self._centres_in(r.box)
+            coarse = d[0] * d[1] * d[2]
+            total += coarse * (2 ** sum(r.halvings)) - coarse
+        return total
+
     def total_cells(self) -> int:
-        """The background, with the fine box's coarse cells replaced by its refined ones.
+        """The background, with each refined box's coarse cells replaced by its refined ones.
 
         An ESTIMATE, and deliberately a slight under-count: refineMesh leaves polyhedral transition
-        cells at the boundary of the refined set, measured at 2.2% of a small probe's cells. The
-        estimate is used to refuse plans that cannot fit, so under-counting is the unsafe direction
-        and `refuse_for_memory` carries a margin for it.
+        cells at the boundary of each refined set, measured at 2.2% of a small probe's cells
+        (25,000 -> 25,357 -> 26,022 -> 27,320 over three x-only refinements). The estimate is used
+        to refuse plans that cannot fit, so under-counting is the unsafe direction and
+        `refuse_for_memory` carries a margin for it.
         """
         d = self.fine_box_divisions()
-        return self.background_cells() - d[0] * d[1] * d[2] + self.fine_cells()
+        return (self.background_cells() - d[0] * d[1] * d[2] + self.fine_cells()
+                + self.extra_cells())
 
     def cells_across(self, passage_m: float) -> float:
-        """Cells across a passage of this width, at the FINE cell on the across axis.
+        """Cells across a passage of this width, at the DELIVERED cell on the ACROSS axis.
 
-        The across axis is the one with the smallest target cell, which is what "fine only across
-        the channel" means. This is an arithmetic prediction; what the mesh DELIVERS is measured by
-        a chord scan on the mesh itself and never by dividing a width by a mean edge length.
+        Two corrections live in this one line. It reads `delivered_m` and not `target_m`, because
+        blockMesh builds the domain over an integer count and the two differ. And it reads the
+        across axis by name and not `min()` over all three, because the smallest target can belong
+        to another axis entirely - which let a plan resolving its passage at 6.6 report the depth
+        axis's count and clear the floor.
+
+        This is an arithmetic prediction. What the mesh DELIVERS is measured by a chord scan over
+        the mesh's own point pitch - `measure.cells_across` with `measure.cell_pitch` - and never
+        by dividing a width by a cell this module chose.
         """
-        return passage_m / min(self.target_m)
+        return passage_m / self.delivered_m[self.across_axis]
+
+    def width_quantisation(self, passage_m: float) -> list[tuple[int, float, float]]:
+        """The whole-cell widths this mesh can give a passage, as (cells, width, relative bias).
+
+        THIS IS THE WHOLE WIDTH STORY ON THIS ROUTE, and it replaces a wrong explanation.
+        `castellate false` leaves a fixed grid, so a channel comes out a WHOLE NUMBER of delivered
+        cells and nothing in between. Which whole numbers are available, and how far each sits from
+        the real channel, is decided by the delivered cell - which is decided by the domain's
+        integer division count.
+
+        Measured on two windows of the same part, same recipe, same target cell:
+
+            window      raw divisions   taken   delivered cell   12 cells      13 cells
+            4 pitches      6.49998        6        8.385813 um   100.630 um    109.016 um
+                                                                 -0.000%       +8.333%
+            5x            32.49992       32        7.861699 um    94.340 um    102.202 um
+                                                                 -6.250%       +1.562%
+
+        and the measured mesh at 5x came out 78.9% at 102.20 um and 21.1% at 94.34 - which is
+        13 cells and 12 cells of its own delivered cell, to four digits. The two populations sit
+        7.86 um apart and the delivered cell is 7.8617 um.
+
+        So the +1.56% median width bias that was published against this route is NOT a property of
+        the route. It is a property of that probe window: 805.038 um of domain rounds to 6
+        divisions and 4,025.19 um rounds to 32, and those two integers give cells 6.2% apart. The
+        earlier explanation - "the part's own pitch varies +-1% and the grid phase drifts a whole
+        cell over forty pitches" - does not survive the arithmetic, because both populations are
+        exact multiples of one cell.
+
+        On the real plate, 177.5 mm over 358 divisions gives 7.74693 um, so 13 cells is 100.710 um
+        against a 100.63 um channel: **+0.08%**, with the next option 7.6% away and therefore
+        unreachable. The plate should come out unimodal. That is arithmetic and not a measured
+        mesh, and it is the one number on this route that the domain size, not the mesher, decides.
+        """
+        cell = self.delivered_m[self.across_axis]
+        n = passage_m / cell
+        return [(k, k * cell, k * cell / passage_m - 1.0)
+                for k in range(max(1, int(n) - 1), int(n) + 3)]
 
     def peak_bytes(self) -> float:
         return self.total_cells() * PEAK_BYTES_PER_CELL
 
     def describe(self) -> list[str]:
         d, fd = self.divisions(), self.fine_box_divisions()
-        bg = self.background_m
-        tg = self.target_m
+        bg = self.delivered_background_m
+        got = self.delivered_m
         out = [
             "domain      {:.3f} x {:.3f} x {:.3f} mm".format(*tuple(v * 1e3 for v in self.domain.extent())),
             "background  %.2f x %.2f x %.2f um  (%d x %d x %d = %s cells)"
             % (bg[0] * 1e6, bg[1] * 1e6, bg[2] * 1e6, d[0], d[1], d[2],
                f"{self.background_cells():,}"),
-            "target      %.4f x %.4f x %.4f um  (halvings %d / %d / %d)"
-            % (tg[0] * 1e6, tg[1] * 1e6, tg[2] * 1e6, *[a.halvings for a in self.axes]),
+            "cell        %.4f x %.4f x %.4f um DELIVERED  (halvings %d / %d / %d)"
+            % (got[0] * 1e6, got[1] * 1e6, got[2] * 1e6, *[a.halvings for a in self.axes]),
+            "            asked for %.4f x %.4f x %.4f um, off by %+.2f%% / %+.2f%% / %+.2f%%"
+            % (*tuple(v * 1e6 for v in self.target_m), *tuple(100 * g[3] for g in self.grid_fit())),
             "fine box    %-12s %.2f x %.2f x %.2f mm  (%d x %d x %d coarse -> %s cells)"
             % (self.fine.name, *[v * 1e3 for v in self.fine.extent()], fd[0], fd[1], fd[2],
                f"{self.fine_cells():,}"),
-            "total       {} cells, peak {:.1f} GB at {:.0f} B/cell".format(f"{self.total_cells():,}", self.peak_bytes() / 1e9, PEAK_BYTES_PER_CELL),
         ]
+        for r in self.extra:
+            e = self._centres_in(r.box)
+            out.append("extra box   %-12s %.2f x %.2f x %.2f mm  (%d x %d x %d coarse, halvings "
+                       "%d / %d / %d)"
+                       % (r.box.name, *[v * 1e3 for v in r.box.extent()], e[0], e[1], e[2],
+                          *r.halvings))
+        out.append("total       {} cells, peak {:.1f} GB at {:.0f} B/cell".format(
+            f"{self.total_cells():,}", self.peak_bytes() / 1e9, PEAK_BYTES_PER_CELL))
         if self.surface_levels:
             out.append("surface     %d isotropic level(s) on the named surface, for broad passages"
                        % self.surface_levels)
@@ -242,15 +429,17 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
                       cells_across: int = TARGET_CELLS_ACROSS,
                       depth_cells: int = DEPTH_CELLS,
                       metal_cell_m: float = METAL_CELL_M,
-                      surface_levels: int = 0) -> Plan:
+                      surface_levels: int = 0,
+                      extra: tuple[Refined, ...] = ()) -> Plan:
     """Size a plan from the passage the customer cares about, not from a background cell.
 
     `across_axis` is the axis a passage is narrow along, and `depth_axis` the one it is swept along.
     The third axis runs along the passage and gets one cell per passage width.
 
     The halvings per axis are chosen so the background is a power of two above the target: that way
-    the fine box reaches the target EXACTLY. Choosing the background first and letting the fine cell
-    fall out is how a mesh comes to have a cell nobody asked for.
+    the fine box reaches the target to within the domain's own integer division count, which
+    `Plan.grid_fit` reports and `refuse_for_grid_fit` refuses. Choosing the background first and
+    letting the fine cell fall out is how a mesh comes to have a cell nobody asked for.
     """
     if cells_across < SNAP_FLOOR_CELLS_ACROSS:
         raise ValueError(
@@ -261,6 +450,16 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
     if sorted((across_axis, depth_axis, along_axis)) != [0, 1, 2]:
         raise ValueError(f"across_axis {across_axis} and depth_axis {depth_axis} must differ and "
                          f"be in 0..2")
+    # CHECKED HERE AND NOT ONLY IN `Axis`, because the arithmetic below reaches zero and negative
+    # inputs first: a zero passage raised ZeroDivisionError and a negative one "math domain error"
+    # out of log2, so `Axis`'s own positive-target guard was unreachable through this function and
+    # the caller got a traceback from inside a library instead of a sentence.
+    for label, v in (("across_passage_m", across_passage_m), ("depth_m", depth_m),
+                     ("metal_cell_m", metal_cell_m)):
+        if not math.isfinite(v) or v <= 0:
+            raise ValueError(f"{label} must be a positive finite length, got {v}")
+    if depth_cells < 1:
+        raise ValueError(f"depth_cells must be at least 1, got {depth_cells}")
 
     target = [0.0, 0.0, 0.0]
     target[across_axis] = across_passage_m / cells_across
@@ -273,7 +472,7 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
     #
     # ROUNDED UP, and the direction matters by a factor of two in the total. Rounding down puts
     # the background BELOW the metal's scale, which buys nothing and costs cells everywhere: on
-    # this plate it is 121.6M cells against 67.7M for the same fine box and the same 13.00 across.
+    # this plate it is 95.1M cells against 53.0M for the same fine box and the same count across.
     # Rounded up, the broad serpentine then gets 4.26 cells across at the background, which two
     # isotropic snappy levels on its surface carry to 17.1 - and that is paid for only near the
     # surface rather than through the whole slab.
@@ -284,15 +483,17 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
         axes.append(Axis(names[i], target[i], halvings))
 
     notes = (
-        "the across axis is %s at %.4f um, %d cells across a %.2f um passage"
+        "the across axis is %s at %.4f um asked, %d cells across a %.2f um passage"
         % (names[across_axis], target[across_axis] * 1e6, cells_across, across_passage_m * 1e6),
         "a COARSE axis must land on a real geometric plane. Measured: a single block that left "
-        "the coolant floor 88.5 NANOMETRES off still cost 3.1 um of wall error, because the snap "
-        "drags the misalignment sideways into the adjacent sidewall faces rather than keeping it "
-        "on the misaligned axis. Name the planes and let block_mesh write one block per band",
+        "the coolant floor under 100 nanometres off (88.5 nm) still cost 3.1 um of wall error, "
+        "because the snap drags the misalignment sideways into the adjacent sidewall faces rather "
+        "than keeping it on the misaligned axis. Name the planes and let block_mesh write one "
+        "block per band",
     )
     return Plan(domain=domain, axes=tuple(axes), fine=fine,          # type: ignore[arg-type]
-                surface_levels=surface_levels, notes=notes)
+                surface_levels=surface_levels, across_axis=across_axis, depth_axis=depth_axis,
+                extra=tuple(extra), notes=notes)
 
 
 
@@ -352,7 +553,11 @@ def refuse_for_memory(plan: Plan, available_bytes: float, *, margin: float = 1.2
 
 
 def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
-    """Why this plan does not resolve the passage it was built for, or "" when it does."""
+    """Why this plan does not resolve the passage it was built for, or "" when it does.
+
+    Answers off the DELIVERED cell on the ACROSS axis, which is the whole point of
+    `Plan.cells_across`.
+    """
     got = plan.cells_across(passage_m)
     if got < SNAP_FLOOR_CELLS_ACROSS:
         return (f"{got:.2f} cells across a {passage_m * 1e6:.2f} um passage is below the measured "
@@ -362,3 +567,19 @@ def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
         return (f"{got:.2f} cells across a {passage_m * 1e6:.2f} um passage is under the declared "
                 f"floor of {FLOOR_CELLS_ACROSS}")
     return ""
+
+
+def refuse_for_grid_fit(plan: Plan, *, bar: float = GRID_FIT_BAR) -> str:
+    """Why this plan cannot be described by the cell it asked for, or "" when it can.
+
+    blockMesh takes an integer division count, so the cell it builds is the domain over that count.
+    When the two are far apart the plan's own target is not a description of the mesh, and quoting
+    it is how `13.00 cells across` came to be published for a mesh that delivers 12.00.
+    """
+    bad = [f"{name} asked {t * 1e6:.4f} um and gets {g * 1e6:.4f} um ({e * 100:+.2f}%)"
+           for name, t, g, e in plan.grid_fit() if abs(e) > bar]
+    if not bad:
+        return ""
+    return (f"the domain does not divide onto this background, so the mesh will not have the cell "
+            f"this plan asked for: {'; '.join(bad)}, against a {bar * 100:.0f}% bar. Either move "
+            f"the domain onto a whole number of background cells or quote `delivered_m`")

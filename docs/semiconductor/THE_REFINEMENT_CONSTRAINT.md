@@ -1,5 +1,7 @@
 # snappy cannot refine a mesh refineMesh has touched, and that decides the recipe
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 2026-11-30. Found by building the three-region deliverable, which had never been attempted.
 
 ## The block
@@ -54,13 +56,13 @@ For this plate, with the fine cell only under the fin field and 400 um metal els
 
 ```
 sum nx = 7455 (57.71 mm at 7.7408 um) + 300 (119.8 mm at 400 um) = 7755
-sum ny =   14 ( 1.4998 mm at 107.13 um) + 101 ( 40.3 mm at 400 um) =  115
+sum ny =   14 ( 1.500 mm at 107.13 um) + 101 ( 40.3 mm at 400 um) =  115
 sum nz =  497 (50.01 mm at 100.63 um) + 128 ( 51.0 mm at 400 um) =  625
 
          7755 x 115 x 625 = 557,000,000 cells
 ```
 
-**557M against the 67.7M the plan is sized for, and larger than the 328.7M already delivered.**
+**557M against the 53.0M the plan is sized for, and larger than the 328.7M already delivered.**
 A structured grid cannot refine locally; that is the classic limitation and it applies here in full.
 
 The other options are no better: uniform at the fine cell is **9.0e9**, and snappy's own isotropic
@@ -115,7 +117,7 @@ and puts the wall at 0.119 um.
 the same window, the delivered cfMesh wall is **0.323 um** area-weighted. So on wall position this
 recipe is slightly *worse* than what Corintis already has.
 
-**So the route's case is RESOLUTION and nothing else**: 13.00 cells across against the 3.9988 that
+**So the route's case is RESOLUTION and nothing else**: 12.00 cells across as the probe window delivers (12.99 on the plate) against the 3.9988 that
 was delivered, which is what they asked for in those words. What `castellate false` buys is that the
 cell count is reachable at all, and a non-orthogonality a third of the alternative's.
 
@@ -136,7 +138,7 @@ Which roster a delivery is built on is for the convergence test to settle, and t
 
 ## Still open
 
-1. **The 67.7M figure needs re-deriving on this recipe.** It was computed for a chain whose snappy
+1. **The 53.0M figure needs re-deriving on this recipe.** It was computed for a chain whose snappy
    refines, and `castellate false` changes what the transition cells cost. The arithmetic in
    `plan.total_cells` is unchanged and still an over-count, which is the safe direction, but the
    number should be measured on a bigger window before it is quoted again.

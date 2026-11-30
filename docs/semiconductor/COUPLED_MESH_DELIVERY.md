@@ -1,5 +1,7 @@
 # Coupled plate + chip mesh: what it is, what I checked, what to watch
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 Built 2026-11-05 on `corintis-farfield`. Label `cbox2`. One mesh, four zones, three delivered.
 
 ## What it is
@@ -38,7 +40,7 @@ interfaces" table**: it overcounts three of the five, by 13,997 faces in total.
 | the four zones partition the domain | exact, and splitMeshRegions accepted it |
 | the four region volumes sum to the box | **-0.007%** |
 | each region against its CAD surface | within a half-cell staircase budget, all four |
-| `checkMesh` per region | **Mesh OK** on all four |
+| `checkMesh` per region | **Mesh OK** on all four - **and that is this mesh only. No PLATE run on the body-fitted route has ever passed checkMesh; see MESH_REGISTER.md and AUDIT_CORRECTIONS.md** |
 | `Boundary openness` after the merge | OK to 1e-12 on all three delivered |
 | worst non-orthogonality | 51.46, and **zero faces over the 70 degree bar** |
 | chip-to-plate contact area | 2,735.93 mm2 against the CAD's 2,744.50, **-0.31%**, about half a cell |

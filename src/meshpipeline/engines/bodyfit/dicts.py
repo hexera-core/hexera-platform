@@ -12,12 +12,16 @@ that looks like success:
      writePrecision". Taking the first suggestion makes the polyMesh unreadable to the boundary
      index and the viewer, so take the second.
 
-  2. `minVol`. The shipped `meshQualityDict` carries an ABSOLUTE face-pyramid volume of 1e-13 m3.
-     A 7.74 um cube's pyramids are 7.7e-17, which is 2,156,011x below it, so every face of a
-     perfect mesh reads illegal and layers go to 0% AT EXIT CODE 0. It is set from the cell here.
-     `minTetQuality` is NOT cleared: it is volume over length cubed, dimensionless and
-     scale-invariant, so it was never the blocker and clearing it only disables inverted-cell
-     detection.
+  2. `minVol`. The shipped `meshQualityDict` carries an ABSOLUTE face-pyramid volume of 1e-13 m3,
+     and a cell's face pyramids are about a sixth of its volume. The ANISOTROPIC cell this route
+     builds - 7.74 x 107.1 x 100.6 um - has pyramids of 1.39e-14 m3, so the shipped floor sits
+     7.19x ABOVE them and every face of a perfect mesh reads illegal while layers go to 0% AT EXIT
+     CODE 0. (The 2,156,011x this note used to quote is the ratio to `min_vol_for`'s own output,
+     not to a face pyramid, and the 7.7e-17 was the smallest EDGE cubed - which is not a volume
+     this mesh has anywhere, because the cell is 13x longer on its other two axes.) It is set from
+     the cell's own volume here. `minTetQuality` is NOT cleared: it is volume over length cubed,
+     dimensionless and scale-invariant, so it was never the blocker and clearing it only disables
+     inverted-cell detection.
 
   3. The blockMesh vertex ORDER. Going 0 -> 1 -> 2 -> 3 the right-hand normal must point from face
      0123 toward face 4567, or blockMesh refuses the block as "inside-out" after printing six
@@ -48,8 +52,11 @@ HEAD = ("FoamFile\n{{\n    version 2.0; format ascii; class {cls};\n"
 #: distance this geometry implies, and snappy refuses to start rather than silently losing it.
 WRITE_PRECISION = 12
 
-#: How far below the smallest cell edge the absolute face-pyramid floor sits. Four orders is far
-#: enough that no real cell is near it and close enough that a degenerate one still trips.
+#: How far below the plan's own nominal FACE PYRAMID the absolute floor sits - see `min_vol_for`.
+#: Four orders is far enough that no real cell is near it and close enough that a degenerate one
+#: still trips. Applied to the smallest cell EDGE cubed, as it was, the headroom on this route's
+#: anisotropic cell is 5.48 orders rather than four, because the cell's volume is 169x the cube of
+#: its shortest edge.
 MIN_VOL_SAFETY = 1e-4
 
 #: includedAngle for feature extraction. The value the shipped multiregion runner already uses, and
@@ -274,8 +281,19 @@ def surface_to_cell_zones(zoned, outside_point, *, want: str,
 
 
 def min_vol_for(plan: Plan) -> float:
-    """The absolute face-pyramid floor, from the plan's own smallest cell edge. See trap 2."""
-    return max(1e-30, min(plan.target_m) ** 3 * MIN_VOL_SAFETY)
+    """The absolute face-pyramid floor, from the plan's own cell VOLUME. See trap 2.
+
+    `min(target) ** 3` is not a volume this mesh has. The cell is anisotropic by design - 7.74 x
+    107.1 x 100.6 um - so the shortest edge cubed is 169x smaller than the cell, and a floor built
+    from it carried 5.48 orders of headroom where the constant claims four. A face pyramid is about
+    a sixth of the cell, which is the quantity `minVol` is compared against.
+
+    Built from `delivered_m` and not `target_m`: the floor has to sit under the cell the mesh
+    actually has, and on a domain that does not divide onto the background those differ.
+    """
+    import math
+    cell = math.prod(plan.delivered_m)
+    return max(1e-30, cell / 6.0 * MIN_VOL_SAFETY)
 
 
 def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
@@ -383,6 +401,15 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             "    explicitFeatureSnap true;\n"
             "    multiRegionFeatureSnap true;\n"
             "}\n"
+            # EVERY KEY OPENFOAM 2412 DEMANDS, and that is not a style point. `addLayersControls`
+            # is read with `get<>` for most of its keys, so a missing one is a FATAL ERROR - and
+            # it is raised when the layer pass starts, which is AFTER the castellation and the
+            # whole snap have been paid for. Six were missing here (`nRelaxIter`,
+            # `nSmoothNormals`, `nSmoothThickness`, `maxFaceThicknessRatio`, `minMedialAxisAngle`,
+            # `nBufferCellsNoExtrude`), so any layered run on this route would have died hours in
+            # with the mesh already built. The values are the shipped
+            # `caseDicts/mesh/generation/snappyHexMeshDict`'s own defaults except where a comment
+            # says otherwise.
             "addLayersControls\n{\n"
             "    relativeSizes true;\n"
             + layer_block +
@@ -391,16 +418,28 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             "    minThickness 0.1;\n"
             "    nGrow 0;\n"
             # 120 and 5 are the two knobs measured as mattering for concave cells on this part,
-            # against five others that did nothing.
+            # against five others that did nothing. The shipped defaults are 100 and 1.
             "    featureAngle 120;\n"
+            "    slipFeatureAngle 30;\n"
             "    nSmoothSurfaceNormals 5;\n"
+            "    nSmoothNormals 3;\n"
+            "    nSmoothThickness 10;\n"
+            "    maxFaceThicknessRatio 0.5;\n"
             # 0.6, not 0.3: the difference between a 15.11 um and a 22 um stack per side here.
             "    maxThicknessToMedialRatio 0.6;\n"
+            "    minMedialAxisAngle 90;\n"
+            "    nMedialAxisIter 10;\n"
+            "    nBufferCellsNoExtrude 0;\n"
+            "    nRelaxIter 5;\n"
             # 10 / 3, not 50 / 20: measured 11.0x faster with slightly BETTER coverage on the full
             # part, 90.71% against 89.77%.
             "    nLayerIter 10;\n"
             "    nRelaxedIter 3;\n"
             "}\n"
+            # All thirteen are the shipped `meshQualityDict.cfg`'s own values except `minVol`,
+            # which trap 2 explains, and `minTetQuality`, which is left at the shipped 1e-15
+            # BECAUSE it is dimensionless: volume over length cubed is scale-invariant, so unlike
+            # `minVol` it never needed changing for a 7.74 um cell. Nothing here is a guess.
             "meshQualityControls\n{\n"
             "    maxNonOrtho 75;\n"
             "    maxBoundarySkewness 20;\n"
@@ -416,5 +455,15 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             "    minTriangleTwist -1;\n"
             "    nSmoothScale 4;\n"
             "    errorReduction 0.75;\n"
+            # MANDATORY ONCE THE LAYER LOOP REACHES `nRelaxedIter`, and that is iteration 3 here,
+            # so a layered run hits it. `relaxed` is read with `subDict`, which is a fatal error
+            # when absent - another way a layer pass dies after the whole snap is paid for. The
+            # value is the shipped `meshQualityDict.cfg`'s own.
+            "    relaxed { maxNonOrtho 75; }\n"
             "}\n"
+            # 1e-8 is RELATIVE to the bounding box, so on this 0.2 m part it is 2 nm - a hundredth
+            # of the 0.2 um the snap moves a point and four orders under the 7.74 um cell. It is
+            # named because it is the real cause of trap 1: snappy multiplies it by the bounding
+            # box to get the merge distance it then refuses to write at 6 digits, and that refusal
+            # fires on a geometry as ordinary as a unit cube.
             "mergeTolerance 1e-8;\n")

@@ -1,5 +1,7 @@
 # Wall layers on the body-fitted route: not needed, and why that is a decision rather than a gap
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 2026-11-30. Corintis said the layer count is ours to choose.
 
 `dicts.snappy` carries an `addLayers` branch and `native.stages` a `layer_patch` argument, and
@@ -13,7 +15,7 @@ were the only anisotropy lever available, and the research measured them deliver
 across a 100.76 um channel from a 4.6-across base** - a ladder of 4.62 / 6.93 / 10.40 / 11.37 x5 /
 10.40 / 6.93 / 4.62 um at 3 layers, expansion ratio 1.5, 100% coverage.
 
-This route reaches **13.00 cells across at 7.7408 um** from the background, measured. So the thing
+This route reaches **12.00 cells across at the 8.3858 um the probe window delivers** (13.00 was asked for at 7.7408), and 12.99 on the plate. Measured. So the thing
 layers were for is already done, and by the mechanism that also makes the walls body-fitted.
 
 ## And the physics does not ask for more

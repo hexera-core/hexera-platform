@@ -1,5 +1,6 @@
 # Phase 1.1: snappyHexMesh, measured on the real part
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
 
 > **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
 > measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
@@ -36,7 +37,7 @@ this laptop, and every one is reproducible with two committed commands:
 |---|---|---|
 | **Body-fitted walls** | **PASS** | On a patch that contains the channel floor: area-weighted **0.118 um**, p99 3.1 um, against the 11 to 22 um a cut-cell mesh quantises EVERY wall by. The 0.0002 um figure first reported here was a patch with **no floor faces in it** - see the correction below |
 | **12 to 15 cells across** | **PASS** | **13.00** across a measured 100.63 um channel, at a 7.7408 um cell. The delivered channel widths are **unimodal, median 100.639 um at CV 0.57%**, against the CAD's 100.60 um at CV 0.89% |
-| **Conformal chip interface** | **PASS, proven three ways** | 784 faces each side, areas equal to a relative **4.0e-16**, and **identical coordinate hashes** at 10 picometre rounding |
+| **Conformal chip interface** | **PASS, proven three ways** | 784 faces each side, areas equal to a relative **4.0e-16**, and a worst face-centre distance of **8.5e-18 m** against a 1.8e-15 m tolerance. NOT a coordinate hash: rounding to a fixed grid gives a FALSE FAIL whenever a value lands on a boundary, measured at 32 of 1,928 triples different on a mesh that is conformal by construction |
 
 Base mesh: 11,648 cells, **100% hexahedra, 0 polyhedra**, average non-orthogonality **9.67**, max
 skewness 3.95, **Mesh OK**. Two regions of 5,824 cells written to `constant/coolant/` and
@@ -76,7 +77,7 @@ Corintis set.
 
 ## 2. Aligning the background to the measured band is free, and it is worth a lot
 
-The fin band is prismatic over y **21.610162 to 23.110000 mm**, bisected to a 63 nanometre window
+The fin band is prismatic over y **21.610178 to 23.110178 mm**, bisected to a 63 nanometre window
 by `prismatic_check.py --bands --bisect`. Putting the block's y faces exactly there costs nothing
 and takes the channel floor and ceiling out of the snap entirely.
 
@@ -158,11 +159,11 @@ it. Retracted.
 Reference window: four channel pitches in x starting on a measured wall,
 x 19.95333..20.758368 mm, z 40.400..41.205038 mm. Angled window: x 36.0975..36.9025 mm,
 z 52.0975..52.9025 mm, found by binning the off-axis wall area of the real surface into 1 mm
-blocks. y, both: **21.610162..23.110000 mm**, the measured band.
+blocks. y, both: **21.610178..23.110178 mm**, the measured band.
 
 | Setting | Value | Why |
 |---|---|---|
-| background | 7.7408 x 107.13 x 100.63 um | Fine only ACROSS the channel. 13.00 across at 7.7408; the 50 um length scale is across, the gradient scale along and through is millimetres |
+| background | 7.7408 x 107.13 x 100.63 um | Fine only ACROSS the channel. 12.00 across at the 8.3858 um this window DELIVERS (13.00 was asked for at 7.7408; blockMesh divides the domain by an integer count, so the two differ - see AUDIT_CORRECTIONS.md); the 50 um length scale is across, the gradient scale along and through is millimetres |
 | `writePrecision` | **12** | The repo scaffold does not set it and OpenFOAM defaults to 6. At x ~= 20 mm with a 7.74 um cell the merge distance is 1.97e-11 m, and snappy **refuses to start**: "Change to binary writeFormat, or increase the writePrecision". Taking the first suggestion breaks the viewer and the boundary index, so take the second |
 | `minVol` | **4.64e-20**, from the cell | The shipped `meshQualityDict` has `minVol 1e-13`, an ABSOLUTE face-pyramid volume, **2,156,011x** too large for a 7.74 um cell. Every face of a perfect mesh reads illegal and layers go to 0% at exit code 0 |
 | `minTetQuality` | 1e-15, unchanged | Volume over length cubed: dimensionless and scale-invariant, so it was never the blocker. Clearing it only disables inverted-cell detection |

@@ -203,7 +203,7 @@ move, because the walls follow the CAD curves instead of a lattice.
 
 Two 2D `BoundaryLayer` size fields on the shared wall curves, each listing the other material's
 surface in `ExcludedSurfacesList`, both registered with `setAsBoundaryLayer`, then a graded
-`Extrude` through the 1499.9 um depth.
+`Extrude` through the 1500.0 um depth.
 
 | measured | |
 |---|---|

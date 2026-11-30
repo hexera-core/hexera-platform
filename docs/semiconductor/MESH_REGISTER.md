@@ -1,5 +1,7 @@
 # Mesh register: every artifact, measured
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 2026-11-30. Built by running, not by recalling:
 
 ```

@@ -26,6 +26,7 @@ there.
 from __future__ import annotations
 
 from meshpipeline.engines.bodyfit.plan import (
+    FLOOR_CELLS_ACROSS,
     PEAK_BYTES_PER_CELL,
     Plan,
     refuse_for_memory,
@@ -46,15 +47,24 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float,
     from meshpipeline.contracts.failure_cause import FailureCause
     from meshpipeline.engines.preflight import PreflightRefusal
 
+    # THE KEYS THE PRODUCT'S OWN READER READS, and that is the whole reason they are named here.
+    # `contracts/failure_cause.py` builds the customer's two sentences from `cells_across` AND
+    # `needed` for UNDER_RESOLVED, and from `cells` AND `limit` for CELL_BUDGET. Written without
+    # the second of each pair, both sentences came out with no numbers in them at all - "The mesh
+    # is too coarse where the passage is narrowest." and "The mesh came out too big for one job."
+    # - which is a refusal that tells the customer nothing they can act on.
     why = refuse_for_resolution(plan, passage_m)
     cause = FailureCause.UNDER_RESOLVED.value
     facts: dict = {"cells_across": round(plan.cells_across(passage_m), 4),
+                   "needed": FLOOR_CELLS_ACROSS,
                    "passage_um": round(passage_m * 1e6, 4),
-                   "across_cell_um": round(min(plan.target_m) * 1e6, 4)}
+                   # the DELIVERED cell on the ACROSS axis, which is the one the count came off
+                   "across_cell_um": round(plan.delivered_m[plan.across_axis] * 1e6, 4)}
     if not why:
         why = refuse_for_memory(plan, available_bytes)
         cause = FailureCause.CELL_BUDGET.value
         facts = {"cells": plan.total_cells(),
+                 "limit": int(available_bytes / PEAK_BYTES_PER_CELL),
                  "peak_gb": round(plan.peak_bytes() / 1e9, 2),
                  "available_gb": round(available_bytes / 1e9, 2),
                  "bytes_per_cell": PEAK_BYTES_PER_CELL,
@@ -64,7 +74,13 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float,
         return None
     refusal = PreflightRefusal(gate=REFUSAL_GATE, cause=cause,
                                builder_text=f"[{REFUSAL_GATE.upper()}] {why}",
-                               facts={**facts, "reason": why, "deterministic": True})
+                               # `deterministic` ALONE leaves the refusal retryable: the product's
+                               # `retry_can_help` only stops a retry when `ladder_exhausted` is
+                               # there too. This is pure arithmetic over the same inputs, so a
+                               # second attempt builds the identical plan and earns the identical
+                               # refusal - there is no ladder left to walk.
+                               facts={**facts, "reason": why, "deterministic": True,
+                                      "ladder_exhausted": True})
     if workspace is not None:
         refusal.write(workspace)
     return refusal

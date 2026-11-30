@@ -1,5 +1,7 @@
 # Boundary layers and grading on the conjugate plate: what 37 agents found
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 Research sweep run 2026-11-05. Source journal: `wf_f5fee2ef-012/journal.jsonl`, 37 result
 records (16 research angles, 20 individually verified techniques, 1 synthesis).
 
@@ -718,7 +720,7 @@ flux error. Refuse it.
 
 ## 10. The Gmsh 2.5D swept route: the strategic alternative
 
-This part is prismatic in z (vertical walls, constant 1499.9 um depth), which makes it textbook
+This part is prismatic in **y** (vertical walls, constant 1500.0 um depth). Every measurement on this part says the sweep axis is y, and this document said z throughout. Which makes it textbook
 sweepable, and the literature is unanimous that this is how the class should be meshed.
 
 A Gmsh 4.15.2 route was PROVEN on the real dimensions, including a branching T-junction: two 2D
@@ -758,7 +760,7 @@ Hard constraints, all verified:
 - The extrusion forces one in-plane mesh through the whole stack, so base and lid copper inherit the
   in-plane spacing. The manifold and the chip must be separate volumes. Estimated about 12.8M cells
   for 1 mm of base with 6 graded z layers, against about 92M at our current resolution.
-- Precondition not yet proven: the channels must be genuinely prismatic in z. Section the STEP at
+- Precondition not yet proven: the channels must be genuinely prismatic in **y**. Section the STEP at
   10%, 50% and 90% of the channel depth and compare cross-sections. Corintis's own patent
   EP4591205A1 claims 1 to 10 degrees of DRIE sidewall taper, so if they taper the extrusion needs a
   scaling law.
@@ -946,7 +948,7 @@ measurements.
 | non-orthogonality on the real part after layers | 48.8 to 53.3 was measured on proxies whose staircase ramp is about 24.6 degrees (32.6% area inflation) against our measured 11.6% on the channels (about 7 degrees). The real tail should be milder but it will not be zero. Re-measure, do not assume |
 | whether the 70-degree bar survives | Layer-induced non-orthogonality was 48.79 to 48.88 in every clean run and 59.8 to 63.9 only in partial-coverage failures, always below 70, and in the test where a transition pre-existed the max was unchanged at 54.74. Plausible, not proven on our mesh |
 | the junction-to-junction segment length distribution | Never measured. It is the difference between about -1% and about -43% on total heat removed. The Corintis channels are NOT following the Bejan constructal law (width is near-constant), so segment lengths must be measured, not inferred |
-| whether the channels are prismatic in z | Our own 1499.9 um measurement makes it likely. Not proven. Blocks the whole Gmsh route |
+| whether the channels are prismatic in **y** | Our own 1500.0 um measurement makes it likely. Not proven. **And the Gmsh 2.5D BoundaryLayer route it blocks is itself refuted - see AUDIT_CORRECTIONS.md** |
 | `nearestPatchFaceAMI` region-to-region in v2412 | `develop.openfoam.com` issue #1982 ("BUG in nearestPatchFaceAMI between regions (v2012)") could not be read. Treat as unverified. We are refusing the non-conformal route anyway |
 | implicit inter-region energy coupling (`useImplicit`) | Could not establish whether it requires matching faces. The relevant tutorial to read in the image is `$FOAM_TUTORIALS/basic/chtMultiRegionFoam/2DImplicitCyclic` |
 | `generateBoundaryLayers` under `-parallel` | The utility's own .C has no decomposition and no Pstream calls. Unproven. We are refusing the utility anyway |

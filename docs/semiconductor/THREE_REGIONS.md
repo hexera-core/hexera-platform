@@ -1,5 +1,7 @@
 # Three regions: the deliverable shape, built
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 2026-11-30. Reproduce with `.venv/bin/python3 -I /home/rehaan/af/three2.py /home/rehaan/af/tri3`.
 
 Every mesh this route had produced was **two** regions. Corintis asked for the plate and the chip
@@ -71,7 +73,7 @@ y cell = (coolant ceiling - chip interface) / 28 = 107.1365 um
   chip top face       19,999.000 nm   <- the 20 um interpenetration, see below
 ```
 
-28 works because the two measured gaps happen to be 1.499999 and 1.499822 mm, 177 nm apart, so a
+28 works because the two measured gaps happen to be 1.499999 and 1.500022 mm, 177 nm apart, so a
 single uniform block can land one exactly and the other within half the difference. Getting both
 exact needs a multi-block blockMesh, and 88.5 nm is 0.08% of a cell, so it is not worth one yet.
 

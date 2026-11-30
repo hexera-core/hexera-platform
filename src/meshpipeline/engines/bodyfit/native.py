@@ -12,7 +12,7 @@ EVERY STAGE OF THIS HAS RUN ON THE SHIPPED IMAGE on the real Corintis coolant su
     snappyHexMesh -overwrite             the snap
     topoSet   -dict complement           the second material, as a set operation
     splitMeshRegions -cellZonesOnly      two regions, conformal by construction
-    checkMesh -constant -allRegions      the verdict
+    checkMesh -constant -region <name>   the verdict, ONE PER DELIVERED REGION
 
 WHY THE VERDICT READING IS ITS OWN MODULE-LEVEL CONCERN. Three of the four failures measured on
 this part exited 0 and printed no error:
@@ -27,6 +27,19 @@ this part exited 0 and printed no error:
 
 So: assert on the FINAL `Finished meshing ...` line and on counts that must strictly increase,
 never on an exit code and never on the absence of an error.
+
+AND THE FOURTH ONE, WHICH WAS THIS MODULE'S OWN. The verdict stage ran
+`checkMesh -constant -allRegions`, and `-allRegions` means "every region named in
+constant/regionProperties" - a file nothing in this chain ever wrote. So OpenFOAM printed
+`Warning: No regionProperties, assume default region` once and checked the UNSPLIT root mesh that
+`splitMeshRegions -overwrite` leaves on disk. Every `Mesh OK` this chain has ever reported was a
+check of the mesh BEFORE the split. Measured on the probe case: the chain read
+`Number of regions: 1 (OK)` and `Mesh OK` over 8,232 cells, while the fluid region it actually
+delivers reads `Number of regions: 4 - the mesh has multiple regions which are not connected by
+any face`, aspect ratio 88.3 and 94 severely non-orthogonal faces. The repo documents this exact
+trap for the cfMesh engine at `cfmesh_conjugate/conjugate.py:1101-1111`; this was the one engine
+that did not act on it. It is now one `checkMesh -region <name>` per delivered region, which needs
+no `regionProperties` and cannot silently fall back to anything.
 """
 from __future__ import annotations
 
@@ -100,20 +113,31 @@ def stages(plan: Plan, *, solid_zone: str,
         Stage("blockMesh", ("blockMesh",), "blockMeshDict",
               dicts.block_mesh(plan, depth_planes=depth_planes)),
     ]
-    order = sorted(range(3), key=lambda i: -plan.axes[i].halvings)
+    # ONE LADDER PER REFINED BOX, not just the fine one. A plan used to carry a single box, so on
+    # the three-region deliverable the chip got no refinement at all: built end to end, every
+    # stage exited 0, the split reported 3 regions, and the chip region was ONE CELL - six faces,
+    # no internal faces - with the only trace anywhere being `cellSet chipCells now size 1` in a
+    # log nothing reads. `plan.Refined` carries the extra boxes and their own per-axis counts.
     step = 0
-    for i in order:
-        for _ in range(plan.axes[i].halvings):
-            step += 1
-            out.append(Stage(f"topoSet{step}", ("topoSet", "-dict", "system/topoSetDict.fine"),
-                             "topoSetDict.fine", dicts.box_to_cell_set(plan.fine, name="fine"),
-                             log=f"log.topoSet.{step}"))
-            out.append(Stage(
-                f"refine{step}",
-                ("refineMesh", "-dict", f"system/refineMeshDict.{plan.axes[i].name}", "-overwrite"),
-                f"refineMeshDict.{plan.axes[i].name}",
-                dicts.refine_one_axis(i, cell_set="fine"),
-                log=f"log.refineMesh.{step}.{plan.axes[i].name}"))
+    ladders = [("fine", plan.fine, tuple(a.halvings for a in plan.axes))]
+    ladders += [(r.box.name, r.box, tuple(r.halvings)) for r in plan.extra]
+    for set_name, box, halvings in ladders:
+        order = sorted(range(3), key=lambda i: -halvings[i])
+        for i in order:
+            for _ in range(halvings[i]):
+                step += 1
+                out.append(Stage(
+                    f"topoSet{step}",
+                    ("topoSet", "-dict", f"system/topoSetDict.{set_name}"),
+                    f"topoSetDict.{set_name}", dicts.box_to_cell_set(box, name=set_name),
+                    log=f"log.topoSet.{step}"))
+                out.append(Stage(
+                    f"refine{step}",
+                    ("refineMesh", "-dict",
+                     f"system/refineMeshDict.{set_name}.{plan.axes[i].name}", "-overwrite"),
+                    f"refineMeshDict.{set_name}.{plan.axes[i].name}",
+                    dicts.refine_one_axis(i, cell_set=set_name),
+                    log=f"log.refineMesh.{step}.{set_name}.{plan.axes[i].name}"))
     first_zone = pairs[0][1]
     out += [
         # ONE featureEdge extraction per surface, in one dict: surfaceFeatureExtract reads every
@@ -124,10 +148,14 @@ def stages(plan: Plan, *, solid_zone: str,
               "".join(dicts.feature_extract(s) if i == 0 else
                       dicts.feature_extract(s).split("}\n", 1)[1]
                       for i, (s, _) in enumerate(pairs))),
+        # THE LAYER ENTRY NAMES THE FACE ZONE, NOT A PATCH. `<fluid>_to_<solid>` does not exist
+        # until `splitMeshRegions` makes it, and snappy runs before the split: with that name the
+        # layer pass added ZERO layers, exited 0 and printed a warning nothing reads. The faceZone
+        # snappy itself writes for a zoned surface carries the zone's name, and the layers dict
+        # accepts a faceZone there.
         Stage("snappyHexMesh", ("snappyHexMesh", "-overwrite"), "snappyHexMeshDict",
               dicts.snappy(plan, zoned=pairs, inside_solid=inside_solid, castellate=castellate,
-                           layers=layers,
-                           layer_patch=f"{first_zone}_to_{solid_zone}" if layers else "")),
+                           layers=layers, layer_patch=first_zone if layers else "")),
         # WHERE THE ZONES COME FROM depends on whether castellation ran. Castellation marks them
         # as it cuts; without it the surfaces have to be asked directly. Either way the containing
         # material is the COMPLEMENT and never a zoned surface.
@@ -141,8 +169,14 @@ def stages(plan: Plan, *, solid_zone: str,
         # -cellZonesOnly gives exactly the Physical Volumes, under their own names.
         Stage("splitMeshRegions", ("splitMeshRegions", "-cellZonesOnly", "-overwrite"),
               log="log.split"),
-        Stage("checkMesh", ("checkMesh", "-constant", "-allRegions")),
     ]
+    # ONE PER DELIVERED REGION, by name. `-allRegions` reads constant/regionProperties, which this
+    # chain does not write, so it warned once and checked the pre-split root mesh instead - see
+    # the module docstring. `-region <name>` cannot fall back to anything.
+    for region in [z for _, z in pairs] + [solid_zone]:
+        out.append(Stage(f"checkMesh.{region}",
+                         ("checkMesh", "-constant", "-region", region),
+                         log=f"log.checkMesh.{region}"))
     return out
 
 

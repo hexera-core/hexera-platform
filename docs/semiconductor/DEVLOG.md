@@ -4716,14 +4716,14 @@ when the truth is a few millimetres.
 
 Strategic, not this quarter: a Gmsh 2.5D swept route was proven on the real dimensions including a
 branching T-junction. Two 2D BoundaryLayer fields on the shared wall curves, each excluding the
-other material's surface, then a graded extrude through the 1499.9 um depth. Measured 2.0 um first
+other material's surface, then a graded extrude through the 1500.0 um depth. Measured 2.0 um first
 cells with grading on both sides of a conformal internal interface, zero duplicated nodes, hexes
 and prisms only, two Physical Volumes that `gmshToFoam` turns into cellZones. 10,137 3D cells per
 mm2 of footprint against about 46,900 for the equivalent band of ours, so 4.6x lighter with an 11x
 finer wall cell. It is the only route that kills the staircase outright rather than reducing it,
 because the walls follow the CAD curves. `gmshToFoam` is ASCII MSH2 only, first order only, and
 serial, with a reported failure near 400M elements. Precondition is checking the channels are
-genuinely prismatic in z, which our 1499.9 um measurement makes likely but does not prove; if they
+genuinely prismatic in z, which our 1500.0 um measurement makes likely but does not prove; if they
 taper, and Corintis's own patent claims 1 to 10 degrees of DRIE sidewall taper, the extrusion needs
 a scaling law.
 

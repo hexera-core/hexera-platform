@@ -22,16 +22,20 @@ from pathlib import Path
 
 import numpy as np
 
-from meshpipeline.engines.bodyfit import gates as G, measure as M
+from meshpipeline.engines.bodyfit import gates as G
+from meshpipeline.engines.bodyfit import measure as M
 
 CAD_DEFAULT = "/home/rehaan/corintis_fitted/fluid.stl"
 #: Measured: prismatic_check.py --bands --bisect put the break at (21.610115, 21.610178) mm.
 BAND_DEFAULT = (0.0216102, 0.0231100)
 #: Measured: chan_quant.py on the delivered coolant.
 CHANNEL_DEFAULT_M = 100.63e-6
-#: 13 cells across it, which is the product's own PASSAGE_CELLS_ACROSS and inside the customer's
-#: 12 to 15.
-CELL_DEFAULT_M = CHANNEL_DEFAULT_M / 13
+#: THE CELL IS READ OFF THE MESH, and `--cell` only overrides it. This used to default to
+#: `CHANNEL_DEFAULT_M / 13` - the cell the PLAN had asked for - which made the across arm a
+#: channel-width check wearing a cell-count name: it printed "13.001 across" on a mesh whose own
+#: point pitch is 8.3858 um, where the real figure is 12.00, and no arrangement of the mesh could
+#: have made it print anything else. See `measure.cell_pitch`.
+CELL_ASKED_FOR_M = CHANNEL_DEFAULT_M / 13
 
 #: How far outside the patch to look for CAD, for the DISTANCE only. The tessellation is coarse, so
 #: the triangle nearest a floor face can be millimetres away in the depth direction, and clipping
@@ -50,10 +54,20 @@ def read_stl(path: str):
 
 
 def offaxis_share(unit, area, *, depth_axis: int = 1) -> tuple[float, np.ndarray]:
-    """Share of VERTICAL wall area that is not within half a degree of an axis, and those angles.
+    """Share of VERTICAL wall area that is off-axis, and the angles, folded into 0..45 degrees.
 
-    Folded into 0..45 degrees because the lattice has four-fold symmetry: 0 means axis-parallel and
-    45 is the worst case for an axis-locked background.
+    IN-PLANE, which is why this is not a call to `measure.offaxis_share`: that one asks how far a
+    normal is from ANY axis, and on a vertical wall the answer is dominated by the in-plane
+    heading. The fold uses the lattice's four-fold symmetry, so 0 is axis-parallel and 45 is the
+    worst case for an axis-locked background. The THRESHOLD is `measure.AXIS_TOL_DEG`, the same
+    one the gate needs, because both sides of a ratio have to come off one instrument.
+
+    It used to be half a degree, at which the snap's own tilt on a nominally axis-parallel wall
+    counts as angled wall. Re-measured across 0.5 to 15 degrees the ratio the gate judges moves
+    117% to 104%, so the tolerance is second order - but the WINDOW is not: the published proof
+    (mesh 97.71% against a CAD 12.51%) compared a window measurement to a whole-band one and the
+    gate read it as keeping 781% of the angled wall. The vertical filter here and the window clip
+    below are what keep the two comparable.
     """
     vert = np.abs(unit[:, depth_axis]) < 0.02
     u, a = unit[vert], area[vert]
@@ -62,7 +76,7 @@ def offaxis_share(unit, area, *, depth_axis: int = 1) -> tuple[float, np.ndarray
     others = [i for i in range(3) if i != depth_axis]
     head = np.degrees(np.arctan2(np.abs(u[:, others[1]]), np.abs(u[:, others[0]])))
     fold = np.minimum(head, 90.0 - head)
-    m = fold >= 0.5
+    m = fold >= M.AXIS_TOL_DEG
     return 100.0 * a[m].sum() / a.sum(), fold[m]
 
 
@@ -78,13 +92,32 @@ def main(argv) -> int:
     band = (tuple(float(v) for v in flags["--band"].split(","))
             if flags.get("--band") else BAND_DEFAULT)
     channel = float(flags["--across"]) * 1e-6 if flags.get("--across") else CHANNEL_DEFAULT_M
-    cell = float(flags["--cell"]) * 1e-6 if flags.get("--cell") else CELL_DEFAULT_M
 
     import meshpipeline
     print(f"meshpipeline  {meshpipeline.__file__}")
     p = M.patch_geometry(pm, patch)
     print(f"mesh          {pm}")
     print(f"patch         {patch}: {len(p):,} faces, {p.area.sum():.6e} m2")
+
+    # THE MESH'S OWN CELL, before anything is judged against it. Read off the ROOT mesh when
+    # there is one: a region mesh's internal faces stop at every wall, so its plane count mixes
+    # the channels with the fins.
+    root = (pm.parent.parent / "polyMesh") if pm.parent.parent.name == "constant" else pm
+    if flags.get("--cell"):
+        cell = float(flags["--cell"]) * 1e-6
+        print(f"cell          {cell * 1e6:.4f} um, from --cell (an OVERRIDE, not a measurement)")
+    else:
+        src = root if (root / "faces").exists() else pm
+        pitch = M.cell_pitch(src, 0, passage_m=channel, band=band)
+        if pitch["pitch_m"] is None:
+            print(f"cell          could not be measured: {pitch['why']}")
+            return 1
+        cell = pitch["pitch_m"]
+        print(f"cell          {cell * 1e6:.4f} um MEASURED: {pitch['planes']:,} internal face "
+              f"planes over {pitch['span_m'] * 1e6:.4f} um is {pitch['cells']:,} cells, from "
+              f"{pitch['faces']:,} faces in {src}")
+        print(f"              asked for {CELL_ASKED_FOR_M * 1e6:.4f} um; the plane count is flat "
+              f"over {pitch['plateau']} of {len(pitch['scan'])} tolerances {pitch['scan']}")
 
     inband = (p.centre[:, 1] >= band[0]) & (p.centre[:, 1] <= band[1])
     print(f"band          y {band[0]:.6f}..{band[1]:.6f}: {int(inband.sum()):,} faces, "
@@ -131,6 +164,7 @@ def main(argv) -> int:
     verdicts.append(G.gate_across(across, cell))
 
     mesh_pct, mesh_ang = offaxis_share(p.normal[inband], p.area[inband])
+    # One instrument, one tolerance, and the verdict records it.
     wt = tri[win]
     if len(wt):
         cn = np.cross(wt[:, 1] - wt[:, 0], wt[:, 2] - wt[:, 0])
@@ -140,7 +174,8 @@ def main(argv) -> int:
         cad_pct, cad_ang = offaxis_share(cu, ca[keep])
     else:
         cad_pct, cad_ang = 0.0, np.array([])
-    print("ANGLE      mesh %.4f%% off-axis, CAD here %.4f%%" % (mesh_pct, cad_pct))
+    print("ANGLE      mesh %.4f%% off-axis, CAD here %.4f%%, both at %.1f deg"
+          % (mesh_pct, cad_pct, M.AXIS_TOL_DEG))
     if len(cad_ang):
         print("             CAD angles  %.3f..%.3f deg, median %.3f"
               % (cad_ang.min(), cad_ang.max(), np.median(cad_ang)))

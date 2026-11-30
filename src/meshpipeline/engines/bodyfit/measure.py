@@ -48,6 +48,22 @@ from pathlib import Path
 #: below any merge distance this route uses, so it cannot call a drifted interface conformal.
 CONFORMAL_REL_TOL = 1e-12
 
+#: How far off an axis a normal has to point before it counts as ANGLED wall.
+#:
+#: 10 degrees, which sits above the snap's own sub-degree to few-degree tilt on a nominally
+#: axis-parallel face and well below the 22 to 26 degrees the CAD's real angled segments sit at.
+#: Measured in one box on `bf/ang_aniso`, the mesh's share moves 91.44% to 78.57% as the tolerance
+#: goes 0.5 to 15 degrees while the CAD's moves only 78.08% to 75.52%, so the RATIO the angle gate
+#: judges moves 117% to 104% - second order. What was first order was measuring the two sides in
+#: DIFFERENT boxes: the published 12.51% was the whole fin band and the 97.71% was one window, and
+#: the gate read the ratio as keeping 781% of an angled wall. One instrument, one box, both sides.
+AXIS_TOL_DEG = 10.0
+
+#: How close two point spacings have to be, RELATIVELY, to be the same cell size. One uniform grid
+#: writes spacings that differ in the last bits of a double, and one refinement level is a factor
+#: of two away, so anything between those two works; 1e-6 is nowhere near either.
+PITCH_REL_TOL = 1e-6
+
 #: Two wall faces are on the same wall when their centroids are within this of each other along the
 #: scan axis. Half a channel is far too coarse and a cell is too fine; 2 um is about a quarter of
 #: the across-channel cell and well under the 100 um channel.
@@ -68,11 +84,40 @@ class Patch:
 
 
 def _body(text: str) -> str:
+    """Everything after the FoamFile header, found by MATCHING its brace and not by the first one.
+
+    `text.find("}", i)` cuts at the FIRST closing brace after `FoamFile`, which is right only when
+    the header carries no nested block. Every real polyMesh file written by this chain carries a
+    `note` or an `arch` sub-block, and on those the cut landed INSIDE the header and left
+    `location "constant/polyMesh"; object faces;` at the head of the body - where the tokeniser
+    then read `faces` and `polyMesh` as data. Count the braces.
+    """
     i = text.find("FoamFile")
-    return text if i < 0 else text[text.find("}", i) + 1:]
+    if i < 0:
+        return text
+    j = text.find("{", i)
+    if j < 0:
+        return text
+    depth = 0
+    for k in range(j, len(text)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[k + 1:]
+    return text[j + 1:]
 
 
 def read_points(polymesh: Path):
+    """The point coordinates, with the declared count CHECKED and non-finite values REFUSED.
+
+    THE HARDENING `read_faces` WAS GIVEN AND THIS WAS NOT, in the one reader every geometric
+    answer in this module is built on. It took `nums[0]` as the count and sliced, so a truncated
+    file quietly reshaped fewer points than it declared, and `nan` and `inf` sailed through
+    `float()` into every centroid, area and distance downstream - where they cleared every bar in
+    `gates.py`, because a comparison against NaN is False in both directions.
+    """
     import numpy as np
     t = _body((Path(polymesh) / "points").read_text())
     nums = []
@@ -81,8 +126,22 @@ def read_points(polymesh: Path):
             nums.append(float(tok))
         except ValueError:
             pass
+    if not nums:
+        raise ValueError(f"{polymesh}/points carries no numbers at all")
     n = int(nums[0])
-    return np.asarray(nums[1:1 + 3 * n]).reshape(n, 3)
+    if n <= 0:
+        raise ValueError(f"{polymesh}/points declares {n} points")
+    have = len(nums) - 1
+    if have < 3 * n:
+        raise ValueError(f"{polymesh}/points declares {n} points, which needs {3 * n} "
+                         f"coordinates, and carries {have}. A short list is not a result: every "
+                         f"answer taken off it would be wrong")
+    P = np.asarray(nums[1:1 + 3 * n]).reshape(n, 3)
+    if not np.isfinite(P).all():
+        raise ValueError(f"{polymesh}/points carries {int((~np.isfinite(P)).sum())} non-finite "
+                         f"coordinate(s). NaN and inf clear every bar in gates.py silently, so "
+                         f"they are refused at the reader")
+    return P
 
 
 def read_faces(polymesh: Path):
@@ -136,14 +195,40 @@ def read_faces(polymesh: Path):
     return np.asarray(conn, dtype=np.int64), np.asarray(sizes, dtype=np.int32)
 
 
+#: A patch name is whatever OpenFOAM will accept, not whatever this module's first guess admitted.
+#: `[A-Za-z_][\w.]*` silently SKIPPED any patch whose name carries a character outside it - a
+#: hyphen, a leading digit - so a renamed patch read as a missing one and the caller was told the
+#: patch did not exist.
+_PATCH_BLOCK = re.compile(r"([^\s(){};]+)\s*\{([^{}]*)\}")
+
+
 def read_boundary(polymesh: Path) -> dict[str, tuple[int, int]]:
+    """Patch name -> (nFaces, startFace), with the DECLARED PATCH COUNT checked.
+
+    The same hardening `read_faces` has and `read_points` was missing: a patch whose block this
+    cannot parse used to vanish from the dict without a word, and the caller then asked about a
+    patch that was not there. The count at the head of the file is the test.
+    """
     t = _body((Path(polymesh) / "boundary").read_text())
-    out = {}
-    for m in re.finditer(r"([A-Za-z_][\w.]*)\s*\{([^}]*)\}", t):
+    declared = None
+    for tok in t.split("(", 1)[0].split():
+        if tok.isdigit():
+            declared = int(tok)
+    out: dict[str, tuple[int, int]] = {}
+    unreadable: list[str] = []
+    for m in _PATCH_BLOCK.finditer(t):
         nf = re.search(r"nFaces\s+(\d+)", m.group(2))
         sf = re.search(r"startFace\s+(\d+)", m.group(2))
         if nf and sf:
             out[m.group(1)] = (int(nf.group(1)), int(sf.group(1)))
+        else:
+            unreadable.append(m.group(1))
+    if declared is not None and len(out) != declared:
+        raise ValueError(
+            f"{polymesh}/boundary declares {declared} patch(es) and {len(out)} were read"
+            + (f"; could not read nFaces/startFace for {unreadable}" if unreadable else "")
+            + ". A patch that vanishes from this dict reads downstream as a patch the mesh does "
+              "not have")
     return out
 
 
@@ -196,9 +281,15 @@ def wall_clusters(p: Patch, axis: int, *, tol: float = CLUSTER_TOL_M,
     out: list[tuple[float, int, float]] = []
     if not len(vals):
         return out
+    # BOUNDED, NOT SINGLE-LINKAGE. `x - run[-1] <= tol` alone chains: face rows a micron apart
+    # join into one cluster of unbounded width, so a staircased wall reads as one smooth wall and
+    # the passage between two of them disappears from `cells_across` with no explanation. Measured
+    # on the shipped band: three of eight clusters had a spread wider than the tolerance itself.
+    # A new cluster starts when a value is further than `tol` from the cluster's FIRST member too,
+    # which caps every cluster at `tol` wide.
     run = [vals[0]]
     for x in vals[1:]:
-        if x - run[-1] <= tol:
+        if x - run[-1] <= tol and x - run[0] <= tol:
             run.append(x)
         else:
             out.append((float(np.mean(run)), len(run), float(run[-1] - run[0])))
@@ -229,11 +320,19 @@ def cells_across(p: Patch, axis: int, passage_m: float, *, tol_frac: float = 0.3
     gaps = np.diff(pos)
     lo, hi = passage_m * (1 - tol_frac), passage_m * (1 + tol_frac)
     widths = gaps[(gaps >= lo) & (gaps <= hi)]
+    # THE FILTER HAPPENS BEFORE THE POPULATIONS ARE COUNTED, so the staircase this measurement
+    # exists to catch cannot be reported as what it is: a mesh quantised a whole cell away has its
+    # off-nominal channels dropped by the +-30% window and the survivors look clean. So the modes
+    # are reported over EVERY gap as well, and a gap list with nothing in the window is a FAILED
+    # measurement rather than an absent one.
+    modes_all = _modes(gaps) if len(gaps) else []
     if not len(widths):
         return {"walls": len(pos), "widths_m": [float(g) for g in gaps], "median_m": None,
-                "cv": None, "across": None,
-                "why": f"no gap within {tol_frac:.0%} of the declared {passage_m * 1e6:.2f} um; "
-                       f"gaps are {np.array2string(gaps * 1e6, precision=2)} um"}
+                "cv": None, "across": None, "modes": None, "modes_all": modes_all,
+                "all_gaps_off": True,
+                "why": f"no gap within {tol_frac:.0%} of the declared {passage_m * 1e6:.2f} um, "
+                       f"out of {len(gaps)} measured; gaps are "
+                       f"{np.array2string(gaps * 1e6, precision=2)} um"}
     med = float(np.median(widths))
     cv = float(widths.std() / widths.mean()) if len(widths) > 1 else 0.0
     return {
@@ -242,27 +341,213 @@ def cells_across(p: Patch, axis: int, passage_m: float, *, tol_frac: float = 0.3
         "median_m": med,
         "cv": cv,
         "modes": _modes(widths),
-        "across": None,          # filled by the caller, which knows the plan's across cell
+        "modes_all": modes_all,
+        "all_gaps_off": False,
+        "across": None,          # filled by the caller, which measures the mesh's own cell pitch
         "why": "",
     }
 
 
-def _modes(widths, *, tol: float = 5e-6) -> list[tuple[float, float]]:
-    """Distinct width populations and their shares.
+#: A population needs this many members, or this share, to be a population rather than an outlier.
+#: Measured both ways round: one stray gap used to split a distribution whose CV is 0.38% into two
+#: "populations" and fail the quantisation arm, while single-linkage chaining merged twelve real
+#: ones into "1 population(s)" and passed it. Two members, or 5% of the gaps, is what separates
+#: the delivered mesh's real 5.17% second population from a single outlier out of 38.
+MODE_MIN_MEMBERS = 2
+MODE_MIN_SHARE = 0.05
 
-    This is the staircase test. The CAD is unimodal at CV 0.89%; the delivered cut-cell mesh is
-    trimodal at 88.014 / 110.017 / 132.021 um, which is the defect stated as a measurement.
+
+def _modes(widths, *, tol: float = 5e-6, minor: bool = False) -> list[tuple[float, float]]:
+    """Distinct width populations and their shares, largest first.
+
+    This is the staircase test. The CAD is unimodal at CV 0.89%; the delivered cut-cell mesh
+    measures 92.57% at 100.6 um with 5.17% at 125.8 and 2.26% at 75.4 - one 25.16 um cell either
+    side of nominal - which is the defect stated as a measurement. (The 88.014 / 110.017 / 132.021
+    triple this docstring used to carry is the BEFORE column of a fix the repo already recorded:
+    that mesh was built at 22.0035 um, not the delivered 25.1578.)
+
+    BOUNDED CLUSTERING, like `wall_clusters`: a population may be no wider than `tol`, because
+    single-linkage chains one population into the next through a single intermediate value.
+
+    `minor=True` returns the outlier groups too, for reporting. The default returns only the
+    groups large enough to be a population, which is what a gate may count.
     """
     import numpy as np
     v = np.sort(np.asarray(widths))
+    if not len(v):
+        return []
     groups: list[list[float]] = [[float(v[0])]]
     for x in v[1:]:
-        if x - groups[-1][-1] <= tol:
+        if x - groups[-1][-1] <= tol and x - groups[-1][0] <= tol:
             groups[-1].append(float(x))
         else:
             groups.append([float(x)])
     n = len(v)
-    return [(float(np.mean(g)), len(g) / n) for g in groups]
+    out = [(float(np.mean(g)), len(g) / n, len(g)) for g in groups]
+    out.sort(key=lambda t: -t[1])
+    if not minor:
+        out = [t for t in out if t[2] >= MODE_MIN_MEMBERS or t[1] >= MODE_MIN_SHARE] or out[:1]
+    return [(m, sh) for m, sh, _ in out]
+
+
+def offaxis_share(normals, areas, *, axis_tol_deg: float = AXIS_TOL_DEG) -> float:
+    """The share of area, as a percentage, whose normal points more than `axis_tol_deg` off every
+    axis.
+
+    THE ONE INSTRUMENT FOR BOTH SIDES, AND THE SAME BOX. `gates.gate_angle` compares a mesh's
+    share against the CAD's in the same window, and that is only a comparison if the two came off
+    the same instrument over the same geometry. The published pair - mesh 97.71%, CAD 12.51% - was
+    a window against a whole band, and the gate read it as keeping 781% of the angled wall. Clip
+    the CAD to the mesh's own bounding box and call this once for each side. See `AXIS_TOL_DEG`.
+
+    Feed it triangle normals and triangle areas for the CAD, and face normals and face areas for
+    the mesh.
+    """
+    import numpy as np
+    n = np.asarray(normals, dtype=float)
+    a = np.asarray(areas, dtype=float)
+    if not len(a) or a.sum() <= 0:
+        return 0.0
+    mag = np.linalg.norm(n, axis=1)
+    u = n / np.where(mag[:, None] > 0, mag[:, None], 1.0)
+    # A normal is "on axis" when one of its components is within `axis_tol_deg` of +-1, which is
+    # the same test `wall_position_error` uses for its per-axis area shares.
+    on_axis = (np.abs(u) > np.cos(np.radians(axis_tol_deg))).any(axis=1)
+    return float(100.0 * a[~on_axis].sum() / a.sum())
+
+
+def internal_faces(polymesh: Path):
+    """Centroid, unit normal and area of every INTERNAL face, by Newell's method.
+
+    OpenFOAM writes the internal faces FIRST in `faces`, so their count is the total minus what
+    `boundary` declares. Nothing else is needed - no `owner`, no `neighbour` - and the declared
+    counts in both files are checked by their own readers.
+    """
+    import numpy as np
+    polymesh = Path(polymesh)
+    P = read_points(polymesh)
+    conn, sizes = read_faces(polymesh)
+    bnd = read_boundary(polymesh)
+    n_int = len(sizes) - sum(nf for nf, _ in bnd.values())
+    if n_int <= 0:
+        return (np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0))
+    off = np.zeros(len(sizes) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=off[1:])
+    cent = np.zeros((n_int, 3))
+    nvec = np.zeros((n_int, 3))
+    for k in range(n_int):
+        v = P[conn[off[k]:off[k + 1]]]
+        cent[k] = v.mean(axis=0)
+        n = np.zeros(3)
+        for q in range(len(v)):
+            a, b = v[q], v[(q + 1) % len(v)]
+            n[0] += (a[1] - b[1]) * (a[2] + b[2])
+            n[1] += (a[2] - b[2]) * (a[0] + b[0])
+            n[2] += (a[0] - b[0]) * (a[1] + b[1])
+        nvec[k] = 0.5 * n
+    area = np.linalg.norm(nvec, axis=1)
+    unit = nvec / np.where(area[:, None] > 0, area[:, None], 1.0)
+    return cent, unit, area
+
+
+#: The fractions of the passage the plane count is scanned over, and how many of them have to
+#: agree before the count is reported. Measured on the engine's own probe case, the plateau is
+#: wide and unmistakable:
+#:
+#:     tol  channel/8   12.579 um ->  48 planes   across  6.12
+#:          channel/10  10.063 um ->  50 planes   across  6.37
+#:          channel/12   8.386 um ->  90 planes   across 11.37
+#:          channel/15   6.709 um ->  95 planes   across 11.9984
+#:          channel/20   5.032 um ->  95 planes   across 11.9984
+#:          channel/25   4.025 um ->  95 planes   across 11.9984
+#:          channel/30   3.354 um ->  95 planes   across 11.9984
+#:          channel/40   2.516 um ->  95 planes   across 11.9984
+#:          channel/50   2.013 um ->  96 planes   across 12.12
+#:          channel/60   1.677 um -> 101 planes   across 12.75
+#:
+#: Five of ten tolerances, over a 2.7x range, agree on 95. Above the plateau whole planes merge;
+#: below it the snap's own displacement splits one plane into two. So the tolerance is not chosen,
+#: it is scanned, and a mesh with no plateau is reported as having no answer rather than given the
+#: answer one tolerance happened to produce.
+PLANE_TOL_DIVISORS = (10, 12, 15, 20, 25, 30, 40, 50)
+PLANE_PLATEAU_MIN = 3
+
+
+def cell_pitch(polymesh: Path, axis: int, *, passage_m: float,
+               band: tuple[float, float] | None = None, depth_axis: int = 1,
+               angle_deg: float = 5.0) -> dict:
+    """The mesh's OWN cell size along an axis, by COUNTING its internal face planes.
+
+    READ OFF THE MESH, WHICH IS THE WHOLE POINT. `gates.gate_across` used to be handed the cell
+    the PLAN had chosen, which made "13.00 cells across" a channel-width check wearing a
+    cell-count name: the probe case delivers 8.3858 um where the plan asked for 7.7408, so the real
+    figure was 12.00 and no arrangement of the mesh could have made the gate say so.
+
+    THE OBVIOUS INSTRUMENT DOES NOT WORK, and this is measured rather than assumed. Reading the
+    spacing of the distinct POINT coordinates gives nothing: on the engine's own probe case the
+    root mesh has **12,637 distinct x coordinates over an 805 um window** where the background
+    grid offers 96, because snappy's snap solves a mesh motion and moves interior points too, not
+    only the boundary. The most common point spacing there is 0.0000 um and the largest is 8.30.
+
+    WHAT IS EXACT IS THE COUNT OF PLANES. The internal faces normal to an axis ARE the cell
+    boundaries along it, and however far the snap has moved each one, there are still exactly
+    `cells - 1` of them. Measured on the same case: 96 planes, and 805.1473 / 96 = 8.3869 um
+    against the plan's own 8.3858. The modal SPACING of those planes is 8.4724 um, 1% out, because
+    the snap moved them - so the count is read and the spacing is not.
+
+    AND THE ONE TOLERANCE IT NEEDS IS SCANNED, NOT CHOSEN. How close two faces have to be to lie
+    on one plane is the only free parameter, and the count is flat across a wide range of it: see
+    `PLANE_TOL_DIVISORS` for the measured plateau. The modal count over that scan is what comes
+    back, with the scan beside it, and a mesh whose count never settles is reported as having no
+    answer.
+    """
+    import numpy as np
+    cent, unit, _ = internal_faces(polymesh)
+    pts = read_points(polymesh)
+    if not len(cent):
+        return {"pitch_m": None, "planes": 0,
+                "why": f"{polymesh} has no internal faces, so it has no cell boundaries to count"}
+    keep = np.abs(unit[:, axis]) > np.cos(np.radians(angle_deg))
+    if band is not None:
+        keep &= (cent[:, depth_axis] >= band[0]) & (cent[:, depth_axis] <= band[1])
+    v = np.sort(cent[keep, axis])
+    if not len(v):
+        return {"pitch_m": None, "planes": 0,
+                "why": f"no internal face is within {angle_deg:g} degrees of normal to axis "
+                       f"{axis}" + (" in this band" if band is not None else "")}
+    scan = []
+    for div in PLANE_TOL_DIVISORS:
+        tol = passage_m / div
+        planes = [float(v[0])]
+        for q in v[1:]:
+            if q - planes[-1] > tol:
+                planes.append(float(q))
+        scan.append((div, len(planes), planes))
+
+    counts: dict[int, int] = {}
+    for _, n, _ in scan:
+        counts[n] = counts.get(n, 0) + 1
+    best, agree = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))
+    span = float(pts[:, axis].max() - pts[:, axis].min())
+    out = {"planes": best,
+           "cells": best + 1,
+           "span_m": span,
+           "faces": int(keep.sum()),
+           "plateau": agree,
+           "scan": [(d, n) for d, n, _ in scan]}
+    if agree < PLANE_PLATEAU_MIN:
+        out["pitch_m"] = None
+        out["why"] = (f"the plane count never settled: {out['scan']} over passage/"
+                      f"{PLANE_TOL_DIVISORS[0]} to passage/{PLANE_TOL_DIVISORS[-1]}, and "
+                      f"{PLANE_PLATEAU_MIN} tolerances have to agree. A count that depends on the "
+                      f"tolerance is not a measurement of the mesh")
+        return out
+    d = np.diff(np.asarray(next(p for _, n, p in scan if n == best)))
+    out["pitch_m"] = span / (best + 1)
+    # reported, never used: the snap moves the planes, so this is about 1% out on a real mesh
+    out["modal_spacing_m"] = float(np.median(d)) if len(d) else None
+    out["why"] = ""
+    return out
 
 
 def distance_to_surface(points, tri, *, chunk: int = 200):
@@ -305,7 +590,14 @@ def _point_triangle(p, A, B, C):
     den = np.where(np.abs(den) > 0, den, 1.0)
     v = (d11 * d20 - d01 * d21) / den
     w = (d00 * d21 - d01 * d20) / den
-    inside = (v >= 0) & (w >= 0) & (v + w <= 1)
+    # A COLLAPSED TRIANGLE IS NOT A PLANE, so it can never be the "inside" case. With a zero
+    # normal `nn` was forced to 1 and `perp` came out as |ap . 0| / 1 = 0, so a zero-area triangle
+    # reported distance ZERO from every point in space - and the minimum over candidates then made
+    # one degenerate triangle anywhere in a surface put the whole wall exactly on the CAD. The
+    # radius prefilter cannot save it either: a collapsed triangle has radius 0, so it is always a
+    # candidate. Excluded from `inside`, it falls through to the edge distances, which for a
+    # collapsed triangle is the distance to its longest edge or to its single point - correct.
+    inside = (v >= 0) & (w >= 0) & (v + w <= 1) & (np.einsum("ij,ij->i", n, n) > 0)
     perp = np.abs(np.einsum("ij,ij->i", ap, n)) / np.sqrt(nn)
 
     def edge(Pa, Qb):
@@ -351,6 +643,12 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     # one: a snapped wall at 23 degrees belongs to none of them, and that is itself informative.
     share = tuple(float(a[np.abs(u[:, i]) > np.cos(np.radians(1.0))].sum() / a.sum())
                   for i in range(3))
+    # THE TAIL, AS AN AREA SHARE AT SEVERAL BARS. The area-weighted mean and the p99 between them
+    # do not bound it: a mesh with 1.9% of its wall area 50 um off the CAD cleared both, because
+    # 1.9% moves the mean by under a micron and the p99 of a distribution with a 2% tail sits
+    # below where that tail starts. `gates.gate_position` reads this.
+    over = {float(b): float(a[d > b].sum() / a.sum())
+            for b in (1.0e-6, 2.0e-6, 5.0e-6, 1.0e-5, 5.0e-5)}
     per_axis = {}
     for i, name in enumerate("xyz"):
         m = np.abs(u[:, i]) > np.cos(np.radians(1.0))
@@ -367,6 +665,7 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
         "p99_m": float(np.percentile(d, 99)),
         "max_m": float(d.max()),
         "area_share": share,
+        "area_share_over": over,
         "per_axis": per_axis,
         "depth_axis": depth_axis,
         "why": "",
@@ -406,6 +705,19 @@ def conformality(case: Path, region_a: str, region_b: str, *,
     pb = patch_geometry(case / "constant" / region_b / "polyMesh",
                         f"{region_b}_to_{region_a}")
 
+    # AN EMPTY SIDE IS A FAILED SPLIT AND NOT AN ERROR. `pa.centre.min(axis=0)` raises
+    # `ValueError: zero-size array to reduction operation` on a zero-face patch, which is an
+    # unhandled exception out of a measurement, so `gates.gate_conformal` was never reached at all
+    # on exactly the split that had gone wrong. It is reported as a verdict instead.
+    if not len(pa) or not len(pb):
+        return {"faces": (len(pa), len(pb)), "count_match": len(pa) == len(pb),
+                "area_m2": (float(pa.area.sum()), float(pb.area.sum())),
+                "area_rel_diff": float("nan"), "diag_m": float("nan"), "tol_m": float("nan"),
+                "worst_centre_distance_m": float("nan"), "position_match": False,
+                "conformal": False,
+                "why": f"the interface has {len(pa):,} faces on the {region_a} side and "
+                       f"{len(pb):,} on the {region_b} side, so the two regions do not share one"}
+
     A, B = float(pa.area.sum()), float(pb.area.sum())
     rel = abs(A - B) / max(A, B, 1e-300)
 
@@ -414,14 +726,32 @@ def conformality(case: Path, region_a: str, region_b: str, *,
     diag = float(np.linalg.norm(hi - lo)) or 1.0
     tol = diag * rel_tol
 
-    worst = float("inf")
-    if len(pa) and len(pb):
-        worst = 0.0
-        # Chunked, because the interface runs to millions of faces on a real delivery.
+    # CHUNKED ON THE RIGHT AXIS. The old loop chunked `pa` at 512 and then materialised the WHOLE
+    # of `pb` for each chunk, so a real delivered interface - 21.7M faces - asked for 512 x 21.7M
+    # x 3 doubles, about 266 GB, in one allocation. The gate its own docstring calls "the one that
+    # decides" could not run on anything but a toy. A k-d tree is O(n log n) and exact; the brute
+    # force stays as a fallback and now chunks BOTH sides, so it is bounded in memory and simply
+    # slow.
+    worst = 0.0
+    tree = None
+    try:
+        from scipy.spatial import cKDTree
+        tree = cKDTree(pb.centre)
+    except Exception:
+        tree = None
+    if tree is not None:
+        for s0 in range(0, len(pa), 65536):
+            d, _ = tree.query(pa.centre[s0:s0 + 65536], k=1)
+            worst = max(worst, float(np.max(d)))
+    else:
         for s0 in range(0, len(pa), 512):
             Q = pa.centre[s0:s0 + 512]
-            d = np.linalg.norm(Q[:, None, :] - pb.centre[None, :, :], axis=2).min(axis=1)
-            worst = max(worst, float(d.max()))
+            best = np.full(len(Q), np.inf)
+            for s1 in range(0, len(pb), 8192):
+                R = pb.centre[s1:s1 + 8192]
+                best = np.minimum(best,
+                                  np.linalg.norm(Q[:, None, :] - R[None, :, :], axis=2).min(axis=1))
+            worst = max(worst, float(best.max()))
 
     return {
         "faces": (len(pa), len(pb)),
@@ -433,4 +763,5 @@ def conformality(case: Path, region_a: str, region_b: str, *,
         "worst_centre_distance_m": worst,
         "position_match": worst <= tol,
         "conformal": len(pa) == len(pb) and worst <= tol,
+        "why": "",
     }

@@ -1,7 +1,8 @@
 # How good is the coupled mesh
 
-Measured off the delivered mesh, the customer's CAD and probe runs of cfMesh itself. Where a
-number corrects something I published earlier, it says so.
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
+Measured off **cbox2**, the customer's CAD and probe runs of cfMesh itself. The opening of this document used to say "the delivered mesh" and the numbers in it are cbox2's, which is a different mesh. Where a number corrects something I published earlier, it says so.
 
 ## Verdict: pretty good
 

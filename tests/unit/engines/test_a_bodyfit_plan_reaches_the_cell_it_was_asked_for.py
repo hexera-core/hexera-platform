@@ -58,10 +58,26 @@ def plate_plan() -> Plan:
     return plan_for_passages(PLATE, FIN, CHANNEL, BAND_DEPTH, across_axis=0, depth_axis=1)
 
 
-def test_the_target_cell_is_the_passage_divided_by_the_count_asked_for(plate_plan):
-    across = min(plate_plan.target_m)
-    assert math.isclose(across, CHANNEL / TARGET_CELLS_ACROSS, rel_tol=1e-12)
-    assert math.isclose(plate_plan.cells_across(CHANNEL), TARGET_CELLS_ACROSS, rel_tol=1e-12)
+def test_the_cell_the_plan_delivers_is_not_the_cell_it_asked_for_and_both_are_reported(plate_plan):
+    """blockMesh takes an INTEGER division count, so the cell it builds is the domain over that
+    count and not the target. Quoting the target is how `13.00 cells across` was published for a
+    mesh that delivers 12.00: the probe window is 6.500000 background cells, a perfect rounding
+    tie, so 13 was not reachable there at all."""
+    asked = plate_plan.target_m[plate_plan.across_axis]
+    assert math.isclose(asked, CHANNEL / TARGET_CELLS_ACROSS, rel_tol=1e-12)
+
+    # 177.500 mm / 495.4112 um is 358.3 divisions, which rounds to 358, so the delivered
+    # background is 495.8101 um and the delivered cell is that over 2**6.
+    got = plate_plan.delivered_m[plate_plan.across_axis]
+    assert plate_plan.divisions()[0] == 358
+    assert math.isclose(got, 0.1775 / 358 / 64, rel_tol=1e-12)
+    assert got > asked, "the integer rounding went DOWN in divisions, so the cell came out coarser"
+
+    # and the count across comes off the delivered cell, not the asked-for one
+    assert math.isclose(plate_plan.cells_across(CHANNEL), CHANNEL / got, rel_tol=1e-12)
+    assert math.isclose(plate_plan.cells_across(CHANNEL), 12.9895, rel_tol=1e-4), (
+        "the real figure on this plate is 12.99 across, not the 13.00 the target implies")
+    assert FLOOR_CELLS_ACROSS <= plate_plan.cells_across(CHANNEL) <= 15
 
 
 def test_the_count_asked_for_sits_inside_the_customers_range(plate_plan):
@@ -130,8 +146,12 @@ def test_memory_carries_a_margin_for_the_transition_cells(plate_plan):
 def test_resolution_refuses_a_plan_that_does_not_resolve_its_passage(plate_plan):
     assert refuse_for_resolution(plate_plan, CHANNEL) == ""
     # a passage half the width the plan was built for gets half the cells across
+    # 90% of the channel is 11.69 across: under the declared floor of 12, over the snap floor
+    narrow = refuse_for_resolution(plate_plan, CHANNEL * 0.9)
+    assert narrow and "under the declared floor" in narrow, narrow
+    # half the channel is 6.49 across, which is under the SNAP floor and refused harder
     half = refuse_for_resolution(plate_plan, CHANNEL / 2)
-    assert half and "under the declared floor" in half
+    assert half and "snap floor" in half
 
 
 def test_a_plan_below_the_measured_snap_floor_is_refused_at_construction():
@@ -170,7 +190,10 @@ def test_the_memory_constant_is_named_once_and_is_the_snappy_one(plate_plan):
 def test_the_plan_describes_itself_in_numbers(plate_plan):
     lines = plate_plan.describe()
     text = "\n".join(lines)
-    assert "background" in text and "target" in text and "total" in text
+    assert "background" in text and "total" in text
+    assert "DELIVERED" in text and "asked for" in text, (
+        "the description must carry the cell the mesh GETS and the one it was asked for, side by "
+        "side: quoting only the target is how a customer was told 13.00 for a mesh at 12.00")
     assert "GB" in text
     # no line may be an adjective where a number belongs
     assert "about" not in text.lower()

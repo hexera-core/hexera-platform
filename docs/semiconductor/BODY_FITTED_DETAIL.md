@@ -1,5 +1,6 @@
 # Body-fitted route: every phase, in depth
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
 
 > **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
 > measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
@@ -49,7 +50,7 @@ Strip the mesher names off and the two live candidates are the same idea:
 
 > **Cells that are fine only ACROSS the channel, and coarse along it and through its depth.**
 
-The channel is 100.6 um wide, 1.4998 mm deep and millimetres long. Resolving it isotropically at
+The channel is 100.6 um wide, 1.500 mm deep and millimetres long. Resolving it isotropically at
 7.7 um is 193x more cells than resolving it across only. Both routes have a measured prototype of
 that single idea:
 
@@ -78,7 +79,7 @@ the residual error on the angled walls is at the **4 micron** scale.
 Two things came out of it that matter more than the prediction did:
 
 - **Aligning the background to the measured band is free and worth a lot.** Putting the block's y
-  faces exactly on 21.610162 and 23.110000 mm takes the channel floor and ceiling out of the snap:
+  faces exactly on 21.610178 and 23.110178 mm takes the channel floor and ceiling out of the snap:
   axis-parallel window goes from Failed-1-check, average non-orthogonality 18.98, max skewness 12.83
   and a **50 um** floor error, to **Mesh OK**, 100% hexahedra, average 11.15, max skewness 2.76 and
   an area-weighted wall error of **59 nanometres** - which is a SIDEWALL-ONLY figure, because
@@ -94,7 +95,7 @@ The original reasoning is kept below because the experiment was designed from it
 ### D1 as originally written: the route gate is decided by ONE experiment, and it runs first
 
 **9.49% of the fin band wall area is not axis-parallel.** Measured on the CAD, 26,514 triangles in
-the band: 90.5106% within 0.5 deg of an axis, and the remaining 9.4894% clusters tightly at
+the band: 90.1651% within 0.5 deg of an axis, and the remaining 9.8349% clusters tightly at
 **22.93 to 24.75 deg**. Those are the angled channel segments.
 
 snappy anisotropy is **axis-locked**: its fine direction is a blockMesh axis. On a 23 deg wall
@@ -230,7 +231,7 @@ Landed `c8ffbe86a`. Two corrections now due:
   cfMesh wall is **100.0000%** within 0.5 deg over 11,900,872 faces.
 - The 12-15 and the powers rows need D5.
 
-And the metric itself has to change, because it saturates. The CAD in that band is **90.5106%**
+And the metric itself has to change, because it saturates. The CAD in that band is **90.1651%**
 within 0.5 deg, so a perfect body-fitted mesh scores about 90.5 and a pure staircase scores 100.
 The test has 9.5 points of range and it would **pass cfMesh**. The honest evidence of the staircase
 is the width distribution, not the angle:
@@ -267,7 +268,7 @@ All five core cylinder axes are **0.000000 deg** off Y.
 **Instrument 2, ray-cast chord scan.** Wall crossings along X at y = 21.8, 22.3 and 23.0 mm,
 z = 40.4 mm, identical at all three to the printed precision: 19852.07, 19953.33, 20052.99,
 20154.38, 20254.59, 20355.84, 20455.82, 20556.89, 20657.11, 20758.36, 20857.89, 20959.41 um.
-**Zero measurable sidewall taper over the full 1.4998 mm channel depth.**
+**Zero measurable sidewall taper over the full 1.500 mm channel depth.**
 
 **The bar, written down so this is a gate and not an opinion.** Primary, exact: max abs(n.Y) over
 the band sidewall planes <= 1e-9. Secondary, engineering: the channel width change over the full
@@ -277,19 +278,19 @@ patent's smallest claim of 1 deg moves each wall 26.2 um, so **52.4 um off a 100
 52% of the channel and 6.8 cells. Unmissable by either test. The patent claim is about the process
 envelope, not about this part.
 
-**The off-axis population, placed.** The band off-axis area (9.4894%) sits at 22.93-24.75 deg with
+**The off-axis population, placed.** The band off-axis area (9.8349%) sits at 22.93-24.75 deg with
 **no 1-10 deg population at all**. The whole coolant surface does carry a distinct ~4.99 deg
 population, so that lives in the manifold or the tapered nose, not in the fin channels.
 
 **What zero taper does NOT mean, and the planner got this wrong.** Zero tilted faces and a hard
 step in cross-section coexist. Measured: `Microfluidics_Core:1` sections give **10 edges** at
 y = 20.5, 21.0, 21.5 mm and **7810 edges** at 21.7602 and above. The core is **two stacked prisms**:
-a 1.5 mm plain base slab, then the 1.4998 mm finned band. `Board_cooling:1` steps from 40 edges at
+a 1.5 mm plain base slab, then the 1.500 mm finned band. `Board_cooling:1` steps from 40 edges at
 y = 26.0 to 299 at y = 29.0. And the product's own gate agrees: `prismatic_axis` on the whole
 circuit `fluid.stl` returns **None**, and on the band-clipped `fluid_fine.stl` returns
 `(1, 0.0694)`.
 
-> **Sweepable extent is y 21.610162 to 23.110000, not 20.1102 to 23.1102.** The manifold cannot be
+> **Sweepable extent is y 21.610178 to 23.110178, not 20.1102 to 23.1102.** The manifold cannot be
 > swept in one piece. Anything that hands Phase 1.2 a 3.0 mm extent is wrong by 2x.
 
 **Still to land as code**, because right now it is a transcript:
@@ -539,7 +540,7 @@ interface_name(a, b) -> f"{a}_to_{b}"`, not `fluid_to_solid`.
   (0.25 um is already achieved), and the width distribution unimodal with CV within 2x the CAD's
   measured 0.89%, against cfMesh's trimodal 88/110/132 um.
 - **GATE 2, ANGLE, secondary, referenced to the CAD not to the axes.** Off-axis area share in the
-  fin band **>= 8%**, against the CAD's measured 9.4894% and cfMesh's 0.0000%.
+  fin band **>= 8%**, against the CAD's measured 9.8349% and cfMesh's 0.0000%.
 
 Implement both as `devtools/semiconductor/bodyfit.py` reading the sidecar format directly (meta.json
 + points.f32 + sizes.u8 + conn.u32, Newell normal per face, area-weighted) so it runs on a delivered
@@ -563,7 +564,7 @@ coolant-only. `RESEARCH_BOUNDARY_LAYERS.md` section 10 lines 719-784 says the op
 dated correction note. Reproduce with `/home/rehaan/real_mesh.py` and `/home/rehaan/coolonly.py`.
 Section 9 risk 2 ("Extrapolation") is no longer a risk, it is a measured failure.
 
-Also correct `:719`, which reads "prismatic in **z** (vertical walls, constant 1499.9 um depth)".
+Also correct `:719`, which reads "prismatic in **z** (vertical walls, constant 1500.0 um depth)".
 Every measurement says the sweep axis is **Y**, and the `Extrude` direction would be written off
 that line.
 
@@ -584,12 +585,12 @@ lMinNormal down (0.0030, 0.0020) and Sampling up (20, 50, 100).
 cells, 1.2 FAILS and the route is snappy.**
 
 **The Y-stack, pinned.** Run `/home/rehaan/ystack.py` and `/home/rehaan/sect3.py` with the repo
-venv. Bisect each break to 1e-4 mm the way 21.610162 was bisected.
+venv. Bisect each break to 1e-4 mm the way 21.610178 was bisected.
 
 | Band | y, mm | Section |
 |---|---|---|
 | solid 0, plain slab | 20.110 .. 21.6102 | 10 edges |
-| **FIN FIELD** | **21.610162 .. 23.110000** (1.4998 mm) | **7810 edges, 13377.5104 mm. Metal 2744.4836 mm2, coolant 720.5164 mm2, footprint 3465.0000 mm2** |
+| **FIN FIELD** | **21.610178 .. 23.110178** (1.500 mm) | **7810 edges, 13377.5104 mm. Metal 2744.4836 mm2, coolant 720.5164 mm2, footprint 3465.0000 mm2** |
 | lid fillet | 23.110 .. 23.335 | |
 | lid prismatic | 23.335 .. 23.935 | 42 edges |
 | lid fillet | 23.935 .. 24.110 | |
@@ -623,7 +624,7 @@ only under the fin footprint and coarse elsewhere) and choose in writing. There 
 supported size estimate for this route**, because 80-130M came from the BL recipe that is refuted.
 
 **Extrude and name, the proven half.** `occ.extrude(surfaces, 0, DEPTH, 0, numElements=[1]*NZ,
-heights=cumulative_fractions, recombine=True)`. The axis is **+Y with DEPTH 1.4998**, not Z as in
+heights=cumulative_fractions, recombine=True)`. The axis is **+Y with DEPTH 1.5000**, not Z as in
 the proof. `addPhysicalGroup(3, ...)` per region and `addPhysicalGroup(2, ...)` for **every**
 boundary patch. `Mesh.MshFileVersion 2.2`, `Mesh.Binary 0`, `Mesh.SaveAll 0`. Reference
 `/home/rehaan/chain25.py`. The probe left **43,216 faces in `defaultFaces`** because they were not
@@ -789,7 +790,7 @@ meantime run the ladder on a stated load with its provenance written next to it.
 
 | Quantity | Value | Where measured |
 |---|---|---|
-| Fin band | y **21.610162 .. 23.110000** mm, 1.4998 mm | STEP sections, bisected |
+| Fin band | y **21.610178 .. 23.110178** mm, 1.500 mm | STEP sections, bisected |
 | Band section | 7810 edges, 13377.5104 mm | `BRepAlgoAPI_Section` |
 | Band areas | metal 2744.4836 mm2, coolant 720.5164 mm2, footprint 3465.0000 mm2 | same |
 | Coolant section | **3 faces**: 717.884 + 2.632 mm2 (two islands) | same |
@@ -798,7 +799,7 @@ meantime run the ladder on a stated load with its provenance written next to it.
 | Fin width | 101.3 um | same |
 | Taper | **0.000 deg**, bar 0.147 deg | two instruments |
 | Fin field footprint | 57.71 x 50.01 mm = 2886 mm2 | centroid histogram |
-| Off-axis band wall area | **9.4894%**, clustered 22.93-24.75 deg | CAD, 26,514 tris |
+| Off-axis band wall area | **9.8349%**, clustered 22.93-24.75 deg | CAD, 26,514 tris |
 | Delivered cells across, thin | median **3.9988**, 3.51% at only 3 | `chan_quant.py` |
 | Delivered fine cell | **25.1578 um** (dx 25.0, dz 25.0, dy 75.0, scaleY 3) | densest plane |
 | Delivered wall, within 0.5 deg | **98.9574%** whole, **100.0000%** fin band | sidecar, 16,619,777 faces |
@@ -824,7 +825,7 @@ meantime run the ladder on a stated load with its provenance written next to it.
 | The 2D `BoundaryLayer` field recipe transfers to this part | `Edge not recovered`, 9 configurations, including coolant-only with a single field |
 | Isotropic snappy at 12-15 across is affordable | **10.0e9 cells** for the fin band |
 | 92.84% of the delivered wall is within half a degree of an axis | Measured 98.9574%. Nothing in the repo computes 92.84% |
-| The angle metric can gate body-fittedness | The CAD itself is 90.5106% in that band and a staircase is 100%. It would pass cfMesh |
+| The angle metric can gate body-fittedness | The CAD itself is 90.1651% in that band and a staircase is 100%. It would pass cfMesh |
 | `Detected 0 illegal faces` means the run was clean | Appears once in the run that ends with 25 illegal faces |
 | Exit code 0 means layers were added | 281,216 -> 281,216 cells, exit 0, no error |
 | `names 2 ( coolant metal )` means two zones exist | Header is correct while both zones are empty |

@@ -215,8 +215,14 @@ def test_the_chain_refines_one_axis_at_a_time_and_rebuilds_its_cellset_each_time
                        inside_solid=(0.0, 0.0, 0.0))
     names = [s.name for s in st]
     assert names[0] == "blockMesh"
-    assert names[-1] == "checkMesh"
-    assert names[-2] == "splitMeshRegions"
+    # ONE checkMesh PER DELIVERED REGION. `-allRegions` reads constant/regionProperties, which
+    # this chain never writes, so it warned once and checked the PRE-SPLIT root mesh - every
+    # `Mesh OK` the chain has reported was a check of the wrong mesh.
+    assert names[-2:] == ["checkMesh.fluid", "checkMesh.solid"]
+    assert not any("-allRegions" in s.argv for s in st), (
+        "-allRegions silently falls back to the default region, which after "
+        "splitMeshRegions -overwrite is the unsplit mesh still on disk")
+    assert names[-3] == "splitMeshRegions"
     refines = [s for s in st if s.name.startswith("refine")]
     assert len(refines) == sum(a.halvings for a in p.axes), (
         "one refineMesh per halving, per axis")

@@ -50,7 +50,7 @@ def test_a_plan_that_cannot_fit_is_refused_as_OUR_limit_and_not_their_file():
         f"did not provision, and NOT_BUILT would send the user hunting a fault in their file")
     assert r.facts["ours_not_theirs"] is True
     assert r.facts["available_gb"] == 13.0
-    assert r.facts["cells"] == 67_665_412
+    assert r.facts["cells"] == 52_950_580
     assert "memory in ONE process" in r.facts["reason"]
 
 
@@ -84,7 +84,7 @@ def test_the_refusal_reaches_the_executor_through_the_shared_record(tmp_path):
     assert back.builder_text.startswith(f"[{REFUSAL_GATE.upper()}]")
     # and the facts survive the round trip as JSON
     raw = json.loads((ws / PREFLIGHT_RECORD).read_text())
-    assert raw["facts"]["cells"] == 67_665_412
+    assert raw["facts"]["cells"] == 52_950_580
     assert raw["facts"]["deterministic"] is True
 
 

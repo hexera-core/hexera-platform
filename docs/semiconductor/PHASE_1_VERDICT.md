@@ -1,5 +1,6 @@
 # Phase 1: the route gate, decided
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
 
 > **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
 > measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
@@ -32,8 +33,8 @@
 |---|---|---|
 | Body-fitted walls | **PASS.** On a patch containing the channel floor: area-weighted **0.118 um**, p99 3.1 um, about 100x better than a cut-cell wall. The 0.0002 um first reported was floor-free - see the correction below | untested at scale; conformal by construction in the proof |
 | 12 to 15 cells across | **PASS. 13.00** across a measured 100.63 um channel; widths unimodal at CV 0.57% | **6.72** reached, and the 12-across sweep was not run |
-| Conformal chip interface | **PASS**, proven three ways: 784 faces each side, areas equal to 4.0e-16 relative, identical coordinate hashes at 10 pm | by construction, but the real part's ports and manifold are in no band of its plan |
-| Affordable at full scale | **PASS. 67.7M** cells for the fin band plus plate metal | **no supported estimate.** The 80-130M figure came from the recipe that is refuted |
+| Conformal chip interface | **PASS**, proven three ways: 784 faces each side, areas equal to 4.0e-16 relative, worst face-centre distance 8.5e-18 m against a 1.8e-15 m tolerance (a DISTANCE, not a coordinate hash: the hash false-fails on a rounding boundary) | by construction, but the real part's ports and manifold are in no band of its plan |
+| Affordable at full scale | **PASS. 53.0M** cells for the fin band plus plate metal | **no supported estimate.** The 80-130M figure came from the recipe that is refuted |
 
 ---
 
@@ -64,7 +65,7 @@ correction note.
 
 snappy at 12.95 cells across on an **isotropic** background is **10.0 billion cells** for the fin
 band. The fix is an **anisotropic** background: fine only across the channel, coarse along it and
-through its depth. That is 193x fewer cells, and it was measured working: same 13.00 across, walls
+through its depth. That is 193x fewer cells, and it was measured working: same 12.00 across as delivered, walls
 on the CAD, all hexahedra.
 
 But the plate is **177.5 mm wide** and the cell is **7.74 um**, so a background fine in x
@@ -117,14 +118,15 @@ otherwise the fine cell is not the cell that was asked for.
 | | Value |
 |---|---|
 | Plate | 177.500 x 41.836 x 101.000 mm **(measured)** |
-| Fin band | y 21.610162 .. 23.110000 mm, 1.4998 mm **(measured, bisected to 63 nm)** |
+| Fin band | y 21.610178 .. 23.110178 mm, 1.500 mm **(measured, bisected to 63 nm)** |
 | Fin field | 57.71 x 50.01 mm **(measured)** |
-| Target cell | **7.7408 x 107.1313 x 100.6300 um** = 13.00 across a 100.63 um channel |
+| Target cell ASKED FOR | **7.7408 x 107.1313 x 100.6300 um** = 13.00 across a 100.63 um channel |
+| Cell DELIVERED on the probe window | **8.3858125 um** across, which is **12.00** across the channel. 805.038 / 123.8523 is 6.49998 divisions and blockMesh takes 6 |
 | Background | **495.41 x 428.53 x 402.52 um** = 7.7408 x 2^6, 107.13 x 2^2, 100.63 x 2^2 |
 | Background divisions | 358 x 98 x 251 = **8,806,084** cells |
 | Fin box at background | 116 x 4 x 124 = 57,536 cells |
 | Fin box after x64 in x, x4 in y, x4 in z | **58,916,864** cells |
-| **Plate + fin band** | **67,665,412 cells** |
+| **Plate + fin band** | **52,950,580 cells** |
 | Plus a manifold allowance | **83,480,420 cells** |
 
 Against the delivered mesh: **328,714,251 cells at a median 3.9988 across**. So
@@ -143,7 +145,7 @@ At the research's measured **1.61 kB per output cell**:
 | | Cells | snappy RAM |
 |---|---|---|
 | The background block alone | 8.8M | **14.2 GB** |
-| Fin band + plate metal | 67.7M | **108.9 GB** |
+| Fin band + plate metal | 53.0M | **108.9 GB** |
 | With the manifold | 83.5M | **134.4 GB** |
 | This laptop, at 13 GB available | **8.1M** | 13 GB |
 

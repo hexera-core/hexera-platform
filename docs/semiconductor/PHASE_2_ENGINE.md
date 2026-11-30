@@ -1,5 +1,6 @@
 # Phase 2: the bodyfit engine
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
 
 > **CORRECTED 30 Nov, same day.** The sub-nanometre and 59-nanometre position figures below were
 > measured on wall patches containing **ZERO** faces normal to the depth axis. A block whose y runs
@@ -26,7 +27,7 @@
 
 | Module | What it owns | Proven by |
 |---|---|---|
-| `plan.py` | the background cell, the per-axis refinement ladder, the cell budget, and two refusals | reproduces the hand-computed plate figure to the cell: **67,665,412** at 13.00 across. 14 tests |
+| `plan.py` | the background cell, the per-axis refinement ladder, the cell budget, and two refusals | reproduces the plate figure to the cell: **52,950,580** at **12.99** across, off the DELIVERED cell. 14 tests, plus 17 more on the delivered cell, the exact fine-box count and the boxes it now refuses |
 | `dicts.py` | every dictionary, with each non-default value justified where it is written | the chain it writes meshes the real coolant surface. 18 tests, with the five silent traps pinned |
 | `native.py` | the stage order, and the one line in each log that is a verdict | fed the shapes of the real failing logs, including the one where `Detected 0 illegal faces` and `with 25 illegal faces` are both present |
 | `measure.py` | the chord scan, the width modes, the exact point-to-surface distance, conformality | reads **13.001** across and **0.4 nanometres** position error on the engine's own mesh. 10 tests |
@@ -134,7 +135,7 @@ product can select an engine that cannot yet deliver.
 
 ## What unblocks the first delivery, in the order it bites
 
-1. **A machine.** 67.7M cells needs **109 GB** at the measured 1,610 bytes per cell, 83.5M needs
+1. **A machine.** 53.0M cells needs **109 GB** at the measured 1,610 bytes per cell, 83.5M needs
    **134 GB**, and even the 8.8M coarse background is 14.2 GB. This laptop has 13 GB available,
    which buys 8.1M cells. `mesh-bench` was handed back and its disk archived. The run is serial,
    because the measured parallel path aborts in `fvMeshDistribute::findNonEmptyPatch` on a region
@@ -156,7 +157,7 @@ product can select an engine that cannot yet deliver.
 | Decision | Because |
 |---|---|
 | The background is a power of two above the TARGET, per axis | choose the background first and the fine cell is whatever falls out, which is how a customer was told four cells across |
-| The background rounds toward the metal's own scale, UP | rounding down is 121.6M cells against 67.7M for the same fine box and the same 13.00 across |
+| The background rounds toward the metal's own scale, UP | rounding down is 95.1M cells against 53.0M for the same fine box and the same count across |
 | Every COARSE axis lands on a real geometric plane | it turned a failing mesh into **Mesh OK** with 100% hexahedra, average non-orthogonality 18.98 to **11.15** and max skewness 12.83 to **2.76**. It did NOT take the floor from 50 um to 59 nm: it moved the floor onto the domain boundary and out of the wall patch, so the 59 nm was a sidewall figure |
 | The across-channel count is a chord scan | an edge-length division reports under 1 across on a mesh with a true 13, and that mis-measurement is what started this |
 | `minVol` comes from the cell | the shipped absolute 1e-13 is 2,156,011x too large here, and every face of a perfect mesh reads illegal at exit code 0 |
@@ -210,7 +211,7 @@ halvings inside it cost:
 
 | | Plate total |
 |---|---|
-| no z refinement, 317 skew faces on the angled 9.8% | **67,665,412** |
+| no z refinement, 317 skew faces on the angled 9.8% | **52,950,580** |
 | LOCAL, 1 mm boxes over 46.0% of the field | **149,032,975** (2.20x) |
 | LOCAL, 2 mm boxes over 50.9% | 157,713,020 (2.33x) |
 | GLOBAL, two z halvings everywhere | 244,416,004 (3.61x) |
@@ -220,7 +221,7 @@ halvings inside it cost:
 
 | Option | Cells | Angled-segment quality |
 |---|---|---|
-| A | **67.7M** | 317 highly skew faces per 3,665 on the angled 9.8%, 2 illegal |
+| A | **53.0M** | 317 highly skew faces per 3,665 on the angled 9.8%, 2 illegal |
 | B | **149.0M** | 10 highly skew faces, **0 illegal** |
 | C | 2.2e9 | 0 skew faces. Not available |
 

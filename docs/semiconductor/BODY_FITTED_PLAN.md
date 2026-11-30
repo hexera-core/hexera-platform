@@ -1,5 +1,7 @@
 # Body-fitted route: the plan, end to end
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 Opened 2026-11-30, after the Corintis call. Supersedes the cfMesh conjugate path, which is
 **frozen** — not abandoned for taste, but because two of their requirements are things a Cartesian
 octree cannot do at any setting.
@@ -55,7 +57,7 @@ wall, ~13 across, 14 layers through the channel depth. The fin field measures 57
 | Coolant at the top of her range + finer z | **40-60M** | 102.6M at 3.9988 across |
 | Metal: in-plane spacing it inherits + graded z layers | **26–51M** | 199.4M |
 | Manifold + chip, separate volumes | **10–20M** | 15.7M chip |
-| **Total** | **~80–130M** | **317.7M** |
+| **Total** | ~~**~80-130M**~~ **REFUTED: this came off the Gmsh 2.5D route, which is itself refuted. The measured figure on the route that works is 53.0M** | **317.7M** |
 
 **Three times the resolution for a third to a half of the cells.** A Cartesian octree pays for a
 177 × 101 × 101 mm background block plus the grading shells needed to step down to the fine cell,
@@ -63,7 +65,7 @@ which is where today's 63%-metal goes. A snapped or swept mesh pays only for wha
 channels, and the metal carries in-plane spacing plus a few layers through thickness.
 
 **The conversion is the ceiling, not the mesher.** `gmshToFoam` is serial, ASCII MSH2 only, about
-102 bytes per 3D cell; reported trouble past ~80M, comfortable below it. 130M is a ~13 GB ASCII
+102 bytes per 3D cell is the MSH FILE SIZE and not memory; `gmshToFoam`'s measured resident cost is **970 B/cell** on an 8,028,776-cell mesh. Reported trouble past ~80M, comfortable below it. 130M is a ~13 GB ASCII
 file. Meshing plate and chip separately — which they want anyway — splits that load.
 
 ---
@@ -118,7 +120,7 @@ Whichever passes is the route. The other becomes v2.
 - A new engine under `src/meshpipeline/engines/` for the chosen route
 - **One root case, three region directories** (`constant/fluid`, `constant/solid`,
   `constant/chip`), cut apart by `splitMeshRegions`, which is what "meshed separately, conformal at
-  the interface" means and is proven conformal to identical coordinate hashes. NOT a second case
+  the interface" means and is proven conformal by a face-centre DISTANCE of 8.5e-18 m, not by a coordinate hash - the hash false-fails on a rounding boundary. NOT a second case
   directory: three route-independent readers glob `constant/<region>/polyMesh` at the workspace
   root. See `BODY_FITTED_DETAIL.md` D2.
 - The interface plane is y = 20.1 mm, which is exactly the bottom face of `clean_block.stl`, so a

@@ -1,5 +1,7 @@
 # What I claimed today, what reproduces, and what the route change actually rests on
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 2026-11-30, written after re-measuring every headline figure with one instrument on both sides.
 
 Four of my own claims do not survive. The route change does, but on one leg rather than three, and
@@ -17,7 +19,7 @@ faces, 16,622,416 of them - and the new figures off the three-region mesh. Same 
 | **Cells across a 100.6 um channel** | **3.9988** (median) | **13.00** | the customer asked for 12-15 |
 | Wall position vs the CAD, area-weighted | **0.323 um** | **0.118 um** | 2.7x, not 100x |
 | Channel widths | **92.6% at 100.6 um**, 5.2% at 125.8, 2.3% at 75.4 | unimodal, CV 0.44%, spread 1.07 um | |
-| Cells, whole plate | 328,714,251 | 67,665,412 (projected) | 4.9x fewer |
+| Cells, whole plate | 328,714,251 | 52,950,580 (projected) | 4.9x fewer |
 | Conformal interfaces | yes | yes, to 1e-17 m | both fine |
 
 **So the route change is justified by RESOLUTION and nothing else.** 3.9988 cells across against a

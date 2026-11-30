@@ -1,5 +1,7 @@
 # Corintis: the account, their part, and what we still do not know
 
+> **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+
 Every other document in this folder is about our mesh. This one is about them. Written because
 their side of the engagement existed only scattered through a 4,758 line devlog, which is no use
 to anyone picking this up.
@@ -38,9 +40,9 @@ domain by a 0.005% volume match. **(them, then measured)**
 | channel width | 100.04 um, core CV 0.89% | measured |
 | fin width | 101.25 um | measured |
 | channel+fin pitch | 201.263 um, core CV 0.46% | measured |
-| channel depth | 1499.9 um, constant | measured |
+| channel depth | 1500.0 um, constant | measured |
 | named port solids | `Inlet:1` and `Outlet:1` | them |
-| chip power map | every `powerDissipation` is zero | them |
+| chip power map | every `powerDissipation` in the FILE is zero, all 44 of them | them |
 
 Their published optimised designs carry channel widths from 90 to 371 um, so the uniform array we
 measured is probably one region of a family, not the whole design space. **(published)**
@@ -207,8 +209,10 @@ Inputs the mesh and any solve depend on, which nothing in our files settles. Car
 3. ~~Which solver.~~ **ANSWERED 30 Nov: they would not say, and said it does not matter.**
 4. Where the chip bonds to the plate, and in what orientation.
 5. ~~Whether a chip power map exists.~~ **ANSWERED 30 Nov: the 25 sources ARE the operating
-   case (them).** Every `powerDissipation` we read is zero, so that is our reader, not their
-   file - the same defect as the two voids.
+   case (them).** Every `powerDissipation` in the file reads exactly 0, and that is THE FILE and
+   not our reader: all 44 elements carry 0, `powerDissipation` is the only power-bearing field,
+   and the root carries `dfsi_units W_m2`. This line used to blame our reader and it was wrong -
+   it contradicted the measurement in the ECXML section above.
 
 Added since:
 
@@ -226,7 +230,7 @@ Added since:
    Nusselt number recorded anywhere has to name its BC or it means nothing.
 
 Their published work mentions a 150 mbar pressure drop constraint. **(published, not from them)**
-A single straight 100.76 x 1499.9 um channel 55 mm long would need 1.94 bar at 1 m/s, so the real
+A single straight 100.76 x 1500.0 um channel 55 mm long would need 1.94 bar at 1 m/s, so the real
 per-channel path must be a few millimetres, which is consistent with a branching tree. Do not
 record the 150 mbar as a requirement they gave us; we read it in a paper.
 
