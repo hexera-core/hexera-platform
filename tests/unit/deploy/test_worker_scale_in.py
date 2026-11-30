@@ -199,6 +199,9 @@ _ENV = {
     "GCP_REGION": "us-central1",
     "MESH_SERVICE_ACCOUNT": "t-mesh",
     "REDIS_URL": "redis://10.0.0.3:6379",
+    # the database every deployment env carries (bootstrap-env.sh resolves it from Cloud SQL); the
+    # fleet stage refuses one it cannot place (#541)
+    "MIGRATE_DB_HOST": "10.0.0.5",
     "WORKER_ENV_URI": "gs://fake-bucket/worker.env",
     "WORKER_MIG": "t-workers",
     "WORKER_MIG_ZONE": "us-central1-a",
