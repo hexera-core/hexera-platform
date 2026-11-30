@@ -232,7 +232,8 @@ OP_SUMMARIES: dict[str, str] = {
 
 #: registered ops the model is NOT offered by name: v5 class-menu ops whose rule decides them, and `rescale`, which
 #: the owner took out of every menu (decision A, 2026-11-25: units are report-only). Step 8.
-NOT_OFFERED = frozenset({"rescale", "boolean_by_volume", "fragment_drop_small", "drop_duplicate_body"})
+NOT_OFFERED = frozenset({"rescale", "boolean_by_volume", "fragment_drop_small", "drop_duplicate_body",
+                         "resolve_cluster"})
 
 
 def offered_ops() -> list[str]:

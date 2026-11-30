@@ -725,6 +725,13 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         if not pairs:
             raise NoParameters("split_by_proximity needs the diagnosed close pairs live, and none is")
         return [], {"face_pairs": pairs[:MAX_PROXIMITY_PAIRS], "target_ratio": CLOSE_FACES_SAG_SHARE}
+    if op == "resolve_cluster":
+        # CRS v5 overlap throughput: the WHOLE cluster's live bodies in one General Fuse (never one pair of it)
+        bodies = sorted({b for p in defect.pairs for b in p if live is None or b in live}
+                        or {e for e in defect.entities if str(e)[:1] == "B" and (live is None or e in live)})
+        if len(bodies) < 2:
+            raise NoParameters(f"resolve_cluster needs two or more of the cluster's bodies live, and has {len(bodies)}")
+        return bodies, {}
     if op in ("boolean_by_volume", "drop_duplicate_body", "fragment_drop_small"):
         # v5 step 8 (overlap_self_intersection): a cluster's PAIR, else the defect's bodies (a self-intersecting solid)
         own = [e for e in defect.entities if str(e)[:1] == "B" and (live is None or e in live)]
@@ -846,6 +853,7 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     "boolean_by_volume": frozenset({"B"}),
     "drop_duplicate_body": frozenset({"B"}),
     "fragment_drop_small": frozenset({"B"}),
+    "resolve_cluster": frozenset({"B"}),
     # v5 step 11 (ops/manifold.py): whole-part, parameterised from the open_shell_volume cause
     "sew_gap": frozenset(),
     "split_non_manifold": frozenset(),

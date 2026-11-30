@@ -103,6 +103,11 @@ def _cluster(n: int) -> Any:
                    pairs=pairs, measurement={"clash": {"a": "B1", "b": "B2", "dist_mm": 0.3}})
 
 
+def _pairs_only(d: Any) -> Any:
+    """A menu with no whole-cluster row: these tests are about the pair tournaments the whole cluster falls back to."""
+    return () if (d.cause or {}).get("kind") == T.WHOLE_CLUSTER else (("fuse",),)
+
+
 def test_a_cluster_opens_no_pair_tournament_once_the_class_loops_wall_has_ended() -> None:
     """f027b94e6e67 (round-2 wave): 326 pair tournaments, 323 of them with no entrant run - the wall had ended."""
     clock = _Clock()
@@ -111,7 +116,7 @@ def test_a_cluster_opens_no_pair_tournament_once_the_class_loops_wall_has_ended(
         clock.t += 60.0                                        # each pair's op uses a minute of a 100 s loop wall
         return _apply([])(pool, ws, repair, defect, **kw)
 
-    t = T.Tournament(menu_of=lambda d: (("fuse",),), verify=lambda *a, **k: _local(gone=False),
+    t = T.Tournament(menu_of=_pairs_only, verify=lambda *a, **k: _local(gone=False),
                      guard=_volume({}), clock=clock, deadline=100.0)
     counters, lines = seq.SeqCounters(defects_left=1), []
     with _patched(apply):
@@ -122,7 +127,7 @@ def test_a_cluster_opens_no_pair_tournament_once_the_class_loops_wall_has_ended(
 
 
 def test_a_cluster_plays_at_most_its_cap_of_pair_tournaments_per_round() -> None:
-    t = T.Tournament(menu_of=lambda d: (("fuse",),), verify=lambda *a, **k: _local(gone=False),
+    t = T.Tournament(menu_of=_pairs_only, verify=lambda *a, **k: _local(gone=False),
                      guard=_volume({}))
     counters, lines = seq.SeqCounters(), []
     with _patched(_apply([])):
