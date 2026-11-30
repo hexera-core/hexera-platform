@@ -198,6 +198,19 @@ def plan_case(ws: Path, state) -> dict | None:
     return P.write_spec(ws, plan)
 
 
+def _time_budget(state) -> float | None:
+    """LAD-cfd-21: the seconds the job has left (the pipeline's own clock), or None when it has none."""
+    import math
+    import time
+    try:
+        from meshpipeline.pipeline.engine_fallback import remaining_seconds
+        left = float(remaining_seconds(state or {}, now=time.time()))
+    except Exception:  # noqa: BLE001 - no clock read: the run's own cap stands
+        logger.debug("bodyfit: the job's time left was not read", exc_info=True)
+        return None
+    return left if math.isfinite(left) and left > 0 else None
+
+
 async def _tell(publish, text: str, op: str) -> None:
     try:
         from meshpipeline.contracts import narration as _N
@@ -234,6 +247,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         return await stop(GROUND_UNUSABLE)
     if plan is None:
         return await stop(NOT_STAGED)
+    budget = _time_budget(state)
+    if budget is not None:
+        # LAD-cfd-21: the job's time left, which the routes' share is taken of
+        plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
     words = P.plan_words(plan)
     logger.info("%s job_id=%s", words, job_id)
     try:
