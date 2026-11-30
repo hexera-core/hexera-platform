@@ -1,0 +1,93 @@
+"""The shared sliver ladder (CRS v5 sliver fix): ONE row for every sliver cause, sized the same way from the same
+measurement whichever class found it. Pure: no OCCT, no gmsh."""
+
+from __future__ import annotations
+
+from meshpipeline.cad.repair_v4 import seq
+from meshpipeline.cad.repair_v4.local_verify import Defect
+from meshpipeline.cad.repair_v5 import facet_local as FL
+from meshpipeline.cad.repair_v5 import loop
+from meshpipeline.cad.repair_v5 import quality as QL
+
+#: kernel index -> stable id, as `sites._reverse` gives it
+REVERSE = {("F", 7): "F7", ("F", 8): "F8", ("F", 9): "F9", ("E", 21): "E21", ("E", 22): "E22", ("E", 23): "E23"}
+
+
+def _sliver_row() -> dict:
+    """A 4 mm x 120 mm planar strip (kernel face 7) between face 8 (continues it at 5 deg) and face 9 (90 deg),
+    ends E21/E22 (4 mm), long side E23."""
+    return {"face": 7, "type": "Plane", "width_mm": 4.0, "rs_width_mm": 4.2, "area_mm2": 480.0,
+            "neighbours": [{"face": 8, "shared_mm": 120.0, "dihedral_deg": 5.0, "edges": [23]},
+                           {"face": 9, "shared_mm": 120.0, "dihedral_deg": 90.0, "edges": [24]}],
+            "short_edges": [[21, 4.0], [22, 4.0], [23, 120.0]]}
+
+
+def test_every_sliver_cause_runs_the_same_ladder() -> None:
+    table = loop.CLASS_REPAIRS
+    assert table["low_quality:sliver"] is QL.SLIVER_LADDER
+    assert table["low_quality:small_face"] is QL.SLIVER_LADDER
+    assert table[f"{FL.CLASS}:sliver"] is QL.SLIVER_LADDER
+    assert QL.SLIVER_LADDER[0] == ("merge_sliver",)
+    # the rungs the owner asked for, each one op (no copies, no class-specific variants)
+    assert {r[0] for r in QL.SLIVER_LADDER} >= {"merge_sliver", "collapse_edge", "remove_small", "defeature",
+                                                "refit_cluster", "unify_same_domain"}
+    assert all(len(r) == 1 for r in QL.SLIVER_LADDER)
+
+
+def test_sliver_params_size_the_merge_the_ends_and_the_neighbour() -> None:
+    got = QL.sliver_params(_sliver_row(), REVERSE, 10.0, protect=True)
+    assert got["neighbour"] == "F8" and got["max_dev_mm"] == 10.0 * QL.MERGE_DEVIATION_OF_E
+    assert got["feature_deg"] == QL.FEATURE_ANGLE_DEG
+    assert got["ends"] == ["E21", "E22"]                      # the 120 mm side is no end
+    assert got["max_length_mm"] == QL.SIZE_MARGIN * 4.0
+    assert got["max_width_mm"] == QL.SIZE_MARGIN * 4.2
+    # an end the reverse index cannot place is never guessed
+    assert QL.sliver_params(_sliver_row(), {k: v for k, v in REVERSE.items() if k != ("E", 22)}, 10.0,
+                            protect=True)["ends"] == ["E21"]
+
+
+def _crossing_cause(h_mm: float = 40.0) -> dict:
+    answer = {"faces": {"7": _sliver_row()},
+              "pairs": [{"a": 7, "b": 8, "relation": "adjacent", "edge_angle_deg": 5.0,
+                         "by_member": {"gmsh_prod": 12, "gmsh_default": 0}}]}
+    rows, facts = FL.translate(answer, REVERSE, h_mm=h_mm)
+    cause = FL.local_cause(rows, facts, h_mm=h_mm, member="gmsh_prod", diag_mm=500.0)
+    assert cause is not None
+    return cause
+
+
+def test_a_crossing_at_a_sliver_carries_the_same_sizes_as_a_low_quality_sliver() -> None:
+    cause = _crossing_cause()
+    assert cause["kind"] == "sliver" and cause["aim"] == ["F7"]
+    # the class's own sliver bound (SLIVER_OF_H x h) is the size under which the face is one
+    same = QL.sliver_params(_sliver_row(), REVERSE, FL.SLIVER_OF_H * 40.0, protect=True)
+    for key in ("max_dev_mm", "feature_deg", "max_width_mm", "refit_tol_mm", "neighbour", "ends", "max_length_mm"):
+        assert cause[key] == same[key], key
+
+
+def _defect(cause: dict, cls: str = FL.CLASS) -> Defect:
+    return Defect("S@F7", "mesher", "overlapping_facets", ("F7",), member="gmsh_prod", cls=cls, cause=cause, rule="r")
+
+
+def test_every_rung_is_aimed_from_the_crossing_cause() -> None:
+    d = _defect(_crossing_cause())
+    live = {"F7", "F8", "F9", "E21", "E22", "E23"}
+    assert seq.params_for("merge_sliver", d, live=live)[0] == ["F7"]
+    edges, params = seq.params_for("collapse_edge", d, live=live)
+    assert edges == ["E21", "E22"] and params == {"max_length_mm": QL.SIZE_MARGIN * 4.0}
+    assert seq.params_for("remove_small", d, live=live) == (["F7"], {"max_width_mm": QL.SIZE_MARGIN * 4.2})
+    assert seq.params_for("refit_cluster", d, live=live)[0] == ["F7", "F8"]
+    # a lone face unifies with nothing: the measured neighbour rides along
+    assert seq.params_for("unify_same_domain", d, live=live) == (["F7", "F8"], {"scope": "targets", "keep": []})
+    # a dead end is not aimed at
+    assert seq.params_for("collapse_edge", d, live=live - {"E22"})[0] == ["E21"]
+
+
+def test_a_low_quality_sliver_fault_carries_its_ends_onto_the_defect() -> None:
+    facts = {"e_mm": 10.0, "narrow_faces": [_sliver_row()]}
+    [fault] = QL.faults_of(facts, REVERSE, h_mm=100.0)
+    assert fault.kind == "sliver" and fault.params["ends"] == ["E21", "E22"]
+    soft = QL.attach_quality([], [fault], {}, soft={"F7": "small_face"}, site_of=lambda d, s: None)
+    [d] = soft
+    assert d.cause["ends"] == ["E21", "E22"]
+    assert seq.params_for("collapse_edge", d, live={"F7", "E21", "E22"})[0] == ["E21", "E22"]
