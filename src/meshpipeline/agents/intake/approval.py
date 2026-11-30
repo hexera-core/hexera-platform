@@ -107,6 +107,16 @@ def classify(message: str, engine: str = "") -> str:
 #: same every time. A typed yes still starts the run; the button sends "Proceed". No "above" or
 #: "below": a plan redone in place is drawn above the line, a new one under it.
 PROCEED_ASK = "Here's the plan. Tell me any mesh requirements here, then say go or press Proceed."
+#: ...and for "Repair CAD only", which makes no mesh: the same step, never asking for mesh requirements.
+#: Which one a conversation gets is flow.plan_line's call (flow.repair_only).
+REPAIR_PROCEED_ASK = "Here's the repair plan. Say go or press Proceed."
+PROCEED_ASKS = (PROCEED_ASK, REPAIR_PROCEED_ASK)
+
+
+def ends_with_proceed_ask(text: object) -> bool:
+    """Whether a message ends with either plan line."""
+    t = str(text or "").rstrip()
+    return any(t.endswith(line) for line in PROCEED_ASKS)
 #: Said above the line when the user's last message was read as a change and changed nothing -
 #: a chatty yes ("ha, we're going in circles - yes, go ahead!") is not a bare yes, and without this
 #: the user saw the same plan again with no idea why.

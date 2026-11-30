@@ -133,6 +133,12 @@ def said_after_stage(conversation) -> list[str] | None:
 SOME_FLOW = "flow"
 
 
+def _plan_line(conversation) -> str:
+    """The plan step's line for this conversation (flow.plan_line: a repair-only one asks for no mesh requirements)."""
+    from meshpipeline.agents.intake import flow as _flow
+    return _flow.plan_line(conversation or ())
+
+
 def _flow_purpose(topology: str) -> str:
     return {"internal": "internal_cfd", "external": "external_cfd"}.get(topology, SOME_FLOW)
 
@@ -1231,7 +1237,8 @@ class IntakeToolExecutor:
         # THE PLAN STEP'S ONE LINE (agents/intake/flow PLAN): the card shows the plan, the notes and
         # Proceed; the chat says one line - and, on a plan redone, what changed (or that nothing did)
         st.submit_summary = ((f"{changed}\n\n" if changed else "")
-                             + (f"{ap.NOTHING_CHANGED}\n\n" if unchanged else "") + ap.PROCEED_ASK)
+                             + (f"{ap.NOTHING_CHANGED}\n\n" if unchanged else "")
+                             + _plan_line(st.conversation))
         st.approval = ap.create(
             owner_id=st.owner_id, session_id=st.session_id,
             selection_id=str((st.selection or {}).get("id") or ""),

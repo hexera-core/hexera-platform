@@ -564,7 +564,11 @@ async def test_a_repair_only_plan_is_a_repair_plan_and_asks_nothing_a_mesh_needs
     msgs = world.session.messages
     at = [flow.step_of(m["content"]) for m in msgs].index((C,))
     after = [str(m["content"]) for m in msgs[at + 1:] if m.get("role") == "assistant"]
-    assert after == [ap.PROCEED_ASK], after
+    # ...and the plan's own line asks for no mesh requirements: it is the repair's
+    assert after == [ap.REPAIR_PROCEED_ASK], after
+    assert "mesh" not in ap.REPAIR_PROCEED_ASK.lower()
+    assert flow.step_of(ap.REPAIR_PROCEED_ASK) == (PL,)
+    assert flow.plan_line(msgs) == ap.REPAIR_PROCEED_ASK and flow.plan_line() == ap.PROCEED_ASK
     # the card is a repair plan: what we check, what we may change, when a change waits, what you get
     brief = build_brief(world.session)
     assert brief["repair_goal"] == "standalone"
@@ -592,7 +596,7 @@ async def test_a_repair_only_plan_is_not_swapped_to_the_flows_recommended_mesher
     assert world.model.calls == 0
     assert ap.is_live(world.session.intake_gate.get("approval"))
     assert world.session.intake_gate["approval"]["payload"]["repair_goal"] == "standalone"
-    assert world.session.messages[-1]["content"] == ap.PROCEED_ASK
+    assert world.session.messages[-1]["content"] == ap.REPAIR_PROCEED_ASK
 
 
 def test_a_repair_only_run_is_accepted_in_the_repairs_own_words():
@@ -705,6 +709,21 @@ async def test_a_reload_mid_intake_serves_the_conversation_and_its_open_step(mon
     assert bool(history["choices"]) is buttons
     assert (history["brief"] or {}).get("proceed_ask") == (ap.PROCEED_ASK if plan else None)
     assert history["job_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_repair_only_plan_cards_proceed_line_is_the_one_the_chat_said(monkeypatch):
+    # the console finds the plan line in the chat by the card's proceed_ask (ui/js/render/stage.js): both are the
+    # repair's, and a yes or a hedge at the plan is answered with it too
+    from meshpipeline.agents.intake import message as msgmod
+    from meshpipeline.api.v1 import chat as chatmod
+    world = await _run(monkeypatch, [("say", "check this part"), ("stage", REPAIR_INTERNAL_DECL)])
+    history = await chatmod.get_chat_history(SID, owner_id="alice", organization_id="")
+    assert (history["brief"] or {}).get("proceed_ask") == ap.REPAIR_PROCEED_ASK
+    assert world.session.messages[-1]["content"] == ap.REPAIR_PROCEED_ASK
+    assert msgmod._plan_line(world.session.messages) == ap.REPAIR_PROCEED_ASK
+    assert ap.ends_with_proceed_ask("Changed: x.\n\n" + ap.REPAIR_PROCEED_ASK)
+    assert ap.ends_with_proceed_ask(ap.PROCEED_ASK) and not ap.ends_with_proceed_ask("Proceed?")
 
 
 @pytest.mark.asyncio

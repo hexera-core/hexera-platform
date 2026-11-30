@@ -146,9 +146,10 @@ def _upload_greeting() -> str:
     return UPLOAD_ACKNOWLEDGEMENT
 
 
-def plan_line() -> str:
-    from meshpipeline.agents.intake.approval import PROCEED_ASK
-    return PROCEED_ASK
+def plan_line(messages: Iterable[Any] = ()) -> str:
+    """The plan step's one line: a "Repair CAD only" conversation's never asks for mesh requirements."""
+    from meshpipeline.agents.intake.approval import PROCEED_ASK, REPAIR_PROCEED_ASK
+    return REPAIR_PROCEED_ASK if repair_only(messages) else PROCEED_ASK
 
 
 def _ends_with(text: Any, line: str) -> bool:
@@ -183,7 +184,9 @@ def step_of(text: Any) -> tuple[str, ...]:
         return (FLOW_QUESTION,) if any(t.startswith(lead) for lead in _LEADS) \
             else (ANSWER, FLOW_QUESTION)
     lines = [(q, PURPOSE_CLARIFY) for q in pm.QUESTIONS.values()]
-    lines += [(FLOW_KIND_QUESTION, FLOW_KIND), (pm.ANALYSIS_QUESTION, ANALYSIS), (plan_line(), PLAN)]
+    from meshpipeline.agents.intake.approval import REPAIR_PROCEED_ASK
+    lines += [(FLOW_KIND_QUESTION, FLOW_KIND), (pm.ANALYSIS_QUESTION, ANALYSIS), (plan_line(), PLAN),
+              (REPAIR_PROCEED_ASK, PLAN)]
     for line, step in lines:
         if t == line:
             return (step,)
@@ -641,7 +644,7 @@ def return_line(messages: Iterable[Any], *, approval_live: bool, silent: bool = 
 
     msgs = [m for m in messages or () if isinstance(m, dict)]
     if approval_live:
-        return plan_line()
+        return plan_line(msgs)
     if repair_only(msgs):
         return ""               # a repair-only part has no analysis or flow question open
     if fea_declared(msgs):
