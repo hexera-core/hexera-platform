@@ -33,6 +33,7 @@ from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
+from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
 from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import conformal as C
@@ -604,7 +605,16 @@ def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdic
             if budget < MIN_FALLBACK_S:
                 break
         t = clock()
-        runs.append((name, budget, fallback(ws0, v0, budget)))
+        try:
+            got = fallback(ws0, v0, budget)
+        except PanelWallExhausted as cut_by:
+            # a check the search could not do without (its start's verdict) was cut at the fallback's hard end: the
+            # search measured nothing, the class loop's state stands
+            cut = f"search_ai from the {name} state cut at its phase's end ({cut_by})"
+            if not runs:
+                return None, best, verdict, False, cut + "; no better than the class loop"
+            break
+        runs.append((name, budget, got))
         budget -= clock() - t
         if bool(getattr(runs[-1][2], "clean", False)):
             break

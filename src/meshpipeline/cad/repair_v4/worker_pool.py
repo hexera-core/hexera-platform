@@ -261,7 +261,12 @@ class WorkerPool:
         if phase_end is not None and time.monotonic() >= phase_end:
             return self._done(fn_name, "timeout", None, f"{fn_name} not started: its phase's deadline has passed",
                               time.monotonic())
-        slot = self._idle.get()
+        try:
+            # a call queued behind busy workers waits no longer than its phase (it would start past the end)
+            slot = self._idle.get(timeout=None if phase_end is None else max(0.0, phase_end - time.monotonic()))
+        except queue.Empty:
+            return self._done(fn_name, "timeout", None, f"{fn_name} not started: no worker came free before its "
+                              "phase's deadline", time.monotonic())
         if slot is not None:
             with self._lock:
                 slot.busy = True

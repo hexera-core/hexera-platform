@@ -430,6 +430,15 @@ def _run_sync(coro: Coroutine[Any, Any, _T]) -> _T:
         return pool.submit(asyncio.run, coro).result()
 
 
+def _phase_bounded(coro: Coroutine[Any, Any, _T]) -> Coroutine[Any, Any, _T]:
+    """`coro`, cancelled at the current phase's end (`verdict.wall.phase`; CRS v5 hard phase limits) - a model round
+    may not run past the phase that asked for it. Outside a phase, `coro` unchanged."""
+    from meshpipeline.cad.repair_v4.verdict import wall
+
+    left = wall.phase_left_s()
+    return coro if left is None else asyncio.wait_for(coro, timeout=left)
+
+
 def _png_data_url(png: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode()
 
@@ -639,7 +648,10 @@ class AIProposer:
     # --- Generator -----------------------------------------------------------------------------------------------
 
     def propose(self, state: Any, k: int) -> list[ProposedCandidate]:
-        return _run_sync(self._propose(state, k))
+        try:
+            return _run_sync(_phase_bounded(self._propose(state, k)))
+        except TimeoutError:
+            return []      # the round was cancelled at its phase's end (its reservation released): nothing proposed
 
     async def _propose(self, state: Any, k: int) -> list[ProposedCandidate]:
         if self.stop_reason is not None or getattr(state.verdict, "clean", False):

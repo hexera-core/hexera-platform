@@ -87,6 +87,12 @@ def phase_deadline() -> float | None:
     return _phase_end
 
 
+def phase_left_s() -> float | None:
+    """Seconds left of the current phase (never negative), None outside a phase. Model calls are bounded by it."""
+    end = _phase_end
+    return None if end is None else max(0.0, end - time.monotonic())
+
+
 @contextlib.contextmanager
 def phase(until: float | None) -> Iterator[None]:
     """CRS v5 HARD PHASE LIMITS: everything inside ends by `until` (`time.monotonic`; None: no narrower end).

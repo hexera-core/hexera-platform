@@ -167,3 +167,87 @@ def test_the_class_loops_round_end_full_check_is_cut_at_the_loops_deadline(
     assert calls and calls[0].status == "timeout" and "phase's deadline" in (calls[0].error or "")
     assert took <= loop_end + SLACK_S
     assert out.seq.rounds and out.seq.rounds[0].kept >= 1
+
+
+# --- review (Greptile on #580): what else could run past a phase's end ------------------------------------------
+
+
+def test_a_call_queued_behind_busy_workers_waits_no_longer_than_its_phase(pool: WorkerPool) -> None:
+    import threading
+
+    busy = threading.Thread(target=pool.call, args=("sleep_forever", {}), kwargs={"timeout_s": 3.0}, daemon=True)
+    busy.start()
+    time.sleep(0.3)                                  # the only worker is taken
+    t0 = time.monotonic()
+    with wall.phase(t0 + 0.5):
+        got = pool.call("echo", {}, timeout_s=20)
+    assert got.status == "timeout" and "no worker came free" in (got.error or "")
+    assert time.monotonic() - t0 < 0.5 + SLACK_S
+    busy.join(10)
+
+
+def test_a_checker_call_cut_at_its_phase_end_is_the_wall_not_a_dead_checker() -> None:
+    from meshpipeline.cad.repair_v4.verdict import assemble
+    from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
+
+    def dead() -> Any:
+        raise CheckerUnavailable("check_valid: timeout: check_valid cut at its phase's deadline; worker killed")
+
+    with wall.phase(time.monotonic() - 0.1), pytest.raises(assemble.PanelWallExhausted, match="phase's deadline"):
+        assemble._phase_cut(dead)
+    with pytest.raises(CheckerUnavailable) as got:         # outside a phase it is still the checker's failure
+        assemble._phase_cut(dead)
+    assert not isinstance(got.value, assemble.PanelWallExhausted)
+
+
+def test_a_round_end_check_cut_by_the_phase_keeps_the_previous_best_state(pool: WorkerPool) -> None:
+    from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
+
+    class _CutJudge(_Judge):
+        def full(self, pool_: Any, ws: Any, original: str) -> Any:
+            if pool_ is not None:
+                raise PanelWallExhausted("cut at its phase's deadline: CheckerUnavailable: check_valid timed out")
+            return super().full(pool_, ws, original)
+
+    with _patched(_recording(1, [])):
+        out = _run(pool, _CutJudge(), wall_s=1000.0)
+    assert out.best.labels["q"] == 0 and out.stopped_on_wall          # nothing raised; the measured start stands
+
+
+def test_a_fallback_whose_start_check_is_cut_leaves_the_class_state(pool: WorkerPool) -> None:
+    from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
+
+    def fallback(best: Any, verdict: Any, left: float) -> Any:
+        raise PanelWallExhausted("cut at its phase's deadline")
+
+    with _patched(_recording(1, [])):
+        out = _run(pool, _Judge(), wall_s=1000.0, fallback=fallback)
+    assert out.fallback is None and "cut at its phase's end" in out.fallback_why
+
+
+def test_a_model_call_is_cancelled_at_its_phase_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from meshpipeline.cad.repair_v4 import model_route, proposer
+    from meshpipeline.contracts import model_inference
+
+    released: list = []
+
+    class _Ledger:
+        def admit(self, *a: Any, **k: Any) -> Any:
+            return type("A", (), {"ok": True, "reservation": "r1", "reason": None})()
+
+        def release(self, reservation: Any) -> None:
+            released.append(reservation)
+
+    async def slow(*a: Any, **k: Any) -> Any:
+        await asyncio.sleep(SLOW_TIMEOUT_S)
+
+    monkeypatch.setattr(model_inference, "call_repair_v4_propose", slow)
+    monkeypatch.setattr(model_inference, "repair_v4_route_prices", lambda route: (1.0, 1.0, 1.0))
+    monkeypatch.setattr(proposer, "estimate_call_usd", lambda *a, **k: (0.01, 10))
+    call = model_route.metered_call(_Ledger(), "f", 1.0, kind="v5_describe")
+    t0 = time.monotonic()
+    with wall.phase(t0 + 0.5), pytest.raises(TimeoutError):
+        asyncio.run(call([], [], route="x:y"))
+    assert time.monotonic() - t0 < 0.5 + SLACK_S and released == ["r1"]
