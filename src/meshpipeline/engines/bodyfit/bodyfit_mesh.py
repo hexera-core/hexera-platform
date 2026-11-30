@@ -92,13 +92,20 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     crossed: int | None = None
     prev = hmin
 
+    from meshpipeline.engines import determinism as det
+
+    def generate() -> None:
+        # every pass from the same seed (repeatable: engines/determinism.py), the first wall and each re-mesh alike
+        gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+        gmsh.model.mesh.generate(2)
+
     def count() -> int:
         if wall is None:
             return len(gmsh.model.mesh.getElementsByType(2)[0])
         return sum(len(gmsh.model.mesh.getElementsByType(2, s)[0]) for s in wall)
 
     for k in range(WALL_REFITS + 1):
-        gmsh.model.mesh.generate(2)
+        generate()
         n = count()
         if k and crossed is not None:
             c = len(wall_crossings(*_wall_mesh(gmsh, wall)))
@@ -108,7 +115,7 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
                 hmin = prev
                 gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
                 gmsh.model.mesh.clear()
-                gmsh.model.mesh.generate(2)
+                generate()
                 n = count()
                 rec.update(wall_estimated_cells=wall_cells(spec, n), wall_refits=k - 1)
                 break
@@ -321,6 +328,9 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         # run (rotor 00008237: 46,988 / 46,982 / 46,988 triangles, three different files); with the curves on one
         # thread three runs gave the same file, the surfaces still meshed in parallel (lab, 30 Nov)
         gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
+        # ...and the surfaces too: meshed twice in one process on 2 threads, the same plate gave 580,932 and 580,928
+        # triangles (the wall refit's undo test, 30 Nov) - a wall re-mesh must give the same wall for the same input
+        gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
         gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
         gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
         _mesh_wall(gmsh, spec, rec, None)
