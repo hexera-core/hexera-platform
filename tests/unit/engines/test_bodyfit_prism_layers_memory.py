@@ -305,3 +305,35 @@ def test_gap_rays_in_worker_processes_give_the_same_distances(monkeypatch):
     monkeypatch.setattr(PL, "GAP_PER_WORKER", 10)
     many = PL._gap_limits(V, T, D, 3.0)
     assert np.isfinite(one).any() and np.array_equal(one, many)
+
+
+def _stl_header(path, n):
+    path.write_bytes(b"\0" * 80 + np.array([n], dtype="<u4").tobytes())
+
+
+def test_route_p_is_skipped_in_plain_words_where_its_memory_would_not_fit(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.sandbox import liveness
+    _stl_header(tmp_path / BM.SURFACE_STL, 1_000_000)
+    spec = {"layers": 5, "estimated_cells": 4_000_000}
+    need, cells = BM.p_memory_estimate(1_000_000, 5, 4_000_000)
+    assert cells == 9_000_000 and need == pytest.approx(BM.P_MEM_FLOOR + BM.P_MEM_PER_CELL * 9e6)
+    monkeypatch.setattr(liveness, "memory_in_use", lambda: (1e9, 8e9))       # an 8 GB machine, 1 GB in use
+    rec: dict = {}
+    assert BM.volume(tmp_path, spec, "P", rec) == BM.FAILED
+    assert "route P is skipped" in rec["why"] and "1,000,000 wall triangles" in rec["why"]
+    assert rec["p_memory_estimate_gb"] > rec["p_memory_room_gb"]
+    monkeypatch.setattr(liveness, "memory_in_use", lambda: (1e9, 64e9))      # a 64 GB machine: it fits
+    rec = {}
+    assert BM._p_fits(tmp_path, spec, rec) and "why" not in rec
+    monkeypatch.setattr(liveness, "memory_in_use", lambda: None)             # unknown: route P runs
+    assert BM._p_fits(tmp_path, spec, {})
+
+
+def test_the_stitch_stops_in_plain_words_when_the_fill_made_more_than_fits(monkeypatch):
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.sandbox import liveness
+    monkeypatch.setattr(liveness, "memory_in_use", lambda: (3e9, 8e9))
+    rec: dict = {}
+    assert not BM._stitch_fits(40_000_000, rec) and "route P stops here" in rec["why"]
+    assert BM._stitch_fits(2_000_000, {})
