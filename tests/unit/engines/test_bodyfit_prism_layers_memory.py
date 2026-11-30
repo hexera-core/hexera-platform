@@ -1,0 +1,200 @@
+# Responsibility: Verify that route P's memory and speed work changed no answer: the self-crossing check in blocks finds the same triangles as every pair judged at once (spheres through each other, near-parallel sheets, boxes), any block size gives the same pairs, the stitch's plain faces and tables match the earlier straightforward ones, and the polyMesh text is the same characters.
+# Boundaries: pure numpy on small synthetic walls; no mesher.
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from tests.unit.engines.test_bodyfit_prism_layers import _box, _grid
+
+from meshpipeline.engines.bodyfit import prism_layers as PL
+
+
+def _cat(*parts):
+    Vs, Ts, o = [], [], 0
+    for V, T in parts:
+        Vs.append(V)
+        Ts.append(np.asarray(T) + o)
+        o += len(V)
+    return np.vstack(Vs), np.vstack(Ts).astype(np.int64)
+
+
+def _sphere(c, r, n):
+    return _grid(n, n, lambda a, b: [c[0] + r * np.sin(np.pi * a) * np.cos(2 * np.pi * b),
+                                     c[1] + r * np.sin(np.pi * a) * np.sin(2 * np.pi * b), c[2] + r * np.cos(np.pi * a)])
+
+
+def _sheets(gap, wobble):
+    """Two slanted sheets `gap` apart (plus a wobble that may take the upper one through the lower), meshed apart."""
+    def lower(a, b):
+        return [10 * a, 10 * b, 3 * a + 2 * b]
+
+    def upper(a, b):
+        return [10 * a, 10 * b, 3 * a + 2 * b + gap + wobble * np.sin(9 * a)]
+    return _cat(_grid(25, 23, lower), _grid(23, 27, upper))
+
+
+def _all_pairs_crossing(P, F):
+    """The answer with every pair of triangles judged at once (the earlier check's test on all pairs)."""
+    i, j = np.triu_indices(len(F), 1)
+    share = (F[i][:, :, None] == F[j][:, None, :]).any(axis=(1, 2))
+    a, b = i[~share], j[~share]
+    hit = np.zeros(len(a), bool)
+    for x, y in ((a, b), (b, a)):
+        T0 = P[F[y]]
+        for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+            hit |= PL._seg_hits_tri(P[F[x][:, e0]], P[F[x][:, e1]], T0[:, 0], T0[:, 1], T0[:, 2])
+    return np.unique(np.concatenate([a[hit], b[hit]]))
+
+
+CASES = {
+    "spheres through each other": lambda: _cat(_sphere([0, 0, 0], 1.0, 22), _sphere([1.2, 0.3, 0.1], 0.8, 18)),
+    "parallel sheets apart": lambda: _sheets(0.05, 0.0),
+    "parallel sheets crossing": lambda: _sheets(0.02, 0.03),
+    "boxes through each other": lambda: _cat(_box([0, 0, 0], [2, 2, 2], 6), _box([1, 1, 1], [3, 3, 1.5], 5),
+                                             _box([0.5, 0.5, -1], [1.5, 1.5, 4], 4)),
+}
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_crossing_check_in_blocks_finds_what_every_pair_at_once_finds(name, monkeypatch):
+    P, F = CASES[name]()
+    want = _all_pairs_crossing(P, F)
+    assert np.array_equal(PL.crossing_triangles(P, F), want)
+    if name == "parallel sheets crossing":
+        assert len(want) > 0
+    if name == "parallel sheets apart":
+        assert len(want) == 0
+    # tiny blocks: the same answer, the memory bounded by the block whatever the count of close pairs
+    real = PL._box_pairs
+    monkeypatch.setattr(PL, "_box_pairs", lambda lo, hi, block=0: real(lo, hi, 97))
+    assert np.array_equal(PL.crossing_triangles(P, F), want)
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_box_pairs_cover_every_meeting_pair_once_in_any_block_size(name):
+    P, F = CASES[name]()
+    lo, hi = P[F].min(axis=1), P[F].max(axis=1)
+    got = []
+    for block in (13, 1000, 10 ** 8):
+        blocks = list(PL._box_pairs(lo, hi, block))
+        ab = np.vstack([np.stack(x, 1) for x in blocks]) if blocks else np.zeros((0, 2), np.int64)
+        assert (ab[:, 0] < ab[:, 1]).all()
+        assert len(np.unique(ab, axis=0)) == len(ab)                 # each pair once
+        assert all(len(x[0]) <= 2 * block + 64 for x in blocks) or block > 10 ** 7
+        got.append(np.unique(ab, axis=0))
+    assert all(np.array_equal(got[0], g) for g in got[1:])
+    i, j = np.triu_indices(len(F), 1)
+    meet = np.all((lo[i] <= hi[j]) & (lo[j] <= hi[i]), axis=1)
+    want = np.stack([i[meet], j[meet]], 1)
+    have = {tuple(r) for r in got[0].tolist()}
+    assert all(tuple(r) in have for r in want.tolist())             # every pair of boxes that meet
+
+
+def _plain_rows_reference(R, O):
+    """The earlier `_without_collapsed`: row by row."""
+    pad = R < 0
+    rep_ = np.zeros(len(R), bool)
+    for i in range(4):
+        for j in range(i + 1, 4):
+            rep_ |= (R[:, i] == R[:, j]) & ~pad[:, i] & ~pad[:, j]
+    if not rep_.any():
+        return R, O
+    fixed, fo = [], []
+    for r, o in zip(R[rep_].tolist(), O[rep_].tolist(), strict=True):
+        v = []
+        for x in r:
+            if x >= 0 and x not in v:
+                v.append(x)
+        if len(v) >= 3:
+            fixed.append(v + [-1] * (4 - len(v)))
+            fo.append(o)
+    if not fixed:
+        return R[~rep_], O[~rep_]
+    return np.vstack([R[~rep_], np.array(fixed)]), np.concatenate([O[~rep_], np.array(fo)])
+
+
+def test_faces_with_a_collapsed_corner_are_made_plain_as_before():
+    rng = np.random.default_rng(7)
+    R = rng.integers(0, 6, (4000, 4))
+    R[rng.random(4000) < 0.4, 3] = -1
+    O = np.arange(4000)
+    a, ao = PL._without_collapsed(R, O)
+    b, bo = _plain_rows_reference(R, O)
+    assert np.array_equal(a, b) and np.array_equal(ao, bo)
+
+
+def _stitch_reference(R, O, patch_of):
+    """The earlier stitch (int64, the sorted rows held whole)."""
+    R = R.astype(np.int64)
+    O = O.astype(np.int64)
+    key = np.sort(np.where(R < 0, np.iinfo(np.int64).max, R), axis=1)
+    order = np.lexsort(key.T[::-1])
+    k = key[order]
+    start = np.ones(len(k), bool)
+    start[1:] = np.any(k[1:] != k[:-1], axis=1)
+    gid = np.cumsum(start) - 1
+    size = np.bincount(gid)
+    first = order[start]
+    gs = size[gid[start]]
+    second = np.where(gs >= 2, order[np.minimum(np.where(start)[0] + 1, len(order) - 1)], -1)
+    pair = gs == 2
+    a, b = first[pair], second[pair]
+    inside = O[a] == O[b]
+    a, b = a[~inside], b[~inside]
+    oa, ob = O[a], O[b]
+    row = np.where((oa <= ob)[:, None], R[a], R[b])
+    single = first[gs == 1]
+    return {"faces": np.vstack([row, R[single]]), "owner": np.concatenate([np.minimum(oa, ob), O[single]]),
+            "neighbour": np.concatenate([np.maximum(oa, ob), np.full(len(single), -1)]),
+            "patch": np.concatenate([np.full(len(row), -1), patch_of(R[single])])}
+
+
+@pytest.mark.parametrize("stepped", [False, True])
+def test_the_stitch_matches_the_earlier_one(stepped):
+    V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
+    T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
+    st = PL.build(V, T, first=0.01, growth=1.2, n=4)
+    if stepped:
+        st.layered = np.isin(np.arange(len(T)), [4, 5])
+        st.bands = np.array([0, 2, st.n])
+    C = st.step_cells()
+    nv = len(st.V)
+
+    def patch_of(rows):
+        return np.where(((np.where(rows < 0, 0, rows) < nv) | (rows < 0)).all(axis=1), 0, 1)
+    tets = np.array([[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5]], np.int64)
+    R, O = PL._rows_of(tets, C["prisms"], st.split_sides(), C)
+    assert R.dtype == np.int32                                      # half the memory of int64
+    want = _stitch_reference(R, O, patch_of)
+    PL.BLOCK_ROWS, keep = 5, PL.BLOCK_ROWS
+    try:
+        got = PL.stitch(st.points(), tets, C["prisms"], st.split_sides(), patch_of, C)
+    finally:
+        PL.BLOCK_ROWS = keep
+    for k in ("faces", "owner", "neighbour", "patch"):
+        assert np.array_equal(got[k], want[k]), k
+
+
+def test_the_polymesh_text_is_the_same_characters(tmp_path):
+    V, T = _box([0, 0, 0], [4, 4, 4], n=3)
+    st = PL.build(V, T, first=0.1, growth=1.2, n=2)
+    st.layered[:4] = False                                          # a step, with its hanging points
+    st.bands = np.array([0, st.n])
+    nv = len(st.V)
+    P = st.points() + np.array([1 / 3, 2 / 7, 1e-7])               # digits a short format would lose
+    C = st.step_cells()
+    PL.BLOCK_ROWS, keep = 7, PL.BLOCK_ROWS                          # many blocks
+    try:
+        PL.write_polymesh(tmp_path / "pm", P, np.zeros((0, 4)), C["prisms"], st.split_sides(),
+                          lambda rows: np.where((rows[:, :3] < nv).all(axis=1), 0, 1), ["body", "top"],
+                          ["wall", "patch"], cells=C)
+    finally:
+        PL.BLOCK_ROWS = keep
+    pts = (tmp_path / "pm" / "points").read_text()
+    body = pts[pts.index("\n(\n") + 3: pts.rindex(")\n")]
+    assert body == "".join(f"({x:.12g} {y:.12g} {z:.12g})\n" for x, y, z in P * 1e-3)
+    faces = (tmp_path / "pm" / "faces").read_text()
+    rows = faces[faces.index("\n(\n") + 3: faces.rindex(")\n")].splitlines()
+    assert all(r == f"{len(v)}({' '.join(v)})" for r in rows for v in [r[r.index("(") + 1:-1].split()])
+    mids = {m for v in C["hanging"].values() for m in v}
+    assert mids and any(int(x) in mids for r in rows for x in r[r.index("(") + 1:-1].split())   # hanging points written
