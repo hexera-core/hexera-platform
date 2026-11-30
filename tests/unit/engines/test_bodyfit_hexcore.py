@@ -1,4 +1,4 @@
-"""The hex core of the CAD-fitted route (LAD-cfd-21 / LAD-cfd-22): the cube sizes, the cut, the pinch repair, the
+"""The hex core of the CAD-fitted route (LAD-cfd-23 / LAD-cfd-24): the cube sizes, the cut, the pinch repair, the
 join split, the choice and its words, the per-route fallback to tetrahedra."""
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _spec(**kw) -> dict:
     return s
 
 
-# ------------------------------------------------------------------------------------------- sizes (LAD-cfd-21)
+# ------------------------------------------------------------------------------------------- sizes (LAD-cfd-23)
 def test_levels_reach_the_far_cell_and_never_past_it():
     assert HX.levels(0.01, 0.32) == 5
     assert HX.levels(0.01, 0.33) == 5          # never coarser than the far cell
@@ -91,7 +91,7 @@ def test_plan_core_from_the_plan():
     assert HX.plan_core(_spec(layers=0))["stack_m"] == 0.0
 
 
-# ------------------------------------------------------------------------------------------- choice (LAD-cfd-22)
+# ------------------------------------------------------------------------------------------- choice (LAD-cfd-24)
 def test_the_cubes_are_chosen_on_an_open_box_that_grows():
     assert HX.choose(_spec()) == (True, "")
 
@@ -443,7 +443,7 @@ def test_a_join_point_slid_too_far_or_two_onto_one_is_not_put_back():
         HB.pin_targets(truth[:1], truth, 0.25)
 
 
-# ------------------------------------------------------------------- when the tetrahedra are worth building (LAD-cfd-22)
+# ------------------------------------------------------------------- when the tetrahedra are worth building (LAD-cfd-24)
 def test_a_flagged_place_is_the_fills_from_the_layer_top_out():
     assert HX.in_fill([0.0005, 0.00095, 0.002], 0.001).tolist() == [False, True, True]
 

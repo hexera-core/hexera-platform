@@ -1,10 +1,10 @@
 # Responsibility: Say, by rule, whether the CAD-fitted mesh fills the open air with cubes (the hex core) or with plain tetrahedra, and size the cubes: the finest and coarsest cube, how far out each size reaches, the wake's cubes, where the cubes stop short of the body - and the plain words for each outcome.
-# Owns: the hex-core rules (LAD-cfd-21 the build's sizes, LAD-cfd-22 the choice and the fallback), the core plan stored in the spec under SPEC_KEY, the filler's words.
+# Owns: the hex-core rules (LAD-cfd-23 the build's sizes, LAD-cfd-24 the choice and the fallback), the core plan stored in the spec under SPEC_KEY, the filler's words.
 # Boundaries: pure - numbers in, numbers out; it runs no mesher and reads no file. The core is built by engines/bodyfit/hexcore_block.py, the thin band of tetrahedra by engines/bodyfit/hexcore_band.py.
 # Collaborates with: engines/bodyfit/runner.py (asks for the choice once a wall surface exists), engines/bodyfit/plan.py (the wall cell, growth, far and wake cells, the layer stack).
 """THE HEX CORE, IN RULES.
 
-LAD-cfd-21  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE LAYERS. The wall
+LAD-cfd-23  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE LAYERS. The wall
             surface and the layer ladder are the CAD-fitted route's own. The air is an octree of cubes
             in the plan's own far-field box: the finest cube is the wall cell (not the wall
             triangles' median edge: where they are much finer than the wall cell that more than
@@ -24,7 +24,7 @@ LAD-cfd-21  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE
             stepped join is split into two triangles in its own plane (the cube keeps its shape, as a
             seven-face cell), and gmsh fills the band between the layer top and the join with
             tetrahedra; the band and the cubes are stitched face to face.
-LAD-cfd-22  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TETRAHEDRA. They are used
+LAD-cfd-24  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TETRAHEDRA. They are used
             unless the box has a face that is not open far field or the floor (a symmetry plane), or the
             cells barely grow into the air (a far cell under MIN_GROWTH_STEPS wall cells: cubes save
             nothing). Per layer route: a hex-core step that stops gives the same route with plain
@@ -45,8 +45,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 
-RULE_BUILD = "LAD-cfd-21"
-RULE_CHOICE = "LAD-cfd-22"
+RULE_BUILD = "LAD-cfd-23"
+RULE_CHOICE = "LAD-cfd-24"
 #: where the core's plan and record are carried in the run's spec (set by the runner once the core is built)
 SPEC_KEY = "hexcore"
 #: the folder beside the case the core is built in (removed at the end of the run)
@@ -58,7 +58,7 @@ BODY_PATCH = "hexcore_body"
 #: the join surface handed to gmsh (millimetres, as gmsh meshes)
 JOIN_FILE = "hexcore_join.npz"
 
-#: LAD-cfd-21
+#: LAD-cfd-23
 BETWEEN = 3
 #: a cube size reaches out to where the tetrahedral fill's cell is REACH_FACTOR times its edge
 REACH_FACTOR = 2.0
@@ -91,14 +91,14 @@ PIN_SHARE = 0.25
 #: its diagonal: the whole cube is then clear of the cut distance)
 HALF_DIAGONAL = 0.866
 MAX_LEVELS = 10
-#: LAD-cfd-22: the far cell must be at least this many wall cells for the cubes to save anything
+#: LAD-cfd-24: the far cell must be at least this many wall cells for the cubes to save anything
 MIN_GROWTH_STEPS = 4.0
-#: LAD-cfd-22's near tie: the cube mesh's faces past 70 degrees may exceed the tetrahedra's by this many, or this
+#: LAD-cfd-24's near tie: the cube mesh's faces past 70 degrees may exceed the tetrahedra's by this many, or this
 #: share of theirs, and its full-stack cover may be this many points under theirs
 NEAR_SEVERE_ABS = 5
 NEAR_SEVERE_REL = 0.1
 NEAR_COVER_PCT = 1.0
-#: LAD-cfd-22: the orthogonal-quality floor (Fluent's: a cell under it is unusable); cubes with cells in the fill under
+#: LAD-cfd-24: the orthogonal-quality floor (Fluent's: a cell under it is unusable); cubes with cells in the fill under
 #: it lose to tetrahedra without
 OQ_FLOOR = 0.01
 #: the box's faces the cubes can carry (the open far field and its inlet and outlet)
@@ -148,7 +148,7 @@ def distance_levels(wall_m: float, growth_rate: float, n_levels: int, cut_m: flo
     return out
 
 
-#: the finest cubes reach at least this many of their edges past the cut (LAD-cfd-21)
+#: the finest cubes reach at least this many of their edges past the cut (LAD-cfd-23)
 JOIN_REACH = 2.0
 
 
@@ -161,7 +161,7 @@ def last_layer(spec: Mapping) -> float:
 
 
 def top_size(wall_m: float, last_m: float = 0.0) -> float:
-    """LAD-cfd-21: the band's cell size on the layer top - the wall cell, made finer only where the plan's last layer
+    """LAD-cfd-23: the band's cell size on the layer top - the wall cell, made finer only where the plan's last layer
     is so thin that a first tetrahedron of the wall cell (FIRST_CELL_PER_SIZE of it tall) would put the last layer
     under L3_FLOOR of it."""
     w = float(wall_m)
@@ -199,7 +199,7 @@ def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
 
 
 def plan_core(spec: Mapping) -> dict:
-    """LAD-cfd-21: the core's numbers for this plan (metres); the finest cube is the plan's wall cell."""
+    """LAD-cfd-23: the core's numbers for this plan (metres); the finest cube is the plan's wall cell."""
     from meshpipeline.engines.bodyfit import plan as P
     wall, far = float(spec["wall_m"]), float(spec["far_m"])
     n = levels(wall, far)
@@ -218,7 +218,7 @@ def plan_core(spec: Mapping) -> dict:
 
 
 def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
-    """LAD-cfd-22: (cubes or not, why in plain words when not). `patch_kinds` are the kinds the box's faces carry
+    """LAD-cfd-24: (cubes or not, why in plain words when not). `patch_kinds` are the kinds the box's faces carry
     (empty: the CAD-fitted box, which is all open far field)."""
     odd = sorted({str(k) for k in patch_kinds if str(k) not in OPEN_KINDS})
     if odd:
@@ -232,7 +232,7 @@ def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
 
 
 def near_tie(cubes: Mapping, tets: Mapping) -> bool:
-    """LAD-cfd-22: whether the tetrahedra's mesh is no more than a near tie with the cubes' (the cubes are kept).
+    """LAD-cfd-24: whether the tetrahedra's mesh is no more than a near tie with the cubes' (the cubes are kept).
     Each record: {fatal, failed_checks, severe_non_ortho_faces, layer_area_full_pct}."""
     if cubes.get("fatal") and not tets.get("fatal"):
         return False
@@ -258,13 +258,13 @@ def under_floor(r: Mapping) -> bool:
 
 
 def slivers_lose(cubes: Mapping, tets: Mapping) -> bool:
-    """LAD-cfd-22: the cubes' mesh has cells under the orthogonal-quality floor (slivers where the band meets the
+    """LAD-cfd-24: the cubes' mesh has cells under the orthogonal-quality floor (slivers where the band meets the
     join) and the tetrahedra's has none, no broken cell and no more missed checks: the tetrahedra replace it."""
     return (under_floor(cubes) and _oq(tets) is not None and not under_floor(tets)
             and not tets.get("fatal") and int(tets.get("failed_checks") or 0) <= int(cubes.get("failed_checks") or 0))
 
 
-#: LAD-cfd-22: a flagged place is the fill's (the band or the cubes) when it is at least this share of the planned
+#: LAD-cfd-24: a flagged place is the fill's (the band or the cubes) when it is at least this share of the planned
 #: stack from the wall - the layer top's own faces count as the fill's, as the band's tetrahedra stand on them
 FILL_FROM_STACK = 0.9
 
@@ -276,7 +276,7 @@ def in_fill(dist_m, stack_m: float):
 
 
 def fill_may_cause(entry: Mapping, route: str, fill_places: bool | None) -> bool:
-    """LAD-cfd-22: whether the cube mesh's miss is one the band or the cubes could cause, so building the same route
+    """LAD-cfd-24: whether the cube mesh's miss is one the band or the cubes could cause, so building the same route
     with tetrahedra could help. `fill_places`: whether checkMesh flagged a place in the fill (None: no place was
     read). Slivers under the orthogonal-quality floor are the band's; a missed check is the fill's unless every
     flagged place is inside the layers; a stack kept on too little of the wall is the fill's only on route B, whose

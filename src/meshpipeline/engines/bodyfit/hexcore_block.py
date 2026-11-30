@@ -1,4 +1,4 @@
-# Responsibility: Build the hex core of a CAD-fitted mesh where the mesh is built (the mesh image): the octree of cubes in the plan's box (blockMesh + snappyHexMesh castellation only), the cut short of the body with its pinch repair, the join's squares split in their plane, the join surface for the band; then, per layer route, stitch the band of tetrahedra to the cubes - and fall back to plain tetrahedra by LAD-cfd-22.
+# Responsibility: Build the hex core of a CAD-fitted mesh where the mesh is built (the mesh image): the octree of cubes in the plan's box (blockMesh + snappyHexMesh castellation only), the cut short of the body with its pinch repair, the join's squares split in their plane, the join surface for the band; then, per layer route, stitch the band of tetrahedra to the cubes - and fall back to plain tetrahedra by LAD-cfd-24.
 # Owns: the core case (<case>/_hexcore), its record, the join on both sides, the per-route filler choice.
 # Boundaries: the rules and words are engines/bodyfit/hexcore.py's; the band is gmsh's (engines/bodyfit/hexcore_band.py inside the bodyfit_mesh.py stage); the layer routes, the checks and the pick stay engines/bodyfit/runner.py's. OpenFOAM commands run through the runner's own guarded call, handed in.
 # Collaborates with: engines/bodyfit/runner.py (prepare before route A, join_core inside each route, filled around each route), engines/bodyfit/bad_cells.py (where a mesh is flagged), engines/cfd_cell_measures.py (the polyMesh reader).
@@ -206,7 +206,7 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = 30,
                    open_ok: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
-    """LAD-cfd-21's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
+    """LAD-cfd-23's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
     air the band could not reach); then, round by round, every kept cube with a pinched face on the cut surface
     is taken out too; last, kept cubes cut off from the main body of cubes go with the band. Returns (removed,
     record)."""
@@ -439,7 +439,7 @@ def block_mesh_dict(spec: dict, core: dict) -> str:
 
 def castellate_dict(spec: dict, core: dict) -> str:
     """snappyHexMesh, castellation only: the body's cells at the finest cube, the cube sizes by distance
-    (LAD-cfd-21), the wake box at its level."""
+    (LAD-cfd-23), the wake box at its level."""
     lo, hi = spec["domain_min"], spec["domain_max"]
     n = core["block_counts"]
     cell = [(float(hi[d]) - float(lo[d])) / n[d] for d in range(3)]
@@ -502,7 +502,7 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
 
 
 def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float) -> dict:
-    """LAD-cfd-21: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
+    """LAD-cfd-23: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
     (JOIN_FILE). Returns the record: {ok, why, words, levels, cubes, seven_face_cubes, seconds, ...}."""
     t0 = time.monotonic()
     from meshpipeline.engines import cfd_cell_measures as CM
@@ -594,7 +594,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
 
 
 def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float) -> None:
-    """LAD-cfd-22 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
+    """LAD-cfd-24 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
     record) only when the core is built; record["hexcore"] says what happened either way."""
     use, words = HX.choose(spec)
     if not use:
@@ -638,7 +638,7 @@ def write_points(pm: Path, pts: np.ndarray) -> None:
 
 
 def pin_join(ws: Path, spec: dict) -> dict:
-    """Route B with the cubes (LAD-cfd-21): snappyHexMesh's layer shrink slides the band's join points (the join
+    """Route B with the cubes (LAD-cfd-23): snappyHexMesh's layer shrink slides the band's join points (the join
     runs along the wall, so they are free to slip); each is put back on the cubes' own point before the stitch.
     Returns {join_points_put_back, join_shift_max_mm}; raises ValueError when they cannot be matched."""
     from meshpipeline.engines import cfd_cell_measures as CM
@@ -704,7 +704,7 @@ def _guarded(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, fi
 
 
 def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
-    """LAD-cfd-22 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped
+    """LAD-cfd-24 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped
     - not when the build itself ran out of memory or time, which the same route with tetrahedra would too (it is
     known to break on this body). An A2 pass's thinning (bodyfit_collapse.json) is kept beside the core so the
     delivered pass can be rebuilt."""
@@ -784,7 +784,7 @@ def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
 def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | None, spec: dict, *, record: dict,
            bashrc: str, deadline: float, threads: int, min_left: float,
            oq_of: Callable[[Path], float | None] | None = None) -> None:
-    """LAD-cfd-22 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check, or has a
+    """LAD-cfd-24 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check, or has a
     cell under the orthogonal-quality floor, is weighed against the same route with tetrahedra; the tetrahedra
     replace it (the entry is updated in place) when better by LAD-cfd-17's order and not a near tie, or when only
     the cubes have cells under the floor and the tetrahedra are no worse by the checks."""

@@ -39,7 +39,7 @@ _CM = {
     "faces": re.compile(r"faces:\s+(\d+)"),
     "hexahedra": re.compile(r"hexahedra:\s+(\d+)"),
     "polyhedra": re.compile(r"polyhedra:\s+(\d+)"),
-    # the other cell kinds (the hex core's rows count cubes, band tetrahedra and layer prisms, LAD-cfd-22)
+    # the other cell kinds (the hex core's rows count cubes, band tetrahedra and layer prisms, LAD-cfd-24)
     "prisms": re.compile(r"\bprisms:\s+(\d+)"),
     "pyramids": re.compile(r"\bpyramids:\s+(\d+)"),
     "tetrahedra": re.compile(r"\btetrahedra:\s+(\d+)"),

@@ -51,6 +51,7 @@ RULE_LAYERS = "CFDREQ-50"
 RULE_ROUTES = "LAD-cfd-17"
 RULE_A2 = "LAD-cfd-18"
 RULE_GROUND = "LAD-cfd-20"
+RULE_CLOCK = "LAD-cfd-21"
 
 #: PLAN-cfd-9
 WALL_DIVISIONS = 64.0
@@ -465,6 +466,6 @@ def _cells(n: float) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["RULE_A2", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE", "estimate_cells", "far_size", "fit_budget",
+__all__ = ["RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE", "estimate_cells", "far_size", "fit_budget",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]

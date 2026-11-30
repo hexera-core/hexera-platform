@@ -261,7 +261,7 @@ def _record(ws: Path, stage: str, rec: dict) -> None:
 
 #: the threads gmsh meshes on: the runner passes its cores (the third argument), else this process's own
 THREADS = [0]
-#: LAD-cfd-21: the volume stages close on the hex core's join (argument "hexcore") instead of the far-field box
+#: LAD-cfd-23: the volume stages close on the hex core's join (argument "hexcore") instead of the far-field box
 HEXCORE = [False]
 
 
@@ -833,7 +833,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             inner = [x[1] for x in e if x[0] == 2]
             layer_vols = [x[1] for x in e if x[0] == 3]
         if HEXCORE[0]:
-            # LAD-cfd-21: the air past a thin band is the hex core's cubes - the band closes on their join, not the box
+            # LAD-cfd-23: the air past a thin band is the hex core's cubes - the band closes on their join, not the box
             # (on a body on the ground, and on its own piece of the floor where the cut reached it)
             from meshpipeline.engines.bodyfit.hexcore_band import close_on_join
             return close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,

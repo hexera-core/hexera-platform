@@ -1,4 +1,4 @@
-# Responsibility: Close a CAD-fitted gmsh volume on the hex core's join instead of the far-field box: the thin band of tetrahedra between the layer top (or the bare wall) and the cubes' stepped surface (LAD-cfd-21).
+# Responsibility: Close a CAD-fitted gmsh volume on the hex core's join instead of the far-field box: the thin band of tetrahedra between the layer top (or the bare wall) and the cubes' stepped surface (LAD-cfd-23).
 # Owns: the band's gmsh volume, its size field, its named surfaces (the wall, the band's side of the join) and its mesh file.
 # Boundaries: runs inside the bodyfit_mesh.py stage process (gmsh already started, the wall and the layers already built by that stage); it changes no layer and decides nothing - the join surface comes from engines/bodyfit/hexcore_block.py.
 # Collaborates with: engines/bodyfit/bodyfit_mesh.py (hands over after the layers), engines/bodyfit/runner.py (converts the file and joins it to the cubes).
@@ -36,7 +36,7 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     else:
         vband = geo.addVolume([geo.addSurfaceLoop([s_join]), geo.addSurfaceLoop(inner)])
     geo.synchronize()
-    # LAD-cfd-21: the band's cells on the layer top (the wall cell, finer under a thin last layer)
+    # LAD-cfd-23: the band's cells on the layer top (the wall cell, finer under a thin last layer)
     h0 = HX.top_size(float(spec["wall_m"]), HX.last_layer(spec)) * MM
     rec["band_top_mm"] = round(h0, 6)
     hmin = float(spec["min_m"]) * MM
