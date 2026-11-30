@@ -1,0 +1,132 @@
+"""CFDREQ-60/61, LAD-cfd-25, ENG-11: the CAD-fitted route on internal flow - the pure sizing rules, the turf rows,
+the layers-only dictionary, and (where gmsh is installed) the gmsh stages on a straight pipe's fluid solid."""
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.bodyfit import internal_plan as IP
+
+
+def _field(n=400, r=0.01, length=0.1):
+    """A pipe wall's points and triangles with the passage radius r everywhere."""
+    k, m = 20, n // 20
+    t = np.linspace(0, 2 * math.pi, k, endpoint=False)
+    z = np.linspace(0, length, m)
+    P = np.array([[r * math.cos(a), r * math.sin(a), zz] for zz in z for a in t])
+    F = []
+    for j in range(m - 1):
+        for i in range(k):
+            a, b = j * k + i, j * k + (i + 1) % k
+            F += [[a, b, a + k], [b, b + k, a + k]]
+    return P, np.array(F), np.full(len(P), r)
+
+
+def test_cells_across_the_passage_set_the_size():
+    P, F, R = _field()
+    s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=math.pi * 1e-4 * 0.1,
+                      wall_area_m2=2 * math.pi * 0.01 * 0.1, layers=5, cell_limit=50_000_000)
+    assert s["cells_across"] == IP.CELLS_ACROSS
+    assert s["h_typ_m"] == pytest.approx(2 * 0.01 / IP.CELLS_ACROSS)
+    assert s["ceiling_m"] == pytest.approx(0.02 / IP.CEILING_DIVISIONS)
+
+
+def test_a_crevice_is_floored_and_one_crevice_never_sizes_a_face():
+    P, F, R = _field()
+    R = R.copy()
+    R[:5] = 1e-6
+    s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
+                      layers=5, cell_limit=50_000_000)
+    assert s["h_min_m"] == pytest.approx(0.02 / IP.FLOOR_DIVISIONS)
+    face = IP.face_size(s["sizes"])
+    assert face >= IP.FACE_MEDIAN_SHARE * float(np.median(s["sizes"])) - 1e-12
+
+
+def test_over_the_budget_the_cells_across_come_down_but_not_under_the_floor():
+    P, F, R = _field()
+    s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=10.0, wall_area_m2=6e-3,
+                      layers=5, cell_limit=10 ** 12, soft_budget=1000)
+    assert s["cells_across"] == pytest.approx(IP.CELLS_ACROSS_MIN)
+    assert any("budget" in n for n in s["notes"])
+
+
+def test_the_users_wall_size_wins():
+    P, F, R = _field()
+    s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.02, 0.02], volume_m3=3e-5, wall_area_m2=6e-3,
+                      layers=5, cell_limit=50_000_000, wall_m=0.004)
+    assert np.allclose(s["sizes"], 0.004)
+
+
+def test_size_file_round_trip(tmp_path):
+    P, _F, R = _field()
+    n = IP.write_sizes(tmp_path / "s.txt", P, R)
+    Q, H = IP.read_sizes(tmp_path / "s.txt")
+    assert n == len(P) and np.allclose(Q, P) and np.allclose(H, R)
+
+
+def test_turf_takes_internal_cad_and_steps_out_for_triangles_and_one_opening():
+    from meshpipeline.engines.bodyfit.spec import SPEC
+    from meshpipeline.engines.home_turf import row_problems, verdict
+    assert row_problems(SPEC) == []
+    assert verdict(SPEC, "internal", {"flow": "internal", "form": "cad", "ports": 2}).severity != "outside"
+    assert verdict(SPEC, "internal", {"flow": "internal", "form": "surface", "ports": 2}).severity == "outside"
+    assert verdict(SPEC, "internal", {"flow": "internal", "form": "cad", "ports": 1}).severity == "outside"
+    assert verdict(SPEC, "multi-region", {"flow": "multi-region"}).severity == "outside"
+
+
+def test_layers_only_dictionary_names_the_wall_and_the_inside_point():
+    from meshpipeline.engines.bodyfit.internal_run import snappy_layers_dict
+    d = snappy_layers_dict({"interior_point": [0.001, 0.002, 0.003], "layers": 5, "layer_growth": 1.2,
+                            "first_m": 1e-4, "wall_name": "pipe_wall"})
+    assert "castellatedMesh false" in d and "pipe_wall { nSurfaceLayers 5; }" in d
+    assert "locationInMesh (0.001 0.002 0.003)" in d
+
+
+def test_aside_words_are_plain_and_say_what_runs_instead():
+    from meshpipeline.engines.bodyfit.fluid_solid import WORDS, aside_words
+    for code in WORDS:
+        w = aside_words(code, faces=9000, limit=6000, minutes=30, names="outlet", n=2, groups="inlet; outlet",
+                        got=1.0, want=3.0)
+        assert w.startswith("The CAD-fitted mesher stepped aside: ") and w.endswith("instead.")
+        assert "{" not in w
+
+
+def test_gmsh_stages_mesh_a_straight_pipe(tmp_path):
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    pytest.importorskip("pyvista")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    r, R, L = 0.01, 0.012, 0.06
+    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
+    part = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(ax, R, L).Shape(), BRepPrimAPI_MakeCylinder(ax, r, L).Shape()).Shape()
+    BRepTools.Write_s(part, str(tmp_path / "part.brep"))
+
+    def port(name, role, z, nz):
+        t = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        return {"name": name, "role": role, "centroid": [0, 0, z], "normal": [0, 0, nz], "area": math.pi * r * r,
+                "rim": np.c_[r * np.cos(t), r * np.sin(t), np.full(48, z)].tolist()}
+    rec = FS.build({"cad": str(tmp_path / "part.brep"), "scale": 1.0, "parallel": False,
+                    "ports": [port("in", "inlet", 0.0, -1), port("out", "outlet", L, 1)]}, tmp_path)
+    assert rec["ok"], rec
+    (tmp_path / FS.RECORD_FILE).write_text(json.dumps(rec))
+    P, F, Rr = _field(n=400, r=r, length=L)
+    IP.write_sizes(tmp_path / IP.SIZE_FILE, P, np.full(len(P), 0.003))
+    spec = {"flow": "internal", "wall_name": "wall", "size_file": IP.SIZE_FILE, "min_m": 0.0005, "max_m": 0.004,
+            "layers": 3, "first_m": 0.0003, "layer_growth": 1.2, "interior_point": [0, 0, L / 2]}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    for stage in ("isurface", "iB", "iA"):
+        assert IM.main([str(tmp_path), stage, "2"]) == 0, json.loads((tmp_path / f"bodyfit_{stage}.json").read_text())
+    a = json.loads((tmp_path / "bodyfit_iA.json").read_text())
+    assert a["port_surfaces"]["in"] >= 1 and a["port_surfaces"]["out"] >= 1
+    assert a["elements3d"].get("Prism 6", 0) > 0
+    text = (tmp_path / "bodyfit_iA.msh").read_text()
+    assert '"in"' in text and '"out"' in text and '"wall"' in text

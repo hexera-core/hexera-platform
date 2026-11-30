@@ -1,0 +1,457 @@
+# Responsibility: Mesh the closed fluid solid of an internal flow with gmsh where the mesh is built (the mesh image): the surface on the solid's own CAD faces sized per face from the plan, then route iA (gmsh prism layers on the wall, the caps rebuilt on the layer top's rim, tetrahedra in the core) or route iB (plain tetrahedra, for snappyHexMesh to add the layers).
+# Owns: the internal gmsh stages and their record (bodyfit_<stage>.json); which face is wall and which is which opening.
+# Boundaries: one stage per process (a gmsh crash costs only its stage); it reads the plan (bodyfit_spec.json), the size file and the fluid record and decides nothing they did not. Millimetres inside gmsh, metres in every file it writes.
+# Collaborates with: engines/bodyfit/internal_run.py (runs it, converts and checks), engines/bodyfit/fluid_solid.py (the solid and its caps), engines/bodyfit/internal_plan.py (the sizes), engines/bodyfit/bodyfit_mesh.py (the outward test of a closed surface).
+"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iA|iB> [threads]
+
+isurface  import the fluid solid, name its faces (each opening's cap by the fluid record, the rest wall), size each
+          CAD face from the plan's passage field (CFDREQ-61), mesh it -> bodyfit_isurface.msh (mm, named groups)
+iA        the wall (triangles turned into the fluid) + prism layers (gmsh extrusion, heights cut where layer tops
+          would meet) + caps rebuilt on the layer top's rim + tetrahedra -> bodyfit_iA.msh (metres)
+iB        the whole surface + tetrahedra, no layers -> bodyfit_iB.msh (metres)
+LAD-cfd-25: each route's tetrahedra are tried with HXT, then gmsh's Delaunay, then the frontal method.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+MM = 1000.0
+FAILED = 4
+SURFACE_MSH = "bodyfit_isurface.msh"
+#: LAD-cfd-25: the 3D algorithms tried in turn (HXT, Delaunay, frontal)
+ALGORITHMS_3D = (10, 1, 4)
+#: curved faces: triangles round a full circle (the lab's)
+CURVATURE_POINTS = 16
+#: route iA's collision cut (as the external route's, engines/bodyfit/bodyfit_mesh._layer_scale): converging normals
+#: 0.4 of where the tops would meet, a facing wall 0.25 of the gap, never under MIN_SCALE of the stack
+CONVERGE_SHARE = 0.4
+GAP_SHARE = 0.25
+MIN_SCALE = 0.05
+THREADS = [0]
+
+
+def _threads() -> int:
+    if THREADS[0] > 0:
+        return THREADS[0]
+    return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4))
+
+
+def _start(gmsh) -> None:
+    gmsh.initialize(interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 1)
+    gmsh.option.setNumber("General.Verbosity", 2)
+    gmsh.option.setNumber("General.NumThreads", _threads())
+
+
+def _fluid(ws: Path) -> dict:
+    return json.loads((ws / "bodyfit_fluid.json").read_text())
+
+
+def surface(ws: Path, spec: dict, rec: dict) -> int:
+    import gmsh
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    fl = _fluid(ws)
+    _start(gmsh)
+    try:
+        gmsh.model.add("fluid")
+        gmsh.option.setNumber("Geometry.OCCScaling", MM)
+        gmsh.model.occ.importShapes(str(ws / "bodyfit_fluid.brep"))
+        gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
+        gmsh.model.occ.synchronize()
+        vols = gmsh.model.getEntities(3)
+        if len(vols) > 1:
+            gmsh.model.occ.fragment(vols[:1], vols[1:])
+            gmsh.model.occ.synchronize()
+            vols = gmsh.model.getEntities(3)
+        rec["volumes"] = len(vols)
+        bb = np.array(gmsh.model.getBoundingBox(-1, -1)).reshape(2, 3)
+        diag = float(np.linalg.norm(bb[1] - bb[0]))
+        caps = [c for c in fl.get("caps") or [] if c.get("role") in ("inlet", "outlet")]
+        role: dict[int, str] = {}
+        for _, s in gmsh.model.getEntities(2):
+            up, _down = gmsh.model.getAdjacencies(2, s)
+            if len(up) > 1:
+                role[s] = ""                       # between two fluid volumes: not a boundary
+                continue
+            c = np.array(gmsh.model.occ.getCenterOfMass(2, s))
+            best = None
+            for cp in caps:
+                for fc in cp.get("face_centroids") or []:
+                    d = float(np.linalg.norm(c - MM * np.asarray(fc, float)))
+                    if d < 1e-4 * diag + 1e-6 and (best is None or d < best[0]):
+                        best = (d, cp["name"])
+            role[s] = best[1] if best else spec["wall_name"]
+        names = [spec["wall_name"], *[c["name"] for c in caps]]
+        missing = [n for n in names[1:] if n not in role.values()]
+        rec["surfaces"] = {n: sum(1 for v in role.values() if v == n) for n in names}
+        if missing:
+            rec["why"] = "no CAD face found for the opening " + ", ".join(missing)
+            return FAILED
+        # CFDREQ-61: each CAD face one size, from the plan's sizes nearest a coarse mesh of it
+        P, H = IP.read_sizes(ws / spec["size_file"])
+        P, H = P * MM, H * MM
+        hmin, hmax = float(spec["min_m"]) * MM, float(spec["max_m"]) * MM
+        gmsh.option.setNumber("Mesh.MeshSizeMax", hmax)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        gmsh.model.mesh.generate(2)
+        tree = cKDTree(P)
+        face_h: dict[int, float] = {}
+        for s in role:
+            _t, xyz, _p = gmsh.model.mesh.getNodes(2, s, includeBoundary=True)
+            pts = xyz.reshape(-1, 3)
+            if not len(pts):
+                continue
+            _d, k = tree.query(pts, k=min(4, len(P)))
+            face_h[s] = float(np.clip(IP.face_size(H[np.asarray(k).ravel()]), hmin, hmax))
+        gmsh.model.mesh.clear()
+        fids = []
+        for s, h in face_h.items():
+            f = gmsh.model.mesh.field.add("Constant")
+            gmsh.model.mesh.field.setNumbers(f, "SurfacesList", [s])
+            gmsh.model.mesh.field.setNumber(f, "VIn", h)
+            gmsh.model.mesh.field.setNumber(f, "VOut", 1e22)
+            gmsh.model.mesh.field.setNumber(f, "IncludeBoundary", 1)
+            fids.append(f)
+        fm = gmsh.model.mesh.field.add("Min")
+        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", fids)
+        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+        gmsh.model.mesh.generate(2)
+        rec["face_size_mm"] = [min(face_h.values()), max(face_h.values())] if face_h else None
+        for n in names:
+            tags = [s for s, r in role.items() if r == n]
+            gmsh.model.addPhysicalGroup(2, tags, name=n)
+        ntri = 0
+        for s, r in role.items():
+            if r:
+                ntri += sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1])
+        rec["triangles"] = int(ntri)
+        gmsh.option.setNumber("Mesh.SaveAll", 0)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.write(str(ws / SURFACE_MSH))
+        return 0
+    finally:
+        gmsh.finalize()
+
+
+def _load_patches(gmsh, ws: Path, spec: dict) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """(node coordinates by tag, triangles by patch name) of the named surface (mm)."""
+    gmsh.merge(str(ws / SURFACE_MSH))
+    ntag, nc, _ = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(ntag.max()) + 1, 3))
+    X[ntag.astype(np.int64)] = nc.reshape(-1, 3)
+    out: dict[str, np.ndarray] = {}
+    for dim, tag in gmsh.model.getPhysicalGroups(2):
+        name = gmsh.model.getPhysicalName(dim, tag)
+        tris = []
+        for s in gmsh.model.getEntitiesForPhysicalGroup(dim, tag):
+            et, _t, en = gmsh.model.mesh.getElements(2, int(s))
+            tris += [en[i].reshape(-1, 3).astype(np.int64) for i, t in enumerate(et) if t == 2]
+        out[name] = np.vstack(tris) if tris else np.zeros((0, 3), np.int64)
+    return X, out
+
+
+def _outward(X: np.ndarray, T: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """Each group's triangles turned OUT of the closed fluid surface (a few points just off each group's largest
+    triangles tested inside or outside, as the external route turns each CAD face)."""
+    import pyvista as pv
+    used = np.unique(T)
+    shell = pv.PolyData(X, np.hstack([np.full((len(T), 1), 3), T]).ravel())
+    diag = float(np.linalg.norm(X[used].max(axis=0) - X[used].min(axis=0)))
+    T = T.copy()
+    for g in np.unique(groups):
+        idx = np.where(groups == g)[0]
+        a, b, c = X[T[idx, 0]], X[T[idx, 1]], X[T[idx, 2]]
+        n = np.cross(b - a, c - a)
+        area = 0.5 * np.linalg.norm(n, axis=1)
+        k = np.argsort(-area)[:7]
+        nn = n[k] / np.maximum(np.linalg.norm(n[k], axis=1)[:, None], 1e-30)
+        eps = np.minimum(1e-3 * diag, 0.05 * np.sqrt(area[k]))[:, None]
+        pts = (a[k] + b[k] + c[k]) / 3 + eps * nn
+        sel = pv.PolyData(pts).select_enclosed_points(shell, tolerance=1e-9, check_surface=False)
+        if np.asarray(sel["SelectedPoints"]).astype(bool).mean() > 0.5:
+            T[idx] = T[idx][:, ::-1]
+    return T
+
+
+def _gen3(gmsh, rec: dict) -> None:
+    """LAD-cfd-25: HXT first; when it refuses the surface, Delaunay, then frontal."""
+    notes = rec.setdefault("notes", [])
+    for alg in ALGORITHMS_3D:
+        gmsh.option.setNumber("Mesh.Algorithm3D", alg)
+        try:
+            gmsh.model.mesh.generate(3)
+            if sum(len(t) for t in gmsh.model.mesh.getElements(3)[1]) == 0:
+                raise RuntimeError("no 3D elements made")
+            rec["algo3d"] = alg
+            return
+        except Exception as exc:  # noqa: BLE001 - the next algorithm is tried
+            notes.append(f"3D algorithm {alg} failed: {str(exc)[:160]}")
+            gmsh.model.mesh.clear(gmsh.model.getEntities(3))
+    raise RuntimeError("every 3D algorithm failed")
+
+
+def _volume_options(gmsh, spec: dict) -> None:
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", float(spec["max_m"]) * MM)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", float(spec["min_m"]) * MM * 0.5)
+    gmsh.option.setNumber("Mesh.Optimize", 1)
+
+
+def _write(gmsh, ws: Path, route: str, rec: dict) -> None:
+    types = {}
+    for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
+        types[gmsh.model.mesh.getElementProperties(int(et))[0]] = int(len(etags))
+    rec["elements3d"] = types
+    rec["cells"] = int(sum(types.values()))
+    gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+    gmsh.option.setNumber("Mesh.Binary", 0)
+    gmsh.option.setNumber("Mesh.SaveAll", 0)
+    gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / MM)
+    gmsh.write(str(ws / f"bodyfit_{route}.msh"))
+
+
+def route_b(ws: Path, spec: dict, rec: dict) -> int:
+    import gmsh
+    _start(gmsh)
+    try:
+        gmsh.model.add("iB")
+        _X, _pt = _load_patches(gmsh, ws, spec)
+        surfs = [s for _, s in gmsh.model.getEntities(2)]
+        geo = gmsh.model.geo
+        vol = geo.addVolume([geo.addSurfaceLoop(surfs)])
+        geo.synchronize()
+        gmsh.model.addPhysicalGroup(3, [vol], name="fluid")
+        _volume_options(gmsh, spec)
+        t = time.monotonic()
+        _gen3(gmsh, rec)
+        rec["volume_s"] = round(time.monotonic() - t, 1)
+        _write(gmsh, ws, "iB", rec)
+        return 0
+    finally:
+        gmsh.finalize()
+
+
+def layer_scale(X: np.ndarray, T: np.ndarray, total: float, rec: dict) -> np.ndarray:
+    """Route iA's layer height scale per wall node (0-1), on wall triangles that point into the fluid: cut where
+    neighbouring normals converge, where a ray along the normal meets a FACING wall within reach, and where a
+    layer-top triangle would fold; smoothed to its neighbours (the external route's rules, engines/bodyfit/
+    bodyfit_mesh._layer_scale, on a wall with open rims at the openings)."""
+    import vtk
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    a, b, c = X[T[:, 0]], X[T[:, 1]], X[T[:, 2]]
+    fn = np.cross(b - a, c - a)
+    N = np.zeros_like(X)
+    for k in range(3):
+        np.add.at(N, T[:, k], fn)
+    N /= np.maximum(np.linalg.norm(N, axis=1)[:, None], 1e-300)
+    E = np.unique(np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1), axis=0)
+    d = X[E[:, 1]] - X[E[:, 0]]
+    dn = N[E[:, 1]] - N[E[:, 0]]
+    dd = np.einsum("ij,ij->i", d, dn)
+    l2 = np.einsum("ij,ij->i", d, d)
+    tstar = np.where(dd < 0, -l2 / np.where(dd < 0, dd, -1), np.inf)
+    sc = np.ones(len(X))
+    lim = np.minimum(1.0, CONVERGE_SHARE * tstar / total)
+    np.minimum.at(sc, E[:, 0], lim)
+    np.minimum.at(sc, E[:, 1], lim)
+    fnu = fn / np.maximum(np.linalg.norm(fn, axis=1)[:, None], 1e-300)
+    vp = vtk.vtkPoints()
+    vp.SetData(numpy_to_vtk(X.copy(), deep=True))
+    ca = vtk.vtkCellArray()
+    ca.SetCells(len(T), numpy_to_vtkIdTypeArray(np.hstack([np.full((len(T), 1), 3), T]).ravel().astype(np.int64),
+                                                deep=True))
+    pd = vtk.vtkPolyData()
+    pd.SetPoints(vp)
+    pd.SetPolys(ca)
+    obb = vtk.vtkOBBTree()
+    obb.SetDataSet(pd)
+    obb.BuildLocator()
+    used = np.unique(T)
+    ng = 0
+    for i in used:
+        hp, hid = vtk.vtkPoints(), vtk.vtkIdList()
+        obb.IntersectWithLine(X[i] + 1e-3 * total * N[i], X[i] + 3.0 * total / GAP_SHARE * N[i], hp, hid)
+        for j in range(hp.GetNumberOfPoints()):
+            if fnu[hid.GetId(j)] @ N[i] < -0.3:
+                gd = float(np.linalg.norm(np.array(hp.GetPoint(j)) - X[i]))
+                sc[i] = min(sc[i], GAP_SHARE * gd / total)
+                ng += 1
+                break
+    rec["bl_gap_limited_nodes"] = ng
+    for _ in range(5):
+        nb = np.full(len(X), 2.0)
+        np.minimum.at(nb, E[:, 0], sc[E[:, 1]])
+        np.minimum.at(nb, E[:, 1], sc[E[:, 0]])
+        sc = np.minimum(sc, 0.5 * (sc + nb))
+    sc = np.maximum(sc, MIN_SCALE)
+    A0 = 0.5 * np.linalg.norm(fn, axis=1)
+    bad = np.zeros(len(T), bool)
+    for _ in range(40):
+        Y = X + (total * sc)[:, None] * N
+        ft = np.cross(Y[T[:, 1]] - Y[T[:, 0]], Y[T[:, 2]] - Y[T[:, 0]])
+        At = 0.5 * np.linalg.norm(ft, axis=1)
+        cosang = np.einsum("ij,ij->i", ft, fnu) / np.maximum(2 * At, 1e-300)
+        bad = (cosang < 0.5) | (At < 0.2 * A0)
+        if not bad.any():
+            break
+        sc[np.unique(T[bad].ravel())] *= 0.7
+    rec["bl_untangle_bad_left"] = int(bad.sum())
+    s_face = sc[T].min(axis=1)
+    tot = float(A0.sum()) or 1.0
+    rec["wall_full_stack_share"] = float(A0[s_face >= 0.999].sum() / tot)
+    rec["bl_scale_min"] = float(sc[used].min()) if len(used) else 1.0
+    return sc
+
+
+def route_a(ws: Path, spec: dict, rec: dict) -> int:
+    import gmsh
+    n = int(spec.get("layers") or 0)
+    _start(gmsh)
+    try:
+        gmsh.model.add("read")
+        X, patches = _load_patches(gmsh, ws, spec)
+        wall_name = spec["wall_name"]
+        ports = {k: v for k, v in patches.items() if k != wall_name and len(v)}
+        allT = np.vstack([patches[wall_name], *ports.values()])
+        grp = np.concatenate([np.zeros(len(patches[wall_name]), int),
+                              *[np.full(len(v), i + 1) for i, v in enumerate(ports.values())]])
+        allT = _outward(X, allT, grp)
+        # the wall's triangles turned INTO the fluid: gmsh extrudes along the triangle normal
+        Tw = allT[grp == 0][:, ::-1]
+        port_centre = {k: X[np.unique(v)].mean(axis=0) for k, v in ports.items()}
+        gmsh.model.remove()
+        gmsh.model.add("iA")
+        used = np.unique(Tw)
+        sw = gmsh.model.addDiscreteEntity(2)
+        gmsh.model.mesh.addNodes(2, sw, used.tolist(), X[used].ravel().tolist())
+        gmsh.model.mesh.addElementsByType(sw, 2, [], Tw.ravel().tolist())
+        gmsh.model.mesh.createTopology()
+        gmsh.model.mesh.reclassifyNodes()
+        WL = gmsh.model.getEntities(2)
+        rec["wall_pieces"] = len(WL)
+        g, h1 = float(spec["layer_growth"]), float(spec["first_m"]) * MM
+        hs = np.cumsum(h1 * g ** np.arange(max(n, 1)))
+        rec["layer_total_mm"] = float(hs[-1])
+        # the scale on every wall node at once (the pieces share their rim nodes)
+        remap = -np.ones(int(used.max()) + 1, int)
+        remap[used] = np.arange(len(used))
+        sc = layer_scale(X[used], remap[Tw], float(hs[-1]), rec)
+        vt = gmsh.view.add("blscale")
+        gmsh.view.addModelData(vt, 0, "iA", "NodeData", used.tolist(), [[float(s)] for s in sc])
+        gmsh.option.setNumber("Geometry.ExtrudeReturnLateralEntities", 0)
+        ext = gmsh.model.geo.extrudeBoundaryLayer(WL, [1] * n, hs.tolist(), True, False, gmsh.view.getIndex(vt))
+        top = [ext[i - 1] for i in range(1, len(ext)) if ext[i][0] == 3]
+        blv = [x[1] for x in ext if x[0] == 3]
+        gmsh.model.geo.synchronize()
+        loops = _rim_loops(gmsh, top)
+        rec["top_rim_loops"] = len(loops)
+        caps = []
+        by_port: dict[str, list] = {}
+        for grp_c in loops:
+            pts = np.vstack([np.array(gmsh.model.getValue(0, p[1], [])) for c in grp_c
+                             for p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False)])
+            name = min(port_centre, key=lambda k: float(np.linalg.norm(pts.mean(axis=0) - port_centre[k])))
+            by_port.setdefault(name, []).append((float(np.ptp(pts, axis=0).max()), grp_c))
+        for _name, lst in by_port.items():
+            lst.sort(key=lambda e: -e[0])               # the widest loop is the outer edge (a ring's inner holes)
+            cls = [gmsh.model.geo.addCurveLoop(c) for _e, c in lst]
+            try:
+                caps.append(gmsh.model.geo.addPlaneSurface(cls))
+            except Exception:  # noqa: BLE001 - a rim that is not flat
+                caps += [gmsh.model.geo.addSurfaceFilling([cl]) for cl in cls]
+        core = gmsh.model.geo.addVolume([gmsh.model.geo.addSurfaceLoop([t[1] for t in top] + caps)])
+        gmsh.model.geo.synchronize()
+        _volume_options(gmsh, spec)
+        t = time.monotonic()
+        _gen3(gmsh, rec)
+        rec["volume_s"] = round(time.monotonic() - t, 1)
+        known = {w[1] for w in WL} | {t_[1] for t_ in top}
+        other = [s for _, s in gmsh.model.getEntities(2) if s not in known]
+        named: dict[str, list[int]] = {k: [] for k in port_centre}
+        for s in other:
+            _t, xyz, _p = gmsh.model.mesh.getNodes(2, s, includeBoundary=True)
+            if not len(_t):
+                continue
+            cen = xyz.reshape(-1, 3).mean(axis=0)
+            named[min(port_centre, key=lambda k: float(np.linalg.norm(cen - port_centre[k])))].append(s)
+        rec["port_surfaces"] = {k: len(v) for k, v in named.items()}
+        for k, v in named.items():
+            if v:
+                gmsh.model.addPhysicalGroup(2, v, name=k)
+        gmsh.model.addPhysicalGroup(2, [w[1] for w in WL], name=wall_name)
+        gmsh.model.addPhysicalGroup(3, [core, *blv], name="fluid")
+        if any(not v for v in named.values()):
+            rec["why"] = "an opening got no faces after the layers: " + ", ".join(k for k, v in named.items() if not v)
+            return FAILED
+        _write(gmsh, ws, "iA", rec)
+        return 0
+    finally:
+        gmsh.finalize()
+
+
+def _rim_loops(gmsh, top) -> list[list[int]]:
+    """The layer top's rim curves grouped into closed loops (one per rim of an opening)."""
+    trim = gmsh.model.getBoundary(top, combined=False, oriented=False)
+    cur = sorted({abs(c[1]) for c in trim})
+    ends = {c: {p[1] for p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False)} for c in cur}
+    left = set(cur)
+    loops = []
+    while left:
+        c = min(left)
+        left.discard(c)
+        grp, front = [c], set(ends[c])
+        grown = True
+        while grown:
+            grown = False
+            for o in sorted(left):
+                if front & ends[o]:
+                    grp.append(o)
+                    left.discard(o)
+                    front |= ends[o]
+                    grown = True
+        loops.append(grp)
+    return loops
+
+
+def main(argv: list[str]) -> int:
+    ws, stage = Path(argv[0]), argv[1]
+    if len(argv) > 2 and argv[2].isdigit():
+        THREADS[0] = int(argv[2])
+    spec = json.loads((ws / "bodyfit_spec.json").read_text())
+    rec: dict = {"stage": stage}
+    t0 = time.monotonic()
+    rc = FAILED
+    try:
+        if stage == "isurface":
+            rc = surface(ws, spec, rec)
+        elif stage == "iA":
+            rc = route_a(ws, spec, rec)
+        elif stage == "iB":
+            rc = route_b(ws, spec, rec)
+        else:
+            rec["why"] = f"no stage {stage}"
+    except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides
+        rec["why"] = f"gmsh stopped: {type(exc).__name__}: {str(exc)[:300]}"
+        rc = FAILED
+    rec["ok"] = rc == 0
+    rec["seconds"] = round(time.monotonic() - t0, 1)
+    (ws / f"bodyfit_{stage}.json").write_text(json.dumps(rec, indent=1, default=float))
+    print("BODYFIT", json.dumps(rec, default=float), flush=True)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

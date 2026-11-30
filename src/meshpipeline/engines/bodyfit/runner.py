@@ -66,6 +66,9 @@ def review_geometry_stls(workspace, internal_flow: bool = False) -> list:
     """The surface the reviewer navigates by: the body under its wall name and the far-field box (written with
     the plan), else the staged surface."""
     ws = Path(workspace)
+    if internal_flow and (ws / "fluid_boundary.stl").exists():
+        # INTERNAL (bodyfit-internal): the staged fluid boundary, every patch a solid (as Netgen's)
+        return [ws / "fluid_boundary.stl"]
     return [ws / REVIEW_STL] if (ws / REVIEW_STL).exists() else [ws / "input.stl"]
 
 
@@ -352,6 +355,13 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     t0 = time.monotonic()
     deadline = t0 + float(timeout)
     spec = P.read_spec(ws)
+    if spec.get("flow") == "internal":
+        # INTERNAL (bodyfit-internal): the fluid solid's own run (engines/bodyfit/internal_run.py, LAD-cfd-25)
+        if not (ws / "bodyfit_fluid.brep").exists():
+            return {"rc": 1, "timed_out": False,
+                    "log_tail": "bodyfit: no fluid solid (bodyfit_fluid.brep) - the mesher was not started"}
+        from meshpipeline.engines.bodyfit.internal_run import run as run_internal
+        return run_internal(ws, spec, timeout=float(timeout), bashrc=bashrc)
     if not spec or not (ws / "bodyfit_cad.json").exists():
         return {"rc": 1, "timed_out": False,
                 "log_tail": "bodyfit: no plan (bodyfit_spec.json) or no staged CAD - the mesher was not started"}

@@ -87,11 +87,18 @@ def _target_obligations(manifest, engine_params, purpose):
 # faces, so a thin edge, a fin or a blade keeps its shape where a hex-dominant mesher's cubes stair-step it; it
 # needs one CLOSED solid to do it, and it builds no ground under a body.
 HOME_TURF = (
-    TurfRow("flow", "!=", "external", "outside",
-            "It builds the far field around a body; it does not mesh the inside of a part."),
+    # INTERNAL (bodyfit-internal): a flow through a part is meshed on the fluid built as one closed CAD solid
+    # (engines/bodyfit/fluid_solid.py, INS-50); where that cannot be built it steps aside (INS-51)
+    TurfRow("flow", "not in", ("external", "internal"), "outside",
+            "It meshes the flow around a body or through a part; it builds no solid regions."),
+    TurfRow("form", "!=", "cad", "outside",
+            "It fits the mesh to the CAD's own faces; a file of triangles has none.", flow="internal"),
+    TurfRow("ports", "<", 2, "outside",
+            "It builds the fluid between an inlet and an outlet; with fewer there is no way through.",
+            flow="internal"),
     TurfRow("closed", "is", False, "outside",
             "It meshes the faces of one closed solid; a file with loose faces or open edges is not one, so the "
-            "hex-dominant meshers wrap it instead."),
+            "hex-dominant meshers wrap it instead.", flow="external"),
     TurfRow("ground", "is", True, "outside",
             "It builds an all far-field box and lays no ground under the body."),
     TurfRow("thin_wall_fraction", ">", 0.05, "home",
@@ -112,7 +119,12 @@ SPEC = EngineSpec(
             "(gmsh's own layers; where they would collide, snappyHexMesh adds them on the tetrahedra instead) and "
             "fills the far-field box with tetrahedra that grow away from the body. PRODUCES an OpenFOAM polyMesh "
             "(tetrahedra + wall prisms) with the body as its wall patch and the box as the far field. It needs one "
-            "closed solid: loose faces or open edges are not something it can wrap."
+            "closed solid: loose faces or open edges are not something it can wrap. "
+            # INTERNAL (bodyfit-internal)
+            "For flow THROUGH a CAD part it builds the fluid as one closed CAD solid between the confirmed "
+            "openings (caps on the part's own rims, every other hole sealed as wall), sizes each CAD face from its "
+            "own passage, grows the layers on the wall only and names each opening as declared; where that solid "
+            "cannot be built it steps aside and the standard meshers run."
         ),
         _load_prompt=_prompt,
         _load_tools=_tools,
@@ -132,10 +144,18 @@ SPEC = EngineSpec(
         ),
         intake_params=(),
         capabilities=(MeshCapability("body-surface", "fluid-volume", topologies=("external",),
-                                     dimensionalities=("3D",)),),
+                                     dimensionalities=("3D",)),
+                      # INTERNAL (bodyfit-internal): the fluid built as one closed CAD solid (INS-50)
+                      MeshCapability("body-surface", "fluid-volume", topologies=("internal",),
+                                     dimensionalities=("3D",)),
+                      MeshCapability("fluid-domain", "fluid-volume", topologies=("internal",),
+                                     dimensionalities=("3D",))),
         accepts=(FlowSupport("external", ("cad",),
                              designed_for="closed CAD bodies in external flow, above all thin ones: wings, "
-                                          "blades, fins, rotors"),),
+                                          "blades, fins, rotors"),
+                 FlowSupport("internal", ("cad",),
+                             designed_for="CAD parts whose inside is one passage between their openings: narrow "
+                                          "passages, valves, nozzles, manifolds")),
         # after the hex-dominant engines when the record ranks (ENG-4); first where its turf says home (ENG-11)
         ladder_rank=25,
         home_turf=HOME_TURF,
@@ -155,7 +175,8 @@ SPEC = EngineSpec(
                          "ground."),
         single_wall_patch_reason=("this route meshes the body as one wall surface (its layers are grown over the "
                                   "whole of it at once), so it delivers one wall patch"),
-        boundary_limits=(("external", (("wall", 1), ("symmetry", 0), ("empty", 0))),),
+        boundary_limits=(("external", (("wall", 1), ("symmetry", 0), ("empty", 0))),
+                         ("internal", (("wall", 1), ("symmetry", 0), ("empty", 0)))),
         validation_coverage=(
             _VC(_VA.INTEGRITY, "checkMesh fatal-topology (negative-volume / open / mis-oriented cells)",
                 "a fatal topological defect is universally invalid - blocked by the manifest_valid gate; a route "
@@ -193,6 +214,8 @@ SPEC = EngineSpec(
                 M("constant/polyMesh", kind="dir"),
                 M("bodyfit_spec.json"),
                 M("bodyfit_report.json", required=False),
+                M("bodyfit_fluid.json", required=False),
+                M("fluid_boundary.stl", required=False),
                 M("system/controlDict", required=False),
                 M("system/snappyHexMeshDict", required=False),
                 M("export_fluent.zip", required=False),

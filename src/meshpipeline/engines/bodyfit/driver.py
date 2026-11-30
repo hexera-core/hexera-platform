@@ -175,6 +175,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         await run.fence("deliver builder outcome")
         outcome = run.outcome(produced_deliverable=False, failure_marker=marker)
         return False, marker, outcome
+    # INTERNAL (bodyfit-internal): a flow through the part is engines/bodyfit/internal.py's (INS-50, LAD-cfd-25)
+    if read_flow_topology(ws) == "internal" or str((state or {}).get("flow_topology") or "") == "internal":
+        from meshpipeline.engines.bodyfit.internal import drive as drive_internal
+        return await drive_internal(ws, state, job_id=job_id, publish=publish, run=run, source_path=source_path)
     if read_flow_topology(ws) not in ("", "external"):
         return await stop(NOT_EXTERNAL)
     if not (ws / CAD_RECORD).exists():
