@@ -128,9 +128,13 @@ the number of staircase steps, and a finer mesh has more of them.
 
 ## 6. Your call — these change a shipped verdict
 
-- [ ] Make illegal faces gate — would refuse the mesh you already have, over 10 faces in 752 M
-      (1.3e-8). The panel now grades the wording; this would change the verdict
-- [ ] Apply the non-orthogonality limit of 70 — re-verdicts Corintis to CONCERNS at 70.84
+- [x] ~~Make illegal faces gate~~ — **DECIDED NO, 30 Nov.** Corintis's acceptance test is that
+      the mesh CONVERGES for a CHT case. Ten faces in 752 M (1.3e-8) cannot stop a solve, so
+      gating on them would refuse a mesh that passes the real criterion
+- [x] ~~Apply the non-orthogonality limit of 70~~ — **DECIDED NO, 30 Nov.** 9 faces over 70 of
+      103M, max 72.3; solvers carry that on non-orthogonal correctors. A convergence run is the
+      evidence, not a threshold we invented. Non-orthogonality is still the one checkMesh number
+      that is a real proxy for solvability, so it stays reported and watched
 
 ## 7. Plate + chip, the actual goal
 
