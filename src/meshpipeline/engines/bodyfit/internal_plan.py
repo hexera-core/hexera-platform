@@ -8,7 +8,8 @@ CFDREQ-61  CELLS ACROSS THE LOCAL PASSAGE, PER CAD FACE. At every wall point of 
            cell size is 2 r / CELLS_ACROSS (13, the product's own density), r the local passage radius the product measures there
            (engines/passage.staged_passage_field, held to each declared opening's half-width near it - the
            reading the resolution gate judges the mesh by, floor 12 across). No cell is larger than the widest
-           opening over CEILING_DIVISIONS, none smaller than the narrowest opening over FLOOR_DIVISIONS (a
+           opening over CEILING_DIVISIONS, none smaller than the narrowest opening over FLOOR_DIVISIONS unless the passage at the wall's
+           GATE_PERCENTILE needs it for its cells across (a
            crevice finer than that is not chased: the gate sets the side passages the flow can go round aside).
            The mesher sizes every point by the growth law (SizeLaw): the smallest, over the wall points near it, of
            that point's size grown by (SIZE_GROWTH - 1) of the distance to it, never over the ceiling - the wall
@@ -36,6 +37,9 @@ CELLS_ACROSS = 13.0
 CELLS_ACROSS_MIN = 12.5
 CEILING_DIVISIONS = 8.0
 FLOOR_DIVISIONS = 40.0
+#: the share of the wall (by area, %) under which the resolution gate does not judge (engines/passage: the 5th
+#: percentile of the boundary points)
+GATE_PERCENTILE = 5.0
 FACE_PERCENTILE = 10.0
 FACE_MEDIAN_SHARE = 0.35
 SOFT_BUDGET = 4_000_000
@@ -177,6 +181,9 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     d_min = min(port_diameters) if port_diameters else 2.0 * float(np.min(r))
     ceiling = d_max / CEILING_DIVISIONS
     floor = d_min / FLOOR_DIVISIONS
+    # the floor never keeps the passage the resolution gate judges (the 5th percentile of the wall, by area) from its
+    # cells across: 123852's 12 mm passages behind 55 mm openings were held to 9 across by the openings' /40 floor
+    floor = min(floor, 2.0 * area_percentile(r, areas, GATE_PERCENTILE) / float(cells_across))
     if max_m is not None:
         ceiling = min(ceiling, float(max_m))
     if min_m is not None:

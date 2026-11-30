@@ -201,3 +201,12 @@ def test_only_the_wetted_wall_is_planned(tmp_path):
     outer = np.c_[0.012 * np.cos(t), 0.012 * np.sin(t), np.full(12, 0.05)]
     wet = BI.wetted(tmp_path, np.vstack([inner, outer]))
     assert wet is not None and wet[:12].all() and not wet[12:].any()
+
+
+def test_the_floor_never_starves_the_passage_the_gate_judges():
+    # a 12 mm passage behind 55 mm openings: the openings' /40 floor (1.4 mm) would hold it to 9 across
+    P, F, R = _field()
+    R = np.full(len(R), 0.006)
+    s = IP.make_sizes(points=P, faces=F, radius=R, port_diameters=[0.055, 0.055], volume_m3=3e-5, wall_area_m2=6e-3,
+                      layers=5, cell_limit=10 ** 12)
+    assert s["h_min_m"] == pytest.approx(0.012 / IP.CELLS_ACROSS)
