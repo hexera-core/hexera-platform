@@ -41,8 +41,14 @@ logger = logging.getLogger(__name__)
 
 RULE_REGIONS = "CFDREQ-43"
 RULE_EDGES = "CFDREQ-44"
-#: cells a thin region gets across its own local thickness
-CELLS_ACROSS = 4.0
+#: cells a thin region gets across its own local thickness - the CAD check's own bar (VER-22,
+#: cad_fidelity.THIN_CELLS_ACROSS_MIN): 4 spent the whole one-job budget on nearly every thin body (a 173 mm wing
+#: 1.5 M -> 7.4 M cells and 82 minutes a pass; a 1.3 m drone 6.7 M cells, three passes of 18-21 minutes)
+CELLS_ACROSS = 2.0
+#: THE THIN PARTS' SHARE OF THE JOB: their refinement adds at most this many times the cells the plan had without it
+#: ... and never more than this share of the one-job limit (thin_budget)
+SHARE_OF_PLAN = 1.0
+SHARE_OF_LIMIT = 0.5
 #: the reading a region is sized on: this area-weighted percentile of its faces' thickness (a wedge thins to
 #: its edge - its thinnest reading is the edge, not the part)
 REGION_PERCENTILE = 25.0
@@ -162,6 +168,14 @@ class ThinPlan:
             write_stl_binary(Path(tri_dir) / f"{name}.stl", self.tris[ids])
             out.append((name, b))
         return out
+
+
+def thin_budget(base_cells: float, pass_cells: float, job_cells: float) -> float:
+    """The cells the thin parts' refinement may add: what the pass's own budget leaves over the plan without it, no
+    more than SHARE_OF_PLAN times that plan, never more than SHARE_OF_LIMIT of the one-job limit. A pass re-planned
+    with a smaller budget (a coarser retry) gets a smaller thin plan, never the same one again."""
+    base, room = max(0.0, float(base_cells)), max(0.0, float(pass_cells) - float(base_cells))
+    return max(0.0, min(room, SHARE_OF_PLAN * base, SHARE_OF_LIMIT * float(job_cells)))
 
 
 def sizes_typed(ask) -> bool:
@@ -321,5 +335,5 @@ def typed_words(ask, wall_cell: float, path) -> str:
             "them followed more closely")
 
 
-__all__ = ["BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
+__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_PLAN", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
            "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]

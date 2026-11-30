@@ -1024,7 +1024,7 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             _t_lay = max(0, int(strategy.get("n_layers", 0)))
             _t_base = float((plan or {}).get("estimated_cells") or estimate_cells(
                 volume=vol, max_cell=max_cell, wall_cell=_w_eff, wall_area=wall_area, n_layers=_t_lay) or 0.0)
-            _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=max(0.0, _t_lim - _t_base),
+            _thin = _TB.for_stl(thin_surface, wall_cell=_w_eff, budget_cells=_TB.thin_budget(_t_base, _t_lim, _t_lim),
                                 n_layers=_t_lay)
             if _thin is not None:
                 _thin_text = _TB.cfmesh_surfaces(_thin, max_cell=max_cell, tri_dir=ws / "constant" / "triSurface")

@@ -48,17 +48,17 @@ def test_a_chunky_body_gets_no_thin_regions():
     assert TB.plan(_box((0, 0, 0), (1, 1, 1)), wall_cell=0.05, budget_cells=1e9) is None
 
 
-def test_a_thin_plate_gets_about_four_cells_across_its_own_thickness():
+def test_a_thin_plate_gets_about_two_cells_across_its_own_thickness():
     p = TB.plan(_plate(0.01), wall_cell=0.036, budget_cells=1e12)
     assert p is not None and p.kept
     r = p.thinnest()
     assert r.thickness_m == pytest.approx(0.01, rel=0.05)
-    # 36 mm -> 2.25 mm (4 levels): 2.2 cells across at 3 levels, 4.4 at 4
-    assert {k.bump for k in p.kept} == {4}
+    # 36 mm -> 4.5 mm (3 levels): 1.1 cells across at 2 levels, 2.2 at 3
+    assert {k.bump for k in p.kept} == {3}
     assert p.across_at_thinnest() >= TB.CELLS_ACROSS
     assert not p.held
     words = p.note()
-    assert "thin parts of your model" in words and "about 4.4 cells across" in words
+    assert "thin parts of your model" in words and "about 2.2 cells across" in words
 
 
 def test_a_knife_edge_never_drives_the_size_to_zero():
@@ -77,13 +77,13 @@ def test_the_thickest_region_gives_up_cells_first_under_the_cell_limit():
     full = TB.plan(tris, wall_cell=0.02, budget_cells=1e15, n_layers=3)
     thin, thick = sorted(full.regions, key=lambda r: r.thickness_m)[0], sorted(full.regions,
                                                                              key=lambda r: r.thickness_m)[-1]
-    assert thin.need == TB.MAX_LEVEL_BUMP and thick.need == 3
+    assert thin.need == TB.MAX_LEVEL_BUMP and thick.need == 2
     # a budget that holds every thin region at its need and the thick ones one level less
     budget = sum(r.cost(0.02, 3, r.need if r.thickness_m < 0.01 else r.need - 1) for r in full.regions) * 1.001
     held = TB.plan(tris, wall_cell=0.02, budget_cells=budget, n_layers=3)
     assert held.held
     assert {r.bump for r in held.regions if r.thickness_m < 0.01} == {TB.MAX_LEVEL_BUMP}
-    assert {r.bump for r in held.regions if r.thickness_m > 0.01} == {2}
+    assert {r.bump for r in held.regions if r.thickness_m > 0.01} == {1}
     words = held.note(base_cells=1e6, limit=8e6)
     assert "would need about" in words and "thickest of them gave up cells first" in words
     # nothing to spend: every region dropped, the plan says so rather than refining past the limit
@@ -96,15 +96,15 @@ def test_each_engine_refines_a_band_round_the_thin_faces(tmp_path):
     p = TB.plan(_plate(0.01), wall_cell=0.036, budget_cells=1e12)
     # snappyHexMesh: the level's thin faces as a surface of their own, refined by distance (never a patch)
     geom, refine = TB.snappy_regions(p, wall_level=3, max_level=10, base_cell=0.288, tri_dir=tmp_path / "refine")
-    assert 'thin_level4 { type triSurfaceMesh; file "refine/thin_level4.stl"; name thin_level4; }' in geom
-    band = TB.BAND_CELLS * 0.288 / 2 ** 7
-    assert f"thin_level4 {{ mode distance; levels (({band:.6g} 7)); }}" in refine
-    written = read_stl_triangles(tmp_path / "refine" / "thin_level4.stl")
+    assert 'thin_level3 { type triSurfaceMesh; file "refine/thin_level3.stl"; name thin_level3; }' in geom
+    band = TB.BAND_CELLS * 0.288 / 2 ** 6
+    assert f"thin_level3 {{ mode distance; levels (({band:.6g} 6)); }}" in refine
+    written = read_stl_triangles(tmp_path / "refine" / "thin_level3.stl")
     assert len(written) == sum(len(r.ids) for r in p.kept)
-    # cfMesh: the same faces as a surfaceMeshRefinement entry on its octree level (0.576 / 2^8 = 2.25 mm)
+    # cfMesh: the same faces as a surfaceMeshRefinement entry on its octree level (0.576 / 2^7 = 4.5 mm)
     text = TB.cfmesh_surfaces(p, max_cell=0.576, tri_dir=tmp_path / "tri")
-    cs = 0.00225 * 1.001
-    assert (f'thin_level4 {{ surfaceFile "constant/triSurface/thin_level4.stl"; cellSize {cs:.6g}; '
+    cs = 0.0045 * 1.001
+    assert (f'thin_level3 {{ surfaceFile "constant/triSurface/thin_level3.stl"; cellSize {cs:.6g}; '
             f"refinementThickness {TB.BAND_CELLS * cs:.6g}; }}") in text
     # a pass that refines nothing leaves no surface of an earlier one behind
     for r in p.regions:
@@ -123,7 +123,7 @@ def test_a_size_the_user_typed_wins():
     assert not TB.sizes_typed(None)
 
 
-def _snappy_case(tmp_path, tris_box, n=10):
+def _snappy_case(tmp_path, tris_box, n=10, max_cells=None):
     import pyvista as pv
 
     from meshpipeline.engines.snappy import snappy_runner as R
@@ -140,23 +140,45 @@ def _snappy_case(tmp_path, tris_box, n=10):
            "distance_bands": [(0.04, 3), (0.12, 2)], "resolve_feature_angle": 30.0}
     summary = R.render_snappy_case(ws, surface_name="body", feature_file="body.eMesh", analysis=analysis,
                                    recommendation=rec, domain_min=[-1.0, -2.0, -2.0], domain_max=[2.0, 2.0, 2.0],
-                                   strategy={"n_layers": 3})
+                                   strategy={"n_layers": 3, **({"max_cells": max_cells} if max_cells else {})})
     return ws, summary, (ws / "system" / "snappyHexMeshDict").read_text()
 
 
 def test_snappy_refines_an_external_plate_where_it_is_thin(tmp_path):
-    # 2.5 mm wall cells (0.02 / 2^3) on a 3 mm plate: 1.2 across; two levels more give 4.8
+    # 2.5 mm wall cells (0.02 / 2^3) on a 3 mm plate: 1.2 across; one level more gives 2.4
     ws, summary, shm = _snappy_case(tmp_path, ((0.0, -0.3, 0.0), (0.1, 0.3, 0.003)))
     import json
     rec = json.loads((ws / TB.FILE).read_text())
-    assert rec["wall_cell_m"] == pytest.approx(0.0025) and rec["levels"] == [2] and rec["kept"] == rec["regions"]
-    assert 'thin_level2 { type triSurfaceMesh; file "refine/thin_level2.stl"; name thin_level2; }' in shm
-    assert "thin_level2 { mode distance; levels ((" in shm and f" {rec['wall_level'] + 2})); }}" in shm
-    assert (ws / "constant" / "triSurface" / "refine" / "thin_level2.stl").exists()
-    assert "about 4.8 cells across the thinnest" in summary["thin_note"]
+    assert rec["wall_cell_m"] == pytest.approx(0.0025) and rec["levels"] == [1] and rec["kept"] == rec["regions"]
+    assert 'thin_level1 { type triSurfaceMesh; file "refine/thin_level1.stl"; name thin_level1; }' in shm
+    assert "thin_level1 { mode distance; levels ((" in shm and f" {rec['wall_level'] + 1})); }}" in shm
+    assert (ws / "constant" / "triSurface" / "refine" / "thin_level1.stl").exists()
+    assert "about 2.4 cells across the thinnest" in summary["thin_note"]
 
 
 def test_snappy_writes_a_chunky_body_as_before(tmp_path):
     ws, summary, shm = _snappy_case(tmp_path, ((0.0, -0.3, -0.3), (0.1, 0.3, 0.3)))
     assert "thin_level" not in shm and "thin_note" not in summary
     assert not (ws / TB.FILE).exists()
+
+
+def test_the_thin_parts_add_at_most_the_plan_again_and_half_the_job():
+    # what the pass leaves, no more than the plan without it, never more than half the one-job limit
+    assert TB.thin_budget(3e6, 8e6, 8e6) == 3e6
+    assert TB.thin_budget(1e6, 8e6, 8e6) == 1e6
+    assert TB.thin_budget(6e6, 8e6, 8e6) == 2e6
+    assert TB.thin_budget(5e6, 16e6, 16e6) == 5e6
+    assert TB.thin_budget(9e6, 40e6, 16e6) == 8e6
+    assert TB.thin_budget(5e6, 4e6, 8e6) == 0.0
+
+
+def test_a_pass_replanned_smaller_gets_a_smaller_thin_plan(tmp_path):
+    # a 1 mm plate at 2.5 mm wall cells; the second pass's budget is cut (a coarser retry) to just over the plan
+    import json
+    big = (0.0, -0.3, 0.0), (0.4, 0.3, 0.001)
+    ws1, _, _ = _snappy_case(tmp_path / "a", big)
+    first = json.loads((ws1 / TB.FILE).read_text())
+    ws2, _, _ = _snappy_case(tmp_path / "b", big, max_cells=int(first["budget"] * 0.2) + 200_000)
+    second = json.loads((ws2 / TB.FILE).read_text())
+    assert second["budget"] < first["budget"]
+    assert second["cells"] < first["cells"] or second["cells"] == 0

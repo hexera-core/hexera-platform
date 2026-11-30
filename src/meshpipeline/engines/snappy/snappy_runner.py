@@ -1166,8 +1166,11 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                 budget=10 ** 12, area=analysis.get("surface_area"), wall_cell=base_actual / (2 ** smax),
                 n_layers=_t_lay) or float(_planned_cells)
             _t_used = float(_t_base) + float(max(0, max_cells - _planned_cells))
+            # held to THIS PASS's budget (the planner's, cut on a coarser retry), not the job's limit alone: a retry
+            # re-planned smaller gets a smaller thin plan (pass 3 of a drone rebuilt the same 3.37 M-cell plan)
             _thin = _TB.for_stl(_wall_stl, wall_cell=base_actual / (2 ** smax),
-                                budget_cells=max(0.0, _t_lim - _t_used), n_layers=_t_lay)
+                                budget_cells=_TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
+                                                             float(_t_lim)), n_layers=_t_lay)
             if _thin is not None:
                 _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
                                                               base_cell=base_actual,
