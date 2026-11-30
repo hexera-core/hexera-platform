@@ -1071,7 +1071,15 @@ def export_openfoam_case(workspace, *, bashrc: str = rtcfg.OPENFOAM_BASHRC,
             grid.save(str(mp))
         surf = grid.extract_surface().triangulate()
         ids = surf.cell_data.get("CellEntityIds")
-        names: dict[int, str] = {_WALL_ENTITY: "wall"}
+        # THE WALL SHIPS UNDER THE NAME THE USER DECLARED, not the engine keyword. vmtk tags
+        # the lumen wall CellEntityId 1 and every internal gate matches that as "wall"; none of
+        # that moves. What ships is a polyMesh whose patch names come from $PhysicalNames below,
+        # and it hardcoded "wall" while the manifest and the review surface said `lumen_wall`.
+        # The declared name has one reader already - the same `patches_contract.txt` snappy reads
+        # at drivers.py:1084 - so this asks it rather than deriving the name a second way.
+        from meshpipeline.engines.workspace_facts import contract_wall_patch
+        _wall = (contract_wall_patch(ws) or "wall").strip() or "wall"
+        names: dict[int, str] = {_WALL_ENTITY: _wall}
         if ids is not None:
             cap_names = _staged_cap_names(ws, surf, ids)
             for eid in sorted({int(v) for v in ids}):
