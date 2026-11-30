@@ -192,3 +192,15 @@ def test_the_run_skips_gmsh_layers_on_the_ground_and_weighs_p_and_b(tmp_path, mo
     assert first["route"] == "A" and "ground" in first["why"]
     # P: 9 faces past 70 of 1,000 is over 1 in 10,000 - the clean B is delivered, and the line says nothing of A
     assert out["bodyfit"]["pick"]["route"] == "B" and "did not pass" not in out["bodyfit"]["pick"]["why"]
+
+
+def test_the_case_contract_reads_the_ground_the_plan_lays(tmp_path):
+    # board 30 Nov: every grounded part stopped at the case contract ("the approved patch 'ground' (wall) is not
+    # written - the case writes body, farfield") before any mesh was made
+    from meshpipeline.engines.case_contract import _bodyfit_boundary
+    spec = {"wall_name": "body", "far_name": "farfield"}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    assert _bodyfit_boundary(tmp_path).patches == {"body": "wall", "farfield": "farfield"}
+    spec["ground"] = {"name": "Ground", "axis": 2, "side": "min", "at_m": 0.0}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    assert _bodyfit_boundary(tmp_path).patches == {"body": "wall", "farfield": "farfield", "Ground": "wall"}

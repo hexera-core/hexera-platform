@@ -408,8 +408,9 @@ def _netgen_boundary(ws: Path) -> CaseBoundary | None:
 
 
 def _bodyfit_boundary(ws: Path) -> CaseBoundary | None:
-    """The patches the body-fitted plan names (bodyfit_spec.json): the body's wall, the far field, and an inlet and
-    outlet when the box is split into them - the mesh script writes exactly these physical groups."""
+    """The patches the body-fitted plan names (bodyfit_spec.json): the body's wall, the far field, an inlet and
+    outlet when the box is split into them, and the ground under a body standing on it - the mesh script writes
+    exactly these physical groups."""
     f = ws / "bodyfit_spec.json"
     if not f.exists():
         return None
@@ -420,6 +421,9 @@ def _bodyfit_boundary(ws: Path) -> CaseBoundary | None:
     patches = {str(spec.get("wall_name") or "body"): "wall", str(spec.get("far_name") or "farfield"): "farfield"}
     if spec.get("inlet_name") and spec.get("outlet_name"):
         patches.update({str(spec["inlet_name"]): "inlet", str(spec["outlet_name"]): "outlet"})
+    if isinstance(spec.get("ground"), dict) and spec["ground"].get("name"):
+        # LAD-cfd-20: a body on the ground stands on the box's floor, a wall under the ground's declared name
+        patches[str(spec["ground"]["name"])] = "wall"
     return CaseBoundary(patches=patches, kind="roles", authored_by=RENDERER)
 
 
