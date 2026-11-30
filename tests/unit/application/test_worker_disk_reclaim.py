@@ -157,12 +157,15 @@ def test_directories_that_are_not_known_jobs_are_left_alone(disk, monkeypatch):
     _job_on_disk(ws, jobs, unknown)
     (ws / "scratch").mkdir()
     (jobs / "direct-abc").mkdir()
-    (ws / unknown.upper()).mkdir()                    # not the canonical spelling of a job id
+    # not the canonical spelling of a job id - another id, as `unknown`'s own upper case is the SAME directory on a
+    # case-insensitive filesystem (macOS)
+    shouted = _id().upper()
+    (ws / shouted).mkdir()
     _Db(monkeypatch, {})
     _run(free_fraction=lambda _p: 0.01)
     assert (ws / unknown).exists() and (jobs / unknown / "preview.msh").exists()
     assert (ws / "scratch").exists() and (jobs / "direct-abc").exists()
-    assert (ws / unknown.upper()).exists()
+    assert (ws / shouted).exists()
 
 
 def test_only_the_preview_is_removed_from_the_job_record(disk, monkeypatch):

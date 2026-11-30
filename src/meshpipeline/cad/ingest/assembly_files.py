@@ -331,7 +331,15 @@ def _main(argv: list[str]) -> int:
 
     spec = json.loads(argv[0])
     cap = int(spec.get("memory_mb") or JOIN_MEMORY_MB) * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    # The address-space cap is Linux's to enforce. macOS rejects any RLIMIT_AS below what the interpreter
+    # already maps (hundreds of GB of reserved, unbacked address space: "current limit exceeds maximum
+    # limit"), which made this child die before it started and every call fail on a Mac. There it runs
+    # under its time limit alone.
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    except (ValueError, OSError):
+        if sys.platform.startswith("linux"):
+            raise
     try:
         how = _combine([Member(Path(m["path"]), str(m["name"])) for m in spec["members"]], Path(spec["dest"]))
     except AssemblyFilesError as exc:
