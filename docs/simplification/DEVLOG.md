@@ -647,3 +647,85 @@ which leaves the part as uploaded.
 payoff of these eight with the product mesher. (3) The gmsh failures on the trimmed solving copy (3 of the 5 misses)
 - a straight-sided retry exists for the driver; the package check's original solve has none. (4) Raise the feature
 cap where marks are given.
+
+## 2026-11-30 (later) - the monotone bound replaces most per-feature pieces; 16 of 47 corpus parts simplify
+
+**The payoff of this morning's eight** (product FEA size plan, `engines/fea_plan_options.plan_staged`, full rules):
+Ahmed x3 -85%, impeller_6radial -30%, tee_dn50_8b -11%, Schenkel -10%, tee_reducing -7%, Nema-17 -0.7%. Four real wins,
+and the check spent 93 s on Nema-17 to save 0.7%.
+
+**Where the check's time went.** A per-job timeline on impeller_6radial (585 s): every "local" piece meshed to 257k
+tets, more than the whole 236k driver - at h/2 a region a quarter of the part's size is as large as the part at h -
+so each feature cost 62 s, eight took 480 s and the ninth ran out of clock.
+
+**The bound** (`verify._bound_package`, tried before any piece). Both load cases are displacement control (faces
+clamped or moved, no applied force), so W = min over admissible fields of the strain energy can only grow with
+material: the best field of the larger part, restricted to the smaller, is admissible there and stores less. Removing
+a hole or a convex round adds material (A); squaring a concave fillet takes it away (R) (`simplify.adds_material`,
+from the recogniser's `concave`). Every subset of the removals holds orig - R and lies inside orig + A, so its W lies
+between theirs. When both are within the budget of W(orig), every subset is: everything is kept on two global solves
+(one-signed: the driver and the original) or four (mixed). Containment is checked by Booleans first (`_contained`,
+1% of the group's own volume change); on nist_stc_06 it caught a defeaturing that "added 3.1e6" - the whole part -
+when its fillets were removed together. When only one group is inside the budget, it is kept on its own measurement
+and only the other group's features get pieces, the ledger starting from what the kept group spent; the package
+check then reuses the original's solve.
+
+The measured groups are not exactly monotone: the Ahmed fillet groups read -0.022% and -0.030% (removing material
+read stiffer), KFL08's adding group +0.020%. That is the discretization difference between two meshes at wall/2 -
+the earlier package checks measured the same -0.030% on Ahmed 35 - so the bound holds to the noise floor the package
+check already accepts, not beyond it.
+
+**Fixed on the way.**
+- gmsh's Delaunay rejects nist_stc_06's trimmed original ("PLC Error", at every size and 2D algorithm tried); the
+  frontal 3D algorithm meshes it. `MESH_MODES` = (curved, Delaunay), (straight, Delaunay), (curved, frontal), tried in
+  turn by the driver and by the package check's original - and the package is then solved in the original's mode, not
+  reused from the driver's.
+- The frontal mesh left 80 of 689k nodes in no element; the iterative solve failed on a shape mismatch. Such nodes are
+  now left out of the solve and out of the saved field.
+- A stc_06 piece failed in the field lookup with "'x' must be finite": non-finite mesh coordinates passed the volume
+  test (every comparison with NaN is false). `mesh_brep` now refuses them.
+- The smoother: Schenkel (266k tets, a slender lever) took 70 iterations against 18-48 elsewhere. With the exact P1
+  solve it took 49, so the floor was the smoother, not the AMG: Chebyshev on [0.3, 1.1] lambda_max instead of PETSc's
+  [0.1, 1.1], and two block Gauss-Seidel sweeps on P1, took it to 40 (73 s -> 49 s); degree 3 took more (76). The heat
+  sink and lbracket_c were unchanged (29 -> 27, 17 -> 16 iterations).
+
+**Times, worker image, 4 CPUs, two parts at a time:**
+
+| part | before (per-feature pieces) | now | kept |
+|---|---|---|---|
+| impeller_6radial | 585 s | 92 s | 8 blends (was 6-7) |
+| tee_dn50_8b | 316 s | 178 s | 7 holes + 1 blend (was 7 holes) |
+| tee_reducing | 301 s | 165 s | 4 holes + 1 blend (was 4) |
+| Ahmed 00 | 136 s | 83 s | 4 blends |
+| Schenkel | 433 s | 375 s | 2 holes + 1 blend (was 2 holes) |
+
+**The corpus, all 47 parts** (one screen; the parts it reached after the smoother change ran with it - the answers
+agree to the solver's tolerance, the times are a mix): **16 simplified** (9 this morning, 1 on the deployed check),
+every package measured inside 0.1% (largest holeplate_r2 -0.067%). Planned elements, original -> simplified:
+
+| part | kept | package | planned elements | wall |
+|---|---|---|---|---|
+| ahmed 00/25/35 | 4 blends each | +0.004% / -0.022% / -0.030% | ~89.8k -> ~13.9k (**-85%**) | 75-83 s |
+| SK08 | 1 hole | +0.001% | 100,467 -> 55,833 (**-44%**) | 20 s |
+| impeller_6radial | 8 blends | +0.036% | 367,659 -> 215,482 (**-41%**) | 92 s |
+| nist_ctc_05 | 13 | +0.032% | 815,833 -> 622,531 (-24%) | 416 s |
+| nist_ctc_01 | 1 blend | +0.0001% | 303,951 -> 236,526 (-22%) | 249 s |
+| tee_dn50_8b | 8 | +0.0004% | 370,613 -> 293,946 (-21%) | 178 s |
+| heat sink 19x19 | 24 blends | +0.0015% | 136,072 -> 112,931 (-17%) | 52 s |
+| impeller_8swept | 4 blends | +0.046% | 495,912 -> 421,534 (-15%) | 589 s |
+| KFL08 housing | 1 blend | +0.020% | 333,166 -> 286,753 (-14%) | 68 s |
+| holeplate_r2 | 2 holes | -0.067% | 98,860 -> 86,460 (-13%) | 137 s |
+| tee_reducing | 5 | -0.0002% | 313,945 -> 280,162 (-11%) | 165 s |
+| Schenkel (rerun) | 3 | -0.022% | 661,448 -> 595,949 (-10%) | 375 s |
+| PVC elbow | 1 blend | -0.002% | 317,523 -> 312,554 (-1.6%) | 112 s |
+| Nema-17 | 2 blends | -0.040% | 139,831 -> 138,836 (-0.7%) | 76 s |
+
+The other 31: no candidate 9; nothing inside the budget 12 (including nist_stc_06, out of clock at 593 s);
+too large even at 500k 7 (the manifolds, KP08, lbracket_d, ctc_03, ctc_04); mesher 2 (blower: no tetrahedra;
+ftc_07: its trimmed original meshes to 3.19M tets against an estimate of 482k - the estimate ignores curvature
+refinement); no trimmed end faces to load 1 (DN15).
+
+**Next, in order.** (1) Live: tee_dn50_8b on the deployed worker (2 physical cores) for real times; impeller_8swept,
+nist_ctc_05 and Schenkel are the ones near the 600 s line. (2) Skip the check where the plan says it cannot pay:
+planning the all-candidates part costs 1-13 s, and Nema-17 / PVC elbow spent 76-112 s for under 2%. (3) A tet
+estimate that sees curvature refinement (a 2D mesh first), so a part like ftc_07 is refused in seconds, not minutes.
