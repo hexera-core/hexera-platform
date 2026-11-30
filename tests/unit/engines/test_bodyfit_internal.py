@@ -423,12 +423,13 @@ def test_a_clean_internal_mesh_ends_the_ladder_at_once(tmp_path, monkeypatch):
     assert started == ["iP"] and out["bodyfit"]["pick"]["route"] == "iP"
 
 
-def test_a_rim_node_leaning_out_through_its_opening_keeps_the_layer_top_at_the_opening():
-    # LAD-cfd-25: 131564's inlet met its wall almost tangentially; the stack leant out and the cap bulged 1.12 mm out
+def test_a_cap_the_rim_layers_would_push_out_of_the_part_is_measured_before_route_ia_builds_it():
+    # LAD-cfd-25: 131564's inlet met its wall tangentially; the stack leant out and the cap bulged 1.12 mm out
     from meshpipeline.engines.bodyfit import internal_mesh as IM
     X = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]])
-    T = np.array([[0, 1, 2], [1, 3, 2]])                      # normal +z (the stack's direction)
-    out_through = IM.rim_limits(X, T, [(np.array([0, 1]), np.array([0.0, 0.0, 1.0]))])
-    assert out_through[0] == pytest.approx(IM.RIM_OUT_SHARE) and out_through[2] == 1.0
-    beside = IM.rim_limits(X, T, [(np.array([0, 1]), np.array([1.0, 0.0, 0.0]))])
-    assert np.all(beside == 1.0)                                # leaning along the opening's plane: no cut
+    T = np.array([[0, 1, 2], [1, 3, 2]])                      # the stack grows along +z
+    sc = np.ones(4)
+    out = IM.cap_bulge(X, T, sc, 0.5, [("in", np.array([0, 1]), np.array([0.0, 0.0, 1.0]), 2.0)])
+    assert out[0][0] == "in" and out[0][1] == pytest.approx(0.5) and out[0][2] == pytest.approx(1.0)
+    beside = IM.cap_bulge(X, T, sc, 0.5, [("in", np.array([0, 1]), np.array([1.0, 0.0, 0.0]), 2.0)])
+    assert beside[0][1] == pytest.approx(0.0)                   # the stack runs along the opening's plane: no bulge

@@ -37,11 +37,12 @@ GAP_SHARE = 0.25
 MIN_SCALE = 0.05
 #: LAD-cfd-25, route iA AT AN OPENING'S RIM: a rim node whose layer direction leans out through the opening carries the
 #: layer top past the opening's plane, and the cap rebuilt on the top's rim bulges out of the part by as much: 131564's
-#: inlet meets its wall almost tangentially, the 1.56 mm stack leant out 0.72 of its height and the inlet cap stood
-#: 1.12 mm out of the part, 7% of the fluid outside the part's box. The stack at such a node is cut so the top stays
-#: within RIM_OUT_SHARE of the stack's height of the plane (never under RIM_MIN_SCALE), tapering into the wall.
-RIM_OUT_SHARE = 0.02
-RIM_MIN_SCALE = 0.01
+#: inlet meets its wall tangentially, the whole 1.56 mm stack stood out and 3.8% of the fluid lay outside the part's
+#: box (the board's CB-F3, a hard miss). Cutting the stack there instead (to 2% of its height) left the rim's layer
+#: faces in the cap's plane and every 3D filler failed ("a segment and a facet intersect"). So route iA does not build
+#: a cap that would stand out: when the fluid the bulge adds (its height x the opening's area) passes CAP_BULGE_SHARE of
+#: the fluid's volume, iA steps aside in seconds with the reason, and route iB (snappyHexMesh's layers) runs.
+CAP_BULGE_SHARE = 0.002
 THREADS = [0]
 #: the wall as meshed held to the plan: at most this many re-meshes, each its smallest size at most MAX_COARSEN times
 WALL_REFITS = 3
@@ -294,27 +295,28 @@ def route_b(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.finalize()
 
 
-def rim_limits(X: np.ndarray, T: np.ndarray, rims) -> np.ndarray:
-    """LAD-cfd-25: the largest layer scale each wall node may take so the layer top stays at an opening's plane
-    (RIM_OUT_SHARE): `rims` [(node indices on the opening's rim, the opening's outward normal)]; 1 elsewhere."""
+def cap_bulge(X: np.ndarray, T: np.ndarray, sc: np.ndarray, total: float, rims) -> list[tuple]:
+    """LAD-cfd-25: how far route iA's layer top stands out of each opening's plane at its rim: `rims` [(name, node
+    indices on the rim, the opening's outward normal, the opening's area)] -> [(name, height out (m), fluid added
+    (m3))]."""
     a, b, c = X[T[:, 0]], X[T[:, 1]], X[T[:, 2]]
     fn = np.cross(b - a, c - a)
     N = np.zeros_like(X)
     for k in range(3):
         np.add.at(N, T[:, k], fn)
     N /= np.maximum(np.linalg.norm(N, axis=1)[:, None], 1e-300)
-    lim = np.ones(len(X))
-    for nodes, n_out in rims or ():
+    out = []
+    for name, nodes, n_out, area in rims or ():
         nodes = np.asarray(nodes, np.int64)
         if not len(nodes):
             continue
-        o = N[nodes] @ (np.asarray(n_out, float) / max(float(np.linalg.norm(n_out)), 1e-300))
-        lean = o > RIM_OUT_SHARE
-        lim[nodes[lean]] = np.minimum(lim[nodes[lean]], np.maximum(RIM_OUT_SHARE / o[lean], RIM_MIN_SCALE))
-    return lim
+        u = np.asarray(n_out, float) / max(float(np.linalg.norm(n_out)), 1e-300)
+        h = float(max(0.0, float(np.max(float(total) * sc[nodes] * (N[nodes] @ u)))))
+        out.append((name, h, h * float(area)))
+    return out
 
 
-def layer_scale(X: np.ndarray, T: np.ndarray, total: float, rec: dict, rims=None) -> np.ndarray:
+def layer_scale(X: np.ndarray, T: np.ndarray, total: float, rec: dict) -> np.ndarray:
     """Route iA's layer height scale per wall node (0-1), on wall triangles that point into the fluid: cut where
     neighbouring normals converge, where a ray along the normal meets a FACING wall within reach, and where a
     layer-top triangle would fold; smoothed to its neighbours (the external route's rules, engines/bodyfit/
@@ -361,16 +363,12 @@ def layer_scale(X: np.ndarray, T: np.ndarray, total: float, rec: dict, rims=None
                 ng += 1
                 break
     rec["bl_gap_limited_nodes"] = ng
-    rim_lim = rim_limits(X, T, rims)
-    sc = np.minimum(sc, rim_lim)
-    rec["bl_rim_limited_nodes"] = int((rim_lim < 1.0).sum())
     for _ in range(5):
         nb = np.full(len(X), 2.0)
         np.minimum.at(nb, E[:, 0], sc[E[:, 1]])
         np.minimum.at(nb, E[:, 1], sc[E[:, 0]])
         sc = np.minimum(sc, 0.5 * (sc + nb))
     sc = np.maximum(sc, MIN_SCALE)
-    sc = np.minimum(sc, np.maximum(rim_lim, RIM_MIN_SCALE))       # the rim's cut stands past the floor
     A0 = 0.5 * np.linalg.norm(fn, axis=1)
     bad = np.zeros(len(T), bool)
     for _ in range(40):
@@ -422,15 +420,23 @@ def route_a(ws: Path, spec: dict, rec: dict) -> int:
         # the scale on every wall node at once (the pieces share their rim nodes)
         remap = -np.ones(int(used.max()) + 1, int)
         remap[used] = np.arange(len(used))
-        # each opening's rim nodes and its outward normal (its triangles turned out of the fluid by _outward)
+        sc = layer_scale(X[used], remap[Tw], float(hs[-1]), rec)
+        # LAD-cfd-25: no cap that would stand out of the part (CAP_BULGE_SHARE)
         rims = []
         wall_nodes = set(used.tolist())
-        for i, (_k, _v) in enumerate(ports.items()):
+        for i, k in enumerate(ports):
             Tp = allT[grp == i + 1]
-            n_out = np.cross(X[Tp[:, 1]] - X[Tp[:, 0]], X[Tp[:, 2]] - X[Tp[:, 0]]).sum(axis=0)
+            cr = np.cross(X[Tp[:, 1]] - X[Tp[:, 0]], X[Tp[:, 2]] - X[Tp[:, 0]])
             rim = np.array(sorted(wall_nodes & set(np.unique(Tp).tolist())), np.int64)
-            rims.append((remap[rim], n_out))
-        sc = layer_scale(X[used], remap[Tw], float(hs[-1]), rec, rims=rims)
+            rims.append((k, remap[rim], cr.sum(axis=0), 0.5 * float(np.linalg.norm(cr, axis=1).sum()) / MM ** 2))
+        vol = float(spec.get("volume_m3") or 0.0)
+        bulge = cap_bulge(X[used] / MM, remap[Tw], sc, float(hs[-1]) / MM, rims)
+        rec["cap_bulge_mm"] = {k: round(h * 1e3, 4) for k, h, _v in bulge}
+        worst = max(bulge, key=lambda e: e[2], default=None)
+        if worst is not None and vol > 0.0 and worst[2] > CAP_BULGE_SHARE * vol:
+            rec["why"] = (f"the layers at the {worst[0]} rim would stand its cap {worst[1] * 1e3:.2f} mm out of the part "
+                          "(the wall meets the opening almost along it): route iB adds the layers instead")
+            return FAILED
         vt = gmsh.view.add("blscale")
         gmsh.view.addModelData(vt, 0, "iA", "NodeData", used.tolist(), [[float(s)] for s in sc])
         gmsh.option.setNumber("Geometry.ExtrudeReturnLateralEntities", 0)
