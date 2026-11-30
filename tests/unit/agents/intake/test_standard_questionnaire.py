@@ -573,6 +573,28 @@ async def test_a_repair_only_plan_is_a_repair_plan_and_asks_nothing_a_mesh_needs
     assert "0.1 mm" in brief["repair_plan"][2]["text"]
 
 
+@pytest.mark.asyncio
+async def test_a_repair_only_plan_is_not_swapped_to_the_flows_recommended_mesher(monkeypatch):
+    # slug crsv5rv, 0057_00578564: the part's wall (body-surface) with the flow through it, cfMesh measured best. The
+    # recommendation swapped cfMesh in for the repair plan, the admission refused it (purpose_incompatible) and the
+    # model was handed the turn - it asked whether to keep "repair only"
+    from meshpipeline.agents.intake import agent as intake_agent
+    from meshpipeline.agents.intake import measured_choice
+    from meshpipeline.engines.fitness import Recommendation
+
+    async def _cfmesh(state, messages):
+        return Recommendation(engine="cfmesh", reason="best on shapes like it", fits=(), shape="duct")
+    monkeypatch.setattr(intake_agent, "_measured_recommendation", _cfmesh)
+    monkeypatch.setattr(measured_choice, "prompt_block", lambda *a, **k: "")
+    decl = REPAIR_INTERNAL_DECL.replace("the fluid volume itself (Elbow), input_kind fluid-domain",
+                                        "the part's wall, hollow inside for the fluid (Duct), input_kind body-surface")
+    world = await _run(monkeypatch, [("say", "CFD - air flowing through it"), ("stage", decl)])
+    assert world.model.calls == 0
+    assert ap.is_live(world.session.intake_gate.get("approval"))
+    assert world.session.intake_gate["approval"]["payload"]["repair_goal"] == "standalone"
+    assert world.session.messages[-1]["content"] == ap.PROCEED_ASK
+
+
 def test_a_repair_only_run_is_accepted_in_the_repairs_own_words():
     said = ap.accepted_line("part.step", "j-1", {"goal": "standalone"})
     assert said.startswith("We'll repair your CAD and give you a fixed STEP file.") and "j-1" in said
