@@ -53,6 +53,97 @@ def test_a_wall_over_the_plan_is_meshed_again_coarser_in_its_small_details(tmp_p
     assert "small curved details" in rec["wall_refit_words"]
 
 
+def test_the_small_edge_is_a_low_percentile_of_the_wall_edges():
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.01, 0, 0], [0, 0.01, 0]], float)
+    T = np.array([[0, 1, 2]] * 18 + [[0, 3, 4]] * 2)                          # two tiny triangles in twenty
+    assert BM.small_edge(X, T) < 0.02 and BM.small_edge(X, T[:18]) == pytest.approx(1.0)
+    assert BM.small_edge(X, np.zeros((0, 3), np.int64)) == 0.0
+
+
+def test_a_refit_starts_from_the_small_edges_when_the_size_floor_does_not_bind(tmp_path):
+    # round holes r = 2 mm: their curvature asks ~0.5 mm triangles, far above the 0.01 mm floor, so a floor raised
+    # from 0.01 mm (even MAX_COARSEN times) would not change the wall; the first refit must cut it
+    def build(occ):
+        plate = occ.addBox(0, 0, 0, 0.3, 0.2, 0.01)
+        holes = [occ.addCylinder(0.02 + 0.03 * i, 0.02 + 0.03 * j, -0.01, 0, 0, 0.03, 0.002)
+                 for i in range(9) for j in range(6)]
+        occ.cut([(3, plate)], [(3, h) for h in holes])
+    _case(tmp_path, build, wall_m=0.02, min_m=0.00001, estimated_cells=1_000, budget=1_000, wall_area_m2=0.13)
+    assert BM.main([str(tmp_path), "surface", "2"]) == 0
+    rec = json.loads((tmp_path / "bodyfit_surface.json").read_text())
+    steps, small = rec["wall_min_steps_mm"], rec["wall_small_edges_mm"]
+    assert steps[0][0] == pytest.approx(0.01) and small[0] > 10 * steps[0][0]
+    assert steps[0][1] >= 2 * small[0]                                        # coarsened from the edges as meshed
+    assert steps[1][2] < steps[0][2] / 2                                      # 580,950 -> 164,262 triangles (lab)
+
+
+def _plate_with_holes(occ):
+    plate = occ.addBox(0, 0, 0, 0.3, 0.2, 0.01)
+    holes = [occ.addCylinder(0.02 + 0.03 * i, 0.02 + 0.03 * j, -0.01, 0, 0, 0.03, 0.002)
+             for i in range(9) for j in range(6)]
+    occ.cut([(3, plate)], [(3, h) for h in holes])
+
+
+def test_a_refit_that_makes_the_wall_cross_itself_is_undone(tmp_path, monkeypatch):
+    _case(tmp_path, _plate_with_holes, wall_m=0.02, min_m=0.00001, estimated_cells=1_000, budget=1_000,
+          wall_area_m2=0.13)
+    calls: list[int] = []
+
+    def fake(X, T, rec=None):
+        # the first wall crosses nothing, the first refit's wall crosses itself, the wall handed on nothing
+        calls.append(len(T))
+        return np.arange(3) if len(calls) == 2 else np.zeros(0, np.int64)
+    monkeypatch.setattr(BM, "wall_crossings", fake)
+    assert BM.main([str(tmp_path), "surface", "2"]) == 0
+    rec = json.loads((tmp_path / "bodyfit_surface.json").read_text())
+    first = rec["wall_min_steps_mm"][0]
+    assert rec["wall_refit_undone"]["crossing_triangles"] == 3 and rec["wall_refit_undone"]["before"] == 0
+    assert rec["wall_refits"] == 0 and rec["triangles"] == first[2]          # the first wall, meshed again
+
+
+def _grid(n, to3):
+    """An n x n grid of the unit square, two triangles a cell, mapped to 3D by to3(u, v)."""
+    u, v = np.meshgrid(np.linspace(0, 1, n + 1), np.linspace(0, 1, n + 1), indexing="ij")
+    X = np.stack(to3(u.ravel(), v.ravel()), axis=1)
+    i = (np.arange(n)[:, None] * (n + 1) + np.arange(n)[None, :]).ravel()
+    T = np.vstack([np.stack([i, i + n + 1, i + 1], 1), np.stack([i + 1, i + n + 1, i + n + 2], 1)])
+    return X, T
+
+
+def test_the_grid_crossing_search_finds_what_the_locator_search_finds():
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    Xa, Ta = _grid(12, lambda u, v: (u, v, 0.0 * u))                                 # a flat sheet
+    Xb, Tb = _grid(7, lambda u, v: (0.2 + 0.5 * u, 0.1 + 0.8 * v, 0.3 * u - 0.15))   # a sheet through it, leaning
+    X, T = np.vstack([Xa, Xb]), np.vstack([Ta, Tb + len(Xa)])
+    want = PL.crossing_triangles(X, T)
+    got = BM.wall_crossings(X, T)
+    assert len(want) > 0 and np.array_equal(np.sort(got), np.sort(want))
+    assert len(BM.wall_crossings(Xa, Ta)) == 0                                        # one sheet crosses nothing
+
+
+def test_a_closed_wall_does_not_cross_itself(tmp_path):
+    _case(tmp_path, lambda occ: occ.addSphere(0, 0, 0, 0.05))
+    assert BM.main([str(tmp_path), "surface", "2"]) == 0
+    rec = json.loads((tmp_path / "bodyfit_surface.json").read_text())
+    assert rec["crossing_triangles"] == 0
+
+
+def test_a_wall_that_crosses_itself_steps_aside_with_where():
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        tag = gmsh.model.addDiscreteEntity(2)
+        X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.2, 0.2, -0.5], [0.3, 0.2, 0.5], [0.2, 0.3, 0.5]], float)
+        gmsh.model.mesh.addNodes(2, tag, [1, 2, 3, 4, 5, 6], X.ravel().tolist())
+        # (1,2,3) lies flat; (4,5,6) stands through it, no corner shared
+        gmsh.model.mesh.addElementsByType(tag, 2, [], [1, 2, 3, 4, 5, 6])
+        rec: dict = {}
+        assert BM._crosses(gmsh, rec, None) and rec["crossing_triangles"] == 2
+        assert "crosses itself" in rec["why"] and len(rec["crossing_at_mm"]) == 2
+    finally:
+        gmsh.finalize()
+
+
 def test_a_wall_inside_the_plan_is_meshed_once(tmp_path):
     _case(tmp_path, lambda occ: occ.addBox(0, 0, 0, 0.1, 0.1, 0.1))
     assert BM.main([str(tmp_path), "surface", "2"]) == 0
