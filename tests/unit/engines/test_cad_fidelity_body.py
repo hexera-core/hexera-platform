@@ -145,3 +145,36 @@ def test_a_knife_edge_does_not_make_a_good_mesh_under_resolved():
                              wall_cell=0.02, c2m_cell=np.full(n, 0.02))
     assert coarse["thin5_cells_across"] < F.THIN_CELLS_ACROSS_MIN
     assert "get about 0.5 cells across; the mesh cannot follow them closely" in F.body_words(coarse)
+
+
+def test_the_body_judgement_stays_small_on_a_million_face_cad():
+    # VER-20/22 read the thickness at the sampled points only: on a 1 M-triangle CAD with the check's full samples
+    # (120 k each side) the judgement's own numpy memory stays well under a gigabyte. The global edge match alone
+    # (_tessellation_sag on every face) would cost about 0.5 kB a triangle; a regression back to it trips this
+    import tracemalloc
+    n_side = 290
+    xs = np.linspace(0.0, 1.0, n_side + 1)
+    X, Y = np.meshgrid(xs, xs, indexing="ij")
+
+    def face(z, axis, flip):
+        corners = [np.stack([X[i0:i1, j0:j1], Y[i0:i1, j0:j1]], -1).reshape(-1, 2)
+                   for i0, i1, j0, j1 in ((0, -1, 0, -1), (1, None, 0, -1), (1, None, 1, None), (0, -1, 1, None))]
+        a, b, c, d = (np.insert(q, axis, z, axis=1) for q in corners)
+        t = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+        return t[:, ::-1] if flip else t
+    T = np.concatenate([face(0.0, 2, True), face(0.002, 2, False), face(0.0, 0, True), face(1.0, 0, False),
+                        face(0.0, 1, True), face(1.0, 1, False)])
+    pts = T.reshape(-1, 3)
+    cad = F.Surface(pts, np.arange(len(pts)).reshape(-1, 3), np.zeros(len(T)))
+    assert cad.n > 1_000_000
+    rng = np.random.default_rng(0)
+    rows = rng.choice(cad.n, 120_000, replace=False)
+    zero, w = np.zeros(len(rows)), np.ones(len(rows))
+    tracemalloc.start()
+    rec = F._against_body(cad, 1.7, m2c=(zero, w, rows, cad.centroids()[rows]),
+                          c2m=(zero, w, rng.choice(cad.n, 120_000, replace=False), cad.centroids()[rows]),
+                          wall_cell=0.002, c2m_cell=np.full(len(rows), 0.002))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert rec["thin5_m"] == pytest.approx(0.002, rel=0.1)
+    assert peak < 700e6, f"{peak / 1e6:.0f} MB"

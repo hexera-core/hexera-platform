@@ -1808,8 +1808,9 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
             production, reason, q, wall_faces = False, f"attempt errored: {type(exc).__name__}", {}, 0
             last_valid = False
 
-        logger.info("snappy attempt %d - cells=%s wall_faces=%s skew_faces=%s -> %s (job_id=%s)",
-                    attempt, q.get("cells"), wall_faces, q.get("skew_faces"),
+        from meshpipeline.engines.gates import rss_words as _rss
+        logger.info("snappy attempt %d - cells=%s wall_faces=%s skew_faces=%s, %s -> %s (job_id=%s)",
+                    attempt, q.get("cells"), wall_faces, q.get("skew_faces"), _rss(),
                     "PRODUCTION-GRADE" if production else
                     ("stopped by the size brake (no mesh kept)" if _braked_now else reason[:50]),
                     job_id)

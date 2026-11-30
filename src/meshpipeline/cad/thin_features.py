@@ -482,12 +482,37 @@ def real_thickness(T: np.ndarray, field: ThinFeatureField, *,
     zero_floor = float(zero_rel) * _surface_diagonal(T)
     noise = np.full(len(thickness), zero_floor)
     if field.partner is not None and bool(finite.any()):
-        sag = _tessellation_sag(T)
         pj = np.asarray(field.partner)
         has = finite & (pj >= 0)
+        sag = _sag_where_needed(T, np.unique(np.concatenate([np.flatnonzero(has), pj[has]])))
         noise[has] += sag[has] + sag[pj[has]]
     coincident = finite & (thickness <= noise)
     return thickness, coincident
+
+
+#: a sampled reading (cad_fidelity's VER-20/22 rows) needs the sag of a few faces only: past this share of the surface
+#: the whole surface is read as before
+SAG_LOCAL_SHARE = 0.5
+#: the faces round each needed one whose facets may share an edge with it (by centroid)
+SAG_NEIGHBOURS = 12
+
+
+def _sag_where_needed(T: np.ndarray, need: np.ndarray) -> np.ndarray:
+    """_tessellation_sag at the faces `need` (and 0 elsewhere): on the whole surface when they are most of it, else on
+    the faces round them only - the facets sharing an edge with a face are among its nearest by centroid. Bounds the
+    memory of a sampled reading of a large CAD (VER-20/22): the global edge match costs about 0.5 kB a triangle."""
+    n = int(len(T))
+    need = np.asarray(need, dtype=np.int64)
+    if not len(need) or len(need) >= SAG_LOCAL_SHARE * n:
+        return _tessellation_sag(T)
+    from scipy.spatial import cKDTree
+    c = T.mean(axis=1)
+    k = min(SAG_NEIGHBOURS, n)
+    _, j = cKDTree(c).query(c[need], k=k)
+    sub = np.unique(np.concatenate([need, np.asarray(j, dtype=np.int64).reshape(-1)]))
+    sag = np.zeros(n)
+    sag[sub] = _tessellation_sag(T[sub])
+    return sag
 
 
 def _boxes_from(T: np.ndarray, thickness: np.ndarray, too_thin: np.ndarray, coincident: np.ndarray, *,

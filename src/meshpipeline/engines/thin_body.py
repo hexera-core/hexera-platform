@@ -266,9 +266,10 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
     p = ThinPlan(wall_cell=wall_cell, regions=regions, budget=max(0.0, float(budget_cells)),
                  n_layers=int(n_layers), knife_triangles=int((thin & sharp).sum()), tris=T)
     _hold(p)
+    from meshpipeline.engines.gates import rss_words
     logger.info("thin regions (%s): %d region(s), thinnest %.4g m, levels %s, about %d cells (full rule %d, "
-                "budget %d)", RULE_REGIONS, len(regions), min(r.thickness_m for r in regions),
-                sorted({r.bump for r in regions}), int(p.cells), int(p.full_cells), int(p.budget))
+                "budget %d), %d faces probed, %s", RULE_REGIONS, len(regions), min(r.thickness_m for r in regions),
+                sorted({r.bump for r in regions}), int(p.cells), int(p.full_cells), int(p.budget), len(T), rss_words())
     return p
 
 
