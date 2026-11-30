@@ -155,7 +155,12 @@ the number of staircase steps, and a finer mesh has more of them.
 - [ ] Scout reports `size_mm [177.5, 101.25, 101.0]` on the joined part; the real bbox is
       177.509 × 106.632 × 101.009. Middle axis short by 5.38 mm, and `"pieces": 14` against 25
       solids. Something drops part of the chip from the measured skin
-- [ ] `vmtk` ships a declared wall name only in the review surface; the polyMesh still says `wall`
+- [x] ~~`vmtk` ships a declared wall name only in the review surface; the polyMesh still
+      says `wall`~~ — **fixed `45701cd4`.** `export_openfoam_case` now asks
+      `workspace_facts.contract_wall_patch`, the same reader snappy uses, instead of
+      hardcoding the engine keyword into `$PhysicalNames`. The engine's own CellEntityId 1
+      tag stays "wall" — `gates.py:129` and `review_targets` match it exactly. Five tests
+      read the delivered `mesh_volume.msh`, not the declaration
 - [ ] The planner cannot reach 25.1578 um on its own — `plan_two_scales` derives twelve reachable
       values and defaults to 22.0035. 25.1578 is reachable only through the deployment-wide
       `CONJUGATE_FINE_CELL_M`, so the delivered resolution is not reproducible from the part
