@@ -660,6 +660,12 @@ def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw
             dst = ws / HX.CORE_DIR / f"collapse.{len(list((ws / HX.CORE_DIR).glob('collapse.*.json')))}.json"
             shutil.copy2(src, dst)
             cubes["hexcore_collapse"] = dst.name
+        if route == "B" and cubes.get("fatal"):
+            # route B is the last route: its cube mesh with broken cells (the join put back over a squeezed band)
+            # is rebuilt with tetrahedra, as no later route would give the part a mesh
+            tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
+            tets.update(filler=HX.TETS, filler_why=HX.WHY_WORSE, other_filler=_brief(cubes))
+            return tets
         return cubes
     tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
     tets.update(filler=HX.TETS, filler_why=HX.WHY_STOP,

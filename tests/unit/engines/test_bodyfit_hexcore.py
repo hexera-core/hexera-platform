@@ -251,6 +251,17 @@ def test_a_stopped_hex_core_step_gives_the_tetrahedra_at_once(tmp_path):
     assert e["filler"] == HX.TETS and e["filler_why"] == HX.WHY_STOP and "stitchMesh" in e["filler_words"]
 
 
+def test_broken_cubes_on_the_last_route_are_rebuilt_with_tetrahedra(tmp_path):
+    broken = dict(MISSED, fatal=["negative-volume cells"], failed_checks=3)
+    r = _Routes(broken, CLEAN)
+    e = _filled(tmp_path, r, route="B")
+    assert r.calls == [HX.CUBES, HX.TETS]
+    assert e["filler"] == HX.TETS and e["filler_why"] == HX.WHY_WORSE and e["other_filler"]["fatal"]
+    assert (tmp_path / "constant" / "polyMesh" / "which").read_text() == HX.TETS
+    r = _Routes(broken, CLEAN)
+    assert _filled(tmp_path, r, route="A")["filler"] == HX.CUBES and r.calls == [HX.CUBES]   # B still to come
+
+
 def test_an_a2_pass_keeps_its_thinning_for_the_weighing(tmp_path):
     (tmp_path / "bodyfit_collapse.json").write_text("{}")
     e = _filled(tmp_path, _Routes(MISSED, CLEAN), route="A2")
