@@ -1,0 +1,123 @@
+# Responsibility: Prove on the REAL kernel that the sliver ops (merge_sliver, collapse_edge) repair small synthetic
+#                 sliver parts, and refuse an edit only for the BRepCheck faults it ADDS - a fault the part already
+#                 had elsewhere no longer blocks the repair (wave snap-nrm-202611290944: 4 files declined that way).
+# Boundaries: the native tier; the kernel functions are called directly (no pool, no workspace).
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("OCP.BRepAlgoAPI", reason="the CAD kernel is a native-tier dependency")
+
+from meshpipeline.cad.repair_v4.ops import quality as Q  # noqa: E402
+from meshpipeline.cad.repair_v4.ops.shells import _entities  # noqa: E402
+
+#: the short edge / narrow side of the pentagon prism (mm)
+SHORT = 0.007
+
+
+def _prism() -> Any:
+    """A 100 x 50 x 30 block whose top-left corner is cut by a SHORT edge: its side face there is a SHORT x 30 mm
+    sliver, and the top and bottom faces carry a SHORT mm edge."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    d = SHORT / 2 ** 0.5
+    poly = BRepBuilderAPI_MakePolygon()
+    for x, y in ((0, 0), (100, 0), (100, 50), (50 + d, 50), (50, 50 - d), (0, 50 - d)):
+        poly.Add(gp_Pnt(x, y, 0))
+    poly.Close()
+    return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, 0, 30)).Shape()
+
+
+def _broken_box() -> Any:
+    """A separate box, BRepCheck-invalid: one edge's SameParameter flag cleared."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS
+
+    box = BRepBuilderAPI_Copy(BRepPrimAPI_MakeBox(gp_Pnt(300, 0, 0), 10.0, 10.0, 10.0).Shape()).Shape()
+    BRep_Builder().SameParameter(TopoDS.Edge_s(_entities(box, "edge")[0]), False)
+    return box
+
+
+def _with(shape: Any, other: Any) -> Any:
+    return Q._compound([shape, other])
+
+
+def _write(shape: Any, path: Path) -> str:
+    from OCP.BRepTools import BRepTools
+
+    assert BRepTools.Write_s(shape, str(path))
+    return str(path)
+
+
+def _index(shape: Any, kind: str, pick: Any) -> int:
+    """1-based index of the first `kind` entity of `shape` that `pick` accepts."""
+    return next(i for i, s in enumerate(_entities(shape, kind), start=1) if pick(s))
+
+
+def _length(edge: Any) -> float:
+    from meshpipeline.cad.repair_v5.quality_kernel import _length as length
+
+    return float(length(edge))
+
+
+def _area(face: Any) -> float:
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, props)
+    return float(props.Mass())
+
+
+def _call(fn: Any, shape: Any, tmp_path: Path, kind: str, index: int, params: dict) -> tuple[dict, Any]:
+    payload = {"brep_path": _write(shape, tmp_path / "in.brep"), "out_path": str(tmp_path / "out.brep"),
+               "quantum": 1e-6, "params": params, "part_diag_mm": 120.0,
+               "targets": [{"id": f"{kind[0].upper()}{index}", "type": kind, "index": index}], "ids": {}}
+    answer = fn(payload)
+    if "declined" in answer:
+        return answer, None
+    from meshpipeline.cad.repair_v4.ws_kernel import read_brep
+
+    return answer, read_brep(payload["out_path"])
+
+
+def test_worse_counts_the_faults_an_edit_adds_not_the_ones_the_part_had() -> None:
+    good, broken = _prism(), _with(_prism(), _broken_box())
+    assert Q._faults(good) == 0 and Q._faults(broken) >= 1
+    assert not Q._worse(good, good)
+    assert not Q._worse(broken, broken)            # the part's own fault: not added
+    assert Q._worse(good, broken)                  # a valid part made invalid
+
+
+@pytest.mark.parametrize("already_broken", [False, True])
+def test_merge_sliver_merges_a_narrow_side_face_into_its_neighbour(tmp_path: Path, already_broken: bool) -> None:
+    part = _prism()
+    shape = _with(part, _broken_box()) if already_broken else part
+    sliver = _index(shape, "face", lambda f: 0 < _area(f) < 1.0)
+    faces_before = len(_entities(shape, "face"))
+    answer, out = _call(Q._merge_sliver, shape, tmp_path, "face", sliver, {"max_dev_mm": 1.0, "feature_deg": 30.0})
+    assert out is not None, answer
+    assert len(_entities(out, "face")) < faces_before
+    assert not any(0 < _area(f) < 1.0 for f in _entities(out, "face"))
+    assert not Q._worse(shape, out)
+    assert answer["params"]["measured"]["old_to_new"] <= 1.0
+
+
+@pytest.mark.parametrize("already_broken", [False, True])
+def test_collapse_edge_collapses_a_short_edge(tmp_path: Path, already_broken: bool) -> None:
+    part = _prism()
+    shape = _with(part, _broken_box()) if already_broken else part
+    edge = _index(shape, "edge", lambda e: _length(e) < 0.01)
+    answer, out = _call(Q._collapse_edge, shape, tmp_path, "edge", edge, {"max_length_mm": 0.01})
+    assert out is not None, answer
+    assert sum(1 for e in _entities(out, "edge") if _length(e) < 0.01) < sum(
+        1 for e in _entities(shape, "edge") if _length(e) < 0.01)
+    assert not Q._worse(shape, out)

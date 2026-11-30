@@ -166,6 +166,51 @@ def _valid(shape: Any) -> bool:
     return bool(BRepCheck_Analyzer(shape).IsValid())
 
 
+def _faults(shape: Any) -> int:
+    """How many vertices, edges, faces, shells and solids of `shape` BRepCheck finds invalid (0: valid)."""
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    check = BRepCheck_Analyzer(shape)
+    if check.IsValid():
+        return 0
+    bad = 0
+    for kind in (TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID):
+        subs = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, kind, subs)
+        bad += sum(1 for i in range(1, subs.Extent() + 1) if not check.IsValid(subs.FindKey(i)))
+    return max(bad, 1)
+
+
+def _worse(old: Any, new: Any) -> bool:
+    """Is `new` LESS valid than `old`? An edit is refused for the faults it ADDS, not for the ones the part already
+    had: on the snap-nrm wave (202611290944) merge_sliver / collapse_edge declined "invalid_result" on bcf201b55323,
+    78cbab541afb, e8ed99fcd877 and 782680a42964 with exactly the input's own invalid faces left (2, 2, 1, 1) -
+    measured on the VM: the merge and the collapse themselves added none."""
+    if _valid(new):
+        return False
+    return _faults(new) > _faults(old)
+
+
+def _settled(old: Any, new: Any, history: Any) -> tuple[Any, Any] | None:
+    """(`new`, `history`) when it adds no fault to `old`; else the same after `ShapeFix_Shape` (pcurve ends and
+    tolerances round a merge re-settled, as collapse_edge does), its replacements merged into `history`; None when
+    that does not help either."""
+    from OCP.ShapeFix import ShapeFix_Shape
+
+    if not _worse(old, new):
+        return new, history
+    settle = ShapeFix_Shape(new)
+    settle.Perform()
+    fixed = settle.Shape()
+    if _worse(old, fixed):
+        return None
+    history.Merge(_history_from_lookup(new, settle.Context().Apply))
+    return fixed, history
+
+
 def _decline(why: str) -> dict:
     return {"declined": why}
 
@@ -207,13 +252,63 @@ def _step_floor(sliver: Any, near: list[dict], fmap: Any, feature_deg: float) ->
     return sides[i]["face"], faces[i]
 
 
+def _defeatured(shape: Any, faces: list[Any]) -> tuple[Any, Any] | None:
+    """BRepAlgoAPI_Defeaturing of `faces` from `shape`, per solid where it can be (`defeature.defeaturing`: 0.94 s
+    against 85-175 s on f9501251fb30's 7-solid part): (result, history), or None when OCCT could not."""
+    from meshpipeline.cad.repair_v4.ops.defeature import defeaturing
+
+    new, history, _why = defeaturing(shape, faces)
+    return None if new is None else (new, history)
+
+
+def _now(history: Any, face: Any) -> Any | None:
+    """What `face` became under `history`: itself, its one same-kind replacement, or None (removed or split)."""
+    if history is None:
+        return face
+    if history.IsRemoved(face):
+        return None
+    pieces = [g for g in history.Modified(face) if g.ShapeType() == face.ShapeType()]
+    return face if not pieces else pieces[0] if len(pieces) == 1 else None
+
+
+def _merge_units(old: Any, units: list[list[Any]]) -> tuple[Any, Any, list[int]] | str:
+    """Remove every unit (a sliver, or a step's wall and floor) from `old` at once; when that adds a BRepCheck fault
+    even after a settle (`_settled`), ONE UNIT AT A TIME, keeping each removal only while it adds none - one sliver
+    that cannot be merged no longer spoils the rest. (result, history, the units left) or why nothing could be."""
+    whole = _defeatured(old, [f for unit in units for f in unit])
+    if whole is None and len(units) == 1:
+        return "defeaturing_failed: the neighbours could not be extended over the sliver"
+    if whole is not None:
+        kept = _settled(old, *whole)
+        if kept is not None:
+            return kept[0], kept[1], []
+        if len(units) == 1:
+            return "invalid_result: the merged shape fails BRepCheck where the part did not"
+    current, history, left = old, None, []
+    for i, unit in enumerate(units):
+        now = [_now(history, f) for f in unit]
+        step = _defeatured(current, [f for f in now if f is not None]) if all(f is not None for f in now) else None
+        kept = _settled(current, *step) if step is not None else None
+        if kept is None:
+            left.append(i)
+            continue
+        current = kept[0]
+        if history is None:
+            history = kept[1]
+        else:
+            history.Merge(kept[1])
+    if history is None:
+        return ("invalid_result: the merged shape fails BRepCheck where the part did not, for every sliver on its "
+                "own too")
+    return current, history, left
+
+
 @register_kernel_fn("op_merge_sliver")
 def _merge_sliver(payload: dict) -> dict:
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp
     from OCP.TopoDS import TopoDS
-    from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
+    from OCP.TopTools import TopTools_IndexedMapOfShape
 
     from meshpipeline.cad.repair_v4 import ws_kernel
     from meshpipeline.cad.repair_v5.quality_kernel import _ancestors, neighbours
@@ -226,7 +321,7 @@ def _merge_sliver(payload: dict) -> dict:
     TopExp.MapShapes_s(old, TopAbs_FACE, fmap)
     TopExp.MapShapes_s(old, TopAbs_EDGE, emap)
     efmap = _ancestors(old, TopAbs_EDGE, TopAbs_FACE)
-    faces, into, partners, protected = [], {}, [], []  # type: ignore[var-annotated]
+    units, ids, into, partners, protected = [], [], {}, [], []  # type: ignore[var-annotated]
     for target in payload["targets"]:
         if target["type"] != "face":
             raise ValueError(f"{target['id']}: merge_sliver takes faces, not {target['type']}s")
@@ -248,29 +343,25 @@ def _merge_sliver(payload: dict) -> dict:
             # part moves by the step's height - measured below and bounded by max_dev_mm like any merge.
             k, floor_face = floor
             into[target["id"]] = "step:" + payload["ids"].get(f"face:{k}", f"face:{k}")
-            faces.extend([face, floor_face])
+            units.append([face, floor_face])
+            ids.append(target["id"])
             partners.extend(fmap.FindKey(n["face"]) for n in near)
             continue
         pick = max(ok, key=lambda n: n["shared_mm"])
         into[target["id"]] = payload["ids"].get(f"face:{pick['face']}", f"face:{pick['face']}")
-        faces.append(face)
+        units.append([face])
+        ids.append(target["id"])
         partners.extend(fmap.FindKey(n["face"]) for n in near)
-    if not faces:
+    if not units:
         return _decline("protected: " + "; ".join(protected) + " - a feature, not a sliver")
     params["protected"] = protected
-    tools = TopTools_ListOfShape()
-    for face in faces:
-        tools.Append(face)
-    defeature = BRepAlgoAPI_Defeaturing()
-    defeature.SetShape(old)
-    defeature.AddFacesToRemove(tools)
-    defeature.SetToFillHistory(True)
-    defeature.Build()
-    if not defeature.IsDone():
-        return _decline("defeaturing_failed: the neighbours could not be extended over the sliver")
-    new, history = defeature.Shape(), defeature.History()
-    if not _valid(new):
-        return _decline("invalid_result: the merged shape fails BRepCheck")
+    merged = _merge_units(old, units)
+    if isinstance(merged, str):
+        return _decline(merged)
+    new, history, left = merged
+    if left:
+        params["left_unmerged"] = [ids[i] for i in left]
+    faces = [f for i, unit in enumerate(units) if i not in left for f in unit]
     grown = [g for p in partners for g in [*history.Modified(p)] if g.ShapeType() == p.ShapeType()]
     grown += [p for p in partners if not history.IsRemoved(p) and not history.Modified(p).Size()]
     dev = _deviation([q for f in faces for q in _face_samples(f)], _compound(grown) if grown else new)
@@ -325,8 +416,8 @@ def _collapse_edge(payload: dict) -> dict:
     settle = ShapeFix_Shape(merged)
     settle.Perform()
     new = settle.Shape()
-    if not _valid(new):
-        return _decline("invalid_result: the collapsed shape fails BRepCheck")
+    if _worse(old, new):
+        return _decline("invalid_result: the collapsed shape fails BRepCheck where the part did not")
 
     def lookup(sub: Any) -> Any:
         mid = context.Apply(sub)
