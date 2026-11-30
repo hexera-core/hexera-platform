@@ -92,21 +92,42 @@ class QualityFault:
     params: dict = field(default_factory=dict)
 
 
-def _merge_params(row: dict, reverse: dict, e: float, *, protect: bool) -> dict:
-    """merge_sliver / refit_cluster / remove_small parameters for one flagged face."""
+#: THE SLIVER LADDER, one for every sliver cause (low_quality's sliver and small face, facet_crossing_local's sliver):
+#: merge the face into the neighbour it continues into (its neighbours extended over it, the deviation measured);
+#: collapse its short ends; remove it (defeaturing, else ShapeFix_FixSmallFace's strip/spot collapse, and its small
+#: edges by ShapeFix_Wireframe); defeature it at the located faces; refit it with that neighbour as one surface;
+#: unify it with a co-surface neighbour (ShapeUpgrade_UnifySameDomain); refine a close pair's facets. A rung the
+#: cause cannot size is an explicit NoParameters in the match log, never a silent omission.
+SLIVER_LADDER: tuple[tuple[str, ...], ...] = (("merge_sliver",), ("collapse_edge",), ("remove_small",), ("defeature",),
+                                              ("refit_cluster",), ("unify_same_domain",), ("split_by_proximity",))
+
+
+def sliver_params(row: dict, reverse: dict, e: float, *, protect: bool) -> dict:
+    """The sliver ladder's parameters for one flagged face (kernel indices in `row`, `reverse`: (prefix, index) ->
+    stable id): merge_sliver / refit_cluster / remove_small sizes, the neighbour it merges into, and its ENDS - its
+    edges shorter than `e` - for collapse_edge. `e` is the size under which the class calls the face a sliver."""
     near = [n for n in row.get("neighbours") or [] if ("F", int(n["face"])) in reverse]
     smooth = [n for n in near if n.get("dihedral_deg") is not None and n["dihedral_deg"] <= FEATURE_ANGLE_DEG]
     into = max(smooth, key=lambda n: n["shared_mm"]) if smooth else None
     out: dict[str, Any] = {"max_dev_mm": MERGE_DEVIATION_OF_E * e,
                            "feature_deg": FEATURE_ANGLE_DEG if protect else NO_PROTECTION_DEG,
-                           "max_width_mm": SIZE_MARGIN * float(row.get("rs_width_mm") or 0.0),
+                           "max_width_mm": SIZE_MARGIN * float(row.get("rs_width_mm") or row.get("width_mm") or 0.0),
                            "refit_tol_mm": MERGE_DEVIATION_OF_E * e}
     if into is not None:
         out["neighbour"] = reverse[("F", int(into["face"]))]
         out["neighbour_dihedral_deg"] = into["dihedral_deg"]
     else:
         out["protected"] = [n.get("dihedral_deg") for n in near]
+    ends = [(reverse[("E", int(j))], float(length)) for j, length in row.get("short_edges") or []
+            if 0 < float(length) < e and ("E", int(j)) in reverse]
+    if ends:
+        out["ends"] = [sid for sid, _ in ends]
+        out["max_length_mm"] = SIZE_MARGIN * max(length for _, length in ends)
     return out
+
+
+#: the name narrow.py (round 2 fix E) calls it by
+_merge_params = sliver_params
 
 
 def faults_of(facts: dict, reverse: dict[tuple[str, int], StableId], *, h_mm: float) -> list[QualityFault]:
@@ -143,7 +164,7 @@ def faults_of(facts: dict, reverse: dict[tuple[str, int], StableId], *, h_mm: fl
             out.append(QualityFault(kind, sid, ratio, why, faces=(sid,), body=body(row.get("solid")),
                                     measured={"area_mm2": area, "width_mm": width, "e_mm": e,
                                               "neighbours": (row.get("neighbours") or [])[:4]},
-                                    params=_merge_params(row, reverse, e, protect=kind == "sliver")))
+                                    params=sliver_params(row, reverse, e, protect=kind == "sliver")))
     total = facts.get("part_volume")
     for row in facts.get("solid_volumes") or []:
         sid = body(row["solid"])
@@ -205,8 +226,11 @@ def attach_quality(defects: list[Defect], faults: list[QualityFault], sites: dic
         if also:
             cause["aim"] = [pick.entity, *(f.entity for f in also)]
             for key in ("max_length_mm", "max_width_mm"):
-                if key in cause:
-                    cause[key] = max([cause[key], *(f.params.get(key, 0.0) for f in also)])
+                if key in cause or any(key in f.params for f in also):
+                    cause[key] = max([cause.get(key, 0.0), *(f.params.get(key, 0.0) for f in also)])
+            ends = [e for f in (pick, *also) for e in f.params.get("ends") or []]
+            if ends:
+                cause["ends"] = list(dict.fromkeys(ends))
             taken.update(f.entity for f in also)
         out.append(dataclasses.replace(d, cause={**d.cause, **cause},
                                        rule=f"{d.rule}; measured {pick.kind}: {pick.why}"

@@ -27,7 +27,7 @@ from typing import Any
 from meshpipeline.cad.repair_v4.kernel_calls import register
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 from meshpipeline.cad.repair_v5 import close_faces as CF
-from meshpipeline.cad.repair_v5.facet_local import relation_of
+from meshpipeline.cad.repair_v5.facet_local import face_kind, relation_of
 
 #: faces whose cause is measured per call (the most crossed first), pairs whose gap is measured
 MAX_FACT_FACES = 16
@@ -208,9 +208,10 @@ def v5_local_cross(payload: dict) -> dict:
     from OCP.BRep import BRep_Builder
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopoDS import TopoDS, TopoDS_Compound
 
-    from meshpipeline.cad.repair_v5.quality_kernel import dihedral_deg
+    from meshpipeline.cad.repair_v5.quality_kernel import _ancestors, dihedral_deg, sliver_facts
 
     started = time.monotonic()
     budget = float(payload.get("budget_s") or 90.0)
@@ -283,10 +284,15 @@ def v5_local_cross(payload: dict) -> dict:
         crossed[a] = crossed.get(a, 0) + total
         crossed[b] = crossed.get(b, 0) + total
     facts = {}
+    efmap = None
     for i in sorted(crossed, key=lambda k: -crossed[k])[:MAX_FACT_FACES]:
         try:
-            facts[str(i)] = face_facts(TopoDS.Face_s(faces.FindKey(i)), h_mm,
-                                       canonical_tol_mm=float(payload.get("fit_tol_mm") or 0.025))
+            face = TopoDS.Face_s(faces.FindKey(i))
+            facts[str(i)] = face_facts(face, h_mm, canonical_tol_mm=float(payload.get("fit_tol_mm") or 0.025))
+            if face_kind(facts[str(i)], h_mm) == "sliver":
+                # the shared sliver ladder's sizes (its neighbours, its short ends), measured as low_quality does
+                efmap = efmap if efmap is not None else _ancestors(shape, TopAbs_EDGE, TopAbs_FACE)
+                facts[str(i)].update(sliver_facts(face, faces, edges, efmap))
         except Exception as exc:  # noqa: BLE001 - one face's facts failing is that face's "not measured"
             facts[str(i)] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
     return {"pairs": sorted(rows.values(), key=lambda r: -sum(r["by_member"].values())), "faces": facts,

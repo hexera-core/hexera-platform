@@ -40,6 +40,7 @@ from typing import Any
 from meshpipeline.cad.repair_v4.limits import COINCIDENCE_ABS_MM, coincidence_tolerance
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v5 import close_faces as CF
+from meshpipeline.cad.repair_v5 import quality as Q
 
 CLASS = "facet_crossing_local"
 RELATIONS = ("same_face", "adjacent", "touching", "apart")
@@ -85,7 +86,9 @@ KIND_REPAIRS: dict[str, tuple[tuple[str, ...], ...]] = {
     "near_tangent_edge": (("split_turn",), ("unify_same_domain",), ("split_angle",), ("reapproximate",),
                           ("defeature",)),
     "knife_edge": (("cut_knife",), ("split_turn",), ("defeature",), ("unify_same_domain",), ("reapproximate",)),
-    "sliver": (("defeature",), ("unify_same_domain",), ("split_angle",)),
+    # the SHARED sliver ladder (`quality.SLIVER_LADDER`, low_quality's sliver row too). The old row (defeature,
+    # unify_same_domain, split_angle) fixed 0 of 17 sliver defects on snap-nrm-202611290944 and never tried the merge
+    "sliver": Q.SLIVER_LADDER,
     "touching": (("imprint_crossing",), ("defeature",), ("unify_same_domain",), ("split_angle",),
                  ("reapproximate",)),
 }
@@ -340,7 +343,10 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
         params["cut_knife"] = {"width_mm": fidelity_mm(diag_mm), "max_reach_mm": round(0.5 * h_mm, 6) or 1.0}
     members = sorted({m for r in local for m, n in (r.get("by_member") or {}).items() if n})
     by_member = {m: sum(int((r.get("by_member") or {}).get(m) or 0) for r in local) for m in members}
+    sized = sliver_sizes([(faces.get(f) or {}).get("sliver") or {} for f in aim]) if kind == "sliver" else {}
     return {
+        # the shared sliver ladder reads its sizes off the cause, as low_quality's do (`seq._CAUSE_PARAMS`)
+        **sized,
         "kind": kind or "unexplained", "relation": best["relation"], "aim": aim,
         "pair": [best["a"], best["b"]], "edge_angle_deg": best.get("edge_angle_deg"),
         "faces": {str(f): faces.get(f) for f in dict.fromkeys((best["a"], best["b"])) if faces.get(f)},
@@ -351,6 +357,26 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
         "predicted_before": by_member, "watch": sorted({f for r in local for f in (r["a"], r["b"])})[:2 * MAX_AIM_FACES],
         "h_mm": h_mm, "op_params": params, "turn_faces": turning,
     }
+
+
+def sliver_sizes(rows: list[dict]) -> dict:
+    """One cause's ladder sizes from its sliver faces' (`quality.sliver_params` each): the largest size of each kind,
+    every face's ends, the first neighbour found. Pure."""
+    rows = [r for r in rows if r]
+    if not rows:
+        return {}
+    out: dict[str, Any] = {k: max(float(r[k]) for r in rows if k in r)
+                           for k in ("max_dev_mm", "feature_deg", "max_width_mm", "refit_tol_mm", "max_length_mm")
+                           if any(k in r for r in rows)}
+    ends = [e for r in rows for e in r.get("ends") or []]
+    if ends:
+        out["ends"] = list(dict.fromkeys(ends))
+    first = next((r for r in rows if r.get("neighbour")), None)
+    if first is not None:
+        out["neighbour"], out["neighbour_dihedral_deg"] = first["neighbour"], first.get("neighbour_dihedral_deg")
+    else:
+        out["protected"] = [d for r in rows for d in r.get("protected") or []]
+    return out
 
 
 def takes(defect: Defect) -> bool:
@@ -411,14 +437,18 @@ def _call_local(pool: Any, ws: Any, faces: list[int], *, h_mm: float) -> dict | 
     return _CACHE[key]
 
 
-def translate(answer: dict | None, reverse: dict) -> tuple[list[dict], dict]:
-    """Kernel rows/faces -> stable ids; a pair whose face has no live id is dropped."""
+def translate(answer: dict | None, reverse: dict, *, h_mm: float = 0.0) -> tuple[list[dict], dict]:
+    """Kernel rows/faces -> stable ids; a pair whose face has no live id is dropped. A sliver face measured for the
+    shared ladder (its neighbours and ends) gets the ladder's sizes (`quality.sliver_params`) under `sliver`, with
+    this class's own sliver bound (SLIVER_OF_H x h) as the size under which it is one."""
     if not answer:
         return [], {}
     faces = {}
     for k, v in (answer.get("faces") or {}).items():
         sid = reverse.get(("F", int(k)))
         if sid is not None:
+            if "neighbours" in v and h_mm > 0:
+                v = {**v, "sliver": Q.sliver_params(v, reverse, SLIVER_OF_H * h_mm, protect=True)}
             faces[sid] = v
     rows = []
     for p in answer.get("pairs") or []:
@@ -445,7 +475,7 @@ def attach_local(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str
         reverse = reverse if reverse is not None else _reverse(ws)
         faces = [f for f in _faces_for(d, site_faces.get(d.id) or []) if f in ws.indices]
         answer = _call_local(pool, ws, [ws.indices[f] for f in faces], h_mm=h_mm)
-        rows, facts = translate(answer, reverse)
+        rows, facts = translate(answer, reverse, h_mm=h_mm)
         cause = local_cause(rows, facts, h_mm=h_mm, member=d.member, diag_mm=getattr(ws, "part_diag_mm", None))
         if cause is not None:
             cause["located_by"] = "site faces" if faces else "whole-part 2D mesh"

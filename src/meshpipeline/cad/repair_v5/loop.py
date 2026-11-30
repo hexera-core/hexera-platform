@@ -91,8 +91,9 @@ CLASS_REPAIRS.update({
                             ("defeature",)),
     # v5 step 10: low_quality by the detectors' measured KIND (`quality.faults_of`): the merge is a real topology
     # edit with the deviation measured; a sliver above the feature angle is protected (merge_sliver declines)
-    "low_quality:sliver": (("merge_sliver",), ("refit_cluster",), ("remove_small",), ("split_by_proximity",)),
-    "low_quality:small_face": (("merge_sliver",), ("remove_small",), ("split_by_proximity",)),
+    # sliver fix: ONE ladder for every sliver cause (`quality.SLIVER_LADDER`; facet_crossing_local's sliver row too)
+    "low_quality:sliver": QL.SLIVER_LADDER,
+    "low_quality:small_face": QL.SLIVER_LADDER,
     "low_quality:small_edge": (("collapse_edge",), ("remove_small",), ("split_by_proximity",)),
     "low_quality:tiny_solid": (("fuse",), ("drop_solid",)),
     "low_quality:floating_solid": (("drop_solid",),),
