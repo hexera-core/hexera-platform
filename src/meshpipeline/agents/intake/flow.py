@@ -146,10 +146,14 @@ def _upload_greeting() -> str:
     return UPLOAD_ACKNOWLEDGEMENT
 
 
-def plan_line(messages: Iterable[Any] = ()) -> str:
-    """The plan step's one line: a "Repair CAD only" conversation's never asks for mesh requirements."""
+def plan_line(messages: Iterable[Any] = (), payload: Any = None) -> str:
+    """The plan step's one line: a "Repair CAD only" plan's never asks for mesh requirements. Which plan it is follows
+    the card (intake_brief.repair_goal_of): the submitted plan's `repair_goal` when it carries one - a goal changed in
+    the chat - else the stage's declaration."""
     from meshpipeline.agents.intake.approval import PROCEED_ASK, REPAIR_PROCEED_ASK
-    return REPAIR_PROCEED_ASK if repair_only(messages) else PROCEED_ASK
+    said = str(payload.get("repair_goal") or "").strip().lower() if isinstance(payload, dict) else ""
+    standalone = said == "standalone" if said in ("meshing", "standalone", "off") else repair_only(messages)
+    return REPAIR_PROCEED_ASK if standalone else PROCEED_ASK
 
 
 def _ends_with(text: Any, line: str) -> bool:

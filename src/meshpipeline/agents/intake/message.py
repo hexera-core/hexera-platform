@@ -438,7 +438,7 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                 answered_gate["approval"] = ap.defer(approval)
                 await session_repo.set_intake_gate(db, inbound.session_id, answered_gate)
                 named = uc.classify(inbound.content, uc.proposed(gate))
-                ask = _plan_line(messages)
+                ask = _plan_line(messages, approval)
                 reply = f"{uc.noted(named)} {ask}" if named else ask
                 await session_repo.append_message(db, inbound.session_id, "assistant", reply)
                 return MessageOutcome(
@@ -515,7 +515,7 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
             # user's next clear answer still lands on it.
             gate["approval"] = ap.defer(approval)
             await session_repo.set_intake_gate(db, inbound.session_id, gate)
-            ask = _plan_line(messages)
+            ask = _plan_line(messages, approval)
             await session_repo.append_message(db, inbound.session_id, "assistant", ask)
             return MessageOutcome(
                 status=MessageStatus.approval_deferred, reply=ask,
@@ -654,13 +654,13 @@ def yes_with_nothing_pending(content: str, gate: dict, run, messages: list) -> t
     again = {**gate, "approval": ap.rearm(approval, user_msg_count=users)}
     if run is not None and run.status == "failed" and not run.started:
         return DID_NOT_START_REPLY.format(why=DID_NOT_START_WHY), again
-    return _plan_line(messages), again
+    return _plan_line(messages, approval), again
 
 
-def _plan_line(messages) -> str:
-    """The plan step's line for this conversation (flow.plan_line: a repair-only one asks for no mesh requirements)."""
+def _plan_line(messages, approval=None) -> str:
+    """The plan step's line for this plan (flow.plan_line: a repair-only one asks for no mesh requirements)."""
     from meshpipeline.agents.intake import flow as _flow
-    return _flow.plan_line(messages or ())
+    return _flow.plan_line(messages or (), (approval or {}).get("payload") if isinstance(approval, dict) else None)
 
 
 #: said while a yes waits for the notes to be read (the run starts the moment they are)

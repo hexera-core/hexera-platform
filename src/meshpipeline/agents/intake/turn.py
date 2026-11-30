@@ -310,7 +310,7 @@ def unsettled_reply(state, exit_reason=None) -> str:
         # THE PLAN STANDS: the turn returns to it in its own words (agents/intake/flow), never a
         # second way of asking for the same yes
         from meshpipeline.agents.intake import flow as _flow
-        return _flow.plan_line(getattr(state, "conversation", None) or ())
+        return _flow.plan_line(getattr(state, "conversation", None) or (), (state.approval or {}).get("payload"))
     if chosen == es.PROPOSED:
         ask = (f"say yes to use {engine}, or name another engine," if engine
                else "tell me which engine you want")

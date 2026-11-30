@@ -726,6 +726,16 @@ async def test_a_repair_only_plan_cards_proceed_line_is_the_one_the_chat_said(mo
     assert ap.ends_with_proceed_ask(ap.PROCEED_ASK) and not ap.ends_with_proceed_ask("Proceed?")
 
 
+def test_the_plan_line_follows_a_goal_changed_in_the_chat_like_the_card_does():
+    # the card reads the submitted plan's repair_goal before the stage's (intake_brief.repair_goal_of): so does the line
+    repair_stage = [{"role": "assistant", "content": REPAIR_INTERNAL_DECL}]
+    mesh_stage = [{"role": "assistant", "content": INTERNAL_DECL}]
+    assert flow.plan_line(mesh_stage, {"repair_goal": "standalone"}) == ap.REPAIR_PROCEED_ASK
+    assert flow.plan_line(repair_stage, {"repair_goal": "meshing"}) == ap.PROCEED_ASK
+    assert flow.plan_line(repair_stage, {}) == ap.REPAIR_PROCEED_ASK
+    assert flow.plan_line(mesh_stage, None) == ap.PROCEED_ASK
+
+
 @pytest.mark.asyncio
 async def test_a_spec_pasted_early_is_kept_word_for_word_on_the_plan(monkeypatch):
     spec = "FEA static stress. Spec: 2 mm elements near the 4 bolt holes, 5 kN on the tab"
