@@ -2941,6 +2941,61 @@ def _relative_stack(ask: Ask, text: str, first: float, wall_cell_m: float, thinn
     return out
 
 
+#: CFDREQ-48: THE LAYERS FIT THE THIN BANDS' CELLS. When the thin plan (CFDREQ-43) puts at least this share of the
+#: wall in bands whose cells cannot hold the stack's first layer (FIRST_CAP_REL of the band cell), the stack is written
+#: relative to the plain wall cell from the first attempt: the plain wall keeps the first layer asked, a band cell 2^k
+#: times finer gets the same stack 2^k times thinner (the aircraft of 30 Nov: a 2.11 mm y+ 30 first layer over 0.8 mm
+#: band cells - snappyHexMesh kept layers on 10-25% of the wall)
+BAND_FIT_SHARE = 0.05
+RULE_BAND_FIT = "CFDREQ-48"
+BAND_FIT_KEY = "band_fit"
+
+
+def fit_stack_to_bands(ask: Ask | None, text: str, *, wall_cell_m: float, bands, wall_area_m2: float) -> str:
+    """CFDREQ-48: the snappyHexMeshDict with its stack written relative to the plain wall cell when the thin bands'
+    cells cannot hold the first layer on BAND_FIT_SHARE of the wall or more (`bands`: [(band cell m, area m2)]); the
+    y+ row is told what the bands get (its plan row carries BAND_FIT_KEY, read by _y_plus_row). Unchanged otherwise:
+    no ask, a stack already relative, no first layer in metres, or too little of the wall in tight bands."""
+    if ask is None or not wall_cell_m or wall_cell_m <= 0 or not wall_area_m2 or wall_area_m2 <= 0:
+        return text
+    m = re.search(r"addLayersControls\s*\{", text)
+    if not m or not re.search(r"\brelativeSizes\s+false\s*;", text[m.end():]):
+        return text
+    first = _num(text[m.end():], "firstLayerThickness")
+    if not first or first <= 0:
+        return text
+    tight = [(float(c), float(a)) for c, a in bands or () if c and a and FIRST_CAP_REL * float(c) < first]
+    share = sum(a for _c, a in tight) / float(wall_area_m2)
+    if share < BAND_FIT_SHARE:
+        return text
+    total = _num(text[m.end():], "thickness")
+    g = _num(text[m.end():], "expansionRatio") or 1.0
+    n = int(max([int(x) for x in re.findall(r"nSurfaceLayers\s+(\d+)", text)] or [1]))
+    thinnest = first
+    out = _relative_stack(ask, text, float(first), float(wall_cell_m), float(thinnest), total)
+    finest = min(c for c, _a in tight)
+    ratio = finest / float(wall_cell_m)
+    rid = ask.rid("layers:y_plus") or ask.rid("layers:first_height")
+    _yp = getattr(ask, "y_plus", None)
+    yp = float(_yp) if _yp else None
+    band_y = (yp * ratio) if yp else None
+    words = (f"on the thin parts of your model the cells are smaller than the {_mm(first)} first layer"
+             + (f" y+ {MR._g(yp)} needs" if yp else "") + ", so the layers there are thinner (down to "
+             f"{_mm(first * ratio)}" + (f", y+ about {MR._g(round(band_y, 1))} there" if band_y else "")
+             + ") and the solver should use a wall treatment that works at any y+; everywhere else the "
+             + (f"y+ {MR._g(yp)} layer" if yp else "first layer asked") + " stands")
+    fit = {"rule": RULE_BAND_FIT, "share": round(share, 4), "finest_band_cell_m": finest,
+           "wall_cell_m": float(wall_cell_m), "first_m": float(first), "growth": float(g), "layers": n}
+    if rid and rid in ask.rows:
+        row = ask.rows[rid]
+        row[BAND_FIT_KEY] = fit
+        row["note"] = f"{row['note']}; {words}" if row.get("note") else words
+    ask.layer_note = f"{ask.layer_note}; {words}" if ask.layer_note else words
+    logger.warning("snappy: %s - %.0f%% of the wall is in thin bands whose cells cannot hold the %.4g m first layer: "
+                   "the stack is written on each face's own cells", RULE_BAND_FIT, 100.0 * share, first)
+    return out
+
+
 def _mark_relative_on_retry(text: str, wall_cell_m: float) -> str:
     """CFDREQ-33 amended: the stack stays in metres (relativeSizes false) and the dictionary says, in a comment, that
     it may be written relative on the plain wall cell - the layer-stack gate reads it (relative_on_retry) and the
@@ -3845,7 +3900,22 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         cover = share
     under = _num_or_none(fl.get("area_under_jump_pct")) or 0.0
     cell = _num_or_none(fl.get("first_cell_m"))
-    if cell:
+    fit = p.get(BAND_FIT_KEY) if isinstance(p.get(BAND_FIT_KEY), Mapping) else None
+    per_face = _num_or_none(fl.get("first_vs_plan"))
+    band_said = ""
+    if fit is not None and per_face:
+        # CFDREQ-48: JUDGED PER REGION - the plain wall on the first layer asked (each face against its own plan), the
+        # thin bands said with the y+ their thinner stack gives
+        cell = float(first) * per_face
+        said = (f"on the built mesh the plain wall's first cell is {_mm(cell)} (median, each face against its own "
+                "plan)")
+        band_ratio = float(fit.get("finest_band_cell_m") or 0.0) / max(float(fit.get("wall_cell_m") or 1.0), 1e-30)
+        if band_ratio > 0:
+            band_said = (f"; on the thin parts ({MR._g(round(100.0 * float(fit.get('share') or 0.0)))}% of the wall) "
+                         f"the cells are smaller than that layer, so their stack is thinner in step - y+ about "
+                         f"{MR._g(round(expected * per_face * band_ratio, 1))} on the finest - and the solver should use a "
+                         "wall treatment that works at any y+")
+    elif cell:
         said = f"on the built mesh the wall's first cell is {_mm(cell)} (median)"
     else:
         cell = float(fl["measured"])
@@ -3874,6 +3944,7 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         said += " - elsewhere the first cell is a different height, so y+ there is not the one said"
     if not ok_y and p.get("status") == "nearest" and p.get("built"):
         said += f"; {p['built']}"
+    said += band_said
     return {**fl, "met": bool(ok_y and wide), "y_plus_measured": float(f"{y:.4g}"), "delivered": said}
 
 
@@ -3947,6 +4018,9 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
            "delivered": said}
     if measured_height:
         out["first_cell_m"] = float(first_cell)
+        if planned_plain_cell_of(workspace) and _num_or_none(tall.get("layer_first_vs_plan")):
+            # CFDREQ-48: each face's first cell against its own plan (a relative stack), for the y+ row per region
+            out["first_vs_plan"] = float(tall["layer_first_vs_plan"])
         # CFDREQ-24: the wall share at the planned height with no jump above it, the share under a jump, the ratio
         for k in _AT_HEIGHT_KEYS:
             if (v := _num_or_none(tall.get(k))) is not None:

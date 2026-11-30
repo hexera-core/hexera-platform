@@ -318,3 +318,50 @@ def test_the_missed_laminar_row_says_why_no_band(monkeypatch, tmp_path):
     p = {"bl_delta_m": 0.0007, "fallback": "laminar", "band_note": "cells 4 times finer near the wall would"}
     monkeypatch.setattr(CR, "built_bl_cells", lambda ws, d: {"bl_area_met_pct": 52.0, "bl_cells_median": 6.1})
     assert CR._bl_cells_row(tmp_path, p)["delivered"].endswith("cells 4 times finer near the wall would")
+
+
+# ------------------------------------------------------------------ CFDREQ-48: the layers fit the thin bands' cells --
+def _band_case():
+    # a turbulent wall-function body: the absolute y+ first layer fits the plain wall cell (3 x the layer), the thin
+    # bands' cells are no bigger than the layer itself (the aircraft of 30 Nov: 2.11 mm under 0.8 mm band cells)
+    ask = _ask("10 m/s", 1.3)
+    out = CR.snappy_dict(ask, SHM, wall_cell_m=1.0)
+    first = _num(out, "firstLayerThickness")
+    assert "relativeSizes false;" in out and ask.fallback is None and first
+    return ask, out, first
+
+
+def test_a_first_layer_the_band_cells_cannot_hold_is_written_on_each_face_s_own_cells():
+    ask, out, first = _band_case()
+    wall = 3.0 * first
+    fit = CR.fit_stack_to_bands(ask, out, wall_cell_m=wall, bands=[(first, 0.30), (first / 2, 0.15)],
+                                wall_area_m2=1.0)
+    assert "relativeSizes true;" in fit and "plainWallCell" in fit
+    assert _num(fit, "firstLayerThickness") == pytest.approx(first / wall, rel=1e-5)
+    row = _y_row(ask)
+    assert row[CR.BAND_FIT_KEY]["share"] == pytest.approx(0.45) and row[CR.BAND_FIT_KEY]["rule"] == "CFDREQ-48"
+    assert "on the thin parts of your model the cells are smaller than the" in row["note"]
+    assert "the solver should use a wall treatment that works at any y+" in row["note"]
+
+
+@pytest.mark.parametrize("bands, area", [([(1.0, 0.04)], 1.0),            # under 5% of the wall in tight bands
+                                         ([(10.0, 0.5)], 1.0)])            # band cells that hold the layer
+def test_bands_that_hold_the_layer_or_are_a_sliver_leave_the_stack_in_metres(bands, area):
+    ask, out, first = _band_case()
+    bands = [(c * first, a) for c, a in bands]
+    assert CR.fit_stack_to_bands(ask, out, wall_cell_m=3.0 * first, bands=bands, wall_area_m2=area) == out
+
+
+def test_the_y_plus_row_is_judged_on_the_plain_wall_and_says_the_bands(tmp_path):
+    ask, out, first = _band_case()
+    fit = CR.fit_stack_to_bands(ask, out, wall_cell_m=3.0 * first, bands=[(first / 2, 0.6)], wall_area_m2=1.0)
+    (tmp_path / "system").mkdir()
+    (tmp_path / "system" / "snappyHexMeshDict").write_text(fit)
+    p = dict(_y_row(ask), first_m=first, y_plus_expected=30.0)
+    q = {"layer_coverage_pct": 60.0, "layer_coverage_basis": "height", "layer_first_planned_m": first,
+         "layer_area_at_plan_pct": 90.0, "layer_first_cell_m": first / 6.0, "layer_first_vs_plan": 1.0,
+         "layer_area_first_at_plan_pct": 90.0}
+    row = CR._y_plus_row(tmp_path, {"layers": {"y_plus": 30.0}}, q, p)
+    assert row is not None and row["met"] is True, row
+    assert "plain wall's first cell" in row["delivered"] and "on the thin parts (60% of the wall)" in row["delivered"]
+    assert "y+ about 5 on the finest" in row["delivered"]

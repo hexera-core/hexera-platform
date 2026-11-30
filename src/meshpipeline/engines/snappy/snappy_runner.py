@@ -1149,6 +1149,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     # their own faces - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A
     # size the user typed wins: their levels stand, and the thin parts' cells across are said
     _thin_geom = _thin_refine = _thin_note = ""
+    _thin_plan = None                    # CFDREQ-48 reads the plan's kept bands when the layers are written
     from meshpipeline.engines import thin_body as _TB
     from meshpipeline.engines.workspace_facts import read_flow_topology as _flow_of
     _wall_stl = ws / "constant" / "triSurface" / f"{surface_name}.stl"
@@ -1176,6 +1177,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                                               _TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
                                                               float(_t_lim))), n_layers=_t_lay)
             if _thin is not None:
+                _thin_plan = _thin
                 _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
                                                               base_cell=base_actual,
                                                               tri_dir=ws / "constant" / "triSurface" / "refine")
@@ -1329,6 +1331,13 @@ mergeTolerance 1e-6; debug 0;
                                                                          if _gap is not None and _gap.spots
                                                                          else None)),
                               band=True)
+        if _thin_plan is not None and _thin_plan.kept:
+            # CFDREQ-48: the layers fit the thin bands' cells - a first layer the band cells cannot hold, on a real
+            # share of the wall, makes the stack relative to the plain wall cell from this attempt on
+            _shm = CR.fit_stack_to_bands(
+                _ask, _shm, wall_cell_m=_body_cell,
+                bands=[(_body_cell / 2.0 ** r.bump, r.area_m2) for r in _thin_plan.kept],
+                wall_area_m2=float(analysis.get("surface_area") or 0.0))
         _band = (getattr(_ask, "fallback", None) or {}).get("band")
         if _band and _band.get("cells"):
             # CFDREQ-23: the laminar wall's near-wall band is cells the plan asks for on purpose - the brake
