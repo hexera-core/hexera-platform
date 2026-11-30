@@ -281,6 +281,13 @@ def route_after_repair_attempt(
         logger.info("route_after_repair_attempt: the repair waits for a person's review → end "
                     "and park - job_id=%s", state.get("job_id"))
         return _END
+    from meshpipeline.pipeline.repair_result import CANDIDATE_LOST
+    if (state.get("repair_attempt") or {}).get("outcome") == CANDIDATE_LOST:
+        # THE REPAIR THE PERSON APPROVED COULD NOT BE RESTORED (application/repair_held.py): the run
+        # ends saying so and offering a re-run - never meshing or delivering something unapproved
+        logger.warning("route_after_repair_attempt: the approved repair could not be restored → "
+                       "end - job_id=%s", state.get("job_id"))
+        return _END
     asked = from_state(state)
     if asked is not None and asked.goal is RepairGoal.standalone:
         logger.info("route_after_repair_attempt: standalone repair job → deliver the repair, no "

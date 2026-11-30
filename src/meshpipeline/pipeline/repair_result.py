@@ -189,6 +189,32 @@ def accepted_by_person(directives, result: Mapping | None = None) -> bool:
     return bool(waiting) and waiting <= accepted
 
 
+#: The attempt outcome of a run whose approved repair could not be restored (application/repair_held.py): the
+#: run ends there, says so plainly and offers a re-run - it never repairs again on its own.
+CANDIDATE_LOST = "candidate_lost"
+
+#: `review_answer`'s two answers.
+APPROVED, KEPT_ORIGINAL = "approved", "kept_original"
+
+
+def review_answer(directives) -> str | None:
+    """The person's answer to a WAITING CHANGE, as the review re-run carries it: APPROVED (every waiting change
+    accepted), KEPT_ORIGINAL (any left or unanswered), or None - not a run answering a change review.
+    An answered run restores the repair the person reviewed (application/repair_held.py); it never repairs again."""
+    if not any(isinstance(d, Mapping) and d.get("op") in (ACCEPT_OP, LEAVE_OP) for d in directives or ()):
+        return None
+    return APPROVED if accepted_by_person(directives) else KEPT_ORIGINAL
+
+
+def held_candidate(directives) -> dict | None:
+    """The held repair the review was about (`candidate` on its accept/leave directives), or None."""
+    for d in directives or ():
+        if isinstance(d, Mapping) and d.get("op") in (ACCEPT_OP, LEAVE_OP) \
+                and isinstance(d.get("candidate"), Mapping):
+            return dict(d["candidate"])
+    return None
+
+
 def without_acceptances(directives) -> tuple:
     """The directives the repair planner may play: a person's accept or leave is not an operation."""
     return tuple(d for d in directives or () if not (isinstance(d, Mapping)
@@ -221,7 +247,7 @@ def review_items(result: Mapping) -> list[dict]:
                              "points": [list(p) for p in (location.get("points") or ())
                                         if isinstance(p, (list, tuple))][:20]},
             "message": (f"Fixing this {type_words(kind)} moved the part by "
-                        f"{_mm(change)}, more than the {_mm(allowed)} allowed without your "
+                        f"{_mm(change)}, more than the {_mm(allowed)} we apply without your "
                         "approval"),
             "origin": REVIEW_ORIGIN,
             "proposal": {"op": ACCEPT_OP, "targets": [pid], "source": "repair"},
@@ -374,6 +400,10 @@ def _section(state: Mapping, *, choice: str) -> dict:
     attempt = _sub(state, "repair_attempt")
     if not attempt:
         return base
+    if attempt.get("outcome") == CANDIDATE_LOST:
+        # THE APPROVED REPAIR COULD NOT BE RESTORED: nothing was applied, and the closing says so
+        return {**base, "candidate_lost": True,
+                "candidate_unreachable": bool(_sub(attempt, "detail").get("unreachable"))}
     record = _sub(attempt, "result")
     # the review decision's copy, else the engine's own on the attempt record (PR 1 writes it there
     # on every exit, a refused repair included - `repair_attempt.repair_result_v5`)
@@ -395,7 +425,9 @@ def _section(state: Mapping, *, choice: str) -> dict:
                            # (a review re-run) - a change that needed review is NOT "approved"
                            # merely because it was reviewed for
                            "applied": bool(record.get("applied", True)),
-                           "accepted_by_person": bool(record.get("accepted_by_person"))}
+                           "accepted_by_person": bool(record.get("accepted_by_person")),
+                           # the person kept their original on the review: nothing was applied
+                           "declined_by_person": bool(record.get("declined_by_person"))}
     if not result:
         return {**out, **_v3_section(attempt)}
     allowed = _num(result.get("allowed_change_mm"))
@@ -436,6 +468,6 @@ def summary_text(sec: Mapping) -> str:
     return done_line(_count(counts.get("fixed")), _count(counts.get("found")))
 
 
-__all__ = ["ACCEPT_OP", "REVIEW_ORIGIN", "accepted_by_person", "extract", "needs_review",
-           "over_threshold", "review_items", "review_threshold_mm", "section", "summary_text",
-           "without_acceptances"]
+__all__ = ["ACCEPT_OP", "APPROVED", "CANDIDATE_LOST", "KEPT_ORIGINAL", "REVIEW_ORIGIN", "accepted_by_person",
+           "extract", "held_candidate", "needs_review", "over_threshold", "review_answer", "review_items",
+           "review_threshold_mm", "section", "summary_text", "without_acceptances"]

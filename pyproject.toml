@@ -93,6 +93,9 @@ ignore = [
 [tool.mypy]
 cache_dir = "BETA/repository-local/generated/mypy"
 python_version = "3.11"
+# The code runs on Linux (CI, every image, every worker), so it is typed as Linux: on a Mac mypy otherwise reads
+# os.sched_getaffinity as missing and the ratchet reports two "new" errors CI never sees.
+platform = "linux"
 ignore_missing_imports = true     # heavy deps (pyvista, gmsh, langgraph) lack stubs
 warn_unused_ignores = true
 warn_redundant_casts = true

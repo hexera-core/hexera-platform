@@ -213,6 +213,7 @@ def test_a_watched_engines_run_is_capped_only_by_the_machine(monkeypatch, tmp_pa
     assert prepared.refusal is None and prepared.cap == NT.CLOUD_RUN_WALL_S
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="CPU is read from /proc (sandbox/liveness)")
 def test_a_quiet_run_still_burning_cpu_is_not_stalled(tmp_path):
     """The FEA watch rule (sandbox/liveness, PR #318) for CFD too: no output for 2 s against a 1 s
     window, but the process computes the whole time - it finishes, never stopped as stuck."""

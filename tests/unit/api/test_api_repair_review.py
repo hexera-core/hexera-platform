@@ -675,3 +675,80 @@ async def test_accepting_a_proposed_heal_reaches_the_heal_aimed_at_the_whole_cro
     assert [(t.fingerprint, t.entity_index) for t in candidate.targets] == [
         ("face:0003", 3), ("face:0007", 7)]
     assert candidate.item_id == str(uuid.UUID(int=1)) and planner.unplayable == []
+
+
+# ------------------------------------------- a change review resumes with the repair it reviewed (repair_held)
+
+def _change(state="open", candidate=None, decided=1):
+    """A CRS v5 waiting change as the park holds it (repair_result.review_items + repair_review_park.with_held)."""
+    proposal = {"op": "accept_change", "targets": ["whole_part"], "source": "repair"}
+    if candidate is not None:
+        proposal["candidate"] = candidate
+    item = _item(1, group="change_review:whole_part", state=state, proposal=proposal,
+                 decided=decided if state != "open" else 0)
+    item.origin, item.fingerprint, item.defect_code = "change_review", "whole_part", "whole_part"
+    return item
+
+
+def _held_in_store(tmp_path) -> dict:
+    from meshpipeline.contracts.object_storage import get_object_store
+    store = get_object_store()
+    step, record = tmp_path / "held.step", tmp_path / "held.json"
+    step.write_bytes(b"held part")
+    record.write_bytes(b"{}")
+    store.upload_file(local_path=step, object_key="jobs/j/held-1.step")
+    store.upload_file(local_path=record, object_key="jobs/j/held-repair-1.json")
+    return {"step_key": "jobs/j/held-1.step", "step_sha256": "a" * 64,
+            "record_key": "jobs/j/held-repair-1.json", "record_sha256": "b" * 64, "suffix": ".step"}
+
+
+async def test_an_approval_resumes_with_the_held_repair_it_approved(tmp_path):
+    ref = _held_in_store(tmp_path)
+    world = World([_change("accepted", ref)])
+    assert (await world.call("POST", "/review/run")).status_code == 202
+    directives = world.dispatch.call_args.args[2]["repair_directives"]
+    accepts = [d for d in directives if d["op"] == "accept_change"]
+    assert accepts and all(d["candidate"] == ref for d in accepts)
+    from meshpipeline.pipeline.repair_result import APPROVED, held_candidate, review_answer
+    assert review_answer(directives) == APPROVED and held_candidate(directives) == ref
+
+
+async def test_an_approval_whose_held_repair_is_gone_is_a_plain_410_and_changes_nothing(tmp_path):
+    from meshpipeline.application.repair_held import LOST_TEXT
+    from meshpipeline.contracts.object_storage import get_object_store
+    ref = _held_in_store(tmp_path)
+    get_object_store().delete_object(object_key=ref["step_key"])
+    # expired, and never held (a park from before the repair was held)
+    for items in ([_change("accepted", ref)], [_change("accepted")]):
+        world = World(items)
+        r = await world.call("POST", "/review/run")
+        assert r.status_code == 410 and r.json()["detail"] == LOST_TEXT
+        world.job_repo.transition.assert_not_awaited()
+        world.repo.close_park.assert_not_awaited()
+        world.dispatch.assert_not_awaited()
+
+
+async def test_a_store_that_cannot_be_asked_is_try_again_never_gone(tmp_path, monkeypatch):
+    from meshpipeline.application import repair_held
+
+    def boom(_ref):
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(repair_held, "present", boom)
+    world = World([_change("accepted", _held_in_store(tmp_path))])
+    r = await world.call("POST", "/review/run")
+    assert r.status_code == 503 and "try again" in r.json()["detail"]
+    world.job_repo.transition.assert_not_awaited()
+
+
+async def test_keeping_the_original_needs_no_held_repair_and_carries_its_reference(tmp_path):
+    from meshpipeline.contracts.object_storage import get_object_store
+    ref = _held_in_store(tmp_path)
+    get_object_store().delete_object(object_key=ref["step_key"])
+    world = World([_change("left", ref)])
+    assert (await world.call("POST", "/review/run")).status_code == 202
+    directives = world.dispatch.call_args.args[2]["repair_directives"]
+    leaves = [d for d in directives if d["op"] == "leave_change"]
+    assert leaves and leaves[0]["candidate"] == ref
+    from meshpipeline.pipeline.repair_result import KEPT_ORIGINAL, review_answer
+    assert review_answer(directives) == KEPT_ORIGINAL

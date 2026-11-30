@@ -38,7 +38,8 @@ THE BOUNDS, so a check stays a check:
     `MAX_REFINED_TRIANGLES`. Over it, every wall size is scaled up by one factor (as the product scales a plan to its
     element limit) but never past the product's validity minimum (fea_plan.KEEP_THROUGH = one element through the
     wall); still over, the THICKEST walls are dropped. The plan says so (`capped`, `scale`, `dropped`).
-  * At most `MAX_CANDIDATES` face pairs examined (nearest boxes first) and `MAX_WALLS` walls sized: bounded by COUNT,
+  * At most `MAX_CANDIDATES` face pairs examined (only pairs whose boxes come within the thickest wall kept, nearest
+    real box separation first), at most `WALL_SCAN_FACTOR` x `MAX_WALLS` read, and `MAX_WALLS` sized: bounded by COUNT,
     never by a clock, so the same file always gets the same plan. The child's clock (`MEASURE_TIMEOUT_S`) is a safety
     net; a file it fires on is meshed without local sizing and the plan says `unmeasured`.
 """
@@ -61,7 +62,7 @@ from meshpipeline.engines.fea_mesh_config import CURVATURE_POINTS as _PRODUCT_CU
 from meshpipeline.engines.fea_plan import GROWTH, KEEP_THROUGH, MIN_DIVISIONS, WALL_ELEMENTS
 
 #: bump on any change to what `measure` or `plan` produce for the same file
-SIZING_VERSION = 9
+SIZING_VERSION = 10
 #: pairs closer than this share of the diagonal are scanned: the production base size (fea_plan.MIN_DIVISIONS)
 SCAN_OF_DIAG = 1.0 / MIN_DIVISIONS
 #: a wall is sized only when it is thinner than this share of the production base size (diagonal / 10): the walls
@@ -87,8 +88,10 @@ SPOT_FACTOR = 3.0
 MAX_CANDIDATES = 2000
 #: walls sized, thinnest first: every one adds two Thresholds gmsh evaluates at every point it places
 MAX_WALLS = 24
-#: at most this many x MAX_WALLS of the thinnest pairs are read for their samples (corners are skipped, not sized)
-WALL_SCAN_FACTOR = 4
+#: at most this many x MAX_WALLS of the thinnest pairs are read for their samples (corners are skipped, not sized).
+#: v10: 4 let corners starve the walls - on the shaft-in-bore part 37b6afa4cf69 (abc 0055_00555512) 90 corners filled
+#: the 96 reads and its failing 1.5875 mm tube wall (the 21st thinnest WALL, behind 184 corners) was never read
+WALL_SCAN_FACTOR = 10
 #: thin points per wall handed to Netgen, at most
 MAX_POINTS = 64
 #: the walls' surface triangle estimate is held to this (the members' real element counts run 10-30x it: the volume
@@ -118,6 +121,11 @@ def config() -> dict:
             "triangles_per_h2": TRIANGLES_PER_H2, "sampling": [SAMPLING_MIN, SAMPLING_MAX],
             "wall": "same solid, no shared edge/vertex, closest-point midpoint inside the material",
             "law": "max over the wall's two faces of Threshold(Distance to the face)"}
+
+
+def box_separation(a: Sequence[float], b: Sequence[float]) -> float:
+    """The distance between two axis-aligned boxes (xmin, ymin, zmin, xmax, ymax, zmax); 0 when they meet."""
+    return math.sqrt(sum(max(0.0, max(a[n], b[n]) - min(a[n + 3], b[n + 3])) ** 2 for n in range(3)))
 
 
 def floor_mm(diag_mm: float) -> float:
@@ -423,11 +431,19 @@ def measure(step: str) -> dict:
     TopExp.MapShapes_s(shape, TopAbs_VERTEX, vertices)
     limit = SCAN_OF_DIAG * diag
     boxes: list[tuple[float, float, float, float, float, float]] = []
+    raw: list[list[float]] = []
     shared: list[set[int]] = []
-    half = limit / 2.0
+    # CANDIDATES WITHIN THE THICKEST WALL KEPT, NEAREST FIRST (v10). Boxes grown by half the production base size made
+    # every pair of a part "touching" (separation 0), so the MAX_CANDIDATES cut fell in face-index order: on
+    # 0052_00526588 the failing 0.294 mm wall was candidate 30,840 of 95,398 and never measured. A pair whose boxes
+    # are farther apart than `reach` cannot be a wall this scan keeps (`gaps` drops it), so boxes grow by reach / 2
+    # and the candidates are ordered by their REAL box separation.
+    reach = THIN_OF_BASE * limit
+    half = reach / 2.0
     for i in range(1, faces.Extent() + 1):
         face = faces.FindKey(i)
         b = _box(face)
+        raw.append(b)
         boxes.append((b[0] - half, b[1] - half, b[2] - half, b[3] + half, b[4] + half, b[5] + half))
         own: set[int] = set()
         for kind, index, sign in ((TopAbs_EDGE, edges, 1), (TopAbs_VERTEX, vertices, -1)):
@@ -437,8 +453,9 @@ def measure(step: str) -> dict:
                 exp.Next()
         shared.append(own)
     solid_of = _solid_of(maps)
-    candidates = [(s, a, b) for s, a, b in CF.candidate_pairs(boxes, shared)
-                  if solid_of.get(a) is not None and solid_of.get(a) == solid_of.get(b)][:MAX_CANDIDATES]
+    same = [(a, b) for _s, a, b in CF.candidate_pairs(boxes, shared)
+            if solid_of.get(a) is not None and solid_of.get(a) == solid_of.get(b)]
+    candidates = sorted((box_separation(raw[a - 1], raw[b - 1]), a, b) for a, b in same)[:MAX_CANDIDATES]
     sample_cache: dict[int, list] = {}
 
     def samples(i: int) -> list:
@@ -498,6 +515,7 @@ def measure(step: str) -> dict:
     out["corners"] = corners
     out["walls_read"] = len(found)
     out["examined"] = len(candidates)
+    out["candidates"] = len(same)
     return out
 
 

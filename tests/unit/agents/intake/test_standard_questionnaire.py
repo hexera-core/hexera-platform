@@ -52,6 +52,13 @@ EXTERNAL_DECL = (
     "4000 mm along the flow. Far-field margins in reference lengths: 5 upstream, 10 downstream, 5 to each "
     "side, 5 above. The part is free in the flow; every far-field face is open. Part size: 4000 x 1800 x "
     "1400 mm. The file is in millimetres.")
+#: "REPAIR CAD ONLY" chosen on the stage (geometry_confirmation.REPAIR_CHOICE_WORDS): an internal-flow part whose
+#: openings were never named - a mesh plan could not be built from it, and a repair plan needs none of it
+REPAIR_SAID = "Repair: repair the CAD only (repair_goal standalone) - deliver the fixed STEP, no mesh."
+REPAIR_INTERNAL_DECL = (
+    f"{CONFIRMED_MARK} the file is the fluid volume itself (Elbow), input_kind fluid-domain; the fluid flows "
+    f"through it. Part size: 100 x 60 x 40 mm. The file is in millimetres. {REPAIR_SAID}")
+REPAIR_FEA_DECL = f"{FEA_DECL} {REPAIR_SAID}"
 #: the openings the stage stores with an internal declaration (geometry_confirmation.patches_from)
 INTERNAL_PATCHES = [{"name": "inlet", "type": "inlet", "diameter_mm": 40.0, "near_mm": [0.0, 0.0, 0.0]},
                     {"name": "outlet", "type": "outlet", "diameter_mm": 40.0, "near_mm": [100.0, 60.0, 0.0]},
@@ -488,6 +495,12 @@ CASES = {
                                  "", [P, S, C, PL, F, PL, ST]),
     "cfd_flow_kind_shape_decides": ([("say", "CFD please"), ("named", BODY), ("stage", EXTERNAL_DECL),
                                      ("say", "OK"), ("say", "Proceed")], "", [P, S, C, PL, F, PL, ST]),
+    # "Repair CAD only" (CRS v5 beta): the plan follows the confirmation - no analysis, no flow conditions, no
+    # openings or patch names asked, and no model turn (slug runs: the intake asked for CFD labels and patch names)
+    "repair_only_internal_no_openings": ([("say", "water flowing through this elbow"),
+                                          ("stage", REPAIR_INTERNAL_DECL), ("say", "Proceed")],
+                                         "", [P, S, C, PL, ST]),
+    "repair_only_fea": ([("say", "FEA"), ("stage", REPAIR_FEA_DECL), ("say", "Proceed")], "", [P, S, C, PL, ST]),
 }
 
 
@@ -535,6 +548,74 @@ async def test_the_fea_plan_is_the_applications_when_the_answer_leaves_nothing_t
     assert world.session.domain == "Bracket Static stress FEA"
     assert "Static stress".lower() in world.session.request_txt.lower()
     assert ap.is_live(world.session.intake_gate.get("approval"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decl", [REPAIR_INTERNAL_DECL, REPAIR_FEA_DECL])
+async def test_a_repair_only_plan_is_a_repair_plan_and_asks_nothing_a_mesh_needs(monkeypatch, decl):
+    from meshpipeline.application.intake_brief import build_brief
+
+    world = await _run(monkeypatch, [("say", "check this part"), ("stage", decl)])
+    assert world.model.calls == 0
+    payload = world.session.intake_gate["approval"]["payload"]
+    assert payload["repair_goal"] == "standalone"
+    assert "No mesh is made" in world.session.request_txt and world.session.intake_patches in ([], None)
+    # nothing after the confirmation asks about flow, openings, labels or the analysis
+    msgs = world.session.messages
+    at = [flow.step_of(m["content"]) for m in msgs].index((C,))
+    after = [str(m["content"]) for m in msgs[at + 1:] if m.get("role") == "assistant"]
+    # ...and the plan's own line asks for no mesh requirements: it is the repair's
+    assert after == [ap.REPAIR_PROCEED_ASK], after
+    assert "mesh" not in ap.REPAIR_PROCEED_ASK.lower()
+    assert flow.step_of(ap.REPAIR_PROCEED_ASK) == (PL,)
+    assert flow.plan_line(msgs) == ap.REPAIR_PROCEED_ASK and flow.plan_line() == ap.PROCEED_ASK
+    # the card is a repair plan: what we check, what we may change, when a change waits, what you get
+    brief = build_brief(world.session)
+    assert brief["repair_goal"] == "standalone"
+    assert [r["label"] for r in brief["repair_plan"]] == ["What we'll check", "What we may change", "Review",
+                                                          "You get"]
+    assert "0.1 mm" in brief["repair_plan"][2]["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_repair_only_plan_is_not_swapped_to_the_flows_recommended_mesher(monkeypatch):
+    # slug crsv5rv, 0057_00578564: the part's wall (body-surface) with the flow through it, cfMesh measured best. The
+    # recommendation swapped cfMesh in for the repair plan, the admission refused it (purpose_incompatible) and the
+    # model was handed the turn - it asked whether to keep "repair only"
+    from meshpipeline.agents.intake import agent as intake_agent
+    from meshpipeline.agents.intake import measured_choice
+    from meshpipeline.engines.fitness import Recommendation
+
+    async def _cfmesh(state, messages):
+        return Recommendation(engine="cfmesh", reason="best on shapes like it", fits=(), shape="duct")
+    monkeypatch.setattr(intake_agent, "_measured_recommendation", _cfmesh)
+    monkeypatch.setattr(measured_choice, "prompt_block", lambda *a, **k: "")
+    decl = REPAIR_INTERNAL_DECL.replace("the fluid volume itself (Elbow), input_kind fluid-domain",
+                                        "the part's wall, hollow inside for the fluid (Duct), input_kind body-surface")
+    world = await _run(monkeypatch, [("say", "CFD - air flowing through it"), ("stage", decl)])
+    assert world.model.calls == 0
+    assert ap.is_live(world.session.intake_gate.get("approval"))
+    assert world.session.intake_gate["approval"]["payload"]["repair_goal"] == "standalone"
+    assert world.session.messages[-1]["content"] == ap.REPAIR_PROCEED_ASK
+
+
+def test_a_repair_only_run_is_accepted_in_the_repairs_own_words():
+    said = ap.accepted_line("part.step", "j-1", {"goal": "standalone"})
+    assert said.startswith("We'll repair your CAD and give you a fixed STEP file.") and "j-1" in said
+    assert "mesh" not in said.lower()
+    assert ap.accepted_line("part.step", "j-1", {"goal": "meshing"}).startswith("Mesh generation accepted")
+    assert ap.accepted_line("part.step", "j-1", None).startswith("Mesh generation accepted")
+
+
+def test_the_repair_plan_says_when_a_change_waits_and_follows_the_auto_accept_choice():
+    from meshpipeline.application.intake_brief import auto_accept_of, repair_plan_rows
+
+    assert "wait for your approval" in repair_plan_rows()[2]["text"]
+    assert "without asking" in repair_plan_rows(auto_accept=True)[2]["text"]
+    bypass = SimpleNamespace(messages=[{"role": "assistant", "content": f"{REPAIR_INTERNAL_DECL} Repairs are "
+                                        "accepted without review (auto_accept_repairs)."}])
+    assert auto_accept_of(bypass) is True
+    assert auto_accept_of(SimpleNamespace(messages=[{"role": "assistant", "content": REPAIR_INTERNAL_DECL}])) is False
 
 
 @pytest.mark.asyncio
@@ -628,6 +709,31 @@ async def test_a_reload_mid_intake_serves_the_conversation_and_its_open_step(mon
     assert bool(history["choices"]) is buttons
     assert (history["brief"] or {}).get("proceed_ask") == (ap.PROCEED_ASK if plan else None)
     assert history["job_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_repair_only_plan_cards_proceed_line_is_the_one_the_chat_said(monkeypatch):
+    # the console finds the plan line in the chat by the card's proceed_ask (ui/js/render/stage.js): both are the
+    # repair's, and a yes or a hedge at the plan is answered with it too
+    from meshpipeline.agents.intake import message as msgmod
+    from meshpipeline.api.v1 import chat as chatmod
+    world = await _run(monkeypatch, [("say", "check this part"), ("stage", REPAIR_INTERNAL_DECL)])
+    history = await chatmod.get_chat_history(SID, owner_id="alice", organization_id="")
+    assert (history["brief"] or {}).get("proceed_ask") == ap.REPAIR_PROCEED_ASK
+    assert world.session.messages[-1]["content"] == ap.REPAIR_PROCEED_ASK
+    assert msgmod._plan_line(world.session.messages) == ap.REPAIR_PROCEED_ASK
+    assert ap.ends_with_proceed_ask("Changed: x.\n\n" + ap.REPAIR_PROCEED_ASK)
+    assert ap.ends_with_proceed_ask(ap.PROCEED_ASK) and not ap.ends_with_proceed_ask("Proceed?")
+
+
+def test_the_plan_line_follows_a_goal_changed_in_the_chat_like_the_card_does():
+    # the card reads the submitted plan's repair_goal before the stage's (intake_brief.repair_goal_of): so does the line
+    repair_stage = [{"role": "assistant", "content": REPAIR_INTERNAL_DECL}]
+    mesh_stage = [{"role": "assistant", "content": INTERNAL_DECL}]
+    assert flow.plan_line(mesh_stage, {"repair_goal": "standalone"}) == ap.REPAIR_PROCEED_ASK
+    assert flow.plan_line(repair_stage, {"repair_goal": "meshing"}) == ap.PROCEED_ASK
+    assert flow.plan_line(repair_stage, {}) == ap.REPAIR_PROCEED_ASK
+    assert flow.plan_line(mesh_stage, None) == ap.PROCEED_ASK
 
 
 @pytest.mark.asyncio

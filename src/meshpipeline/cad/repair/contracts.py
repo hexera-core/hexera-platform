@@ -186,6 +186,25 @@ class RepairReport:
             "entities": [dict(e) for e in self.entities],
         }
 
+    @classmethod
+    def from_dict(cls, payload: dict) -> RepairReport:
+        """The report `to_dict` wrote, read back: how a repair HELD FOR REVIEW is restored on the
+        approved run rather than repaired a second time (application/repair_held.py)."""
+        return cls(
+            defects=tuple(RepairDefect(code=DefectCode(d["code"]),
+                                       severity=DefectSeverity(d["severity"]),
+                                       message=str(d.get("message") or ""),
+                                       count=int(d.get("count") or 1),
+                                       details=dict(d.get("details") or {}))
+                          for d in payload.get("defects") or ()),
+            measurements=tuple(RepairMeasurement(name=str(m["name"]), value=m.get("value"),
+                                                 unit=str(m.get("unit") or ""))
+                               for m in payload.get("measurements") or ()),
+            operations=tuple(dict(op) for op in payload.get("operations") or ()),
+            summary=str(payload.get("summary") or ""),
+            diagnostics=dict(payload.get("diagnostics") or {}),
+            entities=tuple(dict(e) for e in payload.get("entities") or ()))
+
 
 @dataclass(frozen=True, slots=True)
 class RepairResult:

@@ -1,0 +1,702 @@
+{
+ "derived_from": {
+  "commit": "7c00602ed0cf00d3f36b591d3f908fa43bdd9e70",
+  "doc": "docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md",
+  "wave": "snap-nrm-202611290944"
+ },
+ "description": "surface_crossing left (fix 5)",
+ "files": [
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0061_00610091_0eac20cb919cf7202186d939_step_000.step",
+   "sha256": "1b6481c3ecd037b018fe6a6fcda8a84319248ee452eeff386a426b8a84cfb757",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "inverted_elements",
+      "min_sicn": -5.1235816057436616e-15,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0006287128303110099,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0026547367519760287,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0051_00510567_589a00b4d2bc860f82f79a88_step_004.step",
+   "sha256": "3e7c2a1197c3ea8dd86412fc29ec99bdca15740fd8898aae1bc87d8595710051",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 4.648738667062473e-05,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.25480654313968215,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "self_intersection",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0056_00569919_58b4bffcdbdd800f7e6d3ddc_step_004.step",
+   "sha256": "448333aaadf65eb33acc078b7cb1a4bc5889f116b2a15d8f17a4a4b30a620a55",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "self_intersection"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.315962523831402,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0051_00516238_a001174e1863a81de4ee0f48_step_000.step",
+   "sha256": "4edc147fba727364aadb94dff9c81430edc2d10ff2e57ca5fcf3d2bc199ec7e3",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.015647663839225917,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28530315484062446,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "edge_through_face",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0061_00619937_58c915a03045b20fe8b6b4a3_step_001.step",
+   "sha256": "6892359075ba058f3aa373e2ef879222872bba45b7bebff04269402c331a257c",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.001606929868239739,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "self_intersection",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0055_00557863_383d8ed7f079f44b9dfecc72_step_000.step",
+   "sha256": "9ceb64b12b9cc72a641cb6a9f99f77632224b147688ecf0e9111614ec6354f10",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "self_intersection",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 8.302456857035248e-05,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "edge_through_face",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "occt/trj4_s1-ug-214.stp",
+   "sha256": "cfe077313b04ba9527be5aa113df78cd36c1542dbafad1cdb5670a2b68b9e229",
+   "source": "occt",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.06137117356951643,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0053_00539618_58a6d600ebf14d0f8e1e94e1_step_008.step",
+   "sha256": "fa37bbd5673be13ffc1bbc09bd6c7d67f2a06bd18fdc6ec214d04045a36d517c",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00031098969030126885,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.4654552433139558,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": false
+   }
+  }
+ ],
+ "notes": {
+  "1b6481c3ecd037b018fe6a6fcda8a84319248ee452eeff386a426b8a84cfb757": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "closed_periodic_face",
+    "overlap_self_intersection",
+    "surface_crossing"
+   ],
+   "faces": 2247,
+   "panel": 0,
+   "prior_wall_s": {
+    "v5": 4008.7
+   },
+   "solids": 158,
+   "why_bucket": "invalid_brep_left"
+  },
+  "3e7c2a1197c3ea8dd86412fc29ec99bdca15740fd8898aae1bc87d8595710051": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "close_faces",
+    "facet_crossing_local",
+    "low_quality",
+    "overlap_self_intersection",
+    "surface_crossing"
+   ],
+   "faces": 629,
+   "panel": 0,
+   "prior_wall_s": {
+    "v5": 2792.1
+   },
+   "solids": 8,
+   "why_bucket": "invalid_brep_left"
+  },
+  "448333aaadf65eb33acc078b7cb1a4bc5889f116b2a15d8f17a4a4b30a620a55": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "facet_crossing_local",
+    "overlap_self_intersection",
+    "surface_crossing"
+   ],
+   "faces": 17,
+   "panel": 1,
+   "prior_wall_s": {
+    "v5": 1116.8
+   },
+   "solids": 2,
+   "why_bucket": "invalid_brep_left"
+  },
+  "4edc147fba727364aadb94dff9c81430edc2d10ff2e57ca5fcf3d2bc199ec7e3": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "facet_crossing_local",
+    "overlap_self_intersection",
+    "surface_crossing"
+   ],
+   "faces": 280,
+   "panel": 0,
+   "prior_wall_s": {
+    "v5": 1404.3
+   },
+   "solids": 5,
+   "why_bucket": "invalid_brep_left"
+  },
+  "6892359075ba058f3aa373e2ef879222872bba45b7bebff04269402c331a257c": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "surface_crossing"
+   ],
+   "faces": 230,
+   "panel": 1,
+   "prior_wall_s": {
+    "v5": 1180.1
+   },
+   "solids": 3,
+   "why_bucket": "timed_out"
+  },
+  "9ceb64b12b9cc72a641cb6a9f99f77632224b147688ecf0e9111614ec6354f10": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "facet_crossing_local",
+    "overlap_self_intersection",
+    "surface_crossing"
+   ],
+   "faces": 1514,
+   "panel": 0,
+   "prior_wall_s": {
+    "v5": 3783.5
+   },
+   "solids": 9,
+   "why_bucket": "invalid_brep_left"
+  },
+  "cfe077313b04ba9527be5aa113df78cd36c1542dbafad1cdb5670a2b68b9e229": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "surface_crossing"
+   ],
+   "faces": 138,
+   "panel": 1,
+   "prior_wall_s": {
+    "v5": 1064.3
+   },
+   "solids": 11,
+   "why_bucket": "aimed_no_survivor"
+  },
+  "fa37bbd5673be13ffc1bbc09bd6c7d67f2a06bd18fdc6ec214d04045a36d517c": {
+   "bucket": "surface_crossing",
+   "classes_left": [
+    "surface_crossing"
+   ],
+   "faces": 458,
+   "panel": 0,
+   "prior_wall_s": {
+    "v5": 1477.2
+   },
+   "solids": 5,
+   "why_bucket": "timed_out"
+  }
+ },
+ "split": "dev",
+ "subset": "surface_crossing",
+ "subset_of": "PROVISIONAL_dev_v2.json"
+}

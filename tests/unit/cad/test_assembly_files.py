@@ -2,6 +2,7 @@
 # Boundaries: parts built in the test under tmp_path; the upload route runs with its database and store mocked (as tests/unit/api/test_upload_greeting.py does).
 from __future__ import annotations
 
+import sys
 import uuid
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
@@ -161,6 +162,8 @@ def test_the_kernel_join_keeps_each_files_own_body_names(tmp_path):
     assert [p[0] for p in _parts(tmp_path / "joined.step")] == ["Flange", "Gasket", "bolt_in_metres"]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="the join's memory guard is an RLIMIT_AS cap, which only Linux enforces")
 def test_a_join_past_its_guard_is_refused_in_plain_words(tmp_path):
     from meshpipeline.cad.ingest.assembly_files import combine_guarded
 

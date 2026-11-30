@@ -121,7 +121,7 @@ def test_an_unlocated_netgen_failure_is_classed_from_one_whole_part_scan_per_fil
     d = Defect("S@u", "mesher", "netgen_meshing_failed", (), member="netgen_occ", cls=cls, cause=cause)
     from meshpipeline.cad.repair_v4 import seq
     from meshpipeline.cad.repair_v5 import loop
-    assert loop.table_key(d) == "close_faces:coaxial"
+    assert loop.table_key(d) == "close_faces:gap_two_coaxial_slip_sag"
     assert seq.params_for("split_aligned", d) == (["F1", "F2"], {"segments": 16, "scope": "targets"})
     assert seq.params_for("split_by_proximity", d)[1] == {"face_pairs": [["F1", "F2"]], "target_ratio": 0.25}
 

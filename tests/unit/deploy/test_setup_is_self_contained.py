@@ -73,6 +73,10 @@ def _run_setup(root: Path, bindir: Path) -> subprocess.CompletedProcess:
 def setup_run(tmp_path_factory):
     if not _docker():
         pytest.skip("docker is unavailable here")
+    # the shim hands setup's validation to the REAL Docker, so a CLI whose daemon is not running (Docker Desktop
+    # quit on a Mac) is no Docker either: setup then stops at "Validating Docker", which is not what is asked here
+    if subprocess.run([_docker(), "info"], capture_output=True).returncode != 0:
+        pytest.skip("the Docker daemon is not answering here")
     tmp = tmp_path_factory.mktemp("setup")
     log = tmp / "docker.log"
     log.write_text("")
