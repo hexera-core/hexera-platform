@@ -156,6 +156,14 @@ def _poll_until(conn: Any, end: float) -> bool:
             return True
 
 
+def _phase_end() -> float | None:
+    """The current phase's end (`verdict.wall.phase_deadline`), imported at call time: `verdict` imports this module's
+    callers, so a top-level import would be circular."""
+    from meshpipeline.cad.repair_v4.verdict import wall
+
+    return wall.phase_deadline()
+
+
 #: a successful kernel call at least this long is logged (the event log's "where did the wall go")
 SLOW_CALL_S = 2.0
 
@@ -247,6 +255,12 @@ class WorkerPool:
     def call(self, fn_name: str, payload: dict, *, timeout_s: float) -> CallResult:
         if self._closed:
             raise RuntimeError("pool is closed")
+        # CRS v5 HARD PHASE LIMITS (`wall.phase`): no call starts after its phase's end, and one still running at it
+        # is cut there like any timeout (worker killed and replaced) - whatever timeout its caller asked for
+        phase_end = _phase_end()
+        if phase_end is not None and time.monotonic() >= phase_end:
+            return self._done(fn_name, "timeout", None, f"{fn_name} not started: its phase's deadline has passed",
+                              time.monotonic())
         slot = self._idle.get()
         if slot is not None:
             with self._lock:
@@ -272,9 +286,12 @@ class WorkerPool:
                 worker.next_id += 1
                 req_id = worker.next_id
                 worker.conn.send((req_id, fn_name, payload, EV.context()) if EV.enabled() else (req_id, fn_name, payload))
-                if not _poll_until(worker.conn, start + timeout_s):
+                end = start + timeout_s if phase_end is None else min(start + timeout_s, phase_end)
+                if not _poll_until(worker.conn, end):
                     cut = CALL_DEADLINE.get()
-                    if cut is not None and cut.at is not None and time.monotonic() < start + timeout_s:
+                    if end < start + timeout_s and time.monotonic() >= end:
+                        status, error = "timeout", f"{fn_name} cut at its phase's deadline; worker killed"
+                    elif cut is not None and cut.at is not None and time.monotonic() < start + timeout_s:
                         status, error = "timeout", f"{fn_name} cut at the doomed cap; worker killed"
                     else:
                         status, error = "timeout", f"{fn_name} exceeded {timeout_s}s; worker killed"

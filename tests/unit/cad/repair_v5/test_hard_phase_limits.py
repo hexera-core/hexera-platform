@@ -1,0 +1,169 @@
+"""CRS v5 HARD PHASE LIMITS (2026-11-30): every phase ends by its deadline, in-flight checks included, and the
+delivery always keeps its reserve of the file wall.
+
+Measured on #575's paired runs: the fallback's wall only stopped it STARTING work, so its last checks ran 50-400 s past
+its window (4ef8e443ffa2: 582 s on a 532 s window, the delivery panel had 48.7 s and refused to start; fa37bbd5673b:
+1,213 s on 820 s). The class loop's round-end full checks had no deadline either (Greptile P1 on #575).
+
+The kernel calls here are the worker pool's test-only functions (HEXERA_TEST_KERNEL_FNS=1): a real process that never
+answers stands in for a slow mesher or layer-1 check."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from tests.unit.cad.repair_v4.test_b24_seq_arm import _Judge, _local, _patched, _site
+from tests.unit.cad.repair_v5.test_loop import _WSI, _pair_facts, _recording  # noqa: F401  (autouse fixture)
+
+from meshpipeline.cad.repair_v4 import limits
+from meshpipeline.cad.repair_v4.verdict import wall
+from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
+from meshpipeline.cad.repair_v5 import loop
+from meshpipeline.cad.repair_v5 import tournament as T
+from meshpipeline.cad.repair_v5.tournament import Guarded
+
+#: a fake slow check asks for far more than any phase has: only the phase can stop it in time
+SLOW_TIMEOUT_S = 600.0
+#: how late past its deadline a cut call may come back (the kill, the reap, a loaded CI host)
+SLACK_S = 3.0
+
+
+@pytest.fixture
+def pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkerPool]:
+    monkeypatch.setenv("HEXERA_TEST_KERNEL_FNS", "1")
+    p = WorkerPool(1)
+    try:
+        yield p
+    finally:
+        p.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_wall_leaks() -> Iterator[None]:
+    yield
+    wall.set_file_deadline(None)
+
+
+def test_a_slow_check_in_flight_is_cut_at_its_phase_deadline_and_the_pool_recovers(pool: WorkerPool) -> None:
+    t0 = time.monotonic()
+    with wall.phase(t0 + 1.0):
+        got = pool.call("sleep_forever", {}, timeout_s=SLOW_TIMEOUT_S)
+    took = time.monotonic() - t0
+    assert got.status == "timeout" and not got.ok
+    assert "phase's deadline" in (got.error or "")
+    assert took < 1.0 + SLACK_S                 # not the 600 s the call asked for
+    assert wall.phase_deadline() is None        # leaving the phase restores "no phase"
+    assert pool.call("echo", {}, timeout_s=20).ok   # the killed worker was replaced
+
+
+def test_no_check_is_started_after_its_phase_ended(pool: WorkerPool) -> None:
+    before = pool.call("echo", {}, timeout_s=20)
+    with wall.phase(time.monotonic() - 1.0):
+        got = pool.call("echo", {}, timeout_s=20)
+    assert got.status == "timeout" and "not started" in (got.error or "")
+    after = pool.call("echo", {}, timeout_s=20)
+    assert before.value and after.value and after.value["pid"] == before.value["pid"]   # no worker was killed
+
+
+def test_a_panel_inside_a_phase_clips_its_members_to_the_phase_not_the_file_wall() -> None:
+    now = time.monotonic()
+    wall.set_file_deadline(now + 10_000.0)
+    with wall.phase(now + 100.0):
+        timeout, clipped = wall.clip_member_timeout(4, 300.0, threads=4)
+        assert clipped and timeout <= (100.0 - wall.PANEL_OVERHEAD_S) / 3
+    with wall.phase(now + 50.0), pytest.raises(wall.TooLateToStart, match="this phase's wall"):
+        wall.clip_member_timeout(4, 300.0, threads=4)
+    assert wall.clip_member_timeout(4, 300.0, threads=4) == (300.0, False)   # outside the phase: the file wall
+
+
+def test_phases_nest_to_the_earlier_end_and_restore_the_outer_one() -> None:
+    now = time.monotonic()
+    with wall.phase(now + 100.0):
+        with wall.phase(now + 500.0):
+            assert wall.phase_deadline() == now + 100.0   # an inner phase never extends the outer one
+        with wall.phase(now + 20.0):
+            assert wall.phase_deadline() == now + 20.0
+        assert wall.phase_deadline() == now + 100.0
+    assert wall.phase_deadline() is None and wall.remaining_s() is None
+
+
+def test_the_delivery_reserve_is_data_in_limits_with_a_floor() -> None:
+    assert loop.deliver_reserve_s is limits.deliver_reserve_s
+    assert limits.deliver_reserve_s(None) == limits.DELIVER_RESERVE_MIN_S        # untimed input: the floor
+    assert limits.deliver_reserve_s(10.0) == limits.DELIVER_RESERVE_MIN_S        # a cached input panel under-reads
+    assert limits.deliver_reserve_s(400.0) == limits.DELIVER_RESERVE_FACTOR * 400.0
+    assert limits.deliver_reserve_s(None, 2.0) == 2.0 * limits.DELIVER_RESERVE_MIN_S   # large parts keep more
+
+
+def _site_of() -> Any:
+    return _site("S@F1", kind="self_overlap", entities=["F1"],
+                 failures=[{"mesher": "gmsh_default", "error_kind": "overlapping_facets"}],
+                 graph={"mesher_faces": ["F1"]})
+
+
+def _run(pool: WorkerPool, judge: Any, *, wall_s: float, fallback: Any = None, reserve_s: float | None = None
+         ) -> Any:
+    start = _WSI(0)
+    site = _site_of()
+    return loop.repair_v5(pool, start, "o.step", judge=judge, sites_of=lambda pool, ws, v: [site], h_mm=2.0,
+                          start_verdict=judge.full(None, start, "o.step"), wall_s=wall_s, fallback=fallback,
+                          run_stage=lambda *a, **k: None, verify=lambda *a, **k: _local(),
+                          guard=lambda *a: Guarded(None, 0.0), conformal=False, reserve_s=reserve_s)
+
+
+def test_the_fallback_is_cut_at_its_window_so_the_delivery_keeps_its_reserve(
+        pool: WorkerPool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """4ef8e443ffa2's shape, in seconds: a fallback whose last check runs on past its window. The window ends where
+    the delivery's reserve begins, and the check in flight is cut there, so the delivery starts with its reserve."""
+    monkeypatch.setattr(loop, "MIN_FALLBACK_S", 0.5)
+    reserve = 4.0
+    wall.set_file_deadline(time.monotonic() + reserve + 5.0)    # the fallback's window: what the reserve leaves
+    seen: dict[str, Any] = {}
+
+    class _NotClean:
+        changed, clean, reason = False, False, "wall"
+
+        def __init__(self, ws: Any, v: Any) -> None:
+            self.best, self.best_verdict = ws, v
+
+    def fallback(best: Any, verdict: Any, left: float) -> Any:
+        seen["left"] = left
+        t = time.monotonic()
+        seen["call"] = pool.call("sleep_forever", {}, timeout_s=SLOW_TIMEOUT_S)    # the in-flight check
+        seen["took"] = time.monotonic() - t
+        return _NotClean(best, verdict)
+
+    with _patched(_recording(1, [])):
+        out = _run(pool, _Judge(), wall_s=1000.0, fallback=fallback, reserve_s=reserve)
+    left = wall.file_remaining_s()
+    assert out.fallback is not None and seen["call"].status == "timeout"
+    assert "phase's deadline" in (seen["call"].error or "")
+    assert seen["took"] <= seen["left"] + SLACK_S
+    assert left is not None and left >= reserve - SLACK_S       # the delivery starts with its reserve
+
+
+def test_the_class_loops_round_end_full_check_is_cut_at_the_loops_deadline(
+        pool: WorkerPool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Greptile P1 on #575: the round-end full check ran with no deadline. It now ends with the class loop (its wall
+    plus the full checks' share), whatever timeout the check asked for."""
+    calls: list[Any] = []
+
+    class _SlowJudge(_Judge):
+        def full(self, pool_: Any, ws: Any, original: str) -> Any:
+            if pool_ is not None:                     # the round-end check (the start verdict is handed in)
+                calls.append(pool.call("sleep_forever", {}, timeout_s=SLOW_TIMEOUT_S))
+            return super().full(pool_, ws, original)
+
+    monkeypatch.setattr(T, "MIN_LOCAL_S", 0.0)     # a 2 s wall still checks its candidates locally (fakes: instant)
+    wall_s = 2.0
+    t0 = time.monotonic()
+    with _patched(_recording(1, [])):
+        out = _run(pool, _SlowJudge(), wall_s=wall_s)
+    took = time.monotonic() - t0
+    loop_end = wall_s * loop.SEQ_SHARE * (1.0 + loop.PANEL_SHARE)
+    assert calls and calls[0].status == "timeout" and "phase's deadline" in (calls[0].error or "")
+    assert took <= loop_end + SLACK_S
+    assert out.seq.rounds and out.seq.rounds[0].kept >= 1
