@@ -1,0 +1,188 @@
+# Responsibility: Verify the simplification check's iterative solver: CalculiX's C3D10 element (rigid motions cost nothing, linear fields are reproduced exactly), the same answer as a direct sparse solve, reactions that are the unmodified stiffness's, a deadline that is kept, and verify.solve choosing between it and CalculiX.
+# Boundaries: numpy meshes built here (a box of 10-node tets), no gmsh and no CalculiX - verify.solve_ccx is stood in for where the dispatch is tested.
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import pytest
+
+from meshpipeline.cad.simplify import fe_solve as F
+from meshpipeline.cad.simplify import verify as V
+
+#: the six tets of a hex cell (corner indices 0..7 of the unit cube, x fastest), all positively oriented
+_HEX_TETS = [(0, 1, 3, 7), (0, 1, 7, 5), (0, 5, 7, 4), (0, 3, 2, 7), (0, 2, 6, 7), (0, 6, 4, 7)]
+
+
+def _box(nx: int, ny: int, nz: int, size=(4.0, 1.0, 1.0)) -> tuple[np.ndarray, np.ndarray]:
+    """A box of C3D10 tets: corner nodes on a grid, one midside node per edge (shared), conn in CalculiX order."""
+    gx, gy, gz = (np.linspace(0, s, k + 1) for s, k in zip(size, (nx, ny, nz), strict=True))
+    xyz = [(x, y, z) for z in gz for y in gy for x in gx]
+    nid = lambda i, j, k: i + (nx + 1) * (j + (ny + 1) * k)  # noqa: E731
+    tets = []
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                c = [nid(i + a, j + b, k + d) for d in (0, 1) for b in (0, 1) for a in (0, 1)]
+                tets += [[c[t] for t in tet] for tet in _HEX_TETS]
+    xyz = np.asarray(xyz, dtype=float)
+    mids: dict[tuple[int, int], int] = {}
+    pts = list(xyz)
+    conn = []
+    for t in tets:
+        row = list(t)
+        for a, b in F.EDGES:
+            key = (min(t[a], t[b]), max(t[a], t[b]))
+            if key not in mids:
+                mids[key] = len(pts)
+                pts.append((xyz[t[a]] + xyz[t[b]]) / 2.0)
+            row.append(mids[key])
+        conn.append(row)
+    return np.asarray(pts), np.asarray(conn, dtype=np.int64)
+
+
+def _direct(xyz, conn, fixed, values):
+    """The same eliminated system solved by sparse LU: the reference the iterative answer must meet."""
+    import scipy.sparse.linalg as sla
+    n = len(xyz)
+    data, pat, _ = F.assemble(xyz, conn, *F.lame())
+    k = F._bsr(data, pat, n).tocsr()
+    up = np.where(fixed, values, 0.0).ravel()
+    free = ~fixed.ravel()
+    u = up.copy()
+    u[free] = sla.spsolve(k[free][:, free].tocsc(), -(k @ up)[free])
+    f = k @ u
+    return u.reshape(n, 3), f.reshape(n, 3), 0.5 * float(u @ f)
+
+
+def test_the_element_is_calculix_c3d10_rigid_motions_cost_nothing():
+    xyz, conn = _box(1, 1, 1)
+    ke, bad = F.element_stiffness(xyz[conn], *F.lame())
+    assert bad == 0
+    k = ke.reshape(len(conn), 30, 30)
+    assert np.abs(k - k.transpose(0, 2, 1)).max() < 1e-9 * np.abs(k).max()
+    rbm = F.rigid_body_modes(xyz)
+    for e, c in enumerate(conn):
+        modes = rbm.reshape(-1, 3, 6)[c].reshape(30, 6)
+        assert np.abs(k[e] @ modes).max() < 1e-8 * np.abs(k[e]).max()
+
+
+def test_an_inverted_element_is_counted():
+    xyz, conn = _box(1, 1, 1)
+    flipped = conn.copy()
+    flipped[0, [1, 2]] = flipped[0, [2, 1]]
+    flipped[0, [4, 5, 6, 7, 8, 9]] = flipped[0, [4, 6, 5, 7, 9, 8]]
+    assert F.element_stiffness(xyz[flipped], *F.lame())[1] == 1
+
+
+def test_a_linear_field_is_reproduced_exactly_and_its_energy_is_the_continuum_one():
+    xyz, conn = _box(6, 2, 2)
+    eps = 1e-3
+    exact = np.c_[eps * xyz[:, 0], -F.NU * eps * xyz[:, 1], -F.NU * eps * xyz[:, 2]]
+    on_skin = ((np.isclose(xyz, 0.0) | np.isclose(xyz, [4.0, 1.0, 1.0])).any(axis=1))
+    fixed = np.repeat(on_skin[:, None], 3, axis=1)
+    s = F.solve(xyz, conn, fixed, exact)
+    assert np.abs(s.u - exact).max() < 1e-7 * eps * 4.0
+    assert s.energy == pytest.approx(0.5 * F.E_MPA * eps ** 2 * 4.0, rel=1e-7)
+    # the reaction on the x = 4 face is the uniaxial force E eps A
+    assert s.f[np.isclose(xyz[:, 0], 4.0), 0].sum() == pytest.approx(F.E_MPA * eps * 1.0, rel=1e-6)
+
+
+def test_the_iterative_answer_is_the_direct_one_under_a_bending_load():
+    xyz, conn = _box(12, 3, 3)
+    fixed = np.zeros((len(xyz), 3), dtype=bool)
+    values = np.zeros((len(xyz), 3))
+    lo, hi = np.isclose(xyz[:, 0], 0.0), np.isclose(xyz[:, 0], 4.0)
+    fixed[lo] = True
+    fixed[hi, 1] = True
+    values[hi, 1] = 4e-3
+    s = F.solve(xyz, conn, fixed, values)
+    u, f, energy = _direct(xyz, conn, fixed, values)
+    assert s.residual <= 10 * F.RTOL and s.iterations < 100
+    assert np.abs(s.u - u).max() < 1e-6 * np.abs(u).max()
+    assert s.energy == pytest.approx(energy, rel=1e-8)
+    # reactions from the unmodified stiffness: the constrained rows read the internal force, the free ones ~0
+    assert np.abs(s.f[hi, 1].sum() - f[hi, 1].sum()) < 1e-6 * abs(f[hi, 1].sum())
+    assert np.abs(s.f[~(lo | hi)]).max() < 1e-5 * np.abs(f[hi]).max()
+
+
+def test_a_deadline_already_past_is_kept():
+    xyz, conn = _box(12, 3, 3)
+    fixed = np.zeros((len(xyz), 3), dtype=bool)
+    fixed[np.isclose(xyz[:, 0], 0.0)] = True
+    fixed[np.isclose(xyz[:, 0], 4.0), 1] = True
+    values = np.where(fixed, 1e-3, 0.0) * np.isclose(xyz[:, :1], 4.0)
+    with pytest.raises(F.OutOfTime):
+        F.solve(xyz, conn, fixed, values, deadline=time.monotonic() - 1.0)
+
+
+def _meshed(xyz, conn, sets):
+    tags = np.arange(1, len(xyz) + 1) * 3          # tags are not rows
+    return V.Meshed(tags, xyz, np.arange(1, len(conn) + 1), tags[conn], {k: sorted(tags[v]) for k, v in sets.items()})
+
+
+def test_solve_meshed_keeps_solve_ccx_s_contract():
+    xyz, conn = _box(8, 2, 2)
+    lo, hi = np.flatnonzero(np.isclose(xyz[:, 0], 0.0)), np.flatnonzero(np.isclose(xyz[:, 0], 4.0))
+    m = _meshed(xyz, conn, {"NFIX": lo, "NLOAD": hi})
+    fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+    bcs = [(fix, k, np.zeros(len(fix))) for k in (1, 2, 3)] + [(load, 3, np.full(len(load), 2e-3))]
+    r = F.solve_meshed(m, bcs, reaction_sets=["NLOAD", "NFIX"], want_field=True, budget_s=60)
+    assert r["ok"] and r["solver"] == "cg" and r["energy"] > 0
+    assert r["u"].shape == (len(xyz), 3) and np.allclose(r["u"][hi, 2], 2e-3)
+    # equilibrium: what the loaded end takes, the clamped end gives back
+    assert np.allclose(np.add(r["reactions"]["NLOAD"], r["reactions"]["NFIX"]), 0.0, atol=1e-6 * abs(r["reactions"]["NLOAD"][2]))
+    # displacement control: twice the work is the reaction times the displacement
+    assert 2 * r["energy"] == pytest.approx(r["reactions"]["NLOAD"][2] * 2e-3, rel=1e-6)
+    assert "u" not in F.solve_meshed(m, bcs, reaction_sets=["NLOAD"], want_field=False, budget_s=60)
+
+
+def _fake_ccx(calls):
+    def fake(m, work, bcs, **kw):
+        calls.append(len(m.conn))
+        return {"ok": True, "energy": 1.0, "reactions": {k: [0.0, 0.0, 1.0] for k in kw["reaction_sets"]}}
+    return fake
+
+
+def test_small_meshes_go_to_calculix_and_larger_ones_to_the_iterative_solver(monkeypatch, tmp_path):
+    xyz, conn = _box(8, 2, 2)
+    m = _meshed(xyz, conn, {"NLOAD": np.flatnonzero(np.isclose(xyz[:, 0], 4.0))})
+    fix = np.asarray(sorted(m.tags[np.isclose(xyz[:, 0], 0.0)]))
+    bcs = [(fix, k, np.zeros(len(fix))) for k in (1, 2, 3)]
+    bcs += [(np.asarray(m.sets["NLOAD"]), 2, np.full(len(m.sets["NLOAD"]), 1e-3))]
+    calls: list[int] = []
+    monkeypatch.setattr(V, "solve_ccx", _fake_ccx(calls))
+    kw: dict = {"reaction_sets": ["NLOAD"], "want_field": False, "budget_s": 60}
+    assert V.solve(m, tmp_path, bcs, **kw)["solver"] == "ccx" and calls == [len(conn)]
+    monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 10)
+    r = V.solve(m, tmp_path, bcs, **kw)
+    assert r["solver"] == "cg" and r["energy"] > 0 and calls == [len(conn)]
+
+
+def test_an_iterative_failure_falls_back_to_calculix_only_where_calculix_can_hold_the_mesh(monkeypatch, tmp_path):
+    xyz, conn = _box(4, 1, 1)
+    m = _meshed(xyz, conn, {"NLOAD": [0]})
+    calls: list[int] = []
+    monkeypatch.setattr(V, "solve_ccx", _fake_ccx(calls))
+    monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 1)
+    monkeypatch.setattr(F, "solve_meshed", lambda *a, **k: {"ok": False, "why": "the iterative solve failed: x"})
+    kw: dict = {"reaction_sets": ["NLOAD"], "want_field": False, "budget_s": 60}
+    r = V.solve(m, tmp_path, [], **kw)
+    assert r["ok"] and r["solver"] == "ccx" and r["iterative_failed"].endswith("x") and len(calls) == 1
+    monkeypatch.setattr(V, "CCX_MAX_TETS", 2)
+    assert V.solve(m, tmp_path, [], **kw)["ok"] is False and len(calls) == 1
+    monkeypatch.setattr(F, "solve_meshed", lambda *a, **k: {"ok": False, "why": "the solve ran past its time"})
+    monkeypatch.setattr(V, "CCX_MAX_TETS", 10 ** 6)
+    assert V.solve(m, tmp_path, [], **kw)["ok"] is False and len(calls) == 1    # no time left for a second try
+
+
+def test_without_the_iterative_solver_a_mesh_too_large_for_calculix_is_refused(monkeypatch, tmp_path):
+    import importlib.util
+    xyz, conn = _box(4, 1, 1)
+    m = _meshed(xyz, conn, {"NLOAD": [0]})
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "pyamg" else real(name, *a))
+    monkeypatch.setattr(V, "CCX_MAX_TETS", 2)
+    monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 1)
+    r = V.solve(m, tmp_path, [], reaction_sets=["NLOAD"], want_field=False, budget_s=60)
+    assert r["ok"] is False and "not installed" in r["why"]

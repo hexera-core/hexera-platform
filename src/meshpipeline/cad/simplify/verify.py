@@ -1,5 +1,5 @@
 # Responsibility: Judge a CAD simplification by simulation before anything is kept: one driver solve of the simplified part, then per removed feature a local piece cut from the ORIGINAL, solved with and without the feature under the driver's displacements, giving each feature's estimated compliance change and the package's verdict against the error budget.
-# Boundaries: measures and judges; it writes no STEP, promotes nothing and decides no run's outcome. gmsh and CalculiX run only in a freshly exec'd child interpreter (never a fork, never this process: gmsh installs signal handlers and the worker calls from a thread), and CalculiX at ONE thread. The parent does the OpenCASCADE geometry.
+# Boundaries: measures and judges; it writes no STEP, promotes nothing and decides no run's outcome. gmsh and the solvers run only in a freshly exec'd child interpreter (never a fork, never this process: gmsh installs signal handlers and the worker calls from a thread); CalculiX at ONE thread, the iterative solver (cad/simplify/fe_solve.py) for the larger meshes. The parent does the OpenCASCADE geometry.
 # Collaborates with: cad/simplify/simplify.py (calls verify_package), cad/simplify/recognise.py (face descriptions), cad/repair/mesh_probe.py (the child-interpreter pattern this copies), devtools/simplify/harness.py and local.py (the measured method this ports; the bench, not imported).
 """THE ONE-DRIVER T2 CHECK, AS MEASURED ON THE BENCH.
 
@@ -634,6 +634,39 @@ def solve_ccx(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: 
     return out
 
 
+#: CalculiX (SPOOLES, one thread) is asked to solve no mesh larger than this: its memory, not its time, is the wall
+#: (29.6 GB at 460k tets on the bench); above it only the iterative solver runs
+CCX_MAX_TETS = 200_000
+#: from this many tets the iterative solver (cad/simplify/fe_solve.py) runs first; below it CalculiX's start-up is
+#: cheaper than importing scipy and pyamg and building the multigrid
+ITERATIVE_MIN_TETS = 10_000
+
+
+def solve(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: Sequence[str], want_field: bool,
+          budget_s: float) -> dict:
+    """solve_ccx's contract, by whichever solver suits the mesh: the iterative one (the same discrete problem,
+    agreeing with CalculiX to about 1e-7) from ITERATIVE_MIN_TETS, CalculiX below it, and CalculiX again when the
+    iterative solve did not converge on a mesh CalculiX can hold."""
+    import importlib.util
+    t0 = time.monotonic()
+    tets = len(m.conn)
+    iterative = tets >= ITERATIVE_MIN_TETS and importlib.util.find_spec("pyamg") is not None
+    if not iterative and tets > CCX_MAX_TETS:
+        return {"ok": False, "why": f"{tets} tets is more than CalculiX solves here and the iterative solver is "
+                "not installed"}
+    if iterative:
+        from meshpipeline.cad.simplify import fe_solve
+        r = fe_solve.solve_meshed(m, bcs, reaction_sets=reaction_sets, want_field=want_field, budget_s=budget_s)
+        if r.get("ok") or tets > CCX_MAX_TETS or "past its time" in str(r.get("why", "")):
+            return r
+        logger.info("simplify verify: iterative solve failed (%s); CalculiX instead", r.get("why"))
+        rc = solve_ccx(m, work, bcs, reaction_sets=reaction_sets, want_field=want_field,
+                       budget_s=budget_s - (time.monotonic() - t0))
+        return {**rc, "solver": "ccx", "iterative_failed": r.get("why")}
+    return {**solve_ccx(m, work, bcs, reaction_sets=reaction_sets, want_field=want_field, budget_s=budget_s),
+            "solver": "ccx"}
+
+
 def _driver_pick(lc: AnyLoadCase):
     if isinstance(lc, UserLoadCase):
         def pick_user(b):
@@ -694,7 +727,7 @@ def _interpolator(npz: str):
     return at
 
 
-def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve_ccx, deadline: float | None = None) -> dict:
+def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | None = None) -> dict:
     """Mesh and solve one job in THIS process. The child's body; callable in-process with a fake
     `mesher` and `solver` so the boundary conditions and the reading can be tested without either.
 
@@ -737,7 +770,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve_ccx, deadline: floa
             return {**out, "ok": False, "why": "no reaction at the displaced end"}
         np.savez(spec["field"], xyz=m.xyz, u=r["u"])
         return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
-                "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"])}
+                "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
     cut_sets = sorted(k for k in m.sets if k.startswith("C"))
     if not cut_sets:
         return {**out, "ok": False, "why": "no cut faces"}
@@ -751,7 +784,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve_ccx, deadline: floa
     if not r.get("ok"):
         return {**out, **r, "ok": False}
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
-            "planes": r["reactions"]}
+            "planes": r["reactions"], "solver": r.get("solver")}
 
 
 def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solver, remaining: float) -> dict:
@@ -773,7 +806,7 @@ def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solv
         return {**out, "ok": False, "why": "no reaction at the loaded faces"}
     np.savez(spec["field"], xyz=m.xyz, u=r["u"])
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
-            "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"])}
+            "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -937,7 +970,7 @@ def tools_available() -> str:
         return "gmsh is not installed"
     if importlib.util.find_spec("scipy") is None:
         return "scipy is not installed"
-    return ""
+    return ""  # pyamg is optional: without it only meshes CalculiX can hold are solved (solve)
 
 
 def _abstain(features, why: str, *, budget: float, margin: float, driver=None) -> PackageVerdict:
@@ -996,7 +1029,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             # a mesh too large to solve is as large straight-sided: no retry for that
             if drv.get("ok") or drv.get("timed_out") or "tets is more" in str(drv.get("why", "")):
                 break
-        driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy")},
+        driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
                            ho=ho)
         w_global = drv.get("energy")
         if not drv.get("ok") or not w_global:

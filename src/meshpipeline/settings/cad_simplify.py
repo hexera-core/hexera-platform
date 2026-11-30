@@ -47,7 +47,10 @@ CAD_SIMPLIFY_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_MAX_FEATURES", "
 CAD_SIMPLIFY_MAX_VOLUME_CHANGE: float = float(optional_env("CAD_SIMPLIFY_MAX_VOLUME_CHANGE", "0.05"))
 
 #: The largest mesh, in 10-node tets, the verification solves - the driver or any local piece.
-#: CalculiX's direct solver on one thread is the product's solver, and its memory grows past the
-#: worker's well before its time does (SPOOLES at 460k tets peaked at 29.6 GB on the bench). A
-#: part whose driver would be larger is not verified, so nothing is removed from it.
-CAD_SIMPLIFY_MAX_SOLVE_TETS: int = int(optional_env("CAD_SIMPLIFY_MAX_SOLVE_TETS", "200000"))
+#: Above verify.CCX_MAX_TETS (200k) only the iterative solver runs (cad/simplify/fe_solve.py:
+#: CalculiX's discretisation, conjugate gradients under a P2 -> P1 multigrid), whose memory goes as
+#: the matrix: 6.5 GB peak and 62 s at 629k tets on 4 vCPUs, where CalculiX's direct solver on one
+#: thread needed 29.6 GB at 460k. 500k covers every part of the corpus screen that the old 200k cap
+#: turned away short of a million tets, with room left on a 16 GB worker. A part whose driver would
+#: be larger is not verified, so nothing is removed from it.
+CAD_SIMPLIFY_MAX_SOLVE_TETS: int = int(optional_env("CAD_SIMPLIFY_MAX_SOLVE_TETS", "500000"))

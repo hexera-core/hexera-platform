@@ -391,7 +391,7 @@ INVENTORY: list[Group] = [
                help="the most features one attempt removes and verifies, the costliest first"),
         EnvVar("CAD_SIMPLIFY_MAX_VOLUME_CHANGE", "0.05", kind="float", exposure="internal",
                help="largest volume change, as a fraction of the part, a simplification may make before it is refused unsolved"),
-        EnvVar("CAD_SIMPLIFY_MAX_SOLVE_TETS", "200000", kind="int", exposure="internal",
+        EnvVar("CAD_SIMPLIFY_MAX_SOLVE_TETS", "500000", kind="int", exposure="internal",
                help="largest mesh in 10-node tets the verification solves; a larger part is not verified, so nothing is removed from it"),
         EnvVar("CAD_SIMPLIFY_INSPECT_TIMEOUT_S", "60", kind="float", exposure="internal",
                help="seconds simplification inspection may spend on one file before the run goes on without it"),

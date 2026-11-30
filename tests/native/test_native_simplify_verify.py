@@ -92,3 +92,29 @@ def test_the_harmless_hole_is_removed_and_the_one_that_matters_is_kept(tmp_path,
     rows = {round(op["radius"], 3): op for op in report.operations if op.get("radius")}
     assert rows[1.0]["status"] == "kept" and abs(rows[1.0]["estimate"]) <= 0.0005
     assert rows[4.0]["status"] == "rejected" and rows[4.0]["reason"] == "over_screen"
+
+
+def test_the_iterative_solver_gives_calculix_s_answer_on_a_real_mesh(tmp_path):
+    """The same gmsh mesh solved both ways: energy, reaction and field agree to solver precision, not to
+    discretisation error, so a check may switch solver with the mesh size without moving its estimate."""
+    import numpy as np
+
+    from meshpipeline.cad.simplify import fe_solve
+    plate = _plate([(100.0, 30.0, 4.0), (60.0, 15.0, 2.5)])
+    bb = V.bbox_of(plate)
+    lc = V.load_case(bb)
+    diag = ((bb[3] - bb[0]) ** 2 + (bb[4] - bb[1]) ** 2 + (bb[5] - bb[2]) ** 2) ** 0.5
+    V.write_brep(V.trim(plate, lc, diag), tmp_path / "plate.brep")
+    m = V.mesh_brep(str(tmp_path / "plate.brep"), 4.0, V._driver_pick(lc))
+    assert not isinstance(m, str), m
+    fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+    bcs = [(fix, k, np.zeros(len(fix))) for k in (1, 2, 3)]
+    bcs += [(load, lc.bend_dir + 1, np.full(len(load), 1e-3 * (lc.hi - lc.lo)))]
+    kw: dict = {"reaction_sets": ["NLOAD"], "want_field": True, "budget_s": 300}
+    ccx = V.solve_ccx(m, tmp_path / "ccx", bcs, **kw)
+    cg = fe_solve.solve_meshed(m, bcs, **kw)
+    assert ccx["ok"] and cg["ok"], (ccx.get("why"), cg.get("why"))
+    assert cg["energy"] == pytest.approx(ccx["energy"], rel=1e-6)
+    r_ccx, r_cg = ccx["reactions"]["NLOAD"][lc.bend_dir], cg["reactions"]["NLOAD"][lc.bend_dir]
+    assert r_cg == pytest.approx(r_ccx, rel=1e-5)
+    assert np.abs(cg["u"] - ccx["u"]).max() < 1e-5 * np.abs(ccx["u"]).max()
