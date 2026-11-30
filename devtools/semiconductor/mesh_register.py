@@ -165,6 +165,48 @@ def find_payloads(roots) -> list[dict]:
     return sorted(out, key=lambda r: r["payload"])
 
 
+def find_manifests(roots) -> list[dict]:
+    """Every mesh manifest on disk, with the numbers that get quoted out of them.
+
+    This is the third table and the one that resolves arguments. A boundary index knows how many
+    FACES a patch has; only a manifest knows how many CELLS the mesh had, and the delivered
+    sidecar carries no polyMesh at all - just `boundary`, `boundaryIndex` and `boundaryQuality`.
+    So a cell count quoted without naming its manifest is a recollection, not a measurement.
+    """
+    out = []
+    for r in roots:
+        if not Path(r).exists():
+            continue
+        res = subprocess.run(["find", "-L", r, "-maxdepth", "7", "-name", "mesh_manifest*.json"],
+                             capture_output=True, text=True, timeout=600)
+        for line in res.stdout.splitlines():
+            if not line or any(sk in line for sk in SKIP):
+                continue
+            f = Path(line)
+            try:
+                j = json.loads(f.read_text())
+            except (OSError, ValueError) as e:
+                out.append({"manifest": str(f), "error": str(e)[:80]})
+                continue
+            q = j.get("quality") or {}
+            ep = j.get("engine_params") or {}
+            out.append({
+                "manifest": str(f),
+                "cell_count": j.get("cell_count"),
+                "mesh_mode": j.get("mesh_mode"),
+                "mesh_ok": q.get("mesh_ok"),
+                "max_non_ortho": q.get("max_non_ortho") or q.get("max_non_orthogonality"),
+                "max_skewness": q.get("max_skewness"),
+                "cells_across_asked": q.get("cells_across_asked"),
+                "background_cell_m": q.get("background_cell_m") or ep.get("background_cell_m"),
+                "stretch_y": ep.get("stretch_y"),
+                "levels": ep.get("levels"),
+                "failed_checks": q.get("failed_checks"),
+                "regions": sorted((j.get("patch_face_counts") or {}).keys())[:8],
+            })
+    return sorted(out, key=lambda r: -(r.get("cell_count") or 0))
+
+
 def main(argv) -> int:
     flags = {a.split("=", 1)[0]: (a.split("=", 1)[1] if "=" in a else "")
              for a in argv[1:] if a.startswith("--")}
@@ -216,9 +258,30 @@ def main(argv) -> int:
                  p["size_bytes"] / 1e6, p["lossy"], res_um,
                  "yes" if p["carries_cell_count"] else "NO"))
 
+    print()
+    mans = find_manifests(roots)
+    print(f"MANIFESTS: {len(mans)} mesh manifests")
+    print(f"{'manifest':<46} {'cells':>13} {'mode':<18} {'cell um':>8} {'strY':>5} "
+          f"{'across':>6} {'ok':<6} {'maxNO':>7}")
+    for m in mans:
+        if m.get("error"):
+            print(f"{Path(m['manifest']).parent.name:<46} UNREADABLE: {m['error']}")
+            continue
+        bc = m.get("background_cell_m")
+        try:
+            bc_um = f"{float(bc) * 1e6:.2f}" if bc else "-"
+        except (TypeError, ValueError):
+            bc_um = "-"
+        no = m.get("max_non_ortho")
+        label = str(Path(m["manifest"]).parent)[-46:]
+        print(f"{label:<46} {m['cell_count'] if m['cell_count'] else '-':>13} "
+              f"{str(m.get('mesh_mode'))[:18]:<18} {bc_um:>8} "
+              f"{str(m.get('stretch_y') or '-'):>5} {str(m.get('cells_across_asked') or '-'):>6} "
+              f"{str(m.get('mesh_ok')):<6} {f'{float(no):.2f}' if no else '-':>7}")
+
     if flags.get("--json"):
         Path(flags["--json"]).write_text(json.dumps(
-            {"meshes": rows, "payloads": pays}, indent=1, sort_keys=True))
+            {"meshes": rows, "payloads": pays, "manifests": mans}, indent=1, sort_keys=True))
         print()
         print("wrote {}".format(flags["--json"]))
     return 0

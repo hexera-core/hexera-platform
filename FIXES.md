@@ -67,6 +67,11 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
       to an area-weighted **0.0002 um** over 784 faces, 0 of 784 over a 1 um bar; **13.00** cells
       across; conformal proven three ways (784 faces each side, areas equal to 4.0e-16 relative,
       identical coordinate hashes at 10 pm). `docs/semiconductor/PHASE_1_1_SNAPPY.md` — `cd30b4f4`
+- [x] **Phase 0.1, the mesh register.** 51 boundary indexes, 17 payloads, 63 manifests, all
+      measured. It reconciles six plate cell counts between 279.3M and 328.7M, kills the
+      22 um fine cell (402.5248 / 16 = 25.1578), and finds that the manifests asked for 10
+      across the BROAD passages, not 4 - the thin channels got 3.9988 as a consequence.
+      
 - [x] **Phase 0.5, the chip voids.** Both fills ARE declared in the file; our reader built one of
       them 1 mm upward through four other solids, leaving the 70 um void as air (623x the
       resistance) and overwriting 60.3% of the TIM, which is the chip-to-plate interface the
