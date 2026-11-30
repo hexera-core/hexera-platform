@@ -69,8 +69,9 @@ def test_a_knife_edge_gets_no_layers_and_the_rest_keeps_them():
     T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
     st = PL.build(V, T, first=0.02, growth=1.2, n=3)
     assert st.s[4] == 0 and st.s[5] == 0                  # the knife-edge nodes: no direction leaves every face
-    assert not st.layered[[0, 1, 2, 3, 6, 7]].any()         # every face touching the edge is bare
-    assert st.layered[[4, 5]].all()                         # the flat back keeps its stack
+    assert st.layered.all()                                 # the faces at the edge fan down to it (collapsed columns)
+    assert (st.s[[0, 1, 2, 3]] > 0).all() and (st.s[[0, 1, 2, 3]] <= PL.STEP_FOOT + 1e-12).all()   # a taper, no cliff
+    assert len(st.border_edges()) == 0                      # and no stair-step
 
 
 def test_a_fin_root_cuts_the_stack_where_the_tops_would_meet():
@@ -82,7 +83,7 @@ def test_a_fin_root_cuts_the_stack_where_the_tops_would_meet():
     T = np.vstack([Tf, Tw + len(Vf)])
     key, inv = np.unique(np.round(V, 9), axis=0, return_inverse=True)
     V, T = key, inv.ravel()[T]
-    st = PL.build(V, T, first=0.2, growth=1.3, n=5)
+    st = PL.build(V, T, first=0.15, growth=1.3, n=5)        # top layer 0.43 mm: flat on the 1 mm faces
     root = np.where((np.abs(V[:, 0] - 5) < 1e-9) & (np.abs(V[:, 2]) < 1e-9))[0]
     far = np.where(V[:, 0] > 9.9)[0]
     assert (st.s[root] < 1.0).all() and (st.s[far] == 1.0).all()
@@ -123,8 +124,7 @@ def test_the_filler_surface_is_closed_with_its_steps_and_faces_the_fluid():
     st = PL.build(V, T, first=0.02, growth=1.2, n=3)
     P, F = st.filler_surface()
     uses = _edge_uses(F)
-    assert set(uses.values()) == {2}                           # watertight
-    assert len(st.border_edges()) == 4                         # the back face's 4 edges step down to bare faces
+    assert set(uses.values()) == {2}                           # watertight, down to the knife edge
     # facing out of the body: the enclosed volume is positive
     vol = np.einsum("ij,ij->i", P[F[:, 0]], np.cross(P[F[:, 1]], P[F[:, 2]])).sum() / 6
     assert vol > 0
@@ -156,3 +156,91 @@ def test_a_polymesh_is_written(tmp_path):
     assert out["cells"] == 2 * len(T) and out["faces_shared_by_3_or_more"] == 0
     for f in ("points", "faces", "owner", "neighbour", "boundary"):
         assert (tmp_path / "polyMesh" / f).exists()
+
+
+def _read_polymesh(d):
+    def body(name):
+        txt = (d / name).read_text()
+        return txt[txt.index("\n(\n") + 3: txt.rindex("\n)")].split("\n")
+    P = np.array([[float(x) for x in r.strip("()").split()] for r in body("points")])
+    F = [[int(x) for x in r[r.index("(") + 1: -1].split()] for r in body("faces")]
+    own = np.array([int(r) for r in body("owner")])
+    nei = np.array([int(r) for r in body("neighbour")])
+    return P, F, own, nei
+
+
+def test_step_bands_merge_the_thin_low_levels_only():
+    V = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], float)
+    T = np.array([[0, 1, 2], [1, 3, 2]])
+    H = PL.stack_heights(0.02, 1.4, 12)
+    st = PL.LayerStack(V=V, T=T, D=np.tile([0, 0, 1.0], (4, 1)), s=np.array([1, 1, 1, 0.0]), H=H,
+                       layered=np.array([True, False]))
+    rec: dict = {}
+    lv = PL.step_bands(st, rec)
+    assert lv[0] == 0 and lv[-1] == 12 and 1 < len(lv) - 1 < 12
+    L = rec["step_edge_median_mm"]
+    th = np.diff(H[lv])
+    assert (th[:-1] >= PL.STEP_BAND_SHARE * L - 1e-12).all()   # every band but the top one is at least the share
+
+
+@pytest.mark.parametrize("bands", [None, "one", "several"])
+def test_the_step_in_bands_gives_closed_cells(tmp_path, bands):
+    # the wedge's back face steps down to bare faces on all four edges; its columns are banded into cells
+    V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
+    T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
+    n = 6
+    st = PL.build(V, T, first=0.01, growth=1.2, n=n)
+    st.layered = np.isin(np.arange(len(T)), [4, 5])            # a stair-step where cells could not be made sound
+    assert len(st.border_edges()) == 4
+    st.bands = {None: None, "one": np.array([0, n]), "several": np.array([0, 3, 5, n])}[bands]
+    lv = st.band_levels()
+    Pf, F = st.filler_surface()
+    assert set(_edge_uses(F).values()) == {2}                   # still watertight with the bands
+    nv = len(st.V)
+    C = st.step_cells()
+    out = PL.write_polymesh(tmp_path / "pm", st.points(), np.zeros((0, 4)), C["prisms"], st.split_sides(),
+                            lambda rows: np.where((rows[:, :3] < nv).all(axis=1), 0, 1), ["body", "open"],
+                            ["wall", "patch"], scale=1.0, cells=C)
+    assert out["faces_shared_by_3_or_more"] == 0
+    assert out["layer_cells"] == 2 * (len(lv) - 1)            # the two back triangles, one cell per band
+    P, faces, own, nei = _read_polymesh(tmp_path / "pm")
+    ncell = int(own.max()) + 1
+    area = np.zeros((ncell, 3))
+    edges: list[Counter] = [Counter() for _ in range(ncell)]
+    for i, f in enumerate(faces):
+        a = sum(np.cross(P[f[k]], P[f[(k + 1) % len(f)]]) for k in range(len(f))) / 2
+        cells = [(own[i], 1.0)] + ([(nei[i], -1.0)] if i < len(nei) else [])
+        for c, sg in cells:
+            area[c] += sg * a
+            for k in range(len(f)):
+                edges[c][tuple(sorted((f[k], f[(k + 1) % len(f)])))] += 1
+    assert np.abs(area).max() < 1e-9                             # every cell closed
+    assert all(set(e.values()) == {2} for e in edges)            # and every cell edge used by two of its faces
+
+
+def test_collapsed_columns_give_closed_cells(tmp_path):
+    # the knife-edge wedge: the faces at the edge fan down to it as pyramids and tetrahedra
+    V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
+    T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
+    st = PL.build(V, T, first=0.01, growth=1.2, n=4)
+    assert st.layered.all() and st.s[4] == 0 and st.s[5] == 0
+    nv = len(st.V)
+    C = st.step_cells()
+    out = PL.write_polymesh(tmp_path / "pm", st.points(), np.zeros((0, 4)), C["prisms"], st.split_sides(),
+                            lambda rows: np.where((rows[:, :3] < nv).all(axis=1), 0, 1), ["body", "open"],
+                            ["wall", "patch"], scale=1.0, cells=C)
+    assert out["faces_shared_by_3_or_more"] == 0
+    P, faces, own, nei = _read_polymesh(tmp_path / "pm")
+    ncell = int(own.max()) + 1
+    area = np.zeros((ncell, 3))
+    edges: list[Counter] = [Counter() for _ in range(ncell)]
+    nfaces = np.zeros(ncell, int)
+    for i, f in enumerate(faces):
+        a = sum(np.cross(P[f[k]], P[f[(k + 1) % len(f)]]) for k in range(len(f))) / 2
+        for c, sg in [(own[i], 1.0)] + ([(nei[i], -1.0)] if i < len(nei) else []):
+            area[c] += sg * a
+            nfaces[c] += 1
+            for k in range(len(f)):
+                edges[c][tuple(sorted((f[k], f[(k + 1) % len(f)])))] += 1
+    assert np.abs(area).max() < 1e-9 and all(set(e.values()) == {2} for e in edges)
+    assert set(nfaces.tolist()) >= {4, 5}                       # tetrahedra and pyramids at the knife edge

@@ -251,3 +251,23 @@ def test_the_broken_places_are_read_off_checkmeshs_sets(tmp_path):
     assert counts == {"skewFaces": 1, "zeroVolumeCells": 1}
     assert len(places) == 2                                        # face 3, and cell 0 placed at its face 0
     assert any(np.allclose(p, [1 / 3, 1 / 3, 1 / 3]) for p in places)
+
+
+def test_pick_takes_route_p_after_a_clean_a_and_before_a2_and_b():
+    ok = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 0, "layer_area_full_pct": 90.0}
+    broken = {"mesh_ok": False, "fatal": ["open cells"], "failed_checks": 2}
+    assert P.pick(ok, ok, ok, {**ok, "route": "P"})[0] == "A"
+    assert P.pick(broken, ok, ok, {**ok, "route": "P"})[0] == "P"
+    assert P.pick(broken, ok, ok, {**ok, "route": "P1"})[0] == "P1"
+    assert P.pick(broken, ok, ok, {**broken, "route": "P"})[0] == "A2"
+    assert P.pick(broken, ok, None, {**broken, "route": "P"})[0] == "B"
+    some = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 3, "layer_area_full_pct": 80.0}
+    worse = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 40, "layer_area_full_pct": 60.0}
+    assert P.pick(broken, worse, None, {**some, "route": "P"})[0] == "P"   # the best sound one
+
+
+def test_no_layer_words_say_the_bare_share_plainly():
+    assert P.no_layer_words(None) == ""
+    assert P.no_layer_words(99.95) == ""
+    assert "2.5% of the wall" in P.no_layer_words(97.5)
+    assert "sharp edges" in P.no_layer_words(60.0) and "40% of the wall" in P.no_layer_words(60.0)
