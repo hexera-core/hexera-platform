@@ -70,9 +70,26 @@ DEPTH_CELLS = 14
 #: paying for resolution the flow does not need.
 ALONG_CELLS_PER_WIDTH = 1.0
 
-#: Peak resident bytes per output cell, measured for snappyHexMesh. Everything about whether a plan
-#: is runnable comes off this number, so it is named once and re-measured on each new box rather
-#: than carried over - see `refuse_for_memory`.
+#: Peak resident bytes per output cell. Everything about whether a plan is runnable comes off this
+#: one number, so it is named once and re-measured on each new box rather than carried over - see
+#: `refuse_for_memory`.
+#:
+#: MEASURED ON THIS CHAIN, 2026-11-30, by reading the container's own cgroup `memory.peak` after
+#: every stage of three runs on the real coolant surface:
+#:
+#:     window     cells    peak      bytes/cell   peak held by
+#:     0.805 mm   10,752    58.6 MB      5,448    snappy / split
+#:     1.610 mm   23,296    74.0 MB      3,176    snappy / split
+#:     3.220 mm   46,592   107.5 MB      2,306    snappy / split
+#:
+#: The per-cell figure falls because about 48 MB of it is fixed - OpenFOAM's startup, the 2.6 MB
+#: surface and its feature mesh - so the number that extrapolates is the MARGINAL one: 15.4 MB for
+#: 12,544 more cells is 1,228 B/cell, and 33.5 MB for 23,296 more is 1,438.
+#:
+#: SO 1,610 STAYS, and deliberately. It is above the measured marginal slope, the slope itself is
+#: an extrapolation across three orders of magnitude, and a constant that decides a refusal errs
+#: toward refusing. At 1,438 the plate plan is 97 GB rather than 109, which changes no decision:
+#: either way it does not fit a 13 GB laptop and needs a box that does not exist yet.
 PEAK_BYTES_PER_CELL = 1610.0
 
 #: `gmshToFoam`'s own figure, measured at 970 B/cell on an 8,028,776-cell mesh in 52.22 s, serial.
@@ -147,6 +164,18 @@ class Plan:
         return d[0] * d[1] * d[2]
 
     def fine_box_divisions(self) -> tuple[int, int, int]:
+        """How many BACKGROUND cells the fine box spans.
+
+        AN OVER-COUNT WHEN THE BOX IS NOT GRID-ALIGNED, and that is on purpose. `boxToCell` selects
+        cells whose CENTRE falls inside the box, so the two agree only when the box lands on the
+        background grid. Measured: a box 1.6 background cells wide was predicted at 2 and selected
+        1, a 2x over-count at that scale. On the real plate's fine box - 116.5 cells wide - the
+        error is at most one cell per axis, about 1%.
+
+        Over-counting is the SAFE direction, because this feeds `refuse_for_memory`: predicting
+        more cells than there turn out to be refuses a plan that would have fitted, where
+        under-counting runs one that will not.
+        """
         ext = self.fine.extent()
         return tuple(max(1, round(ext[i] / self.axes[i].background_m))
                      for i in range(3))                             # type: ignore[return-value]

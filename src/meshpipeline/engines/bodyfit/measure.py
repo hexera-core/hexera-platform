@@ -28,14 +28,25 @@ and that is why every stage of this route writes `writeFormat ascii`.
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-#: Rounding for the conformality coordinate hash: finer than any merge distance this route uses,
-#: coarser than floating-point noise.
-HASH_ROUND_M = 1e-11
+#: How far two interface face centres may sit apart and still be the SAME face, as a fraction of the
+#: patch's own bounding-box diagonal. Conformality is measured as a distance and never as a hash of
+#: rounded coordinates: a hash on a fixed grid gives a FALSE FAIL whenever a value lands on a
+#: rounding boundary, and the two sides' centroids come from the same vertices in opposite WINDING,
+#: so their floating-point means differ in the last bit.
+#:
+#: MEASURED on a mesh splitMeshRegions cut from one block, so conformal by construction: the real
+#: nearest-neighbour distance between the two centre sets was 8.5e-18 m on coordinates of order
+#: 0.02 m - one or two ulps - while the rounded-triple sets differed in 32 of 1,928 entries. And
+#: coarsening the grid does not fix it: the symmetric difference went 32 at 1e-11, 4 at 1e-10 and
+#: 288 at 1e-9.
+#:
+#: 1e-12 of the diagonal is about 4,000 ulps of head-room on a 0.2 m part and still four orders
+#: below any merge distance this route uses, so it cannot call a drifted interface conformal.
+CONFORMAL_REL_TOL = 1e-12
 
 #: Two wall faces are on the same wall when their centroids are within this of each other along the
 #: scan axis. Half a channel is far too coarse and a cell is too fine; 2 um is about a quarter of
@@ -75,17 +86,53 @@ def read_points(polymesh: Path):
 
 
 def read_faces(polymesh: Path):
-    """Face connectivity as (flat vertex list, per-face size)."""
+    """Face connectivity as (flat vertex list, per-face size).
+
+    TOKENISED, not matched line by line, because a long face spans lines. OpenFOAM writes a short
+    face as `4(a b c d)` on one line and a long one as a count, then `(`, then ONE VERTEX PER LINE.
+    `refineMesh`'s transition cells make long faces: a **67-vertex** face appeared in the first mesh
+    this route built with a refined sub-box, and a line-anchored regex dropped it, leaving the list
+    one face short of what `boundary` declares.
+
+    AND A SHORT LIST IS AN ERROR, not a result. The dropped face surfaced as an IndexError in the
+    caller, which was luck; a reader that quietly returns a short list gives a wrong answer to every
+    question asked of it afterwards. So the declared count is checked against what was parsed.
+    """
     import numpy as np
     t = _body((Path(polymesh) / "faces").read_text())
-    sizes, conn = [], []
-    for m in re.finditer(r"(\d+)\(([^)]*)\)", t):
-        k = int(m.group(1))
-        idx = m.group(2).split()
-        if len(idx) != k:
-            continue
+    toks = t.replace("(", " ( ").replace(")", " ) ").split()
+    try:
+        head = toks.index("(")
+    except ValueError:
+        raise ValueError(f"{polymesh}/faces has no list at all") from None
+    declared = None
+    if head and toks[head - 1].isdigit():
+        declared = int(toks[head - 1])
+
+    sizes: list[int] = []
+    conn: list[int] = []
+    i = head + 1
+    while i < len(toks) and toks[i] != ")":
+        k = int(toks[i])
+        i += 1
+        if i >= len(toks) or toks[i] != "(":
+            raise ValueError(f"{polymesh}/faces: face {len(sizes)} declares {k} vertices and no "
+                             f"list follows")
+        i += 1
+        verts: list[int] = []
+        while i < len(toks) and toks[i] != ")":
+            verts.append(int(toks[i]))
+            i += 1
+        i += 1                                  # past the closing paren
+        if len(verts) != k:
+            raise ValueError(f"{polymesh}/faces: face {len(sizes)} declares {k} vertices and "
+                             f"carries {len(verts)}")
         sizes.append(k)
-        conn.extend(int(v) for v in idx)
+        conn.extend(verts)
+
+    if declared is not None and len(sizes) != declared:
+        raise ValueError(f"{polymesh}/faces declares {declared} faces and {len(sizes)} were read. "
+                         f"A short list is not a result: every answer taken off it would be wrong")
     return np.asarray(conn, dtype=np.int64), np.asarray(sizes, dtype=np.int32)
 
 
@@ -300,16 +347,31 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     }
 
 
-def conformality(case: Path, region_a: str, region_b: str) -> dict:
+def conformality(case: Path, region_a: str, region_b: str, *,
+                 rel_tol: float = CONFORMAL_REL_TOL) -> dict:
     """Do two regions SHARE their interface faces, or merely count the same number of them.
 
-    Equal face counts prove nothing: they stay equal while the geometry drifts. So this returns
-    three independent answers - the count, an area integral computed separately on each side, and
-    an order-insensitive hash of the rounded face-centre set. Two regions cut from one mesh have
-    identical centre sets; two meshes matched afterwards do not.
+    Three independent answers, because each one alone is insufficient:
 
-    The alternative, matching afterwards, was measured on this part at +34% / -40% local flux error
-    over 21,708,529 faces and refused.
+      COUNT. Necessary and nowhere near sufficient: two sides stay equal in number while the
+      geometry drifts.
+
+      AREA, integrated separately on each side. Catches drift, and cannot tell two different
+      tilings of the same patch apart.
+
+      POSITION, as the nearest-neighbour DISTANCE between the two face-centre sets, against a
+      tolerance tied to floating-point noise on the coordinate magnitude. This is the one that
+      decides.
+
+    IT IS A DISTANCE AND NOT A HASH, and that is a correction. A hash of rounded coordinates gives
+    a FALSE FAIL whenever a value lands on a rounding boundary - the two sides' centroids come from
+    the same vertices in opposite WINDING, so their floating-point means differ in the last bit.
+    Measured on a mesh `splitMeshRegions` cut from one block: real distance 8.5e-18 m, and 32 of
+    1,928 rounded triples different. Coarsening does not help (32 at 1e-11, 4 at 1e-10, 288 at
+    1e-9). Earlier meshes passed the hash by luck.
+
+    The alternative to a conformal split, matching two meshes afterwards, was measured on this part
+    at +34% / -40% local flux error over 21,708,529 faces and refused.
     """
     import numpy as np
     case = Path(case)
@@ -318,19 +380,31 @@ def conformality(case: Path, region_a: str, region_b: str) -> dict:
     pb = patch_geometry(case / "constant" / region_b / "polyMesh",
                         f"{region_b}_to_{region_a}")
 
-    def h(centre):
-        q = np.round(centre / HASH_ROUND_M).astype(np.int64)
-        return hashlib.sha256(repr(sorted(map(tuple, q.tolist()))).encode()).hexdigest()[:24]
-
     A, B = float(pa.area.sum()), float(pb.area.sum())
     rel = abs(A - B) / max(A, B, 1e-300)
-    ha, hb = h(pa.centre), h(pb.centre)
+
+    lo = np.minimum(pa.centre.min(axis=0), pb.centre.min(axis=0))
+    hi = np.maximum(pa.centre.max(axis=0), pb.centre.max(axis=0))
+    diag = float(np.linalg.norm(hi - lo)) or 1.0
+    tol = diag * rel_tol
+
+    worst = float("inf")
+    if len(pa) and len(pb):
+        worst = 0.0
+        # Chunked, because the interface runs to millions of faces on a real delivery.
+        for s0 in range(0, len(pa), 512):
+            Q = pa.centre[s0:s0 + 512]
+            d = np.linalg.norm(Q[:, None, :] - pb.centre[None, :, :], axis=2).min(axis=1)
+            worst = max(worst, float(d.max()))
+
     return {
         "faces": (len(pa), len(pb)),
         "count_match": len(pa) == len(pb),
         "area_m2": (A, B),
         "area_rel_diff": rel,
-        "hash": (ha, hb),
-        "hash_match": ha == hb,
-        "conformal": len(pa) == len(pb) and ha == hb,
+        "diag_m": diag,
+        "tol_m": tol,
+        "worst_centre_distance_m": worst,
+        "position_match": worst <= tol,
+        "conformal": len(pa) == len(pb) and worst <= tol,
     }

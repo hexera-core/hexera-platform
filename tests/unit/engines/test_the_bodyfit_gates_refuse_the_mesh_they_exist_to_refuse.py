@@ -37,13 +37,23 @@ QUANTISED_ACROSS = {"walls": 3000, "median_m": 110.017 * UM, "cv": 0.175,
                               (132.021 * UM, 0.064)], "why": ""}
 ACROSS_CELL = 7.7408 * UM
 
+#: The real split, measured: 784 faces each side, areas equal to 1.203e-15, and the worst face
+#: centre 9.813e-18 m from its neighbour against a 1.722e-15 m tolerance - one or two ulps.
 CONFORMAL = {"faces": (784, 784), "count_match": True, "area_m2": (1.0, 1.0),
-             "area_rel_diff": 1.203e-15, "hash": ("abc", "abc"), "hash_match": True,
-             "conformal": True}
-#: The failure equal counts cannot see: same number of faces on each side, different geometry.
+             "area_rel_diff": 1.203e-15, "diag_m": 1.722e-3, "tol_m": 1.722e-15,
+             "worst_centre_distance_m": 9.813e-18, "position_match": True, "conformal": True}
+#: The failure equal counts cannot see: same number of faces on each side, different geometry. A
+#: micron of drift is four orders past anything floating point explains.
 MATCHED_NOT_SHARED = {"faces": (784, 784), "count_match": True, "area_m2": (1.0, 1.0),
-                      "area_rel_diff": 1e-12, "hash": ("abc", "def"), "hash_match": False,
+                      "area_rel_diff": 1e-12, "diag_m": 1.722e-3, "tol_m": 1.722e-15,
+                      "worst_centre_distance_m": 1e-6, "position_match": False,
                       "conformal": False}
+#: THE CASE THE HASH GOT WRONG. A mesh splitMeshRegions cut from one block, so conformal by
+#: construction, whose centre distance is 8.5e-18 m - and whose rounded-triple sets differed in 32
+#: of 1,928 entries because a value sat on a rounding boundary. The hash FAILED this mesh.
+ULP_NOISE = {"faces": (1928, 1928), "count_match": True, "area_m2": (1.0, 1.0),
+             "area_rel_diff": 3.228e-16, "diag_m": 1.827e-3, "tol_m": 1.827e-15,
+             "worst_centre_distance_m": 8.498e-18, "position_match": True, "conformal": True}
 
 
 def test_the_snapped_wall_passes_on_position():
@@ -125,7 +135,8 @@ def test_the_inverted_metric_is_not_what_the_angle_gate_measures():
 
 def test_conformality_passes_a_real_split():
     v = G.gate_conformal(CONFORMAL)
-    assert v.passed is True and "identical" in v.why
+    assert v.passed is True
+    assert "worst face-centre distance" in v.why
 
 
 def test_conformality_fails_faces_that_are_matched_rather_than_shared():
@@ -134,6 +145,31 @@ def test_conformality_fails_faces_that_are_matched_rather_than_shared():
     v = G.gate_conformal(MATCHED_NOT_SHARED)
     assert v.passed is False
     assert "matched" in v.why and "equal counts do not prove otherwise" in v.why
+
+
+def test_conformality_passes_a_split_whose_centroids_differ_by_a_couple_of_ulps():
+    """THE CORRECTION. The first version hashed rounded coordinates and FAILED this mesh, which
+    splitMeshRegions cut from one block and which is therefore conformal by construction.
+
+    The two sides' centroids come from the same vertices in opposite WINDING, so their
+    floating-point means differ in the last bit, and 32 of 1,928 rounded triples landed on the
+    wrong side of a rounding boundary. Coarsening the grid made it worse, not better: the
+    symmetric difference went 32 at 1e-11, 4 at 1e-10 and 288 at 1e-9. Every fixed grid has
+    boundaries for some value to sit on, so the test has to be a distance.
+    """
+    v = G.gate_conformal(ULP_NOISE)
+    assert v.passed is True, (
+        "a mesh cut from one block must read conformal; 8.5e-18 m on coordinates of order 0.02 m "
+        "is one or two ulps, not drift")
+
+
+def test_the_tolerance_leaves_orders_of_head_room_both_ways():
+    """It has to be loose enough for ulps and tight enough to catch real drift. The measured
+    distance is 8.5e-18 against a 1.8e-15 tolerance, and a micron of drift is 9 orders over."""
+    assert ULP_NOISE["worst_centre_distance_m"] * 100 < ULP_NOISE["tol_m"], (
+        "two orders of head-room over floating-point noise")
+    assert MATCHED_NOT_SHARED["worst_centre_distance_m"] > MATCHED_NOT_SHARED["tol_m"] * 1e6, (
+        "and real drift is orders over the bar")
 
 
 def test_the_roster_reports_an_na_as_an_na_and_does_not_count_it_as_a_pass():

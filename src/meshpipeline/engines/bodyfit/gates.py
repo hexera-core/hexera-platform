@@ -147,11 +147,13 @@ def gate_conformal(conf: dict) -> Verdict:
         bad.append(f"{na:,} faces against {nb:,}")
     if conf["area_rel_diff"] > AREA_REL_BAR:
         bad.append(f"areas differ by {conf['area_rel_diff']:.3e}, over the {AREA_REL_BAR:.1e} bar")
-    if not conf["hash_match"]:
-        bad.append("the two sides' face-centre sets are not identical, so the faces are matched "
-                   "rather than shared - equal counts do not prove otherwise")
-    why = (f"{na:,} faces each side, areas equal to {conf['area_rel_diff']:.3e} relative, "
-           f"coordinate hashes {'identical' if conf['hash_match'] else 'DIFFERENT'}")
+    if not conf["position_match"]:
+        bad.append(f"a face centre sits {conf['worst_centre_distance_m']:.3e} m from its nearest "
+                   f"neighbour on the other side, over a {conf['tol_m']:.3e} m tolerance, so the "
+                   f"faces are matched rather than shared - equal counts do not prove otherwise")
+    why = (f"{na:,} faces each side, areas equal to {conf['area_rel_diff']:.3e} relative, worst "
+           f"face-centre distance {conf['worst_centre_distance_m']:.3e} m against a "
+           f"{conf['tol_m']:.3e} m tolerance")
     return Verdict("conformal interface", not bad, why + ("; " + "; ".join(bad) if bad else ""))
 
 

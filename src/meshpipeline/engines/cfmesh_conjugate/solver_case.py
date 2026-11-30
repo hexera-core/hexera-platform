@@ -203,7 +203,7 @@ def write_solid_fields(case: Path, patches: dict, dialect: str = ESI) -> list[st
     return [f"0/{SOLID_REGION}/T"]
 
 
-def write_materials(case: Path) -> list[str]:
+def write_materials(case: Path, *, _down: tuple[int, float] = (2, -1.0)) -> list[str]:
     """`constant/<region>/thermophysicalProperties` for both regions, with the numbers blank.
 
     The MODEL is structure - a fluid region needs a fluid thermo and a solid region a solid one,
@@ -241,14 +241,42 @@ def write_materials(case: Path) -> list[str]:
           "// directional material wants constAnIso and a tensor instead.\n", encoding="utf-8")
     out.append(f"constant/{SOLID_REGION}/thermophysicalProperties")
 
+    axis, sign = _down
+    name = _AXIS_NAMES[axis]
+    vec = [0.0, 0.0, 0.0]
+    vec[axis] = sign * 9.81
     (case / "constant" / "g").write_text(
         _HEAD.format(cls="uniformDimensionedVectorField", loc="constant", obj="g")
-        + "\ndimensions      [0 1 -2 0 0 0 0];\nvalue           (0 0 -9.81);\n\n"
-          "// WHICH WAY IS DOWN IN THE FILE, not a physical choice: the mesh is in the CAD's own\n"
-          "// axes and -z is what the stage took as down. Turn it if the part stands another way.\n",
+        + "\ndimensions      [0 1 -2 0 0 0 0];\nvalue           ({:g} {:g} {:g});\n\n".format(*vec)
+        + f"// WHICH WAY IS DOWN IN THE FILE, not a physical choice: the mesh is in the CAD's own\n"
+          f"// axes and {'-' if sign < 0 else '+'}{name} is what the stage took as down. Turn it "
+          f"if the part stands another way.\n",
         encoding="utf-8")
     out.append("constant/g")
     return out
+
+
+_AXIS_NAMES = ("x", "y", "z")
+
+#: The default: -z, which is what every case written before 2026-11-30 carried.
+DOWN_MINUS_Z = (2, -1.0)
+
+
+def down_from_extent(extent) -> tuple[int, float]:
+    """Which way is down, from a part's bounding-box extent, as (axis index, sign).
+
+    THE THINNEST AXIS OF A PLATE IS THE ONE NORMAL TO IT, and a cold plate lies flat, so that is
+    the axis gravity acts along. Measured on the first real customer's plate:
+    177.500 x 41.836 x 101.000 mm, so the thinnest is **y** and down is -y - where the writer used
+    to hard-code -z, putting buoyancy along the plate's 101 mm width instead of through its 41.8 mm
+    thickness.
+
+    IT IS AN INFERENCE AND IT IS STATED AS ONE. A plate mounted vertically breaks it, which is why
+    the written dictionary names the axis it chose and says it is turnable, and why this is a
+    separate function with its own name rather than a line inside the writer.
+    """
+    e = [float(v) for v in extent]
+    return (min(range(3), key=lambda i: e[i]), -1.0)
 
 
 def write_region_system(case: Path) -> list[str]:
@@ -286,8 +314,15 @@ def write_region_system(case: Path) -> list[str]:
 
 
 def write_solver_case(workspace, *, fluid_patches: dict, solid_patches: dict,
-                      ports: dict | None = None, dialect: str = ESI) -> list[str]:
+                      ports: dict | None = None, dialect: str = ESI,
+                      down: tuple[int, float] = DOWN_MINUS_Z) -> list[str]:
     """The whole case around a delivered mesh. Returns what it wrote, relative to the case.
+
+    `down` is (axis index, sign) and defaults to -z, which is what every case written before
+    2026-11-30 carried. `down_from_extent` derives it from a part's bounding box: the thinnest axis
+    of a plate is the one normal to it, so on the first real customer's 177.500 x 41.836 x 101.000
+    mm plate down is -y, where the hard-coded -z put buoyancy along the plate's 101 mm width
+    instead of through its 41.8 mm thickness.
 
     `fluid_patches` and `solid_patches` are the DELIVERED patch names and their face counts, as
     the report carries them - read off the mesh rather than off the plan, so a patch that the
@@ -299,7 +334,7 @@ def write_solver_case(workspace, *, fluid_patches: dict, solid_patches: dict,
         (case / "constant" / region).mkdir(parents=True, exist_ok=True)
     written = write_fluid_fields(case, fluid_patches, ports, dialect)
     written += write_solid_fields(case, solid_patches, dialect)
-    written += write_materials(case)
+    written += write_materials(case, _down=down)
     written += write_region_system(case)
     (case / "0" / "README.txt").write_text(
         "This is the chtMultiRegionFoam case around the mesh Hexera delivered.\n\n"
@@ -313,5 +348,5 @@ def write_solver_case(workspace, *, fluid_patches: dict, solid_patches: dict,
     return written
 
 
-__all__ = ["BLANK", "ESI", "FOUNDATION", "write_solver_case", "write_fluid_fields",
+__all__ = ["BLANK", "DOWN_MINUS_Z", "ESI", "FOUNDATION", "down_from_extent", "write_solver_case", "write_fluid_fields",
            "write_solid_fields", "write_materials", "write_region_system"]

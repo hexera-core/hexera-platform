@@ -211,13 +211,25 @@ def _run_conjugate_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     # written beside it.
     case_files: list[str] = []
     try:
-        from meshpipeline.engines.cfmesh_conjugate.solver_case import write_solver_case
+        from meshpipeline.engines.cfmesh_conjugate.solver_case import (
+            DOWN_MINUS_Z,
+            down_from_extent,
+            write_solver_case,
+        )
 
+        # WHICH WAY IS DOWN COMES OFF THE GEOMETRY, not off a default. The writer used to
+        # hard-code -z, which on a cold plate lying flat in the x-z plane put buoyancy along its
+        # 101 mm width instead of through its 41.8 mm thickness. The thinnest axis of a plate is
+        # the one normal to it; when the extent is not readable the old default stands.
+        lo, hi = plan.block_lo, plan.block_hi
+        down = (down_from_extent([hi[i] - lo[i] for i in range(3)])
+                if lo and hi else DOWN_MINUS_Z)
         case_files = write_solver_case(
             ws, fluid_patches=dict(report.fluid.patches or {}),
             solid_patches=dict(report.solid.patches or {}),
             ports=({"inlet": report.ports.inlet, "outlet": report.ports.outlet}
-                   if report.ports else None))
+                   if report.ports else None),
+            down=down)
     except Exception:                     # noqa: BLE001
         logger.warning("conjugate: the solver case could not be written (non-fatal)",
                        exc_info=True)

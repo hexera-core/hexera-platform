@@ -9,7 +9,15 @@ shows, because the mesh either comes out or it does not.
 It runs a WINDOW by default - a few channel pitches - because the full plate is 67.7M cells and
 needs about 136 GB, which `plan.refuse_for_memory` will tell you about in those words.
 
-  usage: bodyfit_run.py <case dir> [--window=x0,x1,z0,z1] [--across=N] [--no-run]
+  usage: bodyfit_run.py <case dir> [--window=x0,x1,z0,z1] [--fine=x0,x1,z0,z1]
+                        [--across=N] [--metal=UM] [--no-run]
+
+    --fine    the box that gets the fine cell, as a strict SUBSET of the window. Without it
+              the whole window is refined and refineMesh's transition cells at the boundary
+              of the refined set are never exercised - which is where this route's
+              non-hexahedral cells come from.
+    --metal   the cell the surrounding metal needs, in um. It decides how coarse the
+              background may be, and rounding it the wrong way is worth a factor of two.
 
   e.g.  bodyfit_run.py /home/rehaan/bf/eng
         bodyfit_run.py /home/rehaan/bf/eng_ang --window=36.0975,36.9025,52.0975,52.9025
@@ -93,9 +101,18 @@ def main(argv) -> int:
     # The window IS the domain and the fine box: there is nothing coarse to pay for here, so every
     # axis needs zero halvings and the background is the target cell.
     box = P.Box("window", (x0, BAND[0], z0), (x1, BAND[1], z1))
-    plan = P.plan_for_passages(box, box, CHANNEL_M, BAND[1] - BAND[0],
+    if flags.get("--fine"):
+        f = [float(v) * 1e-3 for v in flags["--fine"].split(",")]
+        fine = P.Box("fine", (f[0], BAND[0], f[2]), (f[1], BAND[1], f[3]))
+    else:
+        fine = box
+    # The metal cell decides how coarse the background may be. With no fine box there is nothing
+    # coarse to pay for, so it collapses to the channel width and every axis needs zero halvings.
+    metal = (float(flags["--metal"]) * 1e-6 if flags.get("--metal")
+             else (400e-6 if flags.get("--fine") else CHANNEL_M))
+    plan = P.plan_for_passages(box, fine, CHANNEL_M, BAND[1] - BAND[0],
                                across_axis=0, depth_axis=1, cells_across=across,
-                               metal_cell_m=CHANNEL_M)      # nothing coarse in a window
+                               metal_cell_m=metal)
     print("\n".join(plan.describe()))
     print()
     why = P.refuse_for_resolution(plan, CHANNEL_M)
