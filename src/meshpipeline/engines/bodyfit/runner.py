@@ -258,15 +258,20 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     return entry
 
 
+#: where a route's mesh waits while the other is built: outside constant/, which the case-dict guard reads whole
+KEEP_DIR = "_bodyfit_keep"
+
+
 def _keep(ws: Path, route: str) -> None:
-    dst = ws / "constant" / f"polyMesh.{route}"
+    (ws / KEEP_DIR).mkdir(exist_ok=True)
+    dst = ws / KEEP_DIR / f"polyMesh.{route}"
     shutil.rmtree(dst, ignore_errors=True)
     if (ws / "constant" / "polyMesh").is_dir():
         shutil.move(str(ws / "constant" / "polyMesh"), str(dst))
 
 
 def _restore(ws: Path, route: str) -> None:
-    src = ws / "constant" / f"polyMesh.{route}"
+    src = ws / KEEP_DIR / f"polyMesh.{route}"
     if src.is_dir():
         shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
         shutil.move(str(src), str(ws / "constant" / "polyMesh"))
@@ -331,8 +336,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
-    for r in ("A", "B"):
-        shutil.rmtree(ws / "constant" / f"polyMesh.{r}", ignore_errors=True)
+    shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
     q: dict = {}
     rc = 1
     if built is not None:

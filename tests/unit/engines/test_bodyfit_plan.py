@@ -166,6 +166,7 @@ def test_the_finalize_counts_layers_against_the_plan(tmp_path):
 def test_a_thin_first_layer_still_meets_the_wall_cell():
     n, g = P.reach_core(1.5e-5, 0.0005, 10, 1.2)
     assert 1.5e-5 * g ** (n - 1) >= P.TOP_MIN_REL * 0.0005 * (1 - 1e-9)
+    assert P.stack_height(1.5e-5, g, n) <= P.MAX_STACK_REL * 0.0005 * (1 + 1e-9)
     assert n <= P.MAX_LAYERS and g <= P.MAX_GROWTH
     assert P.reach_core(1.5e-5, 0.0005, 10, 1.2, growth_fixed=True)[1] == 1.2
     assert P.reach_core(1e-4, 0.0005, 5, 1.2) == (5, 1.2)            # already there: unchanged

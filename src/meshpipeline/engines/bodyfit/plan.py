@@ -23,7 +23,8 @@ CFDREQ-50   THE LAYER STACK IS THE PRODUCT'S. The first layer is the one the use
             cell (cfd_requirements.stack_count), or - on a laminar wall - fills its boundary layer
             (cfd_requirements.laminar_stack). With nothing asked: DEFAULT_LAYERS layers growing
             DEFAULT_GROWTH, the last one LAST_LAYER_REL of the wall cell. A stack whose last layer would stop under
-            TOP_MIN_REL of the wall cell gets more layers (to MAX_LAYERS), then a faster growth (to MAX_GROWTH).
+            TOP_MIN_REL of the wall cell gets more layers (to MAX_LAYERS), then a faster growth (to MAX_GROWTH),
+            never a stack deeper than MAX_STACK_REL wall cells.
 LAD-cfd-17  ROUTE A, THEN ROUTE B, IN ONE ATTEMPT. A grows the layers with gmsh's own extrusion
             (fast, the whole wall covered, but nothing stops two layer tops meeting at a fin root or
             a knife edge); B fills the same wall with plain tetrahedra and lets snappyHexMesh add the
@@ -66,8 +67,12 @@ DEFAULT_LAYERS = 5
 DEFAULT_GROWTH = 1.2
 LAST_LAYER_REL = 0.4
 MAX_LAYERS = 15
-#: the slowest the last layer may meet the wall cell (CFDREQ-50), and the fastest growth used to get there
-TOP_MIN_REL = 0.35
+#: the thinnest last layer against the wall triangle (CFDREQ-50): the first tetrahedron over the stack is about half the
+#: triangle's size by volume, so 0.15 of the triangle is 0.3 of that cell (the CFD board's last-layer-to-core band
+#: starts at 0.3; the lab's rotor and cylinder stacks stopped at 0.16-0.23 of it); and the fastest growth used to get there
+TOP_MIN_REL = 0.15
+#: ...and the deepest stack that bridge may make, in wall cells (a deeper one folds the tetrahedra on its top)
+MAX_STACK_REL = 1.5
 MAX_GROWTH = 1.3
 
 #: the cell estimate: a wall triangle of size h covers TRI_AREA_PER_H2 h^2 and carries its prisms; a regular
@@ -225,13 +230,18 @@ def reach_core(first_m: float, wall_m: float, n: int, growth: float, *, growth_f
     band, 0.3-1.2). More layers first, up to MAX_LAYERS; then a faster growth, up to MAX_GROWTH (never a growth the
     user set)."""
     top = TOP_MIN_REL * float(wall_m)
+    most = MAX_STACK_REL * float(wall_m)
     g = float(growth)
     if first_m <= 0 or first_m * g ** (n - 1) >= top:
         return n, g
-    while n < MAX_LAYERS and first_m * g ** (n - 1) < top:
+    while (n < MAX_LAYERS and first_m * g ** (n - 1) < top
+           and stack_height(first_m, g, n + 1) <= most):
         n += 1
     if first_m * g ** (n - 1) < top and not growth_fixed and n > 1:
-        g = min(MAX_GROWTH, (top / first_m) ** (1.0 / (n - 1)))
+        g2 = min(MAX_GROWTH, (top / first_m) ** (1.0 / (n - 1)))
+        while g2 > g and stack_height(first_m, g2, n) > most:
+            g2 = max(g, g2 - 0.01)
+        g = g2
     return n, g
 
 
