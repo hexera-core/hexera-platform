@@ -14,10 +14,11 @@ from meshpipeline.engines.bodyfit import hexcore as HX
 MM = 1000.0
 
 
-def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: list, bare_tags: list[int],
-                  inner: list[int], layer_vols: list[int]) -> int:
-    """The band volume between `inner` (the layer top and side walls, or the bare wall) and the join surface,
-    meshed and written to bodyfit_<route>.msh (metres). Returns 0, or raises (the stage's record says why)."""
+def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: list, inner: list[int],
+                  layer_vols: list[int], bare_tags: list[int] | tuple = (), stack=None) -> int:
+    """The band volume between `inner` (the layer top and side walls, or the bare wall; route P: its layer stack's
+    filler surface) and the join surface, meshed and written to bodyfit_<route>.msh (metres) - or, with route P's
+    `stack`, stitched with its prisms into constant/polyMesh. Returns 0, or raises (the stage's record says why)."""
     geo = gmsh.model.geo
     geo.synchronize()
     j = np.load(ws / HX.JOIN_FILE)
@@ -57,12 +58,61 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
         types[gmsh.model.mesh.getElementProperties(int(et))[0]] = int(len(etags))
     rec["elements3d"] = types
     rec["band_cells"] = int(sum(types.values()))
+    if stack is not None:
+        _write_layered(gmsh, ws, spec, stack, xyz, rec)
+        return 0
     gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
     gmsh.option.setNumber("Mesh.Binary", 0)
     gmsh.option.setNumber("Mesh.SaveAll", 0)
     gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / MM)
     gmsh.write(str(ws / f"bodyfit_{route}.msh"))
     return 0
+
+
+def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec: dict) -> None:
+    """Route P with the cubes: the stack's prisms and the band's tetrahedra stitched into constant/polyMesh
+    (engines/bodyfit/prism_layers.write_polymesh), the wall and the band's side of the join as its patches. gmsh's
+    nodes are matched back to the stack's points by position, as the tetrahedral fill does."""
+    import shutil
+
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    P = stack.points()
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    xyz = xyz.reshape(-1, 3)
+    tags = tags.astype(np.int64)
+    span = float(np.ptp(np.vstack([P, join_xyz]), axis=0).max()) or 1.0
+    dist, near = cKDTree(P).query(xyz, k=1)
+    extra = dist > 1e-9 * span
+    gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+    gidx[tags[~extra]] = near[~extra]
+    gidx[tags[extra]] = len(P) + np.arange(int(extra.sum()))
+    Pall = np.vstack([P, xyz[extra]])
+    et, _e, en = gmsh.model.mesh.getElements(3)
+    tets = np.zeros((0, 4), dtype=np.int64)
+    for k, conn in zip(et, en, strict=True):
+        if int(k) == 4:
+            tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    jd, jn = cKDTree(Pall).query(join_xyz, k=1)
+    on_join = np.zeros(len(Pall), bool)
+    on_join[jn[jd <= 1e-9 * span]] = True
+    nv = len(stack.V)
+
+    def patch_of(rows):
+        rows = np.asarray(rows)
+        F = np.where(rows < 0, rows[:, :1], rows)
+        out = np.full(len(rows), -1)
+        out[on_join[F].all(axis=1)] = 1
+        out[(F < nv).all(axis=1)] = 0
+        return out
+    pm = ws / "constant" / "polyMesh"
+    shutil.rmtree(pm, ignore_errors=True)
+    res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of,
+                            [spec["wall_name"], HX.JOIN_BAND], ["wall", "patch"])
+    rec.update({f"stitch_{k}": v for k, v in res.items()})
+    rec["cells"] = res["cells"]
+    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"]}
 
 
 __all__ = ["close_on_join"]

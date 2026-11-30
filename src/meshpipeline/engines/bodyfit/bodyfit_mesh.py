@@ -370,7 +370,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             # LAD-cfd-20: the air past a thin band is the hex core's cubes - the band closes on their join, not the box
             from meshpipeline.engines.bodyfit.hexcore_band import close_on_join
             return close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
-                                 bare_tags=list(locals().get("bare_tags") or []))
+                                 stack=stack)
         p = {}
         for i in range(2):
             for j in range(2):

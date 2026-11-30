@@ -6,8 +6,10 @@
 
 LAD-cfd-20  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE LAYERS. The wall
             surface and the layer ladder are the CAD-fitted route's own. The air is an octree of cubes
-            in the plan's own far-field box: the finest cube is the wall cell, the coarsest the largest
-            power-of-two step of it no longer than the far cell (a largest cell the user typed holds);
+            in the plan's own far-field box: the finest cube is the wall cell, or the wall triangles'
+            median edge where the curves made them finer (the first cells over the layers must not be
+            coarser than the tetrahedra's), the coarsest the largest power-of-two step of it no longer
+            than the far cell (a largest cell the user typed holds);
             each cube size reaches out to where the tetrahedral fill's cell (wall cell + growth x
             distance) is twice its edge, so a cube is never coarser than the tetrahedra it replaces;
             at most BETWEEN cubes of one size before the next; the near wake keeps the cubes no larger
@@ -22,9 +24,9 @@ LAD-cfd-21  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TE
             cells barely grow into the air (a far cell under MIN_GROWTH_STEPS wall cells: cubes save
             nothing). Per layer route: a hex-core step that stops gives the same route with plain
             tetrahedra at once; a hex-core mesh that passes every check is kept; one that misses a
-            check is kept only when every place checkMesh flagged lies inside the layer stack (the
-            layers' fault, which the tetrahedra share: the same extrusion on the same wall) - with a
-            flagged place in the band or the cubes the route is built with tetrahedra too and the
+            check is kept only when every cell checkMesh flagged (or that owns a flagged face) is a
+            layer prism (the layers' fault, which the tetrahedra share: the same extrusion on the same
+            wall) - with a flagged band tetrahedron or cube the route is built with tetrahedra too and the
             better of the two is kept (LAD-cfd-17's order; a tie keeps the cubes). The core is
             built once per run and every route fills with it; a core that cannot be built gives
             tetrahedra for the whole run. The record says which filler was delivered and why.
@@ -59,8 +61,8 @@ HALF_DIAGONAL = 0.866
 MAX_LEVELS = 10
 #: LAD-cfd-21: the far cell must be at least this many wall cells for the cubes to save anything
 MIN_GROWTH_STEPS = 4.0
-#: a flagged place this far past the layer stack's height (in wall cells) is the filler's, not the layers'
-LAYER_REACH_WALL_CELLS = 0.25
+#: a layer prism's corner count (a stair-step side split in two keeps its six corners)
+PRISM_POINTS = 6
 #: the box's faces the cubes can carry (the open far field and its inlet and outlet)
 OPEN_KINDS = ("farfield", "inlet", "outlet", "patch")
 
@@ -121,10 +123,16 @@ def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
     return np.asarray(dist_m, float) < cut_distance(stack_m, wall_m) + HALF_DIAGONAL * np.asarray(edge_m, float)
 
 
-def plan_core(spec: Mapping) -> dict:
-    """LAD-cfd-20: the core's numbers for this plan (metres)."""
+def finest_cube(wall_m: float, wall_edge_m: float | None) -> float:
+    """LAD-cfd-20: the wall cell, or the wall triangles' median edge where the curves made them finer."""
+    w = float(wall_m)
+    return min(w, float(wall_edge_m)) if wall_edge_m and wall_edge_m > 0 else w
+
+
+def plan_core(spec: Mapping, wall_edge_m: float | None = None) -> dict:
+    """LAD-cfd-20: the core's numbers for this plan (metres); `wall_edge_m` is the wall triangles' median edge."""
     from meshpipeline.engines.bodyfit import plan as P
-    wall, far = float(spec["wall_m"]), float(spec["far_m"])
+    wall, far = finest_cube(float(spec["wall_m"]), wall_edge_m), float(spec["far_m"])
     n = levels(wall, far)
     cube_max = wall * 2 ** n
     dmin, dmax = list(spec["domain_min"]), list(spec["domain_max"])
@@ -133,9 +141,10 @@ def plan_core(spec: Mapping) -> dict:
     if int(spec.get("layers") or 0) > 0 and float(spec.get("first_m") or 0) > 0:
         stack = P.stack_height(float(spec["first_m"]), float(spec.get("layer_growth") or 1.2), int(spec["layers"]))
     wake = wake_level(cube_max, float(spec.get("wake_m") or 0.0), n) if spec.get("wake_min") else 0
+    plan_wall = float(spec["wall_m"])
     return {"rule": RULE_BUILD, "levels": n, "cube_min_m": wall, "cube_max_m": cube_max, "block_counts": counts,
             "distance_levels": distance_levels(wall, float(spec.get("growth_rate") or P.GROWTH_RATE), n),
-            "wake_level": wake, "stack_m": stack, "cut_m": cut_distance(stack, wall), "between": BETWEEN}
+            "wake_level": wake, "stack_m": stack, "cut_m": cut_distance(stack, plan_wall), "between": BETWEEN}
 
 
 def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
@@ -152,16 +161,12 @@ def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
     return True, ""
 
 
-def layers_fault(dist_m, stack_m: float, wall_m: float) -> bool:
-    """LAD-cfd-21: whether every flagged place (its distance from the wall) lies inside the layer stack - the
-    layers' fault, which a tetrahedral fill shares. No layers: nothing is the layers'."""
+def layers_fault(cell_points) -> bool:
+    """LAD-cfd-21: whether every flagged cell (its corner count) is a layer prism - the layers' fault, which a
+    tetrahedral fill shares. A face between a prism and the band's tetrahedron is the filler's too."""
     import numpy as np
-    d = np.asarray(dist_m, float)
-    if not len(d):
-        return True
-    if stack_m <= 0:
-        return False
-    return bool((d <= float(stack_m) + LAYER_REACH_WALL_CELLS * float(wall_m)).all())
+    c = np.asarray(cell_points)
+    return bool((c == PRISM_POINTS).all())
 
 
 def filler_words(filler: Mapping | None) -> str:

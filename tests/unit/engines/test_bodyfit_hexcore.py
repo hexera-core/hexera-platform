@@ -79,11 +79,21 @@ def test_a_face_that_is_not_open_far_field_steps_aside():
     assert not use and "symmetry" in words
 
 
-def test_flagged_places_inside_the_stack_are_the_layers_fault():
-    assert HX.layers_fault([0.001, 0.004], 0.004, 0.01)
-    assert not HX.layers_fault([0.001, 0.009], 0.004, 0.01)   # past the stack + a quarter wall cell
-    assert HX.layers_fault([], 0.004, 0.01)
-    assert not HX.layers_fault([0.0001], 0.0, 0.01)          # no layers: nothing is theirs
+def test_flagged_prisms_only_are_the_layers_fault():
+    assert HX.layers_fault([6, 6, 6])
+    assert not HX.layers_fault([6, 4])                        # a band tetrahedron on the layer top: the filler's
+    assert not HX.layers_fault([8])                           # a cube
+    assert HX.layers_fault([])
+
+
+def test_the_finest_cube_follows_finer_wall_triangles():
+    assert HX.finest_cube(0.01, 0.006) == 0.006
+    assert HX.finest_cube(0.01, 0.02) == 0.01
+    assert HX.finest_cube(0.01, None) == 0.01
+    c = HX.plan_core(_spec(), 0.006)
+    assert c["cube_min_m"] == 0.006 and c["cube_max_m"] == pytest.approx(0.006 * 2 ** c["levels"])
+    assert c["cube_max_m"] <= 0.32
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + 0.01)    # the band is still one plan wall cell
 
 
 def test_the_words_for_each_filler():
@@ -138,6 +148,10 @@ def _grid(n: int) -> dict:
 
 def _cid(n, i, j, k):
     return i + n * (j + n * k)
+
+
+def test_cell_corner_counts():
+    assert HB.cell_points(_grid(2)).tolist() == [8] * 8
 
 
 def test_one_cube_cut_out_leaves_a_sound_surface():

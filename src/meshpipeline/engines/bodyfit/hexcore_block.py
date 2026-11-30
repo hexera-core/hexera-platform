@@ -485,12 +485,14 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     (JOIN_FILE). Returns the record: {ok, why, words, levels, cubes, seven_face_cubes, seconds, ...}."""
     t0 = time.monotonic()
     from meshpipeline.engines import cfd_cell_measures as CM
-    core = HX.plan_core(spec)
+    tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
+    edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).ravel()
+    core = HX.plan_core(spec, float(np.median(edges)) if len(edges) else None)
     rec: dict = {k: v for k, v in core.items() if k != "distance_levels"}
+    rec["wall_edge_median_m"] = float(np.median(edges)) if len(edges) else None
     root = ws / HX.CORE_DIR
     shutil.rmtree(root, ignore_errors=True)
     cdir = root / "core"
-    tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
     _write_case(cdir, spec, core, tris)
 
     def stop(why: str, words: str = "") -> dict:
@@ -599,19 +601,57 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
     return ""
 
 
+def cell_points(m: dict) -> np.ndarray:
+    """Each cell's corner count (a read polyMesh): 4 a tetrahedron, 6 a prism, 8 a cube."""
+    size, own, nei, verts = m["size"], m["owner"], m["neighbour"], m["verts"]
+    ni = len(nei)
+    c_own = np.repeat(own, size)
+    inner = np.repeat(np.arange(len(size)) < ni, size)
+    c_nei = np.repeat(np.concatenate([nei, np.zeros(len(size) - ni, np.int64)]), size)[inner]
+    cells = np.concatenate([c_own, c_nei])
+    pts = np.concatenate([verts, verts[inner]])
+    pairs = np.unique(cells.astype(np.int64) * (int(verts.max()) + 1) + pts)
+    return np.bincount(pairs // (int(verts.max()) + 1), minlength=int(m["n_cells"]))
+
+
+def flagged_cells(ws: Path) -> np.ndarray:
+    """The cells checkMesh put in its sets beside constant/polyMesh, and both cells of every face it put there."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    from meshpipeline.engines.bodyfit import bad_cells as BC
+    sets = ws / "constant" / "polyMesh" / "sets"
+    cells: list[np.ndarray] = []
+    faces: list[np.ndarray] = []
+    for name in BC.SETS:
+        p = sets / name
+        if not (p.exists() or p.with_name(name + ".gz").exists()):
+            continue
+        labels, cls = BC._labels(p)
+        (cells if "cell" in cls.lower() else faces).append(labels)
+    if not cells and not faces:
+        return np.zeros(0, np.int64)
+    m = CM.read(ws)
+    if m is None:
+        raise ValueError("the mesh could not be read")
+    f = np.concatenate(faces) if faces else np.zeros(0, np.int64)
+    nei = m["neighbour"]
+    both = [m["owner"][f], nei[f[f < len(nei)]], *cells]
+    return np.unique(np.concatenate(both))
+
+
 def flagged_in_layers(ws: Path, spec: dict) -> bool:
-    """LAD-cfd-21: whether every place checkMesh flagged on the mesh in constant/polyMesh lies inside the layer
-    stack (the layers' fault). Unreadable sets count as not."""
-    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    """LAD-cfd-21: whether every cell checkMesh flagged on the mesh in constant/polyMesh (or that owns a flagged
+    face) is a layer prism - the layers' fault. Unreadable sets count as not."""
+    from meshpipeline.engines import cfd_cell_measures as CM
     try:
-        places, _counts = bad_places(ws)
-        tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
-    except (OSError, ValueError):
+        bad = flagged_cells(ws)
+        if not len(bad):
+            return True
+        m = CM.read(ws)
+        if m is None:
+            return False
+        return HX.layers_fault(cell_points(m)[bad])
+    except (OSError, ValueError, IndexError):
         return False
-    if not len(places):
-        return True
-    d = WallDistance(tris)(places)
-    return HX.layers_fault(d, float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0), float(spec["wall_m"]))
 
 
 def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
