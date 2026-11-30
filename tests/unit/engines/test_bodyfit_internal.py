@@ -305,3 +305,119 @@ def test_the_plan_reads_its_passages_on_the_fluid_solid(tmp_path, monkeypatch):
     got, which = BI.plan_field(probe, np.array([0.035]), field)
     assert which == "fluid solid" and got[0] == pytest.approx(r, rel=0.1)
     assert BI.plan_field(probe, np.array([0.035]), None)[1] == "staged wall"
+
+
+def _internal_case(tmp_path, monkeypatch, recs: dict, probe: dict | None = None, **spec):
+    """LAD-cfd-21 on the internal ladder: internal_run.run with each route's result faked (`recs`: name -> record,
+    an exception to raise, or a callable); returns (module, the routes started in order)."""
+    from meshpipeline.engines import passage as PA
+    from meshpipeline.engines.bodyfit import internal_run as IR
+    from meshpipeline.engines.bodyfit import runner as R
+    monkeypatch.setattr(IR, "_stage", lambda ws, stage, **kw: (0, {"seconds": 1.0}))
+    monkeypatch.setattr(IR, "fill_probe", lambda ws, **kw: dict(probe or {"ok": True, "hxt": True, "seconds": 1.0}))
+    started: list[str] = []
+
+    def once(ws, name, spec_, **kw):
+        started.append(name)
+        r = recs[name]
+        if isinstance(r, BaseException):
+            raise r
+        if callable(r):
+            r = r()
+        if "mesh_ok" in r:
+            (ws / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+            (ws / "constant" / "polyMesh" / "owner").write_text(name)
+        return {**r, "route": name}
+    monkeypatch.setattr(IR, "_route_once", once)
+    monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
+    monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
+    monkeypatch.setattr(PA, "passage_of_polymesh", lambda *a, **kw: {})
+    if spec.get("time_budget_s"):
+        monkeypatch.setattr(R, "B_MIN_SECONDS", 0.1)       # a route worth starting in a 1-second job
+    full = {"wall_name": "wall", "layers": 5, "first_m": 1e-4, "layer_growth": 1.2, "interior_point": [0, 0, 0], **spec}
+    return IR, started, full
+
+
+def _ok(failed=0, full=95.0):
+    return {"mesh_ok": not failed, "fatal": [], "failed_checks": failed, "severe_non_ortho_faces": 0,
+            "faces": 1_000_000, "layer_area_full_pct": full}
+
+
+@pytest.mark.parametrize("stop", ["memory", "time"])
+def test_an_internal_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkeypatch, stop):
+    import subprocess
+
+    from meshpipeline.sandbox.safe_exec import MemoryExpired
+    exc = MemoryExpired(["iP"], 60, used_gib=19.5, limit_gib=20.0) if stop == "memory" else \
+        subprocess.TimeoutExpired(["iP"], 60)
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": exc, "iP1": exc, "iA": _ok(failed=1),
+                                                               "iB": _ok(failed=2)})
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started == ["iP", "iP1", "iA", "iB"]
+    routes = {r["route"]: r for r in out["bodyfit"]["routes"]}
+    assert routes["iP"]["stopped"] == stop and out["bodyfit"]["pick"]["route"] == "iA"
+    assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "iA" and not out.get("out_of_memory")
+
+
+def test_nothing_built_internally_and_out_of_memory_says_so(tmp_path, monkeypatch):
+    from meshpipeline.sandbox.safe_exec import MemoryExpired
+    mem = MemoryExpired(["iP"], 60, used_gib=19.5, limit_gib=20.0)
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": mem, "iP1": mem, "iA": {"why": "gmsh stopped"},
+                                                               "iB": {"why": "gmsh stopped"}})
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert out["rc"] != 0 and out["out_of_memory"] and out["used_gib"] == pytest.approx(19.5)
+
+
+def test_an_internal_wall_hxt_cannot_fill_skips_ip_and_keeps_ip1(tmp_path, monkeypatch):
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _ok(), "iP1": _ok(), "iA": _ok(), "iB": _ok()},
+                                       probe={"ok": True, "hxt": False, "why": None, "seconds": 3.0})
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started == ["iP1"] and out["bodyfit"]["pick"]["route"] == "iP1"
+    assert "fill probe" in {r["route"]: r for r in out["bodyfit"]["routes"]}["iP"]["why"]
+
+
+def test_past_their_share_with_no_mesh_the_internal_routes_step_aside(tmp_path, monkeypatch):
+    import time as _t
+
+    def slow():
+        _t.sleep(0.5)
+        return {"why": "the layer stack or its fill stopped"}
+    # a 1-second job: the share (0.35 s) is gone when iP comes back with nothing - iP1, iA and iB never start
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow, "iP1": _ok(), "iA": _ok(), "iB": _ok()},
+                                       time_budget_s=1.0)
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started == ["iP"] and out["rc"] != 0
+    assert out["bodyfit"]["clock"]["stepped_aside"] and out["bodyfit"]["clock"]["budget_s"] == 1.0
+
+
+def test_with_a_sound_internal_mesh_the_share_does_not_stop_the_better_routes(tmp_path, monkeypatch):
+    import time as _t
+
+    def slow_missed():
+        _t.sleep(0.2)
+        return _ok(failed=1)
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow_missed, "iP1": _ok(), "iA": _ok(),
+                                                               "iB": _ok()}, time_budget_s=1.0)
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started == ["iP", "iA"] and out["bodyfit"]["pick"]["route"] == "iA"
+    assert not out["bodyfit"]["clock"].get("stepped_aside")
+
+
+def test_with_a_sound_internal_mesh_no_route_runs_past_the_second_share(tmp_path, monkeypatch):
+    import time as _t
+
+    def slow_missed():
+        _t.sleep(0.65)
+        return _ok(failed=1)
+    # a 1-second job: iP comes back sound but missing a check after 0.65 s - past 0.6 of the job, iA never starts
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow_missed, "iP1": _ok(), "iA": _ok(),
+                                                               "iB": _ok()}, time_budget_s=1.0)
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started == ["iP"] and out["bodyfit"]["pick"]["route"] == "iP"
+    assert out["bodyfit"]["clock"]["share_all"] == IR.ROUTES_SHARE_ALL
+
+
+def test_a_clean_internal_mesh_ends_the_ladder_at_once(tmp_path, monkeypatch):
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _ok(), "iP1": _ok(), "iA": _ok(), "iB": _ok()})
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started == ["iP"] and out["bodyfit"]["pick"]["route"] == "iP"

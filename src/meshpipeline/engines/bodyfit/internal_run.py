@@ -8,7 +8,15 @@
             tetrahedra and snappyHexMesh adds the layers on the wall in layers-only mode. Each tries HXT, then gmsh's
             Delaunay, then the frontal method. iA clean (plan.clean) is delivered and iB never runs; otherwise
             plan.pick's order delivers the better sound one, or none. With no layers planned, iB alone runs, no
-            snappyHexMesh."""
+            snappyHexMesh.
+LAD-cfd-21  ON THE INTERNAL ROUTES TOO (as runner._run_bodyfit_local): a step stopped by the memory guard, a stall or
+            its time ends THAT route only, recorded with the reason, and every sound mesh already built is kept; before
+            the layer routes the bare wall is filled once the way iP fills it (route iB's gmsh step, at most
+            PROBE_SECONDS) - when HXT cannot fill it iP is skipped and iP1 (gmsh's Delaunay filler) runs; and while no
+            sound mesh is built no route runs past ROUTES_SHARE of the job's time (the plan's time_budget_s, else the
+            run's cap) - past it the mesher steps aside in plain words; once a sound mesh is built, a later route
+            runs only while that mesh is not clean and never past ROUTES_SHARE_ALL of the job's time. 123852 on the 8 M plan: iP, iA and iB ran one
+            after another for 100 minutes and the lab's 90-minute cap left no mesh."""
 from __future__ import annotations
 
 import json
@@ -27,6 +35,15 @@ MODULE = "meshpipeline.engines.bodyfit.internal_mesh"
 P_ROUTES = ("iP", "iP1")
 #: the passage measure's budget (a tetrahedral wall carries many faces: Netgen's)
 PASSAGE_BUDGET_S = 600.0
+#: gmsh's HXT 3D algorithm number (Mesh.Algorithm3D)
+HXT_ALGO = 10
+#: LAD-cfd-21 on the internal ladder, THE SECOND SHARE: once a sound mesh is built, a later route runs only while that
+#: mesh is not clean (plan.clean: a missed check, a face past 70 degrees or the stack short of its cover - what a later
+#: route can improve; a clean mesh ends the ladder at once) and never past this share of the job's time, so the rest
+#: is left for the finish (the measures, the census, the export). From the lab: one route on the biggest internal
+#: plans took 15-25 minutes (123852 iP 17 min at 4 M cells; 131564 iA about 8), all three one after another 87-100
+#: minutes - past the 90-minute cap. 0.6 of a 100-minute job lets the first share (35) and one more route finish.
+ROUTES_SHARE_ALL = 0.6
 
 
 def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
@@ -68,6 +85,41 @@ mergeTolerance 1e-6;
 
 
 def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+    """One internal route (`_route_once`); a step of it stopped by the memory guard, a stall or its time ends THAT
+    route only, recorded with the reason (LAD-cfd-21)."""
+    from meshpipeline.engines.bodyfit import runner as R
+    t0 = time.monotonic()
+    try:
+        return _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        entry = {"route": route, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1),
+                 "stopped": "memory" if getattr(exc, "out_of_memory", False) else
+                 "stall" if getattr(exc, "stalled", False) else "time"}
+        if getattr(exc, "out_of_memory", False):
+            entry["used_gib"] = float(getattr(exc, "used_gib", 0.0))
+        logger.warning("bodyfit internal: route %s %s", route, entry["why"])
+        return entry
+
+
+def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
+    """LAD-cfd-21, THE FILL PROBE on the internal wall: route iB's gmsh step (the bare wall filled with tetrahedra), at
+    most PROBE_SECONDS. {"ok": True | False | None (it ran out of its time), "hxt": whether HXT filled it, "why",
+    "seconds"}. Route iP fills its core with HXT; iP1 (gmsh's Delaunay filler) does not depend on it."""
+    from meshpipeline.engines.bodyfit import runner as R
+    t0 = time.monotonic()
+    try:
+        rc, rec = _stage(ws, "iB", timeout=min(R.PROBE_SECONDS, max(30.0, deadline - time.monotonic())),
+                         threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        return {"ok": None, "hxt": None, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
+    msh = ws / "bodyfit_iB.msh"
+    ok = rc == 0 and msh.exists()
+    msh.unlink(missing_ok=True)
+    return {"ok": ok, "hxt": bool(ok and int(rec.get("algo3d") or 0) == HXT_ALGO),
+            "why": None if ok else (rec.get("why") or f"exit {rc}"), "seconds": round(time.monotonic() - t0, 1)}
+
+
+def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
     from meshpipeline.engines.bodyfit import runner as R
     t0 = time.monotonic()
     entry: dict = {"route": route}
@@ -144,7 +196,18 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
         "routes": []}
     timing: dict = {}
     log_lines: list[str] = []
-    rc_s, surf = _stage(ws, "isurface", timeout=deadline - time.monotonic(), threads=threads)
+    # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
+    budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
+    share_by = t0 + R.ROUTES_SHARE * budget
+    share_all_by = t0 + ROUTES_SHARE_ALL * budget
+    record["clock"] = {"budget_s": round(budget, 1), "share": R.ROUTES_SHARE, "share_all": ROUTES_SHARE_ALL,
+                       "rule": P.RULE_CLOCK}
+    try:
+        rc_s, surf = _stage(ws, "isurface", timeout=min(deadline, share_by) - time.monotonic(), threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        rc_s, surf = 1, {"ok": False, "why": "the fluid surface " + R._stopped_words(exc),
+                         "stopped": "memory" if getattr(exc, "out_of_memory", False) else "time",
+                         "used_gib": float(getattr(exc, "used_gib", 0.0) or 0.0)}
     record["surface"] = surf
     timing["surface_s"] = surf.get("seconds")
     a = b = pr = None
@@ -155,8 +218,14 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     def kept(r: dict | None) -> dict | None:
         return r if r is not None and "mesh_ok" in r else None
 
+    def sound(*rs) -> bool:
+        return any(r is not None and "mesh_ok" in r and not r.get("fatal") for r in rs)
+
+    def route_deadline() -> float:
+        return min(deadline, share_all_by) if sound(a, b, pr) else min(deadline, share_by)
+
     def run_route(route: str) -> dict:
-        r = _route(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=route_deadline(), threads=threads)
         record["routes"].append({k: v for k, v in r.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route {route}: {'clean' if P.clean(r) else r.get('why') or r.get('fatal') or 'checks missed'}")
         if "mesh_ok" in r:
@@ -166,21 +235,31 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
         return r
     if rc_s == 0:
         if layers > 0:
+            # LAD-cfd-21: before a layer route spends minutes, the cheap fill it depends on
+            probe = fill_probe(ws, deadline=route_deadline(), threads=threads)
+            record["fill_probe"] = probe
+            routes_p = P_ROUTES if probe.get("hxt") is not False else P_ROUTES[1:]
+            said = "HXT fills the bare wall" if probe.get("hxt") else (probe.get("why") or "not filled by HXT")
+            log_lines.append(f"[bodyfit] fill probe: {said} ({probe.get('seconds')} s)")
+            if routes_p != P_ROUTES:
+                skipped = {"route": "iP", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
+                record["routes"].append(skipped)
+                log_lines.append(f"[bodyfit] route iP: {skipped['why']}")
             # LAD-cfd-25: route P first (our own layers, none on an opening's rim), iP1 when HXT gave no mesh
-            for route in P_ROUTES:
-                if deadline - time.monotonic() < R.B_MIN_SECONDS:
+            for route in routes_p:
+                if route_deadline() - time.monotonic() < R.B_MIN_SECONDS:
                     break
                 pr = run_route(route)
                 if "mesh_ok" in pr:
                     break
-            if not P.clean(kept(pr)) and deadline - time.monotonic() >= R.B_MIN_SECONDS:
+            if not P.clean(kept(pr)) and route_deadline() - time.monotonic() >= R.B_MIN_SECONDS:
                 a = run_route("iA")
         if not P.clean(kept(pr)) and not P.clean(kept(a)):
-            if deadline - time.monotonic() >= R.B_MIN_SECONDS:
+            if route_deadline() - time.monotonic() >= R.B_MIN_SECONDS:
                 b = run_route("iB")
                 timed_out = bool(b.get("snappy_timed_out"))
             else:
-                log_lines.append(f"[bodyfit] route iB not started: {int(deadline - time.monotonic())} s left")
+                log_lines.append(f"[bodyfit] route iB not started: {int(route_deadline() - time.monotonic())} s left")
         choice, why = P.pick(kept(a), kept(b), None, kept(pr))
         picked = {"A": "iA", "B": "iB"}.get(choice or "", choice)
         if picked:
@@ -189,6 +268,10 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
         record["pick"] = {"route": picked, "why": why, "rule": RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] fluid surface: {surf.get('why') or 'failed'}")
+    if built is None and time.monotonic() >= share_by:
+        record["clock"]["stepped_aside"] = True
+        log_lines.append(f"[bodyfit] no sound mesh within {R.ROUTES_SHARE:.0%} of the job's {budget / 60:.0f} minutes: "
+                         "the CAD-fitted mesher steps aside so the next mesher has the rest")
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
     q: dict = {}
     rc = 1
@@ -227,9 +310,14 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
                                  outcome=NativeOutcome.timed_out if timed_out and rc else None)
     if q:
         out["quality"] = q
+    mem = [r for r in [surf, *record["routes"]] if r.get("stopped") == "memory"]
+    if built is None and mem:
+        # nothing built and a step was stopped for memory: said, so the same case may run one machine up (RUN-3)
+        out["out_of_memory"] = True
+        out["used_gib"] = max(float(r.get("used_gib") or 0.0) for r in mem)
     out["timing"] = timing
     out["bodyfit"] = record
     return out
 
 
-__all__ = ["RULE_ROUTES", "run", "snappy_layers_dict"]
+__all__ = ["HXT_ALGO", "RULE_ROUTES", "fill_probe", "run", "snappy_layers_dict"]

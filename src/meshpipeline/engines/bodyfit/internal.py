@@ -510,6 +510,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     plan = await asyncio.to_thread(plan_case, ws, state, rec, fluid)
     if plan is None:
         return await aside("no_field", FS.aside_words("seed_outside"))
+    from meshpipeline.engines.bodyfit import driver as D
+    from meshpipeline.engines.bodyfit import plan as P
+    budget = D._time_budget(state)
+    if budget is not None:
+        # LAD-cfd-21: the job's time left, which the internal routes' share is taken of (internal_run.run)
+        plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
     words = IP.plan_words(plan)
     logger.info("%s job_id=%s", words, job_id)
     try:
