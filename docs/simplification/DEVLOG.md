@@ -523,3 +523,61 @@ Same chain as fast3, all twelve parts re-scored together (`score.py results3`).
   features are far below wall/2.
 - Times: driver mesh plus solve 38-74 s at 250k-590k tets. Per-part chains took 20-60 min, most of
   it per-feature T3 truth solves, which the product does not run.
+
+## 2026-11-29 - first live runs on a personal environment; what the deployed check accepts; the load case is the limit
+
+Deployed `raymond/cad-simplification-v2` to dev-raymond (`cad_simplify=true`) and drove the console in a real
+browser with the test account. Every number below is from the deployed API, the deployed worker image
+(`mesh/app@sha256:3350a936...`, run locally with `CAD_SIMPLIFY_ENABLED=true`), or the product's own FEA size plan
+(`engines/fea_plan_options.plan_staged`, which read 61,271 for lbracket_a against the live run's "about 61k").
+
+**End to end, both outcomes, on the live environment.**
+
+| run | box | outcome | planned | built | run time |
+|---|---|---|---|---|---|
+| lbracket_a `f4436eee` | ticked | refused: hole4/hole6 each about -2.4% against 0.1%, 7 others at the load case's ends | 61k | 58.5k | 4 min |
+| heat-sink-19x19x5mm `32e2085a` | ticked | **simplified: 24 fillets, package +0.0015%** (driver reused), volume +0.087% | 113k | **119,668** | 6 min 39 s |
+| heat-sink-19x19x5mm `0c1fbf7b` | unticked | not asked, no card | 136k | 142,258 | 2 min 52 s |
+
+The ticked heat sink delivered `simplified_cad` (702,195 bytes; 188 faces against the original's 212), so
+migration 0026 is live, and the card, the API section and the download all read as designed. The check cost about
+3.5 min on the e2-standard-4 worker (110 s on a laptop). On the delivered decks, one CalculiX thread solved the
+simplified mesh in 29.6 s against 37.4 s (-21%).
+
+**What the deployed check does with 47 corpus parts** (screened in the worker image): 1 simplified (the heat sink),
+11 measured with nothing inside the budget, 10 with no candidate, 13 with no answer because the part needs more than
+`CAD_SIMPLIFY_MAX_SOLVE_TETS` (200k) at wall/2 (8 of them within 1.75x: Nema-17 200k, stc_06, Schenkel, PVC elbow,
+Ahmed x3, tee_dn50_8b, DN15 flange), 5 refused by the 5% volume cap, 1 mesher failure. Bench accepts on D2MI 906 and
+tee_dn50_4b are size-cap abstentions here (927k and 269k tets). Single-thread CalculiX is what the cap protects: a
+driver near 200k quadratic tets took over 8 minutes on the laptop.
+
+**The product mesher, not the bench mesher, is where simplification pays.** Planned elements, full rules:
+lbracket_a 61,271 -> 10,849 with every candidate removed (-82%), lbracket_c 139,132 -> 17,609 (-87%), the heat sink
+136,072 -> 112,931 at 24 features (-17%) and 89,741 at 64 (42 kept, -34%, 183 s). The bench's "a few percent" was
+its uniform wall/2 mesh; the product refines around every small feature.
+
+**The 0.1% holds for the check's load case and not for every load.** On matched uniform meshes of the original
+and the 24-fillet heat sink (gmsh, same h, same supports), clamping the base and pushing the fin tips sideways read
++0.226% (h 0.5 mm) and +0.200% (h 0.4 mm): the removed rounds are on the fin tips, the very faces being pushed. A
+sideways body load with the base clamped read +0.757% and +0.781%: the sharp corners put material at the end of
+the longest lever. The check clamps and pulls along the longest axis and leaves alone only features near ITS ends;
+it cannot know the customer's supports and loads. So:
+
+- the card, the box and the confirmation now say the 0.1% is under a standard test load and that loads on or next
+  to a removed feature can move the result more;
+- the feature cap stays at 24 (64 was measured and reverted): more removals only widen the gap above until the check
+  knows where the part is held and loaded;
+- coarsening the check's mesh to fit the size cap (down to one element per wall) was prototyped and dropped for the
+  same reason.
+
+**Fixed on the way.** One large feature past the volume cap no longer sinks the small ones (each feature's own
+volume change is measured and the smallest are kept inside the cap; Gantry plate, SK08, KP08 and ctc_03 now reach
+the stiffness check). The per-feature pieces leave the package check 2.5 driver solves of the clock, so pieces that
+eat the deadline can no longer leave every accepted feature unmeasured. A refusal now says what was checked and by
+how much; a check that gave no answer says the part was too large, not that the features matter. The confirmed card
+says when simplification was asked for.
+
+**Next, in order.** (1) User-named supports and loads, or at least the faces the user marks as loaded, kept out of
+the removable set and used as the check's load case - the open item that now limits accuracy. (2) A faster global
+solve in the worker (scipy and pyamg are in the image; the bench's PETSc path is not), which is what the size cap
+waits on. (3) Then raise the feature cap.
