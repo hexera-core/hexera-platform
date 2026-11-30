@@ -145,6 +145,81 @@ def test_checkmesh_only_error_class_is_called_what_it_is(live):
 
 
 # #
+# which five, not how many
+# #
+#: Two of the five the real plate failed, verbatim off its own checkMesh logs, region-prefixed the
+#: way finalize publishes them (the coolant and the metal are checked separately, so the same line
+#: in each is a different fact).
+FAILED_NAMES = [
+    "fluid:***Concave cells (using face planes) found, number of cells: 1339532",
+    "fluid:***Error in face tets: 10 faces with low quality or negative volume decomposition tets.",
+    "solid:***Concave cells (using face planes) found, number of cells: 3280831",
+]
+
+
+def test_the_failed_checks_are_drawn_by_name_and_not_only_counted(live):
+    """"Failed 5 mesh checks" was the whole of what a reader got, and the names existed one dict
+    away the entire time - parsed, carried onto RegionReport, carried across native._as_dict, and
+    then read by nothing in finalize or mesh_facts."""
+    _open(live, _payload(panel_quality(**REAL_PLATE, checkmesh_failed_names=FAILED_NAMES)))
+    row = _row_text(live, "checkmesh_failed_names")
+    assert "concave cells" in row, f"the failed checks are not named on the panel:\n{row}"
+    assert "error in face tets" in row, f"only some of the failed checks are named:\n{row}"
+    # region-prefixed, because the same check failing in the metal is a different fact
+    assert "fluid" in row and "solid" in row, f"the row does not say which region:\n{row}"
+    assert "3" in row, f"the row does not carry the count beside the names:\n{row}"
+
+
+def test_an_empty_list_says_every_check_passed_rather_than_drawing_nothing(live):
+    """`[]` is a reading - every region was judged and named nothing - so it is drawn as one."""
+    _open(live, _payload(panel_quality(**REAL_PLATE, checkmesh_failed_names=[])))
+    row = _row_text(live, "checkmesh_failed_names")
+    assert "every check" in row and "passed" in row, (
+        f"a judged-and-clean mesh does not say so:\n{row}")
+
+
+def test_a_mesh_no_region_judged_draws_no_row_at_all(live):
+    """ABSENT IS THE THIRD STATE. finalize publishes the list only when every region returned a
+    verdict, so no key means nobody judged it - and a row here would be a claim about a
+    measurement that was never taken.
+
+    ONE STATE PER TEST, and that is not a style choice: `_open` installs a fetch stub and renders
+    once, so a SECOND `_open` in the same test leaves the first payload's panel on screen.
+    Measured - opening all three states in one test printed the first one's row text three times,
+    found=True every time. A test that did that would assert against the wrong page and pass or
+    fail for the wrong reason."""
+    _open(live, _payload(panel_quality(**REAL_PLATE)))
+    assert not _group_of(live, "checkmesh_failed_names"), (
+        "a mesh nothing judged draws a failed-checks row anyway")
+
+
+def test_a_mesh_judged_and_clean_still_draws_the_row(live):
+    """The other half of that pair, in its own test for the reason above: `[]` is a reading and
+    must be visibly different from absent, or the three states collapse into two for the reader."""
+    _open(live, _payload(panel_quality(**REAL_PLATE, checkmesh_failed_names=[])))
+    assert _group_of(live, "checkmesh_failed_names"), (
+        "a judged-and-clean mesh draws no row, so [] and absent look the same to a reader")
+
+
+def test_the_new_keys_are_not_dumped_in_the_other_group(live):
+    """THE TRAP. `other` is every key of the payload that KNOWN does not cover, drawn under its own
+    raw spelling - so a published key that is not folded reads to a customer as
+    "checkmesh failed names fluid:***Concave cells ...". Both keys are folded and drawn by hand."""
+    _open(live, _payload(panel_quality(**REAL_PLATE, checkmesh_failed_names=FAILED_NAMES,
+                                       checkmesh_verdict="failed")))
+    where = _group_of(live, "checkmesh_failed_names")
+    assert where and "other" not in where.lower(), (
+        f"the failed-checks row landed in {where!r} rather than beside the verdict")
+    # The RAW KEY is what the Other group renders, so its absence from the page is the test. Note
+    # "checkMesh verdict" DOES appear and should: that is the `mesh_ok` row's own label, not a key.
+    body = live.evaluate("""(() => document.querySelector('.mx').textContent)()""").lower()
+    assert "checkmesh failed names" not in body, (
+        "the raw key name is being shown to the reader, which is the Other group drawing it")
+    assert "checkmesh_verdict" not in body and "checkmesh_failed_names" not in body, (
+        "a raw key spelling reached the page")
+
+
+# #
 # an error warning the number has not earned
 # #
 #: The plate's own face count, off the same two checkMesh logs as REAL_PLATE. The fixture above

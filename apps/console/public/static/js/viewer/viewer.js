@@ -1371,7 +1371,8 @@ function initViewer(job,surf,uiCfg){
        only qualifier of. A reader of that panel could not see that the run had fallen under three
        of this engine's own four floors, with every figure needed to see it in the payload.
        They are FOLDED because the block below draws each of them by hand. */
-    const FOLDED=['avg_non_ortho','skew_faces','skew_fraction','cell_size_ratio',
+    const FOLDED=['checkmesh_failed_names','checkmesh_verdict',
+                  'avg_non_ortho','skew_faces','skew_fraction','cell_size_ratio',
                   'internal_faces','small_determinant_cells','concave_cells',
                   'low_quality_tet_faces',
                   'mesh_ok','fatal',
@@ -1942,10 +1943,16 @@ function initViewer(job,surf,uiCfg){
        mesh_ok false the whole time, and no gate, criterion or row read it. So the panel's only
        summary numbers were twelve layer percentages and a 97% hexahedra bar.
        `fatal` IS NOT THE REASON AND IS NOT DRAWN AS ONE. It is substring matching over the log,
-       so a checkMesh that died before printing its verdict yields [] as well; the NAMES of the
-       checks that actually failed are not carried home yet. This group therefore states the
-       verdict and points at the measured counts below, and never offers [] as proof of a clean
-       mesh. Drawn FIRST because it is what a CFD engineer checks before anything else here. */
+       so a checkMesh that died before printing its verdict yields [] as well.
+
+       AND THE NAMES ARE NOW CARRIED HOME, which retracts the sentence that stood here saying they
+       were not. `checkmesh_failed_names` holds the `***` lines checkMesh printed, region-prefixed
+       because the coolant and the metal are checked separately. Its three states are drawn as
+       three different things and never collapsed: a non-empty list NAMES the checks, an empty
+       list says every check that ran passed, and an ABSENT key draws NO ROW - nobody judged it,
+       and finalize only publishes the list when every region returned a verdict.
+
+       Drawn FIRST because it is what a CFD engineer checks before anything else here. */
     const verdictRows=[];
     if(has('mesh_ok')){
       const ok=q.mesh_ok===true;
@@ -1955,6 +1962,18 @@ function initViewer(job,surf,uiCfg){
         +`<div class="mx-sub">${ok
             ?'checkMesh passed every check it ran on the mesh as delivered'
             :'checkMesh did not pass this mesh; the counts below are what it measured'}</div>`
+        +`</div>`);
+    }
+    /* WHICH CHECKS, not how many. "Failed 5 mesh checks" was the whole of what a reader got, and
+       the five names existed one dict away the entire time. Absent is NOT drawn: see above. */
+    if(Array.isArray(q.checkmesh_failed_names)){
+      const nm=q.checkmesh_failed_names;
+      verdictRows.push(`<div class="mx-c mx-row mx-q" data-key="checkmesh_failed_names">`
+        +`<div class="mx-k">Checks that did not pass</div>`
+        +`<div class="mx-v">${nm.length?show(nm.length):'none'}</div>`
+        +`<div class="mx-sub">${nm.length
+            ?nm.map(s=>esc(String(s).replace(/^\s*\*+/,'').trim())).join('<br>')
+            :'every check checkMesh ran on this mesh passed'}</div>`
         +`</div>`);
     }
     if(Array.isArray(q.fatal))verdictRows.push(`<div class="mx-c mx-row mx-q" data-key="fatal">`
