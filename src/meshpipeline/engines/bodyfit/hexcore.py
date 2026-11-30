@@ -98,8 +98,8 @@ MIN_GROWTH_STEPS = 4.0
 NEAR_SEVERE_ABS = 5
 NEAR_SEVERE_REL = 0.1
 NEAR_COVER_PCT = 1.0
-#: LAD-cfd-22: the orthogonal-quality floor (Fluent's: a cell under it is unusable); cubes with cells under it lose
-#: to tetrahedra without
+#: LAD-cfd-22: the orthogonal-quality floor (Fluent's: a cell under it is unusable); cubes with cells in the fill under
+#: it lose to tetrahedra without
 OQ_FLOOR = 0.01
 #: the box's faces the cubes can carry (the open far field and its inlet and outlet)
 OPEN_KINDS = ("farfield", "inlet", "outlet", "patch")
@@ -245,16 +245,22 @@ def near_tie(cubes: Mapping, tets: Mapping) -> bool:
     return not (fc is not None and ft is not None and float(fc) < float(ft) - NEAR_COVER_PCT)
 
 
+def _oq(r: Mapping):
+    q = r.get("fill_min_orthogonal_quality")
+    return r.get("min_orthogonal_quality") if q is None else q
+
+
 def under_floor(r: Mapping) -> bool:
-    """A mesh record whose smallest orthogonal quality was measured and is under the floor."""
-    q = r.get("min_orthogonal_quality")
+    """A mesh record whose smallest orthogonal quality in the fill (the band and the cubes; a sliver inside the layers
+    is the same with either filler) was measured and is under the floor."""
+    q = _oq(r)
     return q is not None and float(q) < OQ_FLOOR
 
 
 def slivers_lose(cubes: Mapping, tets: Mapping) -> bool:
     """LAD-cfd-22: the cubes' mesh has cells under the orthogonal-quality floor (slivers where the band meets the
     join) and the tetrahedra's has none, no broken cell and no more missed checks: the tetrahedra replace it."""
-    return (under_floor(cubes) and tets.get("min_orthogonal_quality") is not None and not under_floor(tets)
+    return (under_floor(cubes) and _oq(tets) is not None and not under_floor(tets)
             and not tets.get("fatal") and int(tets.get("failed_checks") or 0) <= int(cubes.get("failed_checks") or 0))
 
 

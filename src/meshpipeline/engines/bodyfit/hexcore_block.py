@@ -731,16 +731,38 @@ def fill_flagged(ws: Path, spec: dict) -> bool | None:
     return bool(HX.in_fill(WallDistance(tris)(places), stack).any())
 
 
-def min_orthogonal_quality(ws: Path) -> float | None:
-    """The smallest orthogonal quality (Fluent's) of the case's polyMesh; None when it is not measured (unreadable or
-    past the cell measures' size limit)."""
+#: cells with an orthogonal quality under this are placed (in the layers or in the fill); the rest are not looked at
+OQ_LOOK = 0.1
+
+
+def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
+    """The smallest orthogonal quality (Fluent's) of the case's polyMesh in the FILL - the cells HX.in_fill of the
+    planned stack from the wall or farther, where the band and the cubes are (a sliver inside the layers is the same
+    with either filler). None when it is not measured (unreadable, past the cell measures' size limit)."""
     from meshpipeline.engines import cfd_cell_measures as CM
-    return CM.worst_of(CM.measure(ws)).get("orthogonal_quality")
+    try:
+        m = CM.read(ws)
+        fig = CM.measure_read(m) if m is not None else None
+        if fig is None:
+            return None
+        oq = np.asarray(fig["orthogonal_quality"], float)
+        low = oq < OQ_LOOK
+        if not low.any():
+            return float(oq.min())
+        centre, _edge = cell_boxes(m)
+        tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
+        fill = HX.in_fill(WallDistance(tris)(centre[low]), float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0))
+    except (OSError, ValueError, KeyError):
+        return None
+    if fill.any():
+        return float(oq[low][fill].min())
+    # every cell under OQ_LOOK is inside the layers: the fill's cells are all at least that
+    return float(OQ_LOOK)
 
 
 def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | None, spec: dict, *, record: dict,
            bashrc: str, deadline: float, threads: int, min_left: float,
-           oq_of: Callable[[Path], float | None] = min_orthogonal_quality) -> None:
+           oq_of: Callable[[Path], float | None] | None = None) -> None:
     """LAD-cfd-22 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check, or has a
     cell under the orthogonal-quality floor, is weighed against the same route with tetrahedra; the tetrahedra
     replace it (the entry is updated in place) when better by LAD-cfd-17's order and not a near tie, or when only
@@ -750,7 +772,10 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
     from meshpipeline.engines.bodyfit import plan as P
     if not entry or entry.get("filler") != HX.CUBES:
         return
-    entry["min_orthogonal_quality"] = oq_of(ws)
+    if oq_of is None:
+        def oq_of(w: Path) -> float | None:
+            return fill_orthogonal_quality(w, spec)
+    entry["fill_min_orthogonal_quality"] = oq_of(ws)
     if P.clean(entry) and not HX.under_floor(entry):
         return
     if not HX.fill_may_cause(entry, route, fill_flagged(ws, spec)):
@@ -773,7 +798,7 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
     tets = route_fn(ws, route, spec, filler=HX.TETS, bashrc=bashrc, deadline=deadline, threads=threads)
     collapse.unlink(missing_ok=True)
     if "mesh_ok" in tets:
-        tets["min_orthogonal_quality"] = oq_of(ws)
+        tets["fill_min_orthogonal_quality"] = oq_of(ws)
     record.setdefault("routes", []).append({k: v for k, v in tets.items() if k != "quality"} | {"filler": HX.TETS,
                                                                                                "weighed": True})
     if "mesh_ok" in tets and ((P.better(tets, entry) and not HX.near_tie(entry, tets))
@@ -790,7 +815,7 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
 
 def _brief(r: dict) -> dict:
     return {k: r.get(k) for k in ("filler", "why", "mesh_ok", "fatal", "failed_checks", "severe_non_ortho_faces",
-                                  "min_orthogonal_quality",
+                                  "min_orthogonal_quality", "fill_min_orthogonal_quality",
                                   "cells", "cell_types", "layer_area_full_pct", "layer_area_any_pct", "seconds")
             if r.get(k) is not None}
 

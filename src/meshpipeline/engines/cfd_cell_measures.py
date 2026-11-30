@@ -270,6 +270,18 @@ def _measure(m: dict) -> dict:
             "cell_size_m": np.cbrt(np.abs(vol))}
 
 
+def measure_read(m: dict) -> dict | None:
+    """measure() on a mesh already read (read()'s dict), for a caller that also needs the mesh itself; None past
+    MAX_CELLS or when it cannot be measured."""
+    if m is None or m["n_cells"] > MAX_CELLS:
+        return None
+    try:
+        return _measure(m)
+    except (MemoryError, ValueError, IndexError):
+        logger.warning("cell measures: not measured", exc_info=True)
+        return None
+
+
 def worst_of(fig: dict | None) -> dict:
     """The worst of each figure (the checkMesh line it matches): max non-orthogonality, max skewness, max aspect
     ratio, min determinant, min volume, min orthogonal quality."""
@@ -285,4 +297,4 @@ def worst_of(fig: dict | None) -> dict:
     return out
 
 
-__all__ = ["MAX_CELLS", "measure", "read", "worst_of"]
+__all__ = ["MAX_CELLS", "measure", "measure_read", "read", "worst_of"]

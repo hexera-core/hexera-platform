@@ -355,7 +355,7 @@ def test_clean_cubes_with_slivers_lose_to_tetrahedra_without(tmp_path):
     entry = dict(CLEAN, filler=HX.CUBES, route="A2")
     _settle(tmp_path, entry, r, route="A", oq_of=_oq({HX.CUBES: 0.003, HX.TETS: 0.25}))
     assert r.calls == [HX.TETS] and entry["filler"] == HX.TETS and entry["filler_why"] == HX.WHY_WORSE
-    assert entry["other_filler"]["min_orthogonal_quality"] == 0.003
+    assert entry["other_filler"]["fill_min_orthogonal_quality"] == 0.003
 
 
 def test_slivers_in_both_keep_the_cubes(tmp_path):
@@ -521,3 +521,9 @@ def test_route_b_layers_on_the_band_get_room_the_join_does_not_take():
     band = R.snappy_layers_dict(spec, band=True)
     assert f"maxThicknessToMedialRatio {HX.BAND_MEDIAL_RATIO:g};" in band
     assert f"slipFeatureAngle {HX.BAND_SLIP_ANGLE:g};" in band and "slipFeatureAngle 30;" in R.snappy_layers_dict(spec)
+
+
+def test_a_sliver_is_judged_in_the_fill_only():
+    assert HX.under_floor({"min_orthogonal_quality": 0.003})                       # nothing placed: the whole mesh
+    assert not HX.under_floor({"min_orthogonal_quality": 0.003, "fill_min_orthogonal_quality": 0.1})
+    assert HX.under_floor({"min_orthogonal_quality": 0.003, "fill_min_orthogonal_quality": 0.004})
