@@ -68,6 +68,8 @@ export function setPlaceholder(text) { $("chat-input").placeholder = text; }
 /** A RUN IS GOING: the box is closed until it ends, and says why. It used to keep "Type your reply…" on a box that
  *  took nothing, or - after a reload - "Upload a geometry file to begin…" beside a run that plainly had one. */
 export const RUN_GOING = "Generating the mesh…";
+/** ...and for a "Repair CAD only" run, which makes no mesh. */
+export const REPAIR_GOING = "Repairing your CAD…";
 export function holdForRun() {
   clearNewRunOffer();
   disableInput();

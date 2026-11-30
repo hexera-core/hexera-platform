@@ -27,7 +27,7 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, disableInput, enableInput, holdForRun, mountComposer,
-  offerNewRun, resumeSession, say, setPlaceholder, showRunFile } from "./shell/composer.js";
+  REPAIR_GOING, offerNewRun, resumeSession, say, setPlaceholder, showRunFile } from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
 import { configureDispute, revisionEnded, revisionOf, revisionStep } from "./viewer/dispute.js";
@@ -114,7 +114,11 @@ configureStream({
     Stage.waiting(waitingCopy(job) || (streamDown ? STREAM_DOWN_SUB : ""));
     Stage.clock(job.created_at);
     // "Repair CAD only": the box is the repair's lane alone, from the first status on
-    if ((job.repair_goal || (job.repair || {}).choice) === "standalone") Stage.repairOnly();
+    if ((job.repair_goal || (job.repair || {}).choice) === "standalone") {
+      Stage.repairOnly();
+      // ...and the closed chat box says what is going on: a repair, never "Generating the mesh…"
+      if (["pending", "queued", "running"].includes(job.status)) setPlaceholder(REPAIR_GOING);
+    }
     parkedRun(job);
   },
   onPollTrouble: () => Notice.hold("poll",
