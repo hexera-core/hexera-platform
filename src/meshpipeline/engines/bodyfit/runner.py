@@ -135,9 +135,14 @@ def _write_system(ws: Path) -> None:
         write_case_skeleton(ws)
 
 
-def snappy_layers_dict(spec: dict) -> str:
+def snappy_layers_dict(spec: dict, band: bool = False) -> str:
     """Route B: snappyHexMesh in layers-only mode on the tetrahedra (no castellation, no snap) - the lab's
-    settings, the plan's stack in metres."""
+    settings, the plan's stack in metres. `band`: the layers grow on the hex core's band alone (LAD-cfd-21), whose
+    far side is the join to the cubes, not a wall - snappy's room rule reads it as the other side of a gap and would
+    halve the stack, so the band gets HX.BAND_MEDIAL_RATIO; and the join's points are held where the layers grow
+    (HX.BAND_SLIP_ANGLE), so the band still meets the cubes point for point."""
+    medial = HX.BAND_MEDIAL_RATIO if band else 0.3
+    slip = HX.BAND_SLIP_ANGLE if band else 30
     lo, hi = spec["domain_min"], spec["domain_max"]
     inside = [lo[d] + 0.02 * (hi[d] - lo[d]) for d in range(3)]
     n, g, h1 = int(spec["layers"]), float(spec["layer_growth"]), float(spec["first_m"])
@@ -149,8 +154,8 @@ castellatedMeshControls {{ maxLocalCells 10000000; maxGlobalCells 50000000; minR
 snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }}
 addLayersControls {{ relativeSizes false; layers {{ {spec['wall_name']} {{ nSurfaceLayers {n}; }} }}
  expansionRatio {g:.6g}; firstLayerThickness {h1:.6g}; minThickness {0.1 * h1:.6g}; nGrow 0; featureAngle 130;
- slipFeatureAngle 30; nRelaxIter 5; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
- maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3; minMedialAxisAngle 90; nBufferCellsNoExtrude 0;
+ slipFeatureAngle {slip:g}; nRelaxIter 5; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
+ maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio {medial:g}; minMedialAxisAngle 90; nBufferCellsNoExtrude 0;
  nLayerIter 20; nRelaxedIter 10; }}
 meshQualityControls {{ maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-30;
  minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.05; minVolRatio 0.01;
@@ -258,7 +263,7 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
             return entry
     if layered_b:
         left = deadline - time.monotonic()
-        (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
+        (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec, band=cubes))
         t = time.monotonic()
         try:
             ranks = _snappy_ranks()

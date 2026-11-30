@@ -673,7 +673,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             gmsh.model.mesh.addNodes(2, tag, (used + 1).tolist(), Pp[used].ravel().tolist())
             gmsh.model.mesh.addElementsByType(tag, 2, [], (F + 1).ravel().tolist())
             base = [(2, tag)]
-            if grounded:
+            if grounded and not HEXCORE[0]:
                 box_tags = _box_entities(gmsh, ws, Pp, used)
         elif grounded:
             # the wall as the surface stage left it (open along the contact), and the box meshed with it
@@ -682,7 +682,9 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             gmsh.model.mesh.addNodes(2, tag, (np.arange(len(Vw)) + 1).tolist(), Vw.ravel().tolist())
             gmsh.model.mesh.addElementsByType(tag, 2, [], (Tw + 1).ravel().tolist())
             base = [(2, tag)]
-            box_tags = _box_entities(gmsh, ws, Vw, np.arange(len(Vw)))
+            if not HEXCORE[0]:
+                # (the hex core's band closes on its own piece of floor: engines/bodyfit/hexcore_band)
+                box_tags = _box_entities(gmsh, ws, Vw, np.arange(len(Vw)))
         else:
             gmsh.merge(str(ws / SURFACE_STL))
             base = list(gmsh.model.getEntities(2))
@@ -704,7 +706,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             layer_vols = [x[1] for x in e if x[0] == 3]
         if HEXCORE[0]:
             # LAD-cfd-21: the air past a thin band is the hex core's cubes - the band closes on their join, not the box
-            # (never on a body on the ground: LAD-cfd-22 leaves those to the tetrahedra)
+            # (on a body on the ground, and on its own piece of the floor where the cut reached it)
             from meshpipeline.engines.bodyfit.hexcore_band import close_on_join
             return close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
                                  stack=stack)

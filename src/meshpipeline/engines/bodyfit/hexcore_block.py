@@ -150,9 +150,12 @@ def interface(own: np.ndarray, nei: np.ndarray, removed: np.ndarray) -> tuple[np
     return f, np.where(a[f], nei[f], own[f])
 
 
-def pinched_faces(verts: np.ndarray, start: np.ndarray, size: np.ndarray, faces: np.ndarray) -> np.ndarray:
+def pinched_faces(verts: np.ndarray, start: np.ndarray, size: np.ndarray, faces: np.ndarray,
+                  open_ok: np.ndarray | None = None) -> np.ndarray:
     """Which of `faces` leave the surface they make pinched: an edge not shared by exactly two of them, or a corner
-    whose faces do not form one sheet through their shared edges (a bow-tie). Boolean, one per face."""
+    whose faces do not form one sheet through their shared edges (a bow-tie). Boolean, one per face. `open_ok`
+    (one per point): points where the surface may end - the floor under a body on the ground, where the band's own
+    floor closes it - so an edge with both ends there may belong to one face."""
     faces = np.asarray(faces, np.int64)
     if not len(faces):
         return np.zeros(0, bool)
@@ -169,7 +172,11 @@ def pinched_faces(verts: np.ndarray, start: np.ndarray, size: np.ndarray, faces:
     ks = key[order]
     uniq, idx, cnt = np.unique(ks, return_index=True, return_counts=True)
     bad = np.zeros(len(faces), bool)
-    bad_rows = order[np.repeat(cnt != 2, cnt)]
+    odd = cnt != 2
+    if open_ok is not None:
+        u_a, u_b = uniq // big, uniq % big
+        odd &= ~((cnt == 1) & open_ok[u_a] & open_ok[u_b])
+    bad_rows = order[np.repeat(odd, cnt)]
     bad[occ_face[bad_rows]] = True
     # corners: the occurrences of one point joined across each two-face edge; one sheet = one group per point
     two = idx[cnt == 2]
@@ -197,7 +204,8 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return connected_components(g, directed=False)[1]
 
 
-def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = 30) -> tuple[np.ndarray, dict]:
+def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = 30,
+                   open_ok: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """LAD-cfd-21's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
     air the band could not reach); then, round by round, every kept cube with a pinched face on the cut surface
     is taken out too; last, kept cubes cut off from the main body of cubes go with the band. Returns (removed,
@@ -215,7 +223,7 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
     fix = []
     for _ in range(rounds):
         f, kept = interface(own, nei, removed)
-        bad = pinched_faces(m["verts"], m["start"], m["size"], f)
+        bad = pinched_faces(m["verts"], m["start"], m["size"], f, open_ok)
         fix.append(int(bad.sum()))
         if not bad.any():
             break
@@ -395,6 +403,14 @@ _FACES = {(0, 0): "(0 4 7 3)", (0, 1): "(1 2 6 5)", (1, 0): "(0 1 5 4)", (1, 1):
             (2, 0): "(0 3 2 1)", (2, 1): "(4 5 6 7)"}
 
 
+def ground_face(spec: dict) -> tuple[int, int] | None:
+    """(axis, 0 = min side | 1 = max side) of the box face the body stands on (LAD-cfd-20), or None."""
+    g = spec.get("ground") or {}
+    if not g:
+        return None
+    return int(g["axis"]), (0 if g["side"] == "min" else 1)
+
+
 def block_mesh_dict(spec: dict, core: dict) -> str:
     lo, hi = spec["domain_min"], spec["domain_max"]
     V = [(lo[0], lo[1], lo[2]), (hi[0], lo[1], lo[2]), (hi[0], hi[1], lo[2]), (lo[0], hi[1], lo[2]),
@@ -402,13 +418,18 @@ def block_mesh_dict(spec: dict, core: dict) -> str:
     ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
     F = _FACES
     up, down = ((ax, 0), (ax, 1)) if sign > 0 else ((ax, 1), (ax, 0))
-    sides = " ".join(F[(d, s)] for d in range(3) for s in range(2) if d != ax)
+    floor = ground_face(spec)
+    sides = " ".join(F[(d, s)] for d in range(3) for s in range(2) if d != ax and (d, s) != floor)
     if spec.get("inlet_name") and spec.get("outlet_name"):
         bnd = (f"{spec['inlet_name']} {{ type patch; faces ({F[up]}); }} "
                f"{spec['outlet_name']} {{ type patch; faces ({F[down]}); }} "
                f"{spec['far_name']} {{ type patch; faces ({sides}); }}")
     else:
         bnd = f"{spec['far_name']} {{ type patch; faces ({F[up]} {F[down]} {sides}); }}"
+    if floor is not None:
+        # LAD-cfd-20: the body stands on the box's floor, a wall of its own
+        bnd += f" {spec['ground']['name']} {{ type wall; faces ({F[floor]}); }}"
+
     n = core["block_counts"]
     return (_HDR.format(cls="dictionary", extra="", obj="blockMeshDict") + "scale 1;\nvertices ("
             + " ".join("({:.12g} {:.12g} {:.12g})".format(*v) for v in V) + ");\n"
@@ -521,33 +542,52 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         out = [own[p["startFace"]:p["startFace"] + p["nFaces"]] for p in patches if p["name"] in names]
         return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
     body_cells = owners({HX.BODY_PATCH})
-    removed, cut = cut_and_repair(m, removed, body_cells)
+    floor = ground_face(spec)
+    open_ok = None
+    if floor is not None:
+        # the cut may reach the floor, where the band's own floor closes it
+        plane = float((spec["domain_min"], spec["domain_max"])[floor[1]][floor[0]])
+        tol = 1e-6 * float(max(b - a for a, b in zip(spec["domain_min"], spec["domain_max"], strict=True)))
+        open_ok = np.abs(m["points"][:, floor[0]] - plane) <= tol
+    removed, cut = cut_and_repair(m, removed, body_cells, open_ok=open_ok)
     rec.update(cut)
-    box_cells = owners({p["name"] for p in patches if p["name"] != HX.BODY_PATCH})
+    ground_name = str(spec["ground"]["name"]) if floor is not None else ""
+    box_cells = owners({p["name"] for p in patches if p["name"] not in (HX.BODY_PATCH, ground_name)})
     if removed[box_cells].any():
         return stop("the cut reached the box", "the body sits too near the edge of the box for the cube fill")
     if cut["shells"] != 1:
         return stop(f"{cut['shells']} separate bands", "the part is in pieces too far apart for one band of "
                                                        "tetrahedra round them, which the cube fill does not build yet")
+    if not removed[body_cells].all():
+        return stop("cubes left on the body")
     keep = np.where(~removed)[0]
     write_cell_set(pm, "hexcore_keep", keep)
-    rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.JOIN_CORE} -overwrite", "log.subsetMesh", bashrc=bashrc,
+    # the cut's faces go to the body's patch (every cube on the body is taken out, so it holds nothing else; OpenFOAM
+    # 11's subsetMesh takes only a patch the mesh has), which is then the join
+    rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh", bashrc=bashrc,
               timeout=deadline - time.monotonic())
     shutil.rmtree(pm / "sets", ignore_errors=True)
     if rc != 0:
         return stop(f"subsetMesh rc {rc}")
-    left = {p["name"]: p["nFaces"] for p in read_boundary(pm)}
-    if left.get(HX.BODY_PATCH):
-        return stop("cubes left on the body")
-    if not left.get(HX.JOIN_CORE):
+    patches = read_boundary(pm)
+    for p in patches:
+        if p["name"] == HX.BODY_PATCH:
+            p["name"] = HX.JOIN_CORE
+            p["body"] = re.sub(r"\btype\s+\w+\s*;", "type patch;", p["body"])
+            p["body"] = re.sub(r"\s*inGroups\s+[^;]*;", "", p["body"])
+    write_boundary(pm, patches)
+    if not {p["name"]: p["nFaces"] for p in patches}.get(HX.JOIN_CORE):
         return stop("no join")
-    drop_empty(pm, (HX.BODY_PATCH,))
     try:
         rec.update(split_join(pm, HX.JOIN_CORE))
         pts, tri = join_surface(pm, HX.JOIN_CORE)
     except (OSError, ValueError, StopIteration) as exc:
         return stop(f"join: {exc}")
-    np.savez(ws / HX.JOIN_FILE, points=pts * MM, tris=tri, cube_min_mm=float(core["cube_min_m"]) * MM)
+    extra = {}
+    if floor is not None:
+        extra = {"floor_axis": floor[0], "floor_mm": float((spec["domain_min"], spec["domain_max"])[floor[1]][floor[0]]) * MM,
+                 "floor_up": 1 if floor[1] == 0 else -1}
+    np.savez(ws / HX.JOIN_FILE, points=pts * MM, tris=tri, cube_min_mm=float(core["cube_min_m"]) * MM, **extra)
     rec["cubes"] = int(len(keep))
     rec.update(ok=True, why="", words="", seconds=round(time.monotonic() - t0, 1))
     return rec
@@ -660,9 +700,10 @@ def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw
             dst = ws / HX.CORE_DIR / f"collapse.{len(list((ws / HX.CORE_DIR).glob('collapse.*.json')))}.json"
             shutil.copy2(src, dst)
             cubes["hexcore_collapse"] = dst.name
-        if route == "B" and cubes.get("fatal"):
+        if route == "B" and cubes.get("fatal") and HX.fill_may_cause(cubes, route, fill_flagged(ws, spec)):
             # route B is the last route: its cube mesh with broken cells (the join put back over a squeezed band)
-            # is rebuilt with tetrahedra, as no later route would give the part a mesh
+            # is rebuilt with tetrahedra, as no later route would give the part a mesh - unless every broken place
+            # is inside snappy's layers, which the tetrahedra would grow the same way
             tets = route_fn(ws, route, spec, filler=HX.TETS, **kw)
             tets.update(filler=HX.TETS, filler_why=HX.WHY_WORSE, other_filler=_brief(cubes))
             return tets
@@ -672,6 +713,22 @@ def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw
                 filler_words=f"the cube fill stopped on this route ({cubes.get('why') or 'no mesh'})",
                 other_filler=_brief(cubes))
     return tets
+
+
+def fill_flagged(ws: Path, spec: dict) -> bool | None:
+    """Whether checkMesh flagged a place (its sets beside constant/polyMesh) in the fill - the band or the cubes,
+    HX.in_fill of the planned stack from the wall or farther - rather than inside the layers. None when no place
+    could be read (no set, no wall surface)."""
+    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    try:
+        places, _counts = bad_places(ws)
+        if not len(places):
+            return None
+        tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
+    except (OSError, ValueError):
+        return None
+    stack = float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0)
+    return bool(HX.in_fill(WallDistance(tris)(places), stack).any())
 
 
 def min_orthogonal_quality(ws: Path) -> float | None:
@@ -695,6 +752,10 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
         return
     entry["min_orthogonal_quality"] = oq_of(ws)
     if P.clean(entry) and not HX.under_floor(entry):
+        return
+    if not HX.fill_may_cause(entry, route, fill_flagged(ws, spec)):
+        entry["filler_compared"] = ("not weighed against tetrahedra: what it missed is inside the layers, which the "
+                                    "tetrahedra would build the same way")
         return
     if deadline - time.monotonic() < min_left:
         entry["filler_compared"] = "not weighed against tetrahedra: too little time left"
@@ -752,5 +813,5 @@ def filler_record(record: dict, built: dict | None) -> dict:
     return out
 
 
-__all__ = ["WallDistance", "build_core", "cut_and_repair", "ear_clip", "filled", "filler_record", "join_core",
+__all__ = ["WallDistance", "build_core", "cut_and_repair", "ear_clip", "fill_flagged", "filled", "ground_face", "filler_record", "join_core",
            "pinched_faces", "prepare", "settle", "split_face"]

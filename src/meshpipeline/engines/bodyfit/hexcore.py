@@ -17,18 +17,21 @@ LAD-cfd-21  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE
             cubes stop so the band is BAND_FIRST_CELLS wall cells at its thinnest (thinner, its first
             tetrahedron spans it and stands a third taller than the tetrahedral fill's), and the band's
             cells on the layer top are the wall cell, finer only where the plan's last layer would be
-            under L3_FLOOR of a first tetrahedron FIRST_CELL_PER_SIZE of that cell tall. Every cube
+            under L3_FLOOR of a first tetrahedron FIRST_CELL_PER_SIZE of that cell tall (never
+            under TOP_MIN_SHARE of the wall cell). Every cube
             within that cut distance is taken out, then every cube that leaves the cut surface pinched (an edge or a corner shared
             by faces that do not form one sheet), and stray islands of cubes. Each square face of the
             stepped join is split into two triangles in its own plane (the cube keeps its shape, as a
             seven-face cell), and gmsh fills the band between the layer top and the join with
             tetrahedra; the band and the cubes are stitched face to face.
 LAD-cfd-22  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TETRAHEDRA. They are used
-            unless the box has a face that is not open far field (a ground, a symmetry plane), or the
+            unless the box has a face that is not open far field or the floor (a symmetry plane), or the
             cells barely grow into the air (a far cell under MIN_GROWTH_STEPS wall cells: cubes save
             nothing). Per layer route: a hex-core step that stops gives the same route with plain
             tetrahedra at once. Once the pick is made, a delivered cube mesh that passes every check
-            is kept; one that misses a check is weighed once against the same route built with
+            is kept; one that misses a check the band or the cubes could cause (a place checkMesh
+            flagged in the fill, not inside the layers; on route B also a stack kept on too little of
+            the wall, as its layers grow on the band) is weighed once against the same route built with
             tetrahedra, and the tetrahedra win only when they are better by LAD-cfd-17's order AND
             not a near tie (a near tie: no broken cell the tetrahedra avoid, no more missed checks,
             faces past 70 degrees no more than NEAR_SEVERE_ABS or NEAR_SEVERE_REL above theirs, the
@@ -71,6 +74,16 @@ FACE_MARGIN = 0.366
 #: 0.48-0.50 on the tetrahedral fill of 3 parts) - and the board's last-layer-to-first-cell floor it is held to
 FIRST_CELL_PER_SIZE = 0.5
 L3_FLOOR = 0.30
+#: route B with the cubes: snappyHexMesh's room rule (maxThicknessToMedialRatio, 0.3 on the tetrahedra) on the band
+#: alone. Its far side is the join, which snappy reads as the other side of a gap: at 0.3 the stack came out at half
+#: the plan (board part 00039457, cubes delivered: stack 1.02 against the plan's 1.78 mm, CB-L3 0.30; the tetrahedra
+#: 0.42). With BAND_SLIP_ANGLE the cube mesh was delivered with the full stack (1.78 mm, CB-L3 0.53)
+BAND_MEDIAL_RATIO = 0.6
+#: ...and snappy's slipFeatureAngle on the band: its points on a patch with no layers (the join) slide along it when the
+#: shrink pushes them at more than this angle (30 on the tetrahedra). At 30 the join slid 0.26-0.52 mm, just past
+#: PIN_SHARE of a cube, on 5 of 6 lab runs (3 parts), and the cube mesh fell back to tetrahedra; at 1 it slid 1.18
+#: mm; at 179 (held) 780 points slid at most 0.34 mm (cap 0.47) and were put back (00039457)
+BAND_SLIP_ANGLE = 179.0
 #: route B: a band join point snappyHexMesh's layer shrink slid is put back on the cubes' own point when it moved
 #: less than this share of the finest cube (the join's points are at least that far apart)
 PIN_SHARE = 0.25
@@ -154,7 +167,13 @@ def top_size(wall_m: float, last_m: float = 0.0) -> float:
     w = float(wall_m)
     if last_m <= 0:
         return w
-    return min(w, float(last_m) / (L3_FLOOR * FIRST_CELL_PER_SIZE))
+    return max(TOP_MIN_SHARE * w, min(w, float(last_m) / (L3_FLOOR * FIRST_CELL_PER_SIZE)))
+
+
+#: ...but never under this share of the wall cell: a stack far thinner than the plan's floor (a user's) misses
+#: CB-L3 with the tetrahedra too, and the band's cells would grow as the cube of the shrink (ground lab, 30 Nov: a
+#: last layer of 0.04 wall cells took the block from 37 to 120 thousand cells)
+TOP_MIN_SHARE = 0.5
 
 
 def wake_level(cube_max_m: float, wake_m: float, n_levels: int) -> int:
@@ -201,9 +220,6 @@ def plan_core(spec: Mapping) -> dict:
 def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
     """LAD-cfd-22: (cubes or not, why in plain words when not). `patch_kinds` are the kinds the box's faces carry
     (empty: the CAD-fitted box, which is all open far field)."""
-    if spec.get("ground"):
-        # the cubes' box and join are built for a body in open air; a body on the ground (LAD-cfd-20) keeps its tetrahedra
-        return False, "the body stands on the ground, which the cube fill does not build yet, so plain tetrahedra fill the air"
     odd = sorted({str(k) for k in patch_kinds if str(k) not in OPEN_KINDS})
     if odd:
         return False, (f"the box has a {' and a '.join(odd)} face, which the cube fill does not build yet, so plain "
@@ -242,6 +258,32 @@ def slivers_lose(cubes: Mapping, tets: Mapping) -> bool:
             and not tets.get("fatal") and int(tets.get("failed_checks") or 0) <= int(cubes.get("failed_checks") or 0))
 
 
+#: LAD-cfd-22: a flagged place is the fill's (the band or the cubes) when it is at least this share of the planned
+#: stack from the wall - the layer top's own faces count as the fill's, as the band's tetrahedra stand on them
+FILL_FROM_STACK = 0.9
+
+
+def in_fill(dist_m, stack_m: float):
+    """Which flagged places (their distance from the wall, metres) lie in the fill rather than inside the layers."""
+    import numpy as np
+    return np.asarray(dist_m, float) >= FILL_FROM_STACK * float(stack_m)
+
+
+def fill_may_cause(entry: Mapping, route: str, fill_places: bool | None) -> bool:
+    """LAD-cfd-22: whether the cube mesh's miss is one the band or the cubes could cause, so building the same route
+    with tetrahedra could help. `fill_places`: whether checkMesh flagged a place in the fill (None: no place was
+    read). Slivers under the orthogonal-quality floor are the band's; a missed check is the fill's unless every
+    flagged place is inside the layers; a stack kept on too little of the wall is the fill's only on route B, whose
+    layers snappyHexMesh grows on the band (the other routes' layers are the same with either filler)."""
+    if under_floor(entry):
+        return True
+    missed = (not entry.get("mesh_ok") or bool(entry.get("fatal"))
+              or int(entry.get("severe_non_ortho_faces") or 0) > 0)
+    if missed:
+        return fill_places is not False
+    return route == "B"
+
+
 def filler_words(filler: Mapping | None) -> str:
     """The one line the user reads about how the air was filled ("" when nothing was recorded)."""
     if not filler:
@@ -266,7 +308,7 @@ def _cells(n) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["BAND_FIRST_CELLS", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
-           "RULE_BUILD", "RULE_CHOICE", "SPEC_KEY", "TETS", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
-           "filler_words", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
+__all__ = ["BAND_FIRST_CELLS", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
+           "RULE_BUILD", "RULE_CHOICE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
+           "fill_may_cause", "filler_words", "in_fill", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
            "wake_level"]

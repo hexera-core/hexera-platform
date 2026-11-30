@@ -61,9 +61,12 @@ def test_the_cut_leaves_a_band_two_first_cells_thick_at_its_thinnest():
 def test_the_band_top_is_the_wall_cell_unless_the_last_layer_is_too_thin():
     assert HX.top_size(0.01, 0.0) == 0.01
     assert HX.top_size(0.01, 0.002) == 0.01                   # the plan's usual last layer: no change
-    # a last layer of 0.1 wall cells: the first tetrahedron must stand at most 0.1 / 0.30 = 0.33 wall cells tall
-    top = HX.top_size(0.01, 0.001)
-    assert HX.FIRST_CELL_PER_SIZE * top == pytest.approx(0.001 / HX.L3_FLOOR)
+    # a last layer of 0.12 wall cells: the first tetrahedron must stand at most 0.12 / 0.30 = 0.4 wall cells tall
+    top = HX.top_size(0.01, 0.002)
+    assert top == 0.01
+    top = HX.top_size(0.01, 0.0012)
+    assert HX.FIRST_CELL_PER_SIZE * top == pytest.approx(0.0012 / HX.L3_FLOOR)
+    assert HX.top_size(0.01, 0.0001) == pytest.approx(HX.TOP_MIN_SHARE * 0.01)   # never far finer than the tets
     assert HX.last_layer(_spec()) == pytest.approx(0.001 * 1.2 ** 4)
     assert HX.last_layer(_spec(layers=0)) == 0.0
 
@@ -98,9 +101,17 @@ def test_cells_that_barely_grow_step_aside_to_tetrahedra():
     assert not use and "save nothing" in words
 
 
-def test_a_body_on_the_ground_steps_aside_to_tetrahedra():
-    use, words = HX.choose(_spec(ground={"name": "ground"}))
-    assert not use and "ground" in words
+def test_a_body_on_the_ground_takes_the_cubes():
+    assert HX.choose(_spec(ground={"name": "ground", "axis": 2, "side": "min", "at_m": -0.5})) == (True, "")
+
+
+def test_the_floor_is_a_wall_face_of_the_cube_block():
+    g = {"name": "ground", "axis": 2, "side": "min", "at_m": -0.5}
+    assert HB.ground_face(_spec(ground=g)) == (2, 0)
+    assert HB.ground_face(_spec()) is None
+    text = HB.block_mesh_dict(_spec(ground=g), HX.plan_core(_spec()))
+    assert "ground { type wall; faces ((0 3 2 1)); }" in text
+    assert "(0 3 2 1)" not in text.split("ground {")[0]          # the floor is not also far field
 
 
 def test_a_face_that_is_not_open_far_field_steps_aside():
@@ -430,3 +441,83 @@ def test_a_join_point_slid_too_far_or_two_onto_one_is_not_put_back():
         HB.pin_targets(np.array([[0.1, 0, 0], [0.05, 0, 0]]), truth, 0.25)
     with pytest.raises(ValueError, match="points"):
         HB.pin_targets(truth[:1], truth, 0.25)
+
+
+# ------------------------------------------------------------------- when the tetrahedra are worth building (LAD-cfd-22)
+def test_a_flagged_place_is_the_fills_from_the_layer_top_out():
+    assert HX.in_fill([0.0005, 0.00095, 0.002], 0.001).tolist() == [False, True, True]
+
+
+def test_the_tetrahedra_are_built_only_for_a_miss_the_fill_could_cause():
+    missed = {"mesh_ok": True, "severe_non_ortho_faces": 3}
+    assert HX.fill_may_cause(missed, "A", True)
+    assert not HX.fill_may_cause(missed, "A", False)          # every flagged place inside the layers
+    assert HX.fill_may_cause(missed, "A", None)                # nothing could be read: weighed, as before
+    broken = {"mesh_ok": False, "fatal": ["negative volume"]}
+    assert not HX.fill_may_cause(broken, "B", False) and HX.fill_may_cause(broken, "B", True)
+    cover = {"mesh_ok": True, "severe_non_ortho_faces": 0, "layer_area_full_pct": 30.0}
+    assert not HX.fill_may_cause(cover, "A", None)             # gmsh's own layers: the same with either filler
+    assert HX.fill_may_cause(cover, "B", None)                 # snappy grows route B's layers on the band
+    slivers = {"mesh_ok": True, "min_orthogonal_quality": 0.003}
+    assert HX.fill_may_cause(slivers, "A", False)
+
+
+def test_a_miss_inside_the_layers_is_not_weighed(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB, "fill_flagged", lambda ws, spec: False)
+    calls = []
+
+    def route_fn(ws, route, spec, *, filler, **kw):
+        calls.append(filler)
+        return {"route": route, "mesh_ok": True, "severe_non_ortho_faces": 0}
+    entry = {"route": "A", "filler": HX.CUBES, "mesh_ok": True, "severe_non_ortho_faces": 4}
+    HB.settle(route_fn, tmp_path, "A", entry, {}, record={}, bashrc="", deadline=1e18, threads=1, min_left=0,
+              oq_of=lambda ws: 0.2)
+    assert calls == [] and "inside the layers" in entry["filler_compared"]
+
+
+# ------------------------------------------------------------------------- the floor under a body on the ground
+def test_an_edge_on_the_floor_may_end_the_cut_surface():
+    pts, verts, start, size = _two_cubes_side_by_side_faces()
+    faces = np.arange(len(size))
+    open_ok = np.isclose(pts[:, 2], 0.0)
+    assert HB.pinched_faces(verts, start, size, faces).any()           # an open sheet is pinched in the air
+    assert not HB.pinched_faces(verts, start, size, faces, open_ok).any()  # ... and sound where it ends on the floor
+
+
+def _two_cubes_side_by_side_faces():
+    """The tops and the two outer sides of two unit cubes side by side on the floor z = 0 (a sheet that ends on it)."""
+    pts = np.array([[x, y, z] for z in (0.0, 1.0) for y in (0.0, 1.0) for x in (0.0, 1.0, 2.0)], float)
+
+    def pid(x, y, z):
+        return int(z * 6 + y * 3 + x)
+    quads = [[pid(0, 0, 1), pid(1, 0, 1), pid(1, 1, 1), pid(0, 1, 1)], [pid(1, 0, 1), pid(2, 0, 1), pid(2, 1, 1), pid(1, 1, 1)],
+             [pid(0, 0, 0), pid(0, 0, 1), pid(0, 1, 1), pid(0, 1, 0)], [pid(2, 0, 0), pid(2, 1, 0), pid(2, 1, 1), pid(2, 0, 1)],
+             [pid(0, 0, 0), pid(1, 0, 0), pid(1, 0, 1), pid(0, 0, 1)], [pid(1, 0, 0), pid(2, 0, 0), pid(2, 0, 1), pid(1, 0, 1)],
+             [pid(0, 1, 0), pid(0, 1, 1), pid(1, 1, 1), pid(1, 1, 0)], [pid(1, 1, 0), pid(1, 1, 1), pid(2, 1, 1), pid(2, 1, 0)]]
+    verts = np.array(sum(quads, []), np.int64)
+    size = np.full(len(quads), 4)
+    return pts, verts, np.cumsum(size) - size, size
+
+
+def test_rims_chain_into_loops_and_nest_by_the_even_odd_rule():
+    from meshpipeline.engines.bodyfit import hexcore_band as HBand
+    T = np.array([[0, 1, 2], [0, 2, 3]])                     # a square: its rim is one loop of four edges
+    E = HBand.boundary_edges(T)
+    assert len(E) == 4
+    (loop,) = HBand.chain_loops(E)
+    assert sorted(loop.tolist()) == [0, 1, 2, 3]
+    with pytest.raises(ValueError):
+        HBand.chain_loops(np.array([[0, 1], [1, 2]]))         # a rim that does not close
+    sq = lambda c, r: np.array([[c - r, c - r], [c + r, c - r], [c + r, c + r], [c - r, c + r]], float)  # noqa: E731
+    # the cubes' edge round two wheels' contacts, and a second region inside a ring-shaped contact
+    regions = HBand.nest_loops([sq(0, 10), sq(-5, 1), sq(5, 2), sq(5, 1)])
+    assert regions == [(0, [1, 2]), (3, [])]
+
+
+def test_route_b_layers_on_the_band_get_room_the_join_does_not_take():
+    from meshpipeline.engines.bodyfit import runner as R
+    spec = _spec(layers=5, first_m=0.001, layer_growth=1.2, wall_name="body")
+    assert "maxThicknessToMedialRatio 0.3;" in R.snappy_layers_dict(spec)
+    band = R.snappy_layers_dict(spec, band=True)
+    assert f"maxThicknessToMedialRatio {HX.BAND_MEDIAL_RATIO:g};" in band
+    assert f"slipFeatureAngle {HX.BAND_SLIP_ANGLE:g};" in band and "slipFeatureAngle 30;" in R.snappy_layers_dict(spec)
