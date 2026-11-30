@@ -284,7 +284,7 @@ def _restore(ws: Path, route: str) -> None:
 A2_FACTORS = (0.3, 0.1, 0.02)
 
 
-def _route_a2(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
+def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
               log_lines: list) -> dict | None:
     """Route A2 (LAD-cfd-18): from route A's checked mesh (in constant/polyMesh, with checkMesh's sets), the places it
     broke; route A again with the stack thinned over the wall within reach of them (the stack plus 1.5 wall cells),
@@ -324,6 +324,10 @@ def _route_a2(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: in
             best = r
             _keep(ws, "A2")
         if P.clean(r):
+            break
+        if not P.better(r, a if best is r else best):
+            # a pass no better than route A (or than the pass before) is the last: thinning further made the wing
+            # worse with every pass (lab, 30 Nov: 692, 1,138, 2,390, 3,855 faces past 70 degrees)
             break
         seen = np.vstack([seen, new]) if len(new) else seen
     (ws / "bodyfit_collapse.json").unlink(missing_ok=True)
@@ -372,7 +376,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         a2 = None
         if not P.clean(a) and "mesh_ok" in a:
             # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
-            a2 = _route_a2(ws, spec, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
+            a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=deadline, threads=threads, record=record,
                            log_lines=log_lines)
         if not P.clean(a) and not P.clean(a2):
             # LAD-cfd-17: route B whenever A's mesh missed a check (or has a face past 70 degrees), not only
