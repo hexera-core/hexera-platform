@@ -38,6 +38,14 @@ COINCIDENCE_REL = 1e-3
 AUTO_ACCEPT_MM = 0.1
 
 
+#: CONTACT REPAIR option b (2026-11-30), `open_gap`: the clearance a close pair is opened to is the facet sag of both
+#: faces at the check's element size times this margin (a mesher's chords cannot bridge it), and never less than this
+#: many times the measured gap (a flat pair has no sag). Data, not a limit: the tournament's least change still wins
+#: and every opening goes to review.
+OPEN_GAP_SAG_MARGIN = 1.25
+OPEN_GAP_MIN_GAPS = 2.0
+
+
 def coincidence_tolerance(diagonal_mm: float) -> float:
     """The slip size for a part of this diagonal (mm): min(0.1 mm, 0.1% of the diagonal). Never a limit."""
     return min(COINCIDENCE_ABS_MM, COINCIDENCE_REL * diagonal_mm)

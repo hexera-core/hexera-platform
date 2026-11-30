@@ -342,7 +342,8 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         result = from_v5(choice=choice, input_verdict=v_in, final_verdict=out_v, delivered=delivered is not None,
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
-                         gap_closed=delivered is not None and GC.closed_any(delivered.history))
+                         gap_closed=delivered is not None and GC.closed_any(delivered.history),
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history))
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),

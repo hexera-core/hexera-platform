@@ -53,6 +53,8 @@ FLAG_WORDS: Final[dict[str, str]] = {
     "volume_changed": "The part's volume changed noticeably",
     "size_shrank": "The part got smaller",
     "gap_closed": "A gap between two surfaces was closed",
+    "gap_opened": "Two surfaces that almost touched were moved apart",
+    "bodies_merged": "Two touching parts were joined into one",
 }
 
 #: A problem's three endings (spec "Contract": fixed | not_fixed | left_as_is).

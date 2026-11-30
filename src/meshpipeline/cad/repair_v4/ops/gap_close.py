@@ -1,8 +1,11 @@
 # Responsibility: CRS v5's GAP-CLOSING repair (owner decisions GAP CLOSING 2026-11-26 and CLOSE AIR GAPS 2026-11-30:
 #                 v5 closes a gap between two faces or bodies, of any size, when that makes the part meshable; each
 #                 closure goes to review): `fill_gap` (one body or two: a fill over the gap, fused into one body,
-#                 measured so no boundary moves farther than the gap it closes).
-# Owns: `FillGap` (`OPS`), the kernel fn `op_fill_gap` and its pieces (`_near_patch`, `_slab`, `_tube`).
+#                 measured so no boundary moves farther than the gap it closes), and its other direction `open_gap`
+#                 (the same pair and patch, cut back from the smaller body to a set clearance: contact repair
+#                 option b, 2026-11-30).
+# Owns: `FillGap`, `OpenGap` (`OPS`), the ONE kernel fn `op_fill_gap` (fill, or open when the params carry
+#       `clearance_mm`) and its pieces (`_near_patch`, `_slab`, `_tube`, `_open_slab`, `_open`).
 # Boundaries: the parent half never loads OCCT. The pair and the measured gap come from the close_faces cause
 #             (`repair_v5.gap_close` is the class's menu rows and aim, not an op; `seq.params_for`); the kernel
 #             re-measures the gap and declines one over `max_mm`. Two bodies a SLIP apart are glued by the registry's
@@ -97,13 +100,31 @@ class FillGap:
         from meshpipeline.cad.repair_v4.ops.bodies import _ids_by_index
 
         check_call(self.name, targets, params, ws)
-        return run_kernel_op(pool, ws, kernel_fn="op_fill_gap", op=self.name,
+        return run_kernel_op(pool, ws, kernel_fn="op_fill_gap", op=self.name,  # open_gap: the params say open
                              payload={"faces": [ws.indices[t] for t in targets], "params": dict(params),
                                       "target_ids": list(targets), "ids": _ids_by_index(ws)},
                              timeout_s=timeout_s)
 
 
-OPS: tuple[Any, ...] = (FillGap(),)
+class OpenGap(FillGap):
+    """THE SAME KERNEL, THE OTHER DIRECTION (contact repair, 2026-11-30): instead of filling the gap, the smaller body
+    (one body: the first face's side) is cut back over the same near patch until the pair is `clearance_mm` apart. A
+    contact a mesher's facets bridge at gap g is opened to a clearance its facets cannot bridge; the boundary moves
+    `clearance_mm - g`, bounded by `max_mm`. Aimed only by v5's close_faces rows (`repair_v5.gap_close`)."""
+
+    name = "open_gap"
+    params_schema: dict = {
+        "type": "object",
+        "x-targets": {"kind": "face", "min": 2, "max": 2},
+        # the clearance the pair is opened to, and the most the cut may move a boundary (clearance - gap, a margin)
+        "properties": {"clearance_mm": {"type": "number", "minimum": 1e-7},
+                       "max_mm": {"type": "number", "minimum": 1e-7}},
+        "required": ["clearance_mm", "max_mm"],
+        "additionalProperties": False,
+    }
+
+
+OPS: tuple[Any, ...] = (FillGap(), OpenGap())
 
 
 # --- kernel ---------------------------------------------------------------------------------------------------------
@@ -356,6 +377,118 @@ def _boolean(kind: Any, args: list[Any], tools: list[Any]) -> Any:
     return op
 
 
+def _coaxial(fa: Any, fb: Any, gap: float) -> tuple[Any, Any] | None:
+    """(the two gp_Cylinder) when `fa` and `fb` are coaxial cylinders (within half a gap), else None."""
+    import math as _m
+
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.gp import gp_Lin
+
+    sa, sb = BRepAdaptor_Surface(fa), BRepAdaptor_Surface(fb)
+    if sa.GetType() != GeomAbs_Cylinder or sb.GetType() != GeomAbs_Cylinder:
+        return None
+    ca, cb = sa.Cylinder(), sb.Cylinder()
+    da, db = ca.Axis().Direction(), cb.Axis().Direction()
+    if min(da.Angle(db), _m.pi - da.Angle(db)) > 1e-3 or gp_Lin(ca.Axis()).Distance(cb.Location()) > 0.5 * gap:
+        return None
+    return ca, cb
+
+
+def _open_slab(fs: Any, fp: Any, points: list[Pt], ps: list[float], pp: list[float], gap: float,
+               depth: float) -> Any | None:
+    """The region to cut from the shrinking body so the pair is `gap + depth` apart: `depth` into it under the near
+    patch, reaching half way across the gap (never into the partner). Coaxial cylinders: an annulus over the patch's
+    axial span; else a box in the closest-point frame. None when the cut would hollow a shaft through its axis."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Pnt
+
+    cyl = _coaxial(fs, fp, gap)
+    if cyl is not None:
+        cs, cp = cyl
+        o, d = cs.Location(), cs.Axis().Direction()
+
+        def along(pts: list[Pt]) -> list[float]:
+            return [(p[0] - o.X()) * d.X() + (p[1] - o.Y()) * d.Y() + (p[2] - o.Z()) * d.Z() for p in pts]
+
+        ts = along(points)
+        # past the patch's ends by the clearance (a partner face across the axis there - the bore's end - would
+        # otherwise stay a gap from the uncut shaft), but never past the shrinking face's own ends (a shoulder
+        # beyond them would be hollowed)
+        own = along(_edge_points(fs, EDGE_SAMPLES))
+        reach = gap + depth
+        lo, hi = min(ts) - reach, max(ts) + reach
+        if own:
+            lo, hi = max(lo, min(own)), min(hi, max(own))
+        rs, rp = cs.Radius(), cp.Radius()
+        r_in, r_out = (rs - depth, 0.5 * (rs + rp)) if rs < rp else (0.5 * (rs + rp), rs + depth)
+        if r_in <= 0 or hi - lo <= gap:
+            return None
+        ax = gp_Ax2(gp_Pnt(o.X() + lo * d.X(), o.Y() + lo * d.Y(), o.Z() + lo * d.Z()), d)
+        return BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(ax, r_out, hi - lo).Shape(),
+                               BRepPrimAPI_MakeCylinder(ax, r_in, hi - lo).Shape()).Shape()
+    zd, xd, yd = _frame(ps, pp)              # z from the shrinking side across the gap
+    axes = [(xd.X(), xd.Y(), xd.Z()), (yd.X(), yd.Y(), yd.Z()), (zd.X(), zd.Y(), zd.Z())]
+    coords = [[sum(p[k] * a[k] for k in range(3)) for a in axes] for p in points]
+    lo = [min(c[i] for c in coords) for i in range(3)]
+    hi = [max(c[i] for c in coords) for i in range(3)]
+    z_s = sum(ps[k] * axes[2][k] for k in range(3))
+    lo[2], hi[2] = min(lo[2], z_s) - depth, z_s + 0.5 * gap
+    corner = gp_Pnt(*(sum(lo[i] * axes[i][k] for i in range(3)) for k in range(3)))
+    return BRepPrimAPI_MakeBox(gp_Ax2(corner, zd, xd), hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).Shape()
+
+
+def _open(payload: dict, old: Any, start: float, *, fa: Any, fb: Any, shrink: Any, partner: Any | None,
+          patch: list[tuple[Pt, Pt]], pa: list[float], pb: list[float], gap: float, clearance: float, max_mm: float,
+          measured: dict[str, Any]) -> dict:
+    """open_gap's half: cut the near patch's region `clearance - gap` deep out of `shrink`, so the pair is
+    `clearance` apart. Declined when the cut splits the body, leaves the partner closer than the clearance over most
+    of the patch (`not_opened`), or moves a boundary farther than `max_mm`."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+
+    from meshpipeline.cad.repair_v4.body_kernel import _finish, _volume
+
+    depth = clearance - gap
+    shrink_is_a = any(shrink.IsSame(s) for s in _owner(old, fa))
+    fs, fp = (fa, fb) if shrink_is_a else (fb, fa)
+    ps, pp = (pa, pb) if shrink_is_a else (pb, pa)
+    slab = _open_slab(fs, fp, [x for pq in patch for x in pq], ps, pp, gap, depth)
+    if slab is None:
+        return _decline("no_room", detail="the cut would hollow the body through its axis", depth_mm=depth)
+    try:
+        cut = _boolean(BRepAlgoAPI_Cut, [shrink], [slab])
+    except Exception as why:  # noqa: BLE001 - a kernel refusal is a decline
+        return _decline("boolean_failed", detail=f"{type(why).__name__}: {why}")
+    unify = ShapeUpgrade_UnifySameDomain(cut.Shape(), True, True, False)
+    unify.Build()
+    pieces = _solids_of(unify.Shape())
+    if len(pieces) != 1:
+        return _decline("split_failed", detail=f"the cut left {len(pieces)} solids where one was")
+    shrunk = pieces[0]
+    # the partner's side of the patch must now lie `clearance` from the shrunk body (most of it: the rim may not)
+    onto = partner if partner is not None else fp
+    far = [p for pq in patch for p in pq if _nearest(p, onto)[0] <= 1e-6]
+    opened = sum(1 for p in far if _nearest(p, shrunk)[0] >= 0.9 * clearance)
+    if not far or opened < CLOSED_SHARE * len(far):
+        return _decline("not_opened", detail=f"{opened} of {len(far)} partner-side points are the clearance away",
+                        clearance_mm=clearance)
+    dev = _new_face_deviation(shrunk, shrink)
+    if dev is None:
+        return _decline("unmeasured", detail="the cut's new boundary could not be sampled")
+    if dev > DEVIATION_SLACK * max_mm:
+        return _decline("deviation_over_bound", deviation_mm=dev, max_mm=max_mm,
+                        detail="the cut's new boundary lies farther from the old surface than the opening needs")
+    stages = [(_solid_lineage([shrink], [shrunk], [shrunk]), None), (cut.History(), shrink), (unify.History(), None)]
+    removed = abs(_volume(shrink)) - abs(_volume(shrunk))
+    measured.update(moved_mm=dev, clearance_mm=clearance, method="open", patch_points=len(patch),
+                    opened_points=f"{opened}/{len(far)}", slab="tube" if _coaxial(fs, fp, gap) else "box",
+                    volume_removed_mm3=removed, volume_removed_share_of_body=removed / max(abs(_volume(shrink)), 1e-12))
+    return _done(_finish(payload, old, stages, [shrink], [shrunk], op="open_gap",
+                         params={**payload["params"], "measured": measured}, start=start))
+
+
 @register_kernel_fn("op_fill_gap")
 def _fill_gap(payload: dict) -> dict:
     """`_fill_gap_on`, with an OCCT exception (Standard_DomainError on a degenerate frame, ...) a decline: a geometry
@@ -387,6 +520,10 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
     faces = _maps(old)["face"]
     fa, fb = (TopoDS.Face_s(faces.FindKey(int(i))) for i in payload["faces"])
     max_mm = float(payload["params"]["max_mm"])
+    # open_gap: the same pair, patch and checks; the slab is cut from the smaller body instead of fused to it
+    clearance = payload["params"].get("clearance_mm")
+    opening = clearance is not None
+    reach = float(clearance) if opening else max_mm
     owners_a, owners_b = _owner(old, fa), _owner(old, fb)
     if len(owners_a) != 1 or len(owners_b) != 1:
         return _decline("no_body", faces_bound=f"{len(owners_a)} and {len(owners_b)} solids (one each is needed)")
@@ -397,7 +534,9 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
         return _decline("unmeasured", detail="BRepExtrema found no distance between the faces")
     if gap <= CONTACT_MM:
         return _decline("touching", gap_mm=gap)
-    if gap > max_mm:
+    if opening and gap >= float(clearance):
+        return _decline("already_clear", gap_mm=gap, clearance_mm=float(clearance))
+    if not opening and gap > max_mm:
         return _decline("gap_over_bound", gap_mm=gap, max_mm=max_mm)
     pa, pb = facts["point_a"], facts["point_b"]
     two = not sa.IsSame(sb)
@@ -406,9 +545,9 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
                                 "bodies": 2 if two else 1}
 
     # --- fill: the near patch (two bodies: every face of each within max_mm of the other body; one: the pair) ---
-    sides = ([(_near_faces(sa, sb, max_mm), sb), (_near_faces(sb, sa, max_mm), sa)] if two
+    sides = ([(_near_faces(sa, sb, reach), sb), (_near_faces(sb, sa, reach), sa)] if two
              else [([fa], fb), ([fb], fa)])
-    patch = _near_patch(sides, max_mm)
+    patch = _near_patch(sides, reach)
     if len(patch) < MIN_PATCH:
         return _decline("no_patch", detail=f"{len(patch)} sampled points lie within max_mm of the partner: the "
                                            "pair is close only at a point or an edge", gap_mm=gap)
@@ -428,13 +567,16 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
     # COAXIAL CYLINDERS (a shaft in a bore) are filled by a TUBE, not the box: a box over the sampled patch never
     # reaches a cylinder's tangential extremes and left slit voids that still failed gmsh_default (VM r2k,
     # thin_wall_gap 3/3). The tube spans the patch along the axis exactly and reaches past both radii.
-    tube = _tube(fa, fb, [x for pq in patch for x in pq], gap)
-    slab = tube if tube is not None else box
     others = [s for s in _solids_of(old) if not any(s.IsSame(b) for b in bodies)]
     # two bodies: the SMALLER grows (as tweak moves the smaller), and the slab stops at its partner's surface
     grow, partner = sa, (sb if two else None)
     if two and abs(_volume(sb)) < abs(_volume(sa)):
         grow, partner = sb, sa
+    if opening:
+        return _open(payload, old, start, fa=fa, fb=fb, shrink=grow, partner=partner, patch=patch, pa=pa, pb=pb,
+                     gap=gap, clearance=float(clearance), max_mm=max_mm, measured=measured)
+    tube = _tube(fa, fb, [x for pq in patch for x in pq], gap)
+    slab = tube if tube is not None else box
     tools = ([partner] if partner is not None else []) + others
     try:
         slab = _boolean(BRepAlgoAPI_Cut, [slab], tools).Shape() if tools else slab
