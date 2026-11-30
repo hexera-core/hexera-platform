@@ -208,25 +208,35 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "layer_total_mm",
                                           "bl_scale_share_reduced", "bl_scale_min", "bl_untangle_bad_left",
                                           "wall_full_stack_share", "wall_reduced_share", "wall_collapsed_share",
-                                          "a2_nodes_collapsed", "a2_factor")
+                                          "a2_nodes_collapsed", "a2_factor", "wall_bare_share",
+                                          "nodes_without_direction", "stitch_faces_shared_by_3_or_more",
+                                          "stitch_boundary_faces_off_every_patch")
                   if rec.get(k) is not None})
-    msh = ws / f"bodyfit_{route}.msh"
-    if rc != 0 or not msh.exists():
-        entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
-        entry["seconds"] = round(time.monotonic() - t0, 1)
-        return entry
     pm = ws / "constant" / "polyMesh"
-    shutil.rmtree(pm, ignore_errors=True)
-    (ws / "constant").mkdir(exist_ok=True)
-    crc = _foam(ws, f"gmshToFoam {msh.name}", f"log.gmshToFoam.{route}", bashrc=bashrc,
-                timeout=deadline - time.monotonic())
-    msh.unlink(missing_ok=True)
-    missing = [f for f in _POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
-    if crc != 0 or missing:
-        entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
-        return entry
-    retype_walls(pm, [spec["wall_name"]])
-    _drop_empty_default(pm)
+    if route == "P":
+        # route P writes its polyMesh itself (prisms + tetrahedra stitched, engines/bodyfit/prism_layers)
+        missing = [f for f in _POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+        if rc != 0 or missing:
+            entry["why"] = entry.get("why") or f"the layer stack or its fill stopped (exit {rc})"
+            entry["seconds"] = round(time.monotonic() - t0, 1)
+            return entry
+    else:
+        msh = ws / f"bodyfit_{route}.msh"
+        if rc != 0 or not msh.exists():
+            entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
+            entry["seconds"] = round(time.monotonic() - t0, 1)
+            return entry
+        shutil.rmtree(pm, ignore_errors=True)
+        (ws / "constant").mkdir(exist_ok=True)
+        crc = _foam(ws, f"gmshToFoam {msh.name}", f"log.gmshToFoam.{route}", bashrc=bashrc,
+                    timeout=deadline - time.monotonic())
+        msh.unlink(missing_ok=True)
+        missing = [f for f in _POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+        if crc != 0 or missing:
+            entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
+            return entry
+        retype_walls(pm, [spec["wall_name"]])
+        _drop_empty_default(pm)
     if route == "B" and int(spec.get("layers") or 0) > 0:
         left = deadline - time.monotonic()
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
