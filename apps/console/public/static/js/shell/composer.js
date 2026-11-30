@@ -70,6 +70,8 @@ export function setPlaceholder(text) { $("chat-input").placeholder = text; }
 export const RUN_GOING = "Generating the mesh…";
 /** ...and for a "Repair CAD only" run, which makes no mesh. */
 export const REPAIR_GOING = "Repairing your CAD…";
+/** ...and for a run waiting for the customer's review. */
+export const REVIEW_WAITING = "Waiting for your review…";
 export function holdForRun() {
   clearNewRunOffer();
   disableInput();

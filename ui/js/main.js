@@ -27,7 +27,7 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, disableInput, enableInput, holdForRun, mountComposer,
-  REPAIR_GOING, offerNewRun, resumeSession, say, setPlaceholder, showRunFile } from "./shell/composer.js";
+  REPAIR_GOING, REVIEW_WAITING, offerNewRun, resumeSession, say, setPlaceholder, showRunFile } from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
 import { configureDispute, revisionEnded, revisionOf, revisionStep } from "./viewer/dispute.js";
@@ -119,6 +119,8 @@ configureStream({
       // ...and the closed chat box says what is going on: a repair, never "Generating the mesh…"
       if (["pending", "queued", "running"].includes(job.status)) setPlaceholder(REPAIR_GOING);
     }
+    // a run waiting for review is not generating anything: the box says what it waits on
+    if (job.status === "pending_review") setPlaceholder(REVIEW_WAITING);
     parkedRun(job);
   },
   onPollTrouble: () => Notice.hold("poll",
