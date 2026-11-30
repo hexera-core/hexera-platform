@@ -623,11 +623,13 @@ def _floor_gap(V, D, floor) -> np.ndarray:
 
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
-          gap_wall=None, floor: tuple[int, float, int] | None = None) -> LayerStack:
+          gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
-    tapers down to them as to a sharp edge) and the gap rays meet the floor as they meet the wall. None: unchanged."""
+    tapers down to them as to a sharp edge) and the gap rays meet the floor as they meet the wall. `bare_nodes` (bool
+    per wall node): any other nodes with no layers, the stack tapering to them the same way (an internal wall's rims,
+    where staged caps close the filler surface). None: unchanged."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -653,6 +655,12 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         on = _on_floor(V, floor)
         s[on] = 0.0
         rec["nodes_on_ground"] = int(on.sum())
+    if bare_nodes is not None:
+        # the caller's own nodes with no layers (an internal wall's rims where its staged caps close it): the stack
+        # tapers down to them as to a sharp edge
+        bare = np.asarray(bare_nodes, dtype=bool)
+        s[bare] = 0.0
+        rec["nodes_bare_asked"] = int(bare.sum())
     s[~visible] = 0.0
     s[s < MIN_SCALE] = 0.0
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
