@@ -129,7 +129,14 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, deadline - time.monotonic()))
     spec["wrap"] = info
     P.write_spec(ws, spec)
-    rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+    import subprocess
+    try:
+        rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
+        memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
+        rc, rec = -1, {"why": ("the wrap stage ran out of memory" if memory else
+                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes")}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
     if rc != 0:
