@@ -214,6 +214,54 @@ def test_two_cubes_meeting_at_a_corner_are_a_bow_tie():
     assert bad.sum() == 6                                     # the three faces of each cube at the shared corner
 
 
+def _slanted_plate(n: int = 20):
+    """A thin round plate at an odd angle in an n-grid (a knife edge the cubes meet on a slant) and the cut round it."""
+    m = _grid(n)
+    ijk = np.array([(i, j, k) for k in range(n) for j in range(n) for i in range(n)], float) + 0.5
+    nrm = np.array([0.1888, -0.1984, 0.9618])
+    nrm /= np.linalg.norm(nrm)
+    c = np.array([10.1049, 9.4643, 10.3616])
+    off = (ijk - c) @ nrm
+    inside = np.linalg.norm(ijk - c - np.outer(off, nrm), axis=1) < 0.3 * n
+    return m, inside & (np.abs(off) < 1.0853), np.where(inside & (np.abs(off) < 0.5))[0]
+
+
+def test_a_pinch_on_a_slant_gives_way_locally_where_the_owner_only_repair_zips_along():
+    m, removed, body = _slanted_plate()
+    own, nei = m["owner"], m["neighbour"]
+    # THE MECHANISM (the repair before 1 Dec): only the kept cube that owns a pinched face is taken out - on a stepped
+    # slant that moves the pinch one cube along, round after round, and it grows (board prop12: 30 rounds, 91 faces
+    # left; the founder's aircraft: 8 faces after 30 rounds)
+    old = removed.copy()
+    counts = []
+    for _ in range(30):
+        f, kept = HB.interface(own, nei, old)
+        bad = HB.pinched_faces(m["verts"], m["start"], m["size"], f)
+        counts.append(int(bad.sum()))
+        if not bad.any():
+            break
+        old[np.unique(kept[bad])] = True
+    assert counts[-1] > 0 and len(counts) == 30
+    assert counts[3] == counts[1]                             # the same pinch, moved on
+    # THE FIX: every kept cube round the pinched points goes at once - clean in one more round, far fewer cubes
+    out, rec = HB.cut_and_repair(m, removed, body)
+    f, _kept = HB.interface(own, nei, out)
+    assert not HB.pinched_faces(m["verts"], m["start"], m["size"], f).any()
+    assert rec["pinch_rounds"][-1] == 0 and len(rec["pinch_rounds"]) <= 3
+    assert out.sum() < 0.5 * old.sum()
+    assert rec["pinch_given_up"] == int(out.sum() - removed.sum()) - rec["island_cells"]
+    assert 0 < rec["pinch_given_up_share"] < HB.PINCH_GIVE_UP_SHARE
+
+
+def test_point_cells_lists_every_cube_round_a_point():
+    m = _grid(3)
+    cells, start = HB.point_cells(m)
+    centre = 1 + 4 * (1 + 4 * 1)                              # the grid point (1, 1, 1)
+    assert sorted(cells[start[centre]:start[centre + 1]].tolist()) == sorted(
+        _cid(3, i, j, k) for i in (0, 1) for j in (0, 1) for k in (0, 1))
+    assert start[0 + 1] - start[0] == 1                       # a box corner has one cube
+
+
 def test_a_cut_away_from_the_body_is_put_back():
     n = 5
     m = _grid(n)

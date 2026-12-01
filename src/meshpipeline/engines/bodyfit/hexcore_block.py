@@ -204,12 +204,34 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return connected_components(g, directed=False)[1]
 
 
-def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = 30,
+def point_cells(m: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(cells, start): the cells round each point of a read polyMesh, point p's in cells[start[p]:start[p + 1]]."""
+    size, own, nei = m["size"], m["owner"], m["neighbour"]
+    fid = np.repeat(np.arange(len(size)), size)
+    v = np.asarray(m["verts"], np.int64)
+    inner = fid < len(nei)
+    pc = np.concatenate([own[fid], nei[fid[inner]]]).astype(np.int64)
+    pv = np.concatenate([v, v[inner]])
+    big = int(m["n_cells"]) + 1
+    key = np.unique(pv * big + pc)
+    return key % big, np.searchsorted(key // big, np.arange(len(m["points"]) + 1))
+
+
+#: LAD-cfd-23's pinch repair: at most this many rounds, and at most this share of the cubes the cut kept may be given up
+#: by it - past either, the cut is refused (plain tetrahedra fill the air)
+PINCH_ROUNDS = 30
+PINCH_GIVE_UP_SHARE = 0.05
+
+
+def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = PINCH_ROUNDS,
                    open_ok: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """LAD-cfd-23's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
-    air the band could not reach); then, round by round, every kept cube with a pinched face on the cut surface
-    is taken out too; last, kept cubes cut off from the main body of cubes go with the band. Returns (removed,
-    record)."""
+    air the band could not reach); then, round by round, the cut gives way LOCALLY where its surface is pinched (an
+    edge or a corner shared by faces that do not form one sheet): every kept cube touching a point of a pinched face
+    is taken out. Taking out only the cube that owns a pinched face moved the pinch one cube along a stepped edge,
+    round after round (board prop12: 482 .. 91 pinched faces after 30 rounds, 5,701 cubes eaten before it ended at
+    round 81); the whole corner round the pinch goes at once (2 rounds, 715 cubes). Last, kept cubes cut off from the
+    main body of cubes go with the band. Returns (removed, record: pinch_rounds, pinch_given_up, ...)."""
     own, nei, nc = m["owner"], m["neighbour"], int(m["n_cells"])
     removed = removed.copy()
     rec: dict = {"cut_cells": int(removed.sum())}
@@ -220,15 +242,28 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
     removed[stray] = False
     rec["shells"] = int(len(touching))
     rec["restored_cells"] = int(stray.sum())
+    kept_by_cut = int((~removed).sum())
     fix = []
+    cells_of: tuple[np.ndarray, np.ndarray] | None = None
     for _ in range(rounds):
-        f, kept = interface(own, nei, removed)
+        f, _kept = interface(own, nei, removed)
         bad = pinched_faces(m["verts"], m["start"], m["size"], f, open_ok)
         fix.append(int(bad.sum()))
         if not bad.any():
             break
-        removed[np.unique(kept[bad])] = True
+        if cells_of is None:
+            cells_of = point_cells(m)
+        fb = f[bad]
+        sz = m["size"][fb]
+        pts = np.unique(m["verts"][np.repeat(m["start"][fb], sz) + np.arange(int(sz.sum()))
+                                   - np.repeat(np.cumsum(sz) - sz, sz)])
+        cells, start = cells_of
+        n = start[pts + 1] - start[pts]
+        around = cells[np.repeat(start[pts], n) + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)]
+        removed[around] = True
     rec["pinch_rounds"] = fix
+    rec["pinch_given_up"] = int(kept_by_cut - (~removed).sum())
+    rec["pinch_given_up_share"] = round(rec["pinch_given_up"] / max(kept_by_cut, 1), 5)
     keep = ~removed
     both = keep[own[:len(nei)]] & keep[nei]
     lab = _components(nc, own[:len(nei)][both], nei[both])
@@ -557,6 +592,11 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         # 30 rounds, 1,000 -> 100 pinched faces, 15 negative-volume and 51 flat tetrahedra on cube planes)
         return stop(f"the cut stayed pinched after {len(cut['pinch_rounds'])} rounds "
                     f"({cut['pinch_rounds'][-1]} faces)",
+                    "the cubes' edge round the body could not be made clean here, so plain tetrahedra fill the air")
+    if cut["pinch_given_up_share"] > PINCH_GIVE_UP_SHARE:
+        # the repair gives way locally; a cut that had to give up more of the core than this is not a local mend
+        return stop(f"the pinch repair gave up {cut['pinch_given_up']} cubes "
+                    f"({100 * cut['pinch_given_up_share']:.1f}% of the core, at most {100 * PINCH_GIVE_UP_SHARE:g}%)",
                     "the cubes' edge round the body could not be made clean here, so plain tetrahedra fill the air")
     ground_name = str(spec["ground"]["name"]) if floor is not None else ""
     box_cells = owners({p["name"] for p in patches if p["name"] not in (HX.BODY_PATCH, ground_name)})
