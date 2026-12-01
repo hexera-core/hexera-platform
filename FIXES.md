@@ -202,6 +202,60 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
       fill check cannot catch it: "solids plus air fill the domain to 0.0e+00" passes, because air
       is a legitimate fill
 
+### Landed 30 Nov, later: the ECXML gap rule, the sweep ladder, and the layer path
+
+- [x] **A 2D plate was landing on whichever side of its plane had the bigger gap** - `d3d2346dd`,
+      `804519862`, `7dcbff3f9`. The rule was right about the one real customer file and wrong
+      about **fourteen** other configurations, every one built and measured. The void below a
+      plane left as AIR; a plane inside a solid cutting 33.3% out of it; two plates in one gap
+      coming out **SWAPPED**; a 3333 m sentinel and a 200 um wide plate both DROPPED from the
+      mesh; 66.4% of a heat sink and 30.2% of an enclosure overwritten; a cylinder's bbox corner
+      read as material; `-xy` built on the `+` side; a 10 um sliver of a neighbour setting a whole
+      10 mm layer; a pin crossing 1% of a footprint deleting the plate; a plate over two stacks
+      overwriting 43% of a lid; and `thickness_m 3.333e+09 um` of aluminium shipped as a
+      conducting wall with no warning anywhere.
+
+      **The plane's SIGN is not an instruction, and the customer's own file is the proof**: both
+      its `solid2dBlock`s are `+xy` and they need OPPOSITE sides. A fix that honoured it would
+      have broken the only real file we have. 24 tests, 22 failing on the branch's first commit,
+      and the `.ecxml_lab` corpus is identical across all 34 files.
+- [x] **Every unbuilt object was told it lies outside the air box** - `8ac6641b8`. One warning per
+      reason now, out of each row's own `why`, and the view translates the schema's "solution
+      domain" into the customer's "air box". On the parent commit a plate buried in a solid
+      produced **no warning at all** while cutting 33% out of that solid.
+- [x] **The sweep ladder said "one sweep covers the part" from an instrument that could not see
+      the band** - `4699208f4`. Its resolution is `span / (steps - 1)`, which at 24 samples over
+      the 41.836 mm plate is **1.8117 mm against a 1.500 mm fin band**, and it was never printed.
+      A single band is never an unqualified pass now. 11 tests, all 11 failing before.
+- [x] **The plate is 67,845,128 cells and the plan priced a background the chain does not build** -
+      `a1c53c549`, and across every doc that published it in `8a5c89300`. `refuse_for_memory` was
+      reading a figure 22% below the mesh it was about to build, so a plate needing a 137 GB box
+      passed as a fit on a 107 GB one. 15 tests.
+- [x] **A refuted route was still the plan of record in four places** - `eafb01386`. The Gmsh 2.5D
+      recipe carries its refutation wherever it was presented as live, with the evidence named.
+
+### The layer path, run end to end for the first time
+
+- [x] **A layer pass CANNOT run in the same snappy invocation as a castellate-false mesh**, and
+      that is measured rather than argued. Both names were tried and both added zero layers at
+      exit code 0: `<fluid>_to_<solid>` does not exist yet, and the faceZone `fluid` gets
+      `Cannot find any patch or group names matching fluid`, because `layerParameters` matches
+      PATCH and group names only. There is no third name, because the pre-split root mesh carries
+      exactly **one** patch (`domain_box`, 30,168 faces) and both faceZones are **EMPTY**
+      (`names 2 ( fluid chip )` in the header against `faceLabels List<label> 0()` in each). The
+      patch the layers belong on, `fluid_to_solid` with 25,916 faces, is made by
+      `splitMeshRegions`.
+- [x] **So the layers are a post-split pass of their own**: `castellatedMesh false; snap false;
+      addLayers true;` per fluid region, on that region's own interface patch, which is the route
+      the research sweep measured working. `--layers=N` on the devtool reaches it, which nothing
+      could do before: the six mandatory keys went in without the path ever being run.
+- [x] **A die gets no layers unless it is named.** The deliverable zones the coolant AND the chip,
+      and a conduction problem through silicon has no boundary layer to resolve; running the pass
+      over every zoned region would have put four layers on it. `layer_zones` is explicit and a
+      name that is not zoned is a refusal.
+- [ ] **The post-split pass has not yet produced a layer.** It is built and the chain reaches it;
+      what it does to the conformal interface is the next measurement.
+
 ---
 
 ## 1. Already shipped

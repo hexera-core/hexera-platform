@@ -50,6 +50,7 @@ The mechanisms, which are four and not ten:
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -463,6 +464,95 @@ def test_a_plate_over_two_stacks_takes_the_thinner_gap_and_says_the_gap_varies(t
     assert "70 um" in why and "500 um" in why
     assert "the only gap here" not in why, (
         "a gap that varies sevenfold across the footprint is not the only gap here")
+
+
+# ------------------------------- a cylinder swept ACROSS the plate, which the audit found next --
+def test_a_rail_lying_across_a_plate_is_measured_by_its_round_underside(tmp_path):
+    """The ellipse test was only applied when the cylinder's sweep axis IS the plate's normal. A
+    rail or a heat pipe lying ACROSS the plate fell back to plain bbox overlap, and the bbox
+    reaches a full radius further down than the round body does, so the gap came out as the
+    distance to a corner of air.
+
+    Found by the audit's own adversarial verifier, in a configuration none of my fourteen
+    contained, and it reproduced on my code: a 3 mm film declared 1.5 mm up at z = 10, under a
+    r = 10 mm rail swept along x whose real underside over that footprint is at z = 12.8586, was
+    built 1 mm DOWNWARD - 0.67x its declaration, on the wrong side of its plane - with a note
+    saying the rail closed a 1 mm gap. A horizontal rail over a board with bond films is an
+    ordinary electronics model.
+    """
+    d = _mats(Ecxml("a rail lying across a bond film", producer="Icepak"))
+    d.domain((-5 * MM, 0, 0), (40 * MM, 40 * MM, 40 * MM))
+    d.block("stage", (0, 6 * MM, 7 * MM), (3 * MM, 3 * MM, 2.0 * MM), "Si")      # top at z = 9
+    # the rail: swept along x (+yz), circle centre y = 16, z = 20, r = 10, so bbox z 10 .. 30
+    d.cylinder("rail", (0, 6 * MM, 10 * MM), (3 * MM, 20 * MM, 20 * MM), "+yz", "Cu")
+    d.block("lid", (0, 6 * MM, 11.5 * MM), (3 * MM, 3 * MM, 1.0 * MM), "Si")
+    # the film: 3 x 3 mm at z = 10, declared 1.5 mm, which is exactly the gap to the lid
+    d.plate("film", (0, 6 * MM, 10 * MM), (3 * MM, 3 * MM, 1.5 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert got["film"]["z"] == (pytest.approx(10.0 * MM, abs=BBOX),
+                                pytest.approx(11.5 * MM, abs=BBOX)), (
+        "the rail's BOUNDING BOX touches this plane; its round underside is 2.86 mm above it, and "
+        "the real gap is the 1.5 mm to the lid, which the declaration matches exactly")
+    assert got["film"]["v"] == pytest.approx(3 * MM * 3 * MM * 1.5 * MM, rel=1e-6)
+    assert not [n for n in r.notes if "film" in n and "sentinel" in n], (
+        f"the declaration is right, so nothing about it is a sentinel: {r.notes}")
+
+
+def test_the_reach_of_a_cross_swept_cylinder_is_taken_at_the_nearest_point(tmp_path):
+    """The unit behind the case above, so the geometry is not inferred from a build.
+
+    A cylinder swept along `s` reaches furthest along the plate's axis where the footprint comes
+    CLOSEST to the ellipse's centre, which is where the body comes closest to the plate. Taking
+    the reach there gives the SMALLEST gap under the footprint, which is the same conservative
+    direction as the share weighting.
+    """
+    from meshpipeline.cad.ingest.ecxml_build import _Span
+
+    del tmp_path
+    # swept along x, ellipse in (y, z): centre (16, 20), radii (10, 10)
+    rail = _Span(_Box((0.0, 6.0, 10.0), (3.0, 26.0, 30.0)), "rail", elliptical=0)
+    # a footprint whose nearest y to the centre is 9, so t = 7/10 and k = sqrt(0.51)
+    foot = _Box((0.0, 6.0, 0.0), (3.0, 9.0, 10.0))
+    lo, hi = rail.extent_along(foot, 2)
+    k = math.sqrt(1.0 - 0.49)
+    assert lo == pytest.approx(20.0 - 10.0 * k, abs=1e-9)
+    assert hi == pytest.approx(20.0 + 10.0 * k, abs=1e-9)
+    assert lo == pytest.approx(12.8586, abs=1e-4), "the verifier's own number"
+    # a footprint that does not reach the ellipse at all
+    far = _Box((0.0, 0.0, 0.0), (3.0, 5.0, 10.0))
+    assert not rail.over(far, 2, 0.0)
+    # and when the sweep axis IS the plate's axis the bbox extent is exact, because the end faces
+    # of a cylinder really are flat and really are at the bbox limits
+    post = _Span(_Box((0.0, 0.0, 1.0), (10.0, 10.0, 4.0)), "post", elliptical=2)
+    assert post.extent_along(_Box((4.0, 4.0, 0.0), (6.0, 6.0, 1.0)), 2) == (1.0, 4.0)
+
+
+def test_a_gap_two_bodies_both_cover_does_not_read_as_a_gap_that_varies():
+    """A nearer body that covers the WHOLE footprint leaves nothing for a further one to be
+    nearest over, so there is no spread to report. Taking the first and last candidate claimed one
+    whenever two bodies stacked over one footprint, and the sentence it feeds says a gap "VARIES
+    across its footprint, from X to Y" - a measurement, about a spread that does not exist.
+
+    Asserted on the `_Gap` and not on a note, because a declaration that fits is kept and emits no
+    note at all, so the note channel cannot see this.
+    """
+    from meshpipeline.cad.ingest.ecxml_build import _gap_against, _Span
+
+    dom = _Box((0.0, 0.0, 0.0), (10.0, 10.0, 13.0))
+    foot = _Box((0.0, 0.0, 1.0), (10.0, 10.0, 1.5))
+    spans = [_Span(_Box((0.0, 0.0, 0.0), (10.0, 10.0, 1.0)), "floor"),
+             _Span(_Box((0.0, 0.0, 1.5), (10.0, 10.0, 2.0)), "lid"),
+             _Span(_Box((0.0, 0.0, 3.0), (10.0, 10.0, 3.5)), "ceiling")]
+    g = _gap_against(foot, 2, 1.0, spans, dom, 1e-9)
+    assert g.up == pytest.approx(0.5, abs=1e-12) and g.up_by == "lid"
+    assert g.spread("up") is None, (
+        "the lid is nearer everywhere, so the gap above does not vary; the ceiling is nearest "
+        "nowhere")
+    # and where the footprints really are side by side, the spread IS reported
+    split = [_Span(_Box((0.0, 0.0, 1.5), (5.0, 10.0, 2.0)), "lowlid"),
+             _Span(_Box((5.0, 0.0, 3.0), (10.0, 10.0, 3.5)), "highlid")]
+    h = _gap_against(foot, 2, 1.0, split, dom, 1e-9)
+    assert h.spread("up") == (pytest.approx(0.5, abs=1e-12), pytest.approx(2.0, abs=1e-12))
 
 
 # ------------------------------------------------- a wall patch's thickness is a claim too --

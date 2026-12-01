@@ -157,7 +157,9 @@ def main(argv) -> int:
         (case / "system" / name).write_text(text)
     for s in st:
         if s.dict_name:
-            (case / "system" / s.dict_name).write_text(s.dict_text)
+            out_path = case / "system" / s.dict_name
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(s.dict_text)
     print("case written from the engine's own modules")
     if "--no-run" in flags:
         return 0

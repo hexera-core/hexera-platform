@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from meshpipeline.engines.bodyfit import dicts, native
 from meshpipeline.engines.bodyfit.plan import Box, plan_for_passages
 
@@ -86,15 +88,87 @@ def test_the_relaxed_quality_subdict_is_there_because_the_layer_loop_reaches_it(
     assert "nRelaxedIter 3" in text
 
 
-def test_the_layers_name_a_face_zone_and_not_a_patch_the_split_has_not_made_yet():
+def test_the_layers_cannot_run_in_the_snap_pass_at_all_and_go_after_the_split():
+    """RAN END TO END AND MEASURED, which is what settles this. Both names were tried in the snap
+    dict and both added zero layers at exit code 0.
+
+    `<fluid>_to_<solid>` found nothing, because `splitMeshRegions` has not run. The faceZone
+    `fluid` printed `Cannot find any patch or group names matching fluid` and `Layer specification
+    for fluid does not match any patch`, then `No layers to generate ...`: 211,328 cells in,
+    211,328 out. `layerParameters` matches PATCH and group names only, and there is no third name
+    to try, because with `castellatedMesh false` the pre-split root mesh carries exactly ONE patch
+    - `domain_box`, 30,168 faces - and both faceZones are EMPTY, `names 2 ( fluid chip )` in the
+    header against `faceLabels List<label> 0()` in each.
+
+    So the layers are a pass of their own, after the split, on the patch the split makes:
+    `fluid_to_solid`, 25,916 faces.
+    """
     st = native.stages(_plan(), surface="coolant.stl", fluid_zone="fluid", solid_zone="solid",
                        inside_solid=(0.001, 0.021, 0.001), layers=8)
     snap = next(s for s in st if s.name == "snappyHexMesh")
-    assert "fluid_to_solid" not in snap.dict_text, (
-        "splitMeshRegions makes that patch and snappy runs before the split: with that name the "
-        "layer pass added zero layers and exited 0")
-    layers_block = snap.dict_text.split("    layers", 1)[1].split("expansionRatio", 1)[0]
-    assert "fluid { nSurfaceLayers 8; }" in layers_block
+    assert "addLayers       false;" in snap.dict_text, (
+        "the snap pass must not ask for layers it has no patch to extrude from")
+    assert "layers {}" in snap.dict_text
+    assert "nSurfaceLayers" not in snap.dict_text
+
+    names = [x.name for x in st]
+    assert names.index("splitMeshRegions") < names.index("addLayers.fluid"), (
+        "the patch the layers go on does not exist until the split has made it")
+    assert names.index("addLayers.fluid") < names.index("checkMesh.fluid"), (
+        "a region is checked after its layers, not before")
+    lay = next(x for x in st if x.name == "addLayers.fluid")
+    # NO `-dict`, and the dict goes in `system/<region>/`. Measured on the first run of this path:
+    # with `-region fluid` and `-dict system/snappyHexMeshDict.layers.fluid` OpenFOAM resolved the
+    # path under the REGION's own system directory and died on `cannot find file
+    # "/case/system/fluid/snappyHexMeshDict.layers.fluid"`.
+    assert lay.argv == ("snappyHexMesh", "-overwrite", "-region", "fluid")
+    assert lay.dict_name == "fluid/snappyHexMeshDict"
+    assert "castellatedMesh false;" in lay.dict_text
+    assert "snap            false;" in lay.dict_text, (
+        "the mesh is already snapped; a second snap would move the conformal interface")
+    assert "addLayers       true;" in lay.dict_text
+    assert "fluid_to_solid { nSurfaceLayers 8; }" in lay.dict_text
+
+
+def test_a_die_gets_no_layers_unless_it_is_asked_for_by_name():
+    """The three-region deliverable zones the coolant AND the chip, and the chip is a die: a
+    conduction problem through silicon with no boundary layer to resolve. Running the layer pass
+    over every zoned region would have put four layers on it."""
+    st = native.stages(_plan(), zoned=(("coolant.stl", "fluid"), ("chip.stl", "chip")),
+                       solid_zone="solid", inside_solid=(0.001, 0.021, 0.001), layers=4)
+    assert [x.name for x in st if x.name.startswith("addLayers")] == ["addLayers.fluid"]
+    both = native.stages(_plan(), zoned=(("coolant.stl", "fluid"), ("chip.stl", "chip")),
+                         solid_zone="solid", inside_solid=(0.001, 0.021, 0.001), layers=4,
+                         layer_zones=("fluid", "chip"))
+    assert [x.name for x in both if x.name.startswith("addLayers")] == ["addLayers.fluid",
+                                                                        "addLayers.chip"]
+
+
+def test_a_layer_zone_that_is_not_zoned_is_refused_rather_than_silently_skipped():
+    with pytest.raises(ValueError, match="not zoned here"):
+        native.stages(_plan(), surface="coolant.stl", fluid_zone="fluid", solid_zone="solid",
+                      inside_solid=(0.001, 0.021, 0.001), layers=4, layer_zones=("coolant",))
+    with pytest.raises(ValueError, match="layers is 0"):
+        native.stages(_plan(), surface="coolant.stl", fluid_zone="fluid", solid_zone="solid",
+                      inside_solid=(0.001, 0.021, 0.001), layer_zones=("fluid",))
+
+
+def test_the_layers_only_dict_carries_the_same_mandatory_keys_as_the_snap_dict():
+    """ONE COPY OF THE KEY LIST. Six mandatory `addLayersControls` keys went missing once already,
+    and that was with one dict to keep right. Both dicts read the same function now."""
+    lay = dicts.add_layers_only(_plan(), patch="fluid_to_solid", layers=4, region="fluid")
+    for key in ("nRelaxIter", "nSmoothNormals", "nSmoothThickness", "maxFaceThicknessRatio",
+                "minMedialAxisAngle", "nBufferCellsNoExtrude", "featureAngle 120",
+                "nSmoothSurfaceNormals 5", "maxThicknessToMedialRatio 0.6", "nLayerIter 10",
+                "nRelaxedIter 3", "relaxed { maxNonOrtho 75; }"):
+        assert key in lay, f"the layers-only dict is missing {key}"
+
+
+def test_a_layers_only_pass_with_nothing_to_extrude_is_refused():
+    with pytest.raises(ValueError, match="at least one layer"):
+        dicts.add_layers_only(_plan(), patch="fluid_to_solid", layers=0)
+    with pytest.raises(ValueError, match="the patch to extrude from"):
+        dicts.add_layers_only(_plan(), patch="", layers=4)
 
 
 def test_no_layer_block_is_written_when_no_layers_were_asked_for():

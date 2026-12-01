@@ -105,8 +105,13 @@ def main(argv) -> int:
             return 1
 
     inside = ((x0 + x1) / 2, 0.5 * (CHIP_TOP + BAND_LO), (z0 + z1) / 2)
+    # --layers=N reaches the layer pass, which until now nothing in this devtool could do: the
+    # six mandatory addLayersControls keys went in without the path ever being run end to end.
+    # `native.layers_were_added` is the only honest verdict here, because a pass that adds ZERO
+    # layers on this geometry prints `Finished meshing without any errors` and exits 0.
+    layers = int(next((a.split("=")[1] for a in argv if a.startswith("--layers=")), 0))
     st = N.stages(plan, zoned=(("coolant.stl", "fluid"), ("chip.stl", "chip")),
-                  solid_zone="solid", inside_solid=inside,
+                  solid_zone="solid", inside_solid=inside, layers=layers,
                   castellate="--castellate" in sys.argv)
     print(f"stages     {len(st)}: " + " -> ".join(s.name for s in st))
 
@@ -121,7 +126,10 @@ def main(argv) -> int:
         (case / "system" / name).write_text(text)
     for s in st:
         if s.dict_name:
-            (case / "system" / s.dict_name).write_text(s.dict_text)
+            # a region's dicts live in `system/<region>/`, so a dict name may carry a directory
+            out_path = case / "system" / s.dict_name
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(s.dict_text)
     print("case written from the engine's own modules, no hand-written dicts")
 
     uid = os.getuid()
@@ -142,11 +150,21 @@ def main(argv) -> int:
         print(f"snap       finished={v['finished']} illegal={v['illegal']} "
               f"cells={v['snapped_cells']} {v['why']}"[:160])
         print(f"           nested-surface flood line x{t.count('already marked as being in zone')}")
+        if layers:
+            assert not N.layers_were_added(t)[0], (
+                "the snap pass must not add layers; they go in a post-split pass of their own")
     zf = case / "constant" / "polyMesh" / "cellZones"
     if zf.exists():
         z = N.cell_zones(zf.read_text(errors="replace"))
         print("zones      " + ", ".join(f"{k} {n:,}" for k, n in z.items())
               + f"   (sum {sum(z.values()):,})")
+    # THE LAYERS ARE READ FROM THEIR OWN LOG, which is the whole point of them being their own
+    # stage. Reading the snap log for them said "no layer pass ran" about a stage that had run
+    # and died.
+    for lg in sorted(case.glob("log.addLayers.*")):
+        zone = lg.name.rsplit(".", 1)[1]
+        ok, why = N.layers_only_verdict(lg.read_text(errors="replace"))
+        print(f"layers     {zone}: " + ("ADDED, " + why if ok else "NONE. " + why))
     sl = case / "log.split"
     if sl.exists():
         print(f"split      {N.split_verdict(sl.read_text(errors='replace'))}")

@@ -313,6 +313,138 @@ def min_vol_for(plan: Plan) -> float:
     return max(1e-30, cell / 6.0 * MIN_VOL_SAFETY)
 
 
+#: Every key OpenFOAM 2412 demands of `addLayersControls`, and that is not a style point: most of
+#: them are read with `get<>`, so a missing one is a FATAL ERROR raised when the layer pass STARTS,
+#: which is after the castellation and the whole snap have been paid for. Six were missing here
+#: (`nRelaxIter`, `nSmoothNormals`, `nSmoothThickness`, `maxFaceThicknessRatio`,
+#: `minMedialAxisAngle`, `nBufferCellsNoExtrude`), so any layered run on this route would have died
+#: hours in with the mesh already built. The values are the shipped
+#: `caseDicts/mesh/generation/snappyHexMeshDict`'s own defaults except where a comment says
+#: otherwise.
+#:
+#: ONE COPY, read by both the snap dict and the post-split layers-only dict. Two copies of a
+#: mandatory key list is how six of them went missing in the first place.
+def _add_layers_controls(layer_block: str) -> str:
+    return (
+        "addLayersControls\n{\n"
+        "    relativeSizes true;\n"
+        + layer_block +
+        "    expansionRatio 1.5;\n"
+        "    finalLayerThickness 0.5;\n"
+        "    minThickness 0.1;\n"
+        "    nGrow 0;\n"
+        # 120 and 5 are the two knobs measured as mattering for concave cells on this part,
+        # against five others that did nothing. The shipped defaults are 100 and 1.
+        "    featureAngle 120;\n"
+        "    slipFeatureAngle 30;\n"
+        "    nSmoothSurfaceNormals 5;\n"
+        "    nSmoothNormals 3;\n"
+        "    nSmoothThickness 10;\n"
+        "    maxFaceThicknessRatio 0.5;\n"
+        # 0.6, not 0.3: the difference between a 15.11 um and a 22 um stack per side here.
+        "    maxThicknessToMedialRatio 0.6;\n"
+        "    minMedialAxisAngle 90;\n"
+        "    nMedialAxisIter 10;\n"
+        "    nBufferCellsNoExtrude 0;\n"
+        "    nRelaxIter 5;\n"
+        # 10 / 3, not 50 / 20: measured 11.0x faster with slightly BETTER coverage on the full
+        # part, 90.71% against 89.77%.
+        "    nLayerIter 10;\n"
+        "    nRelaxedIter 3;\n"
+        "}\n")
+
+
+def layer_block_for(patch: str, layers: int) -> str:
+    """The `layers {}` entry. THE KEY IS A PATCH NAME, which is the whole of what was wrong.
+
+    `layerParameters` matches patch and group names only, and it says so: asked for a faceZone it
+    prints `Cannot find any patch or group names matching fluid` / `Layer specification for fluid
+    does not match any patch`, then `No layers to generate ...`, then exits 0. Measured on the
+    4-pitch window: 211,328 cells in, 211,328 cells out.
+
+    And with `castellatedMesh false` there is NO interface patch to name during the snap. Measured
+    on the same run: the pre-split root mesh carries exactly ONE patch, `domain_box` with 30,168
+    faces, and both faceZones are EMPTY (`names 2 ( fluid chip )` in the header, `faceLabels
+    List<label> 0()` in each). The patch the layers belong on, `fluid_to_solid` with 25,916 faces,
+    does not exist until `splitMeshRegions` makes it. So a layer pass cannot run in the same
+    snappy invocation as a castellate-false mesh, whatever the entry is called.
+    """
+    if not patch or layers < 1:
+        return "    layers {}\n"
+    return ("    layers\n    {\n"
+            f"        {patch} {{ nSurfaceLayers {layers}; }}\n"
+            "    }\n")
+
+
+def add_layers_only(plan: Plan, *, patch: str, layers: int, region: str = "") -> str:
+    """A snappyHexMeshDict that ONLY adds layers, for a region the split has already made.
+
+    `castellatedMesh false; snap false; addLayers true;` on a mesh that is already built, so the
+    only thing it does is extrude `patch`. This is the route the research sweep measured working:
+    4 graded layers, 100% extrusion, all-hex, Mesh OK, interface area unchanged to 2.5e-7%. It is
+    POST-SPLIT by necessity and not by preference - see `layer_block_for`.
+
+    No geometry and no surfaces: there is nothing to snap to and nothing to refine, and naming a
+    surface here would invite snappy to re-read an STL it does not need.
+    """
+    if layers < 1:
+        raise ValueError(f"a layers-only pass needs at least one layer, got {layers}")
+    if not patch:
+        raise ValueError("a layers-only pass needs the patch to extrude from, by name")
+    mv = min_vol_for(plan)
+    where = f" on region {region}" if region else ""
+    return (HEAD.format(cls="dictionary", loc="system",
+                        obj="snappyHexMeshDict" + (f".layers.{region}" if region else ".layers")) +
+            f"// layers only{where}: the mesh is built, this pass extrudes {patch} and nothing else\n"
+            "castellatedMesh false;\n"
+            "snap            false;\n"
+            "addLayers       true;\n"
+            "mergePatchFaces false;\n\n"
+            "geometry {}\n\n"
+            "castellatedMeshControls\n{\n"
+            "    maxLocalCells 100000000;\n"
+            "    maxGlobalCells 2000000000;\n"
+            "    minRefinementCells 0;\n"
+            "    maxLoadUnbalance 0.10;\n"
+            "    nCellsBetweenLevels 1;\n"
+            "    features ();\n"
+            "    refinementSurfaces {}\n"
+            "    resolveFeatureAngle 30;\n"
+            "    refinementRegions {}\n"
+            "    locationInMesh (0 0 0);\n"
+            "    allowFreeStandingZoneFaces false;\n"
+            "}\n"
+            "snapControls\n{\n"
+            "    nSmoothPatch 3;\n"
+            "    tolerance 2.0;\n"
+            "    nSolveIter 100;\n"
+            "    nRelaxIter 8;\n"
+            "    nFeatureSnapIter 15;\n"
+            "    implicitFeatureSnap false;\n"
+            "    explicitFeatureSnap true;\n"
+            "    multiRegionFeatureSnap true;\n"
+            "}\n"
+            + _add_layers_controls(layer_block_for(patch, layers)) +
+            "meshQualityControls\n{\n"
+            "    maxNonOrtho 65;\n"
+            "    maxBoundarySkewness 20;\n"
+            "    maxInternalSkewness 4;\n"
+            "    maxConcave 80;\n"
+            f"    minVol {mv:.6e};\n"
+            "    minTetQuality -1e30;\n"
+            "    minArea -1;\n"
+            "    minTwist 0.02;\n"
+            "    minDeterminant 0.001;\n"
+            "    minFaceWeight 0.02;\n"
+            "    minVolRatio 0.01;\n"
+            "    minTriangleTwist -1;\n"
+            "    nSmoothScale 4;\n"
+            "    errorReduction 0.75;\n"
+            "    relaxed { maxNonOrtho 75; }\n"
+            "}\n"
+            "mergeTolerance 1e-06;\n")
+
+
 def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
            surface: str = "", zone: str = "",
            zoned: tuple[tuple[str, str], ...] = (),
@@ -371,11 +503,7 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     lv = int(plan.surface_levels)
     mv = min_vol_for(plan)
     names = [s.rsplit(".", 1)[0] for s, _ in pairs]
-    layer_block = "    layers {}\n"
-    if layers and layer_patch:
-        layer_block = ("    layers\n    {\n"
-                       f"        {layer_patch} {{ nSurfaceLayers {layers}; }}\n"
-                       "    }\n")
+    layer_block = layer_block_for(layer_patch, layers)
     geometry = "".join(f"    {s} {{ type triSurfaceMesh; name {n}; }}\n"
                        for (s, _), n in zip(pairs, names))
     features = "".join(f'{{ file "{n}.eMesh"; level {lv}; }} ' for n in names)

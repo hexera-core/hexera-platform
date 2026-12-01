@@ -72,7 +72,8 @@ def stages(plan: Plan, *, solid_zone: str,
            zoned: tuple[tuple[str, str], ...] = (),
            depth_planes: tuple[float, ...] | None = None,
            castellate: bool = False,
-           layers: int = 0) -> list[Stage]:
+           layers: int = 0,
+           layer_zones: tuple[str, ...] = ()) -> list[Stage]:
     """The whole chain for one plan, in order, with every dictionary already rendered.
 
     `zoned` is a sequence of (surface file, zone name) pairs, one per material that is NOT the
@@ -110,6 +111,23 @@ def stages(plan: Plan, *, solid_zone: str,
     pairs = tuple(zoned) if zoned else ((surface, fluid_zone),)
     if not all(s and z for s, z in pairs):
         raise ValueError("stages needs at least one (surface, zone) pair")
+    # WHICH REGIONS GET LAYERS HAS TO BE SAID, because not every zoned region wants them. The
+    # three-region deliverable zones the coolant AND the chip, and the chip is a die: a conduction
+    # problem through silicon, with no boundary layer to resolve and nothing gained by extruding
+    # its interface. Defaulting to every zoned region would have put four layers on it.
+    #
+    # The default is the FIRST pair, which is the convention this chain already carried in the
+    # name `first_zone`, and every name is checked against the pairs so a typo is a refusal rather
+    # than a region that silently gets none.
+    want_layers = tuple(layer_zones) if layer_zones else ((pairs[0][1],) if layers else ())
+    known = {z for _, z in pairs}
+    unknown = [z for z in want_layers if z not in known]
+    if unknown:
+        raise ValueError(f"layer_zones names {unknown}, which {'is' if len(unknown) == 1 else 'are'}"
+                         f" not zoned here. The zoned regions are {sorted(known)}")
+    if layer_zones and not layers:
+        raise ValueError(f"layer_zones names {sorted(layer_zones)} but layers is 0, so nothing "
+                         f"would be extruded. Say how many layers, or name no zones")
 
     out: list[Stage] = [
         Stage("blockMesh", ("blockMesh",), "blockMeshDict",
@@ -140,7 +158,6 @@ def stages(plan: Plan, *, solid_zone: str,
                     f"refineMeshDict.{set_name}.{plan.axes[i].name}",
                     dicts.refine_one_axis(i, cell_set=set_name),
                     log=f"log.refineMesh.{step}.{set_name}.{plan.axes[i].name}"))
-    first_zone = pairs[0][1]
     out += [
         # ONE featureEdge extraction per surface, in one dict: surfaceFeatureExtract reads every
         # entry it is given, and a surface whose corners are not extracted loses the features that
@@ -150,14 +167,20 @@ def stages(plan: Plan, *, solid_zone: str,
               "".join(dicts.feature_extract(s) if i == 0 else
                       dicts.feature_extract(s).split("}\n", 1)[1]
                       for i, (s, _) in enumerate(pairs))),
-        # THE LAYER ENTRY NAMES THE FACE ZONE, NOT A PATCH. `<fluid>_to_<solid>` does not exist
-        # until `splitMeshRegions` makes it, and snappy runs before the split: with that name the
-        # layer pass added ZERO layers, exited 0 and printed a warning nothing reads. The faceZone
-        # snappy itself writes for a zoned surface carries the zone's name, and the layers dict
-        # accepts a faceZone there.
+        # NO LAYERS IN THIS PASS, AND THAT IS NOT A CHOICE. `layerParameters` matches PATCH and
+        # group names only. Asked for `<fluid>_to_<solid>` it found nothing, because the split has
+        # not run; asked for the faceZone `fluid` it printed `Cannot find any patch or group names
+        # matching fluid` / `Layer specification for fluid does not match any patch`, then `No
+        # layers to generate ...`, then exited 0 with 211,328 cells in and 211,328 out.
+        #
+        # Measured on that run, which is why there is no third name to try: the pre-split root
+        # mesh carries exactly ONE patch, `domain_box` with 30,168 faces, and both faceZones are
+        # EMPTY - `names 2 ( fluid chip )` in the header and `faceLabels List<label> 0()` in each,
+        # which is the same header-versus-contents trap `cell_zones` warns about. The patch the
+        # layers belong on, `fluid_to_solid` with 25,916 faces, does not exist until
+        # `splitMeshRegions` makes it. So the layers go in a POST-SPLIT pass of their own, below.
         Stage("snappyHexMesh", ("snappyHexMesh", "-overwrite"), "snappyHexMeshDict",
-              dicts.snappy(plan, zoned=pairs, inside_solid=inside_solid, castellate=castellate,
-                           layers=layers, layer_patch=first_zone if layers else "")),
+              dicts.snappy(plan, zoned=pairs, inside_solid=inside_solid, castellate=castellate)),
         # WHERE THE ZONES COME FROM depends on whether castellation ran. Castellation marks them
         # as it cuts; without it the surfaces have to be asked directly. Either way the containing
         # material is the COMPLEMENT and never a zoned surface.
@@ -172,6 +195,28 @@ def stages(plan: Plan, *, solid_zone: str,
         Stage("splitMeshRegions", ("splitMeshRegions", "-cellZonesOnly", "-overwrite"),
               log="log.split"),
     ]
+    # THE LAYERS, ONE PASS PER FLUID REGION, AFTER THE SPLIT. `castellatedMesh false; snap
+    # false; addLayers true;` on a mesh that is already built, so the pass does nothing but
+    # extrude the region's own interface patch - which `splitMeshRegions` names
+    # `<region>_to_<containing material>`. This is the route the sweep measured working: 4 graded
+    # layers, 100% extrusion, all-hex, Mesh OK, interface area unchanged to 2.5e-7%.
+    #
+    # The containing material gets no layers. Layers belong on the fluid side of a conjugate
+    # interface, and extruding both sides of a conformal pair is how a conformal pair stops being
+    # one.
+    for zone in want_layers:
+        # `system/<region>/snappyHexMeshDict`, AND NO `-dict`. Measured: with `-region fluid` and
+        # `-dict system/snappyHexMeshDict.layers.fluid` OpenFOAM resolved the path under the
+        # REGION's own system directory and died on `cannot find file
+        # "/case/system/fluid/snappyHexMeshDict.layers.fluid"`. A region's dicts live in
+        # `system/<region>/`, so putting it there needs no flag at all.
+        out.append(Stage(
+            f"addLayers.{zone}",
+            ("snappyHexMesh", "-overwrite", "-region", zone),
+            f"{zone}/snappyHexMeshDict",
+            dicts.add_layers_only(plan, patch=f"{zone}_to_{solid_zone}", layers=layers,
+                                  region=zone),
+            log=f"log.addLayers.{zone}"))
     # ONE PER DELIVERED REGION, by name. `-allRegions` reads constant/regionProperties, which this
     # chain does not write, so it warned once and checked the pre-split root mesh instead - see
     # the module docstring. `-region <name>` cannot fall back to anything.
@@ -185,6 +230,9 @@ def stages(plan: Plan, *, solid_zone: str,
 # --------------------------------------------------------------------- reading the verdicts --
 _SNAPPED = re.compile(r"Snapped mesh\s*:\s*cells:(\d+)")
 _LAYERED = re.compile(r"Layer mesh\s*:\s*cells:(\d+)")
+#: Always written, by a snap pass and by a layers-only pass alike, which is why the layers-only
+#: verdict compares against this rather than against `Snapped mesh`.
+_CELLS_IN = re.compile(r"Initial mesh\s*:\s*cells:(\d+)")
 _FINISHED = re.compile(r"Finished meshing (without any errors|with (\d+) illegal faces)")
 _ZONE = re.compile(r"([A-Za-z_]\w*)\s*\{[^}]*?cellLabels\s+List<label>\s*(\d+)", re.S)
 _REGIONS = re.compile(r"Number of regions:(\d+)")
@@ -232,6 +280,40 @@ def layers_were_added(log: str) -> tuple[bool, str]:
                        f"({snapped:,} -> {layered:,}), so it did nothing. This exits 0 and prints "
                        f"no error on this geometry, which is why the count is the test")
     return True, ""
+
+
+def layers_only_verdict(log: str) -> tuple[bool, str]:
+    """Did a POST-SPLIT layers-only pass add any cells. Its log has no snap to compare against.
+
+    `layers_were_added` reads `Snapped mesh : cells:` against `Layer mesh : cells:`, and a pass
+    with `snap false` never writes the first. The line that is always there is `Initial mesh :
+    cells:N`, read out of the snap log of this very case, so that is what the layer count is
+    compared against.
+
+    A missing `Layer mesh` line is NOT a pass. Measured on the first run of this path: the stage
+    died on a dict path and the whole chain still exited 0, so the only thing that distinguishes
+    "added no layers" from "never ran" is reading the log.
+    """
+    if "FOAM FATAL" in log:
+        bad = [ln.strip() for ln in log.splitlines() if ln.strip()][-6:]
+        for i, ln in enumerate(log.splitlines()):
+            if "FOAM FATAL" in ln:
+                bad = [x.strip() for x in log.splitlines()[i + 1:i + 3] if x.strip()]
+                break
+        return False, "the layer pass died: " + " ".join(bad)[:200]
+    before = _CELLS_IN.findall(log)
+    after = _LAYERED.findall(log)
+    if not after:
+        return False, ("the log has no 'Layer mesh : cells:' line, so the layer pass did not "
+                       "reach the end of the shrink-and-add phase")
+    if not before:
+        return False, ("the log has no cell count to compare against, so whether the pass added "
+                       "anything cannot be read")
+    a, b = int(before[0]), int(after[-1])
+    if b <= a:
+        return False, (f"the layer pass added {b - a} cells ({a:,} -> {b:,}), so it did nothing. "
+                       f"This exits 0 and prints no error, which is why the count is the test")
+    return True, f"{a:,} -> {b:,} cells (+{b - a:,})"
 
 
 def cell_zones(text: str) -> dict[str, int]:

@@ -1251,26 +1251,73 @@ class _Span:
             over *= max(0.0, min(self.box.hi[i], foot.hi[i]) - max(self.box.lo[i], foot.lo[i]))
         return over / area if area > 0 else 0.0
 
+    def _cross_axis(self, axis: int) -> int:
+        """For a cylinder swept ACROSS `axis`: the remaining cross axis of its own ellipse."""
+        return next(i for i in range(3) if i not in (self.elliptical, axis))
+
+    def extent_along(self, foot: _Box, axis: int) -> tuple[float, float]:
+        """How far this material reaches along `axis`, over `foot`. Not its bounding box.
+
+        A CYLINDER SWEPT ACROSS THE PLATE IS THE CASE THIS EXISTS FOR. When the sweep axis IS the
+        plate's normal, the end faces really are flat and really are at the bbox limits, so the
+        bbox extent is exact. When it is NOT - a rail or a heat pipe lying across a board, which
+        is an ordinary electronics model - the bbox reaches a full radius further along the
+        plate's axis than the round body does, and the gap comes out as the distance to a corner
+        of air. Measured on the version without this: a 3 mm film declared 1.5 mm up, under a
+        round rail whose real underside over that footprint is 2.86 mm above the plane, was built
+        1 mm DOWNWARD with a note saying the rail closed a 1 mm gap.
+
+        The reach is taken at the footprint point NEAREST the ellipse's centre, which is where the
+        body comes closest to the plate, so the gap is the smallest one under the footprint. That
+        is the same conservative direction as `share`.
+        """
+        if self.elliptical is None or self.elliptical == axis:
+            return self.box.lo[axis], self.box.hi[axis]
+        u = self._cross_axis(axis)
+        cu, ru = self._centre_radius(u)
+        ca, ra = self._centre_radius(axis)
+        if ru <= 0 or ra <= 0:
+            return self.box.lo[axis], self.box.hi[axis]
+        near = min(max(cu, foot.lo[u]), foot.hi[u])
+        t = abs(near - cu) / ru
+        if t >= 1.0:
+            return ca, ca                       # the ellipse does not reach this footprint at all
+        k = math.sqrt(1.0 - t * t)
+        return ca - ra * k, ca + ra * k
+
+    def _centre_radius(self, i: int) -> tuple[float, float]:
+        return ((self.box.lo[i] + self.box.hi[i]) / 2,
+                (self.box.hi[i] - self.box.lo[i]) / 2)
+
     def over(self, foot: _Box, axis: int, noise: float) -> bool:
         """Whether this material lies over `foot` in the two directions across `axis`."""
         cross = [i for i in range(3) if i != axis]
         if not all(min(self.box.hi[i], foot.hi[i]) - max(self.box.lo[i], foot.lo[i]) > noise
                    for i in cross):
             return False
-        if self.elliptical is None or self.elliptical != axis:
+        if self.elliptical is None:
             return True
         # A rectangle meets an ellipse when the rectangle's nearest point to the centre is inside
         # it. Exact, and it is the whole of the cylinder fix. An inscribed-box approximation would
         # read the gap too LARGE, which drives a plate through the post instead of under-sizing it.
-        d = 0.0
-        for i in cross:
-            c = (self.box.lo[i] + self.box.hi[i]) / 2
-            r = (self.box.hi[i] - self.box.lo[i]) / 2
-            if r <= 0:
-                return True
-            near = min(max(c, foot.lo[i]), foot.hi[i])
-            d += ((near - c) / r) ** 2
-        return d <= 1.0
+        if self.elliptical == axis:
+            d = 0.0
+            for i in cross:
+                c, r = self._centre_radius(i)
+                if r <= 0:
+                    return True
+                near = min(max(c, foot.lo[i]), foot.hi[i])
+                d += ((near - c) / r) ** 2
+            return d <= 1.0
+        # Swept ACROSS the plate: the ellipse lies in (the other cross axis, the plate's axis),
+        # so the only question here is whether it reaches the footprint across the sweep at all.
+        # How FAR it reaches along the plate's axis is `extent_along`.
+        u = self._cross_axis(axis)
+        cu, ru = self._centre_radius(u)
+        if ru <= 0:
+            return True
+        near = min(max(cu, foot.lo[u]), foot.hi[u])
+        return abs(near - cu) < ru
 
 
 def _volume_spans(objs, snapped, noise: float = 0.0) -> list[_Span]:
@@ -1402,7 +1449,7 @@ def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
         share = s.share(box, axis)
         if share <= 0:
             continue
-        lo_a, hi_a = s.box.lo[axis], s.box.hi[axis]
+        lo_a, hi_a = s.extent_along(box, axis)
         if lo_a < plane - noise and hi_a > plane + noise:
             straddle += share
             straddle_by = straddle_by or s.name
@@ -1437,6 +1484,16 @@ def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
         total = sum(r[1] for r in rows)
         if total <= MAJORITY_SHARE:
             continue                            # most of this side faces the domain, not a solid
+        # WHICH BODIES ARE THE NEAREST ANYWHERE, for the spread. Nearer bodies that already cover
+        # the whole footprint leave nothing for a further one to be nearest over, so a rail lying
+        # 2.86 mm above a plate under a lid 1.5 mm above it is not a gap that "varies from 1.5 to
+        # 2.86": the lid is nearer everywhere. Taking `rows[0]` against `rows[-1]` claimed a
+        # spread that does not exist whenever two bodies stack over one footprint.
+        acc, nearest = 0.0, []
+        for gap, share, _name in rows:
+            if acc < 1.0 - 1e-12:
+                nearest.append(min(gap, room[side]))
+            acc += share
         acc = 0.0
         for gap, share, name in rows:
             acc += share
@@ -1446,12 +1503,13 @@ def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
             # footprint is the only choice that cannot overlap what the plate mostly faces.
             if acc >= MAJORITY_SHARE - 1e-12:
                 gap = min(gap, room[side])
+                spread = (min(nearest), max(nearest)) if nearest else None
                 if side == "up":
                     g.up, g.up_bounded, g.up_by = gap, True, name
-                    g.up_range = (rows[0][0], min(rows[-1][0], room["up"]))
+                    g.up_range = spread
                 else:
                     g.down, g.down_bounded, g.down_by = gap, True, name
-                    g.down_range = (rows[0][0], min(rows[-1][0], room["down"]))
+                    g.down_range = spread
                 break
     return g
 
