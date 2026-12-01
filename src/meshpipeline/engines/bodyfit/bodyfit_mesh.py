@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -947,16 +948,80 @@ def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str
     return out
 
 
-def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
+#: route P/P1: when gmsh stops on the filler surface at a point it names (a crossing the builder's check did not see),
+#: the columns there are lowered (prism_layers.lower_at) and the fill is tried again, at most this many times
+HXT_RETRIES = 3
+
+
+class _FillAgain(Exception):
+    """volume(): the filler's columns were lowered where gmsh stopped; fill again."""
+
+
+_PLC_POINT =re.compile(r"intersect at point \(\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)")
+
+
+def _plc_points(text: str) -> list[list[float]]:
+    """The points gmsh's boundary check names in its output ("A segment and a facet intersect at point (x,y,z)",
+    "Two facets intersect at point (x,y,z)"), each once."""
+    out: list[list[float]] = []
+    for m in _PLC_POINT.finditer(text):
+        p = [float(m.group(i)) for i in (1, 2, 3)]
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
+    """gmsh's 3-D mesh of route P's filler. True: made. False: gmsh stopped on a crossing of the filler surface at
+    points it named and the columns there were lowered (the caller fills again). gmsh's own words still reach the
+    log; any other stop is raised as before."""
+    import tempfile
+
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    with tempfile.TemporaryFile() as cap:
+        os.dup2(cap.fileno(), 1)
+        os.dup2(cap.fileno(), 2)
+        try:
+            gmsh.model.mesh.generate(3)
+            return True
+        except Exception as exc:
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            cap.seek(0)
+            pts = _plc_points(cap.read().decode(errors="replace"))
+            if tries >= HXT_RETRIES or not pts:
+                raise
+            n = PL.lower_at(stack, pts, rec)
+            rec.setdefault("filler_hxt_retries", []).append(
+                {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120]})
+            if not n:
+                raise
+            return False
+        finally:
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            os.close(saved[0])
+            os.close(saved[1])
+            cap.seek(0)
+            text = cap.read()
+            if text:
+                os.write(1, text)
+
+
+def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int = 0) -> int:
     import gmsh
     grounded = bool(spec.get("ground"))
     if grounded and route in ("A", "A2"):
         rec["why"] = ("gmsh's own layers cannot end on the ground (their side would cut the floor's mesh); route A is "
                       "not run on a body on the ground")
         return FAILED
-    if route in P_ROUTES and not _p_fits(ws, spec, rec):
-        return FAILED
-    stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
+    if stack is None:
+        if route in P_ROUTES and not _p_fits(ws, spec, rec):
+            return FAILED
+        stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
     _give_back_memory()
     _start(gmsh, _volume_threads())
     try:
@@ -1069,7 +1134,10 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             gmsh.model.addPhysicalGroup(2, [fc[up], fc[down], *sides], name=spec["far_name"])
         gmsh.model.addPhysicalGroup(3, [vfl, *layer_vols], name="fluid")
         t = time.monotonic()
-        gmsh.model.mesh.generate(3)
+        if stack is None:
+            gmsh.model.mesh.generate(3)
+        elif not _generate_or_lower(gmsh, stack, rec, tries):
+            raise _FillAgain
         rec["volume_s"] = round(time.monotonic() - t, 1)
         types = {}
         for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
@@ -1090,8 +1158,12 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / MM)
         gmsh.write(str(ws / f"bodyfit_{route}.msh"))
         return 0
+    except _FillAgain:
+        pass
     finally:
         gmsh.finalize()
+    # the columns where gmsh stopped were lowered: the same stack filled again (a fresh gmsh model)
+    return volume(ws, spec, route, rec, stack=stack, tries=tries + 1)
 
 
 def main(argv: list[str]) -> int:
