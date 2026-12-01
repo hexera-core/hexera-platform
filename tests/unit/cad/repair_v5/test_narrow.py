@@ -55,6 +55,18 @@ def test_a_narrow_edge_pair_aims_the_face_both_edges_bound_plus_the_short_edges(
     assert region.params["feature_deg"] == 180.0 and region.params["max_length_mm"] > 0.6
 
 
+def test_a_short_edge_region_aims_only_edges_of_the_shortest_ones_size():
+    # the shaft housing: 0.067 mm edges at the worst elements with a 0.9 mm one nearer (e 1 mm here)
+    facts = {"e_mm": 1.0, "points": [{
+        "faces": [], "edges": [{"edge": 8, "dist_mm": 0.1, "length_mm": 0.9, "faces": [2]},
+                               {"edge": 7, "dist_mm": 0.3, "length_mm": 0.067, "faces": [1, 2]},
+                               {"edge": 9, "dist_mm": 0.5, "length_mm": 0.07, "faces": [1, 3]}],
+        "edge_pairs": [], "face_pairs": []}]}
+    region = N.region_of(facts, REV, h_mm=H)
+    assert region is not None and region.kind == "small_edge" and region.aim == ("E7", "E9")
+    assert abs(region.params["max_length_mm"] - 1.05 * 0.07) < 1e-9
+
+
 def test_nothing_near_the_worst_elements_is_no_region():
     facts = {"e_mm": 1.0, "points": [{"faces": [{"face": 1, "dist_mm": 0.1, "area_mm2": 99.0, "width_mm": 5.0,
                                                  "rs_width_mm": 6.0}], "edges": [], "edge_pairs": [],

@@ -145,6 +145,23 @@ def _candidates(facts: dict, reverse: dict, e: float) -> list[tuple[float, int, 
     return sorted(best.values(), key=lambda c: (c[0], c[1], c[3]))
 
 
+def _size_of(row: dict) -> float | None:
+    for key in ("length_mm", "rs_width_mm", "width_mm"):
+        if row.get(key):
+            return float(row[key])
+    return None
+
+
+def _of_the_worst_size(cands: list) -> list:
+    """`cands` (one kind, nearest first) kept to those at most `quality.RIDE_ALONG_OF_WORST` x the smallest one's size:
+    the op is sized by the largest it aims at, so a 1.13 mm edge must not ride on a 0.067 mm one. Pure."""
+    sizes = [s for s in (_size_of(c[4]) for c in cands) if s]
+    if not sizes:
+        return cands
+    bound = QL.RIDE_ALONG_OF_WORST * min(sizes)
+    return [c for c in cands if (_size_of(c[4]) or 0.0) <= bound]
+
+
 def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | None:
     """The region at the worst elements, or None when nothing small or narrow is near them. Pure."""
     if not facts or not facts.get("points"):
@@ -154,7 +171,7 @@ def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | Non
     if not cands:
         return None
     kind = cands[0][2]
-    mine = [c for c in cands if c[2] == kind]
+    mine = _of_the_worst_size([c for c in cands if c[2] == kind])
     aim: list[StableId] = []
     for c in mine:
         if c[3] not in aim:
@@ -176,7 +193,7 @@ def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | Non
             # a strip narrower than e is no feature at this mesh size: no protection, the deviation bound decides
             params["feature_deg"] = QL.NO_PROTECTION_DEG
             # the short edges in the region ride along (collapse_edge aims the cause's edges)
-            short = [c for c in cands if c[2] == "small_edge"][:QL.MAX_AIM]
+            short = _of_the_worst_size([c for c in cands if c[2] == "small_edge"])[:QL.MAX_AIM]
             if short:
                 aim = [*aim, *(c[3] for c in short)]
                 longest = max(float(c[4]["length_mm"]) for c in short)
