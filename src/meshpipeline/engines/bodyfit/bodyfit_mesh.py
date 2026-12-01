@@ -1297,6 +1297,64 @@ def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str
     return out
 
 
+#: PLAN-cfd-9's growth into the air on route P's plain fill (LAD-cfd-19): from the layer top's OWN size - the size of
+#: its nearest triangle - growing by the plan's growth rate per unit of distance, to the far-field size; never coarser
+#: than the plan's wall cell grown the same way. gmsh's own extension from the boundary (MeshSizeExtendFromBoundary)
+#: interpolates the boundary's sizes across the coarse first tetrahedra of the empty mesh, so on a wrapped wall (its
+#: triangles far under the wall cell: board prop12 0.49 mm median against 1.25 mm) the wall's size reached metres into
+#: the air: 20.1 M tetrahedra where the plan expected 0.54 M cells, the glider 46.3 M against the cube fill's 3.0 M
+FILL_GRADED = True
+
+
+def fill_sizes(gmsh, spec: dict, inner: list[int], rec: dict, *, graded: bool) -> None:
+    """The plain fill's sizes (PLAN-cfd-9): the plan's wall cell growing by its growth rate with the distance from
+    `inner`, to the far-field size, finer in the near wake; with `graded` (route P, FILL_GRADED) also from the inner
+    surface's own triangles (_graded_from_wall) and nothing else - gmsh's extension from the boundary is off, as it
+    would carry the boundary's sizes unchanged across its first, coarse tetrahedra."""
+    h0, hmin, hfar = float(spec["wall_m"]) * MM, float(spec["min_m"]) * MM, float(spec["far_m"]) * MM
+    f1 = gmsh.model.mesh.field.add("Distance")
+    gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
+    f2 = gmsh.model.mesh.field.add("MathEval")
+    gmsh.model.mesh.field.setString(f2, "F", f"min({hfar:.9g}, {h0:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
+    fields = [f2]
+    if graded:
+        fields.append(_graded_from_wall(gmsh, spec, inner, rec))
+    if spec.get("wake_min") and spec.get("wake_max"):
+        wl = [v * MM for v in spec["wake_min"]]
+        wh = [v * MM for v in spec["wake_max"]]
+        fb = gmsh.model.mesh.field.add("Box")
+        gmsh.model.mesh.field.setNumber(fb, "VIn", float(spec["wake_m"]) * MM)
+        gmsh.model.mesh.field.setNumber(fb, "VOut", hfar)
+        for key, v in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"), [*wl, *wh], strict=True):
+            gmsh.model.mesh.field.setNumber(fb, key, v)
+        gmsh.model.mesh.field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
+        fields.append(fb)
+    fm = gmsh.model.mesh.field.add("Min")
+    gmsh.model.mesh.field.setNumbers(fm, "FieldsList", fields)
+    gmsh.model.mesh.field.setAsBackgroundMesh(fm)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0 if graded else 1)
+
+
+def _graded_from_wall(gmsh, spec: dict, inner: list[int], rec: dict) -> int:
+    """The graded field (FILL_GRADED): gmsh's Extend field over `inner` - the nearest boundary triangle's size hb, then
+    hb + (far - hb) x distance / reach, reach = (far - wall cell) / growth rate: from the wall cell the plan's own
+    grading, from a finer triangle the same growth to within (far - hb) / (far - wall cell). Returns its tag."""
+    g = float(spec["growth_rate"])
+    h0, hfar = float(spec["wall_m"]) * MM, float(spec["far_m"]) * MM
+    reach = max(hfar - h0, 0.0) / g if g > 0 else 0.0
+    fe = gmsh.model.mesh.field.add("Extend")
+    gmsh.model.mesh.field.setNumbers(fe, "SurfacesList", inner)
+    gmsh.model.mesh.field.setNumber(fe, "DistMax", max(reach, h0))
+    gmsh.model.mesh.field.setNumber(fe, "SizeMax", hfar)
+    gmsh.model.mesh.field.setNumber(fe, "Power", 1.0)
+    rec["fill_grading"] = {"rule": "PLAN-cfd-9", "growth": g, "reach_mm": round(reach, 4), "far_mm": round(hfar, 4),
+                           "from": "the layer top's own triangles"}
+    return fe
+
+
 #: route P/P1: when gmsh stops on the filler surface at a point it names (a crossing the builder's check did not see),
 #: the columns there are lowered (prism_layers.lower_at) and the fill is tried again, at most this many times
 HXT_RETRIES = 3
@@ -1400,8 +1458,6 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
         else:
             gmsh.merge(str(ws / SURFACE_STL))
             base = list(gmsh.model.getEntities(2))
-        h0 = spec["wall_m"] * MM
-        hmin = spec["min_m"] * MM
         hfar = spec["far_m"] * MM
         lo = [v * MM for v in spec["domain_min"]]
         hi = [v * MM for v in spec["domain_max"]]
@@ -1453,28 +1509,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
             geo.synchronize()
             vfl = geo.addVolume([geo.addSurfaceLoop(list(fc.values())), geo.addSurfaceLoop(inner)])
             geo.synchronize()
-        f1 = gmsh.model.mesh.field.add("Distance")
-        gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
-        f2 = gmsh.model.mesh.field.add("MathEval")
-        gmsh.model.mesh.field.setString(f2, "F", f"min({hfar:.9g}, {h0:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
-        fields = [f2]
-        if spec.get("wake_min") and spec.get("wake_max"):
-            wl = [v * MM for v in spec["wake_min"]]
-            wh = [v * MM for v in spec["wake_max"]]
-            fb = gmsh.model.mesh.field.add("Box")
-            gmsh.model.mesh.field.setNumber(fb, "VIn", float(spec["wake_m"]) * MM)
-            gmsh.model.mesh.field.setNumber(fb, "VOut", hfar)
-            for key, v in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"), [*wl, *wh], strict=True):
-                gmsh.model.mesh.field.setNumber(fb, key, v)
-            gmsh.model.mesh.field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
-            fields.append(fb)
-        fm = gmsh.model.mesh.field.add("Min")
-        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", fields)
-        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
-        gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
-        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
-        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+        fill_sizes(gmsh, spec, inner, rec, graded=stack is not None and FILL_GRADED)
         # HXT, except route P1: route P again with gmsh's Delaunay filler, for a fill HXT stopped on (the rotor,
         # lab 30 Nov: a memory fault inside HXT on the layer top)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1 if route == "P1" else 10)
