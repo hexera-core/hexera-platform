@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import numpy as np
 
+RULE = "ENG-14"
 #: a thin triangle has a corner under this many degrees (a needle whose short edge is a tenth of its long ones: 5.7)
 THIN_DEG = 6.0
 #: the most a step may move the wall's shape, as a share of the wall cell
@@ -363,6 +364,7 @@ def clean(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = Non
     `frozen`: nodes no step touches; `labels` (per triangle): patches; `thick`: the body's local thickness (made
     here, reaching a wall cell, when None)."""
     rec = {} if rec is None else rec
+    rec["rule"] = RULE
     rec["wall_edges_flipped"] = 0
     X = np.asarray(X, float)
     T = np.asarray(T, np.int64)
@@ -390,5 +392,5 @@ def clean(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = Non
     return T2, lab
 
 
-__all__ = ["Thickness", "clean", "collapse_thin", "edge_pairs", "flip_pairs", "min_angles", "pair_angles",
+__all__ = ["RULE", "Thickness", "clean", "collapse_thin", "edge_pairs", "flip_pairs", "min_angles", "pair_angles",
            "flat_triangles", "structure_fixed"]
