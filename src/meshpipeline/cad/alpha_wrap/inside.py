@@ -376,6 +376,21 @@ def find_plane(loc, T: np.ndarray, o: Opening, diag: float) -> None:
             best = (name, n, rd)
     assert best is not None
     name, n, rd = best
+    # THE PLANE REFINED ON THE FACE ROUND THE MOUTH: the part's points lying about in the chosen plane, round the rim
+    # (a flange or end face), fitted as a plane - the rays' mean leans by a degree or so (00212239: a 0.7 degree lid
+    # left a sliver pocket under it at a corner step, read as a separate space)
+    rel = P - o.centre
+    ax = rel @ n
+    rad = np.linalg.norm(rel - np.outer(ax, n), axis=1)
+    rim_r = float(rd.get("rim_mm") or o.half)
+    ring = P[(np.abs(ax) <= 0.03 * o.half) & (rad >= 0.6 * min(rim_r, o.half)) & (rad <= 1.6 * max(rim_r, o.half))]
+    if len(ring) >= 6:
+        q = ring - ring.mean(axis=0)
+        _u2, sv, vt2 = np.linalg.svd(q, full_matrices=False)
+        n2 = vt2[2] / np.linalg.norm(vt2[2])
+        if sv[2] <= 0.02 * sv[0] and abs(float(n2 @ n)) >= math.cos(math.radians(5.0)):
+            n = n2 if float(n2 @ n) > 0 else -n2
+            name += " (refined on the face round it)"
     o.normal = n
     o.lid_radius = max(LID_HALF * o.half, LID_RIM * float(rd.get("rim_mm") or 0.0))
     o.rim = rim_profile(T, o, n, depth)
@@ -1054,6 +1069,15 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     rec["beyond_part_box_mm"] = round(beyond, 5)
     lab = lid_faces(V, F, ops, offset)
     pl, groups = piece_openings(F, len(V), lab, ops)
+    if len(groups) > 1:
+        # a piece whose openings the inlet's piece already holds is a fragment (a sliver pocket under a lid at a
+        # step): it is no other space
+        gi0 = next((k for k, g in enumerate(groups) if any(by_role == "inlet" for by_role in
+                                                            [o.role for o in ops if o.name in g])), None)
+        if gi0 is not None:
+            for k, g in enumerate(groups):
+                if k != gi0 and g and g <= groups[gi0]:
+                    groups[k] = set()
     if len(groups) > 1 and any(groups) and not all(groups):
         # a piece that holds no opening is no fluid the openings lead into (a 0.7 mm3 speck on a spray bar, a thin
         # slab cut off between a fan's hub and its lid): dropped, said in the record
