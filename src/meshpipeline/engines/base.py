@@ -530,6 +530,11 @@ class EngineSpec:
     #: rows mark the case weak or outside, or the measured record of another engine clearly beats
     #: it (fitness ENG-2/ENG-3). Empty = home nowhere: ranked on its record alone.
     home_classes: tuple[str, ...] = ()
+    #: WHERE THIS ENGINE IS THE SYSTEM'S FIRST PICK (ENG-12), as TurfRow conditions that must ALL
+    #: hold, measured, on the flow they name: then it ranks first among the engines its own turf
+    #: does not put weak or outside, ahead of the record (ENG-2..4). A fact nobody measured makes
+    #: no first pick. The user's own engine still wins (ENG-6). Empty = never the first pick.
+    first_pick: tuple[TurfRow, ...] = ()
 
     def forms_for(self, flow: str) -> tuple[str, ...] | None:
         """The geometry forms this bundle consumes for `flow`, or None when it is not designed

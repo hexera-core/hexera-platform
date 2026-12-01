@@ -104,6 +104,17 @@ HOME_TURF = (
             "thin parts keep their shape instead of being stair-stepped by cubes.", flow="external"),
 )
 
+#: ENG-12: THE SYSTEM'S FIRST PICK for a clean external CAD solid - a CAD file whose surface is one closed skin, air
+#: round it (on the ground too: it lays the ground as the box's floor, LAD-cfd-20). Where it cannot mesh it, it steps
+#: aside in seconds and the hex-dominant meshers follow on the CAD as drawn (SW-16). Internal flow declares nothing:
+#: its measured record there is not ahead of today's meshers yet.
+RULE_FIRST_PICK = "ENG-12"
+FIRST_PICK = (
+    TurfRow("form", "==", "cad", "home", "The file is CAD, so the wall is meshed on its own faces.", flow="external"),
+    TurfRow("closed", "is", True, "home", "The part is one closed solid, which is what this mesher wraps.",
+            flow="external"),
+)
+
 
 SPEC = EngineSpec(
         name="bodyfit",
@@ -155,10 +166,11 @@ SPEC = EngineSpec(
                  FlowSupport("internal", ("cad",),
                              designed_for="CAD parts whose inside is one passage between their openings: narrow "
                                           "passages, valves, nozzles, manifolds")),
-        # after the hex-dominant engines when the record ranks (ENG-4); first where its turf says home (ENG-11)
+        # after the hex-dominant engines when the record ranks (ENG-4); first on a closed external CAD solid (ENG-12)
         ladder_rank=25,
         home_turf=HOME_TURF,
         home_classes=(),
+        first_pick=FIRST_PICK,
         input_contract=InputContract(
             dimensionalities=("3D",),
             input_kind="solid",

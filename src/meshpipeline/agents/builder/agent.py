@@ -93,7 +93,10 @@ def attempt_guard_s(budget, state) -> int:
         if not cfd_wrap.tried(state):
             return int(budget.attempt_timeout_s)
         import meshpipeline.settings.policy as polcfg
-        return max(int(budget.attempt_timeout_s), min(int(polcfg.CFD_WRAP_TIME_S), int(budget.remaining_s)))
+        guard = max(int(budget.attempt_timeout_s), min(int(polcfg.CFD_WRAP_TIME_S), int(budget.remaining_s)))
+        # LAD-cfd-29: a rung capped after a user-named engine stepped aside keeps to its cap, whatever else is left
+        left = cfd_wrap.cap_left_s(state)
+        return guard if left is None else max(1, min(guard, int(left)))
     except Exception:  # noqa: BLE001 - a question about the guard never stops an attempt
         logger.debug("builder: wrap guard not read", exc_info=True)
         return int(budget.attempt_timeout_s)

@@ -106,9 +106,9 @@ def engine_pick(inputs: Mapping[str, Any]) -> tuple[str, str]:
         return approved, "ENG-7"
     if measured and recommended and approved == recommended:
         # the recommendation's own rule: the home engine (ENG-2), a record that clearly beat it
-        # (ENG-3), or the ranked record (ENG-4)
+        # (ENG-3), the declared first pick (ENG-12), or the ranked record (ENG-4)
         rule = str(inputs.get("recommended_rule") or "")
-        return approved, rule if rule in ("ENG-2", "ENG-3") else "ENG-4"
+        return approved, rule if rule in ("ENG-2", "ENG-3", "ENG-12") else "ENG-4"
     if source == _CONFIRMED:
         return approved, "ENG-9"
     # nobody named an engine and nothing was ranked: the run's own selection took the declared

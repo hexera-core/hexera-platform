@@ -1,0 +1,107 @@
+# Responsibility: Verify ENG-12: the CAD-fitted mesher is the system's first pick for a clean, closed external CAD
+# solid (grounded too), never for a file that is not one closed solid, a surface mesh, an unmeasured file or internal
+# flow; the record carries the rule; a user's own engine still wins; and a failed first pick falls back on the CAD.
+# Boundaries: engines/fitness.recommend, engines/home_turf, contracts/decision_record and the fallback ladder; no mesher.
+from __future__ import annotations
+
+import pytest
+
+from meshpipeline.cad.shape_traits import ShapeTraits
+from meshpipeline.contracts import decision_record as dr
+from meshpipeline.engines import fitness as F
+from meshpipeline.engines.home_turf import first_pick_holds, row_problems
+from meshpipeline.engines.registry import get_spec
+from meshpipeline.pipeline import engine_fallback as lad
+
+#: a clean external CAD solid: one closed skin, measured
+CLEAN = {"flow": "external", "form": "cad", "input_kind": "body-surface", "n_triangles": 40_000,
+         "closed": True, "genus": 0, "n_solids": 1, "thickness_ratio": 0.3, "sharp_edges": 4.0}
+ENGINES = ["snappy", "cfmesh", "bodyfit", "gmsh"]
+
+
+def _rec(traits, brief=None, engines=ENGINES):
+    return F.recommend(ShapeTraits.from_dict(traits), engines, brief=brief)
+
+
+def test_a_clean_external_cad_solid_goes_to_the_cad_fitted_mesher_first():
+    rec = _rec(CLEAN)
+    assert rec.engine == "bodyfit" and rec.ranking[0] == "bodyfit", [f.as_dict() for f in rec.fits]
+    top = rec.fit_of("bodyfit")
+    assert top.rule == F.RULE_FIRST_PICK == "ENG-12" and top.recommended
+    assert "closed CAD solid" in rec.reason
+    # the hex-dominant meshers stay next, in their own measured order, for the fallback on the CAD as drawn
+    assert set(rec.ranking[1:3]) == {"snappy", "cfmesh"}
+
+
+def test_a_thin_external_cad_solid_too():
+    rec = _rec({**CLEAN, "thickness_ratio": 0.05, "thin_wall_fraction": 0.3})
+    assert rec.engine == "bodyfit"
+
+
+def test_a_body_on_the_ground_too():
+    # it lays the ground as the box's floor (LAD-cfd-20)
+    assert _rec(CLEAN, brief={"ground": True}).engine == "bodyfit"
+
+
+@pytest.mark.parametrize("change", [
+    {"closed": False},                       # loose faces or open edges: outside its turf
+    {"closed": None},                        # nobody measured it: no first pick on a guess
+    {"form": "surface"},                     # a file of triangles has no CAD faces
+    {"form": ""},
+])
+def test_no_first_pick_where_a_condition_is_not_measured_to_hold(change):
+    rec = _rec({**CLEAN, **change})
+    assert rec.fit_of("bodyfit").rule != "ENG-12"
+    assert rec.engine != "bodyfit"
+
+
+def test_internal_flow_stays_on_todays_meshers():
+    tube = {"flow": "internal", "form": "cad", "input_kind": "fluid-domain", "n_triangles": 100,
+            "closed": True, "genus": 0, "ports": 2, "gap_vs_port": 1.0, "slenderness": 9.0}
+    rec = _rec(tube, engines=["snappy", "cfmesh", "bodyfit"])
+    assert rec.engine != "bodyfit" and rec.fit_of("bodyfit").rule != "ENG-12"
+    assert not first_pick_holds(get_spec("bodyfit"), "internal", {**tube, "flow": "internal"})
+
+
+def test_the_declaration_is_well_formed_and_only_the_cad_fitted_mesher_makes_it():
+    spec = get_spec("bodyfit")
+    assert spec.first_pick and all(r.flow == "external" for r in spec.first_pick)
+    assert row_problems(spec) == []
+    from meshpipeline.engines.registry import engine_names
+    assert [n for n in engine_names() if get_spec(n).first_pick] == ["bodyfit"]
+
+
+def test_a_row_without_its_flow_is_a_problem():
+    from dataclasses import replace
+
+    from meshpipeline.engines.base import TurfRow
+    spec = replace(get_spec("bodyfit"), first_pick=(TurfRow("closed", "is", True, "home", "x"),))
+    assert any("names its flow" in p for p in row_problems(spec))
+
+
+def test_the_record_names_the_rule_and_a_users_engine_still_wins():
+    base = {"approved": "bodyfit", "recommended": "bodyfit", "recommended_rule": "ENG-12",
+            "measured": True, "own_format": []}
+    assert dr.engine_pick({**base, "engine_source": "suggested_confirmed"}) == ("bodyfit", "ENG-12")
+    assert dr.engine_pick({**base, "engine_source": "user_direct", "approved": "snappy"}) == ("snappy", "ENG-6")
+
+
+def test_a_failed_first_pick_moves_to_the_hex_dominant_meshers_on_the_cad_as_drawn():
+    # the system's own pick made no mesh: SW-16 moves the run to the next ranked engine, another kind of cells only
+    st = {"job_id": "j", "engine": "bodyfit", "engine_source": lad.SOURCE_SUGGESTED, "purpose": "external_cfd",
+          "input_kind": "body-surface", "dimensionality": "3D",
+          "intake_patches": [{"name": "body", "type": "wall"}, {"name": "farfield", "type": "farfield"}],
+          "engine_params": {}, "request_txt": "External flow around a body at 40 m/s.", "review_brief_txt": "",
+          "retry_count": 1, "executor_success": False, "executor_failed_gate": "finalize",
+          "executor_failure_cause": "not_built", "builder_deadline_epoch": 0.0, "pipeline_deadline_epoch": 0.0,
+          "engine_ladder": {"approved": "bodyfit", "source": lad.SOURCE_SUGGESTED,
+                            "order": ["bodyfit", "snappy", "cfmesh", "gmsh"],
+                            "attempts": [{"attempt": 1, "engine": "bodyfit", "kind": "engine"}]}}
+    rungs = {r.engine: r for r in lad.ladder(st)}
+    assert rungs["snappy"].kind_only and rungs["cfmesh"].kind_only
+    d = lad.decide(st, record=st["engine_ladder"])
+    assert d.switch_to == "snappy", d.why
+    # a user who named the CAD-fitted mesher keeps it: never switched on its own
+    named = {**st, "engine_source": lad.SOURCE_USER,
+             "engine_ladder": {**st["engine_ladder"], "source": lad.SOURCE_USER}}
+    assert not lad.decide(named, record=named["engine_ladder"]).switch_to

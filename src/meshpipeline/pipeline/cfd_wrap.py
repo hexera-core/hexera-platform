@@ -39,6 +39,12 @@ RULE_DISTANCE = "LAD-cfd-6"
 RULE_REPORT = "LAD-cfd-7"
 #: LAD-cfd-12: no wrap after an opening was lost to a narrow gap (the wrap closes small gaps, so it closes that one)
 RULE_NO_WRAP_PORT_GAP = "LAD-cfd-12"
+#: LAD-cfd-29: THE RUNG'S TIME CAP after a user-named engine that meshes no wrapped surface failed (the CAD-fitted
+#: mesher stepped aside, say): the whole rung - every step - ends by this many seconds after it starts. On the board
+#: that rung ate whole 100-minute jobs (00115811: snappyHexMesh on the wrap 83 min, then out of memory and the job's
+#: wall); the engine the user named had already said in seconds that it cannot mesh the part.
+RULE_CAP = "LAD-cfd-29"
+CAP_AFTER_NAMED_S = 2700
 #: The engines that mesh a wrapped surface, in the rung's own order: the two flow engines that build
 #: body-fitted hex-dominant meshes with layers from any closed surface, then gmsh's tetrahedra
 #: filled straight against the skin's own triangles (no remesh, no layers: the DEGRADED step that
@@ -153,6 +159,22 @@ def rung_steps(state: Mapping) -> list[str]:
     return out
 
 
+def capped(state: Mapping) -> bool:
+    """LAD-cfd-29: the rung is time-capped - the user named the engine (never switched on its own) and it is not one
+    that meshes a wrapped surface, so the rung meshes with an engine they did not name."""
+    from meshpipeline.pipeline import engine_fallback as lad
+    approved = lad.approved_engine(state)
+    return bool(approved) and not lad.may_switch_on_its_own(state) and approved not in WRAP_ENGINES
+
+
+def cap_left_s(state: Mapping, *, now: float | None = None) -> float | None:
+    """The seconds left under the rung's LAD-cfd-29 cap (0 when spent), or None when the rung is not capped."""
+    until = record(state).get("cap_until")
+    if not isinstance(until, (int, float)) or isinstance(until, bool) or until <= 0:
+        return None
+    return max(0.0, float(until) - (time.time() if now is None else float(now)))
+
+
 def wrap_engine(state: Mapping) -> str:
     """The engine of the rung's step now due ('' when none is)."""
     steps = record(state).get("steps") or rung_steps(state)
@@ -228,6 +250,12 @@ async def node_cfd_wrap(state) -> dict:
     judged = prev.get("judged") if prev.get("tried") else judged_refusal(state)
     if judged:
         rec["judged"] = judged
+    # LAD-cfd-29: the cap is set once, as the rung starts, and every later step keeps to it
+    cap_until = prev.get("cap_until") if prev.get("tried") else (
+        time.time() + float(CAP_AFTER_NAMED_S) if capped(state) else None)
+    if cap_until:
+        rec["cap_until"] = float(cap_until)
+        rec["cap_rule"] = RULE_CAP
     try:
         from meshpipeline.contracts import decision_record as dr
         dr.cite(job_id, stage="engine_ladder", decided="wrap rung", value=engine, rule=RULE_RUNG,
@@ -241,6 +269,8 @@ async def node_cfd_wrap(state) -> dict:
                    "a wrapped surface with %s - job_id=%s", attempt, engine, job_id)
     note = (opening_note(state, engine) if step == 0 else
             step_note(str(prev.get("engine") or ""), engine, failed.get("reason") or ""))
+    if step == 0 and cap_until:
+        note += f" This last try has up to {CAP_AFTER_NAMED_S // 60} minutes."
     await _publish(job_id, note, f"cfd-wrap:{attempt}")
     # THE RUNG'S OWN TIME (LAD-cfd-5): every step starts with at least CFD_WRAP_TIME_S ahead of it,
     # whatever the earlier attempts spent - a run that timed out still gets its last rung
@@ -248,6 +278,9 @@ async def node_cfd_wrap(state) -> dict:
     ahead = time.time() + float(polcfg.CFD_WRAP_TIME_S)
     deadlines = {k: max(float(state.get(k) or 0.0), ahead)
                  for k in ("pipeline_deadline_epoch", "builder_deadline_epoch") if state.get(k)}
+    if cap_until:
+        # LAD-cfd-29: never past the cap, whatever the run had left
+        deadlines = {k: min(v, float(cap_until)) for k, v in deadlines.items()}
     return {
         **deadlines,
         "builder_stop": "",
@@ -472,8 +505,9 @@ WRAPPED_SURFACE_CLOSING = (
     "your exact surface, close the gaps and remove the crossing faces in the CAD, then run it again.")
 
 
-__all__ = ["DEGRADED_ENGINE", "RULE_DISTANCE", "RULE_REPORT", "RULE_RUNG", "STATE_KEY",
-           "WRAPPED_SURFACE", "WRAPPED_SURFACE_CLOSING", "WRAP_ENGINES", "caveat_lines", "caveat_of",
+__all__ = ["CAP_AFTER_NAMED_S", "DEGRADED_ENGINE", "RULE_CAP", "RULE_DISTANCE", "RULE_REPORT", "RULE_RUNG",
+           "STATE_KEY", "WRAPPED_SURFACE", "WRAPPED_SURFACE_CLOSING", "WRAP_ENGINES", "cap_left_s", "capped",
+           "caveat_lines", "caveat_of",
            "delivered", "next_step", "node_cfd_wrap", "opening_note", "read_report", "read_request",
            "record", "rung_steps", "step_note", "tried", "wanted", "why_not", "wrap_engine",
            "write_request"]
