@@ -228,6 +228,34 @@ def _shared_edges_words(n: int) -> str:
             "face); no tetrahedral mesh can have that as its wall, so the CAD-fitted mesher steps aside for this part")
 
 
+def fold_edges(X: np.ndarray, T: np.ndarray) -> np.ndarray:
+    """The first point of every edge where two triangles of T (rows into X) lie on each other: the angle between them
+    round the edge (from one's third corner to the other's, seen along the edge) under FOLD_DEG. Read from the corners,
+    not the triangles' normals, so it holds whichever way each face was turned: _orient turns every CAD face out of
+    the body on its own, and two faces lying flat on each other then face the same way - a normals test read 0 folds
+    on the lab's rocket 00043928 (111 such edges) and gmsh's HXT stopped on them ("exactly self-intersecting
+    facets", the board: "overlapping facets")."""
+    T = np.asarray(T, np.int64)
+    if not len(T):
+        return np.zeros((0, 3))
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    third = np.concatenate([T[:, 2], T[:, 0], T[:, 1]])
+    key = np.sort(E, axis=1)
+    o = np.lexsort((key[:, 1], key[:, 0]))
+    ks, cs = key[o], third[o]
+    i = np.where(np.all(ks[1:] == ks[:-1], axis=1))[0]
+    A, B = X[ks[i, 0]], X[ks[i, 1]]
+    ax = (B - A) / np.maximum(np.linalg.norm(B - A, axis=1)[:, None], 1e-300)
+
+    def across(c):
+        w = X[c] - A
+        return w - np.einsum("ij,ij->i", w, ax)[:, None] * ax
+    p, q = across(cs[i]), across(cs[i + 1])
+    cos = np.einsum("ij,ij->i", p, q) / np.maximum(np.linalg.norm(p, axis=1) * np.linalg.norm(q, axis=1), 1e-300)
+    fold = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))) < FOLD_DEG
+    return A[fold]
+
+
 def _folded(gmsh, rec: dict, wall: list[int] | None) -> bool:
     """Whether the wall (the oriented 2D mesh on `wall`, None = every surface) folds: two triangles on one edge lying
     on each other (FOLD_DEG). Recorded with where; such a wall is no tetrahedral mesh's boundary."""
@@ -243,22 +271,12 @@ def _folded(gmsh, rec: dict, wall: list[int] | None) -> bool:
     tags, xyz, _p = gmsh.model.mesh.getNodes()
     X = np.zeros((int(tags.max()) + 1, 3))
     X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
-    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
-    tri = np.tile(np.arange(len(T)), 3)
-    key = np.sort(E, axis=1)
-    o = np.lexsort((key[:, 1], key[:, 0]))
-    ks, ts = key[o], tri[o]
-    i = np.where(np.all(ks[1:] == ks[:-1], axis=1))[0]
-    n = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
-    n /= np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
-    dot = np.einsum("ij,ij->i", n[ts[i]], n[ts[i + 1]])
-    fold = np.degrees(np.arccos(np.clip(-dot, -1.0, 1.0))) < FOLD_DEG
-    rec["folded_edges"] = int(fold.sum())
-    if not fold.any():
+    at = fold_edges(X, T)
+    rec["folded_edges"] = int(len(at))
+    if not len(at):
         return False
-    at = X[ks[i[fold], 0]]
     rec["folded_at_mm"] = at[:5].round(3).tolist()
-    rec["why"] = (f"two faces of the part lie flat on each other along {int(fold.sum())} wall edges (a zero-angle "
+    rec["why"] = (f"two faces of the part lie flat on each other along {len(at)} wall edges (a zero-angle "
                   "edge); no tetrahedron fills that, so the CAD-fitted mesher steps aside for this part")
     return True
 
