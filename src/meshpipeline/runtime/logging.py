@@ -7,7 +7,7 @@ import logging
 import sys
 
 _PLAIN = "%(asctime)s %(levelname)s %(name)s - %(message)s"
-_CORRELATION_FIELDS = ("job_id", "owner_id", "request_id", "engine")
+_CORRELATION_FIELDS = ("job_id", "owner_id", "request_id", "engine", "event", "run_log")
 
 
 class JsonFormatter(logging.Formatter):

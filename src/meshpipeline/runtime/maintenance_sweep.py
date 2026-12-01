@@ -69,6 +69,11 @@ def bind_ports() -> None:
     # way the API put it there. The Celery launcher needs only the broker the publisher already
     # reaches; on the deferred launcher the reaper fails the job as it always did.
     install_pipeline_launcher()
+    # The reaper's verdict on a lost worker's job, in that job's run log (contracts/run_log): the same
+    # Redis the publisher reaches, and a log that cannot be written costs the line, never the reap.
+    from meshpipeline.adapters.run_log.redis import RedisRunLogStore
+    from meshpipeline.contracts import run_log
+    run_log.set_run_log_store(RedisRunLogStore())
 
 
 def main(argv: list[str] | None = None) -> int:

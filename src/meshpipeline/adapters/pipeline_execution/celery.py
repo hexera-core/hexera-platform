@@ -56,7 +56,35 @@ def run_simulation(**kwargs) -> dict:
     held = held_for_update(getattr(run_simulation, "request", None), kwargs)
     if held is not None:
         return held
-    return run_pipeline(**kwargs)
+    return _logged_run(getattr(run_simulation, "request", None), kwargs)
+
+
+def _logged_run(request, kwargs: dict) -> dict:
+    """`run_pipeline(**kwargs)`, its start, end, time limit and crash in the job's run log (contracts/run_log)."""
+    import time
+
+    from meshpipeline.contracts import run_log
+
+    job_id = str(kwargs.get("job_id") or "")
+    delivery = dict(getattr(request, "delivery_info", None) or {})
+    run_log.record(job_id, "job", "worker_start", task_id=str(getattr(request, "id", "") or ""),
+                   worker=str(getattr(request, "hostname", "") or ""), redelivered=bool(delivery.get("redelivered")),
+                   queue=delivery.get("routing_key"), engine=kwargs.get("mesh_engine") or "",
+                   purpose=kwargs.get("purpose") or "", input_kind=kwargs.get("input_kind") or "")
+    t0 = time.monotonic()
+    try:
+        out = run_pipeline(**kwargs)
+    except BaseException as exc:
+        # Celery's soft time limit is known by name (the timeout), anything else is a crash
+        event = "worker_timeout" if type(exc).__name__ == "SoftTimeLimitExceeded" else "worker_crash"
+        run_log.record(job_id, "job", event, severity="ERROR", wall_s=round(time.monotonic() - t0, 1),
+                       **run_log.exception_fields(exc))
+        raise
+    result = out if isinstance(out, dict) else {}
+    run_log.record(job_id, "job", "worker_end", wall_s=round(time.monotonic() - t0, 1),
+                   status=str(result.get("status") or ""), reason=str(result.get("reason") or ""),
+                   severity="INFO" if str(result.get("status") or "") not in ("failed", "error") else "WARNING")
+    return out
 
 
 def held_for_update(request, kwargs: dict) -> dict | None:

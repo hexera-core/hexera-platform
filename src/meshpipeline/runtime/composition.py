@@ -210,6 +210,11 @@ def install_adapters() -> None:
     # the contract's recorder returns immediately and discards each one. Pricing is measured
     # resource cost, so an unbound sink is lost revenue, not a missing graph.
     inference_telemetry.set_inference_telemetry(RedisInferenceTelemetrySink())
+    # THE RUN LOG (contracts/run_log.py): one ordered stream per job - worker lifecycle, graph nodes, mesh
+    # launches and every CRS agent step - for the admin console's run log view, live and after the run.
+    from meshpipeline.adapters.run_log.redis import RedisRunLogStore
+    from meshpipeline.contracts import run_log
+    run_log.set_run_log_store(RedisRunLogStore())
     ws_ticket.set_ws_ticket_store(RedisWsTicketStore())
     # Model-call admission sits in front of EVERY model call (routing.execute -> acquire), so
     # a process that composes adapters without it fails on its first Intake/Builder/Reviewer
