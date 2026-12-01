@@ -521,6 +521,14 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 rec["gate_points_cut_to_fit"] = int(len(ap) - keep)
             ap, ah, ahold = ap[:keep], ah[:keep], ahold[:keep]
             rec["gate_triangles_predicted"] = predicted(keep)
+            if allowed and wall_cells(spec, rec["gate_triangles_predicted"]) > allowed:
+                # even the plan's points scaled alone would take the wall past the limit (170318: 1.8 M triangles
+                # predicted, meshed in 250 s and undone): the wall stays as planned, nothing meshed again
+                size_file.write_text(backup)
+                rec["gate_points_added"] = 0
+                rec["gate_skipped_at_limit"] = True
+                rec["gate_s"] = round(time.monotonic() - t0, 1)
+                return count()
             rec["gate_points_added"] = int(len(ap))
             scaled_only = (Ps, new, hold)
             Ps, new, hold = np.vstack([Ps, ap / MM]), np.concatenate([new, ah / MM]), np.concatenate([hold, ahold / MM])
@@ -564,10 +572,11 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 _generate(gmsh, 2)
                 rec["gate_undone_at_limit"] = True
             rec["wall_estimate"] = wall_cells(spec, count())
-            t1 = time.monotonic()
-            _X2, Tw2, across2 = read()
-            rec["gate_p05_after"] = float(np.nanpercentile(across2[np.unique(Tw2)], 5))
-            rec["gate_read_after_s"] = round(time.monotonic() - t1, 1)
+            if not rec.get("gate_undone_at_limit"):
+                t1 = time.monotonic()
+                _X2, Tw2, across2 = read()
+                rec["gate_p05_after"] = float(np.nanpercentile(across2[np.unique(Tw2)], 5))
+                rec["gate_read_after_s"] = round(time.monotonic() - t1, 1)
     except Exception as exc:  # noqa: BLE001 - the wall as planned stands
         rec["gate_error"] = f"{type(exc).__name__}: {exc}"[:200]
         if backup is not None:

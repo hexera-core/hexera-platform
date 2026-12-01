@@ -610,3 +610,11 @@ def test_the_gate_pass_predicts_the_wall_it_would_make_before_meshing_it():
     assert IM.wall_triangles_predicted(1000, a, h, h) == 1000
     assert IM.wall_triangles_predicted(1000, a, h, h / math.sqrt(2.0)) == 2000
     assert IM.wall_triangles_predicted(1000, a, h, np.array([0.5, 1.0, 1.0])) == 1750
+
+
+def test_the_finer_walls_fill_is_probed_only_when_the_gate_pass_kept_it():
+    from meshpipeline.engines.bodyfit import internal_run as IR
+    assert IR.gate_changed_wall({"gate_points_scaled": 5})
+    assert not IR.gate_changed_wall({"gate_points_scaled": 0})
+    for k in ("gate_skipped_at_limit", "gate_undone_at_limit", "gate_undone_after_error"):
+        assert not IR.gate_changed_wall({"gate_points_scaled": 5, k: True})
