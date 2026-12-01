@@ -40,7 +40,7 @@ RELAX_TOL = 4.0
 RELAX_LMAX_SHARE = 0.5
 REDO_ROUNDS = 6
 #: the pass's time: the whole gate stops making moves past this (the wall it has is judged as it is)
-GATE_SECONDS = 1200.0
+GATE_SECONDS = 600.0
 
 
 def _qtri(p0, p1, p2) -> float:

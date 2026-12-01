@@ -632,7 +632,10 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
-    if built is not None and spec.get(HX.SPEC_KEY):
+    if built is not None and spec.get(HX.SPEC_KEY) and not wrapped:
+        # (not on a wrapped wall, LAD-cfd-30: the same route with plain tetrahedra on a fine wrap wall grew to 63 M cells
+        # on the lab rocket and was stopped for memory after 13 minutes; the cube join's own guards already fall back to
+        # tetrahedra inside the route, hexcore_block.filled)
         # LAD-cfd-24: a delivered cube mesh that missed a check is weighed once against the same route with tetrahedra
         HB.settle(_route, ws, built["route"], {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"]), spec,
                   record=record,

@@ -203,14 +203,18 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         if "mesh_ok" not in r:
             break
         better = best is None or P.clean(r) and not P.clean(best) or (not P.clean(best) and P.better(r, best))
-        new, why = (np.zeros((0, 3)), {}) if P.clean(r) else _next_bare(ws, spec)
+        # a round checkMesh passes in full is the last: the bare rounds take layers off only where a check failed (a
+        # face past 70 degrees with every check passed is not what baring mends - lab rocket: 3 more rounds, the same
+        # 83 degrees, 12 minutes)
+        passes = not r.get("fatal") and int(r.get("failed_checks") or 0) == 0
+        new, why = (np.zeros((0, 3)), {}) if (P.clean(r) or passes) else _next_bare(ws, spec)
         rounds.append({"round": k, "clean": P.clean(r), "failed_checks": r.get("failed_checks"),
                        "fatal": bool(r.get("fatal")), "cells": r.get("cells"), "bare_nodes": int(len(bare)), **why})
         if better:
             best, best_round = r, k
             keep(ws, "P")
             np.save(ws / "_bare_best.npy", bare)
-        if P.clean(r) or not len(new):
+        if P.clean(r) or passes or not len(new):
             break
         bare = np.unique(np.vstack([bare, new]).round(9), axis=0)
         np.save(ws / BM.BARE_FILE, bare)
@@ -248,6 +252,7 @@ def delivered(record: dict) -> dict:
            "bare_spots": w.get("bare_spots"), "bare_area_share": w.get("bare_area_share"),
            "rounds": len(w.get("rounds") or []), "chosen_round": w.get("chosen_round"),
            "behind_sealed_share": (w.get("wetted") or {}).get("behind_sealed_share"),
+           "steps_s": w.get("steps_s"), "stage_seconds": w.get("stage_seconds"),
            **{k: d.get(k) for k in ("wall_to_file_p95_mm", "wall_to_file_max_mm", "file_to_wall_p95_mm",
                                     "file_to_wall_max_mm", "sharp_edges_p95_mm", "sharp_edges_max_mm", "spot_count")
               if d.get(k) is not None}}
