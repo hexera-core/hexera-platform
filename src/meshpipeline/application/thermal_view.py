@@ -134,6 +134,20 @@ def _producer(raw) -> str:
     return _PRODUCERS.get(text.lower(), text)
 
 
+#: The build layer writes the schema's word, `solutionDomain`, in every reason it gives for
+#: leaving a part out. The customer's word for it in this view is the air box, and `_domain_block`
+#: and ten other warnings already say so, so a reason shown verbatim was the one place the product
+#: spoke the schema's vocabulary at the person reading it.
+_IN_CUSTOMER_WORDS = (("solution domain", "air box"),)
+
+
+def _words(why: str) -> str:
+    out = str(why)
+    for schema, theirs in _IN_CUSTOMER_WORDS:
+        out = out.replace(schema, theirs)
+    return out
+
+
 def _label(row: dict) -> str:
     """A sidecar row's name with the assemblies it sits in, as the file nests it."""
     return "/".join([*(str(p) for p in row.get("path") or []), str(row.get("name") or "")])
@@ -540,13 +554,26 @@ def _warnings(sidecar: dict, placement, tree: list[dict], detail: dict | None) -
                          [r.get("name") for r in mcad]))
     away = [r for r in not_built if r.get("kind") != "externalMcadFile"]
     if away:
-        w = sum(float(r.get("power_W") or 0.0) for r in away)
-        out.append(_warn("warn", f"{len(away)} {'objects lie' if len(away) != 1 else 'object lies'} "
-                                 "outside the air box, so the mesh does not carry "
-                                 + ("them" if len(away) != 1 else "it")
-                                 + (f" ({_watts(w)} left out)" if w else "") + ": "
-                                 + _names(f"{_label(r)} ({r.get('kind')})" for r in away) + ".",
-                         [r.get("name") for r in away]))
+        # ONE WARNING PER REASON, out of each row's own `why`. This used to be one warning that
+        # told the customer every unbuilt object "lies outside the air box", which is only one of
+        # the reasons a row gets here: a part the builder could not make, a part clipping left
+        # with nothing, and a 2D plate whose plane lies inside a solid all land in `not_built`
+        # with a `why` that says so, and the warning overwrote all of them with a sentence about
+        # the air box. `ecxml_build._not_built_lines` already grouped the build report this way;
+        # the customer's own warning list did not.
+        by_why: dict[str, list[dict]] = {}
+        for r in away:
+            by_why.setdefault(str(r.get("why") or "the mesh does not carry it"), []).append(r)
+        for why, rows in by_why.items():
+            w = sum(float(r.get("power_W") or 0.0) for r in rows)
+            n = len(rows)
+            out.append(_warn(
+                "warn",
+                f"{n} {'objects are' if n != 1 else 'object is'} not in the mesh"
+                + (f" ({_watts(w)} left out)" if w else "") + ": "
+                + _names(f"{_label(r)} ({r.get('kind')})" for r in rows) + ". "
+                + _words(why[0].upper() + why[1:]) + ".",
+                [r.get("name") for r in rows]))
     baffles = sidecar.get("baffles") or []
     if baffles:
         w = sum(float(b.get("power_W") or 0.0) for b in baffles)

@@ -220,6 +220,42 @@ def _crafted() -> Ecxml:
     return doc
 
 
+def test_a_part_left_out_is_told_WHY_and_not_told_it_is_outside_the_air_box(tmp_path):
+    """One warning per reason, out of each row's own `why`.
+
+    The `not_built` warning used to tell the customer that every unbuilt object "lies outside the
+    air box", which is only one of the reasons a row gets there. A part the builder could not make,
+    a part left with nothing after clipping, and a 2D plate whose plane lies inside a solid all
+    land in `not_built` with a `why` that says so, and one sentence about the air box overwrote all
+    of them. `ecxml_build._not_built_lines` already grouped the build report by reason; the
+    customer's own warning list did not.
+
+    AND THE VIEW SPEAKS THE CUSTOMER'S VOCABULARY. The build layer writes the schema's word,
+    "solution domain", in every such reason; this view has called it the air box in eleven other
+    places since it was written, so a reason shown verbatim was the one place the product spoke
+    the schema at the person reading it.
+    """
+    doc = standard_materials(Ecxml("Two reasons", producer="Icepak"))
+    doc.domain((0.0, 0.0, 0.0), (0.1, 0.1, 0.05))
+    doc.block("Slab", (0.01, 0.01, 0.01), (0.08, 0.08, 0.01), "Silicon", 1.0)
+    # a plate whose plane is INSIDE the slab: there is no gap for it on either side
+    doc.plate("Buried", (0.02, 0.02, 0.015), (0.04, 0.04, 0.004), "+xy", "Aluminium 6063")
+    # and a part genuinely outside the air box, so there are two reasons to tell apart
+    doc.block("Far chip", (0.3, 0.3, 0.3), (0.01, 0.01, 0.002), "Silicon", 0.4)
+    view, _ = _view(doc, tmp_path, name="tworeasons", sized=False)
+    by_part = {p: w for w in view["warnings"] for p in w["parts"]}
+    assert "Buried" in by_part, f"nothing told the customer about the buried plate: {view['warnings']}"
+    buried = by_part["Buried"]["text"]
+    assert "plane lies inside" in buried, buried
+    assert "outside the air box" not in buried, (
+        f"the buried plate is not outside the air box, it is inside a solid: {buried}")
+    assert "solution domain" not in buried, (
+        f"the schema's word reached the customer: {buried}")
+    # and the one that really is outside still says so, in the customer's words
+    far = by_part.get("Far chip", {}).get("text", "")
+    assert "air box" in far and "solution domain" not in far, far
+
+
 def test_warnings_fire_only_on_what_is_really_wrong_in_plain_words(tmp_path):
     view, _ = _view(_crafted(), tmp_path, sized=False)
     by_part = {p: w for w in view["warnings"] for p in w["parts"]}
