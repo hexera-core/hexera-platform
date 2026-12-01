@@ -110,8 +110,16 @@ def main(argv) -> int:
     # `native.layers_were_added` is the only honest verdict here, because a pass that adds ZERO
     # layers on this geometry prints `Finished meshing without any errors` and exits 0.
     layers = int(next((a.split("=")[1] for a in argv if a.startswith("--layers=")), 0))
+    # --layerfinal=F sets finalLayerThickness, the outermost layer as a fraction of the local
+    # cell. 0.5 delivered 0.139 layers of 4; a thinner stack is the one lever untried.
+    lf = float(next((a.split("=")[1] for a in argv if a.startswith("--layerfinal=")), 0.5))
+    # --layermin=F sets minThickness, the minimum OVERALL stack thickness. Not the constraint
+    # that binds here: at 0.1 of a cell the floor is 774 nm and even a 0.25 stack is 4.66 um.
+    # The gate is maxNonOrtho, and a THINNER layer is more non-orthogonal, not less.
+    lm = float(next((a.split("=")[1] for a in argv if a.startswith("--layermin=")), 0.1))
     st = N.stages(plan, zoned=(("coolant.stl", "fluid"), ("chip.stl", "chip")),
                   solid_zone="solid", inside_solid=inside, layers=layers,
+                  layer_final_fraction=lf, layer_min_fraction=lm,
                   castellate="--castellate" in sys.argv)
     print(f"stages     {len(st)}: " + " -> ".join(s.name for s in st))
 
@@ -161,6 +169,13 @@ def main(argv) -> int:
     # THE LAYERS ARE READ FROM THEIR OWN LOG, which is the whole point of them being their own
     # stage. Reading the snap log for them said "no layer pass ran" about a stage that had run
     # and died.
+    if layers:
+        inner = lf / 1.5 ** (layers - 1)
+        print(f"layer dict {layers} layers, finalLayerThickness {lf:g}, minThickness {lm:g}, "
+              f"expansion 1.5: stack about "
+              f"{lf * (1 - 1.5 ** -layers) / (1 - 1.5 ** -1):.3f} cells per side, innermost "
+              f"{inner:.4f} cells = {inner / lm:.2f}x the minimum"
+              + ("" if inner > lm else "  <-- BELOW the minimum, every face will be rejected"))
     for lg in sorted(case.glob("log.addLayers.*")):
         zone = lg.name.rsplit(".", 1)[1]
         ok, why = N.layers_only_verdict(lg.read_text(errors="replace"))

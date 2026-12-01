@@ -324,14 +324,56 @@ def min_vol_for(plan: Plan) -> float:
 #:
 #: ONE COPY, read by both the snap dict and the post-split layers-only dict. Two copies of a
 #: mandatory key list is how six of them went missing in the first place.
-def _add_layers_controls(layer_block: str) -> str:
+#: The outermost layer, as a fraction of the local cell, with `relativeSizes true`. MEASURED AND
+#: NOT CHOSEN, so it is a parameter: at 0.5 of a 7.74 um cell the post-split pass on the 4-pitch
+#: window delivered **0.139 layers of the 4 it was asked for** - 3.69% of the stack, 344 nm - and
+#: the extrusion was not lost at the end but removed face by face over the iterations (80.1% kept,
+#: then 57.0, 38.0, 30.5, 19.0, 16.1 ... 3.48%), with `Reducing layer thickness at 0 nodes` every
+#: time. So it is not the medial axis: the run ends at 70.39 max non-orthogonality against
+#: `maxNonOrtho 65` with `relaxed 75`, sitting on the relaxed limit and dropping extrusion to stay
+#: inside it. A thinner stack is the one lever that has not been tried, which is why this is a
+#: keyword. See `docs/semiconductor/LAYER_PATH.md`.
+FINAL_LAYER_FRACTION = 0.5
+
+#: The minimum OVERALL thickness of the whole layer stack, as a fraction of the local cell.
+#: OpenFOAM's own annotated dict: "Minimum overall thickness of total layers. If for any reason
+#: layer cannot be above minThickness do not add layer."
+#:
+#: NOT THE BINDING CONSTRAINT, and I published that it was before checking. At
+#: `finalLayerThickness 0.25` the stack is 0.602 of a cell - 4.66 um - against this 774 nm floor,
+#: so it clears it sixfold, and the pass still extruded ZERO faces. The floor that matters is
+#: `maxNonOrtho`, measured three ways on the 4-pitch window:
+#:
+#:   final   wanted near-wall   faces over 65 deg   layers delivered of 4   extrusion
+#:   0.25    573 nm             8,874               0.000                   0% on iteration 0
+#:   0.50    1.147 um           8,034               0.139                   80.1% -> 3.48%
+#:   1.00    2.294 um           7,226               1.93                    86.4% -> 65.9%
+#:
+#: A THINNER LAYER CELL IS MORE NON-ORTHOGONAL, NOT LESS, which is the counter-intuitive part and
+#: the reason a thinner stack is the wrong lever: a very flat cell against a snapped, stepped wall
+#: has its face normal far off the line between cell centres, so the quality control removes the
+#: extrusion. `minVol` is 1.382775e-18 in all three runs and gates nothing.
+#:
+#: See `docs/semiconductor/LAYER_PATH.md`.
+MIN_LAYER_FRACTION = 0.1
+
+
+def _add_layers_controls(layer_block: str, final_fraction: float = FINAL_LAYER_FRACTION,
+                         min_fraction: float = MIN_LAYER_FRACTION) -> str:
+    if not 0.0 < final_fraction <= 4.0:
+        raise ValueError(f"the final layer is a fraction of the local cell, so it has to be in "
+                         f"(0, 4]; got {final_fraction}")
+    if not 0.0 < min_fraction < final_fraction:
+        raise ValueError(f"the minimum layer ({min_fraction}) has to be positive and under the "
+                         f"final layer ({final_fraction}), or every layer is rejected before the "
+                         f"pass starts")
     return (
         "addLayersControls\n{\n"
         "    relativeSizes true;\n"
         + layer_block +
         "    expansionRatio 1.5;\n"
-        "    finalLayerThickness 0.5;\n"
-        "    minThickness 0.1;\n"
+        f"    finalLayerThickness {final_fraction:g};\n"
+        f"    minThickness {min_fraction:g};\n"
         "    nGrow 0;\n"
         # 120 and 5 are the two knobs measured as mattering for concave cells on this part,
         # against five others that did nothing. The shipped defaults are 100 and 1.
@@ -376,7 +418,9 @@ def layer_block_for(patch: str, layers: int) -> str:
             "    }\n")
 
 
-def add_layers_only(plan: Plan, *, patch: str, layers: int, region: str = "") -> str:
+def add_layers_only(plan: Plan, *, patch: str, layers: int, region: str = "",
+                    final_fraction: float = FINAL_LAYER_FRACTION,
+                    min_fraction: float = MIN_LAYER_FRACTION) -> str:
     """A snappyHexMeshDict that ONLY adds layers, for a region the split has already made.
 
     `castellatedMesh false; snap false; addLayers true;` on a mesh that is already built, so the
@@ -424,7 +468,8 @@ def add_layers_only(plan: Plan, *, patch: str, layers: int, region: str = "") ->
             "    explicitFeatureSnap true;\n"
             "    multiRegionFeatureSnap true;\n"
             "}\n"
-            + _add_layers_controls(layer_block_for(patch, layers)) +
+            + _add_layers_controls(layer_block_for(patch, layers), final_fraction,
+                                   min_fraction) +
             "meshQualityControls\n{\n"
             "    maxNonOrtho 65;\n"
             "    maxBoundarySkewness 20;\n"
@@ -546,41 +591,12 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             "    explicitFeatureSnap true;\n"
             "    multiRegionFeatureSnap true;\n"
             "}\n"
-            # EVERY KEY OPENFOAM 2412 DEMANDS, and that is not a style point. `addLayersControls`
-            # is read with `get<>` for most of its keys, so a missing one is a FATAL ERROR - and
-            # it is raised when the layer pass starts, which is AFTER the castellation and the
-            # whole snap have been paid for. Six were missing here (`nRelaxIter`,
-            # `nSmoothNormals`, `nSmoothThickness`, `maxFaceThicknessRatio`, `minMedialAxisAngle`,
-            # `nBufferCellsNoExtrude`), so any layered run on this route would have died hours in
-            # with the mesh already built. The values are the shipped
-            # `caseDicts/mesh/generation/snappyHexMeshDict`'s own defaults except where a comment
-            # says otherwise.
-            "addLayersControls\n{\n"
-            "    relativeSizes true;\n"
-            + layer_block +
-            "    expansionRatio 1.5;\n"
-            "    finalLayerThickness 0.5;\n"
-            "    minThickness 0.1;\n"
-            "    nGrow 0;\n"
-            # 120 and 5 are the two knobs measured as mattering for concave cells on this part,
-            # against five others that did nothing. The shipped defaults are 100 and 1.
-            "    featureAngle 120;\n"
-            "    slipFeatureAngle 30;\n"
-            "    nSmoothSurfaceNormals 5;\n"
-            "    nSmoothNormals 3;\n"
-            "    nSmoothThickness 10;\n"
-            "    maxFaceThicknessRatio 0.5;\n"
-            # 0.6, not 0.3: the difference between a 15.11 um and a 22 um stack per side here.
-            "    maxThicknessToMedialRatio 0.6;\n"
-            "    minMedialAxisAngle 90;\n"
-            "    nMedialAxisIter 10;\n"
-            "    nBufferCellsNoExtrude 0;\n"
-            "    nRelaxIter 5;\n"
-            # 10 / 3, not 50 / 20: measured 11.0x faster with slightly BETTER coverage on the full
-            # part, 90.71% against 89.77%.
-            "    nLayerIter 10;\n"
-            "    nRelaxedIter 3;\n"
-            "}\n"
+            # ONE COPY, from `_add_layers_controls`. This block was inline here AND in
+            # `add_layers_only`, which is the second-source-of-truth shape that let six mandatory
+            # keys go missing in the first place - and the second copy appeared the moment a
+            # layers-only dict was added. Whatever the snap pass needs, the layers-only pass needs
+            # the same.
+            + _add_layers_controls(layer_block) +
             # All thirteen are the shipped `meshQualityDict.cfg`'s own values except `minVol`,
             # which trap 2 explains, and `minTetQuality`, which is left at the shipped 1e-15
             # BECAUSE it is dimensionless: volume over length cubed is scale-invariant, so unlike

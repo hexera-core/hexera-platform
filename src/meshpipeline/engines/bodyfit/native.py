@@ -73,7 +73,9 @@ def stages(plan: Plan, *, solid_zone: str,
            depth_planes: tuple[float, ...] | None = None,
            castellate: bool = False,
            layers: int = 0,
-           layer_zones: tuple[str, ...] = ()) -> list[Stage]:
+           layer_zones: tuple[str, ...] = (),
+           layer_final_fraction: float | None = None,
+           layer_min_fraction: float | None = None) -> list[Stage]:
     """The whole chain for one plan, in order, with every dictionary already rendered.
 
     `zoned` is a sequence of (surface file, zone name) pairs, one per material that is NOT the
@@ -215,7 +217,11 @@ def stages(plan: Plan, *, solid_zone: str,
             ("snappyHexMesh", "-overwrite", "-region", zone),
             f"{zone}/snappyHexMeshDict",
             dicts.add_layers_only(plan, patch=f"{zone}_to_{solid_zone}", layers=layers,
-                                  region=zone),
+                                  region=zone,
+                                  **({} if layer_final_fraction is None
+                                     else {"final_fraction": layer_final_fraction}),
+                                  **({} if layer_min_fraction is None
+                                     else {"min_fraction": layer_min_fraction})),
             log=f"log.addLayers.{zone}"))
     # ONE PER DELIVERED REGION, by name. `-allRegions` reads constant/regionProperties, which this
     # chain does not write, so it warned once and checked the pre-split root mesh instead - see
