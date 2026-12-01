@@ -50,7 +50,19 @@ the shortfall **ungated**. That is the open `passage_resolution` item, and it is
 ## 2. Expected size
 
 Measured density from the proven swept route is 10,137 3D cells per mm² of footprint at 2.0 µm
-wall, ~13 across, 14 layers through the channel depth. The fin field measures 57.71 × 50.01 mm =
+wall, ~13 across, 14 layers through the channel depth.
+
+> **WHERE THE FIN FIELD IS.** Measured off `fluid.stl` inside the fin band y 21.6102 to 23.1102 mm:
+> **x −5.9275 to 51.7744, z 16.9096 to 66.9096 mm.** The `--plate` flag used to be
+> `36.1,93.8,28.6,78.6`, which is the right SIZE (57.700 × 50.000 against the measured 57.7019 ×
+> 50.0000, agreeing to two microns) at an origin 42.03 mm along x and 11.69 mm along z from where
+> the fin field starts. That window is 19.81% wetted and holds 20.81% of the fin field, and it
+> meshed for five hours and fifty minutes on 2026-12-01 before anyone counted the cells. The
+> coolant has to be measured IN THE BAND: it is a manifold running y 21.61 to 58.68 mm whose whole
+> bounding box spans x −59.58 to 110.63 mm. `plan.refuse_for_surface_coverage` now refuses a
+> domain that lies mostly outside something it is meant to zone.
+
+The fin field measures 57.71 × 50.01 mm =
 2,886 mm².
 
 | Part | Cells | Today |
@@ -192,10 +204,27 @@ Whichever passes is the route. The other becomes v2.
 
 ## 6. Phase 3 — The acceptance test
 
-Their bar, and the one thing we have never built.
+Their bar. **This section used to say it was the one thing we had never built, and that was
+wrong.** `devtools/semiconductor/cht.py` is a full conjugate harness with a four-way energy audit,
+`semi solve` drives it end to end, the mesh image carries `chtMultiRegionSimpleFoam` and both
+coupled temperature conditions, and six parallel solves completed on 2026-10-22. One of them,
+`unit_cell_100um-5across`, ran 1000 iterations, converged, and closed its energy balance: 6.5 W in
+against 6.49998923 W through the coolant interface, mass in and out equal to the digit.
 
-- `checkMesh` on both meshes
-- **A real CHT convergence run** — `chtMultiRegionFoam` or equivalent
+What was missing was three regions. The harness was written for two, the body-fitted engine builds
+fluid, chip and solid, and five things fail SILENTLY on a three-region mesh: the die's interface
+becomes an adiabatic wall, nothing measures the watts going in, the plate is called silicon, the
+patch map can be dropped by a mid-run controlDict rewrite, and a named inlet carries no direction.
+All five are fixed and tested.
+
+What is left, and it is real work:
+
+- `checkMesh` on each region. **Done at plate scale, 2026-12-01:** three regions out of 59,058,510
+  cells, every region `Mesh OK`, fluid non-orthogonality max **0**, 100% hexahedra in the fluid and
+  the chip, interfaces conformal at 977,758 and 63,979 faces.
+- **A real CHT convergence run on a body-fitted mesh.** `devtools/semiconductor/bodyfit_solve.py`
+  is the driver; it reads the regions off the mesh, cuts an inlet and an outlet out of the outer
+  patch, and runs the audit over both interfaces.
 - Evidence pack: residual history and convergence behaviour, not adjectives
 
 ---

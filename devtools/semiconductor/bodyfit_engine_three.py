@@ -53,14 +53,26 @@ def main(argv) -> int:
     x0, x1 = _wide(WIN_X, k)
     z0, z1 = _wide(WIN_Z, k)
     # --window=x0,x1,z0,z1 IN MILLIMETRES, for an extent `--wide` cannot reach. `--wide` scales
-    # the reference window from ITS OWN origin at x 19.95 mm, and the fin field starts at 36.1 mm,
-    # so no multiplier expresses the plate. The whole fin field is
-    #   --window=36.1,93.8,28.6,78.6
-    # which is 57.7 x 50.0 mm, 573 channel pitches, and prices at 67,845,128 cells.
-    # --plate is that window by name, so the deliverable is one flag and not four numbers.
+    # the reference window from ITS OWN origin at x 19.95 mm, so no multiplier expresses the plate.
     raw = next((a.split("=")[1] for a in argv if a.startswith("--window=")), "")
     if "--plate" in argv:
-        raw = "36.1,93.8,28.6,78.6"
+        # MEASURED, NOT TYPED, and that is the whole point of this branch.
+        #
+        # This used to be the literal string "36.1,93.8,28.6,78.6". The fin field is 57.7019 x
+        # 50.0000 mm and that window is 57.700 x 50.000, so the SIZE was measured and agrees to two
+        # microns. The ORIGIN was typed, and it is 42.03 mm out along x and 11.69 mm out along z.
+        # The result is 19.81% wetted, and it meshed for five hours and fifty minutes on
+        # 2026-12-01 and produced a correct three-region 59,058,510 cell mesh of a fifth of the
+        # part.
+        #
+        # The fin band matters as much as the measurement. The coolant is a manifold running y
+        # 21.61 to 58.68 mm whose whole bounding box spans x -59.58 to 110.63; the fin field is the
+        # bottom 1.5 mm of it and spans -5.93 to 51.77. Measured against the whole surface, this
+        # would be wrong in the other direction.
+        lo, hi = M.surface_bounds(FLUID, band=(BAND_LO, BAND_HI), axis=1)
+        raw = "%.6f,%.6f,%.6f,%.6f" % (lo[0] * 1e3, hi[0] * 1e3, lo[2] * 1e3, hi[2] * 1e3)
+        print(f"--plate    the fin field, measured off {FLUID} in the band "
+              f"{BAND_LO * 1e3:.4f} to {BAND_HI * 1e3:.4f} mm: {raw} mm")
     if raw:
         v = [float(t) * 1e-3 for t in raw.split(",")]
         if len(v) != 4 or v[1] <= v[0] or v[3] <= v[2]:

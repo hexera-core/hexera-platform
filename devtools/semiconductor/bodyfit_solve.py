@@ -135,6 +135,37 @@ def build_spec(found: dict[str, list[str]], a):
         region_patches=tuple((r, tuple(found[r])) for r in sorted(found)))
 
 
+def prune_stale_fields(run: Path, written: list[str]) -> list[str]:
+    """Remove anything in 0/ that `write_case` did not write, and say what went.
+
+    WHY, MEASURED. `decomposePar` died with "Cannot find patchField entry for inlet" on
+    `0/fluid/cellToRegion`: `splitMeshRegions` writes that field as a diagnostic, before the ports
+    exist, so its boundaryField names only `domain_box`. decomposePar decomposes everything it
+    finds in 0/, so one unwanted diagnostic stopped the solve AFTER the decomposition had been
+    built - four processors, cells distributed, then the throw.
+
+    The rule is general. Cutting an inlet and an outlet out of `domain_box` changes the patch set,
+    so every field written before that describes a boundary that is gone. `write_case` writes
+    exactly what the solver needs; the rest is stale by construction.
+
+    Nothing outside 0/ is touched, and in particular not constant/, which is the mesh.
+    """
+    keep = {w for w in written if w.startswith("0/")}
+    gone = []
+    zero = run / "0"
+    if not zero.is_dir():
+        return gone
+    for p in sorted(zero.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(run).as_posix()
+        if rel in keep:
+            continue
+        p.unlink()
+        gone.append(rel)
+    return gone
+
+
 def foam(run: Path, command: str, log: Path, timeout: int) -> tuple[int, float]:
     """Run one FOAM command against `run`, in the image, and time it.
 
@@ -187,22 +218,40 @@ def main(argv: list[str]) -> int:
     for r, ps in found.items():
         print(f"  {r}: {ps}")
 
-    if not a.inlet_axis and not a.skip_ports:
+    if not a.inlet_axis:
         # WHICH WAY DOES THE COOLANT GO. Measured, not defaulted. I defaulted it to xmin and got
         # 112 faces at xmin and nothing at xmax, because the fins run along z: a cut at one x
         # lands wholly inside a channel or wholly inside a fin, and only the z faces have the two
         # symmetric ends a channel has.
+        #
+        # AND IT IS MEASURED FROM WHICHEVER PATCH HOLDS THE ENDS RIGHT NOW. Cutting the ports moves
+        # those faces OFF `domain_box`, so measuring `domain_box` a second time finds no axis with
+        # both ends open and refuses the region as sealed. It is not sealed; it has an inlet and an
+        # outlet, and they are the two ends.
+        pm = run / "constant" / cht.FLUID / "polyMesh"
         try:
-            areas = M.open_face_areas(run / "constant" / cht.FLUID / "polyMesh", ports.OUTER)
-            axis, amin, amax = M.flow_axis(areas)
+            if "inlet" in found.get(cht.FLUID, []):
+                on = M.open_face_areas(pm, "inlet")
+                if len(on) != 1:
+                    print(f"\nflow axis   the inlet patch sits on {sorted(on)}, which is not one "
+                          "face of the domain, so there is no single direction to drive it in.",
+                          file=sys.stderr)
+                    return 1
+                face = next(iter(on))
+                a.inlet_axis = face
+                print(f"\nflow axis   from the inlet patch already on the mesh: {face}, "
+                      f"{on[face] * 1e6:.4f} mm2")
+            else:
+                areas = M.open_face_areas(pm, ports.OUTER)
+                axis, amin, amax = M.flow_axis(areas)
+                print("\nopen faces  " + ", ".join(f"{k} {v * 1e6:.4f} mm2"
+                                                    for k, v in sorted(areas.items())))
+                a.inlet_axis = f"{axis}min"
+                print(f"flow axis   {axis}, with {amin * 1e6:.4f} mm2 open at {axis}min and "
+                      f"{amax * 1e6:.4f} at {axis}max; coolant enters at {a.inlet_axis}")
         except (OSError, ValueError) as exc:
             print(f"\nflow axis   could not be measured: {exc}", file=sys.stderr)
             return 1
-        print("\nopen faces  " + ", ".join(f"{k} {v * 1e6:.4f} mm2"
-                                            for k, v in sorted(areas.items())))
-        a.inlet_axis = f"{axis}min"
-        print(f"flow axis   {axis}, with {amin * 1e6:.4f} mm2 open at {axis}min and "
-              f"{amax * 1e6:.4f} at {axis}max; coolant enters at {a.inlet_axis}")
 
     if not a.skip_ports and "inlet" not in found.get(cht.FLUID, []):
         print("\ncutting inlet and outlet out of the outer patch")
@@ -233,6 +282,10 @@ def main(argv: list[str]) -> int:
         print(f"\nREFUSED: {exc}", file=sys.stderr)
         return 1
     print(f"\nwrote {len(written)} files")
+    gone = prune_stale_fields(run, written)
+    if gone:
+        print(f"removed {len(gone)} field(s) in 0/ written before the ports were cut, whose "
+              f"boundaryField does not name them: {', '.join(gone)}")
     if a.dry:
         return 0
 
