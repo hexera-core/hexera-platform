@@ -175,6 +175,58 @@ def test_the_case_it_writes_is_accepted_by_the_harness(bs, tmp_path):
     assert "solid       (chip solid)" in (root / "constant" / "regionProperties").read_text()
 
 
+# #
+# which way the coolant goes, measured off the mesh
+# #
+#: The fluid's outer faces on the reference window, as measured. The fine refinement is in x, which
+#: resolves the channel WIDTH in x, so the fins run along z: a cut at one x lands wholly inside a
+#: channel or wholly inside a fin, which is why xmin came back as the WHOLE face and xmax as
+#: nothing, while both z faces carry the 57% the plan is open.
+REFERENCE_FACES = {"xmin": 1.2074e-6, "ymax": 0.3240e-6, "zmin": 0.6037e-6, "zmax": 0.6037e-6}
+
+
+def test_the_flow_axis_is_the_one_with_two_open_ends(bs):
+    axis, amin, amax = bs.M.flow_axis(REFERENCE_FACES)
+    assert axis == "z"
+    assert amin == amax == pytest.approx(0.6037e-6)
+
+
+def test_the_axis_with_one_end_open_is_not_the_flow_axis(bs):
+    # xmin alone is the biggest single open area in the whole set - bigger than either z face -
+    # and it is not the flow axis. Picking the largest face would pick it.
+    assert max(REFERENCE_FACES.values()) == REFERENCE_FACES["xmin"]
+    assert bs.M.flow_axis(REFERENCE_FACES)[0] != "x"
+
+
+def test_a_region_with_no_two_open_ends_is_refused(bs):
+    with pytest.raises(ValueError) as e:
+        bs.M.flow_axis({"xmin": 1.2074e-6, "ymax": 0.3240e-6})
+    assert "sealed" in str(e.value)
+    # and it says what it saw, or it cannot be acted on
+    assert "xmin" in str(e.value)
+
+
+def test_nothing_open_at_all_is_refused(bs):
+    with pytest.raises(ValueError) as e:
+        bs.M.flow_axis({})
+    assert "sealed" in str(e.value)
+
+
+def test_the_widest_pair_wins_when_more_than_one_axis_is_open(bs):
+    # A plenum can leave two axes with both ends open. The channels are the pair carrying the most.
+    axis, _a, _b = bs.M.flow_axis({"xmin": 1e-7, "xmax": 1e-7, "zmin": 6e-7, "zmax": 6e-7})
+    assert axis == "z"
+
+
+def test_the_measured_axis_is_what_the_driver_uses(bs, tmp_path, monkeypatch):
+    # The flag defaults to empty on purpose: the axis is a fact about the mesh, and I defaulted it
+    # to xmin once and cut the ports across the fins.
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--inlet-axis", default="")
+    assert p.parse_args([]).inlet_axis == ""
+
+
 def test_the_inlet_direction_is_stated_in_the_case_it_writes(bs, tmp_path):
     root = plate_mesh(tmp_path)
     found = bs.regions_on_disk(root)

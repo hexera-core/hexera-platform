@@ -55,6 +55,9 @@ def _load(name: str):
 cht = _load("cht")
 ports = _load("split_ports")
 
+sys.path.insert(0, str(HERE.parents[1] / "src"))
+from meshpipeline.engines.bodyfit import measure as M  # noqa: E402
+
 #: The three regions the body-fitted engine builds, and what each is made of.
 #:
 #: The plate is COPPER. Calling it silicon, which was the harness's only material, is 148 W/m/K
@@ -156,10 +159,10 @@ def foam(run: Path, command: str, log: Path, timeout: int) -> tuple[int, float]:
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(description="the conjugate acceptance test on a body-fitted mesh")
     p.add_argument("run_dir")
-    p.add_argument("--inlet-axis", default="xmin",
-                   help="the block face the inlet lies on. Said rather than guessed: a velocity "
-                        "pointing out of the inlet converges to coolant flowing backwards with a "
-                        "plausible temperature rise.")
+    p.add_argument("--inlet-axis", default="",
+                   help="the block face the inlet lies on. Left empty it is MEASURED off the mesh: "
+                        "the flow axis is the one whose both opposite faces carry open coolant "
+                        "area. Give it only to override that, and only with a reason.")
     p.add_argument("--heated-region", default="chip")
     p.add_argument("--heated-face", default="domain_box",
                    help="the patch of --heated-region the watts go in through")
@@ -183,6 +186,23 @@ def main(argv: list[str]) -> int:
     print(f"regions on the mesh: {shape}")
     for r, ps in found.items():
         print(f"  {r}: {ps}")
+
+    if not a.inlet_axis and not a.skip_ports:
+        # WHICH WAY DOES THE COOLANT GO. Measured, not defaulted. I defaulted it to xmin and got
+        # 112 faces at xmin and nothing at xmax, because the fins run along z: a cut at one x
+        # lands wholly inside a channel or wholly inside a fin, and only the z faces have the two
+        # symmetric ends a channel has.
+        try:
+            areas = M.open_face_areas(run / "constant" / cht.FLUID / "polyMesh", ports.OUTER)
+            axis, amin, amax = M.flow_axis(areas)
+        except (OSError, ValueError) as exc:
+            print(f"\nflow axis   could not be measured: {exc}", file=sys.stderr)
+            return 1
+        print("\nopen faces  " + ", ".join(f"{k} {v * 1e6:.4f} mm2"
+                                            for k, v in sorted(areas.items())))
+        a.inlet_axis = f"{axis}min"
+        print(f"flow axis   {axis}, with {amin * 1e6:.4f} mm2 open at {axis}min and "
+              f"{amax * 1e6:.4f} at {axis}max; coolant enters at {a.inlet_axis}")
 
     if not a.skip_ports and "inlet" not in found.get(cht.FLUID, []):
         print("\ncutting inlet and outlet out of the outer patch")

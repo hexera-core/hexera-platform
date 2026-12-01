@@ -279,6 +279,83 @@ def surface_bounds(path: str | Path, *, band: tuple[float, float] | None = None,
     return lo, hi    # type: ignore[return-value]
 
 
+def open_face_areas(polymesh: str | Path, patch: str) -> dict:
+    """How much of `patch` sits on each of the six faces of the mesh's bounding box, by area.
+
+    Returns {"xmin": m2, "xmax": m2, ...}, with a key only for the faces that carry some.
+
+    WHAT IT IS FOR. The outer boundary of a body-fitted coolant region is one patch, and the ends
+    of the channels are whichever part of it lies on a face of the domain. Which face that is
+    depends on which way the fins run, and that is not something to assume: measured on the
+    reference window, xmin came back as 100% open and xmax as 0%, because the fins run along z and
+    a cut at one x lands wholly in a channel or wholly in a fin.
+
+    Areas, not face counts. A count is biased by refinement - the across-channel axis here is 13
+    times finer than the other two - so the face with the most faces on it is not the face with
+    the most area.
+    """
+    import numpy as np
+
+    pm = Path(polymesh)
+    pts = read_points(pm)
+    conn, sizes = read_faces(pm)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    text = (pm / "boundary").read_text(errors="replace")
+    m = re.search(
+        r"^\s{4}" + re.escape(patch) + r"\s*$\s*\{(?:[^{}]*?)\bnFaces\s+(\d+);"
+        r"(?:[^{}]*?)\bstartFace\s+(\d+);", text, re.M | re.S)
+    if not m:
+        raise ValueError(f"{pm}/boundary has no patch {patch!r}")
+    count, start = int(m.group(1)), int(m.group(2))
+    off = np.concatenate(([0], np.cumsum(sizes)))
+    out: dict[str, float] = {}
+    for k in range(count):
+        f = start + k
+        idx = conn[off[f]:off[f] + sizes[f]]
+        poly = pts[idx]
+        c0 = poly.mean(axis=0)
+        area = 0.0
+        centre = np.zeros(3)
+        for j in range(len(poly)):
+            tri = np.cross(poly[j] - c0, poly[(j + 1) % len(poly)] - c0)
+            mag = float(np.linalg.norm(tri)) / 2.0
+            area += mag
+            centre += mag * (poly[j] + poly[(j + 1) % len(poly)] + c0) / 3.0
+        if area <= 0.0:
+            continue
+        centre /= area
+        for i, ax in enumerate("xyz"):
+            for edge, side in ((lo[i], "min"), (hi[i], "max")):
+                if abs(centre[i] - edge) < 1e-7:
+                    out[f"{ax}{side}"] = out.get(f"{ax}{side}", 0.0) + area
+    return out
+
+
+def flow_axis(areas: dict) -> tuple[str, float, float]:
+    """Which axis the channels run along, from `open_face_areas`.
+
+    The flow axis is the one whose BOTH opposite faces carry open area: a channel cut square
+    across has two ends. An axis with area at one end and nothing at the other is an axis the
+    channels do not run along - that is the signature of a cut that landed inside one channel.
+
+    Returns (axis, area at min, area at max). Raises if no axis has both ends open, because then
+    the region has no two ends to drive it between and a solver would find it sealed.
+    """
+    best = None
+    for ax in "xyz":
+        a, b = areas.get(f"{ax}min", 0.0), areas.get(f"{ax}max", 0.0)
+        if min(a, b) <= 0.0:
+            continue
+        if best is None or min(a, b) > min(best[1], best[2]):
+            best = (ax, a, b)
+    if best is None:
+        shown = ", ".join(f"{k} {v * 1e6:.4f} mm2" for k, v in sorted(areas.items())) or "none"
+        raise ValueError(
+            "no axis has open area at both ends, so this region has no two ends to drive it "
+            f"between and a solver will find it sealed. Open faces: {shown}")
+    return best
+
+
 def patch_geometry(polymesh: Path, patch: str) -> Patch:
     """One patch's per-face centroid, unit normal and area, by Newell's method.
 
