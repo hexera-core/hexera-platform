@@ -12,9 +12,9 @@
   (`BRepAlgoAPI_Defeaturing`). A face is a FEATURE and is protected when every neighbour it could merge into meets it
   at more than `feature_deg` (a chamfer, a step): then the op declines. The deviation (`measured.old_to_new`: the
   farthest sample of the removed face from the result) is measured and the op declines over `max_dev_mm`.
-- `collapse_edge`: a short edge is removed and its two vertices merged into one (`ShapeFix_Wire::FixSmall` on every
-  wire that uses it, through one shared `ShapeBuild_ReShape`, so both faces see the same merged vertex). The edge's
-  own sample points' distance to the result is `measured.old_to_new`.
+- `collapse_edge`: a short edge is REMOVED: its two vertices become one new vertex, the edges that met it are bent to
+  end there and the faces round it keep or re-fit their surface (`edge_collapse`). The farthest shift of a moved
+  vertex, edge or face is `measured.old_to_new`; nothing is hidden inside a grown tolerance.
 - `drop_solid`: a solid under `max_volume_fraction` of the part is removed from the compound. The loss guard judges
   it like any other edit (it counts a lost body), so this op is only ever kept where that rule allows it.
 """
@@ -529,22 +529,23 @@ def _merge_sliver(payload: dict) -> dict:
 
 @register_kernel_fn("op_collapse_edge")
 def _collapse_edge(payload: dict) -> dict:
-    from OCP.ShapeBuild import ShapeBuild_ReShape
-    from OCP.ShapeFix import ShapeFix_Shape, ShapeFix_Wire
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE
+    """Each target edge REMOVED for real (`edge_collapse.collapse_one`): the edges that met it are bent to one new
+    vertex and the faces round it keep or re-fit their surface. Edges one at a time on the running shape; one that
+    cannot be collapsed is left and named (`left_uncollapsed`), the rest still go. The movement is measured and bounded
+    by `max_length_mm`."""
+    from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopoDS import TopoDS
 
     from meshpipeline.cad.repair_v4 import ws_kernel
-    from meshpipeline.cad.repair_v5.quality_kernel import _ancestors, _faces_of, _length
+    from meshpipeline.cad.repair_v4.ops.edge_collapse import collapse_one
+    from meshpipeline.cad.repair_v5.quality_kernel import _length
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
     params = dict(payload["params"])
     limit = float(params["max_length_mm"])
     edges = _entities(old, "edge")
-    efmap = _ancestors(old, TopAbs_EDGE, TopAbs_FACE)
-    context = ShapeBuild_ReShape()
-    targets, fixed = [], 0
+    targets = []
     for target in payload["targets"]:
         if target["type"] != "edge":
             raise ValueError(f"{target['id']}: collapse_edge takes edges, not {target['type']}s")
@@ -553,45 +554,46 @@ def _collapse_edge(payload: dict) -> dict:
         if length > limit:
             raise ValueError(f"{target['id']} is {length:.6g} mm long, over max_length_mm {limit}; "
                              "refusing to collapse an edge that is not short")
-        targets.append(edge)
-        for face in _faces_of(efmap, edge):
-            for wire in _sub(face, TopAbs_WIRE):
-                fix = ShapeFix_Wire(TopoDS.Wire_s(wire), face, limit)
-                fix.SetContext(context)
-                fix.ModifyTopologyMode = True
-                k = fix.WireData().Index(edge)
-                if k and fix.FixSmall(k, False, limit):
-                    fixed += 1
-    if not fixed:
-        return _decline(f"no_change: ShapeFix_Wire collapsed none of {[t['id'] for t in payload['targets']]}")
-    merged = context.Apply(old)
-    # the faces round the merged vertex keep their old pcurve ends: ShapeFix_Shape re-settles them (measured on the
-    # prototype sliver: invalid straight after FixSmall, valid after this); its own replacements are chained
-    settle = ShapeFix_Shape(merged)
-    settle.Perform()
-    new = settle.Shape()
+        targets.append((target["id"], edge))
+    current, steps, left, why, moved = old, [], [], {}, []  # type: ignore[var-annotated]
 
     def lookup(sub: Any) -> Any:
-        mid = context.Apply(sub)
-        return mid if mid.IsNull() else settle.Context().Apply(mid)
+        for step in steps:
+            sub = step(sub)
+            if sub.IsNull():
+                return sub
+        return sub
 
-    def image(sub: Any) -> list[Any]:
-        got = lookup(sub)
-        return [] if got is None or got.IsNull() else [got, *_sub(got, sub.ShapeType())]
-
-    if _worse(old, new, image):
-        return _decline("invalid_result: the collapsed shape fails BRepCheck where the part did not")
-    hidden = _hidden_in_tolerance(old, new, ws_kernel.part_diagonal(payload, old))
+    for sid, edge in targets:
+        now = lookup(edge)
+        if now.IsNull() or now.ShapeType() != TopAbs_EDGE:
+            left.append(sid)
+            why[sid] = "gone: an earlier collapse removed or split it"
+            continue
+        got = collapse_one(current, TopoDS.Edge_s(now), limit)
+        if isinstance(got, str):
+            left.append(sid)
+            why[sid] = got
+            continue
+        new, step, measured = got
+        if _worse(current, new, lambda sub, step=step: [] if step(sub).IsNull() else [step(sub)]):
+            left.append(sid)
+            why[sid] = "invalid_result: the collapsed shape fails BRepCheck where the part did not"
+            continue
+        current = new
+        steps.append(step)
+        moved.append({"edge": sid, **measured})
+    if not steps:
+        return _decline("not_collapsed: " + "; ".join(f"{k}: {v}" for k, v in why.items()))
+    hidden = _hidden_in_tolerance(old, current, ws_kernel.part_diagonal(payload, old))
     if hidden is not None:
         return _decline(hidden)
-
     history = _history_from_lookup(old, lookup)
-    if not (history.HasRemoved() or history.HasModified()):
-        return _decline("no_change: the collapse changed no face, edge or solid")
-    dev = _deviation([q for e in targets for q in _edge_samples(e)], _compound(_sub(new, TopAbs_EDGE)))
-    params["measured"] = {"old_to_new": dev} if dev is not None else {}
-    params["wires_fixed"] = fixed
-    return _record(old, new, history, payload, "collapse_edge", params, start, declare_removed=True)
+    params["measured"] = {"old_to_new": max(m["old_to_new"] for m in moved), "collapsed": moved}
+    if left:
+        params["left_uncollapsed"] = left
+        params["why_left"] = why
+    return _record(old, current, history, payload, "collapse_edge", params, start, declare_removed=True)
 
 
 @register_kernel_fn("op_drop_solid")

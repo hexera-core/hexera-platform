@@ -30,7 +30,8 @@ RULE SEEDS by kind (the merge is a real topology edit, the deviation measured by
   parallel faces, lower than `e`: then the wall and the smaller side go (the step collapsed); deviation limit `e`;
   menu: `refit_cluster` on sliver + that neighbour under the same deviation limit, `remove_small`, split;
 - small face -> `merge_sliver` (no feature protection: a face small both ways moves the part by less than its size);
-- small edge -> `collapse_edge` (merge its two vertices); menu: `remove_small`, split;
+- small edge -> `collapse_edge` (its two vertices become one, the edges that met it and the faces round it move to
+  meet there: the edge is removed, never hidden in a tolerance); menu: `remove_small`, split;
 - small solid -> `fuse` it into the solid it touches; floating -> `drop_solid` (the loss guard judges it).
 """
 
