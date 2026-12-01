@@ -512,3 +512,40 @@ def test_a_gate_refined_wall_no_filler_fills_goes_back_to_the_plans_sizes(tmp_pa
     monkeypatch.setattr(IR, "fill_probe", lambda ws, **kw: {"ok": True})
     rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, {}, deadline=1e12, threads=1)
     assert rc == 0 and surf == {"gate_points_scaled": 5}
+
+
+def test_the_core_quality_pass_moves_only_the_fills_inside_nodes(tmp_path):
+    # LAD-cfd-25 (CORE_OPTIMISERS, a switch): route iP's fill optimised by gmsh's own and Netgen's optimisers still
+    # stitches to the prisms - every boundary face on a patch, none shared by three cells
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    r, R, L = 0.01, 0.012, 0.06
+    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
+    part = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(ax, R, L).Shape(), BRepPrimAPI_MakeCylinder(ax, r, L).Shape()).Shape()
+    BRepTools.Write_s(part, str(tmp_path / "part.brep"))
+
+    def port(name, role, z, nz):
+        t = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        return {"name": name, "role": role, "centroid": [0, 0, z], "normal": [0, 0, nz], "area": math.pi * r * r,
+                "rim": np.c_[r * np.cos(t), r * np.sin(t), np.full(48, z)].tolist()}
+    rec = FS.build({"cad": str(tmp_path / "part.brep"), "scale": 1.0, "parallel": False,
+                    "ports": [port("in", "inlet", 0.0, -1), port("out", "outlet", L, 1)]}, tmp_path)
+    (tmp_path / FS.RECORD_FILE).write_text(json.dumps(rec))
+    P, F, _Rr = _field(n=400, r=r, length=L)
+    IP.write_sizes(tmp_path / IP.SIZE_FILE, P, np.full(len(P), 0.003))
+    spec = {"flow": "internal", "wall_name": "wall", "size_file": IP.SIZE_FILE, "min_m": 0.0005, "max_m": 0.004,
+            "layers": 3, "first_m": 0.0003, "layer_growth": 1.2, "interior_point": [0, 0, L / 2],
+            "core_optimisers": ["", "Netgen"], "gate_passes": 0}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    for stage in ("isurface", "iP"):
+        assert IM.main([str(tmp_path), stage, "1"]) == 0, json.loads((tmp_path / f"bodyfit_{stage}.json").read_text())
+    rp = json.loads((tmp_path / "bodyfit_iP.json").read_text())
+    assert rp["core_optimisers"] == ["", "Netgen"] and rp["ok"]
+    assert rp["stitch_boundary_faces_off_every_patch"] == 0 and rp["stitch_faces_shared_by_3_or_more"] == 0

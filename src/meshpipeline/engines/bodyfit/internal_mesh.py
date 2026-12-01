@@ -70,6 +70,12 @@ GATE_FLOOR = 12.5
 GATE_PASSES = 1
 #: the plan's size file as planned, kept beside the gate pass's rewrite so the run can go back to it (internal_run)
 SIZE_PLAN_FILE = "bodyfit_size_plan.txt"
+#: LAD-cfd-25, THE CORE'S QUALITY PASS (a switch, off until measured): gmsh's tetrahedron optimisers run on route iP's
+#: fill after it is made ("" gmsh's own, "Netgen"); the filler surface - the layer top, the caps, the bare wall - is
+#: the fill's boundary and stays fixed, only the fill's inside nodes move, so the stitch to the prisms holds. On the
+#: board the worst faces of the parts that missed only the 65-degree advisory were all tet-tet faces in the core
+#: (145914, 161520, 177211). The plan's "core_optimisers" overrides it.
+CORE_OPTIMISERS: tuple[str, ...] = ()
 
 
 def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
@@ -715,6 +721,13 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         t0 = time.monotonic()
         gmsh.model.mesh.generate(3)
         rec["volume_s"] = round(time.monotonic() - t0, 1)
+        opts = tuple(spec.get("core_optimisers", CORE_OPTIMISERS) or ())
+        if opts:
+            t0 = time.monotonic()
+            for method in opts:
+                gmsh.model.mesh.optimize(method)
+            rec["core_optimise_s"] = round(time.monotonic() - t0, 1)
+            rec["core_optimisers"] = list(opts)
         tags, xyz, _pp = gmsh.model.mesh.getNodes()
         xyz = xyz.reshape(-1, 3)
         tags = tags.astype(np.int64)
