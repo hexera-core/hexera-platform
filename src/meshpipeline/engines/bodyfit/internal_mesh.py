@@ -973,7 +973,13 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
     bare[remap[cap_nodes[remap[cap_nodes] >= 0]]] = True
     rec["rim_nodes_bare"] = int(bare.sum())
     g, h1 = float(spec["layer_growth"]), float(spec["first_m"]) * MM
-    stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare)
+    # the caps close the filler surface: the layer top may not cross them (PL.build closing)
+    inner0 = cap_nodes[remap[cap_nodes] < 0]
+    idx0 = remap.copy()
+    idx0[inner0] = len(V) + np.arange(len(inner0))
+    closing = (X[inner0], np.vstack([idx0[allT[grp == i + 1]] for i in range(len(ports))]) if len(ports)
+               else np.zeros((0, 3), np.int64))
+    stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare, closing=closing)
     Pp, F = stack.filler_surface()
     # the openings' own triangles close the filler surface: their rim nodes are the wall's (bare: every level of
     # them is the wall node), the rest new points after the stack's

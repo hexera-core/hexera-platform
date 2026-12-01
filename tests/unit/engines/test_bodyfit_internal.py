@@ -623,3 +623,31 @@ def test_the_finer_walls_fill_is_probed_only_when_the_gate_pass_kept_it():
     assert not IR.gate_changed_wall({"gate_points_scaled": 0})
     for k in ("gate_skipped_at_limit", "gate_undone_at_limit", "gate_undone_after_error"):
         assert not IR.gate_changed_wall({"gate_points_scaled": 5, k: True})
+
+
+def test_the_layer_top_is_cut_where_it_would_cross_an_opening_cap():
+    # LAD-cfd-25 (prism_layers.build closing): 157383 / 157702 - the layer top lifted through a cap, no filler filled it
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    k = 12
+    g = np.linspace(0.0, 11.0, k)
+    xx, yy = np.meshgrid(g, g)
+    V = np.c_[xx.ravel(), yy.ravel(), np.zeros(k * k)]
+    T = []
+    for i in range(k - 1):
+        for j in range(k - 1):
+            a, b, c, d = i * k + j, i * k + j + 1, (i + 1) * k + j, (i + 1) * k + j + 1
+            T += [(a, b, d), (a, d, c)]
+    T = np.array(T)
+    first, growth, n = 0.2, 1.2, 3
+    total = float(PL.stack_heights(first, growth, n)[-1])
+    # a cap standing across the middle (the plane x = 5.5), from under the layer top to well over it: the top
+    # passes through it, as at a rim the wall meets almost along the opening
+    cap_p = np.array([[5.5, 3.0, 0.3 * total], [5.5, 8.0, 0.3 * total], [5.5, 5.5, 3.0 * total]])
+    closing = (cap_p, np.array([[len(V), len(V) + 1, len(V) + 2]]))
+    rec: dict = {}
+    stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, closing=closing)
+    assert rec["filler_crossings_pass_0"] > 0
+    Pf, F = stack.filler_surface()
+    Fc = np.vstack([F, np.array([[len(Pf), len(Pf) + 1, len(Pf) + 2]])])
+    left = PL.crossing_triangles(np.vstack([Pf, cap_p]), Fc)
+    assert not len(left[left < len(F)])

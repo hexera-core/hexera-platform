@@ -916,13 +916,16 @@ def _floor_gap(V, D, floor) -> np.ndarray:
 
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
-          gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None) -> LayerStack:
+          gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None, closing=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
     tapers down to them as to a sharp edge) and the gap rays meet the floor as they meet the wall. `bare_nodes` (bool
     per wall node): any other nodes with no layers, the stack tapering to them the same way (an internal wall's rims,
-    where staged caps close the filler surface). None: unchanged."""
+    where staged caps close the filler surface). None: unchanged. `closing` (points, triangles): the triangles that close
+    the filler surface beyond the stack (an internal wall's opening caps), a corner under len(V) the wall node, one at
+    or past it `points[i - len(V)]`; the filler surface may not cross them either (LAD-cfd-25: 157383, 157702 - a wall
+    meeting its opening almost along it lifts the layer top through the cap and no filler could fill)."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -1052,7 +1055,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         if not stack.layered.any() or n == 0:
             break
         Pf, F = stack.filler_surface()
-        bad = crossing_triangles(Pf, F)
+        if closing is not None:
+            cT = np.asarray(closing[1], dtype=np.int64)
+            cT = np.where(cT < len(V), cT, cT - len(V) + len(Pf))
+            bad = crossing_triangles(np.vstack([Pf, np.asarray(closing[0], float).reshape(-1, 3)]), np.vstack([F, cT]))
+            bad = bad[bad < len(F)]                 # a cap is not the stack's: the triangles crossing it are cut
+        else:
+            bad = crossing_triangles(Pf, F)
         rec[f"filler_crossings_pass_{it}"] = int(len(bad))
         if not len(bad):
             break
