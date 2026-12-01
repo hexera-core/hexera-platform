@@ -700,10 +700,13 @@ CAST_BAND_GRADING = 2.0
 
 
 def castellated_estimate(*, area: float | None, divisions, base_cell: float, surface_level: int,
-                         near: tuple[float, int], far: tuple[float, int]) -> float | None:
+                         near: tuple[float, int], far: tuple[float, int], face_factor: float = 1.0) -> float | None:
     """The cells snappyHexMesh's castellation reaches for an external body before any extra
     region (the count maxGlobalCells is checked against): the background, the wall's surface
-    refinement and its two distance bands. None when the wall area is unknown."""
+    refinement and its two distance bands. None when the wall area is unknown.
+    CFDREQ-51: `face_factor` - how many times area / wall cell^2 the wall's faces come to (the feature band's price,
+    RUN-12, or a stopped pass's measure, RUN-8) - scales the surface refinement too: the lab's no-band snappy meshes
+    built 1.0-2.1 times the priced faces and 0.6-1.5 times the castellated cells estimated without it."""
     try:
         a = float(area)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -715,7 +718,7 @@ def castellated_estimate(*, area: float | None, divisions, base_cell: float, sur
     h_0 = base_cell / 2.0 ** int(l0)
     h_1 = base_cell / 2.0 ** int(l1)
     background = float(math.prod(int(v) for v in divisions))
-    surface = CAST_SURFACE_CELLS * a / h_s ** 2
+    surface = CAST_SURFACE_CELLS * max(1.0, float(face_factor or 1.0)) * a / h_s ** 2
     bands = a * (float(d0) / h_0 ** 3 + max(0.0, float(d1) - float(d0)) / h_1 ** 3)
     return background + surface + CAST_BAND_GRADING * bands
 
@@ -1064,6 +1067,23 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                / (2 ** max(smax, flevel, near_band_level, *_picked_lv)))
     _min_vol = layer_min_vol(_finest, n_layers=max([n_layers, *layer_counts.values()]),
                              min_thickness_rel=_min_thick)
+    # CFDREQ-51: THE WALL'S FACES AS THE CASE WILL REFINE THEM, PRICED BEFORE ANY PLAN USES THEM - the face factor
+    # (a stopped pass's measured one, RUN-8, else the feature band's price, RUN-12) on the castellated wall cells
+    # and the layers alike, for every estimate below (the wake's, the gaps', the thin parts' base, the need)
+    _face_learned = max(1.0, float(strategy.get("_wall_face_factor") or 1.0))
+    _face_priced, _feat_len = 1.0, 0.0
+    if _face_learned <= 1.0:
+        from meshpipeline.engines.snappy import wall_price as _wp
+        _face_priced, _feat_len = _wp.priced_face_factor(
+            ws / "constant" / "triSurface" / f"{surface_name}.stl", area=analysis.get("surface_area"),
+            wall_cell=base_actual / (2 ** smax), surface_level=smax, feature_level=flevel,
+            included_angle=_wp.included_angle_of(ws), n_between=NCELLS_BETWEEN_LEVELS)
+    _face_k = max(_face_learned, _face_priced)
+
+    def _body_cast() -> float | None:
+        return castellated_estimate(area=analysis.get("surface_area"), divisions=div, base_cell=base_actual,
+                                    surface_level=smax, near=(b0d, near_band_level), far=(b1d, max(1, smin - 1)),
+                                    face_factor=_face_k)
     # THE WAKE (engines/wake_region.py). Graded boxes behind the body, along the flow, each one
     # level coarser and longer than the one inside it, sized on the background cell the mesher
     # really uses and held to a share of this run's cell budget. Without them the cells behind
@@ -1071,6 +1091,8 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     # review that asked for a resolved wake could never be answered by a rebuild (job 679ae2a9).
     # No request (an internal case, a caller that owns no flow) authors the historical dict.
     _wake = None
+    _wake_raise = 0.0                    # RUN-18: the cells the near wake and the near-body box raised the budget by
+    from meshpipeline.engines import cell_need as _CN
     if wake is not None:
         _wake = plan_wake(body_min=analysis["bbox_min"], body_max=analysis["bbox_max"],
                           domain_min=domain_min, domain_max=domain_max,
@@ -1079,10 +1101,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                           grounded=bool(ground), floor=ground_floor,
                           # what the body itself costs, so the wake never starves the wall's
                           # refinement of the budget snappyHexMesh stops refining at
-                          body_cells=castellated_estimate(
-                              area=analysis.get("surface_area"), divisions=div,
-                              base_cell=base_actual, surface_level=smax,
-                              near=(b0d, near_band_level), far=(b1d, max(1, smin - 1))))
+                          body_cells=_body_cast())
         logger.info("render_snappy_case: %s", _wake.summary())
     # PLAN-cfd-7: BESIDE THE BODY, a box at 50 cells per wake length; it and a protected near wake past the wake's
     # share are paid for - the budget raised by what they cost, within one job's limit, never past a count of the user's
@@ -1100,10 +1119,11 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                         _near.level, _near.cell_m * 1e3, _near.cells / 1e6)
         _extra = (_wake.raised if _wake.near else 0.0) + (_near.cells if _near is not None else 0.0)
         if _extra > 0 and not (_ask is not None and _ask.user_budget()):
-            import meshpipeline.settings.policy as _pol_w
-            _lim = int(strategy.get("_cell_limit") or _pol_w.CELL_HARD_LIMIT)
+            # RUN-18: within the user's count, else the size built without asking
+            _lim = int(strategy.get("_cell_limit") or _CN.job_limit(_ask))
             _was_cells = max_cells
             max_cells = int(min(float(_lim), float(max_cells) + _extra))
+            _wake_raise = float(max_cells - _was_cells)
             if max_cells > _was_cells:
                 logger.info("render_snappy_case: cell budget %d -> %d for the near wake and the near-body box",
                             _was_cells, max_cells)
@@ -1121,20 +1141,16 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     if _ask is not None:
         # CFDREQ-3: a budget of ours gives way to the user's sizes (up to the largest machine); theirs stands
         max_cells = _user_budget_for_sizes(_ask, max_cells, final_estimate(
-            castellated=castellated_estimate(
-                area=analysis.get("surface_area"), divisions=div, base_cell=base_actual,
-                surface_level=smax, near=(b0d, near_band_level), far=(b1d, max(1, smin - 1))),
+            castellated=_body_cast(),
             budget=10 ** 12, area=analysis.get("surface_area"), wall_cell=base_actual / (2 ** smax),
-            n_layers=max([n_layers, *layer_counts.values()]) if _any_layers else 0))
+            n_layers=max([n_layers, *layer_counts.values()]) if _any_layers else 0, face_factor=_face_k))
     _gap = None
     _gap_geom = _gap_refine = ""
     _planned_cells = max_cells          # the plan's budget before the gap boxes price themselves in
     if gap_field is not None:
         _gap, max_cells = _plan_body_gaps(
             gap_field, wall_cell=base_actual / (2 ** smax), budget=max_cells,
-            base_cells=castellated_estimate(
-                area=analysis.get("surface_area"), divisions=div, base_cell=base_actual,
-                surface_level=smax, near=(b0d, near_band_level), far=(b1d, max(1, smin - 1))),
+            base_cells=_body_cast(),
             n_layers=max([n_layers, *layer_counts.values()]) if _any_layers else 0,
             wall_area=analysis.get("surface_area"),
             # CFDREQ-3: within the user's own count when they set one (engines/snappy/drivers._plan_limit)
@@ -1145,26 +1161,92 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                           f"max {vf(b['max'])}; }}")
             _gap_refine += f" {_GAP_BOX}{k} {{ mode inside; levels ((1e15 {_lvl})); }}"
 
+    # CFDREQ-43/44: THE BODY'S THIN PARTS (a wing, a fin, a trailing edge) get cells of their own size, in a band round
+    # their own faces - about 4 across each region's own thickness, within what one job builds (engines/thin_body). A
+    # size the user typed wins: their levels stand, and the thin parts' cells across are said
+    _thin_geom = _thin_refine = _thin_note = ""
+    _thin_plan = None                    # CFDREQ-48 reads the plan's kept bands when the layers are written
+    _band_split: dict = {}               # CFDREQ-48 split mode: {band patch: area m2}
+    from meshpipeline.engines import thin_body as _TB
+    from meshpipeline.engines.workspace_facts import read_flow_topology as _flow_of
+    _wall_stl = ws / "constant" / "triSurface" / f"{surface_name}.stl"
+    # RUN-19: a need record left by an earlier pass never speaks for this one
+    (ws / _CN.FILE).unlink(missing_ok=True)
+    if (_flow_of(ws) or "external") != "internal" and _wall_stl.exists():
+        if _TB.sizes_typed(_ask):
+            _thin_note = _TB.typed_words(_ask, base_actual / (2 ** smax), _wall_stl)
+        else:
+            # RUN-18: the thin parts grow the plan up to the user's count, else the size built without asking
+            _t_lim = int(strategy.get("_cell_limit") or _CN.job_limit(_ask))
+            _t_lay = max([n_layers, *layer_counts.values()]) if _any_layers else 0
+            # CFDREQ-51: the base as the case will build it - the wall's faces at their priced factor, castellated
+            # and layered (the lab's 12 bodies: 0.63-1.15 of what they built, was 0.70-1.57; the aircraft of 30 Nov
+            # planned 1.26 M and built about 3.3 M) - and on a re-plan never under what the attempt before built
+            _t_base = final_estimate(
+                castellated=_body_cast(),
+                budget=10 ** 12, area=analysis.get("surface_area"), wall_cell=base_actual / (2 ** smax),
+                n_layers=_t_lay, face_factor=_face_k) or float(_planned_cells)
+            _t_used = _TB.retry_base(ws, float(_t_base) + _wake_raise + float(max(0, max_cells - _planned_cells)))
+            # held to THIS PASS's budget (the planner's, cut on a coarser retry), not the job's limit alone: a retry
+            # re-planned smaller gets a smaller thin plan (pass 3 of a drone rebuilt the same 3.37 M-cell plan)
+            # CFDREQ-46: the attempt after one whose wall missed the thin parts while their plan was held back plans
+            # them at their full rule, within the one-job limit
+            _t_full = _TB.full_rule_asked(ws, "snappy")
+            # RUN-18: THE FULL RULE IN THE FIRST PLAN - the thin parts get all the room the limit leaves over the base,
+            # so a part that needs its thin parts at the rule gets them on attempt 1; only a pass re-planned coarser
+            # (a timeout, the size brake: its budget cut under the plan's first) keeps the pass's own share
+            _t_cut = int(strategy.get("_plan_cells") or 0) > int(_planned_cells) > 0
+            _thin = _TB.for_stl(_wall_stl, wall_cell=base_actual / (2 ** smax),
+                                budget_cells=(_TB.thin_budget(_t_used, min(float(_planned_cells), float(_t_lim)),
+                                                              float(_t_lim))
+                                              if _t_cut and not _t_full else _TB.full_budget(_t_used, float(_t_lim))),
+                                n_layers=_t_lay,
+                                cost_scale=_TB.SNAPPY_BAND_SCALE)   # CFDREQ-49: snappyHexMesh's bands, as measured
+            if _thin is not None:
+                _thin_plan = _thin
+                _thin_geom, _thin_refine = _TB.snappy_regions(_thin, wall_level=smax, max_level=_HARD_MAX_LEVEL,
+                                                              base_cell=base_actual,
+                                                              tri_dir=ws / "constant" / "triSurface" / "refine")
+                if _thin.kept:
+                    max_cells = int(min(float(_t_lim), float(max_cells) + _thin.cells))
+                _thin_note = _thin.note(base_cells=_t_used, limit=_t_lim)
+                _thin.write(ws, engine="snappy", wall_level=smax, base_cells=int(_t_used), limit=int(_t_lim),
+                            full_rule=bool(_t_full))
+                # RUN-18: what this part needs, said plainly; held under it, the plan's note says what and what to type
+                _thin_note = _CN.write_need(ws, base_cells=_t_used, thin=_thin, limit=_t_lim,
+                                            theirs=_CN.user_count(_ask) is not None) or _thin_note
+                from meshpipeline.engines import cfd_requirements as _CRb
+                if (_CRb.BAND_FIT_MODE == "split" and _thin.kept and not _names and _any_layers
+                        and not _CRb.band_fit_off(_ask)):
+                    # CFDREQ-48 split mode: the bands become patches of their own (folded back after meshing) so
+                    # their layers are sized on their own cells and the plain wall keeps its stack as planned
+                    _band_split = _TB.split_wall_bands(_thin, _wall_stl, surface_name,
+                                                       feature_dict=ws / "system" / "surfaceFeatureExtractDict")
+                    if _band_split:
+                        _names = [surface_name, *_band_split]
+                        _geo_regions = " regions { " + " ".join(f"{r} {{ name {r}; }}" for r in _names) + " }"
+                        _lv_of = dict.fromkeys(_names, (smin, smax))
+                        _ref_regions = (" regions { " + " ".join(
+                            f"{r} {{ level ({_lv_of[r][0]} {_lv_of[r][1]}); patchInfo {{ type wall; }} }}"
+                            for r in _names) + " }")
+                        _layers = " ".join(f"{r} {{ nSurfaceLayers {_n_for(r)}; }}" for r in _names)
+            else:
+                # RUN-19: no thin parts - the plan's need is its base, carried to the delivered record all the same
+                _CN.write_need(ws, base_cells=_t_used, thin=None, limit=_t_lim,
+                               theirs=_CN.user_count(_ask) is not None)
+    if not _thin_note:
+        (ws / _TB.FILE).unlink(missing_ok=True)
+
     # THE LAYERS COUNT TOO (final_estimate): a plan whose finished mesh, layers and all, would pass
     # the size brake's margin gets a castellation budget that leaves room for them - decided here,
     # before the mesher runs, instead of stopped by the brake after hours of it
     from meshpipeline.engines.size_brake import SIZE_BRAKE_MARGIN
-    _cast_est = castellated_estimate(
-        area=analysis.get("surface_area"), divisions=div, base_cell=base_actual,
-        surface_level=smax, near=(b0d, near_band_level), far=(b1d, max(1, smin - 1)))
-    _n_lay_est = max([n_layers, *layer_counts.values()]) if _any_layers else 0
     # the wall's faces as a stopped pass of this case measured them (RUN-8, size_brake.learned_face_factor) - and,
     # before any pass has, as the case will refine them (RUN-12): the area at the surface level plus the feature
-    # edges' band at the feature level (engines/snappy/wall_price). The learned count, when there is one, decides
-    _face_learned = max(1.0, float(strategy.get("_wall_face_factor") or 1.0))
-    _face_priced, _feat_len = 1.0, 0.0
-    if _face_learned <= 1.0 and _n_lay_est > 0:
-        from meshpipeline.engines.snappy import wall_price as _wp
-        _face_priced, _feat_len = _wp.priced_face_factor(
-            ws / "constant" / "triSurface" / f"{surface_name}.stl", area=analysis.get("surface_area"),
-            wall_cell=base_actual / (2 ** smax), surface_level=smax, feature_level=flevel,
-            included_angle=_wp.included_angle_of(ws), n_between=NCELLS_BETWEEN_LEVELS)
-    _face_k = max(_face_learned, _face_priced)
+    # edges' band at the feature level (engines/snappy/wall_price; priced above, _face_k, CFDREQ-51). The learned
+    # count, when there is one, decides
+    _cast_est = _body_cast()
+    _n_lay_est = max([n_layers, *layer_counts.values()]) if _any_layers else 0
     _final = final_estimate(
         castellated=_cast_est,
         budget=max_cells, area=analysis.get("surface_area"), wall_cell=base_actual / (2 ** smax),
@@ -1186,8 +1268,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     # "no requirements at all", a wall-function or y+ request (RM5's "OK" mode) turned the pricing off
     _their_count = _ask is not None and bool(_ask.user_budget())
     if _need is not None and _at_floor and _need > SIZE_BRAKE_MARGIN * max_cells and not _their_count:
-        import meshpipeline.settings.policy as _pol_e
-        _hard = int(_pol_e.CELL_HARD_LIMIT)
+        _hard = int(strategy.get("_cell_limit") or _CN.job_limit(_ask))     # RUN-18
         _was = max_cells
         max_cells = int(min(max(float(max_cells), _need), float(_hard)))
         _final = final_estimate(castellated=_cast_est, budget=max_cells, area=analysis.get("surface_area"),
@@ -1247,11 +1328,11 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     _shm = (
         _HDR.format(cls="dictionary", obj="snappyHexMeshDict") + f"""
 castellatedMesh true; snap true; addLayers {'true' if _any_layers else 'false'};
-geometry {{ {surface_name}.stl {{ type triSurfaceMesh; name {surface_name};{_geo_regions} }}{_wake_geom}{_near_geom}{_gap_geom}{_part_geom} }}
+geometry {{ {surface_name}.stl {{ type triSurfaceMesh; name {surface_name};{_geo_regions} }}{_wake_geom}{_near_geom}{_gap_geom}{_thin_geom}{_part_geom} }}
 castellatedMeshControls {{ maxLocalCells {cast_cells}; maxGlobalCells {cast_cells}; minRefinementCells 10;
   maxLoadUnbalance 0.10; nCellsBetweenLevels {NCELLS_BETWEEN_LEVELS}; features ( {{ file "{feature_file}"; level {flevel}; }}{_contact_feature} );
   refinementSurfaces {{ {surface_name} {{ level ({smin} {smax});{_ref_regions} }} }} resolveFeatureAngle {ang:.0f};
-  refinementRegions {{ {surface_name} {{ mode distance; levels (({b0d:.6g} {near_band_level}) ({b1d:.6g} {max(1, smin - 1)})); }}{_wake_refine}{_near_refine}{_gap_refine}{_part_refine} }}
+  refinementRegions {{ {surface_name} {{ mode distance; levels (({b0d:.6g} {near_band_level}) ({b1d:.6g} {max(1, smin - 1)})); }}{_wake_refine}{_near_refine}{_gap_refine}{_thin_refine}{_part_refine} }}
   locationInMesh {vf(loc)}; allowFreeStandingZoneFaces true;{_outside} }}
 snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 50; nRelaxIter 8; nFeatureSnapIter 15;
   implicitFeatureSnap false; explicitFeatureSnap true; multiRegionFeatureSnap false; }}
@@ -1287,6 +1368,19 @@ mergeTolerance 1e-6; debug 0;
                                                                          if _gap is not None and _gap.spots
                                                                          else None)),
                               band=True)
+        if _band_split:
+            # CFDREQ-48 split mode: each band patch gets a stack in metres sized on its own cells
+            _shm = CR.fit_band_patches(
+                _ask, _shm, wall_cell_m=_body_cell,
+                band_cells={n: _body_cell / 2.0 ** int(n.rsplit(_TB.BAND_SPLIT_PREFIX, 1)[1]) for n in _band_split},
+                wall_area_m2=float(analysis.get("surface_area") or 0.0), band_areas=_band_split)
+        elif _thin_plan is not None and _thin_plan.kept:
+            # CFDREQ-48: the layers fit the thin bands' cells - a first layer the band cells cannot hold, on a real
+            # share of the wall, makes the stack relative to the plain wall cell from this attempt on
+            _shm = CR.fit_stack_to_bands(
+                _ask, _shm, wall_cell_m=_body_cell,
+                bands=[(_body_cell / 2.0 ** r.bump, r.area_m2) for r in _thin_plan.kept],
+                wall_area_m2=float(analysis.get("surface_area") or 0.0))
         _band = (getattr(_ask, "fallback", None) or {}).get("band")
         if _band and _band.get("cells"):
             # CFDREQ-23: the laminar wall's near-wall band is cells the plan asks for on purpose - the brake
@@ -1310,7 +1404,7 @@ mergeTolerance 1e-6; debug 0;
     # "car_thin" on a multi-part surface meant two patches, and merging them would drop one.
     _synthetic = ([r for r in _names if r in (f"{surface_name}_thin", f"{surface_name}_razor",
                                               f"{surface_name}_repair")]
-                  if class_regions else [])
+                  if class_regions else []) + [r for r in _names if r in _band_split]   # CFDREQ-48 split mode
     _cp = ws / "system" / "createPatchDict"
     if _synthetic:
         _cp.write_text(
@@ -1368,6 +1462,8 @@ mergeTolerance 1e-6; debug 0;
         _gap.write(ws)
     if _size_note:
         out["size_note"] = _size_note[0].upper() + _size_note[1:]
+    if _thin_note:
+        out["thin_note"] = _thin_note
     if _part_lv["regions"] or _part_lv["refine"] or _part_lv["words"]:
         # PLAN-cfd-4: the parts the notes sized, and how (the driver says it and records it)
         out["part_levels"] = {"regions": {k: list(v) for k, v in _part_lv["regions"].items()},
@@ -1384,15 +1480,15 @@ def _plan_body_gaps(field, *, wall_cell: float, budget: int, base_cells: float |
     """(gap plan, the cell ceiling to mesh with) for the gaps between an external body's parts
     (engines/gap_sizing.plan_gaps on the body gap field): the boxes put 13 across every gap the
     wall cell leaves short, the ceiling rises to what they cost within the compute limit (`limit`:
-    the user's own count when they set one, CFDREQ-3; else the standard machine's CELL_HARD_LIMIT),
+    the user's own count when they set one, CFDREQ-3; else RUN-18's size built without asking),
     and over it the gaps get as many as the limit holds. The wall layers snappy adds after
     refinement are priced too - `n_layers` per wall face on the body's `wall_area`, and on each
     gap's finer wall - so the ceiling leaves room for them under the limit, as the internal plan
     does. (None, budget) when the plan cannot be made."""
     import numpy as np
 
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.engines import gap_sizing as GS
+    from meshpipeline.engines.cell_need import job_limit as _job_limit
     from meshpipeline.engines.passage import narrow_passage_regions
     try:
         pts, half, areas = field
@@ -1418,7 +1514,7 @@ def _plan_body_gaps(field, *, wall_cell: float, budget: int, base_cells: float |
                                             * (1.0 / c ** 2 - 1.0 / wall_cell ** 2))
             return boxes
         plan = GS.plan_gaps(at, cell_m=wall_cell, budget=int(budget),
-                            limit=int(limit or polcfg.CELL_HARD_LIMIT), base_cells=base_cells,
+                            limit=int(limit or _job_limit()), base_cells=base_cells,
                             accept_fewer=True, whole_box=True, base_after=after)
     except Exception:  # noqa: BLE001 - a plan we cannot make leaves the case as planned
         logger.warning("render_snappy_case: the body-gap plan failed - meshing as planned",

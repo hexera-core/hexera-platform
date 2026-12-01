@@ -163,6 +163,9 @@ class FinalResult:
     # the size note's reading of its physical size - every number, so a scoreboard can show them.
     # {} when no mesh was measured. Added without a schema bump, like engine_ladder.
     cad_fidelity: dict = field(default_factory=dict)
+    # RUN-19: THE DELIVERED MESH'S SIZE (mesh_size_record): its cells, the machine it was built on and, on a flow mesh
+    # RUN-18 sized, what the part needs. {} when no mesh was measured. Added without a schema bump, like cad_fidelity.
+    mesh_size: dict = field(default_factory=dict)
 
     optional_warnings: list[str] = field(default_factory=list)
     missing_outputs: list[str] = field(default_factory=list)
@@ -253,6 +256,7 @@ class FinalResult:
                             if isinstance(d.get("repair_lineage"), Mapping) else {}),
             cad_fidelity=(dict(d["cad_fidelity"])
                           if isinstance(d.get("cad_fidelity"), Mapping) else {}),
+            mesh_size=(dict(d["mesh_size"]) if isinstance(d.get("mesh_size"), Mapping) else {}),
             optional_warnings=list(d.get("optional_warnings", [])),
             missing_outputs=list(d.get("missing_outputs", [])),
             finalized_at=d.get("finalized_at", ""),
@@ -661,6 +665,67 @@ def with_cad_fidelity(fr: FinalResult, record: Mapping | None) -> FinalResult:
     return dataclasses.replace(fr, cad_fidelity=dict(record or {}))
 
 
+def with_mesh_size(fr: FinalResult, record: Mapping | None) -> FinalResult:
+    import dataclasses
+    return dataclasses.replace(fr, mesh_size=dict(record or {}))
+
+
+def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
+    """RUN-19, THE SIZE IN THE RECORD: the delivered mesh's cells (its quality record), the machine it was built on
+    (contracts/mesh_machine: the workspace's decision, else the standard machine) and, on a plan RUN-18 sized (the
+    quality record's `cell_need`), what the part needs, the size it was built to and whether it was held under the need.
+    {} unless a mesh was validated and its cells counted."""
+    if not outcome.executor_success:
+        return {}
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
+    cells = q.get("cells")
+    if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
+        return {}
+    out: dict = {"rule": "RUN-19", "cells": int(cells)}
+    try:
+        from meshpipeline.contracts import mesh_machine as MM
+        d = MM.read(workspace) if workspace else None
+        out["machine"] = MM.phrase(d)
+        out["machine_type"] = str((d or {}).get("machine") or "") if (d or {}).get("where") == "gce" else "cloud_run"
+    except Exception:  # noqa: BLE001 - a record, never a reason to fail a delivery
+        logging.getLogger(__name__).debug("mesh size: machine not read", exc_info=True)
+    need = q.get("cell_need") if isinstance(q.get("cell_need"), Mapping) else None
+    if need and isinstance(need.get("need"), (int, float)) and not isinstance(need.get("need"), bool):
+        out.update(needs_cells=int(need["need"]), built_to_cells=need.get("limit"), held=bool(need.get("held")),
+                   planned_cells=need.get("planned"))
+    try:
+        # ...and the thin parts' plan as it was asked (engines/thin_body's record): what the plan asked of them, beside
+        # what the CAD check measured on the mesh (cad_fidelity's thin5) - the two read together say why
+        import json as _json
+        from pathlib import Path as _P
+
+        from meshpipeline.engines.thin_body import FILE as _THIN
+        tp = _json.loads((_P(workspace) / _THIN).read_text()) if workspace else None
+        if isinstance(tp, Mapping):
+            out["thin_plan"] = {k: tp.get(k) for k in ("wall_cell_m", "thinnest_mm", "across_at_thinnest", "levels",
+                                                        "held", "cells", "full_cells", "budget", "regions", "kept")
+                                if tp.get(k) is not None}
+    except (OSError, ValueError, TypeError):
+        pass
+    return out
+
+
+def _mesh_size_line(fr: FinalResult) -> str:
+    """RUN-19: 'Size: 15 million cells, built on the standard machine. This part needs about 18 million cells for a
+    good mesh.' The need is said here unless the size note (PART_NEEDS_MORE) already says it."""
+    s = fr.mesh_size or {}
+    cells = s.get("cells")
+    if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
+        return ""
+    from meshpipeline.engines.cell_need import millions, need_words
+    line = f"Size: {millions(cells)} cells" + (f", built on {s['machine']}" if s.get("machine") else "") + "."
+    need = s.get("needs_cells")
+    if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
+        w = need_words(need)
+        line += f" {w[0].upper()}{w[1:]}."
+    return line
+
+
 def with_repair_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:
     """Record that this result was built from repaired bytes rather than the upload.
 
@@ -833,8 +898,9 @@ def _render_outcome(fr: FinalResult) -> str:
         # a measured verdict with nothing missed says nothing here (the closing line names it),
         # and the reviewer's notes are told after the verdict, apart from it
         all_kinds = {(c or {}).get("kind") or "domain_extent" for c in fr.requirement_caveats}
+        # CFDREQ-46's thin-parts retry caveat is said by the CAD-fidelity caveat's own lines, never twice
         shown = [c for c in fr.requirement_caveats
-                 if (c or {}).get("kind") != REVIEWER_NOTES
+                 if (c or {}).get("kind") not in (REVIEWER_NOTES, _THIN_SHORT)
                  and not ((c or {}).get("kind") == MEASURED_VERDICT
                           and not _measured_rows(c, all_kinds))]
         if shown:
@@ -851,7 +917,7 @@ def _render_outcome(fr: FinalResult) -> str:
                          else "Delivered with a note on its narrowest gaps:"
                          if kinds and kinds <= {NARROW_PASSAGES, _RESOLUTION_SHORT}
                          else "Delivered with a note on its size:"
-                         if kinds == {_OVER_CELL_LIMIT}
+                         if kinds and kinds <= {_OVER_CELL_LIMIT, PART_NEEDS_MORE}
                          else "Delivered with a concern about its size:"
                          if kinds == {PHYSICAL_SCALE}
                          else "Delivered on a wrapped surface:"
@@ -914,6 +980,9 @@ def _render_outcome(fr: FinalResult) -> str:
                     # a sound mesh short of one of our own bars: the note says it all
                     from meshpipeline.engines.resolution_policy import note_lines
                     lines.extend(note_lines(c))
+                elif kind == PART_NEEDS_MORE:
+                    # RUN-18: the next best, and told - what the part needs and what to type
+                    lines.append(f"  - {str(c.get('words') or '').strip()}")
                 elif kind == CAD_FIDELITY:
                     lines.extend(_cad_fidelity_lines(c))
                 elif kind == GATE_CONCERN:
@@ -928,7 +997,7 @@ def _render_outcome(fr: FinalResult) -> str:
             # the narrow-gap note says everything it needs in its own lines; the closing speaks
             # for the rest
             core = kinds - {NARROW_PASSAGES, PHYSICAL_SCALE, _RESOLUTION_SHORT, _OVER_CELL_LIMIT,
-                            WRAPPED_SURFACE, CAD_FIDELITY, GATE_CONCERN}
+                            WRAPPED_SURFACE, CAD_FIDELITY, GATE_CONCERN, PART_NEEDS_MORE}
             if WRAPPED_SURFACE in kinds and not core:
                 from meshpipeline.pipeline.cfd_wrap import WRAPPED_SURFACE_CLOSING
                 lines.append(WRAPPED_SURFACE_CLOSING)
@@ -957,6 +1026,9 @@ def _render_outcome(fr: FinalResult) -> str:
         lines.append("Mesh generation completed successfully.")
         if fr.engine:
             lines.append(f"Engine: {fr.engine}")
+        _size = _mesh_size_line(fr)
+        if _size:
+            lines.append(_size)
         _fid = _render_fidelity(fr)
         if _fid:
             lines.append(_fid)
@@ -1826,7 +1898,29 @@ def narrow_passage_caveat(outcome: RunOutcome) -> dict | None:
 #: The notes a SOUND mesh short of one of our own bars is delivered with (engines/resolution_policy:
 #: LAD-cfd-3 the narrowest gap under the floor, LAD-cfd-4 more cells than one job is sized for).
 _RESOLUTION_SHORT = "resolution_short"
+#: engines/thin_body.THIN_SHORT (CFDREQ-46)
+_THIN_SHORT = "thin_parts_short"
 _OVER_CELL_LIMIT = "over_cell_limit"
+
+
+#: RUN-18: the caveat kind a sound mesh carries when the part needs more cells than were built - past the size we
+#: build without asking, or the user's own count: what it needs, roughly how long, what was left short, what to type
+PART_NEEDS_MORE = "part_needs_more"
+
+
+def part_needs_more_caveat(outcome: RunOutcome) -> dict | None:
+    """RUN-18, the one predicate for the size note: the delivered mesh's quality record carries the plan's cell need
+    (engines/cell_need, `cell_need`); when its plan was held under what the part needs, the delivery says so in the
+    plan's own words. None unless the executor validated the mesh with no gate failed. Never in the graph state, so
+    it can never start a retry."""
+    if not outcome.executor_success or outcome.failed_gate:
+        return None
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
+    need = q.get("cell_need") if isinstance(q.get("cell_need"), Mapping) else None
+    if not need or not need.get("held") or not str(need.get("words") or "").strip():
+        return None
+    return {"kind": PART_NEEDS_MORE, "rule": "RUN-18", "needs_cells": need.get("need"),
+            "built_to_cells": need.get("limit"), "words": str(need["words"]).strip()}
 
 
 #: The caveat kind a delivery carries when its mesh was built on the WRAPPED surface: every engine

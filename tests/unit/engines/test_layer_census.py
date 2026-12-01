@@ -258,3 +258,44 @@ def test_the_cells_across_a_boundary_layer_count_layers_and_core_cells(tmp_path)
     got, _ = bl_cells(pm2, ["wall"], 0.1, met_at=9.5)
     assert got["bl_cells_median"] == pytest.approx(10.0, abs=1e-6) and got["bl_area_met_pct"] == 100.0
     assert bl_cells(pm2, ["nowall"], 0.1, met_at=9.5)[0] == {}
+
+
+# CFDREQ-52: a wall-function ask is judged on the first cell - a thin part's own cell under the ask is treated
+@pytest.mark.parametrize("heights, ask, key", [
+    ([1.0, 1.0, 1.0], 2.0, "small_cells_area"),     # cells smaller than the ask: no layer fits or is needed
+    ([0.5, 0.6, 1.0], 0.5, "area_at_ask"),           # a layer at the height asked
+    ([1.0, 1.0], 0.2, "miss_thick_area"),            # a plain cell thicker than the ask: a real miss
+    ([0.1, 1.0], 0.5, "miss_thin_area"),             # thinner than asked on a face wider than the ask: squashed
+])
+def test_the_wall_is_split_by_its_first_cell_against_the_ask(tmp_path, heights, ask, key):
+    from meshpipeline.engines import layer_census as lc
+    pm = tmp_path / "polyMesh"
+    _write_column_mesh(pm, heights)
+    w = lc.census(pm, 1, ["wall"], planned_first_m=ask)[0]["wall"]
+    assert w[key] == 1.0
+    treated = key in ("small_cells_area", "area_at_ask")
+    assert w["area_treated"] == (1.0 if treated else 0.0)
+    q = lc.height_quality({"wall": w})
+    assert q["layer_area_treated_pct"] == (100.0 if treated else 0.0)
+
+
+def test_a_thin_part_cell_on_the_wall_is_never_read_as_a_jump(tmp_path):
+    # a 0.8-high cell on a unit face, the ask 1.2: the part's own cell, under the ask - the thinner cell above it is
+    # the band's grading, not a layer jumping to the core (CFDREQ-24's jump is for a layer at the height asked)
+    from meshpipeline.engines import layer_census as lc
+    pm = tmp_path / "polyMesh"
+    _write_column_mesh(pm, [0.8, 0.3, 1.0])
+    w = lc.census(pm, 1, ["wall"], planned_first_m=1.2)[0]["wall"]
+    assert w["small_cells_area"] == 1.0 and w["area_under_jump"] == 0.0
+
+
+def test_a_plain_wall_cell_under_the_ask_is_the_plan_s_miss_not_a_thin_part(tmp_path):
+    # 1.5 mm typed over 1.09 mm plain wall cells (the lab's setup 1): the plain faces' own cells are under the ask -
+    # not a thin part, so not treated; faces finer than the plain cell would be
+    from meshpipeline.engines import layer_census as lc
+    pm = tmp_path / "polyMesh"
+    _write_column_mesh(pm, [1.0, 1.0])
+    w = lc.census(pm, 1, ["wall"], planned_first_m=1.5, wall_cell_m=1.0)[0]["wall"]
+    assert w["miss_plain_small_area"] == 1.0 and w["small_cells_area"] == 0.0 and w["area_treated"] == 0.0
+    w2 = lc.census(pm, 1, ["wall"], planned_first_m=1.5, wall_cell_m=2.0)[0]["wall"]
+    assert w2["small_cells_area"] == 1.0 and w2["area_treated"] == 1.0

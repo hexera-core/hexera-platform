@@ -38,6 +38,15 @@ def _repair_message(key: str, result: dict, q: dict) -> str:
         # changes the payload, and it is the payload changing under one operation identity that
         # the submission claim refuses. The only honest instruction is to change NOTHING.
         from meshpipeline.contracts.mesh_execution import RC_INFRASTRUCTURE
+        _leak = result.get("leak_writer_fault")
+        if isinstance(_leak, dict) and _leak and not _leak.get("recovered"):
+            # RUN-14: snappyHexMesh's own leak-path step stopped it (engines/snappy/parallel_stages), and the pass was
+            # already made once more without the sealed-space points - never "a setup issue (domain point ...)"
+            return ("snappyHexMesh STOPPED IN ITS LEAK-PATH STEP (RUN-14: " + str(_leak.get("words") or "")[:200]
+                    + "); the pass was made again without the sealed-space points and that run failed too"
+                    + (f" ({str(result.get('stage_note') or '')[:160]})" if result.get("stage_note") else "")
+                    + ". Neither the domain nor the levels caused the first stop: do NOT enlarge the domain or raise "
+                      "quality for it.")
         if result.get("rc") == RC_INFRASTRUCTURE and \
                 "[CLOUD_RUN_RESULT_UNCOLLECTED]" in str(result.get("log_tail") or ""):
             # The run FINISHED; its output was too large (or too broken) to bring back. The

@@ -66,7 +66,9 @@ async def test_initial_context_supplies_patch_names(monkeypatch, tmp_path):
     # the geometry the renderer loaded. The manifest supplies no framing at all.
     assert {f.name for f in dataclasses.fields(OpeningContext)} == {
         "nav_context", "patch_colour_legend", "initial_screenshot_b64",
-        "has_geometry", "patch_names", "inspection_targets", "patch_views"}
+        "has_geometry", "patch_names", "inspection_targets", "patch_views",
+        # VER-21: the CAD beside the mesh - drawn by the renderer from the workspace the CAD check measured
+        "cad_views", "cad_opening"}
     assert c.patch_names == PATCHES, "the opening facts cannot supply the coverage floor"
 
 

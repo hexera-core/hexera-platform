@@ -1174,6 +1174,10 @@ async def _run_async(req: JobRequest) -> dict:
         # of the surface (LAD-cfd-5) says how far the wrap lies from the CAD, and where it bridged
         from meshpipeline.application.final_result import wrapped_surface_caveat
         _wrap_caveat = wrapped_surface_caveat(_run_outcome)
+        # and the part's cell need (RUN-18): a plan held under what the part needs - past the size we build without
+        # asking, or the user's own count - says what it needs, roughly how long, what is short and what to type
+        from meshpipeline.application.final_result import part_needs_more_caveat
+        _need_caveat = part_needs_more_caveat(_run_outcome)
         # and, once the measured limits decide (VERDICT_BY_LIMITS), their verdict and the AI
         # reviewer's notes - the notes shown, labelled, deciding nothing. Both None in shadow.
         from meshpipeline.application.final_result import (
@@ -1208,6 +1212,10 @@ async def _run_async(req: JobRequest) -> dict:
         )
         _fidelity_caveat = cad_fidelity_caveat(_run_outcome)
         _fidelity = cad_fidelity_record(_run_outcome, size_caveat=_scale_caveat)
+        # RUN-19: the delivered mesh's cells, the machine it was built on and what the part needs - in the record and
+        # the message, on every delivery, never only in a live note
+        from meshpipeline.application.final_result import mesh_size_record
+        _mesh_size = mesh_size_record(_run_outcome, final_state.get("openfoam_workspace", "") or "")
         verdict, api_failure = _run_outcome.reviewer_verdict, _run_outcome.api_failure
 
         retry_count = _run_outcome.retry_count
@@ -1530,6 +1538,7 @@ async def _run_async(req: JobRequest) -> dict:
                 # words, and whether it was reviewed, waited or was auto-accepted
                 repair=_repair_section(final_state),
                 cad_fidelity=_fidelity,
+                mesh_size=_mesh_size,
                 engine_ladder=_ladder_record(
                     final_state, succeeded=final_status == JobStatus.succeeded,
                     system_failure=bool(api_failure) or _timed_out, jlog=jlog),
@@ -1539,6 +1548,7 @@ async def _run_async(req: JobRequest) -> dict:
                                      + ([_narrow_caveat] if _narrow_caveat else [])
                                      + ([_scale_caveat] if _scale_caveat else [])
                                      + ([_wrap_caveat] if _wrap_caveat else [])
+                                     + ([_need_caveat] if _need_caveat else [])
                                      + ([_fidelity_caveat] if _fidelity_caveat else [])
                                      + ([_verdict_caveat] if _verdict_caveat else [])
                                      + ([_notes_caveat] if _notes_caveat else [])),

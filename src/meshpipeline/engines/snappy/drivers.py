@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import meshpipeline.engines.snappy.settings as scfg
 import meshpipeline.settings.policy as polcfg
+from meshpipeline.engines.cell_need import job_limit as _job_limit
 from meshpipeline.engines.cfd_requirements import guarded as _guarded
 from meshpipeline.engines.gap_sizing import LIMITED, OVER_LIMIT, accepted_fewer
 from meshpipeline.engines.ground_contact import describe as describe_contact
@@ -229,6 +230,25 @@ async def _stop_on_launch_failure(workspace: Path, result, publish: ExecutionEve
     return True
 
 
+#: RUN-14: what the user is told when snappyHexMesh's leak-path step failed and the pass was meshed again without
+#: the sealed-space points (engines/snappy/native._leak_recovery)
+LEAK_WRITER_WORDS = ("Your model has an opening into a closed space inside it. The mesher could not seal that "
+                     "opening in this run, so the mesh also fills that inside space.")
+LEAK_WRITER_FAILED_WORDS = ("The mesher stopped while it traced an opening into a closed space inside your model, "
+                            "and the run made again without that step did not finish either.")
+
+
+async def _tell_leak_writer_fault(result, publish: ExecutionEventPublisher, *, attempt: int, job_id) -> None:
+    """RUN-14: the pass's leak-path writer fault, said once in plain words (never "a setup issue")."""
+    fault = (result or {}).get("leak_writer_fault") if isinstance(result, dict) else None
+    if not fault:
+        return
+    logger.warning("snappy pass %d: %s; made again without the sealed-space points: %s (job_id=%s)", attempt,
+                   fault.get("words"), "meshed" if fault.get("recovered") else "still failed", job_id)
+    await publish.awarn(LEAK_WRITER_WORDS if fault.get("recovered") else LEAK_WRITER_FAILED_WORDS,
+                        op_id=f"snappy:leak-writer:{attempt}")
+
+
 def _inherit_durable_plan_fields(strategy: dict, workspace: Path) -> dict:
     """Fields that are FACTS about the request - not per-attempt choices - must survive
     re-planning. A revised plan that omits reference_length_m silently changes the RULER the
@@ -433,11 +453,11 @@ def _ask_budget(ask, budget: int, prev) -> int:
 
 def _plan_limit(ask) -> int | None:
     """CFDREQ-3: the most cells this pass's plan may grow to when the user set a count (their own count - our gap
-    boxes never raise it past theirs), else None (the standard machine's, CELL_HARD_LIMIT, as always)."""
+    boxes never raise it past theirs), else None (RUN-18: the size built without asking, cell_need.job_limit)."""
     if ask is None or not (ask.user_budget() or ask.floor is not None):
         return None
     from meshpipeline.contracts import mesh_machine as MM
-    return min(int(ask.cell_limit(int(polcfg.CELL_HARD_LIMIT))), MM.ceiling_cells())
+    return min(int(ask.cell_limit(_job_limit())), MM.ceiling_cells())
 
 
 def _route_big(workspace: Path, budget: int, *, job_id: str = "", attempt: int = 0) -> dict | None:
@@ -847,7 +867,10 @@ def _native_payload_members(workspace) -> list[str]:
 #: Each must travel in the submission payload, or the remote reads a workspace without it.
 #: port_declaration.json and request.txt: the confirmed boundaries and the flow conditions, which the Fluent export
 #: types its zones from (engines/cfd_exports.fluent_types)
-REMOTE_WORKSPACE_FACTS: tuple[str, ...] = ("flow_topology", "port_declaration.json", "request.txt")
+#: RUN-19: the requirements plan, the patch list and the thin-body plan - what the first-cell census beside the mesh
+#: reads (cfd_requirements.measure_first_cells: the wall-function row, the body's walls, the plain wall cell)
+REMOTE_WORKSPACE_FACTS: tuple[str, ...] = ("flow_topology", "port_declaration.json", "request.txt",
+                                           "cfd_requirements_plan.json", "patches_contract.txt", "thin_regions.json")
 
 
 def plan_refinements(*, surface_level=None, wake: bool = False, boxes: int = 0,
@@ -1654,6 +1677,9 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 strategy = {**strategy, "max_cells": int(summary["max_cells"]),
                             _PLAN_MAX_CELLS: int(strategy.get(_PLAN_MAX_CELLS) or strategy.get("max_cells") or 0)}
                 _write_plan_memory(workspace, strategy)
+                # RUN-18 x RUN-9: the plan grew to what the part needs (its thin parts, gaps, the body at its floor) -
+                # the machine is picked again on the cells it now plans, before it meshes
+                _route_big(workspace, int(summary["max_cells"]), job_id=job_id, attempt=attempt)
             # the honest record travels with the case: the manifest reports the per-region
             # layer decisions this pass actually authored (stale records are removed)
             LP.write_layer_policy(workspace, _policy)
@@ -1685,7 +1711,8 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                             + _sealed_note(_cavities)
                             + (f"; {summary['wake_note']}" if summary.get("wake_note") else "")
                             + (f"; {summary['gap_note']}" if summary.get("gap_note") else "")
-                            + (f"; {summary['size_note']}" if summary.get("size_note") else ""),
+                            + (f"; {summary['size_note']}" if summary.get("size_note") else "")
+                            + (f"; {summary['thin_note']}" if summary.get("thin_note") else ""),
                     op_id=f"snappy:carving:{attempt}")
             # THE PLAN, as the run's live line shows it: how big, how many wall layers, where finer
             await publish.aplan(cells=strategy.get("max_cells"), layers=summary.get("n_layers"),
@@ -1729,6 +1756,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 return False
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
+            await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             _meshed_any = True
             if result.get("timed_out"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
@@ -1807,8 +1835,9 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
             production, reason, q, wall_faces = False, f"attempt errored: {type(exc).__name__}", {}, 0
             last_valid = False
 
-        logger.info("snappy attempt %d - cells=%s wall_faces=%s skew_faces=%s -> %s (job_id=%s)",
-                    attempt, q.get("cells"), wall_faces, q.get("skew_faces"),
+        from meshpipeline.engines.gates import rss_words as _rss
+        logger.info("snappy attempt %d - cells=%s wall_faces=%s skew_faces=%s, %s -> %s (job_id=%s)",
+                    attempt, q.get("cells"), wall_faces, q.get("skew_faces"), _rss(),
                     "PRODUCTION-GRADE" if production else
                     ("stopped by the size brake (no mesh kept)" if _braked_now else reason[:50]),
                     job_id)
@@ -2071,7 +2100,7 @@ def _gap_plan(field, *, wall_cell: float, target: float, budget: int, band_m: fl
               n_layers: int = 0, limit: int | None = None):
     """The pass's gap plan (engines/gap_sizing.plan_gaps): the narrow spots of the staged wall
     (`field`), boxed at `target` cells across from `wall_cell` (the cell at the wall), costed and
-    checked against the pass's `budget` and the compute limit (`limit`, CELL_HARD_LIMIT unless
+    checked against the pass's `budget` and the compute limit (`limit`, RUN-18's job_limit unless
     the pass is held lower) BEFORE meshing. The mesh without the boxes is costed on the same field
     - the fluid at the background cell (`base_cell`), the wall's own cell (`surface_cell`) a few
     cells deep, the near-wall band (`band_m` deep, at `near_cell`) - and never under the plan's own
@@ -2081,7 +2110,7 @@ def _gap_plan(field, *, wall_cell: float, target: float, budget: int, band_m: fl
     the measured wall (the shell-side heat exchanger: 715 k priced, 684 k made), and a narrow
     spot's finer wall carries its own (_layer_cells). A failed reading plans nothing."""
     from meshpipeline.engines import gap_sizing as GS
-    limit = int(polcfg.CELL_HARD_LIMIT if limit is None else limit)
+    limit = int(_job_limit() if limit is None else limit)
     empty = GS.GapPlan(GS.NO_NARROW, budget_in=int(budget), budget=int(budget), limit=limit)
     if field is None:
         return empty
@@ -2163,7 +2192,7 @@ def _near_band(gated: dict | None, R, *, wall_cell: float, budget_cells: float, 
         return default, "", False
     depth, note = R.plan_near_band(wall_cell=wall_cell, default_depth=default,
                                    budget_cells=budget_cells, areas=inputs[0], radius=inputs[1],
-                                   n_layers=n_layers, hard_cells=polcfg.CELL_HARD_LIMIT)
+                                   n_layers=n_layers, hard_cells=_job_limit())
     return (depth, note, True) if note else (default, "", False)
 
 
@@ -2944,6 +2973,9 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                               *(strategy.get("local_boxes") or [])],
                 near_band_depth=_band_m if _band_set else None,
                 distance_regions=_narrow_surfaces_, requirements=_ask)
+            if int(summary.get("max_cells") or 0) > int(_budget or 0):
+                # RUN-18 x RUN-9: the plan grew to what the part needs - the machine is picked on what it now plans
+                _route_big(workspace, int(summary["max_cells"]), job_id=job_id, attempt=attempt)
             if _ask is not None and attempt == 1:
                 await _say_requirements(publish, _ask.lines(), job_id=str(job_id or ""))
             _stop_on_repeated_case(workspace, _reviewed_ws, job_id=job_id,
@@ -2985,6 +3017,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                 return False
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
+            await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             if result.get("timed_out"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
                 # the attempt is replayed as an infrastructure failure

@@ -971,6 +971,14 @@ def _exchange(workspace, *, engine: str, timeout: int, operation_key: str,
     except Exception as exc:  # noqa: BLE001 - any failure is a LOUD mesh failure, not a local run
         if isinstance(result, dict) and "rc" in result:
             return {**_uncollected(engine, result, exc), "ran_on": ran_on}
+        from meshpipeline.adapters.mesh_execution.gce_vm import RULE_REFUSED, MachineRefused
+        if isinstance(exc, MachineRefused):
+            # RUN-16: Compute Engine refused the machine this plan needs, and no rung below it holds the plan
+            # (mesh_machine.fallback): said in seconds, as never started - the engine's passes stop on it
+            # (snappy drivers._stop_on_launch_failure) instead of waiting VM_START_S on each
+            return {**_fail(engine, f"{type(exc).__name__}: {exc}"), "machine_refused": RULE_REFUSED,
+                    "launch_failed": ("the larger machine this mesh needs is not available right now "
+                                      f"({str(exc)[:200]})")}
         return _fail(engine, f"{type(exc).__name__}: {exc}")
     finally:
         if on_vm and vm_holder() and (collection_complete or isinstance(result, dict)):

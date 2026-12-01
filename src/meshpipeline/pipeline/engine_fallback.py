@@ -267,6 +267,8 @@ _REASON_GENERIC = "it did not produce a mesh that passed its checks"
 
 #: The rule (docs/RULES.md, rulebook 75).
 LAD_RETRY_BEARS = "LAD-cfd-8"
+#: the failure fact the executor writes when a refused-but-kept mesh's thin parts can be given more (CFDREQ-46)
+THIN_RETRY_FACT = "thin_retry"
 
 #: WHAT THE NEXT ATTEMPT ON THE SAME ENGINE CHANGES, per blocking gate, for the engines whose plan is
 #: rules-made (the snappy driver, the cfMesh writer): {gate: {engine: the lever, in words}}. An engine
@@ -403,6 +405,10 @@ def refusal_without_lever(state: Mapping) -> bool:
         return False
     gate = str(state.get("executor_failed_gate") or "")
     facts = state.get("executor_failure_facts")
+    if isinstance(facts, Mapping) and facts.get(THIN_RETRY_FACT):
+        # CFDREQ-46 on a refused-but-kept mesh (LAD-cfd-8 amended): its wall missed the thin parts while their plan
+        # was held back, and the full rule (or the room the limit leaves) is the next attempt's lever
+        return False
     return bool(gate) and not lever_bears(gate, str(state.get("engine") or ""),
                                           facts if isinstance(facts, Mapping) else None)
 
@@ -963,6 +969,18 @@ class Failure:
         return d
 
 
+def near_miss_words(caveats) -> str:
+    """The half-sentence for a sound mesh sent on by a requirement near miss: the first caveat's own words."""
+    for c in caveats or ():
+        if isinstance(c, Mapping) and str(c.get("gate") or "") == "domain_extent":
+            return _REASON_BY_CAUSE[FailureCause.DOMAIN_EXTENT]
+        if isinstance(c, Mapping):
+            w = str(c.get("words") or c.get("message") or c.get("said") or "").strip()
+            if w:
+                return w
+    return "a requirement you set came out near but not at what you asked"
+
+
 def classify(state: Mapping) -> Failure | None:
     """What stopped the attempt whose result the state now holds, or None when it did not fail."""
     from meshpipeline.contracts.failure_cause import StopClass, stop_class_of
@@ -977,11 +995,12 @@ def classify(state: Mapping) -> Failure | None:
                            "than our floor", StopClass.CHECK_FAILED.value)
         if _rp.note_caveats(state.get("requirement_caveats")):
             return Failure(NEVER, "over_cell_limit",
-                           "the mesh is sound and bigger than one standard job is sized for",
+                           "the mesh is sound and bigger than one job is built to",
                            StopClass.CHECK_FAILED.value)
         if state.get("requirement_caveats"):
-            return Failure(NEVER, "requirements_near_miss",
-                           "the far-field domain came out short of the size you asked for",
+            # said by the caveat itself: every near miss read "the far-field domain came out short of the size you
+            # asked for" - the aircraft of 30 Nov (run eight) ended attempt 1 on CFDREQ-46's thin-parts caveat so
+            return Failure(NEVER, "requirements_near_miss", near_miss_words(state.get("requirement_caveats")),
                            StopClass.CHECK_FAILED.value)
         if str(state.get("reviewer_verdict", "") or "").upper() == "FAIL":
             # a validated mesh the review did not pass: never the engine's own failing. With no

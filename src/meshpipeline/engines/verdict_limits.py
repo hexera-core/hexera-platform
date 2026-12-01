@@ -152,10 +152,22 @@ def coverage_words(quality: Mapping, measured: Any, limit: Any) -> str:
     line names the treatment the wall was built for, how much of the wall it reached, and what the first
     cell is where the layers did not grow - the wall's own cell. "" when coverage meets the limit or the
     treatment is not known (the generic row stands)."""
+    if quality.get("layer_coverage_basis") == "first_cell_unmeasured":
+        # RUN-19: a wall-function wall whose first cells were not measured - said, never judged on the layer count
+        from meshpipeline.engines.cfd_requirements import unmeasured_words
+        said = unmeasured_words(quality)
+        return said[0].upper() + said[1:] if said else ""
     try:
         got, lim = float(measured), float(limit)
     except (TypeError, ValueError):
         return ""
+    if quality.get("layer_coverage_basis") == "first_cell":
+        # CFDREQ-52: a wall-function ask is judged on the first cell - said met or not, with the thin parts apart
+        from meshpipeline.engines.cfd_requirements import treated_words
+        said = treated_words(quality)
+        if said:
+            return (f"Wall functions need the first cell at the height asked: the wall is treated on {got:.0f}% "
+                    f"(we aim for at least {lim:.0f}%) - " + said)
     if got >= lim:
         return ""
     tall = _by_height(quality, got, lim)
@@ -348,6 +360,8 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
         row = {"key": lim.key, "label": label, "op": lim.op, "limit": limit,
                "measured": _plain(measured), "source": lim.source, **rule}
         if lim.key == "layer_coverage_pct":
+            if quality.get("layer_coverage_basis") in ("first_cell", "first_cell_unmeasured"):
+                row["label"] = "Wall with its first cell at the height asked, or smaller where the part is thin (percent)"
             said = coverage_words(quality, measured, limit)
             if said:
                 row["said"] = said

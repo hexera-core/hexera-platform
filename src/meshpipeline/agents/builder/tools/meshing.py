@@ -201,6 +201,12 @@ def configure_mesh(ctx: BuilderToolContext, args: dict) -> dict:
         # produced it, so the engine measures physical size instead of bare numbers.
         from meshpipeline.cad.staging import staged_surface
 
+        # RUN-18: snappyHexMesh and cfMesh grow the base plan to what the part needs, up to the size built without
+        # asking - an AI plan is replaced by the rules plan only past that; the other engines keep the standard
+        # machine's limit for now
+        from meshpipeline.engines.cell_need import engine_limit
+        _limit = engine_limit(ename)
+
         def _render(rules_args: dict | None = None) -> dict:
             # the AI plan (None), or the rules plan's arguments written the same way
             a = args if rules_args is None else rules_args
@@ -209,7 +215,7 @@ def configure_mesh(ctx: BuilderToolContext, args: dict) -> dict:
                 workspace, geometry_file=g,
                 strategy=strategy if rules_args is None else {k: a[k] for k in _keys if k in a},
                 wall_patch=wall, contract_patches=_contract_patches(workspace), args=a,
-                cell_budget=polcfg.CELL_HARD_LIMIT,
+                cell_budget=polcfg.CELL_HARD_LIMIT,   # the base plan is sized as before; RUN-18 grows it
                 surface=staged_surface(ctx.geometry, Path(workspace) / g))
         result = _render()
         if isinstance(result, dict) and result.get("success"):
@@ -218,7 +224,7 @@ def configure_mesh(ctx: BuilderToolContext, args: dict) -> dict:
             from meshpipeline.engines.plan_guard import keep_no_worse
             result = keep_no_worse(engine=ename, workspace=Path(workspace), ai_strategy=strategy,
                                    ai_result=result, render=_render,
-                                   limit=int(polcfg.CELL_HARD_LIMIT), job_id=ctx.job_id)
+                                   limit=int(_limit), job_id=ctx.job_id)
         if isinstance(result, dict) and result.get("success"):
             _sig_file.write_text(_sig)   # mark configured only on a real render
         return result
