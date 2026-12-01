@@ -1,0 +1,336 @@
+# Responsibility: Close a CAD-fitted gmsh volume on the hex core's join instead of the far-field box: the thin band of tetrahedra between the layer top (or the bare wall) and the cubes' stepped surface (LAD-cfd-23).
+# Owns: the band's gmsh volume, its size field, its named surfaces (the wall, the band's side of the join) and its mesh file.
+# Boundaries: runs inside the bodyfit_mesh.py stage process (gmsh already started, the wall and the layers already built by that stage); it changes no layer and decides nothing - the join surface comes from engines/bodyfit/hexcore_block.py.
+# Collaborates with: engines/bodyfit/bodyfit_mesh.py (hands over after the layers), engines/bodyfit/runner.py (converts the file and joins it to the cubes).
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import numpy as np
+
+from meshpipeline.engines.bodyfit import hexcore as HX
+
+MM = 1000.0
+
+
+def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: list, inner: list[int],
+                  layer_vols: list[int], bare_tags: list[int] | tuple = (), stack=None) -> int:
+    """The band volume between `inner` (the layer top and side walls, or the bare wall; route P: its layer stack's
+    filler surface) and the join surface, meshed and written to bodyfit_<route>.msh (metres) - or, with route P's
+    `stack`, stitched with its prisms into constant/polyMesh. Returns 0, or raises (the stage's record says why)."""
+    geo = gmsh.model.geo
+    geo.synchronize()
+    j = np.load(ws / HX.JOIN_FILE)
+    xyz, tris = np.asarray(j["points"], float), np.asarray(j["tris"], np.int64)
+    s_join = gmsh.model.addDiscreteEntity(2)
+    off = int(gmsh.model.mesh.getMaxNodeTag()) + 1
+    gmsh.model.mesh.addNodes(2, s_join, (np.arange(len(xyz)) + off).tolist(), xyz.ravel().tolist())
+    gmsh.model.mesh.addElementsByType(s_join, 2, [], (tris + off).ravel().tolist())
+    s_floor = None
+    if "floor_axis" in j.files:
+        # LAD-cfd-20 + 21: the body stands on the floor; the cut reached it, so the band is closed by its own piece of
+        # floor - from the cubes' edge on the floor to the wall's contact with it
+        s_floor = _floor_piece(gmsh, j, tris, off, inner, float(j["cube_min_mm"]), rec)
+        vband = geo.addVolume([geo.addSurfaceLoop([s_join, s_floor, *inner])])
+    else:
+        vband = geo.addVolume([geo.addSurfaceLoop([s_join]), geo.addSurfaceLoop(inner)])
+    geo.synchronize()
+    # LAD-cfd-23: the band's cells on the layer top (the wall cell, finer under a thin last layer)
+    h0 = HX.top_size(float(spec["wall_m"]), HX.last_layer(spec)) * MM
+    rec["band_top_mm"] = round(h0, 6)
+    hmin = float(spec["min_m"]) * MM
+    hcube = float(j["cube_min_mm"])
+    f1 = gmsh.model.mesh.field.add("Distance")
+    gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
+    f2 = gmsh.model.mesh.field.add("MathEval")
+    gmsh.model.mesh.field.setString(f2, "F", f"min({hcube:.9g}, {h0:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
+    gmsh.model.mesh.field.setAsBackgroundMesh(f2)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", hcube)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+    # the join is triangles (its squares split in their plane), so HXT fills the band with no pyramid; a stepped
+    # layer end (A3) has square side walls, which only the Delaunay fill closes
+    gmsh.option.setNumber("Mesh.Algorithm3D", 1 if bare_tags else 10)
+    gmsh.option.setNumber("Mesh.Optimize", 1)
+    gmsh.model.addPhysicalGroup(2, [s[1] for s in base] + list(bare_tags), name=spec["wall_name"])
+    gmsh.model.addPhysicalGroup(2, [s_join], name=HX.JOIN_BAND)
+    if s_floor is not None:
+        gmsh.model.addPhysicalGroup(2, [s_floor], name=str(spec["ground"]["name"]))
+    gmsh.model.addPhysicalGroup(3, [vband, *layer_vols], name="fluid")
+    rec["filler"] = HX.CUBES
+    rec["join_triangles"] = int(len(tris))
+    t = time.monotonic()
+    gmsh.model.mesh.generate(3)
+    rec["volume_s"] = round(time.monotonic() - t, 1)
+    types: dict = {}
+    for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
+        types[gmsh.model.mesh.getElementProperties(int(et))[0]] = int(len(etags))
+    rec["elements3d"] = types
+    rec["band_cells"] = int(sum(types.values()))
+    flat = _flat_band(gmsh, h0)
+    rec["band_flat_tets"] = flat
+    if flat:
+        # LAD-cfd-23's guard: a band tetrahedron with no real height (its corners in one plane - on the stepped join, a
+        # pinch the cut repair left) is a broken cell; the route is built with plain tetrahedra instead
+        raise ValueError(f"{flat} band tetrahedra have no height (under {HX.BAND_HEIGHT_FLOOR:g} of the band's cell)")
+    if stack is not None:
+        _write_layered(gmsh, ws, spec, stack, xyz, rec, floor=_floor_of(j))
+        return 0
+    gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+    gmsh.option.setNumber("Mesh.Binary", 0)
+    gmsh.option.setNumber("Mesh.SaveAll", 0)
+    gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / MM)
+    gmsh.write(str(ws / f"bodyfit_{route}.msh"))
+    return 0
+
+
+#: a point is on the floor when it is this share of the model's span from it (bodyfit_mesh's own box tolerance)
+FLOOR_TOL = 1e-6
+
+
+def flat_tets(X: np.ndarray, T: np.ndarray, size: float) -> int:
+    """How many tetrahedra (rows of T into points X) are inverted or flat: a height (3 x volume over the largest face)
+    under HX.BAND_HEIGHT_FLOOR of `size`."""
+    T = np.asarray(T, np.int64).reshape(-1, 4)
+    if not len(T):
+        return 0
+    a, b, c, d = (np.asarray(X, float)[T[:, k]] for k in range(4))
+    vol = np.einsum("ij,ij->i", np.cross(b - a, c - a), d - a) / 6.0
+    faces = [np.linalg.norm(np.cross(q - p, r - p), axis=1) / 2.0 for p, q, r in ((a, b, c), (a, b, d), (a, c, d), (b, c, d))]
+    height = 3.0 * np.abs(vol) / np.maximum(np.max(faces, axis=0), 1e-300)
+    return int(((vol <= 0) | (height < HX.BAND_HEIGHT_FLOOR * float(size))).sum())
+
+
+def _flat_band(gmsh, size: float) -> int:
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(tags.max()) + 1, 3))
+    X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
+    n = 0
+    for k, conn in zip(*gmsh.model.mesh.getElements(3)[::2], strict=True):
+        if int(k) == 4:
+            n += flat_tets(X, conn.astype(np.int64).reshape(-1, 4), size)
+    return n
+
+
+def _floor_of(j) -> tuple[int, float] | None:
+    return (int(j["floor_axis"]), float(j["floor_mm"])) if "floor_axis" in j.files else None
+
+
+def boundary_edges(T: np.ndarray) -> np.ndarray:
+    """The edges (pairs of node ids) used by exactly one triangle of T (the open rim of a surface)."""
+    T = np.asarray(T, np.int64).reshape(-1, 3)
+    if not len(T):
+        return np.zeros((0, 2), np.int64)
+    e = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    k = np.sort(e, axis=1)
+    _u, inv, cnt = np.unique(k, axis=0, return_inverse=True, return_counts=True)
+    return e[cnt[inv.ravel()] == 1]
+
+
+def chain_loops(edges: np.ndarray) -> list[np.ndarray]:
+    """Closed loops of node ids from rim edges (each node on one loop meets two rim edges). Raises ValueError on a rim
+    that does not close or that touches itself."""
+    nxt: dict[int, list[int]] = {}
+    for a, b in np.asarray(edges, np.int64).reshape(-1, 2).tolist():
+        nxt.setdefault(a, []).append(b)
+        nxt.setdefault(b, []).append(a)
+    if any(len(v) != 2 for v in nxt.values()):
+        raise ValueError("the floor's rim is not a set of simple loops")
+    seen: set[int] = set()
+    loops = []
+    for s0 in nxt:
+        if s0 in seen:
+            continue
+        loop, prev, cur = [s0], -1, s0
+        seen.add(s0)
+        while True:
+            a, b = nxt[cur]
+            n = b if a == prev else a
+            if n == s0:
+                break
+            if n in seen:
+                raise ValueError("the floor's rim is not a set of simple loops")
+            loop.append(n)
+            seen.add(n)
+            prev, cur = cur, n
+        loops.append(np.array(loop, np.int64))
+    return loops
+
+
+def _inside(pt: np.ndarray, poly: np.ndarray) -> bool:
+    x, y = float(pt[0]), float(pt[1])
+    px, py = poly[:, 0], poly[:, 1]
+    qx, qy = np.roll(px, -1), np.roll(py, -1)
+    cross = (py > y) != (qy > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xs = px + (y - py) * (qx - px) / (qy - py)
+    return bool(np.count_nonzero(cross & (x < xs)) % 2)
+
+
+def nest_loops(polys: list[np.ndarray]) -> list[tuple[int, list[int]]]:
+    """Planar loops (each (k, 2)) grouped into regions by the even-odd rule: [(outer loop, [its hole loops])]. A loop
+    inside an even number of others bounds a region; one inside an odd number is a hole of the smallest loop round
+    it."""
+    n = len(polys)
+    inside = [[j for j in range(n) if j != i and _inside(polys[i][0], polys[j])] for i in range(n)]
+    area = [abs(float(0.5 * np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))) for p in polys]
+    out: dict[int, list[int]] = {i: [] for i in range(n) if len(inside[i]) % 2 == 0}
+    for i in range(n):
+        if len(inside[i]) % 2 == 1:
+            parent = min(inside[i], key=lambda q: area[q])
+            out.setdefault(parent, []).append(i)
+    return sorted(out.items())
+
+
+def _floor_piece(gmsh, j, tris: np.ndarray, off: int, inner: list[int], h_mm: float, rec: dict) -> int:
+    """The band's piece of floor (LAD-cfd-20 + 21): the floor between the cubes' edge on it (the join's open rim) and
+    the wall's contact (the inner surface's open rim), triangulated in its plane by gmsh with no new point on either
+    rim (each rim segment one mesh edge), its nodes on the rims the join's and the wall's own; facing into the fluid.
+    Returns the discrete surface's tag."""
+    from scipy.spatial import cKDTree
+    ax, at, up = int(j["floor_axis"]), float(j["floor_mm"]), int(j["floor_up"])
+    keep = [d for d in range(3) if d != ax]
+    tags_all, xyz_all, _p = gmsh.model.mesh.getNodes()
+    tags_all = tags_all.astype(np.int64)
+    X = np.zeros((int(tags_all.max()) + 1, 3))
+    X[tags_all] = xyz_all.reshape(-1, 3)
+    # the rims: the join's (its node ids + off are its gmsh tags) and the inner surfaces' (gmsh tags)
+    rims = [boundary_edges(tris) + off]
+    Ti = []
+    for t in inner:
+        et, _e, en = gmsh.model.mesh.getElements(2, t)
+        Ti += [c.astype(np.int64).reshape(-1, 3) for k, c in zip(et, en, strict=True) if int(k) == 2]
+    if Ti:
+        rims.append(boundary_edges(np.vstack(Ti)))
+    span = float(np.ptp(X[tags_all], axis=0).max()) or 1.0
+    tol = FLOOR_TOL * span
+    loops: list[np.ndarray] = []
+    for E in rims:
+        if not len(E):
+            continue
+        if (np.abs(X[E.ravel(), ax] - at) > tol).any():
+            raise ValueError("an open rim of the band lies off the floor")
+        loops += chain_loops(E)
+    if not loops:
+        raise ValueError("the cut reached no floor")
+    regions = nest_loops([X[lp][:, keep] for lp in loops])
+    cur = gmsh.model.getCurrent()
+    gmsh.model.add("hexcore_floor")
+    try:
+        g = gmsh.model.geo
+        pt_of: dict[int, int] = {}
+        for lp in loops:
+            seg = np.linalg.norm(X[lp] - X[np.roll(lp, -1)], axis=1)
+            near = 0.5 * (seg + np.roll(seg, 1))
+            for tag, h in zip(lp.tolist(), near.tolist(), strict=True):
+                pt_of[tag] = g.addPoint(*X[tag].tolist(), min(h, h_mm))
+        curve_loops, lines = [], []
+        for lp in loops:
+            ls = [g.addLine(pt_of[a], pt_of[b]) for a, b in zip(lp.tolist(), np.roll(lp, -1).tolist(), strict=True)]
+            lines += ls
+            curve_loops.append(g.addCurveLoop(ls))
+        for outer, holes in regions:
+            g.addPlaneSurface([curve_loops[outer]] + [curve_loops[h] for h in holes])
+        g.synchronize()
+        for ln in lines:
+            gmsh.model.mesh.setTransfiniteCurve(ln, 2)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", h_mm)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+        gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 1)
+        gmsh.model.mesh.generate(2)
+        ft, fx, _ = gmsh.model.mesh.getNodes()
+        F = []
+        for _dim, sf in gmsh.model.getEntities(2):
+            et, _e, en = gmsh.model.mesh.getElements(2, sf)
+            F += [c.astype(np.int64).reshape(-1, 3) for k, c in zip(et, en, strict=True) if int(k) == 2]
+        Fm = np.vstack(F)
+        fx = fx.reshape(-1, 3)
+        ft = ft.astype(np.int64)
+    finally:
+        gmsh.model.remove()
+        gmsh.model.setCurrent(cur)
+    # the floor's nodes on the rims are the join's and the wall's (by position); the rest are new
+    rim_tags = np.array(sorted(pt_of), np.int64)
+    d, k = cKDTree(X[rim_tags]).query(fx, k=1)
+    on_rim = d <= tol
+    new_tag = np.empty(len(ft), np.int64)
+    new_tag[on_rim] = rim_tags[k[on_rim]]
+    first = int(gmsh.model.mesh.getMaxNodeTag()) + 1
+    new_tag[~on_rim] = first + np.arange(int((~on_rim).sum()))
+    idx = np.zeros(int(ft.max()) + 1, np.int64)
+    idx[ft] = np.arange(len(ft))
+    Fl = new_tag[idx[Fm]]
+    P3 = np.zeros((int(new_tag.max()) + 1, 3))
+    P3[new_tag] = fx
+    nrm = np.cross(P3[Fl[:, 1]] - P3[Fl[:, 0]], P3[Fl[:, 2]] - P3[Fl[:, 0]])[:, ax]
+    flip = nrm * up < 0
+    Fl[flip] = Fl[flip][:, [0, 2, 1]]
+    s_floor = gmsh.model.addDiscreteEntity(2)
+    gmsh.model.mesh.addNodes(2, s_floor, new_tag[~on_rim].tolist(), fx[~on_rim].ravel().tolist())
+    gmsh.model.mesh.addElementsByType(s_floor, 2, [], Fl.ravel().tolist())
+    rec.update(floor_triangles=int(len(Fl)), floor_loops=len(loops), floor_regions=len(regions),
+               floor_new_nodes=int((~on_rim).sum()))
+    return s_floor
+
+
+def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec: dict,
+                   floor: tuple[int, float] | None = None) -> None:
+    """Route P with the cubes: the stack's prisms and the band's tetrahedra stitched into constant/polyMesh
+    (engines/bodyfit/prism_layers.write_polymesh), the wall and the band's side of the join as its patches. gmsh's
+    nodes are matched back to the stack's points by position, as the tetrahedral fill does."""
+    import shutil
+
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    P = stack.points()
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    xyz = xyz.reshape(-1, 3)
+    tags = tags.astype(np.int64)
+    span = float(np.ptp(np.vstack([P, join_xyz]), axis=0).max()) or 1.0
+    dist, near = cKDTree(P).query(xyz, k=1)
+    extra = dist > 1e-9 * span
+    gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+    gidx[tags[~extra]] = near[~extra]
+    gidx[tags[extra]] = len(P) + np.arange(int(extra.sum()))
+    Pall = np.vstack([P, xyz[extra]])
+    et, _e, en = gmsh.model.mesh.getElements(3)
+    tets = np.zeros((0, 4), dtype=np.int64)
+    for k, conn in zip(et, en, strict=True):
+        if int(k) == 4:
+            tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    jd, jn = cKDTree(Pall).query(join_xyz, k=1)
+    on_join = np.zeros(len(Pall), bool)
+    on_join[jn[jd <= 1e-9 * span]] = True
+    nv = len(stack.V)
+
+    names, types = [spec["wall_name"], HX.JOIN_BAND], ["wall", "patch"]
+    if floor is not None:
+        names.append(str(spec["ground"]["name"]))
+        types.append("wall")
+
+    def patch_of(rows):
+        rows = np.asarray(rows)
+        F = np.where(rows < 0, rows[:, :1], rows)
+        out = np.full(len(rows), -1)
+        out[on_join[F].all(axis=1)] = 1
+        out[(F < nv).all(axis=1)] = 0
+        if floor is not None:
+            # every corner on the floor: the ground (a wall face never lies in it - the body was cut there). The wall's
+            # contact nodes are the surface STL's single-precision points, off a floor that is not at 0 by up to 1e-7
+            # of its height (board part 00061861: faces left on no patch, "open cells"), hence the box's tolerance
+            out[(np.abs(Pall[F][:, :, floor[0]] - floor[1]) < FLOOR_TOL * span).all(axis=1)] = 2
+        return out
+    pm = ws / "constant" / "polyMesh"
+    shutil.rmtree(pm, ignore_errors=True)
+    res = PL.write_polymesh(pm, Pall, tets, stack.prisms(), stack.split_sides(), patch_of,
+                            names, types, cells=stack.step_cells())
+    rec.update({f"stitch_{k}": v for k, v in res.items()})
+    rec["cells"] = res["cells"]
+    rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"],
+                         "layer cells (step bands merged)": res.get("layer_cells")}
+
+
+__all__ = ["boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]

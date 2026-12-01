@@ -60,7 +60,7 @@ LANES = {"gmsh": "gmsh_flow"}
 #: what each engine built for each requirement (beside the case; the report reads it after the mesh)
 PLAN_FILE = "cfd_requirements_plan.json"
 #: the CFD engines (engines/registry names)
-ENGINES = ("snappy", "cfmesh", "snappy_multiregion", "gmsh", "vmtk", "snapgrid", "netgen")
+ENGINES = ("snappy", "cfmesh", "snappy_multiregion", "gmsh", "vmtk", "snapgrid", "netgen", "bodyfit")
 #: kinematic viscosity at 20 °C, m^2/s, of the fluids a note may name (one table with the flow conditions')
 NU = _FC.NU
 DEFINITIONS = ("Non-orthogonality: on each internal face, the angle between the face normal and the line joining "
@@ -1124,7 +1124,8 @@ def wrap_rows(ask: Ask, workspace) -> bool:
 
 #: how a line the user reads names the mesher: never by its name (contracts/narration's guard)
 _ENGINE_WORDS = {"snappy": "this mesher", "cfmesh": "this mesher", "snappy_multiregion": "this mesher",
-                 "gmsh": "this mesher", "vmtk": "this mesher", "snapgrid": "this mesher", "netgen": "this mesher"}
+                 "gmsh": "this mesher", "vmtk": "this mesher", "snapgrid": "this mesher", "netgen": "this mesher",
+                 "bodyfit": "this mesher"}
 
 
 def _m(mm) -> float | None:
@@ -3434,7 +3435,7 @@ def _snappy_layers(ask: Ask, text: str, wall_cell_m: float | None, bridge: Mappi
 #: ENG-asks: the engines that set an absolute first layer (a height, or a y+ turned into one) - snappyHexMesh and the
 #: multi-region mesher (this module's snappy_dict), cfMesh (maxFirstLayerThickness), Netgen (its first layer). VMTK
 #: sizes its stack from the vessel radius; gmsh flow and the snap grid build no prism layers.
-FIRST_LAYER_ENGINES = frozenset({"snappy", "snappy_multiregion", "cfmesh", "netgen"})
+FIRST_LAYER_ENGINES = frozenset({"snappy", "snappy_multiregion", "cfmesh", "netgen", "bodyfit"})
 #: CFDREQ-10: the asks of an absolute layer height, and the engines that set one in the order they deliver it over the
 #: whole wall, measured (snappyHexMesh 100% coverage at y+ 1 on s_duct_004, cfMesh 78%; the order only ranks engines
 #: of the job's own ladder, never adds one)
@@ -3779,7 +3780,7 @@ def _say_bridge(ask: Ask, bridged: tuple, g: float, wall_cell_m: float) -> None:
 WORST_KEYS = {"non_orthogonality": ("max_non_ortho", False), "skewness": ("max_skewness", False),
               "aspect_ratio": ("max_aspect_ratio", False), "determinant": ("min_determinant", True),
               "min_volume": ("min_volume", True), "orthogonal_quality": ("min_orthogonal_quality", True)}
-_OPENFOAM = ("snappy", "cfmesh", "snapgrid", "snappy_multiregion", "netgen")
+_OPENFOAM = ("snappy", "cfmesh", "snapgrid", "snappy_multiregion", "netgen", "bodyfit")
 
 
 def _plan(workspace) -> dict:

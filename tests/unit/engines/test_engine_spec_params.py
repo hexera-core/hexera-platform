@@ -56,7 +56,7 @@ def test_engines_producing_topology_reads_capabilities_not_params():
     # engines from a body surface; vmtk internal only.
     assert set(ec.engines_producing_topology("internal")) == {"cfmesh", "gmsh", "netgen", "snappy",
                                                               "vmtk"}
-    assert set(ec.engines_producing_topology("external")) == {"cfmesh", "gmsh", "snappy"}
+    assert set(ec.engines_producing_topology("external")) == {"bodyfit", "cfmesh", "gmsh", "snappy"}
     assert "vmtk" not in ec.engines_producing_topology("external")
     assert ec.engines_producing_topology("bogus") == []
 

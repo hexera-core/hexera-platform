@@ -101,7 +101,7 @@ def test_the_snappy_refusal_names_the_engines_the_declarations_name():
     (2, "internal", {"cfmesh", "netgen"}),
     (MAX_PASSAGES, "internal", {"cfmesh", "netgen"}),
     (MAX_PASSAGES + 1, "internal", set()),
-    (5, "external", {"cfmesh", "snappy", "gmsh"}),                # passages are an internal fact
+    (5, "external", {"cfmesh", "snappy", "gmsh", "bodyfit"}),                # passages are an internal fact
 ])
 def test_the_capability_filter(n, flow, expect):
     order = ladder_order(flow)

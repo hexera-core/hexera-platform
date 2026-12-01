@@ -25,11 +25,11 @@ from typing import Any
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
 _OPENFOAM_HEX = ("snappy", "cfmesh", "snappy_multiregion")
 #: the engines that build one connected fluid region (a second region is a disconnected one)
-_ONE_REGION = ("snappy", "cfmesh", "gmsh", "vmtk")
+_ONE_REGION = ("snappy", "cfmesh", "gmsh", "vmtk", "bodyfit")
 #: the engines whose internal meshes the resolution floor measures (engines/passage_flow)
 _PASSAGE_MEASURED = ("snappy", "cfmesh", "gmsh", "vmtk", "netgen")
 #: every flow engine
-_ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "netgen")
+_ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "netgen", "bodyfit")
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"

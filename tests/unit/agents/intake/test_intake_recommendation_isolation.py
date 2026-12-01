@@ -112,12 +112,12 @@ def test_the_intent_gate_recognises_explicit_requests_and_fails_closed():
 
 def test_the_fixture_shapes_are_what_the_catalog_says():
     from meshpipeline.agents.intake.recommendation import recommend_compatible_engines as R
-    assert R(**_MANY, authorized=True)["compatible_engines"] == ["cfMesh", "snappyHexMesh"]   # names, not keys
+    assert R(**_MANY, authorized=True)["compatible_engines"] == ["CAD-fitted", "cfMesh", "snappyHexMesh"]   # names, not keys
     one = R(**_EXACTLY_ONE, authorized=True)
     assert one["compatible_engines"] == ["cfMesh"]
     # A rejected row survives only when the engine COULD do this purpose from other geometry.
     # An engine the catalog calls incapable of the purpose is not offered at all.
-    assert sum(c["verdict"] == "impossible" for c in one["candidates"]) == 2
+    assert sum(c["verdict"] == "impossible" for c in one["candidates"]) == 3
     assert "purpose_incompatible" not in {code for c in one["candidates"]
                                           for code in c["blocking_rule_codes"]}
     assert R(**_NONE, authorized=True)["compatible_engines"] == []

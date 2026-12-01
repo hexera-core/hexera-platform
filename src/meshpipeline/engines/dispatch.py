@@ -8,10 +8,11 @@ from typing import Any
 # OpenFOAM engines carry LLM-authored dicts that must be scanned before executing; the
 # scan is engine-owned (each bundle carries its own foam_exec clone). gmsh/vmtk author no
 # such dicts.
-_OPENFOAM_ENGINES = frozenset({"cfmesh", "snappy", "snappy_multiregion"})
+_OPENFOAM_ENGINES = frozenset({"bodyfit", "cfmesh", "snappy", "snappy_multiregion"})
 
 
 def engine_runners() -> dict:
+    from meshpipeline.engines.bodyfit.runner import _run_bodyfit_local
     from meshpipeline.engines.cfmesh.native import _run_cartesian_mesh_local
     from meshpipeline.engines.gmsh.gmsh_runner import _run_gmsh_local
     from meshpipeline.engines.netgen.runner import _run_netgen_local
@@ -20,6 +21,7 @@ def engine_runners() -> dict:
     from meshpipeline.engines.snappy_multiregion.multiregion_runner import _run_snappy_multiregion_local
     from meshpipeline.engines.vmtk.vmtk_runner import _run_vmtk_local
     return {
+        "bodyfit":            _run_bodyfit_local,
         "cfmesh":             _run_cartesian_mesh_local,
         "snappy":             _run_snappy_local,
         "snappy_multiregion": _run_snappy_multiregion_local,

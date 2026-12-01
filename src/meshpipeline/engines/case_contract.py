@@ -407,6 +407,26 @@ def _netgen_boundary(ws: Path) -> CaseBoundary | None:
                                  for n in names}, kind="roles", authored_by=RENDERER)
 
 
+def _bodyfit_boundary(ws: Path) -> CaseBoundary | None:
+    """The patches the body-fitted plan names (bodyfit_spec.json): the body's wall, the far field, an inlet and
+    outlet when the box is split into them, and the ground under a body standing on it - the mesh script writes
+    exactly these physical groups."""
+    f = ws / "bodyfit_spec.json"
+    if not f.exists():
+        return None
+    try:
+        spec = json.loads(f.read_text())
+    except (OSError, ValueError) as exc:
+        raise CaseUnreadable(f"bodyfit_spec.json is not JSON ({exc})") from exc
+    patches = {str(spec.get("wall_name") or "body"): "wall", str(spec.get("far_name") or "farfield"): "farfield"}
+    if spec.get("inlet_name") and spec.get("outlet_name"):
+        patches.update({str(spec["inlet_name"]): "inlet", str(spec["outlet_name"]): "outlet"})
+    if isinstance(spec.get("ground"), dict) and spec["ground"].get("name"):
+        # LAD-cfd-20: a body on the ground stands on the box's floor, a wall under the ground's declared name
+        patches[str(spec["ground"]["name"])] = "wall"
+    return CaseBoundary(patches=patches, kind="roles", authored_by=RENDERER)
+
+
 #: How each engine's written case is read. An engine not listed here is not judged (the
 #: multi-region case splits regions after meshing, and its user boundaries cannot be read from
 #: the dicts beforehand).
@@ -416,6 +436,7 @@ _READERS = {
     "gmsh": _gmsh_boundary,
     "vmtk": _vmtk_boundary,
     "netgen": _netgen_boundary,
+    "bodyfit": _bodyfit_boundary,
 }
 
 
@@ -426,7 +447,7 @@ def _topology(ws: Path) -> str:
 
 #: Who writes each covered engine's case - which says whose mistake an unreadable one is.
 _AUTHOR = {"snappy": RENDERER, "cfmesh": RENDERER, "gmsh": BUILDER, "vmtk": RENDERER,
-           "netgen": RENDERER}
+           "netgen": RENDERER, "bodyfit": RENDERER}
 
 
 def read_case_boundary(workspace, engine: str) -> CaseBoundary | None:

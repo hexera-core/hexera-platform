@@ -1,0 +1,323 @@
+# Responsibility: Say, by rule, whether the CAD-fitted mesh fills the open air with cubes (the hex core) or with plain tetrahedra, and size the cubes: the finest and coarsest cube, how far out each size reaches, the wake's cubes, where the cubes stop short of the body - and the plain words for each outcome.
+# Owns: the hex-core rules (LAD-cfd-23 the build's sizes, LAD-cfd-24 the choice and the fallback), the core plan stored in the spec under SPEC_KEY, the filler's words.
+# Boundaries: pure - numbers in, numbers out; it runs no mesher and reads no file. The core is built by engines/bodyfit/hexcore_block.py, the thin band of tetrahedra by engines/bodyfit/hexcore_band.py.
+# Collaborates with: engines/bodyfit/runner.py (asks for the choice once a wall surface exists), engines/bodyfit/plan.py (the wall cell, growth, far and wake cells, the layer stack).
+"""THE HEX CORE, IN RULES.
+
+LAD-cfd-23  CUBES FILL THE OPEN AIR, A THIN BAND OF TETRAHEDRA JOINS THEM TO THE LAYERS. The wall
+            surface and the layer ladder are the CAD-fitted route's own. The air is an octree of cubes
+            in the plan's own far-field box: the finest cube is the wall cell (not the wall
+            triangles' median edge: where they are much finer than the wall cell that more than
+            doubled the cells and the cube-size jumps), the coarsest the largest power-of-two step of it no longer
+            than the far cell (a largest cell the user typed holds);
+            each cube size reaches out to where the tetrahedral fill's cell (wall cell + growth x
+            distance) is twice its edge, so a cube is never coarser than the tetrahedra it replaces;
+            at most BETWEEN cubes of one size before the next; the near wake keeps the cubes no larger
+            than the plan's wake cell, and the finest cubes reach two of their edges past the cut. The
+            cubes stop so the band is BAND_FIRST_CELLS wall cells at its thinnest (thinner, its first
+            tetrahedron spans it and stands a third taller than the tetrahedral fill's), and the band's
+            cells on the layer top are the wall cell, finer only where the plan's last layer would be
+            under L3_FLOOR of a first tetrahedron FIRST_CELL_PER_SIZE of that cell tall (never
+            under TOP_MIN_SHARE of the wall cell). Every cube
+            within that cut distance is taken out, then every cube that leaves the cut surface pinched (an edge or a corner shared
+            by faces that do not form one sheet), and stray islands of cubes. Each square face of the
+            stepped join is split into two triangles in its own plane (the cube keeps its shape, as a
+            seven-face cell), and gmsh fills the band between the layer top and the join with
+            tetrahedra; the band and the cubes are stitched face to face.
+LAD-cfd-24  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TETRAHEDRA. They are used
+            unless the box has a face that is not open far field or the floor (a symmetry plane), or the
+            cells barely grow into the air (a far cell under MIN_GROWTH_STEPS wall cells: cubes save
+            nothing). Per layer route: a hex-core step that stops gives the same route with plain
+            tetrahedra at once. Once the pick is made, a delivered cube mesh that passes every check
+            is kept; one that misses a check the band or the cubes could cause (a place checkMesh
+            flagged in the fill, not inside the layers; on route B also a stack kept on too little of
+            the wall, as its layers grow on the band) is weighed once against the same route built with
+            tetrahedra, and the tetrahedra win only when they are better by LAD-cfd-17's order AND
+            not a near tie (a near tie: no broken cell the tetrahedra avoid, no more missed checks,
+            faces past 70 degrees no more than NEAR_SEVERE_ABS or NEAR_SEVERE_REL above theirs, the
+            full stack on no less than NEAR_COVER_PCT points under theirs) - a near tie keeps the
+            cubes. The core is built once per run and every route fills with it; a core that cannot
+            be built gives tetrahedra for the whole run. The record says which filler was delivered
+            and why.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+
+RULE_BUILD = "LAD-cfd-23"
+RULE_CHOICE = "LAD-cfd-24"
+#: where the core's plan and record are carried in the run's spec (set by the runner once the core is built)
+SPEC_KEY = "hexcore"
+#: the folder beside the case the core is built in (removed at the end of the run)
+CORE_DIR = "_hexcore"
+#: the join's patch on the cubes' side and on the band's side, and the cubes' (unused) body patch
+JOIN_CORE = "hexcore_join"
+JOIN_BAND = "hexcore_join_band"
+BODY_PATCH = "hexcore_body"
+#: the join surface handed to gmsh (millimetres, as gmsh meshes)
+JOIN_FILE = "hexcore_join.npz"
+
+#: LAD-cfd-23
+BETWEEN = 3
+#: a cube size reaches out to where the tetrahedral fill's cell is REACH_FACTOR times its edge
+REACH_FACTOR = 2.0
+#: the band between the layer top and the cubes: at its thinnest (a cube face parallel to the wall) this many
+#: first-cell sizes. Board probe, 30 Nov (the CB-L3 rays of car 00033015, 00062718, 00053533): where the band along
+#: the ray was 2.0 wall cells or more, its first tetrahedron stood 0.45-0.50 wall cells tall, as the tetrahedral
+#: fill's (0.48-0.50; CB-L3 0.32-0.36); under 1.6 wall cells it stood 0.66-0.73 (CB-L3 0.23-0.30)
+BAND_FIRST_CELLS = 2.0
+#: a kept cube's centre is at least the cut distance plus HALF_DIAGONAL of its edge from the body, so its nearest face
+#: can be as close as the cut distance plus this share of its edge
+FACE_MARGIN = 0.366
+#: the first tetrahedron's height over a layer-top triangle, per unit of the fill's cell size there (the same probe:
+#: 0.48-0.50 on the tetrahedral fill of 3 parts) - and the board's last-layer-to-first-cell floor it is held to
+FIRST_CELL_PER_SIZE = 0.5
+L3_FLOOR = 0.30
+#: LAD-cfd-23's guard: a band tetrahedron whose height (3 x volume over its largest face) is under this share of the band's
+#: cell on the layer top is flat - a broken cell (corners in one plane), never a sliver worth keeping
+BAND_HEIGHT_FLOOR = 1e-6
+#: route B with the cubes: snappyHexMesh's room rule (maxThicknessToMedialRatio, 0.3 on the tetrahedra) on the band
+#: alone. Its far side is the join, which snappy reads as the other side of a gap: at 0.3 the stack came out at half
+#: the plan (board part 00039457, cubes delivered: stack 1.02 against the plan's 1.78 mm, CB-L3 0.30; the tetrahedra
+#: 0.42). With BAND_SLIP_ANGLE the cube mesh was delivered with the full stack (1.78 mm, CB-L3 0.53)
+BAND_MEDIAL_RATIO = 0.6
+#: ...and snappy's slipFeatureAngle on the band: its points on a patch with no layers (the join) slide along it when the
+#: shrink pushes them at more than this angle (30 on the tetrahedra). At 30 the join slid 0.26-0.52 mm, just past
+#: PIN_SHARE of a cube, on 5 of 6 lab runs (3 parts), and the cube mesh fell back to tetrahedra; at 1 it slid 1.18
+#: mm; at 179 (held) 780 points slid at most 0.34 mm (cap 0.47) and were put back (00039457)
+BAND_SLIP_ANGLE = 179.0
+#: route B: a band join point snappyHexMesh's layer shrink slid is put back on the cubes' own point when it moved
+#: less than this share of the finest cube (the join's points are at least that far apart)
+PIN_SHARE = 0.25
+#: a cube is cut when its centre is nearer the body than the cut distance plus this share of its edge (half
+#: its diagonal: the whole cube is then clear of the cut distance)
+HALF_DIAGONAL = 0.866
+MAX_LEVELS = 10
+#: LAD-cfd-24: the far cell must be at least this many wall cells for the cubes to save anything
+MIN_GROWTH_STEPS = 4.0
+#: LAD-cfd-24's near tie: the cube mesh's faces past 70 degrees may exceed the tetrahedra's by this many, or this
+#: share of theirs, and its full-stack cover may be this many points under theirs
+NEAR_SEVERE_ABS = 5
+NEAR_SEVERE_REL = 0.1
+NEAR_COVER_PCT = 1.0
+#: LAD-cfd-24: the orthogonal-quality floor (Fluent's: a cell under it is unusable); cubes with cells in the fill under
+#: it lose to tetrahedra without
+OQ_FLOOR = 0.01
+#: the box's faces the cubes can carry (the open far field and its inlet and outlet)
+OPEN_KINDS = ("farfield", "inlet", "outlet", "patch")
+
+#: the fillers a route is delivered with, and why
+CUBES = "cubes"
+TETS = "tets"
+WHY_CUBES = "cubes"
+WHY_RULE = "tets_by_rule"
+WHY_STOP = "tets_after_hexcore_stop"
+WHY_WORSE = "tets_better_than_cubes"
+
+
+def levels(wall_m: float, far_m: float) -> int:
+    """How many times the coarsest cube is halved to reach the wall cell: the largest n with wall x 2^n no longer
+    than the far cell (at most MAX_LEVELS)."""
+    w, f = float(wall_m), float(far_m)
+    if w <= 0 or f < w:
+        return 0
+    return int(min(MAX_LEVELS, math.floor(math.log2(f / w) + 1e-9)))
+
+
+def block_counts(domain_min: Sequence[float], domain_max: Sequence[float], cube_m: float) -> list[int]:
+    """The coarse block's cells along each axis: the box's span over the coarsest cube, rounded (the box is the
+    plan's own, so a cell is off a cube by at most a few percent)."""
+    return [max(1, int(round((float(b) - float(a)) / float(cube_m)))) for a, b in zip(domain_min, domain_max,
+                                                                                       strict=True)]
+
+
+def distance_levels(wall_m: float, growth_rate: float, n_levels: int, cut_m: float = 0.0) -> list[tuple[float, int]]:
+    """(distance from the wall in metres, refinement level) pairs, finest first: level k (cube edge wall x
+    2^(n-k)) reaches to where the tetrahedral fill's cell (wall + rate x distance) is REACH_FACTOR times that
+    edge, and at least JOIN_REACH of its own cubes past the cut (`cut_m`), so the band always meets the finest
+    cubes and the octree's own steps grade them out (a deep stack would otherwise put coarser cubes on the join)."""
+    out = []
+    w, g = float(wall_m), float(growth_rate)
+    last = 0.0
+    for k in range(n_levels, 0, -1):
+        edge = w * 2 ** (n_levels - k)
+        r = max((REACH_FACTOR * edge - w) / g, 0.0) if g > 0 else 0.0
+        if cut_m > 0:
+            r = max(r, float(cut_m) + JOIN_REACH * edge)
+        r = max(r, last)
+        last = r
+        out.append((r, k))
+    return out
+
+
+#: the finest cubes reach at least this many of their edges past the cut (LAD-cfd-23)
+JOIN_REACH = 2.0
+
+
+def last_layer(spec: Mapping) -> float:
+    """The plan's last layer height in metres (0 when the plan has no layers)."""
+    n, h1 = int(spec.get("layers") or 0), float(spec.get("first_m") or 0.0)
+    if n <= 0 or h1 <= 0:
+        return 0.0
+    return h1 * float(spec.get("layer_growth") or 1.2) ** (n - 1)
+
+
+def top_size(wall_m: float, last_m: float = 0.0) -> float:
+    """LAD-cfd-23: the band's cell size on the layer top - the wall cell, made finer only where the plan's last layer
+    is so thin that a first tetrahedron of the wall cell (FIRST_CELL_PER_SIZE of it tall) would put the last layer
+    under L3_FLOOR of it."""
+    w = float(wall_m)
+    if last_m <= 0:
+        return w
+    return max(TOP_MIN_SHARE * w, min(w, float(last_m) / (L3_FLOOR * FIRST_CELL_PER_SIZE)))
+
+
+#: ...but never under this share of the wall cell: a stack far thinner than the plan's floor (a user's) misses
+#: CB-L3 with the tetrahedra too, and the band's cells would grow as the cube of the shrink (ground lab, 30 Nov: a
+#: last layer of 0.04 wall cells took the block from 37 to 120 thousand cells)
+TOP_MIN_SHARE = 0.5
+
+
+def wake_level(cube_max_m: float, wake_m: float, n_levels: int) -> int:
+    """The refinement level whose cube is no larger than the plan's wake cell (0 when the coarsest already is)."""
+    if wake_m <= 0 or cube_max_m <= wake_m:
+        return 0
+    return int(min(n_levels, math.ceil(math.log2(float(cube_max_m) / float(wake_m)) - 1e-9)))
+
+
+def cut_distance(stack_m: float, wall_m: float) -> float:
+    """Where the cubes stop: the layer stack's height plus the band, so that the band is BAND_FIRST_CELLS wall cells
+    at its thinnest (a kept cube's face parallel to the wall sits FACE_MARGIN of its edge past the cut distance; the
+    cubes there are the finest, the wall cell)."""
+    w = float(wall_m)
+    return float(stack_m) + (BAND_FIRST_CELLS - FACE_MARGIN) * w
+
+
+def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
+    """The cubes the cut takes out: those whose centre is within the cut distance plus half their diagonal of the
+    body (numpy arrays of centre distance and edge, one per cube)."""
+    import numpy as np
+    return np.asarray(dist_m, float) < cut_distance(stack_m, wall_m) + HALF_DIAGONAL * np.asarray(edge_m, float)
+
+
+def plan_core(spec: Mapping) -> dict:
+    """LAD-cfd-23: the core's numbers for this plan (metres); the finest cube is the plan's wall cell."""
+    from meshpipeline.engines.bodyfit import plan as P
+    wall, far = float(spec["wall_m"]), float(spec["far_m"])
+    n = levels(wall, far)
+    cube_max = wall * 2 ** n
+    dmin, dmax = list(spec["domain_min"]), list(spec["domain_max"])
+    counts = block_counts(dmin, dmax, cube_max)
+    stack = 0.0
+    if int(spec.get("layers") or 0) > 0 and float(spec.get("first_m") or 0) > 0:
+        stack = P.stack_height(float(spec["first_m"]), float(spec.get("layer_growth") or 1.2), int(spec["layers"]))
+    wake = wake_level(cube_max, float(spec.get("wake_m") or 0.0), n) if spec.get("wake_min") else 0
+    cut = cut_distance(stack, wall)
+    return {"rule": RULE_BUILD, "levels": n, "cube_min_m": wall, "cube_max_m": cube_max, "block_counts": counts,
+            "distance_levels": distance_levels(wall, float(spec.get("growth_rate") or P.GROWTH_RATE), n, cut),
+            "wake_level": wake, "stack_m": stack, "cut_m": cut, "between": BETWEEN,
+            "top_m": top_size(wall, last_layer(spec))}
+
+
+def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
+    """LAD-cfd-24: (cubes or not, why in plain words when not). `patch_kinds` are the kinds the box's faces carry
+    (empty: the CAD-fitted box, which is all open far field)."""
+    odd = sorted({str(k) for k in patch_kinds if str(k) not in OPEN_KINDS})
+    if odd:
+        return False, (f"the box has a {' and a '.join(odd)} face, which the cube fill does not build yet, so plain "
+                       "tetrahedra fill the air")
+    wall, far = float(spec.get("wall_m") or 0.0), float(spec.get("far_m") or 0.0)
+    if wall <= 0 or far < MIN_GROWTH_STEPS * wall:
+        return False, ("the cells barely grow away from the body here, so cubes would save nothing and plain "
+                       "tetrahedra fill the air")
+    return True, ""
+
+
+def near_tie(cubes: Mapping, tets: Mapping) -> bool:
+    """LAD-cfd-24: whether the tetrahedra's mesh is no more than a near tie with the cubes' (the cubes are kept).
+    Each record: {fatal, failed_checks, severe_non_ortho_faces, layer_area_full_pct}."""
+    if cubes.get("fatal") and not tets.get("fatal"):
+        return False
+    if int(cubes.get("failed_checks") or 0) > int(tets.get("failed_checks") or 0):
+        return False
+    sc, st = int(cubes.get("severe_non_ortho_faces") or 0), int(tets.get("severe_non_ortho_faces") or 0)
+    if sc > st + max(NEAR_SEVERE_ABS, NEAR_SEVERE_REL * st):
+        return False
+    fc, ft = cubes.get("layer_area_full_pct"), tets.get("layer_area_full_pct")
+    return not (fc is not None and ft is not None and float(fc) < float(ft) - NEAR_COVER_PCT)
+
+
+def _oq(r: Mapping):
+    q = r.get("fill_min_orthogonal_quality")
+    return r.get("min_orthogonal_quality") if q is None else q
+
+
+def under_floor(r: Mapping) -> bool:
+    """A mesh record whose smallest orthogonal quality in the fill (the band and the cubes; a sliver inside the layers
+    is the same with either filler) was measured and is under the floor."""
+    q = _oq(r)
+    return q is not None and float(q) < OQ_FLOOR
+
+
+def slivers_lose(cubes: Mapping, tets: Mapping) -> bool:
+    """LAD-cfd-24: the cubes' mesh has cells under the orthogonal-quality floor (slivers where the band meets the
+    join) and the tetrahedra's has none, no broken cell and no more missed checks: the tetrahedra replace it."""
+    return (under_floor(cubes) and _oq(tets) is not None and not under_floor(tets)
+            and not tets.get("fatal") and int(tets.get("failed_checks") or 0) <= int(cubes.get("failed_checks") or 0))
+
+
+#: LAD-cfd-24: a flagged place is the fill's (the band or the cubes) when it is at least this share of the planned
+#: stack from the wall - the layer top's own faces count as the fill's, as the band's tetrahedra stand on them
+FILL_FROM_STACK = 0.9
+
+
+def in_fill(dist_m, stack_m: float):
+    """Which flagged places (their distance from the wall, metres) lie in the fill rather than inside the layers."""
+    import numpy as np
+    return np.asarray(dist_m, float) >= FILL_FROM_STACK * float(stack_m)
+
+
+def fill_may_cause(entry: Mapping, route: str, fill_places: bool | None) -> bool:
+    """LAD-cfd-24: whether the cube mesh's miss is one the band or the cubes could cause, so building the same route
+    with tetrahedra could help. `fill_places`: whether checkMesh flagged a place in the fill (None: no place was
+    read). Slivers under the orthogonal-quality floor are the band's; a missed check is the fill's unless every
+    flagged place is inside the layers; a stack kept on too little of the wall is the fill's only on route B, whose
+    layers snappyHexMesh grows on the band (the other routes' layers are the same with either filler)."""
+    if under_floor(entry):
+        return True
+    missed = (not entry.get("mesh_ok") or bool(entry.get("fatal"))
+              or int(entry.get("severe_non_ortho_faces") or 0) > 0)
+    if missed:
+        return fill_places is not False
+    return route == "B"
+
+
+def filler_words(filler: Mapping | None) -> str:
+    """The one line the user reads about how the air was filled ("" when nothing was recorded)."""
+    if not filler:
+        return ""
+    why = str(filler.get("why") or "")
+    if why == WHY_CUBES:
+        return ("The air away from the body is filled with cubes, with a thin band of tetrahedra over the layers"
+                + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
+    said = str(filler.get("words") or "").strip()
+    if why == WHY_STOP:
+        return "Plain tetrahedra fill the air: " + (said or "the cube fill could not be built for this part") + "."
+    if why == WHY_WORSE:
+        return ("Plain tetrahedra fill the air: the mesh with cubes missed a check, and the same mesh with "
+                "tetrahedra came out clearly better.")
+    if why == WHY_RULE:
+        return "Plain tetrahedra fill the air: " + (said or "the cube fill does not suit this part") + "."
+    return ""
+
+
+def _cells(n) -> str:
+    n = float(n)
+    return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
+
+
+__all__ = ["BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
+           "RULE_BUILD", "RULE_CHOICE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
+           "fill_may_cause", "filler_words", "in_fill", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
+           "wake_level"]
