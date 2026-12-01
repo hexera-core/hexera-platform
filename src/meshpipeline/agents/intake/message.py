@@ -879,6 +879,27 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
     decision = gh.hold_applies(session_id)
     if not decision:
         return None
+    if decision == "failed":
+        # THE PART CHECK DID NOT FINISH. A worker that went away runs it again by itself, once; "Check again"
+        # runs it again; anything else after the line below goes on without it (gh.carried_on) - and the engine
+        # is then ranked on what is known, never the model's guess (agents/intake/agent._measured_recommendation)
+        if gh.carried_on(messages):
+            return None
+        step = gh.rerun_due_now(session_id)
+        auto = step is not None
+        if step is None and gh.asks_check_again(inbound.content):
+            step = gh.retry_step_now(session_id)
+        if step is not None and await gh.run_check_again(db, locked, session_id, inbound.owner_id,
+                                                         inbound.organization_id, step, auto=auto):
+            reply = gh.hold_reply(gh.stored_thermal(session_id)[0])
+            logger.info("intake message: the part check runs again (%s) - session=%s", step, inbound.session_id)
+        else:
+            reply = gh.CHECK_FAILED_LINE
+            logger.info("intake message: the part check did not finish - said, with Check again - session=%s",
+                        inbound.session_id)
+        await session_repo.append_message(db, inbound.session_id, "assistant", reply)
+        return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply,
+                              transition=GateTransition(revision=revision))
     # A WHOLE THERMAL MODEL (ECXML) is held in its own words: no openings to check, and its own
     # headline once the check has read the file. Known from the stored check, or - while the
     # check is still reading - from the upload's format.

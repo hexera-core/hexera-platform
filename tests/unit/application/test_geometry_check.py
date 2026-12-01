@@ -532,13 +532,19 @@ def test_a_naming_asked_long_ago_and_never_answered_reads_as_failed_but_keeps_th
     assert gc.time_boxed(scouted, withdrawn, now=1e12) is scouted               # gave up waiting for the scout
 
 
-def test_a_stale_check_never_holds_the_chat():
+def test_a_stale_check_never_holds_the_chat_it_is_said_with_check_again():
     from meshpipeline.application.geometry_hold import hold_decision
 
     pending = {"status": "pending", "written_at": 0.0}
     assert hold_decision(pending, None, None, now=10.0) == "queue"
     late = gc.time_boxed(pending, None, now=gc.SCOUT_HARD_LIMIT_S + gc.STALE_MARGIN_S + 1)
-    assert hold_decision(late, None, None, now=1e9) is None
+    # never a wait: the chat says the check did not finish, with Check again (one turn - the next goes on,
+    # geometry_hold.carried_on), never flow questions with a guessed engine (dev-areen 2026-12-01)
+    assert hold_decision(late, None, None, now=1e9) == "failed"
+    # a check that could not even be queued says so itself; the intake asks instead, as before
+    unqueued = {"status": "failed", "retry": "scout",
+                "reason": "the geometry check could not be started; the intake will ask instead"}
+    assert hold_decision(unqueued, None, None, now=1e9) is None
 
 
 def test_a_naming_that_gave_up_waiting_for_the_scout_holds_again_only_once_the_part_is_measured():

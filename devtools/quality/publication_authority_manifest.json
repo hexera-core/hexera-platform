@@ -2315,6 +2315,19 @@
   "roots": []
  },
  {
+  "context": "agents/intake/vocabulary.py::engines_named_in::search#1|NotAPublisher|not-a-publisher|",
+  "path": "agents/intake/vocabulary.py",
+  "qualname": "engines_named_in",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
   "context": "agents/loop/accounting.py::AgentRunAccountant.record_round::stage#1|NotAPublisher|not-a-publisher|",
   "path": "agents/loop/accounting.py",
   "qualname": "AgentRunAccountant.record_round",
@@ -4474,21 +4487,6 @@
   "semantic": "search",
   "method": "search",
   "ordinal": 1,
-  "receiver": "_FEA",
-  "authority": "NotAPublisher",
-  "lifecycle": "not-a-publisher",
-  "gated_required": false,
-  "roots": [
-   "application/purpose_map.py::re.Pattern"
-  ]
- },
- {
-  "context": "application/purpose_map.py::named_analysis::search#2|NotAPublisher|not-a-publisher|application/purpose_map.py::re.Pattern",
-  "path": "application/purpose_map.py",
-  "qualname": "named_analysis",
-  "semantic": "search",
-  "method": "search",
-  "ordinal": 2,
   "receiver": "_FLOW_AS_LOAD",
   "authority": "NotAPublisher",
   "lifecycle": "not-a-publisher",
@@ -4535,6 +4533,21 @@
   "method": "search",
   "ordinal": 3,
   "receiver": "_FLOW_AS_LOAD",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": [
+   "application/purpose_map.py::re.Pattern"
+  ]
+ },
+ {
+  "context": "application/purpose_map.py::read_purpose::search#4|NotAPublisher|not-a-publisher|application/purpose_map.py::re.Pattern",
+  "path": "application/purpose_map.py",
+  "qualname": "read_purpose",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 4,
+  "receiver": "_NAMES_CFD",
   "authority": "NotAPublisher",
   "lifecycle": "not-a-publisher",
   "gated_required": false,

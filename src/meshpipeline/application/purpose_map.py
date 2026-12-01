@@ -451,6 +451,10 @@ def choices_for(reply: str) -> list[dict]:
         return [{"label": label + ("" if v1 else " (coming soon)"),
                  "send": label if v1 else f"{label} (coming soon)", "soon": not v1}
                 for _k, label, v1 in ANALYSES]
+    # the part check that did not finish: run it again, or go on without it (application/geometry_hold)
+    from meshpipeline.application.geometry_hold import CHECK_FAILED_CHOICES, CHECK_FAILED_LINE
+    if text == CHECK_FAILED_LINE:
+        return [{"label": label, "send": send, "soon": False} for label, send in CHECK_FAILED_CHOICES]
     # (no cell-count buttons: the count is the user's to state, never ours to ask - Areen, 14 Nov)
     # the questionnaire's own steps (the CFD conditions, through-or-around): agents/intake/flow
     from meshpipeline.agents.intake.flow import step_choices
