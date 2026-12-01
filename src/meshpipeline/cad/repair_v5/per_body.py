@@ -226,9 +226,41 @@ def _base_pool(pool: Any) -> Any:
     return pool
 
 
+#: ROUND-TO-ROUND MEMO of DEFINITIVE alone answers: (the alone STEP's sha256, member name, member config) -> its
+#: result. CRS v5 blocker round 2 (shaft): measured on f9501251fb30, per-body diagnosis cost ~280 s per round and the
+#: bodies a round's repairs did not touch were meshed again every round - the verdict cache below never hit, because
+#: its key holds the member timeout (a fair slot of what is left, different every round) and it is only written at the
+#: full per-body timeout (never, on a 7-body part: 15 s slots). A PASS, and a FAILURE ABOUT THE GEOMETRY
+#: (`fails_alone`), do not depend on the timeout they were had under (the meshers are deterministic on the same STEP
+#: bytes, `stages.step_for`): they are reused for the same geometry whatever the slot. A timeout, the doomed cap or
+#: the pool decide nothing and are never kept.
+_DEFINITIVE: dict[tuple[str, str, str], Any] = {}
+_DEFINITIVE_MAX = 1024
+
+
+def definitive(result: Any) -> bool:
+    """A member result about the GEOMETRY meshed alone, whatever the timeout: a pass, or a fail/crash on it. Pure."""
+    return getattr(result, "status", None) == "pass" or fails_alone(result)
+
+
+def _memo_key(sha: str, member: Any) -> tuple[str, str, str]:
+    import json
+
+    return (sha, str(member.name), json.dumps(getattr(member, "config", None), sort_keys=True, default=str))
+
+
+def _remember(key: tuple[str, str, str], result: Any) -> None:
+    if not definitive(result):
+        return
+    if len(_DEFINITIVE) >= _DEFINITIVE_MAX:
+        _DEFINITIVE.pop(next(iter(_DEFINITIVE)))
+    _DEFINITIVE[key] = result
+
+
 def _mesh(pool: Any, brep: str, names: list[str], *, timeout_s: float) -> tuple[list[Any], bool]:
     """`names` on the BREP written alone: the panel's runner, members, doomed cap and verdict cache. (results, from
-    the cache)."""
+    the cache). Members with a DEFINITIVE answer on the same STEP bytes (`_DEFINITIVE`) are not meshed again; when one
+    of those failed, the rest run under the doomed cap, exactly as they would have behind it."""
     from meshpipeline.cad.repair_v4.local_verify import _member
     from meshpipeline.cad.repair_v4.stages import step_for
     from meshpipeline.cad.repair_v4.verdict import cache as C
@@ -241,14 +273,36 @@ def _mesh(pool: Any, brep: str, names: list[str], *, timeout_s: float) -> tuple[
     sha = config = None
     try:
         sha = C.file_sha256(step)
-        config = C.panel_config_hash(members, timeout_s, C.mesher_versions(_base_pool(pool)),
-                                     extra={"doomed_cap_s": DOOMED_CAP_S, "order": list(names)})
-        hit = cache.get(sha, config)
+    except Exception:  # noqa: BLE001 - no key: no memo, the members run
+        sha = None
+    known = {m.name: _DEFINITIVE[_memo_key(sha, m)] for m in members if sha and _memo_key(sha, m) in _DEFINITIVE}
+    if known and len(known) == len(members):
+        return [known[n] for n in names], True
+    todo = [m for m in members if m.name not in known]
+    todo_names = [m.name for m in todo]
+    if known and sha:
+        doomed = any(getattr(r, "status", "pass") != "pass" for r in known.values())
+        got = list(run_panel(pool, step, todo, timeout_s=min(timeout_s, DOOMED_CAP_S) if doomed else timeout_s,
+                             doomed_cap_s=DOOMED_CAP_S, order=todo_names))
+        by_name = {**known, **{r.name: r for r in got}}
+        for m in todo:
+            _remember(_memo_key(sha, m), by_name[m.name])
+        return [by_name[n] for n in names], False
+    try:
+        if sha:
+            config = C.panel_config_hash(members, timeout_s, C.mesher_versions(_base_pool(pool)),
+                                         extra={"doomed_cap_s": DOOMED_CAP_S, "order": list(names)})
+            hit = cache.get(sha, config)
+        else:
+            hit = None
     except Exception:  # noqa: BLE001 - a cache that cannot answer is a miss, never a verdict
         hit = None
     if hit is not None:
         return list(hit), True
     results = list(run_panel(pool, step, members, timeout_s=timeout_s, doomed_cap_s=DOOMED_CAP_S, order=names))
+    if sha:
+        for m, r in zip(members, results, strict=False):
+            _remember(_memo_key(sha, m), r)
     if sha and config and timeout_s >= _full_timeout():
         try:
             cache.put(sha, config, results)
