@@ -1027,7 +1027,7 @@ def cap_inside_rings(P: np.ndarray, loops: list[np.ndarray], normal) -> tuple[np
         gmsh.finalize()
     if not tri:
         raise RuntimeError("the cap inside the ring got no triangles")
-    tri = np.vstack(tri)
+    tris = np.vstack(tri)
     span = float(np.ptp(P[ring], axis=0).max()) or 1.0
     d, k = cKDTree(P[ring]).query(xyz, k=1)
     on = d <= 1e-9 * span
@@ -1036,7 +1036,7 @@ def cap_inside_rings(P: np.ndarray, loops: list[np.ndarray], normal) -> tuple[np
     new_id[~on] = len(P) + np.arange(int((~on).sum()))
     pos = np.zeros(int(tags.max()) + 1, np.int64)
     pos[tags.astype(np.int64)] = np.arange(len(tags))
-    T = new_id[pos[tri]]
+    T = new_id[pos[tris]]
     if len(np.unique(new_id[on])) != len(ring):
         raise RuntimeError("the cap's mesh lost a ring point")
     return xyz[~on], T
