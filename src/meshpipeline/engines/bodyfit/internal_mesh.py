@@ -490,6 +490,7 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             ap, ah, ahold = ap[:keep], ah[:keep], ahold[:keep]
             rec["gate_triangles_predicted"] = predicted(keep)
             rec["gate_points_added"] = int(len(ap))
+            scaled_only = (Ps, new, hold)
             Ps, new, hold = np.vstack([Ps, ap / MM]), np.concatenate([new, ah / MM]), np.concatenate([hold, ahold / MM])
             IP.write_sizes(size_file, Ps, new, hold, cap=False)
             Ps2, Hs2 = IP.read_sizes(size_file)
@@ -509,7 +510,19 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             t1 = time.monotonic()
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()
-            _generate(gmsh, 2)
+            try:
+                _generate(gmsh, 2)
+            except Exception as exc:  # noqa: BLE001 - the scaled plan alone is tried next
+                if not len(ap):
+                    raise
+                # the added points' sizes could not be meshed (147264: "Impossible to mesh periodic surface 1"); the
+                # plan's points scaled alone are tried before the plan itself (the except below)
+                rec["gate_added_error"] = f"{type(exc).__name__}: {exc}"[:200]
+                IP.write_sizes(size_file, *scaled_only)
+                rec["gate_points_added"] = 0
+                gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
+                gmsh.model.mesh.clear()
+                _generate(gmsh, 2)
             ntri = count()
             rec["gate_remesh_s"] = round(time.monotonic() - t1, 1)
             if allowed and wall_cells(spec, ntri) > allowed:
