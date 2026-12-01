@@ -2810,6 +2810,13 @@ def snappy_dict(ask: Ask | None, text: str, *, wall_cell_m: float | None = None,
         if loosest is not None and tighter == "lower":
             # the layer stage's relaxed bar is the one the finished mesh is held to: ours is that, not the snap's
             ours = max(ours, loosest)
+        bs = _num(out, "maxBoundarySkewness") if lim["measure"] == "skewness" else None
+        if bs is not None and want < bs:
+            # CFDREQ-54: the user's skewness is checked on EVERY face (checkMesh reads the wall faces too), so the wall
+            # faces' bar comes down to it as well, even when the bar inside is already at it (it was left at 20: the
+            # lab's typed 4 delivered wall faces at 4.5-16 on sharp edges)
+            out = _sub(out, "maxBoundarySkewness", f"{want:.6g}", count=1)
+            ours = max(ours, bs)
         if (tighter == "lower" and want >= ours) or (tighter == "higher" and want <= ours):
             ask.done(lim["id"], f"our own limit while meshing is already {MR._g(ours)}, tighter than yours",
                      ours=ours)
@@ -2817,10 +2824,6 @@ def snappy_dict(ask: Ask | None, text: str, *, wall_cell_m: float | None = None,
         snap = _num(out, name)
         if snap is not None and ((tighter == "lower" and want < snap) or (tighter == "higher" and want > snap)):
             out = _sub(out, name, f"{want:.6g}", inside="meshQualityControls", count=1)
-        if lim["measure"] == "skewness":
-            bs = _num(out, "maxBoundarySkewness")
-            if bs is not None and want < bs:
-                out = _sub(out, "maxBoundarySkewness", f"{want:.6g}", count=1)
         if lim["measure"] == "non_orthogonality":
             # the layer stage's bar sits a little under the limit (the finished mesh reads just past it)
             relaxed = max(5.0, want - LAYER_NON_ORTHO_MARGIN)
