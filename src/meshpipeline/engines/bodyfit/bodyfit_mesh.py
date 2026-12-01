@@ -1084,10 +1084,11 @@ def fill_from_gmsh(gmsh, P: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
 
 
 #: LAD-cfd-19's quality pass on route P's tetrahedra (the plain fill and the hex core's band): gmsh's optimisers run in
-#: turn after the fill, the layer top and every other surface held; each result is kept only when it is better than
-#: what it replaces - fewer tetrahedra with no height, then fewer faces past 85 degrees, then past 70, then the worst
+#: turn after the fill, the layer top and every other surface held; each result is kept only when it is worse in
+#: nothing and better in something - tetrahedra with no height, faces past 85 degrees, faces past 70, the worst face
 #: (prism_layers.fill_angles: the fill's own faces and those it stands on the layer top with). Netgen alone, unjudged,
-#: made the rocket's fill worse (4,291 faces past 70 against 2,382); judged, a worse result is not taken.
+#: made the rocket's fill worse (4,291 faces past 70 against 2,382); on 00042245 it halved the faces past 85 (49 -> 24)
+#: but nearly tripled those past 70 (196 -> 556), which is no gain: a trade is not taken.
 FILL_OPTIMISERS: tuple[str, ...] = ("", "Netgen")
 #: ...on a fill of at most this many tetrahedra (each judge holds the fill's faces, about 0.4 KB a tetrahedron; a
 #: bigger fill keeps the stage's memory for the stitch, 00116175: 15 M tetrahedra)
@@ -1124,7 +1125,7 @@ def kept_fill(gmsh, stack, rec: dict, size: float) -> tuple[np.ndarray, np.ndarr
         # the fill's boundary must be the same surface, every surface node the stack's own as before
         same = cand[2] == best[2] and boundary_faces_count(cand[1]) == bnd
         sc = judge(cand) if same else None
-        keep = sc is not None and sc < score
+        keep = sc is not None and all(a <= b for a, b in zip(sc, score, strict=True)) and sc != score
         out.append({"method": method or "gmsh", "score": list(sc) if sc else "boundary moved", "kept": keep,
                     "s": round(time.monotonic() - t, 1)})
         if keep:

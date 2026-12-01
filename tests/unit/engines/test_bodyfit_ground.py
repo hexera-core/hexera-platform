@@ -300,8 +300,8 @@ def test_a_floor_left_whole_under_the_body_is_cut_again_or_steps_aside(tmp_path,
 
 
 def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(tmp_path, monkeypatch):
-    # LAD-cfd-19 (bodyfit_mesh.kept_fill): each optimiser judged - no flat tetrahedra, then faces past 85, past 70,
-    # the worst; a worse result is not taken, and the fill's boundary never moves
+    # LAD-cfd-19 (bodyfit_mesh.kept_fill): each optimiser judged on flat tetrahedra, faces past 85, past 70 and the
+    # worst - kept only when worse in nothing and better in something; the fill's boundary never moves
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     ws, _spec = _case(tmp_path, "block")
     assert BM.main([str(ws), "surface"]) == 0
@@ -312,7 +312,7 @@ def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(t
     assert [p["method"] for p in passes[1:]] == ["gmsh", "Netgen"]
     best = made
     for p in passes[1:]:
-        assert p["kept"] == (p["score"] < best)
+        assert p["kept"] == (all(a <= b for a, b in zip(p["score"], best, strict=True)) and p["score"] != best)
         if p["kept"]:
             best = p["score"]
     # no optimiser: the fill as gmsh made it, judged once
