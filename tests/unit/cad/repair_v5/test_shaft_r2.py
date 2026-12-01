@@ -168,3 +168,122 @@ def test_an_unchecked_or_kept_pass_runs_again():
     assert pre(None, None, _verdict(), counters=None, step=lambda s: None) == ("ws", "verdict")
     pre(None, None, _verdict(), counters=None, step=lambda s: None)
     assert kept.calls == 2
+
+
+# --- siblings: the same feature elsewhere in the body (tournament.siblings / widen / _with_siblings) ---------------
+
+def _fillet(area: float) -> dict:
+    return {"type": "Cylinder", "area_mm2": area, "width_mm": 4.6, "aspect": 15.0, "min_radius_mm": 3.175,
+            "span_deg": 90.0}
+
+
+def _housing() -> tuple[dict, list[dict], dict]:
+    """f9501251fb30's housing B7: the diagnosed fillet pair F370-F376 and its mirror F380-F382 (same cylinders,
+    same areas), one dissimilar crossing pair, one pair at another member."""
+    faces = {"F370": _fillet(319.3), "F376": _fillet(302.5), "F380": _fillet(319.3), "F382": _fillet(302.5),
+             "F10": {"type": "Plane", "area_mm2": 5000.0, "width_mm": 50.0},
+             "F11": {"type": "Plane", "area_mm2": 4000.0, "width_mm": 40.0},
+             "F390": _fillet(319.0), "F391": _fillet(302.0)}
+    rows = [{"a": "F370", "b": "F376", "relation": "adjacent", "by_member": {"gmsh_default": 1}},
+            {"a": "F380", "b": "F382", "relation": "adjacent", "by_member": {"gmsh_default": 1}},
+            {"a": "F10", "b": "F11", "relation": "adjacent", "by_member": {"gmsh_default": 3}},
+            {"a": "F390", "b": "F391", "relation": "adjacent", "by_member": {"gmsh_prod": 2}}]
+    cause = {"kind": "sliver", "relation": "adjacent", "pair": ["F370", "F376"], "aim": ["F370", "F376"],
+             "watch": ["F370", "F376"], "h_mm": 34.77, "turn_faces": ["F370", "F376"],
+             "op_params": {"split_turn": {"max_deg": 22.5}}, "op_targets": {"split_turn": ["F370", "F376"]},
+             "faces": {"F370": faces["F370"], "F376": faces["F376"]}}
+    return cause, rows, faces
+
+
+def test_the_mirrored_pair_is_a_sibling_and_dissimilar_or_other_member_pairs_are_not():
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    cause, rows, faces = _housing()
+    got = T.siblings(cause, rows, faces, member="gmsh_default")
+    assert [(r["a"], r["b"]) for r in got] == [("F380", "F382")]
+    # areas off by more than the tolerance: not a copy
+    faces["F380"] = _fillet(400.0)
+    assert T.siblings(cause, rows, faces, member="gmsh_default") == []
+
+
+def test_widen_aims_every_op_at_both_copies():
+    from meshpipeline.cad.repair_v4.local_verify import Defect
+    from meshpipeline.cad.repair_v4.seq import params_for
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    cause, rows, faces = _housing()
+    d = Defect("S@F298@alone:B7", "mesher", "overlapping_facets", ("F298",), member="gmsh_default",
+               cls="facet_crossing_local", cause=cause, rule="r",
+               measurement={"alone": {"what": "body", "bodies": ["B7"], "h_mm": 34.77}})
+    assert T.wants_siblings(d)
+    wide = T.widen(d, [rows[1]], faces)
+    assert wide.cause["siblings"] == [["F380", "F382"]] and not T.wants_siblings(wide)
+    assert set(wide.cause["watch"]) == {"F370", "F376", "F380", "F382"}
+    targets, params = params_for("split_turn", wide)
+    assert set(targets) == {"F370", "F376", "F380", "F382"} and params["max_deg"] <= 22.5
+    assert set(params_for("defeature", wide)[0]) == {"F370", "F376", "F380", "F382"}
+    assert d.cause["watch"] == ["F370", "F376"]          # the diagnosed defect is untouched
+
+
+def _tournament(finder, outcomes):
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    t = T.Tournament(menu_of=lambda d: (), verify=None, sibling_finder=finder)  # type: ignore[arg-type]
+    played: list = []
+
+    def play(pool, ws, defect, *, counters, step, pair=None):
+        played.append(defect)
+        return outcomes[len(played) - 1]
+
+    t.play = play  # type: ignore[method-assign]
+    return t, played
+
+
+def _alone_defect():
+    from meshpipeline.cad.repair_v4.local_verify import Defect
+
+    cause, _rows, _faces = _housing()
+    return Defect("S@F298@alone:B7", "mesher", "overlapping_facets", ("F298",), member="gmsh_default",
+                  cls="facet_crossing_local", cause=cause, rule="r",
+                  measurement={"alone": {"what": "body", "bodies": ["B7"], "h_mm": 34.77}})
+
+
+def test_with_siblings_plays_the_widened_defect_and_falls_back_to_the_diagnosed_one():
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    d = _alone_defect()
+    _cause, rows, faces = _housing()
+    wide = T.widen(d, [rows[1]], faces)
+    # the widened one wins: the diagnosed one is not played
+    t, played = _tournament(lambda pool, ws, x: wide, [("won-state", "")])
+    assert t._with_siblings(None, "ws", d, counters=None, step=lambda s: None) == ("won-state", "")
+    assert played == [wide]
+    # nothing survived widened: the diagnosed defect gets its own tournament
+    t, played = _tournament(lambda pool, ws, x: wide, [(None, "no_survivor"), ("narrow-state", "")])
+    assert t._with_siblings(None, "ws", d, counters=None, step=lambda s: None) == ("narrow-state", "")
+    assert played == [wide, d]
+    # the slice stopped it: no second tournament
+    t, played = _tournament(lambda pool, ws, x: wide, [(None, T.SLICE)])
+    assert t._with_siblings(None, "ws", d, counters=None, step=lambda s: None) == (None, T.SLICE)
+    assert played == [wide]
+
+
+def test_with_siblings_leaves_other_defects_and_failed_measurements_alone():
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    def boom(pool, ws, x):
+        raise RuntimeError("kernel")
+
+    d = _alone_defect()
+    t, played = _tournament(boom, [("s", "")])
+    lines: list[str] = []
+    assert t._with_siblings(None, "ws", d, counters=None, step=lines.append) == ("s", "")
+    assert played == [d] and "siblings not measured" in lines[0]
+    whole = dataclasses_replace(d, measurement={})
+    assert not T.wants_siblings(whole)
+
+
+def dataclasses_replace(d, **kw):
+    import dataclasses
+
+    return dataclasses.replace(d, **kw)
