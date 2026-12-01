@@ -468,7 +468,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                                   default=str))
         try:
             from meshpipeline.contracts import decision_record as dr
-            dr.cite(job_id, stage="builder", decided="the CAD-fitted mesher steps aside", value=code,
+            dr.cite(job_id, stage="builder", decided="hex core steps aside", value=code,
                     rule=FS.RULE_ASIDE, inputs=facts or {}, alternatives=["the standard meshers"], words=words)
         except Exception:  # noqa: BLE001 - a record never changes the build
             logger.debug("bodyfit internal: decision record not kept", exc_info=True)
@@ -484,7 +484,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         from meshpipeline.cad.internal_surface import InternalSurfaceError, record_staging_stop
         from meshpipeline.engines.port_binding import BindError
         if isinstance(exc, (BindError, InternalSurfaceError)):
-            record_staging_stop(ws, "CAD-fitted", str(exc))       # INS-44, as every internal engine
+            record_staging_stop(ws, "hex core", str(exc))       # INS-44, as every internal engine
             return await stop(STAGING_REFUSED)
         logger.warning("bodyfit internal: staging failed (%s: %s) - job_id=%s", type(exc).__name__, exc, job_id)
         return await aside("staging_failed", FS.aside_words("occ_failed"), {"error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -512,7 +512,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     logger.info("%s job_id=%s", words, job_id)
     try:
         from meshpipeline.contracts import decision_record as dr
-        dr.cite(job_id, stage="builder", decided="the CAD-fitted plan (inside)", value=words, rule=IP.RULE_SIZE,
+        dr.cite(job_id, stage="builder", decided="the hex core plan (inside)", value=words, rule=IP.RULE_SIZE,
                 inputs={k: plan.get(k) for k in ("cells_across", "h_narrow_m", "h_max_m", "layers", "first_m",
                                                  "estimated_cells", "budget")},
                 alternatives=["route A", "route B"], words=words)
@@ -540,7 +540,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         (ws / OUTCOME_FILE).write_text(json.dumps(pick, default=str))
         logger.info("bodyfit internal: delivered route %s - %s", pick.get("route"), pick.get("why"))
         if pick.get("route") == "iB":
-            await _tell(publish, "The CAD-fitted mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
+            await _tell(publish, "The hex core mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
         logger.warning("bodyfit internal: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),

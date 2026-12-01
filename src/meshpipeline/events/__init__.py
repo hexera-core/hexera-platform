@@ -204,7 +204,9 @@ def _mode() -> str:
 
 
 def meshing(stage_: str, engine: str, budget_s: int, history: dict | None = None) -> UiEvent:
-    data: dict = {"engine": str(engine), "budget_s": int(budget_s)}
+    # the browser shows `engine` as it is ("Engine: hex core"), so it carries the name the user reads, not the key
+    from meshpipeline.contracts.display_names import display_name
+    data: dict = {"engine": display_name("mesh_engine", str(engine)), "budget_s": int(budget_s)}
     if history:
         data["history"] = history
     return UiEvent(MESHING, stage_, data)

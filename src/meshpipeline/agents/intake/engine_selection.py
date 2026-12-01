@@ -149,7 +149,7 @@ def _tokens(engine: str, message: str, *, keep_engine: bool,
     text = re.sub(r"[^0-9a-z]+", " ", text)
     # the engine's own names first, then a sibling's name that is the leading part of its own
     # ("snappyHexMesh" for "snappyHexMesh multi-region") - what a user shortens it to
-    spellings = sorted({engine, engine_label(engine)}, key=len, reverse=True)
+    spellings = sorted({engine, engine_label(engine), *_vocab.engine_spellings(engine)}, key=len, reverse=True)
     for sibling in short_siblings(engine):
         spellings += sorted({sibling, engine_label(sibling)}, key=len, reverse=True)
     for spelling in spellings:

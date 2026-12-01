@@ -308,7 +308,7 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     if built is None and time.monotonic() >= share_by:
         record["clock"]["stepped_aside"] = True
         log_lines.append(f"[bodyfit] no sound mesh within {R.ROUTES_SHARE:.0%} of the job's {budget / 60:.0f} minutes: "
-                         "the CAD-fitted mesher steps aside so the next mesher has the rest")
+                         "hex core steps aside so the next mesher has the rest")
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
     q: dict = {}
     rc = 1

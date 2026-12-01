@@ -1024,8 +1024,9 @@ def _render_outcome(fr: FinalResult) -> str:
                              "quality review judged near-wall layer coverage short of its "
                              "bar; treat near-wall quantities accordingly.")
         lines.append("Mesh generation completed successfully.")
-        if fr.engine:
-            lines.append(f"Engine: {fr.engine}")
+        if fr.engine:                    # the name the user reads ("hex core", "snappyHexMesh"), never the key
+            from meshpipeline.contracts.display_names import display_name
+            lines.append(f"Engine: {display_name('mesh_engine', fr.engine)}")
         _size = _mesh_size_line(fr)
         if _size:
             lines.append(_size)

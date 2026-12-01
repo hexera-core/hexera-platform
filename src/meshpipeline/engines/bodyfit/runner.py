@@ -604,7 +604,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     if not sound(a, p, a2, b) and time.monotonic() >= share_by:
         record["clock"]["stepped_aside"] = True
         log_lines.append(f"[bodyfit] no sound mesh within {ROUTES_SHARE:.0%} of the job's "
-                         f"{budget / 60:.0f} minutes: the CAD-fitted mesher steps aside so the next mesher has the rest")
+                         f"{budget / 60:.0f} minutes: hex core steps aside so the next mesher has the rest")
     shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
     shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
     (ws / HX.JOIN_FILE).unlink(missing_ok=True)

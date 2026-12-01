@@ -216,8 +216,8 @@ def _crosses(gmsh, rec: dict, wall: list[int] | None) -> bool:
         return False
     rec["crossing_at_mm"] = X[T[c[:5]]].mean(axis=1).round(3).tolist()
     rec["why"] = (f"the wall meshed on your part's faces crosses itself at {len(c)} triangles (faces of the part touch "
-                  "or pass through each other there); no tetrahedral mesh can have that as its wall, so the CAD-fitted "
-                  "mesher steps aside for this part")
+                  "or pass through each other there); no tetrahedral mesh can have that as its wall, so hex core steps "
+                  "aside for this part")
     return True
 
 
@@ -225,7 +225,7 @@ def _shared_edges_words(n: int) -> str:
     """The plain reason for a wall whose edges are shared by more than two of its triangles (parts of the body that
     touch along a line or a face): HXT stops on it ("duplicated facets", lab 00115811: 27 such edges)."""
     return (f"{int(n)} edges of the part are shared by more than two of its faces (pieces of it touch along a line or a "
-            "face); no tetrahedral mesh can have that as its wall, so the CAD-fitted mesher steps aside for this part")
+            "face); no tetrahedral mesh can have that as its wall, so hex core steps aside for this part")
 
 
 def fold_edges(X: np.ndarray, T: np.ndarray) -> np.ndarray:
@@ -277,7 +277,7 @@ def _folded(gmsh, rec: dict, wall: list[int] | None) -> bool:
         return False
     rec["folded_at_mm"] = at[:5].round(3).tolist()
     rec["why"] = (f"two faces of the part lie flat on each other along {len(at)} wall edges (a zero-angle "
-                  "edge); no tetrahedron fills that, so the CAD-fitted mesher steps aside for this part")
+                  "edge); no tetrahedron fills that, so hex core steps aside for this part")
     return True
 
 
@@ -703,7 +703,7 @@ CONTACT_FUZZ = 1e-8
 #: the floor as meshed against the box's floor less the footprint, as a share of the box's floor
 CONTACT_AREA_TOL = 1e-6
 CONTACT_WORDS = ("the floor under the body could not be cut to the body's footprint (the CAD kernel left the floor "
-                 "whole under it), so the fill would make flat cells there; the CAD-fitted mesher steps aside")
+                 "whole under it), so the fill would make flat cells there; hex core steps aside")
 
 
 def _floor_overlap(gmsh, faces: dict, spec: dict, lo: list, hi: list) -> float:

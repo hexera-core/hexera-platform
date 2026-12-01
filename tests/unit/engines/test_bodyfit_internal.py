@@ -103,7 +103,7 @@ def test_aside_words_are_plain_and_say_what_runs_instead():
         w = aside_words(code, faces=9000, limit=6000, minutes=30, names="outlet", n=2, groups="inlet; outlet",
                         got=1.0, want=3.0, inlet="inlet", outlets="outlet", x=1.0, y=2.0, z=3.0,
                         through="a gap about 1 mm wide", offer="")
-        assert w.startswith("The CAD-fitted mesher stepped aside: ") and w.endswith("instead.")
+        assert w.startswith("Hex core stepped aside: ") and w.endswith("instead.")
         assert "{" not in w
 
 

@@ -105,7 +105,7 @@ def build_checks(brief: dict[str, Any]) -> list[dict[str, Any]]:
                 # a thermal model's sheet speaks in words, not in the registry's keys
                 from meshpipeline.engines.registry import engine_label
                 add("engine_compatible",
-                    f"{engine_label(str(engine))} meshes this thermal model for a conjugate "
+                    f"{engine_label(str(engine), start=True)} meshes this thermal model for a conjugate "
                     "heat-transfer solve", PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
             else:
                 # a supported engine needs no explanation on the card (the admission's message is
@@ -114,7 +114,7 @@ def build_checks(brief: dict[str, Any]) -> list[dict[str, Any]]:
                 from meshpipeline.engines.purposes import purpose_label
                 from meshpipeline.engines.registry import engine_label
                 add("engine_compatible",
-                    f"{engine_label(str(engine))} can mesh this part for {purpose_label(str(purpose))}",
+                    f"{engine_label(str(engine), start=True)} can mesh this part for {purpose_label(str(purpose))}",
                     PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
         except Exception:
             # A gate that cannot run is not a gate that passed.

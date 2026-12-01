@@ -643,10 +643,10 @@ class Rung:
                 "changes": list(self.changes), "kind_only": self.kind_only}
 
 
-def engine_label(name: str) -> str:
+def engine_label(name: str, *, start: bool = False) -> str:
     try:
         from meshpipeline.engines.registry import engine_label as _label
-        return _label(name) or name
+        return _label(name, start=start) or name
     except Exception:  # noqa: BLE001 - a label must never break a decision
         return name
 
@@ -1406,10 +1406,10 @@ def with_switch(record: Mapping, *, attempt: int, frm: str, to: str, failure: Fa
 def switch_note(frm: str, to: str, failure: Failure, changes: tuple[str, ...] = ()) -> str:
     if changes:
         # SW-16: another kind of mesh - said plainly, before it is built
-        return (f"{engine_label(frm)} could not mesh this shape: {failure.reason}. Trying "
+        return (f"{engine_label(frm, start=True)} could not mesh this shape: {failure.reason}. Trying "
                 f"{engine_label(to)} next - same boundaries, same units and the same settings you "
                 f"approved, but {'; '.join(_unyou(c) for c in changes)}.")
-    return (f"{engine_label(frm)} could not mesh this shape: {failure.reason}. Trying "
+    return (f"{engine_label(frm, start=True)} could not mesh this shape: {failure.reason}. Trying "
             f"{engine_label(to)} next - same boundaries, same units, same settings you approved.")
 
 
@@ -1517,11 +1517,11 @@ def _fewer_layers(state: Mapping, engine: str, failure: Failure) -> dict | None:
     # NAME THE CAUSE THAT HAPPENED. A review failure is a mesh that was built and passed every
     # automatic check; telling that user the mesher "could not finish" it with their layers sent
     # them to approve a change for a failure that never occurred.
-    why = (f"{engine_label(engine)} built the mesh and it passed every automatic check, but the "
+    why = (f"{engine_label(engine, start=True)} built the mesh and it passed every automatic check, but the "
            f"review found its {lr.count} near-wall layers missing from the wall. Fewer layers "
            "usually grow where a full stack cannot."
            if failure.cause == "review" else
-           f"{engine_label(engine)} could not finish this mesh with the {lr.count} near-wall "
+           f"{engine_label(engine, start=True)} could not finish this mesh with the {lr.count} near-wall "
            f"layers you asked for: {failure.reason}. Fewer layers usually fixes this.")
     return {"kind": "fewer_layers", "engine": engine, "same_contract": False,
             "layers_from": lr.count, "layers_to": fewer,

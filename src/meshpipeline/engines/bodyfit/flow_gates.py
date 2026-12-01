@@ -92,8 +92,8 @@ def _validate_manifest(workspace: Path, domain: str = "") -> tuple[bool, str]:
 
     # cfMesh writes a native OpenFOAM polyMesh.
     if not manifest.get("mesh_written", False):
-        return False, "mesh_manifest.json: the CAD-fitted mesher reported the mesh was not written"
-    ok, why = _polymesh_is_complete(workspace / "constant" / "polyMesh", "the CAD-fitted mesher")
+        return False, "mesh_manifest.json: hex core reported the mesh was not written"
+    ok, why = _polymesh_is_complete(workspace / "constant" / "polyMesh", "hex core")
     if not ok:
         return False, why
     return True, ""

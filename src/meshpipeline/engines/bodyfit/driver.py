@@ -259,7 +259,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     logger.info("%s job_id=%s", words, job_id)
     try:
         from meshpipeline.contracts import decision_record as dr
-        dr.cite(job_id, stage="builder", decided="the body-fitted plan", value=words, rule=P.RULE_SIZE,
+        dr.cite(job_id, stage="builder", decided="the hex core plan", value=words, rule=P.RULE_SIZE,
                 inputs={k: plan.get(k) for k in ("extent_m", "width_p5_m", "wall_m", "far_m", "layers", "first_m",
                                                  "estimated_cells", "budget")},
                 alternatives=["route A", "route B"], words=words)
@@ -295,7 +295,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if ok:
         pick = rec.get("pick") or {}
         (ws / "bodyfit_outcome.json").write_text(json.dumps(pick, default=str))
-        lines: list[str] = [f"The CAD-fitted mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
+        lines: list[str] = [f"The hex core mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
         if pick.get("no_layer_words"):
             lines.append(str(pick["no_layer_words"]))
         refit = (rec.get("surface") or {}).get("wall_refit_words")
