@@ -103,6 +103,10 @@ CLASS_REPAIRS.update({
     # round 2 fix E (`narrow.py`): a NARROW REGION at the mesher's worst elements (two non-adjacent edges or faces
     # closer than e): merge the strip into its neighbour (deviation <= e), defeature it, collapse its short edges
     "low_quality:narrow_region": (("merge_sliver",), ("defeature",), ("collapse_edge",), ("remove_small",)),
+    # nothing small at the worst elements, but a CURVED STRIP there (`quality.strip_of`: a fillet turning ~90 deg across
+    # less than an element): split it (a pure split, nothing moves; 84148b671b4f 3/4 -> 4/4 in the lab), then the
+    # general row
+    f"low_quality:{QL.CURVED_STRIP}": (("split_angle",), ("split_by_proximity",), ("remove_small",)),
     # v5 step 9: surface_crossing by the detectors' crossing KIND (`crossing.crossing_kind`)
     "surface_crossing:duplicate_faces": (("remove_duplicate_faces",), ("conformalise",), ("imprint_crossing",),
                                          ("defeature",)),

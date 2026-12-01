@@ -790,6 +790,13 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
             regions[d.id] = (points, N.region_of(N.measure(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm))
     if regions:
         out = N.attach_regions(out, regions)
+        # ... and one where nothing small or narrow is near them is aimed at the CURVED STRIPS there (`quality.py`):
+        # the member's worst points over every site, one `v5_strip_facts` call per defect
+        strips: dict[str, Any] = {}
+        for d in [d for d in out if QL.wants_strips(d)]:
+            points = QL.strip_points(list(by_id.values()), d.member, list(d.cause.get("worst_points") or []))
+            strips[d.id] = QL.strip_of(QL.measure_strips(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm)
+        out = QL.attach_strips(out, strips)
     if report is not None:
         report(units=F.units_verdict(unit, (facts or {}).get("diag_mm"), (facts or {}).get("max_tolerance")),
                faults=[{"kind": f.kind, "entities": list(f.entities)[:8], "why": f.why} for f in faults],
