@@ -593,6 +593,34 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
+    surf = (result.get("bodyfit") or {}).get("surface") or {}
+    if not ok and rec.get("source") != "inside_wrap" and surf and not surf.get("ok"):
+        # INS-54, ONE TRY: the CAD fluid was built but its faces could not be meshed (gmsh "Impossible to mesh periodic
+        # surface" on closed faces: 145189, 147264's finer wall) - the inside wrap's wall is triangles remeshed by mmgs,
+        # so gmsh never meshes those CAD faces; the hex core meshes that before it steps aside
+        why_s = " ".join(str(surf.get("why") or "the surface step stopped").split())[:200]
+        logger.warning("bodyfit internal: the fluid's CAD faces could not be meshed (%s) - trying the inside wrap's "
+                       "wall (INS-54) - job_id=%s", why_s, job_id)
+        try:
+            got = await asyncio.to_thread(_inside_wrap_staging, ws, state,
+                                          "the faces of the fluid built from your CAD could not be meshed")
+        except Exception:  # noqa: BLE001 - no wrap: the failure below stands as it was
+            logger.info("bodyfit internal: the inside wrap did not build the wall", exc_info=True)
+            got = None
+        plan2 = await asyncio.to_thread(plan_case, ws, state, got, _wrapped_fluid(ws)) if got else None
+        if plan2 is not None:
+            if budget is not None:
+                plan2 = P.write_spec(ws, {**plan2, "time_budget_s": budget})
+            note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+            await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
+                                 "wrapping your part's inside instead.", "bodyfit:inside-wrap")
+            result = await asyncio.to_thread(
+                run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+                engine="bodyfit", job_id=job_id)
+            await run.fence("accept native mesh output")
+            ok = result.get("rc") == 0
+            logger.info("bodyfit internal: the inside wrap's wall (after the CAD faces failed): %s",
+                        "delivered" if ok else "no mesh either")
     run.note_native_run(produced_usable_mesh=ok)
     if ok:
         pick = (result.get("bodyfit") or {}).get("pick") or {}
