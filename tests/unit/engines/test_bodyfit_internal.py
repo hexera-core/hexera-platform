@@ -581,3 +581,22 @@ def test_route_ib_layer_ranks_come_from_the_job_not_the_machine(monkeypatch):
     if hasattr(os, "sched_getaffinity"):
         monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(64)))
     assert IR.ib_layer_ranks() == det.snappy_ranks(6, 0)[0] == 6
+
+
+def test_the_gate_pass_adds_its_own_size_points_where_the_plans_are_too_far_to_reach():
+    # CFDREQ-61: a wall node reading 8 across where the law has grown from a size point far off gets a point of its own
+    # asking the size that puts the aim across its passage, held across it - and the size file keeps it whole
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    law = IP.SizeLaw(np.array([[0.0, 0.0, 0.0]]), np.array([1.0]), 2.0)
+    nodes = np.array([[5.0, 0.0, 0.0], [5.1, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    pts, sizes, holds = IM.gate_added_points(law, nodes, np.array([8.0, 8.0, 20.0]), 12.5)
+    assert len(pts) == 1 and sizes[0] == pytest.approx(2.0 * 8.0 / 12.5) and holds[0] == pytest.approx(8.0)
+    law2 = IP.SizeLaw(np.vstack([[[0.0, 0.0, 0.0]], pts]), np.r_[1.0, sizes], 2.0, hold=np.r_[0.0, holds])
+    assert law2.many(nodes[:2]).max() == pytest.approx(1.28)
+
+
+def test_the_gate_passs_size_file_is_written_whole(tmp_path):
+    n = IP.SIZE_POINTS_MAX + 10
+    P = np.c_[np.arange(n, dtype=float), np.zeros(n), np.zeros(n)]
+    assert IP.write_sizes(tmp_path / "a.txt", P, np.ones(n)) == IP.SIZE_POINTS_MAX
+    assert IP.write_sizes(tmp_path / "b.txt", P, np.ones(n), cap=False) == n

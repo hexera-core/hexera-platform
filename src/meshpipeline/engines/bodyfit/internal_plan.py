@@ -301,12 +301,13 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             "size_growth": SIZE_GROWTH}
 
 
-def write_sizes(path, points, sizes, radius=None) -> int:
+def write_sizes(path, points, sizes, radius=None, *, cap: bool = True) -> int:
     """The size file: a bounded, evenly thinned sample of the wall points, their sizes and (when given) their local
     passage radius - how far each size holds before it grows (metres)."""
     pts, h = np.asarray(points, float), np.asarray(sizes, float)
     rr = np.zeros(len(pts)) if radius is None else np.asarray(radius, float)
-    if len(pts) > SIZE_POINTS_MAX:
+    if cap and len(pts) > SIZE_POINTS_MAX:
+        # (the gate pass's own points, cap=False, are written whole: thinned evenly they would be dropped where needed)
         keep = np.linspace(0, len(pts) - 1, SIZE_POINTS_MAX).astype(np.int64)
         pts, h, rr = pts[keep], h[keep], rr[keep]
     with open(path, "w", encoding="utf-8") as fh:
