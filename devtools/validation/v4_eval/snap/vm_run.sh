@@ -122,6 +122,12 @@ for u in vm['units']:
     print(u['group'], u['shard'], u['n'], u['split'], u['wave'], ','.join(u['arms']), f\"{int(u['cap_usd'] * 100) / 100:.2f}\",
           u.get('wave_type', 'normal'), u.get('split_name', u['split']))
 " > $T/units.txt || { echo "no units" > $T/out/$VM_NAME.ABORTED; date -u +%FT%TZ > $T/out/$VM_NAME.VMDONE; exit 1; }
+# THIS VM's machine type (e.g. n2d-standard-64) into every unit's PROVENANCE (run_arm --machine-type), not run.env's
+# 'multi': the families differ in speed, so a wall is read against the machine it ran on
+MACHINE=$(python3 -I -c "
+import json
+print(next(v for v in json.load(open('$T/vm_plan.json'))['vms'] if v['name']=='$VM_NAME')['machine'])" 2>/dev/null || echo "$MACHINE")
+echo "machine=$MACHINE" > $T/out/$VM_NAME.machine
 # PER-UNIT MEMORY LIMIT from THIS VM's RAM: (MemTotal - MEM_RESERVE_MB for the OS, docker, sshd and the sync loop) /
 # units here. Logged per VM (out/<vm>.mem_limit) and per unit (out/<vm>.limits.jsonl, beside its OOM events).
 N_UNITS=$(grep -c . $T/units.txt)

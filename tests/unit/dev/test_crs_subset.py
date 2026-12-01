@@ -167,46 +167,169 @@ def _slots(size: int) -> int:
     return prep.slots_for(size, 4.0, prep.unit_threads(4, 1), 1.5)
 
 
+def _quota(fam: dict[tuple[str, str], int], cpus: dict[str, int] | None = None) -> crs_subset.Quota:
+    """A quota with the given family frees; CPUS defaults to 200 in every region named."""
+    regions = {r for r, _ in fam}
+    return crs_subset.Quota(dict(fam), cpus if cpus is not None else dict.fromkeys(regions, 200))
+
+
+def test_the_families_are_data_in_preference_order_with_one_slot_shape():
+    f = prep.FAMILIES
+    assert f["order"] == ["c2d", "n2d", "c2", "n2"]
+    assert {v["quota_metric"] for v in f["families"].values()} == {"C2D_CPUS", "N2D_CPUS", "C2_CPUS", "N2_CPUS"}
+    assert {v["gb_per_vcpu"] for v in f["families"].values()} == {4}   # same memory per slot on every family
+    us = [r for r in f["regions"] if r.startswith("us-")]
+    assert f["regions"][: len(us)] == us                               # every US region before any europe-* one
+    assert {"us-east5", "us-south1"} <= set(us)
+    assert not crs_subset.zones_of("us-south1", "c2d") and crs_subset.zones_of("us-south1", "n2d")
+    for v in f["families"].values():
+        assert v["ladder"] == tuple(sorted(v["ladder"], reverse=True))
+        assert set(v["zones"]) <= set(f["regions"])
+    assert crs_subset.family_order("n2d") == ["n2d"]
+    with pytest.raises(SystemExit):
+        crs_subset.family_order("m3")
+
+
 def test_one_region_holds_a_side_when_it_can_and_prep_rebuilds_the_same_machines():
-    free = {"us-west1": 100, "us-west4": 100}
-    alloc = crs_subset.allocate(16, free, _slots)
-    assert [(r, v, s) for r, v, s in alloc] == [("us-west1", 88, [56, 32])]
-    assert free["us-west1"] == 12
+    q = _quota({("us-west1", "c2d"): 100, ("us-west4", "c2d"): 100})
+    alloc = crs_subset.allocate(16, q, _slots)
+    assert alloc == [("us-west1", "c2d", 88, [56, 32])]
+    assert q.room("us-west1", "c2d") == 12 and q.cpus["us-west1"] == 112
     vms = prep.vms_for([{"region": "us-west1", "vcpu": 88, "zones": ["z"]}], "x", "", 4.0, prep.unit_threads(4, 1), 1.5)
     assert [v["vcpu"] for v in vms] == [56, 32] and sum(v["slots"] for v in vms) >= 16
+    assert {v["family"] for v in vms} == {"c2d"} and vms[0]["machine"] == "c2d-standard-56"
 
 
-def test_a_side_spreads_over_regions_when_none_holds_it_and_is_refused_when_all_cannot():
-    free = {"us-west1": 60, "us-west4": 40}
-    alloc = crs_subset.allocate(14, free, _slots)
-    assert sum(_slots(s) for _, _, sizes in alloc for s in sizes) >= 14
-    assert all(sizes == sorted(sizes, reverse=True) for _, _, sizes in alloc)
+def test_c2d_first_then_n2d_c2_n2_in_order():
+    q = _quota({("us-west1", "n2d"): 200, ("us-west1", "c2"): 100, ("us-west1", "n2"): 200})
+    assert [f for _, f, _, _ in crs_subset.allocate(16, q, _slots)] == ["n2d"]
+    q = _quota({("us-west1", "c2"): 100, ("us-west1", "n2"): 200})
+    assert [f for _, f, _, _ in crs_subset.allocate(16, q, _slots)] == ["c2"]
+    q = _quota({("us-west1", "n2"): 200})
+    alloc = crs_subset.allocate(16, q, _slots)
+    assert [f for _, f, _, _ in alloc] == ["n2"] and sum(_slots(s) for s in alloc[0][3]) >= 16
+    q = _quota({("us-west1", "c2d"): 100, ("us-west1", "n2d"): 200})
+    assert [f for _, f, _, _ in crs_subset.allocate(16, q, _slots, ["n2d"])] == ["n2d"]   # --families n2d
+    # the family order beats compactness: C2D over two regions before N2D in one
+    q = _quota({("us-west1", "c2d"): 100, ("us-east4", "c2d"): 100, ("us-west4", "n2d"): 200})
+    assert {f for _, f, _, _ in crs_subset.allocate(28, q, _slots)} == {"c2d"}
+
+
+def test_the_region_wide_cpus_quota_is_shared_by_every_family():
+    # us-west1: CPUS 100 in all. C2D 100 free but N2D's 100 cannot ALSO be used there
+    q = _quota({("us-west1", "c2d"): 100, ("us-west1", "n2d"): 100}, {"us-west1": 100})
+    crs_subset.allocate(16, q, _slots)                      # c2d 88
+    assert q.room("us-west1", "n2d") == 12
     with pytest.raises(SystemExit, match="REFUSED"):
-        crs_subset.allocate(40, {"us-west1": 60}, _slots)
+        crs_subset.allocate(16, q, _slots)
 
 
-def test_a_us_region_wins_over_a_tighter_europe_fit():
-    free = {"europe-west4": 88, "us-west3": 100}
-    assert [r for r, _, _ in crs_subset.allocate(16, free, _slots)] == ["us-west3"]
-    free = {"europe-west4": 100, "us-west1": 8}
-    assert [r for r, _, _ in crs_subset.allocate(16, free, _slots)] == ["europe-west4"]
+def test_every_us_region_and_family_before_europe():
+    q = _quota({("europe-west4", "c2d"): 100, ("us-east5", "n2d"): 200})
+    assert crs_subset.allocate(16, q, _slots)[0][:2] == ("us-east5", "n2d")
+    q = _quota({("europe-west4", "c2d"): 88, ("us-west3", "c2d"): 100})
+    assert [r for r, _, _, _ in crs_subset.allocate(16, q, _slots)] == ["us-west3"]
+    q = _quota({("europe-west4", "c2d"): 100, ("us-west1", "c2d"): 8})
+    assert [r for r, _, _, _ in crs_subset.allocate(16, q, _slots)] == ["europe-west4"]
+
+
+def test_a_side_spreads_one_family_over_regions_then_mixes_families():
+    q = _quota({("us-west1", "c2d"): 60, ("us-west4", "c2d"): 40})
+    alloc = crs_subset.allocate(14, q, _slots)
+    assert {f for _, f, _, _ in alloc} == {"c2d"} and sum(_slots(s) for *_, sizes in alloc for s in sizes) >= 14
+    assert all(sizes == sorted(sizes, reverse=True) for *_, sizes in alloc)
+    q = _quota({("us-west1", "c2d"): 60, ("us-west4", "n2d"): 40})
+    alloc = crs_subset.allocate(14, q, _slots)
+    assert [f for _, f, _, _ in alloc] == ["c2d", "n2d"]
+    with pytest.raises(SystemExit, match="REFUSED"):
+        crs_subset.allocate(40, _quota({("us-west1", "c2d"): 60}), _slots)
+
+
+def test_a_family_is_never_placed_where_it_has_no_zones():
+    q = _quota({("us-south1", "c2d"): 100, ("us-south1", "n2d"): 200})
+    assert crs_subset.allocate(16, q, _slots)[0][:2] == ("us-south1", "n2d")
+
+
+def test_a_pair_shares_one_family_when_one_holds_both():
+    q = _quota({("us-west1", "c2d"): 100, ("us-east4", "c2d"): 100, ("us-west4", "n2d"): 200})
+    ref, base = crs_subset.allocate_pair(16, q, _slots)
+    assert {f for _, f, _, _ in ref} == {f for _, f, _, _ in base} == {"c2d"}
+    assert {r for r, *_ in ref} != {r for r, *_ in base}
+
+
+def test_a_pair_that_one_family_cannot_hold_starts_on_two_families_instead_of_failing_a_side():
+    # C2D holds ONE side and N2D one side; the second side used to wait 60 min and refuse. Now it goes to N2D at the
+    # same time as REF starts on C2D.
+    q = _quota({("us-west1", "c2d"): 100, ("us-west4", "n2d"): 100})
+    ref, base = crs_subset.allocate_pair(16, q, _slots)
+    assert [f for _, f, _, _ in ref] == ["c2d"] and [f for _, f, _, _ in base] == ["n2d"]
+    # when one family CAN hold both, the pair stays on it (like for like), here N2D 200
+    q = _quota({("us-west1", "c2d"): 100, ("us-west4", "n2d"): 200})
+    ref, base = crs_subset.allocate_pair(16, q, _slots)
+    assert {f for _, f, _, _ in ref + base} == {"n2d"}
+    with pytest.raises(SystemExit, match="both sides"):
+        crs_subset.allocate_pair(16, _quota({("us-west1", "c2d"): 100}), _slots)
+
+
+def test_a_pair_waits_on_the_whole_fleet_then_takes_it(monkeypatch):
+    looks = iter([_quota({("us-west1", "c2d"): 100}), _quota({("us-west1", "c2d"): 100, ("us-east4", "c2"): 100})])
+    monkeypatch.setattr(crs_subset, "free_quotas", lambda *a, **k: next(looks))
+    monkeypatch.setattr(crs_subset, "QUOTA_POLL_S", 0)
+    ref, base = crs_subset.allocate_pair_waiting(16, _slots, wait_min=5)
+    assert ref[0][:2] == ("us-west1", "c2d") and base[0][:2] == ("us-east4", "c2")
 
 
 def test_a_side_waits_for_quota_then_takes_it(monkeypatch):
-    looks = iter([{"us-west1": 0}, {"us-west1": 100}])
+    looks = iter([_quota({("us-west1", "c2d"): 0}), _quota({("us-west1", "c2d"): 100})])
     monkeypatch.setattr(crs_subset, "free_quotas", lambda exclude, taken: next(looks))
     monkeypatch.setattr(crs_subset, "QUOTA_POLL_S", 0)
-    assert [r for r, _, _ in crs_subset.allocate_waiting(16, _slots, set(), wait_min=5)] == ["us-west1"]
-    monkeypatch.setattr(crs_subset, "free_quotas", lambda exclude, taken: {"us-west1": 0})
+    assert [r for r, *_ in crs_subset.allocate_waiting(16, _slots, set(), wait_min=5)] == ["us-west1"]
+    monkeypatch.setattr(crs_subset, "free_quotas", lambda exclude, taken: _quota({("us-west1", "c2d"): 0}))
     with pytest.raises(SystemExit, match="REFUSED"):
         crs_subset.allocate_waiting(16, _slots, set(), wait_min=0)
     with pytest.raises(SystemExit, match="ref exited 1"):
         crs_subset.allocate_waiting(16, _slots, set(), wait_min=5, abort=lambda: "ref exited 1")
 
 
-def test_the_second_side_is_given_the_quota_minus_the_first():
-    assert crs_subset.spec_vcpu("us-west1:88:a,b us-west4:32:c us-west1:8:a") == {"us-west1": 96, "us-west4": 32}
-    assert crs_subset.spec_vcpu("") == {}
+def test_free_quotas_reads_every_family_and_the_shared_cpus(monkeypatch):
+    monkeypatch.setattr(crs_subset, "region_free", lambda r: {"CPUS": 150, "C2D_CPUS": 100, "N2D_CPUS": 200,
+                                                              "C2_CPUS": 24, "N2_CPUS": 0})
+    q = crs_subset.free_quotas(exclude={("us-west1", "c2d")}, taken={("us-west4", "n2d"): 64})
+    assert q.room("us-west1", "c2d") == 0 and q.room("us-west1", "n2d") == 150 and q.room("us-west1", "c2") == 24
+    assert q.room("us-west4", "n2d") == 86 and q.room("us-west4", "c2d") == 86 and q.room("us-west4", "n2") == 0
+
+
+def test_specs_carry_the_family_and_prep_builds_that_family():
+    alloc = [("us-west1", "n2d", 112, [64, 48]), ("us-east4", "c2d", 56, [56])]
+    spec = crs_subset.regions_spec(alloc)
+    assert spec.split()[0] == "us-west1:112:us-west1-a,us-west1-b,us-west1-c:n2d"
+    assert crs_subset.spec_vcpu(spec) == {("us-west1", "n2d"): 112, ("us-east4", "c2d"): 56}
+    assert crs_subset.spec_vcpu("us-west1:88:a,b us-west1:8:a") == {("us-west1", "c2d"): 96}   # no family = c2d
+    assert crs_subset.spec_families(spec) == ["c2d", "n2d"]
+    regions = prep.parse_regions(spec.split())
+    vms = prep.vms_for(regions, "lbl", "202611301200", 4.0, prep.unit_threads(4, 1), 1.5)
+    assert [(v["machine"], v["quota_metric"]) for v in vms] == [
+        ("n2d-standard-64", "N2D_CPUS"), ("n2d-standard-48", "N2D_CPUS"), ("c2d-standard-56", "C2D_CPUS")]
+    assert len({v["name"] for v in vms}) == 3 and max(len(v["name"]) for v in vms) <= 63
+    # two families in ONE region never share a VM name
+    two = prep.vms_for(prep.parse_regions(["us-west1:56:z:c2d", "us-west1:64:z:n2d"]), "l", "1", 4.0, 8, 1.5)
+    assert len({v["name"] for v in two}) == 2
+    with pytest.raises(SystemExit, match="no machine family"):
+        prep.parse_regions(["us-west1:64:z:m3"])
+
+
+def test_the_table_names_each_sides_machine_family(tmp_path):
+    for side, fam, size in (("ref", "c2d", 56), ("base", "n2d", 64)):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "vm_plan.json").write_text(json.dumps({"vms": [
+            {"region": "us-west1", "machine": f"{fam}-standard-{size}", "family": fam}]}))
+    ref, base = (crs_subset.side_machines(tmp_path / s, "") for s in ("ref", "base"))
+    assert ref["families"] == ["c2d"] and base["machines"] == {"us-west1 n2d-standard-64": 1}
+    line = crs_subset.machines_line(ref, base)
+    assert "REF c2d (us-west1 c2d-standard-56 x1)" in line and "different machine families" in line
+    same = crs_subset.machines_line(ref, ref)
+    assert "different" not in same
+    assert crs_subset.side_machines(None, "us-west1:64:z:n2d")["families"] == ["n2d"]
 
 
 def test_prior_walls_and_the_vm_prefix(tmp_path):
