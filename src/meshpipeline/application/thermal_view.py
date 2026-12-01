@@ -574,6 +574,14 @@ def _warnings(sidecar: dict, placement, tree: list[dict], detail: dict | None) -
                 + _names(f"{_label(r)} ({r.get('kind')})" for r in rows) + ". "
                 + _words(why[0].upper() + why[1:]) + ".",
                 [r.get("name") for r in rows]))
+    walls = [p for p in (sidecar.get("patches") or [])
+             if p.get("thickness_is_usable") is False]
+    if walls:
+        for p in walls:
+            why = _words(str(p.get("why_thickness_is_not_usable") or "it has no usable thickness"))
+            out.append(_warn("warn", f"{_label(p)}: " + why[0].upper() + why[1:]
+                             + ". Give it its real thickness in the authoring tool.",
+                             [p.get("name")]))
     baffles = sidecar.get("baffles") or []
     if baffles:
         w = sum(float(b.get("power_W") or 0.0) for b in baffles)

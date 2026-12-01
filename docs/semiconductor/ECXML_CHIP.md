@@ -291,3 +291,47 @@ With that corrected the corpus is **identical to the previous version on all 34 
 only difference in the whole output is one added note: the shield now says that nothing in the
 model decided which side its material lies on. All ten of my hand-built cases missed this, so both
 halves are tests of their own, named for being my regression rather than the rule's.
+
+### The gap is not one number over a whole footprint
+
+The 15-agent audit of this rule ran 113 probes over eight lenses and returned 47 measured findings.
+Most are the ten above. Four were not, and three of those are a single mechanism: **the gap was
+measured as if a footprint had one gap.**
+
+| configuration | was | is |
+|---|---|---|
+| a post overlapping a 10 mm plate by **10 um** | the **whole** layer built at 10 um where 99.9% of it had 500 um | 500 um, and the 0.1% ceded |
+| a 0.1 mm pin **crossing** the plane over 1% of the footprint | the whole plate read as buried and **vanished from the mesh** | built, and the pin keeps 77% of itself |
+| half the footprint at 70 um, half at 500 um | 500 um, which **overwrote 43% of the lower lid** | 70 um, both lids whole, the note says the gap varies |
+| a **3333 m sentinel on a domain face** | `thickness_m: 3.333e+09 um` of aluminium shipped as a conducting wall, **no warning anywhere** | refused as a thickness, with a warning |
+
+**The share of the footprint a body covers is the weight.** Each body's gap is taken with the share
+of the plate it lies over, and the plate takes **the thinnest gap that covers half of itself** -
+the only choice that cannot overlap what the plate mostly faces. The same half decides whether the
+plane is "inside a solid": one pin crossing 1% of a plate is not a buried plate.
+
+Half is the only non-arbitrary bar available here, and it earned its exactness: an exact
+half-and-half split fell through a strict `>` to the THICKER gap, and the plate then overwrote 43%
+of the lid it was supposed to sit under. It is `>=`.
+
+**A wall patch's thickness is a claim too.** That path returns before the gap rule, because there
+is no gap outside the domain to measure against, so a sentinel there cannot be corrected - only
+refused. The test is the plate's own width: a wall thicker than it is wide is not a wall thickness.
+No bar is invented, and the real file's 50 um on a 50 mm plate is nowhere near it. The patch now
+carries `thickness_is_usable: false` and a reason, and the customer's own warning list says so,
+where before it said only "-z: walled (wall)".
+
+### What this cost, and what it leaves open
+
+A pin crossing a plate's plane now pierces the plate rather than deleting it, and the **overlap
+rule gives the plate the 1% it crosses**, so the pin loses 23.3% of itself. A 7 mm3 declared layer
+against 0.07 mm3 of a pin is the right trade, and it is reported, but **it is the overlap rule
+choosing by file order and not this rule choosing**. A pin through an underfill should make the
+layer go around it. `_resolve_overlaps`'s precedence for a plate whose thickness this rule derived
+is a question of its own and is left open on purpose.
+
+**A 200 nm gap still becomes a 200 nm layer.** An export rounding artifact and a real 200 nm film
+are the same thing in the file, so there is nothing to measure that tells them apart. The note
+states the thickness it built, and no bar is invented to guess. The real chip's 50 um underfill on
+a 50 mm plate is 1/1000 of its width, so any aspect-ratio bar tight enough to catch 200 nm would
+have caught the one layer we know is right.

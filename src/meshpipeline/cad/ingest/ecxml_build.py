@@ -1235,6 +1235,22 @@ class _Span:
     name: str = ""
     elliptical: int | None = None
 
+    def share(self, foot: _Box, axis: int) -> float:
+        """The fraction of the plate's cross-section this body covers.
+
+        AN UPPER BOUND FOR A CYLINDER, on purpose: the rectangle overlap of its bounding box is
+        at least the ellipse's. Over-stating a blocker's share makes the THINNER gap more likely
+        to win, and a thinner plate cannot overlap anything, so the error is in the safe
+        direction.
+        """
+        cross = [i for i in range(3) if i != axis]
+        area = 1.0
+        over = 1.0
+        for i in cross:
+            area *= foot.hi[i] - foot.lo[i]
+            over *= max(0.0, min(self.box.hi[i], foot.hi[i]) - max(self.box.lo[i], foot.lo[i]))
+        return over / area if area > 0 else 0.0
+
     def over(self, foot: _Box, axis: int, noise: float) -> bool:
         """Whether this material lies over `foot` in the two directions across `axis`."""
         cross = [i for i in range(3) if i != axis]
@@ -1319,9 +1335,24 @@ def _plate_planes(objs, snapped) -> list[tuple[int, float, _Box, int, str]]:
     return out
 
 
+#: A body has to cover more than this share of a plate's footprint before it decides the whole
+#: plate. Measured on the version without it: a post overlapping a 10 mm plate by 10 um - 0.1% of
+#: the footprint - set the WHOLE layer to 10 um where 99.9% of it had 500 um, so 99.8% of a
+#: declared layer was left as air; and a 0.1 mm pin crossing the plane over 1% of the footprint
+#: made the entire plate read "the plane is inside a solid" and vanish from the mesh. Half is the
+#: only non-arbitrary bar here: it is the share at which a gap is what the plate MOSTLY faces.
+MAJORITY_SHARE = 0.5
+
+
 @dataclass
 class _Gap:
-    """What lies on each side of a plate's plane, over its own footprint."""
+    """What lies on each side of a plate's plane, over its own footprint.
+
+    `up_range`/`down_range` are the thinnest and thickest gap anywhere under the footprint, which
+    is not one number when a plate spans two stacks. The chosen gap is the thinnest that covers
+    half the plate, so it can never overlap what the majority faces, and the note says when the
+    two ends of the range differ.
+    """
 
     up: float
     down: float
@@ -1329,6 +1360,8 @@ class _Gap:
     down_bounded: bool = False
     up_by: str = ""
     down_by: str = ""
+    up_range: tuple[float, float] | None = None
+    down_range: tuple[float, float] | None = None
 
     def on(self, side: str) -> float:
         return self.up if side == "up" else self.down
@@ -1338,6 +1371,11 @@ class _Gap:
 
     def by(self, side: str) -> str:
         return self.up_by if side == "up" else self.down_by
+
+    def spread(self, side: str) -> tuple[float, float] | None:
+        """(thinnest, thickest) when the gap varies across the footprint, else None."""
+        r = self.up_range if side == "up" else self.down_range
+        return r if r and r[1] - r[0] > 0 else None
 
 
 def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
@@ -1354,26 +1392,67 @@ def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
     leaving the void it was declared for as air: the original pathology exactly, reached by a
     configuration the first real file does not contain.
     """
-    g = _Gap(max(0.0, domain.hi[axis] - plane), max(0.0, plane - domain.lo[axis]))
+    room = {"up": max(0.0, domain.hi[axis] - plane), "down": max(0.0, plane - domain.lo[axis])}
+    # (gap, share, name) per side, and the share of the footprint a body CROSSES the plane over
+    cand: dict[str, list[tuple[float, float, str]]] = {"up": [], "down": []}
+    straddle, straddle_by = 0.0, ""
     for s in spans:
         if not s.over(box, axis, noise):
             continue
+        share = s.share(box, axis)
+        if share <= 0:
+            continue
         lo_a, hi_a = s.box.lo[axis], s.box.hi[axis]
         if lo_a < plane - noise and hi_a > plane + noise:
-            return _Gap(0.0, 0.0, True, True, s.name, s.name)   # the plane is inside this solid
-        if lo_a >= plane - noise and lo_a - plane <= g.up:
-            g.up, g.up_bounded, g.up_by = max(0.0, lo_a - plane), True, s.name
-        if hi_a <= plane + noise and plane - hi_a <= g.down:
-            g.down, g.down_bounded, g.down_by = max(0.0, plane - hi_a), True, s.name
+            straddle += share
+            straddle_by = straddle_by or s.name
+            cand["up"].append((0.0, share, s.name))
+            cand["down"].append((0.0, share, s.name))
+            continue
+        if lo_a >= plane - noise:
+            cand["up"].append((max(0.0, lo_a - plane), share, s.name))
+        if hi_a <= plane + noise:
+            cand["down"].append((max(0.0, plane - hi_a), share, s.name))
     for p_axis, at, foot, p_order, label in planes:
         if p_axis != axis or (order is not None and p_order == order):
             continue
-        if not _Span(foot).over(box, axis, noise):
+        sp = _Span(foot)
+        if not sp.over(box, axis, noise):
             continue
-        if at > plane + noise and at - plane <= g.up:
-            g.up, g.up_bounded, g.up_by = at - plane, True, label
-        elif at < plane - noise and plane - at <= g.down:
-            g.down, g.down_bounded, g.down_by = plane - at, True, label
+        share = sp.share(box, axis)
+        if share <= 0:
+            continue
+        if at > plane + noise:
+            cand["up"].append((at - plane, share, label))
+        elif at < plane - noise:
+            cand["down"].append((plane - at, share, label))
+    # THE PLANE IS ONLY "INSIDE A SOLID" WHEN THAT IS TRUE OF MOST OF THE PLATE. A 0.1 mm pin
+    # crossing a 10 mm plate used to switch the whole rule off and drop the plate from the mesh.
+    if straddle > MAJORITY_SHARE:
+        return _Gap(0.0, 0.0, True, True, straddle_by, straddle_by)
+
+    g = _Gap(room["up"], room["down"])
+    for side in ("up", "down"):
+        rows = sorted(cand[side])
+        total = sum(r[1] for r in rows)
+        if total <= MAJORITY_SHARE:
+            continue                            # most of this side faces the domain, not a solid
+        acc = 0.0
+        for gap, share, name in rows:
+            acc += share
+            # `>=`, NOT `>`. An exact half-and-half split - a plate over two stacks, 70 um above
+            # one and 500 um above the other - fell through to the THICKER gap on `>`, and the
+            # plate then overwrote 43% of the lower lid. The thinnest gap that reaches half the
+            # footprint is the only choice that cannot overlap what the plate mostly faces.
+            if acc >= MAJORITY_SHARE - 1e-12:
+                gap = min(gap, room[side])
+                if side == "up":
+                    g.up, g.up_bounded, g.up_by = gap, True, name
+                    g.up_range = (rows[0][0], min(rows[-1][0], room["up"]))
+                else:
+                    g.down, g.down_bounded, g.down_by = gap, True, name
+                    g.down_range = (rows[0][0], min(rows[-1][0], room["down"]))
+                break
     return g
 
 
@@ -1427,7 +1506,7 @@ def _side_for(thickness: float, g: _Gap, sign: int) -> tuple[str, float, str, bo
     if not fits and len(room) == 1:
         s = room[0]
         return s, g.on(s), (f"the file's {_um(thickness)} is a sentinel from the authoring tool - "
-                            f"no gap at this plane is that thick - and the only gap here is the "
+                            f"no gap at this plane is that thick - and the gap to fill is the "
                             f"{_um(g.on(s))} {_UPDOWN[s]} it, against "
                             f"{_by(g, _OTHER[s])} {_UPDOWN[_OTHER[s]]}"), True
     side = "up" if sign > 0 else "down"
@@ -1484,12 +1563,39 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
     face = _on_domain_face(o, box, domain, noise)
     rect = _rect(o, box, domain)
     if face:
-        records["patches"].append({
+        # A WALL PATCH'S THICKNESS IS STILL A DECLARATION, and this path returns before the gap
+        # rule because there is no gap outside the domain to measure against. So the sentinel
+        # cannot be corrected here - but it can be REFUSED as a thickness. Measured: a plate
+        # declared on the -z face with the authoring tool's 3333 m sentinel shipped
+        # `thickness_m: 3.333e+09 um` of aluminium into the sidecar as a conducting wall, and the
+        # customer's own view said only "-z: walled (wall)" with no warning anywhere.
+        #
+        # The test is the plate's own width: a wall thicker than it is wide is not a wall
+        # thickness. No invented bar, and the real file's 50 um on a 50 mm plate is nowhere near
+        # it.
+        axis_f = axis_of_plane(o.plane)
+        declared_f = box.hi[axis_f] - box.lo[axis_f]
+        wide = min(box.hi[i] - box.lo[i] for i in range(3) if i != axis_f)
+        usable = declared_f <= wide
+        row = {
             "name": o.name, "path": list(o.path), "object": "solid2dBlock", "role": "wall",
             "suggested_type": "wall", "domain_face": face, **rect,
             "material": o.material or None, "power_W": o.power,
+            "thickness_is_usable": usable,
             "meaning": "a thin plate on the domain boundary: a conducting wall of this material "
-                       "and thickness"})
+                       "and thickness"}
+        if not usable:
+            row["why_thickness_is_not_usable"] = (
+                f"the file gives this wall {_um(declared_f)} along its own normal, which is more "
+                f"than the plate is wide ({_um(wide)}), so it is the authoring tool's sentinel and "
+                f"not a thickness. The wall is on the {face} face of the air box and its material "
+                f"is known; its thickness is not")
+            row["meaning"] = ("a thin plate on the domain boundary: a conducting wall of this "
+                              "material, of a thickness the file does not state")
+            notes.append(f"{o.label}: a conducting wall on the {face} face of the air box, but "
+                         f"{row['why_thickness_is_not_usable']}. Give it its real thickness in "
+                         f"the authoring tool")
+        records["patches"].append(row)
         return f"boundary patch on the {face} face"
     axis = axis_of_plane(o.plane)
     declared = box.hi[axis] - box.lo[axis]
@@ -1528,6 +1634,14 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
         return f"not built (its plane is inside {g.up_by or 'another solid'})"
 
     side, thickness, why, from_geometry = _side_for(declared, g, sign_of_plane(o.plane))
+    spread = g.spread(side)
+    if spread:
+        # One plate is one thickness, and the thinnest gap that covers half the footprint is the
+        # one that cannot overlap what the plate mostly faces. Saying it is "the gap at its plane"
+        # when the gap varies sevenfold across the footprint is the part that was wrong.
+        why += (f", and the gap {_UPDOWN[side]} it VARIES across its footprint, from "
+                f"{_um(spread[0])} to {_um(spread[1])}; one plate is one thickness, so the "
+                f"thinnest gap that covers half the plate is the one taken")
     if thickness > span:
         records["baffles"].append({
             "name": o.name, "path": list(o.path), **rect, "material": o.material or None,

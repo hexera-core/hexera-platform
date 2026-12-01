@@ -66,6 +66,11 @@ from meshpipeline.cad.ingest.ecxml_build import (
 MM = 1e-03
 UM = 1e-06
 W = 10.0 * MM
+#: OCC carries a shape tolerance into a bounding box, and a shape the overlap rule has CUT carries
+#: more of it: measured at 5.1 nm on these fixtures, on every solid alike. Ten nanometres is still
+#: seven thousand times tighter than the 70 um these tests are about, and the volumes beside each
+#: box assertion are exact.
+BBOX = 1e-08
 
 
 def _mats(d: Ecxml) -> Ecxml:
@@ -377,6 +382,130 @@ def test_an_ambiguous_plate_says_in_words_that_the_file_did_not_decide(tmp_path)
     why = _note_about(r, "fill")
     assert "nothing in the model decides which side" in why
     assert "70 um above to middle" in why and "70 um below to lower" in why
+
+
+# ----------------------------------------- the gap is not one number over a whole footprint --
+def test_a_sliver_of_a_neighbour_does_not_set_the_whole_layers_thickness(tmp_path):
+    """The cross-overlap test counted ANY overlap, however small, and then took that body's whole
+    span as the plate's gap. A post overlapping a 10 mm plate by 10 um - 0.1% of the footprint -
+    set the WHOLE layer to 10 um where 99.9% of it had 500 um, so 99.8% of a declared layer was
+    left as air.
+
+    The gap each body leaves is weighted by the share of the footprint it covers, and the plate
+    takes the thinnest gap that covers half of itself. Over the 0.1% it does not cover, the plate
+    and the post overlap and the embedded solid wins, which is JEP181A 4.5.1 doing its job.
+    """
+    d = _mats(Ecxml("a 10 um sliver of a tall post", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (13 * MM, 13 * MM, 13 * MM))
+    d.block("floor", (0, 0, 0), (W, W, 1.0 * MM), "Si")
+    d.block("ceiling", (0, 0, 1.5 * MM), (W, W, 1.0 * MM), "Si")          # a 500 um gap
+    d.block("post", (W - 0.01 * MM, 0, 1.01 * MM), (2.0 * MM, W, 1.0 * MM), "Cu")
+    d.plate("layer", (0, 0, 1.0 * MM), (W, W, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert got["layer"]["z"] == (pytest.approx(1.0 * MM, abs=BBOX),
+                                 pytest.approx(1.5 * MM, abs=BBOX)), (
+        "0.1% of the footprint must not decide 100% of the layer")
+    assert got["layer"]["v"] == pytest.approx(W * W * 500.0 * UM, rel=1e-6)
+    assert "VARIES across its footprint" in _note_about(r, "layer")
+
+
+def test_a_body_crossing_one_percent_of_the_footprint_does_not_delete_the_plate(tmp_path):
+    """`_gap_against` returned "no gap either side" the moment ANY body straddled the plane, so a
+    0.1 mm pin crossing a 10 mm plate made the whole plate read as buried and it vanished from the
+    mesh. The plane is inside a solid only when that is true of most of the plate."""
+    d = _mats(Ecxml("a pin crosses 1% of the footprint", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (13 * MM, 13 * MM, 13 * MM))
+    d.block("floor", (0, 0, 0), (W, W, 1.0 * MM), "Si")
+    d.block("ceiling", (0, 0, 1.07 * MM), (W, W, 1.0 * MM), "Si")
+    d.block("pin", (0, 0, 0.9 * MM), (0.1 * MM, W, 0.3 * MM), "Cu")
+    d.plate("layer", (0, 0, 1.0 * MM), (W, W, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert "layer" in got, "the plate was dropped because 1% of it was buried"
+    assert got["layer"]["z"] == (pytest.approx(1.0 * MM, abs=BBOX),
+                                 pytest.approx(1.07 * MM, abs=BBOX))
+    assert not [n for n in r.notes if "not meshed" in n and "layer" in n]
+    # AND WHAT THAT COSTS, stated rather than assumed. The plate keeps its whole 70 um and the
+    # overlap rule gives it the 1% the pin crosses, so the PIN loses 23.3% of itself. Measured:
+    assert got["layer"]["v"] == pytest.approx(W * W * 70.0 * UM, rel=1e-6)
+    assert got["pin"]["v"] == pytest.approx(0.1 * MM * W * 0.3 * MM - 0.1 * MM * W * 70.0 * UM,
+                                            rel=1e-6)
+    pierced = [n for n in r.notes if "layer overwrite" in n and "pin" in n]
+    assert pierced and "23.3% of it" in pierced[0], (
+        f"the customer has to be told the pin was pierced: {r.notes}")
+    # Which is the right trade - a 7 mm3 declared layer against 0.07 mm3 of a pin - but it is the
+    # OVERLAP rule choosing, by file order, not this rule choosing. A pin through an underfill
+    # should make the layer go around it. Left open on purpose: `_resolve_overlaps`'s precedence
+    # for a plate whose thickness this rule derived is a question of its own, and it is reported.
+
+
+def test_a_plate_over_two_stacks_takes_the_thinner_gap_and_says_the_gap_varies(tmp_path):
+    """Half the footprint has 70 um above it and half has 500 um. One plate is one thickness, and
+    the thinnest gap that reaches half the plate is the only choice that cannot overlap what the
+    plate mostly faces.
+
+    AN EXACT HALF-AND-HALF SPLIT IS THE CASE TO GET RIGHT. A strict `>` on the accumulated share
+    fell through to the THICKER gap, and the plate then overwrote 43% of the lower lid.
+    """
+    d = _mats(Ecxml("a plate over two stacks", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (13 * MM, 13 * MM, 13 * MM))
+    d.block("floor", (0, 0, 0), (W, W, 1.0 * MM), "Si")
+    d.block("lowlid", (0, 0, 1.07 * MM), (5.0 * MM, W, 1.0 * MM), "Si")
+    d.block("highlid", (5.0 * MM, 0, 1.5 * MM), (5.0 * MM, W, 1.0 * MM), "Si")
+    d.plate("layer", (0, 0, 1.0 * MM), (W, W, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert got["layer"]["z"] == (pytest.approx(1.0 * MM, abs=BBOX),
+                                 pytest.approx(1.07 * MM, abs=BBOX)), (
+        "the thinner of the two gaps is the one that cannot overlap either lid")
+    assert got["lowlid"]["v"] == pytest.approx(5.0 * MM * W * 1.0 * MM, rel=1e-9), (
+        "the lower lid must be whole; 43% of it was being overwritten")
+    why = _note_about(r, "layer")
+    assert "VARIES across its footprint" in why
+    assert "70 um" in why and "500 um" in why
+    assert "the only gap here" not in why, (
+        "a gap that varies sevenfold across the footprint is not the only gap here")
+
+
+# ------------------------------------------------- a wall patch's thickness is a claim too --
+def test_a_sentinel_on_a_domain_face_is_refused_as_a_thickness(tmp_path):
+    """This path returns before the gap rule, because there is no gap outside the domain to
+    measure against - so the sentinel cannot be corrected, only refused.
+
+    Measured: a plate declared on the -z face with the authoring tool's 3333 m shipped
+    `thickness_m: 3.333e+09 um` of aluminium into the sidecar as a conducting wall, and the
+    customer's view said only "-z: walled (wall)" with no warning anywhere. The test is the
+    plate's own width - a wall thicker than it is wide is not a wall thickness - so no bar is
+    invented and the real file's 50 um on a 50 mm plate is nowhere near it.
+    """
+    d = _mats(Ecxml("3333 m on a domain face", producer="Icepak"))
+    d.domain((0.0, 0.0, 0.0), (W, W, 5.0 * MM))
+    d.block("die", (1 * MM, 1 * MM, 1.0 * MM), (2 * MM, 2 * MM, 0.5 * MM), "Si", 2.0)
+    d.plate("wall", (0, 0, 0.0), (W, W, 3333.0), "+xy", "Al")
+    p = tmp_path / "wall.ecxml"
+    p.write_bytes(d.xml())
+    r = build(read_ecxml(p))
+    row = next(q for q in r.sidecar["patches"] if q["name"] == "wall")
+    assert row["thickness_is_usable"] is False
+    why = row["why_thickness_is_not_usable"]
+    assert "more than the plate is wide" in why and "10 mm" in why
+    assert "sentinel" in why
+    assert "of a thickness the file does not state" in row["meaning"]
+    assert [n for n in r.notes if "wall" in n and "sentinel" in n], (
+        f"nothing told the customer: {r.notes}")
+
+
+def test_a_real_wall_thickness_on_a_domain_face_is_left_alone(tmp_path):
+    """The control. A 1 mm wall on a 10 mm plate is a thickness and must not be flagged."""
+    d = _mats(Ecxml("a real 1 mm wall", producer="Icepak"))
+    d.domain((0.0, 0.0, 0.0), (W, W, 5.0 * MM))
+    d.block("die", (1 * MM, 1 * MM, 1.0 * MM), (2 * MM, 2 * MM, 0.5 * MM), "Si", 2.0)
+    d.plate("wall", (0, 0, 0.0), (W, W, 1.0 * MM), "+xy", "Al")
+    p = tmp_path / "ok.ecxml"
+    p.write_bytes(d.xml())
+    r = build(read_ecxml(p))
+    row = next(q for q in r.sidecar["patches"] if q["name"] == "wall")
+    assert row["thickness_is_usable"] is True
+    assert "why_thickness_is_not_usable" not in row
+    assert row["thickness_m"] == pytest.approx(1.0 * MM, abs=1e-12)
 
 
 # ------------------------------------------- unmeasured is not unavailable, which I got wrong --
