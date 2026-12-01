@@ -161,6 +161,36 @@ def neighbours(face: Any, fmap: Any, emap: Any, efmap: Any) -> list[dict]:
     return sorted(out, key=lambda r: -r["shared_mm"])
 
 
+#: a flagged face's shortest edges reported (a sliver's two ends: what collapse_edge is aimed at)
+MAX_SHORT_EDGES = 4
+
+
+def short_edges(face: Any, emap: Any) -> list[list[float]]:
+    """[[edge index, length mm], ...] of `face`'s non-degenerated edges, shortest first, at most `MAX_SHORT_EDGES`."""
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    rows: dict[int, float] = {}
+    ex = TopExp_Explorer(face, TopAbs_EDGE)
+    while ex.More():
+        edge = TopoDS.Edge_s(ex.Current())
+        ex.Next()
+        j = emap.FindIndex(edge)
+        if j and j not in rows and not BRep_Tool.Degenerated_s(edge):
+            rows[j] = round(_length(edge), 9)
+    return [[j, length] for j, length in sorted(rows.items(), key=lambda r: r[1])][:MAX_SHORT_EDGES]
+
+
+def sliver_facts(face: Any, fmap: Any, emap: Any, efmap: Any) -> dict[str, Any]:
+    """What the shared sliver ladder is sized from, for one face: its neighbours (`neighbours`) and its shortest edges
+    (`short_edges`), and the width remove_small measures it at. The low_quality detectors and facet_crossing_local's
+    sliver cause both call this."""
+    return {"neighbours": neighbours(face, fmap, emap, efmap)[:6], "short_edges": short_edges(face, emap),
+            "rs_width_mm": round(face_widths(face)[2], 9)}
+
+
 def quality_facts(shape: Any, *, e_mm: float, faces: list[int] | None = None, budget_s: float = CALL_BUDGET_S,
                   max_items: int = MAX_ITEMS) -> dict[str, Any]:
     from OCP.BRep import BRep_Tool
@@ -240,7 +270,7 @@ def quality_facts(shape: Any, *, e_mm: float, faces: list[int] | None = None, bu
             out["truncated"] = True
             break
         try:
-            row["neighbours"] = neighbours(TopoDS.Face_s(fmap.FindKey(row["face"])), fmap, emap, efmap)[:6]
+            row.update(sliver_facts(TopoDS.Face_s(fmap.FindKey(row["face"])), fmap, emap, efmap))
         except Exception as why:  # noqa: BLE001 - one unmeasurable face degrades the facts, never loses them
             out.setdefault("errors", []).append(f"face {row['face']}: {type(why).__name__}: {why}"[:200])
     if smap.Extent() > 1:
