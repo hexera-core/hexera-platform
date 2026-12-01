@@ -1481,6 +1481,10 @@ def repair_sequentially(
                                   step=into(this), timeout_s=local_timeout_s)
                     continue
                 defect = moved
+                if _touched_by_earlier_repair(listed, moved) and _resolved_before_play(
+                        pool, diagnosed_on, current, listed, verify=verify, counters=counters, step=into(this),
+                        timeout_s=local_timeout_s):
+                    continue
             EV.enter("tournament", problem_index=at, problem_total=len(queue), second_turn=second_turn,
                      **EV.defect_fields(defect))
             if repair_defect is not None:
@@ -1527,8 +1531,10 @@ def repair_sequentially(
             # the round's work cannot be judged: the better state stands and the row says the check was lost
             this.full_check = "inconclusive: a panel member failed for pool reasons"
             break
-        improved = new_score > best_score
+        regressed = sicn_regressed(verdict, new_verdict, best_score, new_score)
+        improved = new_score > best_score and regressed is None
         this.full_check = (f"{'clean' if getattr(new_verdict, 'clean', False) else 'not clean'}, "
+                           + (f"{regressed}; " if regressed else "") +
                            f"score {tuple(new_score)}, {'improved' if improved else 'no better'} "
                            f"({clock() - full_t:.1f} s)")
         if trace is not None:
@@ -1538,6 +1544,29 @@ def repair_sequentially(
         else:
             break                       # the round's work did not improve the part: keep the better state
     return SeqOutcome(best=best, verdict=verdict, counters=counters, rounds=rounds)
+
+
+def sicn_regressed(old: Any, new: Any, old_score: Any, new_score: Any) -> str | None:
+    """Why a round that ties on validity, passes and the score's min SICN is still WORSE, or None (pure).
+
+    The score's min SICN is over every member, and a member with no mesh - a doomed cap, no_volume - is
+    `UNMEASURED_SICN` (-1). When both states have one, key 2 ties at -1 and the DEVIATION decides, so a round that
+    took gmsh_prod from SICN 0.0077 to 9e-9 and gmsh_alt from a mesh to no_volume was kept for having moved the part
+    less (f1eef4cd072e, lab 2026-12-01, CRS v5 blocker fixes). On that tie the members BOTH verdicts measured decide:
+    the round is worse when their min SICN dropped, or a member that meshed before now makes none."""
+    if tuple(old_score)[:3] != tuple(new_score)[:3]:
+        return None
+    before = {m.name: m.min_sicn for m in getattr(old, "panel", ()) or ()}
+    after = {m.name: m.min_sicn for m in getattr(new, "panel", ()) or ()}
+    lost = sorted(n for n, v in before.items() if v is not None and n in after and after[n] is None
+                  and getattr(next(m for m in new.panel if m.name == n), "error_kind", None) != "capped_after_doom")
+    if lost:
+        return f"no better: {', '.join(lost)} made a mesh before and none now"
+    both = [n for n in before if before[n] is not None and after.get(n) is not None]
+    if both and min(after[n] for n in both) < min(before[n] for n in both):
+        return (f"no better: min SICN of the members measured both times fell "
+                f"{min(before[n] for n in both):.3g} -> {min(after[n] for n in both):.3g}")
+    return None
 
 
 @dataclass
@@ -1570,6 +1599,39 @@ def _wall_stop(counters: SeqCounters, defect: Defect, step: Callable[[str], None
     counters.tally("skipped", defect)
     counters.skipped_why["wall"] += 1
     step(f"{defect_line(defect, pair=pair)} -> not checked: the file's wall [{why}]")
+
+
+def _touched_by_earlier_repair(listed: Defect, moved: Defect) -> bool:
+    """A MESHER defect whose own entities an earlier repair of this round replaced (`relocate` carried them to other
+    ids). Pure."""
+    return listed.kind == "mesher" and bool(listed.entities) and set(moved.entities) != set(listed.entities)
+
+
+def _resolved_before_play(pool: Any, diagnosed_on: Workspace, current: Workspace, defect: Defect, *,
+                          verify: Callable[..., LocalResult], counters: SeqCounters, step: Callable[[str], None],
+                          timeout_s: float) -> bool:
+    """A mesher defect an earlier repair of this round touched, checked locally BEFORE its own repair (one mesh of the
+    touched bodies by the member that failed): gone -> `resolved_by_earlier_repair` and True (nothing to play);
+    still there, or no answer -> False, and it is repaired as usual. Measured on f9501251fb30: the split of the
+    shaft's cylinder F9 for its crossing also clears gmsh_alt's low quality on the same faces, and without this check
+    the low_quality defect's own tournament (seams for collapse_edge, remove_small for 376 s) would still be played."""
+    try:
+        local = verify(pool, diagnosed_on, current, defect, timeout_s=timeout_s)
+    except PanelWallExhausted as why:
+        _wall_stop(counters, defect, step, why)
+        return True
+    except UNAVAILABLE:
+        return False
+    counters.local_checks += 1
+    counters.local_s += float(local.seconds or 0.0)
+    if not (local.gone and not local.new_hard):
+        return False
+    counters.resolved_by_earlier_repair += 1
+    counters.history.append({"what": "resolved", "defect": defect, "why": None})
+    EV.emit("defect_result", what="resolved", **EV.defect_fields(defect))
+    step(f"{defect_line(defect)} -> resolved_by_earlier_repair [an earlier repair changed its faces; re-checked: "
+         f"{local.line()}]")
+    return True
 
 
 def _recheck_lost(pool: Any, diagnosed_on: Workspace, current: Workspace, defect: Defect, *,

@@ -586,6 +586,7 @@ def _glue(pieces: list[Any]) -> tuple[Any | None, list[Any]]:
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS, TopoDS_Shell, TopoDS_Solid
+    from OCP.TopTools import TopTools_IndexedMapOfShape
 
     faces: list[Any] = []
     for p in pieces:
@@ -593,12 +594,20 @@ def _glue(pieces: list[Any]) -> tuple[Any | None, list[Any]]:
         while exp.More():
             faces.append(exp.Current())
             exp.Next()
-    internal = [f for k, f in enumerate(faces) if any(f.IsSame(g) for j, g in enumerate(faces) if j != k)]
+    # a face two pieces share is internal: counted through an indexed map (IsSame identity), not pairwise - the
+    # pairwise test was 15.6 of resolve_cluster's 50 s on 6109dea12cc5's 13 bodies (lab)
+    seen = TopTools_IndexedMapOfShape()
+    count: dict[int, int] = {}
+    keys = []
+    for f in faces:
+        k = seen.Add(f)
+        keys.append(k)
+        count[k] = count.get(k, 0) + 1
     builder = BRep_Builder()
     shell = TopoDS_Shell()
     builder.MakeShell(shell)
-    for f in faces:
-        if not any(f.IsSame(g) for g in internal):
+    for f, k in zip(faces, keys, strict=True):
+        if count[k] == 1:
             builder.Add(shell, TopoDS.Face_s(f))
     shell.Closed(True)
     solid = TopoDS_Solid()
@@ -613,8 +622,10 @@ def _glue(pieces: list[Any]) -> tuple[Any | None, list[Any]]:
     if not ok or _volume(solid) <= 0.0:
         return None, []
     unique: list[Any] = []
-    for f in internal:
-        if not any(f.IsSame(g) for g in unique):
+    done: set[int] = set()
+    for f, k in zip(faces, keys, strict=True):
+        if count[k] > 1 and k not in done:
+            done.add(k)
             unique.append(f)
     return solid, unique
 
@@ -690,6 +701,10 @@ def _resolve_cluster_once(payload: dict) -> dict:
     stages: list[tuple[Any, Any]] = [*heal["stages"], (frag.History(), None)]
     kept: list[Any] = []
     glued = split = 0
+    # ONE history stage for every glue: the components are disjoint (a face bounds at most two pieces, and an
+    # internal face's two pieces are in one component), so one stage says what the glues said in turn. One stage per
+    # glue made `_composed_history` walk every entity through 16 stages: 60 of the op's 95 s on 3e7c2a1197c3 (lab)
+    glue_hist = BRepTools_History()
     for g in sorted(set(groups)):
         mine = [p for p, r in zip(pieces, groups, strict=True) if r == g]
         for comp in _shells_of(mine):
@@ -701,14 +716,14 @@ def _resolve_cluster_once(payload: dict) -> dict:
                 kept.extend(comp)          # kept as conformal pieces: still no shared volume
                 split += 1
                 continue
-            hist = BRepTools_History()
             for f in internal:
-                hist.Remove(f)
+                glue_hist.Remove(f)
             for p in comp:
-                hist.AddModified(p, solid)
-            stages.append((hist, None))
+                glue_hist.AddModified(p, solid)
             kept.append(solid)
             glued += 1
+    if glued:
+        stages.append((glue_hist, None))
     bad = BK._degenerate(args, kept, zero, fuzzy_mm=fuzzy)
     if bad is not None:
         return BK._declined("fragment_degenerate", **bad)

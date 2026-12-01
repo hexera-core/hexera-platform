@@ -59,7 +59,7 @@ MAX_FUZZY_STEPS = 4
 FUSE_SHARE = 0.5
 MAX_TWEAKS = 8
 MAX_IMPRINT_BODIES = 32
-MAX_BOOLEANS = 16
+MAX_BOOLEANS = 64
 CONTACT_MM = 1e-7
 MEASURE_TIMEOUT_S = 120.0
 #: a body-gap measurement is not started with less than this of the pass's share left (CRS v5 r2)
@@ -230,6 +230,23 @@ def carry_pairs(measured: dict, ws_from: Workspace, ws_to: Workspace, drop: set[
     return {**measured, "pairs": pairs, "volumes": vols}
 
 
+def carry_after_pair(measured: dict, ws_from: Workspace, ws_to: Workspace, a: int, b: int) -> dict:
+    """`measured` restated on `ws_to` after ONE pair Boolean on kernel bodies `a`, `b` of `ws_from`: the played pair
+    left out, the rest carried by body identity (`carry_pairs`: a pair whose body was split no longer carries), and a
+    pair that became one body with itself (a fuse) or a repeat of another (both fused into one) dropped. Overlap
+    volumes are the measurement's, not re-measured: they only order the pairs; the next Boolean measures its own."""
+    rest = {**measured, "pairs": [p for p in measured["pairs"] if {int(p["a"]), int(p["b"])} != {a, b}]}
+    carried = carry_pairs(rest, ws_from, ws_to, set())
+    pairs, seen = [], set()
+    for p in carried["pairs"]:
+        key = (min(int(p["a"]), int(p["b"])), max(int(p["a"]), int(p["b"])))
+        if key[0] == key[1] or key in seen:
+            continue
+        seen.add(key)
+        pairs.append(p)
+    return {**carried, "pairs": pairs}
+
+
 @dataclass
 class ConformalPass:
     """seq's `pre_round` hook: (pool, state, its full verdict, *, counters, step) -> (state, verdict) when the pass
@@ -350,13 +367,18 @@ class ConformalPass:
             p = still[0]
             a, b = idx_now[int(p["a"])], idx_now[int(p["b"])]
             tried.add(tuple(sorted((a, b))))  # type: ignore[arg-type]
-            op, targets, params, why = boolean_for(float(p["overlap_mm3"]), float(vols.get(str(p["a"]), 0)),
-                                                   float(vols.get(str(p["b"]), 0)), a, b)
+            _op, _targets, _params, why = boolean_for(float(p["overlap_mm3"]), float(vols.get(str(p["a"]), 0)),
+                                                      float(vols.get(str(p["b"]), 0)), a, b)
             booleans += 1
-            got = self._step(pool, current, op, targets, params, cause, records, step, note=why)
+            # `boolean_by_volume` makes the same choice on the pair's overlap measured NOW, in the kernel (and
+            # declines `no_overlap` when an earlier Boolean already resolved it), so the pass need not re-measure the
+            # whole part after every Boolean: on 6109dea12cc5 (lab, #586) each re-measure took ~22 s against ~5 s
+            # for the Boolean, and the pass's share ran out after 6 of 60 pairs
+            got = self._step(pool, current, "boolean_by_volume", sorted([a, b]), {"fuse_share": FUSE_SHARE}, cause,
+                             records, step, note=why)
             if got is not current:
+                again = carry_after_pair(again, current, got, int(p["a"]), int(p["b"]))
                 current, tried = got, set()
-                again = self._measure(pool, current, reach, step)
 
         if current is ws:
             self._final(records, cause, False, "not_applied", "nothing applied", step)

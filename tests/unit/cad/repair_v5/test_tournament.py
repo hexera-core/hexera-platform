@@ -256,6 +256,12 @@ _LQ_CAUSES = {
 for _kind, _cause in _LQ_CAUSES.items():
     REPRESENTATIVE[f"low_quality:{_kind}"] = dataclasses.replace(
         REPRESENTATIVE["low_quality"], kind="validity", code="small_face", member=None, cause=_cause)
+# a mesher low_quality defect with nothing small at its worst elements, aimed at the curved strips there
+# (`quality.strip_of`): split_angle sized by the measured turn, the general row's ops from the site's measurement
+REPRESENTATIVE["low_quality:curved_strip"] = dataclasses.replace(
+    REPRESENTATIVE["low_quality"], cause={"kind": "curved_strip", "aim": ["F1", "F2"], "faces": ["F1", "F2"],
+                                          "worst_points": [[0.0, 0.0, 0.0]],
+                                          "op_params": {"split_angle": {"max_deg": 60.0}}})
 # v5 step 9: one row per crossing KIND (repair_v5.crossing): the aim is the measured pair, the bodies its owners
 for _kind in ("duplicate_faces", "true_crossing", "near_coincident"):
     REPRESENTATIVE[f"surface_crossing:{_kind}"] = _defect(

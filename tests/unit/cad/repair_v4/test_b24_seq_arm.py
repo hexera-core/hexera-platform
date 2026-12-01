@@ -454,6 +454,40 @@ def test_a_face_op_on_a_defect_that_re_located_onto_a_BODY_says_so() -> None:
 
 # --- B24 fix: layer 1 names solids, the workspace names bodies ------------------------------------------------
 
+def test_a_mesher_defect_an_earlier_repair_CHANGED_is_re_checked_before_its_own_repair() -> None:
+    """Shaft group (f9501251fb30): the split of the shaft's cylinder for its crossing also cleared gmsh_alt's low
+    quality there; the low_quality defect, carried onto the split faces, was still played. Now a mesher defect whose
+    own faces an earlier repair replaced is checked locally first: gone -> resolved, not played; still there -> played."""
+    import dataclasses
+
+    site = _site("S1", kind="invalid", entities=["F1"],
+                 failures=[{"mesher": "gmsh_default", "error_kind": "edge_through_face"},
+                           {"mesher": "gmsh_prod", "error_kind": "no_volume"}],
+                 graph={"nodes": [{"id": "F1", "area": 4.4, "min_width": 0.4}], "mesher_faces": ["F1"]})
+
+    def run(first_check_gone: bool) -> Any:
+        judge, start, calls = _Judge(), _WS(0), []
+
+        def verify(*a: Any, **k: Any) -> Any:
+            calls.append(a[3].code)
+            return _local(gone=first_check_gone if len(calls) == 2 else True)
+        with _patched(_bump(2), relocate=lambda pool, before, after, d: dataclasses.replace(d, entities=("F9",))):
+            out = seq.repair_sequentially(None, start, "o.step", judge=judge, sites_of=lambda pool, ws, v: [site],
+                                          start_verdict=judge.full(None, start, "o.step"), max_rounds=1,
+                                          verify=verify)
+        return out, calls
+
+    out, calls = run(first_check_gone=True)
+    assert out.counters.fixed == {"edge_through_face": 1}
+    assert out.counters.resolved_by_earlier_repair == 1
+    assert calls == ["edge_through_face", "no_volume"]          # the second defect: one check, no repair
+    assert "an earlier repair changed its faces" in out.rounds[0].steps[-1]
+    out, calls = run(first_check_gone=False)
+    assert out.counters.resolved_by_earlier_repair == 0
+    assert out.counters.fixed == {"edge_through_face": 1, "no_volume": 1}
+    assert calls == ["edge_through_face", "no_volume", "no_volume"]  # checked, still there, then repaired
+
+
 class _WSIds:
     """The least workspace `body_ids_of` reads: stable id -> that entity's index in its kind's map."""
 

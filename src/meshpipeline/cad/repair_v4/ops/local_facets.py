@@ -79,7 +79,9 @@ class SplitTurn(_LocalOp):
         "type": "object",
         "x-targets": {"kind": "face", "min": 1, "max": 32},
         # any angle (split_angle's floor is 30); 2 degrees is 180 pieces a turn, far past MAX_PIECES already
-        "properties": {"max_deg": {"type": "number", "minimum": 2, "maximum": 90}},
+        "properties": {"max_deg": {"type": "number", "minimum": 2, "maximum": 90},
+                       # the turn per piece AROUND a closed face (its closed direction), when it differs from max_deg
+                       "closed_deg": {"type": "number", "minimum": 2, "maximum": 120}},
         "required": ["max_deg"],
         "additionalProperties": False,
     }
@@ -108,11 +110,12 @@ OPS: tuple[Any, ...] = (SplitTurn(), CutKnife())
 # --- kernel side: split_turn ---------------------------------------------------------------------------------------
 
 
-def turn_cuts(face: Any, max_deg: float) -> dict:
+def turn_cuts(face: Any, max_deg: float, closed_deg: float | None = None) -> dict:
     """The parameter values that cut `face` into pieces turning at most `max_deg` each, per direction:
     `{"u": [...], "v": [...], "u_turn": deg, "v_turn": deg}`. The turn along a direction is the normal's accumulated
     angle along `TURN_ROWS` rows across the other direction (the largest row); a row with an undefined normal (a pole)
-    is skipped. Cuts too close to one of the face's vertices are dropped (a sliver edge is worse than the fold)."""
+    is skipped. Cuts too close to one of the face's vertices are dropped (a sliver edge is worse than the fold).
+    `closed_deg`, when given, is the turn per piece along a direction the face is CLOSED in (around a tube)."""
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepLProp import BRepLProp_SLProps
     from OCP.BRepTools import BRepTools
@@ -122,7 +125,9 @@ def turn_cuts(face: Any, max_deg: float) -> dict:
     surface = BRepAdaptor_Surface(face, True)
     u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
     out: dict[str, Any] = {}
+    closed = {"u": bool(surface.IsUClosed()), "v": bool(surface.IsVClosed())}
     for which in ("u", "v"):
+        step = float(closed_deg) if closed_deg and closed[which] else float(max_deg)
         a0, a1, b0, b1 = (u0, u1, v0, v1) if which == "u" else (v0, v1, u0, u1)
         cum = [0.0] * (TURN_SAMPLES + 1)
         for r in range(TURN_ROWS):
@@ -142,7 +147,7 @@ def turn_cuts(face: Any, max_deg: float) -> dict:
             if len(row) == TURN_SAMPLES + 1:
                 cum = [max(x, y) for x, y in zip(cum, row, strict=True)]
         total = cum[-1]
-        pieces = min(MAX_PIECES, max(1, math.ceil(total / max_deg - 1e-9)))
+        pieces = min(MAX_PIECES, max(1, math.ceil(total / step - 1e-9)))
         cuts: list[float] = []
         for j in range(1, pieces):
             target = total * j / pieces
@@ -158,7 +163,8 @@ def turn_cuts(face: Any, max_deg: float) -> dict:
     return out
 
 
-def _turn_split(old: Any, payload: dict, max_deg: float) -> tuple[Any, Any, dict, int] | str:
+def _turn_split(old: Any, payload: dict, max_deg: float, closed_deg: float | None = None
+                ) -> tuple[Any, Any, dict, int] | str:
     """(new shape, history, plan, iso-curves) of splitting the targets at `max_deg`, or why not."""
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
     from OCP.TopoDS import TopoDS
@@ -173,7 +179,7 @@ def _turn_split(old: Any, payload: dict, max_deg: float) -> tuple[Any, Any, dict
     plan: dict[str, Any] = {}
     for index, sid in zip(payload["faces"], payload["target_ids"], strict=True):
         face = TopoDS.Face_s(faces.FindKey(index))
-        cuts = turn_cuts(face, max_deg)
+        cuts = turn_cuts(face, max_deg, closed_deg)
         plan[sid] = {"u_turn": cuts["u_turn"], "v_turn": cuts["v_turn"],
                      "pieces": [len(cuts["u"]) + 1, len(cuts["v"]) + 1]}
         if cuts["u"] or cuts["v"]:
@@ -222,7 +228,7 @@ def _split_turn(payload: dict) -> dict:
     tried: list[str] = []
     for n in range(first, first + RETRY_FINER + 1):
         max_deg = 90.0 / n
-        got = _turn_split(old, payload, max_deg)
+        got = _turn_split(old, payload, max_deg, params.get("closed_deg"))
         if not isinstance(got, str):
             break
         tried.append(f"{max_deg:g} deg: {got}")

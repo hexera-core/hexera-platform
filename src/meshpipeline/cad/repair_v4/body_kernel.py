@@ -297,11 +297,18 @@ def _composed_history(old: Any, new: Any, stages: list[tuple[Any, Any]], targets
     def in_scope(scope_maps: Any, kind: str, sub: Any) -> bool:
         return scope_maps is None or bool(scope_maps[kind].Contains(sub))
 
+    seen: dict[tuple[str, int], list[Any]] = {}
+
     def finals(kind: str, index: int) -> list[Any]:
+        # memoised: each entity is asked twice below (grouping, then recording), and every ask walks every stage
+        got = seen.get((kind, index))
+        if got is not None:
+            return got
         imgs = [old_maps[kind].FindKey(index)]
         for (stage, _), scope_maps in zip(stages, scopes, strict=True):
             imgs = [m for x in imgs
                     for m in (_after(stage, x) if in_scope(scope_maps, kind, x) else [x])]
+        seen[(kind, index)] = imgs
         return imgs
 
     hist = BRepTools_History()
