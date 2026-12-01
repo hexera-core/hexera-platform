@@ -264,6 +264,13 @@ def _clean_wall(X: np.ndarray, T: np.ndarray, spec: dict, rec: dict, fixed: np.n
         Tc = None
     out["seconds"] = round(time.monotonic() - t, 2)
     out["frozen_nodes"] = int(frozen.sum())
+    # the delivered record's line (ENG-14): how much was mended, the largest move of the wall's shape in mm and as a
+    # share of the wall cell
+    out["wall_cell_mm"] = round(h, 6)
+    out["moved_max_mm"] = out.get("wall_clean_off_max", 0.0)
+    out["moved_max_share_of_cell"] = round(float(out["moved_max_mm"]) / h, 4) if h > 0 else None
+    out["triangles_removed"] = 2 * int(out.get("wall_thin_collapsed", 0))
+    out["edges_flipped"] = int(out.get("wall_edges_flipped", 0))
     why = ("folds or crosses itself" if Tc is None else
            "opens" if len(boundary_edges(Tc)) != len(boundary_edges(T)) else "")
     rec["wall_clean"] = out

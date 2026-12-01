@@ -318,6 +318,7 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
     tol = MOVE_SHARE * float(h)
     nv = len(X)
     total = 0
+    flip_far = 0.0
 
     def ang(p, q, r):
         u, v = X[q] - X[p], X[r] - X[p]
@@ -366,6 +367,7 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
             moved_ = _shape_moved(X, T[[t1[i], t2[i]]], np.array([[c[i], a[i], d[i]], [d[i], b[i], c[i]]]))
             if moved_ > tol or (thick is not None and moved_ > THICK_SHARE * thick([a[i], b[i], c[i], d[i]])):
                 continue
+            flip_far = max(flip_far, moved_)
             T[t1[i]] = [c[i], a[i], d[i]]
             T[t2[i]] = [d[i], b[i], c[i]]
             busy[t1[i]] = busy[t2[i]] = True
@@ -375,6 +377,7 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
         if not done:
             break
     rec["wall_edges_flipped"] = int(rec.get("wall_edges_flipped", 0)) + int(total)
+    rec["wall_clean_off_max"] = round(max(float(rec.get("wall_clean_off_max", 0.0)), flip_far), 6)
     return T
 
 

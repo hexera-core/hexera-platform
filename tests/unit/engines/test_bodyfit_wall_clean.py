@@ -136,6 +136,9 @@ def test_the_wall_stage_writes_the_mended_wall(tmp_path):
     rec, (V, T) = _stage(tmp_path, 0.5)
     c = rec["wall_clean"]
     assert c["wall_thin_collapsed"] > 0 and "undone" not in c
+    # the delivered record's line (ENG-14): what was mended and the largest move, in mm and in wall cells
+    assert c["triangles_removed"] == 2 * c["wall_thin_collapsed"] and c["wall_cell_mm"] == pytest.approx(20.0)
+    assert 0 < c["moved_max_mm"] <= WC.MOVE_SHARE * 20.0 and c["moved_max_share_of_cell"] <= WC.MOVE_SHARE
     assert c["wall_pairs_past_70"][1] < c["wall_pairs_past_70"][0]
     assert rec["triangles"] == len(T) < rec["triangles_meshed"]
     assert (WC.pair_angles(V, T) > 70).sum() == c["wall_pairs_past_70"][1] and _open_edges(T) == 0
