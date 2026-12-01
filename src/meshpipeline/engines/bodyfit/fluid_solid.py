@@ -553,17 +553,37 @@ def _build(job: dict, out: Path, rec: dict) -> None:
              if _share_face(vols[a], vols[b])]
     groups = components(len(idx), [(idx.index(a), idx.index(b)) for a, b in pairs])
     if len(groups) > 1:
+        # INS-53: a space with no opening of its own between two that have one is fluid too - the volumes the
+        # boolean cut a connected passage into (a seal or a part's face across it); before it the fill read such a
+        # passage as separate spaces
+        bridge = [i for i in range(len(vols)) if i not in chosen and _fluid_volume(vols[i], in_material, state, diag)]
+        if bridge:
+            allv = idx + bridge
+            links = [(a, b) for ai, a in enumerate(allv) for b in allv[ai + 1:] if _share_face(vols[a], vols[b])]
+            comps = components(len(allv), [(allv.index(a), allv.index(b)) for a, b in links])
+            joined = [[allv[j] for j in g] for g in comps if any(allv[j] in chosen for j in g)]
+            if len(joined) < len(groups):
+                rec["bridging_volumes"] = sum(1 for g in joined for v in g if v not in chosen)
+                for g in joined:
+                    for v in g:
+                        chosen.setdefault(v, ["__bridge__"])
+                idx = sorted(chosen)
+                pairs = [(a, b) for ai, a in enumerate(idx) for b in idx[ai + 1:] if _share_face(vols[a], vols[b])]
+                groups = components(len(idx), [(idx.index(a), idx.index(b)) for a, b in pairs])
+    if len(groups) > 1:
         names = []
         for g in groups:
-            ns = sorted({n for j in g for n in chosen[idx[j]] if n != "__interior__"})
+            ns = sorted({n for j in g for n in chosen[idx[j]] if n not in ("__interior__", "__bridge__")})
             names.append(", ".join(ns) if ns else "no opening")
         inlets = [p["name"] for p in ports if p["role"] == "inlet"] or [ports[0]["name"]]
         fill = next((g for g in groups if inlets[0] in {n for j in g for n in chosen[idx[j]]}), groups[0])
         filled = {n for j in fill for n in chosen[idx[j]]}
         cut_off = [p["name"] for p in ports if p["name"] not in filled]
+        # where the spaces come nearest each other and how thick the part is between them there, for the stage
+        where = _separation([vols[idx[j]] for j in fill], [vols[idx[j]] for g in groups if g is not fill for j in g])
         raise problem("two_fluids", n=len(groups), groups="; ".join(names), inlet=inlets[0],
                       outlets=" or ".join(cut_off) or "the other openings",
-                      _problem={"inlet": inlets[0], "not_reached": cut_off, "spaces": names})
+                      _problem={"inlet": inlets[0], "not_reached": cut_off, "spaces": names, **where})
     if seeds and not any(state(vols[i], seeds[0]) for i in idx):
         raise _Stop("seed_outside")
     comp = TopoDS_Compound()
@@ -908,6 +928,55 @@ def _seals(shape, faces, ports, diag, rec) -> list[dict]:
     rec.update(holes_sealed=len(out), holes_port_mouth=n_mouth, holes_not_seeing_outside=n_skip,
                holes_cap_failed=n_fail)
     return out
+
+
+def _fluid_volume(sol, in_material, state, diag: float) -> bool:
+    """A volume of the boolean that holds fluid: a point inside it (its centre, else a 4 x 4 x 4 sample of its box) is
+    not in the part's material."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    g = GProp_GProps()
+    BRepGProp.VolumeProperties_s(sol, g)
+    if abs(float(g.Mass())) < (1e-6 * diag) ** 3:
+        return False
+    c = g.CentreOfMass()
+    cands = [(c.X(), c.Y(), c.Z())]
+    bb = Bnd_Box()
+    BRepBndLib.Add_s(sol, bb)
+    lo, hi = np.array(bb.CornerMin().Coord()), np.array(bb.CornerMax().Coord())
+    t = (np.arange(4) + 0.5) / 4.0
+    cands += [tuple(lo + (hi - lo) * np.array([a, b, cc])) for a in t for b in t for cc in t]
+    for pt in cands:
+        if state(sol, pt):
+            return not in_material(pt)
+    return False
+
+
+def _separation(a_vols, b_vols) -> dict:
+    """INS-53: where two spaces of the fluid come nearest each other ({at_mm: the midpoint, wall_mm: the distance -
+    the thickness of the part between them there; 0 when they touch without sharing a face}), {} when unknown."""
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+        from OCP.TopoDS import TopoDS_Compound
+        ca, cb = TopoDS_Compound(), TopoDS_Compound()
+        bld = BRep_Builder()
+        bld.MakeCompound(ca)
+        bld.MakeCompound(cb)
+        for v in a_vols:
+            bld.Add(ca, v)
+        for v in b_vols:
+            bld.Add(cb, v)
+        d = BRepExtrema_DistShapeShape(ca, cb)
+        if not d.IsDone() or d.NbSolution() < 1:
+            return {}
+        p1, p2 = np.array(d.PointOnShape1(1).Coord()), np.array(d.PointOnShape2(1).Coord())
+        return {"at_mm": [round(float(v) * 1000.0, 2) for v in 0.5 * (p1 + p2)],
+                "wall_mm": round(float(d.Value()) * 1000.0, 3)}
+    except Exception:  # noqa: BLE001 - the record without the place
+        return {}
 
 
 def _share_face(a, b) -> bool:

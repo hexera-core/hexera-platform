@@ -231,6 +231,31 @@ def test_a_closed_valve_gives_two_fluids_and_steps_aside(tmp_path):
     pb = rec["problem"]
     assert pb["kind"] == "not_connected" and pb["inlet"] == "inlet" and pb["not_reached"] == ["outlet"]
     assert pb["words"].startswith("Inlet does not reach outlet")
+    # ...and where: the two spaces come nearest at the valve, the part 5 mm thick between them
+    assert pb["wall_mm"] == pytest.approx(wall * 1000.0, rel=0.05)
+    assert abs(pb["at_mm"][2] - L / 2 * 1000.0) < 1.0
+
+
+def test_a_passage_cut_into_volumes_by_faces_across_it_is_still_one_fluid(tmp_path):
+    # INS-53: two faces across the bore cut it into three volumes, the middle one with no opening of its own; the
+    # fill read inlet and outlet as separate spaces (136497 on the CFD board, where today's mesher meshes one space)
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+    from OCP.TopoDS import TopoDS_Compound
+    comp = TopoDS_Compound()
+    b = BRep_Builder()
+    b.MakeCompound(comp)
+    b.Add(comp, _tube())
+    for z in (L / 3, 2 * L / 3):
+        b.Add(comp, BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)),
+                                            -1.1 * R_IN, 1.1 * R_IN, -1.1 * R_IN, 1.1 * R_IN).Face())
+    cad = _write(comp, tmp_path)
+    ports = [_port("inlet", "inlet", (0, 0, 0), (0, 0, -1)), _port("outlet", "outlet", (0, 0, L), (0, 0, 1))]
+    rec = FS.build(_job(cad, ports), tmp_path)
+    assert rec["ok"], rec
+    assert rec["bridging_volumes"] == 1
+    assert rec["volume_m3"] == pytest.approx(math.pi * R_IN ** 2 * L, rel=2e-2)
 
 
 def test_one_opening_steps_aside_before_any_boolean(tmp_path):
