@@ -183,18 +183,102 @@ def test_two_square_ends_are_accepted(sp):
     assert sp.check(before, after) == []
 
 
+#: The real blockMeshDict the engine wrote for the plate, cut down to one block. The block line is
+#: the point of it: `hex (...) (466 4 497) simpleGrading (1 1 1)` offers three parenthesised
+#: triples that parse as vertices perfectly well.
+REAL_DICT = """FoamFile
+{
+    version 2.0; format ascii; class dictionary;
+    location "system"; object blockMeshDict;
+}
+scale 1;
+vertices
+(
+    (0.0361 0.0196816581676 0.0286)
+    (0.0938 0.0196816581676 0.0286)
+    (0.0361 0.020110178739 0.0286)
+    (0.0938 0.020110178739 0.0286)
+    (0.0361 0.0196816581676 0.0786)
+    (0.0938 0.0196816581676 0.0786)
+    (0.0361 0.02311 0.0786)
+    (0.0938 0.02311 0.0786)
+);
+blocks
+(
+    hex (0 1 3 2 8 9 11 10) (466 4 497) simpleGrading (1 1 1)
+);
+edges ();
+boundary ();
+"""
+
+
 def test_the_domain_comes_from_the_dict_the_engine_wrote(sp, tmp_path):
     # Not re-derived and not passed in. The window is whatever blockMesh was given, and a second
     # copy of that arithmetic is a second thing to keep right.
     (tmp_path / "system").mkdir()
-    (tmp_path / "system" / "blockMeshDict").write_text(
-        "scale 1;\nvertices\n(\n"
-        "    (0.0361 0.0196816581676 0.0286)\n    (0.0938 0.0196816581676 0.0286)\n"
-        "    (0.0361 0.02311 0.0786)\n    (0.0938 0.02311 0.0786)\n);\n")
+    (tmp_path / "system" / "blockMeshDict").write_text(REAL_DICT)
     bounds, lo, hi = sp._extent(tmp_path, "x")
     assert (lo, hi) == (0.0361, 0.0938)
     assert bounds[1] == (0.0196816581676, 0.02311)
     assert bounds[2] == (0.0286, 0.0786)
+
+
+def test_a_block_line_is_not_a_list_of_vertices(sp, tmp_path):
+    # MEASURED: reading every triple in the file took (466 4 497) and (1 1 1) as geometry and the
+    # domain came back 6 metres wide, so the outlet slab was cut at x = 6 m and caught no faces.
+    # A port that caught nothing reads exactly like a window in the wrong place, which is why the
+    # 6 metres was invisible.
+    pts = sp._vertices(REAL_DICT)
+    assert len(pts) == 8
+    assert max(p[0] for p in pts) == 0.0938
+    assert 466.0 not in [v for p in pts for v in p]
+    assert 497.0 not in [v for p in pts for v in p]
+    (tmp_path / "system").mkdir()
+    (tmp_path / "system" / "blockMeshDict").write_text(REAL_DICT)
+    _b, _lo, hi = sp._extent(tmp_path, "x")
+    assert hi < 0.1, hi
+
+
+def test_a_domain_the_size_of_a_room_is_refused(sp, tmp_path):
+    # The bar exists because the bug it replaces produced a 6 metre domain and nothing downstream
+    # could tell. Nothing on this route is bigger than a hand.
+    (tmp_path / "system").mkdir()
+    big = REAL_DICT.replace("0.0938", "6.0")
+    (tmp_path / "system" / "blockMeshDict").write_text(big)
+    with pytest.raises(sp.PortError) as e:
+        sp._extent(tmp_path, "x")
+    assert "not a cold plate" in str(e.value)
+
+
+def test_a_dict_with_no_vertices_block_is_refused(sp, tmp_path):
+    (tmp_path / "system").mkdir()
+    (tmp_path / "system" / "blockMeshDict").write_text("blocks\n(\n hex (0 1 2 3) (4 4 4)\n);\n")
+    with pytest.raises(sp.PortError) as e:
+        sp._extent(tmp_path, "x")
+    assert "no vertices block" in str(e.value)
+
+
+# #
+# and OpenFOAM is in the image, not on the host
+# #
+def test_foam_runs_in_the_image_with_the_case_mounted(sp, tmp_path):
+    # MEASURED: `topoSet exited 127`, which is the shell saying it could not find the program.
+    # OpenFOAM is in the mesh image and the engine has always run its stages through docker; the
+    # port splitter was written as if it were already inside. 127 is never a mesh problem.
+    argv = sp.foam_command(tmp_path, "topoSet -region fluid -constant")
+    assert argv[0] == "docker"
+    assert "--rm" in argv
+    assert f"{tmp_path.resolve()}:/case" in argv
+    assert "/case" in argv
+    assert argv[-1].startswith("source /usr/lib/openfoam/openfoam2412/etc/bashrc;")
+    assert "topoSet -region fluid -constant" in argv[-1]
+    # a list, not a shell string, so a path cannot reshape the command
+    assert all(isinstance(a, str) for a in argv)
+
+
+def test_the_image_is_the_same_one_the_engine_meshes_with(sp):
+    assert sp.IMAGE.endswith("mesh:semi-60c50209-20261125-0054")
+    assert "hexera-dev/mesh" in sp.IMAGE
 
 
 def test_the_two_dicts_land_where_a_region_run_will_find_them(sp, tmp_path):

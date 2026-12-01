@@ -61,7 +61,10 @@ ports = _load("split_ports")
 #: instead of 401 - most of the thermal resistance between the die and the coolant.
 MATERIALS = {"solid": "copper", "chip": "silicon"}
 
-BASHRC = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
+#: OpenFOAM lives in the mesh image, not on the host. Running it as if it were on the host gets
+#: exit 127 from every utility, which is the shell saying "command not found" and reads downstream
+#: like a mesh that could not be processed.
+IMAGE = ports.IMAGE
 
 
 def regions_on_disk(run: Path) -> dict[str, list[str]]:
@@ -130,16 +133,24 @@ def build_spec(found: dict[str, list[str]], a):
 
 
 def foam(run: Path, command: str, log: Path, timeout: int) -> tuple[int, float]:
-    script = f"source {BASHRC} >/dev/null 2>&1 || true\n{command}\n"
+    """Run one FOAM command against `run`, in the image, and time it.
+
+    The same runner `split_ports` uses, from the same place, so the two cannot drift into running
+    OpenFOAM two different ways.
+    """
+    argv = ports.foam_command(run, command, image=IMAGE)
     t0 = time.monotonic()
     with log.open("w") as fh:
         try:
-            rc = subprocess.run(["bash", "-lc", script], cwd=str(run), stdout=fh,
-                                stderr=subprocess.STDOUT, timeout=timeout,
-                                check=False).returncode
+            rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT,
+                                timeout=timeout, check=False).returncode
         except subprocess.TimeoutExpired:
             rc = 124
-    return rc, time.monotonic() - t0
+    took = time.monotonic() - t0
+    if rc == 127:
+        print(f"{command.split()[0]} was NOT FOUND in the image. That is not a mesh problem.",
+              file=sys.stderr)
+    return rc, took
 
 
 def main(argv: list[str]) -> int:

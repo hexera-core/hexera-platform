@@ -237,24 +237,77 @@ def main(argv: list[str]) -> int:
     return 1 if problems else 0
 
 
+def _vertices(text: str) -> list[tuple[float, float, float]]:
+    """The points in the `vertices ( ... )` block, and nothing else in the file.
+
+    A BLOCK LINE PARSES AS VERTICES. `hex (0 1 3 2 8 9 11 10) (466 4 497) simpleGrading (1 1 1)`
+    offers three perfectly good triples, and a search over the whole file took the division counts
+    as geometry: the domain came back 6 metres wide and the outlet slab was cut at x = 6 m, where
+    it caught no faces at all. A port that caught nothing reads exactly like a window in the wrong
+    place, so the bad number was invisible.
+    """
+    m = re.search(r"\bvertices\b\s*\((.*?)\)\s*;", text, re.S)
+    if not m:
+        raise PortError("no vertices block in the blockMeshDict")
+    trips = re.findall(r"\(\s*([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s*\)", m.group(1))
+    return [(float(a), float(b), float(c)) for a, b, c in trips]
+
+
 def _extent(run: Path, axis: str) -> tuple[tuple, float, float]:
     """The domain box, from the blockMeshDict the engine wrote. Not guessed, and not re-derived."""
     text = (run / "system" / "blockMeshDict").read_text(errors="replace")
-    pts = re.findall(r"\(\s*([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s*\)", text)
-    if not pts:
-        raise PortError(f"no vertices in {run / 'system' / 'blockMeshDict'}")
-    cols = list(zip(*[[float(v) for v in p] for p in pts]))
+    pts = _vertices(text)
+    if len(pts) < 8:
+        raise PortError(
+            f"{run / 'system' / 'blockMeshDict'} has {len(pts)} vertices and a box needs at "
+            "least 8")
+    cols = list(zip(*pts))
     bounds = tuple((min(c), max(c)) for c in cols)
+    for i, ax in enumerate("xyz"):
+        if bounds[i][1] - bounds[i][0] <= 0.0:
+            raise PortError(f"the blockMeshDict is flat on {ax}: {bounds[i]}")
+    # A SANITY BAR ON THE SIZE, because the bug this replaces produced a 6 metre domain and
+    # nothing downstream could tell. Nothing on this route is bigger than a hand.
+    span = max(bounds[i][1] - bounds[i][0] for i in range(3))
+    if span > 1.0:
+        raise PortError(
+            f"the blockMeshDict reads as {span:.3f} m across, which is not a cold plate. The "
+            "vertices block is probably being read wrong.")
     i = "xyz".index(axis)
     return bounds, bounds[i][0], bounds[i][1]
 
 
+#: The mesh image. OpenFOAM is IN HERE and not on the host, which is how `topoSet` came back
+#: 127 - "command not found" - and got reported as the ports not being makeable.
+IMAGE = "us-central1-docker.pkg.dev/hexera-dev/mesh/mesh:semi-60c50209-20261125-0054"
+BASHRC = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
+
+
+def foam_command(run: Path, command: str, *, image: str = IMAGE) -> list[str]:
+    """The command that runs one FOAM utility against `run`, in the image, as this user.
+
+    Built as a list rather than a shell string so a path with a space in it cannot reshape it,
+    and exposed so a test can read it without running docker.
+    """
+    import os
+
+    uid = os.getuid()
+    return ["docker", "run", "--rm", "-u", f"{uid}:{uid}",
+            "-v", f"{Path(run).resolve()}:/case", "-w", "/case",
+            "--entrypoint", "bash", image, "-lc", f"source {BASHRC}; {command}"]
+
+
 def _foam(run: Path, command: str, log: Path) -> int:
-    bashrc = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
-    script = f"source {bashrc} >/dev/null 2>&1 || true\n{command}\n"
     with log.open("w") as fh:
-        return subprocess.run(["bash", "-lc", script], cwd=str(run), stdout=fh,
-                              stderr=subprocess.STDOUT, check=False).returncode
+        rc = subprocess.run(foam_command(run, command), stdout=fh,
+                            stderr=subprocess.STDOUT, check=False).returncode
+    if rc == 127:
+        # 127 is the shell saying it could not find the program. That is never a mesh problem and
+        # it must not be reported as one.
+        raise PortError(
+            f"{command.split()[0]} was not found, which means the image did not provide it "
+            f"rather than anything about the mesh. Command: {' '.join(foam_command(run, command))}")
+    return rc
 
 
 if __name__ == "__main__":
