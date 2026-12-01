@@ -199,3 +199,18 @@ def test_the_layer_count_fits_the_wrapped_walls_cells():
     s = WRP.first_cell_words({"asked_mm": 0.065, "area_at_ask_share": 0.8, "area_half_ask_share": 0.95},
                              {"asked": 15, "used": 9})
     assert "15 wall layers were asked" in s and "hold 9" in s
+
+
+def test_the_count_bounds_the_top_layer_over_the_walls_area_not_its_triangle_count():
+    # the coordinator's numbers: from 0.065 mm at growth 1.2 the layers are 0.065, 0.078, 0.094, 0.112, 0.135, 0.162,
+    # 0.194 ...; a wall whose cells leave the top layer 0.17 mm of room holds 6 of them
+    V, F = _box(n=10, size=0.17 / (0.9 * 0.45) * 10 * 2 ** 0.5)
+    assert WRP.wall_layer_count(V, F, first=0.065, growth=1.2, n=15) == 6
+    # a coarse body with a small, finely meshed part: most TRIANGLES are tiny, most AREA is coarse - the count follows
+    # the area (the fine part's nodes are scaled down there by the local plan)
+    Vc, Fc = _box(n=10, size=100.0)
+    Vf, Ff = _box(n=40, size=1.0)
+    V2 = np.vstack([Vc, Vf + 200.0])
+    F2 = np.vstack([Fc, Ff + len(Vc)])
+    assert len(Ff) > 10 * len(Fc)
+    assert WRP.wall_layer_count(V2, F2, first=0.065, growth=1.2, n=15) == 15

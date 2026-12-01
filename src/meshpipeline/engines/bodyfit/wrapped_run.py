@@ -62,15 +62,28 @@ def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
 
 
 def wall_layer_count(V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int) -> int:
-    """CFDREQ-56: the most layers (at most `n`) whose top layer, grown from the asked first height at the asked growth,
-    stays within prism_layers.LOCAL_PLAN_MARGIN x FLAT_TOP of the wall's median face width (the square root of its
-    area) - so the asked first cell holds over most of a fine wrapped wall instead of every layer being squashed. At
-    least 1."""
+    """CFDREQ-56: the most layers (at most `n`) whose TOP layer, grown from the asked first height at the asked growth
+    (first x growth^(n-1)), stays within the room the builder's flat-top rule leaves it - prism_layers.LOCAL_PLAN_MARGIN
+    x FLAT_TOP x the node's smallest face width (the square root of its area), the same bound local_plan_scale puts on
+    every node - over half of the wall's AREA (the area-weighted median node; a count-median read the many small
+    triangles of the edges and thin parts and gave the aircraft 2 layers where its panels hold more). Where the wall is
+    finer than that, local_plan_scale scales the stack down there. At least 1."""
     from meshpipeline.engines.bodyfit import prism_layers as PL
     if n <= 1 or first <= 0 or not len(T):
         return int(n)
-    _nrm, area = PL._face_normals(np.asarray(V, float), np.asarray(T, np.int64))
-    width = float(np.median(np.sqrt(np.maximum(area, 0.0))))
+    V = np.asarray(V, float)
+    T = np.asarray(T, np.int64)
+    _nrm, area = PL._face_normals(V, T)
+    root = np.full(len(V), np.inf)
+    np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(np.maximum(area, 0.0)), 3))
+    node_area = np.zeros(len(V))
+    np.add.at(node_area, T.ravel(), np.repeat(area / 3.0, 3))
+    ok = np.isfinite(root) & (node_area > 0)
+    if not ok.any():
+        return int(n)
+    o = np.argsort(root[ok])
+    c = np.cumsum(node_area[ok][o]) / float(node_area[ok].sum())
+    width = float(root[ok][o][min(int(np.searchsorted(c, 0.5)), len(o) - 1)])
     room = PL.LOCAL_PLAN_MARGIN * PL.FLAT_TOP * width
     k = 1
     while k < n and first * growth ** k <= room:
