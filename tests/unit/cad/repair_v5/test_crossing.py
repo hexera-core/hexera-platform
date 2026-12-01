@@ -187,3 +187,41 @@ def test_edge_through_face_injected_is_a_crossing_the_imprint_guard_refuses_to_s
                              "out_path": str(injected["edge_through_face"].with_suffix(".out.brep")),
                              "quantum": 1e-6, "part_diag_mm": 45.0})
     assert "solid count" in res.get("declined", "")
+
+
+def test_a_mesher_point_aims_the_defect_at_the_face_pair_nearest_it() -> None:
+    """Fast loop fix 5: the site's faces within h of a mesher's point are many; with no crossing kind measured the
+    defect is aimed at the pair nearest the point (imprint/defeature/unify on those two faces, the body ops on their
+    two bodies); with one measured, the pairs at a point are aimed first."""
+    at = [{"a": "F23", "b": "F61", "body_a": "B1", "body_b": "B3", "point": [-130.0, 1.1, 2.3]}]
+    got = X.attach_crossing(_defect(entities=("F10", "F11")), [], TOL, at)
+    assert got.cause["aim"] == ["F23", "F61"] and (got.cause["body_a"], got.cause["body_b"]) == ("B1", "B3")
+    assert seq.params_for("imprint_crossing", got)[0] == ["F23", "F61"]
+    assert X.attach_crossing(_defect(), [], TOL, []) == _defect()
+    rows = [_row(a="F10", b="F11", area_b_mm2=60.0), _row(a="F23", b="F61", area_b_mm2=60.0)]
+    kinded = X.attach_crossing(_defect(), rows, TOL, at)
+    assert kinded.cause["kind"] == "near_coincident" and kinded.cause["aim"][:2] == ["F23", "F61"]
+
+
+def test_the_points_measured_are_the_printed_then_the_located_ones_each_once() -> None:
+    d = _defect(cause={"printed_points": [{"xyz": [1, 2, 3]}],
+                       "located_points": [{"xyz": [1, 2, 3]}, {"xyz": [4, 5, 6]}, {"xyz": None}]})
+    assert X.points_of(d) == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    assert X.point_reach_mm(40.0, TOL) == 20.0 and X.point_reach_mm(None, TOL) == 1.0
+
+
+def test_a_crossing_between_two_bodies_names_no_face_for_defeature() -> None:
+    """Fast loop: defeature at a crossing between two bodies grows one into the other (cfe077313b04: a body overlap
+    with B4 and B5 both times it ran); the cause names no defeature target there, so it is unaimable and takes no
+    slot. Within one body it stays aimed; across two, the body ops get the two bodies."""
+    across = X.attach_crossing(_defect(), [], TOL, [{"a": "F6", "b": "F22", "body_a": "B2", "body_b": "B3"}])
+    assert across.cause["op_targets"] == {"defeature": []}
+    assert seq.aim_reason("defeature", across) is not None
+    assert seq.aim_reason("imprint_crossing", across) is None and seq.aim_reason("conformalise", across) is None
+    with pytest.raises(seq.NoParameters):
+        seq.params_for("defeature", across)
+    kinded = X.attach_crossing(_defect(), [_row(a="F22", b="F11", body_a="B3", body_b="B2", section_mm=122.5,
+                                                area_b_mm2=60.0)], TOL)
+    assert kinded.cause["kind"] == "true_crossing" and seq.aim_reason("defeature", kinded) is not None
+    within = X.attach_crossing(_defect(), [], TOL, [{"a": "F37", "b": "F55", "body_a": "B3", "body_b": "B3"}])
+    assert "op_targets" not in within.cause and seq.aim_reason("defeature", within) is None

@@ -164,6 +164,46 @@ def same_body(a: tuple, b: tuple, rel: float = SAME_REL) -> bool:
     return all(abs(x - y) <= rel * diag for x, y in zip(a[4], b[4], strict=True))
 
 
+def _shape_signature(solid) -> tuple:
+    """(|volume|, centre of mass x3, inertia about the centre x6, box corners x6) - what `same_shape` compares. All
+    of it is the SOLID'S POINT SET, none of it its topology, so a body whose faces were only split, merged or
+    re-wired (the staged healer's split_closed / split_angle / unify, a tolerance fix) keeps its signature."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(solid, props)
+    c, m = props.CentreOfMass(), props.MatrixOfInertia()
+    box = Bnd_Box()
+    BRepBndLib.Add_s(solid, box, False)
+    corners = tuple(float(v) for v in box.Get()) if not box.IsVoid() else ()
+    return (abs(float(props.Mass())), (c.X(), c.Y(), c.Z()),
+            tuple(float(m.Value(r, k)) for r, k in ((1, 1), (2, 2), (3, 3), (1, 2), (1, 3), (2, 3))), corners)
+
+
+def same_shape(a: tuple, b: tuple, rel: float = SAME_REL) -> bool:
+    """True when shape signatures `a` (an input body) and `b` (an output solid) are the SAME POINT SET in the same
+    place, whatever their topology: volumes within `rel` of `a`'s, centres and box corners within `rel` of `a`'s box
+    diagonal, every inertia component within `rel` of volume x diagonal^2. Pure.
+
+    CRS v5 overlap throughput (9d0d49a626e9, wave snap-nrm-202611290944): the exact screen (`same_body`) also asks for
+    equal topology counts, so after the staged healer split faces on 29 of 36 bodies every candidate's guard ran 29
+    Booleans against the original (one conformal-pass guard: 279 s). On those 29 the volume, centre and inertia
+    matched the original to 1e-11 or better (jig probe); the screen is the same 1e-9 the exact one uses."""
+    if not a[3] or not b[3] or a[0] <= 0.0 or abs(a[0] - b[0]) > rel * a[0]:
+        return False
+    lo, hi = a[3][:3], a[3][3:]
+    diag = sum((h - lo_) ** 2 for lo_, h in zip(lo, hi, strict=True)) ** 0.5
+    if diag <= 0.0:
+        return False
+    if any(abs(x - y) > rel * diag for x, y in zip((*a[1], *a[3]), (*b[1], *b[3]), strict=True)):
+        return False
+    scale = a[0] * diag * diag
+    return all(abs(x - y) <= rel * scale for x, y in zip(a[2], b[2], strict=True))
+
+
 @dataclass
 class _InputSide:
     """Everything the rule needs from the ORIGINAL, computed once per file (CRS v5 r2h)."""
@@ -183,6 +223,8 @@ class _InputSide:
     #: tessellated interior sample (`tess_kernel.inside_sample`)
     self_int: dict[int, bool] = field(default_factory=dict)
     samples: dict[int, dict] = field(default_factory=dict)
+    #: lazily filled (in the worker only): body index -> its `_shape_signature`
+    shapes: dict[int, tuple] = field(default_factory=dict)
 
 
 #: the worker's input sides (a handful of files at most: one per file the worker serves at a time)
@@ -191,6 +233,8 @@ _INPUTS_MAX = 4
 #: the worker's output-solid triangulations, keyed by signature: a solid unchanged across candidates is meshed once
 _TRIS: OrderedDict[tuple, list] = OrderedDict()
 _TRIS_MAX = 512
+#: the worker's output-solid shape signatures (`_shape_signature`), keyed and bounded like `_TRIS`
+_SHAPES: OrderedDict[tuple, tuple] = OrderedDict()
 
 
 def _stamp(path: str) -> tuple:
@@ -302,6 +346,19 @@ def _tris_of(solid, sig: tuple) -> list:
     return got
 
 
+def _shape_of(solid, sig: tuple) -> tuple:
+    """`_shape_signature(solid)`, once per distinct output solid (keyed by its exact signature, as `_tris_of`)."""
+    got = _SHAPES.get(sig)
+    if got is None:
+        got = _shape_signature(solid)
+        _SHAPES[sig] = got
+        while len(_SHAPES) > _TRIS_MAX:
+            _SHAPES.popitem(last=False)
+    else:
+        _SHAPES.move_to_end(sig)
+    return got
+
+
 @register("v4_volume_loss")
 def _volume_loss(payload: dict) -> dict:
     """Per-input-body and whole-part KEPT volume of `repaired` against `original` (both BREP paths).
@@ -351,6 +408,8 @@ def _volume_loss(payload: dict) -> dict:
     kept_sum = 0.0
     vol_sum = 0.0
     screened: list[str] = []
+    shape_screened: list[str] = []
+    out_shapes: list[tuple] | None = None
     changed: list[int] = []
     for i in sorted(order):
         name = f"S{i + 1}"
@@ -366,6 +425,19 @@ def _volume_loss(payload: dict) -> dict:
             kept_sum += volumes[i]
             vol_sum += volumes[i]
             screened.append(name)
+            continue
+        if out_shapes is None:
+            out_shapes = [_shape_of(s, sig) for (s, _v), sig in zip(fixed_out, out_sigs, strict=True)
+                          if s is not None]
+        if i not in side.shapes:
+            side.shapes[i] = _shape_signature(in_solids[i])
+        if any(same_shape(side.shapes[i], got) for got in out_shapes):
+            # the point-set screen: the output holds this body with only its faces split or merged - no Boolean
+            bodies[name] = 1.0
+            kept_sum += volumes[i]
+            vol_sum += volumes[i]
+            screened.append(name)
+            shape_screened.append(name)
             continue
         changed.append(i)
     defer_over = payload.get("defer_over")
@@ -442,6 +514,8 @@ def _volume_loss(payload: dict) -> dict:
         # CRS v5 r2h: kept 1.0 by the exact screen (no Boolean), left to the parent's parallel calls, and the sums
         # the parent merges those calls with
         "screened": screened,
+        # ... of which by the point-set screen (`same_shape`: faces split or merged, the solid unchanged)
+        "shape_screened": shape_screened,
         "deferred": deferred,
         "kept_sum": kept_sum,
         "vol_sum": vol_sum,

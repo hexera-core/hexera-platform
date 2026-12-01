@@ -20,7 +20,8 @@
    step that applies (the op itself refuses an invalid result or one with no shared face) is kept.
 3. OVERLAP CHECK after the imprint (re-measured), and each overlapping pair resolved by a Boolean chosen BY VOLUME:
    the overlap a large share of the smaller body (>= `FUSE_SHARE`) -> `fuse`; else the smaller is cut by the larger
-   (`conformalise cut_by:<larger>`, which also makes the pair conformal).
+   (`conformalise cut_by:<larger>`, which also makes the pair conformal). A cluster of two or more overlapping
+   pairs is first resolved by the same rule in ONE General Fuse (`resolve_cluster`); the pair Booleans take the rest.
 
 THE PASS IS JUDGED AS ONE CANDIDATE: kept only when the loss guard passes, no new hard code and no newly failing
 mesher appear in a full verdict, and the overlaps + crossings it targets drop (or the part is clean). Otherwise the
@@ -118,6 +119,29 @@ def boolean_for(overlap_mm3: float, vol_a: float, vol_b: float, a: StableId, b: 
             f"overlap is {share:.0%} of the smaller body {small}: cut it by the larger {large}")
 
 
+def overlap_clusters(pairs: Sequence[tuple[StableId, StableId]]) -> list[tuple[list[StableId], int]]:
+    """The connected clusters of overlapping body pairs, as (sorted bodies, number of pairs), the most pairs first.
+    Pure."""
+    parent: dict[StableId, StableId] = {}
+
+    def root(x: StableId) -> StableId:
+        while parent.setdefault(x, x) != x:
+            x = parent[x]
+        return x
+
+    for a, b in pairs:
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    groups: dict[StableId, list[StableId]] = {}
+    counts: dict[StableId, int] = {}
+    for x in list(parent):
+        groups.setdefault(root(x), []).append(x)
+    for a, _b in pairs:
+        counts[root(a)] = counts.get(root(a), 0) + 1
+    return sorted(((sorted(v), counts.get(k, 0)) for k, v in groups.items()), key=lambda g: (-g[1], g[0]))
+
+
 # --- the keep rule --------------------------------------------------------------------------------------------
 
 
@@ -182,6 +206,30 @@ def _carried(ids: Sequence[StableId], ws_from: Workspace, ws_to: Workspace) -> l
     return sorted(_forward(ids, _new_diffs(ws_from, ws_to)) & {s for s in ws_to.ids if s[:1] == "B"})
 
 
+def carry_pairs(measured: dict, ws_from: Workspace, ws_to: Workspace, drop: set[StableId]) -> dict:
+    """`measured` (a `v5_body_gaps` value on `ws_from`) restated on `ws_to`: the pairs with a body in `drop` left out,
+    the rest (and their bodies' volumes) re-indexed onto the bodies they were carried to; a pair whose body did not
+    carry to exactly one body is left out (it is no longer the pair that was measured)."""
+    src, dst = _by_index(ws_from), {s: i for i, s in _by_index(ws_to).items()}
+    volumes = measured.get("volumes") or {}
+    pairs: list[dict] = []
+    vols: dict[str, Any] = {}
+    for p in measured["pairs"]:
+        old = (int(p["a"]), int(p["b"]))
+        ids = [src.get(i) for i in old]
+        if any(i is None or i in drop for i in ids):
+            continue
+        new = [_carried([i], ws_from, ws_to) for i in ids]  # type: ignore[list-item]
+        if any(len(n) != 1 or n[0] not in dst for n in new):
+            continue
+        a, b = dst[new[0][0]], dst[new[1][0]]
+        pairs.append({**p, "a": a, "b": b})
+        for o, n in zip(old, (a, b), strict=True):
+            if str(o) in volumes:
+                vols[str(n)] = volumes[str(o)]
+    return {**measured, "pairs": pairs, "volumes": vols}
+
+
 @dataclass
 class ConformalPass:
     """seq's `pre_round` hook: (pool, state, its full verdict, *, counters, step) -> (state, verdict) when the pass
@@ -202,11 +250,22 @@ class ConformalPass:
     #: 1142 s, f027b94e6e67 1325 s, 9d0d49a626e9 1320 s): a re-measure after every Boolean (65-120 s each on 4ef8e443ffa2)
     #: ran until the class loop's whole share was gone. Its own full check (the keep rule) still runs after.
     budget_s: float | None = None
+    #: the seconds into ONE round's pass after which neither its loss guard nor its keep-rule full check is STARTED
+    #: (`limits.PRE_ROUND_CHECK_BY_SHARE` x the class loop's wall): the pass is reverted unchecked and the
+    #: tournaments keep their time (None: no bound but `deadline`)
+    check_by_s: float | None = None
+    #: the seconds into ONE round's pass at which its full check's kernel calls are cut (`limits.PRE_ROUND_END_SHARE`
+    #: x the class loop's wall); a check that reaches it reverts the pass unchecked (a timeout is never cached)
+    end_s: float | None = None
     _until: float | None = None
+    #: this round's seconds by sub-phase (the steps, the loss guard, the keep rule's full check), said on the row
+    _spent: dict[str, float] = field(default_factory=dict)
+    _t0: float = 0.0
 
     def __call__(self, pool: Any, ws: Workspace, verdict: Any, *, counters: Q.SeqCounters,
                  step: Callable[[str], None]) -> tuple[Workspace, Any] | None:
         now = self.clock()
+        self._t0, self._spent = now, {}
         ends = [t for t in (self.deadline, now + self.budget_s if self.budget_s is not None else None) if t is not None]
         self._until = min(ends) if ends else None
         before = facts_of(verdict)
@@ -269,6 +328,11 @@ class ConformalPass:
         # from one measurement, the rest "changed by an earlier Boolean"). Largest overlap first; a pair whose
         # Boolean did not apply is not retried on the same state.
         again = (self._measure(pool, current, reach, step) if current is not ws else measured) if overlapping else None
+        # CRS v5 overlap throughput: each overlapping CLUSTER first in ONE General Fuse (`resolve_cluster`, the same
+        # by-volume rule for every pair at once, one re-measure after); the per-pair Booleans below only take what
+        # it left (9d0d49a626e9: the pair loop resolved 1 of 7 overlaps before the pass's share was spent)
+        if again is not None:
+            current, again = self._clusters(pool, current, again, reach, cause, records, step)
         tried: set[tuple[StableId, StableId]] = set()
         booleans = 0
         while again is not None and booleans < MAX_BOOLEANS:
@@ -301,8 +365,44 @@ class ConformalPass:
 
     # -- pieces --
 
+    def _clusters(self, pool: Any, ws: Workspace, measured: dict, reach: float, cause: str, records: list[T.Match],
+                  step: Callable[[str], None]) -> tuple[Workspace, dict | None]:
+        """(state, its measurement) after one `resolve_cluster` per overlapping cluster of two or more pairs. A
+        cluster whose op declines is left to the per-pair Booleans.
+
+        NOT RE-MEASURED: a resolved cluster has no overlap left among its bodies by construction (every General-Fuse
+        piece goes to one body) and no pair with any other body (a cluster is a connected component), so the pairs
+        left are the measurement's other pairs, carried onto the new state by body identity (`carry_pairs`). On
+        9d0d49a626e9 (d6edae84d) the re-measure cost 63 s and the pass's share then ran out mid-Boolean."""
+        by_index = _by_index(ws)
+        pairs = [(by_index[int(p["a"])], by_index[int(p["b"])]) for p in measured["pairs"]
+                 if (p.get("overlap_mm3") or 0) > 0 and int(p["a"]) in by_index and int(p["b"]) in by_index]
+        current, resolved = ws, set[StableId]()
+        for comp, n in overlap_clusters(pairs):
+            if n < 2:
+                continue            # one pair: the Boolean by volume below is the same rule
+            bodies = _carried(comp, ws, current)
+            if len(bodies) < 2:
+                step(f"  resolve_cluster {'+'.join(comp)}: not aimed (an earlier step changed the bodies)")
+                continue
+            got = self._step(pool, current, "resolve_cluster", bodies, {"fuse_share": FUSE_SHARE}, cause,
+                             records, step, note=f"{n} overlapping pairs in one General Fuse")
+            if got is not current:
+                resolved |= set(comp)
+            current = got
+        if current is ws:
+            return ws, measured
+        return current, carry_pairs(measured, ws, current, resolved)
+
     def _left(self) -> float | None:
         return None if self._until is None else self._until - self.clock()
+
+    def _past_check_by(self) -> bool:
+        return self.check_by_s is not None and self.clock() - self._t0 >= self.check_by_s
+
+    def _check_by_why(self, what: str) -> str:
+        return (f"the pass's share of the class loop's wall ({self.check_by_s:.0f} s) is spent: no {what} started, "
+                f"the class loop's tournaments take its defects")
 
     def _measure(self, pool: Any, ws: Workspace, reach: float, step: Callable[[str], None]) -> dict | None:
         left = self._left()
@@ -370,7 +470,8 @@ class ConformalPass:
                     deviation_mm=max((r.deviation_mm or 0.0 for r in steps), default=None) if steps else None,
                     volume_change=volume_change)
         records.append(m)
-        line = f"conformal pass -> {'KEPT' if result == 'won' else 'reverted'}: {why}"
+        spent = ", ".join(f"{k} {v:.0f} s" for k, v in self._spent.items())
+        line = f"conformal pass -> {'KEPT' if result == 'won' else 'reverted'}: {why}" + (f" ({spent})" if spent else "")
         step(line)
         self.outcomes.append(line)
         self.log.records.extend(records)
@@ -381,9 +482,19 @@ class ConformalPass:
     def _judge(self, pool: Any, ws: Workspace, current: Workspace, verdict: Any, before: PassFacts, cause: str,
                records: list[T.Match], counters: Q.SeqCounters, step: Callable[[str], None]
                ) -> tuple[Workspace, Any] | None:
+        g0 = self.clock()
+        self._spent["steps"] = g0 - self._t0
+        if self._past_check_by():
+            self._final(records, cause, True, "not_checked", self._check_by_why("loss guard"), step)
+            return None
         guarded = self.guard(pool, ws, current)
+        self._spent["guard"] = self.clock() - g0
         if guarded.refused:
             self._final(records, cause, True, "guard_refused", guarded.refused, step, guarded.volume_change)
+            return None
+        if self._past_check_by():
+            self._final(records, cause, True, "not_checked", self._check_by_why("full check"), step,
+                        guarded.volume_change)
             return None
         t0 = self.clock()
         if self.deadline is not None and t0 >= self.deadline:
@@ -391,14 +502,25 @@ class ConformalPass:
             self._final(records, cause, True, "not_checked", "the class loop's wall: no full check started", step,
                         guarded.volume_change)
             return None
+        cut: dict[str, float] = {}
+        end = None if self.end_s is None else self._t0 + self.end_s
+        checker = pool if end is None else Q.DeadlinePool(
+            pool, end, self.clock, cut, why="not started: the conformal pass's share of the class loop's wall is spent")
         try:
-            after = self.judge.full(pool, current, self.original)
+            after = self.judge.full(checker, current, self.original)
         except (*Q.UNAVAILABLE, InconclusiveVerdict) as why:  # type: ignore[misc]
             self._final(records, cause, True, "not_checked", f"the full check could not be had: {why}", step,
                         guarded.volume_change)
             return None
         counters.full_checks += 1
         counters.full_s += self.clock() - t0
+        self._spent["full check"] = self.clock() - t0
+        if end is not None and (self.clock() >= end - 1.0 or any(k.startswith("skipped:") for k in cut)):
+            # a clipped call may have read as a mesher failure (or a crossing gone): never judged on it
+            self._final(records, cause, True, "not_checked",
+                        f"the full check reached the pass's end ({self.end_s:.0f} s): reverted unchecked, the class "
+                        f"loop's tournaments take its defects", step, guarded.volume_change)
+            return None
         if getattr(after, "inconclusive", False):
             self._final(records, cause, True, "not_checked", "the full check was inconclusive", step,
                         guarded.volume_change)

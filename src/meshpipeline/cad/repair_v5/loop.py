@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
@@ -109,6 +110,9 @@ CLASS_REPAIRS.update({
     # v5 step 8 (overlap.py's detectors): a cluster holding a DUPLICATE body drops the copy first
     "overlap_self_intersection:duplicate_body": (("drop_duplicate_body",), ("boolean_by_volume",),
                                                  ("fragment_drop_small",)),
+    # a cluster of two or more pairs, played WHOLE first (`tournament.Tournament._whole`): one General Fuse, every
+    # piece kept by volume and body identity; the pair tournaments run only when it does not survive
+    f"overlap_self_intersection:{T.WHOLE_CLUSTER}": (("resolve_cluster",),),
     # a self-intersecting SOLID (layer 1 names the body; the detector aims at its interference faces): rebuild it
     # from its own faces and drop the slivers, then the face ops at the located faces
     "overlap_self_intersection:self_intersection": (("fragment_drop_small",), ("rebuild_face",), ("defeature",)),
@@ -320,8 +324,11 @@ SEQ_SHARE = 0.5
 # Measured on the step-13 wave (4a263b160, 95 dev rows; 45 files left 222 defects never tried): of those 45 files'
 # wall, the conformal pass took 13%, diagnosis (sites + detectors) 13%, tournaments 16%; on 14 files the pass alone
 # and on 3 the diagnosis alone (9ceb64b12b9c: 1219 s) used the loop's whole share before any defect was tried.
-#: the conformal pass's measurements and steps (its own full check, the keep rule, runs after)
-CONFORMAL_SHARE = 0.25
+#: the conformal pass's measurements and steps (its own full check, the keep rule, runs after); with the share past
+#: which no guard or full check of it is started - both data in `limits.py` (the pre-round budget)
+CONFORMAL_SHARE = LIM.PRE_ROUND_STEPS_SHARE
+CONFORMAL_CHECK_BY_SHARE = LIM.PRE_ROUND_CHECK_BY_SHARE
+CONFORMAL_END_SHARE = LIM.PRE_ROUND_END_SHARE
 #: locating and diagnosing the round's defects: past this share the remaining kernel measurements are not started
 #: (each degrades its cause, as a failed measurement always did) so the defects still get their tournaments. r2h: a
 #: defect whose measurement was cut keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`
@@ -489,6 +496,8 @@ def repair_v5(
         judged_start = False
     pre_round = (C.ConformalPass(judge=judge, original=original, log=matches, guard=guard, clock=clock,
                                  deadline=t0 + loop_wall, trace=trace, budget_s=CONFORMAL_SHARE * loop_wall,
+                                 check_by_s=CONFORMAL_CHECK_BY_SHARE * loop_wall,
+                                 end_s=CONFORMAL_END_SHARE * loop_wall,
                                  **{k: seq_kwargs[k] for k in ("op_timeout_s",) if k in seq_kwargs})
                  if conformal else None)
     outcome = Q.repair_sequentially(

@@ -314,14 +314,25 @@ case "$1" in
     # A REACHABLE registry that does not hold the tag says "no such manifest" on stderr and
     # exits non-zero - the same thing an UNREACHABLE registry says. Publication distinguishes
     # them with a /v2/ probe (see the fake curl below), and fails closed when it cannot.
-    if [ -n "${FAKE_REMOTE_CONFIG:-}" ]; then
+    # FAKE_RACED_CONFIG: another build took every tag but FAKE_REMOTE_FREE_TAG while this run pushed
+    if [ -n "${FAKE_RACED_CONFIG:-}" ] && [ -f "${FAKE_STATE}/raced" ] && [[ "$*" != *":${FAKE_REMOTE_FREE_TAG}"* ]]; then
+      printf '{"config":{"digest":"%s"}}\n' "${FAKE_RACED_CONFIG}"
+      exit 0
+    fi
+    # FAKE_REMOTE_FREE_TAG: the one tag the registry does NOT hold while FAKE_REMOTE_CONFIG holds the rest
+    if [ -n "${FAKE_REMOTE_CONFIG:-}" ] && { [ -z "${FAKE_REMOTE_FREE_TAG:-}" ] || [[ "$*" != *":${FAKE_REMOTE_FREE_TAG}"* ]]; }; then
       printf '{"config":{"digest":"%s"}}\n' "${FAKE_REMOTE_CONFIG}"
       exit 0
     fi
     echo "no such manifest: $*" >&2
     exit 1 ;;
   tag)  exit 0 ;;
-  push) echo "pushed"; exit 0 ;;
+  push)
+    # an immutable-tag registry refusing a push to a tag another build took first (FAKE_RACED_CONFIG)
+    if [ -n "${FAKE_RACED_CONFIG:-}" ] && [[ "$*" != *":${FAKE_REMOTE_FREE_TAG}"* ]]; then
+      touch "${FAKE_STATE}/raced"; echo "tag is immutable" >&2; exit 1
+    fi
+    echo "pushed"; exit 0 ;;
   buildx)
     # buildx imagetools inspect --raw <ref>: the remote manifest's own bytes
     [ -n "${FAKE_REMOTE_RAW:-}" ] || exit 1
@@ -440,6 +451,64 @@ def test_publication_refuses_to_overwrite_a_tag_holding_a_different_image(tmp_pa
     rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
     (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
     env = {**ctx["env"], "FAKE_REMOTE_CONFIG": "sha256:" + "77" * 32}
+    r = _run_publish(root, env)
+    assert r.returncode != 0
+    assert "Refusing to overwrite a published tag" in r.stdout
+    assert not any(c.startswith("push") for c in log.read_text().splitlines())
+
+
+def test_a_tag_taken_by_another_build_of_the_commit_is_left_alone_and_this_one_published_under_its_own(tmp_path):
+    # two environments deploying one commit at once share hexera-dev's registry and race for <sha12> (run
+    # 42558831911): the loser publishes its own validated image under its run's tag, and never over the winner's
+    root, log, ctx = _publish_repo(tmp_path, make_record(state="validated"))
+    rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
+    (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
+    own = "deadbeef-run7-1"
+    env = {**ctx["env"], "FAKE_REMOTE_CONFIG": "sha256:" + "77" * 32, "FAKE_REMOTE_FREE_TAG": own,
+           "RELEASE_PUBLISH_TAG_ON_CONFLICT": own}
+    r = _run_publish(root, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Refusing to overwrite a published tag" not in r.stdout
+    tags = [c for c in log.read_text().splitlines() if c.startswith("tag ")]
+    assert tags and all(c.endswith(f":{own}") for c in tags), tags
+    out = json.loads((root / "deploy" / "output" / "release.json").read_text())
+    assert out["state"] == "published"
+    assert out["components"]["app"]["reference"] == f"{REGISTRY}/app@{APP_DIGEST}"
+    assert out["components"]["mesh"]["reference"] == f"{REGISTRY}/mesh@{MESH_DIGEST}"
+
+
+def test_a_tag_taken_between_the_check_and_the_push_falls_back_to_the_runs_own_tag(tmp_path):
+    # both builds found <sha12> free; the other pushed first and the registry refused this push
+    root, log, ctx = _publish_repo(tmp_path, make_record(state="validated"))
+    rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
+    (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
+    own = "deadbeef-run8-1"
+    env = {**ctx["env"], "FAKE_RACED_CONFIG": "sha256:" + "66" * 32, "FAKE_REMOTE_FREE_TAG": own,
+           "FAKE_STATE": str(tmp_path), "RELEASE_PUBLISH_TAG_ON_CONFLICT": own}
+    r = _run_publish(root, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "published by another build of this commit while this one pushed" in r.stdout
+    out = json.loads((root / "deploy" / "output" / "release.json").read_text())
+    assert out["state"] == "published"
+    assert out["components"]["app"]["reference"] == f"{REGISTRY}/app@{APP_DIGEST}"
+
+
+def test_a_refused_push_with_no_run_tag_still_fails(tmp_path):
+    root, log, ctx = _publish_repo(tmp_path, make_record(state="validated"))
+    rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
+    (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
+    env = {**ctx["env"], "FAKE_RACED_CONFIG": "sha256:" + "66" * 32, "FAKE_REMOTE_FREE_TAG": "never-named",
+           "FAKE_STATE": str(tmp_path)}
+    r = _run_publish(root, env)
+    assert r.returncode != 0 and "push failed" in r.stdout
+    assert (tmp_path / "raced").exists(), "the refusal was not the registry's"
+
+
+def test_a_conflict_on_the_runs_own_tag_too_still_refuses(tmp_path):
+    root, log, ctx = _publish_repo(tmp_path, make_record(state="validated"))
+    rec = make_record(state="validated", commit=ctx["sha"], tree=ctx["tree"])
+    (root / "deploy" / "output" / "release.json").write_text(json.dumps(rec, indent=2))
+    env = {**ctx["env"], "FAKE_REMOTE_CONFIG": "sha256:" + "77" * 32, "RELEASE_PUBLISH_TAG_ON_CONFLICT": "x-run7-1"}
     r = _run_publish(root, env)
     assert r.returncode != 0
     assert "Refusing to overwrite a published tag" in r.stdout

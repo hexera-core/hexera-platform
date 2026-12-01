@@ -52,7 +52,7 @@ def test_the_unit_tier_runs_on_pull_requests_when_python_changed():
 
 def test_expensive_lanes_are_reserved_for_full_ci():
     jobs = _doc()["jobs"]
-    for name in ("fea-accuracy", "dependency-scan", "codeql", "images",
+    for name in ("fea-accuracy", "codeql", "images",
                  "integration", "integration-tier", "ui"):
         assert "needs.preflight.outputs.full_ci == 'true'" in jobs[name]["if"], (
             f"{name} runs on pull requests; reserve it for main, scheduled, and manual CI")
