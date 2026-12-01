@@ -290,14 +290,44 @@ def snap_turn(deg: float) -> float:
     return round(90.0 / math.ceil(90.0 / float(deg) - 1e-9), 3)
 
 
-def turn_faces(rows: list[dict], faces: dict[Any, dict]) -> list:
-    """The curved faces (a measured radius) among the local crossing `rows`, the most crossed first."""
+def turn_faces(rows: list[dict], faces: dict[Any, dict], *, chain: bool = False) -> list:
+    """The curved faces (a measured radius) among the local crossing `rows`, the most crossed first; then, with
+    `chain` (a `closed_face` cause) and one of them closed, the closed faces chained to it (`closed_chain`, measured by
+    the kernel as `chained`). Only there: a micro fillet ring between spheres (e357818b22f8's 0.01 mm tori, a sliver
+    cause) is closed too, and its chain is every bead of the part."""
     crossed: dict[Any, int] = {}
     for r in rows:
         for f in dict.fromkeys((r["a"], r["b"])):
             crossed[f] = crossed.get(f, 0) + _member_count(r, None)
-    return [f for f in sorted(crossed, key=lambda f: -crossed[f]) if turn_deg(faces.get(f) or {}) is not None
-            ][:MAX_TURN_FACES]
+    out = [f for f in sorted(crossed, key=lambda f: -crossed[f]) if turn_deg(faces.get(f) or {}) is not None]
+    if chain and any((faces.get(f) or {}).get("closed") for f in out):
+        out += [f for f, v in faces.items() if (v or {}).get("chained") and f not in out
+                and turn_deg(v) is not None]
+    return out[:MAX_TURN_FACES]
+
+
+#: CLOSED CHAIN: at most this many closed faces are chained to the crossed ones (one tube of a few dozen faces)
+MAX_CHAIN_FACES = 24
+#: split_turn on a CLOSED face (`closed_face` cause): the turn per piece AROUND it. Measured on f62ed385ec02 (a 6.35 mm
+#: rod bent into a loop, 4 closed B-spline faces, h 31 mm): around at the sag angle (22.5 / 30 / 45 deg) every gmsh
+#: member but gmsh_alt passed (strips 1-2.5 mm wide under its 10.5 mm element: minSICN 6e-4 - 5e-3); around at 180 deg
+#: gmsh_default still overlapped; around at 90 (and along at 22.5 or 45) all four passed
+CLOSED_TURN_DEG = 90.0
+
+
+def closed_chain(seeds: list, neighbours: Any, is_closed: Any, *, limit: int = MAX_CHAIN_FACES) -> list:
+    """The closed faces reachable from the closed `seeds` across shared edges through closed faces only (breadth
+    first, seeds first, at most `limit`). Why: split_turn cuts a closed face's rims; a closed face across such a rim
+    left whole is bounded by a ring of short arcs and meshes no better (f62ed385ec02: its straight tube F3 never
+    crossed, was not split, and gmsh_default overlapped on it). Pure: `neighbours(f)` and `is_closed(f)` are given."""
+    out = list(dict.fromkeys(seeds))[:limit]
+    queue = list(out)
+    while queue and len(out) < limit:
+        for g in neighbours(queue.pop(0)):
+            if g not in out and len(out) < limit and is_closed(g):
+                out.append(g)
+                queue.append(g)
+    return out
 
 
 def fidelity_mm(diag_mm: float | None) -> float:
@@ -346,9 +376,12 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
     params = op_params(kind, [faces.get(f) or {} for f in aim], diag_mm=diag_mm)
     # fix G: split_turn on EVERY curved face of the local pairs (f3819472cf82: with only the pair's own two faces
     # split, the crossings moved to the next pipe joint), at the finest angle any of them needs
-    turning = turn_faces(local, faces)
+    turning = turn_faces(local, faces, chain=kind == "closed_face")
     if turning:
         params["split_turn"] = {"max_deg": min(float(turn_deg(faces[f]) or TURN_DEG_MAX) for f in turning)}
+        if kind == "closed_face":
+            # around a closed face at CLOSED_TURN_DEG, along it at the sag angle (f62ed385ec02)
+            params["split_turn"]["closed_deg"] = CLOSED_TURN_DEG
     if kind == "knife_edge":
         # fix G: cut the wedge where it reaches the fidelity bound in thickness, no farther than half an element
         params["cut_knife"] = {"width_mm": fidelity_mm(diag_mm), "max_reach_mm": round(0.5 * h_mm, 6) or 1.0}
