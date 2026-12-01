@@ -146,12 +146,21 @@ def inside_refused_words(code: str, **kw) -> str:
         return f"Wrapping the inside of your part did not finish within {float(kw.get('minutes') or 0):.0f} minutes."
     if code == "not_clean":
         return "The wrapped fluid wall could not be made clean enough to mesh (it crossed itself or did not close)."
+    if code == "touching_spaces":
+        return ("The fluid inside your part could not be built as one clean wall: "
+                + inside_apart_words(str(kw.get("inlet") or "the inlet"), list(kw.get("apart") or []))
+                + " Join those bodies in the CAD (or open the way between them), or mark the openings of each space "
+                  "for it, then run again.")
     if code == "too_far":
         return (f"The wrapped fluid wall would sit up to {_mm(kw.get('p95'))} from your part's inside faces over 5% of "
                 "it, too far to stand for them.")
     if code == "too_big_wall":
         return str(kw.get("why") or "The wrapped fluid wall would be too big.")
     return "The inside of your part could not be wrapped" + (f" ({kw['why']})" if kw.get("why") else "") + "."
+
+
+def _lie(a) -> str:
+    return "lies" if len(a.get("openings") or []) == 1 else "lie"
 
 
 def inside_apart_words(inlet: str, apart: list) -> str:
@@ -161,10 +170,10 @@ def inside_apart_words(inlet: str, apart: list) -> str:
     for a in apart:
         where = _at(a.get("at_mm"))
         if a.get("seam"):
-            bits.append(f"{_names(a.get('openings'))} lie in a space {inlet} does not reach: the two spaces touch{where} "
+            bits.append(f"{_names(a.get('openings'))} {_lie(a)} in a space {inlet} does not reach: the two spaces touch{where} "
                         "with no gap between them (a seam between two bodies)")
         else:
-            bits.append(f"{_names(a.get('openings'))} lie in a space {inlet} does not reach: a wall about "
+            bits.append(f"{_names(a.get('openings'))} {_lie(a)} in a space {inlet} does not reach: a wall about "
                         f"{_mm(a.get('wall_mm'))} thick parts them{where}")
     return "; ".join(bits) + "." if bits else ""
 

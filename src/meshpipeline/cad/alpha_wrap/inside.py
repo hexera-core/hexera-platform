@@ -1116,6 +1116,11 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         grec["checks"]["passes"] = bool(ck["open_edges"] == 0 and ck["shared_edges"] == 0
                                         and ck["crossing_triangles"] == 0 and (pv > 0).all())
         grec["checks"]["separate_spaces"] = int(len(pv))
+    if not grec["checks"]["passes"] and any(x.get("seam") for x in (rec.get("spaces_apart") or {}).get("apart") or []):
+        # separate spaces that TOUCH (two bodies meeting with no gap): their walls cannot both stand there, so no
+        # clean wall can be made - said with the fact, the user's (or the CAD's) to settle
+        sa = rec["spaces_apart"]
+        refuse("touching_spaces", inlet=sa["inlet"], apart=sa["apart"])
     if not grec["checks"]["passes"]:
         ck = grec["checks"]
         refuse("not_clean", users=False, open_edges=ck["open_edges"], crossing=ck["crossing_triangles"],
