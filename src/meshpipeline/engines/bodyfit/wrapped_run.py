@@ -61,13 +61,19 @@ def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
     return False, "the file's own surface is sound"
 
 
+#: CFDREQ-56: the layer count keeps the asked first cell (all its layers at the asked height) on this share of the wall
+AT_ASK_AREA_SHARE = 0.9
+AT_ASK_AREA_SHARE_MISS = 1.0 - AT_ASK_AREA_SHARE
+
+
 def wall_layer_count(V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int) -> int:
     """CFDREQ-56: the most layers (at most `n`) whose TOP layer, grown from the asked first height at the asked growth
     (first x growth^(n-1)), stays within the room the builder's flat-top rule leaves it - prism_layers.LOCAL_PLAN_MARGIN
     x FLAT_TOP x the node's smallest face width (the square root of its area), the same bound local_plan_scale puts on
-    every node - over half of the wall's AREA (the area-weighted median node; a count-median read the many small
-    triangles of the edges and thin parts and gave the aircraft 2 layers where its panels hold more). Where the wall is
-    finer than that, local_plan_scale scales the stack down there. At least 1."""
+    every node - over AT_ASK_AREA_SHARE of the wall's AREA (area-weighted: a count-median read the many small triangles
+    of the edges and thin parts and gave the aircraft 2 layers; an area MEDIAN gave it 7 with the first cell at the ask
+    on only 40% of the wall, which a wall-function ask is judged on, CFDREQ-52). Where the wall is finer than that,
+    local_plan_scale scales the stack down there. At least 1."""
     from meshpipeline.engines.bodyfit import prism_layers as PL
     if n <= 1 or first <= 0 or not len(T):
         return int(n)
@@ -83,7 +89,7 @@ def wall_layer_count(V: np.ndarray, T: np.ndarray, *, first: float, growth: floa
         return int(n)
     o = np.argsort(root[ok])
     c = np.cumsum(node_area[ok][o]) / float(node_area[ok].sum())
-    width = float(root[ok][o][min(int(np.searchsorted(c, 0.5)), len(o) - 1)])
+    width = float(root[ok][o][min(int(np.searchsorted(c, AT_ASK_AREA_SHARE_MISS)), len(o) - 1)])
     room = PL.LOCAL_PLAN_MARGIN * PL.FLAT_TOP * width
     k = 1
     while k < n and first * growth ** k <= room:
