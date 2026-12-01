@@ -1100,6 +1100,12 @@ FILL_OPTIMISERS: tuple[str, ...] = ("", "Netgen")
 #: ...on a fill of at most this many tetrahedra (each judge holds the fill's faces, about 0.4 KB a tetrahedron; a
 #: bigger fill keeps the stage's memory for the stitch, 00116175: 15 M tetrahedra)
 FILL_PASS_MAX_TETS = 4_000_000
+#: ...and Netgen's step only on a fill of at most this many tetrahedra, and only while a face past 70 is left after
+#: gmsh's own step. Measured on the 123-part run's 78 route-P fills (testlab-5, 1 Dec): Netgen took 8 s on average
+#: under 100 k tetrahedra, 22 s at 100-300 k, 53 s (up to 104) at 300-600 k and 113-281 s above; over all 78 it
+#: took no face past 85 away and 188 past 70 (gmsh's own step, 1-30 s: 14 and 228), and 17 of the 33 times it was
+#: kept the fill had no face past 70 left to take. Decided by size, not by clock (the same part, the same fill).
+NETGEN_MAX_TETS = 300_000
 
 
 def kept_fill(gmsh, stack, rec: dict, size: float) -> tuple[np.ndarray, np.ndarray, int]:
@@ -1122,6 +1128,10 @@ def kept_fill(gmsh, stack, rec: dict, size: float) -> tuple[np.ndarray, np.ndarr
     bnd = boundary_faces_count(best[1])
     out: list = [{"made": list(score)}]
     for method in FILL_OPTIMISERS:
+        if method == "Netgen" and (len(best[1]) > NETGEN_MAX_TETS or score[2] == 0):
+            out.append({"method": method, "skipped": (f"{len(best[1])} tetrahedra, over {NETGEN_MAX_TETS}"
+                                                      if len(best[1]) > NETGEN_MAX_TETS else "no face past 70 left")})
+            continue
         t = time.monotonic()
         try:
             gmsh.model.mesh.optimize(method)

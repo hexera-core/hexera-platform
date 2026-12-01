@@ -312,6 +312,10 @@ def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(t
     assert [p["method"] for p in passes[1:]] == ["gmsh", "Netgen"]
     best = made
     for p in passes[1:]:
+        if "skipped" in p:
+            # Netgen only on a small fill with a face past 70 left (NETGEN_MAX_TETS)
+            assert p["method"] == "Netgen" and best[2] == 0
+            continue
         assert p["kept"] == (all(a <= b for a, b in zip(p["score"], best, strict=True)) and p["score"] != best)
         if p["kept"]:
             best = p["score"]
@@ -319,3 +323,13 @@ def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(t
     monkeypatch.setattr(BM, "FILL_OPTIMISERS", ())
     assert BM.main([str(ws), "P"]) == 0
     assert json.loads((ws / "bodyfit_P.json").read_text())["fill_quality_pass"] == [{"made": made}]
+
+
+def test_netgen_is_not_run_on_a_big_fill_or_one_with_nothing_past_70_left(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    ws, _spec = _case(tmp_path, "block")
+    assert BM.main([str(ws), "surface"]) == 0
+    monkeypatch.setattr(BM, "NETGEN_MAX_TETS", 10)
+    assert BM.main([str(ws), "P"]) == 0
+    passes = json.loads((ws / "bodyfit_P.json").read_text())["fill_quality_pass"]
+    assert passes[-1]["method"] == "Netgen" and "over 10" in passes[-1]["skipped"]
