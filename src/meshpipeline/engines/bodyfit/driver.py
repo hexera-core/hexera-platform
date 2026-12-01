@@ -320,6 +320,19 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     inputs={"why": str(wrap.get("refused"))[:300]}, words=said)
         except Exception:  # noqa: BLE001 - a record never changes the build
             logger.debug("bodyfit: decision record not kept", exc_info=True)
+        # ...and recorded as a STEP ASIDE with its reason, so the ladder and the logs read the engine's own words, not
+        # "engine_crashed" (lab10: a told refusal logged as a crash). The cause stays the no-mesh one: the ladder moves
+        # on exactly as before
+        try:
+            from meshpipeline.contracts.failure_cause import FailureCause
+            from meshpipeline.engines.preflight import PreflightRefusal
+            PreflightRefusal(gate="finalize", cause=FailureCause.ENGINE_CRASHED.value,
+                             builder_text=f"[BODYFIT_WRAP_REFUSED] {said}",
+                             facts={"engine": "hex core", "stepped_aside": True,
+                                    "reason": str(wrap.get("refused") or "")[:300],
+                                    "by_clock": bool(wrap.get("by_clock")), "meshers_started": 1}).write(ws)
+        except Exception:  # noqa: BLE001 - the record is a courtesy to the reader; the ladder moves on without it
+            logger.debug("bodyfit: step-aside record not written", exc_info=True)
         run.note_native_run(produced_usable_mesh=False)
         return await stop(WRAP_REFUSED)
     if rec.get("not_closed"):

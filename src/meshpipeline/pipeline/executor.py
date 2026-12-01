@@ -363,7 +363,10 @@ async def node_executor(state: PipelineState) -> dict:
         if (_refusal.facts or {}).get("ladder_exhausted"):
             _driver_verdict = _refusal
         _refusal = None
-    if _refusal is not None:
+    if _refusal is not None and (_refusal.facts or {}).get("stepped_aside"):
+        logger.warning("Executor: the engine stepped aside with its reason recorded (%s) - job_id=%s",
+                       str((_refusal.facts or {}).get("reason") or "")[:200], job_id)
+    elif _refusal is not None:
         logger.warning("Executor: pre-flight refused the case before meshing - gate=%s cause=%s "
                        "- job_id=%s", _refusal.gate, _refusal.cause, job_id)
 

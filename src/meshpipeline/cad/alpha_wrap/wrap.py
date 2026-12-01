@@ -81,7 +81,7 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
         r = subprocess.run([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))],
                            capture_output=True, text=True, timeout=max(30.0, float(timeout)), check=False)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "why": f"the wrap did not finish within {timeout / 60:.0f} minutes",
+        return {"ok": False, "why": f"the wrap did not finish within {timeout / 60:.0f} minutes", "by_clock": True,
                 "seconds": round(time.monotonic() - t0, 1)}
     out: dict = {"ok": r.returncode == 0 and Path(out_stl).is_file(), "rc": r.returncode,
                  "seconds": round(time.monotonic() - t0, 1)}
@@ -178,7 +178,8 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         step = {"alpha_mm": alpha, "offset_mm": offset, "seconds": r.get("seconds"), "faces": r.get("faces")}
         steps.append(step)
         if not r["ok"]:
-            raise WrapRefused(f"the wrap could not be made ({r.get('why')})", {"rule": RULE, "steps": steps})
+            raise WrapRefused(f"the wrap could not be made ({r.get('why')})",
+                              {"rule": RULE, "steps": steps, "by_clock": bool(r.get("by_clock"))})
         V, F = read_wall(out_stl)
         V, F, kept = keep_main_outward(V, F)
         guard = hollow_share(V, F, offset)
@@ -190,7 +191,9 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
             if len(steps) > 1:
                 rec["sealed_openings_up_to_mm"] = round(ALPHA_STEP * alpha, 4)
             return Wrapped(V, F, alpha, offset, rec)
-        if alpha * ALPHA_STEP > amax * 1.0001 or time.monotonic() >= deadline:
+        # REPEATABLE: the escalation is bounded by its sizes (alpha doubles up to ALPHA_MAX_SHARE: at most 5 wraps),
+        # never by the clock - the program's own time limit is the backstop, and says so
+        if alpha * ALPHA_STEP > amax * 1.0001:
             share = 100.0 * ALPHA_MAX_SHARE
             raise WrapRefused(OPEN_SURFACES.format(alpha=f"{alpha:.3g}", share=share),
                               {"rule": RULE, "steps": steps, "guard": guard, "open_surfaces": True})

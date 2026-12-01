@@ -267,3 +267,59 @@ def test_a_wall_over_the_target_is_remeshed_coarser_and_says_so(tmp_path, monkey
     calls.clear()
     _W, _G, rec2 = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs", target=None)
     assert len(calls) == 1 and "budget_limited" not in rec2   # asked-for detail: not held to the target
+
+
+def _clocked_run(tmp_path, monkeypatch, *, stage_min: float, round_min: float, budget_s: float = 3600):
+    """A wrapped run on a fake clock: the stage takes `stage_min`, each route `round_min` (minutes)."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F = _box()
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    write_stl(tmp_path / BM.SURFACE_STL, V, F)
+    (tmp_path / "constant").mkdir(exist_ok=True)
+    spec = {"wrap": {"allowed": True, "reason": "stl"}, "layers": 3, "first_m": 1e-4, "layer_growth": 1.2,
+            "time_budget_s": budget_s}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    now = [1000.0]
+    monkeypatch.setattr(WRP.time, "monotonic", lambda: now[0])
+
+    def stage(ws, name, **kw):
+        now[0] += 60.0 * stage_min
+        return 0, {"wrap": {"wall_triangles": len(F), "alpha_mm": 0.017, "reason": "stl"}, "seconds": 60.0 * stage_min}
+
+    def route(ws, name, spec_, **kw):
+        now[0] += 60.0 * round_min
+        return {"route": name, "mesh_ok": False, "fatal": [], "failed_checks": 1, "cells": 100}
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
+    record: dict = {"routes": []}
+    best = WRP.run(tmp_path, spec, record, stage=stage, route=route, keep=lambda *a: None, restore=lambda *a: None,
+                   prepare=lambda: None, bashrc="", deadline=now[0] + budget_s, share_by=now[0] + 0.35 * budget_s,
+                   threads=1, log_lines=[])
+    return best, record
+
+
+def test_the_rounds_are_planned_from_sizes_never_from_the_time_the_wrap_took(tmp_path, monkeypatch):
+    # the same wall in the same job plans the same rounds whether the wrap stage took 1 minute or 20 (a busy machine)
+    _b1, r1 = _clocked_run(tmp_path / "a", monkeypatch, stage_min=1.0, round_min=0.5)
+    _b2, r2 = _clocked_run(tmp_path / "b", monkeypatch, stage_min=20.0, round_min=0.5)
+    assert r1["wrap"]["clock"] == r2["wrap"]["clock"]
+    assert r1["wrap"]["clock"]["bare_rounds_allowed"] == WRP.BARE_ROUNDS
+    assert len(r1["wrap"]["rounds"]) == len(r2["wrap"]["rounds"]) == WRP.BARE_ROUNDS + 1
+    assert "clock_cuts" not in r1["wrap"] and "clock_cuts" not in r2["wrap"]
+    # the job's stated time, not the minutes spent before the attempt
+    assert WRP.job_minutes(5400 - 150) == WRP.job_minutes(5400) == 90.0
+    assert WRP.layer_minutes(800_000, 5400 - 150) == WRP.layer_minutes(800_000, 5400)
+
+
+def test_a_clock_backstop_that_fires_is_said_in_the_result(tmp_path, monkeypatch):
+    # rounds far slower than predicted: the attempt's share (60% of 60 minutes) runs out after round 1
+    best, rec = _clocked_run(tmp_path, monkeypatch, stage_min=1.0, round_min=20.0)
+    assert best is not None and len(rec["wrap"]["rounds"]) == 2
+    assert rec["wrap"]["clock_cuts"] == [f"bare round 2 of {WRP.BARE_ROUNDS}"]
+    words = WRP.delivered(rec)["words"]
+    assert "Stopped by the time limit at bare round 2" in words and "may give a different mesh" in words
+
+
+def test_a_refusal_by_a_time_limit_says_so():
+    from meshpipeline.cad.alpha_wrap.words import CLOCK_REFUSED, refused_words
+    assert CLOCK_REFUSED in refused_words("the wrap did not finish within 20 minutes", by_clock=True)
+    assert CLOCK_REFUSED not in refused_words("this file is open surfaces")

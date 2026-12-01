@@ -961,6 +961,8 @@ class Failure:
     reason: str     # the plain half-sentence
     #: WHY THE ENGINE STOPPED, in the six classes (contracts/failure_cause.StopClass)
     stop: str = ""
+    #: the engine stepped aside with its own reason (a told refusal, not a crash)
+    stepped_aside: bool = False
 
     def as_dict(self) -> dict:
         d = {"kind": self.kind, "cause": self.cause, "reason": self.reason}
@@ -1057,6 +1059,11 @@ def classify(state: Mapping) -> Failure | None:
         # made 7 of 8 DrivAer cars that way while snappyHexMesh meshed the same cars (e2e sweep,
         # 2026-10-17). The run moves to the next engine at once - never the same engine again.
         return Failure(ENGINE, cause.value, _broken_reason(broken), stopped)
+    if facts.get("stepped_aside") and str(facts.get("reason") or "").strip():
+        # A TOLD STEP ASIDE: the engine refused in its own words (the hex core's wrap, LAD-cfd-31) - said and logged as
+        # that, never as a crash; the ladder moves on exactly as for the no-mesh cause it carries
+        return Failure(kind, cause.value, f"it stepped aside: {str(facts['reason']).strip().rstrip('.')}", stopped,
+                       stepped_aside=True)
     if refused_by_design(state):
         # the engine's DECLARED limit, said as that limit - not "it cannot take this geometry as it
         # is", which sends a user to repair a file that is fine
@@ -1764,9 +1771,13 @@ async def node_engine_fallback(state: PipelineState) -> dict:
     frm, to = str(state.get("engine") or ""), decision.switch_to
     record = with_switch(record, attempt=attempt, frm=frm, to=to,
                          failure=decision.failure, why=decision.why, changes=decision.changes)
-    logger.warning("node_engine_fallback: %s could not mesh this shape (%s: %s) - attempt %d "
-                   "moves to %s, which delivers the same approved mesh - job_id=%s",
-                   frm, decision.failure.kind, decision.failure.cause, attempt, to, job_id)
+    if decision.failure.stepped_aside:
+        logger.warning("node_engine_fallback: %s stepped aside (%s) - attempt %d moves to %s, which delivers the same "
+                       "approved mesh - job_id=%s", frm, decision.failure.reason, attempt, to, job_id)
+    else:
+        logger.warning("node_engine_fallback: %s could not mesh this shape (%s: %s) - attempt %d "
+                       "moves to %s, which delivers the same approved mesh - job_id=%s",
+                       frm, decision.failure.kind, decision.failure.cause, attempt, to, job_id)
     await _publish(job_id, switch_note(frm, to, decision.failure, decision.changes),
                    f"fallback:{attempt}")
     _log_selection(job_id, {

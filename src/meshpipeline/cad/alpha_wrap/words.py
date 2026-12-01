@@ -13,6 +13,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 RULE = "WRAP-6"
+#: SAME FILE IN, SAME MESH OUT: every step of the wrapped path is bounded by a count or by a prediction from sizes; a
+#: clock is only a backstop. When one fires, the result says so - a mesh or a refusal that could differ on another
+#: machine is never silent
+CLOCK_REFUSED = ("stopped by the time limit, not by the file: a re-run on a faster or quieter machine may get "
+                 "further")
+CLOCK_CUT = ("Stopped by the time limit at {where}: a re-run on a faster or quieter machine may give a different "
+             "mesh.")
 
 
 def _mm(x) -> str:
@@ -70,16 +77,21 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
                      f"{'their' if int(bare_spots) != 1 else 'its'} wall layers so every cell checks out.")
     elif bare_spots == 0:
         parts.append("No spot of the wall lost its layers.")
+    cuts = [str(c) for c in (rec.get("clock_cuts") or []) if str(c).strip()]
+    if cuts:
+        parts.append(CLOCK_CUT.format(where=", ".join(dict.fromkeys(cuts))))
     parts.append("For a mesh on your exact surface, repair the CAD into one closed solid and run it again.")
     return " ".join(parts)
 
 
-def refused_words(why: str) -> str:
-    """The sentence when the wrap cannot make a wall of the file."""
+def refused_words(why: str, *, by_clock: bool = False) -> str:
+    """The sentence when the wrap cannot make a wall of the file (`by_clock`: a time limit stopped it, not the file)."""
     w = str(why or "").strip().rstrip(".")
+    if by_clock:
+        w += f" ({CLOCK_REFUSED})"
     return (f"The file could not be wrapped into a wall for the hex core mesher: {w}. "
             "Repair the CAD so it is one closed solid (or upload the closed solid), then run it again; meanwhile the "
             "other meshers try the file as drawn.")
 
 
-__all__ = ["RULE", "delivered_words", "refused_words", "why_wrapped"]
+__all__ = ["CLOCK_CUT", "CLOCK_REFUSED", "RULE", "delivered_words", "refused_words", "why_wrapped"]

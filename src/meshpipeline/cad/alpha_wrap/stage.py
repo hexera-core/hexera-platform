@@ -24,7 +24,8 @@ CAP_ALPHAS = 2.0
 THIN_FLOOR_OFFSETS = 2.0
 #: the gate may move the surface at most this share of the wall's Hausdorff bound
 GATE_TOL_SHARE = 0.5
-#: shares of the stage's time: the wrap (with its escalation), the remesh, the gate
+#: shares of the stage's time: the wrap (with its escalation), the remesh - shares of the STAGE'S time, fixed when it
+#: starts (never of what is left after an earlier step: that made a backstop's edge move with the machine's speed)
 WRAP_SHARE, REMESH_SHARE = 0.5, 0.25
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
@@ -46,7 +47,6 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    deadline = t0 + float(timeout_s)
     rec: dict = {"reason": reason, "steps_s": {}}
 
     def step(name: str, since: float) -> float:
@@ -55,9 +55,10 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         log(f"[wrap] {name}: {rec['steps_s'][name]} s")
         return now
 
-    def refuse(why: str, extra: dict | None = None):
+    def refuse(why: str, extra: dict | None = None, *, by_clock: bool = False):
         rec["refused"] = why
-        rec["words"] = refused_words(why)
+        rec["by_clock"] = bool(by_clock)
+        rec["words"] = refused_words(why, by_clock=by_clock)
         if extra:
             rec.update(extra)
         (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
@@ -80,9 +81,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     write_stl(soup, Vc, Fc)
     t = step("caps", t)
     try:
-        wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * (deadline - time.monotonic()))
+        wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s))
     except WrapRefused as exc:
-        refuse(exc.words, {"wrap": exc.record})
+        refuse(exc.words, {"wrap": exc.record}, by_clock=bool(exc.record.get("by_clock")))
     rec["wrap"] = wrapped.record
     alpha = wrapped.alpha
     rec["alpha_mm"] = alpha
@@ -99,11 +100,13 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     try:
         W, WF, rrec = RM.remesh(Vp, wrapped.F, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm,
                                 thin_floor=THIN_FLOOR_OFFSETS * offset,
-                                timeout=REMESH_SHARE * (deadline - time.monotonic()),
+                                timeout=REMESH_SHARE * float(timeout_s),
                                 budget=int(budget) if budget else RM.TRI_BUDGET,
                                 target=None if lift_target else RM.WALL_TARGET)
     except RM.WallTooBig as exc:
         refuse(exc.words, {"remesh": exc.record})
+    except RM.ClockStop as exc:
+        refuse(str(exc), by_clock=True)
     except RuntimeError as exc:
         refuse(str(exc))
     rec["remesh"] = rrec
@@ -116,6 +119,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     W = float32_round(W)
     grec["checks"] = G.checks(W, WF)
     rec["gate"] = grec
+    if grec.get("timed_out"):
+        # the gate's passes are bounded by counts; its clock fired as the backstop - said, never silent
+        rec.setdefault("clock_cuts", []).append("the wall's clean-up")
     t = step("gate", t)
     ck = grec["checks"]
     if not ck["passes"]:

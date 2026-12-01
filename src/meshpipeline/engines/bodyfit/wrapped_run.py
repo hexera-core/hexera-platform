@@ -42,6 +42,13 @@ WRAP_ATTEMPT_SHARE = 0.6
 #: the attempt's minutes after the wall exists, measured per million wall triangles (M) on the proof rows (4 jobs to an
 #: e2-standard-32): hex core build ~ HEXCORE_MIN x M + 1; one route P round ~ ROUND_MIN x M + ROUND_MIN2 x M^2 (0.56 M:
 #: 3.7 min, 0.83 M: 4.8, 2.2 M: 25-30); the run's tail (census, export, checks) ~ TAIL_MIN + TAIL_MIN_M x M
+#: the wrap stage's own minutes from the wall it made (caps, the wrap, projection, mmgs, the gate, the measures):
+#: aircraft 0.45 M 6-7 min, glider 0.65 M 15, Camaro 1.55 M 39 (busy machine)
+WRAP_STAGE_MIN = 4.0
+WRAP_STAGE_MIN_M = 22.0
+#: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
+#: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
+JOB_STEP_MIN = 30.0
 HEXCORE_MIN = 6.0
 ROUND_MIN = 7.5
 ROUND_MIN2 = 3.0
@@ -84,6 +91,24 @@ def predict_minutes(wall_triangles: int, bare_rounds: int) -> float:
     m = max(0.0, float(wall_triangles)) / 1e6
     round_min = ROUND_MIN * m + ROUND_MIN2 * m * m
     return HEXCORE_MIN * m + 1.0 + (1 + int(bare_rounds)) * round_min + TAIL_MIN + TAIL_MIN_M * m
+
+
+def job_minutes(budget_s: float) -> float:
+    """LAD-cfd-30: the job's stated minutes - the time left at the attempt's start to the nearest JOB_STEP_MIN, at least
+    one step."""
+    return max(JOB_STEP_MIN, JOB_STEP_MIN * round(max(0.0, float(budget_s)) / 60.0 / JOB_STEP_MIN))
+
+
+def wrap_stage_minutes(wall_triangles: int) -> float:
+    """LAD-cfd-30: the wrap stage's predicted minutes from the wall it made (never its measured minutes)."""
+    return WRAP_STAGE_MIN + WRAP_STAGE_MIN_M * max(0.0, float(wall_triangles)) / 1e6
+
+
+def layer_minutes(wall_triangles: int, budget_s: float) -> float:
+    """LAD-cfd-30: the minutes the layers, the fill and the tail may take - the attempt's share of the job's stated time
+    less the wrap stage's predicted minutes. A function of the wall's size and the job's stated time only, so the same
+    file in the same job plans the same rounds on any machine."""
+    return WRAP_ATTEMPT_SHARE * job_minutes(budget_s) - wrap_stage_minutes(wall_triangles)
 
 
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
@@ -203,12 +228,16 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
         rc, rec = -1, {"why": ("the wrap stage ran out of memory" if memory else
-                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes")}
+                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"),
+                       "by_clock": not memory}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
     if rc != 0:
         why = w.get("refused") or rec.get("why") or f"the wrap stage stopped (exit {rc})"
         record["wrap"]["refused"] = why
+        if rec.get("by_clock") and not w.get("words"):
+            from meshpipeline.cad.alpha_wrap.words import refused_words
+            record["wrap"].update(by_clock=True, words=refused_words(why, by_clock=True))
         log_lines.append(f"[bodyfit] wrap refused: {why}")
         return None
     log_lines.append(f"[bodyfit] wrapped wall: {w.get('wall_triangles')} triangles, alpha {w.get('alpha_mm'):.4g} mm")
@@ -230,43 +259,51 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     # LAD-cfd-30: the layers start only with a plan that fits the attempt's share of the job: fewer bare rounds, or none,
     # or the attempt steps aside now - in time for the meshers after it to mesh the file as drawn
     tris = int(w.get("wall_triangles") or 0)
-    left_min = (attempt_end - time.monotonic()) / 60.0
+    left_min = layer_minutes(tris, budget)
     rounds_allowed = plan_rounds(tris, left_min)
-    record["wrap"]["clock"] = {"rule": RULE, "share": WRAP_ATTEMPT_SHARE, "minutes_left": round(left_min, 1),
+    cuts: list[str] = [str(c) for c in (w.get("clock_cuts") or [])]
+    record["wrap"]["clock"] = {"rule": RULE, "share": WRAP_ATTEMPT_SHARE, "job_minutes": job_minutes(budget),
+                               "wrap_stage_predicted_min": round(wrap_stage_minutes(tris), 1),
+                               "minutes_for_layers": round(left_min, 1),
                                "predicted_min": round(predict_minutes(tris, rounds_allowed or 0), 1),
                                "bare_rounds_allowed": rounds_allowed,
                                "lifted": bool(info.get("budget_lifted"))}
     if rounds_allowed is None:
         why = (f"the wrapped wall is ready ({tris:,} triangles), but its layers and fill would take about "
                f"{predict_minutes(tris, 0):.0f} minutes, more than the {max(0.0, left_min):.0f} minutes this attempt has "
-               "left of the job; the other meshers take the file as drawn instead")
+               "for them in this job; the other meshers take the file as drawn instead")
         record["wrap"]["refused"] = why
         log_lines.append(f"[bodyfit] wrap stepped aside: {why}")
         return None
     P.write_spec(ws, spec)
     prepare()
+    hx = record.get("hexcore") or {}
+    if not hx.get("ok") and any(t in str(hx.get("why") or "") for t in ("Timeout", "Stalled")):
+        cuts.append("the cube fill (tetrahedra filled instead)")
     best: dict | None = None
     best_round = -1
     bare = np.zeros((0, 3))
     rounds: list[dict] = []
     (ws / BM.BARE_FILE).unlink(missing_ok=True)
     name = "P"
-    m_tris = tris / 1e6
+    # the rounds were planned above from sizes; the clock below is only the backstop (the attempt's share of the job,
+    # so the meshers after it keep theirs) - and when it fires, the result says so
     for k in range(rounds_allowed + 1):
-        if time.monotonic() >= deadline - 120.0 or (best is None and k and time.monotonic() >= share_by):
+        if k and time.monotonic() >= min(attempt_end, deadline - 120.0):
+            cuts.append(f"bare round {k} of {rounds_allowed}")
+            log_lines.append(f"[bodyfit] wrapped run: round {k} not run: the attempt's time limit (backstop)")
             break
-        if k and time.monotonic() + 60.0 * (ROUND_MIN * m_tris + ROUND_MIN2 * m_tris ** 2 + TAIL_MIN
-                                            + TAIL_MIN_M * m_tris) > attempt_end:
-            # another round would run past the attempt's share: the best round so far stands
-            log_lines.append(f"[bodyfit] wrapped run: no round {k}: it would pass the attempt's share of the job")
-            break
-        r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
+        if r.get("stopped") in ("time", "stall"):
+            cuts.append(f"route {name} round {k}")
         if k == 0 and "mesh_ok" not in r and not r.get("stopped"):
             # LAD-cfd-19's P1: the same stack with gmsh's Delaunay filler when HXT gave no mesh
             record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
             log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
             name = "P1"
-            r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+            r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
+            if r.get("stopped") in ("time", "stall"):
+                cuts.append(f"route {name} round {k}")
         r["bare_round"] = k
         r["bare_nodes"] = int(len(bare))
         record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
@@ -291,6 +328,8 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         bare = np.unique(np.vstack([bare, new]).round(9), axis=0)
         np.save(ws / BM.BARE_FILE, bare)
     record["wrap"]["rounds"] = rounds
+    if cuts:
+        record["wrap"]["clock_cuts"] = list(dict.fromkeys(cuts))
     if best is None:
         return None
     restore(ws, "P")

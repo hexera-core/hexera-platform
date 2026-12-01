@@ -43,6 +43,10 @@ TRI_HARD_CAP = 4_000_000
 #: scaled by sqrt(n / target) (a 2.2 M wall made each layer round take half an hour); a typed size or a finer detail
 #: preference lifts it
 WALL_TARGET = 1_200_000
+
+
+class ClockStop(RuntimeError):
+    """A step stopped by its time limit (a backstop), not by the file."""
 #: triangles per unit of (size**2) of area: an equilateral triangle of side s has area 0.433 s**2
 TRI_AREA = 0.433
 SMOOTH_ROUNDS = 20
@@ -256,7 +260,7 @@ def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: 
         r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
                            check=False)
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
+        raise ClockStop(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
     (workdir / "mmgs.log").write_text(r.stdout + r.stderr)
     if r.returncode != 0 or not dst.is_file():
         raise RuntimeError(f"the surface remesh failed (mmgs exit {r.returncode})")
