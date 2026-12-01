@@ -768,3 +768,45 @@ deployed product, which is what the next live pair must read.
 
 **Next, in order.** (1) Push, deploy, and rerun the live pair on tee_dn50_8b (holes only now). (2) The same pair on
 impeller_6radial (-41% planned, the largest remaining). (3) Skip the check where the plan says it cannot pay.
+
+## 2026-11-30 (night) - the live tee again: the AI step, not the geometry, sets the mesh
+
+**The run.** deddf24da on dev-raymond, tee_dn50_8b with "Simplify for faster solves" ticked (run 9abe36af). The
+check removed the 8 holes and nothing else (0.004% of a 0.10% limit, no inside corner). The plan was 834k elements,
+the mesh 728k cells, 9 min 22 s - against 371k / 323k / 3 min 41 s unticked (run 3fc96463). Worse than the run
+with the corner.
+
+**Why.** The AI step (engines/fea_ai, AI-fea-1) refined all 19 hot spots of the simplified part ("branch transition
+fillet is a static stress raiser", "hole edge can govern local static stress"); on the part as uploaded it refined
+none ("no loaded face or critical region was identified"). Its brief carries nothing about simplification. The
+decision cache runs in `reuse`, keyed by the brief, so each geometry gets ONE model answer, replayed forever: the
+ticked and the unticked run are two independent draws, and on this part they fell opposite ways.
+
+**Same decision, both geometries** (the product's planner, `choose_plan`, with no AI choice and with every hole,
+fillet and notch zone refined; the tee's two cells reproduce the live estimates exactly):
+
+| part | no AI refinement | every hot spot refined | AI swing on the original |
+|---|---|---|---|
+| heat sink | -17.0% | -17.0% | x1.00 |
+| KFL08 | -13.9% | -7.7% | x1.39 |
+| PVC elbow | -1.6% | -0.1% | x1.80 |
+| SK08 | -44.4% | -34.4% | x1.52 |
+| Schenkel | -9.9% | -23.4% | x1.48 |
+| nist_ctc_05 | -23.7% | -29.0% | x2.30 |
+| holeplate_r2 | -12.5% | -15.2% | x2.87 |
+| impeller_6radial | -41.4% | -56.6% | x2.84 |
+| impeller_8swept | -15.0% | -20.1% | x2.90 |
+| tee_dn50_8b | -12.5% | -15.6% | x2.66 |
+| tee_reducing | -6.9% | -9.7% | x2.24 |
+
+Simplification pays on all 11 under either choice. The AI's own choice moves the plan by up to 2.9x, so a
+with/without pair on the live product measures the model's coin flip unless both runs get the same judgement.
+
+**The fix this points to (not built).** When the run's geometry is a simplified one, ask the AI about the part as
+uploaded - the same brief, so the same cache key and the same answer as an unticked run with the same words - and
+carry its zone choices onto the simplified part's zones by location and kind (a choice on a removed feature
+drops). Ticking simplify then never changes the AI's judgement, and the table above is the payoff. It sits at the
+AI call in engines/fea_driver (FA.decide) and needs one extra measurement of the original.
+
+**Blocked.** The dev-console test account is out of credits; fresh draws (to tell chance from a systematic lean)
+need the credit gate off for the raymond slug (repository variable API_EXTRA_ENV_RAYMOND) or a grant.
