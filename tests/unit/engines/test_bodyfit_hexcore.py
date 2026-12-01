@@ -560,3 +560,67 @@ def test_a_flat_or_inverted_band_tetrahedron_is_counted():
     assert HBand.flat_tets(X, [[0, 1, 2, 3]], 1.0) == 0           # a sound tetrahedron
     assert HBand.flat_tets(X, [[0, 1, 2, 4]], 1.0) == 1           # four corners in one cube plane
     assert HBand.flat_tets(X, [[0, 2, 1, 3]], 1.0) == 1           # inverted
+
+
+def _band_gmsh():
+    # a stand-in gmsh for close_on_join: one sound band tetrahedron (10 mm, millimetres as gmsh meshes)
+    from unittest import mock
+    g = mock.MagicMock()
+    g.model.mesh.getMaxNodeTag.return_value = 10
+    g.model.mesh.getNodes.return_value = (np.arange(1, 5), 10.0 * np.vstack([np.zeros(3), np.eye(3)]).ravel(), None)
+    g.model.mesh.getElements.return_value = ([4], [np.array([1])], [np.array([1, 2, 3, 4])])
+    return g
+
+
+def test_the_band_fill_is_filled_again_where_gmsh_named_its_stop(tmp_path):
+    # LAD-cfd-23 on route P: the band's HXT stops on the layer stack's filler surface like the plain fill does; the
+    # stage's fill (LAD-cfd-19: columns lowered at the named point) answers False and the band asks for another fill
+    from meshpipeline.engines.bodyfit import hexcore_band as HBand
+    np.savez(tmp_path / HX.JOIN_FILE, points=np.eye(3), tris=np.array([[0, 1, 2]]), cube_min_mm=np.array(20.0))
+    asked = []
+
+    def stopped() -> bool:
+        asked.append("fill")
+        return False
+    g, rec = _band_gmsh(), {}
+    rc = HBand.close_on_join(g, tmp_path, _spec(), "P", rec, base=[(2, 1)], inner=[1], layer_vols=[],
+                             generate=stopped)
+    assert rc == HBand.FILL_AGAIN and asked == ["fill"] and "volume_s" not in rec
+    g.model.mesh.generate.assert_not_called()                     # the stage's fill is the only one tried
+    # a fill that is made goes on as before (here written as a file, no stack)
+    g, rec = _band_gmsh(), {}
+    assert HBand.close_on_join(g, tmp_path, _spec(), "P", rec, base=[(2, 1)], inner=[1], layer_vols=[],
+                               generate=lambda: True) == 0
+    assert rec["band_flat_tets"] == 0 and rec["band_cells"] == 1
+    g.model.mesh.generate.assert_not_called()
+    g.write.assert_called_once()
+    # route B / A (no stack): gmsh's own fill, as before
+    g = _band_gmsh()
+    assert HBand.close_on_join(g, tmp_path, _spec(), "B", {}, base=[(2, 1)], inner=[1], layer_vols=[]) == 0
+    g.model.mesh.generate.assert_called_once_with(3)
+
+
+def test_the_stage_fills_the_band_again_when_it_asks(monkeypatch, tmp_path):
+    # bodyfit_mesh.volume(): a band that asks for another fill is filled again on a fresh gmsh model with tries + 1
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import hexcore_band as HBand
+    seen = []
+
+    class Stack:
+        def filler_surface(self):
+            return np.eye(3), np.array([[0, 1, 2]])
+
+    def band(gmsh, ws, spec, route, rec, *, generate=None, **kw):
+        seen.append(generate is not None)
+        return HBand.FILL_AGAIN if len(seen) < 3 else 0
+    monkeypatch.setattr(HBand, "close_on_join", band)
+    monkeypatch.setattr(BM, "HEXCORE", [True])
+    monkeypatch.setattr(BM, "_start", lambda gmsh, n: None)
+    monkeypatch.setattr(BM, "_give_back_memory", lambda: None)
+    from unittest import mock
+
+    import gmsh as real_gmsh
+    monkeypatch.setattr(real_gmsh, "model", mock.MagicMock())
+    monkeypatch.setattr(real_gmsh, "finalize", lambda: None)
+    assert BM.volume(tmp_path, _spec(), "P", {}, stack=Stack()) == 0
+    assert seen == [True, True, True]

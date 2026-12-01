@@ -1199,9 +1199,15 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
         if HEXCORE[0]:
             # LAD-cfd-23: the air past a thin band is the hex core's cubes - the band closes on their join, not the box
             # (on a body on the ground, and on its own piece of the floor where the cut reached it)
-            from meshpipeline.engines.bodyfit.hexcore_band import close_on_join
-            return close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
-                                 stack=stack)
+            from meshpipeline.engines.bodyfit.hexcore_band import FILL_AGAIN, close_on_join
+            # route P: the band's fill stops at a point gmsh names like the plain fill does, and is refilled the same
+            # way (LAD-cfd-19: the columns there lowered, at most HXT_RETRIES times)
+            fill = None if stack is None else (lambda: _generate_or_lower(gmsh, stack, rec, tries))
+            rc = close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
+                               stack=stack, generate=fill)
+            if rc == FILL_AGAIN:
+                raise _FillAgain
+            return rc
         fc: dict = {}
         if grounded:
             # the wall and the box are one closed boundary (the body stands on the floor)
