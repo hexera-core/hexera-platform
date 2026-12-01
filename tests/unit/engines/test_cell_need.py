@@ -68,6 +68,9 @@ class _Thin:
     def thinnest(self):
         return SimpleNamespace(thickness_m=0.00137)
 
+    def thinnest_m(self):
+        return 0.00137
+
     def across_at_thinnest(self):
         return 2.0 if not self.held else 0.67
 

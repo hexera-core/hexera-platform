@@ -190,3 +190,25 @@ def test_under_a_tenth_of_a_cell_across_is_said_in_plain_words():
     assert said == ("Thin parts of your CAD, about 1.5 mm thick, get less than a tenth of a cell across; the mesh "
                     "cannot follow them closely.")
     assert "0.0 cells" not in said
+
+
+def test_the_worst_thin_spot_at_a_sharp_edge_is_said_as_one():
+    # VER-23: the plate's last 20 mm closes over 10 mm - an edge of about 27 degrees; its flat middle has none
+    cad = _plate_with_knife_edge()
+    assert F.edge_angle_near(cad, [1.02, 0.25, 0.0], 0.04) == pytest.approx(26.6, abs=1.0)
+    assert F.edge_angle_near(cad, [0.5, 0.25, 0.01], 0.04) is None
+    body = {"thin_worst_m": 0.0043, "thin_worst_thickness_m": 0.0011, "thin_worst_edge_deg": 11.0,
+            "cad_to_mesh": {"thin_part_missed_share": 0.2}}
+    said = F.body_words(body)
+    assert said.startswith("The mesh does not follow thin parts of your CAD: up to 4.3 mm away where the part is "
+                           "about 1.1 mm thick. The worst spot is a sharp edge (it closes at about 11°)")
+    assert "stops short of the very tip" in said
+    # a square plate edge is no knife edge: not said
+    assert "sharp edge" not in F.body_words({**body, "thin_worst_edge_deg": 90.0})
+    # the check records it where the worst spot is
+    n = cad.n
+    far = np.where(cad.centroids()[:, 0] > 1.015, 0.03, 0.0)       # 30 mm off at the edge's last strip
+    rec = F._against_body(cad, 1.2, m2c=(None, None, None, None),
+                          c2m=(far, cad.areas(), np.arange(n), cad.centroids()), wall_cell=0.004,
+                          c2m_cell=np.full(n, 0.004))
+    assert rec["thin_worst_edge_deg"] == pytest.approx(26.6, abs=1.5)

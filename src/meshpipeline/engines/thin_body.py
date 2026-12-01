@@ -12,17 +12,19 @@ as the thinnest part needs spends the budget on the thick parts too, so the refi
   * the probe (cad/thin_features) reads every wall triangle's local thickness: the distance to the
     facing surface across it, made real (both faces agree; faces lying on each other are no thickness);
   * the triangles thinner than CELLS_ACROSS wall cells are grouped into compact regions (the internal
-    plan's clusters), and each region is sized from ITS OWN thickness - the area-weighted
-    REGION_PERCENTILE of its readings - for about CELLS_ACROSS cells across it;
+    plan's clusters), each face takes the levels for about CELLS_ACROSS cells across ITS OWN
+    thickness, and a cluster is split by level - a region's thin tail is a region of its own
+    (CFDREQ-53; one level on a region's 25th percentile left its thinner quarter under 2 across);
+  * the plan says its cells across as the CAD check reads them (thin5_reading, shared with
+    engines/cad_fidelity): the thinnest 5% of the wall, each face over the cell the plan gives it;
   * the refinement hugs the thin faces themselves: each level's faces are written as a surface of their
     own and the engine refines the cells within BAND_CELLS of them (snappyHexMesh's distance refinement,
     cfMesh's surfaceMeshRefinement) - the same device a size on picked faces uses (CFDREQ-34). A box
     round a trailing edge would refine the air round it whole: on an 840 mm wing the boxes priced at
     195 M cells, the band at a fraction of it;
-  * a knife edge (a trailing edge closing to nothing) never sizes a region: its own reading goes to zero
-    and lies under the region's percentile, so the region is sized on the wedge it closes, and the edge -
-    one of the region's faces - is meshed at the region's cells (CFDREQ-44); no region goes past
-    MAX_LEVEL_BUMP;
+  * a knife edge (a trailing edge closing to nothing) never drives the size to zero: no face goes past
+    MAX_LEVEL_BUMP, so the edge is meshed at the cells of the wedge's thinnest strip beside it
+    (CFDREQ-44, amended by CFDREQ-53);
   * the regions are priced (CELLS_PER_FACE cells per face they add, and the layers on them) and held to
     the cells left under the one-job limit: a level is given up where the part is THICKEST first, the
     thinnest last; a region that keeps no level is dropped, the thickest first.
@@ -82,6 +84,52 @@ FILE = "thin_regions.json"
 SURFACE_PREFIX = "thin_level"
 
 
+#: CFDREQ-53: each face is sized on its own thickness and the plan says its cells across the way the CAD check reads
+#: them (thin5_reading, shared with engines/cad_fidelity, VER-22)
+RULE_READING = "CFDREQ-53"
+#: the share of the wall's area the reading is taken on: its thinnest 5%
+THIN5_SHARE = 0.05
+
+
+def thin5_reading(thickness, weight, cell=None) -> dict:
+    """VER-22's reading, ONE definition for the CAD check (engines/cad_fidelity, on the built mesh's cells) and the
+    thin plan (ThinPlan.reading, on the planned cells): over the thinnest THIN5_SHARE of the area (`weight`, every
+    point or face - those with no thickness, inf, count in the area), each one's thickness over its `cell`, their
+    area-weighted median. {"cad_thin5_m": the thickness at THIN5_SHARE} and, with the cells, {"thin5_m": the
+    area-weighted median thickness of that share, "cells_across": the median cells across, "cell_m": the cell there}.
+    A knife edge (thickness going to nothing) is one point of that share, never the whole of it."""
+    t5 = np.asarray(thickness, dtype=float)
+    w = np.asarray(weight, dtype=float)
+    out: dict = {}
+    if not len(t5) or len(w) != len(t5):
+        return out
+    o = np.argsort(t5)
+    w5 = w[o]
+    cum = np.cumsum(w5) / max(float(w5.sum()), 1e-300)
+    k5 = int(np.searchsorted(cum, THIN5_SHARE))
+    v = float(t5[o][min(k5, len(o) - 1)])
+    if np.isfinite(v):
+        out["cad_thin5_m"] = v
+    if cell is None or len(cell) != len(t5):
+        return out
+    c = np.asarray(cell, dtype=float)
+    sel = o[: max(1, k5 + 1)]
+    sel = sel[np.isfinite(t5[sel]) & (w[sel] > 0)]
+    if not len(sel):
+        return out
+    across = t5[sel] / np.maximum(c[sel], 1e-300)
+    ws = w[sel]
+    oo = np.argsort(across)
+    cw = np.cumsum(ws[oo]) / max(float(ws.sum()), 1e-300)
+    mid = int(oo[min(int(np.searchsorted(cw, 0.5)), len(oo) - 1)])
+    oo_t = np.argsort(t5[sel])
+    cw_t = np.cumsum(ws[oo_t]) / max(float(ws.sum()), 1e-300)
+    out["thin5_m"] = float(t5[sel][oo_t[min(int(np.searchsorted(cw_t, 0.5)), len(oo_t) - 1)]])
+    out["cells_across"] = float(across[mid])
+    out["cell_m"] = float(c[sel][mid])
+    return out
+
+
 @dataclass
 class Region:
     lo: list
@@ -114,10 +162,34 @@ class ThinPlan:
     n_layers: int = 0
     knife_triangles: int = 0
     tris: np.ndarray | None = field(default=None, repr=False)
+    #: every wall face's thickness (inf where the probe reads none) and area: the CAD check's own reading is taken on
+    #: them (reading)
+    thick: np.ndarray | None = field(default=None, repr=False)
+    area: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def kept(self) -> list[Region]:
         return [r for r in self.regions if r.bump > 0]
+
+    def face_cells(self) -> np.ndarray | None:
+        """The cell the plan gives each wall face: the wall cell, halved once per level of the finest kept region
+        the face is in."""
+        if self.thick is None:
+            return None
+        lvl = np.zeros(len(self.thick), dtype=int)
+        for r in self.kept:
+            if len(r.ids):
+                lvl[r.ids] = np.maximum(lvl[r.ids], int(r.bump))
+        return self.wall_cell / 2.0 ** lvl
+
+    def reading(self) -> dict:
+        """CFDREQ-53: the CAD check's reading (VER-22, thin5_reading) taken on the plan - the thinnest THIN5_SHARE of
+        the wall's area, each face's thickness over the cell the plan gives it - so what the plan says and what the
+        check reads on the built mesh cannot disagree by their definition. {} without the faces."""
+        cells = self.face_cells()
+        if cells is None or self.area is None:
+            return {}
+        return thin5_reading(self.thick, self.area, cells)
 
     @property
     def cells(self) -> float:
@@ -134,17 +206,31 @@ class ThinPlan:
     def thinnest(self) -> Region | None:
         return min(self.regions, key=lambda r: r.thickness_m) if self.regions else None
 
+    def thinnest_m(self) -> float | None:
+        """The thickness of the thinnest part as the CAD check reads it (its thinnest 5%, reading); the thinnest
+        region's own reading without the faces."""
+        v = self.reading().get("thin5_m")
+        if v is not None:
+            return float(v)
+        r = self.thinnest()
+        return None if r is None else r.thickness_m
+
     def across_at_thinnest(self) -> float | None:
+        """The cells across the thinnest part as the CAD check reads them (reading); the thinnest region's own
+        without the faces."""
+        v = self.reading().get("cells_across")
+        if v is not None:
+            return float(v)
         r = self.thinnest()
         return None if r is None else r.thickness_m / (self.wall_cell / 2.0 ** max(0, r.bump))
 
     def note(self, *, base_cells: float | None = None, limit: float | None = None) -> str:
         """The plain line: what the thin parts got, and - when the cell limit held them - what the full rule needs."""
-        r = self.thinnest()
-        if r is None:
+        thin_m = self.thinnest_m()
+        if thin_m is None:
             return ""
         got = self.across_at_thinnest() or 0.0
-        head = (f"the thin parts of your model (down to about {r.thickness_m * 1e3:.3g} mm thick) are meshed with "
+        head = (f"the thin parts of your model (down to about {thin_m * 1e3:.3g} mm thick) are meshed with "
                 f"finer cells of their own, {across_words(got)} the thinnest")
         if not self.held:
             return head
@@ -155,13 +241,17 @@ class ThinPlan:
 
     def record(self) -> dict:
         thin = self.thinnest()
-        return {"rule": RULE_REGIONS, "edges_rule": RULE_EDGES, "wall_cell_m": self.wall_cell,
+        thin_m = self.thinnest_m()
+        return {"rule": RULE_REGIONS, "edges_rule": RULE_EDGES, "reading_rule": RULE_READING,
+                "wall_cell_m": self.wall_cell,
                 "cells_across_asked": CELLS_ACROSS, "regions": len(self.regions), "kept": len(self.kept),
                 "held": self.held, "cells": int(self.cells), "full_cells": int(self.full_cells),
                 "budget": int(self.budget), "knife_triangles": int(self.knife_triangles),
                 "n_layers": int(self.n_layers),
-                "thinnest_mm": round(thin.thickness_m * 1e3, 4) if thin is not None else None,
-                "across_at_thinnest": round(self.across_at_thinnest() or 0.0, 2) if thin is not None else None,
+                # CFDREQ-53: the thinnest 5% of the wall as the CAD check reads it, at the cells the plan gives it
+                "thinnest_mm": round(thin_m * 1e3, 4) if thin_m is not None else None,
+                "across_at_thinnest": round(self.across_at_thinnest() or 0.0, 2) if thin_m is not None else None,
+                "thinnest_region_mm": round(thin.thickness_m * 1e3, 4) if thin is not None else None,
                 "levels": sorted({r.bump for r in self.regions})}
 
     def write(self, workspace, **extra) -> None:
@@ -457,29 +547,42 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
     while len(groups) > MAX_REGIONS:
         bin_m *= 1.5
         groups = _cluster_boxes(T[idx_thin], bin_m)
+    # CFDREQ-53: EACH FACE'S OWN LEVEL - the levels that put CELLS_ACROSS cells across its own thickness (a reading of
+    # nothing, a knife edge, takes the cap) - and a cluster is split by level, so a region's thin tail is a region of
+    # its own. One level for a whole cluster, sized on its 25th percentile, left the thinner quarter of it under 2
+    # across: the aircraft of 1 Dec planned 2.02 across at its thinnest region while the CAD check read 1.7 across
+    # the thinnest 5% of the body (1.37 mm thick at level-3 cells, 0.85 mm; level 4 would have been 0.425 mm)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lv = np.ceil(np.log2(np.maximum(wall_cell * CELLS_ACROSS / np.where(t > 0.0, t, 1e-300), 1.0)) - 1e-9)
+    face_need = np.clip(np.nan_to_num(lv, nan=MAX_LEVEL_BUMP, posinf=MAX_LEVEL_BUMP), 1, MAX_LEVEL_BUMP).astype(int)
     regions: list[Region] = []
     for g in groups:
-        ids = idx_thin[g]
-        tt, aa = t[ids], area[ids]
-        o = np.argsort(tt)
-        cum = np.cumsum(aa[o])
-        tk = float(tt[o][min(int(np.searchsorted(cum, REGION_PERCENTILE / 100.0 * cum[-1])), len(o) - 1)])
-        if not tk > 0.0:
-            continue
-        need = int(math.ceil(math.log2(max(wall_cell * CELLS_ACROSS / tk, 1.0)) - 1e-9))
-        need = max(1, min(MAX_LEVEL_BUMP, need))
-        v = T[ids].reshape(-1, 3)
-        regions.append(Region(lo=v.min(axis=0).tolist(), hi=v.max(axis=0).tolist(), thickness_m=tk, need=need,
-                              bump=need, area_m2=float(aa.sum()), ids=ids, scale=float(cost_scale)))
+        for need in sorted(set(face_need[idx_thin[g]].tolist())):
+            ids = idx_thin[g][face_need[idx_thin[g]] == need]
+            tt, aa = t[ids], area[ids]
+            o = np.argsort(tt)
+            cum = np.cumsum(aa[o])
+            tk = float(tt[o][min(int(np.searchsorted(cum, REGION_PERCENTILE / 100.0 * cum[-1])), len(o) - 1)])
+            if not tk > 0.0:
+                pos = tt[tt > 0.0]
+                if not len(pos):
+                    continue
+                tk = float(pos.max())
+            v = T[ids].reshape(-1, 3)
+            regions.append(Region(lo=v.min(axis=0).tolist(), hi=v.max(axis=0).tolist(), thickness_m=tk,
+                                  need=int(need), bump=int(need), area_m2=float(aa.sum()), ids=ids,
+                                  scale=float(cost_scale)))
     if not regions:
         return None
     p = ThinPlan(wall_cell=wall_cell, regions=regions, budget=max(0.0, float(budget_cells)),
-                 n_layers=int(n_layers), knife_triangles=int((thin & sharp).sum()), tris=T)
+                 n_layers=int(n_layers), knife_triangles=int((thin & sharp).sum()), tris=T,
+                 thick=np.where(np.isfinite(t), t, np.inf), area=area)
     _hold(p)
     from meshpipeline.engines.gates import rss_words
-    logger.info("thin regions (%s): %d region(s), thinnest %.4g m, levels %s, about %d cells (full rule %d, "
-                "budget %d), %d faces probed, %s", RULE_REGIONS, len(regions), min(r.thickness_m for r in regions),
-                sorted({r.bump for r in regions}), int(p.cells), int(p.full_cells), int(p.budget), len(T), rss_words())
+    logger.info("thin regions (%s): %d region(s), thinnest 5%% %.4g m at %.3g cells across, levels %s, about %d "
+                "cells (full rule %d, budget %d), %d faces probed, %s", RULE_REGIONS, len(regions),
+                p.thinnest_m() or 0.0, p.across_at_thinnest() or 0.0, sorted({r.bump for r in regions}),
+                int(p.cells), int(p.full_cells), int(p.budget), len(T), rss_words())
     return p
 
 
@@ -547,6 +650,6 @@ def typed_words(ask, wall_cell: float, path) -> str:
             "them followed more closely")
 
 
-__all__ = ["SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "RULE_FULL", "THIN_SHORT", "CFMESH_BAND_SCALE", "RULE_CFMESH_BANDS", "full_budget",
+__all__ = ["RULE_READING", "THIN5_SHARE", "thin5_reading", "SHARE_OF_LIMIT", "SHARE_OF_LIMIT_FLOOR", "SHARE_OF_PLAN", "across_words", "RULE_FULL", "THIN_SHORT", "CFMESH_BAND_SCALE", "RULE_CFMESH_BANDS", "full_budget",
            "full_rule_asked", "full_rule_short", "retry_caveat", "thin_budget", "BAND_CELLS", "CELLS_ACROSS", "FILE", "RULE_EDGES", "RULE_REGIONS", "Region", "SURFACE_PREFIX",
            "ROOM_GAIN", "ThinPlan", "cfmesh_surfaces", "for_stl", "plan", "sizes_typed", "snappy_regions", "typed_words"]

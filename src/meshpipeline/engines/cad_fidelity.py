@@ -799,6 +799,47 @@ THIN_PART_MISSED_CONCERN = 0.05
 #: thinnest 5% of the CAD's area (the area-weighted median of its thickness over the local mesh cell)
 THIN_CELLS_ACROSS_MIN = 2.0
 THIN_RULE = "VER-22"
+#: VER-23: the worst thin spot at a SHARP EDGE (a trailing edge, a blade tip) - the solid closing at under this many
+#: degrees within KNIFE_REACH times the gap of it - is said as that: a mesh of cut cubes stops where the edge gets
+#: thinner than its cells, about cell / (2 tan(angle / 2)) short of the tip, whatever the level. Measured: abc 00054680
+#: (1 Dec lab) 1.9 mm off at 0.45 mm cells, 1.4 mm from an edge closing at 21 degrees
+KNIFE_EDGE_DEG = 30.0
+KNIFE_REACH = 1.5
+KNIFE_RULE = "VER-23"
+
+
+def edge_angle_near(s: Surface, at, radius: float) -> float | None:
+    """The smallest angle (degrees) the surface closes at along an edge within `radius` of `at`: 180 less the turn of
+    the normals of the two faces sharing it (a knife edge: small; a square plate edge: 90). None with no edge turning
+    more than 30 degrees there."""
+    from scipy.spatial import cKDTree
+    if not s.n or not radius > 0:
+        return None
+    tree = cKDTree(s.centroids())
+    p = np.asarray(at, dtype=float)
+    # a coarse CAD's facets are larger than the gap: reach at least past the facet under the spot
+    k = int(tree.query(p)[1])
+    Ck = s.corners()[k]
+    reach = max(float(radius), min(1.5 * float(np.linalg.norm(Ck - np.roll(Ck, 1, axis=0), axis=1).max()),
+                                   4.0 * float(radius)))
+    ids = np.asarray(tree.query_ball_point(p, reach), dtype=np.int64)
+    if len(ids) < 2:
+        return None
+    C = s.corners()[ids]
+    n = np.cross(C[:, 1] - C[:, 0], C[:, 2] - C[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
+    _, key = np.unique(np.round(C.reshape(-1, 3) / 1e-9).astype(np.int64), axis=0, return_inverse=True)
+    F = np.asarray(key).reshape(-1, 3)
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    owner = np.tile(np.arange(len(F)), 3)
+    o = np.lexsort((E[:, 1], E[:, 0]))
+    E, owner = E[o], owner[o]
+    pair = np.flatnonzero(np.all(E[1:] == E[:-1], axis=1))
+    if not len(pair):
+        return None
+    turn = np.degrees(np.arccos(np.clip((n[owner[pair]] * n[owner[pair + 1]]).sum(axis=1), -1.0, 1.0)))
+    turn = turn[turn > 30.0]
+    return float(180.0 - turn.max()) if len(turn) else None
 
 
 def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | None = None,
@@ -846,33 +887,28 @@ def _against_body(cad: Surface, diag: float, *, m2c, c2m, wall_cell: float | Non
     if worst is not None:
         rec["thin_worst_m"], rec["thin_worst_thickness_m"] = float(f"{worst[0]:.4g}"), float(f"{worst[1]:.4g}")
         rec["thin_worst_at"] = worst[2]
+        # VER-23: is it a sharp edge the cubes cannot reach the tip of?
+        try:
+            ang = edge_angle_near(cad, worst[2], KNIFE_REACH * worst[0])
+        except Exception:  # noqa: BLE001 - an addition, never a failure
+            ang = None
+        if ang is not None:
+            rec["thin_worst_edge_deg"] = round(ang, 1)
     # VER-21: the facts the reviewer reads beside the pictures - the wall cell against the thinnest 5% of the CAD
     if wall_cell:
         rec["wall_cell_m"] = float(f"{wall_cell:.4g}")
     if c2m[0] is not None and c2m[2] is not None and len(c2m[0]):
-        t5 = thick[np.asarray(c2m[2], dtype=np.int64)]
-        o = np.argsort(t5)
-        w5 = np.asarray(c2m[1], dtype=float)[o]
-        cum = np.cumsum(w5) / max(float(w5.sum()), 1e-300)
-        v = float(t5[o][min(int(np.searchsorted(cum, 0.05)), len(o) - 1)])
-        if np.isfinite(v):
-            rec["cad_thin5_m"] = float(f"{v:.4g}")
         # VER-22: the cells across the thinnest 5% of the CAD's area - each point's thickness over the mesh cell nearest
-        # it, their area-weighted median (a knife edge's zero reading is one point of that 5%, never the whole of it)
-        if c2m_cell is not None and len(c2m_cell) == len(t5):
-            sel = o[: max(1, int(np.searchsorted(cum, 0.05)) + 1)]
-            sel = sel[np.isfinite(t5[sel]) & (np.asarray(c2m[1], dtype=float)[sel] > 0)]
-            if len(sel):
-                across = t5[sel] / np.maximum(np.asarray(c2m_cell, dtype=float)[sel], 1e-300)
-                ws = np.asarray(c2m[1], dtype=float)[sel]
-                oo = np.argsort(across)
-                cw = np.cumsum(ws[oo]) / max(float(ws.sum()), 1e-300)
-                mid = int(oo[min(int(np.searchsorted(cw, 0.5)), len(oo) - 1)])
-                oo_t = np.argsort(t5[sel])
-                cw_t = np.cumsum(ws[oo_t]) / max(float(ws.sum()), 1e-300)
-                rec["thin5_m"] = float(f"{float(t5[sel][oo_t[min(int(np.searchsorted(cw_t, 0.5)), len(oo_t) - 1)]]):.4g}")
-                rec["thin5_cells_across"] = _q(float(across[mid]), 3)
-                rec["thin5_cell_m"] = float(f"{float(np.asarray(c2m_cell, dtype=float)[sel][mid]):.4g}")
+        # it, their area-weighted median (a knife edge's zero reading is one point of that 5%, never the whole of it).
+        # CFDREQ-53: the thin plan takes the same reading on its planned cells (thin_body.thin5_reading, one definition)
+        from meshpipeline.engines.thin_body import thin5_reading
+        r5 = thin5_reading(thick[np.asarray(c2m[2], dtype=np.int64)], c2m[1], c2m_cell)
+        if "cad_thin5_m" in r5:
+            rec["cad_thin5_m"] = float(f"{r5['cad_thin5_m']:.4g}")
+        if "cells_across" in r5:
+            rec["thin5_m"] = float(f"{r5['thin5_m']:.4g}")
+            rec["thin5_cells_across"] = _q(r5["cells_across"], 3)
+            rec["thin5_cell_m"] = float(f"{r5['cell_m']:.4g}")
     return rec
 
 
@@ -1220,8 +1256,15 @@ def body_words(body: Mapping) -> str:
         under = (f"Thin parts of your CAD, about {_mm(float(t5))} thick, get {across_words(float(across))}; "
                  "the mesh cannot follow them closely.")
     if isinstance(far, (int, float)) and isinstance(t, (int, float)) and thin_hit:
+        ang = body.get("thin_worst_edge_deg")
+        knife = ""
+        if isinstance(ang, (int, float)) and float(ang) < KNIFE_EDGE_DEG:
+            # VER-23: a sharp edge - said as what a mesh of cubes can and cannot do there
+            knife = (f" The worst spot is a sharp edge (it closes at about {float(ang):.0f}°): a mesh of cut cubes "
+                     "stops short of the very tip, where the edge gets thinner than its cells, so the edge is a "
+                     "little blunter and shorter in the mesh than in your CAD.")
         return (f"The mesh does not follow thin parts of your CAD: up to {_mm(float(far))} away where the part is "
-                f"about {_mm(float(t))} thick." + (f" {under}" if under else ""))
+                f"about {_mm(float(t))} thick." + knife + (f" {under}" if under else ""))
     if under:
         return under
     lim = float(body.get("size_limit_m") or 0.0)
@@ -1316,7 +1359,7 @@ __all__ = ["CAD_MISSED_CONCERN", "CAD_MISSED_REBUILD", "CONCERN", "OPENING_BAND"
            "REBUILD", "RECORD_KEY", "UNMEASURED", "VOLUME_CONCERN_EXTERNAL",
            "VOLUME_CONCERN_INTERNAL", "VOLUME_REBUILD", "WALL_OFF_CONCERN", "WALL_OFF_REBUILD",
            "WRONG_REGION_MEDIAN_CELLS", "WRONG_REGION_OFF_SHARE", "wrong_region",
-           "BODY_MISS_OF_DIAG", "BODY_RULE", "body_words", "THIN_CELLS_ACROSS_MIN", "THIN_PART_MISSED_CONCERN",
+           "BODY_MISS_OF_DIAG", "BODY_RULE", "body_words", "KNIFE_EDGE_DEG", "KNIFE_REACH", "KNIFE_RULE", "edge_angle_near", "THIN_CELLS_ACROSS_MIN", "THIN_PART_MISSED_CONCERN",
            "THIN_RULE",
            "BOTH_SIDES_RULE", "WETTED_SIDE_RULE", "WETTED_SIDE_SOURCE", "Surface", "both_sides", "wetted_side", "cad_reference", "concerns", "enclosed_volume", "gate_cad_fidelity", "join",
            "outer_skin",

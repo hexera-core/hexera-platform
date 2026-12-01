@@ -138,10 +138,10 @@ def write_need(workspace, *, base_cells: float, thin, limit: float, theirs: bool
     held = bool(thin.held) or need > float(limit) * (1.0 + 1e-6)
     note = thin.note(base_cells=base, limit=limit)
     if held:
-        r = thin.thinnest()
-        short = (f"the thin parts (down to about {r.thickness_m * 1e3:.3g} mm thick) got "
+        thin_m = thin.thinnest_m()
+        short = (f"the thin parts (down to about {thin_m * 1e3:.3g} mm thick) got "
                  f"{across_words(thin.across_at_thinnest() or 0.0)} the thinnest, not the {CELLS_ACROSS:.0f} we aim "
-                 "for" if r is not None else "")
+                 "for" if thin_m is not None else "")
         words = over_words(need, float(limit), theirs=theirs, short=short)
         live = words
     else:
