@@ -222,3 +222,48 @@ def test_a_moved_shrunk_or_reshaped_body_does_not() -> None:
     assert not same_shape(_shape(), _shape(v=999.0))                     # lost volume
     assert not same_shape(_shape(), _shape(inertia=1.01e5))              # same volume and box, other shape
     assert not same_shape((0.0, (0, 0, 0), (0,) * 6, ()), _shape())       # nothing to compare
+
+
+# --- the pass's pair Booleans: measured once, carried, chosen in the kernel ----------------------------------------
+
+
+def test_after_a_pair_boolean_the_played_pair_is_dropped_and_the_rest_carried() -> None:
+    # B1+B2 fused into B9 (both ids carry to it): B1-B3 and B2-B3 both become B9-B3, kept once; B1-B2 itself is gone
+    diff = Diff(op="boolean_by_volume", params={}, modified={"B1": ["B9"], "B2": ["B9"]}, generated={}, removed=[],
+                declared_added=[], declared_removed=[], seconds=0.0)
+    before, after = _ws(("B1", "B2", "B3")), _ws(("B3", "B9"), [diff], name="w1")
+    measured = {"pairs": [{"a": 1, "b": 2, "gap_mm": 0.0, "overlap_mm3": 9.0},
+                          {"a": 1, "b": 3, "gap_mm": 0.0, "overlap_mm3": 5.0},
+                          {"a": 2, "b": 3, "gap_mm": 0.0, "overlap_mm3": 4.0}],
+                "volumes": {"1": 10.0, "2": 20.0, "3": 30.0}, "truncated": ""}
+    got = C.carry_after_pair(measured, before, after, 1, 2)
+    assert got["pairs"] == [{"a": 2, "b": 1, "gap_mm": 0.0, "overlap_mm3": 5.0}]
+
+
+class _OverlapPool:
+    """`v5_body_gaps`: three bodies, all three pairs overlapping (counts every measurement)."""
+
+    def __init__(self) -> None:
+        self.measures = 0
+
+    def call(self, fn: str, payload: dict, *, timeout_s: float) -> Any:
+        assert fn == "v5_body_gaps"
+        self.measures += 1
+        value = {"pairs": [{"a": 1, "b": 2, "gap_mm": 0.0, "overlap_mm3": 3.0},
+                           {"a": 4, "b": 5, "gap_mm": 0.0, "overlap_mm3": 2.0}],
+                 "volumes": {"1": 10.0, "2": 20.0, "4": 30.0, "5": 40.0}, "truncated": ""}
+        return type("R", (), {"ok": True, "value": value})()
+
+
+def test_the_pass_plays_every_pair_by_volume_in_the_kernel_without_re_measuring(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    bbv = _Op("boolean_by_volume")
+    monkeypatch.setitem(REGISTRY, "boolean_by_volume", bbv)
+    monkeypatch.setitem(REGISTRY, "resolve_cluster", _Op("resolve_cluster"))
+    pool, lines = _OverlapPool(), []
+    cp = C.ConformalPass(judge=_Judge(_verdict()), original="o.step", guard=lambda *a: Guarded(None, 0.0))
+    got = cp(pool, _ws(("B1", "B2", "B3", "B4", "B5")), _verdict(hard=("body_overlap", "body_overlap")),
+             counters=seq.SeqCounters(), step=lines.append)
+    assert got is not None
+    assert [t for t, _ in bbv.calls] == [["B1", "B2"], ["B4", "B5"]]      # largest overlap first, both played
+    assert pool.measures == 1                                            # one measurement for the whole pass
