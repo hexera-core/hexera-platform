@@ -1137,7 +1137,10 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     sides = inside_sides(part_T, V, F, offset, diag)
     wet_part = sides != 0
     rec["inside_faces_share"] = round(float(wet_part.mean()), 4)
-    wf = WF2[L2 == 0]
+    # the wall measured against the part: not the lids laid on holes the user marked not an opening (they close a
+    # hole, they follow no face of the part)
+    on_sealed = lid_faces(W2, WF2, sealed, offset) > 0 if sealed else np.zeros(len(WF2), bool)
+    wf = WF2[(L2 == 0) & ~on_sealed]
     used = np.unique(wf)
     remap = -np.ones(len(W2), np.int64)
     remap[used] = np.arange(len(used))
