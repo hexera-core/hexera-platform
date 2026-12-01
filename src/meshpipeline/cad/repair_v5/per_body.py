@@ -297,6 +297,7 @@ class Report:
 
 def diagnose_alone(pool: Any, ws: Any, verdict: Any, defects: list[Defect], *, h_mm: float, budget_s: float,
                    clock: Callable[[], float], find_sites: Callable[..., list] | None = None,
+                   locate_pool: Any = None,
                    ) -> tuple[list[Defect], list[Any], Report]:
     """(the round's defects with the alone ones merged in, the sites they were built from, what was done). `budget_s`
     bounds every call made here. A call that fails degrades to "not measured" and leaves `defects` as they were."""
@@ -393,8 +394,11 @@ def diagnose_alone(pool: Any, ws: Any, verdict: Any, defects: list[Defect], *, h
     report.blockers = blockers_summary(found, whole_bodies(mesher, face_body),
                                        members if report.mode == "bodies" else sorted({str(d.member) for d in mesher
                                                                                        if d.member}))
-    out_defects, out_sites, replaced = _emit(pool, ws, verdict, mesher, found, face_body, h_mm=h_mm, find=find,
-                                             defects_of=Q.defects_of, budget_left=left)
+    # LOCATING is not meshing: it runs in the diagnosis window (`locate_pool`), not in the per-body share the meshing
+    # spent. Measured on crossing_sliver (3c69ea0cd): gated on the share, the alone failures of 6 of the 7 multi-body
+    # files were never located (f9501251fb30's shaft F9 among them) and fell back to the body's first faces
+    out_defects, out_sites, replaced = _emit(locate_pool if locate_pool is not None else pool, ws, verdict, mesher,
+                                             found, face_body, h_mm=h_mm, find=find, defects_of=Q.defects_of)
     report.replaced = sorted(replaced)
     report.added = [d.id for d in out_defects]
     report.seconds = clock() - t0
@@ -409,8 +413,7 @@ def _union(boxes: list) -> list[float] | None:
 
 
 def _emit(pool: Any, ws: Any, verdict: Any, mesher: list[Defect], found: list[Alone], face_body: dict[str, str], *,
-          h_mm: float, find: Callable[..., list], defects_of: Callable[..., list[Defect]],
-          budget_left: Callable[[], float]) -> tuple[list[Defect], list[Any], set[str]]:
+          h_mm: float, find: Callable[..., list], defects_of: Callable[..., list[Defect]]) -> tuple[list[Defect], list[Any], set[str]]:
     """The alone failures as located defects, the sites behind them, and the whole-part defects they replace."""
     valid = getattr(verdict, "valid", None)
     bare = dataclasses.replace(cast(Any, valid), hard=[]) if dataclasses.is_dataclass(valid) else SimpleNamespace(
@@ -430,7 +433,7 @@ def _emit(pool: Any, ws: Any, verdict: Any, mesher: list[Defect], found: list[Al
             continue
         fake = SimpleNamespace(valid=bare, panel=failing)
         try:
-            sites = find(pool, ws, fake, h_mm=h_mm) if budget_left() > 0 else []
+            sites = find(pool, ws, fake, h_mm=h_mm)
         except Exception:  # noqa: BLE001 - a site finder that failed leaves the failure aimed at the faces
             sites = []
         if not sites:

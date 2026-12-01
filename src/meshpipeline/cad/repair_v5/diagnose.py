@@ -694,7 +694,7 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
         bounded = Q.DeadlinePool(pool, start + per_body_s, clock, {},
                                  why="not started: the per-body share of the wall is spent")
         defects, alone_sites, done = PB.diagnose_alone(bounded, ws, verdict, defects, h_mm=h_mm, budget_s=per_body_s,
-                                                       clock=clock)
+                                                       clock=clock, locate_pool=pool)
         sites = [*sites, *alone_sites]
         if done.mode != "off":
             per_body = done.fields()
