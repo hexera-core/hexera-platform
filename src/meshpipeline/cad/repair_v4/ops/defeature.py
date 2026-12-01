@@ -316,12 +316,129 @@ def _face_count(shape: Any) -> int:
     return m.Extent()
 
 
-def defeature(shape: Any, faces: Any) -> tuple[Any | None, Any | None, str]:
-    """One BRepAlgoAPI_Defeaturing call over `faces`; (result, history), or (None, None, why).
+def _same_in(shape: Any, kind: Any) -> Any:
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    m = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, kind, m)
+    return m
 
-    IsDone() is TRUE when OCCT could not remove the faces and handed the input back (it records a warning instead) -
-    measured on nist_ftc_09, twelve "removed" blends with dV ~ 1e-15. So an unchanged face count and volume is a
-    no-op, refused here, not a free simplification."""
+
+def owning_solids(shape: Any, faces: Any) -> list[Any] | None:
+    """The solids of a multi-solid `shape` that hold `faces`, together with every solid CONNECTED to them through a
+    shared edge or face (so the group shares nothing with the rest and can be defeatured on its own, then put back
+    unchanged among the others); None when the whole shape must be used: one solid, a face in no solid, or a group
+    that is every solid."""
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+    solids = _same_in(shape, TopAbs_SOLID)
+    if solids.Extent() < 2:
+        return None
+    face_solids = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_FACE, TopAbs_SOLID, face_solids)
+    held = TopTools_IndexedMapOfShape()
+    for f in faces:
+        k = face_solids.FindIndex(f)
+        if not k or face_solids.FindFromIndex(k).Size() == 0:
+            return None
+        for s in face_solids.FindFromIndex(k):
+            held.Add(s)
+    edge_solids = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_SOLID, edge_solids)
+    i = 1
+    while i <= held.Extent():           # grows while it walks: every solid sharing an edge joins the group
+        edges = _same_in(held.FindKey(i), TopAbs_EDGE)
+        for j in range(1, edges.Extent() + 1):
+            k = edge_solids.FindIndex(edges.FindKey(j))
+            for s in edge_solids.FindFromIndex(k) if k else ():
+                held.Add(s)
+        if held.Extent() == solids.Extent():
+            return None
+        i += 1
+    return [held.FindKey(i) for i in range(1, held.Extent() + 1)]
+
+
+#: a defeatured solid that GREW into another solid by more than this share of the smaller one's volume is refused
+#: (CRS v5 fast loop, fix 5: on cfe077313b04 removing B1's located faces grew it x2.6 into B4 and B5, and every such
+#: candidate died at the local check as a new body_overlap after ~20 s); an overlap the input already had is not new
+GREW_INTO_SHARE = 1e-6
+
+
+def _grew_into(new: Any, old: list[Any], others: list[Any]) -> str:
+    """Why the defeatured `new` (it replaced the `old` solids) is refused - it now overlaps one of `others` it did not
+    overlap before - or "". Checked only when the volume grew, and only against the solids its box meets."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    v_old = sum(volume(s) for s in old)
+    if volume(new) <= v_old * (1.0 + 1e-9):
+        return ""
+    box = _bbox([new])
+    before = _compound(old)
+    for other in others:
+        ob = _bbox([other])
+        if any(ob[i] > box[i + 3] or ob[i + 3] < box[i] for i in range(3)):
+            continue
+        common = BRepAlgoAPI_Common(new, other)
+        if not common.IsDone():
+            continue
+        grown = volume(common.Shape())
+        limit = GREW_INTO_SHARE * min(abs(volume(other)), abs(volume(new)))
+        if grown <= limit:
+            continue
+        was = BRepAlgoAPI_Common(before, other)
+        if was.IsDone() and volume(was.Shape()) >= grown - limit:
+            continue
+        return f"the removal grew the solid into another one ({grown:.4g} mm3 of new overlap)"
+    return ""
+
+
+def _compound(shapes: list[Any]) -> Any:
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    out, builder = TopoDS_Compound(), BRep_Builder()
+    builder.MakeCompound(out)
+    for s in shapes:
+        builder.Add(out, s)
+    return out
+
+
+def defeaturing(shape: Any, faces: Any) -> tuple[Any | None, Any | None, str]:
+    """BRepAlgoAPI_Defeaturing of `faces` -> (the whole new shape, its history, "") or (None, None, why).
+
+    PER SOLID where it can be (CRS v5 fast loop, fix 1): on a multi-solid part the faces are removed from the solids
+    that hold them and the solids connected to them (`owning_solids`), and put back among the untouched ones
+    (`_put_back`, so every other solid keeps its TShape and its stable ids). Measured on f9501251fb30's 7-solid
+    shaft-in-bore after one split: two adjacent sliver faces took 85-175 s on the compound and 0.94 s on their own
+    solid (the class loop's slice killed it at 106 s in the wave). A held group that would GROW into another solid is
+    refused (`_grew_into`)."""
+    from OCP.TopAbs import TopAbs_SOLID
+    held = owning_solids(shape, faces)
+    if held is None:
+        return _whole(shape, faces)
+    base = held[0] if len(held) == 1 else _compound(held)
+    out, history, why = _whole(base, faces)
+    if out is None:
+        return None, None, why
+    new_solids = _same_in(out, TopAbs_SOLID)
+    if new_solids.Extent() == 0:
+        return None, None, "defeaturing left no solid"
+    held_map, every = _same_in(base, TopAbs_SOLID), _same_in(shape, TopAbs_SOLID)
+    others = [s for s in (every.FindKey(i) for i in range(1, every.Extent() + 1)) if not held_map.Contains(s)]
+    try:
+        grew = _grew_into(out, held, others)
+    except Exception:  # noqa: BLE001 - an overlap that could not be measured refuses nothing (layer 1 still judges)
+        grew = ""
+    if grew:
+        return None, None, grew
+    rebuilt = _put_back(shape, held_map, [new_solids.FindKey(i) for i in range(1, new_solids.Extent() + 1)])
+    if rebuilt is None:
+        # the held solids are not plain members of compounds (a compsolid): the whole shape, as before
+        return _whole(shape, faces)
+    return rebuilt, history, ""
+
+
+def _whole(shape: Any, faces: Any) -> tuple[Any | None, Any | None, str]:
+    """ONE BRepAlgoAPI_Defeaturing call of `faces` on `shape` -> (result, history, "") or (None, None, why)."""
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
     d = BRepAlgoAPI_Defeaturing()
     d.SetShape(shape)
@@ -330,15 +447,61 @@ def defeature(shape: Any, faces: Any) -> tuple[Any | None, Any | None, str]:
     d.SetRunParallel(False)
     d.SetToFillHistory(True)          # PORT: his was False; v4 needs the history for stable ids
     d.Build()
-    if not d.IsDone():
-        return None, None, "defeaturing failed"
-    out = d.Shape()
+    return (d.Shape(), d.History(), "") if d.IsDone() else (None, None, "defeaturing failed")
+
+
+def _put_back(shape: Any, held: Any, new: list[Any]) -> Any | None:
+    """`shape` rebuilt with the `held` solids replaced by the `new` ones (in the first held solid's place) and every
+    other member kept as it is (same TShape, so its stable ids carry). None when a held solid sits inside anything but
+    a compound."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_SOLID
+    from OCP.TopoDS import TopoDS_Compound, TopoDS_Iterator
+    builder = BRep_Builder()
+    placed = [False]
+
+    def walk(s: Any) -> tuple[Any | None, bool]:
+        """(the rebuilt member or None to drop it, ok)."""
+        if s.ShapeType() == TopAbs_SOLID and held.Contains(s):
+            if placed[0]:
+                return None, True
+            placed[0] = True
+            return _compound(new) if len(new) > 1 else new[0], True
+        if s.ShapeType() != TopAbs_COMPOUND:
+            inner = _same_in(s, TopAbs_SOLID)
+            return s, not any(held.Contains(inner.FindKey(i)) for i in range(1, inner.Extent() + 1))
+        out = TopoDS_Compound()
+        builder.MakeCompound(out)
+        it = TopoDS_Iterator(s)
+        while it.More():
+            member, ok = walk(it.Value())
+            if not ok:
+                return None, False
+            if member is not None:
+                builder.Add(out, member)
+            it.Next()
+        return out, True
+
+    rebuilt, ok = walk(shape)
+    return rebuilt if ok and placed[0] else None
+
+
+def defeature(shape: Any, faces: Any) -> tuple[Any | None, Any | None, str]:
+    """One defeaturing call over `faces` (`defeaturing`: per solid where it can be); (result, history), or (None,
+    None, why).
+
+    IsDone() is TRUE when OCCT could not remove the faces and handed the input back (it records a warning instead) -
+    measured on nist_ftc_09, twelve "removed" blends with dV ~ 1e-15. So an unchanged face count and volume is a
+    no-op, refused here, not a free simplification."""
+    out, history, why = defeaturing(shape, faces)
+    if out is None:
+        return None, None, why
     if not is_valid(out):
         return None, None, "the defeatured shape is not valid"
     v0 = volume(shape)
     if _face_count(out) == _face_count(shape) and abs(volume(out) - v0) <= 1e-9 * abs(v0):
         return None, None, "defeaturing left the shape unchanged"
-    return out, d.History(), ""
+    return out, history, ""
 
 
 # =============================================================================================================

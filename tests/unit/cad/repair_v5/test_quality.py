@@ -141,8 +141,8 @@ def test_soft_small_entity_findings_become_low_quality_defects_capped_and_never_
 
 def test_every_low_quality_row_is_seeded_by_its_dedicated_merge() -> None:
     rows = loop.CLASS_REPAIRS
-    assert rows["low_quality:sliver"][:2] == (("merge_sliver",), ("refit_cluster",))
-    assert rows["low_quality:small_face"][0] == ("merge_sliver",)
+    assert rows["low_quality:sliver"] is rows["low_quality:small_face"] is QL.SLIVER_LADDER
+    assert QL.SLIVER_LADDER[0] == ("merge_sliver",) and ("refit_cluster",) in QL.SLIVER_LADDER
     assert rows["low_quality:tiny_solid"][0] == ("fuse",)
     assert rows["low_quality:floating_solid"] == (("drop_solid",),)
     d = Defect("S@1", "mesher", "low_quality", ("F10",), cls="low_quality",
