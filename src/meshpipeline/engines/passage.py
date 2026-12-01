@@ -1161,7 +1161,7 @@ class FluidMap:
         self.ok = False
         self._hollow = bool(hollow)
         self._metal: dict[int, bool] = {}
-        self._wall_rays = None
+        self._wall_rays: _RayCaster | None = None
         self._wall_tris = W
         if seed is None:
             return
