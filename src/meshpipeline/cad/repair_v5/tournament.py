@@ -383,6 +383,272 @@ WHOLE_CLUSTER = "whole_cluster"
 MOVED = "moved"
 
 
+# --- SIBLINGS (CRS v5 blocker round 2, shaft): the same feature elsewhere in the body ---------------------------------
+# A mesher stops at its FIRST failure, so a body with two copies of one bad feature (a mirrored fillet pair) names one
+# per round, and a repair of that one reads "still there": the body's local mesh fails at the copy. Measured on
+# f9501251fb30 / 37b6afa4cf69 (lab, 2026-12-01): the housing B7 alone fails gmsh_default at the 4.6 mm fillet pair
+# F370-F376; defeature and split_turn cleared that pair (the predictor read 0 crossings on it) and the local mesh still
+# failed, at its mirror image (y -46.3 -> +46.3, same cylinders, same areas). The 2D predictor over the whole body
+# sees BOTH pairs crossing. So: a facet_crossing_local defect a body fails ALONE is first played WIDENED to every other
+# local crossing pair of that body with the same SIGNATURE (relation, cause kind, surface types, areas within
+# `SIBLING_AREA_TOL`) at the same member; each entrant then repairs every copy at once, and is verified like any
+# other (the predictor on every watched pair, the local mesh of the body). When nothing survives the widened
+# tournament, the defect is played as diagnosed, so a bad sibling application costs time, never a repair.
+
+#: two crossing pairs are copies of one feature when their faces' areas agree within this share
+SIBLING_AREA_TOL = 0.1
+#: at most this many sibling pairs join one defect
+MAX_SIBLINGS = 4
+SIBLING_RELATIONS = ("same_face", "adjacent", "touching")
+
+
+def _area(facts: dict | None) -> float | None:
+    v = (facts or {}).get("area_mm2")
+    return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
+def signature(row: dict, faces: dict, h_mm: float) -> tuple | None:
+    """(relation, cause kind, surface types, areas) of one measured crossing pair, or None when it cannot be told
+    (a face unmeasured). Pure."""
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    pair = list(dict.fromkeys((row["a"], row["b"])))
+    facts = [faces.get(f) for f in pair]
+    areas = [_area(f) for f in facts]
+    if any(a is None for a in areas):
+        return None
+    kind, _about = FL.cause_kind(row, faces, h_mm)
+    order = sorted(range(len(pair)), key=lambda i: (str((facts[i] or {}).get("type")), areas[i]))
+    return (row.get("relation"), kind, tuple(str((facts[i] or {}).get("type")) for i in order),
+            tuple(areas[i] for i in order))
+
+
+def same_signature(a: tuple | None, b: tuple | None, tol: float = SIBLING_AREA_TOL) -> bool:
+    """Two signatures of one feature: relation, kind and types equal, each area within `tol`. Pure."""
+    if a is None or b is None or a[:3] != b[:3] or len(a[3]) != len(b[3]):
+        return False
+    return all(abs(x - y) <= tol * max(x, y) for x, y in zip(a[3], b[3], strict=True))
+
+
+def siblings(cause: dict, rows: list[dict], faces: dict, *, member: str | None) -> list[dict]:
+    """The crossing `rows` (stable ids, one body's) that are COPIES of the cause's own pair: local, crossing at
+    `member`, sharing no face with what the cause already watches, with the cause pair's signature. Pure."""
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    h = float(cause.get("h_mm") or 0.0)
+    pair = cause.get("pair") or []
+    if len(pair) != 2 or h <= 0:
+        return []
+    own = next((r for r in rows if {r["a"], r["b"]} == set(pair)), None)
+    known = {**(cause.get("faces") or {}), **faces}
+    mine = signature(own or {"a": pair[0], "b": pair[1], "relation": cause.get("relation"),
+                             "edge_angle_deg": cause.get("edge_angle_deg")}, known, h)
+    if mine is None or mine[1] != cause.get("kind"):
+        return []
+    watched = set(cause.get("watch") or ()) | set(pair) | set(cause.get("aim") or ())
+    out: list[dict] = []
+    for r in sorted(rows, key=lambda r: -FL._member_count(r, member)):
+        if r.get("relation") not in SIBLING_RELATIONS or not FL._member_count(r, member):
+            continue
+        if {r["a"], r["b"]} & watched:
+            continue
+        if same_signature(mine, signature(r, known, h)):
+            out.append(r)
+            watched |= {r["a"], r["b"]}
+        if len(out) >= MAX_SIBLINGS:
+            break
+    return out
+
+
+def widen(defect: Defect, sibs: list[dict], faces: dict) -> Defect:
+    """`defect` aimed at its own pair AND its sibling pairs: every face list of the cause extended with theirs (the
+    ops read their targets off it: aim, turn_faces, ends, op_targets) and its sizes the largest of all. Pure."""
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    cause = dict(defect.cause or {})
+    h = float(cause.get("h_mm") or 0.0)
+
+    def extend(key: str, more: list) -> None:
+        cause[key] = list(dict.fromkeys([*(cause.get(key) or []), *more]))
+
+    for r in sibs:
+        _kind, about = FL.cause_kind(r, faces, h)
+        extend("aim", list(about))
+        extend("watch", [r["a"], r["b"]])
+        extend("turn_faces", FL.turn_faces([r], faces))
+        if cause.get("kind") == "sliver":
+            sized = FL.sliver_sizes([(faces.get(f) or {}).get("sliver") or {} for f in about])
+            extend("ends", list(sized.get("ends") or []))
+            for k in ("max_dev_mm", "max_width_mm", "refit_tol_mm", "max_length_mm"):
+                if k in sized:
+                    cause[k] = max(float(cause.get(k) or 0.0), float(sized[k]))
+        targets = dict(cause.get("op_targets") or {})
+        if "split_turn" in targets:
+            targets["split_turn"] = list(dict.fromkeys([*targets["split_turn"], *FL.turn_faces([r], faces)]))
+        cause["op_targets"] = targets
+        for f in (r["a"], r["b"]):
+            if faces.get(f) and str(f) not in (cause.get("faces") or {}):
+                cause["faces"] = {**(cause.get("faces") or {}), str(f): faces[f]}
+    params = dict(cause.get("op_params") or {})
+    turns = [FL.turn_deg(faces.get(f) or {}) for r in sibs for f in FL.turn_faces([r], faces)]
+    if "split_turn" in params and any(t for t in turns):
+        params["split_turn"] = {**params["split_turn"],
+                                "max_deg": min([float(params["split_turn"]["max_deg"]), *(t for t in turns if t)])}
+    cause["op_params"] = params
+    cause["siblings"] = [[r["a"], r["b"]] for r in sibs]
+    named = ", ".join(f"{r['a']}-{r['b']}" for r in sibs)
+    return dataclasses.replace(defect, cause=cause,
+                               rule=f"{defect.rule}; + {len(sibs)} sibling pair(s) of the same signature: {named}")
+
+
+#: the ops a WIDENED defect is played with: the pure splits (exact, nothing moves - the same split on every copy).
+#: Measured on f9501251fb30 (lab, 2026-12-01): with the whole sliver ladder on both fillet pairs merge_sliver and
+#: defeature each ran into their 242 s op timeout and the split the copies needed was left unchecked at the loop's
+#: wall; split_turn alone on both pairs took 5 s and cleared gmsh_default's overlapping facets on the whole part
+SIBLING_OPS = frozenset({"split_turn", "split_angle", "split_closed", "split_aligned", "split_continuity"})
+
+
+def sibling_menu(defect: Defect, menu: Sequence[Repair]) -> tuple[Repair, ...]:
+    """`menu` for a defect widened to its siblings: its pure splits only (`SIBLING_OPS`), in order; any other
+    defect's menu unchanged. Pure."""
+    if not (defect.cause or {}).get("siblings"):
+        return tuple(menu)
+    return tuple(r for r in menu if all(op in SIBLING_OPS for op in r))
+
+
+#: the member failures that are a QUALITY defect of their own (low_quality's), not a crossing
+QUALITY_KINDS = frozenset({"low_quality", "inverted_elements"})
+
+
+def crossing_cleared(defect: Defect, detail: dict) -> bool:
+    """A facet_crossing_local candidate whose local check says the CROSSING is gone while the member still fails -
+    on quality: the predictor reads no crossing at the member, and the member's mesh fails with a quality kind, not
+    the defect's code. Measured on f9501251fb30 (lab, 2026-12-01): split_turn on the housing's two fillet pairs
+    took gmsh_default on the body from overlapping_facets to low_quality (the housing's other defect, its tiny
+    edges), and the tournament threw it away as "still there". Pure."""
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    if defect.cls != FL.CLASS or defect.kind != "mesher" or defect.code in QUALITY_KINDS:
+        return False
+    if detail.get("member_status") != "fail" or detail.get("member_error_kind") not in QUALITY_KINDS:
+        return False
+    after = detail.get("predicted_after")
+    if not isinstance(after, dict) or not after:
+        return False
+    at = after.get(defect.member) if defect.member in after else sum(int(v or 0) for v in after.values())
+    return at == 0
+
+
+def wants_siblings(defect: Defect) -> bool:
+    """A facet_crossing_local defect a BODY fails alone, with a measured pair: the body's other copies are looked
+    for. Pure."""
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    alone = (defect.measurement or {}).get("alone") or {}
+    cause = defect.cause or {}
+    return (defect.cls == FL.CLASS and alone.get("what") == "body" and len(alone.get("bodies") or ()) == 1
+            and len(cause.get("pair") or ()) == 2 and not cause.get("siblings"))
+
+
+def find_siblings(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
+    """`defect` widened to its body's sibling pairs (`widen`), or None (none found, or nothing measured). Two kernel
+    calls: the body's faces, and the 2D predictor over them (`facet_local`'s own, cached by state and faces)."""
+    import tempfile
+
+    from meshpipeline.cad.repair_v4.sites import _call, _reverse
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    body = ((defect.measurement or {}).get("alone") or {}).get("bodies", [None])[0]
+    h = float((defect.cause or {}).get("h_mm") or 0.0)
+    if body not in ws.indices or h <= 0:
+        return None
+    got = _call(pool, "v5_body_parts", {"brep_path": ws.brep_path, "out_dir": tempfile.mkdtemp(prefix="siblings_"),
+                                        "solids": [ws.indices[body]], "budget_s": 30.0})
+    faces_idx = [int(f) for b in (got or {}).get("bodies") or [] for f in b.get("faces") or []]
+    if not faces_idx or len(faces_idx) > FL.MAX_WHOLE_FACES:
+        return None
+    answer = FL._call_local(pool, ws, faces_idx, h_mm=h)
+    rows, facts = FL.translate(answer, _reverse(ws), h_mm=h)
+    sibs = siblings(defect.cause or {}, rows, facts, member=defect.member)
+    return widen(defect, sibs, facts) if sibs else None
+
+
+# --- TINY EDGES (CRS v5 blocker round 2, shaft): why collapse_edge never fired on the housing -------------------------
+# A low_quality defect is aimed at what lies NEAREST the mesher's worst elements (`narrow.region_of`). At the part's
+# element size (e = 4.37 mm on f9501251fb30) nearly every face of the housing B7 is a "sliver", so the nearest thing
+# was a 3.99 mm-wide face 4.65 mm away, the cause kind became `sliver`, and its ends were that face's own short edges
+# (none): collapse_edge was "unaimable: aims at edges; the defect carries faces" in every round. The body's four
+# edges of 0.067 and 0.199 mm (two mirrored pairs, 1/65 and 1/22 of e) were never aimed. Lab 2026-12-01: collapsing
+# them (0.2 mm moved) took gmsh_prod on the WHOLE part from SICN 0.0051 to a pass (panel 1/4 -> 2/4).
+# So: a low_quality mesher defect a body fails alone, whose menu has collapse_edge and whose cause gives it nothing
+# to aim at, gets the body's edges under `TINY_EDGE_OF_E` x e as collapse_edge's ends. Only collapse_edge reads them;
+# its candidate is verified like every other.
+
+#: an edge this many times under e (the defect's own) is tiny: a mesher cannot resolve it at that element size
+TINY_EDGE_OF_E = 0.05
+#: at most this many tiny edges are aimed at once
+MAX_TINY_EDGES = 8
+
+
+def wants_tiny_edges(defect: Defect, menu: Sequence[Repair]) -> bool:
+    """A low_quality MESHER defect a body fails alone, with collapse_edge on its menu and nothing for it to aim at
+    (no edge in its aim, no ends). Pure."""
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    alone = (defect.measurement or {}).get("alone") or {}
+    cause = defect.cause or {}
+    return (defect.cls == QL.LOW_QUALITY and defect.kind == "mesher" and alone.get("what") == "body"
+            and len(alone.get("bodies") or ()) == 1 and ("collapse_edge",) in tuple(menu)
+            and not cause.get("ends") and not any(str(e)[:1] == "E" for e in cause.get("aim") or ())
+            and not cause.get("tiny_edges"))
+
+
+def tiny_edges(faults: list, faces: set, e_mm: float) -> list:
+    """The small_edge faults on `faces` (the body's) under `TINY_EDGE_OF_E` x `e_mm`, shortest first, at most
+    `MAX_TINY_EDGES`. Pure."""
+    out = [f for f in faults if f.kind == "small_edge" and set(f.faces) & faces
+           and float(f.measured.get("length_mm") or 0.0) < TINY_EDGE_OF_E * e_mm]
+    return sorted(out, key=lambda f: float(f.measured["length_mm"]))[:MAX_TINY_EDGES]
+
+
+def aim_tiny_edges(defect: Defect, edges: list) -> Defect:
+    """`defect` with collapse_edge's ends and size set to `edges` (small_edge faults). Pure."""
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    longest = max(float(f.measured["length_mm"]) for f in edges)
+    cause = {**(defect.cause or {}), "ends": [f.entity for f in edges], "max_length_mm": QL.SIZE_MARGIN * longest,
+             "tiny_edges": [f.entity for f in edges]}
+    return dataclasses.replace(defect, cause=cause,
+                               rule=f"{defect.rule}; + {len(edges)} tiny edge(s) of its body for collapse_edge "
+                                    f"(<= {longest:.3g} mm)")
+
+
+def find_tiny_edges(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
+    """`defect` with collapse_edge aimed at its body's tiny edges, or None (none, or nothing measured). Two kernel
+    calls: the body's faces, and the low_quality detector over them (`quality.measure`)."""
+    import tempfile
+
+    from meshpipeline.cad.repair_v4.sites import _call, _reverse
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    body = ((defect.measurement or {}).get("alone") or {}).get("bodies", [None])[0]
+    h = QL.h_of(defect) or float(((defect.measurement or {}).get("alone") or {}).get("h_mm") or 0.0)
+    if body not in ws.indices or not h:
+        return None
+    got = _call(pool, "v5_body_parts", {"brep_path": ws.brep_path, "out_dir": tempfile.mkdtemp(prefix="tiny_"),
+                                        "solids": [ws.indices[body]], "budget_s": 30.0})
+    idx = [int(f) for b in (got or {}).get("bodies") or [] for f in b.get("faces") or []]
+    if not idx:
+        return None
+    facts = QL.measure(pool, ws, h_mm=h, faces=idx)
+    if not facts:
+        return None
+    reverse = _reverse(ws)
+    faces = {reverse[("F", i)] for i in idx if ("F", i) in reverse}
+    edges = tiny_edges(QL.faults_of(facts, reverse, h_mm=h), faces, QL.e_of(h))
+    return aim_tiny_edges(defect, edges) if edges else None
+
+
 @dataclass
 class _Run:
     entrant: Entrant
@@ -441,6 +707,10 @@ class Tournament:
     #: this, move `deadline` later - a full check is not paid for out of the defects' slices
     panel_credit_s: float = 0.0
     _credit: float = 0.0
+    #: (pool, state, defect) -> the defect widened to its body's sibling pairs, or None (`find_siblings`)
+    sibling_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_siblings
+    #: (pool, state, defect) -> the defect with collapse_edge aimed at its body's tiny edges, or None
+    tiny_edge_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_tiny_edges
 
     def _deadline(self) -> float | None:
         return None if self.deadline is None else self.deadline + self._credit
@@ -450,7 +720,7 @@ class Tournament:
         self._credit = min(float(getattr(counters, "full_s", 0.0) or 0.0), self.panel_credit_s)
         if defect.code == "body_overlap" and defect.pairs:
             return self._cluster(pool, ws, defect, counters=counters, step=step)
-        won, why = self.play(pool, ws, defect, counters=counters, step=step)
+        won, why = self._with_siblings(pool, ws, defect, counters=counters, step=step)
         if won is None:
             counters.tally("skipped", defect)
             counters.skipped_why[why] += 1
@@ -465,6 +735,41 @@ class Tournament:
         counters.tally("fixed", defect)
         counters.kept_in_round += 1
         return won
+
+    def _with_siblings(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
+                       step: Callable[[str], None]) -> tuple[Workspace | None, str]:
+        """`play`, first on the defect WIDENED to its body's sibling pairs (`find_siblings`) when it has any; when
+        nothing survives that, on the defect as diagnosed - unless the slice or the walls stopped it."""
+        if wants_tiny_edges(defect, self.menu_of(defect)) and self._loop_left() > MIN_SLICE_S:
+            try:
+                aimed = self.tiny_edge_finder(pool, ws, defect)
+            except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
+                step(f"{Q.defect_line(defect)} -> tiny edges not measured: {type(failed).__name__}: {failed}")
+                aimed = None
+            if aimed is not None:
+                step(f"{Q.defect_line(defect)} -> collapse_edge aimed at the body's tiny edges: "
+                     f"{aimed.cause['tiny_edges']}")
+                defect = aimed
+        wide = None
+        if wants_siblings(defect) and self._loop_left() > MIN_SLICE_S:
+            try:
+                wide = self.sibling_finder(pool, ws, defect)
+            except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
+                step(f"{Q.defect_line(defect)} -> siblings not measured: {type(failed).__name__}: {failed}")
+                wide = None
+        if wide is None:
+            return self.play(pool, ws, defect, counters=counters, step=step)
+        step(f"{Q.defect_line(defect)} -> played with {len(wide.cause['siblings'])} sibling pair(s) of the same "
+             f"signature in its body: {wide.cause['siblings']}")
+        won, why = self.play(pool, ws, wide, counters=counters, step=step)
+        if won is not None or why in (SLICE, WALL, "unrepairable") or self._loop_left() <= MIN_SLICE_S:
+            return won, why
+        step(f"{Q.defect_line(defect)} -> no candidate survived with its siblings ({why}): played as diagnosed")
+        return self.play(pool, ws, defect, counters=counters, step=step)
+
+    def _loop_left(self) -> float:
+        deadline = self._deadline()
+        return float("inf") if deadline is None else deadline - self.clock()
 
     def _cluster(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
                  step: Callable[[str], None]) -> Workspace:
@@ -537,7 +842,7 @@ class Tournament:
     def play(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
              step: Callable[[str], None], pair: Pair | None = None) -> tuple[Workspace | None, str]:
         """(the winner's state, "") or (None, why nothing won). Every candidate is logged."""
-        brief = Brief(defect, tuple(self.menu_of(defect)), ws, pair)
+        brief = Brief(defect, tuple(sibling_menu(defect, self.menu_of(defect))), ws, pair)
         head = Q.defect_line(defect, pair=pair)
         unrepairable = (defect.cause or {}).get("unrepairable")
         if unrepairable:
@@ -836,6 +1141,15 @@ class Tournament:
         mesh = defect.kind == Q.MESHER and bool(defect.member)
         if local.new_hard:
             self._set(run, applied=True, key="new_defect", reason=local.line(), heat="validity", result="new_defect")
+        elif not local.gone and crossing_cleared(defect, detail):
+            # the crossing is gone (the predictor reads none, the member's mesh no longer fails on it) and the member
+            # now fails on QUALITY - a defect of its own, played after it: progress, never a repair (as `moved`)
+            self._set(run, applied=True, key=MOVED, heat="mesh", result=MOVED,
+                      reason=f"{local.line()} [the crossing is gone; {detail.get('member')} now fails on "
+                             f"{detail.get('member_error_kind')}, a defect of its own]")
+            run.ws, run.partial = applied.ws, True
+            sicn = detail.get("member_min_sicn")
+            run.sicn = float(sicn) if sicn is not None else None
         elif not local.gone and detail.get("moved"):
             # fix #2: the worst element moved away and the member still fails: progress, never a repair
             self._set(run, applied=True, key=MOVED, reason=local.line(), heat="mesh", result=MOVED)
