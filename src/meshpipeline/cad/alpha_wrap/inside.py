@@ -1121,58 +1121,68 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     if not outlets_in and len([g for g in groups if g]) == 1:
         refuse("no_way_through", inlet=inlets[0], others=[o.name for o in ops if o.role == "outlet"],
                groups=[sorted(g) for g in groups if g], at=None, wall_mm=None, seam=False)
-    # THE PROJECTION back onto the part (and the lids), then the patches on the projected skin and their rims
-    wet = np.ones(len(soup_T), bool)
-    Vp, prec = PJ.project_back(V, F, soup_T, wet, offset, reach_offsets=REACH_OFFSETS)
-    rec["projection"] = prec
-    part_sd = SurfaceDistance(part_T, max(diag / 300.0, 1e-9))
-    lab, brec = grow_lid_bands(Vp, F, lid_faces(Vp, F, ops, offset), ops, part_sd, alpha, offset)
-    rec["lid_bands"] = brec
-    Vp, rec["lids_flat"] = flatten_lids(Vp, F, lab, ops)
-    Vp, rec["rims_round"] = round_rims(Vp, F, lab, ops, alpha)
-    t = step("projection", t)
-    # THE SIZED REMESH with the patches kept (each its own reference through mmgs), then THE GATE
-    hmax = float(hmax_mm) if hmax_mm else max(d_min / 3.0, 4.0 * alpha)
-    hmin = 0.5 * alpha
-    try:
-        W, WF, rrec = RM.remesh(Vp, F, workdir / "inside_remesh", hmax=hmax, hmin=hmin, thin_floor=2.0 * offset,
-                                timeout=0.5 * max(60.0, deadline - time.monotonic()), patch=lab)
-    except RM.WallTooBig as exc:
-        refuse("too_big_wall", users=False, why=exc.words)
-    except RuntimeError as exc:
-        refuse("program", users=False, why=str(exc))
-    WL = rrec.pop("patch_labels")
-    rec["remesh"] = rrec
-    t = step("remesh", t)
-    target, _lim, _rad = RM.size_field(W, WF, hmax=hmax, hmin=hmin, thin_floor=2.0 * offset)
-    tol = 0.5 * float((rrec.get("hausdorff_mm") or [hmax / 20.0])[0])
-    W2, WF2, grec = G.gate(W, WF, tol=tol, target=target,
-                           seconds=min(G.GATE_SECONDS, max(60.0, 0.5 * (deadline - time.monotonic()))))
-    W2 = float32_round(W2)
-    grec["checks"] = G.checks(W2, WF2)
-    if not grec["checks"]["passes"] and grec["checks"]["crossing_triangles"]:
-        # crossings the float32 rounding made (the meshers read float32 STL): smoothed away locally
-        W2, grec["float32_smoothing"] = RM.smooth_crossings(W2, WF2)
+    # the lids are shaped (laid flat, their edges on the mouths' outlines) first; when that leaves the wall unclean,
+    # once more without
+    for shaped in (True, False):
+        # THE PROJECTION back onto the part (and the lids), then the patches on the projected skin and their rims
+        wet = np.ones(len(soup_T), bool)
+        Vp, prec = PJ.project_back(V, F, soup_T, wet, offset, reach_offsets=REACH_OFFSETS)
+        rec["projection"] = prec
+        part_sd = SurfaceDistance(part_T, max(diag / 300.0, 1e-9))
+        lab, brec = grow_lid_bands(Vp, F, lid_faces(Vp, F, ops, offset), ops, part_sd, alpha, offset)
+        rec["lid_bands"] = brec
+        if shaped:
+            Vp, rec["lids_flat"] = flatten_lids(Vp, F, lab, ops)
+            Vp, rec["rims_round"] = round_rims(Vp, F, lab, ops, alpha)
+        t = step("projection", t)
+        # THE SIZED REMESH with the patches kept (each its own reference through mmgs), then THE GATE
+        hmax = float(hmax_mm) if hmax_mm else max(d_min / 3.0, 4.0 * alpha)
+        hmin = 0.5 * alpha
+        try:
+            W, WF, rrec = RM.remesh(Vp, F, workdir / "inside_remesh", hmax=hmax, hmin=hmin, thin_floor=2.0 * offset,
+                                    timeout=0.5 * max(60.0, deadline - time.monotonic()), patch=lab)
+        except RM.WallTooBig as exc:
+            refuse("too_big_wall", users=False, why=exc.words)
+        except RuntimeError as exc:
+            refuse("program", users=False, why=str(exc))
+        WL = rrec.pop("patch_labels")
+        rec["remesh"] = rrec
+        t = step("remesh", t)
+        target, _lim, _rad = RM.size_field(W, WF, hmax=hmax, hmin=hmin, thin_floor=2.0 * offset)
+        tol = 0.5 * float((rrec.get("hausdorff_mm") or [hmax / 20.0])[0])
+        W2, WF2, grec = G.gate(W, WF, tol=tol, target=target,
+                               seconds=min(G.GATE_SECONDS, max(60.0, 0.5 * (deadline - time.monotonic()))))
         W2 = float32_round(W2)
         grec["checks"] = G.checks(W2, WF2)
-    rec["gate"] = grec
-    if not grec["checks"]["passes"] and grec["checks"]["pieces"] > 1:
-        # separate spaces: each piece its own closed outward wall is clean
-        from meshpipeline.cad.alpha_wrap.mesh_ops import pieces as _pieces
-        ck = grec["checks"]
-        pv = volumes(W2, WF2, _pieces(WF2, len(W2)))
-        grec["checks"]["passes"] = bool(ck["open_edges"] == 0 and ck["shared_edges"] == 0
-                                        and ck["crossing_triangles"] == 0 and (pv > 0).all())
-        grec["checks"]["separate_spaces"] = int(len(pv))
-    if not grec["checks"]["passes"] and any(x.get("seam") for x in (rec.get("spaces_apart") or {}).get("apart") or []):
-        # separate spaces that TOUCH (two bodies meeting with no gap): their walls cannot both stand there, so no
-        # clean wall can be made - said with the fact, the user's (or the CAD's) to settle
-        sa = rec["spaces_apart"]
-        refuse("touching_spaces", inlet=sa["inlet"], apart=sa["apart"])
-    if not grec["checks"]["passes"]:
-        ck = grec["checks"]
-        refuse("not_clean", users=False, open_edges=ck["open_edges"], crossing=ck["crossing_triangles"],
-               pieces=ck["pieces"])
+        if not grec["checks"]["passes"] and grec["checks"]["crossing_triangles"]:
+            # crossings the float32 rounding made (the meshers read float32 STL): smoothed away locally
+            W2, grec["float32_smoothing"] = RM.smooth_crossings(W2, WF2)
+            W2 = float32_round(W2)
+            grec["checks"] = G.checks(W2, WF2)
+        rec["gate"] = grec
+        if not grec["checks"]["passes"] and grec["checks"]["pieces"] > 1:
+            # separate spaces: each piece its own closed outward wall is clean
+            from meshpipeline.cad.alpha_wrap.mesh_ops import pieces as _pieces
+            ck = grec["checks"]
+            pv = volumes(W2, WF2, _pieces(WF2, len(W2)))
+            grec["checks"]["passes"] = bool(ck["open_edges"] == 0 and ck["shared_edges"] == 0
+                                            and ck["crossing_triangles"] == 0 and (pv > 0).all())
+            grec["checks"]["separate_spaces"] = int(len(pv))
+        if not grec["checks"]["passes"] and any(x.get("seam") for x in (rec.get("spaces_apart") or {}).get("apart") or []):
+            # separate spaces that TOUCH (two bodies meeting with no gap): their walls cannot both stand there, so no
+            # clean wall can be made - said with the fact, the user's (or the CAD's) to settle
+            sa = rec["spaces_apart"]
+            refuse("touching_spaces", inlet=sa["inlet"], apart=sa["apart"])
+        if not grec["checks"]["passes"] and shaped:
+            # the lids laid flat and their edges put on the mouths' outlines left a fold the remesh could not clear
+            # (00212239: one shared edge, 3 crossings): once more with the lids as the projection left them
+            rec["lids_shaping_undone"] = dict(grec["checks"])
+            continue
+        if not grec["checks"]["passes"]:
+            ck = grec["checks"]
+            refuse("not_clean", users=False, open_edges=ck["open_edges"], crossing=ck["crossing_triangles"],
+                   pieces=ck["pieces"])
+        break
     L2 = _labels_after(W, WF, WL, W2, WF2)
     # a face lying on a lid inside its disc is that opening's, whatever the remesh and the gate carried
     geo = lid_faces(W2, WF2, ops, offset)
