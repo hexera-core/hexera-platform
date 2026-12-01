@@ -40,7 +40,12 @@ RELAX_TOL = 4.0
 RELAX_LMAX_SHARE = 0.5
 REDO_ROUNDS = 6
 #: the pass's time: the whole gate stops making moves past this (the wall it has is judged as it is)
-GATE_SECONDS = 600.0
+GATE_SECONDS = 1200.0
+#: REPEATABLE: the undersize pass is bounded by a COUNT of moves, never by the clock (a pass cut by its deadline gave
+#: two different glider walls from the same file on a busy and a quiet machine: 31,941 and 32,359 collapses); about 6
+#: minutes of moves in pure Python. GATE_SECONDS stays as a backstop only.
+UNDERSIZE_MAX_OPS = 20_000
+#: ...and so is the sliver pass (its own count bound, as before: 30 x the slivers + 1000)
 
 
 def _qtri(p0, p1, p2) -> float:
@@ -536,7 +541,7 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         # every check only with it; without, one face at skew 4.27)
         ops_r = W.run(QBAD, RELAX_TOL * tol, 30 * n_bad + 1000, deadline, lmax_share=RELAX_LMAX_SHARE)
         W.cos_turn = COS_TURN
-        ops_u = W.run_undersize(UNDERSIZE, QBAD, tol, 10 ** 7, deadline) if target is not None else 0
+        ops_u = W.run_undersize(UNDERSIZE, QBAD, tol, UNDERSIZE_MAX_OPS, deadline) if target is not None else 0
         Vn, Fn, used = W.compact()
         c = wall_crossings(Vn, Fn)
         rec["rounds"].append({"round": rnd, "undersize_ops": ops_u, "ops": ops, "relaxed_ops": ops_r,
