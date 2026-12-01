@@ -720,6 +720,8 @@ flux error. Refuse it.
 
 ## 10. The Gmsh 2.5D swept route: the strategic alternative
 
+> **REFUTED on the real geometry, 30 Nov 2026.** The recipe below was proven on a 7,959-node test case, and it does not transfer: the two-sided 2D `BoundaryLayer` field fails `Edge not recovered` in **all nine** configurations tried, and fails on the coolant alone with a single field. The FIELD is what fails, not the two-material trick, so what is refuted is the recipe as proven and not the idea of sweeping this part. Evidence: `BODY_FITTED_DETAIL.md`, the "Does the proven swept recipe transfer" row. Everything below is kept as the record of what was proven and where.
+
 This part is prismatic in **y** (vertical walls, constant 1500.0 um depth). Every measurement on this part says the sweep axis is y, and this document said z throughout. Which makes it textbook
 sweepable, and the literature is unanimous that this is how the class should be meshed.
 
@@ -899,7 +901,7 @@ Eight things, and several are in files we already own.
 | 7 | Cancel the `WM_LABEL_SIZE=64` rebuild; halve the octree root instead if sub-22 um octree resolution is ever wanted | decision. Note 11.00 um across the microchannel band is roughly 1.38 billion cells, about 2x my ceiling, so 11 um on the full plate is not deliverable by any route |
 | 8 | Keep `refineWallLayer` (two passes, 0.52632 then 0.4, serial, staged as its own case) as the zero-geometric-risk fallback if rank 4's coverage test fails | fallback only |
 | 9 | Take the CF-MESH+ 14-day trial and aim it at exactly ONE thing: the staircase | optional. Not layers, we can already do layers free. The one thing no open-source tool in the sweep gives us is a surface-fitted internal conjugate interface. Release notes 3.1 confirm "Layer properties can be specified separately on each side of a multi-domain interface", so the capability is named, not inferred. But a GUI session is needed to author setups, which breaks an automated pipeline, and 4.1's "Writting mesh to a disk in the ascii format when integer overflow would occur" says they are still on 32-bit labels, so it does not lift our resolution floor |
-| 10 | Prototype the Gmsh 2.5D swept route | weeks, strategic. Section 10 |
+| 10 | ~~Prototype the Gmsh 2.5D swept route~~ | **REFUTED.** The 2D `BoundaryLayer` field fails `Edge not recovered` in all 9 configurations tried. Section 10 |
 
 ### The one-hour test that gates rank 4
 

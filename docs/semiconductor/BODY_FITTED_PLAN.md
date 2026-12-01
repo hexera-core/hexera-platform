@@ -152,7 +152,12 @@ engine. The sweep measured `addLayers` working post-split on the fluid region: 4
 100% extrusion, all-hex, Mesh OK, interface area unchanged to 2.5e-7%. Target ~8 µm in the
 channels.
 
-**1.2 Gmsh 2.5D swept.** Proven at 2.0 µm wall, conformal by construction (0 duplicated
+**1.2 Gmsh 2.5D swept. REFUTED, and this is the plan of record saying so.** The two-sided 2D
+`BoundaryLayer` field fails `Edge not recovered` in all **nine** configurations tried, and fails on
+the coolant alone with a single field, so the recipe as proven does not transfer. The gate below
+was decided by 1.1 alone. What was proven, and on what, is kept:
+
+Proven at 2.0 µm wall, conformal by construction (0 duplicated
 coordinates), zero tets, zero pyramids, 4.6× lighter per mm². But proven on a **7,959-node**
 test case of 5 channels and 6 fins with one T-junction — the real part adds a serpentine manifold,
 two ports, a tapered nose and a chip.

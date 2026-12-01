@@ -133,10 +133,15 @@ across a channel costs on this geometry.** The two things that remain are both s
   is a single level throughout, for pure conduction in silicon that only needs detail at its 424,080
   face contact with the plate. One level coarser is 8x fewer cells, saving about 27M, which is 6.1%
   of the mesh. Worth doing, not worth celebrating.
-- **The only structural answer is not an octree at all.** The research sweep proved a Gmsh 2.5D swept
-  route on the real dimensions including a branching T junction: 2.0 um first cells, conformal by
-  construction, zero tets, 4.6x lighter per mm2, and it kills the staircase outright rather than
-  mitigating it. `gmshToFoam` is ASCII MSH2 only and serial, which is the obstacle.
+- **The structural answer was going to be a swept mesh, and that recipe is REFUTED.** The research
+  sweep proved a Gmsh 2.5D swept route on the real dimensions including a branching T junction:
+  2.0 um first cells, conformal by construction, zero tets, 4.6x lighter per mm2, and it kills the
+  staircase outright rather than mitigating it. It does not transfer: the two-sided 2D
+  `BoundaryLayer` field fails `Edge not recovered` in **all nine** configurations tried, and fails
+  on the coolant alone with a single field. The field is what fails, not the two-material trick.
+  `gmshToFoam` being ASCII MSH2 only and serial was never the obstacle that mattered. The route
+  that survived the gate is snappy with a single-axis `refineMesh` and castellation off - see
+  `BODY_FITTED_DETAIL.md` and `SCALE.md`.
 
 The caution from the record stands and is now better evidenced. The far field rests on three points
 spanning a 4x range, 269,516,428 then 267,282,301 then 267,133,252 cells at 1x, 2x and 4x background

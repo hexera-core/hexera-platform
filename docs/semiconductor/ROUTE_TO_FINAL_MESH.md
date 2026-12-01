@@ -197,6 +197,8 @@ mesh error above put together.
 
 ## Phase 4: the Gmsh 2.5D swept route, strategic
 
+> **REFUTED on the real geometry, 30 Nov 2026.** The recipe below was proven on a 7,959-node test case, and it does not transfer: the two-sided 2D `BoundaryLayer` field fails `Edge not recovered` in **all nine** configurations tried, and fails on the coolant alone with a single field. The FIELD is what fails, not the two-material trick, so what is refuted is the recipe as proven and not the idea of sweeping this part. Evidence: `BODY_FITTED_DETAIL.md`, the "Does the proven swept recipe transfer" row. Everything below is kept as the record of what was proven and where.
+
 This is the mesh this part class deserves, and it was proven on the real dimensions including a
 branching T-junction. It fixes the staircase, the near-wall gradient and the quantisation in one
 move, because the walls follow the CAD curves instead of a lattice.
@@ -276,7 +278,8 @@ phase 2c  the staircase        1 to 2 weeks         must land WITH 2b, not after
    |
 phase 3   error budget         write-up             needs 1, wants 2
    |
-phase 4   Gmsh 2.5D            weeks                strategic, not this quarter
+phase 4   Gmsh 2.5D            weeks                REFUTED: the BoundaryLayer field
+                                                       fails in all 9 configurations
 ```
 
 Phase 0b blocks phase 2 because with `minVol` wrong the layer run extrudes nothing and reports

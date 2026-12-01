@@ -309,11 +309,31 @@ Four things to read off that:
 3. **The layer path has never run end to end.** The six keys are in now, so the next run is the
    first real test of it.
 4. **The three-region case needs rebuilding** with the chip's own ladder, and re-checking per region.
-5. **`prismatic_check`'s band ladder resolves nothing finer than span/23**, so a groove thinner than
-   one ladder step is dropped while the devtool prints a confident sweep-band count. Three wrong
-   verdicts come out of it. Not fixed.
-6. **The ECXML gap rule**, above.
-7. **Nine docs still carry retracted figures.** I have corrected the numbers this document lists;
-   the Gmsh 2.5D boundary-layer route is still presented as live in four places, including the plan
-   of record, and `RESEARCH_BOUNDARY_LAYERS.md` still says the part is prismatic in z when every
-   measurement says y.
+5. ~~**`prismatic_check`'s band ladder resolves nothing finer than span/23.**~~ **CLOSED.** The
+   resolution is `span / (steps - 1)`, which at the default 24 samples over the 41.836 mm plate is
+   **1.8117 mm against a 1.500 mm fin band**, and it was never printed or checked: a band thinner
+   than one step can sit inside one interval and never change the cross-section signature, so the
+   run printed `SWEEP BANDS 1. One sweep covers the part.` from an instrument that could not see
+   the feature. The break at 21.6102 mm was found because a sample happened to land inside the
+   band. A single band is never an unqualified pass now: without `--finest=MM` the verdict states
+   its own resolution and says it is not a pass, and with it a ladder too coarse is refused and
+   told the count it needs (`--steps=29` resolves 1.500 mm). Two more in the same function: the
+   0.2% end inset is 83.7 um of blindness at each cap, and a failed section was being read as a
+   band boundary. 11 tests, all 11 failing on the commit before.
+6. ~~**The ECXML gap rule.**~~ **CLOSED**, and it was ten configurations rather than one rule.
+   See `ECXML_CHIP.md` sections 8 onward: the plane's SIGN is not an instruction and the customer's
+   own file proves it, two plates in one gap came out SWAPPED, and the gap was being measured as if
+   a footprint had one gap. 24 tests, 22 failing on the commit this branch started from, and the
+   `.ecxml_lab` corpus is identical across all 34 files.
+7. ~~**Nine docs still carry retracted figures.**~~ **CLOSED.** The numbers this document lists are
+   corrected; the plate's own count was corrected again afterwards and across every doc that
+   published it (see `COMMENSURABILITY.md`, "The plate is 67.9M cells"); the Gmsh 2.5D
+   boundary-layer route now carries its refutation at every place that presented it as live, with
+   the evidence named - the two-sided 2D `BoundaryLayer` field fails `Edge not recovered` in all
+   nine configurations tried; and `RESEARCH_BOUNDARY_LAYERS.md` says the sweep axis is y.
+8. **Still genuinely open, and these need a decision rather than a commit:** a machine for the
+   plate (109.2 GB in one process, 136.5 GB at the margin, nothing provisioned); the power map,
+   because all 44 `powerDissipation` elements in the customer's chip read 0; the 20 um the chip and
+   the plate interpenetrate by, which is a fault in the CAD; whether a 3.87 um wall-position floor
+   is acceptable in exchange for 13 cells across against 4; and the layer path, which has never
+   been run end to end.
