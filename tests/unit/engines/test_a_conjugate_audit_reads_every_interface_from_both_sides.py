@@ -57,8 +57,8 @@ def block_for(text, patch):
             if rest.strip() != "{":
                 body.append(rest)
         break
-    raise AssertionError("no boundaryField entry for %r. Entries: %r" % (
-        patch, [x.strip() for x in lines if x.startswith("    ") and x.strip().isidentifier()]))
+    seen = [x.strip() for x in lines if x.startswith("    ") and x.strip().isidentifier()]
+    raise AssertionError(f"no boundaryField entry for {patch!r}. Entries: {seen!r}")
 
 
 def plate_patches():
@@ -71,13 +71,13 @@ def plate_patches():
 
 def plate_spec(cht, **kw):
     p = plate_patches()
-    args = dict(
-        inlet="inlet", outlet="outlet",
-        heated_face="domain_box", heated_region="chip",
-        inlet_axis="xmin",
-        solids=(cht.Solid("solid", cht.COPPER), cht.Solid("chip", cht.SILICON)),
-        region_patches=tuple((r, tuple(v)) for r, v in p.items()),
-    )
+    args = {
+        "inlet": "inlet", "outlet": "outlet",
+        "heated_face": "domain_box", "heated_region": "chip",
+        "inlet_axis": "xmin",
+        "solids": (cht.Solid("solid", cht.COPPER), cht.Solid("chip", cht.SILICON)),
+        "region_patches": tuple((r, tuple(v)) for r, v in p.items()),
+    }
     args.update(kw)
     return cht.SolveSpec(**args)
 
@@ -213,6 +213,64 @@ def test_the_second_interface_is_compared_when_there_is_one(cht):
     assert r.heat_gap(r.q_chip_side, r.q_plate_side) == pytest.approx(0.5)
     # A two-region part has no such interface and must not be judged on a missing one.
     assert cht.SolveReport().q_chip_side is None
+
+
+# #
+# the watts going in, when the heated face is not a wall
+# #
+def test_the_heated_face_area_is_asked_for(cht):
+    # `wallHeatFlux` reports WALL patches only, and the engine leaves the outer boundary as
+    # `domain_box` of type `patch`, so the die's heated face is never in that table. Measured: a
+    # run that converged, closed its mass balance exactly and closed the heat to 0.00% across both
+    # interfaces still came back a FAIL, on "a reading is missing", twice.
+    spec = plate_spec(cht)
+    text = cht.control_dict(spec)
+    assert cht.FN_HEATED_AREA == "heatedArea"
+    assert "heatedArea" in text
+    block = text.split("heatedArea")[1].split("}")[0]
+    assert "region          chip;" in block
+    assert "domain_box" in block
+    assert "writeArea" in block
+
+
+def test_q_in_comes_from_the_condition_when_the_solver_will_not_report_it(cht, tmp_path,
+                                                                         monkeypatch):
+    spec = plate_spec(cht, heat_flux=2.0e6)
+    monkeypatch.setattr(cht, "heat_through", lambda *a, **k: None)
+    monkeypatch.setattr(cht, "dat_value",
+                        lambda ws, fn, col, **k: 1.5e-6 if col == "Area" else None)
+    monkeypatch.setattr(cht, "read_log", lambda t: (0, {}, None, None, None, None))
+    r = cht.collect(tmp_path, spec, "")
+    # the flux is FIXED, so q times the area is exact
+    assert r.heated_area == pytest.approx(1.5e-6)
+    assert r.q_in == pytest.approx(3.0)
+    assert r.q_in_from_condition is True
+
+
+def test_a_reported_q_in_is_preferred_over_the_condition(cht, tmp_path, monkeypatch):
+    # On a part whose heated face IS a wall, the solver reports it and that reading wins: it is
+    # what the solver DID, where the condition is only what was asked for.
+    spec = plate_spec(cht)
+    monkeypatch.setattr(cht, "heat_through", lambda *a, **k: 7.5)
+    monkeypatch.setattr(cht, "dat_value",
+                        lambda ws, fn, col, **k: 1.5e-6 if col == "Area" else None)
+    monkeypatch.setattr(cht, "read_log", lambda t: (0, {}, None, None, None, None))
+    r = cht.collect(tmp_path, spec, "")
+    assert r.q_in == pytest.approx(7.5)
+    assert r.q_in_from_condition is False
+
+
+def test_no_area_and_no_reading_leaves_q_in_missing_rather_than_guessed(cht, tmp_path,
+                                                                       monkeypatch):
+    spec = plate_spec(cht)
+    monkeypatch.setattr(cht, "heat_through", lambda *a, **k: None)
+    monkeypatch.setattr(cht, "dat_value", lambda *a, **k: None)
+    monkeypatch.setattr(cht, "read_log", lambda t: (0, {}, None, None, None, None))
+    r = cht.collect(tmp_path, spec, "")
+    assert r.q_in is None
+    assert r.q_in_from_condition is False
+    # and that has to stay a problem, because a missing reference makes every comparison vacuous
+    assert any("could not be compared" in p for p in r.problems)
 
 
 # #

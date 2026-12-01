@@ -522,6 +522,10 @@ FN_INLET = "inletFlow"
 FN_OUTLET = "outletFlow"
 FN_HEAT_FLUID = "heatFluid"
 FN_HEAT_SOLID = "heatSolid"
+#: The area of the heated face, read off the mesh. `wallHeatFlux` reports WALL patches only, and
+#: the engine leaves the outer boundary as `domain_box` of type `patch`, so the die's heated face
+#: is never in that table. The flux is fixed, so q times this area is Q_in exactly.
+FN_HEATED_AREA = "heatedArea"
 
 
 def heat_function(region: str) -> str:
@@ -631,6 +635,9 @@ def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None) -> 
         _surface_value("inletBulkT", FLUID, spec.inlet, "weightedSum", "T", weight="phi"),
         _surface_value("outletBulkT", FLUID, spec.outlet, "weightedSum", "T", weight="phi"),
         *_heat_objects(spec, spec.patch_map),
+        # The heated face's AREA. Needed because the heated face is not necessarily a wall, and
+        # `wallHeatFlux` will not report one that is not. See FN_HEATED_AREA.
+        _surface_value(FN_HEATED_AREA, spec.heated_region, spec.heated_face, "areaAverage", "T"),
     ]
     # `startFrom latestTime` on every chunk after the first, which is what lets the run be stopped,
     # looked at, and picked up again where it left off. `purgeWrite 2` so a long run does not keep
@@ -1043,6 +1050,9 @@ class SolveReport:
     #: plate, read from each side. None on a two-region part, which has no such interface.
     q_chip_side: float | None = None
     q_plate_side: float | None = None
+    #: The heated face's area, and whether Q_in came from the condition rather than the solver.
+    heated_area: float | None = None
+    q_in_from_condition: bool = False
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -1189,6 +1199,14 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
     # in through the die this patch is not on `heatSolid` at all and the old read came back None -
     # which skips every comparison against Q_in and leaves the verdict with nothing behind it.
     r.q_in = heat_through(ws, heat_function(spec.heated_region), spec.heated_face)
+    r.heated_area = dat_value(ws, FN_HEATED_AREA, "Area")
+    if r.q_in is None and r.heated_area:
+        # FROM THE CONDITION. `wallHeatFlux` reports wall patches only and the heated face is of
+        # type `patch`, so it is not in that table at all. The flux is fixed, so this is exact -
+        # and it is the number that was ASKED FOR, which is the right thing to compare the four
+        # the solver produced against.
+        r.q_in = spec.heat_flux * r.heated_area
+        r.q_in_from_condition = True
     extra = [x.name for x in spec.solid_regions if x.name != SOLID]
     if extra:
         other = extra[0]
@@ -1253,7 +1271,7 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
                 f"the heat could not be compared, {label}: a reading is missing. Either a function "
                 "object did not run or a reading came back as zero, and either way nothing here "
                 "has checked that the watts going in are the watts coming out.")
-        elif value > spec.heat_tol:
+        elif value > spec.heat_tol:  # noqa: SIM114
             r.problems.append(
                 f"the heat read {label} differs by {value * 100:.1f}%, past the "
                 f"{spec.heat_tol * 100:.0f}% allowance. Watts in have to equal watts out at steady "
