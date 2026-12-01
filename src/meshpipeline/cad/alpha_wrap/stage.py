@@ -98,7 +98,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         W, WF, rrec = RM.remesh(Vp, wrapped.F, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm,
                                 thin_floor=THIN_FLOOR_OFFSETS * offset,
                                 timeout=REMESH_SHARE * (deadline - time.monotonic()),
-                                **({"budget": int(budget)} if budget else {}))
+                                budget=int(budget) if budget else RM.TRI_BUDGET)
     except RM.WallTooBig as exc:
         refuse(exc.words, {"remesh": exc.record})
     except RuntimeError as exc:
@@ -106,7 +106,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     rec["remesh"] = rrec
     t = step("remesh", t)
     target, _lim, _r = RM.size_field(W, WF, hmax=hmax_mm, hmin=hmin_mm, thin_floor=THIN_FLOOR_OFFSETS * offset,
-                                     **({"budget": int(budget)} if budget else {}))
+                                     budget=int(budget) if budget else RM.TRI_BUDGET)
     tol = GATE_TOL_SHARE * float((rrec.get("hausdorff_mm") or [hmax_mm / 20.0])[0])
     W, WF, grec = G.gate(W, WF, tol=tol, target=target,
                          seconds=min(G.GATE_SECONDS, max(60.0, 0.5 * (deadline - time.monotonic()))))

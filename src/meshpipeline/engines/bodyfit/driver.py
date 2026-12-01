@@ -301,7 +301,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     rec = result.get("bodyfit") or {}
-    wrap = rec.get("wrap") if isinstance(rec.get("wrap"), dict) else {}
+    wrap: dict = rec["wrap"] if isinstance(rec.get("wrap"), dict) else {}
     if wrap.get("refused"):
         # WRAP-6 + LAD-cfd-31: the refusal in plain words; the ladder's next engine meshes the file as drawn
         from meshpipeline.engines.bodyfit.wrapped_run import refused_output

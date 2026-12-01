@@ -16,6 +16,8 @@ the wrap out.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 RULE = "WRAP-1"
@@ -99,14 +101,14 @@ def cap_and_bridge(V: np.ndarray, F: np.ndarray, cap_mm: float) -> tuple[np.ndar
 
     added: list[tuple[int, int, int]] = []
     newV: list[np.ndarray] = []
-    openings = []
+    openings: list[dict[str, Any]] = []
     for c in np.unique(comp).tolist():
         be = B[comp == c]
         P = float(np.linalg.norm(V[be[:, 1]] - V[be[:, 0]], axis=1).sum())
         A = float(np.linalg.norm(0.5 * np.cross(V[be[:, 0]], V[be[:, 1]]).sum(axis=0)))
         size = 4.0 * A / max(P, 1e-30)
         pts = V[np.unique(be)]
-        o = {"edges": int(len(be)), "size_mm": round(size, 4),
+        o: dict[str, Any] = {"edges": int(len(be)), "size_mm": round(size, 4),
              "extent_mm": round(float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))), 4),
              "centre_mm": [round(float(x), 3) for x in pts.mean(axis=0)]}
         if size <= cap_mm:

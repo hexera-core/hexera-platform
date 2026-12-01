@@ -506,7 +506,8 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     timing: dict = {}
     log_lines: list[str] = []
     if tri_file:
-        rc_s, surf = NOT_CLOSED_RC, {"why": "a triangle file", "seconds": 0.0}
+        surf: dict = {"why": "a triangle file", "seconds": 0.0}
+        rc_s = NOT_CLOSED_RC
     else:
         rc_s, surf = _stage(ws, "surface", timeout=deadline - time.monotonic(), threads=threads)
     record["surface"] = surf

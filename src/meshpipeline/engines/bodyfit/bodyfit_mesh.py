@@ -1011,7 +1011,7 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 
     from meshpipeline.cad.alpha_wrap.stage import WALL_FILE, run_wrap_wall
     from meshpipeline.cad.alpha_wrap.wrap import WrapRefused
-    info = spec.get("wrap") if isinstance(spec.get("wrap"), dict) else {}
+    info: dict = spec["wrap"] if isinstance(spec.get("wrap"), dict) else {}
     try:
         out = run_wrap_wall(ws / "input.stl", ws / WRAP_DIR, hmax_mm=float(spec["wall_m"]) * MM,
                             hmin_mm=float(spec["min_m"]) * MM, timeout_s=float(info.get("seconds") or 2400.0),
