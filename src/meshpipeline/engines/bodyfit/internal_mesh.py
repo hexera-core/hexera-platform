@@ -74,8 +74,49 @@ SIZE_PLAN_FILE = "bodyfit_size_plan.txt"
 #: fill after it is made ("" gmsh's own, "Netgen"); the filler surface - the layer top, the caps, the bare wall - is
 #: the fill's boundary and stays fixed, only the fill's inside nodes move, so the stitch to the prisms holds. On the
 #: board the worst faces of the parts that missed only the 65-degree advisory were all tet-tet faces in the core
-#: (145914, 161520, 177211). The plan's "core_optimisers" overrides it.
+#: (145914, 161520, 177211). The plan's "core_optimisers" overrides it. The optimised fill is kept only when its
+#: worst face (fill_worst_angle) is better than the fill as made: on the board Netgen alone made some worse (161520
+#: 64.1 -> 67.7 degrees) while it took others under the bar (145914 66.1 -> 56.9).
 CORE_OPTIMISERS: tuple[str, ...] = ()
+
+
+def fill_worst_angle(xyz: np.ndarray, tets: np.ndarray) -> float:
+    """The worst non-orthogonality (degrees) over the faces two tetrahedra share: the angle between the line joining
+    the two tets' centres and the face's normal. xyz: (n, 3) node positions, tets: (m, 4) node indices into xyz."""
+    tets = np.asarray(tets, dtype=np.int64)
+    if not len(tets):
+        return 0.0
+    cen = xyz[tets].mean(axis=1)
+    fv = np.concatenate([tets[:, [1, 2, 3]], tets[:, [0, 2, 3]], tets[:, [0, 1, 3]], tets[:, [0, 1, 2]]])
+    owner = np.tile(np.arange(len(tets)), 4)
+    key = np.sort(fv, axis=1)
+    order = np.lexsort(key.T[::-1])
+    key, fv, owner = key[order], fv[order], owner[order]
+    same = (key[1:] == key[:-1]).all(axis=1)
+    i = np.nonzero(same)[0]
+    if not len(i):
+        return 0.0
+    a, b, f = owner[i], owner[i + 1], fv[i]
+    n = np.cross(xyz[f[:, 1]] - xyz[f[:, 0]], xyz[f[:, 2]] - xyz[f[:, 0]])
+    d = cen[b] - cen[a]
+    c = np.abs(np.einsum("ij,ij->i", n, d)) / (np.linalg.norm(n, axis=1) * np.linalg.norm(d, axis=1) + 1e-300)
+    return float(np.degrees(np.arccos(np.clip(c, 0.0, 1.0))).max())
+
+
+def _fill_now(gmsh) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The fill as gmsh holds it: node tags, node positions, tets as node tags."""
+    tags, xyz, _pp = gmsh.model.mesh.getNodes()
+    tets = np.zeros((0, 4), dtype=np.int64)
+    for k_, conn in zip(*gmsh.model.mesh.getElements(3)[::2], strict=True):
+        if int(k_) == 4:
+            tets = conn.astype(np.int64).reshape(-1, 4)
+    return tags.astype(np.int64), xyz.reshape(-1, 3), tets
+
+
+def _worst_of(tags: np.ndarray, xyz: np.ndarray, tets: np.ndarray) -> float:
+    pos = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
+    pos[tags] = np.arange(len(tags))
+    return fill_worst_angle(xyz, pos[tets])
 
 
 def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
@@ -738,16 +779,20 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         t0 = time.monotonic()
         gmsh.model.mesh.generate(3)
         rec["volume_s"] = round(time.monotonic() - t0, 1)
+        tags, xyz, fill = _fill_now(gmsh)
         opts = tuple(spec.get("core_optimisers", CORE_OPTIMISERS) or ())
         if opts:
             t0 = time.monotonic()
+            before = _worst_of(tags, xyz, fill)
             for method in opts:
                 gmsh.model.mesh.optimize(method)
-            rec["core_optimise_s"] = round(time.monotonic() - t0, 1)
-            rec["core_optimisers"] = list(opts)
-        tags, xyz, _pp = gmsh.model.mesh.getNodes()
-        xyz = xyz.reshape(-1, 3)
-        tags = tags.astype(np.int64)
+            t2, x2, f2 = _fill_now(gmsh)
+            after = _worst_of(t2, x2, f2)
+            if after < before:
+                tags, xyz, fill = t2, x2, f2
+            rec.update({"core_optimisers": list(opts), "core_worst_before": round(before, 2),
+                        "core_worst_after": round(after, 2), "core_optimised_kept": bool(after < before),
+                        "core_optimise_s": round(time.monotonic() - t0, 1)})
         dist, near = cKDTree(Pall0).query(xyz, k=1)
         span = float(np.ptp(Pall0, axis=0).max()) or 1.0
         extra = dist > 1e-9 * span
@@ -755,10 +800,7 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         gidx[tags[~extra]] = near[~extra]
         gidx[tags[extra]] = len(Pall0) + np.arange(int(extra.sum()))
         Pall = np.vstack([Pall0, xyz[extra]])
-        tets = np.zeros((0, 4), dtype=np.int64)
-        for k_, conn in zip(*gmsh.model.mesh.getElements(3)[::2], strict=True):
-            if int(k_) == 4:
-                tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+        tets = gidx[fill] if len(fill) else np.zeros((0, 4), dtype=np.int64)
     finally:
         gmsh.finalize()
     if not len(tets):

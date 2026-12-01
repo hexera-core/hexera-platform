@@ -558,3 +558,14 @@ def test_the_gate_pass_may_lower_the_plans_floor_but_never_a_typed_one_or_a_wall
     assert IM.gate_may_lower_floor({"layer_treatment": "resolved"})
     assert not IM.gate_may_lower_floor({"layer_treatment": "resolved", "min_typed": True})
     assert not IM.gate_may_lower_floor({"layer_treatment": "functions"})
+
+
+def test_the_fills_worst_angle_is_read_on_the_faces_two_tets_share():
+    # LAD-cfd-25: the optimised core fill is kept only when this reading got better
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    xyz = np.array([[0, 0, 1.0], [1, 0, 0], [0, 1, 0], [-1, -1, 0], [0, 0, -1.0]])
+    tets = np.array([[0, 1, 2, 3], [1, 2, 3, 4]])
+    assert IM.fill_worst_angle(xyz, tets) < 1e-6
+    xyz[4] = [1.0, 1.0, -1.0]
+    assert abs(IM.fill_worst_angle(xyz, tets) - math.degrees(math.atan2(math.sqrt(2), 2))) < 1e-6
+    assert IM.fill_worst_angle(xyz, tets[:1]) == 0.0
