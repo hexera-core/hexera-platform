@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -14,11 +15,18 @@ from meshpipeline.engines.bodyfit import hexcore as HX
 MM = 1000.0
 
 
+#: close_on_join's answer when route P's `generate` lowered the filler's columns where gmsh stopped: fill again
+FILL_AGAIN = -1
+
+
 def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: list, inner: list[int],
-                  layer_vols: list[int], bare_tags: list[int] | tuple = (), stack=None) -> int:
+                  layer_vols: list[int], bare_tags: list[int] | tuple = (), stack=None,
+                  generate: Callable[[], bool] | None = None) -> int:
     """The band volume between `inner` (the layer top and side walls, or the bare wall; route P: its layer stack's
     filler surface) and the join surface, meshed and written to bodyfit_<route>.msh (metres) - or, with route P's
-    `stack`, stitched with its prisms into constant/polyMesh. Returns 0, or raises (the stage's record says why)."""
+    `stack`, stitched with its prisms into constant/polyMesh. Returns 0, or FILL_AGAIN when `generate` (route P: the
+    stage's fill that lowers the columns where gmsh stopped at a point it named, LAD-cfd-19) asks for another fill,
+    or raises (the stage's record says why)."""
     geo = gmsh.model.geo
     geo.synchronize()
     j = np.load(ws / HX.JOIN_FILE)
@@ -62,7 +70,11 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     rec["filler"] = HX.CUBES
     rec["join_triangles"] = int(len(tris))
     t = time.monotonic()
-    gmsh.model.mesh.generate(3)
+    if generate is None:
+        gmsh.model.mesh.generate(3)
+    elif not generate():
+        # LAD-cfd-19's refill on the band: the columns where gmsh stopped were lowered; the caller fills again
+        return FILL_AGAIN
     rec["volume_s"] = round(time.monotonic() - t, 1)
     types: dict = {}
     for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
@@ -333,4 +345,4 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
                          "layer cells (step bands merged)": res.get("layer_cells")}
 
 
-__all__ = ["boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]
+__all__ = ["FILL_AGAIN", "boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]
