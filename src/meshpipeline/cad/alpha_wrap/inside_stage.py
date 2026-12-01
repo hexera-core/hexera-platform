@@ -175,7 +175,12 @@ def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[d
     try:
         return bind_intake(t, intake_patches, bore=bore)
     except BindError as exc:
-        if not bore or t.get("source") == "inside_wrap":
+        if t.get("source") == "inside_wrap":
+            # the wrap laid each opening's patch at the place the user marked, on the mouth's own outline: bound by
+            # name, and a typed size the mouth disagrees with is said, never a refusal (00212239: the confirmed
+            # "44 mm" was the flange's recess, the bore behind it 22 mm)
+            return bind_by_name(t, intake_patches, exc)
+        if not bore:
             raise
         wall = Path(str((t.get("stls") or {}).get("wall") or ""))
         if not wall.name:
@@ -197,7 +202,42 @@ def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[d
             raise
         logger.info("internal staging (%s): the confirmed openings were not where the staging measured them; the "
                     "inside wrap built the fluid from them instead (%s)", RULE, str(exc)[:200])
-        return bind_intake(wrapped, intake_patches, bore=bore)
+        try:
+            return bind_intake(wrapped, intake_patches, bore=bore)
+        except BindError as exc2:
+            return bind_by_name(wrapped, intake_patches, exc2)
+
+
+def bind_by_name(t: dict, intake_patches: list, exc: BaseException | None = None) -> tuple[dict, str, str]:
+    """INS-54: the inside wrap's record bound to the declaration by name (its openings ARE the confirmed ones), with a
+    plain note where a typed size disagrees with the mouth measured where the user marked it."""
+    from meshpipeline.engines.port_binding import Binding, apply_binding
+    declared = [p for p in intake_patches or [] if isinstance(p, dict)]
+    wall = next((str(p.get("name")) for p in declared if str(p.get("type") or "") == "wall"), "wall")
+    names = list(t.get("openings") or {})
+    out = apply_binding(t, Binding(wall_name=wall, port_map={n: n for n in names}, folded_into_wall=(), evidence=()))
+    notes = []
+    for p in declared:
+        n = str(p.get("name") or "")
+        o = (t.get("openings") or {}).get(n)
+        if not o:
+            continue
+        typed = None
+        if p.get("diameter_mm"):
+            import math
+            typed = math.pi * (float(p["diameter_mm"]) / 2.0) ** 2
+        elif p.get("width_mm") and p.get("height_mm"):
+            typed = float(p["width_mm"]) * float(p["height_mm"])
+        got = float(o.get("area") or 0.0) * 1e6
+        if typed and got and not 0.75 <= got / typed <= 1.25:
+            notes.append(f"{n} measures {got:.0f} mm2 at the place you marked (you gave {typed:.0f} mm2): the mouth's "
+                         "own size is meshed")
+    out["binding"]["size_notes"] = notes
+    note = "bound by name to the openings the inside wrap laid at your marked places" + (
+        ". Sizes: " + "; ".join(notes) if notes else "")
+    if exc is not None:
+        logger.info("internal staging (%s): %s (the binder had said: %s)", RULE, note, str(exc)[:160])
+    return out, wall, note
 
 
 def _why_words(exc: BaseException | str) -> str:

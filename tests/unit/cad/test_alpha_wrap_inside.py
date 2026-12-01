@@ -432,3 +432,17 @@ def test_a_wrapped_wall_far_from_the_part_is_never_handed_on(tmp_path, no_mmgs):
         IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None)
     assert e.value.code == "too_far" and not e.value.users
+
+
+def test_a_wrapped_record_binds_by_name_and_says_a_typed_size_the_mouth_disagrees_with():
+    """INS-54: the inside wrap's openings ARE the confirmed ones (laid where the user marked them, on the mouth's own
+    outline): bound by name; a typed size the mouth disagrees with (a flange recess typed for a 22 mm bore) is said."""
+    t = {"source": "inside_wrap", "stls": {"wall": "w.stl", "inlet": "i.stl", "outlet": "o.stl"},
+         "openings": {"inlet": {"area": 378.6e-6, "centroid": [0, 0, -0.062]},
+                      "outlet": {"area": 78.5e-6, "centroid": [0, 0, 0.1]}}}
+    patches = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, -62], "diameter_mm": 43.96},
+               {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0},
+               {"name": "wall", "type": "wall"}]
+    out, wall, note = IS.bind_by_name(t, patches)
+    assert wall == "wall" and set(out["stls"]) == {"wall", "inlet", "outlet"} and set(out["openings"]) == {"inlet", "outlet"}
+    assert "inlet measures 379 mm2 at the place you marked (you gave 1518 mm2)" in note and "outlet" not in note.split("Sizes:")[1]
