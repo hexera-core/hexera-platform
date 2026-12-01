@@ -153,15 +153,22 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     bare = np.zeros((0, 3))
     rounds: list[dict] = []
     (ws / BM.BARE_FILE).unlink(missing_ok=True)
+    name = "P"
     for k in range(BARE_ROUNDS + 1):
         if time.monotonic() >= deadline - 120.0 or (best is None and k and time.monotonic() >= share_by):
             break
-        r = route(ws, "P", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        if k == 0 and "mesh_ok" not in r and not r.get("stopped"):
+            # LAD-cfd-19's P1: the same stack with gmsh's Delaunay filler when HXT gave no mesh
+            record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
+            log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
+            name = "P1"
+            r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
         r["bare_round"] = k
         r["bare_nodes"] = int(len(bare))
         record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
         said = "clean" if P.clean(r) else (r.get("why") or r.get("fatal") or "checks missed")
-        log_lines.append(f"[bodyfit] wrapped route P round {k}: {said}")
+        log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {said}")
         if "mesh_ok" not in r:
             break
         better = best is None or P.clean(r) and not P.clean(best) or (not P.clean(best) and P.better(r, best))
