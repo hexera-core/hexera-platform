@@ -140,12 +140,19 @@ def test_gmsh_stages_mesh_a_straight_pipe(tmp_path):
         assert IM.main([str(tmp_path), stage, "2"]) == 0, json.loads((tmp_path / f"bodyfit_{stage}.json").read_text())
     a = json.loads((tmp_path / "bodyfit_iA.json").read_text())
     assert a["port_surfaces"]["in"] >= 1 and a["port_surfaces"]["out"] >= 1
+    # LAD-cfd-25: the core quality pass is iP's alone - on iA and iB it made a big fill twice and never bettered a
+    # worst face (122027, 164305 and 145928 hit the 100-minute wall with it)
+    for st in ("iA", "iB"):
+        assert "core_worst_steps" not in json.loads((tmp_path / f"bodyfit_{st}.json").read_text())
     assert a["elements3d"].get("Prism 6", 0) > 0
     text = (tmp_path / "bodyfit_iA.msh").read_text()
     assert '"in"' in text and '"out"' in text and '"wall"' in text
-    # route P: our own layers, none on the openings' rims, the caps closing the fill; every boundary face on a patch
+    # route P: our own layers, running into the openings' planes, the caps closing the fill; every boundary face on a
+    # patch
     rp = json.loads((tmp_path / "bodyfit_iP.json").read_text())
-    assert rp["ok"] and rp["rim_nodes_bare"] > 0 and rp["elements3d"]["Prism 6"] > 0
+    # the stack meets both flat caps in their plane: no bare rim, the caps meshed inside the ring of the tops
+    assert rp["ok"] and rp["caps_met_in_plane"] == 2 and rp["rim_nodes_bare"] == 0
+    assert "rim_in_plane_undone" not in rp and rp["elements3d"]["Prism 6"] > 0
     assert rp["stitch_boundary_faces_off_every_patch"] == 0 and rp["stitch_faces_shared_by_3_or_more"] == 0
     boundary = (tmp_path / "constant" / "polyMesh" / "boundary").read_text()
     for name in ("wall", "in", "out"):
@@ -600,3 +607,67 @@ def test_the_gate_passs_size_file_is_written_whole(tmp_path):
     P = np.c_[np.arange(n, dtype=float), np.zeros(n), np.zeros(n)]
     assert IP.write_sizes(tmp_path / "a.txt", P, np.ones(n)) == IP.SIZE_POINTS_MAX
     assert IP.write_sizes(tmp_path / "b.txt", P, np.ones(n), cap=False) == n
+
+
+def test_the_gate_pass_predicts_the_wall_it_would_make_before_meshing_it():
+    # CFDREQ-61: 170318 meshed a wall past the cell limit for 52 minutes and undid it; the count is predicted first
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    a = np.array([1.0, 1.0, 2.0])
+    h = np.array([1.0, 1.0, 1.0])
+    assert IM.wall_triangles_predicted(1000, a, h, h) == 1000
+    assert IM.wall_triangles_predicted(1000, a, h, h / math.sqrt(2.0)) == 2000
+    assert IM.wall_triangles_predicted(1000, a, h, np.array([0.5, 1.0, 1.0])) == 1750
+
+
+def test_the_finer_walls_fill_is_probed_only_when_the_gate_pass_kept_it():
+    from meshpipeline.engines.bodyfit import internal_run as IR
+    assert IR.gate_changed_wall({"gate_points_scaled": 5})
+    assert not IR.gate_changed_wall({"gate_points_scaled": 0})
+    for k in ("gate_skipped_at_limit", "gate_undone_at_limit", "gate_undone_after_error"):
+        assert not IR.gate_changed_wall({"gate_points_scaled": 5, k: True})
+
+
+def test_the_layer_top_is_cut_where_it_would_cross_an_opening_cap():
+    # LAD-cfd-25 (prism_layers.build closing): 157383 / 157702 - the layer top lifted through a cap, no filler filled it
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    k = 12
+    g = np.linspace(0.0, 11.0, k)
+    xx, yy = np.meshgrid(g, g)
+    V = np.c_[xx.ravel(), yy.ravel(), np.zeros(k * k)]
+    T = []
+    for i in range(k - 1):
+        for j in range(k - 1):
+            a, b, c, d = i * k + j, i * k + j + 1, (i + 1) * k + j, (i + 1) * k + j + 1
+            T += [(a, b, d), (a, d, c)]
+    T = np.array(T)
+    first, growth, n = 0.2, 1.2, 3
+    total = float(PL.stack_heights(first, growth, n)[-1])
+    # a cap standing across the middle (the plane x = 5.5), from under the layer top to well over it: the top
+    # passes through it, as at a rim the wall meets almost along the opening
+    cap_p = np.array([[5.5, 3.0, 0.3 * total], [5.5, 8.0, 0.3 * total], [5.5, 5.5, 3.0 * total]])
+    closing = (cap_p, np.array([[len(V), len(V) + 1, len(V) + 2]]))
+    rec: dict = {}
+    stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, closing=closing)
+    assert rec["filler_crossings_pass_0"] > 0
+    Pf, F = stack.filler_surface()
+    Fc = np.vstack([F, np.array([[len(Pf), len(Pf) + 1, len(Pf) + 2]])])
+    left = PL.crossing_triangles(np.vstack([Pf, cap_p]), Fc)
+    assert not len(left[left < len(F)])
+
+
+def test_closed_faces_are_split_before_gmsh_and_a_part_without_any_is_left_as_it_is(tmp_path):
+    # LAD-cfd-25 (split_closed_faces): 145189 / 147264 - gmsh's "Impossible to mesh periodic surface" on closed faces
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    cyl, box = tmp_path / "cyl.brep", tmp_path / "box.brep"
+    BRepTools.Write_s(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0.01, 0.05).Shape(), str(cyl))
+    BRepTools.Write_s(BRepPrimAPI_MakeBox(0.01, 0.02, 0.03).Shape(), str(box))
+    rec: dict = {}
+    assert IM.split_closed_faces(cyl, tmp_path / "s.brep", rec) == tmp_path / "s.brep"
+    assert rec["closed_faces_split"][1] > rec["closed_faces_split"][0] == 3
+    rec2: dict = {}
+    assert IM.split_closed_faces(box, tmp_path / "b.brep", rec2) == box and not rec2
