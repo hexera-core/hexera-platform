@@ -113,10 +113,16 @@ def pair_members(clear: list[str], pair: tuple[str, str], alone: list[Alone]) ->
 
 
 def failing_members(verdict: Any) -> list[str]:
-    """The members the whole part fails (not inconclusive), cheapest first by the panel's own seconds. Pure."""
+    """The members the whole part fails ON ITS GEOMETRY, cheapest first by the panel's own seconds. Pure.
+
+    Not a member the doomed cap cut (`capped_after_doom`) or the pool lost: it said nothing about the part, and
+    meshing every body with it measured nothing either. CRS v5 blocker round 2 (shaft, lab 2026-12-01): Netgen was
+    capped on f9501251fb30's whole part, passed all 7 bodies alone, and cost 208 s of the 320 s per-body step (the
+    housing alone 117 s, two pairs timed out) every round. Once the decided members pass, the cap no longer applies
+    and the next round's panel says whether Netgen fails."""
     rank = {n: i for i, n in enumerate(DEFAULT_ORDER)}
     failing = [r for r in getattr(verdict, "panel", None) or []
-               if getattr(r, "status", "pass") != "pass" and str(getattr(r, "error_kind", "")) != "infrastructure"]
+               if getattr(r, "status", "pass") != "pass" and str(getattr(r, "error_kind", "")) not in UNDECIDED_KINDS]
     failing.sort(key=lambda r: (float(getattr(r, "seconds", 0.0) or 0.0), rank.get(r.name, len(rank))))
     return [str(r.name) for r in failing]
 

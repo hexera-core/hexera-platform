@@ -356,3 +356,10 @@ def test_carry_on_ties_only_on_validity_passes_and_sicn():
 
     assert carry_on_from((1, 0, -1.0, 0.0, 0), (1, 0, -1.0, -0.4, -3))
     assert not carry_on_from((1, 1, -1.0, 0.0, 0), (1, 0, -1.0, 0.0, 0))
+
+
+def test_a_member_the_doomed_cap_cut_is_not_meshed_body_by_body():
+    v = SimpleNamespace(panel=[_r("netgen_occ", "fail", "capped_after_doom"), _r("gmsh_default", "fail",
+                                                                                  "overlapping_facets"),
+                               _r("gmsh_alt", "crashed", "infrastructure"), _r("gmsh_prod")])
+    assert PB.failing_members(v) == ["gmsh_default"]
