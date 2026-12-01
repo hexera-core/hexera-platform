@@ -446,3 +446,34 @@ def test_a_wrapped_record_binds_by_name_and_says_a_typed_size_the_mouth_disagree
     out, wall, note = IS.bind_by_name(t, patches)
     assert wall == "wall" and set(out["stls"]) == {"wall", "inlet", "outlet"} and set(out["openings"]) == {"inlet", "outlet"}
     assert "inlet measures 379 mm2 at the place you marked (you gave 1518 mm2)" in note and "outlet" not in note.split("Sizes:")[1]
+
+
+def test_the_mouth_behind_a_shallow_recess_is_the_bore():
+    """INS-54 for the port gate: an opening confirmed at a 1 mm deep 20 mm recess in front of a 10 mm bore has the
+    bore as its mouth (the narrowest outline read at the mouth and deeper in)."""
+    part = np.concatenate([tube(0.0, 100.0, 5.0, 12.0), tube(-1.0, 0.0, 10.0, 12.0, nz=2)])
+    got = IW.mouth_areas(part, [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, -1], "diameter_mm": 20.0},
+                                {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0}])
+    assert got["inlet"] == pytest.approx(np.pi * 25.0, rel=0.1)
+    assert got["outlet"] == pytest.approx(np.pi * 25.0, rel=0.1)
+
+
+def test_the_port_gate_takes_a_patch_on_the_mouth_behind_a_confirmed_recess(tmp_path):
+    from meshpipeline.engines import region_check as RC
+    part = np.concatenate([tube(0.0, 100.0, 5.0, 12.0), tube(-1.0, 0.0, 10.0, 12.0, nz=2)]) / 1000.0
+    V, F = O.weld(part, tol=1e-12)
+    O.write_stl(tmp_path / "input.stl", V, F)
+    patches = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, -1], "diameter_mm": 20.0},
+               {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0},
+               {"name": "wall", "type": "wall"}]
+
+    class Ctx:
+        workspace = str(tmp_path)
+        intake_patches = patches
+        manifest = {"quality": {"patch_areas_m2": {"inlet": 78.5e-6, "outlet": 78.5e-6},
+                                "port_openings_m2": {"inlet": 314.2e-6, "outlet": 78.5e-6}}}
+
+        def manifest_or_load(self):
+            return self.manifest
+    ok, _why = RC.gate_port_areas(Ctx())
+    assert ok

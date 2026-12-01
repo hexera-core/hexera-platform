@@ -302,6 +302,30 @@ def rim_at(o: Opening, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return rad, o.rim[k]
 
 
+def mouth_areas(part_T: np.ndarray, intake_patches: list) -> dict[str, float]:
+    """INS-54 FOR THE PORT GATE: each confirmed opening's MOUTH as the part has it at the place the user marked - its
+    plane (find_plane) and its outline (rim_profile), the area that outline encloses (mm2). A recess or a counterbore
+    confirmed at a size round a narrower bore reads the bore's own mouth. {} for an opening whose outline is not read."""
+    T = np.asarray(part_T, np.float64).reshape(-1, 3, 3)
+    if not len(T):
+        return {}
+    diag = float(np.linalg.norm(np.ptp(T.reshape(-1, 3), axis=0)))
+    loc, _pd = _locator(T)
+    out: dict[str, float] = {}
+    for o in openings_of(intake_patches):
+        find_plane(loc, T, o, diag)
+        got = []
+        # read at the mouth and deeper in (a quarter and half its half-size): the narrowest is the passage itself, a
+        # shallow recess or gasket step at the face is not
+        for depth in (0.05, 0.25, 0.5):
+            r = rim_profile(T, o, o.normal, depth * o.half)
+            if r is not None:
+                got.append(float(0.5 * (np.asarray(r, float) ** 2).sum() * (2.0 * np.pi / len(r))))
+        if got:
+            out[o.name] = min(got)
+    return out
+
+
 def find_plane(loc, T: np.ndarray, o: Opening, diag: float) -> None:
     """THE OPENING'S PLANE (sets o.normal, o.lid_radius, o.plane): free rays from the confirmed centre. The rays
     that get out of the part's reach point out of the opening (their mean is the first guess); the long rays on the
