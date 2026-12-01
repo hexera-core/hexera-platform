@@ -136,3 +136,15 @@ def budget_scale(faces: int | None, solids: int | None = None) -> float:
     span = math.log(BUDGET_SCALE_CEIL_FACES / BUDGET_SCALE_FLOOR_FACES)
     frac = math.log(faces / BUDGET_SCALE_FLOOR_FACES) / span
     return round(min(BUDGET_SCALE_MAX, 1.0 + (BUDGET_SCALE_MAX - 1.0) * frac), 4)
+
+
+#: CRS v5 CLASS LOOP / FALLBACK SPLIT (`repair_v5.loop`). OWNER DECISION ("TIME SPLIT B", 2026-11-30): the class loop
+#: may use this share of the (size-scaled) search wall, ON TOP of it, and the fallback search then gets the whole
+#: search wall, unchanged (only the file wall bounds it). Was 0.5. Measured on wave snap-nrm-202611290944 (7c00602ed,
+#: 109 broken conclusive dev files): on the 74 unrepaired files the fallback took 53% of their wall and cleaned none,
+#: 126 defects were never attempted and a median 871 s of file wall was left unused; on the 35 repaired files the
+#: fallback produced 13, each within 61-506 s of its own start. At 1.0 the loop + the whole fallback fit the file wall
+#: on 60 of the 74 and all 35. Where they do not, the loop is shortened so the fallback still gets MIN_FALLBACK_S: a
+#: fallback with less than that left is not started. Tune here, never in code.
+CLASS_LOOP_SHARE = 1.0
+MIN_FALLBACK_S = 60.0
