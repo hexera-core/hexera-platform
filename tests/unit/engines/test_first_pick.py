@@ -150,6 +150,15 @@ def test_the_record_names_the_rule_and_a_users_engine_still_wins():
     assert dr.engine_pick({**base, "engine_source": "user_direct", "approved": "snappy"}) == ("snappy", "ENG-6")
 
 
+def test_the_wrap_pick_is_recorded_as_its_own_rule():
+    # ENG-13 was replayed as ENG-4 (the replay's list held only ENG-2/3/12)
+    base = {"approved": "bodyfit", "recommended": "bodyfit", "recommended_rule": "ENG-13",
+            "measured": True, "own_format": []}
+    assert dr.engine_pick({**base, "engine_source": "suggested_confirmed"}) == ("bodyfit", "ENG-13")
+    from meshpipeline.application.why_record import _PICK_WORDS
+    assert {"ENG-12", "ENG-13", "ENG-16"} <= set(_PICK_WORDS)
+
+
 def test_a_failed_first_pick_moves_to_the_hex_dominant_meshers_on_the_cad_as_drawn():
     # the system's own pick made no mesh: SW-16 moves the run to the next ranked engine, another kind of cells only
     st = {"job_id": "j", "engine": "bodyfit", "engine_source": lad.SOURCE_SUGGESTED, "purpose": "external_cfd",
