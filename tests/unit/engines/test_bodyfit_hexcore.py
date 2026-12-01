@@ -624,3 +624,14 @@ def test_the_stage_fills_the_band_again_when_it_asks(monkeypatch, tmp_path):
     monkeypatch.setattr(real_gmsh, "finalize", lambda: None)
     assert BM.volume(tmp_path, _spec(), "P", {}, stack=Stack()) == 0
     assert seen == [True, True, True]
+
+
+def test_route_p1_fills_its_band_with_the_delaunay_filler_as_its_plain_fill(tmp_path):
+    # LAD-cfd-23: route P1 exists for a wall gmsh's HXT could not fill; its band was still filled by HXT and every P1
+    # cube fill on the board stopped there (1 Dec) - it takes the Delaunay filler (1), route P keeps HXT (10)
+    from meshpipeline.engines.bodyfit import hexcore_band as HBand
+    np.savez(tmp_path / HX.JOIN_FILE, points=np.eye(3), tris=np.array([[0, 1, 2]]), cube_min_mm=np.array(20.0))
+    for route, alg in (("P1", 1), ("P", 10), ("B", 10)):
+        g = _band_gmsh()
+        HBand.close_on_join(g, tmp_path, _spec(), route, {}, base=[(2, 1)], inner=[1], layer_vols=[])
+        assert ("Mesh.Algorithm3D", alg) in [c.args for c in g.option.setNumber.call_args_list], route

@@ -17,6 +17,8 @@ MM = 1000.0
 
 #: close_on_join's answer when route P's `generate` lowered the filler's columns where gmsh stopped: fill again
 FILL_AGAIN = -1
+#: the routes whose band is filled by gmsh's Delaunay filler, as their plain fill is (bodyfit_mesh.volume)
+DELAUNAY_ROUTES = ("P1",)
 
 
 def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: list, inner: list[int],
@@ -59,8 +61,10 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
     # the join is triangles (its squares split in their plane), so HXT fills the band with no pyramid; a stepped
-    # layer end (A3) has square side walls, which only the Delaunay fill closes
-    gmsh.option.setNumber("Mesh.Algorithm3D", 1 if bare_tags else 10)
+    # layer end (A3) has square side walls, which only the Delaunay fill closes; route P1 is route P with gmsh's
+    # Delaunay filler for a wall HXT could not fill (LAD-cfd-21's probe), so its band takes the Delaunay fill too -
+    # on HXT every P1 cube fill on the board stopped (00025560, 00040255, 00052596, 00074491, 00079908, 1 Dec)
+    gmsh.option.setNumber("Mesh.Algorithm3D", 1 if bare_tags or route in DELAUNAY_ROUTES else 10)
     gmsh.option.setNumber("Mesh.Optimize", 1)
     gmsh.model.addPhysicalGroup(2, [s[1] for s in base] + list(bare_tags), name=spec["wall_name"])
     gmsh.model.addPhysicalGroup(2, [s_join], name=HX.JOIN_BAND)
@@ -345,4 +349,4 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
                          "layer cells (step bands merged)": res.get("layer_cells")}
 
 
-__all__ = ["FILL_AGAIN", "boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]
+__all__ = ["DELAUNAY_ROUTES", "FILL_AGAIN", "boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]

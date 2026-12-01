@@ -33,6 +33,16 @@ _ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "n
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"
+#: VER-2's one non-orthogonality bar for every flow mesh (degrees) and its row's label
+NON_ORTHO_LIMIT = 70.0
+NON_ORTHO_LABEL = "Worst face non-orthogonality"
+#: past this a solver's non-orthogonal correction no longer holds the solution (the row's words say so)
+NON_ORTHO_SOLVER_CEILING = 85.0
+#: every flow engine whose mesh is a finite-volume mesh judged by checkMesh's measure, gmsh aside (it also builds FEA
+#: meshes, so its row names the flows)
+_FLOW_FV = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid")
+#: the keys the engines record their count of faces past 70 degrees under (checkMesh's "severely non-orthogonal")
+_OVER_70_KEYS = ("severe_non_ortho_faces", "non_ortho_faces_over_70", "nonortho_over_70")
 
 
 @dataclass(frozen=True)
@@ -59,21 +69,14 @@ class Limit:
 
 #: THE PRODUCTION LIMITS (VER-2), per engine and purpose.
 PRODUCTION_LIMITS: tuple[Limit, ...] = (
-    Limit("max_non_ortho", "Worst face non-orthogonality", "<=", 70.0, _OPENFOAM_HEX,
-          source=_CHECKMESH),
-    # Netgen's tetrahedra + prisms as an OpenFOAM polyMesh: the same checkMesh bar as the hex meshers
-    # (a Netgen mesh is several separate regions where the staged boundary is - a left and a right
-    # carotid - so it is not held to one region)
-    Limit("max_non_ortho", "Worst face non-orthogonality", "<=", 70.0, ("netgen",),
-          source=_CHECKMESH),
-    # VMTK's tetrahedra + prisms: the same bar as the other flow meshers (VER-2), read off VMTK's own quality
-    # record, which measures non-orthogonality as checkMesh does (engines/vmtk/vmtk_runner.check_mesh)
-    Limit("max_non_ortho", "Worst face non-orthogonality", "<=", 70.0, ("vmtk",),
-          source="engines/vmtk/vmtk_runner.check_mesh (tet_non_orthogonality, checkMesh's measure)"),
-    Limit("max_non_ortho", "Worst face non-orthogonality a CFD solver can correct", "<=", 85.0,
-          ("gmsh",), topologies=_CFD,
-          source="engines/gmsh/criteria.py (also gmsh's gating bar, so a mesh past it never "
-                 "validates)"),
+    # ONE BAR FOR EVERY FLOW MESH (VER-2): the worst face non-orthogonality at most 70 degrees, whoever built it - the
+    # hex meshers, Netgen's and VMTK's tetrahedra with prisms (VMTK reads it off its own record, measured as checkMesh
+    # measures it: engines/vmtk/vmtk_runner.check_mesh), the CAD-fitted mesher, the snap-grid engine, and gmsh on a
+    # flow (its FEA meshes are judged by the FEA rows). The CAD-fitted mesher had no row: a grounded part delivered at
+    # 86.6 degrees (462 faces past 70) read as a measured pass (combined-branch smoke, 1 Dec); gmsh's was 85.
+    Limit("max_non_ortho", NON_ORTHO_LABEL, "<=", NON_ORTHO_LIMIT, _FLOW_FV, source=_CHECKMESH),
+    Limit("max_non_ortho", NON_ORTHO_LABEL, "<=", NON_ORTHO_LIMIT, ("gmsh",), topologies=_CFD,
+          source=_CHECKMESH + "; gmsh on a flow (its own gating bar stays 85: engines/gmsh/criteria.py)"),
     Limit("skew_fraction", "Share of skewed faces", "<=", 5e-4, ("snappy", "cfmesh"),
           source="checkMesh's skewness bars (maxInternalSkewness 4, maxBoundarySkewness 20) as a "
                  "share of all faces (engines/snappy/criteria.py): a production limit on a sound "
@@ -128,6 +131,27 @@ def _passage(quality: Mapping) -> tuple[float | None, float | None]:
         side = _num(raw.get("p05")) if isinstance(raw, Mapping) else None
         return (side if side is not None else v.cells_across), v.floor
     return v.cells_across, v.floor
+
+
+def non_ortho_words(quality: Mapping, measured: Any, limit: Any) -> str:
+    """VER-2's non-orthogonality row, said in the row's own form with what the number alone leaves out: how many
+    faces are past the limit and, past NON_ORTHO_SOLVER_CEILING, that a solver's correction no longer holds there.
+    "" when the worst face meets the limit, was not measured, or there is nothing to add (no count, under the
+    ceiling: the generic row says it)."""
+    worst, lim = _num(measured), _num(limit)
+    if worst is None or lim is None or worst <= lim:
+        return ""
+    count = next((int(v) for v in (_num(quality.get(k)) for k in _OVER_70_KEYS) if v is not None), None)
+    past = worst > NON_ORTHO_SOLVER_CEILING
+    if not count and not past:
+        return ""
+    said = f"{NON_ORTHO_LABEL}: measured {worst:.1f}, limit at most {lim:.0f}"
+    if count:
+        said += f" ({count:,} face{'s' if count != 1 else ''} past it)"
+    if past:
+        said += (f" - past {NON_ORTHO_SOLVER_CEILING:.0f} degrees a solver's non-orthogonal correction no longer holds "
+                 "the solution there")
+    return said
 
 
 def wall_treatment(quality: Mapping) -> str:
@@ -412,6 +436,10 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
         rule = {"rule": SIDE_BY_SIDE_RULE} if side > 1 else {}
         row = {"key": lim.key, "label": label, "op": lim.op, "limit": limit,
                "measured": _plain(measured), "source": lim.source, **rule}
+        if lim.key == "max_non_ortho":
+            said = non_ortho_words(quality, measured, limit)
+            if said:
+                row["said"] = said
         if lim.key == "layer_coverage_pct":
             if quality.get("layer_coverage_basis") in ("first_cell", "first_cell_unmeasured"):
                 row["label"] = "Wall with its first cell at the height asked, or smaller where the part is thin (percent)"
