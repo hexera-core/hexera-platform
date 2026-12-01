@@ -199,11 +199,28 @@ def _threads() -> int:
     return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4))
 
 
-def _start(gmsh) -> None:
+def _start(gmsh, *, volume: bool = False) -> None:
+    """REPEATABLE (same part, same settings -> the same mesh; engines/determinism.py), as the external engine runs
+    (bodyfit_mesh._start, _mesh_wall): every pass from the fixed seed (_generate), the wall's curves and surfaces on one
+    thread, the volume stages on determinism.GMSH_THREADS (one). On the board two runs of the same tree gave 125115
+    181,295 / 181,123 cells and 140633 1,708,073 / 1,706,994 with gmsh on every core."""
+    from meshpipeline.engines import determinism as det
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 2)
-    gmsh.option.setNumber("General.NumThreads", _threads())
+    gmsh.option.setNumber("General.NumThreads", int(det.GMSH_THREADS) if volume else _threads())
+    gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
+    gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
+    if volume:
+        gmsh.option.setNumber("Mesh.MaxNumThreads3D", int(det.GMSH_THREADS))
+    gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+
+
+def _generate(gmsh, dim: int) -> None:
+    """A mesh pass from the fixed seed, the first and every re-mesh alike (repeatable, _start)."""
+    from meshpipeline.engines import determinism as det
+    gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+    gmsh.model.mesh.generate(dim)
 
 
 def fluid_side(vols: list[int], shared: dict[int, list[int]], cap_faces: set[int], seed_vol: int | None) -> set[int]:
@@ -308,7 +325,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
-        gmsh.model.mesh.generate(2)
+        _generate(gmsh, 2)
 
         def count() -> int:
             return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
@@ -329,7 +346,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             floor[0] = lo
             gmsh.option.setNumber("Mesh.MeshSizeMin", lo)
             gmsh.model.mesh.clear()
-            gmsh.model.mesh.generate(2)
+            _generate(gmsh, 2)
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
@@ -402,14 +419,14 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 rec["gate_floor_mm"] = round(lowest * 1e3, 4)
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()
-            gmsh.model.mesh.generate(2)
+            _generate(gmsh, 2)
             ntri = count()
             if allowed and wall_cells(spec, ntri) > allowed:
                 # past the cell limit: the gate pass is undone (the limit's own rules hold the plan there)
                 size_file.write_text(backup)
                 gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
                 gmsh.model.mesh.clear()
-                gmsh.model.mesh.generate(2)
+                _generate(gmsh, 2)
                 rec["gate_undone_at_limit"] = True
             rec["wall_estimate"] = wall_cells(spec, count())
     except Exception as exc:  # noqa: BLE001 - the wall as planned stands
@@ -464,7 +481,7 @@ def _gen3(gmsh, rec: dict) -> None:
     for alg in ALGORITHMS_3D:
         gmsh.option.setNumber("Mesh.Algorithm3D", alg)
         try:
-            gmsh.model.mesh.generate(3)
+            _generate(gmsh, 3)
             if sum(len(t) for t in gmsh.model.mesh.getElements(3)[1]) == 0:
                 raise RuntimeError("no 3D elements made")
             rec["algo3d"] = alg
@@ -501,7 +518,7 @@ def _write(gmsh, ws: Path, route: str, rec: dict) -> None:
 
 def route_b(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
-    _start(gmsh)
+    _start(gmsh, volume=True)
     try:
         gmsh.model.add("iB")
         _X, _pt = _load_patches(gmsh, ws, spec)
@@ -616,7 +633,7 @@ def layer_scale(X: np.ndarray, T: np.ndarray, total: float, rec: dict) -> np.nda
 def route_a(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
     n = int(spec.get("layers") or 0)
-    _start(gmsh)
+    _start(gmsh, volume=True)
     try:
         gmsh.model.add("read")
         X, patches = _load_patches(gmsh, ws, spec)
@@ -768,7 +785,7 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
             cap_keys[tuple(sorted(int(v) for v in r))] = i + 1
     Fall = np.vstack([F, *capF])
     used = np.unique(Fall)
-    _start(gmsh)
+    _start(gmsh, volume=True)
     try:
         gmsh.model.add("iP")
         tag = gmsh.model.addDiscreteEntity(2)
@@ -780,14 +797,16 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         _volume_options(gmsh, spec, ws)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1 if delaunay else 10)
         t0 = time.monotonic()
-        gmsh.model.mesh.generate(3)
+        _generate(gmsh, 3)
         rec["volume_s"] = round(time.monotonic() - t0, 1)
         tags, xyz, fill = _fill_now(gmsh)
         opts = tuple(spec.get("core_optimisers", CORE_OPTIMISERS) or ())
         if opts:
             t0 = time.monotonic()
             before = _worst_of(tags, xyz, fill)
+            from meshpipeline.engines import determinism as det
             for method in opts:
+                gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
                 gmsh.model.mesh.optimize(method)
             t2, x2, f2 = _fill_now(gmsh)
             after = _worst_of(t2, x2, f2)
