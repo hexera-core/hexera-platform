@@ -70,6 +70,10 @@ GATE_FLOOR = 12.5
 GATE_PASSES = 1
 #: the plan's size file as planned, kept beside the gate pass's rewrite so the run can go back to it (internal_run)
 SIZE_PLAN_FILE = "bodyfit_size_plan.txt"
+#: CFDREQ-61: the halvings that fit the gate pass's added points under the cell limit (2^16 = 65,536 points told apart)
+GATE_FIT_STEPS = 16
+#: CFDREQ-61: the wall triangles the prediction reads (a fixed, evenly spaced sample: repeatable)
+GATE_FIT_SAMPLE = 50_000
 #: LAD-cfd-25, THE CORE'S QUALITY PASS (on by default since measured): gmsh's tetrahedron optimisers run on route iP's
 #: fill after it is made ("" gmsh's own, "Netgen"); the filler surface - the layer top, the caps, the bare wall - is
 #: the fill's boundary and stays fixed, only the fill's inside nodes move, so the stitch to the prisms holds. On the
@@ -146,6 +150,14 @@ def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
     out = np.full(len(X), np.nan)
     out[used] = across
     return out
+
+
+def wall_triangles_predicted(ntri: int, areas: np.ndarray, h_now: np.ndarray, h_new: np.ndarray) -> int:
+    """CFDREQ-61: the wall's triangle count under new sizes, from its count as meshed: triangles go as area / size^2,
+    so the count scales by sum(area / h_new^2) / sum(area / h_now^2) over the same (sampled) wall triangles."""
+    a = np.asarray(areas, float)
+    base = float(np.sum(a / np.maximum(np.asarray(h_now, float), 1e-12) ** 2)) or 1.0
+    return int(ntri * float(np.sum(a / np.maximum(np.asarray(h_new, float), 1e-12) ** 2)) / base)
 
 
 def _spread(v) -> list[float]:
@@ -422,10 +434,13 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                     grp.append(np.full(len(t), names.index(r) if r in names else 0))
         allT = _outward(X, np.vstack(tris), np.concatenate(grp))
         Tw = allT[np.concatenate(grp) == 0]
-        return X, np.unique(Tw), gate_reading(X, Tw)
+        return X, Tw, gate_reading(X, Tw)
 
+    backup = None
     try:
-        X, wn, across = read()
+        X, Tw, across = read()
+        wn = np.unique(Tw)
+        rec["gate_read_s"] = round(time.monotonic() - t0, 1)
         rec["gate_p05_before"] = float(np.nanpercentile(across[wn], 5))
         size_file = ws / spec["size_file"]
         Ps, Hs = IP.read_sizes(size_file)
@@ -441,6 +456,39 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             (ws / SIZE_PLAN_FILE).write_text(backup)
             law = IP.SizeLaw(Ps * MM, new * MM, h_max, hold=hold * MM)
             ap, ah, ahold = gate_added_points(law, X[wn], across[wn], aim)
+            # CFDREQ-61: THE WALL THE PASS WOULD MAKE, PREDICTED BEFORE IT IS MESHED: the wall's triangles go as
+            # sum(area / size^2), so the count now times that sum's ratio (new law over the law as meshed) is the
+            # count the re-mesh would give. Past the cell limit the added points are kept for the worst readings first,
+            # as many as fit (170318: 125,287 points, a wall past the limit meshed and undone, 52 minutes)
+            plan_law = IP.SizeLaw(Ps * MM, Hs * MM, h_max, hold=hold * MM)
+            sub = np.linspace(0, len(Tw) - 1, min(len(Tw), GATE_FIT_SAMPLE)).astype(np.int64)   # a fixed sample
+            C = X[Tw[sub]].mean(axis=1)
+            T3 = X[Tw[sub]]
+            A = 0.5 * np.linalg.norm(np.cross(T3[:, 1] - T3[:, 0], T3[:, 2] - T3[:, 0]), axis=1)
+            ntri0 = count()
+            h0 = plan_law.many(C)
+
+            def predicted(k: int) -> int:
+                pts = np.vstack([Ps * MM, ap[:k]]) if k else Ps * MM
+                law_k = IP.SizeLaw(pts, np.concatenate([new * MM, ah[:k]]), h_max,
+                                   hold=np.concatenate([hold * MM, ahold[:k]]))
+                return wall_triangles_predicted(ntri0, A, h0, law_k.many(C))
+
+            order = np.argsort(ah / np.maximum(law.many(ap), 1e-12), kind="stable")   # the most refined first
+            ap, ah, ahold = ap[order], ah[order], ahold[order]
+            keep = len(ap)
+            if allowed and len(ap) and wall_cells(spec, predicted(keep)) > allowed:
+                lo_k, hi_k = 0, keep
+                for _ in range(GATE_FIT_STEPS):
+                    mid = (lo_k + hi_k + 1) // 2
+                    if wall_cells(spec, predicted(mid)) > allowed:
+                        hi_k = mid - 1
+                    else:
+                        lo_k = mid
+                keep = lo_k
+                rec["gate_points_cut_to_fit"] = int(len(ap) - keep)
+            ap, ah, ahold = ap[:keep], ah[:keep], ahold[:keep]
+            rec["gate_triangles_predicted"] = predicted(keep)
             rec["gate_points_added"] = int(len(ap))
             Ps, new, hold = np.vstack([Ps, ap / MM]), np.concatenate([new, ah / MM]), np.concatenate([hold, ahold / MM])
             IP.write_sizes(size_file, Ps, new, hold, cap=False)
@@ -458,10 +506,12 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 on_disk["min_m"] = lowest
                 spec_file.write_text(json.dumps(on_disk, indent=1, sort_keys=True, default=float))
                 rec["gate_floor_mm"] = round(lowest * 1e3, 4)
+            t1 = time.monotonic()
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()
             _generate(gmsh, 2)
             ntri = count()
+            rec["gate_remesh_s"] = round(time.monotonic() - t1, 1)
             if allowed and wall_cells(spec, ntri) > allowed:
                 # past the cell limit: the gate pass is undone (the limit's own rules hold the plan there)
                 size_file.write_text(backup)
@@ -470,10 +520,28 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 _generate(gmsh, 2)
                 rec["gate_undone_at_limit"] = True
             rec["wall_estimate"] = wall_cells(spec, count())
-            _X2, wn2, across2 = read()
-            rec["gate_p05_after"] = float(np.nanpercentile(across2[wn2], 5))
+            t1 = time.monotonic()
+            _X2, Tw2, across2 = read()
+            rec["gate_p05_after"] = float(np.nanpercentile(across2[np.unique(Tw2)], 5))
+            rec["gate_read_after_s"] = round(time.monotonic() - t1, 1)
     except Exception as exc:  # noqa: BLE001 - the wall as planned stands
         rec["gate_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        if backup is not None:
+            # the finer wall could not be meshed (147264: "Impossible to mesh periodic surface 1" left the wall with no
+            # triangles): the plan's sizes and floor back, and the wall meshed as planned
+            size_file.write_text(backup)
+            spec_file = ws / "bodyfit_spec.json"
+            if rec.pop("gate_floor_mm", None) is not None and spec_file.exists():
+                on_disk = json.loads(spec_file.read_text())
+                on_disk["min_m"] = float(spec["min_m"])
+                spec_file.write_text(json.dumps(on_disk, indent=1, sort_keys=True, default=float))
+            floor[0] = float(spec["min_m"]) * MM
+            gmsh.option.setNumber("Mesh.MeshSizeMin", floor[0])
+            gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
+            gmsh.model.mesh.clear()
+            _generate(gmsh, 2)
+            rec["gate_undone_after_error"] = True
+            rec["wall_estimate"] = wall_cells(spec, count())
     rec["gate_s"] = round(time.monotonic() - t0, 1)
     return count()
 

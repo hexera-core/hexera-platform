@@ -600,3 +600,13 @@ def test_the_gate_passs_size_file_is_written_whole(tmp_path):
     P = np.c_[np.arange(n, dtype=float), np.zeros(n), np.zeros(n)]
     assert IP.write_sizes(tmp_path / "a.txt", P, np.ones(n)) == IP.SIZE_POINTS_MAX
     assert IP.write_sizes(tmp_path / "b.txt", P, np.ones(n), cap=False) == n
+
+
+def test_the_gate_pass_predicts_the_wall_it_would_make_before_meshing_it():
+    # CFDREQ-61: 170318 meshed a wall past the cell limit for 52 minutes and undid it; the count is predicted first
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    a = np.array([1.0, 1.0, 2.0])
+    h = np.array([1.0, 1.0, 1.0])
+    assert IM.wall_triangles_predicted(1000, a, h, h) == 1000
+    assert IM.wall_triangles_predicted(1000, a, h, h / math.sqrt(2.0)) == 2000
+    assert IM.wall_triangles_predicted(1000, a, h, np.array([0.5, 1.0, 1.0])) == 1750
