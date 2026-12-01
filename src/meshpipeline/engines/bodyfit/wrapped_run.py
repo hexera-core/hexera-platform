@@ -58,17 +58,22 @@ WRAP_STAGE_MIN_M = 24.0
 #: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
 #: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
 JOB_STEP_MIN = 30.0
-#: the hex core build, refit to the FAILING case (site job 0828d46c: 13.0 min on a 1.2 M wall before "the cut stayed
-#: pinched"); a core that builds takes 1.5-2.4 min per M - the plan prices the slow case
-HEXCORE_MIN = 11.0
+#: the hex core build per M. Measured with the pinch repair that gives way locally (fix/cfd-hexcore-fill 326a875e9,
+#: testlab-1, 3 wrapped jobs at once on 4 cores each): aircraft 0.56 M 2.64 min (4.7 min/M), glider 0.65 M 2.42 (3.7),
+#: prop12 0.86 M 2.24 (2.6; its cut pinched and was mended in 2 rounds) - priced at about the slowest x 1.6. (Site job
+#: 0828d46c took 13.0 min on its 1.2 M wall before "the cut stayed pinched": the old repair's 30 rounds, on the site's
+#: machine; on the lab prop12's core with those 30 rounds took 2.0 min in all)
+HEXCORE_MIN = 7.5
 ROUND_MIN = 5.5
 ROUND_MIN2 = 3.2
 TAIL_MIN = 3.0
 TAIL_MIN_M = 3.0
-#: WHEN THE CUBE FILL IS NOT BUILT the fill falls to tetrahedra from the wall's own cells: measured on the glider (a
-#: 651,938-triangle wall): 46,270,773 cells and 23-26 minutes for one round - per wall triangle and per M
-TETS_CELLS_PER_WALL_TRIANGLE = 71.0
-TETS_ROUND_MIN = 40.0
+#: WHEN THE CUBE FILL IS NOT BUILT the fill falls to route P's plain tetrahedra, graded from the layer top's own size
+#: at the plan's growth (bodyfit_mesh.fill_sizes, 200dade48). Measured: glider 0.65 M wall 6,296,895 cells (9.7 per
+#: wall triangle), 7.0 min a round (10.8 min/M); prop12 0.85 M 8,356,373 (9.8), 10.6 min (12.5 min/M) - priced at
+#: the largest x 1.5. (Before the grading the glider's were 46,270,773 cells, 71 per triangle, 27.8 min.)
+TETS_CELLS_PER_WALL_TRIANGLE = 15.0
+TETS_ROUND_MIN = 19.0
 #: words a user may write that say to wait for the wrapped hex core mesh (lift the 60-minute cap)
 PATIENCE = ("take longer", "takes longer", "taking longer", "however long", "no matter how long", "don't mind waiting",
             "do not mind waiting", "happy to wait", "willing to wait", "can wait", "even if it is slow",

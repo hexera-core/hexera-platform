@@ -447,13 +447,14 @@ def test_the_first_pass_check_uses_the_plans_numbers():
     assert WRP.early_check({})(n_pred, camaro_first) == ""
 
 
-def _run_after_core(tmp_path, *, wall: int, hexcore: dict, routes: list, budget_s: float = 6 * 3600):
+def _run_after_core(tmp_path, *, wall: int, hexcore: dict, routes: list, budget_s: float = 6 * 3600,
+                    ceiling: int = 20_000_000):
     from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
     V, F = _box()
     tmp_path.mkdir(parents=True, exist_ok=True)
     write_stl(tmp_path / BM.SURFACE_STL, V, F)
     (tmp_path / "constant").mkdir(exist_ok=True)
-    spec = {"wrap": {"allowed": True, "reason": "not_closed", "attempt_max_s": 3600, "cell_ceiling": 20_000_000},
+    spec = {"wrap": {"allowed": True, "reason": "not_closed", "attempt_max_s": 3600, "cell_ceiling": ceiling},
             "layers": 3, "first_m": 1e-4, "layer_growth": 1.2, "time_budget_s": budget_s}
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
     record: dict = {"routes": []}
@@ -471,13 +472,36 @@ def _run_after_core(tmp_path, *, wall: int, hexcore: dict, routes: list, budget_
 
 
 def test_no_cube_fill_on_a_big_wall_steps_aside_before_the_tetrahedra(tmp_path):
-    # site job 0828d46c: a 1.2 M wall, the cut pinched; the tetrahedra would have made ~85 M cells - never started
-    best, rec = _run_after_core(tmp_path, wall=400_000, routes=[],
+    # no cube fill: the graded tetrahedra are priced per wall triangle; past the ceiling they are never started
+    best, rec = _run_after_core(tmp_path, wall=400_000, routes=[], ceiling=5_000_000,
                                 hexcore={"ok": False, "why": "the cut stayed pinched after 30 rounds (8 faces)"})
     assert best is None
     why = rec["wrap"]["refused"]
     assert "the cube fill could not be built on the wrapped wall (the cut stayed pinched" in why
-    assert "about 28,400,000 cells, past the 20,000,000 built without asking" in why
+    assert "about 6,000,000 cells, past the 5,000,000 built without asking" in why
+
+
+def test_no_cube_fill_steps_aside_when_the_tetrahedra_do_not_fit_the_minutes_left(tmp_path):
+    # 1.2 M wall: the cubes' plan fits the 60-minute attempt, the tetrahedra's (7.5 + 19 + 3 per M + 4) do not
+    best, rec = _run_after_core(tmp_path, wall=1_200_000, routes=[],
+                                hexcore={"ok": False, "why": "the pinch repair gave up 9000 cubes (6.0% of the core)"})
+    assert best is None
+    why = rec["wrap"]["refused"]
+    assert "about 18,000,000 cells and take about 39 minutes, more than the 29 minutes left" in why
+    assert rec["wrap"]["clock"]["tets_cells_predicted"] == 18_000_000
+
+
+def test_the_refit_rates_price_every_measured_row_with_room():
+    # the proof rows after both fill fixes (testlab-1, 1 Dec): wall triangles, hex core minutes; the graded
+    # tetrahedra's cells and minutes for one round. The plan's prices are at or above every one of them.
+    for tris, core_min in ((557_572, 2.64), (651_938, 2.42), (863_702, 2.24)):
+        assert WRP.HEXCORE_MIN * tris / 1e6 >= 1.5 * core_min
+    for tris, cells, minutes in ((651_938, 6_296_895, 7.0), (849_606, 8_356_373, 10.6)):
+        assert WRP.TETS_CELLS_PER_WALL_TRIANGLE * tris >= 1.4 * cells
+        assert WRP.TETS_ROUND_MIN * tris / 1e6 >= 1.4 * minutes
+    # the founder's aircraft (site job 0828d46c): 1,252,232 wall triangles after mmgs's first pass
+    assert round(WRP.predict_minutes(1_252_232, 0)) == 29
+    assert round(WRP.predict_minutes(1.3 * 1_200_000, 0)) == 37       # the first-pass check's predicted wall
 
 
 def test_no_sound_round_after_a_clock_cut_is_a_told_step_aside(tmp_path):
