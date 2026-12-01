@@ -176,6 +176,10 @@ def _gate_generate(gmsh, rec: dict, key: str = "gate") -> None:
         except Exception as exc:  # noqa: BLE001 - the next algorithm is tried
             err = exc
             errors.append(f"{alg}: {type(exc).__name__}: {exc}"[:160])
+            if "periodic surface" in str(exc):
+                # gmsh's periodic-surface stop is not the algorithm's: no other one meshed such a face on the board
+                # (145189: all three, 588 s) - the error stands at once
+                break
             continue
         if alg != GATE_2D_ALGORITHMS[0]:
             rec[f"{key}_2d_algorithm"] = alg
@@ -322,6 +326,52 @@ def fluid_side(vols: list[int], shared: dict[int, list[int]], cap_faces: set[int
     return keep
 
 
+#: the fluid solid with its closed faces split, as gmsh meshes it (split_closed_faces)
+SPLIT_BREP = "bodyfit_fluid_split.brep"
+
+
+def split_closed_faces(src: Path, dst: Path, rec: dict) -> Path:
+    """LAD-cfd-25: THE FLUID'S CLOSED FACES SPLIT before gmsh meshes them. A face that closes on itself (a whole
+    cylinder or cone on its seam, a sphere) is what gmsh meshes as a periodic surface, and under the planned sizes it
+    can stop the wall: 145189's planned wall ("Impossible to mesh periodic surface 8", every 2D algorithm, every run),
+    147264's finer gate wall. ShapeUpgrade_ShapeDivideClosed cuts each into open faces on the same surface, so no
+    patch changes: a split face is the same wall (the openings' caps are flat faces, never closed). `dst` when anything
+    was split (rec closed_faces_split: faces before, after), else `src` itself - a part with no closed face meshes as
+    before, byte for byte."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.ShapeExtend import ShapeExtend_Status
+    from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideClosed
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS_Shape
+
+    def nfaces(shape) -> int:
+        n, ex = 0, TopExp_Explorer(shape, TopAbs_FACE)
+        while ex.More():
+            n += 1
+            ex.Next()
+        return n
+    try:
+        shape = TopoDS_Shape()
+        if not BRepTools.Read_s(shape, str(src), BRep_Builder()):
+            return src
+        sd = ShapeUpgrade_ShapeDivideClosed(shape)
+        sd.SetNbSplitPoints(1)
+        if not sd.Perform() or not sd.Status(ShapeExtend_Status.ShapeExtend_DONE):
+            return src
+        out = sd.Result()
+        before, after = nfaces(shape), nfaces(out)
+        if after <= before:
+            return src
+        BRepTools.Write_s(out, str(dst))
+        rec["closed_faces_split"] = [before, after]
+        return dst
+    except Exception as exc:  # noqa: BLE001 - the solid as built, unsplit
+        rec["closed_faces_split_error"] = f"{type(exc).__name__}: {exc}"[:160]
+        return src
+
+
 def _fluid(ws: Path) -> dict:
     return json.loads((ws / "bodyfit_fluid.json").read_text())
 
@@ -335,7 +385,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
     try:
         gmsh.model.add("fluid")
         gmsh.option.setNumber("Geometry.OCCScaling", MM)
-        gmsh.model.occ.importShapes(str(ws / "bodyfit_fluid.brep"))
+        gmsh.model.occ.importShapes(str(split_closed_faces(ws / "bodyfit_fluid.brep", ws / SPLIT_BREP, rec)))
         gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
         gmsh.model.occ.synchronize()
         vols = gmsh.model.getEntities(3)

@@ -651,3 +651,21 @@ def test_the_layer_top_is_cut_where_it_would_cross_an_opening_cap():
     Fc = np.vstack([F, np.array([[len(Pf), len(Pf) + 1, len(Pf) + 2]])])
     left = PL.crossing_triangles(np.vstack([Pf, cap_p]), Fc)
     assert not len(left[left < len(F)])
+
+
+def test_closed_faces_are_split_before_gmsh_and_a_part_without_any_is_left_as_it_is(tmp_path):
+    # LAD-cfd-25 (split_closed_faces): 145189 / 147264 - gmsh's "Impossible to mesh periodic surface" on closed faces
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    cyl, box = tmp_path / "cyl.brep", tmp_path / "box.brep"
+    BRepTools.Write_s(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0.01, 0.05).Shape(), str(cyl))
+    BRepTools.Write_s(BRepPrimAPI_MakeBox(0.01, 0.02, 0.03).Shape(), str(box))
+    rec: dict = {}
+    assert IM.split_closed_faces(cyl, tmp_path / "s.brep", rec) == tmp_path / "s.brep"
+    assert rec["closed_faces_split"][1] > rec["closed_faces_split"][0] == 3
+    rec2: dict = {}
+    assert IM.split_closed_faces(box, tmp_path / "b.brep", rec2) == box and not rec2
