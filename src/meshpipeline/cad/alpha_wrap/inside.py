@@ -1046,7 +1046,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
                 br = None
             at = None if br is None or br.get("at") is None else np.asarray(br["at"], float)
             past = None
-            if at is not None:
+            if at is not None and br is not None:
                 for o in ops:
                     rel = at - o.centre
                     ax = float(rel @ o.normal)

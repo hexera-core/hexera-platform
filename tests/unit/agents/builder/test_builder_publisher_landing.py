@@ -27,7 +27,8 @@ CLOSURE = {
     # 16th note: a case the size brake stopped, which no re-plan can make smaller, is meshed with
     # the brake released (RUN-8) - said once, instead of the run ending with no mesh
     # 1 warning: the leak writer's fault on a body patch named wall, and the rerun that cured it (RUN-14)
-    "engines/snappy/drivers.py": {"ameshing": 1, "aerror": 5, "anote": 17, "ameshed": 2, "aplan": 2,
+    # 18th note: a thin gap in the fluid left unresolved is named on the internal pass (CFDREQ-58)
+    "engines/snappy/drivers.py": {"ameshing": 1, "aerror": 5, "anote": 18, "ameshed": 2, "aplan": 2,
                                   "atool_call": 1, "atool_result": 1, "awarn": 1},
     "engines/snappy/planner.py": {"areasoning": 2},
     "contracts/rationale.py": {"arationale": 1},
