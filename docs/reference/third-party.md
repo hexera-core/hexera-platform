@@ -76,12 +76,14 @@ licenses, see `requirements/runtime.txt` and the `Dockerfile`, and are not vendo
   or later**; CGAL's kernel and support packages are under the GNU Lesser General Public License 3.0 or later.
   A commercial licence for all of it is sold by GeometryFactory. CGAL's `LICENSE`, `LICENSE.GPL` and
   `LICENSE.LGPL` are installed beside the program at `/opt/alphawrap/` in the mesh image.
-- **What we ship:** ONE program of ours, `hexera-alphawrap` (source `deploy/docker/alphawrap.cpp`, about 60
-  lines: read a triangle soup, call `CGAL::alpha_wrap_3`, write the closed skin), compiled in the
+- **What we ship:** ONE program of ours, `hexera-alphawrap` (source `deploy/docker/alphawrap.cpp`, about 90
+  lines: read a triangle soup, call `CGAL::alpha_wrap_3` - from outside, or with `--seeds` from points inside a
+  cavity (the same package's own `seed_points` option; no further CGAL package) - and write the closed skin),
+  compiled in the
   `alphawrap-build` stage of the `Dockerfile` against the unmodified CGAL 5.6.3 release archive (SHA-256
   checked). Because it is built against GPL packages, **the program is a GPL-3.0-or-later work**; its source is
   installed beside it at `/opt/alphawrap/src/alphawrap.cpp`. It runs as a separate program (a subprocess of
-  `src/meshpipeline/cad/alpha_wrap/wrap.py`); nothing of CGAL is linked into our Python code. **Statically
+  `src/meshpipeline/cad/alpha_wrap/wrap.py` and `inside.py`); nothing of CGAL is linked into our Python code. **Statically
   linked:** GMP and MPFR (Ubuntu's packages, LGPL-3.0). **Dynamically linked system libraries:** libc, libm,
   libstdc++. Boost headers (Boost Software License 1.0) are used at build time only.
 - **What it owes:** today the program runs only inside our cloud mesh runner and is not distributed (the GPL,
@@ -89,7 +91,9 @@ licenses, see `requirements/runtime.txt` and the `Dockerfile`, and are not vendo
   to a customer**, the GPL-3.0 applies to `hexera-alphawrap`: the image must carry the GPL text (it does) and an
   offer of the complete source (our `alphawrap.cpp` and CGAL 5.6.3) - or a GeometryFactory commercial licence
   must be bought first. The founder decides on GPL use before this ships to customers.
-- **Used by:** `src/meshpipeline/cad/alpha_wrap/wrap.py` (rule WRAP-2 in `docs/RULES.md`).
+- **Used by:** `src/meshpipeline/cad/alpha_wrap/wrap.py` (rule WRAP-2 in `docs/RULES.md`, the wrap round a
+  body) and `src/meshpipeline/cad/alpha_wrap/inside.py` (rule WRAP-7, the inside wrap of an internal flow's
+  fluid, the `--seeds` mode).
 
 ## vtk.js, `ui/vendor/vtk.js`
 

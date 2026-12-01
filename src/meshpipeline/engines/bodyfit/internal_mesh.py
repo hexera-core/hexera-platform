@@ -277,8 +277,110 @@ def _fluid(ws: Path) -> dict:
     return json.loads((ws / "bodyfit_fluid.json").read_text())
 
 
+#: INS-54 + LAD-cfd-25 ON A WRAPPED FLUID WALL: the inside wrap's wall (fluid_boundary.stl, one named solid per
+#: patch) remeshed by mmgs to the plan's own sizes (its growth law at each point), its patches kept, gated (WRAP-5)
+WRAPPED_REMESH_SHARE = 0.5
+
+
+def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
+    """The named surface (SURFACE_MSH, mm) of a fluid wall the inside wrap built (no CAD fluid solid): the staged
+    patches read back, remeshed to the plan's size law with each patch its own reference (cad/alpha_wrap/remesh), the
+    wall gate's sliver pass, then one discrete surface per patch. The wall is held to the cell limit as surface()
+    holds the CAD wall: past it the sizes grow by the overshoot's square root, at most WALL_REFITS times."""
+    import gmsh
+
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round, weld
+    from meshpipeline.cad.stl_io import read_stl_solids
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    solids = read_stl_solids(ws / "fluid_boundary.stl")
+    wall = str(spec["wall_name"])
+    names = [wall, *[str(p["name"]) for p in spec.get("ports") or []]]
+    Ts, Ls = [], []
+    for k, n in enumerate(names):
+        T = np.asarray(solids.get(n) or [], float).reshape(-1, 3, 3) * MM
+        Ts.append(T)
+        Ls.append(np.full(len(T), k, np.int64))
+    T = np.concatenate(Ts)
+    L0 = np.concatenate(Ls)
+    missing = [n for k, n in enumerate(names) if k and not (L0 == k).any()]
+    rec["surfaces"] = {n: int((L0 == k).sum()) for k, n in enumerate(names)}
+    rec["volumes"] = 1
+    rec["wall_from"] = "inside wrap (INS-54)"
+    if missing or not len(T):
+        rec["why"] = "no wrapped face for the opening " + ", ".join(missing) if missing else "no wrapped wall"
+        return FAILED
+    diag = float(np.linalg.norm(np.ptp(T.reshape(-1, 3), axis=0)))
+    V, F = weld(T, tol=1e-9 * diag)
+    # each welded face keeps its patch (matched to its triangle by its centre: weld drops only collapsed ones)
+    from scipy.spatial import cKDTree
+    _d, j = cKDTree(T.mean(axis=1)).query(V[F].mean(axis=1))
+    L = L0[j]
+    hmin, hmax = float(spec["min_m"]) * MM, float(spec["max_m"]) * MM
+    Ps, Hs = IP.read_sizes(ws / spec["size_file"])
+    law = IP.SizeLaw(Ps * MM, Hs * MM, hmax, hold=IP.read_hold(ws / spec["size_file"]) * MM)
+    sv = np.clip(law.many(V), hmin, hmax)
+    allowed = wall_allowed(spec)
+    t0 = time.monotonic()
+    W = WF = WL = None
+    for k in range(WALL_REFITS + 1):
+        W, WF, rr = RM.remesh(V, F, ws / "_isurface_remesh", hmax=hmax, hmin=hmin, thin_floor=0.0,
+                              timeout=1800.0, patch=L, sizes=sv)
+        WL = rr.pop("patch_labels")
+        est = wall_cells(spec, int(len(WF)))
+        rec["wall_estimate"] = est
+        if not allowed or est <= allowed or k == WALL_REFITS:
+            break
+        grow = min(MAX_COARSEN, max(1.25, (est / allowed) ** 0.5))
+        sv = np.clip(sv * grow, hmin, hmax)
+        rec["wall_refits"] = k + 1
+    rec["remesh_s"] = round(time.monotonic() - t0, 1)
+    target = np.clip(law.many(W), hmin, hmax)
+    W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target,
+                           seconds=600.0)
+    W2 = float32_round(W2)
+    ck = G.checks(W2, WF2)
+    rec["gate"] = {"checks": ck, "seconds": grec.get("seconds")}
+    if not ck["passes"]:
+        rec["why"] = "the wrapped wall could not be made clean at the plan's sizes"
+        return FAILED
+    if len(WF2) == len(WF) and np.array_equal(WF2, WF):
+        L2 = WL
+    else:
+        _d, j = cKDTree(W[WF].mean(axis=1)).query(W2[WF2].mean(axis=1))
+        L2 = np.asarray(WL)[j]
+    rec["surfaces"] = {n: int((L2 == k).sum()) for k, n in enumerate(names)}
+    lost = [n for k, n in enumerate(names) if k and not (L2 == k).any()]
+    if lost:
+        rec["why"] = "the remeshed wall lost the opening " + ", ".join(lost)
+        return FAILED
+    _start(gmsh)
+    try:
+        gmsh.model.add("fluid")
+        tags = {k: gmsh.model.addDiscreteEntity(2) for k in range(len(names)) if (L2 == k).any()}
+        first = next(iter(tags.values()))
+        gmsh.model.mesh.addNodes(2, first, list(range(1, len(W2) + 1)), W2.ravel().tolist())
+        etag = 1
+        for k, tag in tags.items():
+            f = WF2[L2 == k]
+            gmsh.model.mesh.addElementsByType(tag, 2, list(range(etag, etag + len(f))), (f + 1).ravel().tolist())
+            etag += len(f)
+            gmsh.model.addPhysicalGroup(2, [tag], name=names[k])
+        rec["triangles"] = int(len(WF2))
+        gmsh.option.setNumber("Mesh.SaveAll", 0)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.write(str(ws / SURFACE_MSH))
+        return 0
+    finally:
+        gmsh.finalize()
+
+
 def surface(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
+
+    if spec.get("inside_wrap"):
+        return surface_from_wrap(ws, spec, rec)
 
     from meshpipeline.engines.bodyfit import internal_plan as IP
     fl = _fluid(ws)

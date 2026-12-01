@@ -1,0 +1,275 @@
+"""The inside wrap (cad/alpha_wrap/inside.py WRAP-7, words WRAP-8, inside_stage.py INS-54) on synthetic tubes. The wrap
+program and mmgs are native (tests/native); here the program is a stub that returns the skin CGAL's cavity wrap gives
+for these shapes (the space the seeds reach, `offset` inside its walls), and the remesh hands the skin on unchanged."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from meshpipeline.cad.alpha_wrap import inside as IW
+from meshpipeline.cad.alpha_wrap import inside_stage as IS
+from meshpipeline.cad.alpha_wrap import mesh_ops as O
+from meshpipeline.cad.alpha_wrap import remesh as RM
+from meshpipeline.cad.alpha_wrap import words as WD
+
+N = 48
+
+
+def _ring(r, z, n=N):
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return np.column_stack([r * np.cos(a), r * np.sin(a), np.full(n, float(z))])
+
+
+def _band(ra, za, rb, zb, nz=1, n=N):
+    out = []
+    for k in range(nz):
+        A = _ring(ra + (rb - ra) * k / nz, za + (zb - za) * k / nz, n)
+        B = _ring(ra + (rb - ra) * (k + 1) / nz, za + (zb - za) * (k + 1) / nz, n)
+        for i in range(n):
+            j = (i + 1) % n
+            out += [[A[i], A[j], B[j]], [A[i], B[j], B[i]]]
+    return np.asarray(out, float)
+
+
+def _disc(r, z, n=N):
+    c = np.array([0.0, 0.0, float(z)])
+    R = _ring(r, z, n)
+    return np.asarray([[c, R[i], R[(i + 1) % n]] for i in range(n)], float)
+
+
+def _orient(T, inside):
+    """Each triangle turned so its normal points out of the region `inside` (a point test)."""
+    T = np.asarray(T, float).copy()
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    bad = np.array([inside(c + 0.05 * m) for c, m in zip(T.mean(axis=1), n, strict=True)])
+    T[bad] = T[bad][:, ::-1]
+    return T
+
+
+def tube(z0=0.0, z1=100.0, ri=5.0, ro=7.0, nz=20):
+    """A thick-walled tube (the metal), normals out of the metal; its bore is open at both ends."""
+    T = np.concatenate([_band(ri, z0, ri, z1, nz), _band(ro, z0, ro, z1, nz), _band(ri, z0, ro, z0),
+                        _band(ri, z1, ro, z1)])
+    return _orient(T, lambda p: ri < np.hypot(p[0], p[1]) < ro and z0 < p[2] < z1)
+
+
+def cylinder(r, z0, z1, nz=20):
+    """A closed cylinder, normals out of it (the skin of the space inside a bore)."""
+    T = np.concatenate([_band(r, z0, r, z1, nz), _disc(r, z0), _disc(r, z1)])
+    return _orient(T, lambda p: np.hypot(p[0], p[1]) < r and z0 < p[2] < z1)
+
+
+PORTS = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, 0], "diameter_mm": 10.0},
+         {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0},
+         {"name": "wall", "type": "wall"}]
+
+
+def stub_program(pieces_of):
+    """A wrap program that writes the skin `pieces_of(offset)` returns (a list of closed triangle sets)."""
+    def run(soup, seeds, out, alpha, offset, *, timeout):
+        T = np.concatenate(pieces_of(offset))
+        V, F = O.weld(T, tol=1e-9)
+        O.write_stl(out, V, F)
+        return {"ok": True, "seconds": 0.1, "faces": int(len(F))}
+    return run
+
+
+@pytest.fixture
+def no_mmgs(monkeypatch):
+    """The remesh hands the skin on as it is, its patches kept (mmgs is native)."""
+    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None):
+        return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
+    monkeypatch.setattr(RM, "remesh", remesh)
+
+
+def test_the_openings_come_from_the_confirmed_places_and_sizes():
+    ops = IW.openings_of(PORTS + [{"name": "slot", "type": "outlet", "near_mm": [1, 2, 3], "width_mm": 4.0,
+                                   "height_mm": 3.0}, {"name": "lost", "type": "outlet", "diameter_mm": 3.0}])
+    assert [o.name for o in ops] == ["inlet", "outlet", "slot"]
+    assert ops[0].half == pytest.approx(5.0) and ops[0].size == pytest.approx(10.0)
+    assert ops[2].half == pytest.approx(2.5) and ops[2].size == pytest.approx(3.0) and ops[2].area == 12.0
+
+
+def test_the_plane_of_a_pipe_mouth_points_out_and_its_lid_covers_the_rim():
+    T = tube()
+    ops = IW.openings_of(PORTS)
+    loc, _pd = IW._locator(T)
+    for o, z in zip(ops, (-1.0, 1.0), strict=True):
+        IW.find_plane(loc, T, o, 101.0)
+        assert o.normal[2] == pytest.approx(z, abs=0.01)
+        assert o.plane["rim_ok"] and o.plane["rim_cover"] >= IW.RIM_COVER
+        assert o.lid_radius >= IW.LID_HALF * o.half
+
+
+def test_a_counterbored_mouth_gets_a_lid_wider_than_its_counterbore():
+    # the inlet is marked at the mouth of a 13 mm counterbore 6 mm deep, in front of the 10 mm bore
+    T = np.concatenate([tube(), tube(-6.0, 0.0, 6.5, 9.0, nz=4)])
+    ops = IW.openings_of([{**PORTS[0], "near_mm": [0, 0, -6]}, PORTS[1]])
+    loc, _pd = IW._locator(T)
+    IW.find_plane(loc, T, ops[0], 110.0)
+    assert ops[0].normal[2] == pytest.approx(-1.0, abs=0.01)
+    assert ops[0].plane["rim_ok"]
+    assert ops[0].lid_radius >= 1.2 * 6.5
+
+
+def test_a_straight_tube_gives_one_space_with_its_two_openings(tmp_path, no_mmgs):
+    def skin(offset):
+        return [cylinder(5.0 - offset, offset, 100.0 - offset)]
+    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                       log=lambda s: None)
+    r = w.record
+    assert r["alpha_mm"] == pytest.approx(1.25)            # the smallest opening (10 mm) / 8
+    assert len(r["attempts"]) == 1                          # the bore (10 mm) asks no finer wrap
+    for name in ("inlet", "outlet"):
+        assert r["patches"][name]["faces"] > 0
+        assert r["patches"][name]["area_mm2"] == pytest.approx(np.pi * 25.0, rel=0.1)
+    assert O.open_and_shared(w.F) == (0, 0)
+    assert r["distances"]["wall_to_file_p95_mm"] < 0.05
+    assert not r["closed_off"].get("said")
+    assert np.hypot(*w.interior[:2]) < 5.0 and 0.0 < w.interior[2] < 100.0
+
+
+def test_a_skin_outside_the_part_is_a_leak_named_with_its_hole(tmp_path, no_mmgs):
+    T = tube(nz=40)
+    c = T.mean(axis=1)
+    hole = (c[:, 0] > 0) & (np.abs(c[:, 1]) < 2.5) & (np.abs(c[:, 2] - 50.0) < 2.5)
+    T = T[~hole]
+
+    def skin(offset):                                       # the wrap got out and wrapped the part's outside
+        return [cylinder(7.0 + offset, -offset, 100.0 + offset)]
+    with pytest.raises(IW.InsideRefused) as e:
+        IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                       log=lambda s: None)
+    assert e.value.code == "leak" and e.value.users
+    assert "not marked as an opening" in e.value.words
+    at = e.value.record["refusal"]["at"]
+    assert at is None or (at[0] > 4.0 and abs(at[2] - 50.0) < 6.0)     # (placed by the real wrap: tests/native)
+
+
+def test_a_plug_in_the_bore_is_a_wall_in_the_way_with_its_thickness(tmp_path, no_mmgs):
+    def skin(offset):                                       # the inlet's space ends at z=45, the outlet's at z=55
+        return [cylinder(5.0 - offset, offset, 45.0 - offset), cylinder(5.0 - offset, 55.0 + offset, 100.0 - offset)]
+    with pytest.raises(IW.InsideRefused) as e:
+        IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                       log=lambda s: None)
+    assert e.value.code == "no_way_through" and e.value.users
+    ref = e.value.record["refusal"]
+    assert ref["wall_mm"] == pytest.approx(10.0, abs=0.5) and not ref["seam"]
+    assert abs(ref["at"][2] - 50.0) < 1.0
+    assert "a wall or a closed valve is in the way" in e.value.words and "10.0 mm" in e.value.words
+
+
+def test_two_spaces_that_touch_are_a_seam_not_a_wall(tmp_path, no_mmgs):
+    def skin(offset):
+        return [cylinder(5.0 - offset, offset, 50.0 - offset), cylinder(5.0 - offset, 50.0 + offset, 100.0 - offset)]
+    with pytest.raises(IW.InsideRefused) as e:
+        IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                       log=lambda s: None)
+    assert e.value.code == "no_way_through" and e.value.record["refusal"]["seam"]
+    assert "touch" in e.value.words and "seam" in e.value.words
+
+
+def test_one_opening_alone_is_refused_before_any_wrap(tmp_path):
+    with pytest.raises(IW.InsideRefused) as e:
+        IW.wrap_inside(tube(), IW.openings_of(PORTS[:1]), tmp_path, timeout_s=60, program=None)
+    assert e.value.code == "too_few_openings"
+
+
+def test_the_delivered_words_carry_the_parts_own_numbers_and_a_closed_branch():
+    rec = {"distances": {"wall_to_file_p95_mm": 0.02, "wall_to_file_max_mm": 0.4, "sharp_edges_p95_mm": 0.3,
+                         "sharp_edges_max_mm": 0.6}, "sealed_gap_mm": 1.2,
+           "closed_off": {"said": True, "lost_share": 0.031, "spots": [{"centre_mm": [1, 2, 3], "size_mm": 14.0}]}}
+    s = WD.inside_delivered_words(rec, "the fluid could not be closed from your CAD as drawn")
+    for bit in ("wrapping its inside", "0.02 mm", "0.4 mm", "rounded by up to 0.3 mm", "1.2 mm",
+                "(1.0, 2.0, 3.0)", "3.1%"):
+        assert bit in s
+
+
+def test_the_stage_writes_one_staging_record_and_refusals_stand_for_the_next_engine(tmp_path, monkeypatch, no_mmgs):
+    from meshpipeline.cad.internal_surface import InternalSurfaceError
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    T = tube() / 1000.0
+    V, F = O.weld(T, tol=1e-12)
+    O.write_stl(ws / "input.stl", V, F)
+
+    def skin(offset):
+        return [cylinder(5.0 - offset, offset, 100.0 - offset)]
+    real = IW.wrap_inside
+    monkeypatch.setattr(IW, "wrap_inside", lambda *a, **k: real(*a, **{**k, "program": stub_program(skin)}))
+    rec = IS.stage_by_inside_wrap(ws, ws / "_internal_stls", intake_patches=PORTS, why="test")
+    assert rec["source"] == "inside_wrap" and rec["wall_bounds_fluid"]
+    assert set(rec["stls"]) == {"wall", "inlet", "outlet"} and set(rec["openings"]) == {"inlet", "outlet"}
+    assert rec["openings"]["inlet"]["normal"][2] == pytest.approx(-1.0, abs=0.01)
+    assert np.hypot(*rec["interior_point"][:2]) < 0.005
+    text = Path(rec["fluid_boundary"]).read_text()
+    assert "solid inlet" in text and "solid outlet" in text and "solid wall" in text
+    q = IS.delivered_quality(ws)
+    assert q["wrap"]["inside"] and "wrapping its inside" in q["wrap"]["words"]
+    # another engine's staging folder gets the same record, copied, without wrapping again
+    monkeypatch.setattr(IW, "wrap_inside", lambda *a, **k: pytest.fail("wrapped twice"))
+    rec2 = IS.stage_by_inside_wrap(ws, ws / "_other", intake_patches=PORTS, why="test")
+    assert Path(rec2["stls"]["wall"]).parent == ws / "_other"
+    # a refusal the user has to settle stands, in its words, for every engine
+    ws2 = tmp_path / "ws2"
+    ws2.mkdir()
+    O.write_stl(ws2 / "input.stl", V, F)
+
+    def refused(*a, **k):
+        raise IW.InsideRefused("leak", "The fluid inside your part gets out through a hole.", {}, users=True)
+    monkeypatch.setattr(IW, "wrap_inside", refused)
+    for _ in range(2):
+        with pytest.raises(InternalSurfaceError, match="gets out through a hole"):
+            IS.stage_by_inside_wrap(ws2, ws2 / "_internal_stls", intake_patches=PORTS, why="test")
+
+
+def test_a_fluid_domain_upload_or_missing_places_are_not_wrapped(tmp_path):
+    assert not IS.applies(PORTS, "fluid-domain")
+    assert not IS.applies([{"name": "inlet", "type": "inlet", "diameter_mm": 5.0}, PORTS[1]], "solid-body")
+    assert IS.stage_by_inside_wrap(tmp_path, tmp_path / "x", intake_patches=PORTS, input_kind="fluid-domain") is None
+
+
+def test_the_surface_staging_hands_a_stop_to_the_inside_wrap(tmp_path, monkeypatch):
+    from meshpipeline.cad import internal_surface as ISF
+    from meshpipeline.cad.internal_surface import InternalSurfaceError
+
+    def stop(*a, **k):
+        raise InternalSurfaceError("the surface passes through itself")
+    monkeypatch.setattr(ISF, "_stage_internal_surface", stop)
+    seen = {}
+
+    def wrapped(ws, out, **k):
+        seen.update(k)
+        return {"source": "inside_wrap"}
+    monkeypatch.setattr(IS, "stage_by_inside_wrap", wrapped)
+    out = ISF.stage_internal_surface(tmp_path / "input.stl", tmp_path / "_internal_stls", intake_patches=PORTS)
+    assert out == {"source": "inside_wrap"} and "passes through itself" in seen["why"]
+    with pytest.raises(InternalSurfaceError):
+        ISF.stage_internal_surface(tmp_path / "input.stl", tmp_path / "_internal_stls", intake_patches=PORTS,
+                                   inside_wrap=False)
+    monkeypatch.setattr(IS, "stage_by_inside_wrap", lambda *a, **k: None)   # ours failed: the stop stands
+    with pytest.raises(InternalSurfaceError, match="passes through itself"):
+        ISF.stage_internal_surface(tmp_path / "input.stl", tmp_path / "_internal_stls", intake_patches=PORTS)
+
+
+def test_ver25_before_meshing_swaps_a_staged_wall_that_is_not_the_parts_fluid(tmp_path, monkeypatch):
+    from meshpipeline.engines import cad_fluid_check as C
+    from meshpipeline.engines.workspace_facts import CAD_FLUID_RECORD
+    t = {"source": "surface", "stls": {}}
+    rec = {"ok": True, "volume_m3": 5.88e-7, "staged_volume_m3": 7.57e-7}
+    (tmp_path / CAD_FLUID_RECORD).write_text(json.dumps(rec))
+    monkeypatch.setattr(C, "check_now", lambda *a, **k: dict(rec))
+    (tmp_path / IS.REPORT_FILE).write_text(json.dumps({"built": True, "volume_mm3": 590.0}))
+    monkeypatch.setattr(IS, "stage_by_inside_wrap", lambda ws, out, **k: {"source": "inside_wrap", "why": k["why"]})
+    out = C.hold(tmp_path, t, cad_path="x.step", to_metres=1e-3, intake_patches=PORTS)
+    assert out["source"] == "inside_wrap" and "29% larger" in out["why"]
+    assert json.loads((tmp_path / CAD_FLUID_RECORD).read_text())["staged_volume_m3"] == pytest.approx(5.9e-7)
+    # within VER-25's band, or no CAD fluid in time: the staged wall stands
+    monkeypatch.setattr(C, "check_now", lambda *a, **k: {"ok": True, "volume_m3": 1.0, "staged_volume_m3": 1.02})
+    assert C.hold(tmp_path, t, cad_path="x.step", to_metres=1e-3) is t
+    monkeypatch.setattr(C, "check_now", lambda *a, **k: None)
+    assert C.hold(tmp_path, t, cad_path="x.step", to_metres=1e-3) is t

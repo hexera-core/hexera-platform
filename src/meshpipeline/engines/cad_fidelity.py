@@ -278,7 +278,7 @@ def _restaged(ws: Path, intake_patches) -> Surface | None:
     got: Surface | None = None
     try:
         if read_stl(src).n <= MAX_RESTAGE_TRIANGLES:
-            rec = stage_internal_surface(src, out, intake_patches=list(intake_patches),
+            rec = stage_internal_surface(src, out, inside_wrap=False, intake_patches=list(intake_patches),
                                          input_kind=key[2])
             fb = Path(str(rec.get("fluid_boundary") or ""))
             got = read_stl(fb) if fb.exists() else None

@@ -1,0 +1,245 @@
+# Responsibility: INS-54 - WHERE THE INSIDE WRAP SITS: an internal flow whose fluid the shared staging cannot close from
+# the part (or whose staged wall does not match the fluid built from the CAD, VER-25) gets its fluid wall from the
+# inside wrap (WRAP-7), written as the one staging record every internal mesher reads, and said on delivery (WRAP-8).
+# Owns: when the wrap is tried, the record it writes (patch STLs in metres, the one-file boundary, the openings, a
+# point inside the fluid), the report the delivery reads, and which refusal stands (the wrap's when it is the user's
+# to settle, else the staging's own).
+# Boundaries: reads the run's metre surface (input.stl, the part's own tessellation) and the confirmed openings; never
+# changes the customer's file; meshes nothing and picks no engine - the meshers' normal internal ranking runs on it.
+# Collaborates with: cad/alpha_wrap/inside.py (the wrap), cad/internal_surface.py and cad/cad_tessellate.py (the
+# staging that calls it), engines/cad_fluid_check.py (VER-25 before meshing), engines/manifest.py (the delivered words).
+"""INS-54, IN ONE PARAGRAPH.
+
+The internal staging builds the fluid's closed wall from the part: its B-rep's faces closed at the confirmed openings,
+or its surface closed there. On awkward CAD - bodies that overlap, open shells, a rim no lid can span, a surface that
+passes through itself - it cannot, and before this the run stopped there with nothing for any mesher. Now, before
+that stop is said, the inside wrap builds the fluid's wall from the same part and the same confirmed openings. It
+becomes the staging record (wall, one patch per opening, a point inside), so snappyHexMesh, cfMesh, Netgen, gmsh and
+VMTK mesh it as they mesh any closed fluid wall, ranked as they always are; a typed engine still wins. When the wrap
+refuses for a reason the user has to settle (a leak through an unmarked hole, an inlet that reaches no outlet), its
+words replace the staging's, because they name the place; when it fails for reasons of ours, the staging's own stop
+stands. The same happens when the fluid built from the CAD's own faces (VER-25, run before meshing for a CAD upload)
+says the staged wall is not the part's fluid. Every delivery built on it says so, with the part's own numbers.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+RULE = "INS-54"
+#: the inside wrap's whole time (seconds): planes, wrap(s), projection, remesh, gate and measures
+STAGE_SECONDS = 1800.0
+#: what the wrap writes beside the run, and the folder it works in
+REPORT_FILE = "inside_wrap_report.json"
+WORK_DIR = "_inside_wrap"
+
+
+def _report_path(ws: Path) -> Path:
+    return Path(ws) / REPORT_FILE
+
+
+def read_report(workspace) -> dict | None:
+    """The inside wrap's report when this run's fluid wall was built by it (or it refused), else None."""
+    try:
+        p = _report_path(Path(workspace))
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except (OSError, ValueError):
+        return None
+
+
+def delivered_quality(workspace) -> dict:
+    """WRAP-8 on the mesh's record (engines/manifest): {"wrap": {..., "words"}} when the fluid wall the mesh was built
+    on is the inside wrap's, else {}. final_result says the words on every delivery."""
+    rep = read_report(workspace)
+    if not rep or not rep.get("built"):
+        return {}
+    d = rep.get("distances") or {}
+    out = {"wrapped": True, "inside": True, "rule": "WRAP-8", "reason": rep.get("why"),
+           "alpha_mm": rep.get("alpha_mm"), "sealed_gap_mm": rep.get("sealed_gap_mm"),
+           "wall_to_file_p95_mm": d.get("wall_to_file_p95_mm"), "wall_to_file_max_mm": d.get("wall_to_file_max_mm"),
+           "file_to_wall_p95_mm": d.get("file_to_wall_p95_mm"), "file_to_wall_max_mm": d.get("file_to_wall_max_mm"),
+           "sharp_edges_p95_mm": d.get("sharp_edges_p95_mm"), "sharp_edges_max_mm": d.get("sharp_edges_max_mm"),
+           "words": rep.get("words")}
+    return {"wrap": {k: v for k, v in out.items() if v is not None}}
+
+
+def _part_triangles_mm(ws: Path) -> np.ndarray | None:
+    from meshpipeline.cad.alpha_wrap.mesh_ops import read_stl
+    p = Path(ws) / "input.stl"
+    if not p.exists():
+        return None
+    T = read_stl(p) * 1000.0
+    return T if len(T) else None
+
+
+def applies(intake_patches, input_kind: str) -> bool:
+    """A flow through a part (not a fluid-domain upload: that solid IS the fluid), with at least one inlet and one
+    outlet confirmed with a place."""
+    from meshpipeline.cad.alpha_wrap.inside import openings_of
+    if str(input_kind or "").strip() == "fluid-domain":
+        return False
+    ops = openings_of(intake_patches or [])
+    return any(o.role == "inlet" for o in ops) and any(o.role == "outlet" for o in ops)
+
+
+def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str = "", why: str = "",
+                         timeout_s: float = STAGE_SECONDS) -> dict | None:
+    """INS-54: the fluid wall by the inside wrap, as the staging record (cad/internal_surface.write_staged's shape).
+    None when it does not apply or failed for reasons of ours (the caller's own stop stands); raises
+    InternalSurfaceError with the wrap's words when it refused for a reason the user has to settle. Run once per
+    workspace: a second call (another engine's staging) returns the same record, or raises the same refusal."""
+    from meshpipeline.cad.alpha_wrap import inside as IW
+    from meshpipeline.cad.internal_surface import InternalSurfaceError
+    ws = Path(workspace)
+    out_dir = Path(out_dir)
+    prior = read_report(ws)
+    if prior is not None:
+        if prior.get("built") and (Path(prior.get("record_path") or "")).exists():
+            rec = json.loads(Path(prior["record_path"]).read_text())
+            return _copy_record(rec, out_dir) if Path(rec["stls"]["wall"]).parent != out_dir else rec
+        if prior.get("refused") and prior.get("users"):
+            raise InternalSurfaceError(str(prior.get("words")))
+        return None
+    if not applies(intake_patches, input_kind):
+        return None
+    T = _part_triangles_mm(ws)
+    if T is None:
+        return None
+    ops = IW.openings_of(intake_patches)
+    from meshpipeline.engines.workspace_facts import read_leak_closing
+    leak_mm = 1000.0 * float(read_leak_closing(ws) or 0.0)
+    logger.info("internal staging (%s): building the fluid by wrapping the part's inside from %d confirmed openings "
+                "(%s)", RULE, len(ops), why[:200])
+    try:
+        wall = IW.wrap_inside(T, ops, ws / WORK_DIR, timeout_s=timeout_s, log=lambda s: logger.info("%s", s),
+                              seal_mm=leak_mm or None)
+    except IW.InsideRefused as exc:
+        rep = {"rule": RULE, "built": False, "refused": exc.code, "users": bool(exc.users), "words": exc.words,
+               "why": why, "record": {k: exc.record.get(k) for k in ("openings", "attempts", "alpha_mm", "spaces",
+                                                                     "refusal", "steps_s")}}
+        _report_path(ws).write_text(json.dumps(rep, indent=1, default=str))
+        logger.warning("internal staging (%s): the inside wrap refused (%s): %s", RULE, exc.code, exc.words)
+        if exc.users:
+            raise InternalSurfaceError(exc.words) from None
+        return None
+    except Exception as exc:  # noqa: BLE001 - ours: the staging's own stop stands
+        logger.warning("internal staging (%s): the inside wrap failed (%s: %s)", RULE, type(exc).__name__, exc,
+                       exc_info=True)
+        _report_path(ws).write_text(json.dumps({"rule": RULE, "built": False, "refused": "error", "users": False,
+                                                "words": f"{type(exc).__name__}: {exc}"[:300], "why": why}))
+        return None
+    rec = write_record(wall, out_dir, why=why)
+    from meshpipeline.cad.alpha_wrap.words import inside_delivered_words
+    r = wall.record
+    rep = {"rule": RULE, "built": True, "why": why, "record_path": str(out_dir / "internal_surface.json"),
+           "words": inside_delivered_words(r, why),
+           **{k: r.get(k) for k in ("alpha_mm", "offset_mm", "sealed_gap_mm", "distances", "closed_off", "patches",
+                                    "wall_triangles", "volume_mm3", "seconds", "attempts", "openings", "steps_s",
+                                    "alpha_from")}}
+    _report_path(ws).write_text(json.dumps(rep, indent=1, default=str))
+    logger.info("internal staging (%s): %s", RULE, rep["words"])
+    return rec
+
+
+def _why_words(exc: BaseException | str) -> str:
+    """The staging's stop, as the reason the wrap was used ('the staging could not close the fluid: ...')."""
+    w = " ".join(str(exc).split()).rstrip(".")
+    return f"the fluid could not be closed from your CAD as drawn ({w[:220]})" if w else \
+        "the fluid could not be closed from your CAD as drawn"
+
+
+def write_record(wall, out_dir: Path, *, why: str = "") -> dict:
+    """The staging record (metres) every internal mesher reads, written into out_dir: a binary STL per patch (the wall
+    under "wall"), the one-file named boundary, internal_surface.json."""
+    from meshpipeline.cad.stl_io import _write_solid, write_stl_binary
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    V = np.asarray(wall.V, float) / 1000.0
+    F = np.asarray(wall.F, np.int64)
+    L = np.asarray(wall.labels, np.int64)
+    names = ["wall"] + [o.name for o in wall.openings]
+    stls: dict[str, str] = {}
+    boundary = out_dir / "fluid_boundary.stl"
+    openings: dict[str, dict] = {}
+    with boundary.open("w", encoding="utf-8") as fh:
+        for k, name in enumerate(names):
+            T = V[F[L == k]]
+            path = out_dir / ("wall.stl" if k == 0 else f"{_file_safe(name)}.stl")
+            write_stl_binary(path, T)
+            stls[name] = str(path)
+            if len(T):
+                _write_solid(fh, name, [tuple(map(tuple, t)) for t in T.tolist()])
+            if k:
+                o = wall.openings[k - 1]
+                cr = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]) if len(T) else np.zeros((0, 3))
+                a = 0.5 * np.linalg.norm(cr, axis=1)
+                area = float(a.sum())
+                cen = (T.mean(axis=1) * a[:, None]).sum(axis=0) / area if area > 0 else o.centre / 1000.0
+                openings[name] = {"area": round(area, 10), "centroid": [round(float(v), 6) for v in cen],
+                                  "normal": [round(float(v), 6) for v in o.normal], "kind": "lid",
+                                  "flow_area": round(area, 10), "declared": True}
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    passage_wall = None
+    if len(getattr(wall, "inside_T", ())):
+        # CFDREQ-57: the part's own inside faces, wound out of the fluid - where the meshers read the passages
+        passage_wall = out_dir / "passage_wall.stl"
+        write_stl_binary(passage_wall, np.asarray(wall.inside_T, float) / 1000.0)
+    record = {
+        "stls": stls,
+        "interior_point": [round(float(v) / 1000.0, 7) for v in wall.interior],
+        "bbox_min": [round(float(v), 6) for v in lo],
+        "bbox_max": [round(float(v), 6) for v in hi],
+        "openings": openings,
+        "n_wall_faces": int(np.sum(L == 0)),
+        "wall_bounds_fluid": True,
+        "sealed": {"undeclared_openings": [], "open_rims": []},
+        "fluid_boundary": str(boundary),
+        "wall_name": "wall",
+        "source": "inside_wrap",
+        "passage_wall": str(passage_wall) if passage_wall else None,
+        "inside_wrap": {"rule": RULE, "why": why, "alpha_mm": wall.record.get("alpha_mm"),
+                        "offset_mm": wall.record.get("offset_mm")},
+        "facts": {"inside_wrap": {k: wall.record.get(k) for k in ("alpha_mm", "offset_mm", "sealed_gap_mm",
+                                                                   "wall_triangles", "volume_mm3", "patches")},
+                  "staging_failed": why},
+    }
+    (out_dir / "internal_surface.json").write_text(json.dumps(record, indent=1, default=str))
+    return record
+
+
+def _copy_record(rec: dict, out_dir: Path) -> dict:
+    """The record built once, copied into another engine's staging folder (each engine stages into its own)."""
+    import shutil
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    new = json.loads(json.dumps(rec))
+    for k, p in rec["stls"].items():
+        q = out_dir / Path(p).name
+        if Path(p).resolve() != q.resolve():
+            shutil.copyfile(p, q)
+        new["stls"][k] = str(q)
+    if rec.get("passage_wall") and Path(rec["passage_wall"]).exists():
+        pw = out_dir / "passage_wall.stl"
+        if Path(rec["passage_wall"]).resolve() != pw.resolve():
+            shutil.copyfile(rec["passage_wall"], pw)
+        new["passage_wall"] = str(pw)
+    fb = out_dir / "fluid_boundary.stl"
+    if Path(rec["fluid_boundary"]).resolve() != fb.resolve():
+        shutil.copyfile(rec["fluid_boundary"], fb)
+    new["fluid_boundary"] = str(fb)
+    (out_dir / "internal_surface.json").write_text(json.dumps(new, indent=1, default=str))
+    return new
+
+
+def _file_safe(name: str) -> str:
+    import re
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(name)) or "patch"
+
+
+__all__ = ["REPORT_FILE", "RULE", "STAGE_SECONDS", "applies", "delivered_quality", "read_report",
+           "stage_by_inside_wrap", "write_record"]

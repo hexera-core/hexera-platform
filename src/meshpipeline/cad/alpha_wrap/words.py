@@ -77,4 +77,107 @@ def refused_words(why: str) -> str:
             "other meshers try the file as drawn.")
 
 
-__all__ = ["RULE", "delivered_words", "refused_words", "why_wrapped"]
+# ------------------------------------------------------------------------------- WRAP-8: the inside wrap's words ----
+RULE_INSIDE = "WRAP-8"
+
+
+def _at(p) -> str:
+    try:
+        x, y, z = (float(v) for v in p)
+    except (TypeError, ValueError):
+        return ""
+    return f" at about ({x:.1f}, {y:.1f}, {z:.1f}) mm"
+
+
+def _cap(name) -> str:
+    n = str(name or "the inlet")
+    return n[:1].upper() + n[1:]
+
+
+def _names(names) -> str:
+    n = [str(x) for x in names or []]
+    return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1] if n else "the other openings"
+
+
+def inside_refused_words(code: str, **kw) -> str:
+    """WRAP-8: why the inside wrap could not build the fluid's wall, in plain words, and what to do - with the place
+    (millimetres, the file's frame) and the size where it is known. A refusal the user (or the CAD) has to settle says
+    what to change; one of ours says only that this way did not work."""
+    if code == "leak":
+        w = kw.get("width_mm")
+        size = f", about {_mm(w)} wide" if w else ""
+        if kw.get("lid"):
+            return (f"The fluid gets out past the lid on {kw['lid']}{_at(kw.get('at'))}{size}: the opening's rim "
+                    f"does not lie in one plane with it, or the opening is not where it is marked. Check where "
+                    f"{kw['lid']} is marked on the picture, then run again.")
+        return (f"The fluid inside your part gets out through a hole that is not marked as an opening"
+                f"{_at(kw.get('at'))}{size}. Mark that hole as an opening on the picture (or close it in the CAD), "
+                "then run again.")
+    if code == "no_way_through":
+        where = _at(kw.get("at"))
+        wall = kw.get("wall_mm")
+        if kw.get("seam"):
+            return (f"{_cap(kw.get('inlet'))} does not reach {_names(kw.get('others'))}: two bodies of your part "
+                    f"touch{where} with no gap between them, and that seam closes the passage. Join the bodies into "
+                    "one in the CAD (or move the openings), then run again.")
+        thick = f" (a wall about {_mm(wall)} thick)" if wall else ""
+        return (f"{_cap(kw.get('inlet'))} does not reach {_names(kw.get('others'))}: a wall or a closed valve is "
+                f"in the way{where}{thick}. Check the openings on the picture, or open the passage in the CAD, then "
+                "run again.")
+    if code == "separate_spaces":
+        groups = "; ".join(", ".join(g) for g in kw.get("groups") or [])
+        return (f"The inside of your part is {len(kw.get('groups') or [])} separate spaces ({groups}), so "
+                f"{_names(kw.get('others'))} cannot be reached from {kw.get('inlet')}: they come nearest"
+                f"{_at(kw.get('at'))}"
+                + (f", with a wall about {_mm(kw.get('wall_mm'))} thick between them" if kw.get("wall_mm") else "")
+                + ". Mesh each space as its own job, or open the way between them in the CAD.")
+    if code == "not_reached":
+        return (f"The wrap could not get into {_names(kw.get('names'))} from just inside "
+                f"{'it' if len(kw.get('names') or []) == 1 else 'them'}: the opening is not where it is marked, or "
+                "its inside is closed. Check it on the picture, then run again.")
+    if code == "too_few_openings":
+        return "The fluid needs at least one inlet and one outlet, each marked on the picture with its place and size."
+    if code == "too_big":
+        return (f"Your part is too big against its smallest opening ({_mm(kw.get('d_min'))}) to wrap its inside "
+                f"finely enough: it would need about {float(kw.get('faces') or 0) / 1e6:.0f} million triangles.")
+    if code == "memory":
+        return f"Wrapping the inside of your part needed more than the {kw.get('gb'):g} GB of memory it may use."
+    if code == "timed_out":
+        return f"Wrapping the inside of your part did not finish within {float(kw.get('minutes') or 0):.0f} minutes."
+    if code == "not_clean":
+        return "The wrapped fluid wall could not be made clean enough to mesh (it crossed itself or did not close)."
+    if code == "too_big_wall":
+        return str(kw.get("why") or "The wrapped fluid wall would be too big.")
+    return "The inside of your part could not be wrapped" + (f" ({kw['why']})" if kw.get("why") else "") + "."
+
+
+def inside_delivered_words(rec: Mapping, why: str = "") -> str:
+    """WRAP-8: NEVER SILENT. The sentence a mesh built on the inside wrap carries, with that part's own numbers: why
+    the wrap, how far its wall sits from the part's inside faces (95% and the worst), how much inside corners are
+    rounded, the gap size it sealed, and any side branch it closed off (its place and size)."""
+    d = rec.get("distances") or {}
+    because = f" because {why}" if why else ""
+    parts = [f"The fluid inside your part was built by wrapping its inside from the openings you marked{because}."]
+    if d.get("wall_to_file_p95_mm") is not None:
+        parts.append(f"Its wall sits within {_mm(d.get('wall_to_file_p95_mm'))} of your part's inside faces over 95% "
+                     f"of it, {_mm(d.get('wall_to_file_max_mm'))} at the worst point.")
+    if d.get("sharp_edges_p95_mm") is not None:
+        parts.append(f"Inside corners and edges are rounded by up to {_mm(d.get('sharp_edges_p95_mm'))} (95% of "
+                     f"their length), {_mm(d.get('sharp_edges_max_mm'))} at the most.")
+    if rec.get("sealed_gap_mm"):
+        parts.append(f"Gaps narrower than about {_mm(rec.get('sealed_gap_mm'))} in the part's walls were sealed.")
+    co = rec.get("closed_off") or {}
+    if co.get("said") and co.get("spots"):
+        s0 = co["spots"][0]
+        more = len(co["spots"]) - 1
+        parts.append(f"A side passage narrower than about {_mm(rec.get('sealed_gap_mm'))} was closed off"
+                     f"{_at(s0.get('centre_mm'))} (about {_mm(s0.get('size_mm'))} long)"
+                     + (f", and {more} more like it" if more > 0 else "")
+                     + f": {100.0 * float(co.get('lost_share') or 0):.2g}% of your part's inside surface is not in "
+                       "the mesh.")
+    parts.append("For a mesh on your exact faces, repair the CAD so its fluid closes, then run again.")
+    return " ".join(parts)
+
+
+__all__ = ["RULE", "RULE_INSIDE", "delivered_words", "inside_delivered_words", "inside_refused_words", "refused_words",
+           "why_wrapped"]

@@ -2446,7 +2446,7 @@ def _bore_area_m2(t: dict) -> float:
     return float(t["openings"]["inlet"]["area"])
 
 
-async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id: str) -> dict:
+async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id: str, publish=None) -> dict:
     """The fluid's closed boundary, named patch by patch, and a point inside it - the one
     internal-flow staging every engine reads (cad/internal_surface). A CAD solid is separated on
     its B-rep (tessellate_internal); any other upload is the staged metre surface (input.stl) with
@@ -2478,13 +2478,20 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
     _prepared = _plan_surface(state, workspace).consumed
     from meshpipeline.engines import cad_fluid_check as _check
 
-    def _cross_check(t: dict) -> dict:
-        # VER-25: the fluid from the part's own faces, built beside the run, holds the staged wall to them
-        _check.start(workspace, t, cad_path=source_path, to_metres=getattr(_prepared, "to_metres", None),
-                     fluid_domain=kind == "fluid-domain")
-        return t
+    async def _cross_check(t: dict) -> dict:
+        # VER-25 before meshing (INS-54): the fluid from the part's own faces holds the staged wall to them; a staged
+        # wall that is not the part's fluid is replaced by the inside wrap's. Said while it runs (up to its cap).
+        if t.get("source") == "inside_wrap":
+            return t
+        if publish is not None:
+            from meshpipeline.contracts import narration as _N
+            await _N.asay(publish, _check.CHECKING_WORDS, op_id="internal:cad-fluid-check")
+        return await _asyncio.to_thread(
+            _check.hold, workspace, t, cad_path=source_path, to_metres=getattr(_prepared, "to_metres", None),
+            fluid_domain=kind == "fluid-domain", intake_patches=patches, input_kind=kind,
+            out_dir=Path(workspace) / "_internal_stls")
     try:
-        return _cross_check(await _asyncio.to_thread(
+        return await _cross_check(await _asyncio.to_thread(
             R.tessellate_internal, source_path, Path(workspace) / "_internal_stls",
             fluid_solid=fluid_solid_of(kind), prepared=_prepared,
             declared_ports=declaration_targets(patches)))
@@ -2498,7 +2505,7 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
                        type(exc).__name__, exc, job_id)
         t = await _asyncio.to_thread(_surface_way)
         t.setdefault("facts", {})["cad_path_failed"] = f"{type(exc).__name__}: {exc}"[:300]
-        return _cross_check(t)
+        return await _cross_check(t)
 
 
 def _meshes_them(n: int) -> str:
@@ -2564,7 +2571,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
         if not is_cad(source_path) and not (workspace / "input.stl").exists():
             raise InternalSurfaceError("the uploaded surface was not staged for meshing (input.stl is "
                                        "missing), so nothing was meshed")
-        t = await _separate_fluid(R, workspace, state, source_path, job_id=job_id)
+        t = await _separate_fluid(R, workspace, state, source_path, job_id=job_id, publish=publish)
         # the fluid is the solid itself only for a fluid domain (tessellate_internal's
         # fluid_solid, above); anything else is a body whose fluid is the bore it closes
         _bore = str(state.get("input_kind") or "").strip() != "fluid-domain"

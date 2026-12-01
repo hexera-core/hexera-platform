@@ -191,3 +191,35 @@ def test_alphawrap_is_installed_and_wraps_a_box_with_a_hole_the_same_way_twice(t
         lo, hi = W.min(axis=0), W.max(axis=0)
         assert np.all(lo < 0.0) and np.all(lo > -0.2) and np.all(hi > 10.0) and np.all(hi < 10.2)
     assert digests[0] == digests[1]
+
+
+def test_alphawrap_seeds_wraps_the_inside_of_a_tube_from_its_openings(tmp_path):
+    """The inside wrap (WRAP-7): the same program's --seeds mode, started from points just inside a tube's two lidded
+    openings, gives one closed skin bounding the bore (inside it by the offset), and the whole inside wrap patches its
+    two openings over nearly all of their mouth (cad/alpha_wrap/inside.py)."""
+    import numpy as np
+
+    from meshpipeline.cad.alpha_wrap import inside as IW
+    from meshpipeline.cad.alpha_wrap import mesh_ops as O
+
+    a = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+
+    def ring(r, z):
+        return np.column_stack([r * np.cos(a), r * np.sin(a), np.full(48, z)])
+
+    T = []
+    for (ra, za), (rb, zb) in (((5.0, 0.0), (5.0, 100.0)), ((7.0, 0.0), (7.0, 100.0)), ((5.0, 0.0), (7.0, 0.0)),
+                               ((5.0, 100.0), (7.0, 100.0))):
+        A, B = ring(ra, za), ring(rb, zb)
+        for i in range(48):
+            j = (i + 1) % 48
+            T += [[A[i], A[j], B[j]], [A[i], B[j], B[i]]]
+    T = np.asarray(T)
+    ports = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, 0], "diameter_mm": 10.0},
+             {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0}]
+    w = IW.wrap_inside(T, IW.openings_of(ports), tmp_path, timeout_s=600, log=lambda s: None)
+    assert O.open_and_shared(w.F) == (0, 0)
+    vol = float(O.volumes(w.V, w.F).sum())
+    assert 0.9 * np.pi * 25.0 * 100.0 < vol < 1.02 * np.pi * 25.0 * 100.0
+    for name in ("inlet", "outlet"):
+        assert w.record["patches"][name]["area_mm2"] > 0.9 * np.pi * 25.0

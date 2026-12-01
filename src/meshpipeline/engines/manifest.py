@@ -163,6 +163,10 @@ def write_manifest(workspace, *, patch_types: dict, patch_entities: dict,
     # VER-25: the fluid built from the part's own faces against the staged inside, when the run has both
     from meshpipeline.engines.workspace_facts import fluid_volumes
     quality = {**quality, **fluid_volumes(ws)}
+    if not isinstance(quality.get("wrap"), dict):
+        # WRAP-8 (INS-54): a mesh built on the inside wrap's fluid wall says so, with the part's own numbers
+        from meshpipeline.cad.alpha_wrap.inside_stage import delivered_quality
+        quality = {**quality, **delivered_quality(ws)}
     types = set(roles.values())
     # "the mesh physically exists" - asked of THE ARTIFACT THIS ENGINE DELIVERS, which each spec
     # already declares as its Deliverable marker. This used to be a hardcoded

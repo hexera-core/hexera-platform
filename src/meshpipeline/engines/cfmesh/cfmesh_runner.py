@@ -1877,12 +1877,16 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
                 t = _surface_way()
         else:
             t = _surface_way()
-        if solid.exists():
-            # VER-25: the fluid from the part's own faces, built beside the run, holds the staged wall to them
+        if solid.exists() and t.get("source") != "inside_wrap":
+            # VER-25 before meshing (INS-54): the fluid from the part's own faces holds the staged wall to them; a
+            # staged wall that is not the part's fluid is replaced by the inside wrap's (this tool step has no live
+            # line of its own; its log says the wait)
             from meshpipeline.engines import cad_fluid_check
             from meshpipeline.engines.workspace_facts import read_input_kind as _kind_of
-            cad_fluid_check.start(ws, t, cad_path=solid, to_metres=getattr(prepared_state, "to_metres", None),
-                                  fluid_domain=_kind_of(workspace) == "fluid-domain")
+            logger.info("cfMesh internal: %s", cad_fluid_check.CHECKING_WORDS)
+            t = cad_fluid_check.hold(ws, t, cad_path=solid, to_metres=getattr(prepared_state, "to_metres", None),
+                                     fluid_domain=_kind_of(workspace) == "fluid-domain", intake_patches=_decl,
+                                     input_kind=_kind_of(workspace), out_dir=ws / "_internal_stls")
     except InternalSurfaceError as exc:
         record_staging_stop(ws, "cfMesh", str(exc))          # INS-44: the closing message says it
         return {"success": False,

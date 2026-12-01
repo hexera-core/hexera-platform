@@ -1393,9 +1393,63 @@ def staged_passage_field(t: dict, srcs: dict, wall_key: str, declaration, *,
     if field is None:
         return None
     pts, faces, r = field
+    if t.get("passage_wall"):
+        # CFDREQ-57: a wall the inside wrap built (INS-54) reads its passages on the PART's own faces
+        r = wrapped_wall_radius(pts, r, str(t["passage_wall"]))
     if not corrected:
         return pts, faces, r
     return pts, faces, port_corrected_radius(pts, r, declared_port_widths(declaration, openings))
+
+
+#: CFDREQ-57: the passages of a wrapped fluid wall, read once per part (by its passage wall's path and size)
+_PART_FIELDS: dict[tuple[str, int], tuple[np.ndarray, np.ndarray] | None] = {}
+PART_FIELD_RULE = "CFDREQ-57"
+
+
+def part_passage_field(path: str) -> tuple[np.ndarray, np.ndarray] | None:
+    """CFDREQ-57: (points, radius) of the passages read on the part's own inside faces (the inside wrap's
+    passage_wall.stl: the faces its skin lies along, wound out of the fluid, no lids) - read as the fluid solid's
+    field is (bodyfit internal.solid_passage_field): edges halved to the field's spacing, chords along each face's
+    own winding, the sharp edges read along both faces. None when it cannot be read."""
+    p = Path(path)
+    try:
+        key = (str(p), p.stat().st_size)
+    except OSError:
+        return None
+    if key in _PART_FIELDS:
+        return _PART_FIELDS[key]
+    out = None
+    try:
+        from meshpipeline.cad.alpha_wrap.mesh_ops import read_wall
+        from meshpipeline.engines.radius_field import local_radius
+        V, F = read_wall(p)
+        if len(F) >= 4:
+            diag = float(np.linalg.norm(np.ptp(V, axis=0)))
+            pts, fs = at_field_spacing(V, F, diag)
+            r = local_radius(pts, fs, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
+            out = (np.asarray(pts, float), np.asarray(r, float))
+    except Exception:  # noqa: BLE001 - the wall's own reading stands
+        logger.debug("passage: the part's own field was not read", exc_info=True)
+        out = None
+    if len(_PART_FIELDS) >= 4:
+        _PART_FIELDS.pop(next(iter(_PART_FIELDS)))
+    _PART_FIELDS[key] = out
+    return out
+
+
+def wrapped_wall_radius(pts, r, path: str) -> np.ndarray:
+    """CFDREQ-57: the radius at each point of a wrapped fluid wall - the part's own reading at the nearest of its
+    points. The wrap rounds every inside corner by about its size, and read on the skin those rounds look like
+    passages a millimetre wide (lab: a 30 mm chamber read 0.5 mm on 65% of its wall; the plans asked millions of
+    cells); read on the part, a corner is a corner, as on the fluid built from the CAD. The wall's own reading when
+    the part's cannot be read."""
+    field = part_passage_field(path)
+    if field is None or not len(field[0]) or not len(pts):
+        return np.asarray(r, float)
+    from scipy.spatial import cKDTree
+    _d, j = cKDTree(field[0]).query(np.asarray(pts, float))
+    logger.info("passage (%s): the wrapped wall's passages read on the part's own faces", PART_FIELD_RULE)
+    return np.asarray(field[1], float)[j]
 
 
 class NarrowRegions(list):

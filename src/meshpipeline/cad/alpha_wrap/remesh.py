@@ -181,14 +181,24 @@ def _write_medit(path: Path, V: np.ndarray, F: np.ndarray, ref: np.ndarray) -> N
 
 
 def _read_medit(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    V, F, _ref = _read_medit_refs(path)
+    return V, F
+
+
+def _read_medit_refs(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     tok = path.read_text().split()
     i = tok.index("Vertices")
     nv = int(tok[i + 1])
     V = np.array(tok[i + 2:i + 2 + 4 * nv], float).reshape(nv, 4)[:, :3]
     i = tok.index("Triangles")
     nt = int(tok[i + 1])
-    F = np.array(tok[i + 2:i + 2 + 4 * nt], np.int64).reshape(nt, 4)[:, :3] - 1
-    return V, F
+    T = np.array(tok[i + 2:i + 2 + 4 * nt], np.int64).reshape(nt, 4)
+    return V, T[:, :3] - 1, T[:, 3]
+
+
+#: a patch (WRAP-7: each opening's lid) rides through mmgs in the hundreds of the triangle's reference, its Hausdorff
+#: group in the units: mmgs keeps every edge between two references, so a patch's rim stays where it was
+PATCH_REF = 100
 
 
 def smooth_crossings(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, dict]:
@@ -233,14 +243,21 @@ def too_big_words(n: int, rec: dict, *, after: bool) -> str:
 
 
 def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
-           timeout: float, budget: int = TRI_BUDGET, exe: str | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+           timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
+           patch: np.ndarray | None = None, sizes: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
-    TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails."""
+    TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. `patch` (a small integer per face, 0 the
+    wall): kept through the remesh (PATCH_REF) and handed back as record["patch_labels"], one per output face.
+    `sizes` (mm, one per point): the size wanted at each point instead of the measured field (a plan's own sizes,
+    WRAP-7's wall on the hex core's internal routes), clamped to [hmin, hmax]."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget)
+    if sizes is not None:
+        sv = np.clip(np.asarray(sizes, float), hmin, hmax)
+        rec["sizes_given"] = True
     if rec["estimate_after_budget"] > TRI_HARD_CAP:
         raise WallTooBig(too_big_words(rec["estimate_after_budget"], rec, after=False), rec)
     ref, bounds = hausdorff_groups(lim, hmax, hmin)
@@ -250,6 +267,8 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     if not exe:
         raise RuntimeError("the surface remesher (mmgs) is not installed on this machine")
     src, dst = workdir / "wall_in.mesh", workdir / "wall_out.mesh"
+    pin = np.zeros(len(F), np.int64) if patch is None else np.asarray(patch, np.int64)
+    ref = ref + PATCH_REF * pin
     _write_medit(src, V, F, ref)
     with open(workdir / "wall_in.sol", "w") as fh:
         fh.write(f"MeshVersionFormatted 2\n\nDimension 3\n\nSolAtVertices\n{len(V)}\n1 1\n\n")
@@ -257,7 +276,7 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         fh.write("\nEnd\n")
     groups = sorted(set(ref.tolist()))
     params = f"Parameters\n{len(groups)}\n\n" + "".join(
-        f"{k} Triangles {hmin:.9g} {hmax:.9g} {bounds[k - 1]:.9g}\n" for k in groups)
+        f"{k} Triangles {hmin:.9g} {hmax:.9g} {bounds[k % PATCH_REF - 1]:.9g}\n" for k in groups)
     for name in ("wall_in.mmgs", "DEFAULT.mmgs"):
         (workdir / name).write_text(params)
     cmd = [exe, "-in", src.name, "-sol", "wall_in.sol", "-out", dst.name, "-hmax", f"{hmax:.9g}", "-hmin", f"{hmin:.9g}",
@@ -271,13 +290,19 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if r.returncode != 0 or not dst.is_file():
         raise RuntimeError(f"the surface remesh failed (mmgs exit {r.returncode})")
-    W, G = _read_medit(dst)
+    W, G, gref = _read_medit_refs(dst)
     for p in (src, dst, workdir / "wall_in.sol", workdir / "wall_out.sol"):
         p.unlink(missing_ok=True)
     if len(G) > TRI_HARD_CAP:
         raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})
+    centres = W[G].mean(axis=1) if patch is not None else None
     W, G, kept = keep_main_outward(W, G)
     rec["pieces"] = kept
+    if centres is not None:
+        # the kept faces are mmgs' own triangles, re-indexed (some turned): matched to them by their centres
+        from scipy.spatial import cKDTree
+        _d, j = cKDTree(centres).query(W[G].mean(axis=1))
+        rec["patch_labels"] = (gref // PATCH_REF)[j].astype(np.int64)
     W, sm = smooth_crossings(W, G)
     rec["smoothing"] = sm
     q = quality(W, G)
@@ -287,5 +312,5 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     return W, G, rec
 
 
-__all__ = ["RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WallTooBig", "hausdorff_groups", "mmgs_binary", "remesh",
+__all__ = ["PATCH_REF", "RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WallTooBig", "hausdorff_groups", "mmgs_binary", "remesh",
            "size_field", "smooth_crossings", "too_big_words"]
