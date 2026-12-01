@@ -628,8 +628,8 @@ class Tournament:
         if wants_siblings(defect) and self._loop_left() > MIN_SLICE_S:
             try:
                 wide = self.sibling_finder(pool, ws, defect)
-            except Exception as why:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
-                step(f"{Q.defect_line(defect)} -> siblings not measured: {type(why).__name__}: {why}")
+            except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
+                step(f"{Q.defect_line(defect)} -> siblings not measured: {type(failed).__name__}: {failed}")
                 wide = None
         if wide is None:
             return self.play(pool, ws, defect, counters=counters, step=step)
