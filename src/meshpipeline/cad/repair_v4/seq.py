@@ -1481,6 +1481,10 @@ def repair_sequentially(
                                   step=into(this), timeout_s=local_timeout_s)
                     continue
                 defect = moved
+                if _touched_by_earlier_repair(listed, moved) and _resolved_before_play(
+                        pool, diagnosed_on, current, listed, verify=verify, counters=counters, step=into(this),
+                        timeout_s=local_timeout_s):
+                    continue
             EV.enter("tournament", problem_index=at, problem_total=len(queue), second_turn=second_turn,
                      **EV.defect_fields(defect))
             if repair_defect is not None:
@@ -1570,6 +1574,39 @@ def _wall_stop(counters: SeqCounters, defect: Defect, step: Callable[[str], None
     counters.tally("skipped", defect)
     counters.skipped_why["wall"] += 1
     step(f"{defect_line(defect, pair=pair)} -> not checked: the file's wall [{why}]")
+
+
+def _touched_by_earlier_repair(listed: Defect, moved: Defect) -> bool:
+    """A MESHER defect whose own entities an earlier repair of this round replaced (`relocate` carried them to other
+    ids). Pure."""
+    return listed.kind == "mesher" and bool(listed.entities) and set(moved.entities) != set(listed.entities)
+
+
+def _resolved_before_play(pool: Any, diagnosed_on: Workspace, current: Workspace, defect: Defect, *,
+                          verify: Callable[..., LocalResult], counters: SeqCounters, step: Callable[[str], None],
+                          timeout_s: float) -> bool:
+    """A mesher defect an earlier repair of this round touched, checked locally BEFORE its own repair (one mesh of the
+    touched bodies by the member that failed): gone -> `resolved_by_earlier_repair` and True (nothing to play);
+    still there, or no answer -> False, and it is repaired as usual. Measured on f9501251fb30: the split of the
+    shaft's cylinder F9 for its crossing also clears gmsh_alt's low quality on the same faces, and without this check
+    the low_quality defect's own tournament (seams for collapse_edge, remove_small for 376 s) would still be played."""
+    try:
+        local = verify(pool, diagnosed_on, current, defect, timeout_s=timeout_s)
+    except PanelWallExhausted as why:
+        _wall_stop(counters, defect, step, why)
+        return True
+    except UNAVAILABLE:
+        return False
+    counters.local_checks += 1
+    counters.local_s += float(local.seconds or 0.0)
+    if not (local.gone and not local.new_hard):
+        return False
+    counters.resolved_by_earlier_repair += 1
+    counters.history.append({"what": "resolved", "defect": defect, "why": None})
+    EV.emit("defect_result", what="resolved", **EV.defect_fields(defect))
+    step(f"{defect_line(defect)} -> resolved_by_earlier_repair [an earlier repair changed its faces; re-checked: "
+         f"{local.line()}]")
+    return True
 
 
 def _recheck_lost(pool: Any, diagnosed_on: Workspace, current: Workspace, defect: Defect, *,
