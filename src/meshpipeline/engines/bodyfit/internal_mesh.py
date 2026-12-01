@@ -121,6 +121,12 @@ def gate_scaled_sizes(size_pts: np.ndarray, sizes: np.ndarray, nodes: np.ndarray
     return out, int((f < 1.0).sum())
 
 
+def gate_may_lower_floor(spec: dict) -> bool:
+    """CFDREQ-61: whether the gate pass may bring the plan's smallest cell down - not a smallest cell the user typed,
+    not the floor a wall-function stack sets (CFDREQ-18: its first layer must fit under the wall cell)."""
+    return not spec.get("min_typed") and str(spec.get("layer_treatment") or "") != "functions"
+
+
 def wall_allowed(spec: dict) -> int:
     """CFDREQ-61: the cells the wall as meshed may take the mesh to before it is meshed again coarser - the cell LIMIT
     (between the budget and the limit the plan keeps 12 across the narrowest passages, and so does the wall: 123852's
@@ -339,6 +345,17 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             backup = size_file.read_text()
             (ws / SIZE_PLAN_FILE).write_text(backup)
             IP.write_sizes(size_file, Ps, new, hold)
+            lowest = float(np.min(new))
+            if lowest < float(spec["min_m"]) and gate_may_lower_floor(spec):
+                # the plan's smallest cell (its floor, or a ceiling the floor met) would undo the scaling: it comes
+                # down with it - never a smallest cell the user typed, never under a wall-function stack's own floor
+                floor[0] = min(floor[0], lowest * MM)
+                gmsh.option.setNumber("Mesh.MeshSizeMin", floor[0])
+                spec_file = ws / "bodyfit_spec.json"
+                on_disk = json.loads(spec_file.read_text()) if spec_file.exists() else dict(spec)
+                on_disk["min_m"] = lowest
+                spec_file.write_text(json.dumps(on_disk, indent=1, sort_keys=True, default=float))
+                rec["gate_floor_mm"] = round(lowest * 1e3, 4)
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()
             gmsh.model.mesh.generate(2)

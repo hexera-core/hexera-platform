@@ -549,3 +549,12 @@ def test_the_core_quality_pass_moves_only_the_fills_inside_nodes(tmp_path):
     rp = json.loads((tmp_path / "bodyfit_iP.json").read_text())
     assert rp["core_optimisers"] == ["", "Netgen"] and rp["ok"]
     assert rp["stitch_boundary_faces_off_every_patch"] == 0 and rp["stitch_faces_shared_by_3_or_more"] == 0
+
+
+def test_the_gate_pass_may_lower_the_plans_floor_but_never_a_typed_one_or_a_wall_function_floor():
+    # 184527 on the board: every plan size sat at the floor (0.54 mm) and the gate pass's scaling was clamped back to
+    # it - the reading stayed 8.0; 168427's 4.3 mm floor is the wall-function stack's own (CFDREQ-18) and stands
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    assert IM.gate_may_lower_floor({"layer_treatment": "resolved"})
+    assert not IM.gate_may_lower_floor({"layer_treatment": "resolved", "min_typed": True})
+    assert not IM.gate_may_lower_floor({"layer_treatment": "functions"})

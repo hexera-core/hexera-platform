@@ -423,6 +423,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
             "budget": int(budget), "cell_limit": int(polcfg.CELL_HARD_LIMIT), "size_notes": s["notes"],
+            "min_typed": min_m is not None,
             "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
             # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
             "size_growth": float(s.get("size_growth") or IP.SIZE_GROWTH), "volume_cells": int(s.get("volume_cells") or 0),
