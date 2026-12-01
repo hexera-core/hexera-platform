@@ -433,3 +433,28 @@ def test_a_cap_the_rim_layers_would_push_out_of_the_part_is_measured_before_rout
     assert out[0][0] == "in" and out[0][1] == pytest.approx(0.5) and out[0][2] == pytest.approx(1.0)
     beside = IM.cap_bulge(X, T, sc, 0.5, [("in", np.array([0, 1]), np.array([1.0, 0.0, 0.0]), 2.0)])
     assert beside[0][1] == pytest.approx(0.0)                   # the stack runs along the opening's plane: no bulge
+
+
+def test_the_meshed_wall_is_read_by_the_gates_own_ruler():
+    # CFDREQ-61 (GATE_FLOOR): a 20 mm bore wound out of the fluid reads its width over its mean wall edge
+    pytest.importorskip("vtk")
+    from meshpipeline.engines import passage as PA
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    P, F, _R = _field(n=400, r=0.01, length=0.1)
+    across = IM.gate_reading(P, F)
+    mid = (P[:, 2] > 0.02) & (P[:, 2] < 0.08)              # away from the open ends
+    expect = 0.02 / PA.mean_edge(P, PA.triangle_edges(F))
+    assert np.allclose(across[mid], expect[mid], rtol=0.15)
+
+
+def test_where_the_gate_would_read_under_its_floor_the_plans_size_shrinks_by_reading_over_aim():
+    # the 12 board parts that read under 12 (8.0-11.6 at the 5th percentile) on tree 24743d7a: each spot's size is
+    # scaled by its reading / 13, so the same inflation gives 13 back; a spot reading 12.5 or more is left alone
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    readings = np.array([8.0, 8.5, 9.1, 10.5, 11.6, 12.5, 16.1])
+    pts = np.c_[np.arange(len(readings)) * 10.0, np.zeros(len(readings)), np.zeros(len(readings))]
+    sizes = np.full(len(readings), 2.0)
+    new, n = IM.gate_scaled_sizes(pts, sizes, pts, readings, aim=13.0)
+    assert n == 5
+    assert np.allclose(new[:5], 2.0 * readings[:5] / 13.0) and np.allclose(new[5:], 2.0)
+    assert np.all(readings[:5] * (sizes[:5] / new[:5]) == pytest.approx(13.0))

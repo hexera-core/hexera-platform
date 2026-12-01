@@ -60,6 +60,59 @@ def wall_cells(spec: dict, triangles: int) -> int:
     return int(tets + (int(spec.get("layers") or 0) + 1) * int(triangles))
 
 
+#: CFDREQ-61, THE WALL AS MESHED IS READ BY THE RESOLUTION GATE'S OWN RULER before the volume is filled: passage width
+#: over the mean wall edge at every wall node (engines/passage, the reading beside the delivered mesh). The plan aims
+#: 13 across on the fluid solid's radius, but gmsh's edges come out longer than asked near narrow spots and the two
+#: radii differ there: 12 of the 107 board parts read 8.0-11.6 at the 5th percentile (184523: 2.96-3.65 mm asked,
+#: about 4.3 mm made against an 18.5 mm radius). Where the wall reads under GATE_FLOOR, the plan's size there is scaled
+#: by reading / CELLS_ACROSS and the wall meshed again, GATE_PASSES times at most - never past the cell limit.
+GATE_FLOOR = 12.5
+GATE_PASSES = 1
+
+
+def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
+    """CFDREQ-61: cells across at each node of a wall wound OUT of the fluid (X metres or mm, Tw its triangles) as the
+    resolution gate reads it beside a mesh: the chord radius (radius_field.local_radius on the wall as wound; above
+    passage.MAX_MEASURE_POINTS on its coarse copy) over the mean edge at the node, x 2. NaN where nothing was read."""
+    from meshpipeline.engines import passage as PA
+    from meshpipeline.engines.radius_field import local_radius
+    used = np.unique(Tw)
+    remap = -np.ones(len(X), dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    P, T = np.asarray(X, float)[used], remap[np.asarray(Tw, np.int64)]
+    diag = float(np.linalg.norm(np.ptp(P, axis=0)))
+    if len(P) > PA.MAX_MEASURE_POINTS:
+        import pyvista as pv
+        from scipy.spatial import cKDTree
+        surf = pv.PolyData(P, np.hstack([np.full((len(T), 1), 3), T]).ravel())
+        cp, cf = PA.coarse_copy(surf, PA.MAX_MEASURE_POINTS)
+        cf = PA.wind_like(cp, cf, P, T)
+        r = local_radius(cp, cf, None, diag * 1e-5, diag / 2.0, oriented=True)[cKDTree(cp).query(P)[1]]
+    else:
+        r = local_radius(P, T, None, diag * 1e-5, diag / 2.0, oriented=True)
+    across = 2.0 * np.asarray(r, float) / np.maximum(PA.mean_edge(P, PA.triangle_edges(T)), 1e-300)
+    out = np.full(len(X), np.nan)
+    out[used] = across
+    return out
+
+
+def gate_scaled_sizes(size_pts: np.ndarray, sizes: np.ndarray, nodes: np.ndarray, across: np.ndarray,
+                      aim: float, floor: float = GATE_FLOOR) -> tuple[np.ndarray, int]:
+    """CFDREQ-61: the plan's sizes with every size point nearest a wall node reading under `floor` cells across scaled
+    by (reading / aim) - the smallest such factor where several nodes share one point. (sizes, points scaled)."""
+    from scipy.spatial import cKDTree
+    a = np.asarray(across, float)
+    low = np.isfinite(a) & (a < float(floor))
+    out = np.asarray(sizes, float).copy()
+    if not low.any() or not len(size_pts):
+        return out, 0
+    j = cKDTree(np.asarray(size_pts, float)).query(np.asarray(nodes, float)[low])[1]
+    f = np.ones(len(out))
+    np.minimum.at(f, j, np.clip(a[low] / float(aim), 0.25, 1.0))
+    out *= f
+    return out, int((f < 1.0).sum())
+
+
 def wall_allowed(spec: dict) -> int:
     """CFDREQ-61: the cells the wall as meshed may take the mesh to before it is meshed again coarser - the cell LIMIT
     (between the budget and the limit the plan keeps 12 across the narrowest passages, and so does the wall: 123852's
@@ -176,6 +229,8 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
+        if not rec.get("wall_refits") and GATE_PASSES > 0:
+            ntri = _gate_pass(gmsh, ws, spec, rec, role, caps, floor, count, allowed)
         # the wall's triangle sizes as meshed (mm): the record of what the law gave
         _t, xyz, _p = gmsh.model.mesh.getNodes(2, -1, includeBoundary=True)
         if len(xyz):
@@ -193,6 +248,58 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         return 0
     finally:
         gmsh.finalize()
+
+
+def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, floor: list, count, allowed: int) -> int:
+    """CFDREQ-61 (GATE_FLOOR): the meshed wall read by the gate's ruler; under the floor, the plan's sizes scaled there
+    and the wall meshed again (the size file rewritten, so the fill follows), unless that passes the cell limit."""
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    t0 = time.monotonic()
+    try:
+        ntag, xyz, _p = gmsh.model.mesh.getNodes()
+        X = np.zeros((int(ntag.max()) + 1, 3))
+        X[ntag.astype(np.int64)] = xyz.reshape(-1, 3)
+        tris, grp = [], []
+        names = [spec["wall_name"], *[c["name"] for c in caps]]
+        for s, r in role.items():
+            if not r:
+                continue
+            for et, _e, nodes in zip(*gmsh.model.mesh.getElements(2, s), strict=True):
+                if et == 2:
+                    t = np.asarray(nodes, np.int64).reshape(-1, 3)
+                    tris.append(t)
+                    grp.append(np.full(len(t), names.index(r) if r in names else 0))
+        allT = np.vstack(tris)
+        groups = np.concatenate(grp)
+        allT = _outward(X, allT, groups)
+        Tw = allT[groups == 0]
+        across = gate_reading(X, Tw)
+        wn = np.unique(Tw)
+        rec["gate_p05_before"] = float(np.nanpercentile(across[wn], 5))
+        size_file = ws / spec["size_file"]
+        Ps, Hs = IP.read_sizes(size_file)
+        hold = IP.read_hold(size_file)
+        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], across[wn], float(spec.get("cells_across") or IP.CELLS_ACROSS))
+        rec["gate_points_scaled"] = n
+        if n:
+            backup = size_file.read_text()
+            IP.write_sizes(size_file, Ps, new, hold)
+            gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
+            gmsh.model.mesh.clear()
+            gmsh.model.mesh.generate(2)
+            ntri = count()
+            if allowed and wall_cells(spec, ntri) > allowed:
+                # past the cell limit: the gate pass is undone (the limit's own rules hold the plan there)
+                size_file.write_text(backup)
+                gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
+                gmsh.model.mesh.clear()
+                gmsh.model.mesh.generate(2)
+                rec["gate_undone_at_limit"] = True
+            rec["wall_estimate"] = wall_cells(spec, count())
+    except Exception as exc:  # noqa: BLE001 - the wall as planned stands
+        rec["gate_error"] = f"{type(exc).__name__}: {exc}"[:200]
+    rec["gate_s"] = round(time.monotonic() - t0, 1)
+    return count()
 
 
 def _load_patches(gmsh, ws: Path, spec: dict) -> tuple[np.ndarray, dict[str, np.ndarray]]:

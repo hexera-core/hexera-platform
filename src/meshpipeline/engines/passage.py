@@ -1355,6 +1355,21 @@ def lid_hydraulic_diameters(srcs: dict, wall_key: str) -> dict:
     return out
 
 
+def at_field_spacing(points, faces, diag: float, max_points: int = FIELD_MAX_POINTS):
+    """(points, faces) with no edge longer than the field spacing (FIELD_EDGE_FRACTION of `diag`), the spacing widened
+    until the count fits `max_points` - the staged field's own spacing, for any other wall read the same way."""
+    from meshpipeline.engines.vmtk.rims import _halve_long_edges
+    p0, f0 = np.asarray(points, dtype=float), np.asarray(faces, dtype=np.int64)
+    h = max(float(diag) * FIELD_EDGE_FRACTION, float(np.sqrt(point_areas(p0, f0).sum() / (0.6 * max_points))))
+    pts, fs = p0, f0
+    for _ in range(24):
+        pts, fs = _halve_long_edges(p0, f0, h)
+        if len(pts) <= max_points:
+            break
+        h *= 1.5
+    return np.asarray(pts, dtype=float), np.asarray(fs, dtype=np.int64)
+
+
 def staged_passage_field(t: dict, srcs: dict, wall_key: str, declaration, *,
                          corrected: bool = True, field=None, read_sharp_edges: bool = False):
     """(points, faces, radius) of an internal-flow staging's cavity wall - the record

@@ -191,7 +191,6 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
 
         from meshpipeline.engines import passage as PA
         from meshpipeline.engines.radius_field import local_radius
-        from meshpipeline.engines.vmtk.rims import _halve_long_edges
         fl = json.loads((ws / "bodyfit_fluid.json").read_text())
         capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
                           float).reshape(-1, 3)
@@ -232,15 +231,7 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
         m = pv.PolyData(np.asarray(P, float), np.hstack([np.full((len(F), 1), 3), np.asarray(F)]).ravel()).clean()
         p0 = np.asarray(m.points, float)
         f0 = np.asarray(m.faces).reshape(-1, 4)[:, 1:]
-        h = max(diag * PA.FIELD_EDGE_FRACTION,
-                float(np.sqrt(PA.point_areas(p0, f0).sum() / (0.6 * PA.FIELD_MAX_POINTS))))
-        pts, faces = p0, f0
-        for _ in range(24):
-            pts, faces = _halve_long_edges(p0, f0, h)
-            if len(pts) <= PA.FIELD_MAX_POINTS:
-                break
-            h *= 1.5
-        pts, faces = np.asarray(pts, float), np.asarray(faces, np.int64)
+        pts, faces = PA.at_field_spacing(p0, f0, diag)
         r = local_radius(pts, faces, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
         return pts, np.asarray(r, float)
     except Exception:  # noqa: BLE001 - the staged field alone, as before
