@@ -3153,9 +3153,23 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # NOTE-26: the decision the AI made when the plan step costed these same words rides with the reading the user
     # saw (application/part_matches.for_run); checked on this part, it is this run's - so the count told then is
     # the count planned now
+    # AI-fea-10: a SIMPLIFIED part gets the judgement made on the part as uploaded (engines/fea_ai_simplified), its
+    # choices carried to the zones with the same faces - ticking simplify never re-draws the AI's answer. The plan
+    # step's answer was made on the upload too, so on a simplified part it reaches this one only through that carry.
+    kept_ai = plan_step_ai(state)
+    carried = None
+    if (state or {}).get("simplify_lineage"):
+        from meshpipeline.engines import fea_ai_simplified as FAS
+
+        carried = await FAS.decision(state or {}, record, surface, diag_m=diag_m, asked=asked, job_id=job_id, run=run)
+        kept_ai = carried["args"] if carried else None
     ai = await FA.decide(record, FA.with_rules_asks(state or {}, asked), P.zones(record),
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
-                         wait_s=ai_wait_s(run), kept=plan_step_ai(state))
+                         wait_s=ai_wait_s(run), kept=kept_ai)
+    if carried and ai.get("source") == "plan step":
+        ai["source"] = FAS.SOURCE
+        ai["carried"] = {k: carried[k] for k in ("key", "carried", "dropped", "faces_matched")}
+        _cite(job_id, [FAS.cite(carried)])
     # what the AI did with the user's notes, kept for the result's "From your notes" line
     # - only when the rules decided none of the notes' asks (NOTE-13; a strictness is theirs too, NOTE-14): beside the
     # rules' own lines a model's sentence could only say them again, or wrongly (A6, round 12)

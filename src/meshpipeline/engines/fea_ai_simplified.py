@@ -1,0 +1,220 @@
+# Responsibility: Give a simplified part the AI step's judgement on the part as uploaded (AI-fea-10): ask the AI about
+#                 the original - the same brief an unticked run would send, so the same decision cache answer - and
+#                 carry each zone choice onto the simplified part's zone with the same faces.
+# Boundaries: it decides nothing itself and sizes nothing; engines/fea_ai checks the carried answer on the simplified
+#             part's own brief exactly as it checks the plan step's (NOTE-26). Anything missing - no original on this
+#             worker, an assembly, a measure that fails, no AI answer - is None, and the run asks its AI step as before.
+# Collaborates with: engines/fea_driver.py (the one call, before the AI step), engines/fea_ai.py (decide, the brief),
+#                    pipeline/simplify_promote.py (simplify_lineage.replaced_geometry), cad/face_map.py (face places).
+"""ONE JUDGEMENT FOR THE PART, SIMPLIFIED OR NOT (AI-fea-10).
+
+The AI step is one sampled model answer per brief, replayed from the decision cache. A simplified part has a
+different brief (fewer zones, renumbered), so it got a draw of its own: on tee_dn50_8b (30 Nov) the part as
+uploaded drew "refine nothing" (371k planned) and the simplified one "refine every hot spot" (834k) - ticking
+"Simplify for faster solves" doubled the mesh by changing the coin, not the geometry. With the same decision on both,
+the planner gives simplification -12.5% there and pays on all 11 corpus parts that simplify (DEVLOG, 30 Nov night).
+
+So a simplified run asks about the ORIGINAL: staged, measured (the measure cache usually has it - the stage card
+measured it) and briefed exactly as an unticked run is. Its choices are carried to the simplified part's zones by
+their faces: a face is the same face when its kind matches and its area and centre agree (cad/face_map's
+SAME_AREA_SHARE, SAME_CENTRE_SHARE); a zone is carried when every one of its faces is, onto a zone of the same kind
+with exactly those faces. A choice on a removed feature, or on a face a removal changed, drops - that zone is planned
+by the rules as standard.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+RULE = "AI-fea-10"
+SOURCE = "the part as uploaded"
+
+
+# #
+# pure: faces, zones, the answer
+# #
+
+def face_places(record: Mapping, surface) -> dict[str, tuple[str, float, np.ndarray]]:
+    """name -> (kind, area in m2, centre in m) for every face of a measured part (its labelled surface in mm)."""
+    from meshpipeline.cad.face_map import from_surface
+
+    fm = from_surface(surface, scale_to_m=1.0)
+    rows = record.get("faces") or {}
+    out: dict[str, tuple[str, float, np.ndarray]] = {}
+    for k, name in enumerate(fm.names):
+        row = rows.get(name) if isinstance(rows, Mapping) else None
+        out[name] = (str((row or {}).get("kind") or ""), float(fm.area_m2[k]), np.asarray(fm.centroid_m[k], float))
+    return out
+
+
+def match_faces(orig: Mapping[str, tuple[str, float, np.ndarray]], simp: Mapping[str, tuple[str, float, np.ndarray]],
+                *, diag_m: float) -> dict[str, str]:
+    """Original face name -> simplified face name, for the faces that are still there: the same kind, the area within
+    SAME_AREA_SHARE, the centre within SAME_CENTRE_SHARE of the diagonal, the nearest such face, and no simplified face
+    taken twice (a tie of two originals onto one face maps neither)."""
+    from meshpipeline.cad.face_map import SAME_AREA_SHARE, SAME_CENTRE_SHARE
+
+    if not simp or diag_m <= 0:
+        return {}
+    names = list(simp)
+    kinds = np.array([simp[n][0] for n in names])
+    areas = np.array([simp[n][1] for n in names])
+    centres = np.stack([simp[n][2] for n in names])
+    pick: dict[str, str] = {}
+    taken: dict[str, int] = {}
+    for name, (kind, area, centre) in orig.items():
+        ok = (kinds == kind) & (np.abs(areas - area) <= SAME_AREA_SHARE * max(area, 1e-300))
+        d = np.linalg.norm(centres - centre, axis=1)
+        ok &= d <= SAME_CENTRE_SHARE * diag_m
+        if not ok.any():
+            continue
+        best = names[int(np.argmin(np.where(ok, d, np.inf)))]
+        pick[name] = best
+        taken[best] = taken.get(best, 0) + 1
+    return {o: s for o, s in pick.items() if taken[s] == 1}
+
+
+def _keyed(rows: list[dict]) -> dict[tuple[str, frozenset], str]:
+    """(kind, faces) -> id over zones or micro details; a key two of them share names neither."""
+    seen: dict[tuple[str, frozenset], list[str]] = {}
+    for r in rows:
+        faces = frozenset(str(f) for f in r.get("faces") or [])
+        if faces:
+            seen.setdefault((str(r.get("kind") or ""), faces), []).append(str(r["id"]))
+    return {k: v[0] for k, v in seen.items() if len(v) == 1}
+
+
+def id_map(orig_rows: list[dict], simp_rows: list[dict], faces: Mapping[str, str]) -> dict[str, str]:
+    """Original zone (or micro detail) id -> the simplified one with the same kind and exactly the matched faces."""
+    simp = _keyed(simp_rows)
+    out: dict[str, str] = {}
+    for (kind, fs), oid in _keyed(orig_rows).items():
+        mapped = [faces.get(f) for f in fs]
+        if all(mapped):
+            sid = simp.get((kind, frozenset(str(m) for m in mapped)))
+            if sid:
+                out[oid] = sid
+    return out
+
+
+def micro_rows(record: Mapping) -> list[dict]:
+    """The micro details as the brief numbers them (engines/fea_ai.brief: M1.. in record order, the first MAX_MICRO)."""
+    from meshpipeline.engines.fea_ai import MAX_MICRO
+
+    return [{"id": f"M{i}", "kind": m.get("kind"), "faces": list(m.get("faces") or [])}
+            for i, m in enumerate(list(record.get("micro") or [])[:MAX_MICRO], start=1)]
+
+
+def carry(args: str, ids: Mapping[str, str]) -> tuple[str | None, dict]:
+    """The AI's answer as given, its zone and feature ids moved to the simplified part's (`ids`), choices on ids that
+    did not carry dropped. (None, ...) when the answer is not a JSON object."""
+    try:
+        raw = json.loads(args or "")
+    except ValueError:
+        return None, {}
+    if not isinstance(raw, dict):
+        return None, {}
+    carried, dropped = 0, []
+    for key in ("zones", "features"):
+        rows = raw.get(key)
+        if not isinstance(rows, list):
+            continue
+        kept = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            oid = str(r.get("id") or "")
+            if oid in ids:
+                kept.append({**r, "id": ids[oid]})
+                carried += 1
+            else:
+                dropped.append(oid)
+        raw[key] = kept
+    return json.dumps(raw, sort_keys=True), {"carried": carried, "dropped": dropped}
+
+
+# #
+# the run's one call
+# #
+
+def _measure_original(state: Mapping) -> tuple[dict, Any, float] | None:
+    """The geometry the simplification replaced, staged and measured as the run stages and measures its own (the
+    measure cache keyed on the staged file: the stage card measured this same file). None when it is not on this
+    worker or is an assembly."""
+    from meshpipeline.contracts.geometry_source import MaterializedGeometry
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_plan_options as PO
+
+    lineage = (state or {}).get("simplify_lineage") or {}
+    orig = MaterializedGeometry.from_state(lineage.get("replaced_geometry"))
+    if orig is None or not Path(orig.path).is_file():
+        return None
+    with tempfile.TemporaryDirectory(prefix="fea_ai_original_") as tmp:
+        ws = Path(tmp)
+        PO.stage_file(Path(orig.path), ws, to_metres=float(orig.interpretation.scale_to_metres))
+        FD.solids_from_shells(ws)
+        try:
+            record, surface, diag_m = FD.measure_staged(ws, suspects=False)
+        finally:
+            FD._PENDING.pop(str(ws), None)  # its defect checks are never asked for: nothing waits on them
+    if int(record.get("bodies") or 1) > 1:
+        return None
+    return record, surface, diag_m
+
+
+async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, asked: Mapping | None, job_id: str,
+                   run=None) -> dict | None:
+    """AI-fea-10: {"args": the original's answer carried to this part, "carried", "dropped", "key"} for a run whose
+    geometry is a simplified one; None when the run is not simplified or any step is missing (the run then asks its
+    AI step on its own part, as before). Never raises."""
+    if not (state or {}).get("simplify_lineage") or int(record.get("bodies") or 1) > 1:
+        return None
+    from meshpipeline.engines import fea_ai as FA
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_plan as P
+
+    try:
+        measured = await asyncio.to_thread(_measure_original, state)
+        if measured is None:
+            return None
+        o_record, o_surface, o_diag = measured
+        o_zones = P.zones(o_record)
+        told: dict = {}
+        ai = await FA.decide(o_record, FA.with_rules_asks(dict(state or {}), asked), o_zones, diag_m=o_diag,
+                             limit=FD.element_limit(o_record)[0], job_id=job_id, run=run, wait_s=FD.ai_wait_s(run),
+                             kept=FD.plan_step_ai(state), told=told)
+        if ai.get("status") != "used" or not told.get("args"):
+            return None
+        faces = match_faces(face_places(o_record, o_surface), face_places(record, surface), diag_m=max(diag_m, o_diag))
+        ids = {**id_map(o_zones, P.zones(record), faces), **id_map(micro_rows(o_record), micro_rows(record), faces)}
+        args, info = carry(str(told["args"]), ids)
+        if args is None:
+            return None
+        return {"args": args, "key": ai.get("key", ""), "faces_matched": len(faces), **info}
+    except Exception as exc:  # noqa: BLE001 - the run asks its own AI step, as before
+        logger.warning("fea ai: the part as uploaded could not be asked about (%s) - job_id=%s",
+                       type(exc).__name__, job_id)
+        return None
+
+
+def cite(got: Mapping) -> dict:
+    """The decision record entry for a carried judgement."""
+    dropped = list(got.get("dropped") or [])
+    return {"stage": "fea_plan", "decided": "AI judgement", "rule": RULE, "value": SOURCE,
+            "inputs": {"key": got.get("key"), "carried": got.get("carried"), "dropped": dropped,
+                       "faces_matched": got.get("faces_matched")},
+            "words": ("The AI's choices were made on the part as uploaded and kept for the simplified part"
+                      + (f" ({len(dropped)} on removed or changed features left at the standard size)." if dropped
+                         else "."))}
+
+
+__all__ = ["RULE", "SOURCE", "carry", "cite", "decision", "face_places", "id_map", "match_faces", "micro_rows"]

@@ -1,0 +1,99 @@
+"""AI-fea-10: a simplified part gets the AI's judgement on the part as uploaded, carried by faces."""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import numpy as np
+
+from meshpipeline.engines import fea_ai_simplified as FAS
+
+
+def _place(kind: str, area: float, at: tuple[float, float, float]) -> tuple[str, float, np.ndarray]:
+    return kind, area, np.asarray(at, dtype=float)
+
+
+ORIG = {
+    "Face_1": _place("plane", 1.0e-2, (0.0, 0.0, 0.0)),
+    "Face_2": _place("torus", 2.0e-4, (0.05, 0.0, 0.0)),    # a fillet that stays
+    "Face_3": _place("cylinder", 1.0e-4, (0.0, 0.05, 0.0)),  # a hole that is removed
+    "Face_4": _place("plane", 4.0e-3, (0.0, 0.0, 0.08)),     # pierced by the hole: its area changes
+}
+SIMP = {
+    "Face_1": _place("plane", 1.0e-2, (0.0, 0.0, 0.0)),
+    "Face_2": _place("plane", 4.4e-3, (0.0, 0.0, 0.08)),
+    "Face_3": _place("torus", 2.0e-4, (0.05, 0.0, 0.0)),
+}
+
+
+def test_faces_match_by_kind_area_and_centre():
+    got = FAS.match_faces(ORIG, SIMP, diag_m=0.2)
+    assert got == {"Face_1": "Face_1", "Face_2": "Face_3"}
+
+
+def test_two_originals_on_one_face_map_neither():
+    twins = {"A": _place("plane", 1.0e-2, (0.0, 0.0, 0.0)), "B": _place("plane", 1.0e-2, (0.0, 0.0, 0.0001))}
+    assert FAS.match_faces(twins, {"X": _place("plane", 1.0e-2, (0.0, 0.0, 0.0))}, diag_m=0.2) == {}
+
+
+def test_zone_ids_carry_onto_the_zone_with_the_same_faces():
+    orig = [{"id": "H1", "kind": "fillet", "faces": ["Face_2"]}, {"id": "H2", "kind": "hole", "faces": ["Face_3"]},
+            {"id": "W1", "kind": "wall", "faces": ["Face_1", "Face_4"]}]
+    simp = [{"id": "H1", "kind": "fillet", "faces": ["Face_3"]}, {"id": "W1", "kind": "wall", "faces": ["Face_1", "Face_2"]}]
+    ids = FAS.id_map(orig, simp, {"Face_1": "Face_1", "Face_2": "Face_3"})
+    # the fillet carries (renumbered faces), the removed hole and the wall whose face changed do not
+    assert ids == {"H1": "H1"}
+
+
+def test_a_kind_that_differs_does_not_carry():
+    ids = FAS.id_map([{"id": "H1", "kind": "fillet", "faces": ["F"]}], [{"id": "H7", "kind": "hole", "faces": ["G"]}],
+                     {"F": "G"})
+    assert ids == {}
+
+
+def test_the_answer_moves_its_ids_and_drops_removed_features():
+    answer = json.dumps({"analysis": "static", "words": ["w"],
+                         "zones": [{"id": "H3", "priority": "refine", "reason": "fillet"},
+                                   {"id": "H9", "priority": "refine", "reason": "hole"}],
+                         "features": [{"id": "M2", "action": "keep", "reason": "r"}]})
+    args, info = FAS.carry(answer, {"H3": "H1", "M2": "M1"})
+    got = json.loads(args)
+    assert [z["id"] for z in got["zones"]] == ["H1"]
+    assert got["features"][0]["id"] == "M1"
+    assert info == {"carried": 2, "dropped": ["H9"]}
+    assert got["analysis"] == "static" and got["words"] == ["w"]
+
+
+def test_an_answer_that_is_not_an_object_is_none():
+    assert FAS.carry("not json", {})[0] is None
+    assert FAS.carry("[1, 2]", {})[0] is None
+
+
+def test_a_run_that_was_not_simplified_asks_nothing():
+    got = asyncio.run(FAS.decision({}, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j"))
+    assert got is None
+
+
+def test_no_original_on_this_worker_is_none(tmp_path):
+    state = {"simplify_lineage": {"replaced_geometry": None}}
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
+
+
+def test_the_carried_answer_holds_on_the_simplified_brief():
+    """engines/fea_ai checks the carried answer on the simplified part's own brief, as it checks the plan step's."""
+    from meshpipeline.engines import fea_ai as FA
+
+    brief = {"zones": [{"id": "H1"}, {"id": "H2"}], "micro_details": []}
+    args, _ = FAS.carry(json.dumps({"analysis": "static", "words": [],
+                                    "zones": [{"id": "H5", "priority": "refine", "reason": "r"},
+                                              {"id": "H6", "priority": "coarser", "reason": "r"}]}),
+                        {"H5": "H2"})
+    decided, problems = FA.validate(args, brief)
+    assert decided is not None and decided["zones"] == {"H2": {"priority": "refine", "reason": "r"}}
+    assert problems == []
+
+
+def test_the_citation_names_the_rule_and_what_dropped():
+    c = FAS.cite({"key": "k", "carried": 19, "dropped": ["H4", "H5"], "faces_matched": 34})
+    assert c["rule"] == "AI-fea-10" and c["inputs"]["dropped"] == ["H4", "H5"]
+    assert "2 on removed or changed features" in c["words"]

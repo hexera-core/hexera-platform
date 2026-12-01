@@ -810,3 +810,24 @@ AI call in engines/fea_driver (FA.decide) and needs one extra measurement of the
 
 **Blocked.** The dev-console test account is out of credits; fresh draws (to tell chance from a systematic lean)
 need the credit gate off for the raymond slug (repository variable API_EXTRA_ENV_RAYMOND) or a grant.
+
+## 2026-11-30 (late night) - one AI judgement for the part, simplified or not (AI-fea-10)
+
+**Built.** `engines/fea_ai_simplified.py`, called from `engines/fea_driver` just before the AI step when the run
+carries `simplify_lineage`. It stages and measures the geometry the simplification replaced (1.1 s on the tee; the
+measure cache usually has it from the stage card), asks the AI step about it with the brief an unticked run sends
+(same decision-cache key, same answer), and carries each zone and micro-detail choice to the simplified part's zone of
+the same kind with exactly the same faces (faces matched by kind, area and centre - cad/face_map's tolerances). The
+carried answer goes through the plan step's `kept` path, so fea_ai checks it on the simplified brief as it checks any
+saved answer. Anything missing (no original on the worker, an assembly, no answer) falls back to asking on the
+simplified part, as before. It also closes a latent mismatch: the plan step's answer (NOTE-26) was made on the upload
+and would have been checked against the simplified part's renumbered ids.
+
+**On the real tee** (worker image, no model): 34 of 44 original faces match; all 19 of the simplified part's hot-spot
+zones carry from the original, and the 8 removed holes drop. A refine-everything answer carries 19 choices and drops 8.
+
+**Gates.** lint, typecheck (0 new), check-fast 63 passed, 414 unit tests (`fea_driver or rules or fea_ai or simplif
+or decision_record`), 10 new in `tests/unit/engines/test_fea_ai_simplified.py`.
+
+**Next.** Live: the ticked tee should now reuse the unticked run's cached "refine nothing" (same words, same brief) and
+plan about 324k (-12.5%). Still blocked on the test account's credits.
