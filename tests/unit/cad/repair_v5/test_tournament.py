@@ -241,9 +241,11 @@ REPRESENTATIVE: dict[str, Defect] = {
 # v5 step 10: one row per measured low_quality KIND; the cause carries the aim and the ops' parameters
 # (`repair_v5.quality._cause`), so every entrant is aimed and sized from it
 _MERGE = {"max_dev_mm": 0.5, "feature_deg": 30.0, "max_width_mm": 0.2, "refit_tol_mm": 0.5}
+_ENDS = {"ends": ["E3", "E4"], "max_length_mm": 0.1}
 _LQ_CAUSES = {
-    "sliver": {"kind": "sliver", "aim": ["F1"], "neighbour": "F2", **_MERGE},
-    "small_face": {"kind": "small_face", "aim": ["F1"], **_MERGE, "feature_deg": 180.0},
+    # the shared sliver ladder (`quality.SLIVER_LADDER`): the merge's neighbour, the face's short ends
+    "sliver": {"kind": "sliver", "aim": ["F1"], "neighbour": "F2", **_MERGE, **_ENDS},
+    "small_face": {"kind": "small_face", "aim": ["F1"], "neighbour": "F2", **_MERGE, "feature_deg": 180.0, **_ENDS},
     "small_edge": {"kind": "small_edge", "aim": ["E3"], "max_length_mm": 0.1, "max_width_mm": 0.1},
     "tiny_solid": {"kind": "tiny_solid", "aim": ["B2", "B1"], "max_volume_fraction": 1e-4, "partner": "B1"},
     "floating_solid": {"kind": "floating_solid", "aim": ["B2"], "max_volume_fraction": 1e-4},
@@ -301,6 +303,11 @@ for _kind in ("curved_face", "closed_face", "c1_break", "bad_param", "spline_ana
         "overlapping_facets", "facet_crossing_local", cause={"kind": _kind, "aim": ["F1", "F2"],
                                                             "op_params": _LOCAL_PARAMS, "pair": ["F1", "F2"],
                                                             "turn_faces": ["F1"]})
+# the sliver cause carries the shared ladder's sizes (`facet_local.sliver_sizes`), and its site the measured clashes
+REPRESENTATIVE["facet_crossing_local:sliver"] = _defect(
+    "overlapping_facets", "facet_crossing_local", measurement={**_DIAG, "clash_by_pair": {"F1|F2": 0.2}},
+    cause={"kind": "sliver", "aim": ["F1"], "op_params": _LOCAL_PARAMS, "pair": ["F1", "F2"], "turn_faces": ["F1"],
+           "neighbour": "F2", **_MERGE, **_ENDS})
 
 
 # CLOSE AIR GAPS (owner 2026-11-30): close_faces by the measured cause KIND (`gap_close.ROWS`); a two-body slip kind

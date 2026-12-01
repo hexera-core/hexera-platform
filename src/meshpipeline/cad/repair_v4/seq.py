@@ -614,6 +614,9 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         want = {k: cause[k] for k in _CAUSE_PARAMS[op] if cause.get(k) is not None}
         prefix = "B" if op == "drop_solid" else "E" if op == "collapse_edge" else "F"
         aimed = [e for e in aim if str(e)[:1] == prefix]
+        if op == "collapse_edge" and not aimed:
+            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS
+            aimed = [e for e in cause.get("ends") or [] if live is None or e in live]
         if op == "drop_solid":
             aimed = aimed[:1]             # the small solid only, never the partner a tiny_solid cause names
         if op == "refit_cluster":
@@ -661,18 +664,24 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             raise NoParameters(f"tweak moves one body onto one partner, and the defect names {len(bodies)} bodies")
         diag = m.get("diagonal_mm")
         return bodies, {"max_mm": min(0.1, 1e-3 * float(diag)) if diag else 0.1}
-    if op == "fill_gap":
+    if op in ("fill_gap", "open_gap"):
         # GAP CLOSING (2026-11-26) / CLOSE AIR GAPS (2026-11-30): close the diagnosed pair's gap, any size; the move is
-        # held to the gap with a margin (`repair_v5.gap_close.move_limit_mm`)
+        # held to the gap with a margin (`repair_v5.gap_close.move_limit_mm`). CONTACT REPAIR option b (2026-11-30):
+        # or open it to the clearance its facets cannot bridge (`repair_v5.gap_close.open_params`)
         cause = defect.cause or {}
         faces2 = [f for f in (cause.get("a"), cause.get("b")) if f and (live is None or f in live)]
         gap = cause.get("gap_mm")
         if len(faces2) != 2 or not gap or float(gap) <= 1e-7:
-            raise NoParameters("fill_gap closes the diagnosed close pair, and the cause carries "
+            raise NoParameters(f"{op} acts on the diagnosed close pair, and the cause carries "
                                + ("no live pair" if len(faces2) != 2 else "no measured gap"))
         from meshpipeline.cad.repair_v5 import gap_close as GC
 
-        return faces2, {"max_mm": GC.move_limit_mm(float(gap))}
+        if op == "fill_gap":
+            return faces2, {"max_mm": GC.move_limit_mm(float(gap))}
+        opened = GC.open_params(cause, cause.get("h_mm"))
+        if opened is None:
+            raise NoParameters("open_gap's clearance is sized from the measured gap, and none was measured")
+        return faces2, opened
     if op == "conformalise" and defect.cls == "close_faces":
         # GAP CLOSING: the GLUE of a close pair's two bodies a SLIP apart is conformalise in fragment mode at a fuzzy
         # value just over the measured gap (the conformal pass's imprint, aimed at one pair); a larger gap is filled
@@ -686,6 +695,13 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
                                f"(up to {GC.glue_limit_mm(m.get('diagonal_mm')):.3g} mm), and this pair is "
                                + ("not that" if glue is None else "no longer two live bodies"))
         return bodies, glue
+    if op == "fuse" and defect.cls == "close_faces":
+        # CONTACT REPAIR option c (2026-11-30): the close pair's own two bodies, at the kernel's tolerance - it follows
+        # the fill (`repair_v5.gap_close` rows: ("fill_gap", "fuse")), so they touch over a shared face by then
+        bodies = sorted({b for b in cause_bodies(defect) if live is None or b in live})
+        if len(bodies) != 2:
+            raise NoParameters(f"fuse joins the close pair's two bodies, and the cause names {len(bodies)} live")
+        return bodies, {"fuzzy_mm": 0.0}
     if op in ("conformalise", "fuse"):
         clash = m.get("clash")
         bodies = solids or [b for b in (clash or {}).values() if isinstance(b, str) and b[:1] in ("S", "B")]
@@ -864,6 +880,8 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     "cut_knife": frozenset({"F"}),
     # GAP CLOSING / CLOSE AIR GAPS (ops/gap_close.py): the diagnosed close pair's two faces
     "fill_gap": frozenset({"F"}),
+    # contact repair option b (2026-11-30): the same pair, opened to a clearance
+    "open_gap": frozenset({"F"}),
 }
 #: v5 step 10: ops whose parameters a low_quality CAUSE carries (`repair_v5.quality`), by name, for `params_for`
 _CAUSE_PARAMS: dict[str, tuple[str, ...]] = {
@@ -901,6 +919,8 @@ def aim_reason(op: str, defect: Defect) -> str | None:
         # takes no entrant slot from a repair that can run
         return f"{op}: the measured cause names nothing it can act on"
     aim = list((defect.cause or {}).get("aim") or [])
+    if op == "collapse_edge":
+        aim += list((defect.cause or {}).get("ends") or [])   # the sliver ladder: a sliver face's short ends
     if not wants or any(str(e)[:1] in wants for e in (*aim, *defect.entities)):
         return None
     key = _MEASURED_AIM.get(op)
