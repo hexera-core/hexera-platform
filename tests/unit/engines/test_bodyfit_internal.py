@@ -458,3 +458,35 @@ def test_where_the_gate_would_read_under_its_floor_the_plans_size_shrinks_by_rea
     assert n == 5
     assert np.allclose(new[:5], 2.0 * readings[:5] / 13.0) and np.allclose(new[5:], 2.0)
     assert np.all(readings[:5] * (sizes[:5] / new[:5]) == pytest.approx(13.0))
+
+
+def test_the_fluid_side_of_the_openings_is_kept_from_a_fluid_solid_in_two_volumes(tmp_path):
+    # INS-50 (161951, 171119): a second volume beyond the inlet turned its cap into an inner face and the opening
+    # vanished ("no CAD face found for the opening inlet"); the volumes beyond an opening are dropped
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    assert IM.fluid_side([1, 2], {7: [1, 2]}, {7}, 1) == {1}            # across the inlet's cap: dropped
+    assert IM.fluid_side([1, 2], {8: [1, 2]}, {7}, 1) == {1, 2}         # across an inner face: one fluid
+    assert IM.fluid_side([1, 2], {7: [1, 2]}, {7}, None) == {1, 2}      # no seed: as before
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS_Compound
+    comp = TopoDS_Compound()
+    b = BRep_Builder()
+    b.MakeCompound(comp)
+    b.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 0.1, 0.05, 0.05).Shape())         # the fluid
+    b.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(0.1, 0, 0), 0.02, 0.05, 0.05).Shape())      # beyond the inlet
+    BRepTools.Write_s(comp, str(tmp_path / "bodyfit_fluid.brep"))
+    (tmp_path / "bodyfit_fluid.json").write_text(json.dumps({"caps": [
+        {"name": "inlet", "role": "inlet", "face_centroids": [[0.1, 0.025, 0.025]]},
+        {"name": "outlet", "role": "outlet", "face_centroids": [[0.0, 0.025, 0.025]]}]}))
+    P = np.array([[0.05, 0.0, 0.025], [0.05, 0.05, 0.025], [0.05, 0.025, 0.0], [0.05, 0.025, 0.05]])
+    IP.write_sizes(tmp_path / IP.SIZE_FILE, P, np.full(len(P), 0.01))
+    spec = {"wall_name": "wall", "size_file": IP.SIZE_FILE, "min_m": 0.005, "max_m": 0.02, "layers": 0,
+            "interior_point": [0.05, 0.025, 0.025]}
+    rec: dict = {}
+    assert IM.surface(tmp_path, spec, rec) == 0, rec
+    assert rec["volumes_beyond_openings_dropped"] == 1 and rec["surfaces"]["inlet"] == 1

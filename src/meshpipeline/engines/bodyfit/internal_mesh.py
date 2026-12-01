@@ -148,6 +148,27 @@ def _start(gmsh) -> None:
     gmsh.option.setNumber("General.NumThreads", _threads())
 
 
+def fluid_side(vols: list[int], shared: dict[int, list[int]], cap_faces: set[int], seed_vol: int | None) -> set[int]:
+    """INS-50 in the mesher: of a fluid solid in several volumes, the ones on the fluid's side of its openings - the
+    volumes reached from the seed's volume across faces that are not an opening's cap (`shared`: face -> the volumes
+    on its two sides). A cap face with a volume on both sides has a volume BEYOND the opening (161951 and 171119: the
+    inlet's cap became an inner face and the opening vanished: "no CAD face found for the opening inlet"). Without a
+    seed volume, the volumes left as they are."""
+    if seed_vol is None or seed_vol not in vols:
+        return set(vols)
+    keep, todo = {seed_vol}, [seed_vol]
+    while todo:
+        v = todo.pop()
+        for f, vs in shared.items():
+            if f in cap_faces or v not in vs:
+                continue
+            for w in vs:
+                if w not in keep:
+                    keep.add(w)
+                    todo.append(w)
+    return keep
+
+
 def _fluid(ws: Path) -> dict:
     return json.loads((ws / "bodyfit_fluid.json").read_text())
 
@@ -173,6 +194,31 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         bb = np.array(gmsh.model.getBoundingBox(-1, -1)).reshape(2, 3)
         diag = float(np.linalg.norm(bb[1] - bb[0]))
         caps = [c for c in fl.get("caps") or [] if c.get("role") in ("inlet", "outlet")]
+        if len(vols) > 1:
+            # INS-50: only the volumes on the fluid's side of its openings (fluid_side)
+            cap_c = [MM * np.asarray(fc, float) for cp in caps for fc in (cp.get("face_centroids") or [])]
+            shared: dict[int, list[int]] = {}
+            cap_faces: set[int] = set()
+            for _, f in gmsh.model.getEntities(2):
+                up, _down = gmsh.model.getAdjacencies(2, f)
+                if len(up) > 1:
+                    shared[f] = [int(u) for u in up]
+                    c = np.array(gmsh.model.occ.getCenterOfMass(2, f))
+                    if any(float(np.linalg.norm(c - q)) < 1e-4 * diag + 1e-6 for q in cap_c):
+                        cap_faces.add(f)
+            seed = spec.get("interior_point")
+            seed_vol = None
+            if seed is not None and cap_faces:
+                xyz = (MM * np.asarray(seed, float)).tolist()
+                seed_vol = next((v for _, v in vols if gmsh.model.isInside(3, v, xyz)), None)
+            keep = fluid_side([v for _, v in vols], shared, cap_faces, seed_vol)
+            drop = [(3, v) for _, v in vols if v not in keep]
+            if drop:
+                gmsh.model.occ.remove(drop, recursive=True)
+                gmsh.model.occ.synchronize()
+                vols = gmsh.model.getEntities(3)
+                rec["volumes_beyond_openings_dropped"] = len(drop)
+                rec["volumes"] = len(vols)
         role: dict[int, str] = {}
         for _, s in gmsh.model.getEntities(2):
             up, _down = gmsh.model.getAdjacencies(2, s)
