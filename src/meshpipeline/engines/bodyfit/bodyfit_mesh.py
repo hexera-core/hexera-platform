@@ -1019,6 +1019,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             # WRAP-4: the wall target is lifted when the user asked for the detail (a typed size, a finer
                             # detail preference)
                             lift_target=bool(info.get("budget_lifted")),
+                            # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
+                            early=_early_check(info),
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
@@ -1026,6 +1028,11 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
     shutil.copyfile(ws / WRAP_DIR / WALL_FILE, ws / SURFACE_STL)
     rec.update(wrap=out, triangles=int(out.get("wall_triangles") or 0), closed=True)
     return 0
+
+
+def _early_check(info: dict):
+    from meshpipeline.engines.bodyfit.wrapped_run import early_check
+    return early_check(info) if info.get("attempt_min") else None
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:

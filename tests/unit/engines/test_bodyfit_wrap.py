@@ -404,3 +404,44 @@ def test_a_round_past_the_cell_ceiling_never_replaces_a_sound_round(tmp_path, mo
     assert record["wrap"]["over_ceiling"]["cells"] == 46_270_773 and restored == ["P"]
     words = WRP.delivered(record)["words"]
     assert "46,270,773 cells, past the 20,000,000 built without asking" in words
+
+
+def test_after_the_first_pass_a_wall_the_attempt_cannot_finish_steps_aside_there(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    V, F = _box(n=8)
+    calls: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout):
+        calls.append(1)
+        return _box(n=20)                                 # 4,800 triangles: over the target of 1,000
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    seen: list = []
+
+    def early(n_pred, first_n):
+        seen.append((n_pred, first_n))
+        return "too big for the time"
+    with pytest.raises(RM.StepAside) as exc:
+        RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs", target=1000,
+                  early=early)
+    assert len(calls) == 1                                # no second pass
+    assert seen == [(1300, 4800)] and exc.value.record["predicted_wall"] == 1300
+    # a prediction that fits changes nothing: the second pass runs as before
+    calls.clear()
+    monkeypatch.setattr(RM, "smooth_crossings", lambda W, G: (W, {"rounds": [0]}))
+    RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs", target=1000,
+              early=lambda n, f: "")
+    assert len(calls) == 2
+
+
+def test_the_first_pass_check_uses_the_plans_numbers():
+    six_hours, ninety = 6 * 3600.0, 5400.0
+    camaro_first = 2_288_296
+    n_pred = int(1.3 * 1_200_000)
+    lab = WRP.early_check({"attempt_min": WRP.attempt_minutes(ninety, {"attempt_max_s": 3600})[0], "cap_min": None})
+    site = WRP.early_check({"attempt_min": 60.0, "cap_min": 60.0})
+    lifted = WRP.early_check({"attempt_min": WRP.attempt_minutes(six_hours, {"attempt_lifted": "x"})[0],
+                              "cap_min": None})
+    assert "about 1,560,000 triangles (its first pass made 2,288,296)" in lab(n_pred, camaro_first)
+    assert "keeps to 60 minutes" in site(n_pred, camaro_first)
+    assert lifted(n_pred, camaro_first) == ""
+    assert WRP.early_check({})(n_pred, camaro_first) == ""

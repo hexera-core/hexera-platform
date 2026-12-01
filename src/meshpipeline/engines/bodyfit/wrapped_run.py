@@ -141,6 +141,29 @@ def layer_minutes(wall_triangles: int, budget_s: float, info: dict | None = None
     return attempt_minutes(budget_s, info)[0] - wrap_stage_minutes(wall_triangles)
 
 
+def early_check(info: dict) -> Callable[[int, int], str]:
+    """LAD-cfd-30 AFTER mmgs's FIRST PASS (cad/alpha_wrap/remesh): given the second pass's predicted wall and the first
+    pass's, '' when the attempt can still layer and fill it in its minutes (info["attempt_min"], set by run), else the
+    words it steps aside with. Sizes only, the same prediction as the plan after the wrap."""
+    att = float(info.get("attempt_min") or 0.0)
+    cap = info.get("cap_min")
+
+    def check(n_pred: int, first_n: int) -> str:
+        if att <= 0:
+            return ""
+        left = att - wrap_stage_minutes(n_pred)
+        if plan_rounds(n_pred, left) is not None:
+            return ""
+        said = (f"the wrapped wall would come out at about {int(n_pred):,} triangles (its first pass made "
+                f"{int(first_n):,}), and its layers and fill would take about {predict_minutes(n_pred, 0):.0f} minutes, "
+                f"more than the {max(0.0, left):.0f} minutes left for them")
+        if cap is not None:
+            said += (f" (the wrapped hex core mesh keeps to {float(cap):.0f} minutes so the other meshers have their "
+                     "time; to get it anyway, ask for the hex core mesh even if it takes longer, or type a wall size)")
+        return said + "; the other meshers take the file as drawn instead"
+    return check
+
+
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
     """LAD-cfd-30: the most bare rounds (0..BARE_ROUNDS) whose predicted minutes fit `minutes_left`; None when not even
     round 0 fits - the attempt then steps aside before the layers start."""
@@ -250,6 +273,8 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     att_min, cap_min = attempt_minutes(budget, info)
     attempt_end = min(deadline, t0 + 60.0 * att_min)
     info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, attempt_end - time.monotonic()))
+    # for the check after mmgs's first pass, inside the wrap stage (early_check)
+    info["attempt_min"], info["cap_min"] = round(att_min, 3), cap_min
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess

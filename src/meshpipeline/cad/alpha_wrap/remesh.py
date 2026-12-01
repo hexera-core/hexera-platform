@@ -23,6 +23,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,19 @@ TRI_HARD_CAP = 4_000_000
 #: scaled by sqrt(n / target) (a 2.2 M wall made each layer round take half an hour); a typed size or a finer detail
 #: preference lifts it
 WALL_TARGET = 1_200_000
+
+
+#: the second budget pass's wall against the target, measured (the Camaro: 1,579,258 for 1,200,000)
+SECOND_PASS_FACTOR = 1.3
+
+
+class StepAside(RuntimeError):
+    """The wall the second pass would make cannot be layered and filled in the attempt's time: said in `words`."""
+
+    def __init__(self, words: str, record: dict) -> None:
+        super().__init__(words)
+        self.words = words
+        self.record = record
 
 
 class ClockStop(RuntimeError):
@@ -272,6 +286,7 @@ def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: 
 
 def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
            timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
+           early: Callable[[int, int], str] | None = None,
            target: int | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
@@ -298,6 +313,13 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         # Hausdorff bound) scaled by sqrt(n / target); the thin parts' tighter bounds and the thin floor are kept
         f = float(np.sqrt(len(G) / float(target)))
         first_n = int(len(G))
+        if early is not None:
+            # LAD-cfd-30 AFTER THE FIRST PASS: the second pass's wall is predicted (SECOND_PASS_FACTOR x the target);
+            # when the attempt cannot layer and fill it in its time, it steps aside here - no second pass, no gate
+            n_pred = int(SECOND_PASS_FACTOR * float(target))
+            said = early(n_pred, first_n)
+            if said:
+                raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
         scaled = [bounds[0] * f, *bounds[1:]]
         W, G = _mmgs(exe, workdir, V, F, ref, np.clip(sv * f, hmin, hmax * f), scaled, hmin=hmin, hmax=hmax * f,
                      timeout=timeout)
