@@ -293,3 +293,130 @@ def test_a_tube_with_bare_rims_closes_with_its_caps_and_keeps_sound_prisms():
     for k in range(st.n):
         assert PL._prism_ok(Pt[ids[T[tl], k]], Pt[ids[T[tl], k + 1]]).all()
     assert PL.build(V, T, first=0.01, growth=1.2, n=4).record.get("nodes_bare_asked") is None   # default unchanged
+
+
+def _rise_and_gap(st, nodes):
+    """Each node's stack height along its direction, and the free distance its ray has to the wall."""
+    H = st.H[-1]
+    gap = PL._gap_limits(st.V, st.T, st.D, 100.0)
+    return st.s[nodes] * H, gap[nodes]
+
+
+def test_a_slot_keeps_a_core_for_the_filler():
+    # LAD-cfd-26: two plates 1 mm apart, wall edges about 0.5 mm, a 0.99 mm stack. At GAP_SHARE alone each stack takes
+    # 0.45 of the slot and leaves the tets a tenth of it (0.1 mm under 0.5 mm cells: flat tets); with the core rule
+    # the two stacks leave at least SLOT_CORE x the wall edge between them
+    a = _box([0, 0, 0], [10, 10, 1], n=21)
+    b = _box([0, 0, 2.0], [10, 10, 3], n=21)
+    V = np.vstack([a[0], b[0]])
+    T = np.vstack([a[1], b[1] + len(a[0])])
+    facing = np.where((np.abs(V[:, 2] - 1.0) < 1e-9) & (V[:, 0] > 2) & (V[:, 0] < 8) & (V[:, 1] > 2) & (V[:, 1] < 8))[0]
+    edge = PL._node_edge(V, PL._edges(T))[facing]
+    st = PL.build(V, T, first=0.1, growth=1.2, n=6)
+    rise, gap = _rise_and_gap(st, facing)
+    assert np.allclose(gap, 1.0)
+    free = gap - 2 * rise
+    assert (free >= PL.SLOT_CORE * edge - 1e-9).all() and (rise > 0.1).all()
+    r = st.record
+    assert r["nodes_cut_slot_core"] > 0 and r["slot_rule"] == "LAD-cfd-26"
+    assert r["wall_slot_thinned_share"] > 0 and r["wall_slot_bare_share"] == 0
+    assert 1.0 <= r["slot_gap_max_mm"] < 1.1 and 0 < r["slot_scale_min"] < 1
+    assert r["slot_first_layer_min_mm"] == pytest.approx(r["slot_scale_min"] * 0.1)
+    keep = PL.SLOT_CORE
+    try:
+        PL.SLOT_CORE = None
+        old = PL.build(V, T, first=0.1, growth=1.2, n=6)
+    finally:
+        PL.SLOT_CORE = keep
+    rise0, _g = _rise_and_gap(old, facing)
+    assert (1.0 - 2 * rise0 < PL.SLOT_CORE * edge).all() and (rise < rise0).all()   # the old rule: less than a core
+    away = np.where(V[:, 2] < 1e-9)[0]                                         # the outer faces: untouched
+    assert np.allclose(st.s[away], old.s[away])
+
+
+def test_a_slot_narrower_than_the_core_keeps_a_thin_stack_not_a_bare_wall():
+    # 1 mm wall edges, a 0.3 mm slot: narrower than the core alone. The stack is SLOT_FLOOR of the gap (a thin stack:
+    # bare measured worse - taper cells crowd the slot); with the SLOT_BARE switch on, no layers there
+    a = _box([0, 0, 0], [10, 10, 1], n=11)
+    b = _box([0, 0, 1.3], [10, 10, 2.3], n=11)
+    V = np.vstack([a[0], b[0]])
+    T = np.vstack([a[1], b[1] + len(a[0])])
+    facing = np.where((np.abs(V[:, 2] - 1.0) < 1e-9) & (V[:, 0] > 2) & (V[:, 0] < 8) & (V[:, 1] > 2) & (V[:, 1] < 8))[0]
+    st = PL.build(V, T, first=0.1, growth=1.2, n=6)
+    rise, gap = _rise_and_gap(st, facing)
+    assert PL.SLOT_BARE is None and np.allclose(rise, PL.SLOT_FLOOR * gap)
+    assert st.record["wall_slot_bare_share"] == 0 and st.record["slot_first_layer_min_mm"] > 0
+    keep = PL.SLOT_BARE
+    try:
+        PL.SLOT_BARE = PL.SLOT_CORE
+        bare = PL.build(V, T, first=0.1, growth=1.2, n=6)
+    finally:
+        PL.SLOT_BARE = keep
+    assert (bare.s[facing] == 0).all() and bare.record["wall_slot_bare_share"] > 0
+
+
+@pytest.mark.parametrize("theta", [90.0, 60.0])
+def test_an_inside_corner_is_not_a_slot(theta):
+    # a floor and a wall meeting at theta (90: a fin root; 60: leaning over the floor). Away from the corner's own
+    # convergence the slot rule does not touch the stack; near a 60 degree corner the rays meet the other wall and
+    # the tops keep the core between them
+    th = np.radians(theta)
+    Vf, Tf = _grid(11, 6, lambda a, b: [10 * a, 6 * b, 0.0])
+    Vw, Tw = _grid(6, 11, lambda a, b: [10 * b * np.cos(th), 6 * a, 10 * b * np.sin(th)])
+    V = np.vstack([Vf, Vw])
+    T = np.vstack([Tf, Tw + len(Vf)])
+    key, inv = np.unique(np.round(V, 9), axis=0, return_inverse=True)
+    V, T = key, inv.ravel()[T]
+    st = PL.build(V, T, first=0.05, growth=1.2, n=6)
+    keep = PL.SLOT_CORE
+    try:
+        PL.SLOT_CORE = None
+        old = PL.build(V, T, first=0.05, growth=1.2, n=6)
+    finally:
+        PL.SLOT_CORE = keep
+    if theta == 90.0:
+        assert np.allclose(st.s, old.s)
+    else:
+        edge = PL._node_edge(V, PL._edges(T))
+        rise, gap = _rise_and_gap(st, np.arange(len(V)))
+        hit = np.isfinite(gap) & (st.s > 0)
+        assert hit.any()
+        # the other wall's stack stands on the ray's far end: the core is what both leave
+        assert (gap[hit] - 2 * rise[hit] >= np.minimum(PL.SLOT_CORE * edge[hit], (1 - 2 * PL.SLOT_FLOOR) * gap[hit])
+                - 1e-9).all()
+        assert (st.s <= old.s + 1e-12).all()
+
+
+def test_a_body_hovering_over_the_floor_leaves_the_floor_a_core():
+    # the floor has no layers: the stack on the body's underside leaves the tets SLOT_CORE x the wall edge
+    V, T = _box([0, 0, 0.6], [10, 10, 3], n=11)                               # 1 mm edges, 0.6 mm over the floor
+    st = PL.build(V, T, first=0.1, growth=1.2, n=6, floor=(2, 0.0, 1))
+    under = np.where((np.abs(V[:, 2] - 0.6) < 1e-9) & (V[:, 0] > 2) & (V[:, 0] < 8) & (V[:, 1] > 2) & (V[:, 1] < 8))[0]
+    edge = PL._node_edge(V, PL._edges(T))[under]
+    rise = st.s[under] * st.H[-1] * -st.D[under, 2]
+    assert (0.6 - rise >= np.minimum(PL.SLOT_CORE * edge, (1 - PL.SLOT_FLOOR) * 0.6) - 1e-9).all() and (rise > 0).all()
+
+
+def test_a_level_face_past_the_limit_lowers_its_columns(monkeypatch):
+    # LEVEL_FACE_CHECK: a level face (between two levels of one column) past LEVEL_ANGLE_MAX and past its squashed
+    # angle by CELL_ANGLE_OVER_FLAT lowers its triangle's columns by PRISM_CUT; with the check off it stays
+    V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
+    real = PL._face_measures
+    calls = {"n": 0}
+
+    def tilted(*args):
+        sa, ss, la, ls = real(*args)
+        calls["n"] += 1
+        if calls["n"] == 1:                       # the first pass, the stack itself (the squashed one comes second)
+            la = [x.copy() for x in la]
+            la[0][0] = PL.LEVEL_ANGLE_MAX + 10.0  # the first level face of the first triangle
+        return sa, ss, la, ls
+    monkeypatch.setattr(PL, "_face_measures", tilted)
+    st = PL.build(V, T, first=0.1, growth=1.2, n=4)
+    tri = st.T[st.layered][0]
+    assert PL.LEVEL_FACE_CHECK and st.record["cell_angle_level_bad_pass_0"] == 1
+    assert np.allclose(st.s[tri], PL.PRISM_CUT) and st.s.max() == 1.0
+    calls["n"] = 0
+    monkeypatch.setattr(PL, "LEVEL_FACE_CHECK", False)
+    st0 = PL.build(V, T, first=0.1, growth=1.2, n=4)
+    assert np.allclose(st0.s, 1.0) and st0.record["cell_angle_level_bad_pass_0"] == 0
