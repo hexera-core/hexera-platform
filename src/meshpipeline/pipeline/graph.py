@@ -415,6 +415,15 @@ def route_after_executor(
                 len(caveats), state.get("job_id"))
         return "node_reviewer"
 
+    # THE PART IS CLOSED BETWEEN ITS OPENINGS (INS-54): the inside wrap found no way from the inlet to an outlet, or
+    # separate spaces - a fact about the part, not a mesher's failure: no other engine and no wrap rung can change
+    # it, and a one-sided mesh would be a wrong mesh. The run ends on the wrap's own words.
+    _facts = state.get("executor_failure_facts")
+    if isinstance(_facts, dict) and _facts.get("part_closed"):
+        logger.warning("route_after_executor: the inside wrap found the part closed between its openings (%s) → END "
+                       "on its words - job_id=%s", _facts.get("part_closed_rule"), state.get("job_id"))
+        return "__end__"
+
     # A GUARD CLOCK STOPPED THE ATTEMPT (docs/RULES.md TIME-3): an infrastructure stop, never a
     # result about the shape. It never reaches the classifier or the fallback ladder - no lever, no
     # coarser plan, no other engine. The same attempt is replayed once; a second trip ends the run

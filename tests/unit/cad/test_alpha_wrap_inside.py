@@ -150,27 +150,29 @@ def test_a_skin_outside_the_part_is_a_leak_named_with_its_hole(tmp_path, no_mmgs
     assert at is None or (at[0] > 4.0 and abs(at[2] - 50.0) < 6.0)     # (placed by the real wrap: tests/native)
 
 
-def test_a_plug_in_the_bore_is_a_wall_in_the_way_with_its_thickness(tmp_path, no_mmgs):
+def test_a_plug_in_the_bore_keeps_both_spaces_and_says_the_wall_between(tmp_path, no_mmgs):
+    """WRAP-7 under INS-39/40: separate spaces are not refused by the wrap - each keeps its own closed wall and lids, and
+    the meshers' own rules decide (left out and told, or side by side); the wrap gives the told line its facts."""
     def skin(offset):                                       # the inlet's space ends at z=45, the outlet's at z=55
         return [cylinder(5.0 - offset, offset, 45.0 - offset), cylinder(5.0 - offset, 55.0 + offset, 100.0 - offset)]
-    with pytest.raises(IW.InsideRefused) as e:
-        IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None)
-    assert e.value.code == "no_way_through" and e.value.users
-    ref = e.value.record["refusal"]
-    assert ref["wall_mm"] == pytest.approx(10.0, abs=0.5) and not ref["seam"]
-    assert abs(ref["at"][2] - 50.0) < 1.0
-    assert "a wall or a closed valve is in the way" in e.value.words and "10.0 mm" in e.value.words
+    sa = w.record["spaces_apart"]
+    assert sa["inlet"] == "inlet" and sa["apart"][0]["openings"] == ["outlet"]
+    assert sa["apart"][0]["wall_mm"] == pytest.approx(10.0, abs=0.5) and not sa["apart"][0]["seam"]
+    assert abs(sa["apart"][0]["at_mm"][2] - 50.0) < 1.0
+    assert "a wall about 10.0 mm thick parts them" in sa["words"]
+    assert w.record["patches"]["inlet"]["faces"] > 0 and w.record["patches"]["outlet"]["faces"] > 0
+    assert "does not reach" in WD.inside_delivered_words(w.record)
 
 
 def test_two_spaces_that_touch_are_a_seam_not_a_wall(tmp_path, no_mmgs):
     def skin(offset):
         return [cylinder(5.0 - offset, offset, 50.0 - offset), cylinder(5.0 - offset, 50.0 + offset, 100.0 - offset)]
-    with pytest.raises(IW.InsideRefused) as e:
-        IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None)
-    assert e.value.code == "no_way_through" and e.value.record["refusal"]["seam"]
-    assert "touch" in e.value.words and "seam" in e.value.words
+    sa = w.record["spaces_apart"]
+    assert sa["apart"][0]["seam"] and "seam" in sa["words"] and "touch" in sa["words"]
 
 
 def test_one_opening_alone_is_refused_before_any_wrap(tmp_path):

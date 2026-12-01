@@ -173,11 +173,18 @@ def record_staging_stop(workspace, engine: str, reason: str) -> None:
         words = " ".join(str(reason or "").split())
         if not words:
             return
+        facts = {"engine": engine, "stage": "staging", "reason": words, "deterministic": True, "ours": False,
+                 "before_meshing": True, "rule": STAGING_STOP_SAID_RULE}
+        # INS-54: the inside wrap found no way from the inlet to an outlet (or separate spaces) - a fact about the
+        # part that holds for every engine: the run ends on it (pipeline/graph.route_after_executor)
+        from meshpipeline.cad.alpha_wrap.inside_stage import PART_CLOSED_RULE, part_closed
+        closed = part_closed(workspace)
+        if closed and " ".join(closed.split())[:120] in words:
+            facts.update(part_closed=True, part_closed_rule=PART_CLOSED_RULE)
         PreflightRefusal(
             gate=STAGING_GATE, cause=FailureCause.NOT_BUILT.value,
             builder_text=f"[STAGING_FAILED] {engine}: {words}",
-            facts={"engine": engine, "stage": "staging", "reason": words, "deterministic": True, "ours": False,
-                   "before_meshing": True, "rule": STAGING_STOP_SAID_RULE}).write(Path(workspace))
+            facts=facts).write(Path(workspace))
     except Exception:  # noqa: BLE001 - the live line already said it; the record is the closing message's
         logger.warning("internal staging: the staging stop could not be recorded", exc_info=True)
 

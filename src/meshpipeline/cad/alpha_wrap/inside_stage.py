@@ -52,6 +52,18 @@ def read_report(workspace) -> dict | None:
         return None
 
 
+#: INS-54: the inside wrap's refusals that are facts about the PART - no way from the inlet to an outlet, separate
+#: spaces - hold for every engine: the run ends on them (pipeline/graph.route_after_executor, cfd_wrap.why_not)
+PART_CLOSED_CODES: tuple[str, ...] = ()       # held: today's rules (INS-39/40) stand until the founder rules
+PART_CLOSED_RULE = "INS-54"
+
+
+def part_closed(workspace) -> str:
+    """The inside wrap's words when it found the part closed between its openings (PART_CLOSED_CODES), else ''."""
+    rep = read_report(workspace) or {}
+    return str(rep.get("words") or "") if rep.get("refused") in PART_CLOSED_CODES else ""
+
+
 def delivered_quality(workspace) -> dict:
     """WRAP-8 on the mesh's record (engines/manifest): {"wrap": {..., "words"}} when the fluid wall the mesh was built
     on is the inside wrap's, else {}. final_result says the words on every delivery."""
@@ -144,7 +156,7 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
     rep = {"rule": RULE, "built": True, "why": why, "record_path": str(out_dir / "internal_surface.json"),
            "words": inside_delivered_words(r, why),
            **{k: r.get(k) for k in ("alpha_mm", "offset_mm", "sealed_gap_mm", "distances", "closed_off", "patches",
-                                    "sealed_holes",
+                                    "sealed_holes", "spaces_apart",
                                     "wall_triangles", "volume_mm3", "seconds", "attempts", "openings", "steps_s",
                                     "alpha_from")}}
     _report_path(ws).write_text(json.dumps(rep, indent=1, default=str))

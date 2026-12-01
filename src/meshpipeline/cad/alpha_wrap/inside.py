@@ -1018,14 +1018,20 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     gi = next(k for k, g in enumerate(groups) if inlets[0] in g)
     outlets_in = [n for n in groups[gi] if by_name[n].role == "outlet"]
     if len([g for g in groups if g]) > 1:
-        others = [k for k, g in enumerate(groups) if g and k != gi]
-        k2 = min(others, key=lambda k: nearest_between(V, F, pl, gi, k)[1])
-        at, gap = nearest_between(V, F, pl, gi, k2)
-        wall = max(gap - 2.0 * offset, 0.0)
-        code = "no_way_through" if not outlets_in else "separate_spaces"
-        refuse(code, inlet=inlets[0], others=sorted(groups[k2]), groups=[sorted(g) for g in groups if g],
-               at=at.tolist(), wall_mm=wall, seam=bool(wall <= 2.0 * offset))
-    if not outlets_in:
+        # SEPARATE SPACES ARE NOT REFUSED HERE: every space keeps its own closed wall and lids, and the meshers' own
+        # rules decide, as for any staged fluid of separate passages (INS-40: a passage no inlet opens into is left
+        # out and told; INS-39: separate passages meshed side by side). The wrap only gives the told line its facts:
+        # which openings, where the spaces come nearest and how thick the wall is there
+        apart = []
+        for k2 in [k for k, g in enumerate(groups) if g and k != gi]:
+            at, gap = nearest_between(V, F, pl, gi, k2)
+            wall = max(gap - 2.0 * offset, 0.0)
+            apart.append({"openings": sorted(groups[k2]), "at_mm": _r(at, 2), "wall_mm": round(wall, 3),
+                          "seam": bool(wall <= 2.0 * offset)})
+        rec["spaces_apart"] = {"inlet": inlets[0], "reached": sorted(groups[gi]), "apart": apart,
+                               "words": WD.inside_apart_words(inlets[0], apart)}
+        log(f"[inside wrap] separate spaces: {rec['spaces_apart']['words']}")
+    if not outlets_in and len([g for g in groups if g]) == 1:
         refuse("no_way_through", inlet=inlets[0], others=[o.name for o in ops if o.role == "outlet"],
                groups=[sorted(g) for g in groups if g], at=None, wall_mm=None, seam=False)
     # THE PROJECTION back onto the part (and the lids), then the patches on the projected skin and their rims
@@ -1063,6 +1069,14 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         W2 = float32_round(W2)
         grec["checks"] = G.checks(W2, WF2)
     rec["gate"] = grec
+    if not grec["checks"]["passes"] and grec["checks"]["pieces"] > 1:
+        # separate spaces: each piece its own closed outward wall is clean
+        from meshpipeline.cad.alpha_wrap.mesh_ops import pieces as _pieces
+        ck = grec["checks"]
+        pv = volumes(W2, WF2, _pieces(WF2, len(W2)))
+        grec["checks"]["passes"] = bool(ck["open_edges"] == 0 and ck["shared_edges"] == 0
+                                        and ck["crossing_triangles"] == 0 and (pv > 0).all())
+        grec["checks"]["separate_spaces"] = int(len(pv))
     if not grec["checks"]["passes"]:
         ck = grec["checks"]
         refuse("not_clean", users=False, open_edges=ck["open_edges"], crossing=ck["crossing_triangles"],

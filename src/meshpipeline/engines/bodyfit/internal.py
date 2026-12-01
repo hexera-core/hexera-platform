@@ -535,6 +535,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     else:
         job = await asyncio.to_thread(fluid_job, ws, rec)
         fluid = await asyncio.to_thread(build_fluid, ws, job)
+    _prob = fluid.get("problem") or {}
+    if not fluid.get("ok") and _prob.get("users_to_settle") and str(fluid.get("code")) in ("two_fluids",):
+        # the CAD kernel read the part's spaces apart (INS-53, the user's to settle): the wrap would read the same, so
+        # the hex core steps aside as before and the meshers' own rules (INS-39/40) take the part
+        return await aside(str(fluid.get("code")), str(fluid.get("words") or FS.aside_words("occ_failed")),
+                           {k: fluid.get(k) for k in ("faces", "volumes", "seconds", "notes", "problem")})
     if not fluid.get("ok"):
         # INS-54: the CAD kernel could not build the fluid from the part's faces - the inside wrap builds its wall
         # from the part's own surface and the confirmed openings, and the hex core meshes that
@@ -548,6 +554,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         except Exception as exc:  # noqa: BLE001 - the wrap's own refusal (the user's to settle) is said instead
             from meshpipeline.cad.internal_surface import InternalSurfaceError
             if isinstance(exc, InternalSurfaceError):
+                from meshpipeline.cad.alpha_wrap.inside_stage import part_closed
+                if part_closed(ws):
+                    # INS-54: no way from the inlet to an outlet - a fact about the part: the run ends on it, said
+                    from meshpipeline.cad.internal_surface import record_staging_stop
+                    record_staging_stop(ws, "hex core", str(exc))
+                    await _tell(publish, str(exc), "bodyfit:part-closed")
+                    return await stop(STAGING_REFUSED)
                 return await aside("inside_wrap_refused", f"Hex core stepped aside: {exc} The standard mesher tries "
                                    "the part as it was staged.", {"problem": fluid.get("problem")})
             got = None

@@ -151,6 +151,21 @@ def inside_refused_words(code: str, **kw) -> str:
     return "The inside of your part could not be wrapped" + (f" ({kw['why']})" if kw.get("why") else "") + "."
 
 
+def inside_apart_words(inlet: str, apart: list) -> str:
+    """WRAP-8: which openings lie in a space the inlet does not reach, where it comes nearest and how thick the wall is
+    there (the facts the told line of INS-40 / INS-39 carries)."""
+    bits = []
+    for a in apart:
+        where = _at(a.get("at_mm"))
+        if a.get("seam"):
+            bits.append(f"{_names(a.get('openings'))} lie in a space {inlet} does not reach: the two spaces touch{where} "
+                        "with no gap between them (a seam between two bodies)")
+        else:
+            bits.append(f"{_names(a.get('openings'))} lie in a space {inlet} does not reach: a wall about "
+                        f"{_mm(a.get('wall_mm'))} thick parts them{where}")
+    return "; ".join(bits) + "." if bits else ""
+
+
 def inside_delivered_words(rec: Mapping, why: str = "") -> str:
     """WRAP-8: NEVER SILENT. The sentence a mesh built on the inside wrap carries, with that part's own numbers: why
     the wrap, how far its wall sits from the part's inside faces (95% and the worst), how much inside corners are
@@ -170,6 +185,9 @@ def inside_delivered_words(rec: Mapping, why: str = "") -> str:
         if h.get("reached"):
             parts.append(f"The {_mm(h.get('size_mm'))} hole{_at(h.get('at_mm'))} was closed, as you marked it not an "
                          "opening.")
+    sa = rec.get("spaces_apart") or {}
+    if sa.get("words"):
+        parts.append(str(sa["words"])[:1].upper() + str(sa["words"])[1:])
     co = rec.get("closed_off") or {}
     if co.get("said") and co.get("spots"):
         s0 = co["spots"][0]
