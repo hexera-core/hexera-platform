@@ -979,6 +979,40 @@ def cap_planes(X: np.ndarray, allT: np.ndarray, grp: np.ndarray, n_ports: int) -
     return out
 
 
+def rings_simple(P: np.ndarray, loops: list[np.ndarray], normal) -> bool:
+    """Whether the closed rings `loops` (point ids into P), seen in the plane of `normal`, are simple: no segment
+    crosses another (in the same ring or another), no ring point is used twice, no segment is shorter than a millionth
+    of the rings' span. cap_inside_rings is only given rings that pass (gmsh can hang on a crossed one)."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    _nn, u, v = PL._plane_frame(normal)
+    loops = [np.asarray(lp, np.int64) for lp in loops]
+    ids = np.concatenate(loops) if loops else np.zeros(0, np.int64)
+    if not len(ids) or len(np.unique(ids)) != len(ids) or any(len(lp) < 3 for lp in loops):
+        return False
+    a = np.concatenate([np.c_[P[lp] @ u, P[lp] @ v] for lp in loops])
+    b = np.concatenate([np.c_[P[np.roll(lp, -1)] @ u, P[np.roll(lp, -1)] @ v] for lp in loops])
+    owner = np.concatenate([np.full(len(lp), k) for k, lp in enumerate(loops)])
+    pos = np.concatenate([np.arange(len(lp)) for lp in loops])
+    size = np.concatenate([np.full(len(lp), len(lp)) for lp in loops])
+    d = b - a
+    span = float(np.ptp(np.vstack([a, b]), axis=0).max()) or 1.0
+    if (np.linalg.norm(d, axis=1) < 1e-6 * span).any():
+        return False
+    for i in range(len(a)):
+        den = d[i, 0] * d[:, 1] - d[i, 1] * d[:, 0]
+        w = a - a[i]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (w[:, 0] * d[:, 1] - w[:, 1] * d[:, 0]) / den
+            s = (w[:, 0] * d[i, 1] - w[:, 1] * d[i, 0]) / den
+        same = owner == owner[i]
+        gap = np.abs(pos - pos[i])
+        near = same & ((gap <= 1) | (gap == size - 1))
+        hit = (np.abs(den) > 1e-300) & (t >= 0) & (t <= 1) & (s >= 0) & (s <= 1) & ~near
+        if hit.any():
+            return False
+    return True
+
+
 def cap_inside_rings(P: np.ndarray, loops: list[np.ndarray], normal) -> tuple[np.ndarray, np.ndarray]:
     """A flat cap meshed inside the rings of the stack's tops (`loops`: point ids into P, in the cap's plane): no new
     point on a ring (each ring segment one mesh edge), new points inside, sized from the ring's own segments. Returns
@@ -1084,6 +1118,11 @@ def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
         rings = stack.meet_rings()
         cols = stack.meet_points()
         base = len(Pp)
+        # rings that cross themselves or each other in the plane go back to their staged caps BEFORE gmsh sees them
+        # (gmsh can hang meshing a crossed ring: a lab cap on 00294116 ran 20 minutes)
+        crossed = [i for j, i in enumerate(kept) if not rings_simple(Pp, rings[j], planes[i]["normal"])]
+        if crossed:
+            raise _CapCrossed(crossed, ring=True)
         for j, i in enumerate(kept):
             pts, tri = cap_inside_rings(Pp, rings[j], planes[i]["normal"])
             tri = np.where(tri < len(Pp), tri, tri - len(Pp) + base)
@@ -1119,7 +1158,8 @@ def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
         try:
             return attempt(tried)
         except _CapCrossed as cc:
-            rec.setdefault("caps_crossed_kept_staged", []).extend(int(i) for i in cc.ports)
+            key = "caps_ring_crossed_kept_staged" if cc.ring else "caps_crossed_kept_staged"
+            rec.setdefault(key, []).extend(int(i) for i in cc.ports)
             tried = [i for i in tried if i not in cc.ports]
         except Exception as exc:  # noqa: BLE001 - the rims bare and the staged caps, as before
             if not tried:
@@ -1130,11 +1170,13 @@ def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
 
 
 class _CapCrossed(Exception):
-    """Route iP: caps met in their plane that the filler surface crosses (their ports)."""
+    """Route iP: caps met in their plane that the filler surface crosses (their ports); `ring`: the ring of the
+    stack's tops the cap would be meshed in crosses itself or another ring (the cap is never meshed)."""
 
-    def __init__(self, ports):
-        super().__init__(f"caps crossed: {ports}")
+    def __init__(self, ports, *, ring: bool = False):
+        super().__init__(f"caps {'ring ' if ring else ''}crossed: {ports}")
         self.ports = list(ports)
+        self.ring = ring
 
 
 
