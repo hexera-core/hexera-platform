@@ -322,6 +322,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         nc = rec["not_closed"]
         said = P.not_closed_words(int(nc.get("loose_faces") or 0), int(nc.get("open_edges") or 0),
                                   user_named=engine_source(state or {}) == SOURCE_USER)
+        if rec.get("wrap_not_run"):
+            # LAD-cfd-30: why the file was not wrapped here (a body on the ground, the wrap switched off)
+            said += f" It was not wrapped here: {str(rec['wrap_not_run']).rstrip('.')}."
         await _tell(publish, said, "bodyfit:not-closed")
         (ws / "bodyfit_outcome.json").write_text(json.dumps({"not_closed": nc, "words": said}))
         run.note_native_run(produced_usable_mesh=False)
