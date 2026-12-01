@@ -56,11 +56,11 @@ def run_simulation(**kwargs) -> dict:
     held = held_for_update(getattr(run_simulation, "request", None), kwargs)
     if held is not None:
         return held
-    return _logged_run(getattr(run_simulation, "request", None), kwargs)
+    return _logged_run(getattr(run_simulation, "request", None), kwargs, lambda: run_pipeline(**kwargs))
 
 
-def _logged_run(request, kwargs: dict) -> dict:
-    """`run_pipeline(**kwargs)`, its start, end, time limit and crash in the job's run log (contracts/run_log)."""
+def _logged_run(request, kwargs: dict, run) -> dict:
+    """`run()` (the pipeline), its start, end, time limit and crash in the job's run log (contracts/run_log)."""
     import time
 
     from meshpipeline.contracts import run_log
@@ -73,7 +73,7 @@ def _logged_run(request, kwargs: dict) -> dict:
                    purpose=kwargs.get("purpose") or "", input_kind=kwargs.get("input_kind") or "")
     t0 = time.monotonic()
     try:
-        out = run_pipeline(**kwargs)
+        out = run()
     except BaseException as exc:
         # Celery's soft time limit is known by name (the timeout), anything else is a crash
         event = "worker_timeout" if type(exc).__name__ == "SoftTimeLimitExceeded" else "worker_crash"
