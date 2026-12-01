@@ -314,7 +314,8 @@ def v5_local_cross(payload: dict) -> dict:
             facts[str(i)] = {**got, "chained": True}
         return bool(facts[str(i)].get("closed"))
 
-    closed_chain([i for i in crossed if closed_of(i)],
+    # seeds: the crossed faces measured above (at most MAX_FACT_FACES), never a fresh measurement per crossed face
+    closed_chain([i for i in crossed if (facts.get(str(i)) or {}).get("closed")],
                  lambda i: sorted({g for k in face_edges[i] for g in edge_faces.get(k, ())} - {i}), closed_of)
     return {"pairs": sorted(rows.values(), key=lambda r: -sum(r["by_member"].values())), "faces": facts,
             "members": sorted(answers), "triangles": {m: a.get("triangles") for m, a in answers.items()},
