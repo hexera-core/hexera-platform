@@ -104,12 +104,19 @@ def explores(file_id: str, defect: Defect, pair: Any = None, share: float = EXPL
 def _tunable(op: str, derived: dict, defect: Defect, targets: list) -> dict[str, dict]:
     """{param: {"enum": [...]} | {"type", "min", "max"}} for the scalar parameters of `op` the model may set."""
     schema = (getattr(REGISTRY.get(op), "params_schema", None) or {}).get("properties", {}) or {}
+    cross = getattr(REGISTRY.get(op), "extra_errors", None)
     diag = (defect.measurement or {}).get("diagonal_mm")
     out: dict[str, dict] = {}
     for key, spec in schema.items():
         kind = spec.get("type")
         if "enum" in spec:
-            out[key] = {"enum": list(spec["enum"])}
+            # only the values the op accepts WITH THESE TARGETS (its cross-field rule): the targets are derived, not
+            # the model's, so a value they forbid can never run. Wave snap-nrm-202611290944: the model set
+            # unify_same_domain's scope to "all" on aimed faces 9 times, refused each time ("scope 'all' takes no
+            # targets") after a menu that had offered it
+            allowed = [v for v in spec["enum"] if cross is None or not cross(list(targets), {**derived, key: v})]
+            if allowed:
+                out[key] = {"enum": allowed}
         elif kind == "string" and key == "mode" and op == "conformalise":
             bodies = [t for t in targets if str(t)[:1] == "B"]
             out[key] = {"enum": ["fragment", *[f"cut_by:{b}" for b in bodies]]}
