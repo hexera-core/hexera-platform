@@ -361,6 +361,8 @@ const FLAG_WORDS = {
   volume_changed: "The part's volume changed noticeably. Check it before you use it.",
   size_changed: "The part's overall size changed noticeably. Check it before you use it.",
   gap_closed: "A gap between two surfaces was closed so the part could be meshed. Check it before you use it.",
+  gap_opened: "Two surfaces that almost touched were moved apart so the part could be meshed. Check it before you use it.",
+  bodies_merged: "Two touching parts were joined into one so the part could be meshed. Check it before you use it.",
   change_over_allowed: "At least one face moved more than we accept without your review.",
   meshers_failing: "Not every meshing tool accepts the repaired part.",
   spend_capped: "The repair stopped early to stay within its time and cost limit.",

@@ -14,7 +14,7 @@ from meshpipeline.cad.repair_v4.verdict import thin_sizing as TS
 from meshpipeline.cad.repair_v5 import diagnose as D
 from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import loop as L
-from meshpipeline.cad.repair_v5.result import GAP_CLOSED, from_v5
+from meshpipeline.cad.repair_v5.result import BODIES_MERGED, GAP_CLOSED, GAP_OPENED, from_v5
 
 # --- the cause kind --------------------------------------------------------------------------------------------
 
@@ -39,7 +39,7 @@ def test_a_wall_of_one_body_is_a_wall_and_its_row_never_closes_or_moves_it() -> 
 def test_an_air_gap_is_closed_glue_only_a_slip_apart_tweak_only_two_bodies_not_coaxial() -> None:
     one = GC.kind_of(_pair(1.49, between="air"), h_mm=6.39, diagonal_mm=63.9, coaxial=False)
     assert one == "gap_one"
-    assert [r[0] for r in GC.ROWS[one]] == ["fill_gap", "defeature"]
+    assert GC.ROWS[one] == (("fill_gap",), ("open_gap",), ("defeature",))
     # unknown between (edge solutions only): the fill first (it measures the midpoints itself), then the wall's row
     unsure = GC.kind_of(_pair(1.5, between=None), h_mm=21.0, diagonal_mm=210.0, coaxial=False)
     assert unsure == "unsure"
@@ -47,13 +47,14 @@ def test_an_air_gap_is_closed_glue_only_a_slip_apart_tweak_only_two_bodies_not_c
     assert GC.ROWS["unsure_coaxial"] == (("fill_gap",), *GC.ROWS["wall_coaxial"])
     slip = GC.kind_of(_pair(0.03, bodies=("B1", "B2")), h_mm=50.0, diagonal_mm=400.0, coaxial=False)
     assert slip == "gap_two_slip"
-    assert [r[0] for r in GC.ROWS[slip]] == ["conformalise", "fill_gap", "tweak", "defeature"]
+    assert GC.ROWS[slip] == (("conformalise",), ("fill_gap",), ("tweak",), ("open_gap",), ("fill_gap", "fuse"))
     # 80c009cb7456's F3/F6: 5.08 mm, r 233.7 / 228.6 at h 182.2 - 9 segments sag 14 mm, so the splits stay
     wide = GC.kind_of(_pair(5.08, bodies=("B1", "B2"), radius_a_mm=233.7, radius_b_mm=228.6), h_mm=182.2,
                       diagonal_mm=1822.0, coaxial=True)
     assert wide == "gap_two_coaxial_sag"
-    assert [r[0] for r in GC.ROWS[wide]] == ["split_aligned", "split_by_proximity", "fill_gap", "defeature"]
-    assert [r[0] for r in GC.ROWS["gap_two_coaxial"]] == ["fill_gap", "defeature"]
+    assert GC.ROWS[wide] == (("split_aligned",), ("split_by_proximity",), ("fill_gap",), ("open_gap",),
+                             ("fill_gap", "fuse"))
+    assert GC.ROWS["gap_two_coaxial"] == (("fill_gap",), ("open_gap",), ("fill_gap", "fuse"))
     assert GC.kind_of(_pair(0.0, bodies=("B1", "B2")), h_mm=5.0, diagonal_mm=50.0, coaxial=False) is None
 
 
@@ -142,10 +143,11 @@ def test_fill_closes_any_size_and_the_glue_is_conformalise_only_a_slip_apart() -
 def test_one_engine_the_closure_is_one_registered_op_and_the_glue_is_the_registrys_conformalise() -> None:
     # ONE ENGINE (owner 2026-11-30): repair_v5.gap_close is a menu, not an op; no copy of conformalise exists
     assert "glue_gap" not in REGISTRY
-    assert GC.CLOSING_OPS == {"fill_gap"} and "conformalise" in GC.JOINING_OPS
+    assert GC.CLOSING_OPS == {"fill_gap"} and {"conformalise", "fuse"} <= GC.JOINING_OPS
+    assert GC.OPENING_OPS == {"open_gap"}
     assert not hasattr(GC, "OPS")
     for kind, row in GC.ROWS.items():
-        assert all(op in REGISTRY for (op,) in row), kind
+        assert all(op in REGISTRY for repair in row for op in repair), kind
 
 
 def test_the_closing_ops_are_registered_class_only_with_no_size_limit() -> None:
@@ -155,6 +157,55 @@ def test_the_closing_ops_are_registered_class_only_with_no_size_limit() -> None:
         assert "maximum" not in op.params_schema["properties"]["max_mm"]
     # search_ai's proposer still sees tweak with its slip bound: its surface is unchanged
     assert REGISTRY["tweak"].params_schema["properties"]["max_mm"]["maximum"] == 0.1
+
+
+# --- contact repair (2026-11-30): (a) conformal by the fill, (b) open a clearance, (c) fuse after the fill -------
+
+
+def test_every_air_gap_row_offers_all_three_contact_answers_in_the_tournament() -> None:
+    for kind, row in GC.ROWS.items():
+        if not kind.startswith(("gap_one", "gap_two")):
+            continue
+        assert ("fill_gap",) in row and ("open_gap",) in row, kind
+        if kind.startswith("gap_two") and kind != "gap_two_slip_sag":
+            # the fuse is the last resort: last in the row, after the fill made the pair touch
+            assert row[-1] == ("fill_gap", "fuse"), kind
+        if kind.startswith("gap_one"):
+            assert not any("fuse" in r for r in row), kind
+
+
+def test_the_clearance_is_the_facet_sag_both_faces_can_bridge_with_a_margin_or_twice_a_flat_gap() -> None:
+    # the shaft in its bore (f9501251fb30): F9 r 6.096 / F21 r 6.35, 0.2538 mm apart, h 43.71 -> 7 segments each
+    shaft = {"gap_mm": 0.2538, "radius_a_mm": 6.096, "radius_b_mm": 6.35, "h_mm": 43.71}
+    sag = sum(r * (1 - __import__("math").cos(__import__("math").pi / 7)) for r in (6.096, 6.35))
+    assert GC.clearance_mm(shaft, None) == pytest.approx(limits.OPEN_GAP_SAG_MARGIN * sag)
+    opened = GC.open_params(shaft, None)
+    assert opened["clearance_mm"] > 1.0 and opened["max_mm"] == pytest.approx(
+        GC.move_limit_mm(opened["clearance_mm"] - 0.2538))
+    flat = {"gap_mm": 0.0828, "h_mm": 43.71}
+    assert GC.clearance_mm(flat, None) == pytest.approx(limits.OPEN_GAP_MIN_GAPS * 0.0828)
+    assert GC.clearance_mm({"gap_mm": 0.0}, 10.0) is None
+
+
+def test_open_gap_and_the_fuse_are_aimed_at_the_close_pair() -> None:
+    d = Defect("S@F9", "mesher", "overlapping_facets", ("F9",), cls="close_faces",
+               cause={"a": "F9", "b": "F21", "body_a": "B2", "body_b": "B3", "gap_mm": 0.2538,
+                      "radius_a_mm": 6.096, "radius_b_mm": 6.35, "h_mm": 43.71})
+    faces, params = seq.params_for("open_gap", d)
+    assert faces == ["F9", "F21"] and params == GC.open_params(d.cause, 43.71)
+    assert seq.aim_reason("open_gap", d) is None
+    assert seq.params_for("fuse", d) == (["B2", "B3"], {"fuzzy_mm": 0.0})
+    one = Defect("S@F9", "mesher", "other", ("F9",), cls="close_faces",
+                 cause={"a": "F9", "b": "F21", "body_a": "B2", "body_b": "B2", "gap_mm": 0.2538})
+    with pytest.raises(seq.NoParameters):
+        seq.params_for("fuse", one)
+
+
+def test_one_engine_open_gap_is_the_fill_kernel_the_other_way() -> None:
+    fill, open_ = REGISTRY["fill_gap"], REGISTRY["open_gap"]
+    assert open_.v5_class_only and type(open_).apply is type(fill).apply      # one apply, one kernel fn
+    assert set(open_.params_schema["required"]) == {"clearance_mm", "max_mm"}
+    assert "maximum" not in open_.params_schema["properties"]["clearance_mm"]
 
 
 # --- review ------------------------------------------------------------------------------------------------------
@@ -178,12 +229,27 @@ def test_a_delivered_closure_goes_to_review_whatever_layer_3_measured() -> None:
 def test_closed_any_reads_the_delivered_history() -> None:
     assert GC.closed_any([{"op": "split_angle"}, {"op": "fill_gap"}])
     assert not GC.closed_any([type("Diff", (), {"op": "tweak"})()])
+    assert GC.opened_any([{"op": "open_gap"}]) and not GC.opened_any([{"op": "fill_gap"}])
+
+
+def test_an_opening_and_a_merge_of_bodies_go_to_review() -> None:
+    kw = {"choice": "v5", "input_verdict": _verdict(False), "history": (), "matches": (), "seconds": 1.0,
+          "spend_usd": 0.0}
+    opened = from_v5(final_verdict=_verdict(dev=0.01), delivered=True, gap_opened=True, **kw)
+    assert GAP_OPENED in opened.flags and opened.needs_review
+    merged_v = _verdict(dev=0.0)
+    merged_v.faithful.bodies_before, merged_v.faithful.bodies_after = 7, 6
+    merged = from_v5(final_verdict=merged_v, delivered=True, **kw)
+    assert BODIES_MERGED in merged.flags and merged.needs_review
+    kept_v = _verdict(dev=0.0)
+    kept_v.faithful.bodies_before, kept_v.faithful.bodies_after = 7, 7
+    assert BODIES_MERGED not in from_v5(final_verdict=kept_v, delivered=True, **kw).flags
 
 
 def test_the_closure_flag_has_customer_words() -> None:
     from meshpipeline.contracts.repair_plain import FLAG_WORDS
 
-    assert GAP_CLOSED in FLAG_WORDS
+    assert {GAP_CLOSED, GAP_OPENED, BODIES_MERGED} <= set(FLAG_WORDS)
 
 
 # --- the check's wall scan --------------------------------------------------------------------------------------
