@@ -63,7 +63,8 @@ def profile_value(key: str) -> str:
 
 def _prep():
     """The launcher's own sizing rules (slots per VM, the family ladders and zones), imported, not copied."""
-    sys.path.insert(0, str(SNAP))
+    if str(SNAP) not in sys.path:   # once: called per sizing, it grew sys.path (and a child's PYTHONPATH) without bound
+        sys.path.insert(0, str(SNAP))
     import prep  # noqa: PLC0415 - the snap dir is not a package
 
     return prep
