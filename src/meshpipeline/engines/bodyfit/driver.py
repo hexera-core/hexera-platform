@@ -213,6 +213,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
                      # LAD-cfd-30: the attempt keeps to the setting's cap (BODYFIT_WRAPPED_ATTEMPT_MAX_S) unless the
                      # user asked for the detail or said to wait - then the share of the job alone holds
                      "attempt_max_s": int(polcfg.BODYFIT_WRAPPED_ATTEMPT_MAX_S),
+                     # a bare round past the cells a job builds without asking never replaces a sound round
+                     "cell_ceiling": int(polcfg.CELL_BUILD_WITHOUT_ASKING),
                      "attempt_lifted": ("your finer mesh request" if detail_asked else
                                         (f'your words "{waits}"' if waits else ""))}}
     (ws / "geom_box.json").write_text(json.dumps({"domain_min": list(dmin), "domain_max": list(dmax)}))

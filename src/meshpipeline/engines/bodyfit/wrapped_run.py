@@ -42,6 +42,10 @@ WRAP_ATTEMPT_SHARE = 0.6
 #: ...and never more than the setting BODYFIT_WRAPPED_ATTEMPT_MAX_S (60 minutes; settings/policy.py) of a user's time,
 #: unless the user asked for the detail or said to wait (the plan's "attempt_lifted"): then the share alone holds
 ATTEMPT_MAX_DEFAULT_S = 3600.0
+#: a bare round whose mesh comes out past the cells a job builds without asking (CELL_BUILD_WITHOUT_ASKING, handed on
+#: in the plan) never replaces a sound round within it: on the glider the cube fill of round 1 stopped and the
+#: tetrahedra filled from the 0.1 mm wall - 46 M cells against round 0's 3 M, 23 minutes
+CELL_CEILING_DEFAULT = 20_000_000
 #: THE MEASURED RATES, per million wall triangles (M), on the proof rows (8 cores each, 4 jobs to an e2-standard-32;
 #: the slow steps run on one thread, so more cores do not change them):
 #: the wrap stage (caps, the wrap, projection, mmgs, the gate, the measures): aircraft 0.45 M 6-7 min, glider 0.65 M
@@ -343,6 +347,15 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {said}")
         if "mesh_ok" not in r:
             break
+        ceiling = int(info.get("cell_ceiling") or CELL_CEILING_DEFAULT)
+        if best is not None and int(r.get("cells") or 0) > ceiling:
+            over = {"round": k, "cells": int(r.get("cells") or 0), "ceiling": ceiling, "filler": r.get("filler"),
+                    "kept_round": best_round, "kept_cells": int(best.get("cells") or 0)}
+            rounds.append({"round": k, "over_ceiling": True, **over})
+            record["wrap"]["over_ceiling"] = over
+            log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {over['cells']:,} cells, past the "
+                             f"{ceiling:,} a job builds without asking - round {best_round} stands")
+            break
         better = best is None or P.clean(r) and not P.clean(best) or (not P.clean(best) and P.better(r, best))
         # a round checkMesh passes in full is the last: the bare rounds take layers off only where a check failed (a
         # face past 70 degrees with every check passed is not what baring mends - lab rocket: 3 more rounds, the same
@@ -416,6 +429,10 @@ def delivered(record: dict) -> dict:
         # the user said to wait (or asked for the detail): the attempt was not held to the usual cap
         words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
                   f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
+    over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
+    if over:
+        words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "
+                  f"built without asking, so the round before it ({int(over['kept_cells']):,} cells) was kept.")
     out["words"] = words
     out["clock"] = clock
     fw = first_cell_words(fc, w.get("layers"))

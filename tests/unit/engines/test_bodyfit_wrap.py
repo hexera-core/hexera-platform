@@ -378,3 +378,29 @@ def test_a_lifted_attempt_says_its_expected_minutes():
                               "wrap_stage_predicted_min": 26.0, "predicted_min": 40.0}}}
     words = WRP.delivered(rec)["words"]
     assert "not held to the usual 60 minutes" in words and "about 66 minutes" in words
+
+
+def test_a_round_past_the_cell_ceiling_never_replaces_a_sound_round(tmp_path, monkeypatch):
+    # the glider: round 1's cube fill stopped, the tetrahedra filled from the fine wall - 46 M cells against 3 M
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F = _box()
+    write_stl(tmp_path / BM.SURFACE_STL, V, F)
+    (tmp_path / "constant").mkdir()
+    spec = {"wrap": {"allowed": True, "reason": "stl", "cell_ceiling": 20_000_000}, "layers": 3, "first_m": 1e-4,
+            "layer_growth": 1.2, "time_budget_s": 6 * 3600}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    results = iter([{"mesh_ok": False, "fatal": [], "failed_checks": 1, "cells": 3_018_188, "filler": "cubes"},
+                    {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_270_773, "filler": "tets"}])
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
+    restored: list[str] = []
+    record: dict = {"routes": []}
+    import time
+    best = WRP.run(tmp_path, spec, record,
+                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": len(F), "alpha_mm": 0.017}}),
+                   route=lambda ws, name, spec_, **kw: {"route": name, **next(results)}, keep=lambda *a: None,
+                   restore=lambda ws, r: restored.append(r), prepare=lambda: None, bashrc="",
+                   deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1, log_lines=[])
+    assert best is not None and best["cells"] == 3_018_188 and record["wrap"]["chosen_round"] == 0
+    assert record["wrap"]["over_ceiling"]["cells"] == 46_270_773 and restored == ["P"]
+    words = WRP.delivered(record)["words"]
+    assert "46,270,773 cells, past the 20,000,000 built without asking" in words
