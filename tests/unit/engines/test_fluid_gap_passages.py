@@ -223,10 +223,11 @@ def test_the_named_gap_reaches_the_delivery_in_one_plain_line(tmp_path):
 
     from meshpipeline.application.final_result import FLUID_GAP_NAMED, RunOutcome, fluid_gap_named_caveat
     from meshpipeline.engines import gap_sizing as GS
-    plan = SimpleNamespace(spots=126, narrowest_m=0.00024, where_m=(0.0137, 0.0036, -0.0049), needed=13.0e6,
+    plan = SimpleNamespace(spots=126, narrowest_m=0.00024, where_m=(0.0137, 0.0036, -0.0049), needed=13.0e6, rule=13.0,
                            regions=[{"radius_m": 0.00012}, {"radius_m": 0.0005}])
     words = GS.write_named(tmp_path, plan)
     assert "about 0.24 mm to 1 mm wide" in words and "15 million cells" in words and "ask for it" in words
+    assert "13 cells across" in words
     c = fluid_gap_named_caveat(RunOutcome(executor_success=True, quality=GS.named_quality(tmp_path)))
     assert c is not None and c["kind"] == FLUID_GAP_NAMED and c["words"] == words
     assert fluid_gap_named_caveat(RunOutcome(executor_success=False, quality=GS.named_quality(tmp_path))) is None

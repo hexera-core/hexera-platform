@@ -391,8 +391,8 @@ def write_named(workspace, plan: GapPlan | None) -> str:
     hi = max([lo, *(2.0 * float(b.get("radius_m") or 0.0) for b in plan.regions or ())])
     width = f"about {_mm(lo)}" if hi < 1.5 * lo else f"about {_mm(lo).replace(' mm', '')} mm to {_mm(hi)}"
     need = float(plan.needed) * BUDGET_HEADROOM
-    words = (f"A thin gap of fluid between the parts of your model, {width} wide, is not resolved (it would need "
-             f"about {_million(need)} cells); ask for it if the flow through it matters")
+    words = (f"A narrow gap in the fluid, {width} wide, is not refined to the {plan.rule:.0f} cells across we aim "
+             f"for (it would need about {_million(need)} cells); ask for it if the flow through it matters")
     try:
         p.write_text(json.dumps({"rule": "CFDREQ-58", "words": words, "narrowest_m": lo, "widest_m": hi,
                                  "spots": int(plan.spots), "where_m": list(plan.where_m or ()),
