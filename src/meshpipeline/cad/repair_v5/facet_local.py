@@ -290,15 +290,17 @@ def snap_turn(deg: float) -> float:
     return round(90.0 / math.ceil(90.0 / float(deg) - 1e-9), 3)
 
 
-def turn_faces(rows: list[dict], faces: dict[Any, dict]) -> list:
-    """The curved faces (a measured radius) among the local crossing `rows`, the most crossed first; then, when one of
-    them is closed, the closed faces chained to it (`closed_chain`, measured by the kernel as `chained`)."""
+def turn_faces(rows: list[dict], faces: dict[Any, dict], *, chain: bool = False) -> list:
+    """The curved faces (a measured radius) among the local crossing `rows`, the most crossed first; then, with
+    `chain` (a `closed_face` cause) and one of them closed, the closed faces chained to it (`closed_chain`, measured by
+    the kernel as `chained`). Only there: a micro fillet ring between spheres (e357818b22f8's 0.01 mm tori, a sliver
+    cause) is closed too, and its chain is every bead of the part."""
     crossed: dict[Any, int] = {}
     for r in rows:
         for f in dict.fromkeys((r["a"], r["b"])):
             crossed[f] = crossed.get(f, 0) + _member_count(r, None)
     out = [f for f in sorted(crossed, key=lambda f: -crossed[f]) if turn_deg(faces.get(f) or {}) is not None]
-    if any((faces.get(f) or {}).get("closed") for f in out):
+    if chain and any((faces.get(f) or {}).get("closed") for f in out):
         out += [f for f, v in faces.items() if (v or {}).get("chained") and f not in out
                 and turn_deg(v) is not None]
     return out[:MAX_TURN_FACES]
@@ -374,7 +376,7 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
     params = op_params(kind, [faces.get(f) or {} for f in aim], diag_mm=diag_mm)
     # fix G: split_turn on EVERY curved face of the local pairs (f3819472cf82: with only the pair's own two faces
     # split, the crossings moved to the next pipe joint), at the finest angle any of them needs
-    turning = turn_faces(local, faces)
+    turning = turn_faces(local, faces, chain=kind == "closed_face")
     if turning:
         params["split_turn"] = {"max_deg": min(float(turn_deg(faces[f]) or TURN_DEG_MAX) for f in turning)}
         if kind == "closed_face":

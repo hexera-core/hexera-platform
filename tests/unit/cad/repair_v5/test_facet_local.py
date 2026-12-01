@@ -221,6 +221,12 @@ def test_a_closed_face_is_split_around_at_a_quarter_and_its_whole_closed_chain_w
     assert cause["op_params"]["split_turn"] == {"max_deg": 22.5, "closed_deg": FL.CLOSED_TURN_DEG}
     assert seq.params_for("split_turn", _mesher(FL.CLASS, **cause)) == (
         ["F1", "F4", "F3"], {"max_deg": 22.5, "closed_deg": 90.0})
+    # a sliver cause on a closed micro fillet ring takes no chain (e357818b22f8: every bead of the part)
+    ring = {"type": "Torus", "closed": True, "min_radius_mm": 0.01, "width_mm": 0.06, "aspect": 150.0}
+    sliver = FL.local_cause([{"a": "F9", "b": "F9", "relation": "same_face", "by_member": {"gmsh_prod": 4}}],
+                            {"F9": ring, "F10": {**tube, "chained": True}}, h_mm=3.4, member="gmsh_prod",
+                            diag_mm=34.0)
+    assert sliver is not None and sliver["kind"] == "sliver" and sliver["turn_faces"] == ["F9"]
     # a cause on open faces keeps the one angle (no chained faces ride without a closed crossed face)
     pipe = {**tube, "closed": False, "span_deg": 180.0}
     open_cause = FL.local_cause([{"a": "F1", "b": "F1", "relation": "same_face", "by_member": {"gmsh_default": 2}}],
