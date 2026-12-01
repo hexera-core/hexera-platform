@@ -246,7 +246,7 @@ def test_a_part_left_out_is_told_WHY_and_not_told_it_is_outside_the_air_box(tmp_
     by_part = {p: w for w in view["warnings"] for p in w["parts"]}
     assert "Buried" in by_part, f"nothing told the customer about the buried plate: {view['warnings']}"
     buried = by_part["Buried"]["text"]
-    assert "plane lies inside" in buried, buried
+    assert "100% of its footprint lies inside Slab" in buried, buried
     assert "outside the air box" not in buried, (
         f"the buried plate is not outside the air box, it is inside a solid: {buried}")
     assert "solution domain" not in buried, (
