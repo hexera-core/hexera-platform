@@ -1967,25 +1967,14 @@ def _bore_port_name(t: dict) -> str:
     return "inlet"
 
 
-def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: list):
-    """(points, radius, wall area per point) of the staged cavity wall, held near each declared
-    port to its half flow-width (engines/passage.staged_passage_field); None when unreadable,
-    or when the ports do not vouch for the reading (a hollow part's outer skin read instead of
-    its bore: the boxes would be placed by a passage that is not there)."""
+def _reading_vouched(t: dict, raw, ports: dict, what: str) -> bool:
+    """Whether the ports vouch for a passage reading `raw` (points, faces, radius) of the wall `t` describes."""
     from meshpipeline.engines.passage import (
         FLUID_BOUNDARY_LOW,
         field_radius_stats,
-        point_areas,
-        port_radius_stats,
-        staged_passage_field,
         typical_passage_vouched,
         vouched_by_ports,
     )
-    raw = staged_passage_field(t, srcs, wall_key, intake_patches, corrected=False)
-    if raw is None:
-        return None
-    ports = port_radius_stats(t.get("openings"),
-                              _port_hydraulic_diameters(srcs, wall_key, intake_patches))
     # every port's size vouches (#156); a fluid domain's whole wall may read down to
     # FLUID_BOUNDARY_LOW of the smallest port (#166)
     _chord = field_radius_stats(*raw)
@@ -1994,10 +1983,48 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
     # plan's to refine, not a reason to refuse the whole reading)
     if ports and not vouched_by_ports(_chord, ports, low=_low) and (
             t.get("wall_bounds_fluid") or not typical_passage_vouched(_chord, ports)):
-        logger.info("narrow passages: the staged wall's reading is not the passage the ports "
-                    "describe - no local refinement (read p05 %s m, median %s m; ports %s-%s m; band %.2f-1.5; "
-                    "fluid boundary %s)", _chord.get("p05"), _chord.get("median"), ports.get("min"),
-                    ports.get("max"), _low, bool(t.get("wall_bounds_fluid")))
+        logger.info("narrow passages: %s is not the passage the ports describe - no local refinement (read p05 %s "
+                    "m, median %s m; ports %s-%s m; band %.2f-1.5; fluid boundary %s)", what, _chord.get("p05"),
+                    _chord.get("median"), ports.get("min"), ports.get("max"), _low,
+                    bool(t.get("wall_bounds_fluid")))
+        return False
+    return True
+
+
+def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: list, named: list | None = None):
+    """(points, radius, wall area per point) of the staged cavity wall, held near each declared
+    port to its half flow-width (engines/passage.staged_passage_field); None when unreadable,
+    or when the ports do not vouch for the reading (a hollow part's outer skin read instead of
+    its bore: the boxes would be placed by a passage that is not there).
+
+    CFDREQ-58: the reading the plan uses is the FLUID's - read from the staging's proven seed, so faces no fluid
+    touches (a sealed bolt hole, the outer skin) are not read and every chord runs into the fluid; on the wrap rung, on
+    the part's own faces as drawn (cad/surface_wrap.DRAWN_KEY), never on the wrap's terraced skin. It only ever
+    REMOVES readings: the ports judge the reading as it always was, and a reading they refuse stays refused - then a
+    fluid reading they would accept is handed to `named` (the gap plan names it, not resolved)."""
+    from meshpipeline.engines.passage import point_areas, port_radius_stats, staged_passage_field
+    seed = t.get("interior_point")
+    _t_read, _srcs_read = t, srcs
+    _drawn = t.get("drawn_stls") if isinstance(t.get("drawn_stls"), dict) else None
+    if _drawn and wall_key in _drawn and all(Path(str(p)).exists() for p in _drawn.values()):
+        # the wrap rung: both readings are the part's as drawn - the ports judge it as they judged the drawn surface
+        _t_read = {**t, "wall_bounds_fluid": bool(t.get("drawn_wall_bounds_fluid"))}
+        _srcs_read = {k: Path(str(v)) for k, v in _drawn.items()}
+        logger.info("narrow passages (CFDREQ-58): a wrapped wall - its passages are read on the part's own faces")
+    plain = staged_passage_field(_t_read, _srcs_read, wall_key, intake_patches, corrected=False)
+    raw = (staged_passage_field(_t_read, _srcs_read, wall_key, intake_patches, corrected=False, fluid_seed=seed)
+           if seed is not None else plain)
+    if raw is None:
+        return None
+    ports = port_radius_stats(t.get("openings"),
+                              _port_hydraulic_diameters(_srcs_read, wall_key, intake_patches))
+    plain_ok = plain is not None and _reading_vouched(_t_read, plain, ports, "the staged wall's reading")
+    fluid_ok = raw is plain and plain_ok or raw is not plain and _reading_vouched(
+        _t_read, raw, ports, "the fluid's reading (CFDREQ-58)")
+    if not (plain_ok and fluid_ok):
+        if fluid_ok and named is not None:
+            pts, faces, r = staged_passage_field(t, srcs, wall_key, intake_patches, field=raw)
+            named.append((pts, r, point_areas(pts, faces), faces))
         return None
     pts, faces, r = staged_passage_field(t, srcs, wall_key, intake_patches, field=raw)
     # the faces travel too: a narrow spot's own wall is what its refinement is measured from
@@ -2662,9 +2689,10 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
     # radius field is read once here (the geometry is fixed across passes); each pass refines
     # locally where it is narrow (_narrow_passage_boxes). A failed reading refines nothing.
     from asyncio import to_thread as _to_thread
+    _named_fields: list = []          # CFDREQ-58: a fluid reading the ports' check refused - named, not planned
     try:
         _passage_field = await _to_thread(_staged_passage_field, t, _srcs, _wall_key,
-                                          _sizing_decl)
+                                          _sizing_decl, _named_fields)
     except Exception:  # noqa: BLE001 - a measurement is an optimisation, never fatal
         logger.exception("internal build: passage field failed - continuing without local "
                          "narrow-passage refinement - job_id=%s", job_id)
@@ -2869,6 +2897,17 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                          accept_fewer=accepted_fewer(state.get("engine_params")),
                          n_layers=n_layers, limit=_hold_gaps if _hold_gaps is not None else _user_limit)
         _gap.write(workspace)
+        # CFDREQ-58: a real gap of the fluid the ports' check leaves unplanned is NAMED, not resolved - priced by the same
+        # plan, said once on the pass and carried to the delivery (engines/gap_sizing.write_named)
+        from meshpipeline.engines import gap_sizing as _GSn
+        _named_words = _GSn.write_named(workspace, _gap_plan(
+            _named_fields[0], wall_cell=_near_cell, target=_narrow_target, budget=_budget, band_m=_band_m,
+            near_cell=_near_cell, surface_cell=_wall_cell, base_cell=base_cell, accept_fewer=False,
+            n_layers=n_layers, limit=_hold_gaps if _hold_gaps is not None else _user_limit)
+            if _named_fields and _passage_field is None else None)
+        if _named_words:
+            logger.info("internal pass %d: %s (CFDREQ-58) - job_id=%s", attempt, _named_words, job_id)
+            await publish.anote(_named_words, op_id=f"internal:fluid-gap-named:{attempt}")
         _narrow_regions = _over_band(list(_gap.regions), _near_offset)
         _narrow_surfaces_, _narrow_regions = _narrow_surfaces(workspace, _narrow_regions,
                                                               _passage_field)

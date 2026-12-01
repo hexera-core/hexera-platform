@@ -152,6 +152,9 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
         # set aside names how many places, the narrowest and the cells that would resolve them
         from meshpipeline.engines.gap_sizing import quality_plan
         q.update(quality_plan(ws))
+        # ...and a real fluid gap the ports' check left unplanned, named (CFDREQ-58)
+        from meshpipeline.engines.gap_sizing import named_quality
+        q.update(named_quality(ws))
         # ...and where its cells went, by the refinement and the rule that asked for them
         # (engines/snappy/cell_record): how a mesh shows it is not over-spent (rulebook 75)
         from meshpipeline.engines.snappy.cell_record import of_workspace as _cells_of

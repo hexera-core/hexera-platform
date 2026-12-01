@@ -1178,6 +1178,9 @@ async def _run_async(req: JobRequest) -> dict:
         # asking, or the user's own count - says what it needs, roughly how long, what is short and what to type
         from meshpipeline.application.final_result import part_needs_more_caveat
         _need_caveat = part_needs_more_caveat(_run_outcome)
+        # and a real gap of the fluid left unresolved, named (CFDREQ-58)
+        from meshpipeline.application.final_result import fluid_gap_named_caveat
+        _gap_named_caveat = fluid_gap_named_caveat(_run_outcome)
         # and, once the measured limits decide (VERDICT_BY_LIMITS), their verdict and the AI
         # reviewer's notes - the notes shown, labelled, deciding nothing. Both None in shadow.
         from meshpipeline.application.final_result import (
@@ -1549,6 +1552,7 @@ async def _run_async(req: JobRequest) -> dict:
                                      + ([_scale_caveat] if _scale_caveat else [])
                                      + ([_wrap_caveat] if _wrap_caveat else [])
                                      + ([_need_caveat] if _need_caveat else [])
+                                     + ([_gap_named_caveat] if _gap_named_caveat else [])
                                      + ([_fidelity_caveat] if _fidelity_caveat else [])
                                      + ([_verdict_caveat] if _verdict_caveat else [])
                                      + ([_notes_caveat] if _notes_caveat else [])),

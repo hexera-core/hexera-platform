@@ -600,9 +600,12 @@ def _boxes_from(T: np.ndarray, thickness: np.ndarray, too_thin: np.ndarray, coin
         lost = [b for b in boxes if reached > float(b["thinnest_m"]) * (1 + 1e-9)]
         if lost:
             boxes = [b for b in boxes if b not in lost]
-            if not boxes:
-                layer_note = ""          # what CFDREQ-24 said the layer meets there is no longer built
             t_lost = min(float(b["thinnest_m"]) for b in lost)
+            if not boxes or t_lost <= thinnest * (1 + 1e-9):
+                # what CFDREQ-24 said the layer meets there is no longer built: the feature it names was left
+                # unrefined (00250810: "refined to 0.0432 mm cells, one across the 0.0757 mm feature" stood over the
+                # two 0.0757 mm spots this very step dropped)
+                layer_note = ""
             held_note = (f"{len(lost)} thin spot(s) down to {_mm_s(t_lost)} across were not refined: the "
                          f"{_mm_s(reached)} cells this mesh could give them are still wider than they are, so they "
                          f"would not capture them, and they would put the wall-function first layer on cells under "
