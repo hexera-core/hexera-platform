@@ -330,6 +330,11 @@ def test_every_class_menu_row_has_a_representative_defect() -> None:
 def test_every_repair_in_every_class_menu_is_aimable_and_parameterised(key: str, op: str) -> None:
     defect = REPRESENTATIVE[key]
     assert loop.table_key(defect) == key
+    if op in ("split_turn", "cut_knife") and key.split(":")[0] != "facet_crossing_local":
+        # the shared sliver ladder's split_turn is sized only by a crossing cause's measured curved faces: on a
+        # low_quality row it is unaimable (no entrant slot), never a NoParameters entrant
+        assert seq.aim_reason(op, defect) is not None
+        return
     assert seq.aim_reason(op, defect) is None
     targets, params = seq.params_for(op, defect)
     if op in seq.REGISTRY:

@@ -30,7 +30,7 @@ def test_every_sliver_cause_runs_the_same_ladder() -> None:
     assert QL.SLIVER_LADDER[0] == ("merge_sliver",)
     # the rungs the owner asked for, each one op (no copies, no class-specific variants)
     assert {r[0] for r in QL.SLIVER_LADDER} >= {"merge_sliver", "collapse_edge", "remove_small", "defeature",
-                                                "refit_cluster"}
+                                                "refit_cluster", "split_turn"}
     assert all(len(r) == 1 for r in QL.SLIVER_LADDER)
     # every rung can enter: the tournament admits at most MAX_ENTRANTS (Greptile: a 7th rung never ran)
     from meshpipeline.cad.repair_v5 import tournament as T
@@ -85,6 +85,31 @@ def test_every_rung_is_aimed_from_the_crossing_cause() -> None:
     assert seq.params_for("collapse_edge", d, live=live - {"E22"})[0] == ["E21"]
 
 
+def _curved_strip_row() -> dict:
+    """A 3.175 mm fillet strip (kernel face 7): a quarter cylinder 5 mm wide, 64 mm long - a sliver by width at h 40."""
+    return {**_sliver_row(), "type": "Cylinder", "width_mm": 5.0, "rs_width_mm": 5.0, "aspect": 12.8,
+            "min_radius_mm": 3.175, "span_deg": 90.0}
+
+
+def test_split_turn_is_a_rung_aimed_only_at_a_crossing_cause_with_curved_faces() -> None:
+    # a curved strip (a long fillet) the crossing class calls a sliver: split_turn is aimed at it, sized by its turn
+    answer = {"faces": {"7": _curved_strip_row()},
+              "pairs": [{"a": 7, "b": 8, "relation": "adjacent", "edge_angle_deg": 5.0, "by_member": {"gmsh_default": 3}}]}
+    rows, facts = FL.translate(answer, REVERSE, h_mm=40.0)
+    cause = FL.local_cause(rows, facts, h_mm=40.0, member="gmsh_default", diag_mm=500.0)
+    assert cause is not None and cause["kind"] == "sliver" and cause["turn_faces"] == ["F7"]
+    curved = _defect(cause)
+    assert seq.aim_reason("split_turn", curved) is None
+    faces, params = seq.params_for("split_turn", curved, live={"F7", "F8"})
+    assert faces == ["F7"] and 2.0 <= params["max_deg"] <= 45.0
+    # the planar strip has no turn: unaimable (no slot), not a NoParameters entrant
+    assert seq.aim_reason("split_turn", _defect(_crossing_cause())) is not None
+    # a low_quality sliver carries no split_turn parameters: unaimable on the shared ladder
+    [fault] = QL.faults_of({"e_mm": 10.0, "narrow_faces": [_curved_strip_row()]}, REVERSE, h_mm=100.0)
+    [lq] = QL.attach_quality([], [fault], {}, soft={"F7": "small_face"}, site_of=lambda d, s: None)
+    assert seq.aim_reason("split_turn", lq) is not None
+
+
 def test_the_cheap_local_check_runs_first_and_attach_local_reads_it_whatever_time_is_left() -> None:
     from types import SimpleNamespace
 
@@ -115,6 +140,19 @@ def test_the_cheap_local_check_runs_first_and_attach_local_reads_it_whatever_tim
     [got, _] = FL.attach_local(pool, ws, [mesher, validity], {"S@F7": ["F7", "F8"]}, h_mm=40.0)
     assert calls == ["v5_local_cross"]                  # attach_local read the cache: no second call
     assert got.cls == FL.CLASS and got.cause["kind"] == "sliver"
+
+
+def test_only_faults_of_the_worst_ones_size_ride_along_on_a_low_quality_cause() -> None:
+    # the shaft housing: 0.067 mm edges at the site, and a 1.13 mm one that sized the collapse to 1.19 mm
+    reverse = {("E", 21): "E21", ("E", 22): "E22", ("E", 23): "E23", ("F", 7): "F7"}
+    facts = {"e_mm": 4.371, "small_edges": [{"edge": 21, "length_mm": 0.0669, "faces": [7]},
+                                            {"edge": 22, "length_mm": 0.0669, "faces": [7]},
+                                            {"edge": 23, "length_mm": 1.1335, "faces": [7]}]}
+    faults = QL.faults_of(facts, reverse, h_mm=43.71)
+    d = Defect("S@F7", "mesher", "low_quality", ("F7",), member="gmsh_alt", cls=QL.LOW_QUALITY, rule="r")
+    [got] = QL.attach_quality([d], faults, {}, soft={}, site_of=lambda d, s: None)
+    assert got.cause["aim"] == ["E21", "E22"]
+    assert got.cause["max_length_mm"] == QL.SIZE_MARGIN * 0.0669
 
 
 def test_a_low_quality_sliver_fault_carries_its_ends_onto_the_defect() -> None:
