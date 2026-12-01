@@ -148,6 +148,12 @@ def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
     return out
 
 
+def _spread(v) -> list[float]:
+    """(min, median, max) of a set of sizes, rounded, for the record; [] when there are none."""
+    v = np.asarray(v, float)
+    return [round(float(v.min()), 4), round(float(np.median(v)), 4), round(float(v.max()), 4)] if len(v) else []
+
+
 def gate_scaled_sizes(size_pts: np.ndarray, sizes: np.ndarray, nodes: np.ndarray, across: np.ndarray,
                       aim: float, floor: float = GATE_FLOOR) -> tuple[np.ndarray, int]:
     """CFDREQ-61: the plan's sizes with every size point nearest a wall node reading under `floor` cells across scaled
@@ -163,6 +169,29 @@ def gate_scaled_sizes(size_pts: np.ndarray, sizes: np.ndarray, nodes: np.ndarray
     np.minimum.at(f, j, np.clip(a[low] / float(aim), 0.25, 1.0))
     out *= f
     return out, int((f < 1.0).sum())
+
+
+def gate_added_points(law, nodes: np.ndarray, across: np.ndarray, aim: float,
+                      floor: float = GATE_FLOOR) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """CFDREQ-61: size points of their own at the wall nodes reading under `floor` cells across - where the plan has no
+    size point near (a stretch of the fluid's wall its field did not sample: 184527, 168427 and 178394 read 8.0 across
+    where the law had grown to 0.88 mm from points too far off for their scaling to reach). Each asks the size that
+    puts `aim` cells across the passage the node reads (the law's size there x reading / aim, never under a quarter of
+    it), held across that passage (its half-width, reading x size / 2), one per cell of that size.
+    (points, sizes, holds), in the units of `nodes`."""
+    a = np.asarray(across, float)
+    low = np.isfinite(a) & (a < float(floor))
+    if not low.any():
+        z = np.zeros(0)
+        return np.zeros((0, 3)), z, z
+    X = np.asarray(nodes, float)[low]
+    h = np.asarray(law.many(X), float)
+    want = h * np.clip(a[low] / float(aim), 0.25, 1.0)
+    hold = 0.5 * a[low] * h
+    key = np.floor(X / np.maximum(want, 1e-12)[:, None]).astype(np.int64)
+    _k, first = np.unique(key, axis=0, return_index=True)
+    first = np.sort(first)
+    return X[first], want[first], hold[first]
 
 
 def gate_may_lower_floor(spec: dict) -> bool:
@@ -199,11 +228,28 @@ def _threads() -> int:
     return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4))
 
 
-def _start(gmsh) -> None:
+def _start(gmsh, *, volume: bool = False) -> None:
+    """REPEATABLE (same part, same settings -> the same mesh; engines/determinism.py), as the external engine runs
+    (bodyfit_mesh._start, _mesh_wall): every pass from the fixed seed (_generate), the wall's curves and surfaces on one
+    thread, the volume stages on determinism.GMSH_THREADS (one). On the board two runs of the same tree gave 125115
+    181,295 / 181,123 cells and 140633 1,708,073 / 1,706,994 with gmsh on every core."""
+    from meshpipeline.engines import determinism as det
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 2)
-    gmsh.option.setNumber("General.NumThreads", _threads())
+    gmsh.option.setNumber("General.NumThreads", int(det.GMSH_THREADS) if volume else _threads())
+    gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
+    gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
+    if volume:
+        gmsh.option.setNumber("Mesh.MaxNumThreads3D", int(det.GMSH_THREADS))
+    gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+
+
+def _generate(gmsh, dim: int) -> None:
+    """A mesh pass from the fixed seed, the first and every re-mesh alike (repeatable, _start)."""
+    from meshpipeline.engines import determinism as det
+    gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+    gmsh.model.mesh.generate(dim)
 
 
 def fluid_side(vols: list[int], shared: dict[int, list[int]], cap_faces: set[int], seed_vol: int | None) -> set[int]:
@@ -308,7 +354,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
-        gmsh.model.mesh.generate(2)
+        _generate(gmsh, 2)
 
         def count() -> int:
             return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
@@ -329,7 +375,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             floor[0] = lo
             gmsh.option.setNumber("Mesh.MeshSizeMin", lo)
             gmsh.model.mesh.clear()
-            gmsh.model.mesh.generate(2)
+            _generate(gmsh, 2)
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
@@ -359,7 +405,8 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
     and the wall meshed again (the size file rewritten, so the fill follows), unless that passes the cell limit."""
     from meshpipeline.engines.bodyfit import internal_plan as IP
     t0 = time.monotonic()
-    try:
+    def read() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The wall as meshed by the gate's ruler: (node coordinates by tag, wall nodes, cells across by tag)."""
         ntag, xyz, _p = gmsh.model.mesh.getNodes()
         X = np.zeros((int(ntag.max()) + 1, 3))
         X[ntag.astype(np.int64)] = xyz.reshape(-1, 3)
@@ -373,22 +420,33 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                     t = np.asarray(nodes, np.int64).reshape(-1, 3)
                     tris.append(t)
                     grp.append(np.full(len(t), names.index(r) if r in names else 0))
-        allT = np.vstack(tris)
-        groups = np.concatenate(grp)
-        allT = _outward(X, allT, groups)
-        Tw = allT[groups == 0]
-        across = gate_reading(X, Tw)
-        wn = np.unique(Tw)
+        allT = _outward(X, np.vstack(tris), np.concatenate(grp))
+        Tw = allT[np.concatenate(grp) == 0]
+        return X, np.unique(Tw), gate_reading(X, Tw)
+
+    try:
+        X, wn, across = read()
         rec["gate_p05_before"] = float(np.nanpercentile(across[wn], 5))
         size_file = ws / spec["size_file"]
         Ps, Hs = IP.read_sizes(size_file)
         hold = IP.read_hold(size_file)
-        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], across[wn], float(spec.get("cells_across") or IP.CELLS_ACROSS))
+        aim = float(spec.get("cells_across") or IP.CELLS_ACROSS)
+        low = np.isfinite(across[wn]) & (across[wn] < GATE_FLOOR)
+        h_max = float(spec["max_m"]) * MM
+        rec["gate_law_low_mm"] = _spread(IP.SizeLaw(Ps * MM, Hs * MM, h_max, hold=hold * MM).many(X[wn][low]))
+        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], across[wn], aim)
         rec["gate_points_scaled"] = n
         if n:
             backup = size_file.read_text()
             (ws / SIZE_PLAN_FILE).write_text(backup)
-            IP.write_sizes(size_file, Ps, new, hold)
+            law = IP.SizeLaw(Ps * MM, new * MM, h_max, hold=hold * MM)
+            ap, ah, ahold = gate_added_points(law, X[wn], across[wn], aim)
+            rec["gate_points_added"] = int(len(ap))
+            Ps, new, hold = np.vstack([Ps, ap / MM]), np.concatenate([new, ah / MM]), np.concatenate([hold, ahold / MM])
+            IP.write_sizes(size_file, Ps, new, hold, cap=False)
+            Ps2, Hs2 = IP.read_sizes(size_file)
+            rec["gate_law_low_after_mm"] = _spread(IP.SizeLaw(Ps2 * MM, Hs2 * MM, h_max,
+                                                              hold=IP.read_hold(size_file) * MM).many(X[wn][low]))
             lowest = float(np.min(new))
             if lowest < float(spec["min_m"]) and gate_may_lower_floor(spec):
                 # the plan's smallest cell (its floor, or a ceiling the floor met) would undo the scaling: it comes
@@ -402,16 +460,18 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 rec["gate_floor_mm"] = round(lowest * 1e3, 4)
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()
-            gmsh.model.mesh.generate(2)
+            _generate(gmsh, 2)
             ntri = count()
             if allowed and wall_cells(spec, ntri) > allowed:
                 # past the cell limit: the gate pass is undone (the limit's own rules hold the plan there)
                 size_file.write_text(backup)
                 gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
                 gmsh.model.mesh.clear()
-                gmsh.model.mesh.generate(2)
+                _generate(gmsh, 2)
                 rec["gate_undone_at_limit"] = True
             rec["wall_estimate"] = wall_cells(spec, count())
+            _X2, wn2, across2 = read()
+            rec["gate_p05_after"] = float(np.nanpercentile(across2[wn2], 5))
     except Exception as exc:  # noqa: BLE001 - the wall as planned stands
         rec["gate_error"] = f"{type(exc).__name__}: {exc}"[:200]
     rec["gate_s"] = round(time.monotonic() - t0, 1)
@@ -464,7 +524,7 @@ def _gen3(gmsh, rec: dict) -> None:
     for alg in ALGORITHMS_3D:
         gmsh.option.setNumber("Mesh.Algorithm3D", alg)
         try:
-            gmsh.model.mesh.generate(3)
+            _generate(gmsh, 3)
             if sum(len(t) for t in gmsh.model.mesh.getElements(3)[1]) == 0:
                 raise RuntimeError("no 3D elements made")
             rec["algo3d"] = alg
@@ -501,7 +561,7 @@ def _write(gmsh, ws: Path, route: str, rec: dict) -> None:
 
 def route_b(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
-    _start(gmsh)
+    _start(gmsh, volume=True)
     try:
         gmsh.model.add("iB")
         _X, _pt = _load_patches(gmsh, ws, spec)
@@ -616,7 +676,7 @@ def layer_scale(X: np.ndarray, T: np.ndarray, total: float, rec: dict) -> np.nda
 def route_a(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
     n = int(spec.get("layers") or 0)
-    _start(gmsh)
+    _start(gmsh, volume=True)
     try:
         gmsh.model.add("read")
         X, patches = _load_patches(gmsh, ws, spec)
@@ -768,7 +828,7 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
             cap_keys[tuple(sorted(int(v) for v in r))] = i + 1
     Fall = np.vstack([F, *capF])
     used = np.unique(Fall)
-    _start(gmsh)
+    _start(gmsh, volume=True)
     try:
         gmsh.model.add("iP")
         tag = gmsh.model.addDiscreteEntity(2)
@@ -780,14 +840,16 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         _volume_options(gmsh, spec, ws)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1 if delaunay else 10)
         t0 = time.monotonic()
-        gmsh.model.mesh.generate(3)
+        _generate(gmsh, 3)
         rec["volume_s"] = round(time.monotonic() - t0, 1)
         tags, xyz, fill = _fill_now(gmsh)
         opts = tuple(spec.get("core_optimisers", CORE_OPTIMISERS) or ())
         if opts:
             t0 = time.monotonic()
             before = _worst_of(tags, xyz, fill)
+            from meshpipeline.engines import determinism as det
             for method in opts:
+                gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
                 gmsh.model.mesh.optimize(method)
             t2, x2, f2 = _fill_now(gmsh)
             after = _worst_of(t2, x2, f2)

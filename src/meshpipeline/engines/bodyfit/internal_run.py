@@ -101,6 +101,14 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         return entry
 
 
+def ib_layer_ranks() -> int:
+    """REPEATABLE (engines/determinism.py): route iB's snappy layer ranks from the job's configuration, as the external
+    route B reads them (runner._snappy_ranks: determinism.snappy_ranks), not the cores this machine has - the
+    decomposition is part of the result, so iB gives the same mesh on any machine."""
+    from meshpipeline.engines.bodyfit import runner as R
+    return int(R._snappy_ranks())
+
+
 def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
     """LAD-cfd-21, THE FILL PROBE on the internal wall: route iB's gmsh step (the bare wall filled with tetrahedra), at
     most PROBE_SECONDS. {"ok": True | False | None (it ran out of its time), "hxt": whether HXT filled it, "why",
@@ -156,12 +164,13 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
     if route == "iB" and int(spec.get("layers") or 0) > 0:
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
         t = time.monotonic()
+        ranks = ib_layer_ranks()
         try:
-            src = R._snappy_layers(ws, bashrc=bashrc, timeout=deadline - time.monotonic(), ranks=threads)
+            src = R._snappy_layers(ws, bashrc=bashrc, timeout=deadline - time.monotonic(), ranks=ranks)
         except subprocess.TimeoutExpired:
             src = -1
             entry["snappy_timed_out"] = True
-        entry.update(snappy_ranks=threads, snappy_s=round(time.monotonic() - t, 1), snappy_rc=src)
+        entry.update(snappy_ranks=ranks, snappy_s=round(time.monotonic() - t, 1), snappy_rc=src)
         if src != 0:
             entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
             return entry
