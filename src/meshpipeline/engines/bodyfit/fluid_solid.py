@@ -319,7 +319,7 @@ def _rim_loop(edges: list, port: dict, boxed: list | None = None):
             seq.Append(ed)
         wires = TopTools_HSequenceOfShape()
         ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(seq, max(1e-9, 1e-4 * T), False, wires)
-        best = None
+        found = []
         for i in range(1, wires.Length() + 1):
             w = TopoDS.Wire_s(wires.Value(i))
             v1, v2 = TopoDS_Vertex(), TopoDS_Vertex()
@@ -332,24 +332,25 @@ def _rim_loop(edges: list, port: dict, boxed: list | None = None):
             P = np.vstack(pts)
             ext = extent(P)
             off = float(np.linalg.norm(0.5 * (P.min(0) + P.max(0)) - centre))
-            score = abs(math.log(max(ext, 1e-12) / T)) + off / T
-            if best is None or score < best[0]:
-                best = (score, w, ext, off)
-        if best is None:
+            found.append((abs(math.log(max(ext, 1e-12) / T)) + off / T, i, w, ext, off))
+        if not found:
             why = "no closed loop along the rim"
             continue
-        _s, w, ext, off = best
-        if not (LOOP_EXTENT_BAND[0] < ext / T < LOOP_EXTENT_BAND[1]) or off > 0.5 * T:
-            why = f"the nearest loop is not the opening (extent {ext / T:.2f} of it, {off / T:.2f} off centre)"
-            continue
-        face, how = _face_from_wire(w)
-        if face is not None:
+        # INS-52: the loops along the rim, nearest the rim first; one whose cap is unsound gives way to the next. A
+        # thin-walled throat has two loops in the mouth's plane (139975: the metal's outer crease, 9 mm, and the
+        # bore's, 8 mm, 0.5 mm apart): the outer one's cap cuts the metal, the bore's closes the fluid at the mouth
+        for _s, _i, w, ext, off in sorted(found, key=lambda f: (f[0], f[1])):
+            if not (LOOP_EXTENT_BAND[0] < ext / T < LOOP_EXTENT_BAND[1]) or off > 0.5 * T:
+                why = f"the nearest loop is not the opening (extent {ext / T:.2f} of it, {off / T:.2f} off centre)"
+                continue
+            face, how = _face_from_wire(w)
+            if face is None:
+                why = "the loop is neither flat nor fillable"
+                continue
             fault = cap_fault(face, w, boxed, T) if boxed is not None else ""
             if not fault:
                 return face, how, f"the part's own loop round the opening ({how})"
             why = fault
-            continue
-        why = "the loop is neither flat nor fillable"
     return None, "", why
 
 

@@ -281,3 +281,21 @@ def test_rim_of_a_lid_is_its_open_edges():
 def test_components_and_volume_band():
     assert FS.components(3, [(0, 1)]) == [[0, 1], [2]]
     assert FS.volume_agrees(1.0, 1.5) and not FS.volume_agrees(1.0, 3.0) and FS.volume_agrees(1.0, None)
+
+
+def test_a_thin_walled_throat_is_capped_on_the_bores_loop_not_the_metals_outer_crease(tmp_path):
+    # INS-52, 139975 on the board: a funnel ending in a tube 8 mm bore, 0.5 mm wall; the inlet declared at the throat
+    # with the outer crease's 9 mm rim. That loop's cap cuts the metal; the next loop in the plane - the bore's - is
+    # the fluid's mouth, so the cap sits at the throat (it was a disc 0.27 mm inside it)
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    r, t, h, H = 0.004, 0.0005, 0.012, 0.020
+    ax = gp_Ax2(gp_Pnt(0, 0, -H), gp_Dir(0, 0, 1))
+    funnel = _cut(BRepPrimAPI_MakeCone(ax, 0.020 + t, r + t, H).Shape(), BRepPrimAPI_MakeCone(ax, 0.020, r, H).Shape())
+    tube = _cut(_cyl(r + t, h), _cyl(r, h))
+    cad = _write(_fuse(funnel, tube), tmp_path)
+    ports = [_port("inlet", "inlet", (0, 0, 0), (0, 0, -1), r=r + t), _port("outlet", "outlet", (0, 0, h), (0, 0, 1), r=r)]
+    rec = FS.build(_job(cad, ports, interior=(0, 0, h / 2)), tmp_path)
+    assert rec["ok"], rec
+    assert rec["caps_disc"] == 0 and rec["caps_loop"] == 2, rec
+    assert rec["volume_m3"] == pytest.approx(math.pi * r * r * h, rel=2e-3)
