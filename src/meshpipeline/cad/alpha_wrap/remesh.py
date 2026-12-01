@@ -298,7 +298,11 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         W, G = _mmgs(exe, workdir, V, F, ref, np.clip(sv * f, hmin, hmax * f), scaled, hmin=hmin, hmax=hmax * f,
                      timeout=timeout)
         rec["budget_limited"] = {"target": int(target), "first_triangles": first_n, "triangles": int(len(G)),
-                                 "scale": round(f, 4), "wall_cell_p50_mm": round(float(np.median(sv * f)), 4)}
+                                 "scale": round(f, 4),
+                                 # the wall's own median edge, as built (the size field reads hmax on panels; mmgs
+                                 # refines past it for curves - the Camaro's field read 104 mm, its cells ~40 mm)
+                                 "wall_cell_p50_mm": round(float(np.median(np.linalg.norm(
+                                     W[G[:, 1]] - W[G[:, 0]], axis=1))), 4)}
         rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if len(G) > TRI_HARD_CAP:
         raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})
