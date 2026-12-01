@@ -151,15 +151,43 @@ class CeleryTap:
         startup.sh gives both containers the VM's hostname so that name is known here. None when
         nobody answers - on a VM with no geometry worker, or one too broken to answer, which then has
         nothing running it could finish."""
-        import socket
-        node = f"geometry@{socket.gethostname()}"
+        node = _geometry_node()
         try:
-            replies = celery_app.control.inspect(destination=[node], timeout=timeout).active() or {}
+            inspect = celery_app.control.inspect(destination=[node], timeout=timeout)
+            replies = inspect.active() or {}
+            # a check it has received and not started yet goes down with the VM too
+            reserved = inspect.reserved() or {}
         except Exception:  # noqa: BLE001 - an unanswerable question is "nobody answered"
             return None
         if node not in replies:
             return None
-        return len(replies[node] or [])
+        return len(replies[node] or []) + len(reserved.get(node) or [])
+
+    def neighbour_stop_taking(self, timeout: float = 3.0) -> None:
+        """The geometry worker on this VM takes no new check (it keeps the ones it holds). Never raises: a
+        worker that does not answer is asked what it holds next, and staying is always safe."""
+        try:
+            celery_app.control.cancel_consumer(GEOMETRY_QUEUE, destination=[_geometry_node()], reply=True,
+                                               timeout=timeout)
+        except Exception:  # noqa: BLE001 - see above
+            pass
+
+    def neighbour_resume_taking(self, timeout: float = 3.0) -> None:
+        try:
+            celery_app.control.add_consumer(GEOMETRY_QUEUE, destination=[_geometry_node()], reply=True,
+                                            timeout=timeout)
+        except Exception:  # noqa: BLE001 - the geometry worker's liveness check restarts a stuck one
+            pass
+
+
+#: The queue the geometry-check container consumes (celery_app task_routes; deploy/gcp/worker/startup.sh).
+GEOMETRY_QUEUE = "geometry_checks"
+
+
+def _geometry_node() -> str:
+    """The geometry worker beside this one: deploy/gcp/worker/startup.sh gives both containers the VM's hostname."""
+    import socket
+    return f"geometry@{socket.gethostname()}"
 
 
 @worker_ready.connect
