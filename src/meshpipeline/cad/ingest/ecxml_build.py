@@ -1411,12 +1411,18 @@ def _side_for(thickness: float, g: _Gap, sign: int) -> tuple[str, float, str, bo
         s = exact[0]
         return (s, thickness,
                 f"the {_um(g.on(s))} gap {_UPDOWN[s]} its plane is exactly this thick", True)
+    # NOT `g.bounded(s)`. A plate can sit perfectly well in open air, and requiring a solid on a
+    # side to let the declaration fit there pushed a shipped fixture's 1 mm shield DOWNWARD into a
+    # 16.5 mm bounded gap because the 90 mm above it was only the domain. A differential run over
+    # the whole .ecxml_lab corpus is what caught it: 1 of 34 files moved, and my ten hand-built
+    # cases all missed it. "Fits one side and not the other" has to mean the other side is too
+    # SMALL, never that it is merely unmeasured.
     fits = [s for s in ("up", "down")
-            if g.bounded(s) and g.on(s) > 0 and thickness <= g.on(s) * (1 + EXACT_FILL_REL)]
+            if g.on(s) > 0 and thickness <= g.on(s) * (1 + EXACT_FILL_REL)]
     if len(fits) == 1 and not exact:
         s = fits[0]
-        return s, thickness, (f"it fits the {_um(g.on(s))} gap {_UPDOWN[s]} its plane and not the "
-                              f"{_um(g.on(_OTHER[s]))} one {_UPDOWN[_OTHER[s]]}"), True
+        return s, thickness, (f"it fits the {_um(g.on(s))} {_UPDOWN[s]} its plane and the "
+                              f"{_um(g.on(_OTHER[s]))} {_UPDOWN[_OTHER[s]]} is too small for it"), True
     room = [s for s in ("up", "down") if g.bounded(s) and g.on(s) > 0]
     if not fits and len(room) == 1:
         s = room[0]
@@ -1425,7 +1431,11 @@ def _side_for(thickness: float, g: _Gap, sign: int) -> tuple[str, float, str, bo
                             f"{_um(g.on(s))} {_UPDOWN[s]} it, against "
                             f"{_by(g, _OTHER[s])} {_UPDOWN[_OTHER[s]]}"), True
     side = "up" if sign > 0 else "down"
-    if not g.bounded(side) and g.bounded(_OTHER[side]) and g.on(_OTHER[side]) > 0:
+    # Flip off the sign's side only when it CANNOT HOLD the plate and the other side can. It used
+    # to flip whenever the sign's side was merely unbounded, which pushed a shipped fixture's 1 mm
+    # shield down into a 16.5 mm gap because the 90 mm above it was only the domain. Unmeasured is
+    # not the same as unavailable.
+    if g.on(side) < thickness <= g.on(_OTHER[side]):
         side = _OTHER[side]
     took = thickness if (thickness <= g.on(side) or not g.bounded(side)) else g.on(side)
     return side, took, (f"nothing in the model decides which side this plate's material lies on "

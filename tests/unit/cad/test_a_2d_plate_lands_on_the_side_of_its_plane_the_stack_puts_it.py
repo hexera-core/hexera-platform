@@ -94,7 +94,7 @@ def _built(tmp_path: Path, doc: Ecxml, name: str = "m"):
         BRepBndLib.Add_s(shape, b, True)
         lo, hi = b.CornerMin(), b.CornerMax()
         out[rn] = {"z": (lo.Z() * MM, hi.Z() * MM), "v": _volume(shape),
-                   "x": (lo.X() * MM, hi.X() * MM)}
+                   "y": (lo.Y() * MM, hi.Y() * MM), "x": (lo.X() * MM, hi.X() * MM)}
     return r, out
 
 
@@ -377,6 +377,47 @@ def test_an_ambiguous_plate_says_in_words_that_the_file_did_not_decide(tmp_path)
     why = _note_about(r, "fill")
     assert "nothing in the model decides which side" in why
     assert "70 um above to middle" in why and "70 um below to lower" in why
+
+
+# ------------------------------------------- unmeasured is not unavailable, which I got wrong --
+def test_a_plate_that_fits_the_open_side_is_not_pushed_into_the_bounded_one(tmp_path):
+    """MY OWN REGRESSION, caught by a differential run over the whole .ecxml_lab corpus.
+
+    `shipped/ducted_board.ecxml` has a 1 mm shield declared at y = 30 mm with 90 mm of domain
+    above it and a 16.5 mm bounded gap below. My first rule required a solid on a side before the
+    declaration could be said to fit there, so it pushed the shield DOWN into the bounded gap and
+    moved it a millimetre. One file in thirty-four, and all ten of my hand-built cases missed it.
+
+    "It fits one side and not the other" has to mean the other side is too SMALL. A side the
+    domain closes is unmeasured, not unavailable, and a plate can sit in open air.
+    """
+    d = _mats(Ecxml("a shield with room above and a bounded gap below", producer="FloTHERM"))
+    d.domain((-40 * MM, 0, -50 * MM), (80 * MM, 120 * MM, 100 * MM))
+    d.block("board", (-35 * MM, 10.0 * MM, -10 * MM), (30 * MM, 3.5 * MM, 20 * MM), "Si")
+    d.plate("shield", (-35 * MM, 30.0 * MM, -10 * MM), (30 * MM, 1.0 * MM, 20 * MM), "+xz", "Al")
+    r, got = _built(tmp_path, d)
+    # an xz plane is normal to y, so y is the axis the thickness lies along
+    assert got["shield"]["y"] == (pytest.approx(30.0 * MM, abs=1e-9),
+                                  pytest.approx(31.0 * MM, abs=1e-9)), (
+        "the plate's material lies ABOVE its plane: the 90 mm there is room, not an absence")
+    assert got["shield"]["v"] == pytest.approx(30 * MM * 20 * MM * 1.0 * MM, rel=1e-6)
+    assert "nothing in the model decides which side" in _note_about(r, "shield")
+
+
+def test_the_signs_side_is_only_abandoned_when_it_cannot_hold_the_plate(tmp_path):
+    """The other half of the same mistake. The tie-break used to leave the sign's side whenever it
+    was merely UNBOUNDED; it leaves it only when the plate does not fit there and does fit the
+    other side."""
+    d = _mats(Ecxml("the + side is a solid and the - side is open", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (13 * MM, 13 * MM, 13 * MM))
+    # a solid sitting directly ON the plane, so the + side has no room at all
+    d.block("lid", (0, 0, 1.0 * MM), (W, W, 2.0 * MM), "Si")
+    d.plate("gasket", (0, 0, 1.0 * MM), (W, W, 0.2 * MM), "+xy", "A")
+    _r, got = _built(tmp_path, d)
+    assert got["gasket"]["z"] == (pytest.approx(0.8 * MM, abs=1e-9),
+                                  pytest.approx(1.0 * MM, abs=1e-9)), (
+        "the + side is solid, so the plate has to go below even though its sign says above")
+    assert got["lid"]["v"] == pytest.approx(W * W * 2.0 * MM, rel=1e-9), "the lid must be whole"
 
 
 def test_a_plate_with_no_thickness_at_all_is_still_a_baffle(tmp_path):

@@ -272,3 +272,22 @@ a name is new. The two that pass on both are the ones that were already right: o
 The eight tests in `test_the_fill_a_2d_block_declares_lands_in_the_gap_it_belongs_to.py` all still
 pass, including the five that build this customer's real file. The rule is unchanged on it to the
 last digit.
+
+### The corpus caught one I got wrong
+
+A differential run over the whole `.ecxml_lab` corpus - 34 files, built with both versions, every
+solid box compared - moved exactly one: `shipped/ducted_board.ecxml`'s 1 mm shield, by a
+millimetre. My first rule required a SOLID on a side before the declaration could be said to fit
+there, so a shield declared at y = 30 mm with 90 mm of domain above it and a 16.5 mm bounded gap
+below was pushed DOWN into the bounded gap. The same mistake appeared twice: in the "fits one
+side" rung, and again in the sign tie-break, which left the sign's side whenever it was merely
+unbounded.
+
+**A side the domain closes is unmeasured, not unavailable.** A plate can sit in open air. "Fits
+one side and not the other" has to mean the other side is too SMALL, and the sign's side is
+abandoned only when the plate does not fit there and does fit the other.
+
+With that corrected the corpus is **identical to the previous version on all 34 files**, and the
+only difference in the whole output is one added note: the shield now says that nothing in the
+model decided which side its material lies on. All ten of my hand-built cases missed this, so both
+halves are tests of their own, named for being my regression rather than the rule's.
