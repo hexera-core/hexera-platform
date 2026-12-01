@@ -10,14 +10,14 @@
 
 Prism layers and a tetrahedral filler fail on a wall's slivers (lab: every skew face left after the bare-column rounds
 stood on a wall triangle of quality under 0.1, or on one far smaller than its neighbours). The pass works only on
-those triangles (q = 2 r_in / R_circ, 1 equilateral). FIRST every edge shorter than UNDERSIZE x the size field at its
-ends is collapsed (the worst new triangle no worse than min(QBAD, the worst it removes)); THEN per sliver every local
-move is tried - an edge collapse (kept point at either end or the middle, the link condition holding so the wall stays
+those triangles (q = 2 r_in / R_circ, 1 equilateral). FIRST per sliver every local move is tried - an edge collapse (kept point at either end or the middle, the link condition holding so the wall stays
 a closed 2-manifold), an edge flip (the new diagonal must not exist yet) and a cap removal (a flat cap's apex dropped
 on its long edge) - and the one whose worst new triangle is best is kept, when it beats the worst triangle it removes.
 A move is refused when the surface would move more than its tolerance (min(tol, LMAX_SHARE x the sliver's longest
 edge)), when a kept triangle's normal turns more than about 45 degrees, or when a new triangle crosses the wall (a local
-test per move); leftovers get one more pass with a 70-degree turn. A crossing found after the pass freezes its triangles'
+test per move); leftovers get one more pass with a 70-degree turn that may chamfer a crease up to 2 x the wall's Hausdorff bound.
+THEN, in the time left, every edge shorter than UNDERSIZE x the size field at its ends is collapsed (the worst new
+triangle no worse than min(QBAD, the worst it removes)). A crossing found after the pass freezes its triangles'
 points and a ring, and the pass is redone from the input. The gate: closed, one outward piece, no crossing; slivers and
 undersize triangles left are counted and said (the bare-column rounds of LAD-cfd-30 deal with what remains).
 """
@@ -527,7 +527,8 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
     W = None
     for rnd in range(REDO_ROUNDS + 1):
         W = _Wall(V0, F0, frozen, target)
-        ops_u = W.run_undersize(UNDERSIZE, QBAD, tol, 10 ** 7, deadline) if target is not None else 0
+        # the slivers first: they are what breaks the layers (the undersize pass is the costlier one on a big wall -
+        # the Camaro's took 70 minutes in the lab - and takes only the time left)
         ops = W.run(QBAD, tol, 30 * n_bad + 1000, deadline)
         W.cos_turn = RELAX_COS
         # the leftovers sit on sharp creases: they go only by chamfering the crease a little - up to RELAX_TOL x the
@@ -535,6 +536,7 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         # every check only with it; without, one face at skew 4.27)
         ops_r = W.run(QBAD, RELAX_TOL * tol, 30 * n_bad + 1000, deadline, lmax_share=RELAX_LMAX_SHARE)
         W.cos_turn = COS_TURN
+        ops_u = W.run_undersize(UNDERSIZE, QBAD, tol, 10 ** 7, deadline) if target is not None else 0
         Vn, Fn, used = W.compact()
         c = wall_crossings(Vn, Fn)
         rec["rounds"].append({"round": rnd, "undersize_ops": ops_u, "ops": ops, "relaxed_ops": ops_r,

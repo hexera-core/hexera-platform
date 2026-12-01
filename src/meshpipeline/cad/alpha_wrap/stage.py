@@ -90,7 +90,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     t = step("wrap", t)
     Tc = Vc[Fc]
     wet, wrec = M.wetted_faces(Tc, alpha)
-    rec["wetted"] = wrec
+    # ...and of those, the ones the wrap's air reaches (not behind an opening it sealed)
+    wet, srec = M.behind_sealed(Tc, wet, wrapped.V, wrapped.F, alpha)
+    rec["wetted"] = {**wrec, **srec}
     Vp, prec = PJ.project_back(wrapped.V, wrapped.F, Tc, wet, offset)
     rec["projection"] = prec
     t = step("projection", t)

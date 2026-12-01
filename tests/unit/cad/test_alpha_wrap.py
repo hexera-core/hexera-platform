@@ -193,3 +193,15 @@ def test_the_words_carry_the_parts_own_numbers():
         assert part in s
     r = WD.refused_words("this file is open surfaces, not a closed body")
     assert "open surfaces" in r and "Repair the CAD" in r
+
+
+def test_faces_behind_a_sealed_opening_are_left_out_and_said():
+    V1, F1 = box((0, 0, 0), (10, 10, 10))
+    Vin, Fin = box((4, 4, 4), (6, 6, 6))                 # a part deep inside: the wrap never reaches it
+    T = np.vstack([V1[F1], Vin[Fin]])
+    wet = np.ones(len(T), bool)
+    keep, rec = M.behind_sealed(T, wet, V1, F1, alpha=0.5)
+    assert keep[:len(F1)].all() and not keep[len(F1):].any()
+    assert 0 < rec["behind_sealed_share"] < 0.1
+    s = WD.delivered_words({"reason": "stl", "sealed_gap_mm": 1.0, "wetted": {"behind_sealed_share": 0.04}})
+    assert "4% of your file's outside surface lies behind such sealed openings" in s

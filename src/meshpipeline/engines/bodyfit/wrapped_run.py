@@ -247,6 +247,7 @@ def delivered(record: dict) -> dict:
            "sealed_gap_mm": w.get("sealed_gap_mm"), "wall_triangles": w.get("wall_triangles"),
            "bare_spots": w.get("bare_spots"), "bare_area_share": w.get("bare_area_share"),
            "rounds": len(w.get("rounds") or []), "chosen_round": w.get("chosen_round"),
+           "behind_sealed_share": (w.get("wetted") or {}).get("behind_sealed_share"),
            **{k: d.get(k) for k in ("wall_to_file_p95_mm", "wall_to_file_max_mm", "file_to_wall_p95_mm",
                                     "file_to_wall_max_mm", "sharp_edges_p95_mm", "sharp_edges_max_mm", "spot_count")
               if d.get(k) is not None}}

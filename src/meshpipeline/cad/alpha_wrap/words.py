@@ -52,6 +52,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     seal = rec.get("sealed_gap_mm")
     if seal:
         parts.append(f"Gaps and openings narrower than about {_mm(seal)} were sealed over.")
+    behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
+    if behind >= 0.001:
+        parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "
+                     "not part of the mesh's wall.")
     if d.get("sharp_edges_p95_mm") is not None:
         parts.append(f"Sharp edges are rounded by up to {_mm(d.get('sharp_edges_p95_mm'))} (95% of their length), "
                      f"{_mm(d.get('sharp_edges_max_mm'))} at the most.")

@@ -76,6 +76,32 @@ def wetted_faces(T: np.ndarray, cube: float) -> tuple[np.ndarray, dict]:
     return wet, rec
 
 
+#: a wetted face counts against the wall when it lies within this many wrap sizes of the wrap: farther, it sits behind
+#: an opening the wrap sealed (a grille slot, a wheel-arch gap) and the mesh's air never reaches it
+SEALED_ALPHAS = 2.0
+
+
+def behind_sealed(T: np.ndarray, wet: np.ndarray, V: np.ndarray, F: np.ndarray, alpha: float) -> tuple[np.ndarray, dict]:
+    """(the wetted faces the wrap's air reaches, record): wetted faces whose centre lies farther than SEALED_ALPHAS x
+    alpha from the wrap are behind an opening the wrap sealed - left out of the wall's distances and said as a share."""
+    from meshpipeline.cad.surface_wrap import SurfaceDistance
+    T = np.asarray(T, np.float64).reshape(-1, 3, 3)
+    keep = wet.copy()
+    rec: dict = {"sealed_reach_mm": round(SEALED_ALPHAS * float(alpha), 6)}
+    if not wet.any():
+        rec["behind_sealed_share"] = 0.0
+        return keep, rec
+    spacing = max(float(alpha), float(np.ptp(V, axis=0).max()) / 300.0)
+    d, _t = SurfaceDistance(V[F], spacing).query(T[wet].mean(axis=1))
+    far = d > SEALED_ALPHAS * float(alpha)
+    idx = np.flatnonzero(wet)
+    keep[idx[far]] = False
+    a = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    rec["behind_sealed_share"] = round(float(a[idx[far]].sum() / max(float(a[wet].sum()), 1e-300)), 5)
+    rec["behind_sealed_faces"] = int(far.sum())
+    return keep, rec
+
+
 def _wq(x: np.ndarray, w: np.ndarray, q: float) -> float:
     if not len(x):
         return 0.0
