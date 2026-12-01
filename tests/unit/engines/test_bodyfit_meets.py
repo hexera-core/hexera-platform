@@ -118,6 +118,31 @@ def test_a_met_cap_whose_ring_crosses_goes_back_to_its_staged_cap_before_gmsh_se
     assert sorted(set(cap_keys.values())) == [1, 2]
 
 
+def test_plan_scale_bare_nodes_closing_and_meets_work_together():
+    """The wrapped external path passes plan_scale= and bare_nodes=, the internal path closing= and meets=: one call
+    with all four keeps each rule - the met rim keeps its stack in the plane, bare nodes stay bare, the capped half
+    stays capped, and the filler surface does not cross."""
+    V, T, bot, top = tube(90.0)
+    nV = len(V)
+    zt = float(V[:, 2].max())
+    capt = np.array([[nV, top[(j + 1) % len(top)], top[j]] for j in range(len(top))])
+    bare = np.isin(np.arange(nV), top)
+    mid = 5 * 48 + 7
+    bare[mid] = True
+    scale = np.where(V[:, 0] > 0, 0.5, 1.0)
+    rec: dict = {}
+    st = PL.build(V, T, first=0.1, growth=1.2, n=5, rec=rec, plan_scale=scale, bare_nodes=bare,
+                  closing=(np.array([[0.0, 0.0, zt]]), capt),
+                  meets=[{"nodes": bot, "normal": [0, 0, -1], "origin": [0, 0, 0]}])
+    assert rec["meet_nodes"] == len(bot) and len(st.meet_rings()) == 1
+    assert (st.s[bot] > 0).all() and (st.s[top] == 0).all() and st.s[mid] == 0
+    assert st.s[V[:, 0] > 0].max() <= 0.5 + 1e-12
+    P = st.points()
+    assert np.abs(P[st.meet_points()[0], 2]).max() < 1e-9
+    Pf, F = st.filler_surface()
+    assert len(PL.crossing_triangles(Pf, F)) == 0
+
+
 def test_without_meets_the_stack_is_unchanged():
     V, T, bot, top = tube(90.0)
     a = PL.build(V, T, first=0.1, growth=1.2, n=5, rec={}, bare_nodes=np.isin(np.arange(len(V)), np.r_[bot, top]))
