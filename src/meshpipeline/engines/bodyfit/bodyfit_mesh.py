@@ -245,9 +245,11 @@ def _clean_wall(X: np.ndarray, T: np.ndarray, spec: dict, rec: dict, fixed: np.n
     at = {tuple(p): int(i) for i, p in zip(used.tolist(), X[used].tolist(), strict=True)}
     out: dict = {}
     Tc: np.ndarray | None = None
+    h = float(spec["wall_m"]) * MM
+    thick = WC.Thickness(X, T, h)
     for k in range(WALL_CLEAN_TRIES):
         out = {"tries": k + 1}
-        Tc = WC.clean(X, T, float(spec["wall_m"]) * MM, fixed, out, frozen)
+        Tc, _lab = WC.clean(X, T, h, fixed, out, frozen, thick=thick)
         if not out.get("wall_thin_collapsed") and not out.get("wall_edges_flipped"):
             return None
         folds = fold_edges(X, Tc)

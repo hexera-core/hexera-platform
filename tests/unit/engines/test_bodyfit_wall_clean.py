@@ -15,22 +15,24 @@ def _open_edges(T):
     return int((c != 2).sum())
 
 
-def _chamfered_box(width: float):
-    """A 100 mm box with one edge chamfered `width` mm, its wall meshed as the wall stage does (20 mm cells)."""
+def _chamfered_box(width: float, labels: bool = False, size=(100.0, 100.0, 100.0)):
+    """A box (mm) with one edge chamfered `width` mm (0: none), its wall meshed as the wall stage does (20 mm cells);
+    with `labels`, also each triangle's CAD face."""
     gmsh = pytest.importorskip("gmsh")
     gmsh.initialize(interruptible=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         occ = gmsh.model.occ
-        b = occ.addBox(0, 0, 0, 100, 100, 100)
+        b = occ.addBox(0, 0, 0, *size)
         occ.synchronize()
 
         def mid(t):
             bb = gmsh.model.getBoundingBox(1, t)
             return 0.5 * (np.array(bb[:3]) + np.array(bb[3:]))
-        e = [t for _, t in gmsh.model.getEntities(1) if np.allclose(mid(t)[:2], [100, 100])][0]
-        occ.chamfer([b], [e], [gmsh.model.getEntities(2)[0][1]], [width])
-        occ.synchronize()
+        if width:
+            e = [t for _, t in gmsh.model.getEntities(1) if np.allclose(mid(t)[:2], size[:2])][0]
+            occ.chamfer([b], [e], [gmsh.model.getEntities(2)[0][1]], [width])
+            occ.synchronize()
         gmsh.option.setNumber("Mesh.MeshSizeMax", 20.0)
         gmsh.option.setNumber("Mesh.MeshSizeMin", 0.1)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 24)
@@ -39,24 +41,27 @@ def _chamfered_box(width: float):
         tags, xyz, _p = gmsh.model.mesh.getNodes()
         X = np.zeros((int(tags.max()) + 1, 3))
         X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
-        T = np.vstack([np.asarray(gmsh.model.mesh.getElementsByType(2, s)[1], np.int64).reshape(-1, 3)
-                       for _, s in gmsh.model.getEntities(2)])
+        per = [np.asarray(gmsh.model.mesh.getElementsByType(2, s)[1], np.int64).reshape(-1, 3)
+               for _, s in gmsh.model.getEntities(2)]
+        lab = np.concatenate([np.full(len(t), s) for t, (_d, s) in zip(per, gmsh.model.getEntities(2), strict=True)])
+        T = np.vstack(per)
     finally:
         gmsh.finalize()
-    return X, T
+    return (X, T, lab) if labels else (X, T)
 
 
 def test_a_narrow_chamfer_strip_is_collapsed_and_its_wall_pairs_come_square():
     X, T = _chamfered_box(0.5)
     assert (WC.pair_angles(X, T) > 70).sum() > 0                     # the strip's thin triangles, one across
     rec: dict = {}
-    T2 = WC.clean(X, T, 20.0, rec=rec)
+    T2, _lab = WC.clean(X, T, 20.0, rec=rec)
     # the wall's shape moved by no more than the chamfer's leg (0.5 mm) - well under a tenth of the cell
     assert rec["wall_thin_collapsed"] > 0 and 0 < rec["wall_clean_off_max"] <= 0.5 + 1e-6
-    assert (WC.pair_angles(X, T2) > 70).sum() == 0
+    # all but the strip's two ends, where its short edge lies on the box's sharp end edge (kept a line), come square
+    assert (WC.pair_angles(X, T) > 70).sum() == 8 and (WC.pair_angles(X, T2) > 70).sum() == 4
     assert _open_edges(T2) == 0 and not len(wall_crossings(X, T2)) and not len(fold_edges(X, T2))
     # the same wall cleaned again: the same triangles (repeatable)
-    assert np.array_equal(WC.clean(X, T, 20.0), T2)
+    assert np.array_equal(WC.clean(X, T, 20.0)[0], T2)
 
 
 def test_a_strip_whose_collapse_would_move_the_wall_past_a_tenth_of_the_cell_is_left_alone():
@@ -92,7 +97,7 @@ def test_fixed_nodes_never_move():
     X, T = _chamfered_box(0.5)
     # every node fixed: nothing can collapse
     rec: dict = {}
-    T2 = WC.collapse_thin(X, T, 20.0, fixed=np.ones(len(X), bool), rec=rec)
+    T2, _lab = WC.collapse_thin(X, T, 20.0, fixed=np.ones(len(X), bool), rec=rec)
     assert rec["wall_thin_collapsed"] == 0 and np.array_equal(T2, T)
 
 
@@ -131,9 +136,9 @@ def test_the_wall_stage_writes_the_mended_wall(tmp_path):
     rec, (V, T) = _stage(tmp_path, 0.5)
     c = rec["wall_clean"]
     assert c["wall_thin_collapsed"] > 0 and "undone" not in c
-    assert c["wall_pairs_past_70"][0] > 0 and c["wall_pairs_past_70"][1] == 0
+    assert c["wall_pairs_past_70"][1] < c["wall_pairs_past_70"][0]
     assert rec["triangles"] == len(T) < rec["triangles_meshed"]
-    assert (WC.pair_angles(V, T) > 70).sum() == 0 and _open_edges(T) == 0
+    assert (WC.pair_angles(V, T) > 70).sum() == c["wall_pairs_past_70"][1] and _open_edges(T) == 0
 
 
 def test_a_wall_with_nothing_to_mend_is_written_as_gmsh_meshed_it(tmp_path):
@@ -159,3 +164,61 @@ def test_a_mended_wall_that_crosses_itself_is_mended_again_round_the_crossing_or
     rec = {}
     assert BM._clean_wall(X, T, spec, rec) is None
     assert rec["wall_clean"]["tries"] == BM.WALL_CLEAN_TRIES and "kept as meshed" in rec["wall_clean"]["undone"]
+
+
+def test_a_sharp_feature_edge_is_never_collapsed(monkeypatch):
+    # a 1 mm thick box: its four 1 mm corner edges are the short edges of thin side triangles - and sharp (90 deg)
+    X, T = _chamfered_box(0.0, size=(100.0, 100.0, 1.0))
+    corners = [i for i in np.unique(T) if all(abs(x) < 1e-9 or abs(x - lim) < 1e-9 for x, lim in
+                                                zip(X[i], (100.0, 100.0, 1.0), strict=True))]
+    assert len(corners) == 8
+    monkeypatch.setattr(WC, "MOVE_SHARE", 10.0)              # no shape bound: the sharp-edge rule alone
+    monkeypatch.setattr(WC, "THICK_SHARE", 1e9)
+    T2, _lab = WC.clean(X, T, 20.0)
+    assert set(corners) <= set(np.unique(T2).tolist())       # every corner kept: the edges stay lines
+    monkeypatch.setattr(WC, "SHARP_DEG", 179.0)              # without it the corners would go
+    T3, _lab = WC.clean(X, T, 20.0)
+    assert not set(corners) <= set(np.unique(T3).tolist())
+
+
+def test_a_thin_plate_keeps_its_edge_to_a_tenth_of_its_thickness():
+    X, T = _chamfered_box(0.0, size=(100.0, 100.0, 0.2))     # a 0.2 mm plate meshed in 20 mm cells
+    rec: dict = {}
+    WC.clean(X, T, 20.0, rec=rec)
+    assert rec["wall_clean_off_max"] <= WC.THICK_SHARE * 0.2 + 1e-9
+
+
+def test_no_triangle_is_moved_across_a_patch_boundary():
+    # every CAD face its own patch: the chamfer strip is bounded by patch boundaries, so nothing on it moves
+    X, T, lab = _chamfered_box(0.5, labels=True)
+    rec: dict = {}
+    T2, lab2 = WC.clean(X, T, 20.0, rec=rec, labels=lab)
+    assert rec["wall_thin_collapsed"] == 0 and len(lab2) == len(T2)
+
+    def rims(TT, LL):
+        out = set()
+        for v in np.unique(LL).tolist():
+            Tv = TT[LL == v]
+            e = np.sort(np.vstack([Tv[:, [0, 1]], Tv[:, [1, 2]], Tv[:, [2, 0]]]), axis=1)
+            u, c = np.unique(e, axis=0, return_counts=True)
+            out |= {(v, int(a), int(b)) for a, b in u[c == 1].tolist()}
+        return out
+    assert rims(T2, lab2) == rims(T, lab)                    # every patch's rim edge for edge as meshed
+
+
+def test_open_rims_never_move():
+    X, T = _chamfered_box(0.5)
+    keep = T[np.abs(X[T][:, :, 2] - 0.0).max(axis=1) > 1e-9]   # the box less its floor face: an open rim at z = 0
+    fx = WC.structure_fixed(keep, len(X))
+    used = np.unique(keep)
+    rim = used[np.isclose(X[used, 2], 0.0)]
+    assert len(rim) and fx[rim].all() and not fx[used[X[used, 2] > 50.0]].any()
+
+
+def test_the_wall_stage_gives_the_same_wall_twice_to_the_byte(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _stage(a, 0.5)
+    _stage(b, 0.5)
+    assert (a / "bodyfit_surface.stl").read_bytes() == (b / "bodyfit_surface.stl").read_bytes()

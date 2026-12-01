@@ -37,12 +37,27 @@ TURN_DEG = 60.0
 SHARP_DEG = 30.0
 #: a pair whose two planes are within this many degrees flips whatever the move (the wall's shape barely moves)
 FLIP_DEG = 5.0
+#: ...and no step moves the wall's shape by more than this share of the body's local thickness (a 0.2 mm trailing
+#: edge keeps its shape to 0.02 mm, whatever the wall cell)
+THICK_SHARE = 0.1
+#: a sharp edge is collapsed only along its line: the moved end's two sharp edges at least this many degrees apart
+LINE_DEG = 170.0
+#: a triangle whose height is under this share of its longest edge has its corners on a line: no direction of its own
+FLAT_SHARE = 0.005
 PASSES = 30
 
 
 def _normals(X: np.ndarray, T: np.ndarray) -> np.ndarray:
     n = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
     return n / np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
+
+
+def flat_triangles(X: np.ndarray, T: np.ndarray) -> np.ndarray:
+    """The triangles with no direction of their own: corners on a line (height under FLAT_SHARE of the longest edge) -
+    their normals are noise, so they count in no sharp-edge or turn test."""
+    L = np.max([np.linalg.norm(X[T[:, (k + 1) % 3]] - X[T[:, k]], axis=1) for k in range(3)], axis=0)
+    a2 = np.linalg.norm(np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]]), axis=1)
+    return a2 < FLAT_SHARE * L * L
 
 
 def min_angles(X: np.ndarray, T: np.ndarray) -> np.ndarray:
@@ -109,14 +124,62 @@ def _point_triangles(p: np.ndarray, P: np.ndarray) -> float:
     return best
 
 
+class Thickness:
+    """The body's local thickness at wall nodes: the free distance from a node into the body along its normal (the
+    wall faces out of the body) to the wall's other side, up to `reach`; measured on the wall as given, a node at a
+    time when first asked, kept."""
+
+    def __init__(self, X: np.ndarray, T: np.ndarray, reach: float) -> None:
+        self.X, self.T, self.reach = np.asarray(X, float), np.asarray(T, np.int64), float(reach)
+        n = np.zeros_like(self.X)
+        fn = np.cross(self.X[self.T[:, 1]] - self.X[self.T[:, 0]], self.X[self.T[:, 2]] - self.X[self.T[:, 0]])
+        for k in range(3):
+            np.add.at(n, self.T[:, k], fn)
+        self.n = n / np.maximum(np.linalg.norm(n, axis=1)[:, None], 1e-300)
+        self.known = np.full(len(self.X), np.nan)
+        self.loc = None
+
+    def __call__(self, nodes) -> float:
+        """The smallest thickness at these nodes."""
+        nodes = np.unique(np.asarray(nodes, np.int64))
+        todo = nodes[np.isnan(self.known[nodes])]
+        if len(todo):
+            from meshpipeline.engines.bodyfit import prism_layers as PL
+            if self.loc is None:
+                self.loc = PL._gap_locator(self.X, self.T)
+            self.known[todo] = PL._gap_rays(self.loc, self.X[todo], -self.n[todo], self.reach, 0, len(todo))
+        return float(np.min(self.known[nodes])) if len(nodes) else float("inf")
+
+
+def structure_fixed(T: np.ndarray, nv: int, labels: np.ndarray | None = None) -> np.ndarray:
+    """The nodes no step may move: on an open rim (an opening, the ground contact) or where two patches meet."""
+    T = np.asarray(T, np.int64)
+    fixed = np.zeros(nv, bool)
+    E = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    u, cnt = np.unique(E, axis=0, return_counts=True)
+    fixed[u[cnt == 1].ravel()] = True
+    if labels is not None:
+        lab = np.asarray(labels).astype(np.int64)
+        lo = np.full(nv, np.iinfo(np.int64).max)
+        hi = np.full(nv, np.iinfo(np.int64).min)
+        for k in range(3):
+            np.minimum.at(lo, T[:, k], lab)
+            np.maximum.at(hi, T[:, k], lab)
+        fixed |= (lo != hi) & (hi > np.iinfo(np.int64).min)
+    return fixed
+
+
 def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = None,
-                  rec: dict | None = None, frozen: np.ndarray | None = None) -> np.ndarray:
-    """T with its thin triangles collapsed (1.); rows of collapsed triangles removed, X unchanged (a collapsed node is
-    no longer used). `h`: the wall cell (X's units). `fixed` (bool per node): nodes that never move (another node may
-    come onto them); `frozen`: nodes no collapse touches at all."""
+                  rec: dict | None = None, frozen: np.ndarray | None = None, thick: Thickness | None = None,
+                  labels: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray | None]:
+    """(T with its thin triangles collapsed (1.), their patch labels): rows of collapsed triangles removed, X unchanged
+    (a collapsed node is no longer used). `h`: the wall cell (X's units). `fixed` (bool per node): nodes that never
+    move (another node may come onto them); `frozen`: nodes no collapse touches at all; `thick`: the body's local
+    thickness (THICK_SHARE); `labels` (per triangle): patches - an edge between two is never collapsed."""
     rec = {} if rec is None else rec
     X = np.asarray(X, float)
     T = np.asarray(T, np.int64).copy()
+    lab = None if labels is None else np.asarray(labels).copy()
     nv = len(X)
     fixed = np.zeros(nv, bool) if fixed is None else np.asarray(fixed, bool)
     frozen = np.zeros(nv, bool) if frozen is None else np.asarray(frozen, bool)
@@ -136,8 +199,12 @@ def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | No
         tri_of = order // 3
         start = np.searchsorted(flat_idx[order], np.arange(nv + 1))
         t1, t2, e, _c, _d = edge_pairs(T)
-        sh = np.einsum("ij,ij->i", n[t1], n[t2]) < sharp_cos
+        flat = flat_triangles(X, T)
+        sh = (np.einsum("ij,ij->i", n[t1], n[t2]) < sharp_cos) & ~flat[t1] & ~flat[t2]
         deg = np.bincount(e[sh].ravel(), minlength=nv)
+        se = np.vstack([e[sh], e[sh][:, ::-1]])
+        se = se[np.lexsort((se[:, 1], se[:, 0]))]
+        s_start = np.searchsorted(se[:, 0], np.arange(nv + 1))
         busy = np.zeros(nv, bool)
         dead = np.zeros(len(T), bool)
         done = 0
@@ -163,6 +230,18 @@ def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | No
                     both = np.intersect1d(ra, rb)
                     if len(both) != 2:
                         continue
+                    if not flat[both].any() and np.dot(n[both[0]], n[both[1]]) < sharp_cos:
+                        # a sharp feature edge of the CAD stays a line: collapsed only along it - the moved end a
+                        # plain point of one straight line (two sharp edges, LINE_DEG between them), never a corner,
+                        # never across to another line
+                        other = [int(x) for x in se[s_start[a]:s_start[a + 1], 1] if int(x) != b]
+                        if deg[a] != 2 or len(other) != 1:
+                            continue
+                        u, w = X[b] - X[a], X[other[0]] - X[a]
+                        if u @ w > np.cos(np.radians(LINE_DEG)) * np.linalg.norm(u) * np.linalg.norm(w):
+                            continue
+                    if lab is not None and lab[both[0]] != lab[both[1]]:
+                        break                                      # a patch boundary stays where it is
                     third = np.setdiff1d(np.unique(T[both]), [a, b])
                     na = np.setdiff1d(np.unique(T[ra]), [a])
                     nb = np.setdiff1d(np.unique(T[rb]), [b])
@@ -173,12 +252,13 @@ def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | No
                         continue
                     Tm = T[moved].copy()
                     Tm[Tm == a] = b
-                    if (np.einsum("ij,ij->i", _normals(X, Tm), n[moved]) < turn).any():
+                    real = ~flat[moved] & ~flat_triangles(X, Tm)
+                    if (np.einsum("ij,ij->i", _normals(X, Tm), n[moved]) < turn)[real].any():
                         continue
                     if (min_angles(X, Tm) < np.minimum(min_angles(X, T[moved]), THIN_DEG)).any():
                         continue                                   # it would make a thin triangle of its own
                     off = _point_triangles(X[a], X[Tm])
-                    if off > tol:
+                    if off > tol or (thick is not None and off > THICK_SHARE * thick(np.unique(T[ra]))):
                         continue
                     T[moved] = Tm
                     dead[both] = True
@@ -190,18 +270,23 @@ def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | No
                 if tried:
                     break
         T = T[~dead]
+        if lab is not None:
+            lab = lab[~dead]
         total += done
         if not done:
             break
     rec["wall_thin_collapsed"] = int(total)
     rec["wall_clean_off_max"] = round(off_max, 6)
-    return T
+    return T, lab
 
 
 def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
-               frozen: np.ndarray | None = None) -> np.ndarray:
+               frozen: np.ndarray | None = None, thick: Thickness | None = None,
+               labels: np.ndarray | None = None) -> np.ndarray:
     """T with every pair that is not Delaunay (opposite angles past 180 degrees) flipped to its other diagonal (2.),
-    the worst first, passes until none is left; no edge made twice; no pair with a `frozen` corner flipped."""
+    the worst first, passes until none is left; no edge made twice; no pair with a `frozen` corner, on a sharp feature
+    edge (planes past SHARP_DEG apart) or on a patch boundary (`labels` per triangle) flipped; the move held to
+    THICK_SHARE of the body's local thickness (`thick`) as well."""
     rec = {} if rec is None else rec
     X = np.asarray(X, float)
     T = np.asarray(T, np.int64).copy()
@@ -228,11 +313,17 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
         gap = np.abs(np.einsum("ij,ij->i", X[c] - X[a], m)) / np.maximum(np.linalg.norm(m, axis=1), 1e-300)
         u1 = n1 / np.maximum(np.linalg.norm(n1, axis=1)[:, None], 1e-300)
         u2 = n2 / np.maximum(np.linalg.norm(n2, axis=1)[:, None], 1e-300)
-        kept = np.minimum.reduce([np.einsum("ij,ij->i", u, w) for u in (u1, u2) for w in (n[t1], n[t2])])
+        flat = flat_triangles(X, T)
+        # (a triangle with its corners on a line has no direction to keep)
+        kept = np.minimum.reduce([np.where(fl, 1.0, np.einsum("ij,ij->i", u, w)) for u in (u1, u2)
+                                  for w, fl in ((n[t1], flat[t1]), (n[t2], flat[t2]))])
         ok = (np.einsum("ij,ij->i", n[t1], n[t2]) >= cosd) | ((gap <= tol) & (kept >= turn))
         ok &= (viol > 1e-9) & (np.einsum("ij,ij->i", n1, nn) > 0) & (np.einsum("ij,ij->i", n2, nn) > 0)
+        ok &= (np.einsum("ij,ij->i", n[t1], n[t2]) >= np.cos(np.radians(SHARP_DEG))) | flat[t1] | flat[t2]
         if frozen is not None:
             ok &= ~(frozen[a] | frozen[b] | frozen[c] | frozen[d])
+        if labels is not None:
+            ok &= np.asarray(labels)[t1] == np.asarray(labels)[t2]
         cand = np.where(ok)[0]
         if not len(cand):
             break
@@ -247,6 +338,8 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
             k = min(c[i], d[i]) * nv + max(c[i], d[i])
             if k in have:
                 continue
+            if thick is not None and gap[i] > THICK_SHARE * thick([a[i], b[i], c[i], d[i]]):
+                continue
             T[t1[i]] = [c[i], a[i], d[i]]
             T[t2[i]] = [d[i], b[i], c[i]]
             busy[t1[i]] = busy[t2[i]] = True
@@ -260,22 +353,35 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
 
 
 def clean(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = None,
-          rec: dict | None = None, frozen: np.ndarray | None = None) -> np.ndarray:
-    """The wall's triangles with its thin triangles collapsed and its pairs flipped (1. and 2.), then collapsed and
-    flipped once more (a flip can turn two caps into two needles). `frozen`: nodes no step touches."""
+          rec: dict | None = None, frozen: np.ndarray | None = None, labels: np.ndarray | None = None,
+          thick: Thickness | None = None) -> tuple[np.ndarray, np.ndarray | None]:
+    """(the wall's triangles with its thin triangles collapsed and its pairs flipped (1. and 2.), then collapsed and
+    flipped once more (a flip can turn two caps into two needles); their patch labels). `fixed` (nodes that never
+    move) grows by the open rims and the patch boundaries (structure_fixed); `frozen`: nodes no step touches;
+    `labels` (per triangle): patches; `thick`: the body's local thickness (made here, reaching a wall cell, when
+    None)."""
     rec = {} if rec is None else rec
     rec["wall_edges_flipped"] = 0
+    X = np.asarray(X, float)
+    T = np.asarray(T, np.int64)
+    fx = structure_fixed(T, len(X), labels)
+    if fixed is not None:
+        fx |= np.asarray(fixed, bool)
+    if thick is None:
+        thick = Thickness(X, T, float(h))
     before = pair_angles(X, T)
-    T2 = collapse_thin(X, T, h, fixed, rec, frozen)
-    T2 = flip_pairs(X, T2, h, rec, frozen)
+    T2, lab = collapse_thin(X, T, h, fx, rec, frozen, thick, labels)
+    T2 = flip_pairs(X, T2, h, rec, frozen, thick, lab)
     r2: dict = {}
-    T2 = flip_pairs(X, collapse_thin(X, T2, h, fixed, r2, frozen), h, rec, frozen)
+    T2, lab = collapse_thin(X, T2, h, fx, r2, frozen, thick, lab)
+    T2 = flip_pairs(X, T2, h, rec, frozen, thick, lab)
     rec["wall_thin_collapsed"] += r2["wall_thin_collapsed"]
     rec["wall_clean_off_max"] = max(rec["wall_clean_off_max"], r2["wall_clean_off_max"])
     after = pair_angles(X, T2)
     rec["wall_pairs_past_70"] = [int((before > 70).sum()), int((after > 70).sum())]
     rec["wall_pairs_past_85"] = [int((before > 85).sum()), int((after > 85).sum())]
-    return T2
+    return T2, lab
 
 
-__all__ = ["clean", "collapse_thin", "edge_pairs", "flip_pairs", "min_angles", "pair_angles"]
+__all__ = ["Thickness", "clean", "collapse_thin", "edge_pairs", "flip_pairs", "min_angles", "pair_angles",
+           "flat_triangles", "structure_fixed"]
