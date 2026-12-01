@@ -395,6 +395,13 @@ def _tangent_chain(face: Any, fmap: Any, emap: Any, efmap: Any, width_mm: float)
     return chain[1:]
 
 
+#: up to this many units are first removed in ONE defeaturing call. More go one at a time: on dev 7f07861fcd0f's
+#: ring of six 0.27 mm chamfer strips each one merged alone in 2-5 s, while one call with all six never returned
+#: (killed at 100 s; in the eval merge_sliver, remove_small and defeature all hit the 300 s op limit on the site's
+#: three). A single unit is still one call, as before.
+BATCH_MAX_UNITS = 1
+
+
 def _merge_units(old: Any, units: list[list[Any]], chains: list[list[Any]] | None = None
                  ) -> tuple[Any, Any, list[int]] | str:
     """Remove every unit (a sliver, or a step's wall and floor) from `old` at once; when that adds a BRepCheck fault
@@ -405,9 +412,11 @@ def _merge_units(old: Any, units: list[list[Any]], chains: list[list[Any]] | Non
     removed with its chain has the chain's faces APPENDED to it in `units`, so the caller measures them too.
     (result, history, the units left) or why nothing could be."""
     chains = chains or [[] for _ in units]
-    whole = _defeatured(old, [f for unit in units for f in unit])
-    kept = _settled(old, *whole) if whole is not None else None
-    current, history = (kept[0], kept[1]) if kept is not None else (old, None)
+    current, history = old, None
+    if len(units) <= BATCH_MAX_UNITS:
+        whole = _defeatured(old, [f for unit in units for f in unit])
+        kept = _settled(old, *whole) if whole is not None else None
+        current, history = (kept[0], kept[1]) if kept is not None else (old, None)
     todo = [i for i, unit in enumerate(units) if history is None or _left(current, unit)]
     if len(todo) == len(units):
         current, history = old, None          # the batch removed nothing: one unit at a time from the part

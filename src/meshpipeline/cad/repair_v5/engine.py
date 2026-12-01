@@ -139,9 +139,11 @@ def _repair_in_child(source: str | Path, dest: str | Path, *, deadline_s: float,
             offset += cut
             for line in chunk[:cut].splitlines():
                 try:
-                    got = mapper(json.loads(line))
+                    rec = json.loads(line)
+                    got = mapper(rec)
                 except ValueError:
                     continue
+                EV.forward(rec)
                 if got is not None and on_progress is not None:
                     try:
                         on_progress(got)

@@ -101,6 +101,9 @@ def _job_row(job) -> dict:
         "organization_id": str(job.organization_id) if job.organization_id else None,
         "status": job.status.value,
         "target_engine": job.target_engine,
+        # the mesh run this engagement drives, when there is one (the admin console's run log link)
+        "simulation_job_id": (str(job.simulation_job_id)
+                              if getattr(job, "simulation_job_id", None) else None),
         "service_priority": job.service_priority,
         "repair_status": job.repair_status,
         "current_strategy": job.current_strategy,

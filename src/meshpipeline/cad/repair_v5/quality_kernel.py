@@ -1,7 +1,8 @@
 # Responsibility: the kernel half of v5's low_quality detectors: MEASURE a BREP's small edges, small faces, narrow
 #                 (sliver) faces and small/floating solids against a size `e` the parent hands in. Never decides;
 #                 `quality.py` does.
-# Owns: `v5_quality_facts` (registered kernel fn) and the per-entity measurements it is built from.
+# Owns: `v5_quality_facts` and `v5_strip_facts` (registered kernel fns) and the per-entity measurements they are
+#       built from.
 # Boundaries: runs inside a kernel worker only; OCP is imported inside functions. Indices are the BREP's own TopExp
 #             map indices (`ws_kernel._maps`), i.e. what `ws.indices` holds, so the parent translates them exactly.
 """Facts for the low_quality class (CRS v5 step 10), all measured against `e` (the parent's threshold, a tenth of
@@ -308,3 +309,102 @@ def _v5_quality_facts(payload: dict) -> dict:
 
     return quality_facts(read_brep(payload["brep_path"]), e_mm=float(payload["e_mm"]), faces=payload.get("faces"),
                          budget_s=float(payload.get("budget_s", CALL_BUDGET_S)))
+
+
+#: CURVED STRIPS at the worst elements (`v5_strip_facts`): at most this many faces per point, nearest first
+MAX_STRIP_FACES = 12
+#: the normals sampled per face side for its TURN (a grid of this many x this many UV points)
+TURN_GRID = 7
+
+
+def turn_deg(face: Any) -> float | None:
+    """How far the face's normal TURNS across it (deg): the largest angle between its normals at a `TURN_GRID`^2
+    grid of UV points inside the face. 0 = flat; a quarter cylinder 90. None when no normal could be sampled."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepTools import BRepTools
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+    from OCP.GeomLProp import GeomLProp_SLProps
+    from OCP.gp import gp_Pnt2d
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+
+    surface = BRep_Tool.Surface_s(face)
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    inside = BRepTopAdaptor_FClass2d(face, 1e-7)
+    normals = []
+    n = TURN_GRID
+    for i in range(n):
+        for j in range(n):
+            # edge to edge (2% in from the bounds), so a quarter cylinder reads ~86 deg, not the cell centres' 77
+            u = u0 + (u1 - u0) * (0.02 + 0.96 * i / (n - 1))
+            v = v0 + (v1 - v0) * (0.02 + 0.96 * j / (n - 1))
+            if inside.Perform(gp_Pnt2d(u, v)) not in (TopAbs_IN, TopAbs_ON):
+                continue
+            props = GeomLProp_SLProps(surface, u, v, 1, 1e-9)
+            if props.IsNormalDefined():
+                normals.append(props.Normal())
+    if not normals:
+        return None
+    return max(math.degrees(a.Angle(b)) for k, a in enumerate(normals) for b in normals[k:])
+
+
+def strip_facts(shape: Any, *, points: list, radius_mm: float, budget_s: float = CALL_BUDGET_S) -> dict[str, Any]:
+    """Per worst-element point (mm): the faces within `radius_mm` of it, nearest first, each with its distance,
+    surface type, area, inertia width and normal TURN (`turn_deg`) - what the parent reads a CURVED STRIP from (a
+    face that turns through a large angle across a width the element spans in one go). Measures, never decides."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad.repair_v5.narrow_kernel import _box, _box_dist, _dist
+
+    start = time.monotonic()
+    out: dict[str, Any] = {"radius_mm": radius_mm, "points": [], "truncated": False}
+    if not (radius_mm > 0 and points):
+        return {**out, "error": "nothing to measure (no points, or a non-positive radius)"}
+    fmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    boxes = [_box(fmap.FindKey(i)) for i in range(1, fmap.Extent() + 1)]
+    measured: dict[int, dict[str, Any]] = {}
+    for raw in points[:12]:
+        if time.monotonic() - start > budget_s:
+            out["truncated"] = True
+            break
+        p = tuple(float(c) for c in raw[:3])
+        vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*p)).Vertex()
+        near = []
+        for i, box in enumerate(boxes, start=1):
+            if _box_dist(box, p) > radius_mm:
+                continue
+            d = _dist(vertex, fmap.FindKey(i))
+            if d is not None and d <= radius_mm:
+                near.append((d, i))
+        near.sort()
+        rows = []
+        for d, i in near[:MAX_STRIP_FACES]:
+            if i not in measured:
+                face = TopoDS.Face_s(fmap.FindKey(i))
+                try:
+                    area, width, _rs = face_widths(face)
+                    turn = turn_deg(face)
+                    kind = str(BRepAdaptor_Surface(face).GetType()).rsplit("_", 1)[-1]
+                except Exception as why:  # noqa: BLE001 - one unmeasurable face degrades the facts
+                    out.setdefault("errors", []).append(f"face {i}: {type(why).__name__}: {why}"[:200])
+                    continue
+                measured[i] = {"area_mm2": round(area, 9), "width_mm": round(width, 9),
+                               "turn_deg": None if turn is None else round(turn, 3), "surface": kind}
+            rows.append({"face": i, "dist_mm": round(d, 9), **measured[i]})
+        out["points"].append({"xyz": [round(c, 6) for c in p], "faces": rows})
+    out["seconds"] = round(time.monotonic() - start, 3)
+    return out
+
+
+@register("v5_strip_facts")
+def _v5_strip_facts(payload: dict) -> dict:
+    from meshpipeline.cad.repair_v4.ws_kernel import read_brep
+
+    return strip_facts(read_brep(payload["brep_path"]), points=list(payload.get("points") or []),
+                       radius_mm=float(payload["radius_mm"]), budget_s=float(payload.get("budget_s", CALL_BUDGET_S)))

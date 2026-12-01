@@ -3,7 +3,8 @@
 #                 the loop's defects as the cause + aim + op parameters, and make layer 1's SOFT small_face/small_edge
 #                 findings defects of their own. Plus the re-measurement the local check uses for those.
 # Owns: the thresholds (`E_OF_H` ... - PROVISIONAL), `QualityFault`, `faults_of`, `attach_quality`, `measure`,
-#       `still_there`.
+#       `still_there`; and the CURVED-STRIP aim for a low_quality defect with nothing small at its worst elements
+#       (`strip_of`, `attach_strips`, `measure_strips`, `strip_points`).
 # Boundaries: pure except `measure` (one kernel call through the pool). The kernel half is `quality_kernel.py`; the
 #             ops are `repair_v4/ops/quality.py` (+ remove_small, refit_cluster, fuse, split_by_proximity); the class
 #             menu rows are `loop.CLASS_REPAIRS`; `seq.params_for` reads the parameters this module writes on the cause.
@@ -294,3 +295,138 @@ def h_of(defect: Defect) -> float | None:
     """The element size a defect's faults were measured at (e / E_OF_H), from its cause."""
     e = ((defect.cause or {}).get("fault") or {}).get("e_mm")
     return float(e) / E_OF_H if e else None
+
+
+# --- CURVED STRIPS: nothing small at the worst elements --------------------------------------------------------------
+# A low_quality mesher defect whose worst elements have NOTHING SMALL OR NARROW near them (`narrow.py` found no edge,
+# face or neck under e within its reach) is not left to the general row's guesses. Measured on the dev files (lab,
+# 2026-12-01): the worst tets sit on a CURVED STRIP - a fillet turning through ~90 deg across a width under the element
+# size, so the mesher spans the whole turn with one surface element and the tet on it is flat. 84148b671b4f: the three
+# worst gmsh_prod tets (SICN 1.4e-4) sat on three R1/R2 quarter-cylinder fillets (1.5/3.0 mm wide at h 8.1 mm);
+# split_angle (60 deg) on those three faces alone took gmsh_prod to SICN 0.014 and the panel to 4/4 (a pure split,
+# nothing moves); on one of them alone the worst element moved to the next fillet.
+#
+# THE RULE: the faces within `STRIP_REACH_OF_E` x e of the worst points of the member (every site's, nearest first per
+# point) whose normal turns by at least `STRIP_MIN_TURN_DEG` across a width under the element size `h` are the cause
+# (`kind` = `curved_strip`): split_angle on them is the rule seed (max_deg sized to cut each turn at least in two), the
+# general row's ops follow. Nothing curved and narrow there: the defect keeps its cause (and says so).
+
+#: the kind a curved-strip cause carries; picks `loop.CLASS_REPAIRS["low_quality:curved_strip"]`
+CURVED_STRIP = "curved_strip"
+#: the strip detector looks this many e round each worst point (narrow.py's reach, so the same neighbourhood)
+STRIP_REACH_OF_E = 3.0
+#: a face whose normal turns by at least this much (deg) across it is curved enough for split_angle to cut. PROVISIONAL
+STRIP_MIN_TURN_DEG = 45.0
+#: ... and narrower (inertia width) than this many h: the mesher spans the turn with one element. PROVISIONAL
+STRIP_WIDTH_OF_H = 1.0
+#: split_angle's max_deg: this share of the smallest aimed turn (so each strip is cut at least in two), in the op's
+#: schema range [30, 60]
+STRIP_SPLIT_SHARE = 0.75
+STRIP_DEG_RANGE = (30.0, 60.0)
+STRIP_BUDGET_S = 20.0
+
+
+def strip_points(sites: Any, member: str | None, first: list, panel: Any = ()) -> list[tuple[float, float, float]]:
+    """The defect's own worst points first, then every other site's points of the SAME member, then the full check's
+    own located worst elements of that member (`panel`: the verdict's members), deduplicated: the mesher's worst
+    elements are spread over the part (84148b671b4f: three fillets), a split of only one of them moves the worst
+    element to the next, and a per-body region site carries only the points its region mesh located. Pure."""
+    from meshpipeline.cad.repair_v5 import narrow as N
+
+    out: list[tuple[float, float, float]] = [tuple(p) for p in first]
+
+    def add(p: tuple[float, float, float]) -> None:
+        if all(sum((a - b) ** 2 for a, b in zip(p, q, strict=False)) > 1e-12 for q in out):
+            out.append(p)
+
+    for site in sites:
+        for p in N.worst_points(site, member):
+            add(p)
+    for m in panel or ():
+        if getattr(m, "name", None) != member:
+            continue
+        for loc in getattr(m, "located", None) or ():
+            xyz = getattr(loc, "xyz", None)
+            if xyz is not None and str(getattr(loc, "mesher_tag", "") or "").startswith("nodes"):
+                try:
+                    add(tuple(float(c) for c in xyz[:3]))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+    return out
+
+
+def measure_strips(pool: Any, ws: Any, points: list, *, h_mm: float) -> dict | None:
+    """One `v5_strip_facts` call round `points`; None when nothing was measured."""
+    from meshpipeline.cad.repair_v4.sites import _call
+
+    if not points or not h_mm or h_mm <= 0:
+        return None
+    return _call(pool, "v5_strip_facts", {"brep_path": ws.brep_path, "points": [list(p) for p in points[:12]],
+                                          "radius_mm": STRIP_REACH_OF_E * e_of(h_mm), "budget_s": STRIP_BUDGET_S})
+
+
+def strip_of(facts: dict | None, reverse: dict, *, h_mm: float) -> dict | None:
+    """The curved-strip cause at the worst points, or None (pure): per point its NEAREST curved strip first (one
+    strip per worst element before any second one), at most `MAX_AIM` faces. A face the reverse index cannot place is
+    skipped (never guessed)."""
+    if not facts or not h_mm or h_mm <= 0:
+        return None
+    per_point: list[list[tuple[float, StableId, dict]]] = []
+    for pt in facts.get("points") or []:
+        mine = []
+        for row in pt.get("faces") or []:
+            sid = reverse.get(("F", int(row["face"])))
+            turn = row.get("turn_deg")
+            if sid is None or turn is None or float(turn) < STRIP_MIN_TURN_DEG:
+                continue
+            if not 0.0 < float(row.get("width_mm") or 0.0) < STRIP_WIDTH_OF_H * h_mm:
+                continue
+            mine.append((float(row["dist_mm"]), sid, row))
+        per_point.append(sorted(mine, key=lambda c: (c[0], c[1])))
+    aim: list[StableId] = []
+    rows: list[dict] = []
+    for rank in range(max((len(c) for c in per_point), default=0)):
+        for cands in per_point:
+            if rank < len(cands) and cands[rank][1] not in aim and len(aim) < MAX_AIM:
+                aim.append(cands[rank][1])
+                rows.append(cands[rank][2])
+    if not aim:
+        return None
+    lo, hi = STRIP_DEG_RANGE
+    max_deg = round(max(lo, min(hi, STRIP_SPLIT_SHARE * min(float(r["turn_deg"]) for r in rows))), 1)
+    first = rows[0]
+    why = (f"{len(aim)} curved strip(s) at {len(per_point)} worst element(s) (nearest {aim[0]}: turns "
+           f"{float(first['turn_deg']):.0f} deg across {float(first['width_mm']):.3g} mm, under h = {h_mm:.3g} mm)")
+    return {"kind": CURVED_STRIP, "aim": aim, "faces": list(aim), "fault_why": why, "located_by": "worst_elements",
+            "fault": {"h_mm": h_mm, "e_mm": e_of(h_mm), "strips": [{"face": a, "turn_deg": r.get("turn_deg"),
+                                                                    "width_mm": r.get("width_mm")}
+                                                                   for a, r in zip(aim, rows, strict=True)]},
+            "op_params": {"split_angle": {"max_deg": max_deg}}}
+
+
+def attach_strips(defects: list[Defect], strips: dict[str, dict | None]) -> list[Defect]:
+    """`defects` with each measured nothing-small low_quality defect aimed at its curved strips (`strips`: defect id
+    -> `strip_of`'s cause or None). Pure. A defect with no strip keeps its cause."""
+    out = []
+    for d in defects:
+        cause = strips.get(d.id)
+        if cause is None:
+            out.append(d)
+            continue
+        # the earlier fault's sizes go with its aim (narrow.py's FAULT_KEYS): remove_small sized for a 0.5 mm edge and
+        # aimed at a 3 mm strip refuses it (84148b671b4f, lab); without them it is sized from the site's narrowest face
+        from meshpipeline.cad.repair_v5 import narrow as N
+
+        merged = {**{k: v for k, v in (d.cause or {}).items() if k not in N.FAULT_KEYS and k != "ends"}, **cause}
+        out.append(dataclasses.replace(d, cause=merged, rule=f"{d.rule}; at the worst elements: {cause['fault_why']}"))
+    return out
+
+
+def wants_strips(defect: Defect) -> bool:
+    """A low_quality MESHER defect the worst-element detector measured and found nothing small or narrow at: its cause
+    carries the worst points and was not re-aimed there (`located_by`). A fault the SITE carries elsewhere (a short
+    edge on one of its faces, `attach_quality`) does not count: the mesher says the worst element is not at it
+    (84148b671b4f round 2: a 0.5 mm edge on the site, collapse_edge left the worst element where it was). Pure."""
+    cause = defect.cause or {}
+    return (defect.cls == LOW_QUALITY and defect.kind == "mesher" and bool(cause.get("worst_points"))
+            and cause.get("located_by") != "worst_elements" and cause.get("kind") != CURVED_STRIP)

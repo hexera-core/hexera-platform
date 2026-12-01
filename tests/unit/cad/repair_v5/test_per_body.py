@@ -206,6 +206,21 @@ def test_driver_meshes_contact_pairs_only_when_every_body_passes_alone(meshed):
     assert report.blockers["netgen_occ"]["pairs_fail_alone"] == ["B1+B2"]
 
 
+def test_a_pair_with_a_body_the_member_could_not_finish_alone_is_not_meshed_by_it(meshed):
+    # f9501251fb30: Netgen on the housing alone was cut by the doomed cap; its pairs then timed out deciding nothing
+    answers, seen = meshed
+    answers["/x/body_3.brep"] = [_r("netgen_occ", kind="capped_after_doom")]
+    pool = _Pool(_bodies(3), pairs=[{"a": 1, "b": 3, "gap_mm": 0.0}, {"a": 1, "b": 2, "gap_mm": 0.1}])
+    whole = Defect("S@coarse", "mesher", "netgen_meshing_failed", ("B1",), member="netgen_occ")
+    PB.diagnose_alone(pool, _ws(3), _verdict(_r("netgen_occ", kind="netgen_meshing_failed")), [whole], h_mm=40.0,
+                      budget_s=100.0, clock=_clock(), find_sites=_find({"netgen_occ": "F2"}))
+    assert [b for b, _ in seen if "pair" in b] == ["/x/pair_1_2.brep"]
+    alone = [PB.Alone("body", ("B3",), [], None, [_r("netgen_occ", kind="capped_after_doom"), _r("gmsh_prod", "pass")])]
+    assert PB.undecided(alone, "netgen_occ") == {"B3"} and PB.undecided(alone, "gmsh_prod") == set()
+    assert PB.pair_members(["netgen_occ", "gmsh_prod"], ("B1", "B3"), alone) == ["gmsh_prod"]
+    assert PB.pair_members(["netgen_occ"], ("B1", "B2"), alone) == ["netgen_occ"]
+
+
 def test_driver_leaves_everything_when_nothing_fails_alone_and_a_located_nothing_is_aimed_at_the_body(meshed):
     answers, _seen = meshed
     whole = Defect("S@F1", "mesher", "low_quality", ("F1",), member="gmsh_alt")

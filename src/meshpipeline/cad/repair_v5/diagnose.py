@@ -354,16 +354,34 @@ def by_code_when_cut(defects: list[Defect], why: str) -> list[Defect]:
     return order(out)
 
 
+#: the mesh classes a CROSSING (overlapping facets, HXT `other`, a crash: the mesher made no mesh) is diagnosed into
+CROSSING_CLASSES: tuple[str, ...] = ("close_faces", "facet_crossing_local", "surface_crossing")
+
+
 def order(defects: list[Defect]) -> list[Defect]:
     """Validity first, by class priority; then the mesh tier cheapest class first (`COST_ORDER`), a
     `CHECKER_FAILED` last; stable within a class. A low_quality defect made from a layer-1 SOFT finding (step 10) is
-    not a validity failure: it goes with the mesh classes."""
+    not a validity failure: it goes with the mesh classes.
+
+    SAME SITE, CROSSING FIRST (shaft group, 2026-12-01): a mesher low_quality defect at the SAME site (defect id) as a
+    crossing defect goes right after the crossing classes. Where one place makes one mesher cross its facets and
+    another makes bad tets, the low quality is the same coarse surface seen by a mesher that got further; the crossing's
+    row (a split of the face) is the repair, and the loop re-checks the low_quality defect after it (`seq`: resolved by
+    the earlier repair). Measured on f9501251fb30 (shaft-in-bore, 7 dev copies): the shaft body B2 alone fails
+    gmsh_default (overlapping facets) and gmsh_prod (HXT) on its long cylinder F9 and gmsh_alt (low quality) there;
+    the low_quality tournament went first, its cause the torus seams nearby (collapse_edge: "seam", remove_small 376 s)
+    and spent the class loop's wall, so the crossing's split was never played - split_angle 90 on F9 alone takes B2
+    from 1/4 to 4/4."""
     rank = {c: i for i, c in enumerate(PRIORITY)}
     cost = {c: i for i, c in enumerate(COST_ORDER)}
+    crossing_sites = {d.id for d in defects if d.kind == "mesher" and d.cls in CROSSING_CLASSES}
+    after_crossings = max(cost[c] for c in CROSSING_CLASSES) + 0.5
 
-    def key(d: Defect) -> tuple[bool, int]:
+    def key(d: Defect) -> tuple[bool, float]:
         mesh_tier = d.kind != "validity" or d.code in QL.SOFT_CODES
         table = cost if mesh_tier else rank
+        if mesh_tier and d.kind == "mesher" and d.cls == QL.LOW_QUALITY and d.id in crossing_sites:
+            return mesh_tier, after_crossings
         return mesh_tier, table.get(d.cls or "unknown", len(table))  # type: ignore[call-overload]
     return sorted(defects, key=key)
 
@@ -790,6 +808,14 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
             regions[d.id] = (points, N.region_of(N.measure(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm))
     if regions:
         out = N.attach_regions(out, regions)
+        # ... and one where nothing small or narrow is near them is aimed at the CURVED STRIPS there (`quality.py`):
+        # the member's worst points over every site, one `v5_strip_facts` call per defect
+        strips: dict[str, Any] = {}
+        for d in [d for d in out if QL.wants_strips(d)]:
+            points = QL.strip_points(list(by_id.values()), d.member, list(d.cause.get("worst_points") or []),
+                                     getattr(verdict, "panel", ()) or ())
+            strips[d.id] = QL.strip_of(QL.measure_strips(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm)
+        out = QL.attach_strips(out, strips)
     if report is not None:
         report(units=F.units_verdict(unit, (facts or {}).get("diag_mm"), (facts or {}).get("max_tolerance")),
                faults=[{"kind": f.kind, "entities": list(f.entities)[:8], "why": f.why} for f in faults],

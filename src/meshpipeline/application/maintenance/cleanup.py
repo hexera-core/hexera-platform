@@ -106,6 +106,18 @@ async def _purge_async() -> dict:
     return {"purged": purged}
 
 
+def _run_log_reaped(job, event: str, **fields) -> None:
+    """The reaper's verdict on a lost worker's job, in the job's run log (contracts/run_log): the
+    worker died (VM deleted, container OOM-killed, process crash) without saying so itself."""
+    from meshpipeline.contracts import run_log
+    was = fields.pop("was", "")
+    run_log.record(str(job.id), "job", event, severity="WARNING" if event == "job_rerun" else "ERROR",
+                   was=str(getattr(was, "value", was) or ""),
+                   lease_expires_at=str(getattr(job, "lease_expires_at", None) or ""),
+                   started_at=str(getattr(job, "started_at", None) or ""),
+                   attempts=int(getattr(job, "current_attempt", 0) or 0), **fields)
+
+
 def reap_stalled_jobs() -> dict:
     import asyncio
     return asyncio.run(_reap_stalled_async())
@@ -327,6 +339,7 @@ async def _reap_stalled_async() -> dict:
                                     "left as-is", job.id)
                     else:
                         rerun.append(job)
+                        _run_log_reaped(job, "job_rerun", was=_was)
                     continue
                 # THE DURABLE ACCOUNT, by the rule that selected the row. The reaper used to stamp
                 # the status and nothing else, so once the event log expired the only thing left
@@ -365,6 +378,7 @@ async def _reap_stalled_async() -> dict:
                                 "left as-is", job.id, _was)
                     continue
                 reaped.append(str(job.id))
+                _run_log_reaped(job, "job_reaped_failed", was=_was, never_started=_never_started)
                 logger.warning(
                     "reap_stalled_jobs: job %s stalled in %s (started=%s created=%s "
                     "lease_expires=%s) - marked failed(unhandled)",

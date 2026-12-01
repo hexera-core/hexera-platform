@@ -69,6 +69,11 @@ def bind_ports() -> None:
     # way the API put it there. The Celery launcher needs only the broker the publisher already
     # reaches; on the deferred launcher the reaper fails the job as it always did.
     install_pipeline_launcher()
+    # The reaper's verdict on a lost worker's job, in that job's run log (contracts/run_log): the same
+    # Redis the publisher reaches, and a log that cannot be written costs the line, never the reap.
+    from meshpipeline.adapters.run_log.redis import RedisRunLogStore
+    from meshpipeline.contracts import run_log
+    run_log.set_run_log_store(RedisRunLogStore())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     # RED WHEN ANY STEP RAISED. A sweep that cannot reach the database, or a store credential that
     # stopped working, is a deploy problem and shows in the job's execution list as one - while
     # the steps that did run have already done their work.
+    # the reaper's run-log lines are written by a background thread: give them a moment before the job exits
+    from meshpipeline.contracts import run_log
+    run_log.flush(5.0)
     return 1 if failed else 0
 
 

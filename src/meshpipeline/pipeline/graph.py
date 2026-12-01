@@ -760,10 +760,41 @@ def _fenced(name: str, fn):
         # (rather than in each node) means a NEW node is fenced by construction.
         from meshpipeline.application import execution_fence as _fence
         await _fence.assert_current_owner(f"graph node {name}")
-        return await fn(state)
+        # ...and the one place every node's start, end, wall time and crash reach the job's run log
+        return await _logged_node(name, fn, state)
 
     _wrapped.__name__ = f"fenced_{name}"
     return _wrapped
+
+
+#: state keys a node's run-log line carries when the node set them (its outcome in a few words)
+_NODE_FACTS = ("engine", "mesh_engine", "executor_success", "retry_count", "repair_status", "review_verdict",
+               "failure_class", "builder_stop")
+
+
+async def _logged_node(name: str, fn, state):
+    """`fn(state)`, its start, end (wall time and the outcome keys it set) and crash in the job's run log."""
+    import time
+
+    from meshpipeline.contracts import run_log
+
+    job_id = str((state or {}).get("job_id") or "") if isinstance(state, dict) else ""
+    run_log.record(job_id, "node", "node_start", node=name, retry_count=(state or {}).get("retry_count"))
+    t0 = time.monotonic()
+    try:
+        with run_log.bound(job_id):
+            out = await fn(state)
+    except BaseException as exc:
+        # a graph interrupt (a pause for a person) or a cancellation is not a crash
+        paused = type(exc).__name__ in ("GraphInterrupt", "NodeInterrupt", "CancelledError")
+        run_log.record(job_id, "node", "node_interrupted" if paused else "node_error",
+                       severity="WARNING" if paused else "ERROR", node=name,
+                       wall_s=round(time.monotonic() - t0, 3), **run_log.exception_fields(exc))
+        raise
+    facts = {k: out[k] for k in _NODE_FACTS if isinstance(out, dict) and k in out
+             and isinstance(out[k], (str, int, float, bool, type(None)))}
+    run_log.record(job_id, "node", "node_end", node=name, wall_s=round(time.monotonic() - t0, 3), **facts)
+    return out
 
 
 def build_graph(checkpointer):
