@@ -297,3 +297,25 @@ def test_a_floor_left_whole_under_the_body_is_cut_again_or_steps_aside(tmp_path,
             (ws2 / f.name).write_bytes(f.read_bytes())
     assert BM.main([str(ws2), "surface"]) == BM.FAILED
     assert json.loads((ws2 / "bodyfit_surface.json").read_text())["why"] == BM.CONTACT_WORDS
+
+
+def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(tmp_path, monkeypatch):
+    # LAD-cfd-19 (bodyfit_mesh.kept_fill): each optimiser judged - no flat tetrahedra, then faces past 85, past 70,
+    # the worst; a worse result is not taken, and the fill's boundary never moves
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    ws, _spec = _case(tmp_path, "block")
+    assert BM.main([str(ws), "surface"]) == 0
+    assert BM.main([str(ws), "P"]) == 0
+    rec = json.loads((ws / "bodyfit_P.json").read_text())
+    passes = rec["fill_quality_pass"]
+    made = passes[0]["made"]
+    assert [p["method"] for p in passes[1:]] == ["gmsh", "Netgen"]
+    best = made
+    for p in passes[1:]:
+        assert p["kept"] == (p["score"] < best)
+        if p["kept"]:
+            best = p["score"]
+    # no optimiser: the fill as gmsh made it, judged once
+    monkeypatch.setattr(BM, "FILL_OPTIMISERS", ())
+    assert BM.main([str(ws), "P"]) == 0
+    assert json.loads((ws / "bodyfit_P.json").read_text())["fill_quality_pass"] == [{"made": made}]

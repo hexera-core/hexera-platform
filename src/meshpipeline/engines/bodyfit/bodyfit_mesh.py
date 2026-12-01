@@ -838,7 +838,6 @@ COLLAPSE_FILE = "bodyfit_collapse.json"
 MIN_SCALE = 0.02
 #: route P: the optimisers run on the tetrahedra after the fill (inside nodes only)
 P_ROUTES = ("P", "P1")
-P_OPTIMISERS: tuple[str, ...] = ()   # Netgen after the fill made the rocket worse (4,291 faces past 70 against 2,382)
 #: ROUTE P'S MEMORY, measured (testlab-7, 30 Nov, after the memory work; seven parts, 0.4 to 21.6 M cells): the
 #: stage's peak is about 0.4 GB + 0.33 KB per cell of the mesh it writes (the stitch of every cell's faces is the
 #: peak). Before the stage only the wall (triangles x layers: the prisms) and the plan's own cell count are known,
@@ -1059,17 +1058,14 @@ def _give_back_memory() -> None:
         pass
 
 
-def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> bool:
-    """Route P after the tetrahedra: prisms + tetrahedra stitched into constant/polyMesh (metres). False: the stitch
-    would not fit the machine (_stitch_fits; the reason is in the record)."""
-    from meshpipeline.engines.bodyfit import prism_layers as PL
-    P = stack.points()
+def fill_from_gmsh(gmsh, P: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """(points: the stack's P then gmsh's own nodes, gmsh's tetrahedra into them, how many gmsh nodes are the stack's).
+    gmsh may renumber nodes as it meshes: its nodes are matched to the stack's points by position (the surface nodes
+    are ours, to the last digit), and the rest are the filler's own."""
     from scipy.spatial import cKDTree
     tags, xyz, _p = gmsh.model.mesh.getNodes()
     xyz = xyz.reshape(-1, 3)
     tags = tags.astype(np.int64)
-    # gmsh may renumber nodes as it meshes: its nodes are matched to the stack's points by position (the surface
-    # nodes are ours, to the last digit), and the rest are the filler's own
     span = float(np.ptp(P, axis=0).max()) or 1.0
     # only a match within the tolerance matters: the search stops there (the far field's nodes, nowhere near the
     # wall, took 33 s to place against the stack's points on 00047627; the same matches either way)
@@ -1079,15 +1075,73 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     gidx[tags[~extra]] = near[~extra]
     gidx[tags[extra]] = len(P) + np.arange(int(extra.sum()))
     Pall = np.vstack([P, xyz[extra]])
-    rec["filler_nodes_matched"] = int((~extra).sum())
     et, _e, en = gmsh.model.mesh.getElements(3)
     tets = np.zeros((0, 4), dtype=np.int64)
     for k, conn in zip(et, en, strict=True):
         if int(k) == 4:
             tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    return Pall, tets, int((~extra).sum())
+
+
+#: LAD-cfd-19's quality pass on route P's tetrahedra (the plain fill and the hex core's band): gmsh's optimisers run in
+#: turn after the fill, the layer top and every other surface held; each result is kept only when it is better than
+#: what it replaces - fewer tetrahedra with no height, then fewer faces past 85 degrees, then past 70, then the worst
+#: (prism_layers.fill_angles: the fill's own faces and those it stands on the layer top with). Netgen alone, unjudged,
+#: made the rocket's fill worse (4,291 faces past 70 against 2,382); judged, a worse result is not taken.
+FILL_OPTIMISERS: tuple[str, ...] = ("", "Netgen")
+#: ...on a fill of at most this many tetrahedra (each judge holds the fill's faces, about 0.4 KB a tetrahedron; a
+#: bigger fill keeps the stage's memory for the stitch, 00116175: 15 M tetrahedra)
+FILL_PASS_MAX_TETS = 4_000_000
+
+
+def kept_fill(gmsh, stack, rec: dict, size: float) -> tuple[np.ndarray, np.ndarray, int]:
+    """fill_from_gmsh after FILL_OPTIMISERS, each kept only when better (the judge above) and only when the fill's
+    boundary is the same surface as before; `size` the fill's cell on the layer top (a tetrahedron under
+    BAND_HEIGHT_FLOOR of it has no height). The record says what each did (fill_quality_pass)."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_faces_count, flat_tets
+    P = stack.points()
+    best = fill_from_gmsh(gmsh, P)
+
+    def judge(f):
+        a = PL.fill_angles(f[0], f[1], stack)
+        return (flat_tets(f[0], f[1], size), int((a > 85).sum()), int((a > 70).sum()),
+                round(float(a.max()) if len(a) else 0.0, 3))
+    if len(best[1]) > FILL_PASS_MAX_TETS:
+        rec["fill_quality_pass"] = [{"skipped": f"{len(best[1])} tetrahedra, over {FILL_PASS_MAX_TETS}"}]
+        return best
+    score = judge(best)
+    bnd = boundary_faces_count(best[1])
+    out: list = [{"made": list(score)}]
+    for method in FILL_OPTIMISERS:
+        t = time.monotonic()
+        try:
+            gmsh.model.mesh.optimize(method)
+        except Exception as exc:  # noqa: BLE001 - an optimiser that stops leaves the fill as it was
+            out.append({"method": method or "gmsh", "stopped": str(exc)[:80]})
+            continue
+        cand = fill_from_gmsh(gmsh, P)
+        # the fill's boundary must be the same surface, every surface node the stack's own as before
+        same = cand[2] == best[2] and boundary_faces_count(cand[1]) == bnd
+        sc = judge(cand) if same else None
+        keep = sc is not None and sc < score
+        out.append({"method": method or "gmsh", "score": list(sc) if sc else "boundary moved", "kept": keep,
+                    "s": round(time.monotonic() - t, 1)})
+        if keep:
+            best, score = cand, sc
+    rec["fill_quality_pass"] = out
+    return best
+
+
+def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> bool:
+    """Route P after the tetrahedra: prisms + tetrahedra stitched into constant/polyMesh (metres), after the judged
+    quality pass (kept_fill). False: the stitch would not fit the machine (_stitch_fits; the reason is in the
+    record)."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    Pall, tets, matched = kept_fill(gmsh, stack, rec, float(spec["wall_m"]) * MM)
+    rec["filler_nodes_matched"] = matched
     # gmsh's own copy of the mesh is not needed again: it goes before the stitch (on the heat sink 00025560 gmsh
     # held 1.7 GB through the stitch, the stage's peak)
-    del xyz, tags, gidx, et, en, dist, near, extra
     gmsh.clear()
     _give_back_memory()
     if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec):
@@ -1374,13 +1428,11 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
         rec["elements3d"] = types
         rec["cells"] = int(sum(types.values()))
         if stack is not None:
-            # the tetrahedra on the layer top: Netgen's optimiser moves the inside nodes only (the filler surface,
-            # which the prisms share, stays as it is)
+            # the tetrahedra on the layer top: the judged quality pass (kept_fill) runs inside the write
             t = time.monotonic()
-            for method in P_OPTIMISERS:
-                gmsh.model.mesh.optimize(method)
-            rec["optimise_s"] = round(time.monotonic() - t, 1)
-            return 0 if _fill_and_write(gmsh, ws, spec, stack, base[0][1], rec) else FAILED
+            ok = _fill_and_write(gmsh, ws, spec, stack, base[0][1], rec)
+            rec["optimise_and_write_s"] = round(time.monotonic() - t, 1)
+            return 0 if ok else FAILED
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
         gmsh.option.setNumber("Mesh.Binary", 0)
         gmsh.option.setNumber("Mesh.SaveAll", 0)

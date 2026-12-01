@@ -1160,6 +1160,51 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     return stack
 
 
+def fill_angles(Pall: np.ndarray, tets: np.ndarray, stack: LayerStack | None = None) -> np.ndarray:
+    """The out-of-square angle (degrees) of the filler's own faces: every face two of its tetrahedra share (the line
+    between their centroids against the face's normal) and, with `stack`, every face a tetrahedron stands on the
+    layer top with (against the centre of the top prism under it). `tets` (m, 4) index `Pall`, whose first points are
+    the stack's own (`points()`)."""
+    tets = np.asarray(tets, dtype=np.int64).reshape(-1, 4)
+    if not len(tets):
+        return np.zeros(0)
+    cen = Pall[tets].mean(axis=1)
+    fv = np.concatenate([tets[:, [1, 2, 3]], tets[:, [0, 2, 3]], tets[:, [0, 1, 3]], tets[:, [0, 1, 2]]])
+    owner = np.tile(np.arange(len(tets)), 4)
+    key = np.sort(fv, axis=1)
+    order = np.lexsort(key.T[::-1])
+    key, fv, owner = key[order], fv[order], owner[order]
+    same = np.zeros(len(key), bool)
+    same[:-1] = (key[1:] == key[:-1]).all(axis=1)
+    i = np.nonzero(same)[0]
+    f = fv[i]
+    nrm = np.cross(Pall[f[:, 1]] - Pall[f[:, 0]], Pall[f[:, 2]] - Pall[f[:, 0]])
+    out = [_angle(nrm, cen[owner[i + 1]] - cen[owner[i]])]
+    if stack is not None and stack.n and stack.layered.any():
+        single = np.ones(len(key), bool)
+        single[i] = False
+        single[i + 1] = False
+        ids = stack.column_ids()
+        tl = np.where(stack.layered)[0]
+        tops = ids[stack.T[tl]][:, :, stack.n]
+        P = stack.points()
+        pc = 0.5 * (P[tops].mean(axis=1) + P[ids[stack.T[tl]][:, :, stack.n - 1]].mean(axis=1))
+        tk = np.sort(tops, axis=1)
+        to = np.lexsort(tk.T[::-1])
+        tk, pc = tk[to], pc[to]
+        sk = key[single]
+        # each single face found among the layer tops (sorted rows: a search on the packed key)
+        big = np.int64(max(int(Pall.shape[0]), 1))
+        pk = (tk[:, 0] * big + tk[:, 1]) * big + tk[:, 2]
+        qk = (sk[:, 0] * big + sk[:, 1]) * big + sk[:, 2]
+        pos = np.minimum(np.searchsorted(pk, qk), max(len(pk) - 1, 0))
+        hit = (pk[pos] == qk) if len(pk) else np.zeros(len(qk), bool)
+        fs = fv[single][hit]
+        nrm = np.cross(Pall[fs[:, 1]] - Pall[fs[:, 0]], Pall[fs[:, 2]] - Pall[fs[:, 0]])
+        out.append(_angle(nrm, cen[owner[single][hit]] - pc[pos[hit]]))
+    return np.concatenate(out)
+
+
 # #
 # the stitch: prisms + filler cells -> one polyMesh
 # #
@@ -1425,5 +1470,5 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
             "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"]}
 
 
-__all__ = ["LayerStack", "RULE", "build", "cell_angles", "crossing_triangles", "stack_heights", "step_bands", "stitch",
-           "write_polymesh"]
+__all__ = ["LayerStack", "RULE", "build", "cell_angles", "crossing_triangles", "fill_angles", "stack_heights", "step_bands",
+           "stitch", "write_polymesh"]
