@@ -56,6 +56,11 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "
                      "not part of the mesh's wall.")
+    lim = (rec.get("remesh") or {}).get("budget_limited")
+    if isinstance(lim, Mapping) and lim.get("triangles"):
+        parts.append(f"The wrapped surface's detail was limited to keep the run to a sensible time: wall cells of about "
+                     f"{_mm(lim.get('wall_cell_p50_mm'))} ({int(lim['triangles']):,} wall triangles instead of "
+                     f"{int(lim.get('first_triangles') or 0):,}). Ask for a finer mesh, or type a wall size, to get more.")
     if d.get("sharp_edges_p95_mm") is not None:
         parts.append(f"Sharp edges are rounded by up to {_mm(d.get('sharp_edges_p95_mm'))} (95% of their length), "
                      f"{_mm(d.get('sharp_edges_max_mm'))} at the most.")

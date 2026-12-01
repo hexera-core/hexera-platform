@@ -200,7 +200,12 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "estimated_cells": estimate(h, int(lay["layers"])),
             "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
             # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
-            "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {})}}
+            "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
+                     # WRAP-4: the user asked for the detail (a typed wall or mesh size, a finer detail preference):
+                     # the wall is not held to the time target
+                     "budget_lifted": bool((ask is not None and (ask.wall_m is not None or ask.global_m is not None))
+                                           or str((state or {}).get("effective_mesh_fidelity") or "").lower()
+                                           not in ("", "standard", "coarse", "draft", "auto"))}}
     (ws / "geom_box.json").write_text(json.dumps({"domain_min": list(dmin), "domain_max": list(dmax)}))
     _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
     if ask is not None:

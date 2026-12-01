@@ -1016,6 +1016,9 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
         out = run_wrap_wall(ws / "input.stl", ws / WRAP_DIR, hmax_mm=float(spec["wall_m"]) * MM,
                             hmin_mm=float(spec["min_m"]) * MM, timeout_s=float(info.get("seconds") or 2400.0),
                             reason=str(info.get("reason") or ""),
+                            # WRAP-4: the wall target is lifted when the user asked for the detail (a typed size, a finer
+                            # detail preference)
+                            lift_target=bool(info.get("budget_lifted")),
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)

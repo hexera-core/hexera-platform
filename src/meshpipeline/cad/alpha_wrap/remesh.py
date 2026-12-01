@@ -39,6 +39,10 @@ HAUSD_THICK_SHARE = 0.2
 HAUSD_GROUPS = 6
 TRI_BUDGET = 800_000
 TRI_HARD_CAP = 4_000_000
+#: the wall the layers are grown on aims at no more than this many triangles: past it mmgs runs once more, every size
+#: scaled by sqrt(n / target) (a 2.2 M wall made each layer round take half an hour); a typed size or a finer detail
+#: preference lifts it
+WALL_TARGET = 1_200_000
 #: triangles per unit of (size**2) of area: an equilateral triangle of side s has area 0.433 s**2
 TRI_AREA = 0.433
 SMOOTH_ROUNDS = 20
@@ -232,23 +236,9 @@ def too_big_words(n: int, rec: dict, *, after: bool) -> str:
             + ". A coarser wall size, or a CAD file of the closed solid, would let it through")
 
 
-def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
-           timeout: float, budget: int = TRI_BUDGET, exe: str | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
-    """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
-    TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails."""
-    from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    t0 = time.monotonic()
-    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget)
-    if rec["estimate_after_budget"] > TRI_HARD_CAP:
-        raise WallTooBig(too_big_words(rec["estimate_after_budget"], rec, after=False), rec)
-    ref, bounds = hausdorff_groups(lim, hmax, hmin)
-    rec["hausdorff_mm"] = [round(b, 6) for b in bounds]
-    rec["hausdorff_faces_by_group"] = {str(k): int(v) for k, v in zip(*np.unique(ref, return_counts=True), strict=True)}
-    exe = exe or mmgs_binary()
-    if not exe:
-        raise RuntimeError("the surface remesher (mmgs) is not installed on this machine")
+def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
+          timeout: float) -> tuple[np.ndarray, np.ndarray]:
+    """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference."""
     src, dst = workdir / "wall_in.mesh", workdir / "wall_out.mesh"
     _write_medit(src, V, F, ref)
     with open(workdir / "wall_in.sol", "w") as fh:
@@ -268,12 +258,48 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
     (workdir / "mmgs.log").write_text(r.stdout + r.stderr)
-    rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if r.returncode != 0 or not dst.is_file():
         raise RuntimeError(f"the surface remesh failed (mmgs exit {r.returncode})")
     W, G = _read_medit(dst)
     for p in (src, dst, workdir / "wall_in.sol", workdir / "wall_out.sol"):
         p.unlink(missing_ok=True)
+    return W, G
+
+
+def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
+           timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
+           target: int | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+    """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
+    TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
+    WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
+    (record["budget_limited"])."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget)
+    if rec["estimate_after_budget"] > TRI_HARD_CAP:
+        raise WallTooBig(too_big_words(rec["estimate_after_budget"], rec, after=False), rec)
+    ref, bounds = hausdorff_groups(lim, hmax, hmin)
+    rec["hausdorff_mm"] = [round(b, 6) for b in bounds]
+    rec["hausdorff_faces_by_group"] = {str(k): int(v) for k, v in zip(*np.unique(ref, return_counts=True), strict=True)}
+    exe = exe or mmgs_binary()
+    if not exe:
+        raise RuntimeError("the surface remesher (mmgs) is not installed on this machine")
+    W, G = _mmgs(exe, workdir, V, F, ref, sv, bounds, hmin=hmin, hmax=hmax, timeout=timeout)
+    rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
+    if target and len(G) > int(target):
+        # WRAP-4: THE WALL BUDGET IS A REAL TARGET - mmgs overshoots its estimate (the Camaro: 800 k asked, 2.2 M made,
+        # and every layer round on that wall took half an hour): once more with every size (and the wall's own
+        # Hausdorff bound) scaled by sqrt(n / target); the thin parts' tighter bounds and the thin floor are kept
+        f = float(np.sqrt(len(G) / float(target)))
+        first_n = int(len(G))
+        scaled = [bounds[0] * f, *bounds[1:]]
+        W, G = _mmgs(exe, workdir, V, F, ref, np.clip(sv * f, hmin, hmax * f), scaled, hmin=hmin, hmax=hmax * f,
+                     timeout=timeout)
+        rec["budget_limited"] = {"target": int(target), "first_triangles": first_n, "triangles": int(len(G)),
+                                 "scale": round(f, 4), "wall_cell_p50_mm": round(float(np.median(sv * f)), 4)}
+        rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if len(G) > TRI_HARD_CAP:
         raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})
     W, G, kept = keep_main_outward(W, G)
@@ -287,5 +313,5 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     return W, G, rec
 
 
-__all__ = ["RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WallTooBig", "hausdorff_groups", "mmgs_binary", "remesh",
+__all__ = ["RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET", "WallTooBig", "hausdorff_groups", "mmgs_binary", "remesh",
            "size_field", "smooth_crossings", "too_big_words"]

@@ -214,3 +214,56 @@ def test_the_count_bounds_the_top_layer_over_the_walls_area_not_its_triangle_cou
     F2 = np.vstack([Fc, Ff + len(Vc)])
     assert len(Ff) > 10 * len(Fc)
     assert WRP.wall_layer_count(V2, F2, first=0.065, growth=1.2, n=15) == 15
+
+
+def test_the_attempt_never_starts_layers_without_a_plan_that_fits_its_share():
+    # measured rates: a 2.2 M-triangle wall needs about an hour after the wall; a 1.2 M one about half an hour
+    assert WRP.plan_rounds(2_200_000, 54.0) is None
+    assert WRP.plan_rounds(1_200_000, 54.0) is not None
+    assert WRP.plan_rounds(500_000, 600.0) == WRP.BARE_ROUNDS
+    k = WRP.plan_rounds(800_000, WRP.predict_minutes(800_000, 1) + 0.1)
+    assert k == 1                                       # fewer bare rounds when the share is short
+    assert WRP.predict_minutes(800_000, 2) > WRP.predict_minutes(800_000, 1) > WRP.predict_minutes(800_000, 0)
+
+
+def test_a_wall_past_the_share_steps_aside_before_the_layers_with_the_reason(tmp_path):
+    spec = {"wrap": {"allowed": True}, "layers": 3, "first_m": 1e-4, "layer_growth": 1.2, "time_budget_s": 1800}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F = _box()
+    write_stl(tmp_path / BM.SURFACE_STL, V, F)
+    record: dict = {"routes": []}
+    import time
+    best = WRP.run(tmp_path, spec, record,
+                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 3_000_000, "alpha_mm": 5.0}}),
+                   route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
+                   restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
+                   bashrc="", deadline=time.monotonic() + 1800, share_by=time.monotonic() + 600, threads=1,
+                   log_lines=[])
+    assert best is None
+    why = record["wrap"]["refused"]
+    assert "3,000,000 triangles" in why and "the other meshers take the file as drawn" in why
+    assert record["wrap"]["clock"]["bare_rounds_allowed"] is None and record["wrap"]["clock"]["share"] == 0.6
+
+
+def test_a_wall_over_the_target_is_remeshed_coarser_and_says_so(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap import words as WD
+    V, F = _box(n=8)
+    calls: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout):
+        calls.append((float(np.median(sv)), float(bounds[0]), hmax))
+        return (V, F) if len(calls) > 1 else _box(n=20)   # the first pass overshoots the target
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    monkeypatch.setattr(RM, "smooth_crossings", lambda W, G: (W, {"rounds": [0]}))
+    W, G, rec = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs", target=1000)
+    lim = rec["budget_limited"]
+    assert len(calls) == 2 and lim["first_triangles"] == 4800 and lim["triangles"] == len(F)
+    assert calls[1][0] > calls[0][0] and calls[1][1] > calls[0][1] and calls[1][2] > calls[0][2]
+    assert lim["scale"] == pytest.approx((4800 / 1000) ** 0.5, rel=1e-3)
+    s = WD.delivered_words({"reason": "stl", "remesh": rec})
+    assert "detail was limited to keep the run to a sensible time" in s and "4,800" in s
+    calls.clear()
+    _W, _G, rec2 = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs", target=None)
+    assert len(calls) == 1 and "budget_limited" not in rec2   # asked-for detail: not held to the target
