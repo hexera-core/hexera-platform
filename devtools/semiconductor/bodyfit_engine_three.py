@@ -43,6 +43,21 @@ def main(argv) -> int:
     k = next((float(a.split("=")[1]) for a in argv if a.startswith("--wide=")), 1.0)
     x0, x1 = _wide(WIN_X, k)
     z0, z1 = _wide(WIN_Z, k)
+    # --window=x0,x1,z0,z1 IN MILLIMETRES, for an extent `--wide` cannot reach. `--wide` scales
+    # the reference window from ITS OWN origin at x 19.95 mm, and the fin field starts at 36.1 mm,
+    # so no multiplier expresses the plate. The whole fin field is
+    #   --window=36.1,93.8,28.6,78.6
+    # which is 57.7 x 50.0 mm, 573 channel pitches, and prices at 67,845,128 cells.
+    # --plate is that window by name, so the deliverable is one flag and not four numbers.
+    raw = next((a.split("=")[1] for a in argv if a.startswith("--window=")), "")
+    if "--plate" in argv:
+        raw = "36.1,93.8,28.6,78.6"
+    if raw:
+        v = [float(t) * 1e-3 for t in raw.split(",")]
+        if len(v) != 4 or v[1] <= v[0] or v[3] <= v[2]:
+            print("--window takes x0,x1,z0,z1 in mm, with x1 > x0 and z1 > z0")
+            return 2
+        (x0, x1), (z0, z1) = (v[0], v[1]), (v[2], v[3])
     band_cell = (BAND_HI - BAND_LO) / P.DEPTH_CELLS
     y0 = CHIP_TOP - 4 * band_cell
 
