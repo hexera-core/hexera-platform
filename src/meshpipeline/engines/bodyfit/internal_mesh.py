@@ -244,12 +244,15 @@ def _start(gmsh, *, volume: bool = False) -> None:
     """REPEATABLE (same part, same settings -> the same mesh; engines/determinism.py), as the external engine runs
     (bodyfit_mesh._start, _mesh_wall): every pass from the fixed seed (_generate), the wall's curves and surfaces on one
     thread, the volume stages on determinism.GMSH_THREADS (one). On the board two runs of the same tree gave 125115
-    181,295 / 181,123 cells and 140633 1,708,073 / 1,706,994 with gmsh on every core."""
+    181,295 / 181,123 cells and 140633 1,708,073 / 1,706,994 with gmsh on every core. The wall's stage keeps to
+    GMSH_THREADS too: with the curves and surfaces on one thread but gmsh's other loops on every core, 147264's gate
+    re-mesh raised "Impossible to mesh periodic surface 1" in one run and meshed in the next, the wall before it the
+    same to the node."""
     from meshpipeline.engines import determinism as det
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 2)
-    gmsh.option.setNumber("General.NumThreads", int(det.GMSH_THREADS) if volume else _threads())
+    gmsh.option.setNumber("General.NumThreads", int(det.GMSH_THREADS))
     gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
     gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     if volume:
