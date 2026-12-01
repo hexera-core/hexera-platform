@@ -22,7 +22,6 @@ from meshpipeline.cad.repair_v4 import limits
 from meshpipeline.cad.repair_v4.verdict import wall
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 from meshpipeline.cad.repair_v5 import loop
-from meshpipeline.cad.repair_v5 import tournament as T
 from meshpipeline.cad.repair_v5.tournament import Guarded
 
 #: a fake slow check asks for far more than any phase has: only the phase can stop it in time
@@ -163,18 +162,18 @@ def test_the_class_loops_round_end_full_check_is_cut_at_the_loops_deadline(
                 calls.append(pool.call("sleep_forever", {}, timeout_s=SLOW_TIMEOUT_S))
             return super().full(pool_, ws, original)
 
-    monkeypatch.setattr(T, "MIN_LOCAL_S", 0.0)     # a short wall still checks its candidates locally (fakes: instant)
-    wall_s = 4.0
+    # a real-size wall (every tournament slice has room to start its entrants), and the loop's phase made SHORT in
+    # real time: the phase end is where `repair_v5` turns the loop's deadline (its own clock) into monotonic time
+    phase_s = 2.0
+    real = loop._monotonic_at
+    monkeypatch.setattr(loop, "_monotonic_at", lambda at, clock: min(real(at, clock), time.monotonic() + phase_s))
     t0 = time.monotonic()
     with _patched(_recording(1, [])):
-        # the loop's OWN clock stands still, so however slow the host its round always reaches the round-end check;
-        # the phase deadline is real time (`time.monotonic`), which is what the check must be cut by
-        out = _run(pool, _SlowJudge(), wall_s=wall_s, clock=lambda: 0.0)
+        out = _run(pool, _SlowJudge(), wall_s=1000.0)
     took = time.monotonic() - t0
-    loop_end = wall_s * loop.SEQ_SHARE * (1.0 + loop.PANEL_SHARE)
     assert calls, f"the round-end check was never reached: {out.lines()}"
     assert calls[0].status == "timeout" and "phase's deadline" in (calls[0].error or "")
-    assert took <= loop_end + SLACK_S
+    assert took <= phase_s + SLACK_S               # not the 600 s the check asked for
     assert out.seq.rounds and out.seq.rounds[0].kept >= 1
 
 
