@@ -68,6 +68,8 @@ def wall_cells(spec: dict, triangles: int) -> int:
 #: by reading / CELLS_ACROSS and the wall meshed again, GATE_PASSES times at most - never past the cell limit.
 GATE_FLOOR = 12.5
 GATE_PASSES = 1
+#: the plan's size file as planned, kept beside the gate pass's rewrite so the run can go back to it (internal_run)
+SIZE_PLAN_FILE = "bodyfit_size_plan.txt"
 
 
 def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
@@ -275,7 +277,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
-        if not rec.get("wall_refits") and GATE_PASSES > 0:
+        if not rec.get("wall_refits") and int(spec.get("gate_passes", GATE_PASSES)) > 0:
             ntri = _gate_pass(gmsh, ws, spec, rec, role, caps, floor, count, allowed)
         # the wall's triangle sizes as meshed (mm): the record of what the law gave
         _t, xyz, _p = gmsh.model.mesh.getNodes(2, -1, includeBoundary=True)
@@ -329,6 +331,7 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
         rec["gate_points_scaled"] = n
         if n:
             backup = size_file.read_text()
+            (ws / SIZE_PLAN_FILE).write_text(backup)
             IP.write_sizes(size_file, Ps, new, hold)
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()

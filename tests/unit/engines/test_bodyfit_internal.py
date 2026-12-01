@@ -490,3 +490,25 @@ def test_the_fluid_side_of_the_openings_is_kept_from_a_fluid_solid_in_two_volume
     rec: dict = {}
     assert IM.surface(tmp_path, spec, rec) == 0, rec
     assert rec["volumes_beyond_openings_dropped"] == 1 and rec["surfaces"]["inlet"] == 1
+
+
+def test_a_gate_refined_wall_no_filler_fills_goes_back_to_the_plans_sizes(tmp_path, monkeypatch):
+    # 147264: HXT, Delaunay and the frontal filler all stopped on the wall the gate pass made finer
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    from meshpipeline.engines.bodyfit import internal_run as IR
+    (tmp_path / IM.SIZE_PLAN_FILE).write_text("planned")
+    (tmp_path / "bodyfit_size.txt").write_text("refined")
+    spec = {"size_file": "bodyfit_size.txt", "wall_name": "wall"}
+    staged = []
+    monkeypatch.setattr(IR, "fill_probe", lambda ws, **kw: {"ok": False, "why": "every 3D algorithm failed"})
+    monkeypatch.setattr(IR, "_stage", lambda ws, stage, **kw: (staged.append(stage), (0, {"triangles": 10}))[1])
+    record: dict = {}
+    rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, record, deadline=1e12,
+                                           threads=1)
+    assert rc == 0 and staged == ["isurface"] and record["gate_undone_unfillable"]
+    assert (tmp_path / "bodyfit_size.txt").read_text() == "planned"
+    assert json.loads((tmp_path / "bodyfit_spec.json").read_text())["gate_passes"] == 0
+    # a refined wall that fills is kept
+    monkeypatch.setattr(IR, "fill_probe", lambda ws, **kw: {"ok": True})
+    rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, {}, deadline=1e12, threads=1)
+    assert rc == 0 and surf == {"gate_points_scaled": 5}

@@ -180,6 +180,29 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
     return entry
 
 
+def _undo_gate_if_unfillable(ws: Path, spec: dict, surf: dict, record: dict, *, deadline: float,
+                              threads: int) -> tuple[int, dict]:
+    """CFDREQ-61: the bare wall the gate pass refined, filled once (fill_probe); when no filler fills it, the plan's
+    own sizes are put back and the wall meshed again without the gate pass. (rc, surface record)."""
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    from meshpipeline.engines.bodyfit import plan as P
+    probe = fill_probe(ws, deadline=deadline, threads=threads)
+    record["gate_fill_probe"] = probe
+    plan_file = ws / IM.SIZE_PLAN_FILE
+    if probe.get("ok") is not False or not plan_file.exists():
+        return 0, surf
+    (ws / spec["size_file"]).write_text(plan_file.read_text())
+    P.write_spec(ws, {**spec, "gate_passes": 0})
+    record["gate_undone_unfillable"] = True
+    try:
+        rc, again = _stage(ws, "isurface", timeout=deadline - time.monotonic(), threads=threads)
+    except subprocess.TimeoutExpired:
+        return 1, {**surf, "why": "the wall meshed again at the plan's sizes ran out of time"}
+    again["gate_undone_unfillable"] = True
+    record["surface"] = again
+    return rc, again
+
+
 def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     """The internal native run (LAD-cfd-25); the same result shape as runner._run_bodyfit_local."""
     import os
@@ -210,6 +233,11 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
                          "used_gib": float(getattr(exc, "used_gib", 0.0) or 0.0)}
     record["surface"] = surf
     timing["surface_s"] = surf.get("seconds")
+    if rc_s == 0 and int(surf.get("gate_points_scaled") or 0) > 0:
+        # CFDREQ-61: a wall the gate pass made finer that no 3D filler can fill goes back to the plan's sizes (147264:
+        # HXT, Delaunay and the frontal filler all stopped on the finer wall, the planned one filled)
+        rc_s, surf = _undo_gate_if_unfillable(ws, spec, surf, record, deadline=min(deadline, share_by),
+                                              threads=threads)
     a = b = pr = None
     built = None
     timed_out = False
