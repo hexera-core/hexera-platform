@@ -11,12 +11,16 @@ before snappyHexMesh started. Both refusals here are that shape: arithmetic that
   EXITED 0, so nothing downstream would have called it a failure. At 6.46 it was clean. A plan
   under the floor is refused rather than run.
 
-  MEMORY. The ceiling of this whole route is resident memory in ONE process, at a measured 1,610
-  bytes per cell. Not the mesher's time, and not the 2^31 face-label limit: the measured parallel
-  path aborts in `fvMeshDistribute::findNonEmptyPatch` on a region whose only patches are mapped or
-  coupled, which is exactly an enclosed chip region. 67.8M cells is 109.2 GB, and 136.5 GB at the
-  1.25x margin this refusal applies. A run that dies at 80%
+  MEMORY. A plan that cannot fit in RAM cannot run, at a measured 1,610 bytes per cell: 67.8M
+  cells is 109.2 GB, and 136.5 GB at the 1.25x margin this refusal applies. A run that dies at 80%
   costs the whole 80%, so the arithmetic is done first.
+
+  BUT MEMORY IS NOT THE CEILING OF THIS ROUTE, which this file used to claim in capitals. The
+  first plate-scale run held 42 GB of 256 with 190 GB free and was still bound: snappy's snap is
+  single-threaded, so the limit that binds is SERIAL SNAP TIME - about 14 minutes per morph
+  iteration at 59M cells, against the fifteen iterations the dict asks for. There is no preflight
+  for that. Nothing here measures or refuses a plan whose snap cannot finish in the time available,
+  and that is the gap this refusal does not cover.
 
 WHY THE CAUSE MATTERS AS MUCH AS THE REFUSAL. A memory refusal prices the mesh against a limit of
 OURS - the customer's file is sound, the approved setup is sound, and the number that stopped it is

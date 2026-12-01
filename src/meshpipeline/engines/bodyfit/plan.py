@@ -731,10 +731,20 @@ def refuse_for_memory(plan: Plan, available_bytes: float, *, margin: float = 1.2
     transition cells at the boundary of each refined set (2.2% on a small probe) and the snap's own
     point and face growth. A refusal is cheap and a run that dies at 80% is not.
 
-    THIS IS THE CEILING OF THE WHOLE ROUTE. Not the mesher's time and not the 2^31 face-label
-    limit: memory, in one process, because the measured parallel path aborts in
-    `fvMeshDistribute::findNonEmptyPatch` on a region whose only patches are mapped or coupled -
-    which is exactly an enclosed chip region.
+    NOT MEMORY, AND THIS FILE USED TO SAY OTHERWISE IN CAPITALS. The first plate-scale run
+    measured it: 59,058,510 cells on a 256 GB box held 42 GB resident with 190 GB free, for the
+    whole run. What it is short of is time in ONE THREAD. snappy's snap is single-threaded, pegged
+    at 99.9% of one core out of 32, and it took about 14 minutes per morph iteration - 154 minutes
+    to start twelve of the fifteen the dict asks for. The 86 minutes of blockMesh and six
+    refineMesh passes ahead of it were never the constraint.
+
+    So the ceiling of this route is SERIAL SNAP TIME. The memory refusal below is real and worth
+    keeping - a plan that does not fit in RAM cannot run - but it is the secondary guard, and there
+    is no guard at all for the limit that binds. Parallel snappy is not the escape: the measured
+    parallel path aborts in `fvMeshDistribute::findNonEmptyPatch` on a region whose only patches
+    are mapped or coupled, which is exactly an enclosed chip region. The levers that do move it are
+    the snap's own iteration counts, `nSolveIter` and `nFeatureSnapIter`, which were tuned on an
+    845k-cell window where the whole snap cost minutes.
     """
     need = plan.peak_bytes() * margin
     if need <= available_bytes:
