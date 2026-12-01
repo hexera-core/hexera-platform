@@ -50,6 +50,11 @@ FIRST_ALPHA_PER_OPENING = 0.125
 FIRST_ALPHA_DIAG = 150.0
 #: the wall handed on sits within this share of the smallest opening's size from the part's inside faces over 95% of it
 FAR_P95_SHARE = 0.03
+#: ...and never under this share of the wrap size, which no wrap follows a corner closer than (00243436: 0.095 mm at
+#: alpha 0.75 on a 3 mm smallest opening)
+FAR_P95_ALPHAS = 0.25
+#: lids whose planes are within about 45 degrees of each other can lie over each other
+LID_NEIGHBOUR_COS = 0.7
 #: a measured narrowest passage asks a second wrap only when it wants alpha this much under the first one's
 REWRAP_SHARE = 0.8
 #: and that wrap is at most this many times finer (its cost grows with the square: 145189's 8x finer took 12 minutes)
@@ -917,9 +922,14 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     # LIDS NEVER OVERLAP: each lid at most LID_NEIGHBOUR_SHARE of the way to the nearest other opening's centre, but
     # always over its own mouth (1.05 x its outline) - 16 slots on a cone (00194383) had 1.5 x half-diagonal discs
     # lying over each other and out past the part, and the flood filled the space between them and the cone
+    # ...a neighbour only when its mouth lies about in this lid's plane (a lid in another plane, or a parallel one far
+    # off, cannot lie over it: 00210530's eye lid was cut to the hub by the outlet round the corner, and the fluid got
+    # out round it)
     allo = [*ops, *closed]
     for o in allo:
-        others = [float(np.linalg.norm(o.centre - q.centre)) for q in allo if q is not o]
+        others = [float(np.linalg.norm(o.centre - q.centre)) for q in allo if q is not o
+                  and abs(float(o.normal @ q.normal)) >= LID_NEIGHBOUR_COS
+                  and abs(float((q.centre - o.centre) @ o.normal)) <= max(o.half, q.half)]
         if others:
             cap = LID_NEIGHBOUR_SHARE * min(others)
             floor = 1.05 * float(o.rim.max()) if o.rim is not None else 1.05 * o.half
@@ -1055,11 +1065,16 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
                 past.lid_radius = full
                 lids_T, soup_T, sd_soup = soup_of()
                 continue
-            if br is not None and past is None:
-                a_in = float(br["alpha_mm"])
-                gap = float(br.get("extent_mm") or br["width_mm"]) if at is not None else 2.0 * a_in
+            cap = ESCALATE_PER_OPENING * d_min
+            if past is None and alpha < 0.999 * cap:
+                # the coarser wrap that stays in, as the locator found it, else the largest allowed (the locator
+                # doubles, and may step past a size that holds)
+                a_in = float(br["alpha_mm"]) if br is not None else cap
+                if a_in > cap * 1.0001:
+                    a_in, at = cap, None
+                gap = float(br.get("extent_mm") or br["width_mm"]) if (br is not None and at is not None) else 2.0 * a_in
                 gap = min(gap, 2.0 * a_in)
-                if gap <= SMALL_GAP_SHARE * d_min and a_in <= ESCALATE_PER_OPENING * d_min * 1.0001:
+                if gap <= SMALL_GAP_SHARE * d_min * 1.0001:
                     escalated["done"] = True
                     escalated["gap"] = {"at_mm": None if at is None else _r(at, 2), "width_mm": round(gap, 3),
                                         "alpha_from_mm": round(alpha, 6), "alpha_mm": round(a_in, 6),
@@ -1269,10 +1284,10 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     remap[used] = np.arange(len(used))
     rec["distances"] = M.distances(part_T, wet_part, W2[used], remap[wf], offset=offset)
     p95 = float((rec["distances"] or {}).get("wall_to_file_p95_mm") or 0.0)
-    if p95 > FAR_P95_SHARE * d_min:
+    if p95 > max(FAR_P95_SHARE * d_min, FAR_P95_ALPHAS * alpha):
         # a wall that far from the part is not its fluid (a 200 mm butterfly valve at alpha 24 mm: 6.4 mm over 5% of
         # the wall, 33 mm at the worst): never handed on - the staging's own stop, or the next mesher, stands
-        refuse("too_far", users=False, p95=p95, limit=FAR_P95_SHARE * d_min)
+        refuse("too_far", users=False, p95=p95, limit=max(FAR_P95_SHARE * d_min, FAR_P95_ALPHAS * alpha))
     rec["closed_off"] = closed_off(part_T, lids_T, np.asarray([o.seed for o in ops]), V, F, alpha)
     if sealed:
         # WRAP-8: each hole marked not an opening that the wrap got out by, and that was then closed, is said
