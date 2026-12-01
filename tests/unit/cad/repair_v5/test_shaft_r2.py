@@ -311,15 +311,20 @@ def _ws(name: str, fails_at, dev: float = 0.0):
                            ids={}, indices={})
 
 
-def _seq(steps: list):
-    """Run the loop over a scripted sequence of states: each round's one defect is 'fixed' into the next state."""
+def _seq(steps: list, cleared: bool = False):
+    """Run the loop over a scripted sequence of states: each round's one defect is 'fixed' into the next state (or,
+    `cleared`, its crossing cleared: kept as MOVED progress, never counted fixed)."""
     from meshpipeline.cad.repair_v4 import seq as Q
     from meshpipeline.cad.repair_v4.local_verify import Defect
 
     states = iter(steps[1:])
 
     def repair(pool, ws, defect, *, counters, step):
-        counters.tally("fixed", defect)
+        if cleared:
+            counters.tally("skipped", defect)
+            counters.crossings_cleared += 1
+        else:
+            counters.tally("fixed", defect)
         counters.kept_in_round += 1
         return next(states)
 
@@ -438,3 +443,41 @@ def test_a_crossing_fix_that_leaves_a_quality_failure_is_progress_not_still_ther
     assert not T.crossing_cleared(d, {**ok, "predicted_after": None})
     assert not T.crossing_cleared(d, {**ok, "member_status": "pass"})
     assert not T.crossing_cleared(dataclasses_replace(d, cls="low_quality"), ok)
+
+
+# --- review of PR #589 --------------------------------------------------------------------------------------------
+
+
+def test_a_round_that_only_CLEARED_a_crossing_still_carries_on():
+    """`crossing_cleared` progress is MOVED (not fixed); the score ties because another member still has no mesh. The
+    round must still carry on, so the next round can repair the quality failure it exposed."""
+    out = _seq([_ws("w0", "B2"), _ws("w1", "B7", dev=0.1), _ws("w2", None, dev=0.2)], cleared=True)
+    assert out.counters.rounds == 2 and out.verdict.clean
+    assert "carried on" in out.rounds[0].full_check
+
+
+def test_the_searches_get_a_pool_clipped_to_a_share_of_the_defects_slice():
+    """The sibling / tiny-edge searches are paid out of the defect's own slice (SEARCH_SHARE of it), not the loop's
+    wall: their pool clips every call to that share, and a call asked for after it is not started."""
+    from meshpipeline.cad.repair_v4 import seq as Q
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    now = [1000.0]
+    seen: list = []
+
+    def finder(pool, ws, x):
+        seen.append(pool)
+        return None
+
+    t, _played = _tournament(finder, [("s", "")])
+    t.clock = lambda: now[0]
+    t.deadline = 1000.0 + 400.0                       # the loop has 400 s; two defects left -> a 200 s slice
+    counters = Q.SeqCounters(defects_left=2)
+    assert t._with_siblings("POOL", "ws", _alone_defect(), counters=counters, step=lambda s: None) == ("s", "")
+    clipped = seen[0]
+    assert isinstance(clipped, Q.DeadlinePool) and clipped._until == 1000.0 + T.SEARCH_SHARE * 200.0
+    calls: list = []
+    clipped._pool = SimpleNamespace(call=lambda fn, payload, *, timeout_s: calls.append(timeout_s) or "ok")
+    assert clipped.call("v5_local_cross", {}, timeout_s=90.0) == "ok" and calls == [50.0]
+    now[0] = 1000.0 + T.SEARCH_SHARE * 200.0 + 1
+    assert clipped.call("v5_local_cross", {}, timeout_s=90.0).status == "timeout" and len(calls) == 1

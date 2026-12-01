@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import time
 from typing import Any
 
@@ -195,3 +196,36 @@ def test_remove_small_one_face_is_one_call_as_before(hang: dict[str, Any]) -> No
     got, _why = S._faces_removed(frozenset("AB"), ["A"], ["F1"], _timed.Budget(None), {},
                                  defeatured=_whole(hang))
     assert got is not None and got[0] == frozenset("B") and hang["calls"] == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the parent-death signal is Linux's prctl")
+def test_a_hanging_trial_dies_with_the_worker_that_forked_it(tmp_path) -> None:
+    """Review of PR #589: the pool kills an overrunning worker by its pid only; the trial it forked must not outlive
+    it. A stand-in worker forks a trial that hangs, writes the trial's pid, and is SIGKILLed: the trial goes too."""
+    pid_file = tmp_path / "trial.pid"
+    worker = os.fork()
+    if worker == 0:
+        try:
+            _timed.in_child(lambda: (pid_file.write_text(str(os.getpid())), time.sleep(60), (True, ""))[2], 120)
+        finally:
+            os._exit(0)
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() or not pid_file.read_text():
+        assert time.monotonic() < deadline, "the trial never started"
+        time.sleep(0.02)
+    trial = int(pid_file.read_text())
+    os.kill(worker, signal.SIGKILL)
+    os.waitpid(worker, 0)
+    deadline = time.monotonic() + 10
+    while _running(trial):
+        assert time.monotonic() < deadline, "the trial outlived its worker"
+        time.sleep(0.02)
+
+
+def _running(pid: int) -> bool:
+    """Alive and not a zombie (an orphan's reaper may be slow, or absent in a container)."""
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False

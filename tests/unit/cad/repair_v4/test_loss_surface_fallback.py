@@ -146,3 +146,22 @@ def test_a_TIMED_OUT_volume_call_does_not_spend_a_second_call() -> None:
     pool = _Pool(_surface(1000.0, 30.0), volume_status="timeout")
     report = check_loss(pool, "/a.brep", "/b.brep")
     assert len(pool.calls) == 1 and not report.catastrophic
+
+
+def test_a_FACE_MERGE_that_makes_an_output_face_dominant_is_not_a_loss() -> None:
+    """Review of PR #589: an open sheet of two equal faces (neither dominant) unified into ONE face leaves the output's
+    only face dominant, so the filtered output area is 0 and the filtered box void. The raw areas agree nothing went:
+    not refused, and the box is unmeasured."""
+    surface = {"area_in": 200.0, "area_out": 0.0, "box_in": BOX, "box_out": [], "raw_area_in": 200.0,
+               "raw_area_out": 200.0, "dominant_in": 0, "dominant_out": 1}
+    report = from_kernel(_solidless(surface))
+    assert not report.catastrophic
+    assert report.area_kept == 1.0 and report.bbox_kept is None
+
+
+def test_a_real_fragment_is_still_refused_when_the_dominant_face_went_with_it() -> None:
+    """The dominant face repaired away AND most of the rest gone: raw and filtered both say the area went."""
+    surface = {"area_in": 1000.0, "area_out": 50.0, "box_in": BOX, "box_out": BOX, "raw_area_in": 10000.0,
+               "raw_area_out": 50.0, "dominant_in": 1, "dominant_out": 0}
+    report = from_kernel(_solidless(surface))
+    assert report.catastrophic and report.reason == "part_area_lost"

@@ -234,6 +234,19 @@ def surface_kept(surface: dict | None) -> dict[str, float | None]:
     if area_in <= 0.0:
         return none
     out: dict[str, float | None] = {**none, "area_kept": max(0.0, area_out) / area_in}
+    if int(surface.get("dominant_in") or 0) != int(surface.get("dominant_out") or 0):
+        # the SET of left-out dominant faces changed between the sides (review, PR #589): a face merge can make an
+        # output face dominant (an open sheet of two equal faces unified into one leaves nothing to measure), and a
+        # broken dominant face can be repaired away. The filtered numbers then compare different things, so a
+        # refusal needs the RAW areas to agree that the area went, and the box (filtered) is unmeasured.
+        try:
+            raw_in, raw_out = float(surface["raw_area_in"]), float(surface["raw_area_out"])
+        except (KeyError, TypeError, ValueError):
+            return none
+        if raw_in <= 0.0:
+            return none
+        out["area_kept"] = max(float(out["area_kept"] or 0.0), max(0.0, raw_out) / raw_in)
+        return out
     if len(box_in) != 6:
         return out
     ext_in = [box_in[k + 3] - box_in[k] for k in range(3)]

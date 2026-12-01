@@ -1069,6 +1069,9 @@ class SeqCounters:
     pairs_skipped: int = 0
     #: how many repairs this round kept (reset by the loop at the end of each round)
     kept_in_round: int = 0
+    #: verified crossing PROGRESS (CRS v5 r2, `tournament.crossing_cleared`): a crossing gone and its member now
+    #: failing on quality - not a fix, but a reason to carry the round on (review, PR #589). Not a row field.
+    crossings_cleared: int = 0
     #: defects that could no longer be located after an earlier repair in the same round, and were gone when
     #: re-checked: not a failure and not a repair of their own (seq-arm-design.md, "entity tracking")
     resolved_by_earlier_repair: int = 0
@@ -1413,7 +1416,7 @@ def repair_sequentially(
             break
         here, here_verdict = carry if carry is not None else (best, verdict)
         carry = None
-        fixed_before = sum(counters.fixed.values())
+        fixed_before = sum(counters.fixed.values()) + counters.crossings_cleared
         this = SeqRound(index=index)
         rounds.append(this)
         counters.rounds = index
@@ -1551,10 +1554,10 @@ def repair_sequentially(
                            f"({clock() - full_t:.1f} s)")
         if improved:
             best, verdict, best_score = current, new_verdict, new_score
-        elif (regressed is None and sum(counters.fixed.values()) > fixed_before
+        elif (regressed is None and sum(counters.fixed.values()) + counters.crossings_cleared > fixed_before
               and carry_on_from(best_score, new_score)
               and failures_of(new_verdict) != failures_of(here_verdict)):
-            # the round FIXED defects (verified locally) and the whole part is no worse on validity, passes and min
+            # the round FIXED defects or cleared crossings (verified locally) and the whole part is no worse on validity, passes and min
             # SICN - only the change keys moved: the next round starts from it (the best state stays the delivery
             # floor). Without this a part whose blockers need two rounds (f9501251fb30: the shaft fixed in round 1,
             # the housing left) stopped after round 1 on "no better", every time

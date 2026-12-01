@@ -42,14 +42,36 @@ BUDGET_SHARE = 0.8
 NOTE_MAX = 2000
 
 
+#: Linux `prctl` option: deliver a signal to this process when its parent dies
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent(parent: int) -> None:
+    """Tie the forked trial's life to the worker that forked it (review, PR #589): the pool kills a worker that
+    overran by its pid alone, and a trial still hanging in OCCT would otherwise outlive it, unbounded. On Linux (every
+    kernel worker) the kernel SIGKILLs the trial when the worker dies; if the worker already died before that was set,
+    the trial leaves at once. Elsewhere (no prctl) nothing is set: the worker's own limit still bounds the trial."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except (OSError, AttributeError):
+        return
+    if os.getppid() != parent:
+        os._exit(1)
+
+
 def in_child(fn: Callable[[], tuple[bool, str]], timeout_s: float) -> tuple[str, str]:
     """Run `fn` in a forked child for at most `timeout_s`: ("ok" | "no", its note) when it returned (true | false or
     raised), ("timeout", "") when it overran and was killed, ("crashed", "") when it died."""
     read_fd, write_fd = os.pipe()
+    parent = os.getpid()
     pid = os.fork()
     if pid == 0:                                    # the child: run, say, leave without any cleanup
         code = 1
         try:
+            die_with_parent(parent)
             os.close(read_fd)
             ok, note = fn()
             os.write(write_fd, str(note)[:NOTE_MAX].encode("utf-8", "replace")[:NOTE_MAX])
@@ -131,4 +153,5 @@ def is_hang(why: str) -> bool:
     return why.startswith(("timeout:", "crashed:", "budget:"))
 
 
-__all__: list[Any] = ["BATCH_CALL_S", "Budget", "UNIT_CALL_S", "bounded", "in_child", "is_hang", "op_budget"]
+__all__: list[Any] = ["BATCH_CALL_S", "Budget", "UNIT_CALL_S", "bounded", "die_with_parent", "in_child", "is_hang",
+                     "op_budget"]

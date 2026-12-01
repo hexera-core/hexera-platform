@@ -550,6 +550,10 @@ def wants_siblings(defect: Defect) -> bool:
             and len(cause.get("pair") or ()) == 2 and not cause.get("siblings"))
 
 
+#: the share of a defect's slice its sibling and tiny-edge searches may use, together (the rest is for its repairs)
+SEARCH_SHARE = 0.25
+
+
 def find_siblings(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
     """`defect` widened to its body's sibling pairs (`widen`), or None (none found, or nothing measured). Two kernel
     calls: the body's faces, and the 2D predictor over them (`facet_local`'s own, cached by state and faces)."""
@@ -659,6 +663,7 @@ class _Run:
     checked: bool = False                # a local check was had (for the counters)
     local_s: float = 0.0
     partial: bool = False                # fix #2: moved, not repaired
+    cleared: bool = False                # moved because the crossing is gone (`crossing_cleared`): carry-on progress
     sicn: float | None = None            # the member's min SICN on the region after it (a moved candidate's rank)
 
 
@@ -666,6 +671,7 @@ def _take(run: _Run, done: _Run) -> None:
     """Copy a finished heat (run on a private copy) back onto the run the tournament logs."""
     run.match, run.ws, run.gone, run.new_hard = done.match, done.ws, done.gone, done.new_hard
     run.checked, run.local_s, run.partial, run.sicn = done.checked, done.local_s, done.partial, done.sicn
+    run.cleared = done.cleared
 
 
 def pairs_by_volume(defect: Defect) -> list[Pair]:
@@ -707,6 +713,8 @@ class Tournament:
     #: this, move `deadline` later - a full check is not paid for out of the defects' slices
     panel_credit_s: float = 0.0
     _credit: float = 0.0
+    #: the last `play`'s MOVED winner moved because its crossing is gone (`crossing_cleared`): carry-on progress
+    last_cleared: bool = False
     #: (pool, state, defect) -> the defect widened to its body's sibling pairs, or None (`find_siblings`)
     sibling_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_siblings
     #: (pool, state, defect) -> the defect with collapse_edge aimed at its body's tiny edges, or None
@@ -731,6 +739,9 @@ class Tournament:
             counters.tally("skipped", defect)
             counters.skipped_why[MOVED] += 1
             counters.kept_in_round += 1
+            if self.last_cleared:
+                # verified crossing progress: the round may carry on from it (`seq`, review of PR #589)
+                counters.crossings_cleared += 1
             return won
         counters.tally("fixed", defect)
         counters.kept_in_round += 1
@@ -739,10 +750,20 @@ class Tournament:
     def _with_siblings(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
                        step: Callable[[str], None]) -> tuple[Workspace | None, str]:
         """`play`, first on the defect WIDENED to its body's sibling pairs (`find_siblings`) when it has any; when
-        nothing survives that, on the defect as diagnosed - unless the slice or the walls stopped it."""
+        nothing survives that, on the defect as diagnosed - unless the slice or the walls stopped it.
+
+        The two searches are paid out of THIS defect's slice, never the loop's (review, PR #589): together they get
+        at most `SEARCH_SHARE` of the slice `play` would give it, through a pool clipped to that, so they cannot spend
+        the time other defects are waiting for. A search cut short leaves the defect as diagnosed."""
+        end = self._slice(counters)
+        search = pool
+        if end is not None:
+            now = self.clock()
+            search = Q.DeadlinePool(pool, now + SEARCH_SHARE * max(0.0, end - now), self.clock, {},
+                                    why="not started: the sibling / tiny-edge share of the slice is spent")
         if wants_tiny_edges(defect, self.menu_of(defect)) and self._loop_left() > MIN_SLICE_S:
             try:
-                aimed = self.tiny_edge_finder(pool, ws, defect)
+                aimed = self.tiny_edge_finder(search, ws, defect)
             except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
                 step(f"{Q.defect_line(defect)} -> tiny edges not measured: {type(failed).__name__}: {failed}")
                 aimed = None
@@ -753,7 +774,7 @@ class Tournament:
         wide = None
         if wants_siblings(defect) and self._loop_left() > MIN_SLICE_S:
             try:
-                wide = self.sibling_finder(pool, ws, defect)
+                wide = self.sibling_finder(search, ws, defect)
             except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
                 step(f"{Q.defect_line(defect)} -> siblings not measured: {type(failed).__name__}: {failed}")
                 wide = None
@@ -841,7 +862,9 @@ class Tournament:
 
     def play(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
              step: Callable[[str], None], pair: Pair | None = None) -> tuple[Workspace | None, str]:
-        """(the winner's state, "") or (None, why nothing won). Every candidate is logged."""
+        """(the winner's state, "") or (None, why nothing won). Every candidate is logged. `last_cleared` says
+        whether a MOVED winner moved because its crossing is gone (`crossing_cleared`)."""
+        self.last_cleared = False
         brief = Brief(defect, tuple(sibling_menu(defect, self.menu_of(defect))), ws, pair)
         head = Q.defect_line(defect, pair=pair)
         unrepairable = (defect.cause or {}).get("unrepairable")
@@ -903,6 +926,7 @@ class Tournament:
         if winner is None:
             sliced = any(r.match.reason_key == SLICE for r in entered)
             return None, WALL if walled else SLICE if sliced else "no_survivor" if aimable else "unaimable"
+        self.last_cleared = bool(winner.partial and winner.cleared)
         return winner.ws, MOVED if winner.partial else ""
 
     # -- CRS v5 r2: the tournament's slice of the class loop's wall --
@@ -1147,7 +1171,7 @@ class Tournament:
             self._set(run, applied=True, key=MOVED, heat="mesh", result=MOVED,
                       reason=f"{local.line()} [the crossing is gone; {detail.get('member')} now fails on "
                              f"{detail.get('member_error_kind')}, a defect of its own]")
-            run.ws, run.partial = applied.ws, True
+            run.ws, run.partial, run.cleared = applied.ws, True, True
             sicn = detail.get("member_min_sicn")
             run.sicn = float(sicn) if sicn is not None else None
         elif not local.gone and detail.get("moved"):
