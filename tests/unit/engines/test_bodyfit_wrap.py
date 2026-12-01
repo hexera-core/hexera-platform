@@ -445,3 +445,51 @@ def test_the_first_pass_check_uses_the_plans_numbers():
     assert "keeps to 60 minutes" in site(n_pred, camaro_first)
     assert lifted(n_pred, camaro_first) == ""
     assert WRP.early_check({})(n_pred, camaro_first) == ""
+
+
+def _run_after_core(tmp_path, *, wall: int, hexcore: dict, routes: list, budget_s: float = 6 * 3600):
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F = _box()
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    write_stl(tmp_path / BM.SURFACE_STL, V, F)
+    (tmp_path / "constant").mkdir(exist_ok=True)
+    spec = {"wrap": {"allowed": True, "reason": "not_closed", "attempt_max_s": 3600, "cell_ceiling": 20_000_000},
+            "layers": 3, "first_m": 1e-4, "layer_growth": 1.2, "time_budget_s": budget_s}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    record: dict = {"routes": []}
+    it = iter(routes)
+
+    def prepare():
+        record["hexcore"] = hexcore
+    import time
+    best = WRP.run(tmp_path, spec, record,
+                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": wall, "alpha_mm": 7.3}}),
+                   route=lambda ws, name, spec_, **kw: {"route": name, **next(it)}, keep=lambda *a: None,
+                   restore=lambda *a: None, prepare=prepare, bashrc="", deadline=time.monotonic() + budget_s,
+                   share_by=time.monotonic() + 3600, threads=1, log_lines=[])
+    return best, record
+
+
+def test_no_cube_fill_on_a_big_wall_steps_aside_before_the_tetrahedra(tmp_path):
+    # site job 0828d46c: a 1.2 M wall, the cut pinched; the tetrahedra would have made ~85 M cells - never started
+    best, rec = _run_after_core(tmp_path, wall=400_000, routes=[],
+                                hexcore={"ok": False, "why": "the cut stayed pinched after 30 rounds (8 faces)"})
+    assert best is None
+    why = rec["wrap"]["refused"]
+    assert "the cube fill could not be built on the wrapped wall (the cut stayed pinched" in why
+    assert "about 28,400,000 cells, past the 20,000,000 built without asking" in why
+
+
+def test_no_sound_round_after_a_clock_cut_is_a_told_step_aside(tmp_path):
+    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True},
+                                routes=[{"why": "stopped at its time limit (1239 s)", "stopped": "time"}])
+    assert best is None and rec["wrap"]["by_clock"]
+    assert "stopped by the time limit at route P round 0" in rec["wrap"]["refused"]
+    assert "a re-run on a faster or quieter machine may get further" in WRP.refused_output(rec)
+
+
+def test_a_round_zero_past_the_ceiling_is_not_delivered(tmp_path):
+    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True},
+                                routes=[{"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_000_000}])
+    assert best is None
+    assert "its mesh came out at 46,000,000 cells, past the 20,000,000 built without asking" in rec["wrap"]["refused"]
