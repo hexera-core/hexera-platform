@@ -1,6 +1,7 @@
 # Responsibility: PER-BODY DIAGNOSIS (owner 2026-11-30), the first step of v5's diagnose: when the whole part fails a
 #                 mesher, find the BODY (and face) that fails on its own, and aim that member's defects there.
 # Owns: `Alone` (one body / contact pair / region meshed alone), `failing_members`, `body_order`, `fails_alone`,
+#       `undecided` / `pair_members` (which members a contact pair is meshed by),
 #       `restrict` / `merge` / `blockers_summary` (pure), and the driver `diagnose_alone` that `diagnose.diagnose`
 #       calls first.
 # Boundaries: no OCCT here. The bodies, pairs and regions are written alone by `diagnose_kernel.v5_body_parts` /
@@ -93,6 +94,22 @@ def fails_alone(result: Any) -> bool:
     not the pool, not a timeout on this module's own short clock."""
     return (getattr(result, "status", "pass") in ("fail", "crashed")
             and str(getattr(result, "error_kind", "")) not in UNDECIDED_KINDS)
+
+
+def undecided(alone: list[Alone], member: str) -> set[str]:
+    """The bodies whose alone mesh by `member` said nothing - cut by the doomed cap, the pool, a timeout - neither a
+    pass nor a failure about the geometry. Pure."""
+    return {a.bodies[0] for a in alone if a.what == "body"
+            for r in a.results if r.name == member and getattr(r, "status", "pass") != "pass" and not fails_alone(r)}
+
+
+def pair_members(clear: list[str], pair: tuple[str, str], alone: list[Alone]) -> list[str]:
+    """The members a contact pair is meshed by: the `clear` ones (no body fails them alone) for which NEITHER body of
+    the pair was undecided alone. A body the member could not finish alone makes the pair (that body and more) at
+    least as slow, so it is not meshed again: measured on f9501251fb30, Netgen's run on the housing B7 alone was cut
+    by the doomed cap, and the three pairs with B7 then timed out 36 + 36 + 29 s of the per-body share, deciding
+    nothing. Pure."""
+    return [m for m in clear if not set(pair) & undecided(alone, m)]
 
 
 def failing_members(verdict: Any) -> list[str]:
@@ -367,9 +384,12 @@ def diagnose_alone(pool: Any, ws: Any, verdict: Any, defects: list[Defect], *, h
                         timeout = _timeout(left(), (len(pair_breps) - k) * len(clear))
                         if a is None or b is None or timeout is None:
                             continue
+                        names = pair_members(clear, (a, b), found)
+                        if not names:
+                            continue
                         boxes = [x.get("box") for x in bodies if x["body"] in (a, b)]
                         t = clock()
-                        results, cached = _mesh(pool, p["brep"], clear, timeout_s=timeout)
+                        results, cached = _mesh(pool, p["brep"], names, timeout_s=timeout)
                         faces = [f for x in bodies if x["body"] in (a, b) for f in x["faces"]]
                         found.append(Alone("pair", (a, b), faces, h_of_box(_union(boxes)), results, cached,
                                            clock() - t))
