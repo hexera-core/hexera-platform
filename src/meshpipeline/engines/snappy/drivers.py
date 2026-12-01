@@ -2476,11 +2476,18 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
     # path gets the same state from _plan_surface, so take it from there rather than
     # reconstructing a second opinion about the scale.
     _prepared = _plan_surface(state, workspace).consumed
+    from meshpipeline.engines import cad_fluid_check as _check
+
+    def _cross_check(t: dict) -> dict:
+        # VER-25: the fluid from the part's own faces, built beside the run, holds the staged wall to them
+        _check.start(workspace, t, cad_path=source_path, to_metres=getattr(_prepared, "to_metres", None),
+                     fluid_domain=kind == "fluid-domain")
+        return t
     try:
-        return await _asyncio.to_thread(
+        return _cross_check(await _asyncio.to_thread(
             R.tessellate_internal, source_path, Path(workspace) / "_internal_stls",
             fluid_solid=fluid_solid_of(kind), prepared=_prepared,
-            declared_ports=declaration_targets(patches))
+            declared_ports=declaration_targets(patches)))
     except (_fence.StaleWorkerFenced, StaleExecutionPublish, _PortBindError):
         raise
     except Exception as exc:  # noqa: BLE001 - the surface way is tried, else this is raised
@@ -2491,7 +2498,7 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
                        type(exc).__name__, exc, job_id)
         t = await _asyncio.to_thread(_surface_way)
         t.setdefault("facts", {})["cad_path_failed"] = f"{type(exc).__name__}: {exc}"[:300]
-        return t
+        return _cross_check(t)
 
 
 def _meshes_them(n: int) -> str:

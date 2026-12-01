@@ -739,8 +739,34 @@ def coarse_copy(surf, max_points: int):
     return cpts, cf
 
 
+def wind_like(cpts, cfaces, points, faces) -> np.ndarray:
+    """The coarse copy's triangles wound as the real triangles nearest them are (a decimated or clustered copy
+    of a wound boundary keeps the real winding, face by face)."""
+    from scipy.spatial import cKDTree
+    P, F = np.asarray(points, dtype=float), np.asarray(faces, dtype=np.int64)
+    C, G = np.asarray(cpts, dtype=float), np.asarray(cfaces, dtype=np.int64).copy()
+    if not len(G) or not len(F):
+        return G
+    fn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
+    gn = np.cross(C[G[:, 1]] - C[G[:, 0]], C[G[:, 2]] - C[G[:, 0]])
+    near = cKDTree(P[F].mean(axis=1)).query(C[G].mean(axis=1))[1]
+    back = np.einsum("ij,ij->i", gn, fn[near]) < 0
+    G[back] = G[back][:, [0, 2, 1]]
+    return G
+
+
+#: A polyMesh's boundary faces point out of the domain (OpenFOAM's own rule; checkMesh holds every mesh to it), so
+#: the chords cast from its wall need no vote on which way is in. The vote (a point count against an interior
+#: point) turned the CAD-fitted mesh of 131564 the wrong way (lab bfg6, 2026-11-30): 95% of its wall points lie in
+#: a finely meshed band whose normals lean toward the point found inside, so every chord ran out of the fluid,
+#: nothing was read and the field fell to its floor (2.8 microns) - the resolution gate read 0.0 cells across.
+#: Wound as meshed, the same wall reads a 7.5 mm narrowest passage (cfMesh's mesh of it: 7.4 mm), 21 mm at the 5th
+#: percentile, 39 cells across there.
+POLYMESH_ORIENTED = True
+
+
 def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
-                       wall=None, edges=None) -> dict:
+                       wall=None, edges=None, oriented: bool = False) -> dict:
     """Local radius (half the inward chord to the opposite wall, engines/vmtk/lumen_staging)
     at every point of a closed triangulated boundary, and the cells-across it implies.
 
@@ -759,7 +785,10 @@ def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
     and each real point takes the radius of its nearest decimated point. The cells-across
     figure is always measured on the real boundary, against the real boundary edges: `edges`
     (in the numbering of the points measured - the wall's when `wall` is given) when the
-    triangles are a fan of polygons, which measure_passage explains."""
+    triangles are a fan of polygons, which measure_passage explains.
+
+    `oriented`: the triangles are wound with their normals OUT of the fluid (a polyMesh boundary,
+    POLYMESH_ORIENTED): the chords take that winding, with no vote against the interior point."""
     import pyvista as pv
 
     from meshpipeline.engines.vmtk.lumen_staging import local_radius
@@ -783,11 +812,13 @@ def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
         cpts, cf = coarse_copy(surf, max_points)
         if len(cf) < 4:
             return {}
-        r = local_radius(cpts, cf, interior, diag * 1e-5, diag / 2.0)
+        if oriented:
+            cf = wind_like(cpts, cf, pts, f)
+        r = local_radius(cpts, cf, interior, diag * 1e-5, diag / 2.0, oriented=oriented)
         r = r[cKDTree(cpts).query(pts)[1]]
         logger.info("passage measure: %d boundary points, chords cast on %d", len(pts), len(cpts))
     else:
-        r = local_radius(pts, f, interior, diag * 1e-5, diag / 2.0)
+        r = local_radius(pts, f, interior, diag * 1e-5, diag / 2.0, oriented=oriented)
     t1 = time.monotonic()
     out = {"passage_radius": radius_stats(r),
            "passage_cells_across_local": measure_passage(pts, f, r, edges=edges)}
@@ -927,8 +958,8 @@ def _measure_polymesh(pm: Path) -> dict:
     logger.info("passage measure: boundary read in %.1f s (%d triangles, %d wall points)", time.monotonic() - t0,
                 len(faces), len(wpts))
     if len(wfaces) >= 4:
-        return passage_of_surface(pts, faces, wall=(wpts, wfaces), edges=wedges)
-    return passage_of_surface(pts, faces, edges=edges)
+        return passage_of_surface(pts, faces, wall=(wpts, wfaces), edges=wedges, oriented=POLYMESH_ORIENTED)
+    return passage_of_surface(pts, faces, edges=edges, oriented=POLYMESH_ORIENTED)
 
 
 #: TIME-16: the passage measure runs in a forked child the parent stops at its guard. The SIGALRM guard
@@ -1322,6 +1353,21 @@ def lid_hydraulic_diameters(srcs: dict, wall_key: str) -> dict:
         if dh:
             out[str(name)] = dh
     return out
+
+
+def at_field_spacing(points, faces, diag: float, max_points: int = FIELD_MAX_POINTS):
+    """(points, faces) with no edge longer than the field spacing (FIELD_EDGE_FRACTION of `diag`), the spacing widened
+    until the count fits `max_points` - the staged field's own spacing, for any other wall read the same way."""
+    from meshpipeline.engines.vmtk.rims import _halve_long_edges
+    p0, f0 = np.asarray(points, dtype=float), np.asarray(faces, dtype=np.int64)
+    h = max(float(diag) * FIELD_EDGE_FRACTION, float(np.sqrt(point_areas(p0, f0).sum() / (0.6 * max_points))))
+    pts, fs = p0, f0
+    for _ in range(24):
+        pts, fs = _halve_long_edges(p0, f0, h)
+        if len(pts) <= max_points:
+            break
+        h *= 1.5
+    return np.asarray(pts, dtype=float), np.asarray(fs, dtype=np.int64)
 
 
 def staged_passage_field(t: dict, srcs: dict, wall_key: str, declaration, *,

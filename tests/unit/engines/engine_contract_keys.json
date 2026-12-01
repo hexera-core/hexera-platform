@@ -13,11 +13,13 @@
    "timed_out"
   ],
   "deliverable": [
+   "bodyfit_fluid.json",
    "bodyfit_report.json",
    "bodyfit_spec.json",
    "constant/polyMesh",
    "export_ensight.zip",
    "export_fluent.zip",
+   "fluid_boundary.stl",
    "system/controlDict",
    "system/snappyHexMeshDict"
   ],

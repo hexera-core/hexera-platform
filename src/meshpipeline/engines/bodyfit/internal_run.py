@@ -1,0 +1,351 @@
+# Responsibility: Run the CAD-fitted plan for an INTERNAL flow where the mesh is built (the mesh image): the surface on the fluid solid's faces, route iA, route iB when iA is not clean, the pick, and an OpenFOAM case measured as every internal polyMesh engine's is (checkMesh, the passage measure, the layer census).
+# Owns: the internal native run (LAD-cfd-25's route order), its record and time.
+# Boundaries: no plan is chosen here (engines/bodyfit/internal.py, internal_plan.py); the pick is plan.pick's (LAD-cfd-17's order); gmsh runs in engines/bodyfit/internal_mesh.py, one stage per process.
+# Collaborates with: engines/bodyfit/runner.py (hands an internal spec here; its OpenFOAM helpers are reused), engines/passage.passage_of_polymesh (the resolution gate's measure), engines/layer_census.
+"""LAD-cfd-25  THE INTERNAL ROUTES, IN ONE ATTEMPT. Route iA grows the planned stack on the wall with gmsh's own
+            extrusion (heights cut where two layer tops would meet or a facing wall is near), rebuilds each opening's
+            cap on the layer top's rim and fills the core with tetrahedra; route iB fills the whole surface with
+            tetrahedra and snappyHexMesh adds the layers on the wall in layers-only mode. Each tries HXT, then gmsh's
+            Delaunay, then the frontal method. iA clean (plan.clean) is delivered and iB never runs; otherwise
+            plan.pick's order delivers the better sound one, or none. With no layers planned, iB alone runs, no
+            snappyHexMesh.
+LAD-cfd-21  ON THE INTERNAL ROUTES TOO (as runner._run_bodyfit_local): a step stopped by the memory guard, a stall or
+            its time ends THAT route only, recorded with the reason, and every sound mesh already built is kept; before
+            the layer routes the bare wall is filled once the way iP fills it (route iB's gmsh step, at most
+            PROBE_SECONDS) - when HXT cannot fill it iP is skipped and iP1 (gmsh's Delaunay filler) runs; and while no
+            sound mesh is built no route runs past ROUTES_SHARE of the job's time (the plan's time_budget_s, else the
+            run's cap) - past it the mesher steps aside in plain words; once a sound mesh is built, a later route
+            runs only while that mesh is not clean and never past ROUTES_SHARE_ALL of the job's time. 123852 on the 8 M plan: iP, iA and iB ran one
+            after another for 100 minutes and the lab's 90-minute cap left no mesh."""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+RULE_ROUTES = "LAD-cfd-25"
+MODULE = "meshpipeline.engines.bodyfit.internal_mesh"
+#: route P on an internal wall: HXT, then the same stack with gmsh's Delaunay filler when HXT gave no mesh
+P_ROUTES = ("iP", "iP1")
+#: the passage measure's budget (a tetrahedral wall carries many faces: Netgen's)
+PASSAGE_BUDGET_S = 600.0
+#: gmsh's HXT 3D algorithm number (Mesh.Algorithm3D)
+HXT_ALGO = 10
+#: LAD-cfd-21 on the internal ladder, THE SECOND SHARE: once a sound mesh is built, a later route runs only while that
+#: mesh is not clean (plan.clean: a missed check, a face past 70 degrees or the stack short of its cover - what a later
+#: route can improve; a clean mesh ends the ladder at once) and never past this share of the job's time, so the rest
+#: is left for the finish (the measures, the census, the export). From the lab: one route on the biggest internal
+#: plans took 15-25 minutes (123852 iP 17 min at 4 M cells; 131564 iA about 8), all three one after another 87-100
+#: minutes - past the 90-minute cap. 0.6 of a 100-minute job lets the first share (35) and one more route finish.
+ROUTES_SHARE_ALL = 0.6
+
+
+def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
+    from meshpipeline.contracts.native_time import STALL_WINDOW_S
+    from meshpipeline.engines.bodyfit.runner import LOG_FILE
+    from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
+    with (ws / LOG_FILE).open("a") as fh:
+        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads))], cwd=str(ws),
+                           env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}),
+                           stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)), stall_s=STALL_WINDOW_S)
+    try:
+        rec = json.loads((ws / f"bodyfit_{stage}.json").read_text())
+    except (OSError, ValueError):
+        rec = {"ok": False, "why": f"the {stage} step stopped (exit {proc.returncode})"}
+    return int(proc.returncode), rec
+
+
+def snappy_layers_dict(spec: dict) -> str:
+    """Route iB: snappyHexMesh layers-only on the tetrahedra, the plan's stack on the wall patch (metres)."""
+    from meshpipeline.engines.bodyfit.runner import _HDR
+    p = spec.get("interior_point") or [0.0, 0.0, 0.0]
+    n, g, h1 = int(spec["layers"]), float(spec["layer_growth"]), float(spec["first_m"])
+    return _HDR.format(obj="snappyHexMeshDict") + f"""castellatedMesh false; snap false; addLayers true;
+geometry {{}}
+castellatedMeshControls {{ maxLocalCells 10000000; maxGlobalCells 50000000; minRefinementCells 0; nCellsBetweenLevels 2;
+ features (); refinementSurfaces {{}} resolveFeatureAngle 30; refinementRegions {{}}
+ locationInMesh ({p[0]:.9g} {p[1]:.9g} {p[2]:.9g}); allowFreeStandingZoneFaces true; }}
+snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }}
+addLayersControls {{ relativeSizes false; layers {{ {spec['wall_name']} {{ nSurfaceLayers {n}; }} }}
+ expansionRatio {g:.6g}; firstLayerThickness {h1:.6g}; minThickness {0.1 * h1:.6g}; nGrow 0; featureAngle 130;
+ slipFeatureAngle 30; nRelaxIter 5; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
+ maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3; minMedialAxisAngle 90; nBufferCellsNoExtrude 0;
+ nLayerIter 20; nRelaxedIter 10; }}
+meshQualityControls {{ maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-30;
+ minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.05; minVolRatio 0.01;
+ minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; relaxed {{ maxNonOrtho 75; }} }}
+mergeTolerance 1e-6;
+"""
+
+
+def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+    """One internal route (`_route_once`); a step of it stopped by the memory guard, a stall or its time ends THAT
+    route only, recorded with the reason (LAD-cfd-21)."""
+    from meshpipeline.engines.bodyfit import runner as R
+    t0 = time.monotonic()
+    try:
+        return _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        entry = {"route": route, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1),
+                 "stopped": "memory" if getattr(exc, "out_of_memory", False) else
+                 "stall" if getattr(exc, "stalled", False) else "time"}
+        if getattr(exc, "out_of_memory", False):
+            entry["used_gib"] = float(getattr(exc, "used_gib", 0.0))
+        logger.warning("bodyfit internal: route %s %s", route, entry["why"])
+        return entry
+
+
+def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
+    """LAD-cfd-21, THE FILL PROBE on the internal wall: route iB's gmsh step (the bare wall filled with tetrahedra), at
+    most PROBE_SECONDS. {"ok": True | False | None (it ran out of its time), "hxt": whether HXT filled it, "why",
+    "seconds"}. Route iP fills its core with HXT; iP1 (gmsh's Delaunay filler) does not depend on it."""
+    from meshpipeline.engines.bodyfit import runner as R
+    t0 = time.monotonic()
+    try:
+        rc, rec = _stage(ws, "iB", timeout=min(R.PROBE_SECONDS, max(30.0, deadline - time.monotonic())),
+                         threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        return {"ok": None, "hxt": None, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
+    msh = ws / "bodyfit_iB.msh"
+    ok = rc == 0 and msh.exists()
+    msh.unlink(missing_ok=True)
+    return {"ok": ok, "hxt": bool(ok and int(rec.get("algo3d") or 0) == HXT_ALGO),
+            "why": None if ok else (rec.get("why") or f"exit {rc}"), "seconds": round(time.monotonic() - t0, 1)}
+
+
+def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+    from meshpipeline.engines.bodyfit import runner as R
+    t0 = time.monotonic()
+    entry: dict = {"route": route}
+    rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads)
+    entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "algo3d", "notes",
+                                          "layer_total_mm", "wall_full_stack_share", "bl_scale_min",
+                                          "bl_untangle_bad_left", "top_rim_loops", "port_surfaces")
+                  if rec.get(k) is not None})
+    msh = ws / f"bodyfit_{route}.msh"
+    pm = ws / "constant" / "polyMesh"
+    if route in P_ROUTES:
+        # route iP writes its polyMesh itself (prisms + tetrahedra stitched, every patch typed)
+        missing = [f for f in R._POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+        if rc != 0 or missing:
+            entry["why"] = entry.get("why") or f"the layer stack or its fill stopped (exit {rc})"
+            entry["seconds"] = round(time.monotonic() - t0, 1)
+            return entry
+    else:
+        if rc != 0 or not msh.exists():
+            entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
+            entry["seconds"] = round(time.monotonic() - t0, 1)
+            return entry
+        shutil.rmtree(pm, ignore_errors=True)
+        (ws / "constant").mkdir(exist_ok=True)
+        crc = R._foam(ws, f"gmshToFoam {msh.name}", f"log.gmshToFoam.{route}", bashrc=bashrc,
+                      timeout=deadline - time.monotonic())
+        msh.unlink(missing_ok=True)
+        missing = [f for f in R._POLYMESH if not (pm / f).is_file() or (pm / f).stat().st_size == 0]
+        if crc != 0 or missing:
+            entry.update(why=f"gmshToFoam rc {crc}, missing {missing}", seconds=round(time.monotonic() - t0, 1))
+            return entry
+        R.retype_walls(pm, [spec["wall_name"]])
+        R._drop_empty_default(pm)
+    if route == "iB" and int(spec.get("layers") or 0) > 0:
+        (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
+        t = time.monotonic()
+        try:
+            src = R._snappy_layers(ws, bashrc=bashrc, timeout=deadline - time.monotonic(), ranks=threads)
+        except subprocess.TimeoutExpired:
+            src = -1
+            entry["snappy_timed_out"] = True
+        entry.update(snappy_ranks=threads, snappy_s=round(time.monotonic() - t, 1), snappy_rc=src)
+        if src != 0:
+            entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
+            return entry
+    shutil.rmtree(pm / "sets", ignore_errors=True)
+    q = R._check(ws, bashrc=bashrc)
+    entry.update(mesh_ok=bool(q.get("mesh_ok")), fatal=list(q.get("fatal") or []),
+                 failed_checks=int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1)),
+                 severe_non_ortho_faces=int(q.get("severe_non_ortho_faces") or 0),
+                 cells=q.get("cells") or entry.get("cells"), max_non_ortho=q.get("max_non_ortho"),
+                 max_skewness=q.get("max_skewness"), quality=q)
+    if not entry["fatal"]:
+        entry.update({k: v for k, v in R._census(ws, [spec["wall_name"]], int(spec.get("layers") or 0),
+                                                 spec.get("first_m")).items()
+                      if k in ("layer_area_any_pct", "layer_area_full_pct")})
+    entry["seconds"] = round(time.monotonic() - t0, 1)
+    return entry
+
+
+def _undo_gate_if_unfillable(ws: Path, spec: dict, surf: dict, record: dict, *, deadline: float,
+                              threads: int) -> tuple[int, dict]:
+    """CFDREQ-61: the bare wall the gate pass refined, filled once (fill_probe); when no filler fills it, the plan's
+    own sizes are put back and the wall meshed again without the gate pass. (rc, surface record)."""
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    from meshpipeline.engines.bodyfit import plan as P
+    probe = fill_probe(ws, deadline=deadline, threads=threads)
+    record["gate_fill_probe"] = probe
+    plan_file = ws / IM.SIZE_PLAN_FILE
+    if probe.get("ok") is not False or not plan_file.exists():
+        return 0, surf
+    (ws / spec["size_file"]).write_text(plan_file.read_text())
+    P.write_spec(ws, {**spec, "gate_passes": 0})
+    record["gate_undone_unfillable"] = True
+    try:
+        rc, again = _stage(ws, "isurface", timeout=deadline - time.monotonic(), threads=threads)
+    except subprocess.TimeoutExpired:
+        return 1, {**surf, "why": "the wall meshed again at the plan's sizes ran out of time"}
+    again["gate_undone_unfillable"] = True
+    record["surface"] = again
+    return rc, again
+
+
+def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
+    """The internal native run (LAD-cfd-25); the same result shape as runner._run_bodyfit_local."""
+    import os
+
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit import runner as R
+    from meshpipeline.sandbox.safe_exec import NativeOutcome, describe_native_result
+    t0 = time.monotonic()
+    deadline = t0 + float(timeout)
+    threads = max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else int(os.cpu_count() or 4))
+    R._write_system(ws)
+    record: dict = {"flow": "internal", "plan": {k: spec.get(k) for k in (
+        "cells_across", "wall_m", "h_narrow_m", "h_max_m", "layers", "first_m", "layer_growth", "estimated_cells")},
+        "routes": []}
+    timing: dict = {}
+    log_lines: list[str] = []
+    # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
+    budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
+    share_by = t0 + R.ROUTES_SHARE * budget
+    share_all_by = t0 + ROUTES_SHARE_ALL * budget
+    record["clock"] = {"budget_s": round(budget, 1), "share": R.ROUTES_SHARE, "share_all": ROUTES_SHARE_ALL,
+                       "rule": P.RULE_CLOCK}
+    try:
+        rc_s, surf = _stage(ws, "isurface", timeout=min(deadline, share_by) - time.monotonic(), threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        rc_s, surf = 1, {"ok": False, "why": "the fluid surface " + R._stopped_words(exc),
+                         "stopped": "memory" if getattr(exc, "out_of_memory", False) else "time",
+                         "used_gib": float(getattr(exc, "used_gib", 0.0) or 0.0)}
+    record["surface"] = surf
+    timing["surface_s"] = surf.get("seconds")
+    if rc_s == 0 and int(surf.get("gate_points_scaled") or 0) > 0:
+        # CFDREQ-61: a wall the gate pass made finer that no 3D filler can fill goes back to the plan's sizes (147264:
+        # HXT, Delaunay and the frontal filler all stopped on the finer wall, the planned one filled)
+        rc_s, surf = _undo_gate_if_unfillable(ws, spec, surf, record, deadline=min(deadline, share_by),
+                                              threads=threads)
+    a = b = pr = None
+    built = None
+    timed_out = False
+    layers = int(spec.get("layers") or 0)
+
+    def kept(r: dict | None) -> dict | None:
+        return r if r is not None and "mesh_ok" in r else None
+
+    def sound(*rs) -> bool:
+        return any(r is not None and "mesh_ok" in r and not r.get("fatal") for r in rs)
+
+    def route_deadline() -> float:
+        return min(deadline, share_all_by) if sound(a, b, pr) else min(deadline, share_by)
+
+    def run_route(route: str) -> dict:
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=route_deadline(), threads=threads)
+        record["routes"].append({k: v for k, v in r.items() if k != "quality"})
+        log_lines.append(f"[bodyfit] route {route}: {'clean' if P.clean(r) else r.get('why') or r.get('fatal') or 'checks missed'}")
+        if "mesh_ok" in r:
+            R._keep(ws, route)
+        else:
+            shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+        return r
+    if rc_s == 0:
+        if layers > 0:
+            # LAD-cfd-21: before a layer route spends minutes, the cheap fill it depends on
+            probe = fill_probe(ws, deadline=route_deadline(), threads=threads)
+            record["fill_probe"] = probe
+            routes_p = P_ROUTES if probe.get("hxt") is not False else P_ROUTES[1:]
+            said = "HXT fills the bare wall" if probe.get("hxt") else (probe.get("why") or "not filled by HXT")
+            log_lines.append(f"[bodyfit] fill probe: {said} ({probe.get('seconds')} s)")
+            if routes_p != P_ROUTES:
+                skipped = {"route": "iP", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
+                record["routes"].append(skipped)
+                log_lines.append(f"[bodyfit] route iP: {skipped['why']}")
+            # LAD-cfd-25: route P first (our own layers, none on an opening's rim), iP1 when HXT gave no mesh
+            for route in routes_p:
+                if route_deadline() - time.monotonic() < R.B_MIN_SECONDS:
+                    break
+                pr = run_route(route)
+                if "mesh_ok" in pr:
+                    break
+            if not P.clean(kept(pr)) and route_deadline() - time.monotonic() >= R.B_MIN_SECONDS:
+                a = run_route("iA")
+        if not P.clean(kept(pr)) and not P.clean(kept(a)):
+            if route_deadline() - time.monotonic() >= R.B_MIN_SECONDS:
+                b = run_route("iB")
+                timed_out = bool(b.get("snappy_timed_out"))
+            else:
+                log_lines.append(f"[bodyfit] route iB not started: {int(route_deadline() - time.monotonic())} s left")
+        choice, why = P.pick(kept(a), kept(b), None, kept(pr))
+        picked = {"A": "iA", "B": "iB"}.get(choice or "", choice)
+        if picked:
+            R._restore(ws, picked)
+            built = {"route": picked, "why": why}
+        record["pick"] = {"route": picked, "why": why, "rule": RULE_ROUTES}
+    else:
+        log_lines.append(f"[bodyfit] fluid surface: {surf.get('why') or 'failed'}")
+    if built is None and time.monotonic() >= share_by:
+        record["clock"]["stepped_aside"] = True
+        log_lines.append(f"[bodyfit] no sound mesh within {R.ROUTES_SHARE:.0%} of the job's {budget / 60:.0f} minutes: "
+                         "the CAD-fitted mesher steps aside so the next mesher has the rest")
+    shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
+    q: dict = {}
+    rc = 1
+    if built is not None:
+        rc = 0
+        chosen = {"iA": a, "iB": b, "iP": pr, "iP1": pr}.get(built["route"])
+        q = dict((chosen or {}).get("quality") or {})
+        t = time.monotonic()
+        try:
+            from meshpipeline.engines.passage import passage_of_polymesh
+            q.update(passage_of_polymesh(ws, budget_s=PASSAGE_BUDGET_S))
+        except Exception:  # noqa: BLE001 - evidence, not a verdict
+            logger.warning("bodyfit internal: passage measure failed; omitted", exc_info=True)
+        timing["passage_measure_s"] = round(time.monotonic() - t, 1)
+        t = time.monotonic()
+        q.update(R._census(ws, [spec["wall_name"]], layers, spec.get("first_m")))
+        timing["layer_census_s"] = round(time.monotonic() - t, 1)
+        q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"], "flow": "internal"}
+        try:
+            t = time.monotonic()
+            R.export_volume_vtk(ws, bashrc=bashrc)
+            timing["foamToVTK_s"] = round(time.monotonic() - t, 1)
+        except Exception:  # noqa: BLE001 - an export never loses a mesh
+            logger.warning("bodyfit internal: foamToVTK failed", exc_info=True)
+        (ws / R.QUALITY_FILE).write_text(json.dumps(q, default=str))
+        record["built"] = {"route": built["route"], "cells": q.get("cells")}
+    timing["total_s"] = round(time.monotonic() - t0, 1)
+    record["timing"] = timing
+    (ws / R.REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    (ws / R.TIMING_FILE).write_text(json.dumps(timing))
+    tail = ""
+    if (ws / R.LOG_FILE).exists():
+        tail = "\n".join((ws / R.LOG_FILE).read_text(errors="replace").splitlines()[-40:])
+    out = describe_native_result(returncode=rc, args=[MODULE], stage="bodyfit",
+                                 output="\n".join([*log_lines, tail]).strip(),
+                                 outcome=NativeOutcome.timed_out if timed_out and rc else None)
+    if q:
+        out["quality"] = q
+    mem = [r for r in [surf, *record["routes"]] if r.get("stopped") == "memory"]
+    if built is None and mem:
+        # nothing built and a step was stopped for memory: said, so the same case may run one machine up (RUN-3)
+        out["out_of_memory"] = True
+        out["used_gib"] = max(float(r.get("used_gib") or 0.0) for r in mem)
+    out["timing"] = timing
+    out["bodyfit"] = record
+    return out
+
+
+__all__ = ["HXT_ALGO", "RULE_ROUTES", "fill_probe", "run", "snappy_layers_dict"]

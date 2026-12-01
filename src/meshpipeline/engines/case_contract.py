@@ -418,6 +418,11 @@ def _bodyfit_boundary(ws: Path) -> CaseBoundary | None:
         spec = json.loads(f.read_text())
     except (OSError, ValueError) as exc:
         raise CaseUnreadable(f"bodyfit_spec.json is not JSON ({exc})") from exc
+    if spec.get("flow") == "internal":
+        # INTERNAL (bodyfit-internal): the wall and each opening under its declared name (engines/bodyfit/internal.py)
+        inner = {str(spec.get("wall_name") or "wall"): "wall"}
+        inner.update({str(p["name"]): str(p.get("role") or "") for p in spec.get("ports") or [] if p.get("name")})
+        return CaseBoundary(patches=inner, kind="roles", authored_by=RENDERER)
     patches = {str(spec.get("wall_name") or "body"): "wall", str(spec.get("far_name") or "farfield"): "farfield"}
     if spec.get("inlet_name") and spec.get("outlet_name"):
         patches.update({str(spec["inlet_name"]): "inlet", str(spec["outlet_name"]): "outlet"})

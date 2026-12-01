@@ -241,6 +241,59 @@ def _cut_stacks(quality: Mapping, cells_pct: float) -> str:
 
 #: VER-13: separate passages side by side are held to their own count of regions; openings left unmeshed are told
 SIDE_BY_SIDE_RULE = "VER-13"
+#: VER-24: every opening the user confirmed is a boundary of the delivered mesh (a patch with faces), else no pass
+OPENINGS_MESHED_RULE = "VER-24"
+#: VER-25: a mesh built on a staged wall that does not match the part's own faces is no pass
+WALL_MATCHES_PART_RULE = "VER-25"
+#: VER-25: the staged inside and the fluid built from the part's own faces are the same space within this share
+STAGED_FLUID_BAND = 0.05
+#: VER-25: the engines whose internal mesh is built on the fluid from the part's own faces, not on the staged wall
+CAD_FLUID_ENGINES = ("bodyfit",)
+
+
+def staged_fluid_off(quality: Mapping) -> float | None:
+    """VER-25: how far the staged inside's volume is off the fluid built from the part's own faces, as a share of the
+    latter (+ larger, - smaller); None unless both were measured."""
+    c, s = _num(quality.get("cad_fluid_volume_m3")), _num(quality.get("staged_fluid_volume_m3"))
+    if c is None or s is None or c <= 0.0 or s <= 0.0:
+        return None
+    return (s - c) / c
+
+
+def wall_matches_row(quality: Mapping, engine: str) -> dict | None:
+    """VER-25: the row holding the mesh's wall to the part's own faces, on an internal flow with both volumes; a mesh
+    built on the staged wall more than STAGED_FLUID_BAND off the CAD's fluid misses it (139975 on the CFD board: a
+    tube's 0.5 mm metal staged as fluid, 757 mm3 against 588, and today's product passed it)."""
+    off = staged_fluid_off(quality)
+    if off is None:
+        return None
+    on_cad = str(engine or "") in CAD_FLUID_ENGINES
+    c, s = float(quality["cad_fluid_volume_m3"]), float(quality["staged_fluid_volume_m3"])
+    row = {"key": "wall_matches_part", "op": "<=", "limit": round(STAGED_FLUID_BAND * 100.0, 1),
+           "measured": 0.0 if on_cad else round(abs(off) * 100.0, 1),
+           "label": "The mesh's wall is the part's own faces (staged inside against the CAD's fluid, %)",
+           "source": "docs/RULES.md VER-25", "rule": WALL_MATCHES_PART_RULE}
+    if abs(off) > STAGED_FLUID_BAND:
+        if on_cad:
+            row["said"] = (f"The staged inside differs from the fluid built from your part's own faces by about "
+                           f"{abs(off) * 100.0:.0f}%; this mesh was built on the part's own faces")
+        elif s > c:
+            row["said"] = ("The wall this mesh was built on does not match the part's own faces: about "
+                           f"{(s - c) / s * 100.0:.0f}% of its volume is the part's material")
+        else:
+            row["said"] = ("The wall this mesh was built on does not match the part's own faces: about "
+                           f"{(c - s) / c * 100.0:.0f}% of the part's fluid is missing from it")
+    return row
+
+
+def openings_not_reached(quality: Mapping, patch_face_counts: Mapping | None, told: Sequence[str] = ()) -> list[str]:
+    """VER-24: the confirmed openings (the staging's measured openings, quality "port_openings_m2") with no face in the
+    delivered mesh, those already told as unmeshed (VER-13, INS-40) aside. [] when either record is missing."""
+    ports = quality.get("port_openings_m2")
+    if not isinstance(ports, Mapping) or not isinstance(patch_face_counts, Mapping):
+        return []
+    skip = {str(n) for n in told or ()}
+    return sorted(str(n) for n in ports if str(n) not in skip and int(patch_face_counts.get(n) or 0) <= 0)
 
 
 def _side_by_side(quality: Mapping) -> int:
@@ -380,6 +433,23 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
                        "source": "docs/RULES.md INS-40 (cad/fluid_passages.plan_passages)",
                        "rule": SIDE_BY_SIDE_RULE,
                        **({"said": said} if said else {})})
+    if topology == "internal" and isinstance(quality.get("port_openings_m2"), Mapping):
+        # VER-24: an opening the user confirmed that the delivered mesh has no face on is a wrong mesh, never a pass
+        # (on the CFD board today's product passed 157703, 178387, 178388, 184526 and 186986 with one gone)
+        missing = openings_not_reached(quality, mf.get("patch_face_counts"),
+                                       told if isinstance(told, (list, tuple)) else ())
+        row = {"key": "openings_reached", "op": "empty", "limit": [], "measured": missing,
+               "label": "Every opening you confirmed is a boundary of the mesh",
+               "source": "docs/RULES.md VER-24", "rule": OPENINGS_MESHED_RULE}
+        if missing:
+            names = " and ".join(missing)
+            row["said"] = (f"The fluid does not reach {names}: the mesh has no face there, so no flow can enter or "
+                           f"leave through {'them' if len(missing) > 1 else 'it'}")
+        limits.append(row)
+    if topology == "internal":
+        wall_row = wall_matches_row(quality, engine)
+        if wall_row is not None:
+            limits.append(wall_row)
     for row in _declared_advisory(engine):
         limits.append({**row, "measured": _plain(quality.get(row["key"]))})
     limits.extend(fea_limits(quality))
@@ -558,5 +628,7 @@ def words(row: Mapping) -> str:
     return f"{row.get('label')}: measured {measured}, limit {op}{limit_text}"
 
 
-__all__ = ["FEA_RULES_ROW", "PRODUCTION_LIMITS", "Limit", "coverage_words", "fea_limits", "gating_rows", "production_limit",
-           "inputs_for", "limits_for", "wall_treatment", "words"]
+__all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "STAGED_FLUID_BAND",
+           "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows", "inputs_for",
+           "limits_for", "openings_not_reached", "production_limit", "staged_fluid_off", "wall_matches_row",
+           "wall_treatment", "words"]
