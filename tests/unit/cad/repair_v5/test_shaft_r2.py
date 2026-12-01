@@ -287,3 +287,72 @@ def dataclasses_replace(d, **kw):
     import dataclasses
 
     return dataclasses.replace(d, **kw)
+
+
+# --- carry-on: a round that fixed defects and moved the whole-part failure starts the next round (seq) -------------
+
+class _SeqJudge:
+    """ws = SimpleNamespace(labels={...}): `fails_at` names where the one failing member fails (None: clean)."""
+
+    def full(self, pool, ws, original):
+        at = ws.labels["fails_at"]
+        panel = [SimpleNamespace(name="gmsh_default", status="pass" if at is None else "fail",
+                                 error_kind=None if at is None else "overlapping_facets",
+                                 message="" if at is None else f"overlapping facets on {at}", min_sicn=None)]
+        return SimpleNamespace(valid=SimpleNamespace(ok=True, hard=[]), panel=panel, clean=at is None)
+
+    @staticmethod
+    def score(v):
+        return (1, sum(m.status == "pass" for m in v.panel), -1.0, 0.0, 0)
+
+
+def _ws(name: str, fails_at, dev: float = 0.0):
+    return SimpleNamespace(labels={"fails_at": fails_at, "dev": dev}, brep_path=f"/x/{name}.brep", history=[],
+                           ids={}, indices={})
+
+
+def _seq(steps: list):
+    """Run the loop over a scripted sequence of states: each round's one defect is 'fixed' into the next state."""
+    from meshpipeline.cad.repair_v4 import seq as Q
+    from meshpipeline.cad.repair_v4.local_verify import Defect
+
+    states = iter(steps[1:])
+
+    def repair(pool, ws, defect, *, counters, step):
+        counters.tally("fixed", defect)
+        counters.kept_in_round += 1
+        return next(states)
+
+    def diagnose(pool, ws, verdict, sites, defects):
+        return [Defect(f"S@{ws.labels['fails_at']}", "mesher", "overlapping_facets", ("F1",), member="gmsh_default",
+                       cls="facet_crossing_local")]
+
+    judge = _SeqJudge()
+    return Q.repair_sequentially(None, steps[0], "o.step", judge=judge, sites_of=lambda pool, ws, v: [],
+                                 start_verdict=judge.full(None, steps[0], "o"), diagnose=diagnose,
+                                 repair_defect=repair, max_rounds=3)
+
+
+def test_a_round_that_moved_the_failure_carries_on_and_the_next_round_cleans_the_part():
+    # the shaft fixed in round 1 (the part now fails at the housing: same score), the housing in round 2: clean
+    out = _seq([_ws("w0", "B2"), _ws("w1", "B7", dev=0.1), _ws("w2", None, dev=0.2)])
+    assert out.counters.rounds == 2 and out.verdict.clean and out.best.brep_path == "/x/w2.brep"
+    assert "carried on" in out.rounds[0].full_check
+
+
+def test_a_round_that_left_the_failure_where_it_was_stops_and_keeps_the_better_state():
+    out = _seq([_ws("w0", "B7"), _ws("w1", "B7", dev=0.1), _ws("w2", None)])
+    assert out.counters.rounds == 1 and out.best.brep_path == "/x/w0.brep"
+
+
+def test_a_carried_round_that_ends_no_better_delivers_the_floor():
+    out = _seq([_ws("w0", "B2"), _ws("w1", "B7"), _ws("w2", "B7"), _ws("w3", "B7")])
+    # round 1 carried (the failure moved), round 2 left it where it was: stop; the start stays the best
+    assert out.counters.rounds == 2 and out.best.brep_path == "/x/w0.brep"
+
+
+def test_carry_on_ties_only_on_validity_passes_and_sicn():
+    from meshpipeline.cad.repair_v4.seq import carry_on_from
+
+    assert carry_on_from((1, 0, -1.0, 0.0, 0), (1, 0, -1.0, -0.4, -3))
+    assert not carry_on_from((1, 1, -1.0, 0.0, 0), (1, 0, -1.0, 0.0, 0))
