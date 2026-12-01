@@ -63,7 +63,8 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     # the join is triangles (its squares split in their plane), so HXT fills the band with no pyramid; a stepped
     # layer end (A3) has square side walls, which only the Delaunay fill closes; route P1 is route P with gmsh's
     # Delaunay filler for a wall HXT could not fill (LAD-cfd-21's probe), so its band takes the Delaunay fill too -
-    # on HXT every P1 cube fill on the board stopped (00025560, 00040255, 00052596, 00074491, 00079908, 1 Dec)
+    # on HXT 6 of the 7 P1 cube fills on the board stopped (1 Dec); with the Delaunay band 00052596 and 00074491
+    # were delivered with cubes (fewer cells, fewer faces past 70 than their tetrahedra)
     gmsh.option.setNumber("Mesh.Algorithm3D", 1 if bare_tags or route in DELAUNAY_ROUTES else 10)
     gmsh.option.setNumber("Mesh.Optimize", 1)
     gmsh.model.addPhysicalGroup(2, [s[1] for s in base] + list(bare_tags), name=spec["wall_name"])

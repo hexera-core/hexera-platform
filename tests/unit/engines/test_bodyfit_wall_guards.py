@@ -227,3 +227,22 @@ def test_faces_lying_on_each_other_are_a_fold_whichever_way_they_face():
     assert BM.fold_edges(X, np.array([[0, 1, 2], [1, 0, 4]])).shape == (0, 3)   # a flat sheet across the edge
     # a sharp real edge (a thin trailing edge, about 1 degree) is not a fold
     assert BM.fold_edges(X, np.array([[0, 1, 2], [1, 0, 5]])).shape == (0, 3)
+
+
+def test_the_wall_stage_starts_gmsh_on_the_determinism_thread_count(tmp_path, monkeypatch):
+    # REPEATABLE: the runner hands the stage its cores ("8"), but gmsh runs on determinism.GMSH_THREADS whatever the
+    # cores - with gmsh's other loops on every core a wall re-mesh failed in one run and meshed in the next (internal
+    # path, 147264)
+    from meshpipeline.engines import determinism as det
+    _case(tmp_path, lambda occ: occ.addBox(0, 0, 0, 0.1, 0.1, 0.1))
+    seen: list = []
+    real = gmsh.option.setNumber
+
+    def spy(name, value):
+        if name == "General.NumThreads":
+            seen.append(value)
+        return real(name, value)
+    monkeypatch.setattr(gmsh.option, "setNumber", spy)
+    monkeypatch.setattr(BM, "THREADS", [0])
+    assert BM.main([str(tmp_path), "surface", "8"]) == 0
+    assert seen and all(int(v) == int(det.GMSH_THREADS) for v in seen)
