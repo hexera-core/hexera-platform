@@ -1,6 +1,8 @@
 # What I claimed today, what reproduces, and what the route change actually rests on
 
 > **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+>
+> **Plate cell count corrected again, later the same day.** The audit left it on the uniform-background arithmetic. It is now priced the way the chain builds the plate and is updated in place in section 1, with the working in [COMMENSURABILITY.md](COMMENSURABILITY.md), "The plate is 67.9M cells".
 
 2026-11-30, written after re-measuring every headline figure with one instrument on both sides.
 
@@ -19,13 +21,49 @@ faces, 16,622,416 of them - and the new figures off the three-region mesh. Same 
 | **Cells across a 100.6 um channel** | **3.9988** (median) | **13.00** | the customer asked for 12-15 |
 | Wall position vs the CAD, area-weighted | **0.323 um** | **0.118 um** | 2.7x, not 100x |
 | Channel widths | **92.6% at 100.6 um**, 5.2% at 125.8, 2.3% at 75.4 | unimodal, CV 0.44%, spread 1.07 um | |
-| Cells, whole plate | 328,714,251 | 52,950,580 (projected) | 4.9x fewer |
+| Cells, whole plate | 328,714,251 | **67,845,128** (priced as a block stack) | **4.8x fewer** |
 | Conformal interfaces | yes | yes, to 1e-17 m | both fine |
 
 **So the route change is justified by RESOLUTION and nothing else.** 3.9988 cells across against a
 required 12 to 15 is a 3.0 to 3.75x gap, it is unambiguous, and it is exactly what Corintis said:
 "4 isn't enough to solve thermal boundary layers, 12-15 is needed". Everything I added on top of
 that is weaker than I presented it.
+
+### The plate row: 52,950,580 was the uniform arithmetic, not the mesh the chain builds
+
+| plate priced as | divisions | cells | vs delivered | peak at 1,610 B/cell |
+|---|---|---|---|---|
+| uniform background, as declared | 358 x 98 x 251 | 52,950,580 | 6.2x fewer | 85.3 GB |
+| **the block stack, as declared** | 358 x **100** x 251 | **67,845,128** | **4.8x fewer** | **109.2 GB** |
+| the block stack, padded commensurate | 359 x **101** x 251 | 67,960,337 | 4.8x fewer | 109.4 GB |
+
+The chain builds the stack, so **67,845,128 is the plate**, and the two domains land 0.17% apart so
+the padding is free. The row as I wrote it was worse than one wrong number: 52,950,580 is the
+uniform arithmetic, and the 4.9x beside it is the ratio of the 67,665,412 figure the audit had
+already retired, so the count and the ratio in a single row came from two different calculations.
+
+The 14.9 million the uniform arithmetic was missing comes from two places. The depth division count
+is 100 and not 98: each band takes a whole number of rows and they round UP, because the background
+cell is the coarsest the surrounding metal may be, and `ceil` on four bands adds two rows that
+`round(extent / background)` does not have. And the fine box spans FOUR rows of the fin band rather
+than the three `_centres_in` counts: the box's own faces ARE depth planes, so its rows are counted
+and not guessed, and three rows of the delivered 426.898 um background under-cover the 1,500 um band
+by 219.3 um.
+
+The price is what the refusal reads. The stack needs **136.5 GB** with the 1.25x margin, and
+`refuse_for_memory` was reading the uniform figure, so a plate needing a 137 GB box passed as a fit
+on a 107 GB one. The planes are a field of the plan now (`Plan.depth_planes`), `Plan.total_cells`
+returns the stack's figure when the plan carries them, `dicts.block_mesh` refuses a planes argument
+that disagrees with the plan it was handed, and 15 tests in
+`tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py` hold it.
+
+67,845,128 is not the retired 67,665,412 reappearing. That one was `fine_box_divisions` rounding
+where the count should have been of centres; this one is the stack's own division counts. They are
+close by coincidence and nothing should read them as the same figure.
+
+Nothing else in the table at the top of this section is on a whole-plate cell basis, so this is the
+only row the re-pricing moves. The 6.2x above is what that row should have read on the uniform
+basis.
 
 ---
 
@@ -141,7 +179,7 @@ whether a figure you already believe is in it.
 ## 4. What this does and does not change
 
 **Does not change.** The requirement is Corintis's: body-fitted walls and 12 to 15 cells across.
-The delivered mesh gives 3.9988. The new route gives 13.00 at 4.9x fewer cells, builds three
+The delivered mesh gives 3.9988. The new route gives 13.00 at 4.8x fewer cells, builds three
 conformal regions, and passes checkMesh. None of that moved.
 
 **Changes.** The customer-facing argument. "We are replacing a mesh whose walls are 11 to 22 um out

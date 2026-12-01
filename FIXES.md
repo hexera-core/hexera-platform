@@ -65,8 +65,10 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
       3.0 mm extent instead of 1.5 mm
 - [x] **Phase 1.1 passes all three requirements.** The delivered conjugate interface is on the CAD
       to an area-weighted **0.118 um** on a patch that contains the channel floor (the
-      0.0002 um first reported was a floor-free patch, corrected same day); **13.00** cells
-      across; conformal proven three ways (784 faces each side, areas equal to 4.0e-16 relative,
+      0.0002 um first reported was a floor-free patch, corrected same day); **12.00** cells
+      across, still inside the customer's 12-15 (published here as 13.00, which was the cell asked
+      for; the probe window delivers 8.3858 um, see `docs/semiconductor/AUDIT_CORRECTIONS.md`);
+      conformal proven three ways (784 faces each side, areas equal to 4.0e-16 relative,
       identical coordinate hashes at 10 pm). `docs/semiconductor/PHASE_1_1_SNAPPY.md` — `cd30b4f4`
 - [x] **Phase 0.1, the mesh register.** 51 boundary indexes, 17 payloads, 63 manifests, all
       measured. It reconciles six plate cell counts between 279.3M and 328.7M, kills the
@@ -80,9 +82,49 @@ The cfMesh conjugate path is frozen. These are the items on the route that repla
       version before it. `docs/semiconductor/ECXML_CHIP.md`
 
 - [x] **Phase 1 decided: the route is snappyHexMesh on an anisotropic background, localised by
-      single-axis `refineMesh`.** 67.7M cells for the fin band plus plate metal at 13.00 across,
-      against the delivered 328,714,251 at a median 3.9988: 3.94x fewer cells at 3.25x the
-      resolution. `docs/semiconductor/PHASE_1_VERDICT.md` — `a5ed93ab`
+      single-axis `refineMesh`.** `docs/semiconductor/PHASE_1_VERDICT.md` — `a5ed93ab`. The price, taken
+      as the stack the chain actually builds: the fin band plus plate metal is
+      **67,845,128 cells at 12.99 across** on the as-declared domain and **67,960,337 at 13.0000**
+      padded commensurate, 0.17% apart, so the plate is **one number** and not the "53M or 68M" I
+      refused to quote. At 1,610 B/cell that is a **109.2 GB** peak and **136.5 GB** with the 1.25x
+      margin. Against the delivered 328,714,251 at a median 3.9988 across it is **4.85x fewer cells
+      at 3.25x the resolution**
+- [x] **CORRECTED 30 Nov, and the line above used to be wrong twice in a way that landed near the
+      right answer.** It read "67.7M cells for the fin band plus plate metal at 13.00 across ...
+      3.94x fewer cells at 3.25x the resolution". The 67.7M was `67,665,412`, the figure
+      `fine_box_divisions` got by rounding where `boxToCell` counts centres, and it is **not** the
+      67,845,128 above: they sit 179,716 cells and 0.26% apart by coincidence, nothing derives one
+      from the other, and a retracted number that happens to read like the new one is the worst kind
+      to leave standing. The 13.00 was the cell asked for and not one the chain builds, because
+      177.5 mm over 358 divisions is a 7.74693 um fine cell, which is 12.99 across, and 13.0000
+      needs the padded domain. Only the 3.25x survives unchanged: 25.1578 / 7.7408 on the cell asked
+      for, 3.2475 on the plate's delivered 7.74693 um.
+
+      THE 3.94x WAS NOT THIS FIGURE'S RATIO EITHER. It is 328,714,251 / 83,480,420, the
+      manifold-inclusive row as `PHASE_1_VERDICT.md` carried it then, attached to a number it was
+      never computed from. That allowance is priced as a stack now: the manifold's 9.336 mm slab
+      takes 22 background rows on either basis, so its 1,976,876 background cells at x8 added to
+      67,845,128 give **83,660,136**, and the manifold-inclusive ratio is **3.93x**. The 4.85x
+      above has the reach the 3.94x was meant to have, a plate-plus-fin-band figure against a
+      delivered mesh that includes the manifold passages.
+
+      WHERE THE 14.9 MILLION WENT MISSING. The depth division count is 100 and not 98: each band
+      takes a whole number of rows and they round UP, because the background cell is the coarsest
+      the surrounding metal may be, and `ceil` on four bands adds two rows that
+      `round(extent / background)` does not have. And the fine box spans FOUR rows of the fin band,
+      not the three `_centres_in` counts: the fine box's own faces ARE depth planes, so its rows are
+      counted and not guessed, and three rows of the delivered 426.898 um background under-cover the
+      1,500 um band by 219.3 um.
+
+      AND THE PRICE IS WHAT THE REFUSAL READS. `refuse_for_memory` was reading the uniform figure,
+      so a plate needing a 137 GB box passed as a fit on a 107 GB one. `Plan.depth_planes` is a
+      FIELD of the plan now, where it used to be a keyword on `dicts.block_mesh` and
+      `native.stages` with the plan knowing nothing about it; `Plan.stack_cells`,
+      `Plan.uniform_cells` and `Plan.stack_divisions` are new; `Plan.total_cells` returns the
+      stack's figure when the plan carries planes; and `dicts.block_mesh` refuses a planes argument
+      that disagrees with the plan it was handed. 15 tests in
+      `tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py`. Written up
+      in `docs/semiconductor/COMMENSURABILITY.md`, "The plate is 67.9M cells"
 - [x] **The scale-out lever, which nobody had checked.** snappy's own refinement halves all three
       axes at once, so it cannot take a coarse background to a fine cell in x alone, and a
       background fine in x over the whole 177.5 mm plate is 9.0e9 cells. `refineMesh` with

@@ -1,0 +1,237 @@
+/* Responsibility: Style the authenticated shell - the sidebar, the page frame and its tables. */
+/* Boundaries: the shell only; the conversation, timeline, viewer and workbench keep their sheets. */
+
+.shell{display:grid;grid-template-columns:14.5rem 1fr;min-height:100svh;
+  position:relative;z-index:2;background:var(--canvas)}
+
+/* Sidebar. Slim, sentence case, one column: brand and the hide switch, New run, the sections,
+   the recent runs, and the account folded into Settings at the foot. */
+.sidebar{display:flex;flex-direction:column;gap:.15rem;padding:.6rem 0 .75rem;min-height:0;
+  background:var(--background);border-right:1px solid var(--border);
+  position:sticky;top:0;height:100svh}
+.sidebar__top{display:flex;align-items:center;gap:.5rem;height:2.25rem;padding:0 .5rem 0 .95rem;
+  margin-bottom:.35rem}
+/* text-decoration: the sidebar's brand is its own class, so chrome.css's reset for `.brand`
+   does not reach it. Without this the wordmark renders browser-underlined. */
+.sidebar__brand{display:flex;align-items:center;gap:.5rem;color:var(--text);text-decoration:none;
+  margin-right:auto}
+.sidebar__brand img{height:18px;width:auto;display:block;flex:none}
+.sidebar__brand span{font-family:var(--sans);font-weight:600;letter-spacing:.2em;font-size:.75rem}
+.sidebar__hide,.shell__show{display:grid;place-items:center;width:1.75rem;height:1.75rem;
+  border:0;border-radius:var(--r-md);background:transparent;color:var(--text-faint);cursor:pointer}
+.sidebar__hide:hover,.shell__show:hover{background:var(--hover);color:var(--text)}
+.sidebar__hide svg,.shell__show svg{width:16px;height:16px}
+
+.sidebar__nav{display:flex;flex-direction:column;gap:1px;padding:0 .4rem}
+.sidebar__group{padding:1.1rem .95rem .3rem;color:var(--text-faint)}
+/* the sidebar's small labels (Recent, Credits) are plain sentence-case captions, not the
+   tracked mono kicker chrome.css gives `.label` elsewhere */
+.sidebar .label{font:400 var(--fs-xs)/1.3 var(--sans);letter-spacing:0;text-transform:none;
+  color:var(--text-faint)}
+
+.sidebar__item,.sidebar__new,.sidebar__settings > summary{display:flex;align-items:center;gap:.6rem;
+  height:1.9rem;padding:0 .55rem;border-radius:var(--r-md);color:var(--text-muted);
+  text-decoration:none;font:500 var(--fs-md)/1 var(--sans);letter-spacing:0;text-transform:none;
+  transition:color .15s cubic-bezier(.16,1,.3,1),background .15s cubic-bezier(.16,1,.3,1)}
+.sidebar__item .sidebar__icon,.sidebar__settings > summary .sidebar__icon{color:var(--text-faint)}
+.sidebar__item:hover,.sidebar__settings > summary:hover{color:var(--text);background:var(--hover)}
+/* The current section is marked by a filled row AND by aria-current on the element. Colour
+   alone never carries it. */
+.sidebar__item--current{color:var(--text-bright);background:var(--surface-2)}
+.sidebar__item--current .sidebar__icon{color:var(--text)}
+/* A section whose data does not exist yet is TEXT, not a link - saying why it is absent beats
+   linking to a page that cannot render. Carried from the admin console's own sections.ts. */
+.sidebar__item--unavailable{color:var(--text-faint);cursor:default;opacity:.55}
+.sidebar__item--unavailable:hover{background:transparent;color:var(--text-faint)}
+
+/* the one action the sidebar leads with */
+.sidebar__new{margin:0 .4rem .3rem;color:var(--text)}
+.sidebar__new .sidebar__icon{color:var(--accent)}
+.sidebar__new:hover{background:var(--hover);color:var(--text-bright)}
+
+/* THE ICON. Never decorative: on a narrow screen the sidebar becomes a bar and the icon is what
+   the eye finds first. */
+.sidebar__icon{width:16px;height:16px;flex:none;display:block}
+
+/* the recent runs: a dot, the title, how long ago */
+.sidebar__runs{list-style:none;flex:1 1 auto;min-height:0;overflow-y:auto;padding:0 .4rem;margin:0}
+.sidebar__run{display:grid;grid-template-columns:.85rem minmax(0,1fr) auto;align-items:center;
+  gap:.5rem;height:1.9rem;padding:0 .55rem;border-radius:var(--r-md);color:var(--text-muted);
+  text-decoration:none;font:400 var(--fs-md)/1 var(--sans)}
+.sidebar__run:hover{background:var(--hover);color:var(--text)}
+.sidebar__run--current{background:var(--surface-2);color:var(--text-bright)}
+.sidebar__run-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar__run-age{font-size:var(--fs-xs);color:var(--text-faint);font-variant-numeric:tabular-nums}
+.sidebar__dot{width:6px;height:6px;border-radius:50%;justify-self:center;background:var(--text-faint)}
+.sidebar__dot--ok{background:var(--ok)}
+.sidebar__dot--warn{background:var(--warn)}
+.sidebar__dot--bad{background:var(--danger)}
+.sidebar__dot--live{background:var(--accent);animation:sidebar-live 1.8s cubic-bezier(.16,1,.3,1) infinite}
+@keyframes sidebar-live{0%{box-shadow:0 0 0 0 var(--accent-line)}100%{box-shadow:0 0 0 6px transparent}}
+@media (prefers-reduced-motion:reduce){.sidebar__dot--live{animation:none}}
+.sidebar__empty{padding:.3rem .95rem;font-size:var(--fs-sm);color:var(--text-faint)}
+
+.sidebar__foot{margin-top:auto;display:flex;flex-direction:column;gap:.55rem;
+  padding:.65rem .95rem 0;border-top:1px solid var(--divider)}
+.sidebar__settings{margin:0 -.55rem}
+.sidebar__settings > summary{list-style:none;cursor:pointer}
+.sidebar__settings > summary::-webkit-details-marker{display:none}
+.sidebar__nav--settings{padding:.1rem 0 .2rem 1.1rem}
+.sidebar__stat{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}
+.sidebar__stat b{font-family:var(--sans);font-weight:500;font-size:var(--fs-sm);color:var(--text);
+  font-variant-numeric:tabular-nums}
+.sidebar__account{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.sidebar__account .chip{white-space:nowrap;flex:none}
+.sidebar__account small{color:var(--text-faint);font-size:var(--fs-xs);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;min-width:0}
+
+/* HIDDEN: the user took the whole width. One small button brings the sidebar back; it sits in
+   the corner the pages leave empty. */
+.shell--hidden{grid-template-columns:1fr}
+.shell--hidden .sidebar{display:none}
+.shell__show{position:fixed;top:.6rem;left:.6rem;z-index:20;background:var(--surface-1);
+  border:1px solid var(--border)}
+.shell--hidden .main > .page{padding-left:clamp(3.25rem,3vw,2.6rem)}
+.shell--hidden #app > header{padding-left:3rem}
+
+/* Page frame. */
+.main{min-width:0;display:flex;flex-direction:column}
+.page{padding:2.2rem clamp(1.25rem,3vw,2.6rem);display:flex;flex-direction:column;gap:1.35rem;
+  max-width:76rem;width:100%}
+.page__head{display:flex;align-items:flex-end;justify-content:space-between;gap:1.2rem;
+  flex-wrap:wrap;padding:0 0 1rem;border-bottom:1px solid var(--border)}
+.page__title{font-family:var(--display);font-weight:700;letter-spacing:.02em;
+  text-transform:uppercase;
+  font-size:clamp(1.55rem,1.1rem+1.2vw,2.2rem);line-height:1.02;color:var(--text-bright)}
+.page__sub{color:var(--text-muted);font-size:.9rem}
+.page__intro{max-width:44rem;color:var(--text-muted);font-size:.92rem;line-height:1.65}
+.page__eyebrow{font-family:var(--mono);font-size:.6rem;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--accent);margin-bottom:.45rem}
+
+.card{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius);
+  padding:1.15rem 1.25rem}
+.card--accent{border-left:2px solid var(--accent)}
+
+.summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1rem}
+.summary-grid--compact{grid-template-columns:minmax(14rem,22rem)}
+.metric-card{background:var(--surface-1);border:1px solid var(--border);
+  border-radius:var(--radius);padding:1rem 1.1rem;display:grid;gap:.45rem}
+.metric-card b{font-family:var(--mono);font-weight:500;font-size:1.45rem;color:var(--text-bright);
+  font-variant-numeric:tabular-nums}
+.metric-card span{color:var(--text-muted);font-size:.82rem;line-height:1.5}
+.panel{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius);
+  overflow:hidden}
+.panel__head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;
+  padding:1rem 1.15rem;border-bottom:1px solid var(--border)}
+.panel__body{padding:1rem 1.15rem}
+.billing-layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(17rem,.8fr);gap:1rem;
+  align-items:start}
+.billing-plan-grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr))}
+.billing-plan-card{display:grid;grid-template-rows:auto auto 1fr auto;gap:.7rem;min-height:13.5rem}
+.billing-actions{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+.message-stack{display:grid;gap:.85rem;padding:1rem 1.15rem}
+.message-card{background:var(--surface-2);border:1px solid var(--border);
+  border-radius:var(--radius);padding:1rem 1.1rem;display:grid;gap:.45rem}
+.message-card p:last-child{color:var(--text);line-height:1.65}
+
+/* Feedback is a compact state, not a second page heading. The left rule gives failures a second
+   signal beyond copy and colour; actions stay beside the explanation on wide screens. */
+.dashboard-notice{display:flex;align-items:center;justify-content:space-between;gap:1.25rem;
+  padding:1.1rem 1.2rem;background:var(--surface-1);border:1px solid var(--border);
+  border-radius:var(--radius)}
+.dashboard-notice h2{font-family:var(--sans);font-size:.95rem;font-weight:600;color:var(--text-bright)}
+.dashboard-notice p{max-width:44rem;margin-top:.2rem;color:var(--text-muted);font-size:.84rem;
+  line-height:1.55}
+.dashboard-notice--error{border-left:2px solid var(--danger)}
+.dashboard-notice--loading{border-left:2px solid var(--steel)}
+.panel>.dashboard-notice{border:0;border-radius:0;background:transparent}
+.panel>.dashboard-notice--error{border-left:2px solid var(--danger)}
+.panel>.dashboard-notice--loading{border-left:2px solid var(--steel)}
+.dashboard-notice__actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+
+/* Tables. The header row is the mono readout voice; the cells are Geist with tabular numerals
+   so a column of counts lines up. */
+.table{width:100%;border-collapse:collapse;font-size:.87rem}
+.table th{text-align:left;padding:.55rem .75rem;border-bottom:1px solid var(--border);
+  font-family:var(--mono);font-weight:500;font-size:.62rem;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--text-faint);white-space:nowrap}
+.table td{padding:.7rem .75rem;border-bottom:1px solid var(--border);color:var(--text-muted);
+  font-variant-numeric:tabular-nums}
+.table tbody tr:hover td{background:var(--surface-1);color:var(--text)}
+.table a{color:var(--text);text-decoration:none}
+.table a:hover{color:var(--accent)}
+
+/* Status. A WORD and a mark, never a colour alone. */
+.status{display:inline-flex;align-items:center;gap:.42rem;font-family:var(--mono);
+  font-weight:500;font-size:.62rem;letter-spacing:.16em;text-transform:uppercase}
+.status::before{content:"";width:6px;height:6px;border-radius:var(--radius-tight);flex:none;
+  background:var(--text-faint)}
+.status--ok::before{background:var(--ok)}
+.status--run::before{background:var(--accent)}
+.status--fail::before{background:var(--danger)}
+.status--warn::before{background:var(--warn)}
+
+.empty{padding:2.6rem 0;color:var(--text-faint);font-size:.88rem;line-height:1.75}
+
+@media (max-width:980px){
+  .billing-layout{grid-template-columns:1fr}
+}
+
+/* NARROW VIEWPORTS GET A BAR. A horizontal strip keeps the labels, the credit balance and the
+   sign-out control all visible, and scrolls sideways rather than truncating. The recent runs and
+   the hide switch drop out: /runs lists every run, and there is no column to hide. */
+@media (max-width:860px){
+  .shell,.shell--hidden{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
+  .sidebar,.shell--hidden .sidebar{display:flex;position:static;height:auto;flex-direction:row;
+    flex-wrap:wrap;align-items:center;align-content:flex-start;gap:.5rem .75rem;padding:.6rem .9rem;
+    border-right:0;border-bottom:1px solid var(--border)}
+  .sidebar__top{height:auto;padding:0;margin:0}
+  .sidebar__hide,.shell__show,.sidebar__group,.sidebar__runs,.sidebar__empty{display:none}
+  .sidebar__new{margin:0}
+  .sidebar__nav{flex-direction:row;flex:1 1 100%;order:3;padding:0;
+    gap:.25rem;overflow-x:auto;scrollbar-width:none}
+  .sidebar__nav::-webkit-scrollbar{display:none}
+  .sidebar__item{white-space:nowrap}
+  .sidebar__foot{flex-direction:row;align-items:center;gap:.9rem;margin:0 0 0 auto;padding:0;
+    border-top:0}
+  .sidebar__settings{margin:0;position:relative}
+  .sidebar__settings[open] > .sidebar__nav--settings{position:absolute;right:0;top:100%;z-index:20;
+    flex-direction:column;flex:none;order:0;min-width:11rem;padding:.3rem;
+    background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md)}
+  .sidebar__account small{max-width:11rem}
+  .shell--hidden .main > .page{padding-left:clamp(1.25rem,3vw,2.6rem)}
+}
+
+@media (max-width:520px){
+  /* The address is the first thing to go: the sign-out control it sits beside is the one part of
+     the footer a user can be stuck without. */
+  .sidebar__account small{display:none}
+  .dashboard-notice{align-items:flex-start;flex-direction:column}
+}
+
+/* THE SIDEBAR SWITCH on a run page: one slot, two jobs - the runs, or the files of this run */
+.sidebar__switch{display:flex;margin:0 .4rem .5rem;padding:2px;border-radius:var(--r-md);
+  background:var(--surface-1);border:1px solid var(--divider)}
+.sidebar__switch button{flex:1;height:1.6rem;border:0;border-radius:4px;background:transparent;
+  color:var(--text-faint);font:500 var(--fs-sm)/1 var(--sans);cursor:pointer}
+.sidebar__switch button:hover{color:var(--text)}
+.sidebar__switch button[aria-pressed="true"]{background:var(--surface-raised);color:var(--text)}
+
+/* THE FILES PANEL: only what the user takes away, the whole bundle first, each a download */
+.files{flex:1 1 auto;min-height:0;overflow-y:auto;padding:0 .4rem}
+.files__list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
+.files__row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:start;gap:.5rem;
+  width:100%;min-height:2rem;padding:.4rem .55rem;border:0;border-radius:var(--r-md);background:transparent;
+  color:var(--text-muted);font:400 var(--fs-md)/1 var(--sans);text-align:left;cursor:pointer;
+  animation:files-arrive .9s cubic-bezier(.16,1,.3,1)}
+.files__row:hover{background:var(--hover);color:var(--text)}
+.files__row:disabled{cursor:progress;opacity:.7}
+.files__row--main{color:var(--text)}
+.files__row--main .files__icon{color:var(--accent)}
+.files__icon{width:15px;height:15px;margin-top:1px;color:var(--text-faint)}
+.files__name{line-height:1.35;overflow-wrap:anywhere}
+.files__size{padding-top:2px;font-size:var(--fs-xs);color:var(--text-faint);font-variant-numeric:tabular-nums}
+.files__empty,.files__note{padding:.3rem .55rem;font-size:var(--fs-sm);line-height:1.5;color:var(--text-faint)}
+@keyframes files-arrive{from{background:var(--accent-soft)}to{background:transparent}}
+@media (prefers-reduced-motion:reduce){.files__row{animation:none}}
+@media (max-width:860px){.sidebar__switch,.files{display:none}}

@@ -14,7 +14,8 @@ before snappyHexMesh started. Both refusals here are that shape: arithmetic that
   MEMORY. The ceiling of this whole route is resident memory in ONE process, at a measured 1,610
   bytes per cell. Not the mesher's time, and not the 2^31 face-label limit: the measured parallel
   path aborts in `fvMeshDistribute::findNonEmptyPatch` on a region whose only patches are mapped or
-  coupled, which is exactly an enclosed chip region. 67.7M cells is 109 GB. A run that dies at 80%
+  coupled, which is exactly an enclosed chip region. 67.8M cells is 109.2 GB, and 136.5 GB at the
+  1.25x margin this refusal applies. A run that dies at 80%
   costs the whole 80%, so the arithmetic is done first.
 
 WHY THE CAUSE MATTERS AS MUCH AS THE REFUSAL. A memory refusal prices the mesh against a limit of

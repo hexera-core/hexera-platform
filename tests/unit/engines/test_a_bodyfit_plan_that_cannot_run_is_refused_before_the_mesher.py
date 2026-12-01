@@ -8,8 +8,8 @@ Both refusals here are that shape, and both exist because the failure they preve
   At 3.23 cells across, the snap reported `Finished meshing with 25 illegal faces` AND EXITED 0, so
   nothing downstream would have called it a failure.
 
-  At 67.7M cells the route needs 109 GB in ONE process, and a run that dies at 80% costs the whole
-  80%.
+  At 67.8M cells the route needs 109.2 GB in ONE process, 136.5 GB at the margin the refusal
+  applies, and a run that dies at 80% costs the whole 80%.
 
 And the CAUSE is tested, not just the refusal. A size refusal prices the mesh against a limit of
 OURS - the file is sound, the setup is sound, and the number that stopped it is a box we did not

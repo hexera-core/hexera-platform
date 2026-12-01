@@ -75,17 +75,47 @@ cell, and a median exactly on the channel **if** the domain is padded. The paddi
 outside the part: x grows 351.9 um to 359 divisions and z grows 32.5 um to 251, which is 0.2% and
 0.03% of each dimension.
 
-**AND THE PLATE CELL COUNT IS NOT ONE NUMBER YET, which I am flagging rather than picking.**
-`plan.total_cells()` prices a UNIFORM background, and `dicts.block_mesh(depth_planes=...)` ships a
-BLOCK STACK so that every measured plane is a block boundary. On a uniform background the plate
-reads 52,950,580 un-padded and 67,690,010 padded, and the whole difference is one background row in
-y: the band is 1.5 mm against a 428.6 um background, which is 3.5 cells, and `boxToCell` takes 3 or
-4 depending on the phase. Three rows **under-cover the band by 208 um**, which would leave part of
-the fin field at the coarse cell. Neither figure is the stack's figure, and the stack is what the
-chain builds.
+## The plate is 67.9M cells, and "53M or 68M" was never a range
 
-So: between about 53M and 68M on a uniform background, and the stack arithmetic is the next thing to
-do. I am not quoting a single plate number until it is computed the way the chain meshes.
+I flagged this as an open number and said I would not quote one until it was computed the way the
+chain meshes. It is computed now, and the answer closes the question rather than splitting it.
+
+| | divisions | cells | peak at 1,610 B/cell |
+|---|---|---|---|
+| uniform background, as declared | 358 x **98** x 251 | 52,950,580 | 85.3 GB |
+| uniform background, padded | 359 x 98 x 251 | 67,690,010 | 109.0 GB |
+| **the block stack, as declared** | 358 x **100** x 251 | **67,845,128** | **109.2 GB** |
+| **the block stack, padded** | 359 x **101** x 251 | **67,960,337** | **109.4 GB** |
+
+Priced as a stack the two domains land **0.17% apart**, so the padding is free and the plate is one
+number. The 14.9 million the uniform arithmetic was missing comes from two places:
+
+- **the depth division count is 100, not 98.** Each band takes a whole number of rows and the
+  rows round UP, because the background cell is the coarsest the metal may be. `ceil` on four bands
+  adds two rows that `round(extent / background)` does not have.
+- **the fine box spans four rows of the fin band, not three.** `_centres_in` asks how many
+  background cell CENTRES fall inside the fine box, which is the right question for a uniform
+  background and the wrong one for a stack: the fine box's own faces ARE depth planes, so its rows
+  are counted and never guessed. Three rows of the delivered 426.898 um background cover 1,280.7 um
+  of a 1,500 um band and **under-cover it by 219.3 um** - which is coolant that would have got the
+  metal cell.
+
+**AND THE PRICE IS WHAT THE REFUSAL READS.** `refuse_for_memory` divides by `peak_bytes`, so the
+same plate that needs a 137 GB box was passing as a fit on a 107 GB one. The refusal exists to
+stop a two-hour mesh dying at eighty per cent, and it was reading a number 22% below the mesh it
+was about to build.
+
+So the planes are a FIELD of the plan now (`Plan.depth_planes`) and not a keyword on the dict. They
+used to be passed to `dicts.block_mesh` and `native.stages` while the plan knew nothing about them,
+which is exactly how a dict came to build one mesh while the plan beside it priced another with
+nothing comparing the two. `block_mesh` refuses a planes argument that disagrees with the plan it
+was handed, and `Plan.describe` prints one cell count and the band table under it.
+
+Measured by `devtools/semiconductor/bodyfit_price.py`, which prices the plate off this module now
+rather than off a second copy of the arithmetic, and asserted in
+`tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py`, 15 tests, 14 of
+which fail on the commit before - and one of those is written in the OLD API so that it fails
+because the behaviour was wrong and not because a keyword is new.
 
 ## The honest comparison with what Corintis already has
 

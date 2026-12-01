@@ -94,7 +94,7 @@ def stages(plan: Plan, *, solid_zone: str,
     snappy aborts in hexRef8 on a mesh `refineMesh` has left transition cells in, and the trigger -
     `danglingCellRefine` - has no dict control. `refineMesh` is the only source of LOCAL refinement
     here, and every structured alternative costs the tensor product (about 557M cells on this plate
-    against 67.7M), so castellation has to go. With it off the zones come from
+    against 67.8M), so castellation has to go. With it off the zones come from
     `dicts.surface_to_cell_zones` instead of from castellation, and the measured mesh is better in
     every way except one: max non-orthogonality 30.42 against 74.99, average 3.00 against 10.35, a
     wall p99 of 0.958 um that PASSES where the castellated 3.109 fails - and a width CV of exactly

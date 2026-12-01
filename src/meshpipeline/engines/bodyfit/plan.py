@@ -660,9 +660,12 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
     # The metal's own scale is the COARSE end: a plate conducts heat over millimetres, so anything
     # finer than a few hundred microns out there is paid for and unused.
     #
-    # ROUNDED UP, and the direction matters by a factor of two in the total. Rounding down puts
-    # the background BELOW the metal's scale, which buys nothing and costs cells everywhere: on
-    # this plate it is 95.1M cells against 53.0M for the same fine box and the same count across.
+    # ROUNDED UP, and the direction is worth nearly a factor of two in the total. Rounding down
+    # puts the background BELOW the metal's scale, which buys nothing and costs cells everywhere:
+    # on this plate `floor` takes the halvings to (5, 1, 1) and the stack to 122,484,111 cells
+    # against 67,845,128, for the same fine box and the same count across. Both measured 30 Nov.
+    # The 95.1M against 53.0M this comment used to carry is reproducible from nothing in this
+    # module on any rounding rule, so it was re-measured rather than relabelled.
     # Rounded up, the broad serpentine then gets 4.26 cells across at the background, which two
     # isotropic snappy levels on its surface carry to 17.1 - and that is paid for only near the
     # surface rather than through the whole slab.

@@ -53,7 +53,8 @@ Every measured number is against them here:
   polyhedra and non-orthogonality 62.09**, against 100% and all-hex for saying nothing about them.
   So even the dict is a trap.
 - **Cells.** 3 layers over 16.6M wall faces is tens of millions of cells on a plan whose whole case
-  is that it is 4.9x smaller than what was delivered.
+  is that it is 4.8x smaller than what was delivered: 67,845,128 against 328,714,251. The 4.9x
+  this read before was the ratio of the retracted 67,665,412.
 
 ## The decision
 

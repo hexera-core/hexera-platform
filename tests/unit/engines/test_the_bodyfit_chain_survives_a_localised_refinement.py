@@ -11,7 +11,7 @@ no `nDangling` key in the shipped caseDicts or in `libsnappyHexMesh.so`.
 It matters more than it looks. `refineMesh` is the only source of LOCAL refinement on this route,
 and every structured alternative costs the TENSOR PRODUCT, because a structured multi-block grid has
 global grid lines per axis: (sum nx)(sum ny)(sum nz) is about **557M** cells on this plate against
-the **67.7M** the plan is sized for. Lose `refineMesh` and the route's cell-count case goes with it.
+the **67.8M** the plan is sized for. Lose `refineMesh` and the route's cell-count case goes with it.
 
 `castellatedMesh false` skips the refine driver entirely. Measured on a window with 48 transition
 cells present:

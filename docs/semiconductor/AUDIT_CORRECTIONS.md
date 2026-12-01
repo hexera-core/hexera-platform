@@ -14,13 +14,28 @@ afterwards. The ones the verifier refuted are not in this list.
 | Cells across, probe window | 13.00 | **12.00** | the delivered cell is 8.3858 um, not the 7.7408 asked for |
 | Cells across, 5x window | 13.20 | **13.00** | same, at that window's own 7.8617 um cell |
 | Cells across, plate | 13.00 | **12.99** | 177.5 mm over 358 divisions is 7.74693 um |
-| Plate cell count | 67,665,412 | **52,950,580** | the fine-box count rounded where `boxToCell` counts centres |
-| Plate peak memory | 109 GB | **85 GB** (106 GB with the 1.25x margin) | falls with the cell count |
+| Plate cell count | 67,665,412 | ~~52,950,580~~ **67,845,128** | the fine-box count rounded where `boxToCell` counts centres, and then this row's own answer was superseded the same day - below |
+| Plate peak memory | 109 GB | ~~85 GB (106 GB with the margin)~~ **109.2 GB** (136.5 GB with the 1.25x margin) | follows the cell count, so it was superseded with it |
 | Median width bias, plate | +1.56% | **+0.08%** | the +1.56% was the 4 mm probe window's, not the plate's |
 | Angled wall kept | 781% "PASS" | **110.0% PASS** | the proof compared a window to a whole band |
 | Fin band depth | 1.4998 mm | **1.500000 mm**, y 21.610178 .. 23.110178 | |
 | CAD axis-parallel share, fin band | 90.5106% | **90.1651%** | |
 | Shipped `minVol` over this cell's pyramid | 2,156,011x | **7.19x** | the old ratio was to the shortest edge cubed, which is not a volume this mesh has |
+
+**Both plate rows were superseded later the same day, and not by this audit.** The audit was right
+that 67,665,412 was wrong and right about why. What it put in that row's place, 52,950,580, is the
+UNIFORM-background arithmetic, and `dicts.block_mesh` writes a block STACK: one block per measured
+depth plane, each band taking a whole number of rows. The depth division count is therefore 100
+and not 98, and the fine box spans four rows of the fin band and not the three `_centres_in`
+counts. That is 358 x 100 x 251 and **67,845,128** cells, **109.2 GB** at 1,610 B/cell and
+**136.5 GB** at the 1.25x margin `refuse_for_memory` applies - which is also the defect, because
+the refusal was reading the uniform figure and passing a 137 GB plate as a fit on a 107 GB box.
+
+The stack figure is **not** the 67,665,412 this table retired arriving back by another road. That
+one came from `fine_box_divisions` rounding where `boxToCell` counts centres; this one is the band
+rows. They sit 179,716 cells and two unrelated mistakes apart. Open item 1 at the end of this
+document carries the measurement, and `COMMENSURABILITY.md`, "The plate is 67.9M cells", carries
+the working.
 
 ## 1. The plan published a cell the mesh does not have
 
@@ -278,15 +293,15 @@ Four things to read off that:
 
 ## What is still open
 
-1. **The plate has not been meshed on this route**, and its cell count is not one number yet.
-   `plan.total_cells()` prices a UNIFORM background while the chain ships a BLOCK STACK, so that
-   every measured plane is a block boundary. On a uniform background the plate reads 52,950,580
-   un-padded and 67,690,010 padded, and the whole difference is one background row in y: the band
-   is 1.5 mm against a 428.6 um background, which is 3.5 cells, and `boxToCell` takes 3 or 4
-   depending on the phase. **Three rows under-cover the band by 208 um.** Neither figure is the
-   stack's, and the stack is what gets built - so the plate is somewhere between about 53M and
-   68M and I am not quoting one number until it is computed the way the chain meshes. Either way
-   it needs about 85 to 110 GB in one process and no box is provisioned.
+1. **The plate has not been meshed on this route.** Its cell count is no longer open: priced the
+   way the chain meshes it - a block stack - it is **67,845,128 cells as declared and 67,960,337
+   commensurate**, 0.17% apart, so the padding is free and the plate is one number. The 52,950,580
+   figure is the uniform arithmetic and belongs to `Plan.uniform_cells`; the stack's depth division
+   count is 100 rather than 98 and the fine box spans four rows of the fin band rather than three.
+   `refuse_for_memory` was reading the uniform figure, so a plate needing a 137 GB box passed as a
+   fit on a 107 GB one. Fixed: the planes are a field of the plan, `block_mesh` refuses a planes
+   argument that disagrees with it, and 15 tests cover it. **It needs about 110 GB in one process
+   and 137 GB with the margin, and no box is provisioned.** See `COMMENSURABILITY.md`.
 
 2. **The largest window built so far is 845,312 cells** (`--wide=8`, 64 pitches), all three regions
    Mesh OK and both interfaces conformal to 0.000e+00. The next step up is the plate and there is

@@ -1,0 +1,126 @@
+/* Responsibility: Lay out the workbench - the delivered mesh filling the stage, the conversation in a drawer beside it. */
+/* Boundaries: geometry only. The viewer's own chrome, the timeline and the chat keep their own sheets. */
+
+/* /
+   THE WORKBENCH.
+
+   Until a mesh lands the page is a conversation: a column of turns, the brief,
+   the timeline. The moment a mesh is delivered the mesh becomes the page - the
+   way a meshing tool gives its viewport the whole window - and the conversation
+   moves into a drawer on the left, where it can be read, continued or folded
+   away. Nothing in the conversation is rebuilt or lost: the same #stage and the
+   same input bar simply take the drawer's column.
+
+   The grid: the header spans both columns; the drawer column holds the upload
+   bar, the stage and the input bar top to bottom; the workbench column holds
+   the viewer at full height. Folding the drawer collapses its column to zero.
+/ */
+:root{--drawer-w:min(440px,38vw)}
+
+#app.wb{display:grid;
+  grid-template-columns:var(--drawer-w) minmax(0,1fr);
+  grid-template-rows:auto auto auto minmax(0,1fr) auto;
+  grid-template-areas:"hdr hdr" "notice notice" "upload wb" "stage wb" "input wb"}
+#app.wb>header{grid-area:hdr}
+#app.wb>#notice{grid-area:notice}
+#app.wb>#upload-bar{grid-area:upload;border-right:1px solid var(--border)}
+#app.wb>#stage{grid-area:stage;min-height:0;border-right:1px solid var(--border)}
+#app.wb>#input-bar{grid-area:input;border-right:1px solid var(--border)}
+#app.wb>#workbench{grid-area:wb;min-height:0;min-width:0;display:flex;flex-direction:column;
+  background:var(--viewer-canvas)}
+
+/* the drawer folded: the viewport takes the whole width */
+#app.wb.wb-collapsed{grid-template-columns:0 minmax(0,1fr)}
+#app.wb.wb-collapsed>#upload-bar,#app.wb.wb-collapsed>#stage,#app.wb.wb-collapsed>#input-bar{display:none}
+
+/* the conversation column is narrow now, so the turns use its full width */
+#app.wb .chat-col{max-width:none;padding:22px 20px 30px;gap:16px}
+#app.wb #input-inner{max-width:none;padding:0}
+#app.wb .rerun{max-width:none}
+#app.wb .im.user .bub{max-width:88%}
+
+#workbench{display:none}
+#app.wb>#workbench{display:flex}
+#workbench .viewer[hidden]{display:none!important}
+
+/* the viewer, opened as the workbench: viewport left, its panels in a sidebar */
+#workbench .viewer{flex:1;min-height:0;display:grid;margin:0;border:0;border-radius:0;
+  grid-template-columns:minmax(0,1fr) clamp(300px,26vw,380px);grid-template-rows:minmax(0,1fr) auto}
+#workbench .viewer .v-canvas{grid-column:1;grid-row:1/3;height:auto;min-height:0}
+#workbench .viewer .v-bar{grid-column:2;grid-row:1;min-height:0;overflow-y:auto;
+  border-bottom:0;border-left:1px solid var(--border);padding-bottom:18px}
+#workbench .viewer .v-flags{grid-column:2;grid-row:2;max-height:38vh;overflow-y:auto;
+  border-left:1px solid var(--border)}
+#workbench .viewer .v-bnd-cols{grid-template-columns:1fr}
+#workbench .viewer .v-bnd-list{border-right:0;max-height:220px}
+
+/* the header control that folds the drawer - only shown once there is a workbench */
+#wb-toggle{cursor:pointer}
+#wb-toggle[hidden]{display:none}
+
+@media(max-width:900px){
+  #app.wb{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr) auto auto;
+    grid-template-areas:"hdr" "notice" "upload" "wb" "stage" "input"}
+  #app.wb>#stage{max-height:34vh;border-right:0;border-top:1px solid var(--border)}
+  #app.wb>#upload-bar,#app.wb>#input-bar{border-right:0}
+  #workbench .viewer{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto}
+  #workbench .viewer .v-canvas{grid-column:1;grid-row:1;min-height:52vh}
+  #workbench .viewer .v-bar{grid-column:1;grid-row:2;border-left:0;border-top:1px solid var(--border);max-height:40vh}
+  #workbench .viewer .v-flags{grid-column:1;grid-row:3;border-left:0}
+}
+
+/* the geometry stage's panel holds a form, so it gets a little more room than a parts list -
+   on a wide window only; below 900px the stage stacks like every other viewer */
+#workbench .viewer.gc-stage{grid-template-columns:minmax(0,1fr) clamp(340px,30vw,460px)}
+/* the mesh WHILE IT IS BEING BUILT is a viewport and nothing else: there is nothing to decide
+   about a mesh that is still growing, so it carries no panel beside it */
+#workbench .viewer.mp-view{grid-template-columns:minmax(0,1fr)}
+/* a thermal model's panel is a parts table: wider again, and its foot sits on the panel's edge */
+#workbench .viewer.tm-stage{grid-template-columns:minmax(0,1fr) clamp(400px,36vw,560px)}
+#workbench .viewer.tm-stage .v-bar{padding-bottom:0}
+@media(max-width:900px){
+  #workbench .viewer.gc-stage{grid-template-columns:minmax(0,1fr)}
+  /* stacked, the model and its panel share the height, so the list and its button stay reachable */
+  #workbench .viewer.tm-stage{grid-template-rows:minmax(150px,1fr) minmax(0,1.3fr)}
+  #workbench .viewer.tm-stage .v-canvas{min-height:0}
+  #workbench .viewer.tm-stage .v-bar{max-height:none}
+}
+
+/* A PHONE OR A NARROW WINDOW SCROLLS THE PAGE. The stacked grid above was held to one screen
+   height, so the viewport, the conversation and the input bar left the viewer panel a zero-height
+   row: the verdict, the downloads and the geometry check's Proceed button were cut off. The page
+   now grows to fit and scrolls; the conversation keeps its own scroll. */
+@media(max-width:900px){
+  #app.wb{height:auto;min-height:100vh;grid-template-rows:auto auto auto auto auto auto}
+  #app.wb>#workbench{min-height:85vh}
+  #app.wb>#stage{max-height:50vh}
+  #workbench .viewer:not(.tm-stage) .v-bar{max-height:none;overflow:visible}
+}
+
+/* THE INTAKE: one viewer beside the conversation from the moment the part is drawn until the mesher starts
+   (viewer/intake_view.js). The conversation takes a third by default; the line between them is dragged to give
+   either more room (the width is kept), and the part's framing follows it. */
+#app.wb.intake:not(.wb-collapsed){grid-template-columns:var(--intake-w,33.333%) minmax(0,1fr)}
+#app.wb.intake>#workbench{position:relative}
+#app.wb.intake .im.assistant>.req-card{align-self:stretch}
+.iv-split{position:absolute;top:0;bottom:0;left:-5px;width:10px;z-index:30;cursor:col-resize;touch-action:none;outline:none}
+.iv-split::before{content:"";position:absolute;top:0;bottom:0;left:4px;width:2px;background:transparent;transition:background .15s}
+.iv-split::after{content:"";position:absolute;top:50%;left:3px;width:4px;height:32px;margin-top:-16px;border-radius:2px;
+  background:var(--border-strong);opacity:0;transition:opacity .15s}
+.iv-split:hover::before,.iv-split:focus-visible::before,#app.iv-dragging .iv-split::before{background:var(--accent-line)}
+.iv-split:hover::after,.iv-split:focus-visible::after,#app.iv-dragging .iv-split::after{opacity:1;background:var(--accent)}
+#app.iv-dragging,#app.iv-dragging *{cursor:col-resize!important;user-select:none}
+#app.wb-collapsed .iv-split{display:none}
+/* answered, the stage keeps the part alone: no panel beside it */
+#workbench .viewer.iv-plain,#workbench .viewer.gc-stage.iv-plain,#workbench .viewer.tm-stage.iv-plain{grid-template-columns:minmax(0,1fr)}
+#workbench .viewer.iv-plain>.v-bar{display:none}
+/* the notes' parts, drawn in the same place over the part (parts mode) */
+#workbench .viewer>.iv-parts{grid-column:1;grid-row:1/3;position:relative;min-width:0;min-height:0;overflow:hidden;
+  background:var(--viewer-canvas);cursor:grab;touch-action:none}
+#workbench .viewer>.iv-parts:active{cursor:grabbing}
+.iv-parts canvas{display:block}
+#workbench .viewer.iv-parts-on>.v-canvas{visibility:hidden}
+@media(max-width:900px){
+  #app.wb.intake:not(.wb-collapsed){grid-template-columns:minmax(0,1fr)}
+  .iv-split{display:none}
+}

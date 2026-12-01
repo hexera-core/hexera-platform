@@ -8,13 +8,13 @@ nDangling key anywhere in the shipped dicts or in libsnappyHexMesh.so.
 
 It matters because refineMesh is the only thing that gives LOCAL refinement. The alternatives are
 all structured, and a structured multi-block grid has global grid lines per axis, so its cell count
-is the TENSOR PRODUCT (sum nx)(sum ny)(sum nz) - about 557M on this plate against the 67.7M the
-plan claims.
+is the TENSOR PRODUCT (sum nx)(sum ny)(sum nz) - about 557M on this plate against the 67.8M the
+plan prices.
 
 So: `castellatedMesh false; snap true;` skips the whole refine driver, danglingCellRefine included.
 The cellZones then cannot come from castellation, so topoSet makes BOTH of them with surfaceToCell.
 
-If this works the route stands. If it does not, the 67.7M figure does not.
+If this works the route stands. If it does not, the 67.8M figure does not.
 """
 import os
 import shutil

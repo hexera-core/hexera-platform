@@ -6,8 +6,9 @@ This is the check that matters for Phase 2: `engines/bodyfit/plan.py` sizes it,
 stages and reads the verdicts. If a dict value drifts from what was measured, this is where it
 shows, because the mesh either comes out or it does not.
 
-It runs a WINDOW by default - a few channel pitches - because the full plate is 67.7M cells and
-needs about 136 GB, which `plan.refuse_for_memory` will tell you about in those words.
+It runs a WINDOW by default - a few channel pitches - because the full plate is 67.8M cells and
+needs 109.2 GB in one process, 136.5 GB at the 1.25x margin, which `plan.refuse_for_memory` will
+tell you about in those words.
 
   usage: bodyfit_run.py <case dir> [--window=x0,x1,z0,z1] [--fine=x0,x1,z0,z1]
                         [--across=N] [--metal=UM] [--no-run]

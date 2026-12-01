@@ -348,7 +348,7 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     than 8 points of equal or lower level` - and the trigger, `danglingCellRefine`, has no dict
     control anywhere in the shipped dicts or in libsnappyHexMesh.so. Since `refineMesh` is the only
     source of LOCAL refinement on this route, and every structured alternative costs the tensor
-    product (about 557M cells on this plate against 67.7M), turning castellation off is what makes
+    product (about 557M cells on this plate against 67.8M), turning castellation off is what makes
     the cell count reachable.
 
     With it off, the cellZones cannot come from castellation: `surface_to_cell_zones` makes them.

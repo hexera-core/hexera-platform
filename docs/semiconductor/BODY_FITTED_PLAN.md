@@ -1,6 +1,8 @@
 # Body-fitted route: the plan, end to end
 
 > **Corrected 2026-11-30 by the audit in [AUDIT_CORRECTIONS.md](AUDIT_CORRECTIONS.md).** Numbers in this file that the audit changed have been updated in place; the ones it could not fix without a re-measurement are named there.
+>
+> **The plate cell count was corrected again the same day, after the audit.** It is **67,845,128**, priced the way the chain meshes the plate, and that figure supersedes the 52,950,580 in the audit's own table. Section 2 below.
 
 Opened 2026-11-30, after the Corintis call. Supersedes the cfMesh conjugate path, which is
 **frozen** — not abandoned for taste, but because two of their requirements are things a Cartesian
@@ -57,16 +59,66 @@ wall, ~13 across, 14 layers through the channel depth. The fin field measures 57
 | Coolant at the top of her range + finer z | **40-60M** | 102.6M at 3.9988 across |
 | Metal: in-plane spacing it inherits + graded z layers | **26–51M** | 199.4M |
 | Manifold + chip, separate volumes | **10–20M** | 15.7M chip |
-| **Total** | ~~**~80-130M**~~ **REFUTED: this came off the Gmsh 2.5D route, which is itself refuted. The measured figure on the route that works is 53.0M** | **317.7M** |
+| **Total** | ~~**~80-130M**~~ ~~**53.0M**~~ **67,845,128** | **317.7M** |
 
-**Three times the resolution for a third to a half of the cells.** A Cartesian octree pays for a
-177 × 101 × 101 mm background block plus the grading shells needed to step down to the fine cell,
-which is where today's 63%-metal goes. A snapped or swept mesh pays only for what is inside the
-channels, and the metal carries in-plane spacing plus a few layers through thickness.
+**The part rows and the Total row are on different bases, and only the Total has been re-priced.**
+The four part rows are the swept route's own 10,137 cells/mm² density applied part by part, so they
+are an estimate off a route that is refuted; they are left as they stand because the split between
+coolant, metal and manifold is still the useful thing in them. The Total is `plan.py` arithmetic on
+the route that works. It has been wrong twice: ~80-130M came off the Gmsh 2.5D route, and 53.0M was
+the uniform background rather than the block stack the chain builds. See "The plate is 67,845,128
+cells" below.
+
+**Three times the resolution for a fifth of the cells.** 67.8M against today's 317.7M is 4.7x
+fewer. A Cartesian octree pays for a 177 × 101 × 101 mm background block plus the grading shells
+needed to step down to the fine cell, which is where today's 63%-metal goes. A snapped or swept
+mesh pays only for what is inside the channels, and the metal carries in-plane spacing plus a few
+layers through thickness.
 
 **The conversion is the ceiling, not the mesher.** `gmshToFoam` is serial, ASCII MSH2 only, about
 102 bytes per 3D cell is the MSH FILE SIZE and not memory; `gmshToFoam`'s measured resident cost is **970 B/cell** on an 8,028,776-cell mesh. Reported trouble past ~80M, comfortable below it. 130M is a ~13 GB ASCII
 file. Meshing plate and chip separately — which they want anyway — splits that load.
+
+### The plate is 67,845,128 cells
+
+I would not quote one number for the plate until it was priced the way the chain meshes it, which is
+a stack of blocks with one block per measured depth plane and not a uniform background. It is priced
+now, and it is one number rather than a range.
+
+| | divisions | cells | peak at 1,610 B/cell |
+|---|---|---|---|
+| uniform background, as declared | 358 x **98** x 251 | 52,950,580 | 85.3 GB |
+| uniform background, padded commensurate | 359 x 98 x 251 | 67,690,010 | 109.0 GB |
+| **the block stack, as declared** | 358 x **100** x 251 | **67,845,128** | **109.2 GB** |
+| **the block stack, padded commensurate** | 359 x **101** x 251 | **67,960,337** | **109.4 GB** |
+
+The two stack domains land **0.17% apart**, so the padding is free. With the 1.25x margin the
+as-declared domain needs **136.5 GB in one process**, and no box is provisioned for it.
+
+Two causes of the 14.9 million the uniform arithmetic was missing:
+
+- **the depth division count is 100 and not 98.** Each band takes a whole number of rows and they
+  round UP, because the background cell is the coarsest the surrounding metal may be, and `ceil` on
+  four bands adds two rows that `round(extent / background)` does not have.
+- **the fine box spans FOUR rows of the fin band and not the three `_centres_in` counts.** The fine
+  box's own faces ARE depth planes, so its rows are counted and not guessed. Three rows of the
+  delivered 426.898 um background under-cover the 1,500 um band by 219.3 um.
+
+And `refuse_for_memory` was reading the uniform figure, so a plate needing a 137 GB box passed as a
+fit on a 107 GB one.
+
+What changed: `Plan.depth_planes` is a FIELD of the plan, where it used to be a keyword on
+`dicts.block_mesh` and `native.stages` while the plan itself knew nothing about it;
+`Plan.stack_cells` / `Plan.uniform_cells` / `Plan.stack_divisions` are new, `Plan.total_cells`
+returns the stack's figure when the plan carries planes, and `dicts.block_mesh` refuses a planes
+argument that disagrees with the plan it was handed. Covered by
+`tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py`, 15 tests. Written
+up in [COMMENSURABILITY.md](COMMENSURABILITY.md), section "The plate is 67.9M cells".
+
+**Two near-identical numbers that are not the same finding.** 52,950,580 is `Plan.uniform_cells`
+and prices a mesh this route does not build. The 67,665,412 in the audit's own table is a separate,
+earlier error - `fine_box_divisions` rounding where `boxToCell` counts centres - and it is not
+67,845,128 arriving by another road, even though the two sit 0.27% apart.
 
 ---
 
@@ -170,8 +222,8 @@ delivery, and the gates. Most of the fixes landed on 2026-11-30 live there.
 
 1. **The channels taper.** Kills the swept route outright and makes snappy the only option.
    Phase 0.4 answers it in hours; do it first.
-2. **Extrapolation.** The swept proof is 7,959 nodes; the real part is ~100M cells with features
-   the proof never saw.
+2. **Extrapolation.** The swept proof is 7,959 nodes; the plate prices at 67,845,128 cells with
+   features the proof never saw.
 3. **`gmshToFoam` throughput.** Serial, ASCII, trouble past ~80M.
 4. **We have never run a CHT case.** It is now the acceptance test.
 5. **snappy on 100 µm channels.** Snapping thin features is where snappy is weakest; it may pass

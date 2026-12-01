@@ -1,0 +1,1453 @@
+// Responsibility: Show the geometry check as a stage the user can orient in - the part in 3D drawn
+// the way a CAD viewer draws it, a numbered sticker on every opening, and the panel beside it
+// where names and roles are confirmed, stickers added or removed. A whole thermal model (an ECXML
+// upload) gets its own mode instead: the parts in the colours of the panel's list, picked from
+// either side, the case seen through, the file's air box as faint lines - and no stickers.
+// Owns: its vtk.js scene (the skin, its edges, the lights, the sticker balls and the pins that
+// follow them), the naming state of the panel, the measuring ruler, and the takeover of the
+// workbench while the check is open.
+// Boundaries: it decides nothing about the geometry - positions, sizes and proposals arrive from
+// the check, the holes an added opening snaps to among them - and it starts no run; confirming
+// is the callback it was handed.
+
+/* THE GEOMETRY STAGE.
+ *
+ * The stage opens the moment the part is measured, with the measuring step's own labels under a
+ * banner that says what is happening, and fills in the model's labels when they arrive - the
+ * user is already turning the part while the model thinks, and can fix the labels and proceed
+ * without waiting for it. Proceeding settles the stage: its panel goes, the part stays beside the
+ * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
+ * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
+ */
+import { getGeometrySkin } from "../api/endpoints.js";
+import { esc } from "../core/format.js";
+import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, followSuggestion, followUnit, formHtml,
+  markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, tableHead, unitChoiceHint,
+  unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
+import { bindFeaPanel, bindMeasure, feaPanelHtml, followAssembly, followClean, followMeasure, interfaceMarks, lightSpotRow } from "../render/fea_form.js";
+import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
+import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
+import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
+import { mountCanvas } from "./scene/canvas.js";
+import { makeOverlay } from "./scene/overlay.js";
+// the intake keeps ONE viewer: the stage takes the workbench through it and stays, settled, once answered
+import { endIntake, holdIntake, intakeBox, settleIntake, takeOver } from "./intake_view.js";
+import { UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upVector } from "./view_controls.js";
+// the viewer's floating toolbar (View, Measure, Snapshot here) and the part's theme colours
+import { bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+
+// the loader and the decoders moved to the one module every scene shares; they are re-exported
+// here because this file is where the progressive mesh and the review view have always imported
+// them from, and the move is not meant to be a change to anyone's imports
+export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
+
+/* the console's own palette: the theme's viewer canvas behind a matte mid-tone grey part (the
+   theme's --part-body: soft on the eyes, so the orange selection and the steel edges stand out),
+   darker hairlines on the sharp corners; stickers in the yellow of the pictures, the selected one
+   in the product's orange, which nothing else on the stage wears. The two theme colours are read
+   when a stage opens; the values here are only the fallback. */
+const BACKGROUND_FALLBACK = [0.035, 0.055, 0.075], BODY_FALLBACK = [0.49, 0.51, 0.54];
+const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
+const body = () => themeRgb("--part-body", BODY_FALLBACK);
+const AMBIENT = 0.22, DIFFUSE = 0.76, SPECULAR = 0.06;
+const EDGE = [0.30, 0.34, 0.40];
+const STICKER = [1.0, 0.83, 0.0], SEL = [1.0, 0.31, 0.0];
+// an FEA part's hot spots: a quiet steel blue, apart from the stickers' yellow
+const SPOT = [0.42, 0.62, 0.86];
+// an assembly's interfaces: a muted green where parts touch, a muted red where they pass into each other
+const TOUCH = [0.40, 0.72, 0.52], OVERLAP = [0.86, 0.45, 0.40];
+
+function spherePd(cx, cy, cz, r) {
+  const la = 12, lo = 16, pts = [], polys = [];
+  for (let i = 0; i <= la; i++) { const th = Math.PI * i / la;
+    for (let j = 0; j <= lo; j++) { const ph = 2 * Math.PI * j / lo;
+      pts.push(cx + r * Math.sin(th) * Math.cos(ph), cy + r * Math.cos(th), cz + r * Math.sin(th) * Math.sin(ph)); } }
+  const W = lo + 1;
+  for (let i = 0; i < la; i++) for (let j = 0; j < lo; j++) { const a = i * W + j; polys.push(4, a, a + 1, a + W + 1, a + W); }
+  const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+  pd.getPoints().setData(Float32Array.from(pts), 3);
+  pd.getPolys().setData(Uint32Array.from(polys));
+  return pd;
+}
+
+/* THE STAGE'S TOOLBAR - the mesh viewer's own pattern (viewer/toolbar.js): one bar floating at the
+   top of the canvas, each button opening one small overlay, Esc or a click outside closing it.
+   View always (fit, set views, which way is up, the camera, and for a thermal model whether the
+   case is see-through), Measure where the part is measured by clicking it, Snapshot always. The
+   ids the stage has always used (gs-up-, gs-fit-) live on inside the View overlay. */
+function stageToolsHtml(sessionId, upAxis, { measure = false, xray = false } = {}) {
+  const upOpts = UP_AXES.map(([v, l]) => `<option value="${v}"${v === upAxis ? " selected" : ""}>${l}</option>`).join("");
+  const view = `<div class="vo-list">
+      <button type="button" class="vo-item" id="gs-fit-${sessionId}">Fit to screen<span class="vo-kbd">F</span></button>
+      ${Object.entries(VIEW_PRESETS).map(([k, v]) => `<button type="button" class="vo-item" data-view="${k}">${v.label}</button>`).join("")}
+    </div>
+    ${optRow("Up", `<select class="vo-select" id="gs-up-${sessionId}" aria-label="Which axis points up">${upOpts}</select>`)}
+    ${optRow("Camera", segHtml("camera", [["persp", "Perspective"], ["flat", "Flat"]], "persp", "Camera"))}
+    ${xray ? optRow("See inside the case", segHtml("xray", [["on", "On"], ["off", "Off"]], "on", "See inside the case")) : ""}`;
+  const tools = [{ key: "view", body: view }];
+  if (measure) tools.push({ key: "measure", body: `<p class="vo-tag">Distance between two points</p>
+    ${optRow("Distance", `<span class="vo-num" id="gs-meas-val-${sessionId}">-</span>`)}
+    <div class="vo-foot"><span class="vo-note" id="gs-meas-note-${sessionId}">Click two points on the part. A hole's edge pulls the click onto it.</span>
+      <button type="button" class="vo-pill" id="gs-meas-clear-${sessionId}">Clear</button></div>` });
+  tools.push({ key: "snapshot", body: `${optRow("Background", segHtml("snap-bg", [["scene", "Scene"], ["transparent", "Transparent"], ["white", "White"]], "scene", "Background"))}
+    ${optRow("Size", segHtml("snap-scale", [["1", "1×"], ["2", "2×"], ["4", "4×"]], "2", "Size"))}
+    <button type="button" class="vo-save" id="gs-snap-save-${sessionId}">Save picture</button>` });
+  return toolbarHtml("gs-" + sessionId, tools)
+    + (measure ? `<svg class="v-mline" aria-hidden="true" hidden><line x1="0" y1="0" x2="0" y2="0"/></svg>` : "")
+    + `<svg class="gc-axes" viewBox="0 0 84 84" aria-hidden="true">
+        ${["x", "y", "z"].map((k) => `<line class="ax ax-${k}" x1="42" y1="42" x2="42" y2="42"/><text class="ax-l ax-${k}" x="42" y="42">${k.toUpperCase()}</text>`).join("")}
+      </svg>`;
+}
+
+/** Wire the stage's toolbar. `s` is the scene: {ren, rw, apiRW, cam, sceneBg, upAxis(), fit(),
+ *  iso(), measure(on)?, xray(on)?}. Returns the toolbar ({open, close, current, snapshot}). */
+function bindStageTools(box, sessionId, s) {
+  const host = box.querySelector(".v-canvas");
+  host.querySelectorAll(".vt,.v-ov").forEach(shield);
+  const tb = bindToolbar(host, {
+    onOpen: (k) => { if (k === "measure" && s.measure) s.measure(true); },
+    onClose: (k) => { if (k === "measure" && s.measure) s.measure(false); },
+  });
+  const ov = (k) => host.querySelector(`.v-ov[data-tool="${k}"]`);
+  ov("view").querySelectorAll(".vo-item[data-view]").forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.view === "corner") s.iso();
+      else { presetView(s.cam, s.upAxis(), b.dataset.view); s.fit(); }
+    };
+  });
+  bindSeg(ov("view"), "camera", (v) => { s.cam.setParallelProjection(v === "flat"); s.fit(); });
+  if (s.xray) bindSeg(ov("view"), "xray", (v) => s.xray(v === "on"));
+  // F frames the whole part from anywhere on the page that is not a text box
+  const onKey = (e) => {
+    if (!document.body.contains(host)) { document.removeEventListener("keydown", onKey); return; }
+    if ((e.key !== "f" && e.key !== "F") || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (!host.offsetParent) return;
+    e.preventDefault();
+    const fitBtn = document.getElementById("gs-fit-" + sessionId);
+    if (fitBtn) fitBtn.click();
+  };
+  document.addEventListener("keydown", onKey);
+  // SNAPSHOT: the part as a PNG, on the scene's background, a transparent one or white, 1x to 4x
+  const snap = { bg: "scene", scale: "2" };
+  bindSeg(ov("snapshot"), "snap-bg", (v) => { snap.bg = v; });
+  bindSeg(ov("snapshot"), "snap-scale", (v) => { snap.scale = v; });
+  const shoot = (o) => {
+    o = Object.assign({}, snap, o || {});
+    return snapshotPng({ ren: s.ren, rw: s.rw, apiRW: s.apiRW, background: o.bg, scale: Number(o.scale) || 1, sceneBg: s.sceneBg });
+  };
+  const save = document.getElementById("gs-snap-save-" + sessionId);
+  save.onclick = async () => {
+    if (save.disabled) return;
+    save.disabled = true; save.textContent = "Saving…";
+    try { const r = await shoot(); savePng(r.blob, `part_${String(sessionId).slice(0, 8)}.png`); save.textContent = "Saved"; }
+    catch (err) { console.warn("snapshot", err); save.textContent = "Could not save. Try 1×."; }
+    finally { setTimeout(() => { save.disabled = false; save.textContent = "Save picture"; }, 1600); }
+  };
+  // the browser tier reads a picture through this
+  tb.snapshot = async (o) => {
+    const r = await shoot(o), g = r.canvas.getContext("2d");
+    return { width: r.width, height: r.height, corner: Array.from(g.getImageData(1, 1, 1, 1).data), canvas: s.apiRW.getSize().slice() };
+  };
+  return tb;
+}
+
+function leadHtml(p) {
+  const size = (p.size_mm || []).map((v) => shown(v, p)).join(" x ");
+  return `<div class="gc-part"><b>${esc(p.part || "the part")}</b>${size ? `<span class="gc-size">${esc(size)} <span class="gc-u">${unitOf(p)}</span></span>` : ""}</div>
+    <p>Turn the part and click a sticker to select its row. Fix any name or role, add or remove a
+    sticker, then proceed: the questions that follow skip everything confirmed here.</p>`;
+}
+
+/** Open the check as a stage. `d` is the check the API served (its `proposal` is what is shown;
+ *  `named: false` opens the stage with the measuring step's labels under a banner that says what
+ *  is happening, and `update` brings the model's when they arrive), `confirm(body)` records the
+ *  answer, `opts.retry(step)` runs a step of the check again and resolves to the check as it then
+ *  stands. `opts.fallback()` is called instead when the stage cannot be drawn - no skin, no
+ *  WebGL - so the user still gets the card. */
+export async function openGeometryStage(sessionId, d, confirm, opts) {
+  opts = opts || {};
+  // A WHOLE THERMAL MODEL (an ECXML upload) is shown as the file's own model, not as a part with
+  // openings to name: its own panel and scene, below
+  if (d && d.thermal) return openThermalStage(sessionId, d, confirm, opts);
+  // AN FEA PART (the user's words said structural) is shown as itself: its size, unit, bodies and
+  // clean check - no flow form, no openings, no stickers
+  if (d && d.fea) return openFeaStage(sessionId, d, confirm, opts);
+  const p = d.proposal || {};
+  // what the check proposed, kept apart from the form the user edits: Proceed says back what changed
+  let served = servedProposal(null, p);
+  const id = "gstage-" + sessionId;
+  document.getElementById(id)?.remove();
+  const box = document.createElement("div"); box.className = "viewer gc-stage"; box.id = id;
+  box.innerHTML = `<div class="v-bar gc-panel">
+      <div class="v-row v-titlerow"><b class="v-title">Geometry check</b><span class="v-meta">what Hexera sees</span></div>
+      <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
+      <div class="gc-lead">${leadHtml(p)}</div>
+      <div class="gc-form">${formHtml(p)}</div>
+    </div>
+    <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
+      <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
+      ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
+    </div>`;
+  const taken = takeOver(box, opts.anchorEl);
+  // THE INTAKE'S ONE VIEWER: the stage stays, settled, after Proceed, until the run starts (intake_view.js)
+  const stopAll = () => { clearTimeout(stallTimer); if (scene) scene.stop(); taken(); };
+  holdIntake(box, stopAll);
+  const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
+  const panel = box.querySelector(".gc-panel");
+  const form = panel.querySelector(".gc-form");
+  applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form);
+  const banner = panel.querySelector(".gc-banner");
+  /* THE FORM IS NEVER LOCKED. The user can fix the measuring step's labels and proceed at any
+     point; the banner says what is happening around them - whether the file said its unit (a
+     triangle file carries none; the unit box beside the sizes is where to say, or the chat),
+     whether the model was asked to name the openings, whether it answered, or gave up - and
+     what to do about it. */
+  let naming = false, stalled = false, unitNeeded = !!d.unit_needed, shown = "";
+  // the stage opened on the quick preview of a big file: the full reading is still to land
+  let previewShown = d.preview === "running";
+  const STALL_MS = opts.stallMs || 3 * 60 * 1000;
+  let askedAt = null, stallTimer = null;
+  function showBanner(text, cls, retryStep) {
+    banner.hidden = !text; banner.className = "gc-banner" + (cls ? " " + cls : "");
+    banner.querySelector(".gc-banner-text").textContent = text || "";
+    const act = banner.querySelector(".gc-banner-act"); act.innerHTML = "";
+    if (text && retryStep && opts.retry) {
+      // THE WAY ON when the naming gave up: run it again from here, over the same facts
+      const b = document.createElement("button"); b.type = "button"; b.className = "gc-retry"; b.textContent = "Try again";
+      b.onclick = () => {
+        b.disabled = true; b.textContent = "Starting…";
+        Promise.resolve(opts.retry(retryStep))
+          .then((d3) => { askedAt = null; stalled = false; shown = ""; update(d3); })
+          .catch((e) => { showBanner("Could not run it again: " + ((e && e.message) || "try later"), "warn", retryStep); });
+      };
+      act.appendChild(b);
+    }
+  }
+  function stateBanner() {
+    if (unitNeeded) return ["The file does not say its unit: check the size beside the unit box below and pick the unit that makes it right, or answer in the chat. The names are the measuring step's own - fix them and proceed.", ""];
+    if (naming) return ["Naming the openings… turn the part meanwhile, or fix the names and proceed now.", "busy"];
+    if (stalled) return ["The naming is taking longer than usual. These names are the measuring step's own: fix them and proceed, or wait.", "warn"];
+    return ["These names are the measuring step's own. Answer the question in the chat and I'll name the openings - or fix them here and proceed.", ""];
+  }
+  function showState() {
+    const key = ["scouted", naming, stalled, unitNeeded].join("|");
+    if (key === shown) return;                 // the poll repeating a state changes nothing
+    shown = key;
+    const [text, cls] = stateBanner();
+    showBanner(text, cls);
+    form.classList.toggle("gc-naming", naming);
+  }
+  // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while
+  // the banner says so and stops waiting. The model's names still fill any row the user has
+  // not touched when they do arrive.
+  function noteAsked(d1) {
+    if (!(d1 && d1.naming_requested) || askedAt !== null) return;
+    askedAt = Date.now();
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => { if (!naming) return; naming = false; stalled = true; showState(); }, STALL_MS);
+  }
+  if (d.named === false) { naming = !!d.naming_requested; noteAsked(d); showState(); }
+
+  let scene = null;
+  try {
+    await loadVtk();
+    const surf = await getGeometrySkin(sessionId);
+    scene = initScene(sessionId, box, surf, p);
+    document.getElementById("gs-load-" + sessionId)?.remove();
+  } catch (e) {
+    // the stage is a better way to answer the same form, never the only way
+    console.warn("geometry stage unavailable, showing the card instead:", e && e.message);
+    release();
+    if (opts.fallback) opts.fallback();
+    return null;
+  }
+
+  function bindProceed() {
+    const btn = form.querySelector(".gc-proceed"), hint = form.querySelector(".gc-hint");
+    btn.onclick = async () => {
+      // an opening placed off any measured face has no size until the user types one; the
+      // confirm never receives a mouth of no size
+      const blank = [...form.querySelectorAll(".gc-dia")].find((i) => !(Number(i.value) > 0));
+      if (blank) {
+        const tr = blank.closest("tr");
+        hint.textContent = `Opening ${tr ? tr.dataset.id : ""} needs a size first: type how many mm across.`;
+        blank.focus();
+        return;
+      }
+      // THE UNIT IS PICKED, NOT PASSED: when the part's size makes the unit in effect doubtful
+      // ("117 mm" for a wind turbine blade) Proceed never takes either reading in silence
+      if (unitChoiceNeeded(p)) {
+        hint.textContent = unitChoiceHint(p);
+        const pick = form.querySelector(".gc-pick"); if (pick) pick.focus();
+        return;
+      }
+      const body = readForm(form, p);
+      btn.disabled = true; btn.textContent = "Confirming…";
+      try {
+        await confirm(body, editsLine(served, body, p));     // the chat says back what the user changed
+        markConfirmed(form);
+        settleIntake(box);               // the form goes; the part stays beside the conversation
+      } catch (e) {
+        btn.disabled = false; btn.textContent = "Looks right, proceed";
+        hint.textContent = "Could not confirm: " + ((e && e.message) || "try again");
+      }
+    };
+  }
+  bindProceed();
+
+  /** The check moved on. Scouted: only the banner and Proceed follow it. Ready: the form is
+   *  re-drawn from the model's proposal and the banner goes. Failed: the naming gave up, or
+   *  never answered - the measuring step's labels stand, and the naming can be run again from
+   *  here. Positions and sizes are the code's and do not move; the stickers stay where they are. */
+  function update(d2) {
+    if (!d2) return;
+    unitNeeded = !!d2.unit_needed;
+    const q = d2.proposal || {};
+    if (d2.proposal) served = servedProposal(served, d2.proposal);
+    followUnit(panel, p, q.unit, q.unit_basis);      // a unit settled in the chat reaches an untouched box
+    followSuggestion(panel, p, q.unit_suggestion);   // the other reading, as the server now sees it
+    if ((d2.status === "scouted" || d2.status === "ready") && previewShown && d2.preview !== "running"
+        && !d2.named_on_preview) {
+      // THE FULL READING LANDED on a stage opened on the quick preview of a big file: its openings,
+      // flat faces and holes come in - unless the user already set openings of their own, which
+      // stand; what they changed on the form stays either way
+      previewShown = false;
+      const p2 = d2.proposal || {};
+      if (!(p.openings || []).length) {
+        // the poll may meet the full reading already named (ready): it comes in the same way, and
+        // the ready re-draw below then takes the model's words onto these openings
+        const chosen = p.unit_touched ? { unit: p.unit, unit_basis: p.unit_basis, unit_touched: true } : {};
+        // the flow axis the user turned and the reference length they typed outlive it, as on the
+        // ready re-draw
+        const answered = {};
+        if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false, flow_axis_touched: true });
+        if (p.reference_length_typed) Object.assign(answered, { reference_length_mm: p.reference_length_mm, reference_length_typed: true });
+        p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
+        // THE SKIN WAS DRAWN AT THE PREVIEW'S SCALE: a naming that re-read the part in another unit
+        // serves lengths at the new one, so they are read back at the drawing's (the server re-reads
+        // the form from `scale_to_m` on confirm, as for every length on this stage)
+        const mine = p.scale_to_m || 0.001, theirs = p2.scale_to_m || mine;
+        const back = Math.abs(theirs - mine) > 1e-12 ? mine / theirs : 1;
+        const incoming = back === 1 ? p2 : Object.fromEntries(Object.entries(p2)
+          .filter(([k]) => !/^(scale_to_m|unit|unit_basis|unit_assumed)$/.test(k))
+          .map(([k, v]) => [k, atScale(k, v, back)]));
+        Object.assign(p, incoming, chosen, answered, p.user_set);
+        panel.querySelector(".gc-lead").innerHTML = leadHtml(p);
+        form.innerHTML = formHtml(p);
+        applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindProceed(); scene.rebind();
+        shown = "";
+      } else {
+        if (p2.faces) p.faces = p2.faces;
+        if (p2.holes) p.holes = p2.holes;
+      }
+    }
+    if (d2.status === "scouted") {
+      if (d2.naming_requested && !stalled) naming = true;
+      noteAsked(d2);
+      showState();
+      return;
+    }
+    clearTimeout(stallTimer);
+    naming = false; stalled = false;
+    form.classList.remove("gc-naming");
+    const p2 = d2.proposal || {};
+    const failed = d2.status === "failed";
+    if (!failed) {
+      // keep the code's measurements, take the model's words - IN PLACE: the scene holds the
+      // same object, and what the user adds or removes there is what Proceed reads. A row the
+      // user already changed (after a stall opened the form) keeps the user's words.
+      const byId = new Map((p2.openings || []).map((o) => [o.id, o]));
+      const typed = new Map([...form.querySelectorAll(".gc-table tbody tr")].map((tr) => [Number(tr.dataset.id),
+        { name: (tr.querySelector(".gc-name") || {}).value, role: (tr.querySelector(".gc-role") || {}).value }]));
+      const merged = (p.openings || []).map((o) => {
+        const m = byId.get(o.id), u = typed.get(Number(o.id));
+        if (u && u.name !== undefined && (u.name !== (o.name || "") || u.role !== o.role)) return { ...o, name: u.name, role: u.role };
+        return m ? { ...o, name: m.name, role: m.role, confidence: m.confidence } : o; });
+      // THE STAGE KEEPS THE SCOUT'S OWN NUMBERS. A naming that re-read the facts in the confirmed
+      // unit serves them re-read, but the scene and its skin were drawn from the scout's reading,
+      // so every length here stays in it: the unit box says which unit that is, and the server
+      // re-reads the form from `scale_to_m` when it is confirmed. Only the words move.
+      const mine = p.scale_to_m || 0.001, theirs = p2.scale_to_m || mine;    // a missing scale is the display's default
+      const rescaled = Math.abs(theirs - mine) > 1e-12;
+      const words = rescaled ? Object.fromEntries(Object.entries(p2).filter(([k]) => !/_mm$|_m$|^faces$|^holes$/.test(k))) : p2;
+      // a unit the user set in the box outlives the re-draw; a served one fills an untouched box
+      const chosen = p.unit_touched ? { unit: p.unit, unit_basis: p.unit_basis, unit_touched: true } : {};
+      // so do the flow axis the user turned and the reference length they typed; an untyped
+      // length is the part's length along the axis that stands
+      const answered = {};
+      if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false });
+      if (p.reference_length_typed) answered.reference_length_mm = p.reference_length_mm;
+      // ...and so does every other answer the user changed on the form - the kind, the flow, the
+      // far-field box, the ground - which the re-draw used to put back to the check's values
+      p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
+      Object.assign(p, words, { openings: merged }, chosen, answered, p.user_set);
+      if (p.flow_axis_touched && !p.reference_length_typed) {
+        const along = extentAlong(p, p.flow_axis); if (along !== null) p.reference_length_mm = along;
+      }
+      panel.querySelector(".gc-lead").innerHTML = leadHtml(p);
+      form.innerHTML = formHtml(p);
+      applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindProceed(); scene.rebind();
+      shown = "ready"; showBanner("");
+    } else {
+      const key = "failed|" + (d2.reason || "");
+      if (key !== shown) {
+        shown = key;
+        showBanner("The naming step gave up" + (d2.reason ? " (" + d2.reason + ")" : "")
+          + ". The names below are the measuring step's own: fix them and proceed"
+          + (d2.retry && opts.retry ? ", or try the naming again." : "."), "warn", d2.retry);
+      }
+    }
+    scene.refresh();
+  }
+
+  return { release, settle: () => settleIntake(box), update, isNaming: () => naming };
+}
+
+/** The names of a thermal model's placed parts beside their colours, in the stage's corner. */
+function partsLegend(patches) {
+  const el = document.createElement("div"); el.className = "gc-legend";
+  el.style.cssText = "position:absolute;left:8px;bottom:8px;max-height:45%;overflow:auto;padding:6px 8px;"
+    + "border-radius:6px;background:rgba(255,255,255,0.88);color:#2a2f36;font-size:11px;line-height:1.5;z-index:2";
+  const named = patches.filter((pt) => pt.name), rows = named.slice(0, 40);
+  el.innerHTML = rows.map((pt) => {
+    const c = (Array.isArray(pt.color) ? pt.color : body()).map((v) => Math.round(v * 255)).join(",");
+    return `<div><span style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:rgb(${c})"></span>${esc(pt.name)}</div>`;
+  }).join("") + (named.length > rows.length ? `<div>and ${named.length - rows.length} more</div>` : "");
+  return el;
+}
+
+function initScene(sessionId, box, surf, p) {
+  const host = document.getElementById("gs-canvas-" + sessionId);
+  const sceneBg = background();
+  // the boot, the DPR, the resize policy, the mouse and the three-light rig all live in one
+  // module now; this file keeps only what is about a PART
+  const canvas = mountCanvas(host, { background: sceneBg });
+  const { ren, rw, apiRW, cam } = canvas;
+  const setRenderScale = canvas.setRenderScale;
+  const overlay = makeOverlay(canvas);
+
+  /* THE SKIN - shared vertices, smooth normals broken at sharp corners, from the worker; the
+     older soup form still draws, flat */
+  const skins = [], BODY = body();
+  (surf.patches || []).forEach((pt) => {
+    let pts, polys, normals = null;
+    if (pt.polys_b64) { pts = b64f32(pt.points_b64); polys = b64u32(pt.polys_b64);
+      if (pt.normals_b64) normals = b64f32(pt.normals_b64); }
+    else { pts = b64f32(pt.positions_b64); const n = pts.length / 9;
+      polys = new Uint32Array(n * 4);
+      for (let t = 0; t < n; t++) { polys[t * 4] = 3; polys[t * 4 + 1] = t * 3; polys[t * 4 + 2] = t * 3 + 1; polys[t * 4 + 3] = t * 3 + 2; } }
+    const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+    pd.getPoints().setData(pts, 3); pd.getPolys().setData(polys);
+    if (normals && normals.length === pts.length) {
+      pd.getPointData().setNormals(vtk.Common.Core.vtkDataArray.newInstance({ name: "Normals", values: normals, numberOfComponents: 3 }));
+    }
+    const mapper = vtk.Rendering.Core.vtkMapper.newInstance(); mapper.setInputData(pd);
+    const actor = vtk.Rendering.Core.vtkActor.newInstance(); actor.setMapper(mapper); actor.setPickable(true);
+    const pr = actor.getProperty();
+    // a thermal model's placed parts each carry a colour of their own; any other skin is one body
+    const col = Array.isArray(pt.color) && pt.color.length === 3 ? pt.color : BODY;
+    pr.setColor(col[0], col[1], col[2]); pr.setEdgeVisibility(false);
+    pr.setInterpolationToPhong();
+    pr.setAmbient(AMBIENT); pr.setDiffuse(DIFFUSE); pr.setSpecular(SPECULAR); pr.setSpecularPower(20);
+    ren.addActor(actor);
+    skins.push({ actor, pd, pts, polys });
+  });
+  /* THE PARTS - a thermal model drawn as its placed parts: the legend names each colour */
+  if (surf.parts) host.appendChild(partsLegend(surf.patches || []));
+  /* THE SHARP EDGES - dark hairlines where faces meet at an angle, and along open rims */
+  let edgeCount = 0;
+  if (surf.edges && surf.edges.lines_b64) {
+    const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+    pd.getPoints().setData(b64f32(surf.edges.points_b64), 3);
+    const lines = b64u32(surf.edges.lines_b64); pd.getLines().setData(lines); edgeCount = lines.length / 3;
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+    const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+    const pp = ac.getProperty(); pp.setColor(...EDGE); pp.setLineWidth(1); pp.setLighting(false); pp.setOpacity(0.9);
+    ren.addActor(ac);
+  }
+  cam.azimuth(45); cam.elevation(25);
+  ren.resetCamera(); rw.render();
+  const bs = ren.computeVisiblePropBounds();
+  const diag = Math.max(Math.hypot(bs[1] - bs[0], bs[3] - bs[2], bs[5] - bs[4]), 1e-9);
+  // THE FIT IS THE PART'S. The far-field box, when drawn, is many part-lengths wide; framing on
+  // it would leave the part a speck in the middle.
+  const partBounds = bs.slice();
+  const centre = [(bs[0] + bs[1]) / 2, (bs[2] + bs[3]) / 2, (bs[4] + bs[5]) / 2];
+
+  // THE FRAMING FOLLOWS THE CANVAS. The workbench grid gives the canvas its size a tick after
+  // the stage is appended, so the first fit is made against a placeholder box; every size change
+  // until the user has moved the camera re-fits, and after that only "Fit" does.
+  function fit() {
+    ren.resetCamera(partBounds);
+    // resetCamera fits the part to the view's HEIGHT; a canvas taller than it is wide (the
+    // drawer open on a small window) would crop the sides, so back off by the aspect
+    const [w, h] = apiRW.getSize(), a = w / Math.max(h, 1);
+    if (a < 1) { cam.dolly(a); ren.resetCameraClippingRange(); }
+    rw.render(); }
+  /* THE OPENING VIEW: the drawing-office three-quarter view, framed on the part, with the axis the
+     user says is up pointing up - the one they set for this check, else the one the check
+     proposes (p.up_axis), else +Z */
+  const upSel = box.querySelector("#gs-up-" + sessionId);
+  let upAxis = (upSel && upSel.value) || "+z";
+  function iso() {
+    cam.setPosition(centre[0] - diag, centre[1] - diag, centre[2] + 0.8 * diag);
+    cam.setFocalPoint(...centre); cam.setViewUp(0, 0, 1);
+    orient(cam, upAxis, [-1, -1, 0.8]);
+    fit();
+  }
+  canvas.fit = fit;             // re-frame on a size change until the user takes the camera
+  if (upSel) upSel.onchange = () => { upAxis = upSel.value; saveUp("session", sessionId, upAxis); iso(); };
+  const fitBtn = box.querySelector("#gs-fit-" + sessionId);
+  if (fitBtn) fitBtn.onclick = () => iso();
+  // THE TOOLBAR: View and Snapshot here, Measure wired below where the ruler is
+  const tb = bindStageTools(box, sessionId, { ren, rw, apiRW, cam, sceneBg, upAxis: () => upAxis, fit, iso,
+    measure: (on) => { if (on !== measuring) setMeasure(on); } });
+
+  /* THE STICKERS - a ball on every opening, at the position the check measured, and an HTML pin
+     with its number that follows it every frame. The pin is the thing to click: it is never
+     hidden by the part, only dimmed when its mouth faces away from the camera. */
+  const pins = [];
+  let sel = null;
+  const panel = box.querySelector(".gc-panel");
+  const form = panel.querySelector(".gc-form");
+  function centreOf(o) {
+    return o.centroid_m && o.centroid_m.length === 3 ? o.centroid_m : (o.centroid_mm || [0, 0, 0]).map((v) => v / 1000);
+  }
+  function addPin(o) {
+    const c = centreOf(o), n = o.normal || [0, 0, 1];
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance();
+    mp.setInputData(spherePd(c[0], c[1], c[2], 0.012 * diag));
+    const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+    const pp = ac.getProperty(); pp.setColor(STICKER[0], STICKER[1], STICKER[2]);
+    pp.setAmbient(0.55); pp.setDiffuse(0.6); pp.setSpecular(0.2);
+    ren.addActor(ac);
+    const el = document.createElement("div"); el.className = "v-pin gc-pin"; el.textContent = String(o.id);
+    el.title = "opening " + o.id + " - click to select";
+    el.onclick = (ev) => { ev.stopPropagation(); select(o.id); };
+    host.appendChild(el);
+    const pn = { id: o.id, o: { id: o.id, c, n }, actor: ac, el };
+    // the pin follows its point from the panel's one overlay loop; it is never occluded by the
+    // part, only dimmed when its mouth faces away, and it is gone entirely on an external case
+    pn.off = overlay.anchor(el, () => pn.o.c, {
+      hidden: () => (form.querySelector(".gc-flow") || {}).value === "external",
+      normal: () => pn.o.n });
+    pins.push(pn);
+  }
+  function removePin(id) {
+    const k = pins.findIndex((pn) => pn.id === id); if (k < 0) return;
+    ren.removeActor(pins[k].actor); pins[k].off(); pins[k].el.remove(); pins.splice(k, 1);
+    if (sel === id) sel = null;
+    rw.render();
+  }
+  function rows() { return [...form.querySelectorAll(".gc-table tbody tr")]; }
+  function select(id) {
+    sel = sel === id ? null : id;
+    pins.forEach((pn) => { const on = pn.id === sel;
+      const pp = pn.actor.getProperty();
+      pp.setColor(on ? SEL[0] : STICKER[0], on ? SEL[1] : STICKER[1], on ? SEL[2] : STICKER[2]);
+      pn.el.classList.toggle("sel", on); });
+    rows().forEach((tr) => { const on = Number(tr.dataset.id) === sel; tr.classList.toggle("sel", on);
+      if (on) { tr.scrollIntoView({ block: "nearest" }); const inp = tr.querySelector(".gc-name"); if (inp && !inp.disabled) inp.focus({ preventScroll: true }); } });
+    rw.render();
+  }
+  /* AN FEA PART'S HOT SPOTS (the server's fea.measure, FEA build step 3): a small ball on every
+     hole, fillet, notch and sharp inside corner the mesh will be refined at, and a tag with its
+     number that follows it every frame. Shown only - version 1 refines them all automatically, so
+     a tag lights its line in the panel and nothing more. */
+  let spots = [];
+  /* EVERY hot spot gets its mark: past SPOT_TAGS of them a numbered tag on each would bury the part,
+     so each is a small mark without a number (its number shows when it is pointed at or chosen) */
+  const SPOT_TAGS = 40;
+  let spotMarks = false;
+  function setSpots(list) {
+    spots.forEach((s) => { ren.removeActor(s.actor); s.off(); s.el.remove(); });
+    spots = [];
+    spotMarks = (list || []).length > SPOT_TAGS;
+    (list || []).forEach(addSpot);
+    bindMeasure(panel, lightSpot);
+    rw.render();
+  }
+  function addSpot(h) {
+    if (!h.at_mm || h.at_mm.length !== 3) return;
+    const c = h.at_mm.map((v) => v / 1000);
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance();
+    mp.setInputData(spherePd(c[0], c[1], c[2], 0.008 * diag));
+    const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+    const col = h.type === "interface_overlap" ? OVERLAP : h.type === "interface_touching" ? TOUCH : SPOT;
+    const pp = ac.getProperty(); pp.setColor(col[0], col[1], col[2]);
+    pp.setAmbient(0.55); pp.setDiffuse(0.6); pp.setSpecular(0.2);
+    ren.addActor(ac);
+    const el = document.createElement("div");
+    el.className = "v-pin fea-spot" + (String(h.type || "").startsWith("interface_") ? " fea-itf" : "") + (spotMarks ? " mark" : "");
+    el.textContent = String(h.id); el.dataset.spot = String(h.id);
+    el.title = `${h.id}: ${h.shape || h.type}${h.capped ? " (refinement capped)" : ""}`;
+    el.onclick = (ev) => { ev.stopPropagation(); lightSpot(h.id); };
+    host.appendChild(el);
+    const sp = { id: h.id, c, el, actor: ac };
+    sp.off = overlay.anchor(el, () => sp.c);
+    spots.push(sp);
+  }
+  function lightSpot(id) {
+    spots.forEach((s) => s.el.classList.toggle("sel", s.id === id));
+    lightSpotRow(panel, id);
+  }
+  if (p.hot_spots) setSpots(p.hot_spots);
+
+  /* LOOK INTO A MOUTH - the close-up the pictures had, now a camera move: from outside, straight
+     down the opening's normal, framed on it */
+  function look(id) {
+    const pn = pins.find((x) => x.id === id); if (!pn) return;
+    const { c, n } = pn.o;
+    cam.setFocalPoint(c[0], c[1], c[2]);
+    cam.setPosition(c[0] + n[0] * 0.9 * diag, c[1] + n[1] * 0.9 * diag, c[2] + n[2] * 0.9 * diag);
+    // the chosen up stays up, unless the mouth faces straight along it
+    const u = upVector(upAxis), along = Math.abs(n[0] * u[0] + n[1] * u[1] + n[2] * u[2]);
+    cam.setViewUp(...(along < 0.9 ? u : (Math.abs(u[2]) > 0.5 ? [0, 1, 0] : [0, 0, 1])));
+    ren.resetCameraClippingRange(); cam.zoom(1.6); rw.render();
+    canvas.touched = true;
+    if (sel !== id) select(id);
+  }
+
+  /* ADDING A STICKER: click the part where the opening is. The click is a ray through the clicked
+     pixel, read against the check's own holes (cad/open_ends on the server - the same holes the
+     upload's stickers come from), in this order: the hole the ray looks into - through it, where
+     there is no surface to click, or onto the end face around it - else the measured flat face
+     the click lands on, else the hole nearest the spot clicked. Each carries a real centre, size
+     and direction. When none is there the sticker is never dropped on the wall: the stage asks
+     for the hole's edge instead - two more clicks on its rim - and the circle through the three
+     points is the opening. Esc cancels. When the user says the file is the fluid volume itself,
+     its mouths are faces, not holes, and only the measured faces are read. */
+  let addMode = false, downXY = null;
+  let trace = null;                                  // the rim points clicked so far, while tracing
+  const traceDots = [];
+  const ADD_HINT = "then click the part where it is";
+  const TRACE_HINT = "Couldn't find a hole here: click 2 more points around its edge";
+  function hint(text) { const th = form.querySelector(".gc-tools-hint"); if (th) th.textContent = text; }
+  function setAddMode(on, said) {
+    addMode = on;
+    endTrace();
+    if (on && measuring) setMeasure(false);
+    const b = form.querySelector(".gc-add"); if (b) { b.classList.toggle("armed", on); b.textContent = on ? "Click the part…" : "Add an opening"; }
+    host.style.cursor = on ? "crosshair" : "";
+    hint(on ? "click the spot on the part where the opening is (dragging still turns it)" : (said || ADD_HINT));
+    if (on) setTimeout(clicksNow, 30);               // read the skin while the user aims, not on the click
+  }
+  // what a click is read against: the skin's triangles and the check's holes, read once
+  let clicks = null;
+  function clicksNow() {
+    if (!clicks) clicks = clickIndex(skins.map((s) => ({ pts: s.pts, polys: s.polys })), p.holes || []);
+    return clicks;
+  }
+  /** The ray through a point on the canvas, from the camera into the scene, in the skin's units.
+   *  It starts at the camera, not at the near clipping plane, which a camera moved without a
+   *  re-fit can leave beyond the part. */
+  function rayAt(clientX, clientY) {
+    const rect = host.getBoundingClientRect(), size = apiRW.getSize();
+    const x = (clientX - rect.left) / rect.width, y = 1 - (clientY - rect.top) / rect.height;
+    const aspect = size[0] / Math.max(size[1], 1);
+    const a = ren.normalizedDisplayToWorld(x, y, 0, aspect), b = ren.normalizedDisplayToWorld(x, y, 1, aspect);
+    const dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    const cp = cam.getPosition();
+    const back = ((a[0] - cp[0]) * dir[0] + (a[1] - cp[1]) * dir[1] + (a[2] - cp[2]) * dir[2]) / L;
+    return { origin: [a[0] - dir[0] / L * back, a[1] - dir[1] / L * back, a[2] - dir[2] / L * back], dir };
+  }
+  const r6 = (v) => Math.round(v * 1e6) / 1e6, r2 = (v) => Math.round(v * 100) / 100;
+  /** The measured flat face that is this hole, when the measuring step measured it: the same
+   *  direction, centre and size. A STEP file's faces are exact, so theirs are the numbers. */
+  function measuredAs(h) {
+    const n = h.normal, c = h.centroid_m, d = (h.diameter_mm || 0) / 1000;
+    return (p.faces || []).find((f) => {
+      const fn = f.normal || [0, 0, 1], fc = f.centroid_m || (f.centroid_mm || [0, 0, 0]).map((v) => v / 1000);
+      const fd = (f.diameter_mm || 0) / 1000;
+      return Math.abs(fn[0] * n[0] + fn[1] * n[1] + fn[2] * n[2]) >= 0.95 && Math.abs(fd - d) <= 0.1 * d
+        && Math.hypot(fc[0] - c[0], fc[1] - c[1], fc[2] - c[2]) <= 0.1 * d;
+    }) || null;
+  }
+  /** A new opening on a hole, as the check measured it: centre, size, which way it faces. */
+  function addHole(h) {
+    const f = measuredAs(h);
+    if (f) return place(fromFace(f, { open_end: true }));
+    const id = nextId();
+    return place({ id, name: `opening_${id}`, role: "outlet", shape: h.shape, kind: h.kind, confidence: 0.5,
+      centroid_m: h.centroid_m, centroid_mm: h.centroid_mm, normal: h.normal,
+      diameter_mm: h.diameter_mm, width_mm: h.width_mm, height_mm: h.height_mm,
+      // an annular mouth: the centre body standing in it, so the opening confirmed is the ring
+      inner_diameter_mm: h.inner_diameter_mm, flow_area_mm2: h.flow_area_mm2,
+      added: true, snapped: true, open_end: true });
+  }
+  /** What a click does, along the ray through the clicked pixel (see above): the opening it
+   *  added, or null - nothing met, or the stage now asking for the hole's edge. */
+  function addAt(ray) {
+    const idx = clicksNow();
+    if (trace) return traceAt(snapAt({ ...idx, holes: [] }, ray).hit, ray.origin);
+    const fluid = (form.querySelector(".gc-kind") || {}).value === "fluid-domain";
+    const s = snapAt(fluid ? { ...idx, holes: [] } : idx, ray);
+    if (s.through) return done(addHole(s.through), "Snapped to the hole there.");
+    if (!s.hit) return null;
+    const face = faceAt(s.hit.point, s.hit.normal);
+    if (face) return done(place(fromFace(face)), "");
+    if (s.near) return done(addHole(s.near), "Snapped to the hole there.");
+    trace = [];
+    return traceAt(s.hit, ray.origin);
+  }
+  function done(o, said) { setAddMode(false, said); return o; }
+  /** TRACING A HOLE the check did not find: each click is a point on its rim; at the third, the
+   *  circle through them is the opening - its centre, its diameter, and the three points' plane
+   *  turned to face the viewer, who clicked from outside the part. */
+  function traceAt(hit, viewer) {
+    if (!hit) return null;
+    trace.push(hit.point);
+    const dot = vtk.Rendering.Core.vtkActor.newInstance(), mp = vtk.Rendering.Core.vtkMapper.newInstance();
+    mp.setInputData(spherePd(hit.point[0], hit.point[1], hit.point[2], 0.006 * diag));
+    dot.setMapper(mp); dot.setPickable(false); dot.getProperty().setColor(SEL[0], SEL[1], SEL[2]);
+    ren.addActor(dot); traceDots.push(dot); rw.render();
+    if (trace.length < 3) {
+      hint(trace.length === 1 ? TRACE_HINT : "click 1 more point around its edge (Esc cancels)");
+      return null;
+    }
+    const c = circleThrough(trace[0], trace[1], trace[2], viewer);
+    if (!c) {                                        // three points in a line make no circle
+      trace.pop(); ren.removeActor(traceDots.pop()); rw.render();
+      hint("Those points lie in a line: click another point around the edge");
+      return null;
+    }
+    const id = nextId();
+    const o = place({ id, name: `opening_${id}`, role: "outlet", shape: "circle", kind: "traced", confidence: 0.5,
+      centroid_m: c.centre.map(r6), centroid_mm: c.centre.map((v) => r2(v * 1000)), normal: c.normal.map((v) => Math.round(v * 1e5) / 1e5),
+      diameter_mm: r2(c.diameter * 1000), added: true, snapped: true, traced: true });
+    return done(o, "Placed on the circle through your three points.");
+  }
+  function endTrace() {
+    trace = null;
+    if (traceDots.length) { traceDots.splice(0).forEach((a) => ren.removeActor(a)); rw.render(); }
+  }
+  function onKey(e) {
+    if (e.key !== "Escape") return;
+    if (addMode) setAddMode(false);
+    if (measuring) setMeasure(false);
+  }
+  document.addEventListener("keydown", onKey);
+  function nextId() { return Math.max(0, ...(p.openings || []).map((o) => Number(o.id) || 0)) + 1; }
+  function fromFace(f, extra) {
+    const id = nextId();
+    return { id, name: `opening_${id}`, role: "outlet", shape: f.shape, kind: f.kind, confidence: 0.5,
+      centroid_m: f.centroid_m, centroid_mm: f.centroid_mm, normal: f.normal,
+      diameter_mm: f.diameter_mm, width_mm: f.width_mm, height_mm: f.height_mm,
+      inner_diameter_mm: f.inner_diameter_mm, flow_area_mm2: f.flow_area_mm2,
+      added: true, snapped: true, ...extra };
+  }
+  /** The measured flat face a point on the part lies on, or null. Of concentric faces - a coaxial
+   *  fitting's inner and outer port share a centre - the smallest one that still reaches the
+   *  point is the one clicked; a face turned away from the clicked surface is never it. */
+  function faceAt(point, normal) {
+    let best = null, bestHalf = Infinity, bestD = Infinity;
+    (p.faces || []).forEach((f) => {
+      const fn = f.normal || [0, 0, 1];
+      if (normal && (fn[0] * normal[0] + fn[1] * normal[1] + fn[2] * normal[2]) < 0.5) return;
+      const fc = f.centroid_m || (f.centroid_mm || [0, 0, 0]).map((v) => v / 1000);
+      const half = Math.max(f.width_mm || 0, f.height_mm || 0, f.diameter_mm || 0) / 1000 / 2;
+      const dd = Math.hypot(point[0] - fc[0], point[1] - fc[1], point[2] - fc[2]);
+      if (dd > 1.1 * half + 0.003) return;                // the point is not on this face (a tenth of slack)
+      if (half < bestHalf || (half === bestHalf && dd < bestD)) { best = f; bestHalf = half; bestD = dd; }
+    });
+    return best;
+  }
+  /** A new opening at a point on the part (the support hook's way in): on the measured flat face
+   *  there, else the point itself, with its size left for the user to type. Returns the opening. */
+  function add(point, normal) {
+    const face = faceAt(point, normal);
+    if (face) return place(fromFace(face));
+    const id = nextId();
+    return place({ id, name: `opening_${id}`, role: "outlet", shape: "unknown", kind: "picked", confidence: 0.3,
+      centroid_m: point.slice(), centroid_mm: point.map((v) => r2(v * 1000)), normal: normal.slice(), added: true });
+  }
+  /** The new opening's row and pin, selected. */
+  function place(o) {
+    p.openings = [...(p.openings || []), o];
+    const tbody = form.querySelector(".gc-table tbody");
+    if (tbody) { tbody.insertAdjacentHTML("beforeend", rowHtml(o, p)); }
+    else {
+      // the first opening on a part that had none: the table takes the "no openings" note's
+      // place, and the Add button beside it stays
+      const table = `<table class="gc-table">${tableHead()}<tbody>${rowHtml(o, p)}</tbody></table>`;
+      const note = form.querySelector(".gc-int .gc-note");
+      if (note) note.outerHTML = table; else form.querySelector(".gc-int").insertAdjacentHTML("afterbegin", table);
+    }
+    addPin(o); rebind(); select(o.id); rw.render();
+    return o;
+  }
+  function remove(id) {
+    p.openings = (p.openings || []).filter((o) => Number(o.id) !== Number(id));
+    form.querySelector(`.gc-table tr[data-id="${id}"]`)?.remove();
+    removePin(Number(id));
+  }
+  host.addEventListener("pointerdown", (e) => { downXY = [e.clientX, e.clientY]; }, true);
+  host.addEventListener("pointerup", (e) => {
+    if (!(addMode || measuring) || !downXY) return;
+    if (e.target && e.target.closest && e.target.closest(".gc-pin,.vt,.v-ov")) return;
+    if (Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]) > 6) return;
+    if (measuring) measureAt(e.clientX, e.clientY);
+    else addAt(rayAt(e.clientX, e.clientY));
+  }, true);
+
+  /* MEASURING: two clicks on the part draw a thin line between them, a dot at each end and the
+     distance beside it, in the unit the sizes are shown in. A click within a few pixels of a
+     hole's edge lands on that edge, so a hole's width across is two clicks. A third click starts
+     a new measurement; Esc or the button ends it. It sends nothing and changes nothing the user
+     confirms - a ruler, not an answer. */
+  let measuring = false;
+  const measurePts = [], measureActors = [];
+  let measureLabel = null;
+  const RIM_SNAP_PX = 8;
+  const measVal = box.querySelector("#gs-meas-val-" + sessionId), measNote = box.querySelector("#gs-meas-note-" + sessionId);
+  const MEASURE_NOTE = measNote ? measNote.textContent : "";
+  function setMeasure(on) {
+    measuring = on;
+    clearMeasure();
+    if (on && addMode) setAddMode(false);
+    // the toolbar's Measure is the switch: ending the ruler any other way closes its overlay too
+    if (!on && tb && tb.current() === "measure") tb.close();
+    if (on && tb && tb.current() !== "measure") tb.open("measure");
+    host.style.cursor = on ? "crosshair" : "";
+    hint(ADD_HINT);
+  }
+  function clearMeasure() {
+    measurePts.length = 0;
+    measureActors.splice(0).forEach((a) => ren.removeActor(a));
+    if (measureLabel) { measureLabel.remove(); measureLabel = null; }
+    showMeasured();
+    rw.render();
+  }
+  /** The overlay says the distance, and what to click next. */
+  function showMeasured() {
+    if (!measVal) return;
+    const m = measuredNow();
+    measVal.textContent = m.label || "-";
+    if (measNote) measNote.textContent = m.label ? "Click again to start a new one." : (measurePts.length ? "Now click the second point." : MEASURE_NOTE);
+  }
+  const measClear = box.querySelector("#gs-meas-clear-" + sessionId);
+  if (measClear) measClear.onclick = () => clearMeasure();
+  /** Whether a point is in front of the camera (whatever the clipping planes say). */
+  function inFront(pt) {
+    const cp = cam.getPosition(), dop = cam.getDirectionOfProjection();
+    return (pt[0] - cp[0]) * dop[0] + (pt[1] - cp[1]) * dop[1] + (pt[2] - cp[2]) * dop[2] > 0;
+  }
+  /** Where a point of the part is on the screen, in client pixels; null when it is behind the camera. */
+  function screenOf(pt) {
+    if (!inFront(pt)) return null;
+    const size = apiRW.getSize(), rect = host.getBoundingClientRect();
+    const nd = ren.worldToNormalizedDisplay(pt[0], pt[1], pt[2], size[0] / size[1]);
+    return [rect.left + nd[0] * rect.width, rect.top + (1 - nd[1]) * rect.height];
+  }
+  /** The hole edge point nearest a click on the screen, within RIM_SNAP_PX, that the camera can
+   *  see (nothing of the part stands between them), or null. */
+  function rimPointNear(clientX, clientY) {
+    let best = null, bestD = RIM_SNAP_PX;
+    for (const h of p.holes || []) {
+      for (const pt of [...(h.loop_m || []), ...(h.outer_m || [])]) {
+        const sp = screenOf(pt);
+        if (!sp) continue;
+        const dd = Math.hypot(sp[0] - clientX, sp[1] - clientY);
+        if (dd < bestD) { best = pt; bestD = dd; }
+      }
+    }
+    if (!best) return null;
+    const cp = cam.getPosition(), dir = [best[0] - cp[0], best[1] - cp[1], best[2] - cp[2]];
+    const L = Math.hypot(dir[0], dir[1], dir[2]);
+    const hit = snapAt({ ...clicksNow(), holes: [] }, { origin: cp, dir }).hit;
+    return hit && hit.t < L - 1e-4 * diag ? null : best;      // hidden behind the part: not it
+  }
+  /** One measuring click at a point on the canvas: the point it lands on (a hole's edge when one
+   *  is that close), and - at the second - the line, the dots and the distance. */
+  function measureAt(clientX, clientY) {
+    const pt = rimPointNear(clientX, clientY) || (snapAt({ ...clicksNow(), holes: [] }, rayAt(clientX, clientY)).hit || {}).point;
+    if (!pt) return null;
+    if (measurePts.length >= 2) clearMeasure();               // a third click starts again
+    measurePts.push(pt);
+    showMeasured();
+    const dotPd = spherePd(pt[0], pt[1], pt[2], 0.004 * diag);
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(dotPd);
+    const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+    ac.getProperty().setColor(SEL[0], SEL[1], SEL[2]); ac.getProperty().setLighting(false);
+    ren.addActor(ac); measureActors.push(ac);
+    if (measurePts.length === 2) {
+      const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+      pd.getPoints().setData(Float32Array.from([...measurePts[0], ...measurePts[1]]), 3);
+      pd.getLines().setData(Uint32Array.from([2, 0, 1]));
+      const lm = vtk.Rendering.Core.vtkMapper.newInstance(); lm.setInputData(pd);
+      const la = vtk.Rendering.Core.vtkActor.newInstance(); la.setMapper(lm); la.setPickable(false);
+      const lp = la.getProperty(); lp.setColor(SEL[0], SEL[1], SEL[2]); lp.setLineWidth(1.5); lp.setLighting(false);
+      ren.addActor(la); measureActors.push(la);
+      measureLabel = document.createElement("div");
+      measureLabel.className = "gc-mlabel";
+      measureLabel.textContent = measuredNow().label;
+      host.appendChild(measureLabel);
+    }
+    rw.render();
+    return measuredNow();
+  }
+  /** The measurement as it stands: its points, its length in the reading's millimetres, and the
+   *  words beside the line - the number as the sizes on the form show it, in the file's unit. */
+  function measuredNow() {
+    if (measurePts.length < 2) return { points: measurePts.slice(), mm: null, label: null };
+    const [a, b] = measurePts;
+    const mm = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) * 1000;
+    return { points: measurePts.slice(), mm, label: `${shown(mm, p)} ${unitOf(p)}` };
+  }
+  const mline = box.querySelector(".v-mline");
+  function placeMeasureLabel(aspect, rect) {
+    const two = !!measureLabel && measurePts.length === 2;
+    const ok = two && measurePts.every(inFront);
+    if (mline) mline.toggleAttribute("hidden", !ok);
+    if (!measureLabel) return;
+    measureLabel.style.display = ok ? "" : "none";
+    if (!ok) return;
+    const [a, b] = measurePts.map((pt) => { const nd = ren.worldToNormalizedDisplay(pt[0], pt[1], pt[2], aspect);
+      return [nd[0] * rect.width, (1 - nd[1]) * rect.height]; });
+    if (mline) { const ln = mline.firstElementChild;
+      ln.setAttribute("x1", a[0]); ln.setAttribute("y1", a[1]); ln.setAttribute("x2", b[0]); ln.setAttribute("y2", b[1]); }
+    measureLabel.style.left = ((a[0] + b[0]) / 2) + "px"; measureLabel.style.top = ((a[1] + b[1]) / 2) + "px";
+  }
+
+  /* the form is re-drawn when the model's labels arrive, so its controls are re-bound then */
+  function rebind() {
+    rows().forEach((tr) => {
+      const n = tr.querySelector(".gc-n"); if (n) { n.title = "click to look into this opening"; n.onclick = () => look(Number(tr.dataset.id)); }
+      const x = tr.querySelector(".gc-x"); if (x) x.onclick = () => remove(Number(tr.dataset.id));
+      if (!tr.dataset.bound) { tr.dataset.bound = "1"; tr.addEventListener("focusin", () => { const id = Number(tr.dataset.id); if (sel !== id) select(id); }); }
+    });
+    const addBtn = form.querySelector(".gc-add"); if (addBtn) addBtn.onclick = () => setAddMode(!addMode);
+    // pins follow the rows: a row without a pin gets one, a pin without a row goes
+    const ids = new Set(rows().map((tr) => Number(tr.dataset.id)));
+    pins.slice().forEach((pn) => { if (!ids.has(pn.id)) removePin(pn.id); });
+    (p.openings || []).forEach((o) => { if (ids.has(Number(o.id)) && !pins.some((pn) => pn.id === Number(o.id))) addPin(o); });
+  }
+  rebind();
+
+  /* A BODY IN A FLOW: an arrow for the way the fluid travels and the far-field box the mesh
+     will be built in, both drawn from the form and redrawn as the user changes it. */
+  let decor = [];
+  function clearDecor() { decor.forEach((a) => ren.removeActor(a)); decor = []; }
+  function lineActor(pts, lines, color, width) {
+    const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+    pd.getPoints().setData(Float32Array.from(pts), 3); pd.getLines().setData(Uint32Array.from(lines));
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+    const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+    const pp = ac.getProperty(); pp.setColor(...color); pp.setLineWidth(width); pp.setLighting(false);
+    ren.addActor(ac); decor.push(ac); return ac;
+  }
+  function refreshExternal() {
+    clearDecor();
+    const flowSel = form.querySelector(".gc-flow");
+    const external = !!flowSel && flowSel.value === "external";
+    pins.forEach((pn) => { pn.actor.setVisibility(!external); if (external) pn.el.style.display = "none"; });
+    if (!external) { rw.render(); return; }
+    const ex = readExternal(form, p);
+    const axis = ex.flow_axis && ex.flow_axis !== "unknown" ? ex.flow_axis : "+x";
+    const k = { x: 0, y: 1, z: 2 }[axis[1]], sign = axis[0] === "-" ? -1 : 1;
+    const dir = [0, 0, 0]; dir[k] = sign;
+    const size = [partBounds[1] - partBounds[0], partBounds[3] - partBounds[2], partBounds[5] - partBounds[4]];
+    const L = (ex.reference_length_mm || 0) > 0 ? ex.reference_length_mm / 1000 : (size[k] || diag);
+    const c = centre;
+    const half = 0.7 * Math.max(size[k], 0.3 * diag);
+    const tail = c.map((v, i) => v - dir[i] * half), tip = c.map((v, i) => v + dir[i] * half);
+    const u = k === 2 ? [1, 0, 0] : [0, 0, 1], w = [dir[1] * u[2] - dir[2] * u[1], dir[2] * u[0] - dir[0] * u[2], dir[0] * u[1] - dir[1] * u[0]];
+    const h = 0.12 * half;
+    const back = tip.map((v, i) => v - dir[i] * h * 2);
+    const pts = [...tail, ...tip, ...back.map((v, i) => v + u[i] * h), ...back.map((v, i) => v - u[i] * h),
+                 ...back.map((v, i) => v + w[i] * h), ...back.map((v, i) => v - w[i] * h)];
+    lineActor(pts, [2, 0, 1, 2, 1, 2, 2, 1, 3, 2, 1, 4, 2, 1, 5], SEL, 3);
+    const e = ex.extents || {};
+    const lo = partBounds.filter((_, i) => i % 2 === 0), hi = partBounds.filter((_, i) => i % 2 === 1);
+    const up = (sign > 0 ? e.upstream : e.downstream) || 5, down = (sign > 0 ? e.downstream : e.upstream) || 5;
+    lo[k] -= up * L; hi[k] += down * L;
+    const vert = k === 2 ? 1 : 2, side = [0, 1, 2].find((i) => i !== k && i !== vert);
+    lo[side] -= (e.lateral || 5) * L; hi[side] += (e.lateral || 5) * L;
+    hi[vert] += (e.vertical || 5) * L;
+    if (!ex.grounded) lo[vert] -= (e.vertical || 5) * L;
+    const P = [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], hi[1], lo[2]],
+               [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]], [hi[0], hi[1], hi[2]], [lo[0], hi[1], hi[2]]];
+    const E = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+    lineActor(P.flat(), E.flatMap(([a, b]) => [2, a, b]), [0.45, 0.6, 0.8], 1);
+    if (ex.grounded) {
+      const g = lo[vert], Q = P.filter((q) => q[vert] === g);
+      lineActor(Q.flat(), [2, 0, 2, 2, 1, 3], [0.45, 0.6, 0.8], 1);
+    }
+    rw.render();
+  }
+  panel.addEventListener("change", (ev) => { if (ev.target.closest(".gc-flow,.gc-axis,.gc-ground,.gc-ext")) refreshExternal(); });
+  panel.addEventListener("input", (ev) => { if (ev.target.closest(".gc-ref,.gc-extents")) refreshExternal(); });
+  refreshExternal();
+
+  /* THE AXES - bottom right, the X, Y and Z of the part turning with it, so the user always
+     knows which way the part's coordinates run. Drawn as a small overlay from the camera's
+     frame: an axis pointing away from the viewer is dimmed. */
+  const axesEl = box.querySelector(".gc-axes");
+  const axesLines = axesEl ? ["x", "y", "z"].map((k) => [axesEl.querySelector("line.ax-" + k), axesEl.querySelector("text.ax-" + k)]) : [];
+  let axesNow = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+  function drawAxes() {
+    if (!axesEl) return;
+    const dir = cam.getDirectionOfProjection(), up = cam.getViewUp();
+    const right = [dir[1] * up[2] - dir[2] * up[1], dir[2] * up[0] - dir[0] * up[2], dir[0] * up[1] - dir[1] * up[0]];
+    const rl = Math.hypot(right[0], right[1], right[2]) || 1;
+    right[0] /= rl; right[1] /= rl; right[2] /= rl;
+    const upp = [right[1] * dir[2] - right[2] * dir[1], right[2] * dir[0] - right[0] * dir[2], right[0] * dir[1] - right[1] * dir[0]];
+    const C = 42, L = 28;
+    axesNow = {};
+    ["x", "y", "z"].forEach((k, i) => {
+      // the world axis i on the screen: its parts along the camera's right, up and out
+      const sx = right[i], sy = upp[i], sz = -dir[i];
+      axesNow[k] = [sx, sy, sz];
+      const [line, label] = axesLines[i];
+      line.setAttribute("x2", (C + L * sx).toFixed(1)); line.setAttribute("y2", (C - L * sy).toFixed(1));
+      label.setAttribute("x", (C + (L + 9) * sx).toFixed(1)); label.setAttribute("y", (C - (L + 9) * sy).toFixed(1));
+      line.classList.toggle("back", sz < 0); label.classList.toggle("back", sz < 0);
+    });
+  }
+
+  // the stickers and the hot-spot tags place themselves, as anchors; what is left is the work
+  // that is not a single point - the axes gizmo and the two-ended measure line
+  overlay.each((aspect, rect) => { drawAxes(); placeMeasureLabel(aspect, rect); });
+
+  setRenderScale(); iso();
+
+  /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
+  window._vdbg = window._vdbg || {};
+  window._vdbg["gstage:" + sessionId] = {
+    pins: () => pins.length, spots: () => spots.map((s) => s.id), selected: () => sel, select, look, diag, add, addAt, rayAt, remove, iso,
+    tracing: () => (trace ? trace.length : null), adding: () => addMode,
+    measuring: () => measuring, measured: () => measuredNow(), measureAt, screenOf,
+    openings: () => (p.openings || []).map((o) => Number(o.id)),
+    external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length }),
+    visible: () => pins.filter((pn) => pn.el.style.display !== "none").length,
+    camera: () => cam.getPosition(), cam: () => cam, edges: () => edgeCount, axes: () => { drawAxes(); return axesNow; },
+    smooth: () => skins.some((s) => !!s.pd.getPointData().getNormals()),
+    upAxis: () => upAxis, setUp: (a) => { if (upSel) { upSel.value = a; upSel.onchange(); } },
+    render: () => rw.render(), tools: tb, dir: () => cam.getDirectionOfProjection().slice(),
+    material: () => { const pp = skins[0].actor.getProperty(); return { color: pp.getDiffuseColor().slice(), ambient: pp.getAmbient(), specular: pp.getSpecular() }; },
+    background: () => ren.getBackground().slice(),
+  };
+  return {
+    stop: () => { overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
+    rebind, refresh: refreshExternal, setSpots,
+  };
+}
+
+/* ======================================================================================
+ * THE FEA PART STAGE - a part for structural analysis, shown as itself.
+ *
+ * The part in 3D, drawn as the flow stage draws it but with no stickers, no flow arrow and no far
+ * field; beside it its size in the file's unit, the unit box, how many bodies the file has and
+ * what the clean check found, and the one question: "Is this your part and are the units right?"
+ * A file of several bodies is an assembly: its parts are listed, the places they touch are marked,
+ * and it asks how the parts are connected (bonded or contact). Once the part
+ * is measured, its thinnest wall and its hot spots (holes, fillets, notches, sharp inside corners)
+ * are listed and tagged on the part - shown only, as version 1 refines them all automatically.
+ * ====================================================================================== */
+async function openFeaStage(sessionId, d, confirm, opts) {
+  const f = d.fea || {};
+  // the scene draws stickers from the proposal's openings: an FEA part has none, but it has the
+  // hot spots its measurement found (shown, never edited)
+  const p = { ...(d.proposal || {}), openings: [],
+    hot_spots: [...((f.measure && f.measure.hot_spots) || []), ...interfaceMarks(f.assembly)] };
+  const id = "gstage-" + sessionId;
+  document.getElementById(id)?.remove();
+  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage"; box.id = id;
+  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}</div>
+    <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
+      <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
+      ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
+    </div>`;
+  let scene = null, closed = false;
+  // THE INTAKE'S ONE VIEWER: answered, the panel goes and the part stays until the run starts
+  const taken = takeOver(box, opts.anchorEl);
+  const stopAll = () => { if (scene) scene.stop(); taken(); };
+  holdIntake(box, stopAll);
+  const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
+  const panel = box.querySelector(".fea-panel");
+  bindFeaPanel(panel, f, p, {
+    confirm: (body, edits) => confirm(body, edits),
+    done: () => { closed = true; settleIntake(box); },
+  });
+  try {
+    await loadVtk();
+    const surf = await getGeometrySkin(sessionId);
+    if (!box.isConnected) return null;   // the run started while the part loaded: nothing left to draw
+    scene = initScene(sessionId, box, surf, p);
+    document.getElementById("gs-load-" + sessionId)?.remove();
+  } catch (e) {
+    console.warn("FEA stage unavailable, showing the card instead:", e && e.message);
+    release();
+    if (closed) return null;
+    if (opts.fallback) opts.fallback();
+    return null;
+  }
+  return {
+    release, settle: () => settleIntake(box),
+    // a unit settled in the chat reaches an untouched box; nothing else moves
+    update: (d2) => {
+      const q = (d2 && d2.proposal) || {};
+      followUnit(panel, p, q.unit, q.unit_basis);
+      // THE MEASUREMENT CAN LAND AFTER THE STAGE OPENED (the check was still naming): its lines and
+      // tags are drawn then
+      const m = d2 && d2.fea && d2.fea.measure;
+      const a = d2 && d2.fea && d2.fea.assembly;
+      // the bodies, the clean check and whether it can go on, when the full reading lands after a
+      // preview opened the stage: Proceed reads the same view (`f`), so a stop found late is shown
+      // with its way on rather than met as a refusal
+      // each line followed on its own: one that cannot be drawn never keeps the others stale (26 Oct: the
+      // clean check was redrawn and the parts' joints were not)
+      const follow = (fn) => { try { return !!fn(); } catch (e) { console.warn("FEA stage: not redrawn", e); return false; } };
+      if (d2 && d2.fea) { Object.assign(f, d2.fea); follow(() => followClean(panel, f)); }
+      const movedA = !!a && follow(() => followAssembly(panel, a));
+      const moved = (!!m && follow(() => followMeasure(panel, m, p, null))) || movedA;
+      if (moved) {
+        p.hot_spots = [...(((m || f.measure) || {}).hot_spots || []), ...interfaceMarks(a || f.assembly)];
+        if (scene) scene.setSpots(p.hot_spots);
+      }
+    },
+    isNaming: () => false,
+  };
+}
+
+/* ======================================================================================
+ * THE THERMAL MODEL STAGE - an ECXML upload, shown the way a thermal tool opens a model.
+ *
+ * The file already says what every part is, what it is made of, how much heat it gives off and
+ * where the fans and vents sit, so there is nothing here to name, no openings, no flow arrow and
+ * no far-field box. The parts are drawn in the colours the panel's list wears; clicking a row (or
+ * a part) lights that part and fades the rest, hovering says what it is, the case can be seen
+ * through, and the air box the file sets is drawn as faint lines. The one answer is the detail
+ * level, sent with "Mesh this model".
+ * ====================================================================================== */
+const AIRBOX = [0.43, 0.55, 0.69], OUTLINE = [1.0, 0.31, 0.0];
+const FADED = 0.12, XRAY = 0.18;
+
+async function openThermalStage(sessionId, d, confirm, opts) {
+  const t = d.thermal || {};
+  const id = "gstage-" + sessionId;
+  document.getElementById(id)?.remove();
+  const box = document.createElement("div"); box.className = "viewer gc-stage tm-stage"; box.id = id;
+  const hasCase = (t.tree || []).some((r) => r.kind === "enclosure" && r.region);
+  box.innerHTML = `<div class="v-bar gc-panel tm-panel">${thermalPanelHtml(t)}</div>
+    <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
+      <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the model…</div></div>
+      ${stageToolsHtml(sessionId, savedUp("session", sessionId) || "+z", { xray: hasCase })}
+      <button type="button" class="vp-b v-showall" id="gs-all-${sessionId}" hidden>Show every part</button>
+      <div class="tm-tip" hidden></div>
+    </div>`;
+  let scene = null, closed = false;
+  // THE INTAKE'S ONE VIEWER: answered, the panel goes and the model stays until the run starts
+  const taken = takeOver(box, opts.anchorEl);
+  const stopAll = () => { if (scene) scene.stop(); taken(); };
+  holdIntake(box, stopAll);
+  const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
+  const panelEl = box.querySelector(".tm-panel");
+  const panel = bindThermalPanel(panelEl, t, {
+    select: (region) => scene && scene.select(region),
+    hover: (region) => scene && scene.hover(region),
+    frame: (region) => scene && scene.frame(region),
+    probe: (name) => scene && scene.probe(name),
+    confirm: async (body) => {
+      await confirm(body, "");
+      closed = true;
+      settleIntake(box);                 // the panel goes; the model stays beside the conversation
+    },
+  });
+  try {
+    await loadVtk();
+    const surf = await getGeometrySkin(sessionId);
+    if (!box.isConnected) return null;   // the run started while the model loaded: nothing left to draw
+    scene = initThermalScene(sessionId, box, surf, t, panel);
+    document.getElementById("gs-load-" + sessionId)?.remove();
+  } catch (e) {
+    // the panel works without the picture: the card carries it instead
+    release();
+    if (closed) return null;             // confirmed already: no card for a model that is done
+    console.warn("thermal stage unavailable, showing the card instead:", e && e.message);
+    if (opts.fallback) opts.fallback();
+    return null;
+  }
+  return {
+    release, settle: () => settleIntake(box),
+    // the file's model does not move while the page waits: nothing to follow
+    update: () => {},
+    isNaming: () => false,
+  };
+}
+
+function initThermalScene(sessionId, box, surf, t, panel) {
+  const host = document.getElementById("gs-canvas-" + sessionId);
+  const sceneBg = background();
+  // the same shared boot the flow stage gets; the showall chip is on-canvas furniture, so a
+  // press on it is not the user taking the camera
+  const canvas = mountCanvas(host, { background: sceneBg, ignore: ".vt,.v-ov,.v-showall" });
+  const { ren, rw, apiRW, cam } = canvas;
+  const setRenderScale = canvas.setRenderScale;
+  const overlay = makeOverlay(canvas);
+  const rows = new Map((t.tree || []).filter((r) => r.region).map((r) => [r.region, r]));
+
+  /* THE PARTS - one actor each, under the region name the list's rows carry */
+  const parts = new Map();
+  (surf.patches || []).forEach((pt) => {
+    let pts, polys, normals = null;
+    if (pt.polys_b64) { pts = b64f32(pt.points_b64); polys = b64u32(pt.polys_b64);
+      if (pt.normals_b64) normals = b64f32(pt.normals_b64); }
+    else { pts = b64f32(pt.positions_b64); const n = pts.length / 9;
+      polys = new Uint32Array(n * 4);
+      for (let q = 0; q < n; q++) { polys[q * 4] = 3; polys[q * 4 + 1] = q * 3; polys[q * 4 + 2] = q * 3 + 1; polys[q * 4 + 3] = q * 3 + 2; } }
+    const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+    pd.getPoints().setData(pts, 3); pd.getPolys().setData(polys);
+    if (normals && normals.length === pts.length) {
+      pd.getPointData().setNormals(vtk.Common.Core.vtkDataArray.newInstance({ name: "Normals", values: normals, numberOfComponents: 3 }));
+    }
+    const mapper = vtk.Rendering.Core.vtkMapper.newInstance(); mapper.setInputData(pd);
+    const actor = vtk.Rendering.Core.vtkActor.newInstance(); actor.setMapper(mapper);
+    const row = rows.get(pt.name) || {};
+    // the list's colour is the part's colour: the same table on both sides (ecxml_place.PART_COLOURS)
+    const col = Array.isArray(row.color) ? row.color : Array.isArray(pt.color) ? pt.color : body();
+    const pr = actor.getProperty();
+    pr.setColor(col[0], col[1], col[2]); pr.setInterpolationToPhong();
+    pr.setAmbient(AMBIENT); pr.setDiffuse(DIFFUSE); pr.setSpecular(SPECULAR); pr.setSpecularPower(20);
+    ren.addActor(actor);
+    parts.set(pt.name, { actor, pd, pts, polys, index: null, isCase: (row.kind || "") === "enclosure" || pt.kind === "enclosure", row });
+  });
+  let edges = null;
+  if (surf.edges && surf.edges.lines_b64) {
+    const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+    pd.getPoints().setData(b64f32(surf.edges.points_b64), 3); pd.getLines().setData(b64u32(surf.edges.lines_b64));
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+    edges = vtk.Rendering.Core.vtkActor.newInstance(); edges.setMapper(mp); edges.setPickable(false);
+    const pp = edges.getProperty(); pp.setColor(...EDGE); pp.setLineWidth(1); pp.setLighting(false); pp.setOpacity(0.9);
+    ren.addActor(edges);
+  }
+  ren.resetCamera(); rw.render();
+  const bs = ren.computeVisiblePropBounds();
+  const partBounds = bs.slice();
+  const diag = Math.max(Math.hypot(bs[1] - bs[0], bs[3] - bs[2], bs[5] - bs[4]), 1e-9);
+  const centre = [(bs[0] + bs[1]) / 2, (bs[2] + bs[3]) / 2, (bs[4] + bs[5]) / 2];
+
+  function lines(P, E, color, width, opacity) {
+    const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+    pd.getPoints().setData(Float32Array.from(P.flat()), 3);
+    pd.getLines().setData(Uint32Array.from(E.flatMap(([a, b]) => [2, a, b])));
+    const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+    const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+    const pp = ac.getProperty(); pp.setColor(...color); pp.setLineWidth(width); pp.setLighting(false); pp.setOpacity(opacity);
+    ren.addActor(ac); return ac;
+  }
+  const BOX_E = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+  function boxPts(b) {
+    return [[b[0], b[2], b[4]], [b[1], b[2], b[4]], [b[1], b[3], b[4]], [b[0], b[3], b[4]],
+            [b[0], b[2], b[5]], [b[1], b[2], b[5]], [b[1], b[3], b[5]], [b[0], b[3], b[5]]];
+  }
+  /* THE AIR BOX the file sets: faint lines only, so it frames the model without hiding it. A box
+     the file does not set (Hexera's box around the parts) is not drawn: there is no room air. */
+  const dom = t.domain || {};
+  let airbox = null;
+  if (dom.source === "solutionDomain" && dom.box_mm && dom.box_mm.min && dom.box_mm.max) {
+    const lo = dom.box_mm.min.map((v) => v / 1000), hi = dom.box_mm.max.map((v) => v / 1000);
+    airbox = lines(boxPts([lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]]), BOX_E, AIRBOX, 1, 0.55);
+  }
+
+  /* SEE INSIDE: a case is drawn see-through, so the board and the chips in it show, and a click
+     goes through it to them. Its own row still lights it fully. */
+  let xray = [...parts.values()].some((p) => p.isCase);
+  // `selected`: the one part picked; `lit`: every part shown (that part, or a whole group)
+  let selected = null, lit = null, hovered = null, outline = null;
+  function paint() {
+    parts.forEach((p, region) => {
+      const pr = p.actor.getProperty();
+      let op = 1;
+      // a faded case is fainter still: its walls are many layers deep between the eye and the part
+      if (lit) op = lit.has(region) ? 1 : (p.isCase ? FADED / 2.5 : FADED);
+      else if (xray && p.isCase) op = XRAY;
+      pr.setOpacity(op);
+      pr.setAmbient(region === hovered || region === selected ? 0.55 : AMBIENT);
+      p.actor.setPickable(op >= 0.5);
+    });
+    if (edges) edges.getProperty().setOpacity(lit ? 0.12 : (xray ? 0.55 : 0.9));
+    if (outline) { ren.removeActor(outline); outline = null; }
+    if (lit) {
+      // one box around what is shown: the part, or the whole group
+      const b = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+      lit.forEach((r) => { const q = parts.get(r).pd.getBounds();
+        for (let i = 0; i < 6; i += 2) { b[i] = Math.min(b[i], q[i]); b[i + 1] = Math.max(b[i + 1], q[i + 1]); } });
+      const pad = 0.004 * diag;
+      outline = lines(boxPts([b[0] - pad, b[1] + pad, b[2] - pad, b[3] + pad, b[4] - pad, b[5] + pad]), BOX_E, OUTLINE, 1.5, 1);
+    }
+    const all = box.querySelector("#gs-all-" + sessionId); if (all) all.hidden = !lit;
+    rw.render();
+  }
+  /** Light one part (a region name), a group of them (a list), or none (null). */
+  function select(what) {
+    const list = (Array.isArray(what) ? what : what ? [what] : []).filter((r) => parts.has(r));
+    selected = !Array.isArray(what) && list.length ? list[0] : null;
+    lit = list.length ? new Set(list) : null;
+    paint();
+  }
+  function hover(region) { hovered = region && parts.has(region) ? region : null; paint(); }
+  function frame(region) {
+    const p = parts.get(region); if (!p) return;
+    select(region); panel.select(region);
+    ren.resetCamera(p.pd.getBounds()); cam.zoom(0.7); ren.resetCameraClippingRange(); rw.render();
+    canvas.touched = true;
+  }
+
+  /* PICKING: the ray through the pixel, against each part the user can see (a faded or
+     see-through part lets the click through). Parts are boxes and cylinders: a plain ray cast. */
+  function rayAt(clientX, clientY) {
+    const rect = host.getBoundingClientRect(), size = apiRW.getSize();
+    const x = (clientX - rect.left) / rect.width, y = 1 - (clientY - rect.top) / rect.height;
+    const aspect = size[0] / Math.max(size[1], 1);
+    const a = ren.normalizedDisplayToWorld(x, y, 0, aspect), b = ren.normalizedDisplayToWorld(x, y, 1, aspect);
+    const dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    const cp = cam.getPosition();
+    const back = ((a[0] - cp[0]) * dir[0] + (a[1] - cp[1]) * dir[1] + (a[2] - cp[2]) * dir[2]) / L;
+    return { origin: [a[0] - dir[0] / L * back, a[1] - dir[1] / L * back, a[2] - dir[2] / L * back],
+             dir: [dir[0] / L, dir[1] / L, dir[2] / L] };
+  }
+  function pickAt(clientX, clientY) {
+    const ray = rayAt(clientX, clientY);
+    let best = null, bestT = Infinity;
+    parts.forEach((p, region) => {
+      if (!p.actor.getPickable()) return;
+      if (!p.index) p.index = clickIndex([{ pts: p.pts, polys: p.polys }], []);
+      const hit = firstHit(p.index, ray.origin, ray.dir);
+      if (hit && hit.t < bestT) { bestT = hit.t; best = region; }
+    });
+    return best;
+  }
+  const tip = host.querySelector(".tm-tip");
+  function showTip(region, clientX, clientY) {
+    const r = region && rows.get(region);
+    if (!r) { tip.hidden = true; return; }
+    const rect = host.getBoundingClientRect();
+    tip.innerHTML = `<b>${esc(r.name)}</b><span>${esc([r.kind, r.material || "no material", watts(r.power_W)].filter(Boolean).join(" · "))}</span>`;
+    tip.title = partDetails(r);
+    tip.hidden = false;
+    tip.style.left = Math.max(8, Math.min(clientX - rect.left + 14, rect.width - 240)) + "px";
+    tip.style.top = Math.min(clientY - rect.top + 14, rect.height - 60) + "px";
+  }
+  let downXY = null, moveAt = null;
+  host.addEventListener("pointerdown", (e) => { downXY = [e.clientX, e.clientY]; }, true);
+  host.addEventListener("pointerup", (e) => {
+    if (!downXY || (e.target.closest && e.target.closest(".vt,.v-ov,.v-showall,.tm-probe"))) return;
+    if (Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]) > 6) return;
+    const region = pickAt(e.clientX, e.clientY);
+    const next = region && region === selected ? null : region;
+    select(next); panel.select(next);
+  }, true);
+  host.addEventListener("pointermove", (e) => {
+    if (e.buttons) { tip.hidden = true; return; }      // turning the model: no hover reading
+    const queued = moveAt !== null;
+    moveAt = [e.clientX, e.clientY];
+    if (queued) return;
+    requestAnimationFrame(() => {
+      if (!moveAt) return;
+      const [x, y] = moveAt; moveAt = null;
+      const region = pickAt(x, y);
+      if (region !== hovered) { hovered = region; panel.hover(region); paint(); }
+      showTip(region, x, y);
+    });
+  });
+  host.addEventListener("pointerleave", () => {
+    moveAt = null; tip.hidden = true;
+    if (hovered) { hovered = null; panel.hover(null); paint(); }
+  });
+
+  /* THE PROBES the engineer will read temperatures at: small pins, named on hover */
+  const probes = (t.probes || []).filter((p) => (p.at_mm || []).length === 3).map((p) => {
+    const el = document.createElement("div"); el.className = "tm-probe"; el.title = p.name;
+    el.setAttribute("aria-label", "probe " + p.name);
+    host.appendChild(el);
+    return { name: p.name, c: p.at_mm.map((v) => v / 1000), el };
+  });
+  function probe(name) {
+    probes.forEach((p) => p.el.classList.toggle("sel", p.name === name && !p.el.classList.contains("sel")));
+  }
+
+  /* THE CAMERA - the three-quarter view framed on the parts, re-fitted as the canvas settles */
+  function fit() {
+    ren.resetCamera(partBounds);
+    const [w, h] = apiRW.getSize(), a = w / Math.max(h, 1);
+    if (a < 1) { cam.dolly(a); ren.resetCameraClippingRange(); }
+    rw.render(); }
+  const upSel = box.querySelector("#gs-up-" + sessionId);
+  let upAxis = (upSel && upSel.value) || "+z";
+  function iso() {
+    cam.setPosition(centre[0] - diag, centre[1] - diag, centre[2] + 0.8 * diag);
+    cam.setFocalPoint(...centre); cam.setViewUp(0, 0, 1);
+    orient(cam, upAxis, [-1, -1, 0.8]);
+    fit();
+  }
+  canvas.fit = fit;             // re-frame on a size change until the user takes the camera
+  if (upSel) upSel.onchange = () => { upAxis = upSel.value; saveUp("session", sessionId, upAxis); iso(); };
+  const fitBtn = box.querySelector("#gs-fit-" + sessionId); if (fitBtn) fitBtn.onclick = () => { canvas.touched = false; iso(); };
+  const allBtn = box.querySelector("#gs-all-" + sessionId);
+  if (allBtn) { shield(allBtn); allBtn.onclick = () => { select(null); panel.select(null); }; }
+  // THE TOOLBAR: View (with "See inside the case" when the model has one) and Snapshot
+  const tb = bindStageTools(box, sessionId, { ren, rw, apiRW, cam, sceneBg, upAxis: () => upAxis, fit, iso,
+    xray: (on) => { xray = on; paint(); } });
+
+  const axesEl = box.querySelector(".gc-axes");
+  const axesLines = ["x", "y", "z"].map((k) => [axesEl.querySelector("line.ax-" + k), axesEl.querySelector("text.ax-" + k)]);
+  function drawAxes() {
+    const dir = cam.getDirectionOfProjection(), up = cam.getViewUp();
+    const right = [dir[1] * up[2] - dir[2] * up[1], dir[2] * up[0] - dir[0] * up[2], dir[0] * up[1] - dir[1] * up[0]];
+    const rl = Math.hypot(right[0], right[1], right[2]) || 1;
+    right[0] /= rl; right[1] /= rl; right[2] /= rl;
+    const upp = [right[1] * dir[2] - right[2] * dir[1], right[2] * dir[0] - right[0] * dir[2], right[0] * dir[1] - right[1] * dir[0]];
+    const C = 42, L = 28;
+    ["x", "y", "z"].forEach((k, i) => {
+      const sx = right[i], sy = upp[i], sz = -dir[i];
+      const [line, label] = axesLines[i];
+      line.setAttribute("x2", (C + L * sx).toFixed(1)); line.setAttribute("y2", (C - L * sy).toFixed(1));
+      label.setAttribute("x", (C + (L + 9) * sx).toFixed(1)); label.setAttribute("y", (C - (L + 9) * sy).toFixed(1));
+      line.classList.toggle("back", sz < 0); label.classList.toggle("back", sz < 0);
+    });
+  }
+  probes.forEach((pr) => overlay.anchor(pr.el, () => pr.c));
+  overlay.each(() => drawAxes());
+
+  setRenderScale(); iso(); paint();
+
+  /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
+  window._vdbg = window._vdbg || {};
+  window._vdbg["gstage:" + sessionId] = {
+    tools: tb,
+    thermal: true, parts: () => [...parts.keys()], selected: () => selected, lit: () => (lit ? [...lit] : []),
+    select: (r) => { select(r); panel.select(r); },
+    opacity: (r) => (parts.get(r) ? parts.get(r).actor.getProperty().getOpacity() : null),
+    color: (r) => (parts.get(r) ? parts.get(r).actor.getProperty().getColor() : null),
+    pickAt,
+    screenOf: (pt) => {
+      const size = apiRW.getSize(), rect = host.getBoundingClientRect();
+      const nd = ren.worldToNormalizedDisplay(pt[0], pt[1], pt[2], size[0] / size[1]);
+      return [rect.left + nd[0] * rect.width, rect.top + (1 - nd[1]) * rect.height];
+    },
+    centreOf: (r) => { const b = parts.get(r).pd.getBounds(); return [(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, b[5]]; },
+    airbox: () => !!airbox, xray: () => xray, setXray: (on) => { xray = !!on; paint(); },
+    probes: () => probes.length, pins: () => 0, outline: () => !!outline,
+    iso, frame, cam: () => cam, render: () => rw.render(),
+  };
+  return {
+    select, hover, frame, probe,
+    stop: () => { overlay.stop(); canvas.ro.disconnect(); delete window._vdbg["gstage:" + sessionId]; },
+  };
+}
+
+
+/** A proposal's value with every length re-read by `f`, by the server's own rule
+ *  (application/geometry_check.rescaled_lengths): keys ending _mm or _m by f, areas (_mm2, _m2) by
+ *  f squared, at any depth; keys with no unit are left alone. */
+function atScale(key, v, f) {
+  const by = /_mm2$|_m2$/.test(key) ? f * f : /_mm$|_m$/.test(key) ? f : 0;
+  const scale = (x) => (Array.isArray(x) ? x.map(scale) : typeof x === "number" ? x * by : x);
+  if (by) return scale(v);
+  if (Array.isArray(v)) return v.map((x) => atScale("", x, f));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, atScale(k, x, f)]));
+  return v;
+}

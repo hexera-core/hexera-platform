@@ -31,6 +31,10 @@ BAND = 1.500e-3
 
 
 def _plate():
+    """The plate domain with NO depth planes, so 52,950,580 is the right answer here and is the
+    uniform arithmetic rather than the plate's price. The mesh the chain builds is a block stack
+    of 67,845,128 cells - `test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py` owns that
+    and the refusal it earns. This fixture is here for the facts KEYS, not for the figure."""
     dom = Box("plate", (0.0, 0.0201102, 0.0), (0.1775, 0.0619462, 0.101))
     fine = Box("fine", (0.0361, 0.0216102, 0.0286), (0.0938, 0.0231102, 0.0786))
     return plan_for_passages(dom, fine, CHANNEL, BAND)
