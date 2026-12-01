@@ -793,7 +793,10 @@ def build(model: EcxmlModel) -> EcxmlBuild:
         if not o.active and o.kind not in ("assembly", "heatsink"):
             records["inactive"].append({"name": o.name, "kind": o.kind, "path": list(o.path)})
     heatsink_parts: dict[tuple, list[Obj]] = {}
-    spans = _volume_spans(objs, snapped)
+    spans = _volume_spans(objs, snapped, noise)
+    # Every plate's DECLARED plane is a boundary for every other plate's gap. Read off the file,
+    # so two plates in one gap partition it the same way whichever order they are declared in.
+    plate_planes = _plate_planes(objs, snapped)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):
@@ -847,8 +850,9 @@ def build(model: EcxmlModel) -> EcxmlBuild:
         elif k == "enclosure":
             parts.append(_enclosure(o, box, noise))
         elif k == "solid2dBlock":
-            if not _plate(o, box, domain_box, noise, parts, records, notes, spans):
-                fate[o.order] = "boundary patch or baffle"
+            went = _plate(o, box, domain_box, noise, parts, records, notes, spans, plate_planes)
+            if went:
+                fate[o.order] = went
         elif k in ("grille", "rectangular2dFan", "source2dBlock"):
             _face_object(o, box, domain_box, noise, records)
             if k != "source2dBlock":
@@ -1205,61 +1209,268 @@ def _rect(o: Obj, box: _Box, clip: _Box | None = None) -> dict:
 
 
 #: The object kinds whose box is entirely material. A 2D plate's thickness is read off the gap
-#: these leave, so this list decides what counts as "the stack". An enclosure is NOT here: its box
-#: is mostly air and only its wall slabs are material, and a plate inside an enclosure sits in the
-#: air, not against a wall.
+#: these leave, so this list decides what counts as "the stack".
+#:
+#: AN ENCLOSURE IS NOT HERE, AND THAT IS NOT THE SAME AS BEING INVISIBLE. Its box is mostly air
+#: and only its wall slabs are material, so `_volume_spans` adds the SLABS. It used to add nothing
+#: at all, and a 1 mm underfill declared in the 70 um gap under an enclosure floor was then built
+#: its full declared millimetre: 93 mm3 straight through the enclosure, 30.2% of it, with one
+#: generic "Overlap" note. A heat sink's blocks were skipped by name for an unrelated reason and
+#: cost 66.4% of the sink on the same plate.
 _VOLUME_KINDS = ("solid3dBlock", "printedCircuitBoard", "twoResistorModel", "solidCylinder")
 
 
-def _volume_spans(objs, snapped) -> list[_Box]:
-    """Every volume object's box, computed BEFORE anything is placed.
+@dataclass
+class _Span:
+    """One piece of material a 2D plate's gap is measured against.
 
-    This is a pre-pass on purpose. `_plate` reads the gap its plate sits against, and a gap that
-    were read off the parts placed SO FAR would depend on where in the file the plate happens to be
-    declared. On the first real customer's chip the order happens to work; relying on that is how a
-    second file breaks.
+    `elliptical` is the axis a `solidCylinder` is swept along, or None for a box. It matters
+    because `snapped(o)` gives a cylinder's BOUNDING BOX while `_occ_cylinder` builds the real
+    ellipse, so the four bbox corners are air. Measured: a 1 mm square plate in the corner of a
+    10 mm post's bbox, 1.3 mm clear of the circle, was given that post's 70 um clearance as its
+    thickness - a measurement taken against material that is not over its footprint.
     """
-    out = []
+
+    box: _Box
+    name: str = ""
+    elliptical: int | None = None
+
+    def over(self, foot: _Box, axis: int, noise: float) -> bool:
+        """Whether this material lies over `foot` in the two directions across `axis`."""
+        cross = [i for i in range(3) if i != axis]
+        if not all(min(self.box.hi[i], foot.hi[i]) - max(self.box.lo[i], foot.lo[i]) > noise
+                   for i in cross):
+            return False
+        if self.elliptical is None or self.elliptical != axis:
+            return True
+        # A rectangle meets an ellipse when the rectangle's nearest point to the centre is inside
+        # it. Exact, and it is the whole of the cylinder fix. An inscribed-box approximation would
+        # read the gap too LARGE, which drives a plate through the post instead of under-sizing it.
+        d = 0.0
+        for i in cross:
+            c = (self.box.lo[i] + self.box.hi[i]) / 2
+            r = (self.box.hi[i] - self.box.lo[i]) / 2
+            if r <= 0:
+                return True
+            near = min(max(c, foot.lo[i]), foot.hi[i])
+            d += ((near - c) / r) ** 2
+        return d <= 1.0
+
+
+def _volume_spans(objs, snapped, noise: float = 0.0) -> list[_Span]:
+    """Every piece of material a plate's gap is measured against, computed BEFORE anything is
+    placed.
+
+    This is a pre-pass on purpose. `_plate` reads the gap its plate sits against, and a gap read
+    off the parts placed SO FAR would depend on where in the file the plate happens to be
+    declared. On the first real customer's chip the order happens to work; relying on that is how
+    a second file breaks.
+
+    THREE KINDS OF MATERIAL WERE MISSING FROM IT, each measured on a built model:
+
+      an ENCLOSURE contributed nothing, so a plate in the gap under an enclosure floor read its
+      gap to the far side of the domain and kept its declared millimetre - 93 mm3 through the
+      enclosure, 30.2% of it. Its wall slabs are added; when its walls meet in the middle the
+      whole box is.
+
+      a HEAT SINK's base and fins were skipped by name, because the main loop skips them to GROUP
+      them and the skip was copied here. Same plate, 66.4% of the sink overwritten.
+
+      a SOLID CYLINDER contributed its BOUNDING BOX, whose four corners are air. It is marked
+      elliptical instead - see `_Span.over`.
+    """
+    out: list[_Span] = []
     for o in objs:
-        if o.kind not in _VOLUME_KINDS or not o.active:
+        if not o.active:
             continue
-        if o.props.get("heatsink"):
-            continue
-        out.append(snapped(o))
+        if o.kind in _VOLUME_KINDS:
+            axis = axis_of_plane(o.plane) if o.kind == "solidCylinder" else None
+            out.append(_Span(snapped(o), o.label, axis))
+        elif o.kind == "enclosure":
+            box = snapped(o)
+            t = float(o.props.get("wall_thickness_m") or 0.0)
+            walls = _enclosure_walls(box, t, noise) if t > 0 else []
+            if walls:
+                out += [_Span(slab, o.label) for _a, _lo, _hi, slab in walls]
+            else:
+                out.append(_Span(box, o.label))
     return out
 
 
-def _gap_against(box: _Box, axis: int, plane: float, spans: list[_Box], domain: _Box,
-                 noise: float) -> tuple[float, float]:
+def _plate_planes(objs, snapped) -> list[tuple[int, float, _Box, int, str]]:
+    """Every 2D plate's declared plane, as (axis, at, footprint, order, label).
+
+    A PLATE'S OWN PLANE IS A BOUNDARY FOR THE OTHER PLATES. Two plates declared in one gap were
+    each invisible to the other, so both measured the whole gap and both were sized against it:
+    in a 100 um gap, a plate at the floor and a plate 60 um above it came out SWAPPED, each
+    occupying the other's place, and the only note was a benign-sounding overlap. A 1.6% error in
+    a thickness is a rounding question; two materials in each other's places is a different stack.
+
+    Read off the FILE and never off a placement, so one plate bounding another's gap cannot depend
+    on the order they were declared in. Checked: the same answer in both file orders.
+    """
+    out = []
+    for o in objs:
+        if o.kind != "solid2dBlock" or not o.active:
+            continue
+        box = snapped(o)
+        axis = axis_of_plane(o.plane)
+        out.append((axis, box.lo[axis], box, o.order, o.label))
+    return out
+
+
+@dataclass
+class _Gap:
+    """What lies on each side of a plate's plane, over its own footprint."""
+
+    up: float
+    down: float
+    up_bounded: bool = False        # a solid or another plate closes it, not the domain
+    down_bounded: bool = False
+    up_by: str = ""
+    down_by: str = ""
+
+    def on(self, side: str) -> float:
+        return self.up if side == "up" else self.down
+
+    def bounded(self, side: str) -> bool:
+        return self.up_bounded if side == "up" else self.down_bounded
+
+    def by(self, side: str) -> str:
+        return self.up_by if side == "up" else self.down_by
+
+
+def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
+                 noise: float, planes=(), order: int | None = None) -> _Gap:
     """The free span above and below `plane` along `axis`, over the plate's own footprint.
 
     "Over its own footprint" is the whole point: a plate 70 x 78.6 mm wide sits against whatever
-    the stack puts directly under it, and a body somewhere else in the model is not that. So only
-    the volumes that overlap the plate in both cross directions count.
+    the stack puts directly under it, and a body somewhere else in the model is not that.
 
-    A volume that straddles the plane closes that side to zero. The domain closes the far end, so
-    a plate on an open face reads the distance to the domain rather than infinity.
+    WHAT CLOSES A SIDE IS PART OF THE ANSWER. A side closed by a solid is a measurement; a side
+    closed only by the domain is the absence of one, and `_plate` has to tell them apart - a plate
+    with the whole domain above it has no gap up there, it has room. Reading those two the same way
+    is how a plate whose 70 um void sat BELOW it came to be built 70 um UPWARD into open air,
+    leaving the void it was declared for as air: the original pathology exactly, reached by a
+    configuration the first real file does not contain.
     """
-    cross = [i for i in range(3) if i != axis]
-    up = domain.hi[axis] - plane
-    down = plane - domain.lo[axis]
+    g = _Gap(max(0.0, domain.hi[axis] - plane), max(0.0, plane - domain.lo[axis]))
     for s in spans:
-        if not all(min(s.hi[i], box.hi[i]) - max(s.lo[i], box.lo[i]) > noise for i in cross):
+        if not s.over(box, axis, noise):
             continue
-        lo_a, hi_a = s.lo[axis], s.hi[axis]
+        lo_a, hi_a = s.box.lo[axis], s.box.hi[axis]
         if lo_a < plane - noise and hi_a > plane + noise:
-            return 0.0, 0.0                  # the plane is inside a solid: no gap either side
-        if lo_a >= plane - noise:
-            up = min(up, lo_a - plane)
-        if hi_a <= plane + noise:
-            down = min(down, plane - hi_a)
-    return max(0.0, up), max(0.0, down)
+            return _Gap(0.0, 0.0, True, True, s.name, s.name)   # the plane is inside this solid
+        if lo_a >= plane - noise and lo_a - plane <= g.up:
+            g.up, g.up_bounded, g.up_by = max(0.0, lo_a - plane), True, s.name
+        if hi_a <= plane + noise and plane - hi_a <= g.down:
+            g.down, g.down_bounded, g.down_by = max(0.0, plane - hi_a), True, s.name
+    for p_axis, at, foot, p_order, label in planes:
+        if p_axis != axis or (order is not None and p_order == order):
+            continue
+        if not _Span(foot).over(box, axis, noise):
+            continue
+        if at > plane + noise and at - plane <= g.up:
+            g.up, g.up_bounded, g.up_by = at - plane, True, label
+        elif at < plane - noise and plane - at <= g.down:
+            g.down, g.down_bounded, g.down_by = plane - at, True, label
+    return g
+
+
+#: A thickness this much of a gap or less is "the gap exactly". Relative, because the gap and the
+#: declaration come from the same file's own decimal places - the real chip's 50 um underfill
+#: declares its gap to the last digit, and a plate drawn to 0.1% is still the plate for that void.
+EXACT_FILL_REL = 1e-03
+
+
+def _side_for(thickness: float, g: _Gap, sign: int) -> tuple[str, float, str, bool]:
+    """Which side a 2D plate's material lies on, how thick, and why. The whole rule, in one place.
+
+    THE SIGN OF THE PLANE IS NOT AN INSTRUCTION, and that is measured rather than assumed. In the
+    first real customer's chip BOTH `solid2dBlock`s are declared `+xy` and they need OPPOSITE
+    sides: the 50 um underfill's void is above its plane and the C4 underfill's 70 um void is
+    below its plane. Every 2D object in that file is `+xy`, so the sign names the plane family and
+    not a direction. Honouring it as an instruction would have broken the one file we have.
+
+    So the GEOMETRY decides wherever it can, and the sign only breaks a tie the geometry leaves:
+
+      1. the declaration is a gap EXACTLY, on one side only - that is the void it was drawn for;
+      2. it FITS one side and not the other;
+      3. it fits neither, so it is a sentinel, and exactly one side has a gap to fill;
+      4. nothing above decides it: the sign's side, and the note says the file is ambiguous.
+
+    What this replaces: `thickness > up + noise and (up > noise or down > noise)`, then
+    `"up" if up >= down else "down"`. That tested only the UP gap, so a declaration that fitted
+    the open air above was kept even when the void below was exactly its thickness; and when it
+    did fire it took the LARGER gap, which is backwards for a sentinel whose other side is open to
+    the domain. Both were measured on built models.
+    """
+    exact = [s for s in ("up", "down")
+             if g.bounded(s) and abs(g.on(s) - thickness) <= thickness * EXACT_FILL_REL]
+    if len(exact) == 1:
+        s = exact[0]
+        return (s, thickness,
+                f"the {_um(g.on(s))} gap {_UPDOWN[s]} its plane is exactly this thick", True)
+    fits = [s for s in ("up", "down")
+            if g.bounded(s) and g.on(s) > 0 and thickness <= g.on(s) * (1 + EXACT_FILL_REL)]
+    if len(fits) == 1 and not exact:
+        s = fits[0]
+        return s, thickness, (f"it fits the {_um(g.on(s))} gap {_UPDOWN[s]} its plane and not the "
+                              f"{_um(g.on(_OTHER[s]))} one {_UPDOWN[_OTHER[s]]}"), True
+    room = [s for s in ("up", "down") if g.bounded(s) and g.on(s) > 0]
+    if not fits and len(room) == 1:
+        s = room[0]
+        return s, g.on(s), (f"the file's {_um(thickness)} is a sentinel from the authoring tool - "
+                            f"no gap at this plane is that thick - and the only gap here is the "
+                            f"{_um(g.on(s))} {_UPDOWN[s]} it, against "
+                            f"{_by(g, _OTHER[s])} {_UPDOWN[_OTHER[s]]}"), True
+    side = "up" if sign > 0 else "down"
+    if not g.bounded(side) and g.bounded(_OTHER[side]) and g.on(_OTHER[side]) > 0:
+        side = _OTHER[side]
+    took = thickness if (thickness <= g.on(side) or not g.bounded(side)) else g.on(side)
+    return side, took, (f"nothing in the model decides which side this plate's material lies on "
+                        f"({_um(g.up)} above to {_by(g, 'up')}, {_um(g.down)} below to "
+                        f"{_by(g, 'down')}), so its plane's "
+                        f"{'+' if sign > 0 else '-'} sign is taken to mean "
+                        f"{_UPDOWN[side]}"), False
+
+
+_UPDOWN = {"up": "above", "down": "below"}
+_OTHER = {"up": "down", "down": "up"}
+
+
+def _by(g: _Gap, side: str) -> str:
+    """What closes a side, as a noun phrase, so the sentence can supply its own preposition."""
+    return g.by(side) if g.bounded(side) else "the domain, with no solid there"
 
 
 def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], records: dict,
-           notes: list[str], spans: list[_Box] | None = None) -> bool:
-    """A solid2dBlock: a wall patch on the domain's side, a thin solid inside the domain, or a
-    baffle (sidecar only). True when it became a solid."""
+           notes: list[str], spans=None, planes=()) -> str:
+    """A solid2dBlock: a wall patch on the domain's side, a thin solid inside the domain, a baffle
+    (sidecar only), or not built at all.
+
+    Returns "" when it became a solid, and otherwise WHERE IT WENT, for the caller's fate map.
+    It used to return a bool and both callers wrote "boundary patch or baffle" for every falsy
+    answer, which is now three different outcomes and one of them is "not built at all".
+
+    THE THICKNESS IS THE GAP, NOT THE DECLARATION. Icepak writes a sentinel in a 2D block's size
+    along its own normal: the first real customer's chip declares 1 mm there against a 70 um gap,
+    and the comment at the size reader records 3333 METRES having been seen. Taking that literally
+    built the underfill a millimetre upward from the interposer, through four other solids and
+    181 um into the TIM, leaving the void it belonged in as air: 623x the thermal resistance
+    there, and 60.3% of the TIM overwritten, on the one surface a chip-to-plate conformal mesh is
+    about.
+
+    `_side_for` is the rule and its docstring is the reasoning. What is here is the order the
+    tests happen in, and ONE OF THOSE ORDERS WAS WRONG: the `thickness <= span` test ran FIRST,
+    so the most extreme sentinel never reached the gap rule at all. Measured: 3333 metres declared
+    into a real 70 um gap was dropped from the mesh with a note asking the customer to "give it
+    its real thickness in the authoring tool" - which is asking them to correct the authoring
+    tool's own sentinel, the exact thing this rule exists to do for them. A legitimate 200 um wide
+    plate with a 1 mm sentinel went the same way, because `span` is the SMALLEST cross size. So
+    the span test now asks whether the thickness that will be BUILT is thinner than the plate is
+    wide, which is what "a plate is thinner than it is wide" was always meant to mean.
+    """
     face = _on_domain_face(o, box, domain, noise)
     rect = _rect(o, box, domain)
     if face:
@@ -1269,57 +1480,79 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
             "material": o.material or None, "power_W": o.power,
             "meaning": "a thin plate on the domain boundary: a conducting wall of this material "
                        "and thickness"})
-        return False
+        return f"boundary patch on the {face} face"
     axis = axis_of_plane(o.plane)
-    thickness = box.hi[axis] - box.lo[axis]
+    declared = box.hi[axis] - box.lo[axis]
     span = min(box.hi[i] - box.lo[i] for i in range(3) if i != axis)
-    if noise < thickness <= span:
-        # a plate is thinner than it is wide; anything else in the normal size is not a thickness
-        #
-        # THE THICKNESS IS THE GAP, NOT THE DECLARATION. Icepak writes a sentinel in a 2D block's
-        # size along its own normal: the first real customer's chip declares 1 mm there against a
-        # 70 um gap, and the comment at the size reader already records 3333 metres having been
-        # seen. Taking that literally built the underfill a millimetre UPWARD from the interposer,
-        # through four other solids and 181 um into the TIM, leaving the void it belonged in as
-        # air: 623x the thermal resistance there, and 60.3% of the TIM overwritten, on the one
-        # surface a chip-to-plate conformal mesh is about.
-        #
-        # So: keep the declaration when it fits the gap on the side it was declared toward, and
-        # only override it when building it as declared would drive the plate through other
-        # solids. A plate whose declaration fits is untouched, which is the case the same file
-        # also contains - its 50 um underfill declares its true thickness and comes out right.
-        lo_a, hi_a = box.lo[axis], box.hi[axis]
-        up, down = _gap_against(box, axis, lo_a, spans or [], domain, noise)
-        if thickness > up + noise and (up > noise or down > noise):
-            side = "up" if up >= down else "down"
-            fitted = up if side == "up" else down
-            if side == "up":
-                lo_a, hi_a = box.lo[axis], box.lo[axis] + fitted
-            else:
-                lo_a, hi_a = box.lo[axis] - fitted, box.lo[axis]
-            box = _Box([lo_a if i == axis else box.lo[i] for i in range(3)],
-                       [hi_a if i == axis else box.hi[i] for i in range(3)])
-            notes.append(
-                f"{o.label}: the file gives this 2D plate a size of {thickness * 1e6:,.0f} um "
-                f"along its own normal, which no gap at its plane matches "
-                f"({up * 1e6:,.0f} um above, {down * 1e6:,.0f} um below). That size is a sentinel "
-                f"from the authoring tool, so the plate is built {fitted * 1e6:,.0f} um "
-                f"{'above' if side == 'up' else 'below'} its plane, filling the gap it was "
-                f"declared for")
-        part = _Part(name="", kind="solid2dBlock", objects=[o], box=box, order=o.order,
-                     material=o.material or None, power=o.power or 0.0, wall=True,
-                     make=_box_maker(box))
-        part.walls.append((axis, box.lo[axis], box.hi[axis], box))
-        part.notes.append("a 2D plate in the authoring tool, built as a solid of the thickness the "
-                          "gap at its plane gives it so that it blocks the flow and conducts")
-        parts.append(part)
-        return True
-    records["baffles"].append({
-        "name": o.name, "path": list(o.path), **rect, "material": o.material or None,
-        "power_W": o.power,
-        "meshed_as": "not in the mesh: a plate without a usable thickness is no volume, and the "
-                     "multi-region mesh has no internal baffle yet; the air flows through it"})
-    return False
+    if declared <= noise:
+        records["baffles"].append({
+            "name": o.name, "path": list(o.path), **rect, "material": o.material or None,
+            "power_W": o.power,
+            "meshed_as": "not in the mesh: the file gives this plate no thickness at all along "
+                         "its own normal, so it is a surface and not a volume; the air flows "
+                         "through it"})
+        return "baffle (no thickness in the file)"
+
+    at = box.lo[axis]
+    g = _gap_against(box, axis, at, spans or [], domain, noise, planes, o.order)
+    if not g.up_bounded and not g.down_bounded and g.up <= noise and g.down <= noise:
+        # Cannot happen through `plan`-sized geometry, but a degenerate domain can reach it.
+        g = _Gap(max(0.0, domain.hi[axis] - at), max(0.0, at - domain.lo[axis]))
+
+    if g.up <= noise and g.down <= noise:
+        # NO GAP ON EITHER SIDE: the plane is inside a solid. The declared box used to be built
+        # straight through it, because the override needed a non-zero gap to fire - measured at
+        # 33.3% of a 3 mm slab overwritten by a 1 mm sentinel. A plate that cannot be placed is
+        # not built, and the customer is told which solid its plane is inside.
+        records["not_built"].append({
+            "name": o.name, "kind": "solid2dBlock", "path": list(o.path), **rect,
+            "material": o.material or None, "power_W": o.power,
+            "why": (f"its plane lies inside {g.up_by or 'another solid'}, so there is no gap for "
+                    f"it on either side and no thickness to give it. Building the file's "
+                    f"{_um(declared)} would cut that solid open. Move the plate to a face, or "
+                    f"give it a real thickness, in the authoring tool")})
+        notes.append(f"{o.label}: not meshed. Its plane lies inside "
+                     f"{g.up_by or 'another solid'}, so there is no gap for it on either side; "
+                     f"building the file's {_um(declared)} along its normal would have cut that "
+                     f"solid open")
+        return f"not built (its plane is inside {g.up_by or 'another solid'})"
+
+    side, thickness, why, from_geometry = _side_for(declared, g, sign_of_plane(o.plane))
+    if thickness > span:
+        records["baffles"].append({
+            "name": o.name, "path": list(o.path), **rect, "material": o.material or None,
+            "power_W": o.power,
+            "meshed_as": f"not in the mesh: {why}, and {_um(thickness)} is thicker than this "
+                         f"plate is wide ({_um(span)}), so it is not a plate; the air flows "
+                         f"through it"})
+        notes.append(f"{o.label}: not meshed. {why[0].upper() + why[1:]}, and {_um(thickness)} is "
+                     f"thicker than the plate is wide ({_um(span)}), so it is no plate")
+        return "baffle (thicker than it is wide)"
+
+    lo_a = at if side == "up" else at - thickness
+    hi_a = at + thickness if side == "up" else at
+    built = _Box([lo_a if i == axis else box.lo[i] for i in range(3)],
+                 [hi_a if i == axis else box.hi[i] for i in range(3)])
+    if abs(thickness - declared) > noise or side != "up" or not g.bounded(side)             or not from_geometry:
+        # A SIDE THE DOMAIN CLOSES IS NOT A MEASUREMENT, so when the thickness came from the
+        # declaration with nothing in the model confirming it, the note says so rather than
+        # letting a kept declaration read as a checked one.
+        unchecked = ("" if g.bounded(side) else
+                     f". Nothing in the model confirms that thickness: there is no solid "
+                     f"{_UPDOWN[side]} this plate over its own footprint, only "
+                     f"{_um(g.on(side))} of air to the domain")
+        notes.append(f"{o.label}: built {_um(thickness)} {_UPDOWN[side]} its plane because {why}"
+                     + (f", where the file declares {_um(declared)} along its normal"
+                        if abs(thickness - declared) > noise else "") + unchecked)
+    part = _Part(name="", kind="solid2dBlock", objects=[o], box=built, order=o.order,
+                 material=o.material or None, power=o.power or 0.0, wall=True,
+                 make=_box_maker(built))
+    part.walls.append((axis, built.lo[axis], built.hi[axis], built))
+    part.notes.append(f"a 2D plate in the authoring tool, built {_um(thickness)} "
+                      f"{_UPDOWN[side]} its plane as a solid so that it blocks the flow and "
+                      f"conducts: {why}")
+    parts.append(part)
+    return ""
 
 
 def _face_object(o: Obj, box: _Box, domain: _Box, noise: float, records: dict) -> None:

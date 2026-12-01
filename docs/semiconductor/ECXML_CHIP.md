@@ -185,3 +185,90 @@ gap data is already there, in `sidecar["thin_gaps"]` and in `build_report`, whic
 > `Smallest gap between parts: 70 um (air between Interposer_1 and chip_substrate_3_1)`
 
 all along. Raising it into a gate is the remaining work.
+
+## 8. The rule was right about one file and wrong about ten other shapes
+
+30 Nov 2026. The gap rule above was written against this one chip and it is correct on it, which
+the five real-file tests still prove. Then I built ten configurations this file does not contain
+and measured every one of them against the version that shipped.
+
+| configuration | was | is |
+|---|---|---|
+| the void is BELOW the plane, open air above | **the void left as AIR**, plate built upward | filled |
+| the plane is INSIDE a solid | the declared box **cut 33.3% out of that solid** | not built, with the reason |
+| two plates declared in ONE gap | they came out **SWAPPED**, each in the other's place | each in its own |
+| a 3333 m sentinel in a real 70 um gap | **dropped from the mesh** | filled |
+| a 200 um wide plate with a 1 mm sentinel | **dropped from the mesh** | filled |
+| a plate under a HEAT SINK base | **66.4% of the sink overwritten** | sink whole |
+| a plate under an ENCLOSURE floor | **30.2% of the enclosure overwritten** | enclosure whole |
+| a plate in a CYLINDER's bbox corner | a gap measured against **air** | measured against the ellipse |
+| `-xy` with room on both sides | built on the **+** side | built on the `-` side |
+| equal gaps on both sides | resolved upward **in silence** | the sign, and the note says so |
+
+**THE SIGN OF THE PLANE IS NOT AN INSTRUCTION, and this file is the proof.** Both its
+`solid2dBlock`s are declared `+xy` and they need OPPOSITE sides: `AID_UF_uBump.1`'s void is above
+its plane and `Interposer_UF_C4.1`'s 70 um void is below it. Every 2D object in the file is `+xy`,
+so the sign names the plane family and not a direction. A fix that honoured the sign would have
+broken the only real file we have, which is why I measured the file before designing the rule
+rather than after.
+
+So the geometry decides wherever it can and the sign only breaks a tie the geometry leaves:
+
+1. the declaration **is** a gap exactly, on one side only: that is the void it was drawn for;
+2. it **fits** one side and not the other;
+3. it fits neither, so it is a sentinel, and exactly one side has a gap to fill;
+4. nothing above decides it: the sign's side, and the note says the file was ambiguous and prints
+   both gaps.
+
+### Four mechanisms, not ten defects
+
+**Only the up gap was ever tested.** The trigger was `thickness > up + noise`, so a declaration
+that fitted the open air above was kept even when the void below was exactly its thickness. And
+when it did fire it took `"up" if up >= down else "down"` - the LARGER gap - which is backwards for
+a sentinel whose other side is open to the domain.
+
+**A side the domain closes was read as a gap.** `_gap_against` returned two distances and nothing
+about what closed them, so "70 um of void" and "2 mm of room" were the same kind of answer. It
+returns a `_Gap` now, which carries whether each side is bounded and by what, and the note says
+which.
+
+**Three kinds of material were invisible.** An enclosure contributed nothing, although its wall
+slabs are material; a heat sink's blocks were skipped by name, because the main loop skips them to
+GROUP them and the skip was copied into the span pre-pass; and a cylinder contributed its BOUNDING
+BOX, whose four corners are air. A cylinder's span is marked elliptical and tested with the exact
+rectangle-meets-ellipse test, not an inscribed box - an inscribed box would read the gap too LARGE,
+which drives a plate through the post instead of under-sizing it.
+
+**The span test ran before the gap rule.** `thickness <= span` compared the DECLARATION against
+the smallest cross size, so the most extreme sentinel never reached the rule written for it: 3333
+metres into a real 70 um gap was dropped, with a note asking the customer to "give it its real
+thickness in the authoring tool" - asking them to correct the authoring tool's own sentinel. It now
+asks whether the thickness that will be BUILT is thinner than the plate is wide, which is what "a
+plate is thinner than it is wide" always meant.
+
+### Two plates in one gap was the worst of them
+
+A wrong thickness is a rounding question. Two materials in each other's places is a different
+thermal stack, and the only report was a benign-sounding overlap note.
+
+In a 100 um gap, a plate declared at the floor and a plate declared 60 um above it: `_volume_spans`
+held no plates at all, so each was invisible to the other, both measured the whole 100 um, and the
+upper one took the larger gap - downward - landing exactly on the lower one's territory. The lower
+one then had 60 um cut out of it by the overlap rule.
+
+The fix is that **a plate's own declared plane is a boundary for the other plates' gaps**, which is
+not circular: a plane is a surface the file states and it never depends on how any plate was sized.
+That is why both file orders now give the same answer, which is checked on its own, because an
+order-dependent answer is a different kind of defect from a wrong one - it cannot be reproduced
+from the file alone.
+
+### Verified
+
+`tests/unit/cad/test_a_2d_plate_lands_on_the_side_of_its_plane_the_stack_puts_it.py`, 17 tests, of
+which **15 fail on the commit before and 14 of those for behavioural reasons** rather than because
+a name is new. The two that pass on both are the ones that were already right: order independence
+(it was order-independent and wrong in both orders) and a zero-thickness plate staying a baffle.
+
+The eight tests in `test_the_fill_a_2d_block_declares_lands_in_the_gap_it_belongs_to.py` all still
+pass, including the five that build this customer's real file. The rule is unchanged on it to the
+last digit.

@@ -48,6 +48,7 @@ from meshpipeline.cad.ingest.ecxml_build import (
     _pair_scan,
     _Part,
     _plate,
+    _plate_planes,
     _precision,
     _records_in_domain,
     _Tol,
@@ -141,7 +142,10 @@ def _place(model: EcxmlModel, collapse) -> Placement:
         if not o.active and o.kind not in ("assembly", "heatsink"):
             records["inactive"].append({"name": o.name, "kind": o.kind, "path": list(o.path)})
     heatsink_parts: dict[tuple, list[Obj]] = {}
-    spans = _volume_spans(objs, snapped)
+    spans = _volume_spans(objs, snapped, noise)
+    # Every plate's DECLARED plane is a boundary for every other plate's gap. Read off the file,
+    # so two plates in one gap partition it the same way whichever order they are declared in.
+    plate_planes = _plate_planes(objs, snapped)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):
@@ -204,8 +208,9 @@ def _place(model: EcxmlModel, collapse) -> Placement:
         elif k == "enclosure":
             parts.append(_enclosure(o, box, noise))
         elif k == "solid2dBlock":
-            if not _plate(o, box, domain, noise, parts, records, notes, spans):
-                fate[o.order] = "boundary patch or baffle"
+            went = _plate(o, box, domain, noise, parts, records, notes, spans, plate_planes)
+            if went:
+                fate[o.order] = went
                 extra.append(_flat(o, box))
         elif k in ("grille", "rectangular2dFan", "source2dBlock"):
             _face_object(o, box, domain, noise, records)
