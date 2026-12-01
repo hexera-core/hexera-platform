@@ -848,3 +848,24 @@ re-drawn; 34 faces matched, nothing to carry or drop.
 -12.7% built cells, as the planner said (-12.5%). On this part the run itself is not faster: the check costs about two
 minutes and the 282k mesh took the same 2:17 to build as the 323k one; the saving is the customer's solve. (The
 console's 9:49 for f6a92d59 includes about four minutes waiting for a worker after the redeploy.)
+
+## 2026-12-01 (later) - live: SK08 builds a third smaller and runs faster; the impellers no longer simplify
+
+**impeller_6radial was not a live test.** Ticked (run dfc40beb) it was refused before any check: its only candidates
+are 12 inside (blade-root) fillets, which the inside-corner rule always keeps, and one slot end that is never
+removable. Rerunning the current code on the 11 parts the "evening" entry listed: 9 still simplify. impeller_6radial
+has no eligible candidate; impeller_8swept's convex rounds change stiffness by 0.11% (over the 0.10% budget). The
+impeller rows of the "night" table were planned on simplified files made before the rule. **The corpus stands at 9 of
+47**: heat sink, KFL08, PVC elbow, SK08, Schenkel, nist_ctc_05, holeplate_r2, tee_dn50_8b, tee_reducing.
+
+**SK08** (the largest remaining planned saving, -44%), same words both runs:
+
+| SK08 | planned | built | check+engine | design | mesh | review | total |
+|---|---|---|---|---|---|---|---|
+| unticked (c790856b) | 152k | 128k cells | 0:05 | 0:11 | 2:13 | 1:13 | 3:43 |
+| ticked (465ba114) | 100k | 84k cells | 0:18 | 0:05 | 1:13 | 0:58 | 2:34 |
+
+One hole removed (0.001% of a 0.10% limit). -34% built cells, and the run itself 31% faster with the check included.
+The AI step's judgement was the upload's (key 44a7d8874af4eb0b, AI-fea-10): it refined 7 zones there; 5 carried, the
+removed hole (H7) and a corner whose faces the removal changed (C2) dropped - that corner keeps the rules' own cap
+(PLAN-fea-5).
