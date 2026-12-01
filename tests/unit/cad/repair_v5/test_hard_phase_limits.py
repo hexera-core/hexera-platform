@@ -43,6 +43,9 @@ def pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkerPool]:
 
 @pytest.fixture(autouse=True)
 def _no_wall_leaks() -> Iterator[None]:
+    # both ways: a file deadline another test left in this process (already past) would stop the loop on "the
+    # file's wall" before the round-end check these tests are about
+    wall.set_file_deadline(None)
     yield
     wall.set_file_deadline(None)
 
