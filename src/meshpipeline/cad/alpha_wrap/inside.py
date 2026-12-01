@@ -47,6 +47,8 @@ OFFSET_SHARE = 0.1
 FIRST_ALPHA_PER_OPENING = 0.125
 #: a measured narrowest passage asks a second wrap only when it wants alpha this much under the first one's
 REWRAP_SHARE = 0.8
+#: and that wrap is at most this many times finer (its cost grows with the square: 145189's 8x finer took 12 minutes)
+FINER_MAX = 4.0
 #: the narrowest passage is this area-weighted percentile of the skin's passage widths
 NARROW_PCT = 2.0
 #: the skin's triangles are estimated as the part's area over this x alpha^2; over SKIN_FACES_MAX the wrap is refused
@@ -904,6 +906,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     attempts: list[dict] = []
     V = F = None
     attempt = 0
+    coarse = None
     while True:
         for o in ops:
             o.seed = place_seed(sd_soup, o, offset)
@@ -937,6 +940,13 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
             V, F = V[used], remap[F]
         a_rec["skin_faces"] = int(len(F))
         out_by = float(max((lo - V.min(axis=0)).max(), (V.max(axis=0) - hi).max())) if len(F) else 0.0
+        if out_by > LEAK_OFFSETS * offset and coarse is not None:
+            # the finer wrap got out through a gap the coarser one sealed (145189: a 1.1 mm slot at alpha 0.3): the
+            # coarser wrap is the fluid, its sealed gap size said
+            V, F, alpha, offset = coarse
+            a_rec["finer_got_out_kept_coarser"] = True
+            rec["alpha_from"] += "; a finer wrap got out through a narrow gap, so the coarser one is kept"
+            break
         if out_by > LEAK_OFFSETS * offset:
             if seal_state.get("all") and seal_state["trimmed"] and not seal_state.get("restored"):
                 # the reached lids alone let it out again: every marked hole stays lidded
@@ -975,10 +985,11 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         a_rec["narrowest_passage_mm"] = None if w is None else round(w, 5)
         if w is None or ALPHA_PER_PASSAGE * w >= REWRAP_SHARE * alpha:
             break
-        a2 = max(ALPHA_PER_PASSAGE * w, alpha_floor)
+        a2 = max(ALPHA_PER_PASSAGE * w, alpha_floor, alpha / FINER_MAX)
         if a2 >= REWRAP_SHARE * alpha:
             a_rec["finer_wrap_held_by_floor"] = True
             break
+        coarse = (V, F, alpha, offset)
         attempt = 1
         alpha, offset = a2, OFFSET_SHARE * a2
         rec["alpha_from"] = "the narrowest passage measured on the first wrap / 4"
