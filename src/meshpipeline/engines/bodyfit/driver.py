@@ -189,6 +189,12 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
         far = max(h, min(far, float(ask.max_m)))
         ask.done("max_edge", f"no cell edge aimed over {P._mm(far)}")
     names = _names(state.get("intake_patches") or [])
+    # WRAP-4 + LAD-cfd-30: the user asked for the detail (a typed wall or mesh size, a finer detail preference)
+    detail_asked = ((ask is not None and (ask.wall_m is not None or ask.global_m is not None))
+                    or str((state or {}).get("effective_mesh_fidelity") or "").lower()
+                    not in ("", "standard", "coarse", "draft", "auto"))
+    from meshpipeline.engines.bodyfit.wrapped_run import says_to_wait
+    waits = says_to_wait(" ".join(str((state or {}).get(k) or "") for k in ("request_txt", "user_notes", "notes")))
     plan = {"rule_size": P.RULE_SIZE, "rule_layers": P.RULE_LAYERS, "rule_routes": P.RULE_ROUTES,
             **names, "flow_axis": ax, "flow_sign": sign, "ruler_m": ruler, "margins": margins,
             "domain_min": list(dmin), "domain_max": list(dmax), "body_min": bmin, "body_max": bmax,
@@ -203,9 +209,12 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
                      # WRAP-4: the user asked for the detail (a typed wall or mesh size, a finer detail preference):
                      # the wall is not held to the time target
-                     "budget_lifted": bool((ask is not None and (ask.wall_m is not None or ask.global_m is not None))
-                                           or str((state or {}).get("effective_mesh_fidelity") or "").lower()
-                                           not in ("", "standard", "coarse", "draft", "auto"))}}
+                     "budget_lifted": bool(detail_asked),
+                     # LAD-cfd-30: the attempt keeps to the setting's cap (BODYFIT_WRAPPED_ATTEMPT_MAX_S) unless the
+                     # user asked for the detail or said to wait - then the share of the job alone holds
+                     "attempt_max_s": int(polcfg.BODYFIT_WRAPPED_ATTEMPT_MAX_S),
+                     "attempt_lifted": ("your finer mesh request" if detail_asked else
+                                        (f'your words "{waits}"' if waits else ""))}}
     (ws / "geom_box.json").write_text(json.dumps({"domain_min": list(dmin), "domain_max": list(dmax)}))
     _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
     if ask is not None:

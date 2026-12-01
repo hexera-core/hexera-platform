@@ -297,3 +297,19 @@ def test_a_floor_left_whole_under_the_body_is_cut_again_or_steps_aside(tmp_path,
             (ws2 / f.name).write_bytes(f.read_bytes())
     assert BM.main([str(ws2), "surface"]) == BM.FAILED
     assert json.loads((ws2 / "bodyfit_surface.json").read_text())["why"] == BM.CONTACT_WORDS
+
+
+def test_the_plan_carries_the_wrapped_attempts_cap_and_who_lifted_it(tmp_path):
+    # LAD-cfd-30: the setting's cap reaches the run; a finer detail preference or words asking to wait lift it
+    import meshpipeline.settings.policy as polcfg
+    out = {}
+    for name, extra in (("plain", {}), ("fine", {"effective_mesh_fidelity": "fine"}),
+                        ("wait", {"request_txt": "Hex core mesh please, even if it takes longer."})):
+        ws = tmp_path / name
+        ws.mkdir()
+        _body("block", ws)
+        out[name] = plan_case(ws, {"intake_patches": _PATCHES[:2], **extra})["wrap"]
+    assert out["plain"]["attempt_max_s"] == polcfg.BODYFIT_WRAPPED_ATTEMPT_MAX_S
+    assert out["plain"]["attempt_lifted"] == "" and not out["plain"]["budget_lifted"]
+    assert out["fine"]["attempt_lifted"] == "your finer mesh request" and out["fine"]["budget_lifted"]
+    assert out["wait"]["attempt_lifted"] == 'your words "takes longer"' and not out["wait"]["budget_lifted"]

@@ -39,21 +39,30 @@ WRAP_MAX_SECONDS = 3600.0
 #: this share of the job's time, so the meshers after it on the ladder keep the rest (as LAD-cfd-21's route share);
 #: the Camaro and a propeller ran past a 90-minute job and it ended with NO mesh at all
 WRAP_ATTEMPT_SHARE = 0.6
-#: the attempt's minutes after the wall exists, measured per million wall triangles (M) on the proof rows (4 jobs to an
-#: e2-standard-32): hex core build ~ HEXCORE_MIN x M + 1; one route P round ~ ROUND_MIN x M + ROUND_MIN2 x M^2 (0.56 M:
-#: 3.7 min, 0.83 M: 4.8, 2.2 M: 25-30); the run's tail (census, export, checks) ~ TAIL_MIN + TAIL_MIN_M x M
-#: the wrap stage's own minutes from the wall it made (caps, the wrap, projection, mmgs, the gate, the measures):
-#: aircraft 0.45 M 6-7 min, glider 0.65 M 15, Camaro 1.55 M 39 (busy machine)
-WRAP_STAGE_MIN = 4.0
-WRAP_STAGE_MIN_M = 22.0
+#: ...and never more than the setting BODYFIT_WRAPPED_ATTEMPT_MAX_S (60 minutes; settings/policy.py) of a user's time,
+#: unless the user asked for the detail or said to wait (the plan's "attempt_lifted"): then the share alone holds
+ATTEMPT_MAX_DEFAULT_S = 3600.0
+#: THE MEASURED RATES, per million wall triangles (M), on the proof rows (8 cores each, 4 jobs to an e2-standard-32;
+#: the slow steps run on one thread, so more cores do not change them):
+#: the wrap stage (caps, the wrap, projection, mmgs, the gate, the measures): aircraft 0.45 M 6-7 min, glider 0.65 M
+#: 15, Camaro 1.55 M 39 (two mmgs passes, busy machine) ~ WRAP_STAGE_MIN + WRAP_STAGE_MIN_M x M;
+#: the hex core build ~ HEXCORE_MIN x M + 1; one route P round ~ ROUND_MIN x M + ROUND_MIN2 x M^2 (0.56 M: 3.7 min,
+#: 0.83 M: 4.8, 2.2 M: 25-30); the run's tail (census, export, checks) ~ TAIL_MIN + TAIL_MIN_M x M. End to end:
+#: aircraft 0.45 M 28 min (3 rounds), glider faces 0.83 M 38 min (round 1), glider open 0.83 M 44 min (round 2)
+WRAP_STAGE_MIN = 2.0
+WRAP_STAGE_MIN_M = 24.0
 #: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
 #: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
 JOB_STEP_MIN = 30.0
-HEXCORE_MIN = 6.0
-ROUND_MIN = 7.5
-ROUND_MIN2 = 3.0
-TAIL_MIN = 4.0
-TAIL_MIN_M = 4.0
+HEXCORE_MIN = 5.0
+ROUND_MIN = 5.5
+ROUND_MIN2 = 3.2
+TAIL_MIN = 3.0
+TAIL_MIN_M = 3.0
+#: words a user may write that say to wait for the wrapped hex core mesh (lift the 60-minute cap)
+PATIENCE = ("take longer", "takes longer", "taking longer", "however long", "no matter how long", "don't mind waiting",
+            "do not mind waiting", "happy to wait", "willing to wait", "can wait", "even if it is slow",
+            "even if slow", "no time limit", "take as long", "takes as long")
 #: the reasons a file is wrapped (bodyfit_spec.json "wrap": {"reason": ...})
 REASON_STL = "stl"
 REASON_NOT_CLOSED = "not_closed"
@@ -93,6 +102,23 @@ def predict_minutes(wall_triangles: int, bare_rounds: int) -> float:
     return HEXCORE_MIN * m + 1.0 + (1 + int(bare_rounds)) * round_min + TAIL_MIN + TAIL_MIN_M * m
 
 
+def says_to_wait(text: str) -> str:
+    """The words in the user's request that say to wait for the mesh however long it takes ('' when none)."""
+    low = " ".join(str(text or "").lower().replace("\u2019", "'").split())
+    return next((p for p in PATIENCE if p in low), "")
+
+
+def attempt_minutes(budget_s: float, info: dict | None = None) -> tuple[float, float | None]:
+    """LAD-cfd-30: (the wrapped attempt's minutes, the cap that bound it or None): the share of the job's stated time,
+    and at most the setting's cap unless the plan lifted it (the user asked for the detail, or said to wait)."""
+    info = info or {}
+    share = WRAP_ATTEMPT_SHARE * job_minutes(budget_s)
+    if info.get("attempt_lifted"):
+        return share, None
+    cap = float(info.get("attempt_max_s") or ATTEMPT_MAX_DEFAULT_S) / 60.0
+    return (cap, cap) if cap < share else (share, None)
+
+
 def job_minutes(budget_s: float) -> float:
     """LAD-cfd-30: the job's stated minutes - the time left at the attempt's start to the nearest JOB_STEP_MIN, at least
     one step."""
@@ -104,11 +130,11 @@ def wrap_stage_minutes(wall_triangles: int) -> float:
     return WRAP_STAGE_MIN + WRAP_STAGE_MIN_M * max(0.0, float(wall_triangles)) / 1e6
 
 
-def layer_minutes(wall_triangles: int, budget_s: float) -> float:
-    """LAD-cfd-30: the minutes the layers, the fill and the tail may take - the attempt's share of the job's stated time
-    less the wrap stage's predicted minutes. A function of the wall's size and the job's stated time only, so the same
-    file in the same job plans the same rounds on any machine."""
-    return WRAP_ATTEMPT_SHARE * job_minutes(budget_s) - wrap_stage_minutes(wall_triangles)
+def layer_minutes(wall_triangles: int, budget_s: float, info: dict | None = None) -> float:
+    """LAD-cfd-30: the minutes the layers, the fill and the tail may take - the attempt's minutes (attempt_minutes) less
+    the wrap stage's predicted minutes. A function of the wall's size, the job's stated time and the plan only, so the
+    same file in the same job plans the same rounds on any machine."""
+    return attempt_minutes(budget_s, info)[0] - wrap_stage_minutes(wall_triangles)
 
 
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
@@ -216,8 +242,9 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     t0 = time.monotonic()
     budget = float(spec.get("time_budget_s") or 0.0) or (deadline - t0)
     # LAD-cfd-30's clock: the attempt ends by its share of the job, the ladder's next meshers keep the rest
-    attempt_end = min(deadline, t0 + WRAP_ATTEMPT_SHARE * budget)
     info = dict(spec.get("wrap") or {})
+    att_min, cap_min = attempt_minutes(budget, info)
+    attempt_end = min(deadline, t0 + 60.0 * att_min)
     info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, attempt_end - time.monotonic()))
     spec["wrap"] = info
     P.write_spec(ws, spec)
@@ -259,7 +286,7 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     # LAD-cfd-30: the layers start only with a plan that fits the attempt's share of the job: fewer bare rounds, or none,
     # or the attempt steps aside now - in time for the meshers after it to mesh the file as drawn
     tris = int(w.get("wall_triangles") or 0)
-    left_min = layer_minutes(tris, budget)
+    left_min = layer_minutes(tris, budget, info)
     rounds_allowed = plan_rounds(tris, left_min)
     cuts: list[str] = [str(c) for c in (w.get("clock_cuts") or [])]
     record["wrap"]["clock"] = {"rule": RULE, "share": WRAP_ATTEMPT_SHARE, "job_minutes": job_minutes(budget),
@@ -267,11 +294,16 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
                                "minutes_for_layers": round(left_min, 1),
                                "predicted_min": round(predict_minutes(tris, rounds_allowed or 0), 1),
                                "bare_rounds_allowed": rounds_allowed,
+                               "attempt_min": round(att_min, 1), "cap_min": cap_min,
+                               "attempt_lifted": str(info.get("attempt_lifted") or ""),
                                "lifted": bool(info.get("budget_lifted"))}
     if rounds_allowed is None:
         why = (f"the wrapped wall is ready ({tris:,} triangles), but its layers and fill would take about "
-               f"{predict_minutes(tris, 0):.0f} minutes, more than the {max(0.0, left_min):.0f} minutes this attempt has "
-               "for them in this job; the other meshers take the file as drawn instead")
+               f"{predict_minutes(tris, 0):.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left for them")
+        if cap_min is not None:
+            why += (f" (the wrapped hex core mesh keeps to {cap_min:.0f} minutes so the other meshers have their time; "
+                    "to get it anyway, ask for the hex core mesh even if it takes longer, or type a wall size)")
+        why += "; the other meshers take the file as drawn instead"
         record["wrap"]["refused"] = why
         log_lines.append(f"[bodyfit] wrap stepped aside: {why}")
         return None
@@ -375,10 +407,15 @@ def delivered(record: dict) -> dict:
     words = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
     clock: dict = w["clock"] if isinstance(w.get("clock"), dict) else {}
     lim = (w.get("remesh") or {}).get("budget_limited")
+    total = round(float(clock.get("wrap_stage_predicted_min") or 0.0) + float(clock.get("predicted_min") or 0.0))
     if clock.get("lifted") and int(w.get("wall_triangles") or 0) > 0 and not lim:
         # a finer surface the user asked for: its wall is not held to the target - the time it costs is said
         words += (f" The finer surface you asked for ({int(w['wall_triangles']):,} wall triangles) makes the "
                   f"layers and the fill take about {clock.get('predicted_min')} minutes.")
+    if clock.get("attempt_lifted") and clock.get("cap_min") is None and total:
+        # the user said to wait (or asked for the detail): the attempt was not held to the usual cap
+        words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
+                  f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
     out["words"] = words
     out["clock"] = clock
     fw = first_cell_words(fc, w.get("layers"))

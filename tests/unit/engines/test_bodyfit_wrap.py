@@ -218,7 +218,7 @@ def test_the_count_bounds_the_top_layer_over_the_walls_area_not_its_triangle_cou
 
 def test_the_attempt_never_starts_layers_without_a_plan_that_fits_its_share():
     # measured rates: a 2.2 M-triangle wall needs about an hour after the wall; a 1.2 M one about half an hour
-    assert WRP.plan_rounds(2_200_000, 54.0) is None
+    assert WRP.plan_rounds(2_200_000, 54.0 - WRP.wrap_stage_minutes(2_200_000)) is None
     assert WRP.plan_rounds(1_200_000, 54.0) is not None
     assert WRP.plan_rounds(500_000, 600.0) == WRP.BARE_ROUNDS
     k = WRP.plan_rounds(800_000, WRP.predict_minutes(800_000, 1) + 0.1)
@@ -323,3 +323,58 @@ def test_a_refusal_by_a_time_limit_says_so():
     from meshpipeline.cad.alpha_wrap.words import CLOCK_REFUSED, refused_words
     assert CLOCK_REFUSED in refused_words("the wrap did not finish within 20 minutes", by_clock=True)
     assert CLOCK_REFUSED not in refused_words("this file is open surfaces")
+
+
+def test_the_wrapped_attempt_keeps_to_the_cap_unless_the_user_lifts_it():
+    six_hours = 6 * 3600.0
+    capped = {"attempt_max_s": 3600}
+    # a 6-hour job: the 60% share is 216 minutes, the cap holds it to 60
+    assert WRP.attempt_minutes(six_hours, capped) == (60.0, 60.0)
+    # a 90-minute job: its share (54) is under the cap, the share holds
+    assert WRP.attempt_minutes(5400, capped) == (54.0, None)
+    # lifted (a typed size, a finer detail preference, words asking to wait): the share alone
+    assert WRP.attempt_minutes(six_hours, {**capped, "attempt_lifted": "your words"}) == (216.0, None)
+    # the plan under the cap: a 1 M wall gets fewer rounds than with the cap lifted; a Camaro-size wall steps aside
+    one_m = WRP.plan_rounds(1_000_000, WRP.layer_minutes(1_000_000, six_hours, capped))
+    lifted = WRP.plan_rounds(1_000_000, WRP.layer_minutes(1_000_000, six_hours, {**capped, "attempt_lifted": "x"}))
+    assert one_m is not None and lifted == WRP.BARE_ROUNDS and one_m < lifted
+    assert WRP.plan_rounds(1_580_000, WRP.layer_minutes(1_580_000, six_hours, capped)) is None
+    # the setting is what the driver hands on
+    import meshpipeline.settings.policy as polcfg
+    assert polcfg.BODYFIT_WRAPPED_ATTEMPT_MAX_S == 3600
+
+
+def test_words_asking_to_wait_lift_the_cap():
+    assert WRP.says_to_wait("Hex core mesh please, even if it takes longer.") == "takes longer"
+    assert WRP.says_to_wait("I don\u2019t mind waiting for a good mesh") == "don't mind waiting"
+    assert WRP.says_to_wait("External flow at 40 m/s, standard mesh.") == ""
+
+
+def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path):
+    spec = {"wrap": {"allowed": True, "attempt_max_s": 3600}, "layers": 3, "first_m": 1e-4, "layer_growth": 1.2,
+            "time_budget_s": 6 * 3600}
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F = _box()
+    write_stl(tmp_path / BM.SURFACE_STL, V, F)
+    record: dict = {"routes": []}
+    import time
+    best = WRP.run(tmp_path, spec, record,
+                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_600_000, "alpha_mm": 5.0}}),
+                   route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
+                   restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
+                   bashrc="", deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1,
+                   log_lines=[])
+    assert best is None
+    why = record["wrap"]["refused"]
+    assert "1,600,000 triangles" in why and "keeps to 60 minutes" in why
+    assert "even if it takes longer, or type a wall size" in why and "the other meshers take the file as drawn" in why
+    assert record["wrap"]["clock"]["cap_min"] == 60.0
+
+
+def test_a_lifted_attempt_says_its_expected_minutes():
+    rec = {"wrap": {"reason": "stl", "wall_triangles": 1_000_000,
+                    "clock": {"attempt_lifted": "your words \"takes longer\"", "cap_min": None,
+                              "wrap_stage_predicted_min": 26.0, "predicted_min": 40.0}}}
+    words = WRP.delivered(rec)["words"]
+    assert "not held to the usual 60 minutes" in words and "about 66 minutes" in words
