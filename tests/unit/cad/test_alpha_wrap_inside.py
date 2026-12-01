@@ -273,3 +273,85 @@ def test_ver25_before_meshing_swaps_a_staged_wall_that_is_not_the_parts_fluid(tm
     assert C.hold(tmp_path, t, cad_path="x.step", to_metres=1e-3) is t
     monkeypatch.setattr(C, "check_now", lambda *a, **k: None)
     assert C.hold(tmp_path, t, cad_path="x.step", to_metres=1e-3) is t
+
+
+def test_a_wrapped_walls_passages_are_read_on_the_parts_own_faces(tmp_path):
+    """CFDREQ-57: the bore's own faces (wound out of the fluid) read the bore's radius at every wall point, whatever
+    the wrap's skin would read at its rounded corners."""
+    from meshpipeline.engines import passage as PA
+    bore = _orient(_band(5.0, 0.0, 5.0, 100.0, nz=40), lambda p: np.hypot(p[0], p[1]) > 5.0)[:, ::-1]
+    path = tmp_path / "passage_wall.stl"
+    V, F = O.weld(bore / 1000.0, tol=1e-12)
+    O.write_stl(path, V, F)
+    pts = np.array([[0.0, 4.9e-3, 0.05], [0.0, -4.8e-3, 0.001], [4.9e-3, 0.0, 0.099]])
+    r = PA.wrapped_wall_radius(pts, np.full(3, 1e-4), str(path))
+    assert np.all(np.abs(r - 5e-3) < 0.6e-3)
+    # a record that says it is wrapped is read there; any other as before
+    t = {"openings": {}, "passage_wall": str(path)}
+    out = PA.staged_passage_field(t, {}, "wall", [], corrected=False, field=(pts, np.zeros((0, 3), int), np.full(3, 1e-4)))
+    assert np.all(np.abs(out[2] - 5e-3) < 0.6e-3)
+    out = PA.staged_passage_field({"openings": {}}, {}, "wall", [], corrected=False,
+                                  field=(pts, np.zeros((0, 3), int), np.full(3, 1e-4)))
+    assert np.allclose(out[2], 1e-4)
+
+
+def test_the_hex_core_surface_of_a_wrapped_wall_keeps_its_patches(tmp_path, monkeypatch):
+    """INS-54 on the hex core: the inside wrap's named wall (fluid_boundary.stl) becomes the named surface its routes
+    read, remeshed to the plan's own sizes (mmgs stubbed: the wall as it is), each opening its own group."""
+    import gmsh
+
+    from meshpipeline.cad.stl_io import _write_solid
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+
+    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None,
+               sizes=None):
+        assert sizes is not None and len(sizes) == len(V)
+        return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
+    monkeypatch.setattr(RM, "remesh", remesh)
+    skin = cylinder(4.9, 0.1, 99.9)
+    c = skin.mean(axis=1)
+    lab = np.where(np.abs(c[:, 2] - 0.1) < 1e-6, 1, np.where(np.abs(c[:, 2] - 99.9) < 1e-6, 2, 0))
+    with open(tmp_path / "fluid_boundary.stl", "w") as fh:
+        for k, n in enumerate(("wall", "inlet", "outlet")):
+            _write_solid(fh, n, [tuple(map(tuple, t)) for t in (skin[lab == k] / 1000.0).tolist()])
+    pts = skin.reshape(-1, 3)[:50] / 1000.0
+    IP.write_sizes(tmp_path / "bodyfit_size.txt", pts, np.full(len(pts), 2e-3), np.full(len(pts), 5e-3))
+    spec = {"wall_name": "wall", "ports": [{"name": "inlet"}, {"name": "outlet"}], "min_m": 5e-4, "max_m": 4e-3,
+            "size_file": "bodyfit_size.txt", "wall_m": 2e-3, "volume_m3": 7.5e-6, "layers": 3,
+            "inside_wrap": {"rule": "INS-54"}}
+    rec: dict = {}
+    assert IM.surface(tmp_path, spec, rec) == 0
+    assert rec["surfaces"]["inlet"] > 0 and rec["surfaces"]["outlet"] > 0 and rec["wall_from"].startswith("inside")
+    gmsh.initialize()
+    try:
+        X, patches = IM._load_patches(gmsh, tmp_path, spec)
+    finally:
+        gmsh.finalize()
+    assert set(patches) == {"wall", "inlet", "outlet"} and len(patches["inlet"]) == int((lab == 1).sum())
+
+
+def test_a_side_bore_marked_not_an_opening_is_lidded_as_wall_and_said(tmp_path, no_mmgs):
+    """INS-54 / WRAP-7: a hole the user marked not an opening (a valve's stem bore, a plugged port) gets a lid in the
+    wrap's input like an opening's, but its faces stay wall; the result says it was closed when the fluid reaches it."""
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    T = tube(nz=40)
+    c = T.mean(axis=1)
+    T = T[~((c[:, 0] > 0) & (np.abs(c[:, 1]) < 2.0) & (np.abs(c[:, 2] - 50.0) < 2.0))]
+    closed = IW.closed_of([{"name": "stem", "near_mm": [7.0, 0.0, 50.0], "diameter_mm": 4.0}])
+    assert closed[0].role == "closed"
+
+    def skin(offset):
+        return [cylinder(5.0 - offset, offset, 100.0 - offset)]
+    w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                       log=lambda s: None, closed=closed)
+    r = w.record
+    assert r["closed_holes"]["stem"]["normal"][0] > 0.9            # its plane faces out of the part's side
+    soup = MO.read_stl(tmp_path / "inside_soup.stl")
+    assert len(soup) > len(T) + 2 * 12 * 48 // 2                    # the part, two opening lids and the stem's lid
+    assert r["sealed_holes"][0]["name"] == "stem"
+    assert set(np.unique(w.labels).tolist()) == {0, 1, 2}           # no patch of its own: the stem's lid is wall
+    words = WD.inside_delivered_words({**r, "sealed_holes": [{**r["sealed_holes"][0], "reached": True}]})
+    assert "was closed, as you marked it not an opening" in words and "(7.0, 0.0, 50.0)" in words
+    leak = WD.inside_refused_words("leak", at=[1, 2, 3], width_mm=4.0)
+    assert "as an opening, or as not an opening to close it" in leak

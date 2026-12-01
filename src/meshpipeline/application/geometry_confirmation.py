@@ -563,6 +563,54 @@ def confirmed_up_axis(session_id: str) -> str:
     return up if up in UP_AXES else ""
 
 
+#: WRAP-7 / INS-54: the holes the user marked "not an opening" on the stage reach the run, so a run that builds the
+#: fluid by the inside wrap closes the ones that open into it (the staging seals every opening not declared already)
+CLOSED_HOLES_RULE = "INS-54"
+
+
+def closed_holes_of(record) -> list[dict]:
+    """The holes the user confirmed as NOT an opening, with where the check measured each and its size, from a stored
+    confirmation: [{"name", "near_mm", "diameter_mm" | "width_mm"+"height_mm"}]; [] when none (or external flow)."""
+    if not isinstance(record, dict) or record.get("flow") != "internal":
+        return []
+    out = []
+    for o in record.get("openings") or []:
+        if not isinstance(o, dict) or o.get("role") != "not_an_opening":
+            continue
+        c = o.get("centroid_mm")
+        if not (isinstance(c, (list, tuple)) and len(c) == 3):
+            continue
+        try:
+            near = [round(float(v), 3) + 0.0 for v in c]
+        except (TypeError, ValueError):
+            continue
+        h: dict = {"name": str(o.get("name") or f"hole_{len(out) + 1}"), "near_mm": near}
+        w, ht, d = _num_or_none(o.get("width_mm")), _num_or_none(o.get("height_mm")), _num_or_none(o.get("diameter_mm"))
+        if w and ht:
+            h.update(width_mm=w, height_mm=ht)
+        elif d:
+            h["diameter_mm"] = d
+        else:
+            continue
+        out.append(h)
+    return out
+
+
+def confirmed_closed_holes(session_id: str) -> list[dict]:
+    """The holes the user marked not an opening on the stage (closed_holes_of), [] when none or unreadable."""
+    import json
+
+    if not session_id:
+        return []
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - unknown: none closed, as before
+        return []
+    return closed_holes_of(record)
+
+
 def leak_closing_of(record) -> dict | None:
     """The run's leak closing from a stored confirmation (its size is in the confirmed unit's
     millimetres, which are millimetres), in metres; None when there is none."""

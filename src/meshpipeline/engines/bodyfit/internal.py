@@ -35,7 +35,9 @@ FLUID_GUARD_S = 1800
 #: what the remote mesher receives on an internal flow
 PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_fluid.json", "bodyfit_fluid.brep", "bodyfit_size.txt",
            "fluid_boundary.stl", "bodyfit_staging.json", "port_openings.json", "system", "request.txt",
-           "patches_contract.txt", "engine_params.json", "flow_topology", "input_kind", "purpose", "input.stl")
+           "patches_contract.txt", "engine_params.json", "flow_topology", "input_kind", "purpose", "input.stl",
+           # INS-54 / CFDREQ-57: an inside-wrapped wall's part faces and its report
+           "passage_wall.stl", "inside_wrap_report.json")
 
 
 def _prepared(state, ws: Path):

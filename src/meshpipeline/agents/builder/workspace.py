@@ -30,6 +30,19 @@ def write_leak_closing(workspace: Path, leak_closing: dict | None) -> None:
         path.unlink()
 
 
+def write_closed_holes(workspace: Path, holes: list | None) -> None:
+    """THE HOLES THE USER MARKED NOT AN OPENING (INS-54), beside the run's surface: the inside wrap reads them there
+    (engines/workspace_facts.read_closed_holes) and closes the ones that open into the fluid. None or [] removes a
+    carried-forward file."""
+    from meshpipeline.engines.workspace_facts import CLOSED_HOLES_FILE
+    path = Path(workspace) / CLOSED_HOLES_FILE
+    rows = [h for h in (holes or []) if isinstance(h, dict) and h.get("near_mm")]
+    if rows:
+        path.write_text(json.dumps(rows), encoding="utf-8")
+    elif path.exists():
+        path.unlink()
+
+
 def _write_workspace_context_files(
     workspace: Path,
     source_path: str,

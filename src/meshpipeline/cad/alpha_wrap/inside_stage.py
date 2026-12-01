@@ -111,13 +111,14 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
     if T is None:
         return None
     ops = IW.openings_of(intake_patches)
-    from meshpipeline.engines.workspace_facts import read_leak_closing
+    from meshpipeline.engines.workspace_facts import read_closed_holes, read_leak_closing
+    closed = IW.closed_of(read_closed_holes(ws))
     leak_mm = 1000.0 * float(read_leak_closing(ws) or 0.0)
     logger.info("internal staging (%s): building the fluid by wrapping the part's inside from %d confirmed openings "
                 "(%s)", RULE, len(ops), why[:200])
     try:
         wall = IW.wrap_inside(T, ops, ws / WORK_DIR, timeout_s=timeout_s, log=lambda s: logger.info("%s", s),
-                              seal_mm=leak_mm or None)
+                              seal_mm=leak_mm or None, closed=closed)
     except IW.InsideRefused as exc:
         rep = {"rule": RULE, "built": False, "refused": exc.code, "users": bool(exc.users), "words": exc.words,
                "why": why, "record": {k: exc.record.get(k) for k in ("openings", "attempts", "alpha_mm", "spaces",
@@ -134,11 +135,16 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
                                                 "words": f"{type(exc).__name__}: {exc}"[:300], "why": why}))
         return None
     rec = write_record(wall, out_dir, why=why)
+    if rec.get("passage_wall"):
+        # CFDREQ-57: beside the case too, where the passage measure of the delivered mesh reads it
+        import shutil
+        shutil.copyfile(rec["passage_wall"], ws / "passage_wall.stl")
     from meshpipeline.cad.alpha_wrap.words import inside_delivered_words
     r = wall.record
     rep = {"rule": RULE, "built": True, "why": why, "record_path": str(out_dir / "internal_surface.json"),
            "words": inside_delivered_words(r, why),
            **{k: r.get(k) for k in ("alpha_mm", "offset_mm", "sealed_gap_mm", "distances", "closed_off", "patches",
+                                    "sealed_holes",
                                     "wall_triangles", "volume_mm3", "seconds", "attempts", "openings", "steps_s",
                                     "alpha_from")}}
     _report_path(ws).write_text(json.dumps(rep, indent=1, default=str))

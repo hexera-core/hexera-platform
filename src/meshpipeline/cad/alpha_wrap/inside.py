@@ -83,6 +83,9 @@ LOST_AREA_SHARE = 0.002
 WET_OFFSETS = 3.0
 
 BIN_ARGS = ("--seeds",)
+#: a hole marked not an opening is closed only when at least this many of its PLANE_RAYS get out of the part (a mouth
+#: on its outside has about half of them)
+CLOSED_MIN_RAYS_OUT = PLANE_RAYS // 4
 
 
 class InsideRefused(RuntimeError):
@@ -107,6 +110,16 @@ class Opening:
     lid_radius: float = 0.0
     plane: dict = field(default_factory=dict)
     seed: np.ndarray | None = None
+
+
+def closed_of(holes: list) -> list[Opening]:
+    """The holes the user marked NOT an opening (engines/workspace_facts.read_closed_holes), as openings of role
+    "closed": each gets a lid like an opening's, but its faces are wall - the hole is sealed where it opens."""
+    rows = [{**h, "type": "inlet"} for h in holes or [] if isinstance(h, dict)]
+    out = openings_of(rows)
+    for o in out:
+        o.role = "closed"
+    return out
 
 
 def openings_of(intake_patches: list) -> list[Opening]:
@@ -681,7 +694,7 @@ def _sizes_from(narrowest: float) -> tuple[float, float]:
 
 def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeout_s: float,
                 narrowest_mm: float | None = None, hmax_mm: float | None = None, seal_mm: float | None = None,
-                log=print, program=run_inside_program) -> InsideWall:
+                log=print, program=run_inside_program, closed: list[Opening] | None = None) -> InsideWall:
     """WRAP-7 end to end on the part's own triangles (mm): planes, lids, seeds, the wrap (twice when the measured
     narrowest passage asks a finer one), its checks, the projection, the patches, the remesh and the gate, the
     closed-off branches and the distances. Raises InsideRefused with the code and plain words."""
@@ -724,6 +737,19 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     loc, _pd = _locator(part_T)
     for o in ops:
         find_plane(loc, part_T, o, diag)
+    # the holes the user marked not an opening: their planes and lids too (their lids are wall)
+    closed = [c for c in (closed or []) if not any(float(np.linalg.norm(c.centre - o.centre)) < 0.5 * o.half
+                                                   for o in ops)]
+    for c in closed:
+        find_plane(loc, part_T, c, diag)
+    # only a hole on the part's outside is closed (rays from it get out: a mouth); a step or seat inside the passage
+    # the user marked not an opening is left - a lid there would cut the fluid
+    inside_marks = [c.name for c in closed if int(c.plane.get("escaping_rays") or 0) < CLOSED_MIN_RAYS_OUT]
+    closed = [c for c in closed if c.name not in inside_marks]
+    if inside_marks:
+        rec["closed_holes_inside_left"] = inside_marks
+    rec["closed_holes"] = {c.name: {"centre_mm": _r(c.centre), "normal": _r(c.normal, 5), "half_mm": round(c.half, 4),
+                                    "lid_radius_mm": round(c.lid_radius, 4), **c.plane} for c in closed}
     rec["openings"] = {o.name: {"role": o.role, "centre_mm": _r(o.centre), "normal": _r(o.normal, 5),
                                 "half_mm": round(o.half, 4), "lid_radius_mm": round(o.lid_radius, 4), **o.plane}
                        for o in ops}
@@ -753,7 +779,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         rec["alpha_held_to_floor_from_mm"] = round(alpha, 6)
         alpha, offset = alpha_floor, OFFSET_SHARE * alpha_floor
     lids = []
-    for o in ops:
+    for o in [*ops, *closed]:
         lids.append(disc(o.centre, o.normal, o.lid_radius))
     lids_T = np.concatenate(lids) if lids else np.zeros((0, 3, 3))
     soup_T = np.concatenate([part_T, lids_T])
@@ -895,6 +921,11 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     remap[used] = np.arange(len(used))
     rec["distances"] = M.distances(part_T, wet_part, W2[used], remap[wf], offset=offset)
     rec["closed_off"] = closed_off(part_T, lids_T, np.asarray([o.seed for o in ops]), V, F, alpha)
+    if closed:
+        # WRAP-8: each hole marked not an opening that the fluid reaches is said closed (its lid lies on the skin)
+        on = lid_faces(V, F, closed, offset)
+        rec["sealed_holes"] = [{"name": c.name, "size_mm": round(c.size, 3), "at_mm": _r(c.centre, 2),
+                                "reached": bool((on == k).any())} for k, c in enumerate(closed, 1)]
     A2 = areas(W2, WF2)
     rec["patches"] = {o.name: {"faces": int((L2 == k).sum()), "area_mm2": round(float(A2[L2 == k].sum()), 4),
                                "opening_area_mm2": round(o.area, 4)} for k, o in enumerate(ops, 1)}

@@ -111,8 +111,8 @@ def inside_refused_words(code: str, **kw) -> str:
                     f"does not lie in one plane with it, or the opening is not where it is marked. Check where "
                     f"{kw['lid']} is marked on the picture, then run again.")
         return (f"The fluid inside your part gets out through a hole that is not marked as an opening"
-                f"{_at(kw.get('at'))}{size}. Mark that hole as an opening on the picture (or close it in the CAD), "
-                "then run again.")
+                f"{_at(kw.get('at'))}{size}. Mark that hole on the picture as an opening, or as not an opening to "
+                "close it, then run again.")
     if code == "no_way_through":
         where = _at(kw.get("at"))
         wall = kw.get("wall_mm")
@@ -166,6 +166,10 @@ def inside_delivered_words(rec: Mapping, why: str = "") -> str:
                      f"their length), {_mm(d.get('sharp_edges_max_mm'))} at the most.")
     if rec.get("sealed_gap_mm"):
         parts.append(f"Gaps narrower than about {_mm(rec.get('sealed_gap_mm'))} in the part's walls were sealed.")
+    for h in rec.get("sealed_holes") or []:
+        if h.get("reached"):
+            parts.append(f"The {_mm(h.get('size_mm'))} hole{_at(h.get('at_mm'))} was closed, as you marked it not an "
+                         "opening.")
     co = rec.get("closed_off") or {}
     if co.get("said") and co.get("spots"):
         s0 = co["spots"][0]
