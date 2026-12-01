@@ -794,7 +794,8 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
         # the member's worst points over every site, one `v5_strip_facts` call per defect
         strips: dict[str, Any] = {}
         for d in [d for d in out if QL.wants_strips(d)]:
-            points = QL.strip_points(list(by_id.values()), d.member, list(d.cause.get("worst_points") or []))
+            points = QL.strip_points(list(by_id.values()), d.member, list(d.cause.get("worst_points") or []),
+                                     getattr(verdict, "panel", ()) or ())
             strips[d.id] = QL.strip_of(QL.measure_strips(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm)
         out = QL.attach_strips(out, strips)
     if report is not None:

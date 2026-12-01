@@ -47,6 +47,14 @@ def test_one_strip_per_worst_element_first_then_the_split_is_the_rule_seed() -> 
     [got] = QL.attach_strips([d], {d.id: cause})
     assert got.cause["kind"] == QL.CURVED_STRIP and got.cause["clash_mm"] == 2.2 and "curved strip" in got.rule
     assert not QL.wants_strips(got)
+    # an earlier site fault's sizes leave with its aim: remove_small is sized from the site's narrowest face instead
+    stale = Defect(d.id, "mesher", "low_quality", ("F57",), member="gmsh_prod", cls="low_quality",
+                   measurement={"narrowest_face": {"id": "F57", "width_mm": 3.0, "length_mm": 25.0}},
+                   cause={**d.cause, "kind": "small_edge", "aim": ["E135"], "max_width_mm": 0.525,
+                          "max_length_mm": 0.525, "ends": ["E135"]})
+    [restrip] = QL.attach_strips([stale], {d.id: cause})
+    assert "max_width_mm" not in restrip.cause and "ends" not in restrip.cause
+    assert seq.params_for("remove_small", restrip)[0] == ["F57"]
     assert loop.table_key(got) == "low_quality:curved_strip"
     assert loop.CLASS_REPAIRS["low_quality:curved_strip"][0] == ("split_angle",)
     assert seq.params_for("split_angle", got) == (["F57", "F56", "F19"], {"max_deg": pytest.approx(60.0)})
@@ -69,8 +77,13 @@ def test_only_a_measured_nothing_small_mesher_defect_wants_strips() -> None:
     assert not QL.wants_strips(Defect("Q@x", "validity", "small_face", ("F1",), cls="low_quality",
                                       cause={"worst_points": [[0, 0, 0]]}))
     assert not QL.wants_strips(Defect(d.id, "mesher", "low_quality", ("F1",), cls="low_quality", cause={}))
+    # re-aimed at what IS at the worst elements: not a strip's
     assert not QL.wants_strips(Defect(d.id, "mesher", "low_quality", ("F1",), cls="low_quality",
-                                      cause={"worst_points": [[0, 0, 0]], "kind": "sliver"}))
+                                      cause={"worst_points": [[0, 0, 0]], "kind": "sliver",
+                                             "located_by": "worst_elements"}))
+    # a fault the site carries away from the worst elements does not stop the strip detector
+    assert QL.wants_strips(Defect(d.id, "mesher", "low_quality", ("F1",), cls="low_quality",
+                                  cause={"worst_points": [[0, 0, 0]], "kind": "small_edge", "aim": ["E1"]}))
 
 
 def test_the_member_worst_points_of_every_site_join_the_defects_own() -> None:
@@ -83,3 +96,10 @@ def test_the_member_worst_points_of_every_site_join_the_defects_own() -> None:
              site([{"xyz": [9.0, 9.0, 9.0], "tag": "nodes 5,6", "mesher": "gmsh_alt"},
                    {"xyz": [7.0, 7.0, 7.0], "tag": "surface 3", "mesher": "gmsh_prod"}])]
     assert QL.strip_points(sites, "gmsh_prod", mine) == [(1.0, 2.0, 3.0), (5.0, 5.0, 5.0)]
+    # ... and the full check's own located worst elements of that member (a region site carries only its region's)
+    loc = SimpleNamespace
+    panel = [SimpleNamespace(name="gmsh_prod", located=[loc(xyz=(5.0, 5.0, 5.0), mesher_tag="nodes 1"),
+                                                         loc(xyz=(8.0, 8.0, 8.0), mesher_tag="nodes 2"),
+                                                         loc(xyz=None, mesher_tag="surface 3")]),
+             SimpleNamespace(name="gmsh_alt", located=[loc(xyz=(6.0, 6.0, 6.0), mesher_tag="nodes 9")])]
+    assert QL.strip_points(sites, "gmsh_prod", mine, panel) == [(1.0, 2.0, 3.0), (5.0, 5.0, 5.0), (8.0, 8.0, 8.0)]

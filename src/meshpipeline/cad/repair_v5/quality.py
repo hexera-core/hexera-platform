@@ -326,17 +326,32 @@ STRIP_DEG_RANGE = (30.0, 60.0)
 STRIP_BUDGET_S = 20.0
 
 
-def strip_points(sites: Any, member: str | None, first: list) -> list[tuple[float, float, float]]:
-    """The defect's own worst points first, then every other site's points of the SAME member (deduplicated): the
-    mesher's worst elements are spread over the part (84148b671b4f: three fillets, one site), and a split of only one
-    of them moves the worst element to the next. Pure."""
+def strip_points(sites: Any, member: str | None, first: list, panel: Any = ()) -> list[tuple[float, float, float]]:
+    """The defect's own worst points first, then every other site's points of the SAME member, then the full check's
+    own located worst elements of that member (`panel`: the verdict's members), deduplicated: the mesher's worst
+    elements are spread over the part (84148b671b4f: three fillets), a split of only one of them moves the worst
+    element to the next, and a per-body region site carries only the points its region mesh located. Pure."""
     from meshpipeline.cad.repair_v5 import narrow as N
 
     out: list[tuple[float, float, float]] = [tuple(p) for p in first]
+
+    def add(p: tuple[float, float, float]) -> None:
+        if all(sum((a - b) ** 2 for a, b in zip(p, q, strict=False)) > 1e-12 for q in out):
+            out.append(p)
+
     for site in sites:
         for p in N.worst_points(site, member):
-            if all(sum((a - b) ** 2 for a, b in zip(p, q, strict=False)) > 1e-12 for q in out):
-                out.append(p)
+            add(p)
+    for m in panel or ():
+        if getattr(m, "name", None) != member:
+            continue
+        for loc in getattr(m, "located", None) or ():
+            xyz = getattr(loc, "xyz", None)
+            if xyz is not None and str(getattr(loc, "mesher_tag", "") or "").startswith("nodes"):
+                try:
+                    add(tuple(float(c) for c in xyz[:3]))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
     return out
 
 
@@ -380,7 +395,7 @@ def strip_of(facts: dict | None, reverse: dict, *, h_mm: float) -> dict | None:
     lo, hi = STRIP_DEG_RANGE
     max_deg = round(max(lo, min(hi, STRIP_SPLIT_SHARE * min(float(r["turn_deg"]) for r in rows))), 1)
     first = rows[0]
-    why = (f"{len(aim)} curved strip(s) at the worst elements (nearest {aim[0]}: turns "
+    why = (f"{len(aim)} curved strip(s) at {len(per_point)} worst element(s) (nearest {aim[0]}: turns "
            f"{float(first['turn_deg']):.0f} deg across {float(first['width_mm']):.3g} mm, under h = {h_mm:.3g} mm)")
     return {"kind": CURVED_STRIP, "aim": aim, "faces": list(aim), "fault_why": why, "located_by": "worst_elements",
             "fault": {"h_mm": h_mm, "e_mm": e_of(h_mm), "strips": [{"face": a, "turn_deg": r.get("turn_deg"),
@@ -398,14 +413,20 @@ def attach_strips(defects: list[Defect], strips: dict[str, dict | None]) -> list
         if cause is None:
             out.append(d)
             continue
-        merged = {**{k: v for k, v in (d.cause or {}).items() if k not in ("kind", "aim", "faces")}, **cause}
+        # the earlier fault's sizes go with its aim (narrow.py's FAULT_KEYS): remove_small sized for a 0.5 mm edge and
+        # aimed at a 3 mm strip refuses it (84148b671b4f, lab); without them it is sized from the site's narrowest face
+        from meshpipeline.cad.repair_v5 import narrow as N
+
+        merged = {**{k: v for k, v in (d.cause or {}).items() if k not in N.FAULT_KEYS and k != "ends"}, **cause}
         out.append(dataclasses.replace(d, cause=merged, rule=f"{d.rule}; at the worst elements: {cause['fault_why']}"))
     return out
 
 
 def wants_strips(defect: Defect) -> bool:
-    """A low_quality MESHER defect the worst-element detector measured and found nothing small or narrow at (its cause
-    carries the worst points and no fault kind). Pure."""
+    """A low_quality MESHER defect the worst-element detector measured and found nothing small or narrow at: its cause
+    carries the worst points and was not re-aimed there (`located_by`). A fault the SITE carries elsewhere (a short
+    edge on one of its faces, `attach_quality`) does not count: the mesher says the worst element is not at it
+    (84148b671b4f round 2: a 0.5 mm edge on the site, collapse_edge left the worst element where it was). Pure."""
     cause = defect.cause or {}
     return (defect.cls == LOW_QUALITY and defect.kind == "mesher" and bool(cause.get("worst_points"))
-            and not cause.get("kind"))
+            and cause.get("located_by") != "worst_elements" and cause.get("kind") != CURVED_STRIP)
