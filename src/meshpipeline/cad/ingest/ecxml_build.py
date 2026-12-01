@@ -1678,7 +1678,7 @@ def _by(g: _Gap, side: str) -> str:
 
 
 def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], records: dict,
-           notes: list[str], spans=None, planes=()) -> str:
+           notes: list[str], spans=None, planes=(), declared_box: _Box | None = None) -> str:
     """A solid2dBlock: a wall patch on the domain's side, a thin solid inside the domain, a baffle
     (sidecar only), or not built at all.
 
@@ -1742,8 +1742,19 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
         records["patches"].append(row)
         return f"boundary patch on the {face} face"
     axis = axis_of_plane(o.plane)
-    declared = box.hi[axis] - box.lo[axis]
-    span = min(box.hi[i] - box.lo[i] for i in range(3) if i != axis)
+    # TWO FRAMES, AND EACH ANSWERS WHAT IT IS ENTITLED TO. `declared_box` is the plate as the FILE
+    # declares it; `box` is where the mesh puts it, which on the placed path may have moved,
+    # because `_closing` slides a plane so the neighbour of a collapsed thin layer grows into its
+    # place. The THICKNESS is a reading of the stack the customer declared, so it is measured in
+    # the declared frame; the POSITION has to follow the mesh, or the plate would overlap the
+    # neighbour that grew.
+    #
+    # Measured on the version that mixed them: a 0.3 um barrier collapsed in one stack slid an
+    # unrelated pad's face 20 mm away, and a bond line above that pad came out 69.7 um in `place`
+    # against 70.0 um in `build` - two numbers for one file, in two reports we ship.
+    dbox = declared_box or box
+    declared = dbox.hi[axis] - dbox.lo[axis]
+    span = min(dbox.hi[i] - dbox.lo[i] for i in range(3) if i != axis)
     if declared <= noise:
         records["baffles"].append({
             "name": o.name, "path": list(o.path), **rect, "material": o.material or None,
@@ -1754,7 +1765,7 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
         return "baffle (no thickness in the file)"
 
     at = box.lo[axis]
-    g = _gap_against(box, axis, at, spans or [], domain, noise, planes, o.order)
+    g = _gap_against(dbox, axis, dbox.lo[axis], spans or [], domain, noise, planes, o.order)
     if not g.up_bounded and not g.down_bounded and g.up <= noise and g.down <= noise:
         # Cannot happen through `plan`-sized geometry, but a degenerate domain can reach it.
         g = _Gap(max(0.0, domain.hi[axis] - at), max(0.0, at - domain.lo[axis]))

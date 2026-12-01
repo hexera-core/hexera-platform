@@ -468,6 +468,57 @@ def test_a_plate_over_two_stacks_takes_the_thinner_gap_and_says_the_gap_varies(t
         "a gap that varies sevenfold across the footprint is not the only gap here")
 
 
+# ----------------- the thickness is read in the file's frame and placed in the mesh's frame --
+def test_the_two_paths_report_one_thickness_for_one_file(tmp_path):
+    """`ecxml_place._closing` slides a plane so the neighbour of a collapsed thin layer grows into
+    its place, which is deliberate and is what keeps the collapse conformal. The move is keyed by
+    COORDINATE, so it catches any face on that plane - and it runs before the gap pre-passes.
+
+    Measured on the version that measured the gap in the collapsed frame: a 0.3 um barrier
+    collapsed in one stack slid an unrelated pad's face 20 mm away, and the bond line above that
+    pad came out **69.7 um in `place` against 70.0 um in `build`** - two numbers for one file, in
+    two reports we ship. That is the second-source-of-truth class that has already cost a
+    delivery.
+
+    So the THICKNESS is read in the declared frame, because it is a reading of the stack the
+    customer declared, and the POSITION follows the mesh, because the plate would otherwise
+    overlap the neighbour that grew.
+    """
+    from meshpipeline.cad.ingest.ecxml_place import place
+
+    d = _mats(Ecxml("two stacks, one collapsed barrier", producer="Icepak"))
+    d.material("SiN", 2300, 700, 0.8, ("isotropic", 2.0))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (32 * MM, 12 * MM, 6 * MM))
+    # stack 1: a 0.3 um barrier that collapses onto the substrate below it, so the move is
+    # 1.0000 -> 1.0003 and it catches every other face at 1.0000 in the model
+    d.block("sub1", (0, 0, 0.4 * MM), (8 * MM, 8 * MM, 0.6 * MM), "Si")
+    d.block("barrier", (0, 0, 1.0 * MM), (8 * MM, 8 * MM, 0.0003 * MM), "SiN")
+    d.block("lid1", (0, 0, 1.0003 * MM), (8 * MM, 8 * MM, 1.0 * MM), "Si")
+    # stack 2, twenty mm away, whose pad top is also at 1.0000 and whose void is 70 um
+    d.block("pad2", (20 * MM, 0, 0.4 * MM), (8 * MM, 8 * MM, 0.6 * MM), "Cu")
+    d.block("lid2", (20 * MM, 0, 1.07 * MM), (8 * MM, 8 * MM, 1.0 * MM), "Si")
+    d.plate("glue2", (20 * MM, 0, 1.0 * MM), (8 * MM, 8 * MM, 1.0 * MM), "+xy", "A")
+    p = tmp_path / "two.ecxml"
+    p.write_bytes(d.xml())
+    m = read_ecxml(p)
+
+    fused = build(m)
+    placed = place(m)
+    assert any("collapse" in str(r) or "thin" in str(r).lower()
+               for r in placed.records.get("thin_layers", [])) or \
+        placed.records.get("thin_layers"), "the barrier must actually be collapsed, or this proves nothing"
+    glue = next(q for q in placed.parts if q.objects[0].name == "glue2")
+    thick = glue.box.hi[2] - glue.box.lo[2]
+    assert thick == pytest.approx(70.0 * UM, abs=1e-10), (
+        f"the placed path built {thick * 1e6:.3f} um where the file's void is 70 um")
+    both = [n for n in fused.notes if "glue2" in n] + [n for n in placed.notes if "glue2" in n]
+    assert len(both) == 2 and "70 um" in both[0] and "70 um" in both[1], (
+        f"one file, one thickness, in both reports: {both}")
+    # and the POSITION follows the collapse, because the pad it rests on grew into the barrier
+    assert glue.box.lo[2] == pytest.approx(1.0003 * MM, abs=1e-10), (
+        "the plate sits on the face the mesh actually has")
+
+
 # ------------------------- what the audit's completeness critic found, measured on 23 of its own --
 def test_two_blockers_that_overlap_in_plan_do_not_have_their_shares_added(tmp_path):
     """The share of the footprint each body covers is its own rectangle ratio, and summing them

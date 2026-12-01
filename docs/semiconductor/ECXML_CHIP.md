@@ -368,12 +368,25 @@ a boundary for the other and both are sized to the whole void. The file does not
 divides, so neither does this: both plates are refused, each naming the other, and because the
 detection is symmetric the answer does not depend on file order.
 
-**What the critic found that is NOT fixed.** `ecxml_place._closing` moves a face by coordinate
-VALUE when a thin layer is carried as a resistance, so collapsing a 0.3 um barrier in one stack
-moved an unrelated block's face 20 mm away, and `build()` collapses nothing - so the STEP we ship
-says 0.600000 mm where the mesh says 0.600300. Sub-micron at this model size, and it is the
-second-source-of-truth class that has cost a delivery before. The move should be keyed by object.
-Left open, in `ecxml_place.py:300`.
+**The sixth, and I had written down the wrong fix for it.** `ecxml_place._closing` slides a plane
+so the neighbour of a collapsed thin layer grows into its place, keyed by COORDINATE, so it catches
+every face on that plane - and it runs before the gap pre-passes. Measured: a 0.3 um barrier
+collapsed in one stack slid an unrelated pad's face 20 mm away, and the bond line above that pad
+came out **69.7 um in `place()` against 70.0 um in `build()`**.
+
+I had noted that the move should be keyed by object. It should not: the coordinate keying is
+exactly what makes the collapse conformal, because the neighbour has to grow into the plane the
+layer vacated, and `ecxml_films` already guards the collateral at 1% of any part's thickness.
+
+**The fix is two frames, and each answers what it is entitled to.** A plate's THICKNESS is a
+reading of the stack the customer declared, so `_volume_spans`, `_plate_planes` and `_gap_against`
+all read the boxes as the file gives them, before any collapse. The POSITION follows the mesh, or
+the plate would overlap the neighbour that grew. Both paths say 70 um now, with identical notes,
+and the plate sits on the face the mesh actually has.
+
+What is left belongs to the collapse's own design: the plate keeps its 70 um and therefore reaches
+0.3 um into the lid above, because the floor under it moved up and the void in the file did not.
+Bounded by `MOVE_THICKNESS_SHARE`.
 
 **Verified:** 35 tests in
 `tests/unit/cad/test_a_2d_plate_lands_on_the_side_of_its_plane_the_stack_puts_it.py`, 8 of them

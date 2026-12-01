@@ -126,6 +126,10 @@ def _place(model: EcxmlModel, collapse) -> Placement:
     precision = _precision(model, objs)
     noise = precision.noise
     snapped, moved, roundoff = _snap_roundoff(model, objs, precision)
+    #: The boxes as the FILE declares them, before any thin layer is collapsed. Kept, because a
+    #: 2D plate's gap is a property of the file's own stack and not of a meshing simplification -
+    #: see `as_declared` below.
+    as_declared = snapped
     if collapse:
         snapped = _closing(snapped, collapse.moves, noise)
     domain, domain_source = _domain(model.domain, objs, snapped, noise)
@@ -142,10 +146,21 @@ def _place(model: EcxmlModel, collapse) -> Placement:
         if not o.active and o.kind not in ("assembly", "heatsink"):
             records["inactive"].append({"name": o.name, "kind": o.kind, "path": list(o.path)})
     heatsink_parts: dict[tuple, list[Obj]] = {}
-    spans = _volume_spans(objs, snapped, noise)
+    # THE GAP IS MEASURED ON THE FILE'S OWN GEOMETRY, not on the collapsed geometry this path
+    # meshes. `_closing` moves a plane so the neighbour of a collapsed thin layer grows into its
+    # place, which is deliberate and is what keeps the collapse conformal - but a 2D plate's
+    # thickness is a reading of the stack the customer DECLARED, and measuring it against moved
+    # planes made the two paths disagree about one file. Measured: a 0.3 um barrier collapsed in
+    # one stack moved an unrelated pad's face 20 mm away, and the bond line above it then came out
+    # 69.7 um in `place` against 70.0 um in `build`, with both numbers in reports we ship.
+    #
+    # Sub-micron at that model's size, and it is the second-source-of-truth class that has already
+    # cost a delivery, so the pre-passes read `as_declared`. The PLACED box still follows the
+    # collapse, because the mesh has to.
+    spans = _volume_spans(objs, as_declared, noise)
     # Every plate's DECLARED plane is a boundary for every other plate's gap. Read off the file,
     # so two plates in one gap partition it the same way whichever order they are declared in.
-    plate_planes = _plate_planes(objs, snapped, noise)
+    plate_planes = _plate_planes(objs, as_declared, noise)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):
@@ -208,7 +223,10 @@ def _place(model: EcxmlModel, collapse) -> Placement:
         elif k == "enclosure":
             parts.append(_enclosure(o, box, noise))
         elif k == "solid2dBlock":
-            went = _plate(o, box, domain, noise, parts, records, notes, spans, plate_planes)
+            # the DECLARED box for the thickness, the placed one for the position: see
+            # `_plate`'s own comment on the two frames
+            went = _plate(o, box, domain, noise, parts, records, notes, spans,
+                          plate_planes, as_declared(o))
             if went:
                 fate[o.order] = went
                 extra.append(_flat(o, box))
