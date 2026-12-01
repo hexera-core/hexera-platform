@@ -230,35 +230,6 @@ def carry_pairs(measured: dict, ws_from: Workspace, ws_to: Workspace, drop: set[
     return {**measured, "pairs": pairs, "volumes": vols}
 
 
-#: at most this many `resolve_cluster` calls per pass (a whole cluster, then its parts when it declines)
-MAX_CLUSTER_TRIES = 12
-
-
-def split_cluster(bodies: Sequence[StableId], pairs: Sequence[tuple[StableId, StableId]]) -> list[list[StableId]]:
-    """The parts a declined cluster is retried as: the STAR of each body (it and the bodies it overlaps), the body in
-    the most pairs not yet covered first, each covering only pairs no earlier star did; a star that is the whole cluster (a hub that
-    overlaps everything) is halved instead. Every pair is in at least one part; every part is smaller than the
-    cluster, so splitting a declined part again ends at single pairs. Pure."""
-    whole = set(bodies)
-    left = {frozenset(p) for p in pairs if p[0] != p[1]}
-    parts: list[list[StableId]] = []
-    while left:
-        # greedy: the body in the most pairs no part covers yet is the next star's hub
-        degree: dict[StableId, int] = {}
-        for pair in left:
-            for x in pair:
-                degree[x] = degree.get(x, 0) + 1
-        hub = min(degree, key=lambda x: (-degree[x], x))
-        others = sorted(o for pair in left if hub in pair for o in pair if o != hub)
-        left -= {frozenset((hub, o)) for o in others}
-        if {hub, *others} == whole and len(others) > 1:
-            half = (len(others) + 1) // 2
-            parts.extend(sorted([hub, *chunk]) for chunk in (others[:half], others[half:]))
-        else:
-            parts.append(sorted([hub, *others]))
-    return parts
-
-
 def carry_after_pair(measured: dict, ws_from: Workspace, ws_to: Workspace, a: int, b: int) -> dict:
     """`measured` restated on `ws_to` after ONE pair Boolean on kernel bodies `a`, `b` of `ws_from`: the played pair
     left out, the rest carried by body identity (`carry_pairs`: a pair whose body was split no longer carries), and a
@@ -419,47 +390,31 @@ class ConformalPass:
     def _clusters(self, pool: Any, ws: Workspace, measured: dict, reach: float, cause: str, records: list[T.Match],
                   step: Callable[[str], None]) -> tuple[Workspace, dict | None]:
         """(state, its measurement) after one `resolve_cluster` per overlapping cluster of two or more pairs. A
-        cluster whose op declines is SPLIT (`split_cluster`: the stars round its most-overlapping bodies, a hub
-        touching every body halved) and each part tried in turn, down to single pairs, which the per-pair Booleans
-        below take. Lab, #586 state: the whole 13-body cluster of 6109dea12cc5 and the 8-body one of 3e7c2a1197c3 both
-        declined (an invalid General-Fuse piece, an index round-trip failure) and the pairs were cut one by one,
-        splitting bodies into more overlapping pieces (3e7c2a1197c3: 19 -> 33 overlaps, reverted).
+        cluster whose op declines is left to the per-pair Booleans.
 
-        NOT RE-MEASURED: a resolved (sub-)cluster has no overlap left among its bodies by construction (every
-        General-Fuse piece goes to one body), so the pairs left are the measurement's other pairs, carried onto the
-        new state by body identity (`carry_pairs`). On 9d0d49a626e9 (d6edae84d) the re-measure cost 63 s and the
-        pass's share then ran out mid-Boolean."""
+        NOT RE-MEASURED: a resolved cluster has no overlap left among its bodies by construction (every General-Fuse
+        piece goes to one body) and no pair with any other body (a cluster is a connected component), so the pairs
+        left are the measurement's other pairs, carried onto the new state by body identity (`carry_pairs`). On
+        9d0d49a626e9 (d6edae84d) the re-measure cost 63 s and the pass's share then ran out mid-Boolean."""
         by_index = _by_index(ws)
         pairs = [(by_index[int(p["a"])], by_index[int(p["b"])]) for p in measured["pairs"]
                  if (p.get("overlap_mm3") or 0) > 0 and int(p["a"]) in by_index and int(p["b"]) in by_index]
-        work: list[tuple[list[StableId], Workspace]] = [(comp, ws) for comp, n in overlap_clusters(pairs) if n >= 2]
-        current, live, tries = ws, measured, 0
-        while work and tries < MAX_CLUSTER_TRIES:
-            left = self._left()
-            if left is not None and left <= 0:
-                break
-            comp, named_on = work.pop(0)
-            bodies = _carried(comp, named_on, current)
+        current, resolved = ws, set[StableId]()
+        for comp, n in overlap_clusters(pairs):
+            if n < 2:
+                continue            # one pair: the Boolean by volume below is the same rule
+            bodies = _carried(comp, ws, current)
             if len(bodies) < 2:
                 step(f"  resolve_cluster {'+'.join(comp)}: not aimed (an earlier step changed the bodies)")
                 continue
-            idx = {s: i for i, s in _by_index(current).items()}
-            inside = {idx[b] for b in bodies if b in idx}
-            mine = [p for p in live["pairs"] if (p.get("overlap_mm3") or 0) > 0
-                    and int(p["a"]) in inside and int(p["b"]) in inside]
-            if not mine:
-                continue                    # an earlier (sub-)cluster already resolved these pairs
-            tries += 1
             got = self._step(pool, current, "resolve_cluster", bodies, {"fuse_share": FUSE_SHARE}, cause,
-                             records, step, note=f"{len(mine)} overlapping pairs in one General Fuse")
+                             records, step, note=f"{n} overlapping pairs in one General Fuse")
             if got is not current:
-                rest = {**live, "pairs": [p for p in live["pairs"] if p not in mine]}
-                live, current = carry_pairs(rest, current, got, set()), got
-                continue
-            by_now = _by_index(current)
-            subs = split_cluster(bodies, [(by_now[int(p["a"])], by_now[int(p["b"])]) for p in mine])
-            work[:0] = [(sub, current) for sub in subs if len(sub) >= 3 or (len(sub) == 2 and len(subs) > 1)]
-        return current, (measured if current is ws else live)
+                resolved |= set(comp)
+            current = got
+        if current is ws:
+            return ws, measured
+        return current, carry_pairs(measured, ws, current, resolved)
 
     def _left(self) -> float | None:
         return None if self._until is None else self._until - self.clock()
