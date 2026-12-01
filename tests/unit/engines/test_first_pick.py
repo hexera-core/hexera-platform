@@ -1,6 +1,7 @@
 # Responsibility: Verify ENG-12: the CAD-fitted mesher is the system's first pick for a clean, closed external CAD
-# solid (grounded too), never for a file that is not one closed solid, a surface mesh, an unmeasured file or internal
-# flow; the record carries the rule; a user's own engine still wins; and a failed first pick falls back on the CAD.
+# solid (grounded too), never for a file that is not one closed solid, a surface mesh or an unmeasured file; ENG-16:
+# hex core is the first pick for flow through a CAD part with its openings confirmed, never for a fluid-domain upload;
+# the record carries the rule; a user's own engine still wins; and a failed first pick falls back on the CAD.
 # Boundaries: engines/fitness.recommend, engines/home_turf, contracts/decision_record and the fallback ladder; no mesher.
 from __future__ import annotations
 
@@ -78,17 +79,57 @@ def test_a_users_engine_still_wins_over_the_wrap_pick():
     assert spec.first_pick_also and row_problems(spec) == []
 
 
-def test_internal_flow_stays_on_todays_meshers():
-    tube = {"flow": "internal", "form": "cad", "input_kind": "fluid-domain", "n_triangles": 100,
-            "closed": True, "genus": 0, "ports": 2, "gap_vs_port": 1.0, "slenderness": 9.0}
+#: flow through a CAD part: the part's body, its openings confirmed (ENG-16)
+PART = {"flow": "internal", "form": "cad", "input_kind": "body-surface", "n_triangles": 100,
+        "closed": True, "genus": 0, "ports": 2, "gap_vs_port": 1.0, "slenderness": 9.0}
+INTERNAL = ["snappy", "cfmesh", "vmtk", "bodyfit"]
+
+
+def test_a_fluid_domain_upload_stays_on_todays_meshers():
+    tube = {**PART, "input_kind": "fluid-domain"}
     rec = _rec(tube, engines=["snappy", "cfmesh", "bodyfit"])
-    assert rec.engine != "bodyfit" and rec.fit_of("bodyfit").rule != "ENG-12"
-    assert not first_pick_holds(get_spec("bodyfit"), "internal", {**tube, "flow": "internal"})
+    assert rec.engine != "bodyfit" and rec.fit_of("bodyfit").rule not in ("ENG-12", "ENG-16")
+    assert not first_pick_holds(get_spec("bodyfit"), "internal", tube)
+
+
+def test_flow_through_a_cad_part_goes_to_hex_core_first_and_todays_meshers_follow():
+    # ENG-16 (rulebook 143): the founder's call - hex core first for internal flow on a CAD upload
+    rec = _rec(PART, engines=INTERNAL)
+    top = rec.fit_of("bodyfit")
+    assert rec.engine == "bodyfit" and rec.ranking[0] == "bodyfit", [f.as_dict() for f in rec.fits]
+    assert top.rule == F.RULE_FIRST_PICK_INTERNAL == "ENG-16" and top.recommended
+    assert "flow through a CAD part" in rec.reason
+    assert "bodyfit" not in rec.reason and "CAD-fitted" not in rec.reason
+    # the fallback ladder: today's meshers, in their own measured order without hex core
+    without = _rec(PART, engines=[e for e in INTERNAL if e != "bodyfit"])
+    assert rec.ranking[1:] == without.ranking
+    # a tee with three openings too
+    assert _rec({**PART, "ports": 3}, engines=INTERNAL).engine == "bodyfit"
+
+
+@pytest.mark.parametrize("change", [
+    {"input_kind": "fluid-domain"},          # hex core does not take a fluid-domain upload yet
+    {"form": "surface"},                     # a triangle file: no CAD faces to build the fluid from
+    {"ports": 1},                            # no way through
+    {"ports": None},                         # the openings are not known: no first pick on a guess
+    {"input_kind": ""},
+])
+def test_no_internal_first_pick_where_a_condition_is_not_measured_to_hold(change):
+    rec = _rec({**PART, **change}, engines=INTERNAL)
+    assert rec.fit_of("bodyfit").rule != "ENG-16"
+    assert rec.engine != "bodyfit"
+
+
+def test_the_internal_pick_is_recorded_and_a_users_engine_still_wins():
+    base = {"approved": "bodyfit", "recommended": "bodyfit", "recommended_rule": "ENG-16",
+            "measured": True, "own_format": []}
+    assert dr.engine_pick({**base, "engine_source": "suggested_confirmed"}) == ("bodyfit", "ENG-16")
+    assert dr.engine_pick({**base, "engine_source": "user_direct", "approved": "snappy"}) == ("snappy", "ENG-6")
 
 
 def test_the_declaration_is_well_formed_and_only_the_cad_fitted_mesher_makes_it():
     spec = get_spec("bodyfit")
-    assert spec.first_pick and all(r.flow == "external" for r in spec.first_pick)
+    assert spec.first_pick and {r.flow for r in spec.first_pick} == {"external", "internal"}
     assert row_problems(spec) == []
     from meshpipeline.engines.registry import engine_names
     assert [n for n in engine_names() if get_spec(n).first_pick] == ["bodyfit"]

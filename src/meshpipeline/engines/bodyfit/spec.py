@@ -108,19 +108,31 @@ HOME_TURF = (
 
 #: ENG-12: THE SYSTEM'S FIRST PICK for a clean external CAD solid - a CAD file whose surface is one closed skin, air
 #: round it (on the ground too: it lays the ground as the box's floor, LAD-cfd-20). Where it cannot mesh it, it steps
-#: aside in seconds and the hex-dominant meshers follow on the CAD as drawn (SW-16). Internal flow declares nothing:
-#: its measured record there is not ahead of today's meshers yet.
+#: aside in seconds and the hex-dominant meshers follow on the CAD as drawn (SW-16).
 RULE_FIRST_PICK = "ENG-12"
+#: ENG-16: ...AND FOR FLOW THROUGH A CAD PART - a CAD upload of the part's body (input kind body-surface) with its
+#: openings confirmed (an inlet and an outlet at least). It builds the fluid from the CAD (INS-50) - or, where that
+#: cannot be built, from the inside wrap (INS-54) - and grows its layers on the fluid's wall; where it cannot mesh it,
+#: it steps aside and today's meshers follow in their measured order. The founder's call (1 Dec 2026): on the hard
+#: internal set its record is level with today's meshers, not ahead. A fluid-domain upload stays with today's
+#: meshers (this mesher does not take one yet); a user's typed engine still wins (ENG-6).
+RULE_FIRST_PICK_INTERNAL = "ENG-16"
 FIRST_PICK = (
     TurfRow("form", "==", "cad", "home", "The file is CAD, so the wall is meshed on its own faces.", flow="external"),
     TurfRow("closed", "is", True, "home", "The part is one closed solid, which is what this mesher wraps.",
             flow="external"),
+    TurfRow("form", "==", "cad", "home", "The file is CAD, so the fluid is built from the part's own faces.",
+            flow="internal"),
+    TurfRow("input_kind", "==", "body-surface", "home", "The file is the part's body, its fluid the space inside it.",
+            flow="internal"),
+    TurfRow("ports", ">=", 2, "home", "The part's openings are confirmed, an inlet and an outlet at least.",
+            flow="internal"),
 )
 #: ENG-13: ...AND FOR A MESSY EXTERNAL FILE - one that is not a clean closed solid: open edges or loose faces (CAD or
 #: triangles), or a triangle file of several overlapping shells. The file is wrapped into one clean closed wall
 #: (cad/alpha_wrap, WRAP-1..6) and meshed with route P's layers and the cube fill (LAD-cfd-30); when the wrap is
 #: refused or its mesh is not sound the hex-dominant meshers follow on the file as drawn (LAD-cfd-31). A user's typed
-#: engine still wins (ENG-6). Internal flow declares nothing.
+#: engine still wins (ENG-6). Internal flow: ENG-16 above.
 RULE_FIRST_PICK_WRAP = "ENG-13"
 FIRST_PICK_WRAP = (
     (TurfRow("closed", "is", False, "home", "The file is not one closed solid, so it is wrapped into one clean wall "
@@ -185,7 +197,8 @@ SPEC = EngineSpec(
                  FlowSupport("internal", ("cad",),
                              designed_for="CAD parts whose inside is one passage between their openings: narrow "
                                           "passages, valves, nozzles, manifolds")),
-        # after the hex-dominant engines when the record ranks (ENG-4); first on a closed external CAD solid (ENG-12)
+        # after the hex-dominant engines when the record ranks (ENG-4); first on a closed external CAD solid (ENG-12),
+        # a messy external file (ENG-13) and flow through a CAD part with its openings confirmed (ENG-16)
         ladder_rank=25,
         home_turf=HOME_TURF,
         home_classes=(),

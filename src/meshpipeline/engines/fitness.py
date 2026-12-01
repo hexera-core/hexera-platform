@@ -53,8 +53,12 @@ ENG-12 THE DECLARED FIRST PICK. An engine whose spec declares first-pick conditi
        CAD-fitted mesher declares it for a closed CAD solid in external flow (on the ground too):
        on the board it delivered 16 of 19 grounded parts in 5.5 min against 25, and it steps
        aside in seconds where it cannot, so the hex-dominant meshers follow on the CAD as drawn.
-       Internal flow declares nothing here: its record is not ahead there yet. An engine read in
-       its own format still goes first, and the user's own engine always wins (ENG-6).
+       An engine read in its own format still goes first, and the user's own engine always wins
+       (ENG-6).
+ENG-16 THE FIRST PICK FOR FLOW THROUGH A CAD PART. The same declaration, for internal flow: hex core
+       declares it for a CAD upload of the part's body with its openings confirmed. It goes first;
+       today's meshers follow in their measured order where it steps aside. A fluid-domain upload
+       is not in it.
 ENG-5  THE FALLBACK LADDER is this same ranked list (pipeline/engine_fallback.fallback_order),
        minus engines tried and engines that would refuse the case.
 
@@ -632,11 +636,14 @@ RULE_WORDS = {
     "ENG-4": "ranked by its measured record on shapes like this",
     "ENG-12": "the first pick its own declaration sets for this case",
     "ENG-13": "the first pick for a file that is not one clean closed solid, wrapped first",
+    "ENG-16": "the first pick for flow through a CAD part",
 }
 #: ENG-12: an engine's declared first-pick conditions (EngineSpec.first_pick) put it first
 RULE_FIRST_PICK = "ENG-12"
 #: ENG-13: ...or one of its further groups (EngineSpec.first_pick_also): a messy external file, wrapped first
 RULE_FIRST_PICK_WRAP = "ENG-13"
+#: ENG-16: ...the declared first pick in INTERNAL flow (a CAD part with its openings confirmed)
+RULE_FIRST_PICK_INTERNAL = "ENG-16"
 
 
 @dataclass(frozen=True)
@@ -886,6 +893,8 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
         if s.turf == "outside":
             return "ENG-1"
         if s.first:
+            if traits.flow == "internal":
+                return RULE_FIRST_PICK_INTERNAL
             return RULE_FIRST_PICK_WRAP if s.first_wrap else RULE_FIRST_PICK
         if s.keeps_home:
             return "ENG-2"
@@ -906,6 +915,11 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
             notes.append("first as the pick for a file that is not one clean closed solid in this flow: it is wrapped "
                          "into one clean wall and meshed on it; the other meshers follow on the file as drawn if the "
                          "wrap is refused")
+        elif top.rule == RULE_FIRST_PICK_INTERNAL:
+            # ENG-16: flow through a CAD part - the fluid built from the part, the other meshers next
+            notes.append("first as the pick for flow through a CAD part with its openings confirmed: it builds the "
+                         "fluid from the part and grows its layers on the fluid's wall; the other meshers follow if "
+                         "it steps aside")
         elif top.rule == RULE_FIRST_PICK:
             # SAY WHY it leads engines with a longer record: the declared first pick for this case (ENG-12)
             notes.append("first as the pick for a closed CAD solid in this flow; the other meshers follow on "
@@ -1022,7 +1036,7 @@ def flow_ranking(flow: str) -> tuple[str, ...]:
 
 __all__ = ["BLUNT", "BRANCHED", "CHAMBER", "DEFAULT_CELL_BUDGET", "DETAILED", "MIN_OVERRIDE_SHAPES",
            "MIN_RUNS", "MIN_SHAPES", "MULTI_REGION", "NON_ORTHO_LIMIT", "NO_LAYERS_VALUE", "OBSTACLES",
-           "PLAIN", "QUALITY_STEP", "RULE_FIRST_PICK", "RULE_FIRST_PICK_WRAP", "RULE_WORDS", "SLENDER", "TABLE_PATH", "THIN_GAP", "TUBE",
+           "PLAIN", "QUALITY_STEP", "RULE_FIRST_PICK", "RULE_FIRST_PICK_INTERNAL", "RULE_FIRST_PICK_WRAP", "RULE_WORDS", "SLENDER", "TABLE_PATH", "THIN_GAP", "TUBE",
            "EngineFit", "Evidence", "Recommendation", "Run", "Table", "bound_words", "brief_facts",
            "class_levels", "committed_table", "detail_of", "evidence_for", "evidence_words", "facts_of",
            "fit_words", "flow_ranking", "handles_through_fluid", "is_detailed", "quality_fault",
