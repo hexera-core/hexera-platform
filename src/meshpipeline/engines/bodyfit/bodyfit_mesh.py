@@ -420,7 +420,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
             bb = gmsh.model.getBoundingBox(2, abs(s))
             fc[abs(s)] = _box_face(bb[:3], bb[3:], lo, hi, tol)
         return fl, fc
-    fluid, faces = cut()
+    fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, *cut())
     over = _floor_overlap(gmsh, faces, spec, lo, hi)
     if over > 0 and len(fluid) == 1:
         # the cut kept the body's face lying in the floor as well as the whole floor under it (00061861, 00062024: a
@@ -433,7 +433,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         spare = []
         gmsh.option.setNumber("Geometry.ToleranceBoolean", CONTACT_FUZZ * span)
         try:
-            fluid, faces = cut()
+            fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, *cut())
         finally:
             gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
         over = _floor_overlap(gmsh, faces, spec, lo, hi)
@@ -547,6 +547,53 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
                          float(spec["ground"]["at_m"]) * MM, atol=tol, rtol=0.0)
     rec["contact_nodes"] = int(contact.sum())
     return 0
+
+
+RULE_POCKET = "LAD-cfd-28"
+
+
+def pocket_words(pockets: list[dict], where: str = "under") -> str:
+    """The user's line for the air pockets the body and the floor ("under" the part) or the body alone ("inside" it)
+    close off (LAD-cfd-28)."""
+    if not pockets:
+        return ""
+    each = "; ".join(f"{p['volume_mm3']:,.0f} mm3 at ({p['at_mm'][0]:.1f}, {p['at_mm'][1]:.1f}, {p['at_mm'][2]:.1f})"
+                     for p in pockets[:3])
+    more = f" and {len(pockets) - 3} more" if len(pockets) > 3 else ""
+    if len(pockets) == 1:
+        return f"a pocket of air {where} the part is closed off from the flow and was left out: {each}"
+    return (f"{len(pockets)} pockets of air {where} the part are closed off from the flow and were left out: "
+            f"{each}{more}")
+
+
+def _closed_pockets_left_out(gmsh, spec: dict, rec: dict, fluid: list[int],
+                             faces: dict[int, tuple[int, int] | None]) -> tuple[list[int], dict]:
+    """LAD-cfd-28, A POCKET THE BODY AND THE FLOOR CLOSE OFF: of the box less the body, the flow is the volume that
+    reaches the far field (a face on the inlet, the outlet or the far-field box faces); a volume bounded by the body
+    and the floor alone (an upturned cup on the ground) is sealed off from it - no air moves through it - so it is
+    left out: its faces go with it (none of them bounds the flow), and the record says how much and where. Two or
+    more volumes reaching the far field (the body splits the box) are left as they are: the stage stops on them."""
+    if len(fluid) < 2:
+        return fluid, faces
+    occ = gmsh.model.occ
+    reach = []
+    for v in fluid:
+        bnd = [abs(s) for _, s in gmsh.model.getBoundary([(3, v)], oriented=False)]
+        reach.append(any(faces.get(s) is not None and box_patch(spec, *faces[s]) != "ground" for s in bnd))
+    keep = [v for v, r in zip(fluid, reach, strict=True) if r]
+    if len(keep) != 1:
+        return fluid, faces
+    pockets = []
+    for v in fluid:
+        if v == keep[0]:
+            continue
+        pockets.append({"volume_mm3": round(float(occ.getMass(3, v)), 3),
+                        "at_mm": [round(float(x), 3) for x in occ.getCenterOfMass(3, v)]})
+    occ.remove([(3, v) for v in fluid if v != keep[0]], recursive=True)
+    occ.synchronize()
+    kept = {abs(s) for _, s in gmsh.model.getBoundary([(3, keep[0])], oriented=False)}
+    rec["closed_pockets"] = {"rule": RULE_POCKET, "pockets": pockets, "words": pocket_words(pockets)}
+    return keep, {s: f for s, f in faces.items() if s in kept}
 
 
 RULE_CONTACT = "LAD-cfd-27"
