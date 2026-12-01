@@ -70,7 +70,7 @@ def stages(plan: Plan, *, solid_zone: str,
            inside_solid: tuple[float, float, float],
            surface: str = "", fluid_zone: str = "",
            zoned: tuple[tuple[str, str], ...] = (),
-           depth_planes: tuple[float, ...] = (),
+           depth_planes: tuple[float, ...] | None = None,
            castellate: bool = False,
            layers: int = 0) -> list[Stage]:
     """The whole chain for one plan, in order, with every dictionary already rendered.
@@ -86,7 +86,9 @@ def stages(plan: Plan, *, solid_zone: str,
     `depth_planes` names the measured planes the background must land on - the chip interface, the
     coolant floor, its ceiling - and `dicts.block_mesh` then writes one block per band. A single
     block that left the coolant floor 88.5 NANOMETRES off still produced 3.1 um of wall error,
-    because the snap drags the misalignment sideways into the adjacent sidewall faces.
+    because the snap drags the misalignment sideways into the adjacent sidewall faces. It DEFAULTS
+    TO THE PLAN'S OWN `depth_planes`, because a stack is a different mesh from a uniform
+    background - 28.1% more cells on the real plate - and a plan has to price the mesh it becomes.
 
     `castellate` DEFAULTS TO FALSE, and that is a measured necessity rather than a preference.
     snappy aborts in hexRef8 on a mesh `refineMesh` has left transition cells in, and the trigger -

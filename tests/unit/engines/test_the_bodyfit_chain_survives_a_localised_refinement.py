@@ -50,6 +50,18 @@ def _plan():
     return plan_for_passages(PLATE, FIN, 100.63 * UM, 1.4998 * MM)
 
 
+def _stack_plan():
+    """The same plan carrying its own depth planes, which is what makes it a stack.
+
+    The planes are a FIELD of the plan, not a keyword on the dict: a stack is 28% more cells than
+    the uniform background on the real plate, so a plan that does not know its planes prices a
+    different mesh from the one the dict writes. `dicts.block_mesh` refuses the disagreement - see
+    tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py.
+    """
+    return plan_for_passages(PLATE, FIN, 100.63 * UM, 1.4998 * MM,
+                             depth_planes=(CHIP_TOP, BAND_LO))
+
+
 # ------------------------------------------------------------------- the castellate flag ---
 def test_castellation_is_off_by_default_in_the_chain():
     """Because snappy's refine driver cannot survive refineMesh, and refineMesh is the only local
@@ -163,7 +175,7 @@ def test_one_block_when_no_plane_is_named():
 
 
 def test_a_block_per_band_when_planes_are_named():
-    t = dicts.block_mesh(_plan(), depth_planes=(CHIP_TOP, BAND_LO))
+    t = dicts.block_mesh(_stack_plan())
     assert t.count("hex (") == 3, "chip slab, metal, coolant band"
     assert "defaultPatch" in t, (
         "hand-writing twenty-two outer faces for a stack is tedious and wrong-able")
@@ -174,7 +186,7 @@ def test_every_named_plane_is_a_block_boundary():
     """The point of the stack. A single block left the coolant floor 88.5 nanometres off and that
     still cost 3.1 um of wall error, because the snap drags the misalignment into the sidewalls."""
     import numpy as np
-    t = dicts.block_mesh(_plan(), depth_planes=(CHIP_TOP, BAND_LO))
+    t = dicts.block_mesh(_stack_plan())
     ys = sorted({float(m.group(2)) for m in
                  re.finditer(r"\(([-\d.e+]+) ([-\d.e+]+) ([-\d.e+]+)\)", t)})
     for plane in (CHIP_TOP, BAND_LO):
@@ -187,7 +199,7 @@ def test_the_stack_vertices_are_in_the_canonical_order():
     Any other order applies (nx ny nz) to scrambled axes, which blockMesh reports as a
     "Sub-division mismatch" between two stacked blocks."""
     import numpy as np
-    t = dicts.block_mesh(_plan(), depth_planes=(CHIP_TOP, BAND_LO))
+    t = dicts.block_mesh(_stack_plan())
     verts = np.array([[float(g) for g in m.groups()] for m in
                       re.finditer(r"\(([-\d.e+]+) ([-\d.e+]+) ([-\d.e+]+)\)", t)])
     first = re.search(r"hex \(([\d ]+)\)", t).group(1).split()
@@ -203,7 +215,6 @@ def test_a_plane_outside_the_domain_is_refused():
 
 
 def test_the_chain_passes_the_planes_through_to_the_block():
-    st = native.stages(_plan(), zoned=TWO, solid_zone="solid", inside_solid=(0, 0, 0),
-                       depth_planes=(CHIP_TOP, BAND_LO))
+    st = native.stages(_stack_plan(), zoned=TWO, solid_zone="solid", inside_solid=(0, 0, 0))
     bm = next(s for s in st if s.name == "blockMesh")
     assert bm.dict_text.count("hex (") == 3

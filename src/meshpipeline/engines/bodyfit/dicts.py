@@ -90,7 +90,7 @@ def case_skeleton() -> dict[str, str]:
 
 
 def block_mesh(plan: Plan, *, patch: str = "domain_box",
-               depth_planes: tuple[float, ...] = (), depth_axis: int = 1) -> str:
+               depth_planes: tuple[float, ...] | None = None, depth_axis: int = 1) -> str:
     """The background block, or a STACK of them so every named plane lands on a cell face.
 
     WHY A STACK. A coarse direction has to land on a real geometric plane, and a multi-region
@@ -124,6 +124,12 @@ def block_mesh(plan: Plan, *, patch: str = "domain_box",
     x0, y0, z0 = d.lo
     x1, y1, z1 = d.hi
     nx, ny, nz = plan.divisions()
+    # THE PLAN IS THE SOURCE OF TRUTH FOR THE PLANES, as it already is for the row counts below.
+    # A caller that passes its own planes while the plan carries none gets the stack it asked for
+    # and a plan that priced a different mesh - 52,950,580 cells against the 67,845,128 the stack
+    # builds on the real plate. Pass them to `plan_for_passages` instead.
+    if depth_planes is None:
+        depth_planes = plan.depth_planes
 
     if not depth_planes:
         v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
@@ -150,6 +156,12 @@ def block_mesh(plan: Plan, *, patch: str = "domain_box",
     # the COARSEST the surrounding metal may be, and `plan.refuse_for_depth_planes` reports
     # what the stack then delivers against what was asked for.
     counts = [b["rows"] for b in plan.bands(tuple(depth_planes))]
+    if sum(counts) != plan.stack_divisions()[depth_axis]:            # pragma: no cover - a guard
+        raise ValueError(
+            f"this dict would build {sum(counts)} rows through the depth where the plan prices "
+            f"{plan.stack_divisions()[depth_axis]}. The plan's own depth planes are "
+            f"{plan.depth_planes} and this call passed {tuple(depth_planes)}, so the mesh and its "
+            f"price are two different meshes")
 
     # Vertices by the LAST axis, with the FIRST innermost: the canonical ordering, so each block's
     # i is +x, j is +y and k is +z and the division triple means what it says.

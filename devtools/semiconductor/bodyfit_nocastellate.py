@@ -51,7 +51,8 @@ def main(argv) -> int:
     y0 = BAND_LO - 4 * band_cell
     domain = P.Box("win", (x0, y0, z0), (x1, BAND_HI, z1))
     fine = P.Box("band", (x0, BAND_LO, z0), (x1, BAND_HI, z1))
-    plan = P.plan_for_passages(domain, fine, CHANNEL, BAND_HI - BAND_LO, metal_cell_m=CHANNEL)
+    plan = P.plan_for_passages(domain, fine, CHANNEL, BAND_HI - BAND_LO, metal_cell_m=CHANNEL,
+                               depth_planes=(BAND_LO,))
     print(f"background {plan.background_m[0] * 1e6:.2f} x {plan.background_m[1] * 1e6:.2f} x "
           f"{plan.background_m[2] * 1e6:.2f} um, divisions {plan.divisions()}")
     print(f"halvings   {[a.halvings for a in plan.axes]}, so refineMesh WILL leave transitions")
@@ -63,8 +64,8 @@ def main(argv) -> int:
     shutil.copy(FLUID, case / "constant" / "triSurface" / "coolant.stl")
     for name, text in D.case_skeleton().items():
         (case / "system" / name).write_text(text)
-    (case / "system" / "blockMeshDict").write_text(
-        D.block_mesh(plan, depth_planes=(BAND_LO,)))
+    # the planes come from the plan, so the dict and the price are one mesh
+    (case / "system" / "blockMeshDict").write_text(D.block_mesh(plan))
     (case / "system" / "topoSetDict.fine").write_text(D.box_to_cell_set(plan.fine, name="fine"))
     (case / "system" / "refineMeshDict.x").write_text(D.refine_one_axis(0, cell_set="fine"))
     (case / "system" / "surfaceFeatureExtractDict").write_text(D.feature_extract("coolant.stl"))

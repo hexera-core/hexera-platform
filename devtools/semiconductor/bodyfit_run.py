@@ -119,7 +119,19 @@ def main(argv) -> int:
     if why:
         print("REFUSED: " + why)
         return 1
-    free = int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+    # MemAvailable, NOT `SC_AVPHYS_PAGES`. AVPHYS is the kernel's `free` column, which excludes
+    # reclaimable page cache: on this box it read 0.5 GB while `free` reported 11 GB available,
+    # and the memory refusal then killed a 317,000-cell probe that fits twenty times over.
+    def _available() -> float:
+        try:
+            for line in open("/proc/meminfo"):
+                if line.startswith("MemAvailable:"):
+                    return float(line.split()[1]) * 1024.0
+        except OSError:
+            pass
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+    free = int(_available())
     why = P.refuse_for_memory(plan, free)
     if why:
         print("REFUSED: " + why)

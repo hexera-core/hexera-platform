@@ -176,12 +176,20 @@ def test_the_fine_box_spans_the_cells_whose_centres_are_in_it_and_not_a_rounded_
         "OpenFOAM's boundBox::contains is inclusive, so a centre exactly on the bound is IN")
 
 
-def test_the_plate_prices_at_fifty_three_million_cells_and_not_sixty_eight():
+def test_a_uniform_background_over_the_plate_prices_at_fifty_three_million_and_not_sixty_eight():
+    """The UNIFORM arithmetic, which is this function's subject and NOT the plate's cell count.
+
+    67,665,412 was the rounded form's answer and it is 27.8% above the uniform mesh it describes.
+    The plate itself is meshed as a BLOCK STACK and comes to 67,845,128 - a different number from
+    both, for a different reason, priced by `Plan.stack_cells` and proved in
+    tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py. Keep the two
+    apart: this one is about `_centres_in` and that one is about the bands' rows.
+    """
     p = _plate_plan()
+    assert p.depth_planes == (), "no planes named, so this is the uniform background"
     assert p.divisions() == (358, 98, 251)
     assert p.background_cells() == 8_806_084
-    assert p.total_cells() == 52_950_580, (
-        "67,665,412 was the rounded form's answer and it is 27.8% above the mesh it describes")
+    assert p.total_cells() == p.uniform_cells() == 52_950_580
     assert p.peak_bytes() / 1e9 == pytest.approx(85.2, abs=0.2)
 
 

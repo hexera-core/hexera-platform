@@ -224,6 +224,13 @@ class Plan:
     depth_axis: int = 1
     #: Further boxes with their own ladders - see `Refined`.
     extra: tuple[Refined, ...] = field(default_factory=tuple)
+    #: The measured planes the background must land on, which makes this a BLOCK STACK and not a
+    #: uniform background - see `bands`. THEY BELONG ON THE PLAN, because the stack's depth
+    #: division count is the sum of the bands' rows and that is a different mesh from the uniform
+    #: one: on the real plate 67,845,128 cells against the 52,950,580 the uniform arithmetic
+    #: priced, 28.1% more, and `refuse_for_memory` was reading the uniform figure. A plan that
+    #: does not know how it will be built cannot price what it will cost.
+    depth_planes: tuple[float, ...] = field(default_factory=tuple)
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -233,6 +240,14 @@ class Plan:
                 0 <= i <= 2 for i in (self.across_axis, self.depth_axis)):
             raise ValueError(f"across_axis {self.across_axis} and depth_axis {self.depth_axis} "
                              f"must differ and be in 0..2")
+        lo, hi = self.domain.lo[self.depth_axis], self.domain.hi[self.depth_axis]
+        for p in self.depth_planes:
+            if not math.isfinite(p) or not lo - 1e-12 <= p <= hi + 1e-12:
+                raise ValueError(
+                    f"depth plane {p} is not inside the domain's "
+                    f"{self.axes[self.depth_axis].name} "
+                    f"range {lo} .. {hi}. blockMesh cannot put a block face outside the block, so "
+                    f"this plan would price a mesh the run cannot build")
         for b in (self.fine, *(r.box for r in self.extra)):
             if not b.inside(self.domain):
                 raise ValueError(
@@ -274,7 +289,7 @@ class Plan:
         return tuple(bg[i] / (2 ** self.axes[i].halvings)
                      for i in range(3))                             # type: ignore[return-value]
 
-    def bands(self, depth_planes: tuple[float, ...]) -> list[dict]:
+    def bands(self, depth_planes: tuple[float, ...] | None = None) -> list[dict]:
         """What a BLOCK STACK actually builds, band by band, which is not what `delivered_m` says.
 
         `dicts.block_mesh(depth_planes=...)` writes one block per band so every measured plane is a
@@ -303,8 +318,9 @@ class Plan:
         coarsest the surrounding metal may be. Rounding to nearest gave the 1,480 um band three
         rows of 493.333 um, which is 23% coarser than the 400 um it was sized for.
         """
+        planes = self.depth_planes if depth_planes is None else depth_planes
         lo, hi = self.domain.lo[self.depth_axis], self.domain.hi[self.depth_axis]
-        levels = sorted({float(lo), float(hi), *(float(p) for p in depth_planes)})
+        levels = sorted({float(lo), float(hi), *(float(p) for p in planes)})
         bg = self.axes[self.depth_axis].background_m
         gain = 2 ** self.axes[self.depth_axis].halvings
         flo = self.fine.lo[self.depth_axis]
@@ -377,7 +393,60 @@ class Plan:
             total += coarse * (2 ** sum(r.halvings)) - coarse
         return total
 
+    def stack_divisions(self) -> tuple[int, int, int]:
+        """The division counts a BLOCK STACK builds: the bands' rows summed on the depth axis.
+
+        x and z are uniform so their counts are `divisions()`. The depth axis is not: each band
+        takes a whole number of rows and the stack's count is their sum. On the real plate that is
+        100 rows where `divisions()` says 98, because `ceil` on four bands adds two.
+        """
+        d = list(self.divisions())
+        if self.depth_planes:
+            d[self.depth_axis] = sum(b["rows"] for b in self.bands())
+        return tuple(d)                                             # type: ignore[return-value]
+
+    def stack_cells(self) -> int:
+        """Cells the chain actually builds, given this plan's depth planes.
+
+        THE NUMBER THAT DECIDES WHETHER THE PLATE FITS ON A MACHINE, and it is not
+        `background_cells() - coarse + fine_cells()`, because that arithmetic prices a uniform
+        background and `dicts.block_mesh` writes a stack. Two things differ:
+
+          the depth division count is the sum of the bands' rows, not `round(extent/background)`;
+
+          the fine box spans EXACTLY the rows of the bands inside it, which is not
+          `_centres_in(fine)` on the depth axis - the fine box's own faces are depth planes, so no
+          cell centre has to be guessed. On the plate `_centres_in` takes 3 rows where the stack
+          takes 4, which under-covers the 1.5 mm fin band by 208 um and under-counts the mesh.
+
+        Measured, real plate, planes at the chip interface, the coolant floor and its ceiling:
+        67,845,128 cells against 52,950,580 uniform - 28.1% more, 109.2 GB against 85.3 GB at
+        1,610 B/cell. The uniform figure is what `refuse_for_memory` used to read, so a plan that
+        needed a 137 GB box was being priced at 107.
+        """
+        if not self.depth_planes:
+            return self.total_cells()
+        bands = self.bands()
+        rows_fine = sum(b["rows"] for b in bands if b["in_fine"])
+        d = self.stack_divisions()
+        fine_span = list(self._centres_in(self.fine))
+        fine_span[self.depth_axis] = rows_fine
+        gain = 2 ** sum(a.halvings for a in self.axes)
+        background = math.prod(d)
+        coarse = math.prod(fine_span)
+        return background - coarse + coarse * gain + self.extra_cells()
+
     def total_cells(self) -> int:
+        """What this plan costs: the stack's count when it has depth planes, else the uniform one.
+
+        `stack_cells` is the real figure and `uniform_cells` is the one this used to return in
+        every case. Everything that prices a plan - `peak_bytes`, `refuse_for_memory`, `describe`,
+        the preflight facts - reads THIS, so a plan carrying depth planes is priced as the mesh it
+        will become.
+        """
+        return self.stack_cells() if self.depth_planes else self.uniform_cells()
+
+    def uniform_cells(self) -> int:
         """The background, with each refined box's coarse cells replaced by its refined ones.
 
         An ESTIMATE, and deliberately a slight under-count: refineMesh leaves polyhedral transition
@@ -451,21 +520,27 @@ class Plan:
         return self.total_cells() * PEAK_BYTES_PER_CELL
 
     def describe(self) -> list[str]:
-        d, fd = self.divisions(), self.fine_box_divisions()
+        # The stack s counts where there is a stack, so this never prints two counts for one mesh.
+        d, fd = self.stack_divisions(), list(self.fine_box_divisions())
+        if self.depth_planes:
+            # THE STACK S OWN SPAN, not _centres_in: the fine box faces ARE depth planes, so its
+            # rows are counted and not guessed, and printing the guess beside the stack total
+            # would be a second source of truth for the same mesh.
+            fd[self.depth_axis] = sum(b["rows"] for b in self.bands() if b["in_fine"])
         bg = self.delivered_background_m
         got = self.delivered_m
         out = [
             "domain      {:.3f} x {:.3f} x {:.3f} mm".format(*tuple(v * 1e3 for v in self.domain.extent())),
             "background  %.2f x %.2f x %.2f um  (%d x %d x %d = %s cells)"
             % (bg[0] * 1e6, bg[1] * 1e6, bg[2] * 1e6, d[0], d[1], d[2],
-               f"{self.background_cells():,}"),
+               f"{math.prod(d):,}"),
             "cell        %.4f x %.4f x %.4f um DELIVERED  (halvings %d / %d / %d)"
             % (got[0] * 1e6, got[1] * 1e6, got[2] * 1e6, *[a.halvings for a in self.axes]),
             "            asked for %.4f x %.4f x %.4f um, off by %+.2f%% / %+.2f%% / %+.2f%%"
             % (*tuple(v * 1e6 for v in self.target_m), *tuple(100 * g[3] for g in self.grid_fit())),
             "fine box    %-12s %.2f x %.2f x %.2f mm  (%d x %d x %d coarse -> %s cells)"
-            % (self.fine.name, *[v * 1e3 for v in self.fine.extent()], fd[0], fd[1], fd[2],
-               f"{self.fine_cells():,}"),
+            % (self.fine.name, *[v * 1e3 for v in self.fine.extent()], *fd,
+               f"{math.prod(fd) * 2 ** sum(a.halvings for a in self.axes):,}"),
         ]
         for r in self.extra:
             e = self._centres_in(r.box)
@@ -473,6 +548,21 @@ class Plan:
                        "%d / %d / %d)"
                        % (r.box.name, *[v * 1e3 for v in r.box.extent()], e[0], e[1], e[2],
                           *r.halvings))
+        if self.depth_planes:
+            sd = self.stack_divisions()
+            out.append(
+                "block stack {} band(s) on {} named plane(s), {} x {} x {} rows  "
+                "(the uniform arithmetic prices {} cells, {:.1f}% low)".format(
+                    len(self.bands()), len(self.depth_planes), sd[0], sd[1], sd[2],
+                    f"{self.uniform_cells():,}",
+                    100 * (1.0 - self.uniform_cells() / self.stack_cells())))
+            for b in self.bands():
+                out.append(
+                    "            {:10.6f} .. {:10.6f} mm  {:8.3f} um in {:3d} row(s) of "
+                    "{:8.3f} um -> {:4d} cell(s) of {:8.3f} um{}{}".format(
+                        b["lo"] * 1e3, b["hi"] * 1e3, b["extent_m"] * 1e6, b["rows"],
+                        b["row_m"] * 1e6, b["cells"], b["cell_m"] * 1e6,
+                        "  FINE" if b["in_fine"] else "", "  THIN" if b["thin"] else ""))
         out.append("total       {} cells, peak {:.1f} GB at {:.0f} B/cell".format(
             f"{self.total_cells():,}", self.peak_bytes() / 1e9, PEAK_BYTES_PER_CELL))
         if self.surface_levels:
@@ -529,7 +619,8 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
                       depth_cells: int = DEPTH_CELLS,
                       metal_cell_m: float = METAL_CELL_M,
                       surface_levels: int = 0,
-                      extra: tuple[Refined, ...] = ()) -> Plan:
+                      extra: tuple[Refined, ...] = (),
+                      depth_planes: tuple[float, ...] = ()) -> Plan:
     """Size a plan from the passage the customer cares about, not from a background cell.
 
     `across_axis` is the axis a passage is narrow along, and `depth_axis` the one it is swept along.
@@ -591,6 +682,7 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
         "block per band",
     )
     return Plan(domain=domain, axes=tuple(axes), fine=fine,          # type: ignore[arg-type]
+                depth_planes=tuple(float(p) for p in depth_planes),
                 surface_levels=surface_levels, across_axis=across_axis, depth_axis=depth_axis,
                 extra=tuple(extra), notes=notes)
 
@@ -668,7 +760,7 @@ def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
     return ""
 
 
-def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...], *,
+def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...] | None = None, *,
                             bar: float = GRID_FIT_BAR) -> str:
     """Why a block stack cannot be described by this plan's depth cell, or "" when it can.
 
@@ -676,11 +768,12 @@ def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...], *,
     `Plan.delivered_m` is the uniform-background figure. This says so in numbers rather than
     letting the plan report a cell no band has. See `Plan.bands`.
     """
-    if not depth_planes:
+    planes = plan.depth_planes if depth_planes is None else depth_planes
+    if not planes:
         return ""
     want = plan.target_m[plan.depth_axis]
     bad = []
-    for b in plan.bands(depth_planes):
+    for b in plan.bands(planes):
         if b["thin"]:
             bad.append(
                 "the band %.6f..%.6f mm is only %.3f um, under half a background cell, so it "
@@ -691,7 +784,7 @@ def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...], *,
                    plan.delivered_background_m[plan.across_axis] * 1e6,
                    max(b["row_m"], plan.delivered_background_m[plan.across_axis])
                    / min(b["row_m"], plan.delivered_background_m[plan.across_axis])))
-    for b in plan.bands(depth_planes):
+    for b in plan.bands(planes):
         if not b["in_fine"]:
             continue
         if abs(b["cell_m"] / want - 1.0) > bar:

@@ -55,8 +55,14 @@ def main(argv) -> int:
     # it four cells through its thickness, which is what a conduction problem through a die needs.
     chip_box = P.Box("chip", (x0, y0, z0), (x1, CHIP_TOP, z1))
     chip_halvings = (0, int(next((a.split("=")[1] for a in argv if a.startswith("--chipy=")), 2)), 0)
+    # THE PLANES GO ON THE PLAN, not on the stages call. A block stack is a different mesh from
+    # a uniform background - 28.1% more cells on the real plate, 109.2 GB against 85.3 - so a plan
+    # that does not carry its planes prices a mesh nobody builds, and `refuse_for_memory` below
+    # reads that price. `dicts.block_mesh` now refuses the disagreement outright.
+    planes = () if "--oneblock" in sys.argv else (CHIP_TOP, BAND_LO)
     plan = P.plan_for_passages(domain, fine, CHANNEL, BAND_HI - BAND_LO,
                                across_axis=0, depth_axis=1, metal_cell_m=CHANNEL,
+                               depth_planes=planes,
                                extra=() if "--nochipfine" in sys.argv
                                else (P.Refined(chip_box, chip_halvings),))
     print("\n".join(plan.describe()))
@@ -91,6 +97,7 @@ def main(argv) -> int:
         return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
     for name, fn in (("resolution", lambda: P.refuse_for_resolution(plan, CHANNEL)),
+                     ("depth planes", lambda: P.refuse_for_depth_planes(plan)),
                      ("memory", lambda: P.refuse_for_memory(plan, _available()))):
         w = fn()
         print(f"{name:<10} {w or 'fits'}"[:150])
@@ -100,8 +107,7 @@ def main(argv) -> int:
     inside = ((x0 + x1) / 2, 0.5 * (CHIP_TOP + BAND_LO), (z0 + z1) / 2)
     st = N.stages(plan, zoned=(("coolant.stl", "fluid"), ("chip.stl", "chip")),
                   solid_zone="solid", inside_solid=inside,
-                  castellate="--castellate" in sys.argv,
-                  depth_planes=() if "--oneblock" in sys.argv else (CHIP_TOP, BAND_LO))
+                  castellate="--castellate" in sys.argv)
     print(f"stages     {len(st)}: " + " -> ".join(s.name for s in st))
 
     if case.exists():
