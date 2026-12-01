@@ -423,7 +423,8 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
             bb = gmsh.model.getBoundingBox(2, abs(s))
             fc[abs(s)] = _box_face(bb[:3], bb[3:], lo, hi, tol)
         return fl, fc
-    fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, *cut())
+    fluid, faces = cut()
+    fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, fluid, faces)
     over = _floor_overlap(gmsh, faces, spec, lo, hi)
     if over > 0 and len(fluid) == 1:
         # the cut kept the body's face lying in the floor as well as the whole floor under it (00061861, 00062024: a
@@ -436,7 +437,8 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         spare = []
         gmsh.option.setNumber("Geometry.ToleranceBoolean", CONTACT_FUZZ * span)
         try:
-            fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, *cut())
+            fluid, faces = cut()
+            fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, fluid, faces)
         finally:
             gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
         over = _floor_overlap(gmsh, faces, spec, lo, hi)
@@ -658,7 +660,8 @@ def _closed_pockets_left_out(gmsh, spec: dict, rec: dict, fluid: list[int],
     reach = []
     for v in fluid:
         bnd = [abs(s) for _, s in gmsh.model.getBoundary([(3, v)], oriented=False)]
-        reach.append(any(faces.get(s) is not None and box_patch(spec, *faces[s]) != "ground" for s in bnd))
+        on_box = [f for f in (faces.get(s) for s in bnd) if f is not None]
+        reach.append(any(box_patch(spec, *f) != "ground" for f in on_box))
     keep = [v for v, r in zip(fluid, reach, strict=True) if r]
     if len(keep) != 1:
         return fluid, faces
