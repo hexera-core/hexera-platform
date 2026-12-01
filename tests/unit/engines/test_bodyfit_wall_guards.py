@@ -181,3 +181,34 @@ def test_two_triangles_folded_flat_on_each_other_are_found():
         assert not BM._folded(gmsh, rec, None) and rec["folded_edges"] == 0
     finally:
         gmsh.finalize()
+
+
+def test_a_void_sealed_inside_the_part_is_left_out_of_the_wall_and_said(tmp_path):
+    # LAD-cfd-28 in the air: a block with a closed void inside (and a ball inside the void): the void's faces and the
+    # ball are taken off the wall (no flow reaches them; HXT cannot fill round two regions the one wall bounds)
+    def build(occ):
+        block = occ.addBox(0, 0, 0, 0.3, 0.2, 0.15)
+        void = occ.addBox(0.05, 0.05, 0.05, 0.2, 0.1, 0.05)
+        occ.cut([(3, block)], [(3, void)])
+        occ.addSphere(0.15, 0.1, 0.075, 0.01)
+    _case(tmp_path, build, wall_m=0.02, min_m=0.002, wall_area_m2=0.3)
+    assert BM.main([str(tmp_path), "surface", "2"]) == 0
+    rec = json.loads((tmp_path / "bodyfit_surface.json").read_text())
+    pk = rec["closed_pockets"]
+    assert pk["rule"] == BM.RULE_POCKET and len(pk["pockets"]) == 1 and pk["faces_left_out"] == 7
+    assert pk["pockets"][0]["volume_mm3"] == pytest.approx(0.2 * 0.1 * 0.05 * 1e9, rel=1e-6)
+    assert pk["pockets"][0]["at_mm"] == pytest.approx([150.0, 100.0, 75.0], abs=1e-3)
+    assert pk["words"].startswith("a pocket of air inside the part is closed off from the flow and was left out: "
+                                  "1,000,000 mm3 at (150.0, 100.0, 75.0)")
+    raw = (tmp_path / "bodyfit_surface.stl").read_bytes()
+    n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+    tri = np.frombuffer(raw[84:84 + 50 * n], dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))["v"]
+    c = tri.astype(float).mean(axis=1)
+    assert n == rec["triangles"] and ((c[:, 0] < 1e-3) | (c[:, 0] > 300 - 1e-3) | (c[:, 1] < 1e-3) | (c[:, 1] > 200 - 1e-3)
+                                      | (c[:, 2] < 1e-3) | (c[:, 2] > 150 - 1e-3)).all()   # the block's outside only
+
+
+def test_a_part_without_voids_keeps_its_whole_wall(tmp_path):
+    _case(tmp_path, lambda occ: occ.addBox(0, 0, 0, 0.3, 0.2, 0.15), wall_m=0.02, min_m=0.002, wall_area_m2=0.27)
+    assert BM.main([str(tmp_path), "surface", "2"]) == 0
+    assert "closed_pockets" not in json.loads((tmp_path / "bodyfit_surface.json").read_text())

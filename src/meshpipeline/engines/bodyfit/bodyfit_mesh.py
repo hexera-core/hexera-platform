@@ -358,6 +358,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         rec["faces_flipped"] = _orient(gmsh, X, T, per)
         if _folded(gmsh, rec, None) or _crosses(gmsh, rec, None):
             return FOLDED
+        _closed_cavities_left_out(gmsh, X, rec)
         gmsh.option.setNumber("Mesh.StlOneSolidPerSurface", 0)
         gmsh.option.setNumber("Mesh.Binary", 1)
         for v in gmsh.model.getEntities(3):
@@ -564,6 +565,82 @@ def pocket_words(pockets: list[dict], where: str = "under") -> str:
         return f"a pocket of air {where} the part is closed off from the flow and was left out: {each}"
     return (f"{len(pockets)} pockets of air {where} the part are closed off from the flow and were left out: "
             f"{each}{more}")
+
+
+def _closed_cavities_left_out(gmsh, X: np.ndarray, rec: dict) -> None:
+    """LAD-cfd-28 in the air: a closed shell of the wall facing inward (a void sealed inside the part - its signed
+    volume, with the wall facing the fluid, is negative) bounds air no flow reaches; its faces are taken off the
+    wall, with any shell inside it, and the record says how much and where. HXT cannot fill round them either: the
+    void and the part are two regions bounded by the one wall (00015480: three voids, 'duplicate volume', no fill)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    ents = [s for _, s in gmsh.model.getEntities(2)]
+    per: dict[int, np.ndarray] = {}
+    for s in ents:
+        et, _t, en = gmsh.model.mesh.getElements(2, s)
+        tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
+        per[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
+    T = np.vstack(list(per.values()))
+    owner = np.concatenate([np.full(len(per[s]), s) for s in ents])
+    n = len(X)
+    g = coo_matrix((np.ones(2 * len(T)), (np.concatenate([T[:, 0], T[:, 1]]), np.concatenate([T[:, 1], T[:, 2]]))),
+                   shape=(n, n))
+    k, lab = connected_components(g, directed=False)
+    if k < 2:
+        return
+    tl = lab[T[:, 0]]
+    tri = X[T]
+    six_v = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))
+    vol = np.bincount(tl, weights=six_v, minlength=k) / 6.0
+    shells = [c for c in range(k) if (tl == c).any()]
+    voids = [c for c in shells if vol[c] < 0]
+    if not voids:
+        return
+    drop = set(voids)
+    # a shell inside a void (a part within the hollow) is sealed off with it: one of its points inside the void's box
+    # and inside the void by a ray's crossings
+    for c in shells:
+        if c in drop:
+            continue
+        p = X[T[tl == c][0, 0]]
+        for v in voids:
+            tv = tri[tl == v]
+            lo, hi = tv.reshape(-1, 3).min(axis=0), tv.reshape(-1, 3).max(axis=0)
+            if (p > lo).all() and (p < hi).all() and _ray_parity(p, tv):
+                drop.add(c)
+                break
+    pockets = []
+    for c in sorted(drop):
+        if vol[c] < 0:
+            # the void's centroid: the tetrahedra from the origin to each face, weighted by their signed volumes
+            w = six_v[tl == c]
+            cen = (tri[tl == c].sum(axis=1) / 4.0 * w[:, None]).sum(axis=0) / float(w.sum())
+            pockets.append({"volume_mm3": round(float(-vol[c]), 3), "at_mm": [round(float(x), 3) for x in cen]})
+    gone = sorted({int(s) for s in owner[np.isin(tl, list(drop))]})
+    # gmsh keeps a surface a volume still holds: the volumes go first (the stage writes the surfaces alone anyway)
+    for v in gmsh.model.getEntities(3):
+        gmsh.model.removeEntities([v])
+    gmsh.model.removeEntities([(2, s) for s in gone])
+    rec["triangles"] = int((~np.isin(tl, list(drop))).sum())
+    rec["closed_pockets"] = {"rule": RULE_POCKET, "pockets": pockets, "faces_left_out": len(gone),
+                             "words": pocket_words(pockets, "inside")}
+
+
+def _ray_parity(p: np.ndarray, tri: np.ndarray) -> bool:
+    """Whether point p is inside the closed triangle shell tri (m, 3, 3): odd crossings of a ray from it (a slanted
+    direction, off the axes)."""
+    d = np.array([0.5773, 0.5774, 0.5775])
+    e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    h = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, h)
+    ok = np.abs(det) > 1e-300
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = p - tri[:, 0]
+    u = inv * np.einsum("ij,ij->i", s, h)
+    q = np.cross(s, e1)
+    v = inv * (q @ d)
+    t = inv * np.einsum("ij,ij->i", e2, q)
+    return bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)).sum() % 2)
 
 
 def _closed_pockets_left_out(gmsh, spec: dict, rec: dict, fluid: list[int],
