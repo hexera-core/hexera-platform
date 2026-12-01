@@ -45,6 +45,8 @@ LINE_DEG = 170.0
 #: a triangle whose height is under this share of its longest edge has its corners on a line: no direction of its own
 FLAT_SHARE = 0.005
 PASSES = 30
+#: collapse-then-flip rounds until neither changes anything (a flip turns caps into needles the next round collapses)
+ROUNDS = 8
 
 
 def _normals(X: np.ndarray, T: np.ndarray) -> np.ndarray:
@@ -355,11 +357,11 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
 def clean(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = None,
           rec: dict | None = None, frozen: np.ndarray | None = None, labels: np.ndarray | None = None,
           thick: Thickness | None = None) -> tuple[np.ndarray, np.ndarray | None]:
-    """(the wall's triangles with its thin triangles collapsed and its pairs flipped (1. and 2.), then collapsed and
-    flipped once more (a flip can turn two caps into two needles); their patch labels). `fixed` (nodes that never
-    move) grows by the open rims and the patch boundaries (structure_fixed); `frozen`: nodes no step touches;
-    `labels` (per triangle): patches; `thick`: the body's local thickness (made here, reaching a wall cell, when
-    None)."""
+    """(the wall's triangles with its thin triangles collapsed and its pairs flipped (1. and 2.), round after round
+    until neither changes anything (a flip can turn two caps into two needles), at most ROUNDS; their patch
+    labels). `fixed` (nodes that never move) grows by the open rims and the patch boundaries (structure_fixed);
+    `frozen`: nodes no step touches; `labels` (per triangle): patches; `thick`: the body's local thickness (made
+    here, reaching a wall cell, when None)."""
     rec = {} if rec is None else rec
     rec["wall_edges_flipped"] = 0
     X = np.asarray(X, float)
@@ -370,13 +372,18 @@ def clean(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = Non
     if thick is None:
         thick = Thickness(X, T, float(h))
     before = pair_angles(X, T)
-    T2, lab = collapse_thin(X, T, h, fx, rec, frozen, thick, labels)
-    T2 = flip_pairs(X, T2, h, rec, frozen, thick, lab)
-    r2: dict = {}
-    T2, lab = collapse_thin(X, T2, h, fx, r2, frozen, thick, lab)
-    T2 = flip_pairs(X, T2, h, rec, frozen, thick, lab)
-    rec["wall_thin_collapsed"] += r2["wall_thin_collapsed"]
-    rec["wall_clean_off_max"] = max(rec["wall_clean_off_max"], r2["wall_clean_off_max"])
+    T2, lab = T, labels
+    rec["wall_thin_collapsed"], rec["wall_clean_off_max"], rec["wall_clean_rounds"] = 0, 0.0, 0
+    for _ in range(ROUNDS):
+        r2: dict = {}
+        flips = rec["wall_edges_flipped"]
+        T2, lab = collapse_thin(X, T2, h, fx, r2, frozen, thick, lab)
+        T2 = flip_pairs(X, T2, h, rec, frozen, thick, lab)
+        rec["wall_thin_collapsed"] += r2["wall_thin_collapsed"]
+        rec["wall_clean_off_max"] = max(rec["wall_clean_off_max"], r2["wall_clean_off_max"])
+        rec["wall_clean_rounds"] += 1
+        if not r2["wall_thin_collapsed"] and rec["wall_edges_flipped"] == flips:
+            break
     after = pair_angles(X, T2)
     rec["wall_pairs_past_70"] = [int((before > 70).sum()), int((after > 70).sum())]
     rec["wall_pairs_past_85"] = [int((before > 85).sum()), int((after > 85).sum())]
