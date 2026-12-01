@@ -209,7 +209,26 @@ async def test_only_the_executed_engine_is_named(monkeypatch):
     assert result["status"] == "succeeded"
     fr = rec.repo.final_result
     assert fr["engine"] == "cfmesh"
-    assert "cfmesh" in closing and "gmsh" not in closing and "snappy" not in closing
+    # the message names the engine as the user reads it ("Engine: cfMesh") and no other engine, by its
+    # name or its id
+    assert "Engine: cfMesh" in closing
+    assert _engines_named(closing) == {"cfmesh"}
+    # ...and the check bites: a second engine in the message is caught, by name or by id
+    assert _engines_named(closing + " Engine: snappyHexMesh") == {"cfmesh", "snappy"}
+    assert _engines_named(closing + " (gmsh)") == {"cfmesh", "gmsh"}
+
+
+def _engines_named(text: str) -> set[str]:
+    """Every registered engine the text names, by its display name or its id (case ignored, whole words)."""
+    import re
+
+    from meshpipeline.contracts.display_names import display_name
+    from meshpipeline.engines.registry import engine_names
+
+    low = text.lower()
+    return {key for key in engine_names()
+            if any(re.search(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", low)
+                   for s in (key, display_name("mesh_engine", key)))}
 
 
 # 6. a pre-composed message can NEVER override executor_success/verdict
