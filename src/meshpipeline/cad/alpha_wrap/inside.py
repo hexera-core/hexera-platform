@@ -893,6 +893,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     # nearest the bridge a coarser wrap lays across the way out - is lidded as wall and the wrap runs again, at most
     # SEAL_ROUNDS times. A way out by no marked hole is refused (where, how wide, and how to settle it).
     sealed: list[Opening] = []
+    seal_state: dict = {"all_tried": False, "trimmed": False}
 
     def soup_of() -> tuple[np.ndarray, np.ndarray, object]:
         lids = [disc(o.centre, o.normal, o.lid_radius) for o in [*ops, *sealed]]
@@ -937,14 +938,35 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         a_rec["skin_faces"] = int(len(F))
         out_by = float(max((lo - V.min(axis=0)).max(), (V.max(axis=0) - hi).max())) if len(F) else 0.0
         if out_by > LEAK_OFFSETS * offset:
-            hole = _marked_hole_out(closed, sealed, part_T, lids_T, ops, alpha, d_min, workdir, program,
-                                    WRAP_TIME_SHARE * max(60.0, deadline - time.monotonic()), lo, hi)
-            if hole is not None and len(sealed) < SEAL_ROUNDS:
-                sealed.append(hole)
-                a_rec["got_out_by_marked_hole"] = hole.name
+            if seal_state.get("all") and seal_state["trimmed"] and not seal_state.get("restored"):
+                # the reached lids alone let it out again: every marked hole stays lidded
+                seal_state["restored"] = True
+                sealed[:] = seal_state["all"]
+                lids_T, soup_T, sd_soup = soup_of()
+                continue
+            if closed and not seal_state["all_tried"]:
+                # it got out: every hole marked not an opening (on the part's outside) is lidded as wall at once and
+                # the wrap runs again; the lids the fluid then reaches are the holes it got out by (next step)
+                seal_state["all_tried"] = True
+                sealed[:] = list(closed)
+                a_rec["got_out"] = "lidding every hole marked not an opening"
                 lids_T, soup_T, sd_soup = soup_of()
                 continue
             break
+        if sealed and not seal_state["trimmed"]:
+            # only the marked holes the fluid reaches keep their lids (a bolt hole's lid on the outside is never
+            # touched from inside): wrapped again with those alone, to be sure it stays in
+            seal_state["trimmed"] = True
+            on = lid_faces(V, F, sealed, offset)
+            reached = [c for k, c in enumerate(sealed, 1) if (on == k).any()]
+            a_rec["marked_holes_reached"] = [c.name for c in reached]
+            if len(reached) < len(sealed):
+                seal_state["all"] = list(sealed)
+                sealed[:] = reached
+                lids_T, soup_T, sd_soup = soup_of()
+                continue
+        elif seal_state.get("all") and seal_state["trimmed"] and seal_state.get("checked") is None:
+            seal_state["checked"] = True
         if attempt == 1 or narrowest_mm:
             break
         attempt = 1
@@ -1131,34 +1153,6 @@ def leak_neck(soup_T: np.ndarray, seed: np.ndarray, *, cells: int = NECK_GRID_CE
 
 #: the leak locator doubles the wrap size up to this many times (never past half the smallest opening)
 LEAK_STEPS = 4
-#: at most this many holes marked not an opening are closed one after another (each a wrap more)
-SEAL_ROUNDS = 4
-
-
-def _marked_hole_out(closed, sealed, part_T, lids_T, ops, alpha, d_min, workdir, program, timeout, lo, hi):
-    """The hole marked NOT an opening that the wrap got out by: the one (not yet lidded) nearest the bridge a coarser
-    wrap lays across the way out (sealed_bridge), within its own lid and 2 alpha of its plane. None when the way out is
-    by no marked hole (or cannot be placed)."""
-    left = [c for c in closed if c not in sealed]
-    if not left or program is None:
-        return None
-    try:
-        br = sealed_bridge(part_T, lids_T, ops, alpha, d_min, Path(workdir), program, timeout, lo, hi)
-    except Exception:  # noqa: BLE001 - not placed: the refusal says what it can
-        return None
-    if br is None or br.get("at") is None:
-        return None
-    at = np.asarray(br["at"], float)
-    best, bd = None, np.inf
-    for c in left:
-        rel = at - c.centre
-        ax = float(rel @ c.normal)
-        rad = float(np.linalg.norm(rel - ax * c.normal))
-        if rad <= c.lid_radius + 2.0 * alpha and abs(ax) <= max(c.half, 4.0 * alpha):
-            d = float(np.linalg.norm(rel))
-            if d < bd:
-                best, bd = c, d
-    return best
 
 
 def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path, program, timeout: float,

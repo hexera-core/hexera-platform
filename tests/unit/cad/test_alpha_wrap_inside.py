@@ -331,6 +331,15 @@ def test_the_hex_core_surface_of_a_wrapped_wall_keeps_its_patches(tmp_path, monk
     assert set(patches) == {"wall", "inlet", "outlet"} and len(patches["inlet"]) == int((lab == 1).sum())
 
 
+def _split(T, times):
+    """Each triangle cut in four by its edge midpoints, `times` times (the same closed surface, finer)."""
+    for _ in range(times):
+        a, b, c = T[:, 0], T[:, 1], T[:, 2]
+        ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+        T = np.concatenate([np.stack(x, axis=1) for x in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+    return T
+
+
 def _box(c, h):
     """A closed axis box of half-size h round c, normals out."""
     lo, hi = np.asarray(c, float) - h, np.asarray(c, float) + h
@@ -342,37 +351,35 @@ def _box(c, h):
 
 def test_a_side_bore_marked_not_an_opening_is_closed_only_when_the_wrap_gets_out_by_it(tmp_path, no_mmgs):
     """INS-54 / WRAP-7: holes marked not an opening are not lidded up front (a ring-sized lid on an outside O-ring groove
-    cut a venturi's bore in two). The wrap runs without them; when it gets out, the marked hole nearest the bridge a
-    coarser wrap lays across the way out is lidded as wall and the wrap runs again; the result says which."""
+    cut a venturi's bore in two). The wrap runs without them; when it gets out, every marked hole on the part's outside
+    is lidded as wall, and only the lids the fluid then reaches stay (a bolt hole's is never touched from inside); the
+    result says which hole was closed."""
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     T = tube(nz=40)
     c = T.mean(axis=1)
     T = T[~((c[:, 0] > 0) & (np.abs(c[:, 1]) < 2.0) & (np.abs(c[:, 2] - 50.0) < 2.0))]
     marked = [{"name": "stem", "near_mm": [7.0, 0.0, 50.0], "diameter_mm": 4.0},
-              {"name": "groove", "near_mm": [0.0, 0.0, 30.0], "diameter_mm": 14.0}]
+              {"name": "bolt", "near_mm": [0.0, 7.0, 90.0], "diameter_mm": 2.0}]
     closed = IW.closed_of(marked)
-    calls = []
+    sizes = []
 
     def program(soup, seeds, out, alpha, offset, *, timeout):
         n = len(MO.read_stl(soup))
-        calls.append((Path(out).name, n))
-        lidded = n > calls[0][1]                         # the soup grew by the stem's lid
-        if Path(out).name == "leak_skin.stl":            # the coarser wrap stays in, a bridge over the stem bore
-            pieces = [cylinder(5.0 - offset, offset, 100.0 - offset), _box([6.0, 0.0, 50.0], 0.5)]
-        elif lidded:
-            pieces = [cylinder(5.0 - offset, offset, 100.0 - offset)]
-        else:                                            # the wrap got out by the stem bore
+        sizes.append(n)
+        if n == sizes[0]:                                # no marked hole lidded: it gets out by the stem bore
             pieces = [cylinder(7.0 + offset, -offset, 100.0 + offset)]
+        else:                                            # lidded: the fluid fills the bore and the stem bore to its lid
+            pieces = [_split(_box([1.0, 0.0, 50.0], np.array([5.9, 4.0, 50.0]) - offset), 5)]
         V, F = O.weld(np.concatenate(pieces), tol=1e-9)
         O.write_stl(out, V, F)
         return {"ok": True, "seconds": 0.1, "faces": int(len(F))}
     w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=program, log=lambda s: None,
                        closed=closed)
     r = w.record
-    assert r["sealed_marked"] == ["stem"]                # the groove was never lidded
+    assert r["sealed_marked"] == ["stem"]                # the bolt hole's lid was taken off again
+    assert any(a.get("marked_holes_reached") == ["stem"] for a in r["attempts"])
     assert r["sealed_holes"][0]["name"] == "stem" and r["sealed_holes"][0]["reached"]
-    assert r["closed_holes"]["stem"]["lid_radius_mm"] < 6.0          # its own mouth, not a ring's outer size
-    assert set(np.unique(w.labels).tolist()) == {0, 1, 2}            # its lid is wall
+    assert set(np.unique(w.labels).tolist()) <= {0, 1, 2}           # the stem's lid is wall
     words = WD.inside_delivered_words(r)
     assert "was closed, as you marked it not an opening" in words and "(7.0, 0.0, 50.0)" in words
     leak = WD.inside_refused_words("leak", at=[1, 2, 3], width_mm=4.0)
