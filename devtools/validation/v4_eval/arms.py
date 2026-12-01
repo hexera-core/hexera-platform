@@ -421,7 +421,7 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
                                        judge=judge, v_in=v_in, budget=budget, clock=clock, full=full,
                                        workdir=workdir, ledger=ledger, route=route, entry=entry, job_id=job_id,
                                        throttle=throttle, h_mm=h_mm, workers=workers, max_turns=max_turns, arm=arm,
-                                       reserve_s=_deliver_reserve(ph))
+                                       reserve_s=_deliver_reserve(ph, fb.scale))
         else:
             raise ValueError(f"arm {arm_name!r} is not dispatchable here")
     except (CheckerUnavailable, InconclusiveVerdict, EngineUnavailable) as exc:
@@ -595,13 +595,14 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _deliver_reserve(ph: Any) -> float | None:
-    """r2h: what the v5 arm keeps on the file wall for the delivery's full panel - `loop.DELIVER_RESERVE_FACTOR` x
-    the input verdict's own seconds (None when it was not timed)."""
-    from meshpipeline.cad.repair_v5.loop import DELIVER_RESERVE_FACTOR
+def _deliver_reserve(ph: Any, scale: float = 1.0) -> float:
+    """What the v5 arm keeps on the file wall for the delivery (its loss check and full panel): `limits.py`'s
+    `deliver_reserve_s` from the input verdict's own seconds and the part's budget scale - never less than the floor,
+    timed or not (hard phase limits, 2026-11-30)."""
+    from meshpipeline.cad.repair_v5.loop import deliver_reserve_s
 
     took = (getattr(ph, "seconds", None) or {}).get("input_verdict")
-    return None if not took else DELIVER_RESERVE_FACTOR * float(took)
+    return deliver_reserve_s(took, scale)
 
 
 def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: Any, budget: Any, clock: Any,
@@ -680,8 +681,12 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
         "fallback_ran": outcome.fallback is not None,
         "fallback_improved": bool(outcome.fallback is not None and outcome.fallback_improved),
         "clean_before_fallback": bool(getattr(outcome.seq.verdict, "clean", False)),
-        # a fallback whose model was never reached measured v5 without its AI: inconclusive, as for search_ai
-        "_unmeasured": bool(spent["ai_unavailable"] or spent["unmeasured"]),
+        # a fallback whose model was never reached measured v5 without its AI: inconclusive, as for search_ai.
+        # A fallback that MEASURED nothing (no verdict on any candidate, or cut at its hard phase end) does not unmeasure
+        # the file: the delivered state gets its own full verdict below, and the row is that measurement (hard phase
+        # limits, 2026-11-30: fa37bbd5673b's row was lost this way while its delivery verdict was conclusive)
+        "_unmeasured": bool(spent["ai_unavailable"]),
+        "fallback_unmeasured": bool(spent["unmeasured"]),
         # CRS v5 step 4: the class loop's own wall stop (if it reports one) or the fallback's; a fallback that could
         # measure nothing is the checker failing, not the file
         "stopped_on_wall": bool(getattr(outcome, "stopped_on_wall", False) or spent.get("stopped_on_wall")),

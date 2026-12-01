@@ -321,6 +321,15 @@ def _unbounded_verdict(ws: Workspace, finding: dict, tier: Literal["cheap", "ful
 
 def _judged(fn: Callable[..., Verdict], pool: Any, ws: Workspace, original: str,
             cache: VerdictCache | None = None, **kw: Any) -> Verdict:
+    """`_judged_state`, with a checker call cut at its PHASE's end - the STEP export included - raised as the wall
+    (`assemble._phase_cut`, CRS v5 hard phase limits) rather than as a dead checker."""
+    from meshpipeline.cad.repair_v4.verdict.assemble import _phase_cut
+
+    return _phase_cut(lambda: _judged_state(fn, pool, ws, original, cache, **kw))
+
+
+def _judged_state(fn: Callable[..., Verdict], pool: Any, ws: Workspace, original: str,
+                  cache: VerdictCache | None = None, **kw: Any) -> Verdict:
     """`fn` (`cheap_verdict` / `verdict`) on workspace `ws`, judged as Task 16's `stages._judge` judges it.
 
     The checker reads STEP files, a workspace is a BREP, so the BREP is exported first (`step_for`). Declared

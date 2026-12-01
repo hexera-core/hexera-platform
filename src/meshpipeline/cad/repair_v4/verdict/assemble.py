@@ -28,6 +28,7 @@ from meshpipeline.cad.repair_v4.verdict.wall import (  # noqa: F401
     TooLateToStart,
     clip_member_timeout,
     member_scale,
+    phase_deadline,
     remaining_s,
 )
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
@@ -440,7 +441,23 @@ def verdict(
 ) -> Verdict:
     """The full verdict on `step`, repaired from `original` (the STEP the product was handed; for an
     injected benchmark file the DAMAGED input, never the clean source)."""
-    return _assemble(pool, step, original, declared or Declared(), "full", members, cache, run_panel, original_units)
+    return _phase_cut(lambda: _assemble(pool, step, original, declared or Declared(), "full", members, cache,
+                                        run_panel, original_units))
+
+
+def _phase_cut(measure: Callable[[], Verdict]) -> Verdict:
+    """`measure()`, with a checker call cut by its PHASE's end (`wall.phase`: the worker pool kills a call still
+    running there, or does not start one) raised as `PanelWallExhausted` - the wall, which every caller already
+    handles as "not measured, stop on the wall" - rather than as a dead checker."""
+    try:
+        return measure()
+    except PanelWallExhausted:
+        raise
+    except (CheckerUnavailable, InconclusiveVerdict) as exc:
+        end = phase_deadline()
+        if end is not None and time.monotonic() >= end:
+            raise PanelWallExhausted(f"cut at its phase's deadline: {type(exc).__name__}: {exc}") from exc
+        raise
 
 
 def cheap_verdict(
@@ -465,8 +482,8 @@ def cheap_verdict(
 
     `panel_threads` (D25): cheap members meshed AT ONCE; None = 1 (the search, whose candidates already run in
     parallel). The two are independent: when P1 reuses layer 1, the panel still runs and still takes P."""
-    return _assemble(pool, step, original, declared or Declared(), "cheap", members, cache, run_panel, original_units,
-                     valid_report, panel_threads=panel_threads)
+    return _phase_cut(lambda: _assemble(pool, step, original, declared or Declared(), "cheap", members, cache,
+                                        run_panel, original_units, valid_report, panel_threads=panel_threads))
 
 
 def with_brep_orientation(pool: Any, brep_path: str, v: Verdict) -> Verdict:

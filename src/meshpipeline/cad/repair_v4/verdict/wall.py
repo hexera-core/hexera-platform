@@ -1,6 +1,7 @@
 # Responsibility: ONE answer to "how much of this file's wall is left", and what a call may therefore ask for.
-# Owns: `set_file_deadline`, `remaining_s`, `panel_worst_case_s`, `clip_member_timeout`, `TooLateToStart`, and the
-#       file's budget scale (`set_member_scale` / `member_scale`, CRS v5 step 4).
+# Owns: `set_file_deadline`, `remaining_s`, `panel_worst_case_s`, `clip_member_timeout`, `TooLateToStart`, the
+#       file's budget scale (`set_member_scale` / `member_scale`, CRS v5 step 4) and the current PHASE's end
+#       (`phase`, `phase_deadline`: CRS v5 hard phase limits).
 # Boundaries: it holds no policy about what to do when time runs out - a caller decides whether to clip, skip, or
 #             refuse. It never reads a clock the caller cannot see: everything is `time.monotonic`.
 """The file wall, readable from wherever work is actually about to start.
@@ -18,12 +19,17 @@ handles one file, which is the lifetime this value has.
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import threading
 import time
+from collections.abc import Iterator
 
 #: the file's deadline (`time.monotonic`), or None when nothing set one - then every call runs as it always did
 _deadline: float | None = None
+#: the current PHASE's end (`time.monotonic`), or None outside a phase (`phase`). Module-level like the deadline: the
+#: search's candidate threads and the panel's member threads must read it too
+_phase_end: float | None = None
 _lock = threading.Lock()
 
 #: a member timeout is never clipped below this: under it, a mesher cannot even read the file, so a "fail" would be
@@ -49,11 +55,12 @@ class TooLateToStart(RuntimeError):
 def set_file_deadline(deadline: float | None) -> None:
     """Set (or clear, with None) the monotonic deadline for the file being repaired. Called once per file. Clearing
     it also resets the budget scale: the next file in this process must inherit neither."""
-    global _deadline, _member_scale
+    global _deadline, _member_scale, _phase_end
     with _lock:
         _deadline = deadline
         if deadline is None:
             _member_scale = 1.0
+            _phase_end = None
 
 
 def file_deadline() -> float | None:
@@ -61,9 +68,51 @@ def file_deadline() -> float | None:
 
 
 def remaining_s() -> float | None:
-    """Seconds left of the file's wall, or None when no deadline is set. Never negative."""
+    """Seconds left of the file's wall - or of the current phase (`phase`), whichever ends first - or None when
+    neither is set. Never negative. Every panel, local mesh and tournament op reads its time from here, so inside a
+    phase they all end by the phase's end."""
+    ends = [t for t in (_deadline, _phase_end) if t is not None]
+    return None if not ends else max(0.0, min(ends) - time.monotonic())
+
+
+def file_remaining_s() -> float | None:
+    """Seconds left of the FILE's wall alone (the heartbeat's number), None when no deadline is set."""
     d = _deadline
     return None if d is None else max(0.0, d - time.monotonic())
+
+
+def phase_deadline() -> float | None:
+    """The current phase's end (`time.monotonic`), or None outside a phase. `worker_pool` cuts a kernel call still
+    running at it."""
+    return _phase_end
+
+
+def phase_left_s() -> float | None:
+    """Seconds left of the current phase (never negative), None outside a phase. Model calls are bounded by it."""
+    end = _phase_end
+    return None if end is None else max(0.0, end - time.monotonic())
+
+
+@contextlib.contextmanager
+def phase(until: float | None) -> Iterator[None]:
+    """CRS v5 HARD PHASE LIMITS: everything inside ends by `until` (`time.monotonic`; None: no narrower end).
+
+    Measured (#575's paired runs): the fallback search's wall only stopped it STARTING work - its in-flight checks
+    clipped their members to the FILE wall, so it ran 50-400 s past its window (4ef8e443ffa2: 582 s on 532 s, and the
+    delivery panel could not start; fa37bbd5673b: 1,213 s on 820 s). Inside a phase the same two mechanisms that
+    already bound the file wall bound the phase instead: `remaining_s` (a panel clips its members to fit, or is not
+    started - `TooLateToStart`) and the worker pool, which kills a kernel call still running at the phase's end and
+    does not start one after it. Nested phases keep the earlier end; leaving a phase restores the outer one."""
+    global _phase_end
+    with _lock:
+        outer = _phase_end
+        if until is not None:
+            _phase_end = until if outer is None else min(outer, until)
+    try:
+        yield
+    finally:
+        with _lock:
+            _phase_end = outer
 
 
 def set_member_scale(scale: float | None) -> None:
@@ -111,8 +160,10 @@ def clip_member_timeout(members: int, timeout_s: float, *, retry_slots: int = RE
         return (timeout_s, False)
     derived = (left - PANEL_OVERHEAD_S) / slots
     if derived < MIN_MEMBER_S:
+        which = "the file wall" if _phase_end is None or (_deadline is not None and _deadline <= _phase_end) \
+            else "this phase's wall"
         raise TooLateToStart(
-            f"{left:.1f} s left of the file wall: {slots} member slots would get {max(0.0, derived):.1f} s each, "
+            f"{left:.1f} s left of {which}: {slots} member slots would get {max(0.0, derived):.1f} s each, "
             f"under the {MIN_MEMBER_S:.0f} s a member needs to say anything")
     return (derived, True)
 

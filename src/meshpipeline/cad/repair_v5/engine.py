@@ -243,7 +243,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
     from meshpipeline.cad.repair_v5 import tournament as T
     from meshpipeline.cad.repair_v5.agent_entrants import AgentSource
     from meshpipeline.cad.repair_v5.describe_ai import FileDescriber
-    from meshpipeline.cad.repair_v5.loop import DELIVER_RESERVE_FACTOR, HEAL_SHARE, repair_v5
+    from meshpipeline.cad.repair_v5.loop import HEAL_SHARE, deliver_reserve_s, repair_v5
 
     EV.emit("v5_start")
     EV.enter("read")
@@ -319,7 +319,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                             wall_s=float(rcfg.CRS_V5_SEARCH_WALL_S) * scale,
                             fallback=fallback if rcfg.CRS_V5_FALLBACK else None, clock=clock, trace=trace,
                             sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())),
-                            ai_describe=describe, reserve_s=DELIVER_RESERVE_FACTOR * took_in)
+                            ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
         loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None

@@ -451,7 +451,7 @@ def _heartbeat_loop(stop: threading.Event, every: float) -> None:
         try:
             from meshpipeline.cad.repair_v4.verdict import wall
 
-            left = wall.remaining_s()
+            left = wall.file_remaining_s()
         except Exception:  # noqa: BLE001
             pass
         emit("heartbeat", sync=True, file_wall_left_s=None if left is None else round(left, 1),

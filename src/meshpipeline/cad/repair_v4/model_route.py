@@ -126,7 +126,12 @@ def metered_call(ledger: Any, file_id: str, ceiling_usd: float, *, kind: str,
         if not admission.ok:
             raise LedgerRefused(f"the ledger refused the {kind} call ({admission.reason}); it was not sent")
         try:
-            priced = await call_repair_v4_propose(messages, tools, route=route, **kw)
+            # CRS v5 hard phase limits: a describe / agent call is cancelled at its phase's end (`wall.phase`)
+            from meshpipeline.cad.repair_v4.verdict import wall
+
+            left = wall.phase_left_s()
+            sent = call_repair_v4_propose(messages, tools, route=route, **kw)
+            priced = await (sent if left is None else asyncio.wait_for(sent, timeout=left))
         except BaseException:
             ledger.release(admission.reservation)
             raise

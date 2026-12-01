@@ -74,6 +74,23 @@ def coincidence_tolerance(diagonal_mm: float) -> float:
 #: pool-weighted on the lognormal tail, 0% if every victim was merely slow. The real wave measures it.
 CHECKER_CALL_TIMEOUT_S = 900.0
 
+#: CRS v5 DELIVERY RESERVE (hard phase limits, 2026-11-30): the slice of the (size-scaled) FILE wall that no earlier
+#: phase may spend, kept for the delivered part's loss check and full panel. The class loop is fitted inside what is
+#: left (`repair_v5.loop.fit_loop_wall`), the fallback's window ends at it, and both phases are hard-bounded
+#: (`verdict.wall.phase`), so the delivery always starts with at least this much. It is the larger of
+#: DELIVER_RESERVE_FACTOR x the input's own full-verdict seconds and DELIVER_RESERVE_MIN_S x the part's budget scale.
+#: The floor is measured: the input verdict's seconds alone under-read the delivery (its panel is often a cache hit),
+#: and on #575's paired subset runs (88 v5 deliveries) the delivery phase took up to 226 s (median ~65 s) while the
+#: input verdict took 3-168 s; 4ef8e443ffa2 lost its row with 48.7 s left (a full panel cannot even start under
+#: 3 x 20 s + 10 s, and its own layer-1 check took 76 s). Tune here, never in code.
+DELIVER_RESERVE_FACTOR = 1.25
+DELIVER_RESERVE_MIN_S = 240.0
+
+
+def deliver_reserve_s(input_verdict_s: float | None, scale: float = 1.0) -> float:
+    """Seconds of the file wall kept for the delivery: max(factor x the input verdict's seconds, the floor x scale)."""
+    return max(DELIVER_RESERVE_FACTOR * float(input_verdict_s or 0.0), DELIVER_RESERVE_MIN_S * max(1.0, scale))
+
 
 #: CRS v5 PRE-ROUND BUDGET: the conformal pass at the top of every class-loop round, in shares of the class loop's
 #: wall (`repair_v5.loop`), so the tournaments keep the rest. The pass's measurements and steps stop at the first
