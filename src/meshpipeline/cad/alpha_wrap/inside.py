@@ -1130,8 +1130,8 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         refuse("no_way_through", inlet=inlets[0], others=[o.name for o in ops if o.role == "outlet"],
                groups=[sorted(g) for g in groups if g], at=None, wall_mm=None, seam=False)
     # the lids are shaped (laid flat, their edges on the mouths' outlines) first; when that leaves the wall unclean,
-    # once more without
-    for shaped in (True, False):
+    # once more with the lids only laid flat, then once more with neither
+    for shaped in (2, 1, 0):
         # THE PROJECTION back onto the part (and the lids), then the patches on the projected skin and their rims
         wet = np.ones(len(soup_T), bool)
         Vp, prec = PJ.project_back(V, F, soup_T, wet, offset, reach_offsets=REACH_OFFSETS)
@@ -1139,8 +1139,9 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         part_sd = SurfaceDistance(part_T, max(diag / 300.0, 1e-9))
         lab, brec = grow_lid_bands(Vp, F, lid_faces(Vp, F, ops, offset), ops, part_sd, alpha, offset)
         rec["lid_bands"] = brec
-        if shaped:
+        if shaped >= 1:
             Vp, rec["lids_flat"] = flatten_lids(Vp, F, lab, ops)
+        if shaped >= 2:
             Vp, rec["rims_round"] = round_rims(Vp, F, lab, ops, alpha)
         t = step("projection", t)
         # THE SIZED REMESH with the patches kept (each its own reference through mmgs), then THE GATE
@@ -1184,7 +1185,8 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         if not grec["checks"]["passes"] and shaped:
             # the lids laid flat and their edges put on the mouths' outlines left a fold the remesh could not clear
             # (00212239: one shared edge, 3 crossings): once more with the lids as the projection left them
-            rec["lids_shaping_undone"] = dict(grec["checks"])
+            rec.setdefault("lids_shaping_undone", []).append({"kept": "flat lids" if shaped == 2 else "nothing",
+                                                              **grec["checks"]})
             continue
         if not grec["checks"]["passes"]:
             ck = grec["checks"]
