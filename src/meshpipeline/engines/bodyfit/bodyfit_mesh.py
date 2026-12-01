@@ -556,6 +556,75 @@ MIN_SCALE = 0.02
 #: route P: the optimisers run on the tetrahedra after the fill (inside nodes only)
 P_ROUTES = ("P", "P1")
 P_OPTIMISERS: tuple[str, ...] = ()   # Netgen after the fill made the rocket worse (4,291 faces past 70 against 2,382)
+#: ROUTE P'S MEMORY, measured (testlab-7, 30 Nov, after the memory work; seven parts, 0.4 to 21.6 M cells): the
+#: stage's peak is about 0.4 GB + 0.33 KB per cell of the mesh it writes (the stitch of every cell's faces is the
+#: peak). Before the stage only the wall (triangles x layers: the prisms) and the plan's own cell count are known,
+#: and the plan can be far off (00116175: 15 M tetrahedra against 1.1 M planned; 7.4 GB peak against 7.6 M cells
+#: estimated, 0.97 KB each), so the first check takes 1.2 KB per estimated cell; once the fill is made the cells are
+#: known and the stitch's own share is checked again (P_STITCH_PER_CELL, measured 0.23-0.30 KB a cell).
+P_MEM_FLOOR = 0.6e9
+P_MEM_PER_CELL = 1200.0
+P_STITCH_FLOOR = 0.3e9
+P_STITCH_PER_CELL = 400.0
+
+
+def p_memory_estimate(wall_triangles: int, layers: int, plan_cells: float) -> tuple[float, float]:
+    """(bytes, cells) route P is expected to need at most on a wall of `wall_triangles` with `layers` layers."""
+    cells = float(wall_triangles) * max(int(layers), 0) + max(float(plan_cells), 0.0)
+    return P_MEM_FLOOR + P_MEM_PER_CELL * cells, cells
+
+
+def _wall_triangles(ws: Path) -> int:
+    """The wall's triangle count, read from the binary STL's header."""
+    with open(ws / SURFACE_STL, "rb") as fh:
+        head = fh.read(84)
+    return int(np.frombuffer(head[80:84], dtype="<u4")[0]) if len(head) == 84 else 0
+
+
+def _memory_room() -> float | None:
+    """Bytes this machine has to spare: the memory guard's share of its limit, less what is in use (None: unknown)."""
+    from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
+    got = memory_in_use()
+    if got is None or got[1] <= 0:
+        return None
+    return MEMORY_GUARD_SHARE * got[1] - got[0]
+
+
+def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
+    """Whether route P's memory (p_memory_estimate) fits what this machine has to spare. Where it does not, the route
+    is skipped with the reason in plain words."""
+    try:
+        tris = _wall_triangles(ws)
+    except OSError:
+        return True
+    layers = int(spec.get("layers") or 0)
+    need, cells = p_memory_estimate(tris, layers, float(spec.get("estimated_cells") or 0))
+    rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
+    room = _memory_room()
+    if room is None:
+        return True
+    rec["p_memory_room_gb"] = round(room / 1e9, 2)
+    if need <= room:
+        return True
+    rec["why"] = (f"our own prism layers (route P) would need about {need / 1e9:.1f} GB on this wall ({tris:,} wall "
+                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and this machine has "
+                  f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
+    return False
+
+
+def _stitch_fits(cells: int, rec: dict) -> bool:
+    """Whether the stitch of `cells` cells (P_STITCH_*) fits what the machine has to spare once the fill is made.
+    Where it does not, the route stops here with the reason in plain words (before the machine runs out)."""
+    need = P_STITCH_FLOOR + P_STITCH_PER_CELL * float(cells)
+    rec["p_stitch_estimate_gb"] = round(need / 1e9, 2)
+    room = _memory_room()
+    if room is None or need <= room:
+        return True
+    rec["p_stitch_room_gb"] = round(room / 1e9, 2)
+    rec["why"] = (f"our own prism layers (route P) made {cells / 1e6:.1f} million cells, more than the plan expected; "
+                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and this machine has "
+                  f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
+    return False
 
 
 def _collapse(ws: Path, Xn: np.ndarray, sc: np.ndarray, rec: dict) -> np.ndarray:
@@ -683,6 +752,8 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     from meshpipeline.engines.bodyfit import prism_layers as PL
     V, T = _read_wall(ws)
     n = int(spec.get("layers") or 0)
+    # the gap rays on the stage's cores (each ray's answer is its own: the same on any count)
+    PL.GAP_WORKERS = max(1, int(THREADS[0] or 1))
     return PL.build(V, T, first=float(spec.get("first_m") or 0.0) * MM, growth=float(spec.get("layer_growth") or 1.2),
                     n=n, rec=rec, floor=floor_mm(spec))
 
@@ -695,8 +766,19 @@ def floor_mm(spec: dict) -> tuple[int, float, int] | None:
     return int(g["axis"]), float(g["at_m"]) * MM, (1 if g["side"] == "min" else -1)
 
 
-def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> None:
-    """Route P after the tetrahedra: prisms + tetrahedra stitched into constant/polyMesh (metres)."""
+def _give_back_memory() -> None:
+    """Freed memory handed back to the machine (glibc keeps a freed heap for itself otherwise: gmsh's mesh, cleared,
+    still counted against the stage through the stitch). Nothing where there is no glibc."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict) -> bool:
+    """Route P after the tetrahedra: prisms + tetrahedra stitched into constant/polyMesh (metres). False: the stitch
+    would not fit the machine (_stitch_fits; the reason is in the record)."""
     from meshpipeline.engines.bodyfit import prism_layers as PL
     P = stack.points()
     from scipy.spatial import cKDTree
@@ -705,8 +787,10 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     tags = tags.astype(np.int64)
     # gmsh may renumber nodes as it meshes: its nodes are matched to the stack's points by position (the surface
     # nodes are ours, to the last digit), and the rest are the filler's own
-    dist, near = cKDTree(P).query(xyz, k=1)
     span = float(np.ptp(P, axis=0).max()) or 1.0
+    # only a match within the tolerance matters: the search stops there (the far field's nodes, nowhere near the
+    # wall, took 33 s to place against the stack's points on 00047627; the same matches either way)
+    dist, near = cKDTree(P).query(xyz, k=1, distance_upper_bound=2e-9 * span)
     extra = dist > 1e-9 * span
     gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
     gidx[tags[~extra]] = near[~extra]
@@ -718,6 +802,13 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     for k, conn in zip(et, en, strict=True):
         if int(k) == 4:
             tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    # gmsh's own copy of the mesh is not needed again: it goes before the stitch (on the heat sink 00025560 gmsh
+    # held 1.7 GB through the stitch, the stage's peak)
+    del xyz, tags, gidx, et, en, dist, near, extra
+    gmsh.clear()
+    _give_back_memory()
+    if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec):
+        return False
     nv = len(stack.V)
     lo = np.asarray(spec["domain_min"], float) * MM
     hi = np.asarray(spec["domain_max"], float) * MM
@@ -761,6 +852,7 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     rec["cells"] = res["cells"]
     rec["elements3d"] = {"Tetrahedron 4": res["tets"], "Prism 6": res["prisms"],
                          "layer cells (step bands merged)": res["layer_cells"]}
+    return True
 
 
 def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str, int]:
@@ -795,7 +887,10 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         rec["why"] = ("gmsh's own layers cannot end on the ground (their side would cut the floor's mesh); route A is "
                       "not run on a body on the ground")
         return FAILED
+    if route in P_ROUTES and not _p_fits(ws, spec, rec):
+        return FAILED
     stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
+    _give_back_memory()
     _start(gmsh, _volume_threads())
     try:
         gmsh.model.add("vol")
@@ -921,8 +1016,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             for method in P_OPTIMISERS:
                 gmsh.model.mesh.optimize(method)
             rec["optimise_s"] = round(time.monotonic() - t, 1)
-            _fill_and_write(gmsh, ws, spec, stack, base[0][1], rec)
-            return 0
+            return 0 if _fill_and_write(gmsh, ws, spec, stack, base[0][1], rec) else FAILED
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
         gmsh.option.setNumber("Mesh.Binary", 0)
         gmsh.option.setNumber("Mesh.SaveAll", 0)
