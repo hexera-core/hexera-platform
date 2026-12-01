@@ -333,13 +333,14 @@ def delivered(record: dict) -> dict:
         out["first_cells"] = fc
     if isinstance(w.get("layers"), dict):
         out["layers"] = w["layers"]
-    out["words"] = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
-    clock = w.get("clock") if isinstance(w.get("clock"), dict) else {}
+    words = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    clock: dict = w["clock"] if isinstance(w.get("clock"), dict) else {}
     lim = (w.get("remesh") or {}).get("budget_limited")
     if clock.get("lifted") and int(w.get("wall_triangles") or 0) > 0 and not lim:
         # a finer surface the user asked for: its wall is not held to the target - the time it costs is said
-        out["words"] += (f" The finer surface you asked for ({int(w['wall_triangles']):,} wall triangles) makes the "
-                         f"layers and the fill take about {clock.get('predicted_min')} minutes.")
+        words += (f" The finer surface you asked for ({int(w['wall_triangles']):,} wall triangles) makes the "
+                  f"layers and the fill take about {clock.get('predicted_min')} minutes.")
+    out["words"] = words
     out["clock"] = clock
     fw = first_cell_words(fc, w.get("layers"))
     if fw:
