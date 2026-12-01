@@ -172,6 +172,21 @@ def structure_fixed(T: np.ndarray, nv: int, labels: np.ndarray | None = None) ->
     return fixed
 
 
+def _shape_moved(X: np.ndarray, old: np.ndarray, new: np.ndarray) -> float:
+    """How far the wall's shape moves when triangles `old` (rows into X) are replaced by `new` over the same patch: the
+    larger of each old corner's distance to the new triangles and each new triangle's centroid and edge midpoints'
+    distance to the old ones (both ways: a new triangle cutting across a corner is seen, not only a moved point)."""
+    Po, Pn = X[old], X[new]
+    far = 0.0
+    for q in np.unique(old.ravel()).tolist():
+        far = max(far, _point_triangles(X[q], Pn))
+    samples = np.vstack([Pn.mean(axis=1), 0.5 * (Pn[:, 0] + Pn[:, 1]), 0.5 * (Pn[:, 1] + Pn[:, 2]),
+                         0.5 * (Pn[:, 2] + Pn[:, 0])])
+    for q in samples:
+        far = max(far, _point_triangles(q, Po))
+    return far
+
+
 def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | None = None,
                   rec: dict | None = None, frozen: np.ndarray | None = None, thick: Thickness | None = None,
                   labels: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray | None]:
@@ -260,7 +275,12 @@ def collapse_thin(X: np.ndarray, T: np.ndarray, h: float, fixed: np.ndarray | No
                         continue
                     if (min_angles(X, Tm) < np.minimum(min_angles(X, T[moved]), THIN_DEG)).any():
                         continue                                   # it would make a thin triangle of its own
-                    off = _point_triangles(X[a], X[Tm])
+                    # the patch round both ends before and after: the shape moved, both ways
+                    old_ = T[np.union1d(ra, rb)]
+                    keep_ = np.setdiff1d(np.union1d(ra, rb), both)
+                    new_ = T[keep_].copy()
+                    new_[new_ == a] = b
+                    off = _shape_moved(X, old_, new_)
                     if off > tol or (thick is not None and off > THICK_SHARE * thick(np.unique(T[ra]))):
                         continue
                     T[moved] = Tm
@@ -341,7 +361,10 @@ def flip_pairs(X: np.ndarray, T: np.ndarray, h: float, rec: dict | None = None,
             k = min(c[i], d[i]) * nv + max(c[i], d[i])
             if k in have:
                 continue
-            if thick is not None and gap[i] > THICK_SHARE * thick([a[i], b[i], c[i], d[i]]):
+            # the shape moved, both ways, measured on the pair itself (the diagonals' gap alone misses a flip whose new
+            # diagonal passes near the old one's line but not its segment)
+            moved_ = _shape_moved(X, T[[t1[i], t2[i]]], np.array([[c[i], a[i], d[i]], [d[i], b[i], c[i]]]))
+            if moved_ > tol or (thick is not None and moved_ > THICK_SHARE * thick([a[i], b[i], c[i], d[i]])):
                 continue
             T[t1[i]] = [c[i], a[i], d[i]]
             T[t2[i]] = [d[i], b[i], c[i]]
