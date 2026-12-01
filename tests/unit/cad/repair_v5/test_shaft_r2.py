@@ -103,3 +103,68 @@ def test_memo_keys_hold_the_member_config():
     a = SimpleNamespace(name="gmsh_prod", config={"algo": 1})
     b = SimpleNamespace(name="gmsh_prod", config={"algo": 4})
     assert PB._memo_key("s", a) != PB._memo_key("s", b)
+
+
+# --- the conformal pre-pass is not re-run after a measured no-drop revert (loop.NoRepeatPass) --------------------
+
+def _verdict(*, overlaps: int = 0, crossing: bool = True, hard: tuple[str, ...] = ()) -> SimpleNamespace:
+    codes = [*(["body_overlap"] * overlaps), *hard]
+    panel = [SimpleNamespace(name="gmsh_default", status="fail" if crossing else "pass",
+                             error_kind="overlapping_facets" if crossing else None)]
+    return SimpleNamespace(valid=SimpleNamespace(hard=[SimpleNamespace(code=c) for c in codes]), panel=panel,
+                           clean=False)
+
+
+class _Pass:
+    """A fake ConformalPass: logs its final match with `result`, returns `got`."""
+
+    def __init__(self, result: str, got=None) -> None:
+        from meshpipeline.cad.repair_v5 import tournament as T
+
+        self.log, self.result, self.got, self.calls = T.MatchLog(), result, got, 0
+
+    def __call__(self, pool, ws, verdict, *, counters, step):
+        from meshpipeline.cad.repair_v5 import conformal as Cf
+        from meshpipeline.cad.repair_v5 import tournament as T
+
+        self.calls += 1
+        self.log.records.append(T.Match(Cf.TIER, Cf.TIER, "", Cf.TIER, Cf.TIER, [], True, "", "", "validity",
+                                        self.result))
+        return self.got
+
+
+def test_a_pass_that_made_no_drop_is_not_run_again_on_the_same_failures():
+    from meshpipeline.cad.repair_v5.loop import NoRepeatPass
+
+    inner = _Pass("still_there")
+    pre, lines = NoRepeatPass(inner), []
+    assert pre(None, None, _verdict(), counters=None, step=lines.append) is None
+    assert pre(None, None, _verdict(), counters=None, step=lines.append) is None
+    assert inner.calls == 1 and "not run again" in lines[-1]
+
+
+def test_the_pass_runs_again_when_an_overlap_or_crossing_was_added():
+    from meshpipeline.cad.repair_v5.loop import NoRepeatPass
+
+    inner = _Pass("still_there")
+    pre = NoRepeatPass(inner)
+    pre(None, None, _verdict(crossing=False), counters=None, step=lambda s: None)
+    pre(None, None, _verdict(crossing=True), counters=None, step=lambda s: None)
+    pre(None, None, _verdict(crossing=True, overlaps=1), counters=None, step=lambda s: None)
+    assert inner.calls == 3
+
+
+def test_an_unchecked_or_kept_pass_runs_again():
+    from meshpipeline.cad.repair_v5.loop import NoRepeatPass
+
+    for result in ("not_checked", "guard_refused", "new_defect"):
+        inner = _Pass(result)
+        pre = NoRepeatPass(inner)
+        pre(None, None, _verdict(), counters=None, step=lambda s: None)
+        pre(None, None, _verdict(), counters=None, step=lambda s: None)
+        assert inner.calls == 2, result
+    kept = _Pass("won", got=("ws", "verdict"))
+    pre = NoRepeatPass(kept)
+    assert pre(None, None, _verdict(), counters=None, step=lambda s: None) == ("ws", "verdict")
+    pre(None, None, _verdict(), counters=None, step=lambda s: None)
+    assert kept.calls == 2
