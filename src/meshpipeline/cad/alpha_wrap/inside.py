@@ -792,6 +792,14 @@ def closed_off(part_T: np.ndarray, lids_T: np.ndarray, seeds: np.ndarray, V: np.
     if not reached.any():
         rec["read"] = False
         return rec
+    border = (reached[0].any() or reached[-1].any() or reached[:, 0].any() or reached[:, -1].any()
+              or reached[:, :, 0].any() or reached[:, :, -1].any())
+    if border:
+        # the flood got out of the part (by a gap narrower than the wrap, which the wrap bridges): the outside is no
+        # branch the wrap closed off, so nothing is read (00212239 read its whole outside as 71% "closed off")
+        rec["read"] = False
+        rec["flood_got_out"] = True
+        return rec
     rec["read"] = True
     # a part face is flood-wetted when a reached cube touches it: sample the faces, look one cube out on both sides
     S = sample_points(part_T, 60_000, seed=5)
