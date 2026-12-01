@@ -781,8 +781,10 @@ def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...] | None =
             bad.append(
                 "the band %.6f..%.6f mm is only %.3f um, under half a background cell, so it "
                 "forces one row of %.3f um against a %.1f um cell on the other axes - an aspect "
-                "ratio of %.0f. On this part that band is the 19.998 um the chip and the plate "
-                "INTERPENETRATE by, which is a fault in the CAD and not in the plan"
+                "ratio of %.0f. A band this thin is almost always two surfaces that were meant to "
+                "meet and were registered a little apart, so check the registration before the "
+                "CAD: on this part it was a 19.999 um band, and it was OUR placement of the chip "
+                "against the plate and not a fault in the customer's model"
                 % (b["lo"] * 1e3, b["hi"] * 1e3, b["extent_m"] * 1e6, b["row_m"] * 1e6,
                    plan.delivered_background_m[plan.across_axis] * 1e6,
                    max(b["row_m"], plan.delivered_background_m[plan.across_axis])

@@ -27,23 +27,43 @@ The chip's top face sits at y = 20.130178 mm and the plate's bottom at y = 20.11
 chip pokes **19.999 um** INTO the plate. Two of the chip's 96 triangles are at or above the plate's
 bottom face.
 
-**A conformal interface needs one plane where both materials meet, and there is not one.** The
-overlap also puts the 20 um slab inside BOTH closed surfaces, which is the nested case that floods
+**A conformal interface needs one plane where both materials meet, and there was not one.** The
+overlap also put the 20 um slab inside BOTH closed surfaces, which is the nested case that floods
 OpenFOAM with `already marked as being in zone ...` once per cell.
 
-It is not the TIM: `chip.ecxml` makes `TIM_ASIC.1` **300 um** thick, not 20.
+## ANSWERED, and it was never a question for the customer
 
-Three readings, and only they can say which:
+This section used to offer three readings and say only Corintis could pick one. That was wrong.
+**The overlap is ours.** Measured by `devtools/semiconductor/register_chip.py`:
 
-1. The 20 um is a deliberate modelling interference to guarantee contact, and the interface belongs
-   at the plate's bottom face, **y = 20.110179 mm**.
-2. The chip is 20 um too tall in this export and should be trimmed to the plate's bottom face,
-   which comes to the same plane.
-3. The 20 um is meant to be a bond layer, in which case it is a FOURTH region and not an interface.
+| | |
+|---|---|
+| `chip_fit.stl` | y 16.581178 .. 20.130178 mm, extent **3.549000248 mm** |
+| the ECXML's SOLID stack, `chip_solder.3.1`.lo to `TIM_ASIC.1`.hi | z 3.600 .. 7.149 mm, extent **3.549000 mm** |
+| agreement | **0.25 nm**, at both ends under one translation |
 
-**Reading 1 or 2 gives the same mesh**, so the work is not blocked: put the cell plane at
-y = 20.110179 mm and clip the chip surface there. Reading 3 changes the deliverable, so it is worth
-one question.
+So the STL is a correct model of the solid stack and nothing else. The ECXML's own model top is
+z **7.171 mm**, 22 um above the TIM, and that 22 um is the 2D heat-source footprints (`AID.1`,
+`XCD0.1`..) carrying Icepak's **1 mm sentinel** in their size along their own normal. They are not
+material - the same sentinel the 2D-plate gap rule exists for.
+
+**And the customer's ECXML says nothing about where the chip sits relative to the plate.** Their
+file is one part in its own frame; the plate is another. The registration between them was ours,
+and ours put the TIM top 19.999221 um inside the plate. Translating the chip down by that amount
+puts the TIM top exactly on the plate's bottom face: **one plane, to 0.000000 um**, with the same
+96 triangles and the extent unchanged to 0.0000 nm.
+
+It is not a bond layer either, and the file says so: `TIM_ASIC.1` is **300 um** thick, not 20, and
+it is already in the stack.
+
+**What the fix bought beyond the interface.** The 20 um had been forcing a 19.978 um blockMesh band
+- one row against a 495.8 um cell, an aspect ratio of 25 - and it was costing the DEPTH AXIS its
+commensurability. With the chip registered, the fin-field plan's y grid fit goes from **-0.58% to
++0.01%** and `refuse_for_grid_fit` stops saying "the domain does not divide onto this background".
+One placement error was quietly spoiling the third axis.
+
+The refusal text in `plan.refuse_for_depth_planes` used to name this band as a fault in the
+customer's CAD. It now says to check the registration first, because that is where it was.
 
 ## What this changes
 

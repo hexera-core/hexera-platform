@@ -434,12 +434,24 @@ def test_a_stack_whose_depth_cell_is_not_the_plans_is_refused_with_both_numbers(
     assert "multiple of 2**2" in why
 
 
-def test_the_chip_interpenetration_band_is_refused_by_name():
-    """A 19.978 um band against a 495.8 um cell on the other axes is an aspect ratio of 25, and
-    that band is the 20 um the chip and the plate interpenetrate by - a fault in the CAD."""
+def test_a_band_thinner_than_half_a_cell_is_refused_with_its_aspect_ratio():
+    """A 19.978 um band against a 495.8 um cell on the other axes is an aspect ratio of 25.
+
+    THE REFUSAL USED TO BLAME THE CUSTOMER'S CAD and it was wrong to. That band was the 19.999 um
+    the chip STL overlapped the plate by, and the overlap was OURS: `chip_fit.stl` is a correct
+    model of the ECXML's solid stack - `chip_solder.3.1`'s bottom to `TIM_ASIC.1`'s top, 3.549000
+    mm, agreeing with the file to 0.25 nm at both ends - and the customer's ECXML says nothing
+    about where the chip sits relative to the plate. `devtools/semiconductor/register_chip.py`
+    puts the TIM top exactly on the plate's bottom face and the band stops existing.
+
+    So the refusal still fires on a thin band, because a thin band really does force a row at
+    aspect 25, and it now points at the REGISTRATION first.
+    """
     p = _stacked_plate()
     why = refuse_for_depth_planes(p, (CHIP_TOP, BAND_LO, BAND_HI))
-    assert "INTERPENETRATE" in why
     assert "aspect ratio of 25" in why
+    assert "check the registration before the CAD" in why
+    assert "OUR placement" in why
+    assert "INTERPENETRATE" not in why, "the customer's model is not at fault here"
     thin = [b for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)) if b["thin"]]
     assert len(thin) == 1 and thin[0]["extent_m"] * 1e6 == pytest.approx(19.978, abs=0.01)

@@ -225,7 +225,9 @@ def test_the_native_chain_builds_the_stack_the_plan_carries_without_being_told_t
 def test_refuse_for_depth_planes_reads_the_plans_own_planes():
     assert refuse_for_depth_planes(_bare()) == "", "no planes, no stack, nothing to refuse"
     why = refuse_for_depth_planes(_stacked())
-    assert "INTERPENETRATE" in why, "the 19.978 um band is a CAD fault and is named as one"
+    assert "check the registration before the CAD" in why, (
+        "a band this thin is two surfaces that were meant to meet, and on this part it was our "
+        "own placement of the chip and not the customer's model")
     assert why == refuse_for_depth_planes(_stacked(), PLANES)
 
 

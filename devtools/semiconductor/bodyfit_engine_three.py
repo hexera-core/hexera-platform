@@ -23,10 +23,19 @@ from meshpipeline.engines.bodyfit import plan as P
 
 IMAGE = "us-central1-docker.pkg.dev/hexera-dev/mesh/mesh:semi-60c50209-20261125-0054"
 FLUID = "/home/rehaan/corintis_fitted/fluid.stl"
-CHIP = "/home/rehaan/clean_stl/chip_fit.stl"
+# REGISTERED, not the raw fit. `chip_fit.stl` is a correct model of the ECXML's SOLID stack -
+# `chip_solder.3.1`'s bottom to `TIM_ASIC.1`'s top, 3.549000 mm, agreeing with the file to 0.25 nm
+# at both ends - but OUR placement of it put the TIM top 19.999221 um INSIDE the plate. The
+# customer's ECXML says nothing about where the chip sits relative to the plate, so that
+# registration was ours and so was the overlap. `devtools/semiconductor/register_chip.py` puts the
+# TIM top exactly on the plate's bottom face: one plane, which is what a conformal interface
+# needs, and no 19.978 um band forcing a blockMesh row at aspect ratio 25.
+CHIP = "/home/rehaan/clean_stl/chip_registered.stl"
 
 #: Measured planes - see docs/semiconductor/CHIP_INTERFACE.md.
-CHIP_TOP = 0.020130178
+#: The chip's mating face AND the plate's bottom face, which are now the same plane. Measured off
+#: `clean_block.stl`: 20.110178739 mm. It used to be 20.130178, the chip's top before registration.
+CHIP_TOP = 0.020110178739
 BAND_LO = 0.021610178
 BAND_HI = 0.023110000
 WIN_X = (0.01995333, 0.020758368)
