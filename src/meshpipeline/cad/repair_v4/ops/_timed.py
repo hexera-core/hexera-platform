@@ -30,10 +30,10 @@ T = TypeVar("T")
 
 #: the limit (s) of one feature's or one face's defeaturing call when an op makes several: round 1's chamfer strips
 #: took 2-5 s each; f9501251fb30's two slivers on their own solid 0.94 s
-UNIT_CALL_S = 30.0
+UNIT_CALL_S = 20.0
 #: the limit (s) of the first call over the WHOLE set (kept first: where it finishes, the op's result is the same as
-#: before this limit existed)
-BATCH_CALL_S = 60.0
+#: before this limit existed). Lab, 7f07861fcd0f: at 60 s the hanging set's call alone took 60 of the op's 80-90 s.
+BATCH_CALL_S = 30.0
 #: a call is not started with less than this much time left
 MIN_CALL_S = 2.0
 #: the share of the op's own limit (the pool's) the calls may use; the rest is for reading, writing and the record
