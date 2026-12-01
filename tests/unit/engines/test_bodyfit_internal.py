@@ -515,7 +515,7 @@ def test_a_gate_refined_wall_no_filler_fills_goes_back_to_the_plans_sizes(tmp_pa
 
 
 def test_the_core_quality_pass_moves_only_the_fills_inside_nodes(tmp_path):
-    # LAD-cfd-25 (CORE_OPTIMISERS, a switch): route iP's fill optimised by gmsh's own and Netgen's optimisers still
+    # LAD-cfd-25 (CORE_OPTIMISERS): route iP's fill optimised by gmsh's own and Netgen's optimisers still
     # stitches to the prisms - every boundary face on a patch, none shared by three cells
     pytest.importorskip("OCP")
     pytest.importorskip("gmsh")

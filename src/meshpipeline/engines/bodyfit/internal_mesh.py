@@ -70,14 +70,17 @@ GATE_FLOOR = 12.5
 GATE_PASSES = 1
 #: the plan's size file as planned, kept beside the gate pass's rewrite so the run can go back to it (internal_run)
 SIZE_PLAN_FILE = "bodyfit_size_plan.txt"
-#: LAD-cfd-25, THE CORE'S QUALITY PASS (a switch, off until measured): gmsh's tetrahedron optimisers run on route iP's
+#: LAD-cfd-25, THE CORE'S QUALITY PASS (on by default since measured): gmsh's tetrahedron optimisers run on route iP's
 #: fill after it is made ("" gmsh's own, "Netgen"); the filler surface - the layer top, the caps, the bare wall - is
 #: the fill's boundary and stays fixed, only the fill's inside nodes move, so the stitch to the prisms holds. On the
 #: board the worst faces of the parts that missed only the 65-degree advisory were all tet-tet faces in the core
 #: (145914, 161520, 177211). The plan's "core_optimisers" overrides it. The optimised fill is kept only when its
 #: worst face (fill_worst_angle) is better than the fill as made: on the board Netgen alone made some worse (161520
 #: 64.1 -> 67.7 degrees) while it took others under the bar (145914 66.1 -> 56.9).
-CORE_OPTIMISERS: tuple[str, ...] = ()
+#: Measured on the 10 board parts that missed only the 65-degree advisory, same tree off and on: pass 5 -> 7
+#: (145914 67.2 -> 52.8 degrees, 177211 65.3 -> 62.8), none worse; kept on 5, refused on 5; 0.5-14 s, 72 s on a 1.7 M
+#: cell part.
+CORE_OPTIMISERS: tuple[str, ...] = ("", "Netgen")
 
 
 def fill_worst_angle(xyz: np.ndarray, tets: np.ndarray) -> float:
