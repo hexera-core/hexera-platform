@@ -134,6 +134,54 @@ def fingerprint_of(entity_type: str, box: dict, *, quantum: float) -> str:
     return f"{entity_type}:{digest}"
 
 
+#: ROUND-TRIP NOISE, as a fraction of the larger of the entity's own box diagonal and the PART's diagonal times
+#: `ROUND_TRIP_PART_SHARE`. A BREP write/read is not bit-exact for every face's box: on 3e7c2a1197c3 (CRS v5 round 1)
+#: the whole-cluster fuse made a face on a `Geom_RectangularTrimmedSurface` whose box read back slightly different, so
+#: its fingerprint (a grid of ~1e-6 of the part) changed and `ws_kernel._verify_round_trip` refused the fuse as
+#: an index instability although every entity was the same one at the same index. The noise of a round trip scales
+#: with the entity (the box of a trimmed surface is computed from its parameterisation), so the tolerance does too;
+#: the part-scale floor covers a tiny entity on a big part whose box is padded by an absolute tolerance.
+ROUND_TRIP_REL_TOL = 1e-4
+#: The part-scale floor of the round-trip tolerance, as a fraction of the part's diagonal.
+ROUND_TRIP_PART_SHARE = 1e-5
+
+
+def round_trip_tolerance(box: dict, *, part_diag_mm: float) -> float:
+    """How far a coordinate of `box` may move across a BREP write/read and still be the same entity (mm)."""
+    low, high = box.get("bbox_min"), box.get("bbox_max")
+    own = 0.0
+    if low and high and len(low) == 3 and len(high) == 3:
+        own = math.dist([float(v) for v in low], [float(v) for v in high])
+    part = float(part_diag_mm) if part_diag_mm and math.isfinite(part_diag_mm) and part_diag_mm > 0 else 0.0
+    return max(ROUND_TRIP_REL_TOL * own, ROUND_TRIP_PART_SHARE * part, MIN_QUANTUM_MM)
+
+
+def round_trip_deviation(before: dict, after: dict) -> float | None:
+    """The largest coordinate difference between two boxes (mm), or None when either has nothing to measure."""
+    pairs: list[tuple[float, float]] = []
+    for key in ("bbox_min", "bbox_max"):
+        a, b = before.get(key), after.get(key)
+        if not a or not b or len(a) != 3 or len(b) != 3:
+            return None
+        pairs.extend(zip(a, b, strict=True))
+    diffs = [abs(float(x) - float(y)) for x, y in pairs]
+    return max(diffs) if all(math.isfinite(d) for d in diffs) else None
+
+
+def same_after_round_trip(before: dict, after: dict, *, part_diag_mm: float) -> bool:
+    """True when `after` is `before` read back: every box coordinate within `round_trip_tolerance` of the larger box.
+
+    A face genuinely moved or resized by more than that (a different entity at the same index, or a write that bound
+    the index to other geometry) is NOT the same: the identity check stays a check, it only stops reading float noise
+    of a re-read as a different face. A box with nothing to measure matches nothing (its deviation is None)."""
+    deviation = round_trip_deviation(before, after)
+    if deviation is None:
+        return False
+    tol = max(round_trip_tolerance(before, part_diag_mm=part_diag_mm),
+              round_trip_tolerance(after, part_diag_mm=part_diag_mm))
+    return deviation <= tol
+
+
 @dataclass(frozen=True, slots=True)
 class EntityRef:
     """One entity, named so that an operation can aim at it and a later scan can look for it."""
