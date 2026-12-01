@@ -148,17 +148,91 @@ def _mirror(rec: dict[str, Any]) -> None:
                extra={"job_id": rec.get("job_id"), "event": rec.get("event"), "run_log": rec})
 
 
+#: records waiting for the writer thread, per job, in order; past this many the oldest are dropped (and counted)
+QUEUE_MAX = 50_000
+_q_lock = threading.Condition()
+_queue: list[tuple[str, dict[str, Any]]] = []
+_writer: dict[str, Any] = {"thread": None, "pid": None, "dropped": 0, "busy": False}
+#: tests set this to write on the caller's thread
+_inline = False
+
+
+def _ensure_writer() -> None:
+    if _writer["thread"] is not None and _writer["pid"] == os.getpid() and _writer["thread"].is_alive():
+        return
+    th = threading.Thread(target=_write_loop, name="run-log-writer", daemon=True)
+    _writer.update(thread=th, pid=os.getpid())
+    th.start()
+
+
+def _drain_once() -> None:
+    with _q_lock:
+        batch, _queue[:] = list(_queue), []
+        _writer["busy"] = bool(batch)
+    try:
+        by_job: dict[str, list[dict[str, Any]]] = {}
+        for job_id, rec in batch:
+            by_job.setdefault(job_id, []).append(rec)
+        store = _store
+        for job_id, recs in by_job.items():
+            if store is None:
+                break
+            try:
+                store.append(job_id, recs)
+            except Exception:  # noqa: BLE001 - the run log never costs a run
+                logger.debug("run log: append failed for job_id=%s", job_id, exc_info=True)
+    finally:
+        with _q_lock:
+            _writer["busy"] = False
+            _q_lock.notify_all()
+
+
+def _write_loop() -> None:
+    while True:
+        with _q_lock:
+            while not _queue:
+                _q_lock.wait()
+        _drain_once()
+
+
+def flush(timeout_s: float = 5.0) -> bool:
+    """Wait (at most `timeout_s`) until every queued record has been handed to the store. True when it was."""
+    import time
+
+    if _inline:
+        return True
+    end = time.monotonic() + timeout_s
+    with _q_lock:
+        while _queue or _writer["busy"]:
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            _q_lock.wait(min(left, 0.1))
+    return True
+
+
 def record_many(job_id: str, records: list[dict[str, Any]]) -> None:
-    """Store `records` (built by `entry`) for `job_id`. Never raises."""
+    """Queue `records` (built by `entry`) for `job_id`. Never raises and never waits on the store: a writer thread
+    hands them over, so a slow or hung Redis never holds a graph node or the event loop."""
     if not records or not job_id:
         return
     try:
         for rec in records:
             _mirror(rec)
-        if _store is not None:
+        if _store is None:
+            return
+        if _inline:
             _store.append(str(job_id), records)
+            return
+        with _q_lock:
+            _queue.extend((str(job_id), rec) for rec in records)
+            if len(_queue) > QUEUE_MAX:
+                _writer["dropped"] += len(_queue) - QUEUE_MAX
+                del _queue[: len(_queue) - QUEUE_MAX]
+            _q_lock.notify_all()
+        _ensure_writer()
     except Exception:  # noqa: BLE001 - the run log never costs a run
-        logger.debug("run log: append failed for job_id=%s", job_id, exc_info=True)
+        logger.debug("run log: queueing failed for job_id=%s", job_id, exc_info=True)
 
 
 def record(job_id: str | None, source: str, event: str, /, *, severity: str = "INFO", **fields: Any) -> None:
@@ -299,6 +373,6 @@ def summary(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {"by_source": by_source, "errors": errors, "files": [{"sha256": k, "name": v} for k, v in files.items()]}
 
 
-__all__ = ["CRS_SKIP", "SOURCES", "CrsRelay", "RunLogStore", "bound", "current_job", "entry", "exception_fields",
+__all__ = ["CRS_SKIP", "SOURCES", "CrsRelay", "RunLogStore", "bound", "current_job", "entry", "exception_fields", "flush",
            "mesh_ended", "mesh_launched", "read", "record", "record_many", "run_log_store", "set_run_log_store",
            "summary"]

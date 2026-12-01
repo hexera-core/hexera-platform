@@ -49,6 +49,20 @@ class _FakeRedis:
     def pipeline(self):
         return _Pipe(self)
 
+    def eval(self, script, nkeys, *args):
+        """The append script, as Redis would run it (atomically)."""
+        assert script is R._APPEND_LUA and nkeys == 2
+        key, seq_key, keep, ttl, *bodies = args
+        last = self.incrby(seq_key, len(bodies))
+        first = last - len(bodies) + 1
+        for i, body in enumerate(bodies):
+            rest = body[1:]
+            self.rpush(key, '{"seq":' + str(first + i) + ("" if rest == "}" else ",") + rest)
+        self.ltrim(key, -int(keep), -1)
+        self.expire(key, int(ttl))
+        self.expire(seq_key, int(ttl))
+        return last
+
 
 class _Pipe:
     def __init__(self, r):
@@ -80,7 +94,29 @@ class _MemStore:
 def store(monkeypatch):
     mem = _MemStore()
     monkeypatch.setattr(run_log, "_store", mem)
+    monkeypatch.setattr(run_log, "_inline", True)
     return mem
+
+
+def test_records_are_written_off_the_callers_thread(monkeypatch):
+    import threading
+
+    gate = threading.Event()
+    mem = _MemStore()
+
+    class _Slow:
+        def append(self, job_id, records):
+            gate.wait(5)                                                  # a Redis that hangs
+            mem.append(job_id, records)
+
+    monkeypatch.setattr(run_log, "_store", _Slow())
+    monkeypatch.setattr(run_log, "_inline", False)
+    run_log.record("job-q", "node", "node_start")                         # returns at once
+    run_log.record("job-q", "node", "node_end")
+    assert mem.rows == []
+    gate.set()
+    assert run_log.flush(5.0)
+    assert [r["event"] for r in mem.rows] == ["node_start", "node_end"]
 
 
 def test_a_record_is_tagged_with_the_job_source_and_machine(store):
@@ -136,14 +172,15 @@ def test_the_redis_store_numbers_pages_caps_and_expires(monkeypatch):
     assert s.read("other") == []
 
 
-def test_the_redis_store_reads_past_a_gap_left_by_a_lost_push(monkeypatch):
+def test_the_redis_store_keeps_the_bytes_and_reads_past_a_trimmed_head(monkeypatch):
     fake = _FakeRedis()
     monkeypatch.setattr(R, "k", lambda name: name)
     s = R.RedisRunLogStore(fake)
-    s.append("j", [run_log.entry("j", "job", "a"), run_log.entry("j", "job", "b")])
-    fake.incrby("job:j:run_log:seq", 500)                                 # seqs taken, push lost
-    s.append("j", [run_log.entry("j", "job", "c")])
-    assert [r["event"] for r in s.read("j", after=2)] == ["c"]
+    s.append("j", [run_log.entry("j", "job", "a", empty=[], none={}), run_log.entry("j", "job", "b")])
+    first = s.read("j")[0]
+    assert first["seq"] == 1 and first["empty"] == [] and first["none"] == {}
+    fake.lists["job:j:run_log"].pop(0)                                    # trimmed meanwhile
+    assert [r["event"] for r in s.read("j", after=0)] == ["b"]
 
 
 def test_the_crs_relay_batches_engine_events_and_skips_the_noise(store):

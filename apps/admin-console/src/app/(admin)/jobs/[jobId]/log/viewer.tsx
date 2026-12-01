@@ -9,6 +9,7 @@ import {
   filterRecords,
   isError,
   isProblem,
+  logClosed as closed,
   mergeRecords,
   offsetSeconds,
   type RunLogFilter,
@@ -20,7 +21,18 @@ const POLL_MS = 3000;
 // The most rows drawn at once (the newest that pass the filter); the rest stay searchable.
 const MAX_ROWS = 1500;
 
-type Status = { error: string; last: number; live: boolean; more: boolean; status: string };
+// After the job has ended, how many more polls wait for the worker's closing record (it is
+// written after the terminal commit, so the database can say "ended" a little before the log does).
+const TAIL_POLLS_AFTER_END = 10;
+
+type Status = {
+  error: string;
+  last: number;
+  live: boolean;
+  more: boolean;
+  status: string;
+  tail: number; // polls left after the job ended, before the viewer stops asking
+};
 
 export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: string }) {
   const [records, setRecords] = useState<RunLogRecord[]>(initial.records);
@@ -30,6 +42,7 @@ export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: 
     live: initial.live,
     more: initial.more,
     status: initial.status,
+    tail: closed(initial.records) ? 0 : TAIL_POLLS_AFTER_END,
   });
   const [filter, setFilter] = useState<RunLogFilter>(EMPTY_FILTER);
   const [follow, setFollow] = useState(true);
@@ -38,7 +51,7 @@ export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: 
   // THE LIVE TAIL: ask for what came after the last seq, until the run has ended and nothing is
   // left to page in. A failed poll is shown and retried on the next tick.
   useEffect(() => {
-    if (!state.live && !state.more) return;
+    if (!state.live && !state.more && state.tail <= 0) return;
     let cancelled = false;
     const timer = setTimeout(
       async () => {
@@ -49,25 +62,35 @@ export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: 
           );
           const body = (await res.json()) as AdminRunLog & { error?: string };
           if (cancelled) return;
-          if (!res.ok) {
-            setState((s) => ({ ...s, error: body.error ?? `poll failed (${res.status})` }));
+          if (!res.ok || body.error) {
+            // RETRYABLE: a failed read never ends the tail; it is shown and asked again later
+            setState((s) => ({
+              ...s,
+              error: body.error || `poll failed (${res.status})`,
+              tail: s.live ? s.tail : s.tail - 1,
+            }));
             return;
           }
           setRecords((shown) => mergeRecords(shown, body.records));
-          setState({
-            error: body.error,
-            last: Math.max(state.last, body.last_seq),
+          setState((s) => ({
+            error: "",
+            last: Math.max(s.last, body.last_seq),
             live: body.live,
             more: body.more,
             status: body.status,
-          });
+            tail: body.live ? TAIL_POLLS_AFTER_END : closed(body.records) ? 0 : s.tail - 1,
+          }));
         } catch (error) {
           if (!cancelled) {
-            setState((s) => ({ ...s, error: error instanceof Error ? error.message : String(error) }));
+            setState((s) => ({
+              ...s,
+              error: error instanceof Error ? error.message : String(error),
+              tail: s.live ? s.tail : s.tail - 1,
+            }));
           }
         }
       },
-      state.more ? 0 : POLL_MS,
+      state.more && !state.error ? 0 : POLL_MS,
     );
     return () => {
       cancelled = true;
@@ -88,9 +111,10 @@ export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: 
   }, [records]);
   const errors = useMemo(() => records.filter(isError).length, [records]);
 
+  const newestShownSeq = rows[rows.length - 1]?.seq;
   useEffect(() => {
     if (follow && state.live) bottom.current?.scrollIntoView({ block: "end" });
-  }, [rows.length, follow, state.live]);
+  }, [newestShownSeq, follow, state.live]);
 
   const set = (patch: Partial<RunLogFilter>) => setFilter((f) => ({ ...f, ...patch }));
 

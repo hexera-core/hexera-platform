@@ -79,11 +79,13 @@ def _logged_run(request, kwargs: dict, run) -> dict:
         event = "worker_timeout" if type(exc).__name__ == "SoftTimeLimitExceeded" else "worker_crash"
         run_log.record(job_id, "job", event, severity="ERROR", wall_s=round(time.monotonic() - t0, 1),
                        **run_log.exception_fields(exc))
+        run_log.flush(2.0)
         raise
     result = out if isinstance(out, dict) else {}
     run_log.record(job_id, "job", "worker_end", wall_s=round(time.monotonic() - t0, 1),
                    status=str(result.get("status") or ""), reason=str(result.get("reason") or ""),
                    severity="INFO" if str(result.get("status") or "") not in ("failed", "error") else "WARNING")
+    run_log.flush(2.0)
     return out
 
 

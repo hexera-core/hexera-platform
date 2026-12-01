@@ -94,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     # RED WHEN ANY STEP RAISED. A sweep that cannot reach the database, or a store credential that
     # stopped working, is a deploy problem and shows in the job's execution list as one - while
     # the steps that did run have already done their work.
+    # the reaper's run-log lines are written by a background thread: give them a moment before the job exits
+    from meshpipeline.contracts import run_log
+    run_log.flush(5.0)
     return 1 if failed else 0
 
 

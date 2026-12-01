@@ -367,6 +367,8 @@ export type RepairJobRow = {
   settled: boolean;
   status: string;
   target_engine: string;
+  // the mesh run this engagement drives, when there is one (its run log lives under that id)
+  simulation_job_id?: string | null;
   updated_at: string | null;
 };
 

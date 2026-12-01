@@ -35,6 +35,18 @@ export function mergeRecords(
   return out.length > cap ? out.slice(out.length - cap) : out;
 }
 
+// The events after which a run writes nothing more: the worker's own end, or the reaper's verdict.
+export const CLOSING_EVENTS = [
+  "worker_end",
+  "worker_crash",
+  "worker_timeout",
+  "job_reaped_failed",
+] as const;
+
+export function logClosed(records: readonly RunLogRecord[]): boolean {
+  return records.some((r) => (CLOSING_EVENTS as readonly string[]).includes(r.event));
+}
+
 export function isProblem(record: RunLogRecord): boolean {
   return ["WARNING", "ERROR", "CRITICAL"].includes(String(record.severity).toUpperCase());
 }

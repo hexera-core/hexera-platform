@@ -6,6 +6,7 @@ import {
   describeRecord,
   EMPTY_FILTER,
   filterRecords,
+  logClosed,
   mergeRecords,
   offsetSeconds,
   whereOf,
@@ -83,4 +84,10 @@ test("where the agent was, and the time since the first record", () => {
   assert.equal(whereOf(rec(2, { source: "node", node: "node_executor" })), "node_executor");
   assert.equal(offsetSeconds(rec(1), rec(4)), 3);
   assert.equal(offsetSeconds(undefined, rec(4)), null);
+});
+
+test("the log is closed by the worker's end or the reaper's verdict, not by a node's end", () => {
+  assert.equal(logClosed([rec(1, { event: "node_end" })]), false);
+  assert.equal(logClosed([rec(1), rec(2, { source: "job", event: "worker_end" })]), true);
+  assert.equal(logClosed([rec(1, { source: "job", event: "job_reaped_failed" })]), true);
 });
