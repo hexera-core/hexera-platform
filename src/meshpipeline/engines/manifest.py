@@ -160,6 +160,9 @@ def write_manifest(workspace, *, patch_types: dict, patch_entities: dict,
     side = passages_side_by_side(ws)
     if side > 1:
         quality = {**quality, "passages_side_by_side": side}
+    # VER-25: the fluid built from the part's own faces against the staged inside, when the run has both
+    from meshpipeline.engines.workspace_facts import fluid_volumes
+    quality = {**quality, **fluid_volumes(ws)}
     types = set(roles.values())
     # "the mesh physically exists" - asked of THE ARTIFACT THIS ENGINE DELIVERS, which each spec
     # already declares as its Deliverable marker. This used to be a hardcoded
