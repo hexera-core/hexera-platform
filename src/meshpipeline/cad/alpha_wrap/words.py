@@ -193,6 +193,13 @@ def inside_delivered_words(rec: Mapping, why: str = "") -> str:
                      f"their length), {_mm(d.get('sharp_edges_max_mm'))} at the most.")
     if rec.get("sealed_gap_mm"):
         parts.append(f"Gaps narrower than about {_mm(rec.get('sealed_gap_mm'))} in the part's walls were sealed.")
+    gap = rec.get("small_gap_closed") or {}
+    if gap:
+        at = gap.get("at_mm")
+        where = f" at about ({', '.join(f'{float(x):.1f}' for x in at)}) mm" if at else ""
+        parts.append(f"The fluid got out by a gap{where}, about {_mm(gap.get('width_mm'))} wide, that is not marked as "
+                     "an opening; it is narrow against your openings, so it was closed with the others under "
+                     f"{_mm(rec.get('sealed_gap_mm'))}. If it is an opening, mark it and run again.")
     for h in rec.get("sealed_holes") or []:
         if h.get("reached"):
             parts.append(f"The {_mm(h.get('size_mm'))} hole{_at(h.get('at_mm'))} was closed, as you marked it not an "

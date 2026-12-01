@@ -477,3 +477,29 @@ def test_the_port_gate_takes_a_patch_on_the_mouth_behind_a_confirmed_recess(tmp_
             return self.manifest
     ok, _why = RC.gate_port_areas(Ctx())
     assert ok
+
+
+def test_a_gap_small_against_the_openings_is_closed_by_a_coarser_wrap_and_said(tmp_path, no_mmgs):
+    """WRAP-7: the wrap got out by an unmarked gap; the coarser wrap that stays in is at most a quarter of the smallest
+    opening (so the gap is under half of it): that wrap is the fluid, and the result says the gap was closed."""
+    T = tube(nz=40)
+    c = T.mean(axis=1)
+    T = T[~((c[:, 0] > 0) & (np.abs(c[:, 1]) < 0.6) & (np.abs(c[:, 2] - 50.0) < 0.6))]
+    alphas = []
+
+    def program(soup, seeds, out, alpha, offset, *, timeout):
+        alphas.append(alpha)
+        if alpha < 1.0:                                  # fine: it gets out by the gap and wraps the outside
+            pieces = [cylinder(7.0 + offset, -offset, 100.0 + offset)]
+        else:                                            # coarse enough to bridge it: the bore
+            pieces = [cylinder(5.0 - offset, offset, 100.0 - offset)]
+        V, F = O.weld(np.concatenate(pieces), tol=1e-9)
+        O.write_stl(out, V, F)
+        return {"ok": True, "seconds": 0.1, "faces": int(len(F))}
+    w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=program, log=lambda s: None)
+    r = w.record
+    assert r["small_gap_closed"]["alpha_mm"] == pytest.approx(r["alpha_mm"])
+    assert alphas[0] < 1.0 <= r["alpha_mm"] <= IW.ESCALATE_PER_OPENING * 10.0
+    assert O.open_and_shared(w.F) == (0, 0)
+    words = WD.inside_delivered_words(r)
+    assert "narrow against your openings" in words and "If it is an opening, mark it" in words
