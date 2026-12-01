@@ -724,6 +724,65 @@ def zones_are_separable(boxes: dict[str, Box], *, tol: float = 0.0) -> str:
                         f"instead")
     return ""
 
+#: How much of a zoned surface the domain has to hold before a run is worth starting.
+#:
+#: Not 100%: a window is allowed to be a window, and every proven run on this route has cut the
+#: chip in y and the fin field at its ends. 50% is the line between "a window into the part" and
+#: "mostly somewhere else" - the plate run that prompted this held 20.81% of the fin field and
+#: nobody noticed until the cells were counted.
+MIN_SURFACE_HELD = 0.50
+
+
+def surface_coverage(domain: Box, bounds: dict) -> dict:
+    """For each named surface, the fraction of its plan footprint the domain contains.
+
+    Plan footprint, not volume: these parts are a thin band in depth and every domain here cuts
+    them in depth on purpose, so a volume fraction would report every correct window as a failure.
+    What goes wrong is lateral position, and that is what this measures.
+
+    `bounds` maps a surface name to ((xlo, ylo, zlo), (xhi, yhi, zhi)) in metres.
+    """
+    out = {}
+    for name, (lo, hi) in bounds.items():
+        held = 1.0
+        for ax in (0, 2):
+            full = hi[ax] - lo[ax]
+            if full <= 0.0:
+                continue
+            over = min(domain.hi[ax], hi[ax]) - max(domain.lo[ax], lo[ax])
+            held *= max(0.0, over) / full
+        out[name] = held
+    return out
+
+
+def refuse_for_surface_coverage(domain: Box, bounds: dict,
+                                *, floor: float = MIN_SURFACE_HELD) -> str:
+    """Refuse a domain that holds less than `floor` of a surface it is meant to zone.
+
+    THIS IS THE CHECK THAT WAS MISSING. Every other refusal here is about the mesh: how fine it
+    is, whether it divides, whether the zones can be separated, whether it fits in memory. All
+    five passed on a domain that contained a fifth of the part, because not one of them compares
+    the domain's POSITION with the geometry's.
+    """
+    held = surface_coverage(domain, bounds)
+    # The epsilon is float slack, not a loosening: a window cut to exactly half the part
+    # computes as 0.49999999999999994 and a bare `<` refuses it for a reason that has
+    # nothing to do with the mesh.
+    bad = sorted((v, k) for k, v in held.items() if v < floor - 1e-9)
+    if not bad:
+        return ""
+    worst = ", ".join(
+        f"{k} at {v * 100:.2f}%" for v, k in bad)
+    where = ", ".join(
+        f"{k} spans x {lo[0] * 1e3:.4f} to {hi[0] * 1e3:.4f}, z {lo[2] * 1e3:.4f} to "
+        f"{hi[2] * 1e3:.4f} mm" for k, (lo, hi) in sorted(bounds.items()))
+    return (f"the domain holds too little of what it is meant to mesh: {worst}, against a floor "
+            f"of {floor * 100:.0f}%. The domain is x {domain.lo[0] * 1e3:.4f} to "
+            f"{domain.hi[0] * 1e3:.4f}, z {domain.lo[2] * 1e3:.4f} to {domain.hi[2] * 1e3:.4f} "
+            f"mm, and {where}. A window of the right SIZE in the wrong PLACE passes every other "
+            "check here and meshes blank metal for hours.")
+
+
 def refuse_for_memory(plan: Plan, available_bytes: float, *, margin: float = 1.25) -> str:
     """Why this plan cannot run on this machine, or "" when it can.
 

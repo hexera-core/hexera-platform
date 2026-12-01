@@ -232,6 +232,53 @@ def read_boundary(polymesh: Path) -> dict[str, tuple[int, int]]:
     return out
 
 
+def surface_bounds(path: str | Path, *, band: tuple[float, float] | None = None,
+                   axis: int = 1) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """The bounding box of an STL, in metres, optionally only the part inside a depth band.
+
+    WHY THE BAND. The coolant of a cold plate is a tall manifold: measured on the Corintis part it
+    runs y 21.61 to 58.68 mm, and the FIN FIELD is the bottom 1.5 mm of that. The plenums and
+    risers above it are 24 times taller than the thing being meshed, so the whole surface's
+    bounding box says the coolant spans x -59.58 to 110.63 mm when the fin field spans -5.93 to
+    51.77. A window checked against the wrong one of those is not checked.
+
+    A triangle counts as in the band if it REACHES it, not if it is wholly inside: a wall that
+    spans the band's full height has its vertices at the top and bottom and neither is strictly
+    inside.
+
+    Handles both ASCII and binary STL, because the parts arrive as both.
+    """
+    import numpy as np
+
+    p = Path(path)
+    raw = p.read_bytes()
+    if raw[:5] == b"solid" and b"facet" in raw[:512]:
+        text = raw.decode("ascii", "replace")
+        vals = [float(t) for line in text.splitlines() if line.strip().startswith("vertex")
+                for t in line.split()[1:4]]
+        tris = np.asarray(vals, dtype=float).reshape(-1, 3, 3)
+    else:
+        n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+        body = np.frombuffer(raw[84:], dtype=np.uint8)
+        n = min(n, body.size // 50)
+        if n <= 0:
+            raise ValueError(f"{p} carries no triangles")
+        rec = body[:n * 50].reshape(n, 50)
+        tris = rec[:, 12:48].copy().view("<f4").reshape(n, 3, 3).astype(float)
+    if band is not None:
+        lo_t, hi_t = tris.min(axis=1), tris.max(axis=1)
+        keep = (hi_t[:, axis] >= band[0] - 1e-9) & (lo_t[:, axis] <= band[1] + 1e-9)
+        if not keep.any():
+            raise ValueError(
+                f"{p} has no triangle reaching the band {band[0] * 1e3:.4f} to "
+                f"{band[1] * 1e3:.4f} mm on axis {axis}, so there is nothing there to mesh")
+        tris = tris[keep]
+    pts = tris.reshape(-1, 3)
+    lo = tuple(float(v) for v in pts.min(axis=0))
+    hi = tuple(float(v) for v in pts.max(axis=0))
+    return lo, hi    # type: ignore[return-value]
+
+
 def patch_geometry(polymesh: Path, patch: str) -> Patch:
     """One patch's per-face centroid, unit normal and area, by Newell's method.
 

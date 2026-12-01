@@ -107,6 +107,32 @@ def main(argv) -> int:
     print(f"zone rule  {why or 'the two zoned surfaces are separable'}")
     if why:
         return 1
+
+    # DOES THE WINDOW CONTAIN THE PART? Nothing above asks. The resolution, grid, zone, depth and
+    # memory checks are all about the mesh, and all five passed on a window with the fin field's
+    # exact SIZE at an origin 42.03 mm along x and 11.69 mm along z from where the fin field
+    # starts. That window was 19.81% wetted, it meshed for five hours and fifty minutes, and it
+    # produced a correct three-region 59,058,510 cell mesh of 20.81% of the part.
+    #
+    # The coolant is measured IN THE FIN BAND, not whole: it is a manifold running y 21.61 to
+    # 58.68 mm and the fin field is the bottom 1.5 mm, so its whole bounding box spans x -59.58 to
+    # 110.63 mm where the fin field spans -5.93 to 51.77.
+    held = {}
+    try:
+        held["coolant"] = M.surface_bounds(FLUID, band=(BAND_LO, BAND_HI), axis=1)
+        held["chip"] = M.surface_bounds(CHIP)
+    except (OSError, ValueError) as exc:
+        print(f"coverage   could not read a surface: {exc}")
+        return 1
+    cov = P.surface_coverage(domain, held)
+    print("coverage   " + ", ".join(f"{k} {v * 100:.2f}% held" for k, v in sorted(cov.items())))
+    for k, (lo, hi) in sorted(held.items()):
+        print(f"           {k:<8} x {lo[0] * 1e3:9.4f} to {hi[0] * 1e3:9.4f}, "
+              f"z {lo[2] * 1e3:9.4f} to {hi[2] * 1e3:9.4f} mm")
+    why = P.refuse_for_surface_coverage(domain, held)
+    if why:
+        print(f"REFUSED    {why}")
+        return 1
     # MemAvailable, NOT `SC_AVPHYS_PAGES`. AVPHYS is the kernel's `free` column, which excludes
     # reclaimable page cache: on this box it read 0.5 GB while `free` reported 11 GB available,
     # and the memory refusal then killed a 317,000-cell probe that fits twenty times over. The
