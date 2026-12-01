@@ -2,7 +2,7 @@
 # Owns: the internal gmsh stages and their record (bodyfit_<stage>.json); which face is wall and which is which opening.
 # Boundaries: one stage per process (a gmsh crash costs only its stage); it reads the plan (bodyfit_spec.json), the size file and the fluid record and decides nothing they did not. Millimetres inside gmsh, metres in every file it writes.
 # Collaborates with: engines/bodyfit/internal_run.py (runs it, converts and checks), engines/bodyfit/fluid_solid.py (the solid and its caps), engines/bodyfit/internal_plan.py (the sizes), engines/bodyfit/bodyfit_mesh.py (the outward test of a closed surface).
-"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iP|iP1|iA|iB> [threads]
+"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iP|iP1|iA|iB|iBprobe> [threads]
 
 isurface  import the fluid solid, name its faces (each opening's cap by the fluid record, the rest wall), size each
           CAD face from the plan's passage field (CFDREQ-61), mesh it -> bodyfit_isurface.msh (mm, named groups)
@@ -161,10 +161,13 @@ GATE_ADDED_MIN_FACTOR = 0.5
 GATE_2D_ALGORITHMS = (6, 5, 1)
 
 
-def _gate_generate(gmsh, rec: dict) -> None:
-    """The gate pass's re-mesh of the wall, each of GATE_2D_ALGORITHMS in turn until one meshes it (raises the last
-    error when none does); the algorithm that did is recorded when it is not the first."""
+def _gate_generate(gmsh, rec: dict, key: str = "gate") -> None:
+    """A mesh of the wall (the first, a refit, the gate pass's), each of GATE_2D_ALGORITHMS in a fixed order until one
+    meshes it - always the first that does - (raises the last error when none does); the algorithm that did is recorded
+    when it is not the first, with each one's error before it (`key`_2d_algorithm, `key`_2d_errors). 145189's planned
+    wall stopped with "Impossible to mesh periodic surface 8" and the run handed the part to the next engine."""
     err: Exception | None = None
+    errors: list[str] = []
     for alg in GATE_2D_ALGORITHMS:
         gmsh.option.setNumber("Mesh.Algorithm", alg)
         gmsh.model.mesh.clear()
@@ -172,9 +175,11 @@ def _gate_generate(gmsh, rec: dict) -> None:
             _generate(gmsh, 2)
         except Exception as exc:  # noqa: BLE001 - the next algorithm is tried
             err = exc
+            errors.append(f"{alg}: {type(exc).__name__}: {exc}"[:160])
             continue
         if alg != GATE_2D_ALGORITHMS[0]:
-            rec["gate_2d_algorithm"] = alg
+            rec[f"{key}_2d_algorithm"] = alg
+            rec[f"{key}_2d_errors"] = errors
         return
     gmsh.option.setNumber("Mesh.Algorithm", GATE_2D_ALGORITHMS[0])
     raise err if err is not None else RuntimeError("no 2D algorithm meshed the wall")
@@ -398,7 +403,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
-        _generate(gmsh, 2)
+        _gate_generate(gmsh, rec, "wall")
 
         def count() -> int:
             return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
@@ -418,8 +423,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             lo = min(h_typ, lo * min(MAX_COARSEN, max(2.0, (est / allowed) ** 0.5)))
             floor[0] = lo
             gmsh.option.setNumber("Mesh.MeshSizeMin", lo)
-            gmsh.model.mesh.clear()
-            _generate(gmsh, 2)
+            _gate_generate(gmsh, rec, "wall")
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
@@ -568,8 +572,7 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 # past the cell limit: the gate pass is undone (the limit's own rules hold the plan there)
                 size_file.write_text(backup)
                 gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
-                gmsh.model.mesh.clear()
-                _generate(gmsh, 2)
+                _gate_generate(gmsh, rec, "wall")
                 rec["gate_undone_at_limit"] = True
             rec["wall_estimate"] = wall_cells(spec, count())
             if not rec.get("gate_undone_at_limit"):
@@ -591,8 +594,7 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             floor[0] = float(spec["min_m"]) * MM
             gmsh.option.setNumber("Mesh.MeshSizeMin", floor[0])
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
-            gmsh.model.mesh.clear()
-            _generate(gmsh, 2)
+            _gate_generate(gmsh, rec, "wall")
             rec["gate_undone_after_error"] = True
             rec["gate_said"] = ("The wall made finer for the passages under 12 cells across could not be meshed "
                                 f"({rec['gate_error']}); it was meshed as planned")
@@ -639,6 +641,41 @@ def _outward(X: np.ndarray, T: np.ndarray, groups: np.ndarray) -> np.ndarray:
         if np.asarray(sel["SelectedPoints"]).astype(bool).mean() > 0.5:
             T[idx] = T[idx][:, ::-1]
     return T
+
+
+def _optimise_in_place(gmsh, spec: dict, rec: dict) -> None:
+    """LAD-cfd-25: the core quality pass on a fill gmsh holds as a model (routes iA and iB, whose fills are written from
+    gmsh): each of CORE_OPTIMISERS in turn, the fill read after each, and the best of all - the fill as made included -
+    kept. A state passed by is made again the one way it was made: the 3D mesh cleared, filled again (_gen3: the same
+    filler, the same seed) and the optimisers up to it run again. 122027 delivered iA with 12 core faces past 70 that
+    no optimiser had touched."""
+    opts = tuple(spec.get("core_optimisers", CORE_OPTIMISERS) or ())
+    if not opts:
+        return
+    from meshpipeline.engines import determinism as det
+    t0 = time.monotonic()
+
+    def worst() -> float:
+        tags, xyz, fill = _fill_now(gmsh)
+        return _worst_of(tags, xyz, fill) if len(fill) else 0.0
+
+    def run(methods) -> None:
+        for method in methods:
+            gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+            gmsh.model.mesh.optimize(method)
+
+    readings = [worst()]
+    for method in opts:
+        run((method,))
+        readings.append(worst())
+    best = int(np.argmin(readings))
+    if best != len(readings) - 1:
+        gmsh.model.mesh.clear(gmsh.model.getEntities(3))
+        _gen3(gmsh, {})
+        run(opts[:best])
+    rec.update({"core_optimisers": list(opts), "core_worst_before": round(readings[0], 2),
+                "core_worst_steps": [round(v, 2) for v in readings[1:]], "core_worst_after": round(readings[best], 2),
+                "core_optimised_kept": bool(best > 0), "core_optimise_s": round(time.monotonic() - t0, 1)})
 
 
 def _gen3(gmsh, rec: dict) -> None:
@@ -697,6 +734,7 @@ def route_b(ws: Path, spec: dict, rec: dict) -> int:
         t = time.monotonic()
         _gen3(gmsh, rec)
         rec["volume_s"] = round(time.monotonic() - t, 1)
+        _optimise_in_place(gmsh, spec, rec)
         _write(gmsh, ws, "iB", rec)
         return 0
     finally:
@@ -874,6 +912,7 @@ def route_a(ws: Path, spec: dict, rec: dict) -> int:
         t = time.monotonic()
         _gen3(gmsh, rec)
         rec["volume_s"] = round(time.monotonic() - t, 1)
+        _optimise_in_place(gmsh, spec, rec)
         known = {w[1] for w in WL} | {t_[1] for t_ in top}
         other = [s for _, s in gmsh.model.getEntities(2) if s not in known]
         named: dict[str, list[int]] = {k: [] for k in port_centre}
@@ -971,16 +1010,20 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
             t0 = time.monotonic()
             before = _worst_of(tags, xyz, fill)
             from meshpipeline.engines import determinism as det
+            # the fill read after EACH optimiser, the best of all (the fill as made included) kept: "" + Netgen made
+            # 125115, 140633 and 165872 worse together and the whole pass was refused (66-67 degrees left)
+            best, steps = before, []
             for method in opts:
                 gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
                 gmsh.model.mesh.optimize(method)
-            t2, x2, f2 = _fill_now(gmsh)
-            after = _worst_of(t2, x2, f2)
-            if after < before:
-                tags, xyz, fill = t2, x2, f2
+                t2, x2, f2 = _fill_now(gmsh)
+                now = _worst_of(t2, x2, f2)
+                steps.append(round(now, 2))
+                if now < best:
+                    best, tags, xyz, fill = now, t2, x2, f2
             rec.update({"core_optimisers": list(opts), "core_worst_before": round(before, 2),
-                        "core_worst_after": round(after, 2), "core_optimised_kept": bool(after < before),
-                        "core_optimise_s": round(time.monotonic() - t0, 1)})
+                        "core_worst_steps": steps, "core_worst_after": round(best, 2),
+                        "core_optimised_kept": bool(best < before), "core_optimise_s": round(time.monotonic() - t0, 1)})
         dist, near = cKDTree(Pall0).query(xyz, k=1)
         span = float(np.ptp(Pall0, axis=0).max()) or 1.0
         extra = dist > 1e-9 * span
@@ -1064,6 +1107,9 @@ def main(argv: list[str]) -> int:
             rc = route_a(ws, spec, rec)
         elif stage == "iB":
             rc = route_b(ws, spec, rec)
+        elif stage == "iBprobe":
+            # the fill probe (internal_run.fill_probe): whether the bare wall fills at all - no quality pass
+            rc = route_b(ws, {**spec, "core_optimisers": ()}, rec)
         elif stage in ("iP", "iP1"):
             rc = route_p(ws, spec, rec, delaunay=stage == "iP1")
         else:

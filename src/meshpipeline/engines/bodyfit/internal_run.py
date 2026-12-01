@@ -124,7 +124,7 @@ def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
     from meshpipeline.engines.bodyfit import runner as R
     t0 = time.monotonic()
     try:
-        rc, rec = _stage(ws, "iB", timeout=min(R.PROBE_SECONDS, max(30.0, deadline - time.monotonic())),
+        rc, rec = _stage(ws, "iBprobe", timeout=min(R.PROBE_SECONDS, max(30.0, deadline - time.monotonic())),
                          threads=threads)
     except subprocess.TimeoutExpired as exc:
         return {"ok": None, "hxt": None, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
