@@ -370,6 +370,15 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
     # that cannot be forgotten, and it stores nothing, so a worker that was merely slow still lands
     # its result - and one that is still beating is never called stuck, however big the file.
     payload = time_boxed(stored, requested, progress=progress) or stored
+    # A STEP WHOSE WORKER WENT AWAY RUNS AGAIN BY ITSELF, ONCE (geometry_check.rerun_due), and is served as the
+    # running check it now is, with its calm line - never as a failure the user has to act on
+    from meshpipeline.application.geometry_check import rerun_due
+    _again = rerun_due(payload, stored) if session.job_id is None else None
+    if _again is not None:
+        async with get_db() as db:
+            _ran = await gh.run_check_again(db, session, str(session_id), owner_id, organization_id, _again, auto=True)
+        if _ran:
+            return await get_check(session_id, owner_id, organization_id)
     from meshpipeline.application import fea_check
     from meshpipeline.contracts.geometry_fields import form_spec
     from meshpipeline.contracts.intake_formats import THERMAL_CHECK

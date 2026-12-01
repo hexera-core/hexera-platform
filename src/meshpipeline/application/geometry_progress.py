@@ -436,7 +436,24 @@ def duration_words(seconds: float) -> str:
     return f"{m} min {r} s" if r and m < 10 else f"{m} min"
 
 
+#: THE LINE WHILE A CHECK RUNS AGAIN BY ITSELF after its worker went away (geometry_check.rerun_due): calm, no failure.
+RERUN_NOTE = "Still checking your part - the first try stopped part way, so it is running again."
+
+
 def progress_view(stored: dict | None, requested: dict | None, progress: dict | None,
+                  now: float | None = None, *, scout_limit_s: float, naming_limit_s: float,
+                  confirmed: bool = False, fea: bool | None = None,
+                  queue: dict | None = None) -> dict | None:
+    """`_progress_view`, and while the check runs again by itself after a lost worker, its calm note."""
+    view = _progress_view(stored, requested, progress, now, scout_limit_s=scout_limit_s,
+                          naming_limit_s=naming_limit_s, confirmed=confirmed, fea=fea, queue=queue)
+    if (view is not None and (stored or {}).get("auto_rerun") and view.get("state") not in ("failed", "done")
+            and not view.get("note")):
+        view["note"] = RERUN_NOTE
+    return view
+
+
+def _progress_view(stored: dict | None, requested: dict | None, progress: dict | None,
                   now: float | None = None, *, scout_limit_s: float, naming_limit_s: float,
                   confirmed: bool = False, fea: bool | None = None,
                   queue: dict | None = None) -> dict | None:

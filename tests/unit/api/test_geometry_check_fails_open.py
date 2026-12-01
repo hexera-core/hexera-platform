@@ -452,7 +452,8 @@ async def test_the_hold_read_from_the_store_lets_go_of_a_failed_check_and_a_scou
     served({"scout.json": {"status": "pending", "written_at": time.time()}})
     assert gh.hold_applies(str(SID)) == "queue"
     served({"scout.json": {"status": "pending", "written_at": time.time() - gc.SCOUT_HARD_LIMIT_S - gc.STALE_MARGIN_S - 5}})
-    assert gh.hold_applies(str(SID)) is None
+    # never a wait: the chat says the check did not finish, with Check again (geometry_hold.CHECK_FAILED_LINE)
+    assert gh.hold_applies(str(SID)) == "failed"
     served({"scout.json": _scouted(), "naming.json": {"requested_at": time.time(), "purpose_text": "a pipe"}},
            geometry_interpretation_id=uuid.uuid4(), messages=[])
     assert gh.hold_applies(str(SID)) == "wait"

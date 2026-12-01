@@ -136,3 +136,55 @@ if __name__ == "__main__":
         print(f"{origin or 'all'}: exact {e}/{t} ({100 * e / t:.0f}%), route {r}/{t} ({100 * r / t:.0f}%)")
         for row in m:
             print("   MISS", row)
+
+
+# PURPOSE-2: a part's name is no purpose beside a real word of the other side (dev-areen, 1 Dec 2026: "CFD mesh for
+# water flowing through this pipe bend" read "bend" as FEA and asked the user who wrote "CFD" which one)
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("said, route", [
+    ("CFD mesh for water flowing through this pipe bend", "flow"),
+    ("water flowing through a 90 degree bend", "flow"),
+    ("CFD of compressible flow through the nozzle", "flow"),
+    ("structured hex mesh for CFD of the duct", "flow"),
+    ("drag on a plastic housing", "flow"),
+    ("airflow past the welded frame", "flow"),
+    ("pipe stress analysis", "fea"),
+    ("stress analysis of the inlet manifold", "fea"),
+    ("FEA of the water pump bracket", "fea"),
+    ("modal analysis of a gas turbine blade", "fea"),
+    ("stress in the wind turbine tower", "fea"),
+    ("deflection of the nozzle mount", "fea"),
+    ("stress from the pressure of the water", "fea"),          # a fluid as the load: FEA, as before
+])
+def test_a_part_name_does_not_outvote_the_purpose(said, route):
+    reading = pm.read_purpose(said)
+    assert reading.settled and reading.route == route, (said, reading.why)
+
+
+@pytest.mark.parametrize("said", [
+    "CFD and FEA of this bracket",
+    "CFD of the airflow and the stress on the blades",
+    "CFD, and the stress from the flow on the walls",
+    "flow and vibration of the impeller",
+])
+def test_a_really_mixed_ask_still_gets_the_question(said):
+    reading = pm.read_purpose(said)
+    assert not reading.settled and reading.ask == pm.ASK_DOMAIN, (said, reading.why)
+
+
+def test_cooling_a_plastic_enclosure_is_cooling_not_a_tie():
+    assert pm.read_purpose("cooling the electronics in a plastic enclosure").route == pm.ROUTE_ELECTRONICS
+
+
+def test_a_later_message_naming_cfd_on_a_pipe_bend_changes_to_cfd():
+    assert pm.named_analysis("actually run CFD on the pipe bend instead").route == pm.ROUTE_FLOW
+    assert not pm.named_analysis("CFD, and check the stress too").settled
+
+
+def test_the_site_message_reaches_no_question():
+    messages = [{"role": "user", "content": "CFD mesh for water flowing through this pipe bend"}]
+    reading = pm.reading_for(messages)
+    assert reading.route == pm.ROUTE_FLOW and pm.question_for(reading, messages) == ""

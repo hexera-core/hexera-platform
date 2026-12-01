@@ -336,7 +336,7 @@ def hydraulic_diameter(area_m2: float) -> float:
 
 
 def plan_words(plan: dict) -> str:
-    s = (f"CAD-fitted plan (inside): about {plan['cells_across']:g} cells across every passage, wall cells "
+    s = (f"Hex core plan (inside): about {plan['cells_across']:g} cells across every passage, wall cells "
          f"{plan['h_narrow_m'] * 1e3:.3g}-{plan['h_max_m'] * 1e3:.3g} mm; {plan.get('layer_words')}; about "
          f"{int(plan['estimated_cells']):,} cells")
     if plan.get("size_notes"):

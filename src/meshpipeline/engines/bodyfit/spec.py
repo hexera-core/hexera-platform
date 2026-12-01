@@ -138,7 +138,7 @@ SPEC = EngineSpec(
             "prism layers (gmsh, else snappyHexMesh layers-only) and tetrahedra to the far field, delivered as an "
             "OpenFOAM polyMesh through gmshToFoam; lab proof on seven public bodies (bodyfit lab, 29 Nov 2026)."),
         descriptor=(
-            "CAD-fitted external-flow meshing (gmsh + OpenFOAM). From a CLOSED CAD solid it meshes the wall on "
+            "Hex core: external-flow meshing on the CAD's own faces (gmsh + OpenFOAM). From a CLOSED CAD solid it meshes the wall on "
             "the CAD's own faces - so thin edges, fins and blades keep their shape - grows prism layers on it "
             "(gmsh's own layers; where they would collide, snappyHexMesh adds them on the tetrahedra instead) and "
             "fills the far-field box with tetrahedra that grow away from the body. PRODUCES an OpenFOAM polyMesh "
@@ -158,7 +158,7 @@ SPEC = EngineSpec(
         implemented=True,
         export_formats=("openfoam_polymesh",),
         intake_guidance=(
-            "CAD-fitted users think in wall cells and layers: ask whether near-wall prism layers are needed "
+            "Hex core users think in wall cells and layers: ask whether near-wall prism layers are needed "
             "(and how many) and the flow direction. The cell size follows the body itself; there is no size "
             "factor to ask."
         ),
@@ -260,10 +260,10 @@ SPEC = EngineSpec(
             timeout_hint=("A mesh that makes no progress for the stall window is stuck, not slow; the next engine "
                           "on the ladder comes next."),
             ok_guidance="Valid mesh (no fatal defects) - call submit_mesh.",
-            fail_label="CAD-fitted meshing failed",
+            fail_label="Hex core meshing failed",
             fail_hint="Neither route produced a valid polyMesh.",
             submit_marker="constant/polyMesh/owner",
             submit_ok_key="polymesh",
-            submit_hint="No mesh built yet: the body-fitted driver runs the plan before submitting.",
+            submit_hint="No mesh built yet: the hex core driver runs the plan before submitting.",
         ),
 )

@@ -122,6 +122,38 @@ _FLOW_AS_LOAD = _rx(r"(stress|strain|deform\w*|displacement|deflect\w*|break\w*|
                     r"(\w+\s+){0,2}(from|due to|caused by|because of|under)\s+(the\s+)?"
                     r"(pressure|flow|water|air|wind|fluid)",
                     r"pressure load", r"\bload\w* on the walls")
+#: PURPOSE-2: WORDS THAT ARE A PART'S NAME, ITS MATERIAL OR ITS MESH, NOT A QUESTION. Each also hits one side's list
+#: above ("pipe bend" holds "bend", "water pump" holds "water"), so beside a real word of the OTHER side it is no
+#: second purpose: "CFD mesh for water flowing through this pipe bend" is CFD, "stress analysis of the inlet
+#: manifold" is FEA (dev-areen, 1 Dec: the bend made a tie and the user who wrote "CFD" was asked which). Alone,
+#: such a word still reads as it always did ("a duct" is a flow).
+_PART_WORDS_FEA = _rx(
+    r"\b(the|this|that|a|an|each|every|one|pipe|tube|duct|elbow|hose|u|return|\d+\s?(°|deg\w*|degree))"
+    r"[- ]bends?\b",
+    r"\bwelded\b", r"\bshock (absorber|tube|wave)s?\b", r"\bcompressib\w*", r"\bcompression (fitting|ratio|stroke)",
+    r"\btorque converter", r"\bstiffen(er|ers|ed)\b", r"\b(full|part|partial) load\b",
+    r"\bbreak(er|ers|water|out|through)\b", r"\bfail[- ]?safe\b", r"\b(un)?structured (hex |hexa |tet |poly )?"
+    r"(mesh|grid)", r"\bplastic\b(?! ?(ity|deformation|strain|analysis|zone|hinge|collapse))",
+    r"\bmechanical (seal|pump|fan|room|ventilation|draft)s?\b")
+_PART_WORDS_FLOW = _rx(
+    r"\b(nozzle|duct|manifold|inlet|outlet|impeller)s?\b", r"\bwater (tank|pump|heater|jacket|bottle|meter)s?\b",
+    r"\bgas (turbine|spring|tank|cylinder|bottle|meter|strut)s?\b", r"\bwind (turbine|tower)s?\b",
+    r"\blift (bracket|arm|lug|gate|cylinder|truck|table)s?\b", r"\baero(space|plane|nautic\w*)\b",
+    r"\bventilated (disc|disk|brake|rotor)s?\b", r"\bfluid[- ](filled|power|line|coupling)s?\b",
+    r"\bwater\b", r"\bgas\b")
+#: The discipline named outright: with a fluid as the load beside it ("CFD, and the stress from the flow") the
+#: user asks for both, so the question is asked.
+_NAMES_CFD = _rx(r"\bcfd\b", r"\bopenfoam\b", r"\bfluent\b", r"star-?ccm", r"\bcfx\b",
+                 r"\bflow (analysis|simulation|study)\b")
+
+
+def _question_words(rx: re.Pattern, part_words: re.Pattern, text: str) -> list[str]:
+    """`rx`'s hits less those inside a part's name (_PART_WORDS_FEA / _PART_WORDS_FLOW)."""
+    names = [m.span() for m in part_words.finditer(text)]
+    return [m.group(0).strip().lower() for m in rx.finditer(text)
+            if not any(a <= m.start() < b for a, b in names)]
+
+
 #: Words that name BOTH physics as one question - a coupled problem.
 _COUPLED = _rx(r"fluid[- ]structure", r"\bfsi\b", r"\bflutter", r"aero[- ]?elastic", r"multiphysics",
                r"\bstorm\b")
@@ -265,8 +297,11 @@ def read_purpose(text: str) -> PurposeReading:
     fea, flow = _hits(_FEA, said), _hits(_FLOW, said)
     if _COUPLED.search(said):
         return PurposeReading(ask=ASK_DOMAIN, why="coupled: " + ", ".join(_hits(_COUPLED, said)))
+    # PURPOSE-2: a part's name on one side is no purpose beside a real word of the other side
+    fea_q, flow_q = _question_words(_FEA, _PART_WORDS_FEA, said), _question_words(_FLOW, _PART_WORDS_FLOW, said)
     if _HEAT.search(said):
         cooling, solid = _hits(_COOLING, said), _hits(_SOLID_HEAT, said)
+        fea = fea_q if (cooling or flow) else fea         # "cooling the plastic enclosure" is cooling
         if cooling and fea and not solid:
             # cooling AND the part's strength ("strength and cooling"): two jobs - which one?
             return PurposeReading(ask=ASK_DOMAIN, why="cooling and mechanics: " + ", ".join(cooling + fea))
@@ -282,8 +317,17 @@ def read_purpose(text: str) -> PurposeReading:
             _hits(_HEAT, said) + cooling + solid + fea))
     if fea and flow:
         if _FLOW_AS_LOAD.search(said):
+            if _NAMES_CFD.search(said):     # "CFD, and the stress from the flow": both asked for
+                return PurposeReading(ask=ASK_DOMAIN, why="CFD named beside a fluid as the load: " + ", ".join(
+                    _hits(_NAMES_CFD, said) + fea))
             return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said) or "static",
                                   why="a fluid as the load: " + ", ".join(fea))
+        if fea_q and not flow_q:
+            return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said),
+                                  why="mechanics: " + ", ".join(fea_q) + " (part words: " + ", ".join(flow) + ")")
+        if flow_q and not fea_q:
+            return PurposeReading(route=ROUTE_FLOW, topology=_topology(said),
+                                  why="flow: " + ", ".join(flow_q) + " (part words: " + ", ".join(fea) + ")")
         return PurposeReading(ask=ASK_DOMAIN, why="both: " + ", ".join(fea + flow))
     if fea:
         return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said), why="mechanics: " + ", ".join(fea))
@@ -318,7 +362,7 @@ def named_analysis(text: str) -> PurposeReading:
     fea, flow = _hits(_NAMES_FEA, said), _hits(_NAMES_FLOW, said)
     if fea and not flow:
         return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said), why="names: " + ", ".join(fea))
-    if flow and (_FEA.search(said) or _FLOW_AS_LOAD.search(said)):
+    if flow and (_question_words(_FEA, _PART_WORDS_FEA, said) or _FLOW_AS_LOAD.search(said)):
         return PurposeReading(why="a flow beside the part's mechanics")
     if flow and not fea:
         return PurposeReading(route=ROUTE_FLOW, topology=_topology(said), why="names: " + ", ".join(flow))
@@ -407,6 +451,10 @@ def choices_for(reply: str) -> list[dict]:
         return [{"label": label + ("" if v1 else " (coming soon)"),
                  "send": label if v1 else f"{label} (coming soon)", "soon": not v1}
                 for _k, label, v1 in ANALYSES]
+    # the part check that did not finish: run it again, or go on without it (application/geometry_hold)
+    from meshpipeline.application.geometry_hold import CHECK_FAILED_CHOICES, CHECK_FAILED_LINE
+    if text == CHECK_FAILED_LINE:
+        return [{"label": label, "send": send, "soon": False} for label, send in CHECK_FAILED_CHOICES]
     # (no cell-count buttons: the count is the user's to state, never ours to ask - Areen, 14 Nov)
     # the questionnaire's own steps (the CFD conditions, through-or-around): agents/intake/flow
     from meshpipeline.agents.intake.flow import step_choices

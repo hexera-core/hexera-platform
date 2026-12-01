@@ -72,7 +72,7 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
 def refused_words(why: str) -> str:
     """The sentence when the wrap cannot make a wall of the file."""
     w = str(why or "").strip().rstrip(".")
-    return (f"The file could not be wrapped into a wall for the CAD-fitted mesher: {w}. "
+    return (f"The file could not be wrapped into a wall for the hex core mesher: {w}. "
             "Repair the CAD so it is one closed solid (or upload the closed solid), then run it again; meanwhile the "
             "other meshers try the file as drawn.")
 

@@ -86,7 +86,7 @@ WORDS = {
     "too_few_ports": "it needs at least one inlet and one outlet to build the fluid between them",
     "read_failed": "your CAD file could not be read as a solid",
     "too_big": ("your part has {faces} faces; closing the fluid inside that many would take too long "
-                "(the CAD-fitted mesher takes parts up to {limit})"),
+                "(hex core takes parts up to {limit})"),
     "timed_out": "closing the fluid inside your part took longer than {minutes:g} minutes",
     "occ_failed": "the CAD kernel could not close the fluid inside your part's faces",
     "no_fluid": ("no closed space lies behind the openings: the inside reaches the outside through a hole "
@@ -117,7 +117,7 @@ def why_words(code: str, **kw) -> str:
 
 def aside_words(code: str, **kw) -> str:
     """INS-51: the step-aside sentence the user reads (the standard meshers run instead)."""
-    return f"The CAD-fitted mesher stepped aside: {why_words(code, **kw)}. The standard mesher builds this mesh instead."
+    return f"Hex core stepped aside: {why_words(code, **kw)}. The standard mesher builds this mesh instead."
 
 
 # ------------------------------------------------------------------------------------------- pure helpers ----

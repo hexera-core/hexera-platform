@@ -105,8 +105,8 @@ def test_neither_passing_delivers_the_sound_one_with_fewer_misses_then_more_laye
 
 def test_the_not_closed_words_are_plain_and_say_the_way_on():
     w = P.not_closed_words(166, 214, user_named=False)
-    assert w == ("Your file is not one closed solid (it has 166 loose faces and 214 open edges), so the CAD-fitted "
-                 "mesher cannot wrap it. The standard mesher builds this mesh instead.")
+    assert w == ("Your file is not one closed solid (it has 166 loose faces and 214 open edges), so hex core "
+                 "cannot wrap it. The standard mesher builds this mesh instead.")
     w = P.not_closed_words(0, 1, user_named=True)
     assert "(it has 1 open edge)" in w and w.endswith("Upload it as a closed solid, or pick another mesher.")
 

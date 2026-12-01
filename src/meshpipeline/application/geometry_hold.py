@@ -55,6 +55,10 @@ def hold_decision(stored: dict | None, requested: dict | None, confirmed: dict |
 
     if stored is None or confirmed is not None:
         return None
+    if stored.get("status") == "failed" and _can_check_again(stored):
+        # A CHECK THAT DID NOT FINISH IS SAID, with the way to run it again - never passed over into flow
+        # questions with a guessed engine (dev-areen 2026-12-01, the tail plane)
+        return "failed"
     if stored.get("status") not in ("pending", "scouted"):
         return None
     if requested is None:
@@ -67,6 +71,44 @@ def hold_decision(stored: dict | None, requested: dict | None, confirmed: dict |
     if working or (now if now is not None else _time.time()) - asked_at <= WAIT_GRACE_S:
         return "wait"
     return None
+
+
+#: WHAT THE CHAT SAYS WHEN THE PART CHECK DID NOT FINISH (after its one automatic rerun, if its worker went
+#: away), with two buttons (purpose_map.choices_for): run it again, or go on without it.
+CHECK_FAILED_LINE = "The part check did not finish. Check it again, or carry on without it."
+CHECK_AGAIN, CARRY_ON = "Check again", "Carry on without the part check"
+CHECK_FAILED_CHOICES = ((CHECK_AGAIN, CHECK_AGAIN), ("Carry on without it", CARRY_ON))
+#: A check that could not even be queued (no worker configured) says so itself and the intake asks instead.
+_NOT_STARTED = "the geometry check could not be started"
+
+
+def _can_check_again(reported: dict) -> bool:
+    from meshpipeline.application.geometry_check import retry_step
+
+    return retry_step(reported) is not None and not str(reported.get("reason") or "").startswith(_NOT_STARTED)
+
+
+def _fold(text: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in str(text or "").lower()).split())
+
+
+def asks_check_again(text: str) -> bool:
+    """The user's words ask to run the part check again ("Check again", "try the check again", "retry")."""
+    said = _fold(text)
+    return said in ("check again", "retry", "try again", "rerun", "re run", "run it again", "check it again") or (
+        "again" in said.split() and any(w in said.split() for w in ("check", "checking", "retry", "run", "try")))
+
+
+def carried_on(messages: list[dict] | None) -> bool:
+    """Whether the user went on without the failed check: after the check-failed line, they answered anything
+    but "check again" (the button, or their own words - a second message never meets the same line)."""
+    said = list(messages or [])
+    last = max((i for i, m in enumerate(said) if m.get("role") == "assistant"
+                and str(m.get("content") or "").strip() == CHECK_FAILED_LINE), default=None)
+    if last is None:
+        return False
+    return any(m.get("role") == "user" and str(m.get("content") or "").strip()
+               and not asks_check_again(str(m.get("content"))) for m in said[last + 1:])
 
 
 def should_hold(stored: dict | None, requested: dict | None, confirmed: dict | None) -> bool:
@@ -169,6 +211,31 @@ def hold_applies(session_id: str) -> str | None:
     working = any(gp.beating(progress.get(phase), now) is True for phase in ("scout", "naming"))
     return hold_decision(time_boxed(read_check(session_id), requested, progress=progress), requested, confirmed,
                          working=working)
+
+
+def _reported(session_id: str) -> tuple[dict | None, dict | None]:
+    """(the check as reported through its time box, the check as stored)."""
+    from meshpipeline.application import geometry_check as gc
+    from meshpipeline.application import geometry_progress as gp
+
+    stored = gc.read_check(session_id)
+    return gc.time_boxed(stored, gc.naming_requested(session_id), progress=gp.read_progress(session_id) or {}), stored
+
+
+def rerun_due_now(session_id: str) -> str | None:
+    """The step to run again by itself for this session's check (a worker that went away, once), or None."""
+    from meshpipeline.application.geometry_check import rerun_due
+
+    reported, stored = _reported(session_id)
+    return rerun_due(reported, stored)
+
+
+def retry_step_now(session_id: str) -> str | None:
+    """The step "Check again" runs for this session's failed check, or None."""
+    from meshpipeline.application.geometry_check import STATUS_FAILED, retry_step
+
+    reported, _stored = _reported(session_id)
+    return retry_step(reported) if (reported or {}).get("status") == STATUS_FAILED else None
 
 
 def stage_settles_unit(session_id: str) -> bool:
@@ -276,6 +343,42 @@ async def interpretation_payload(db, session, owner_id: str, organization_id: st
     recorded = await GeometryInterpretationRepository().get_for_owner(
         db, iid, owner_id, organization_id=organization_id)
     return asdict(GeometryInterpretationRef.from_domain(recorded)) if recorded else None
+
+
+async def source_payload(db, session, owner_id: str, organization_id: str) -> dict | None:
+    """The uploaded file as the scout reads it, from the session's source row, or None."""
+    source_id = getattr(session, "geometry_source_id", None)
+    if not source_id:
+        return None
+    from meshpipeline.contracts.geometry_source import GeometrySourceRef
+    from meshpipeline.persistence.repositories.geometry_source_repository import GeometrySourceRepository
+
+    row = await GeometrySourceRepository().get_for_owner(db, source_id, owner_id, organization_id=organization_id)
+    return GeometrySourceRef.from_row(row).to_payload() if row is not None else None
+
+
+async def run_check_again(db, session, session_id: str, owner_id: str, organization_id: str, step: str, *,
+                          auto: bool) -> bool:
+    """Run `step` of the part check again ("scout" or "naming") with the session's upload, unit and words -
+    `auto`: the one rerun after a lost worker (geometry_check.rerun_due). False when it could not be queued."""
+    import asyncio
+
+    from meshpipeline.application import geometry_check as gc
+
+    sid = str(session_id)
+    interpretation = await interpretation_payload(db, session, owner_id, organization_id)
+    source = await source_payload(db, session, owner_id, organization_id) if step == gc.RETRY_SCOUT else None
+    try:
+        requested = await asyncio.to_thread(gc.naming_requested, sid)
+    except Exception:  # noqa: BLE001 - as the check's read treats it: not asked yet
+        requested = None
+    purpose = str((requested or {}).get("purpose_text") or purpose_from(getattr(session, "messages", None)))
+    ran = await asyncio.to_thread(gc.run_again, sid, owner_id, step, source=source, interpretation=interpretation,
+                                  purpose_text=purpose, auto=auto)
+    logger.info("geometry check: the %s %s %s - session_id=%s", step,
+                "runs again by itself (its worker went away)" if auto else "runs again",
+                "" if ran else "could NOT be queued", sid)
+    return ran
 
 
 async def unit_fixing_format(db, session, owner_id: str, organization_id: str):
