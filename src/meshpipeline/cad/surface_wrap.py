@@ -1161,6 +1161,11 @@ def moved_beyond_own_size(report: dict) -> list[dict]:
     return out
 
 
+#: CFDREQ-58: where the wrap rung keeps the staged surfaces as drawn (beside the wrapped ones), and the record's key
+DRAWN_DIR = "drawn"
+DRAWN_KEY = "drawn_stls"
+
+
 def wrap_staged_if_asked(record: dict, out_dir: Path) -> dict:
     """FLOW THROUGH A PART, ON THE WRAP RUNG: the staged fluid boundary (every patch's STL in the
     record the internal staging returns - cad/internal_surface, cad/cad_tessellate) is replaced by
@@ -1187,9 +1192,21 @@ def wrap_staged_if_asked(record: dict, out_dir: Path) -> dict:
     res = wrap_surface(T, labels, flow="internal", seed=seed, ports=ports)
     from meshpipeline.cad.stl_io import write_stl_binary
     Tw = res.verts[res.faces]
+    # CFDREQ-58: the surfaces as drawn are kept beside the wrap - the narrow passages are read on the part's own faces,
+    # never on the wrap's terraced skin (its steps read as gaps a fraction of a millimetre wide)
+    drawn = dict(record.get(DRAWN_KEY) or {})
+    if not drawn:
+        drawn_dir = out_dir / DRAWN_DIR
+        drawn_dir.mkdir(parents=True, exist_ok=True)
+        for key, path in stls.items():
+            cp = drawn_dir / Path(path).name
+            cp.write_bytes(Path(path).read_bytes())
+            drawn[key] = str(cp)
     for key, path in stls.items():
         write_stl_binary(path, Tw[res.labels == key])
     rec = dict(record)
+    rec[DRAWN_KEY] = drawn
+    rec.setdefault("drawn_wall_bounds_fluid", bool(record.get("wall_bounds_fluid")))
     lo, hi = res.verts.min(axis=0), res.verts.max(axis=0)
     rec["bbox_min"] = [round(float(v), 6) for v in lo]
     rec["bbox_max"] = [round(float(v), 6) for v in hi]
@@ -1236,7 +1253,7 @@ def wrap_staged_if_asked(record: dict, out_dir: Path) -> dict:
     return rec
 
 
-__all__ = ["MAX_SPOTS", "RULE_DISTANCE", "RULE_OPENING_LOST", "RULE_REPORT", "RULE_RUNG",
+__all__ = ["DRAWN_DIR", "DRAWN_KEY", "MAX_SPOTS","RULE_DISTANCE", "RULE_OPENING_LOST", "RULE_REPORT", "RULE_RUNG",
            "RULE_WRAP_BOUNDS_FLUID", "UNWRAPPED_SUFFIX",
            "WRAP_REPORT_FILE", "WRAP_REQUEST_FILE", "SurfaceDistance", "WrapError", "WrapResult",
            "edge_counts", "grid_for", "moved_beyond_own_size", "opening_lost_words", "read_named_stl", "summary_words", "wrap_body_if_asked",

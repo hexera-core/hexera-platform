@@ -927,7 +927,7 @@ def _render_outcome(fr: FinalResult) -> str:
                          "Delivered with a stated caveat:" if kinds == {REVIEW_INCONCLUSIVE} else
                          "Delivered with the reviewer's concerns:" if kinds == {REVIEW_CONCERNS}
                          else "Delivered with a note on its narrowest gaps:"
-                         if kinds and kinds <= {NARROW_PASSAGES, _RESOLUTION_SHORT}
+                         if kinds and kinds <= {NARROW_PASSAGES, _RESOLUTION_SHORT, FLUID_GAP_NAMED}
                          else "Delivered with a note on its size:"
                          if kinds and kinds <= {_OVER_CELL_LIMIT, PART_NEEDS_MORE}
                          else "Delivered with a concern about its size:"
@@ -992,8 +992,8 @@ def _render_outcome(fr: FinalResult) -> str:
                     # a sound mesh short of one of our own bars: the note says it all
                     from meshpipeline.engines.resolution_policy import note_lines
                     lines.extend(note_lines(c))
-                elif kind == PART_NEEDS_MORE:
-                    # RUN-18: the next best, and told - what the part needs and what to type
+                elif kind in (PART_NEEDS_MORE, FLUID_GAP_NAMED):
+                    # RUN-18 / CFDREQ-58: the next best, and told - what the part needs and what to type
                     lines.append(f"  - {str(c.get('words') or '').strip()}")
                 elif kind == CAD_FIDELITY:
                     lines.extend(_cad_fidelity_lines(c))
@@ -1009,7 +1009,8 @@ def _render_outcome(fr: FinalResult) -> str:
             # the narrow-gap note says everything it needs in its own lines; the closing speaks
             # for the rest
             core = kinds - {NARROW_PASSAGES, PHYSICAL_SCALE, _RESOLUTION_SHORT, _OVER_CELL_LIMIT,
-                            WRAPPED_SURFACE, CAD_FIDELITY, GATE_CONCERN, PART_NEEDS_MORE}
+                            WRAPPED_SURFACE, CAD_FIDELITY, GATE_CONCERN, PART_NEEDS_MORE,
+                            FLUID_GAP_NAMED}
             if WRAPPED_SURFACE in kinds and not core:
                 from meshpipeline.pipeline.cfd_wrap import WRAPPED_SURFACE_CLOSING
                 lines.append(WRAPPED_SURFACE_CLOSING)
@@ -1934,6 +1935,24 @@ def part_needs_more_caveat(outcome: RunOutcome) -> dict | None:
         return None
     return {"kind": PART_NEEDS_MORE, "rule": "RUN-18", "needs_cells": need.get("need"),
             "built_to_cells": need.get("limit"), "words": str(need["words"]).strip()}
+
+
+#: CFDREQ-58: the caveat kind a sound mesh carries when a real gap of its fluid was left unresolved - named, with what
+#: resolving it would need (engines/gap_sizing.write_named)
+FLUID_GAP_NAMED = "fluid_gap_named"
+
+
+def fluid_gap_named_caveat(outcome: RunOutcome) -> dict | None:
+    """CFDREQ-58, the one predicate for the named-gap note: the delivered mesh's quality record carries the plan's
+    named gap (engines/gap_sizing.named_quality). None unless the executor validated the mesh with no gate failed."""
+    if not outcome.executor_success or outcome.failed_gate:
+        return None
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
+    rec = q.get("fluid_gap_named") if isinstance(q.get("fluid_gap_named"), Mapping) else None
+    if not rec or not str(rec.get("words") or "").strip():
+        return None
+    return {"kind": FLUID_GAP_NAMED, "rule": "CFDREQ-58", "needs_cells": rec.get("needed"),
+            "narrowest_m": rec.get("narrowest_m"), "words": str(rec["words"]).strip()}
 
 
 #: The caveat kind a delivery carries when its mesh was built on the WRAPPED surface: every engine
