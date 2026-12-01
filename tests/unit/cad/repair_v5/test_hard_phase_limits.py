@@ -172,7 +172,8 @@ def test_the_class_loops_round_end_full_check_is_cut_at_the_loops_deadline(
         out = _run(pool, _SlowJudge(), wall_s=wall_s, clock=lambda: 0.0)
     took = time.monotonic() - t0
     loop_end = wall_s * loop.SEQ_SHARE * (1.0 + loop.PANEL_SHARE)
-    assert calls and calls[0].status == "timeout" and "phase's deadline" in (calls[0].error or "")
+    assert calls, f"the round-end check was never reached: {out.lines()}"
+    assert calls[0].status == "timeout" and "phase's deadline" in (calls[0].error or "")
     assert took <= loop_end + SLACK_S
     assert out.seq.rounds and out.seq.rounds[0].kept >= 1
 
