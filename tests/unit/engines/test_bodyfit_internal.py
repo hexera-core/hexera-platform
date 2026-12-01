@@ -569,3 +569,15 @@ def test_the_fills_worst_angle_is_read_on_the_faces_two_tets_share():
     xyz[4] = [1.0, 1.0, -1.0]
     assert abs(IM.fill_worst_angle(xyz, tets) - math.degrees(math.atan2(math.sqrt(2), 2))) < 1e-6
     assert IM.fill_worst_angle(xyz, tets[:1]) == 0.0
+
+
+def test_route_ib_layer_ranks_come_from_the_job_not_the_machine(monkeypatch):
+    # repeatable on any machine: iB's snappy layers ran on as many ranks as the machine had cores
+    from meshpipeline.engines import determinism as det
+    from meshpipeline.engines.bodyfit import internal_run as IR
+    monkeypatch.setattr(det, "cpu_quota", lambda: 6)
+    monkeypatch.setattr(det, "_SNAPPY_RANKS", None, raising=False)
+    import os
+    if hasattr(os, "sched_getaffinity"):
+        monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(64)))
+    assert IR.ib_layer_ranks() == det.snappy_ranks(6, 0)[0] == 6
