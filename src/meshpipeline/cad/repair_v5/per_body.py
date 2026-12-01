@@ -246,14 +246,17 @@ def _full_timeout() -> float:
     return LIM.PER_BODY_MEMBER_TIMEOUT_S * wall.member_scale()
 
 
-def _timeout(left: float) -> float | None:
+def _timeout(left: float, slots: int = 1) -> float | None:
     """The member timeout for the next alone mesh: the per-body clock, clipped to what is left of the share and of
-    the FILE wall; None when too little is left to start."""
+    the FILE wall, and to a FAIR SLOT of what is left - `slots` is the member runs still to come (bodies left x
+    members), never under `PER_BODY_MIN_MEMBER_S`. None when too little is left to start. Measured on timed_out
+    (a1dfb0918): one big body whose first member hung took the whole share (6892359075ba B1, 0e8e2236c74f B1), so
+    no other body was judged."""
     from meshpipeline.cad.repair_v4.verdict import wall
 
     if left < LIM.PER_BODY_MIN_START_S:
         return None
-    t = min(_full_timeout(), left)
+    t = min(_full_timeout(), left, max(LIM.PER_BODY_MIN_MEMBER_S, left / max(1, slots)))
     try:
         t, _clipped = wall.clip_member_timeout(1, t)
     except wall.TooLateToStart:
@@ -340,8 +343,9 @@ def diagnose_alone(pool: Any, ws: Any, verdict: Any, defects: list[Defect], *, h
                 bodies.append({"body": sid, "faces": faces, "brep": b["brep"], "box": b.get("box"),
                                "solid": int(b["solid"])})
             named = set().union(*whole_bodies(mesher, face_body).values()) if mesher else set()
-            for b in body_order(bodies, named)[:LIM.PER_BODY_MAX_BODIES]:
-                timeout = _timeout(left())
+            todo = body_order(bodies, named)[:LIM.PER_BODY_MAX_BODIES]
+            for k, b in enumerate(todo):
+                timeout = _timeout(left(), (len(todo) - k) * len(members))
                 if timeout is None:
                     report.stopped = "the per-body share of the wall was spent"
                     break
@@ -357,9 +361,10 @@ def diagnose_alone(pool: Any, ws: Any, verdict: Any, defects: list[Defect], *, h
                     got_pairs = _call(pool, "v5_body_parts", {
                         "brep_path": ws.brep_path, "out_dir": work, "solids": [], "reach_mm": h_mm,
                         "max_pairs": LIM.PER_BODY_MAX_PAIRS, "export_pairs": True, "budget_s": left()}, left())
-                    for p in (got_pairs or {}).get("pair_breps") or []:
+                    pair_breps = (got_pairs or {}).get("pair_breps") or []
+                    for k, p in enumerate(pair_breps):
                         a, b = reverse.get(("B", int(p["a"]))), reverse.get(("B", int(p["b"])))
-                        timeout = _timeout(left())
+                        timeout = _timeout(left(), (len(pair_breps) - k) * len(clear))
                         if a is None or b is None or timeout is None:
                             continue
                         boxes = [x.get("box") for x in bodies if x["body"] in (a, b)]
@@ -371,8 +376,9 @@ def diagnose_alone(pool: Any, ws: Any, verdict: Any, defects: list[Defect], *, h
     else:
         report.mode = "regions"
         body = next((sid for sid in ws.ids if sid[:1] == "B" and sid in ws.indices), None)
-        for d in [d for d in mesher if d.box and d.member][:LIM.PER_REGION_MAX]:
-            timeout = _timeout(left())
+        regions = [d for d in mesher if d.box and d.member][:LIM.PER_REGION_MAX]
+        for k, d in enumerate(regions):
+            timeout = _timeout(left(), len(regions) - k)
             if body is None or timeout is None:
                 report.stopped = report.stopped or "the per-body share of the wall was spent"
                 break

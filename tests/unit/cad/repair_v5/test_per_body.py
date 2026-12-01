@@ -56,6 +56,16 @@ def test_blockers_summary_says_when_the_whole_part_named_another_body():
     assert got["gmsh_default"]["different"] is False
 
 
+def test_a_member_gets_a_fair_slot_of_what_is_left_never_under_the_floor():
+    from meshpipeline.cad.repair_v4 import limits as LIM
+
+    full = PB._full_timeout()
+    assert PB._timeout(1000.0, 1) == pytest.approx(full)                       # one run left: the per-body clock
+    assert PB._timeout(100.0, 4) == pytest.approx(25.0)                        # four runs left: a quarter each
+    assert PB._timeout(100.0, 40) == pytest.approx(LIM.PER_BODY_MIN_MEMBER_S)   # never under the floor
+    assert PB._timeout(LIM.PER_BODY_MIN_START_S / 2, 1) is None                # too little left to start
+
+
 def test_within_keeps_an_alone_defects_pairs_to_its_own_body():
     pairs = [{"a": "F9", "b": "F30", "body_a": "B2", "body_b": "B3"},
              {"a": "F9", "b": "F11", "body_a": "B2", "body_b": "B2"}]
@@ -149,7 +159,7 @@ def meshed(monkeypatch):
         return [got.get(n, _r(n, "pass")) for n in names], False
 
     monkeypatch.setattr(PB, "_mesh", mesh)
-    monkeypatch.setattr(PB, "_timeout", lambda left: 60.0 if left > 0 else None)
+    monkeypatch.setattr(PB, "_timeout", lambda left, slots=1: 60.0 if left > 0 else None)
     return answers, seen
 
 

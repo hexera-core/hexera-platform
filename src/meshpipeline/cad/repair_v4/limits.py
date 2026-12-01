@@ -107,6 +107,9 @@ PER_BODY_MAX_BODIES = 64
 PER_BODY_MAX_PAIRS = 12
 #: no body or pair is started with less than this left of the per-body share
 PER_BODY_MIN_START_S = 5.0
+#: a member on one body gets at least this long, however many bodies are still to come (a fair slot of the share
+#: otherwise: `per_body._timeout`); under it a mesher barely reads a small body
+PER_BODY_MIN_MEMBER_S = 15.0
 #: SINGLE-BODY parts: the same idea per REGION - the body inside a box round each whole-part failure, grown by this
 #: many element sizes, meshed alone with the member that failed there; at most this many regions per round
 PER_REGION_GROW_H = 1.0
