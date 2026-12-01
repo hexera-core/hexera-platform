@@ -21,6 +21,9 @@ NOT_EXTERNAL = "bodyfit_not_external"
 NOT_CLOSED = "bodyfit_not_closed"
 BUILD_FAILED = "bodyfit_build_failed"
 GROUND_UNUSABLE = "bodyfit_ground_unusable"
+#: LAD-cfd-31: the wrap could not make a clean wall of the file - the ladder's next engine meshes it as drawn
+WRAP_REFUSED = "bodyfit_wrap_refused"
+RULE_FALLBACK = "LAD-cfd-31"
 #: what the remote mesher receives
 PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_input.step", "bodyfit_input.stp",
            "bodyfit_input.iges", "bodyfit_input.igs", "bodyfit_input.brep", "system", "request.txt",
@@ -106,8 +109,18 @@ def ground_of(tris, state, flow_ax: int) -> dict | None:
             "contact_angle_deg": float(c.contact_angle_deg), "capped": bool(c.capped)}
 
 
-def plan_case(ws: Path, state) -> dict | None:
-    """Measure the staged body and write the plan; None when there is no body to plan."""
+def may_wrap(state) -> bool:
+    """LAD-cfd-30: the run allows the wrapped path - external flow, the CFD wrap switched on (the switch the wrap rung
+    reads, pipeline/cfd_wrap). Whether the file needs it is measured where the mesh is built (engines/bodyfit/runner)."""
+    import meshpipeline.settings.policy as polcfg
+    flow = str((state or {}).get("flow_topology") or "")
+    return bool(polcfg.CFD_WRAP_ENABLED) and flow in ("", "external")
+
+
+def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
+    """Measure the staged body and write the plan; None when there is no body to plan. `wrap_reason`: the file will be
+    wrapped (LAD-cfd-30) - its narrowest width is not measured on the file's own triangles (overlapping shells read
+    as widths near zero there), the wrap's size field follows its thin parts instead."""
     import meshpipeline.settings.policy as polcfg
     from meshpipeline.engines import far_field as FF
     from meshpipeline.engines import mesh_requirements as MR
@@ -139,7 +152,7 @@ def plan_case(ws: Path, state) -> dict | None:
         (dmin if ground["side"] == "min" else dmax)[ground["axis"]] = ground["at_m"]
         fixed.add((ground["axis"], ground["side"]))
     blockage = FF.grow_for_blockage(dmin, dmax, ax, FF.projected_areas(tris)[ax], fixed=fixed, ruler_m=ruler)
-    width = S.narrowest_width(tris)
+    width = None if wrap_reason else S.narrowest_width(tris)
     h, why = P.wall_size(facts["extent"], width)
     ask = None
     if (ws / MR.FILE).exists():
@@ -185,7 +198,9 @@ def plan_case(ws: Path, state) -> dict | None:
             "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
             "estimated_cells": estimate(h, int(lay["layers"])),
-            "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground}
+            "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
+            # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
+            "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {})}}
     (ws / "geom_box.json").write_text(json.dumps({"domain_min": list(dmin), "domain_max": list(dmax)}))
     _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
     if ask is not None:
@@ -240,11 +255,16 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         return await drive_internal(ws, state, job_id=job_id, publish=publish, run=run, source_path=source_path)
     if read_flow_topology(ws) not in ("", "external"):
         return await stop(NOT_EXTERNAL)
+    wrap_reason = ""
     if not (ws / CAD_RECORD).exists():
-        logger.warning("bodyfit: no staged CAD in %s - job_id=%s", ws, job_id)
-        return await stop(NOT_STAGED)
+        from meshpipeline.engines.bodyfit.wrapped_run import REASON_STL
+        if not ((ws / "input.stl").exists() and may_wrap(state)):
+            logger.warning("bodyfit: no staged CAD in %s - job_id=%s", ws, job_id)
+            return await stop(NOT_STAGED)
+        # LAD-cfd-30: a triangle file in external flow is wrapped into one clean wall where the mesh is built
+        wrap_reason = REASON_STL
     try:
-        plan = await asyncio.to_thread(plan_case, ws, state or {})
+        plan = await asyncio.to_thread(plan_case, ws, state or {}, wrap_reason=wrap_reason)
     except GroundUnusable as exc:
         await _tell(publish, str(exc), "bodyfit:ground-unusable")
         (ws / "bodyfit_outcome.json").write_text(json.dumps({"ground_unusable": str(exc)}))
@@ -281,6 +301,22 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     rec = result.get("bodyfit") or {}
+    wrap = rec.get("wrap") if isinstance(rec.get("wrap"), dict) else {}
+    if wrap.get("refused"):
+        # WRAP-6 + LAD-cfd-31: the refusal in plain words; the ladder's next engine meshes the file as drawn
+        from meshpipeline.engines.bodyfit.wrapped_run import refused_output
+        said = refused_output(rec)
+        await _tell(publish, said, "bodyfit:wrap-refused")
+        (ws / "bodyfit_outcome.json").write_text(json.dumps({"wrap_refused": wrap.get("refused"), "words": said,
+                                                             "rule": RULE_FALLBACK}, default=str))
+        try:
+            from meshpipeline.contracts import decision_record as dr
+            dr.cite(job_id, stage="builder", decided="the wrap", value="refused", rule=RULE_FALLBACK,
+                    inputs={"why": str(wrap.get("refused"))[:300]}, words=said)
+        except Exception:  # noqa: BLE001 - a record never changes the build
+            logger.debug("bodyfit: decision record not kept", exc_info=True)
+        run.note_native_run(produced_usable_mesh=False)
+        return await stop(WRAP_REFUSED)
     if rec.get("not_closed"):
         from meshpipeline.pipeline.engine_fallback import SOURCE_USER, engine_source
         nc = rec["not_closed"]
@@ -311,6 +347,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if said:
             # LAD-cfd-24: how the air was filled, in one line (cubes, or plain tetrahedra and why)
             await _tell(publish, said, "bodyfit:filler")
+        wq = (result.get("quality") or {}).get("wrap") if isinstance(result.get("quality"), dict) else None
+        if isinstance(wq, dict) and wq.get("words"):
+            # WRAP-6: never silent about wrapping - the part's own numbers, and the first cells against the ask
+            await _tell(publish, " ".join(x for x in (str(wq["words"]), str(wq.get("first_cell_words") or "")) if x),
+                        "bodyfit:wrapped")
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
         logger.warning("bodyfit: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),
@@ -320,5 +361,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
 
 
-__all__ = ["BUILD_FAILED", "GROUND_UNUSABLE", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "GroundUnusable", "drive",
-           "ground_of", "plan_case"]
+__all__ = ["BUILD_FAILED", "GROUND_UNUSABLE", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "WRAP_REFUSED",
+           "GroundUnusable", "drive", "ground_of", "may_wrap", "plan_case"]

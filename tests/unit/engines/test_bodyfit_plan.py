@@ -203,12 +203,13 @@ def test_a_clean_route_kept_its_stack():
     assert P.clean({**b, "layer_area_full_pct": 60.0})
 
 
-def test_a_grounded_body_is_in_the_turf_and_an_open_file_is_not():
+def test_a_grounded_body_and_an_open_file_are_in_the_turf():
     from meshpipeline.engines.home_turf import verdict
     from meshpipeline.engines.registry import get_spec
     spec = get_spec("bodyfit")
     assert verdict(spec, "external", {"ground": True}).severity != "outside"     # it lays the ground (ENG-11)
-    assert verdict(spec, "external", {"closed": False}).severity == "outside"
+    # LAD-cfd-30 (rulebook 140): a file that is not one closed solid is wrapped into one clean wall first
+    assert verdict(spec, "external", {"closed": False}).severity == "home"
     assert verdict(spec, "external", {"closed": True, "ground": False}).severity != "outside"
     assert spec.supports_ground_plane and not spec.no_ground_words
 

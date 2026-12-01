@@ -48,6 +48,8 @@ TIMING_FILE = "mesh_timing.json"
 LOG_FILE = "log.bodyfit"
 MODULE = "meshpipeline.engines.bodyfit.bodyfit_mesh"
 NOT_CLOSED_RC = 3
+#: the surface stage's exit when the wall folds or crosses itself (bodyfit_mesh.FOLDED)
+FOLDED_RC = 5
 #: what route B needs left of the run's time to be worth starting
 B_MIN_SECONDS = 120
 #: the cell kinds checkMesh counts, carried on every route's record (LAD-cfd-24's rows)
@@ -270,7 +272,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "stitch_boundary_faces_off_every_patch", "prisms", "step_bands",
                                           "nodes_lowered_flat_top", "nodes_lowered_top_shape", "slot_rule",
                                           "wall_slot_thinned_share", "wall_slot_bare_share", "slot_scale_min",
-                                          "slot_first_layer_min_mm", "slot_gap_max_mm")
+                                          "slot_first_layer_min_mm", "slot_gap_max_mm", "first_cells",
+                                          "nodes_bare_asked", "plan_scale_min", "plan_scale_p50")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -489,7 +492,10 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
                     "log_tail": "bodyfit: no fluid solid (bodyfit_fluid.brep) - the mesher was not started"}
         from meshpipeline.engines.bodyfit.internal_run import run as run_internal
         return run_internal(ws, spec, timeout=float(timeout), bashrc=bashrc)
-    if not spec or not (ws / "bodyfit_cad.json").exists():
+    from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    # LAD-cfd-30: a triangle file in external flow has no CAD to stage - it is wrapped (the plan says so)
+    tri_file = (spec.get("wrap") or {}).get("reason") == WRP.REASON_STL and (ws / "input.stl").exists()
+    if not spec or not ((ws / "bodyfit_cad.json").exists() or tri_file):
         return {"rc": 1, "timed_out": False,
                 "log_tail": "bodyfit: no plan (bodyfit_spec.json) or no staged CAD - the mesher was not started"}
     # the cores this process may use (a container's cpuset), not the machine's
@@ -499,10 +505,45 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
                                                       "estimated_cells")}, "routes": []}
     timing: dict = {}
     log_lines: list[str] = []
-    rc_s, surf = _stage(ws, "surface", timeout=deadline - time.monotonic(), threads=threads)
+    if tri_file:
+        rc_s, surf = NOT_CLOSED_RC, {"why": "a triangle file", "seconds": 0.0}
+    else:
+        rc_s, surf = _stage(ws, "surface", timeout=deadline - time.monotonic(), threads=threads)
     record["surface"] = surf
     timing["surface_s"] = surf.get("seconds")
-    if rc_s == NOT_CLOSED_RC:
+    built: dict | None = None
+    a: dict | None = None
+    b = a2 = p = None
+    timed_out = False
+    # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
+    budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
+    share_by = t0 + ROUTES_SHARE * budget
+    record["clock"] = {"budget_s": round(budget, 1), "share": ROUTES_SHARE, "rule": P.RULE_CLOCK}
+    go_wrap, why_not = WRP.wanted(spec, rc_s)
+    wrapped = False
+    if rc_s in (NOT_CLOSED_RC, FOLDED_RC) and not go_wrap:
+        record["wrap_not_run"] = why_not
+    if go_wrap:
+        # LAD-cfd-30: the file is wrapped into one clean wall; route P's layers and the cube fill are grown on it
+        wrapped = True
+        spec["wrap"] = {**dict(spec.get("wrap") or {}), "reason": WRP.reason_of(spec, rc_s, surf)}
+        t_w = time.monotonic()
+
+        def _prepare() -> None:
+            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline)
+        p = WRP.run(ws, spec, record, stage=_stage, route=_route, keep=_keep, restore=_restore, prepare=_prepare,
+                    bashrc=bashrc, deadline=deadline, share_by=share_by, threads=threads, log_lines=log_lines)
+        timing["wrapped_s"] = round(time.monotonic() - t_w, 1)
+        if p is None and (record.get("wrap") or {}).get("refused"):
+            (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+            out = describe_native_result(returncode=1, args=[MODULE], stage="bodyfit",
+                                         output=f"[BODYFIT_WRAP_REFUSED] {WRP.refused_output(record)}")
+            out["bodyfit"] = record
+            return out
+        built = {"route": "P", "why": "route P on the wrapped wall"} if p is not None else None
+        record["pick"] = {"route": built["route"] if built else None, "why": built["why"] if built else None,
+                          "rule": WRP.RULE}
+    elif rc_s == NOT_CLOSED_RC:
         record["not_closed"] = {"loose_faces": int(surf.get("loose_faces") or 0),
                                 "open_edges": int(surf.get("open_edges") or 0), "why": surf.get("why")}
         (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
@@ -512,21 +553,15 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
                                      output=f"[BODYFIT_NOT_CLOSED] {words}")
         out["bodyfit"] = record
         return out
-    built: dict | None = None
-    a: dict | None = None
-    b = a2 = p = None
-    timed_out = False
-    # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
-    budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
-    share_by = t0 + ROUTES_SHARE * budget
-    record["clock"] = {"budget_s": round(budget, 1), "share": ROUTES_SHARE, "rule": P.RULE_CLOCK}
 
     def sound(*rs) -> bool:
         return any(r and "mesh_ok" in r and not r.get("fatal") for r in rs)
 
     def route_deadline() -> float:
         return deadline if sound(a, p, a2, b) else min(deadline, share_by)
-    if rc_s == 0:
+    if wrapped:
+        pass
+    elif rc_s == 0:
         # LAD-cfd-24: the hex core is chosen by rule and built once; every route then fills with it
         HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline)
         timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
@@ -626,6 +661,9 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         record["pick"]["no_layer_words"] = bare
         q["bodyfit"] = {"route": built["route"], "why": built["why"], "no_layer_words": bare,
                         "routes": record["routes"], "filler": record.get("filler")}
+        if wrapped:
+            # WRAP-6: a mesh built on a wrapped wall says so, with its own numbers, wherever the mesh's record goes
+            q["wrap"] = WRP.delivered(record)
         try:
             t = time.monotonic()
             export_volume_vtk(ws, bashrc=bashrc)

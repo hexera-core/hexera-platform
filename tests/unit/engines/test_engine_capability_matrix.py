@@ -43,7 +43,7 @@ EXPECTED: dict[tuple[str, str], set[str]] = {
     ("gmsh", "internal"): {"cad", "surface"},
     ("vmtk", "internal"): {"cad", "surface"},
     ("netgen", "internal"): {"cad", "surface"},
-    ("bodyfit", "external"): {"cad"},
+    ("bodyfit", "external"): {"cad", "surface"},   # a triangle file is wrapped first (LAD-cfd-30, rulebook 140)
     ("bodyfit", "internal"): {"cad"},
     ("snappy_multiregion", "multi-region"): {"cad", "surface"},
     ("snapgrid", "multi-region"): {"cad"},

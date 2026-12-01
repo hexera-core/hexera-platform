@@ -96,9 +96,11 @@ HOME_TURF = (
     TurfRow("ports", "<", 2, "outside",
             "It builds the fluid between an inlet and an outlet; with fewer there is no way through.",
             flow="internal"),
-    TurfRow("closed", "is", False, "outside",
-            "It meshes the faces of one closed solid; a file with loose faces or open edges is not one, so the "
-            "hex-dominant meshers wrap it instead.", flow="external"),
+    # LAD-cfd-30: a file that is not one closed solid is wrapped into one clean wall first (cad/alpha_wrap), its layers
+    # and cube fill grown on the wrap; the hex-dominant meshers follow on the file as drawn when the wrap is refused
+    TurfRow("closed", "is", False, "home",
+            "The file is not one closed solid (loose faces, open edges): it is wrapped into one clean closed wall first, "
+            "and the layers and the cube fill are grown on the wrap.", flow="external"),
     TurfRow("thin_wall_fraction", ">", 0.05, "home",
             "Much of the body is thin (fins, blades, sharp edges): its wall is meshed on the CAD's own faces, so "
             "thin parts keep their shape instead of being stair-stepped by cubes.", flow="external"),
@@ -114,6 +116,19 @@ FIRST_PICK = (
     TurfRow("closed", "is", True, "home", "The part is one closed solid, which is what this mesher wraps.",
             flow="external"),
 )
+#: ENG-13: ...AND FOR A MESSY EXTERNAL FILE - one that is not a clean closed solid: open edges or loose faces (CAD or
+#: triangles), or a triangle file of several overlapping shells. The file is wrapped into one clean closed wall
+#: (cad/alpha_wrap, WRAP-1..6) and meshed with route P's layers and the cube fill (LAD-cfd-30); when the wrap is
+#: refused or its mesh is not sound the hex-dominant meshers follow on the file as drawn (LAD-cfd-31). A user's typed
+#: engine still wins (ENG-6). Internal flow declares nothing.
+RULE_FIRST_PICK_WRAP = "ENG-13"
+FIRST_PICK_WRAP = (
+    (TurfRow("closed", "is", False, "home", "The file is not one closed solid, so it is wrapped into one clean wall "
+             "first and meshed on the wrap.", flow="external"),),
+    (TurfRow("form", "==", "surface", "home", "The file is triangles.", flow="external"),
+     TurfRow("n_solids", ">", 1, "home", "Its surface is several shells, so it is wrapped into one clean wall first "
+             "and meshed on the wrap.", flow="external")),
+)
 
 
 SPEC = EngineSpec(
@@ -128,8 +143,10 @@ SPEC = EngineSpec(
             "(gmsh's own layers; where they would collide, snappyHexMesh adds them on the tetrahedra instead) and "
             "fills the far-field box with tetrahedra that grow away from the body. PRODUCES an OpenFOAM polyMesh "
             "(tetrahedra + wall prisms) with the body as its wall patch and the box as the far field; a body on the "
-            "ground stands on the box's floor, a wall patch named ground. It needs one "
-            "closed solid: loose faces or open edges are not something it can wrap. "
+            "ground stands on the box's floor, a wall patch named ground. A file that is not one clean closed solid "
+            "(loose faces, open edges, faces that cross, overlapping shells, a broken triangle file) is first wrapped "
+            "into one clean closed wall in external flow and meshed on the wrap with its own layers and a cube fill; "
+            "the result says how far the wrap sits from the file. "
             # INTERNAL (bodyfit-internal)
             "For flow THROUGH a CAD part it builds the fluid as one closed CAD solid between the confirmed "
             "openings (caps on the part's own rims, every other hole sealed as wall), sizes each CAD face from its "
@@ -160,9 +177,11 @@ SPEC = EngineSpec(
                       # delivered evidence, engines/validation_evidence.json)
                       MeshCapability("body-surface", "fluid-volume", topologies=("internal",),
                                      dimensionalities=("3D",))),
-        accepts=(FlowSupport("external", ("cad",),
+        # LAD-cfd-30: triangles in external flow are wrapped into one clean wall first
+        accepts=(FlowSupport("external", ("cad", "surface"),
                              designed_for="closed CAD bodies in external flow, above all thin ones: wings, "
-                                          "blades, fins, rotors"),
+                                          "blades, fins, rotors; messy files (open edges, loose faces, overlapping "
+                                          "shells, broken triangle files) are wrapped into one clean wall first"),
                  FlowSupport("internal", ("cad",),
                              designed_for="CAD parts whose inside is one passage between their openings: narrow "
                                           "passages, valves, nozzles, manifolds")),
@@ -171,6 +190,7 @@ SPEC = EngineSpec(
         home_turf=HOME_TURF,
         home_classes=(),
         first_pick=FIRST_PICK,
+        first_pick_also=FIRST_PICK_WRAP,
         input_contract=InputContract(
             dimensionalities=("3D",),
             input_kind="solid",

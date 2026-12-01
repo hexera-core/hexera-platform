@@ -1,0 +1,291 @@
+# Responsibility: WRAP-4 - remesh the projected skin into the wall: sizes measured on the skin itself (thickness, gaps,
+# curvature, sharp edges), a Hausdorff bound per part, a triangle budget, and a refusal when the wall would be too big.
+# Owns: the size field and its record (what set each size), the local Hausdorff groups, the budget, the 4 M refusal,
+# the mmgs call and the smoothing that removes crossings mmgs left.
+# Boundaries: mmgs_O3 (Mmg, LGPL, the mesh image's own build) runs as a separate program; millimetres; the gate after it
+# is cad/alpha_wrap/gate.py's.
+# Collaborates with: cad/thin_features.py (the thickness probe), engines/bodyfit/bodyfit_mesh.wall_crossings,
+# cad/alpha_wrap/stage.py.
+"""WRAP-4: THE SIZED REMESH.
+
+Per skin triangle the size is the smallest of: hmax (the plan's wall cell); the local thickness or fluid gap over
+CELLS_ACROSS (two cells across a thin part); a sharp edge (over 40 degrees) hmax / 4; a curve CURV_N cells per turn.
+A thickness or gap under the THIN FLOOR (2 x the wrap offset) is the wrap's own artefact - a pinch where overlapping
+copies poke through - and is ignored. Sizes grade by HGRAD and are clamped to [hmin, hmax]. When the field asks more than
+TRI_BUDGET triangles the big panels coarsen first, then thin parts toward one cell across. The Hausdorff bound is the
+wall cell / 20 everywhere, tighter only on the faces whose thickness needs it (HAUSD_THICK_SHARE x thickness), in
+halving steps by reference - one thin fin no longer sets the bound for every panel. Over TRI_HARD_CAP triangles,
+before mmgs or after it, the wall is refused in plain words. mmgs keeps ridges over RIDGE_DEG; crossings it leaves are
+smoothed away locally (the topology is never changed).
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+
+RULE = "WRAP-4"
+CELLS_ACROSS = 2.0
+CURV_N = 24.0
+SHARP_DEG = 40.0
+HGRAD = 1.3
+RIDGE_DEG = 40.0
+HAUSD_WALL_SHARE = 1.0 / 20.0
+HAUSD_THICK_SHARE = 0.2
+#: local Hausdorff groups: reference k (2..HAUSD_GROUPS+1) carries the wall bound / 2**(k-1)
+HAUSD_GROUPS = 6
+TRI_BUDGET = 800_000
+TRI_HARD_CAP = 4_000_000
+#: triangles per unit of (size**2) of area: an equilateral triangle of side s has area 0.433 s**2
+TRI_AREA = 0.433
+SMOOTH_ROUNDS = 20
+MMGS = ("mmgs_O3", "/opt/mmg/bin/mmgs_O3")
+
+
+class WallTooBig(RuntimeError):
+    """The wall would need more triangles than the limit; `words` say why."""
+
+    def __init__(self, words: str, record: dict) -> None:
+        super().__init__(words)
+        self.words = words
+        self.record = record
+
+
+def mmgs_binary() -> str:
+    for name in MMGS:
+        p = shutil.which(name) or (name if Path(name).is_file() else "")
+        if p:
+            return p
+    return ""
+
+
+def _adjacency(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(face pairs sharing an edge (k, 2), their angle in radians, the distance between their centres)."""
+    E = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    fid = np.tile(np.arange(len(F)), 3)
+    o = np.lexsort((E[:, 1], E[:, 0]))
+    Es, fs = E[o], fid[o]
+    same = np.flatnonzero(np.all(Es[1:] == Es[:-1], axis=1))
+    adj = np.stack([fs[same], fs[same + 1]], axis=1)
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    ang = np.arccos(np.clip(np.einsum("ij,ij->i", n[adj[:, 0]], n[adj[:, 1]]), -1.0, 1.0))
+    C = V[F].mean(axis=1)
+    dc = np.linalg.norm(C[adj[:, 0]] - C[adj[:, 1]], axis=1)
+    return adj, ang, dc
+
+
+def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_floor: float,
+               budget: int = TRI_BUDGET) -> tuple[np.ndarray, np.ndarray, dict]:
+    """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import areas
+    from meshpipeline.cad.thin_features import measure_from_triangles
+    V = np.asarray(V, np.float64)
+    F = np.asarray(F, np.int64)
+    diag = float(np.linalg.norm(np.ptp(V, axis=0)))
+    fld = measure_from_triangles(V[F], wet_sides=np.ones(len(F), np.int8))
+    th = np.asarray(fld.thickness_m, float)
+    gp = np.asarray(fld.fluid_gap_m, float) if fld.fluid_gap_m is not None else np.full(len(F), np.inf)
+    th = np.where(th < 1e-6 * diag, np.inf, th)
+    gp = np.where(gp < 1e-6 * diag, np.inf, gp)
+    A = areas(V, F)
+    rec: dict = {"rule": RULE, "hmax_mm": hmax, "hmin_mm": hmin, "thin_floor_mm": thin_floor}
+    below = (th < thin_floor) | (gp < thin_floor)
+    rec["thin_floor_area_share"] = round(float(A[below].sum() / max(A.sum(), 1e-300)), 5)
+    th = np.where(th < thin_floor, np.inf, th)
+    gp = np.where(gp < thin_floor, np.inf, gp)
+    lim = np.minimum(th, gp)
+    sf = np.minimum(lim / CELLS_ACROSS, hmax)
+    adj, ang, dc = _adjacency(V, F)
+    rad = np.where(ang > 1e-6, dc / np.maximum(ang, 1e-9), np.inf)
+    s_ad = np.where(ang > np.radians(SHARP_DEG), hmax / 4.0, 2.0 * np.sin(np.pi / CURV_N) * rad)
+    sf_thin = sf.copy()
+    np.minimum.at(sf, adj[:, 0], s_ad)
+    np.minimum.at(sf, adj[:, 1], s_ad)
+    s_feat = np.full(len(F), np.inf)
+    sa = np.where(ang > np.radians(SHARP_DEG), s_ad, np.inf)
+    np.minimum.at(s_feat, adj[:, 0], sa)
+    np.minimum.at(s_feat, adj[:, 1], sa)
+    why = np.where(sf >= hmax, "panel", np.where(sf_thin <= sf * 1.0001, "thin",
+                                                 np.where(s_feat <= sf * 1.0001, "sharp_edge", "curvature")))
+    why = np.where(sf < hmin, "hmin_floor", why)
+    sf = np.maximum(sf, hmin)
+    rec["area_by_reason"] = {w: round(float(A[why == w].sum() / max(A.sum(), 1e-300)), 4)
+                             for w in ("panel", "thin", "sharp_edge", "curvature", "hmin_floor")}
+    sv = np.full(len(V), hmax)
+    for k in range(3):
+        np.minimum.at(sv, F[:, k], sf)
+    Eu = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    el = np.linalg.norm(V[Eu[:, 1]] - V[Eu[:, 0]], axis=1)
+    g = HGRAD - 1.0
+    for _ in range(60):
+        s0 = sv.copy()
+        np.minimum.at(sv, Eu[:, 0], sv[Eu[:, 1]] + g * el)
+        np.minimum.at(sv, Eu[:, 1], sv[Eu[:, 0]] + g * el)
+        if np.allclose(s0, sv):
+            break
+    sv = np.clip(sv, hmin, hmax)
+    vA = np.zeros(len(V))
+    np.add.at(vA, F.ravel(), np.repeat(A / 3.0, 3))
+
+    def est(s_: np.ndarray) -> float:
+        return float((vA / (TRI_AREA * s_ ** 2)).sum())
+    rec["estimate_before_budget"] = int(est(sv))
+    vthin = np.full(len(V), np.inf)
+    np.minimum.at(vthin, F.ravel(), np.repeat(lim / CELLS_ACROSS, 3))
+    relaxed = 1.0
+    panel = vthin >= hmax
+    for _ in range(40):
+        if est(sv) <= budget:
+            break
+        grown = np.where(panel, np.minimum(sv * 1.25, hmax), sv)
+        if np.any(grown > sv * 1.0001):
+            sv = grown
+            continue
+        if relaxed >= CELLS_ACROSS:
+            break
+        relaxed = min(relaxed * 1.25, CELLS_ACROSS)
+        sv = np.where(~panel, np.minimum(np.maximum(sv, vthin * relaxed), np.maximum(vthin * CELLS_ACROSS, hmin)), sv)
+    rec["estimate_after_budget"] = int(est(sv))
+    rec["thin_relaxed"] = round(relaxed, 3)
+    fin = np.isfinite(lim)
+    rec["thin_p1_mm"] = round(float(np.percentile(lim[fin], 1)), 6) if fin.any() else None
+    rec["thin_area_share"] = round(float(A[lim / CELLS_ACROSS < hmax].sum() / max(A.sum(), 1e-300)), 4)
+    rec["size_p1_p50_p99_mm"] = [round(float(np.percentile(sv, q)), 5) for q in (1, 50, 99)]
+    return sv, lim, rec
+
+
+def hausdorff_groups(lim: np.ndarray, hmax: float, hmin: float) -> tuple[np.ndarray, list[float]]:
+    """(reference per face, bound per reference): reference 1 carries the wall bound hmax / 20; a face whose
+    thickness asks a tighter one (HAUSD_THICK_SHARE x it) goes to the first halving step that meets it."""
+    base = HAUSD_WALL_SHARE * float(hmax)
+    bounds = [base / 2 ** k for k in range(HAUSD_GROUPS + 1)]
+    bounds = [max(b, hmin / 4.0) for b in bounds]
+    need = np.where(np.isfinite(lim), HAUSD_THICK_SHARE * lim, np.inf)
+    ref = np.ones(len(lim), np.int64)
+    for k in range(1, len(bounds)):
+        ref = np.where(need < bounds[k - 1], k + 1, ref)
+    return ref, bounds
+
+
+def _write_medit(path: Path, V: np.ndarray, F: np.ndarray, ref: np.ndarray) -> None:
+    with open(path, "w") as fh:
+        fh.write(f"MeshVersionFormatted 2\nDimension 3\nVertices\n{len(V)}\n")
+        np.savetxt(fh, np.hstack([V, np.zeros((len(V), 1))]), fmt="%.12g %.12g %.12g %d")
+        fh.write(f"Triangles\n{len(F)}\n")
+        np.savetxt(fh, np.hstack([F + 1, ref[:, None]]), fmt="%d")
+        fh.write("End\n")
+
+
+def _read_medit(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    tok = path.read_text().split()
+    i = tok.index("Vertices")
+    nv = int(tok[i + 1])
+    V = np.array(tok[i + 2:i + 2 + 4 * nv], float).reshape(nv, 4)[:, :3]
+    i = tok.index("Triangles")
+    nt = int(tok[i + 1])
+    F = np.array(tok[i + 2:i + 2 + 4 * nt], np.int64).reshape(nt, 4)[:, :3] - 1
+    return V, F
+
+
+def smooth_crossings(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, dict]:
+    """Crossing triangles (and a ring growing with the rounds) smoothed locally until none cross; topology kept.
+    Stops when four rounds bring no gain."""
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    V = np.asarray(V, np.float64).copy()
+    V0 = V.copy()
+    E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    rounds: list[int] = []
+    for k in range(SMOOTH_ROUNDS):
+        c = wall_crossings(V, F)
+        rounds.append(int(len(c)))
+        if not len(c):
+            break
+        if len(rounds) >= 4 and rounds[-1] >= rounds[-4]:
+            break
+        sel = np.unique(F[c].ravel())
+        for _ in range(1 + k // 4):
+            sel = np.unique(F[np.isin(F, sel).any(axis=1)].ravel())
+        for _ in range(3):
+            s = np.zeros_like(V)
+            cnt = np.zeros(len(V))
+            np.add.at(s, E[:, 0], V[E[:, 1]])
+            np.add.at(cnt, E[:, 0], 1)
+            np.add.at(s, E[:, 1], V[E[:, 0]])
+            np.add.at(cnt, E[:, 1], 1)
+            V[sel] = 0.5 * V[sel] + 0.5 * s[sel] / np.maximum(cnt[sel], 1)[:, None]
+    d = np.linalg.norm(V - V0, axis=1)
+    return V, {"rounds": rounds, "moved_points": int((d > 0).sum()), "move_max_mm": round(float(d.max()) if len(d) else 0.0, 6),
+               "crossing_left": rounds[-1] if rounds else 0}
+
+
+def too_big_words(n: int, rec: dict, *, after: bool) -> str:
+    thin = rec.get("thin_p1_mm")
+    share = 100.0 * float(rec.get("thin_area_share") or 0.0)
+    what = "came out at" if after else "would need about"
+    return (f"the wrapped wall {what} {n / 1e6:.1f} million triangles, more than the {TRI_HARD_CAP / 1e6:.0f} million "
+            f"this mesher takes, because {share:.0f}% of the wrapped surface is thin"
+            + (f" (its thinnest parts are about {thin:.3g} mm across)" if thin else "")
+            + ". A coarser wall size, or a CAD file of the closed solid, would let it through")
+
+
+def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
+           timeout: float, budget: int = TRI_BUDGET, exe: str | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+    """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
+    TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget)
+    if rec["estimate_after_budget"] > TRI_HARD_CAP:
+        raise WallTooBig(too_big_words(rec["estimate_after_budget"], rec, after=False), rec)
+    ref, bounds = hausdorff_groups(lim, hmax, hmin)
+    rec["hausdorff_mm"] = [round(b, 6) for b in bounds]
+    rec["hausdorff_faces_by_group"] = {str(k): int(v) for k, v in zip(*np.unique(ref, return_counts=True), strict=True)}
+    exe = exe or mmgs_binary()
+    if not exe:
+        raise RuntimeError("the surface remesher (mmgs) is not installed on this machine")
+    src, dst = workdir / "wall_in.mesh", workdir / "wall_out.mesh"
+    _write_medit(src, V, F, ref)
+    with open(workdir / "wall_in.sol", "w") as fh:
+        fh.write(f"MeshVersionFormatted 2\n\nDimension 3\n\nSolAtVertices\n{len(V)}\n1 1\n\n")
+        np.savetxt(fh, sv, fmt="%.9g")
+        fh.write("\nEnd\n")
+    groups = sorted(set(ref.tolist()))
+    params = f"Parameters\n{len(groups)}\n\n" + "".join(
+        f"{k} Triangles {hmin:.9g} {hmax:.9g} {bounds[k - 1]:.9g}\n" for k in groups)
+    for name in ("wall_in.mmgs", "DEFAULT.mmgs"):
+        (workdir / name).write_text(params)
+    cmd = [exe, "-in", src.name, "-sol", "wall_in.sol", "-out", dst.name, "-hmax", f"{hmax:.9g}", "-hmin", f"{hmin:.9g}",
+           "-hausd", f"{bounds[0]:.9g}", "-ar", f"{RIDGE_DEG:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
+    try:
+        r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
+                           check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
+    (workdir / "mmgs.log").write_text(r.stdout + r.stderr)
+    rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
+    if r.returncode != 0 or not dst.is_file():
+        raise RuntimeError(f"the surface remesh failed (mmgs exit {r.returncode})")
+    W, G = _read_medit(dst)
+    for p in (src, dst, workdir / "wall_in.sol", workdir / "wall_out.sol"):
+        p.unlink(missing_ok=True)
+    if len(G) > TRI_HARD_CAP:
+        raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})
+    W, G, kept = keep_main_outward(W, G)
+    rec["pieces"] = kept
+    W, sm = smooth_crossings(W, G)
+    rec["smoothing"] = sm
+    q = quality(W, G)
+    op, sh = open_and_shared(G)
+    rec.update(triangles=int(len(G)), open_edges=op, shared_edges=sh, q_min=round(float(q.min()), 6),
+               q_under_0p1=int((q < 0.1).sum()), seconds=round(time.monotonic() - t0, 1))
+    return W, G, rec
+
+
+__all__ = ["RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WallTooBig", "hausdorff_groups", "mmgs_binary", "remesh",
+           "size_field", "smooth_crossings", "too_big_words"]

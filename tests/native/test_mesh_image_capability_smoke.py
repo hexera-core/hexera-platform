@@ -148,3 +148,46 @@ def test_mmg3d_is_installed_and_improves_a_box_the_same_way_twice(tmp_path):
         assert fig["invalid"] == 0
         digests.append(hashlib.sha256(out["xyz"].tobytes() + out["tets"].tobytes()).hexdigest())
     assert digests[0] == digests[1]
+
+
+def test_alphawrap_is_installed_and_wraps_a_box_with_a_hole_the_same_way_twice(tmp_path):
+    """The CFD wrap's skin (WRAP-2): the pinned CGAL alpha-wrap program is on PATH, links its libraries, closes a box
+    with a hole into one outward skin within the offset of it, and gives the same skin twice (cad/alpha_wrap/wrap.py)."""
+    import hashlib
+
+    import numpy as np
+
+    from meshpipeline.cad.alpha_wrap import mesh_ops as O
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+
+    exe = WR.binary()
+    assert exe, "hexera-alphawrap is not on PATH in the mesh image"
+    g = np.linspace(0.0, 10.0, 7)
+    T = []
+    for ax in range(3):
+        u, v = [a for a in range(3) if a != ax]
+        for side in (0.0, 10.0):
+            for i in range(6):
+                for j in range(6):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = np.zeros(3)
+                        p[ax], p[u], p[v] = side, g[i + di], g[j + dj]
+                        q.append(p)
+                    T += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+    T = np.array(T)[1:]                    # one triangle out: a hole
+    V, F = O.weld(T, tol=1e-9)
+    soup = tmp_path / "soup.stl"
+    O.write_stl(soup, V, F)
+    digests = []
+    for k in range(2):
+        out = tmp_path / f"skin{k}.stl"
+        r = WR.run_alphawrap(soup, out, 0.5, 0.05, timeout=120, exe=exe)
+        assert r["ok"], r.get("why")
+        digests.append(hashlib.sha256(out.read_bytes()).hexdigest())
+        W, G = O.read_wall(out)
+        assert O.open_and_shared(G) == (0, 0)
+        assert O.volumes(W, G).sum() > 0.0
+        lo, hi = W.min(axis=0), W.max(axis=0)
+        assert np.all(lo < 0.0) and np.all(lo > -0.2) and np.all(hi > 10.0) and np.all(hi < 10.2)
+    assert digests[0] == digests[1]

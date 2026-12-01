@@ -2,7 +2,7 @@
 # Owns: the gmsh steps of the body-fitted route and their record (bodyfit_<stage>.json).
 # Boundaries: one stage per process, so a gmsh crash costs only its stage; it reads the plan (bodyfit_spec.json) and decides nothing the plan did not. Numbers are millimetres inside gmsh (the lab's proven scale) and metres in every file it writes.
 # Collaborates with: engines/bodyfit/runner.py (runs it, converts and checks the result), engines/bodyfit/plan.py (the plan it reads).
-"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|A|A2|P|B> [threads]
+"""usage: python -m meshpipeline.engines.bodyfit.bodyfit_mesh <workspace> <surface|wrap|A|A2|P|B> [threads]
 
 surface  import the CAD, test that it is closed solids, mesh the wall on its faces (sizes from the plan),
          every face's triangles turned outward -> bodyfit_surface.stl (mm); exit 3 when it is not closed
@@ -13,6 +13,8 @@ A2       route A with the layers thinned towards nothing near the places listed 
 P        our own prism layers (engines/bodyfit/prism_layers: a stair-step where a node has no direction or no room)
          + tetrahedra filled from the stack's closed surface, stitched -> constant/polyMesh (metres)
 B        the wall surface + tetrahedra, no layers -> bodyfit_B.msh (metres)
+wrap     a file that is not one clean closed solid wrapped into one (cad/alpha_wrap, LAD-cfd-30) -> bodyfit_surface.stl
+         (mm); exit 6 when no clean wall can be made
 """
 from __future__ import annotations
 
@@ -34,6 +36,12 @@ MM = 1000.0
 #: the wall cannot be a tetrahedral mesh's boundary: an edge where two of its faces lie flat on each other (a zero-angle
 #: edge), or an edge shared by more than two of its triangles (pieces of the body touching along a line or a face)
 FOLDED = 5
+#: LAD-cfd-30: the wrap stage could not make a clean wall of the file (its words in the stage record)
+WRAP_REFUSED = 6
+#: LAD-cfd-30: the wall points (mm) whose columns get no layers - the spots under the last round's bad cells
+BARE_FILE = "bodyfit_bare.npy"
+#: the wrap stage's work folder and the record it leaves
+WRAP_DIR = "_wrap"
 #: a fold: two wall triangles on one edge whose solid angle there is under this (degrees) - the faces lie on each other.
 #: The lab's folded rocket (00043928) read 0.000 on all 131 such edges, the sharpest real edge on the board parts (a
 #: turbine blade's trailing edge, 00021166) 0.997; HXT refuses only the exact zero ("exactly self-intersecting facets")
@@ -967,10 +975,54 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     from meshpipeline.engines.bodyfit import prism_layers as PL
     V, T = _read_wall(ws)
     n = int(spec.get("layers") or 0)
+    first = float(spec.get("first_m") or 0.0) * MM
+    growth = float(spec.get("layer_growth") or 1.2)
     # the gap rays on the stage's cores (each ray's answer is its own: the same on any count)
     PL.GAP_WORKERS = max(1, int(THREADS[0] or 1))
-    return PL.build(V, T, first=float(spec.get("first_m") or 0.0) * MM, growth=float(spec.get("layer_growth") or 1.2),
-                    n=n, rec=rec, floor=floor_mm(spec))
+    bare = bare_mask(ws, V)
+    # CFDREQ-56: on a wrapped wall the plan follows the local wall size
+    plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n) if spec.get("wrapped") else None
+    stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
+                     plan_scale=plan)
+    if spec.get("wrapped") and n > 0:
+        rec["first_cells"] = PL.first_cells(stack, first)
+    return stack
+
+
+def bare_mask(ws: Path, V: np.ndarray) -> np.ndarray | None:
+    """LAD-cfd-30: the wall nodes at the points listed in BARE_FILE (mm, the runner's bare-column rounds), or None when
+    there is no such file. A point matches the node it lies on (within a millionth of the wall's size)."""
+    p = ws / BARE_FILE
+    if not p.is_file():
+        return None
+    from scipy.spatial import cKDTree
+    pts = np.asarray(np.load(p), dtype=float).reshape(-1, 3)
+    if not len(pts):
+        return None
+    d, _i = cKDTree(pts).query(V)
+    return d <= 1e-6 * float(np.ptp(V, axis=0).max())
+
+
+def wrap(ws: Path, spec: dict, rec: dict) -> int:
+    """LAD-cfd-30, THE WRAP STAGE: the staged file's triangles (input.stl, metres) wrapped into one clean closed wall
+    (cad/alpha_wrap, WRAP-1..6), written as the wall surface every route reads (SURFACE_STL, mm). WRAP_REFUSED with the
+    words in the record when no clean wall can be made."""
+    import shutil
+
+    from meshpipeline.cad.alpha_wrap.stage import WALL_FILE, run_wrap_wall
+    from meshpipeline.cad.alpha_wrap.wrap import WrapRefused
+    info = spec.get("wrap") if isinstance(spec.get("wrap"), dict) else {}
+    try:
+        out = run_wrap_wall(ws / "input.stl", ws / WRAP_DIR, hmax_mm=float(spec["wall_m"]) * MM,
+                            hmin_mm=float(spec["min_m"]) * MM, timeout_s=float(info.get("seconds") or 2400.0),
+                            reason=str(info.get("reason") or ""),
+                            log=lambda line: print(line, flush=True))
+    except WrapRefused as exc:
+        rec.update(wrap=exc.record, why=exc.words)
+        return WRAP_REFUSED
+    shutil.copyfile(ws / WRAP_DIR / WALL_FILE, ws / SURFACE_STL)
+    rec.update(wrap=out, triangles=int(out.get("wall_triangles") or 0), closed=True)
+    return 0
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:
@@ -1340,6 +1392,8 @@ def main(argv: list[str]) -> int:
         if stage == "surface":
             cad = json.loads((ws / "bodyfit_cad.json").read_text())
             rc = surface(ws, spec, cad, rec)
+        elif stage == "wrap":
+            rc = wrap(ws, spec, rec)
         else:
             rc = volume(ws, spec, stage, rec)
     except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides

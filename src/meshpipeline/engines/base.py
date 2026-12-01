@@ -535,6 +535,10 @@ class EngineSpec:
     #: does not put weak or outside, ahead of the record (ENG-2..4). A fact nobody measured makes
     #: no first pick. The user's own engine still wins (ENG-6). Empty = never the first pick.
     first_pick: tuple[TurfRow, ...] = ()
+    #: ENG-13: MORE WAYS TO BE THE FIRST PICK - groups of TurfRow conditions, each group on its own the way
+    #: `first_pick` is (every row of the group holds, measured, on the flow it names). The CAD-fitted mesher's second
+    #: group: an external file that is not one clean closed solid, wrapped first (LAD-cfd-30). Empty = none.
+    first_pick_also: tuple[tuple[TurfRow, ...], ...] = ()
 
     def forms_for(self, flow: str) -> tuple[str, ...] | None:
         """The geometry forms this bundle consumes for `flow`, or None when it is not designed

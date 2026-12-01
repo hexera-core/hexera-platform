@@ -977,14 +977,73 @@ def _floor_gap(V, D, floor) -> np.ndarray:
     return np.where(down > 1e-12, above / np.where(down > 1e-12, down, 1.0), np.inf)
 
 
+#: CFDREQ-56: the local plan's top layer sits this far under FLAT_TOP of the node's smallest wall face, and no node's
+#: plan is more than LOCAL_PLAN_GRADE times its neighbour's (under NEIGHBOUR_RATIO, so the taper never fights it)
+RULE_LOCAL_PLAN = "CFDREQ-56"
+LOCAL_PLAN_MARGIN = 0.9
+LOCAL_PLAN_GRADE = 1.3
+
+
+def local_plan_scale(V, T, *, first: float, growth: float, n: int) -> np.ndarray:
+    """CFDREQ-56, THE PLAN THAT FOLLOWS THE LOCAL WALL SIZE (a wrapped wall: its triangles are far smaller on thin parts
+    and edges than the body plan's, and a body-sized stack is cut nearly everywhere there - lab 30 Nov: the glider's
+    full stack on 0% of its wall). Per node the share of the asked stack whose top layer is LOCAL_PLAN_MARGIN x
+    FLAT_TOP of the node's smallest wall face's width (the square root of its area) - the same count and growth, every
+    height scaled - graded so no node's share is over LOCAL_PLAN_GRADE x a neighbour's. 1 where the asked stack fits."""
+    V = np.asarray(V, dtype=float)
+    T = np.asarray(T, dtype=np.int64)
+    H = stack_heights(first, growth, n)
+    if n <= 0 or len(H) < 2:
+        return np.ones(len(V))
+    top = float(H[-1] - H[-2])
+    _nrm, area = _face_normals(V, T)
+    root = np.full(len(V), np.inf)
+    np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(np.maximum(area, 0.0)), 3))
+    sp = np.minimum(1.0, LOCAL_PLAN_MARGIN * FLAT_TOP * root / max(top, 1e-300))
+    E = _edges(T)
+    for _ in range(2000):
+        new = sp.copy()
+        np.minimum.at(new, E[:, 0], LOCAL_PLAN_GRADE * sp[E[:, 1]])
+        np.minimum.at(new, E[:, 1], LOCAL_PLAN_GRADE * sp[E[:, 0]])
+        if np.allclose(new, sp):
+            break
+        sp = new
+    return sp
+
+
+def first_cells(stack: LayerStack, first: float) -> dict:
+    """CFDREQ-56, WHAT THE WALL GOT: the first-cell height on the layered wall (by wall area, mm) against the one asked
+    (`first`), and the share of the wall at the asked height (within 1%) and at half of it or more."""
+    V, T = stack.V, stack.T
+    _nrm, area = _face_normals(V, T)
+    tri_s = stack.s[T].mean(axis=1) if len(T) else np.zeros(0)
+    h = tri_s * float(first)
+    tot = max(float(area.sum()), 1e-300)
+    lay = tri_s > 0
+    out = {"rule": RULE_LOCAL_PLAN, "asked_mm": float(first),
+           "area_at_ask_share": round(float(area[tri_s >= 0.99].sum() / tot), 4),
+           "area_half_ask_share": round(float(area[tri_s >= 0.5].sum() / tot), 4),
+           "area_layered_share": round(float(area[lay].sum() / tot), 4)}
+    if lay.any():
+        o = np.argsort(h[lay])
+        c = np.cumsum(area[lay][o]) / float(area[lay].sum())
+        for q in (10, 50, 90):
+            out[f"first_p{q}_mm"] = round(float(h[lay][o][min(int(np.searchsorted(c, q / 100.0)), len(o) - 1)]), 6)
+    return out
+
+
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
-          gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None) -> LayerStack:
+          gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
+          plan_scale=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
     tapers down to them as to a sharp edge) and the gap rays meet the floor as they meet the wall. `bare_nodes` (bool
     per wall node): any other nodes with no layers, the stack tapering to them the same way (an internal wall's rims,
-    where staged caps close the filler surface). None: unchanged."""
+    where staged caps close the filler surface; a wrapped wall's spots under checkMesh's bad cells, LAD-cfd-30). None:
+    unchanged. `plan_scale` (float per wall node, 0..1): the stack's plan at each node as a share of the asked one
+    (CFDREQ-56, a wrapped wall: local_plan_scale) - a cap on the node's scale before every other rule; None: the asked
+    stack everywhere."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -1019,6 +1078,12 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
             slot_gap = np.where(cut, np.minimum(slot_gap, g_), slot_gap)
             s = np.minimum(s, hs / total)
         rec["nodes_cut_slot_core"] = int(slot_cut.sum())
+    if plan_scale is not None:
+        # CFDREQ-56: the plan that follows the local wall size - a cap before every rule below
+        sp = np.clip(np.asarray(plan_scale, dtype=float).reshape(-1), 0.0, 1.0)
+        s = np.minimum(s, sp)
+        rec["plan_scale_min"] = float(sp.min()) if len(sp) else 1.0
+        rec["plan_scale_p50"] = float(np.median(sp)) if len(sp) else 1.0
     if floor is not None:
         on = _on_floor(V, floor)
         s[on] = 0.0
@@ -1425,5 +1490,5 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
             "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"]}
 
 
-__all__ = ["LayerStack", "RULE", "build", "cell_angles", "crossing_triangles", "stack_heights", "step_bands", "stitch",
-           "write_polymesh"]
+__all__ = ["LayerStack", "RULE", "RULE_LOCAL_PLAN", "build", "cell_angles", "crossing_triangles", "first_cells",
+           "local_plan_scale", "stack_heights", "step_bands", "stitch", "write_polymesh"]

@@ -1,0 +1,240 @@
+# Responsibility: LAD-cfd-30 - the CAD-fitted run on a WRAPPED wall: when the file is not one clean closed solid (or its
+# wall guards refuse it) in external flow, wrap it, grow route P's layers on the wrap with the cube fill, and give up the
+# layers only at the spots under checkMesh's bad cells, at most BARE_ROUNDS times.
+# Owns: when the wrapped path runs, its rounds and their bare spots, the pick among them, and the record and words the
+# delivery carries (WRAP-6).
+# Boundaries: runs inside the mesh image through the runner's own stage and route functions (handed in); the wrap is
+# cad/alpha_wrap's, the layers prism_layers', the cubes hexcore_block's. Decides nothing about other engines: a refused
+# wrap or an unsound mesh ends this engine's attempt and the ladder goes on (LAD-cfd-31).
+# Collaborates with: engines/bodyfit/runner.py (calls wanted / run / result_words), engines/bodyfit/bodyfit_mesh.py
+# (the wrap stage, BARE_FILE), engines/bodyfit/bad_cells.py (where checkMesh flagged).
+"""THE WRAPPED RUN (docs/RULES.md LAD-cfd-30).
+
+Route A (gmsh's own layers) and route B (snappyHexMesh's layers on the tetrahedra) were measured on wrap walls and fail
+there: A's layers collide in narrow gaps, B leaves inverted cells in its layers (lab, 30 Nov: Camaro, broken car, 25
+board bodies). Route P - the product's own prism columns, stepped where there is no room - with the cube fill gave no
+broken cell on any wrap wall. What it leaves is a few skewed faces at the wall; checkMesh names them in its sets. Each
+round takes the layers off the wall columns under those places (within two stacks of the wall) and a ring of
+BARE_RING edges round them, and builds route P again - at most BARE_ROUNDS rounds, the best round kept (a clean one
+first, else the better by the product's route pick). The rounds are repeatable: one thread for the fill, a fixed seed.
+"""
+from __future__ import annotations
+
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+RULE = "LAD-cfd-30"
+BARE_ROUNDS = 3
+BARE_RING = 2
+#: bad places this many stack heights from the wall or nearer are the layers' (farther ones the fill's)
+NEAR_STACKS = 2.0
+#: the wrap stage's own time, at most this share of the job's (its escalation and remesh included)
+WRAP_TIME_SHARE = 0.35
+WRAP_MAX_SECONDS = 2400.0
+#: the reasons a file is wrapped (bodyfit_spec.json "wrap": {"reason": ...})
+REASON_STL = "stl"
+REASON_NOT_CLOSED = "not_closed"
+REASON_FOLDED = "folded"
+
+
+def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
+    """(whether the wrapped path runs, why not when it does not). It runs in external flow when the plan allows it
+    (spec["wrap"]) and the file needs it: a triangle file (no surface stage), or the surface stage refused the CAD -
+    not closed (exit NOT_CLOSED) or folded / crossing (exit FOLDED). A body on the ground is left out (follow-up: the
+    floor cut on a wrapped body)."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    info = spec.get("wrap")
+    if not isinstance(info, dict) or not info.get("allowed"):
+        return False, "the plan does not allow a wrap"
+    if spec.get("flow") == "internal":
+        return False, "internal flow is not wrapped here"
+    if spec.get("ground"):
+        return False, "a body standing on the ground is not wrapped yet (its floor would have to be cut on the wrap)"
+    if info.get("reason") == REASON_STL:
+        return True, ""
+    if surface_rc in (BM.NOT_CLOSED, BM.FOLDED):
+        return True, ""
+    return False, "the file's own surface is sound"
+
+
+def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    if (spec.get("wrap") or {}).get("reason") == REASON_STL:
+        return REASON_STL
+    if surface_rc == BM.FOLDED:
+        return "crossing" if int(surf.get("crossing_triangles") or 0) else REASON_FOLDED
+    return REASON_NOT_CLOSED
+
+
+def bare_points(ws: Path, spec: dict, *, ring: int = BARE_RING) -> tuple[np.ndarray, dict]:
+    """(wall points in mm to take the layers off, record): the wall nodes nearest every place checkMesh flagged within
+    NEAR_STACKS stack heights of the wall, and `ring` edges round them."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    places, counts = bad_places(ws)
+    rec: dict = {"sets": counts, "places": int(len(places))}
+    if not len(places):
+        return np.zeros((0, 3)), rec
+    V, T = BM._read_wall(ws)
+    band = P.stack_height(float(spec.get("first_m") or 0.0), float(spec.get("layer_growth") or 1.2),
+                          int(spec.get("layers") or 0)) * BM.MM
+    d, vi = cKDTree(V).query(np.asarray(places, float) * BM.MM)
+    near = d <= NEAR_STACKS * max(band, 1e-9)
+    rec["near_wall"] = int(near.sum())
+    mask = np.zeros(len(V), bool)
+    mask[vi[near]] = True
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    for _ in range(int(ring)):
+        hit = mask[E[:, 0]] | mask[E[:, 1]]
+        mask[E[hit].ravel()] = True
+    rec["nodes"] = int(mask.sum())
+    return V[mask], rec
+
+
+def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
+    """(connected spots, share of the wall's area) of the wall nodes at `pts`."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    if not len(pts):
+        return 0, 0.0
+    d, _i = cKDTree(pts).query(V)
+    m = d <= 1e-6 * float(np.ptp(V, axis=0).max())
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    ins = m[E[:, 0]] & m[E[:, 1]]
+    g = coo_matrix((np.ones(int(ins.sum())), (E[ins, 0], E[ins, 1])), shape=(len(V), len(V)))
+    _n, lab = connected_components(g, directed=False)
+    a = 0.5 * np.linalg.norm(np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]), axis=1)
+    touched = m[T].any(axis=1)
+    return int(len(np.unique(lab[m]))), float(a[touched].sum() / max(float(a.sum()), 1e-300))
+
+
+def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
+        prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
+        log_lines: list) -> dict | None:
+    """THE WRAPPED RUN: the wrap stage, the hex core, route P and its bare rounds. Returns the chosen route P entry (its
+    mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh)."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import plan as P
+    t0 = time.monotonic()
+    budget = float(spec.get("time_budget_s") or 0.0) or (deadline - t0)
+    info = dict(spec.get("wrap") or {})
+    info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, deadline - time.monotonic()))
+    spec["wrap"] = info
+    P.write_spec(ws, spec)
+    rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+    w = dict(rec.get("wrap") or {})
+    record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
+    if rc != 0:
+        why = w.get("refused") or rec.get("why") or f"the wrap stage stopped (exit {rc})"
+        record["wrap"]["refused"] = why
+        log_lines.append(f"[bodyfit] wrap refused: {why}")
+        return None
+    log_lines.append(f"[bodyfit] wrapped wall: {w.get('wall_triangles')} triangles, alpha {w.get('alpha_mm'):.4g} mm")
+    spec["wrapped"] = True
+    P.write_spec(ws, spec)
+    prepare()
+    best: dict | None = None
+    best_round = -1
+    bare = np.zeros((0, 3))
+    rounds: list[dict] = []
+    (ws / BM.BARE_FILE).unlink(missing_ok=True)
+    for k in range(BARE_ROUNDS + 1):
+        if time.monotonic() >= deadline - 120.0 or (best is None and k and time.monotonic() >= share_by):
+            break
+        r = route(ws, "P", spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        r["bare_round"] = k
+        r["bare_nodes"] = int(len(bare))
+        record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
+        said = "clean" if P.clean(r) else (r.get("why") or r.get("fatal") or "checks missed")
+        log_lines.append(f"[bodyfit] wrapped route P round {k}: {said}")
+        if "mesh_ok" not in r:
+            break
+        better = best is None or P.clean(r) and not P.clean(best) or (not P.clean(best) and P.better(r, best))
+        new, why = (np.zeros((0, 3)), {}) if P.clean(r) else _next_bare(ws, spec)
+        rounds.append({"round": k, "clean": P.clean(r), "failed_checks": r.get("failed_checks"),
+                       "fatal": bool(r.get("fatal")), "cells": r.get("cells"), "bare_nodes": int(len(bare)), **why})
+        if better:
+            best, best_round = r, k
+            keep(ws, "P")
+            np.save(ws / "_bare_best.npy", bare)
+        if P.clean(r) or not len(new):
+            break
+        bare = np.unique(np.vstack([bare, new]).round(9), axis=0)
+        np.save(ws / BM.BARE_FILE, bare)
+    record["wrap"]["rounds"] = rounds
+    if best is None:
+        return None
+    restore(ws, "P")
+    src = ws / "_bare_best.npy"
+    if src.exists():
+        shutil.move(str(src), str(ws / BM.BARE_FILE))
+    V, T = BM._read_wall(ws)
+    pts = np.load(ws / BM.BARE_FILE) if (ws / BM.BARE_FILE).exists() else np.zeros((0, 3))
+    n_spots, share = _spots(V, T, pts)
+    record["wrap"].update(chosen_round=best_round, bare_spots=n_spots, bare_area_share=round(share, 6),
+                          first_cells=best.get("first_cells"))
+    return best
+
+
+def _next_bare(ws: Path, spec: dict) -> tuple[np.ndarray, dict]:
+    try:
+        pts, rec = bare_points(ws, spec)
+    except (OSError, ValueError) as exc:
+        return np.zeros((0, 3)), {"bare_why": f"the bad places could not be read ({exc})"}
+    return pts, {"bad_places": rec.get("places"), "bad_near_wall": rec.get("near_wall"), "new_bare_nodes": rec.get("nodes")}
+
+
+def delivered(record: dict) -> dict:
+    """The wrap's part of the quality record a delivered wrapped mesh carries (and the job record reads): the numbers
+    and the sentence (WRAP-6), the first cells against the ask (CFDREQ-56)."""
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    w = record.get("wrap") or {}
+    d = w.get("distances") or {}
+    out = {"rule": RULE, "wrapped": True, "reason": w.get("reason"), "alpha_mm": w.get("alpha_mm"),
+           "sealed_gap_mm": w.get("sealed_gap_mm"), "wall_triangles": w.get("wall_triangles"),
+           "bare_spots": w.get("bare_spots"), "bare_area_share": w.get("bare_area_share"),
+           "rounds": len(w.get("rounds") or []), "chosen_round": w.get("chosen_round"),
+           **{k: d.get(k) for k in ("wall_to_file_p95_mm", "wall_to_file_max_mm", "file_to_wall_p95_mm",
+                                    "file_to_wall_max_mm", "sharp_edges_p95_mm", "sharp_edges_max_mm", "spot_count")
+              if d.get(k) is not None}}
+    fc = w.get("first_cells")
+    if isinstance(fc, dict):
+        out["first_cells"] = fc
+    out["words"] = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    fw = first_cell_words(fc)
+    if fw:
+        out["first_cell_words"] = fw
+    return out
+
+
+def first_cell_words(fc) -> str:
+    """CFDREQ-56: the first-cell height reached against the one asked, in one sentence."""
+    if not isinstance(fc, dict) or not fc.get("asked_mm"):
+        return ""
+    from meshpipeline.cad.alpha_wrap.words import _mm
+    at = 100.0 * float(fc.get("area_at_ask_share") or 0.0)
+    half = 100.0 * float(fc.get("area_half_ask_share") or 0.0)
+    if at >= 99.0:
+        return f"The first wall cell is {_mm(fc['asked_mm'])} tall everywhere, as asked."
+    med = fc.get("first_p50_mm")
+    return (f"The first wall cell was asked at {_mm(fc['asked_mm'])}; on the wrapped wall it reaches that on {at:.0f}% "
+            f"of the wall and at least half of it on {half:.0f}%" + (f" (median {_mm(med)})" if med else "")
+            + ": the layers are made thinner where the wall's cells are small, so each cell keeps a sound shape.")
+
+
+def refused_output(record: dict) -> str:
+    from meshpipeline.cad.alpha_wrap.words import refused_words
+    w = record.get("wrap") or {}
+    return str(w.get("words") or refused_words(str(w.get("refused") or "the wrap stage stopped")))
+
+
+__all__ = ["BARE_RING", "BARE_ROUNDS", "REASON_FOLDED", "REASON_NOT_CLOSED", "REASON_STL", "RULE", "bare_points",
+           "delivered", "first_cell_words", "reason_of", "refused_output", "run", "wanted"]

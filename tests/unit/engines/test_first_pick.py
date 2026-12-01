@@ -44,7 +44,6 @@ def test_a_body_on_the_ground_too():
 
 
 @pytest.mark.parametrize("change", [
-    {"closed": False},                       # loose faces or open edges: outside its turf
     {"closed": None},                        # nobody measured it: no first pick on a guess
     {"form": "surface"},                     # a file of triangles has no CAD faces
     {"form": ""},
@@ -53,6 +52,30 @@ def test_no_first_pick_where_a_condition_is_not_measured_to_hold(change):
     rec = _rec({**CLEAN, **change})
     assert rec.fit_of("bodyfit").rule != "ENG-12"
     assert rec.engine != "bodyfit"
+
+
+def test_an_open_external_file_is_the_first_pick_wrapped_first():
+    # ENG-13 (rulebook 140): loose faces or open edges - CAD or triangles - are wrapped into one clean wall first
+    for change in ({"closed": False}, {"closed": False, "form": "surface"}):
+        rec = _rec({**CLEAN, **change})
+        top = rec.fit_of("bodyfit")
+        assert rec.engine == "bodyfit" and top.rule == F.RULE_FIRST_PICK_WRAP == "ENG-13", change
+        assert "wrapped" in rec.reason
+        assert set(rec.ranking[1:3]) == {"snappy", "cfmesh"}     # the fallback on the file as drawn (LAD-cfd-31)
+
+
+def test_a_triangle_file_of_overlapping_shells_too_but_not_one_clean_shell():
+    rec = _rec({**CLEAN, "form": "surface", "n_solids": 3})
+    assert rec.engine == "bodyfit" and rec.fit_of("bodyfit").rule == "ENG-13"
+    rec = _rec({**CLEAN, "form": "surface", "n_solids": 1})
+    assert rec.engine != "bodyfit"
+
+
+def test_a_users_engine_still_wins_over_the_wrap_pick():
+    rec = _rec({**CLEAN, "closed": False})
+    assert rec.engine == "bodyfit"
+    spec = get_spec("bodyfit")
+    assert spec.first_pick_also and row_problems(spec) == []
 
 
 def test_internal_flow_stays_on_todays_meshers():
