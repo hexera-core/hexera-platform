@@ -67,6 +67,7 @@ from meshpipeline.cad.repair_v5 import facet_local as FL
 from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import narrow as N
 from meshpipeline.cad.repair_v5 import open_shell as S
+from meshpipeline.cad.repair_v5 import per_body as PB
 from meshpipeline.cad.repair_v5 import quality as QL
 
 DefectClass = Literal[
@@ -657,15 +658,50 @@ def predicted_after(pool: Any, ws_before: Any, ws_after: Any, defect: Defect) ->
     return {m: sum(int(r["by_member"].get(m) or 0) for r in rows) for m in members}
 
 
+def _attach_local(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str, list[str]], *,
+                  h_mm: float) -> list[Defect]:
+    """`facet_local.attach_local` with each defect measured at ITS element size (`per_body.h_for`: an alone defect's
+    body is meshed at its own size). One call per distinct size; the list keeps its order."""
+    sizes = [PB.h_for(d, h_mm) for d in defects]
+    out = list(defects)
+    for h in dict.fromkeys(sizes):
+        at = [i for i, s in enumerate(sizes) if s == h]
+        for i, d in zip(at, FL.attach_local(pool, ws, [defects[i] for i in at], site_faces, h_mm=h), strict=True):
+            out[i] = d
+    return out
+
+
 def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[Defect], *, h_mm: float,
-             source_step: str | None = None, report: Any = None, pair_cache: PairCache | None = None) -> list[Defect]:
+             source_step: str | None = None, report: Any = None, pair_cache: PairCache | None = None,
+             per_body_s: float = 0.0, clock: Any = None) -> list[Defect]:
     """`defects` (the loop's, on `ws`, from `verdict` and its `sites`) with `cls`, `cause`, `rule` and `evidence`
     filled, in repair order. One `v5_pair_facts` call per site, shared by its defects. A site's extra measurement
     failing degrades its cause (pairs = []), never loses the defect. Then ONE `v5_brep_facts` call puts the
     invalid_brep_tolerance detectors' faults on the defects (`attach_faults`); the units verdict is handed to
-    `report(units=...)` whatever it is (the owner: report it either way)."""
+    `report(units=...)` whatever it is (the owner: report it either way).
+
+    FIRST, PER-BODY DIAGNOSIS (`per_body`, owner 2026-11-30), inside `per_body_s` seconds: each body (a contact pair,
+    a single body's region) meshed alone by the members the whole part fails; the members' failures there become the
+    defects of those members, located on the body that fails, and are classified below like every other defect."""
+    import time
+
     from meshpipeline.cad.repair_v4.sites import _call, _reverse
 
+    clock = clock or time.monotonic
+    per_body: dict | None = None
+    if per_body_s > 0:
+        start = clock()
+        bounded = Q.DeadlinePool(pool, start + per_body_s, clock, {},
+                                 why="not started: the per-body share of the wall is spent")
+        defects, alone_sites, done = PB.diagnose_alone(bounded, ws, verdict, defects, h_mm=h_mm, budget_s=per_body_s,
+                                                       clock=clock, locate_pool=pool)
+        sites = [*sites, *alone_sites]
+        if done.mode != "off":
+            per_body = done.fields()
+            from meshpipeline.cad.repair_v5 import events as EV
+
+            EV.emit(PB.EVENT, **per_body)
+            per_body["line"] = done.line()
     by_id = {s.id: s for s in sites}
     reverse = _reverse(ws)
     min_sicn = {m.name: getattr(m, "min_sicn", None) for m in getattr(verdict, "panel", []) or []
@@ -688,30 +724,33 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
             continue
         faces = [e for e in site.entities if e[:1] == "F" and e in ws.indices]
         site_faces[d.id] = faces
+        # per-body (owner 2026-11-30): a defect found on a body meshed ALONE is diagnosed at the size it was meshed at
+        h_d = PB.h_for(d, h_mm)
         if site.id not in pairs_of:
             lineage = str(getattr(ws, "original", "") or "")
-            ckey = (lineage, tuple(sorted(faces)), round(GAP_REACH_H * h_mm, 9))
+            ckey = (lineage, tuple(sorted(faces)), round(GAP_REACH_H * h_d, 9))
             cacheable = pair_cache is not None and bool(faces and lineage)
             hit = cached_pairs(pair_cache, ws, ckey, faces) if cacheable else None  # type: ignore[arg-type]
             if hit is not None:
                 pairs_of[site.id] = hit
             else:
-                answer = _call(pool, "v5_pair_facts", {"brep_path": ws.brep_path, "max_gap_mm": GAP_REACH_H * h_mm,
+                answer = _call(pool, "v5_pair_facts", {"brep_path": ws.brep_path, "max_gap_mm": GAP_REACH_H * h_d,
                                                         "faces": [ws.indices[f] for f in faces]}) if faces else None
                 pairs_of[site.id] = _translate_pairs((answer or {}).get("pairs", []), reverse)
                 if answer is not None and cacheable:
                     store_pairs(pair_cache, ws, ckey, pairs_of[site.id])  # type: ignore[arg-type]
-        pairs = pairs_of[site.id]
+        # ... and a body that fails alone is not failing at a partner: its close pairs are its own
+        pairs = PB.within(pairs_of[site.id], d)
         if d.kind == "mesher" and d.code in CLOSE_KINDS and not faces:
             # step 7: a failure that names no face is given the whole part's close pairs (one scan per file)
             pairs, scanned = whole_part_pairs(pool, ws, h_mm=h_mm, file_key=source_step)
         if d.kind == "mesher" and d.code in CLOSE_KINDS and pairs:
-            pairs = predicted(pool, ws, pairs, h_mm=h_mm)
+            pairs = predicted(pool, ws, pairs, h_mm=h_d)
         mine = set(site.entities) | set(d.entities)
         hard = [h for h in hard_all if d.kind == "validity" and h["code"] == d.code
                 and (mine & set(h["entities"]) or not h["entities"])]
         view = _own_view(site, d)
-        cls, rule, cause = classify_site(view, pairs=pairs, h_mm=h_mm, hard=hard, min_sicn=min_sicn,
+        cls, rule, cause = classify_site(view, pairs=pairs, h_mm=h_d, hard=hard, min_sicn=min_sicn,
                                          diagonal_mm=getattr(ws, "part_diag_mm", None))
         if cls == "close_faces" and not faces:
             cause = {**cause, "located_by": "whole_part_scan"}
@@ -719,7 +758,7 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
                                        evidence=tuple(dict(f) for f in view.graph["failures"])))
     # round 2: a crossing close_faces did not confirm, measured where it is - within a face, across a shared edge, at
     # touching faces (`facet_local`: each gmsh member's own 2D mesh of the site's faces, the whole part if none)
-    out = FL.attach_local(pool, ws, out, site_faces, h_mm=h_mm)
+    out = _attach_local(pool, ws, out, site_faces, h_mm=h_mm)
     shells = [d for d in out if d.cls == S.CLASS]
     if shells:
         # v5 step 11: ONE shell measurement puts the open_shell_volume cause kind (gap / hole / sheet / ...) on them
@@ -755,11 +794,12 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
         report(units=F.units_verdict(unit, (facts or {}).get("diag_mm"), (facts or {}).get("max_tolerance")),
                faults=[{"kind": f.kind, "entities": list(f.entities)[:8], "why": f.why} for f in faults],
                facts_truncated=bool((facts or {}).get("truncated")), facts_measured=facts is not None,
-               **({"close_scan": scanned} if scanned is not None else {}), quality=quality)
+               **({"close_scan": scanned} if scanned is not None else {}), quality=quality,
+               **({"per_body": per_body} if per_body is not None else {}))
     # v5 step 8: the overlap_self_intersection detectors (duplicate body, the self-intersection's faces)
     from meshpipeline.cad.repair_v5 import overlap as O
 
     out = O.attach_overlap_facts(out, O.measure_overlap(pool, ws, out), reverse)
     # v5 step 9: a surface_crossing defect's KIND (duplicate faces, true crossing, near-coincident) from one
     # measurement of the faces at it (`crossing.measure_crossings`); the kind picks the rule seed and aims the menu
-    return order(X.measure_crossings(pool, ws, out, h_mm=h_mm))
+    return order(PB.annotate(X.measure_crossings(pool, ws, out, h_mm=h_mm)))

@@ -334,7 +334,9 @@ CONFORMAL_END_SHARE = LIM.PRE_ROUND_END_SHARE
 #: locating and diagnosing the round's defects: past this share the remaining kernel measurements are not started
 #: (each degrades its cause, as a failed measurement always did) so the defects still get their tournaments. r2h: a
 #: defect whose measurement was cut keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`
-DIAGNOSIS_SHARE = 0.25
+DIAGNOSIS_SHARE = LIM.DIAGNOSIS_SHARE
+#: per-body diagnosis (`per_body`, owner 2026-11-30): its share of the class loop's wall, inside the diagnosis window
+PER_BODY_SHARE = LIM.PER_BODY_SHARE
 # --- CRS v5 r2h: every phase in its own bounded share (owner decision 2026-11-26). Step-14 wave (df39e5e29, 145 v5
 # files, 160,823 s): fallback 50.0%, staged healer 14.6%, tournaments 11.8%, diagnosis 5.0%, conformal 4.9%, input
 # verdict 4.6%, final gates 3.6%, heal confirm 2.6%, round panels 1.8%; the loss guard alone 17% (26,646 s).
@@ -476,6 +478,8 @@ def repair_v5(
                     + ("" if facts.get("facts_measured", True) else " [facts unmeasured]"))
             if not notes or notes[-1] != line:
                 notes.append(line)
+            if (facts.get("per_body") or {}).get("line"):
+                notes.append(facts["per_body"]["line"])
             if trace is not None:
                 trace.record("v5_brep_facts", **facts)
 
@@ -483,7 +487,7 @@ def repair_v5(
         timed = DeadlinePool(pool, until, clock, diag_window["spent"])
         out = (diagnose(pool, ws, verdict, sites, defects) if diagnose is not None
                else D.diagnose(timed, ws, verdict, sites, defects, h_mm=h_mm, source_step=original, report=report,
-                            pair_cache=pair_cache))
+                            pair_cache=pair_cache, per_body_s=PER_BODY_SHARE * loop_wall, clock=clock))
         spent = {k: round(v, 1) for k, v in sorted(diag_window["spent"].items(), key=lambda kv: -kv[1])}
         skipped = {k: v for k, v in spent.items() if k.startswith("skipped:")}
         if skipped:
