@@ -539,7 +539,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         # INS-54: the CAD kernel could not build the fluid from the part's faces - the inside wrap builds its wall
         # from the part's own surface and the confirmed openings, and the hex core meshes that
         words = str(fluid.get("words") or FS.aside_words("occ_failed"))
-        why = FS.why_words(str(fluid.get("code") or "occ_failed"))
+        # the CAD kernel's own reason, with its part's numbers (its problem's words; the bare template never)
+        why = str((fluid.get("problem") or {}).get("words") or "").strip().rstrip(".")
+        if not why:
+            why = words.removeprefix("Hex core stepped aside: ").split(". The standard mesher")[0]
         try:
             got = await asyncio.to_thread(_inside_wrap_staging, ws, state, f"the CAD kernel could not build it ({why})")
         except Exception as exc:  # noqa: BLE001 - the wrap's own refusal (the user's to settle) is said instead

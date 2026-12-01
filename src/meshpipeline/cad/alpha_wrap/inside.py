@@ -110,6 +110,9 @@ class Opening:
     lid_radius: float = 0.0
     plane: dict = field(default_factory=dict)
     seed: np.ndarray | None = None
+    #: THE MOUTH'S OUTLINE: per RIM_BINS angle round the centre (in the lid's plane), how far out the wall's section
+    #: just inside the mouth lies (its innermost point there); None when it does not ring the centre
+    rim: np.ndarray | None = None
 
 
 def closed_of(holes: list) -> list[Opening]:
@@ -237,6 +240,59 @@ def rim_reading(T: np.ndarray, o: Opening, n: np.ndarray, depth: float) -> dict:
             "segments": int(len(seg)), "nearest_mm": round(float(r.min()), 4)}
 
 
+#: the mouth's outline is read in this many angles round its centre
+RIM_BINS = 72
+#: and is kept when it rings the centre over this share of the angles (the gaps between are filled from either side)
+RIM_PROFILE_COVER = 0.6
+
+
+def plane_basis(n: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    u = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u /= np.linalg.norm(u)
+    return u, np.cross(n, u)
+
+
+def rim_profile(T: np.ndarray, o: Opening, n: np.ndarray, depth: float) -> np.ndarray | None:
+    """THE MOUTH'S OUTLINE (o.rim): the wall's section just inside the mouth (`depth` in along -n), its innermost
+    point in each of RIM_BINS angles within the rim band - the bore's own edge, not a counterbore, gasket step or
+    flange face beyond it. Angles with no point take their neighbours'. None when under RIM_PROFILE_COVER rings it."""
+    c = o.centre - depth * n
+    seg = plane_section(T, c, n)
+    if not len(seg):
+        return None
+    P = seg.reshape(-1, 3) - c
+    P = P - np.outer(P @ n, n)
+    r = np.linalg.norm(P, axis=1)
+    band = (r >= RIM_BAND[0] * o.half) & (r <= RIM_BAND[1] * o.half)
+    if not band.any():
+        return None
+    u, v = plane_basis(n)
+    k = (np.floor((np.arctan2(P[band] @ v, P[band] @ u) + np.pi) / (2 * np.pi) * RIM_BINS).astype(int)) % RIM_BINS
+    prof = np.full(RIM_BINS, np.inf)
+    np.minimum.at(prof, k, r[band])
+    have = np.isfinite(prof)
+    if have.mean() < RIM_PROFILE_COVER:
+        return None
+    idx = np.arange(RIM_BINS)
+    hv = idx[have]
+    prof[~have] = np.interp(idx[~have], np.concatenate([hv - RIM_BINS, hv, hv + RIM_BINS]),
+                            np.tile(prof[have], 3))
+    return prof
+
+
+def rim_at(o: Opening, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(radius in the lid's plane, the mouth's outline at that angle) for points X; the outline is +inf with none."""
+    rel = X - o.centre
+    ax = rel @ o.normal
+    flat = rel - np.outer(ax, o.normal)
+    rad = np.linalg.norm(flat, axis=1)
+    if o.rim is None:
+        return rad, np.full(len(X), np.inf)
+    u, v = plane_basis(o.normal)
+    k = (np.floor((np.arctan2(flat @ v, flat @ u) + np.pi) / (2 * np.pi) * RIM_BINS).astype(int)) % RIM_BINS
+    return rad, o.rim[k]
+
+
 def find_plane(loc, T: np.ndarray, o: Opening, diag: float) -> None:
     """THE OPENING'S PLANE (sets o.normal, o.lid_radius, o.plane): free rays from the confirmed centre. The rays
     that get out of the part's reach point out of the opening (their mean is the first guess); the long rays on the
@@ -289,9 +345,11 @@ def find_plane(loc, T: np.ndarray, o: Opening, diag: float) -> None:
     name, n, rd = best
     o.normal = n
     o.lid_radius = max(LID_HALF * o.half, LID_RIM * float(rd.get("rim_mm") or 0.0))
+    o.rim = rim_profile(T, o, n, depth)
     o.plane = {"from": name, "rim_cover": rd["cover"], "rim_mm": rd.get("rim_mm"),
                "rim_ok": bool(rd["cover"] >= RIM_COVER), "escaping_rays": int(esc.sum()),
-               "candidates": len(cands)}
+               "candidates": len(cands),
+               "outline_mm": None if o.rim is None else [round(float(o.rim.min()), 3), round(float(o.rim.max()), 3)]}
 
 
 def disc(c: np.ndarray, n: np.ndarray, R: float, rings: int = 12, seg: int = 96) -> np.ndarray:
@@ -395,9 +453,11 @@ def lid_faces(V: np.ndarray, F: np.ndarray, ops: list[Opening], offset: float) -
     for k, o in enumerate(ops, 1):
         rel = C - o.centre
         ax = rel @ o.normal
-        rad = np.linalg.norm(rel - ax[:, None] * o.normal, axis=1)
+        rad, rim = rim_at(o, C)
         tol = max(3.0 * offset, 0.03 * o.half)
-        on = (np.abs(ax) <= tol) & (rad <= o.lid_radius) & (N @ o.normal >= cosl) & (lab == 0)
+        # inside the disc AND inside the mouth's own outline: lid faces over a recess, a gasket step or a flange face
+        # beyond the bore's edge close that space as wall (the lab's valve had a saw-toothed star of a patch there)
+        on = (np.abs(ax) <= tol) & (rad <= np.minimum(o.lid_radius, rim + offset)) & (N @ o.normal >= cosl) & (lab == 0)
         lab[on] = k
     return lab
 
@@ -429,8 +489,9 @@ def grow_lid_bands(V: np.ndarray, F: np.ndarray, lab: np.ndarray, ops: list[Open
     for k, o in enumerate(ops, 1):
         rel = C - o.centre
         ax = rel @ o.normal
-        rad = np.linalg.norm(rel - ax[:, None] * o.normal, axis=1)
-        ok = (np.abs(ax) <= BAND_ALPHAS * alpha) & (rad <= o.lid_radius) & off_part & (N @ o.normal > -0.2) & (lab == 0)
+        rad, rim = rim_at(o, C)
+        ok = ((np.abs(ax) <= BAND_ALPHAS * alpha) & (rad <= np.minimum(o.lid_radius, rim + offset)) & off_part
+              & (N @ o.normal > -0.2) & (lab == 0))
         front = [int(f) for f in np.flatnonzero(lab == k)]
         grown = 0
         while front:
@@ -477,6 +538,52 @@ def flatten_lids(V: np.ndarray, F: np.ndarray, lab: np.ndarray, ops: list[Openin
             vv = ring[moved[ring]]
             if not len(vv):
                 break
+        V[vv] = V0[vv]
+        moved[vv] = False
+        undone += int(len(vv))
+    rec["undone"] = undone
+    return V, rec
+
+
+def round_rims(V: np.ndarray, F: np.ndarray, lab: np.ndarray, ops: list[Opening], alpha: float) -> tuple[np.ndarray, dict]:
+    """Each patch's edge onto the mouth's own outline: a point on the edge between the patch and the wall, lying in
+    the lid's plane within 1.5 alpha of the outline, moves along its radius onto it - so the opening's outline is the
+    bore's circle (or slot), never a saw-tooth of the wrap's triangles. A move that makes a flat triangle or a
+    crossing is undone."""
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    V0 = V.copy()
+    rec: dict = {}
+    for k, o in enumerate(ops, 1):
+        if o.rim is None:
+            continue
+        on_lid = np.zeros(len(V), bool)
+        on_wall = np.zeros(len(V), bool)
+        on_lid[F[lab == k].ravel()] = True
+        on_wall[F[lab != k].ravel()] = True
+        b = np.flatnonzero(on_lid & on_wall)
+        if not len(b):
+            continue
+        rad, rim = rim_at(o, V[b])
+        ok = np.isfinite(rim) & (np.abs(rad - rim) <= 1.5 * alpha) & (rad > 1e-9)
+        rel = V[b] - o.centre
+        flat = rel - np.outer(rel @ o.normal, o.normal)
+        unit = flat / np.maximum(rad, 1e-30)[:, None]
+        V[b[ok]] = o.centre + unit[ok] * rim[ok][:, None]
+        rec[o.name] = {"edge_points": int(len(b)), "rounded": int(ok.sum()),
+                       "move_max_mm": round(float(np.abs(rad - rim)[ok].max()), 4) if ok.any() else 0.0}
+    moved = np.any(V != V0, axis=1)
+    undone = 0
+    for _ in range(8):
+        T = V[F]
+        ar2 = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+        el = np.linalg.norm(T - np.roll(T, 1, axis=1), axis=2).max(axis=1)
+        bad = np.union1d(np.flatnonzero(ar2 < 1e-3 * el * el), wall_crossings(V, F))
+        if not len(bad):
+            break
+        vv = np.unique(F[bad].ravel())
+        vv = vv[moved[vv]]
+        if not len(vv):
+            break
         V[vv] = V0[vv]
         moved[vv] = False
         undone += int(len(vv))
@@ -748,6 +855,9 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     closed = [c for c in closed if c.name not in inside_marks]
     if inside_marks:
         rec["closed_holes_inside_left"] = inside_marks
+    for c in closed:
+        # a marked hole's lid spans its own mouth (the bore's outline), never a ring candidate's outer size
+        c.lid_radius = LID_RIM * float(c.rim.max()) if c.rim is not None else LID_HALF * c.half
     rec["closed_holes"] = {c.name: {"centre_mm": _r(c.centre), "normal": _r(c.normal, 5), "half_mm": round(c.half, 4),
                                     "lid_radius_mm": round(c.lid_radius, 4), **c.plane} for c in closed}
     rec["openings"] = {o.name: {"role": o.role, "centre_mm": _r(o.centre), "normal": _r(o.normal, 5),
@@ -778,15 +888,22 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
                    alpha=alpha, d_min=d_min)
         rec["alpha_held_to_floor_from_mm"] = round(alpha, 6)
         alpha, offset = alpha_floor, OFFSET_SHARE * alpha_floor
-    lids = []
-    for o in [*ops, *closed]:
-        lids.append(disc(o.centre, o.normal, o.lid_radius))
-    lids_T = np.concatenate(lids) if lids else np.zeros((0, 3, 3))
-    soup_T = np.concatenate([part_T, lids_T])
-    sd_soup = SurfaceDistance(soup_T, max(diag / 300.0, 1e-9))
+    # THE HOLES MARKED NOT AN OPENING ARE NOT LIDDED UP FRONT (a ring-sized lid on an O-ring groove outside cut a
+    # venturi's bore in two): the wrap runs without them; when it gets out, the marked hole it got out by - the one
+    # nearest the bridge a coarser wrap lays across the way out - is lidded as wall and the wrap runs again, at most
+    # SEAL_ROUNDS times. A way out by no marked hole is refused (where, how wide, and how to settle it).
+    sealed: list[Opening] = []
+
+    def soup_of() -> tuple[np.ndarray, np.ndarray, object]:
+        lids = [disc(o.centre, o.normal, o.lid_radius) for o in [*ops, *sealed]]
+        lT = np.concatenate(lids) if lids else np.zeros((0, 3, 3))
+        sT = np.concatenate([part_T, lT])
+        return lT, sT, SurfaceDistance(sT, max(diag / 300.0, 1e-9))
+    lids_T, soup_T, sd_soup = soup_of()
     attempts: list[dict] = []
     V = F = None
-    for attempt in range(2):
+    attempt = 0
+    while True:
         for o in ops:
             o.seed = place_seed(sd_soup, o, offset)
         seeds = np.asarray([o.seed for o in ops])
@@ -818,8 +935,19 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
             remap[used] = np.arange(len(used))
             V, F = V[used], remap[F]
         a_rec["skin_faces"] = int(len(F))
+        out_by = float(max((lo - V.min(axis=0)).max(), (V.max(axis=0) - hi).max())) if len(F) else 0.0
+        if out_by > LEAK_OFFSETS * offset:
+            hole = _marked_hole_out(closed, sealed, part_T, lids_T, ops, alpha, d_min, workdir, program,
+                                    WRAP_TIME_SHARE * max(60.0, deadline - time.monotonic()), lo, hi)
+            if hole is not None and len(sealed) < SEAL_ROUNDS:
+                sealed.append(hole)
+                a_rec["got_out_by_marked_hole"] = hole.name
+                lids_T, soup_T, sd_soup = soup_of()
+                continue
+            break
         if attempt == 1 or narrowest_mm:
             break
+        attempt = 1
         # the narrowest passage of the space the first wrap reached: a finer wrap when it asks one
         w = part_passage_width(part_T, inside_sides(part_T, V, F, offset, diag))
         a_rec["narrowest_passage_mm"] = None if w is None else round(w, 5)
@@ -829,9 +957,11 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         if a2 >= REWRAP_SHARE * alpha:
             a_rec["finer_wrap_held_by_floor"] = True
             break
+        attempt = 1
         alpha, offset = a2, OFFSET_SHARE * a2
         rec["alpha_from"] = "the narrowest passage measured on the first wrap / 4"
     assert V is not None and F is not None
+    rec["sealed_marked"] = [c.name for c in sealed]
     rec["alpha_mm"], rec["offset_mm"] = round(alpha, 6), round(offset, 7)
     rec["sealed_gap_mm"] = round(2.0 * alpha, 5)
     t = step("wrap", t)
@@ -873,6 +1003,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     lab, brec = grow_lid_bands(Vp, F, lid_faces(Vp, F, ops, offset), ops, part_sd, alpha, offset)
     rec["lid_bands"] = brec
     Vp, rec["lids_flat"] = flatten_lids(Vp, F, lab, ops)
+    Vp, rec["rims_round"] = round_rims(Vp, F, lab, ops, alpha)
     t = step("projection", t)
     # THE SIZED REMESH with the patches kept (each its own reference through mmgs), then THE GATE
     hmax = float(hmax_mm) if hmax_mm else max(d_min / 3.0, 4.0 * alpha)
@@ -921,11 +1052,10 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     remap[used] = np.arange(len(used))
     rec["distances"] = M.distances(part_T, wet_part, W2[used], remap[wf], offset=offset)
     rec["closed_off"] = closed_off(part_T, lids_T, np.asarray([o.seed for o in ops]), V, F, alpha)
-    if closed:
-        # WRAP-8: each hole marked not an opening that the fluid reaches is said closed (its lid lies on the skin)
-        on = lid_faces(V, F, closed, offset)
+    if sealed:
+        # WRAP-8: each hole marked not an opening that the wrap got out by, and that was then closed, is said
         rec["sealed_holes"] = [{"name": c.name, "size_mm": round(c.size, 3), "at_mm": _r(c.centre, 2),
-                                "reached": bool((on == k).any())} for k, c in enumerate(closed, 1)]
+                                "reached": True} for c in sealed]
     A2 = areas(W2, WF2)
     rec["patches"] = {o.name: {"faces": int((L2 == k).sum()), "area_mm2": round(float(A2[L2 == k].sum()), 4),
                                "opening_area_mm2": round(o.area, 4)} for k, o in enumerate(ops, 1)}
@@ -1001,6 +1131,34 @@ def leak_neck(soup_T: np.ndarray, seed: np.ndarray, *, cells: int = NECK_GRID_CE
 
 #: the leak locator doubles the wrap size up to this many times (never past half the smallest opening)
 LEAK_STEPS = 4
+#: at most this many holes marked not an opening are closed one after another (each a wrap more)
+SEAL_ROUNDS = 4
+
+
+def _marked_hole_out(closed, sealed, part_T, lids_T, ops, alpha, d_min, workdir, program, timeout, lo, hi):
+    """The hole marked NOT an opening that the wrap got out by: the one (not yet lidded) nearest the bridge a coarser
+    wrap lays across the way out (sealed_bridge), within its own lid and 2 alpha of its plane. None when the way out is
+    by no marked hole (or cannot be placed)."""
+    left = [c for c in closed if c not in sealed]
+    if not left or program is None:
+        return None
+    try:
+        br = sealed_bridge(part_T, lids_T, ops, alpha, d_min, Path(workdir), program, timeout, lo, hi)
+    except Exception:  # noqa: BLE001 - not placed: the refusal says what it can
+        return None
+    if br is None or br.get("at") is None:
+        return None
+    at = np.asarray(br["at"], float)
+    best, bd = None, np.inf
+    for c in left:
+        rel = at - c.centre
+        ax = float(rel @ c.normal)
+        rad = float(np.linalg.norm(rel - ax * c.normal))
+        if rad <= c.lid_radius + 2.0 * alpha and abs(ax) <= max(c.half, 4.0 * alpha):
+            d = float(np.linalg.norm(rel))
+            if d < bd:
+                best, bd = c, d
+    return best
 
 
 def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path, program, timeout: float,
