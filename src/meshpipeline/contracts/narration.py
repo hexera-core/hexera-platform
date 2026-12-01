@@ -266,7 +266,9 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     (quality.json / the manifest's quality), never anything the reviewer wrote. None when there is
     nothing measured to say. FEA: inverted elements, the worst element (scaled Jacobian, 1 is
     perfect), elements through the thinnest wall; `past_limits` the verdict's FEA rows the mesh
-    misses (good only when there is none). CFD: cells, worst non-orthogonality and skewness."""
+    misses (good only when there is none). CFD: cells, worst non-orthogonality and skewness;
+    `past_limits` the verdict's VER-2 rows the mesh misses - "good" only when it is given and
+    empty (VER-26), never from the angle and skewness alone."""
     from math import floor
 
     from meshpipeline.events import cells_words
@@ -312,7 +314,17 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     if sk is not None:
         bits.append(f"worst skewness {sk:.2g}")
     steep = (no is not None and no > NON_ORTHO_LIMIT) or (sk is not None and sk > SKEWNESS_LIMIT)
-    head = "The mesh is built, with a few steep cells the solver needs care with" if steep else "Quality looks good"
+    # VER-26: "good" only from the WHOLE verdict - `past_limits` the VER-2 rows the mesh misses, read as the verdict
+    # reads them (pipeline/executor._cfd_past_limits). Angle and skewness alone never make it: a mesh of good cubes
+    # whose wall was a patchwork of fine and coarse slabs read "Quality looks good" (dev-areen elbow, 1 Dec)
+    if steep:
+        head = "The mesh is built, with a few steep cells the solver needs care with"
+    elif past_limits:
+        head = "The mesh is built; some figures are past a limit and listed in the report"
+    elif past_limits is None:
+        head = "The mesh is built"
+    else:
+        head = "Quality looks good"
     return plain(f"{head}: {', '.join(bits)}.")
 
 

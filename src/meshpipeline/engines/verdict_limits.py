@@ -22,6 +22,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from meshpipeline.engines.size_smoothness import WALL_FRONT_LIMIT as _SIZE_FRONT_LIMIT
+
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
 _OPENFOAM_HEX = ("snappy", "cfmesh", "snappy_multiregion")
 #: the engines that build one connected fluid region (a second region is a disconnected one)
@@ -41,6 +43,9 @@ NON_ORTHO_SOLVER_CEILING = 85.0
 #: every flow engine whose mesh is a finite-volume mesh judged by checkMesh's measure, gmsh aside (it also builds FEA
 #: meshes, so its row names the flows)
 _FLOW_FV = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid")
+#: VER-26's flow meshers: every finite-volume flow engine but the snap-grid engine, whose electronics grids step their
+#: cells at thin layers by design (its limit is stated once, in engines/size_smoothness)
+_FLOW_SMOOTH = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit")
 #: the keys the engines record their count of faces past 70 degrees under (checkMesh's "severely non-orthogonal")
 _OVER_70_KEYS = ("severe_non_ortho_faces", "non_ortho_faces_over_70", "nonortho_over_70")
 
@@ -98,6 +103,18 @@ PRODUCTION_LIMITS: tuple[Limit, ...] = (
           source="the executor's measured requirement checks (requirement_caveats)"),
     Limit("size_concerns", "A believable size for what it is", "<=", 0, _ALL,
           source="contracts/unit_plausibility (the delivered body's size against what it is)"),
+    # VER-26: HOW EVENLY THE CELL SIZE CHANGES, for every flow mesher (engines/size_smoothness): the share of the wall's
+    # area by a size jump across flat wall that no feature of the part calls for. Angle and skewness never see it: a
+    # cfMesh elbow whose wall was a patchwork of fine and coarse slabs, borders stair-stepped across flat faces, read
+    # "passed" (dev-areen, 1 Dec)
+    Limit("size_smoothness", "Wall where the cell size jumps in patches, with no feature of the part to call for it (share of its area)", "<=",
+          _SIZE_FRONT_LIMIT, _FLOW_SMOOTH,
+          source="docs/RULES.md VER-26 (engines/size_smoothness.py: wall faces 1.6x apart in size on flat wall, no "
+                 "face turned 30 degrees nor the rim within 8 cells; board meshes 0-1.4%, a box-refined patchwork "
+                 "13.4%)"),
+    Limit("size_smoothness", "Wall where the cell size jumps in patches, with no feature of the part to call for it (share of its area)", "<=",
+          _SIZE_FRONT_LIMIT, ("gmsh",), topologies=_CFD,
+          source="docs/RULES.md VER-26 (engines/size_smoothness.py); gmsh on a flow"),
     Limit("cad_fidelity_concerns", "Follows the CAD it was built from (measures missed)", "<=", 0,
           ("snappy", "cfmesh", "gmsh"), topologies=_CFD,
           source="engines/cad_fidelity.py (wall within a cell of the CAD, the CAD reached, the "
@@ -347,6 +364,9 @@ def _measured(key: str, quality: Mapping, facts: Mapping) -> Any:
         return _cad_fidelity_concerns(quality)
     if key in ("requirement_near_misses", "size_concerns"):
         return facts.get(key)
+    if key == "size_smoothness":
+        from meshpipeline.engines.size_smoothness import front_share
+        return front_share(quality)
     return quality.get(key)
 
 
@@ -440,6 +460,11 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
             said = non_ortho_words(quality, measured, limit)
             if said:
                 row["said"] = said
+        _got, _lim = _num(measured), _num(limit)
+        if lim.key == "size_smoothness" and _got is not None and _lim is not None and _got > _lim:
+            from meshpipeline.engines.size_smoothness import words as _smooth_words
+            row["said"] = _smooth_words(_got, _lim)
+            row["rule"] = "VER-26"
         if lim.key == "layer_coverage_pct":
             if quality.get("layer_coverage_basis") in ("first_cell", "first_cell_unmeasured"):
                 row["label"] = "Wall with its first cell at the height asked, or smaller where the part is thin (percent)"

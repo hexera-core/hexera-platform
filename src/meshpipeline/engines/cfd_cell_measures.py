@@ -377,17 +377,22 @@ def _one(case, region: str | None) -> dict | None:
         return None
 
 
-def _measure(m: dict) -> dict:
+def _acc(out: np.ndarray, idx: np.ndarray, vals: np.ndarray) -> None:
+    """out[idx] += vals over the block's own range of cells (a block of faces touches a narrow band of them: owners
+    are sorted)."""
+    if not len(idx):
+        return
+    lo, hi = int(idx.min()), int(idx.max())
+    out[lo:hi + 1] += np.bincount(idx - lo, vals, hi - lo + 1)
+
+
+def volumes_and_centres(m: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(every cell's volume, every cell's centre) of a mesh as read() reads it, a block of faces at a time - passes 1
+    and 2 of measure(), shared with the measures that need only the volumes (engines/size_smoothness)."""
     nc, own, nei = m["n_cells"], m["owner"], m["neighbour"]
     P, V, first, size = m["points"], m["verts"], m["start"], m["size"]
     nf, ni = len(own), len(nei)
-
-    def acc(out: np.ndarray, idx: np.ndarray, vals: np.ndarray) -> None:
-        # over the block's own range of cells (a block of faces touches a narrow band of them: owners are sorted)
-        if not len(idx):
-            return
-        lo, hi = int(idx.min()), int(idx.max())
-        out[lo:hi + 1] += np.bincount(idx - lo, vals, hi - lo + 1)
+    acc = _acc
 
     # pass 1 - cells' estimated centres (the mean of their face centres)
     nfc = (np.bincount(own, minlength=nc) + np.bincount(nei, minlength=nc)).astype(np.float64)
@@ -422,7 +427,15 @@ def _measure(m: dict) -> dict:
                 acc(cc[:, k], n_, pv_n * pc_n[:, k])
     with np.errstate(divide="ignore", invalid="ignore"):
         cc = np.where(np.abs(vol)[:, None] > 0, cc / vol[:, None], cEst)
-    del cEst
+    return vol, cc
+
+
+def _measure(m: dict) -> dict:
+    nc, own, nei = m["n_cells"], m["owner"], m["neighbour"]
+    P, V, first, size = m["points"], m["verts"], m["start"], m["size"]
+    nf, ni = len(own), len(nei)
+    acc = _acc
+    vol, cc = volumes_and_centres(m)
 
     # pass 3 - the figures, face by face, kept as each cell's worst
     non_ortho = np.full(nc, -np.inf)
@@ -527,4 +540,4 @@ def worst_of(fig: dict | None) -> dict:
 
 
 __all__ = ["FACE_BLOCK", "MAX_CELLS", "MEMORY_SHARE", "RULE_MEMORY", "counts", "fits", "measure", "measure_read", "read",
-           "worst_of", "working_set"]
+           "volumes_and_centres", "worst_of", "working_set"]
