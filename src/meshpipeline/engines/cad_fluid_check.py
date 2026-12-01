@@ -99,6 +99,70 @@ def start(ws, t: dict, *, cad_path, to_metres, fluid_domain: bool = False,
         return None
 
 
+#: INS-54 (VER-25 before meshing): what the stage says while the run waits for the check (up to the cap)
+CHECKING_WORDS = "Checking the fluid against your part's own faces (up to a minute)."
+
+
+def check_now(ws, t: dict, *, cad_path, to_metres, fluid_domain: bool = False,
+              cap_s: float = CROSS_CHECK_CAP_S) -> dict | None:
+    """VER-25 BEFORE MESHING: the cross-check run and waited for, up to `cap_s`. Its record (bodyfit_fluid.json) when
+    the fluid from the part's own faces was built in time, else None - the run then carries on as before and the
+    verdict row reports what the check found. Never raises."""
+    import time as _time
+    proc = start(ws, t, cad_path=cad_path, to_metres=to_metres, fluid_domain=fluid_domain, cap_s=cap_s)
+    if proc is None:
+        return None
+    try:
+        proc.wait(timeout=float(cap_s) + 5.0)
+    except subprocess.TimeoutExpired:
+        _stop(proc)
+        return None
+    _time.sleep(0.05)
+    try:
+        from meshpipeline.engines.workspace_facts import CAD_FLUID_RECORD
+        rec = json.loads((Path(ws) / CAD_FLUID_RECORD).read_text())
+        return rec if isinstance(rec, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def hold(ws, t: dict, *, cad_path, to_metres, fluid_domain: bool = False, intake_patches=None, input_kind: str = "",
+         out_dir=None, cap_s: float = CROSS_CHECK_CAP_S) -> dict:
+    """INS-54 with VER-25: the staged record `t`, held to the fluid built from the part's own faces before meshing. When
+    that fluid was built (within the cap) and the staged inside's volume is off it by more than VER-25's band, the
+    inside wrap (cad/alpha_wrap/inside_stage) builds the fluid wall from the part's own surface instead, and the
+    check's record then holds the wrap's volume. Any other outcome returns `t` unchanged (the verdict row reports)."""
+    rec = check_now(ws, t, cad_path=cad_path, to_metres=to_metres, fluid_domain=fluid_domain, cap_s=cap_s)
+    if not rec or not rec.get("ok"):
+        return t
+    from meshpipeline.engines.verdict_limits import STAGED_FLUID_BAND
+    c, s = float(rec.get("volume_m3") or 0.0), float(rec.get("staged_volume_m3") or 0.0)
+    if c <= 0.0 or s <= 0.0 or abs(s - c) / c <= STAGED_FLUID_BAND:
+        return t
+    try:
+        from meshpipeline.cad.alpha_wrap.inside_stage import stage_by_inside_wrap
+        why = (f"the fluid staged from your part was {abs(s - c) / c * 100.0:.0f}% "
+               f"{'larger' if s > c else 'smaller'} than the fluid built from its own CAD faces")
+        out = Path(out_dir) if out_dir else Path(ws) / "_internal_stls"
+        wrapped = stage_by_inside_wrap(ws, out, intake_patches=intake_patches or [], input_kind=input_kind, why=why)
+    except Exception:  # noqa: BLE001 - the staged wall stands; VER-25's row reports the mismatch
+        logger.info("cad fluid cross-check: the inside wrap did not replace the staged wall", exc_info=True)
+        return t
+    if wrapped is None:
+        return t
+    try:
+        from meshpipeline.cad.alpha_wrap.inside_stage import read_report
+        from meshpipeline.engines.workspace_facts import CAD_FLUID_RECORD
+        vol = float((read_report(ws) or {}).get("volume_mm3") or 0.0) * 1e-9
+        if vol > 0.0:
+            rec["staged_volume_m3"] = vol
+            rec["staged_by"] = "inside wrap (INS-54)"
+            (Path(ws) / CAD_FLUID_RECORD).write_text(json.dumps(rec, indent=1, default=float))
+    except Exception:  # noqa: BLE001 - the row then compares the old staging, as before
+        logger.debug("cad fluid cross-check: record not updated", exc_info=True)
+    return wrapped
+
+
 def _stop(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         try:
@@ -107,4 +171,4 @@ def _stop(proc: subprocess.Popen) -> None:
             pass
 
 
-__all__ = ["CHECK_LOG", "CROSS_CHECK_CAP_S", "check_job", "start"]
+__all__ = ["CHECKING_WORDS", "CHECK_LOG", "CROSS_CHECK_CAP_S", "check_job", "check_now", "hold", "start"]

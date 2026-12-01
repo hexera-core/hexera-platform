@@ -35,8 +35,10 @@ def _vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
     return vn / np.maximum(np.linalg.norm(vn, axis=1), 1e-300)[:, None]
 
 
-def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, offset: float) -> tuple[np.ndarray, dict]:
-    """(new points, record): the skin (V, F) pulled onto the file's wetted triangles T_in[wet] (mm)."""
+def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, offset: float, *,
+                 reach_offsets: float = REACH_OFFSETS) -> tuple[np.ndarray, dict]:
+    """(new points, record): the skin (V, F) pulled onto the file's wetted triangles T_in[wet] (mm), from up to
+    reach_offsets offsets away (WRAP-7's inside wrap reaches farther: its rounded corners)."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.inside_space import _closest_on_triangles
@@ -46,7 +48,7 @@ def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray
     V = np.asarray(V, np.float64)
     F = np.asarray(F, np.int64)
     T_in = np.asarray(T_in, np.float64).reshape(-1, 3, 3)
-    reach = REACH_OFFSETS * float(offset)
+    reach = float(reach_offsets) * float(offset)
     rec: dict = {"rule": RULE, "skin_points": int(len(V)), "reach_mm": reach}
     Tw = T_in[wet]
     if not len(Tw):

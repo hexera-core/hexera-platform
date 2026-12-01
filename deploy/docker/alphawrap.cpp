@@ -6,8 +6,13 @@
 // GPL-3.0-or-later; its source is this file, installed beside the binary (docs/reference/third-party.md).
 //
 // usage: hexera-alphawrap <in.stl|.off|.obj|.ply> <out.stl> <alpha> <offset>
+//        hexera-alphawrap --seeds <seeds.xyz> <in> <out.stl> <alpha> <offset>
 //        hexera-alphawrap --version
-// Prints one JSON line {"input_faces", "faces", "vertices", "seconds"}. Exit 0 = a wrap was written,
+// --seeds (the INSIDE wrap, docs/RULES.md WRAP-7): the flood starts from the given points (one "x y z" per line, in the
+// input's units) instead of from outside the input's box (CGAL's seed_points, "wrapping from a cavity"): the result is
+// the closed boundary of the space the seeds reach, `offset` inside the input's walls, oriented to bound that space.
+// CGAL does not use a seed nearer the input than `offset` or outside its box.
+// Prints one JSON line {"input_faces", "seeds", "faces", "vertices", "seconds"}. Exit 0 = a wrap was written,
 // 1 = the input could not be read or has no triangle, 2 = usage, 3 = the wrap came out empty or was not written.
 // Single-threaded and deterministic: the same input and numbers give the same surface.
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
@@ -21,6 +26,8 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <functional>
 #include <iostream>
 #include <vector>
 
@@ -30,11 +37,29 @@ using Mesh = CGAL::Surface_mesh<Point_3>;
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
-    std::cout << "hexera-alphawrap 1 (CGAL " << CGAL_VERSION_STR << ", Alpha_wrap_3, GPL-3.0-or-later)" << std::endl;
+    std::cout << "hexera-alphawrap 2 (CGAL " << CGAL_VERSION_STR << ", Alpha_wrap_3, GPL-3.0-or-later)" << std::endl;
     return 0;
   }
+  std::vector<Point_3> seeds;
+  bool seeded = false;
+  if (argc >= 3 && std::strcmp(argv[1], "--seeds") == 0) {
+    std::ifstream sf(argv[2]);
+    if (!sf) {
+      std::cerr << "seeds not readable: " << argv[2] << "\n";
+      return 2;
+    }
+    double x, y, z;
+    while (sf >> x >> y >> z) seeds.emplace_back(x, y, z);
+    if (seeds.empty()) {
+      std::cerr << "no seed point in " << argv[2] << "\n";
+      return 2;
+    }
+    seeded = true;
+    argv += 2;
+    argc -= 2;
+  }
   if (argc < 5) {
-    std::cerr << "usage: hexera-alphawrap <in> <out.stl> <alpha> <offset>\n";
+    std::cerr << "usage: hexera-alphawrap [--seeds <seeds.xyz>] <in> <out.stl> <alpha> <offset>\n";
     return 2;
   }
   const double alpha = std::atof(argv[3]);
@@ -52,10 +77,14 @@ int main(int argc, char** argv) {
   CGAL::Real_timer timer;
   timer.start();
   Mesh wrap;
-  CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap);
+  if (seeded)
+    CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap, CGAL::parameters::seed_points(std::cref(seeds)));
+  else
+    CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap);
   timer.stop();
   if (num_faces(wrap) == 0) {
-    std::cerr << "the wrap is empty\n";
+    std::cerr << (seeded ? "the wrap is empty (no seed point could be used, or it reached nothing)\n"
+                         : "the wrap is empty\n");
     return 3;
   }
   if (!CGAL::IO::write_polygon_mesh(argv[2], wrap,
@@ -63,7 +92,7 @@ int main(int argc, char** argv) {
     std::cerr << "write failed: " << argv[2] << "\n";
     return 3;
   }
-  std::cout << "{\"input_faces\": " << faces.size() << ", \"faces\": " << num_faces(wrap)
+  std::cout << "{\"input_faces\": " << faces.size() << ", \"seeds\": " << seeds.size() << ", \"faces\": " << num_faces(wrap)
             << ", \"vertices\": " << num_vertices(wrap) << ", \"seconds\": " << timer.time() << "}" << std::endl;
   return 0;
 }

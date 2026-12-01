@@ -766,7 +766,7 @@ POLYMESH_ORIENTED = True
 
 
 def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
-                       wall=None, edges=None, oriented: bool = False) -> dict:
+                       wall=None, edges=None, oriented: bool = False, part_wall: str | None = None) -> dict:
     """Local radius (half the inward chord to the opposite wall, engines/vmtk/lumen_staging)
     at every point of a closed triangulated boundary, and the cells-across it implies.
 
@@ -788,7 +788,10 @@ def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
     triangles are a fan of polygons, which measure_passage explains.
 
     `oriented`: the triangles are wound with their normals OUT of the fluid (a polyMesh boundary,
-    POLYMESH_ORIENTED): the chords take that winding, with no vote against the interior point."""
+    POLYMESH_ORIENTED): the chords take that winding, with no vote against the interior point.
+
+    `part_wall` (CFDREQ-57): the part's own inside faces under a wall the inside wrap built - each wall point then
+    takes the passage read there (wrapped_wall_radius), never the wrap's rounded corners."""
     import pyvista as pv
 
     from meshpipeline.engines.vmtk.lumen_staging import local_radius
@@ -807,7 +810,13 @@ def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
         if len(f) < 4:
             return {}
         surf = pv.PolyData(pts, np.hstack([np.full((len(f), 1), 3, dtype=np.int64), f]).ravel())
-    if max_points and len(pts) > max_points:
+    part = part_passage_field(part_wall) if part_wall else None
+    if part is not None and len(part[0]):
+        from scipy.spatial import cKDTree
+        r = np.asarray(part[1], float)[cKDTree(part[0]).query(pts)[1]]
+        logger.info("passage measure (%s): read on the part's own inside faces (an inside-wrapped wall)",
+                    PART_FIELD_RULE)
+    elif max_points and len(pts) > max_points:
         from scipy.spatial import cKDTree
         cpts, cf = coarse_copy(surf, max_points)
         if len(cf) < 4:
@@ -949,7 +958,10 @@ def boundary_of_polymesh(polymesh, *, wall_only: bool = False
 
 
 def _measure_polymesh(pm: Path) -> dict:
-    """The passage measure of the polyMesh `pm`, unbounded (passage_of_polymesh bounds it)."""
+    """The passage measure of the polyMesh `pm`, unbounded (passage_of_polymesh bounds it). On a wall the inside wrap
+    built (its part's own inside faces beside the case: PART_WALL_FILE) the passages are read there (CFDREQ-57)."""
+    pw = pm.parent.parent / PART_WALL_FILE
+    part_wall = str(pw) if pw.exists() else None
     t0 = time.monotonic()
     pts, faces, edges = boundary_of_polymesh(pm)
     if len(faces) < 4:
@@ -958,8 +970,9 @@ def _measure_polymesh(pm: Path) -> dict:
     logger.info("passage measure: boundary read in %.1f s (%d triangles, %d wall points)", time.monotonic() - t0,
                 len(faces), len(wpts))
     if len(wfaces) >= 4:
-        return passage_of_surface(pts, faces, wall=(wpts, wfaces), edges=wedges, oriented=POLYMESH_ORIENTED)
-    return passage_of_surface(pts, faces, edges=edges, oriented=POLYMESH_ORIENTED)
+        return passage_of_surface(pts, faces, wall=(wpts, wfaces), edges=wedges, oriented=POLYMESH_ORIENTED,
+                                  part_wall=part_wall)
+    return passage_of_surface(pts, faces, edges=edges, oriented=POLYMESH_ORIENTED, part_wall=part_wall)
 
 
 #: TIME-16: the passage measure runs in a forked child the parent stops at its guard. The SIGALRM guard
@@ -1568,9 +1581,65 @@ def staged_passage_field(t: dict, srcs: dict, wall_key: str, declaration, *,
     if field is None:
         return None
     pts, faces, r = field
+    if t.get("passage_wall"):
+        # CFDREQ-57: a wall the inside wrap built (INS-54) reads its passages on the PART's own faces
+        r = wrapped_wall_radius(pts, r, str(t["passage_wall"]))
     if not corrected:
         return pts, faces, r
     return pts, faces, port_corrected_radius(pts, r, declared_port_widths(declaration, openings))
+
+
+#: CFDREQ-57: the passages of a wrapped fluid wall, read once per part (by its passage wall's path and size)
+_PART_FIELDS: dict[tuple[str, int], tuple[np.ndarray, np.ndarray] | None] = {}
+PART_FIELD_RULE = "CFDREQ-57"
+#: the part's own inside faces under an inside-wrapped wall, beside the case (cad/alpha_wrap/inside_stage)
+PART_WALL_FILE = "passage_wall.stl"
+
+
+def part_passage_field(path: str) -> tuple[np.ndarray, np.ndarray] | None:
+    """CFDREQ-57: (points, radius) of the passages read on the part's own inside faces (the inside wrap's
+    passage_wall.stl: the faces its skin lies along, wound out of the fluid, no lids) - read as the fluid solid's
+    field is (bodyfit internal.solid_passage_field): edges halved to the field's spacing, chords along each face's
+    own winding, the sharp edges read along both faces. None when it cannot be read."""
+    p = Path(path)
+    try:
+        key = (str(p), p.stat().st_size)
+    except OSError:
+        return None
+    if key in _PART_FIELDS:
+        return _PART_FIELDS[key]
+    out = None
+    try:
+        from meshpipeline.cad.alpha_wrap.mesh_ops import read_wall
+        from meshpipeline.engines.radius_field import local_radius
+        V, F = read_wall(p)
+        if len(F) >= 4:
+            diag = float(np.linalg.norm(np.ptp(V, axis=0)))
+            pts, fs = at_field_spacing(V, F, diag)
+            r = local_radius(pts, fs, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
+            out = (np.asarray(pts, float), np.asarray(r, float))
+    except Exception:  # noqa: BLE001 - the wall's own reading stands
+        logger.debug("passage: the part's own field was not read", exc_info=True)
+        out = None
+    if len(_PART_FIELDS) >= 4:
+        _PART_FIELDS.pop(next(iter(_PART_FIELDS)))
+    _PART_FIELDS[key] = out
+    return out
+
+
+def wrapped_wall_radius(pts, r, path: str) -> np.ndarray:
+    """CFDREQ-57: the radius at each point of a wrapped fluid wall - the part's own reading at the nearest of its
+    points. The wrap rounds every inside corner by about its size, and read on the skin those rounds look like
+    passages a millimetre wide (lab: a 30 mm chamber read 0.5 mm on 65% of its wall; the plans asked millions of
+    cells); read on the part, a corner is a corner, as on the fluid built from the CAD. The wall's own reading when
+    the part's cannot be read."""
+    field = part_passage_field(path)
+    if field is None or not len(field[0]) or not len(pts):
+        return np.asarray(r, float)
+    from scipy.spatial import cKDTree
+    _d, j = cKDTree(field[0]).query(np.asarray(pts, float))
+    logger.info("passage (%s): the wrapped wall's passages read on the part's own faces", PART_FIELD_RULE)
+    return np.asarray(field[1], float)[j]
 
 
 class NarrowRegions(list):

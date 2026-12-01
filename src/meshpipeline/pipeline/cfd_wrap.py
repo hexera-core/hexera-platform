@@ -95,6 +95,8 @@ def why_not(state: Mapping, *, now: float | None = None) -> str:
     flow = flow_of_state(state)
     if flow not in WRAP_FLOWS:
         return f"no wrap for {flow or 'an unknown flow'}"
+    if (state.get("executor_failure_facts") or {}).get("part_closed"):
+        return "the inside wrap found the part closed between its openings: a wrap changes nothing about that"
     cause = str(state.get("executor_failure_cause") or "")
     if cause in _NOT_THE_GEOMETRY:
         return f"the failure ({cause}) is not the geometry's"

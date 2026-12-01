@@ -102,6 +102,21 @@ def read_leak_closing(workspace) -> float:
         return 0.0
 
 
+#: INS-54: the holes the user marked not an opening on the stage, beside the run's surface
+#: (agents/builder/workspace.write_closed_holes)
+CLOSED_HOLES_FILE = "closed_holes.json"
+
+
+def read_closed_holes(workspace) -> list[dict]:
+    """The holes the user marked not an opening ([{name, near_mm, diameter_mm | width_mm+height_mm}]); [] when none."""
+    try:
+        p = Path(workspace) / CLOSED_HOLES_FILE
+        rows = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+        return [r for r in rows if isinstance(r, dict) and r.get("near_mm")] if isinstance(rows, list) else []
+    except Exception:  # noqa: BLE001 - unreadable means none, never fatal
+        return []
+
+
 def read_far_field_request(workspace) -> dict:
     """The approved far-field request the builder recorded: {requested_extents, reference_length_m,
     flow_axis}, each present only when the intake approved one; {} for none (internal flow, a

@@ -331,6 +331,50 @@ def _far_from_declared(intake_patches, delivered: Mapping[str, float], already: 
     return out
 
 
+#: INS-54: a delivered port within this band of the mouth's own outline (measured where the user marked it) is
+#: that opening
+MOUTH_BAND = (0.75, 1.33)
+MOUTH_RULE = "INS-54"
+
+
+def _mouth_kept(ctx, misses: list[dict]) -> list[dict]:
+    """The misses left after holding each delivered port to the mouth's own outline at its confirmed place
+    (cad/alpha_wrap/inside.mouth_areas on the run's surface); the ports it clears are said in the result."""
+    try:
+        from meshpipeline.cad.alpha_wrap.inside import mouth_areas
+        from meshpipeline.cad.alpha_wrap.mesh_ops import read_stl
+        ws = Path(getattr(ctx, "workspace", "") or "")
+        src = ws / "input.stl"
+        names = {m["name"] for m in misses}
+        patches = [p for p in (ctx.intake_patches or []) if isinstance(p, Mapping) and str(p.get("name")) in names]
+        if not src.exists() or not patches:
+            return misses
+        mouths = mouth_areas(read_stl(src) * 1000.0, patches)
+    except Exception:  # noqa: BLE001 - the misses stand as they were
+        logger.debug("port gate: the mouths were not read", exc_info=True)
+        return misses
+    left, said = [], []
+    for m in misses:
+        mouth = mouths.get(m["name"])
+        got = float(m["delivered_m2"]) * 1e6
+        if mouth and MOUTH_BAND[0] <= got / mouth <= MOUTH_BAND[1]:
+            d_conf = 2.0 * (float(m["expected_m2"]) * 1e6 / 3.141592653589793) ** 0.5
+            d_mouth = 2.0 * (mouth / 3.141592653589793) ** 0.5
+            said.append(f"The opening you confirmed as {m['name']} is about {d_conf:.0f} mm across, but the passage "
+                        f"behind it is about {d_mouth:.0f} mm across: the {m['name']} face of the mesh is that "
+                        f"{d_mouth:.0f} mm mouth.")
+        else:
+            left.append(m)
+    if said:
+        logger.info("port gate (%s): %s", MOUTH_RULE, " ".join(said))
+        try:
+            from meshpipeline.contracts.user_notes import record_remark
+            record_remark(ws, " ".join(said), by="port_areas")
+        except Exception:  # noqa: BLE001 - a remark never changes the verdict
+            logger.debug("port gate: remark not kept", exc_info=True)
+    return left
+
+
 def gate_port_areas(ctx) -> tuple[bool, str]:
     """The shared gate: every declared inlet/outlet delivered at about the size of its opening -
     the one measured on the geometry, else the one declared. A manifest without patch areas (an
@@ -346,6 +390,11 @@ def gate_port_areas(ctx) -> tuple[bool, str]:
     for m in misses:
         m["expected_from"] = expected[m["name"]][1]
     misses += _far_from_declared(ctx.intake_patches, delivered, {m["name"] for m in misses})
+    if misses:
+        # INS-54: A PATCH ON THE MOUTH'S OWN OUTLINE is that opening, whatever size it was confirmed at: the stage
+        # offers a flange's recess or a counterbore round a narrower bore at the recess's size (00212239: "44 mm",
+        # the bore behind it 22 mm), and the mesh rightly takes the bore - said in the result, never a refusal
+        misses = _mouth_kept(ctx, misses)
     if not misses:
         return True, ""
     said = "; ".join(

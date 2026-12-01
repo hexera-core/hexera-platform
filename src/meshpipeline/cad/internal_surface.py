@@ -173,11 +173,18 @@ def record_staging_stop(workspace, engine: str, reason: str) -> None:
         words = " ".join(str(reason or "").split())
         if not words:
             return
+        facts = {"engine": engine, "stage": "staging", "reason": words, "deterministic": True, "ours": False,
+                 "before_meshing": True, "rule": STAGING_STOP_SAID_RULE}
+        # INS-54: the inside wrap found no way from the inlet to an outlet (or separate spaces) - a fact about the
+        # part that holds for every engine: the run ends on it (pipeline/graph.route_after_executor)
+        from meshpipeline.cad.alpha_wrap.inside_stage import PART_CLOSED_RULE, part_closed
+        closed = part_closed(workspace)
+        if closed and " ".join(closed.split())[:120] in words:
+            facts.update(part_closed=True, part_closed_rule=PART_CLOSED_RULE)
         PreflightRefusal(
             gate=STAGING_GATE, cause=FailureCause.NOT_BUILT.value,
             builder_text=f"[STAGING_FAILED] {engine}: {words}",
-            facts={"engine": engine, "stage": "staging", "reason": words, "deterministic": True, "ours": False,
-                   "before_meshing": True, "rule": STAGING_STOP_SAID_RULE}).write(Path(workspace))
+            facts=facts).write(Path(workspace))
     except Exception:  # noqa: BLE001 - the live line already said it; the record is the closing message's
         logger.warning("internal staging: the staging stop could not be recorded", exc_info=True)
 
@@ -213,8 +220,15 @@ def stage_internal(source_path, workspace, *, prepared, intake_patches: list | N
                 declared_ports=(declared_ports if declared_ports is not None
                                 else declaration_targets(intake_patches or [])),
                 **(cad_kwargs or {}))
-        except (BindError, InternalSurfaceError):
+        except BindError:
             raise                                 # the user's to settle: not staged a second way
+        except InternalSurfaceError as exc:
+            # INS-54: the fluid could not be closed from the B-rep - the inside wrap builds it from the part's own
+            # surface and the confirmed openings before the stop is said (its own refusal, when the user's to settle)
+            rec = inside_wrap_instead(out_dir, intake_patches, input_kind, exc)
+            if rec is not None:
+                return rec
+            raise
         except Exception as exc:  # noqa: BLE001 - the surface path is the way out, said below
             if not (ws / "input.stl").exists():
                 raise
@@ -229,7 +243,34 @@ def stage_internal(source_path, workspace, *, prepared, intake_patches: list | N
 
 
 def stage_internal_surface(surface_path, out_dir, *, intake_patches: list | None = None,
-                           input_kind: str = "", close_leaks: float | None = None) -> dict:
+                           input_kind: str = "", close_leaks: float | None = None,
+                           inside_wrap: bool = True) -> dict:
+    """The surface staging (see _stage_internal_surface), and INS-54 when it cannot close the fluid: the inside wrap
+    (cad/alpha_wrap/inside_stage) builds the fluid wall from the part's own surface and the confirmed openings before
+    the stop is said. `inside_wrap=False` for a caller that only reads the staging (never meshes it)."""
+    try:
+        return _stage_internal_surface(surface_path, out_dir, intake_patches=intake_patches, input_kind=input_kind,
+                                       close_leaks=close_leaks)
+    except InternalSurfaceError as exc:
+        if not inside_wrap:
+            raise
+        rec = inside_wrap_instead(out_dir, intake_patches, input_kind, exc)
+        if rec is not None:
+            return rec
+        raise
+
+
+def inside_wrap_instead(out_dir, intake_patches, input_kind: str, exc: BaseException) -> dict | None:
+    """INS-54: the inside wrap's staging record in place of a staging stop, or None (the stop stands). Raises the
+    wrap's own InternalSurfaceError when it refused for a reason the user has to settle."""
+    from meshpipeline.cad.alpha_wrap.inside_stage import _why_words, stage_by_inside_wrap
+    out_dir = Path(out_dir)
+    return stage_by_inside_wrap(out_dir.parent, out_dir, intake_patches=intake_patches or [],
+                                input_kind=input_kind, why=_why_words(exc))
+
+
+def _stage_internal_surface(surface_path, out_dir, *, intake_patches: list | None = None,
+                            input_kind: str = "", close_leaks: float | None = None) -> dict:
     """Stage a metre triangle surface for internal flow and write it into `out_dir`.
 
     Returns the record the CAD path (tessellate_internal) returns, so every engine reads one shape:

@@ -274,7 +274,8 @@ RUN mkdir -p /src/mmg && cd /src/mmg \
 
 
 FROM base AS alphawrap-build
-# CGAL 3D ALPHA WRAPPING, THE CFD WRAP'S SKIN (WRAP-2, cad/alpha_wrap/wrap.py): a file that is not one clean closed
+# CGAL 3D ALPHA WRAPPING, THE CFD WRAPS SKINS (WRAP-2 round a body, cad/alpha_wrap/wrap.py; WRAP-7 the inside of an
+# internal flow from seeds at its openings, cad/alpha_wrap/inside.py): a file that is not one clean closed
 # solid (loose faces, open edges, overlapping shells, a broken STL) is wrapped into one closed, outward skin before the
 # CAD-fitted mesher meshes it. Our own small program (deploy/docker/alphawrap.cpp) built against CGAL's header-only
 # library; only the program, its source, CGAL's licence texts and a VERSION line reach the mesh image.
@@ -302,7 +303,7 @@ RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
     && install -D -m 0755 hexera-alphawrap /opt/alphawrap/bin/hexera-alphawrap \
     && install -D -m 0644 alphawrap.cpp /opt/alphawrap/src/alphawrap.cpp \
     && for f in LICENSE LICENSE.GPL LICENSE.LGPL; do install -D -m 0644 "CGAL-${CGAL_VERSION}/$f" "/opt/alphawrap/$f"; done \
-    && printf '%s\n' "hexera-alphawrap 1, CGAL ${CGAL_VERSION} Alpha_wrap_3 (GPL-3.0-or-later); GMP + MPFR static (LGPL-3.0)" \
+    && printf '%s\n' "hexera-alphawrap 2 (outside and --seeds inside wraps), CGAL ${CGAL_VERSION} Alpha_wrap_3 (GPL-3.0-or-later); GMP + MPFR static (LGPL-3.0)" \
          > /opt/alphawrap/VERSION \
     && ! ldd /opt/alphawrap/bin/hexera-alphawrap | grep -E 'libgmp|libmpfr' \
     && /opt/alphawrap/bin/hexera-alphawrap --version \
