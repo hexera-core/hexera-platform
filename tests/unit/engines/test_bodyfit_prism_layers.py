@@ -401,18 +401,17 @@ def test_a_level_face_past_the_limit_lowers_its_columns(monkeypatch):
     # LEVEL_FACE_CHECK: a level face (between two levels of one column) past LEVEL_ANGLE_MAX and past its squashed
     # angle by CELL_ANGLE_OVER_FLAT lowers its triangle's columns by PRISM_CUT; with the check off it stays
     V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
-    real = PL.cell_angles
+    real = PL._face_measures
     calls = {"n": 0}
 
-    def tilted(stack):
-        ang, who, side, skew = real(stack)
-        flat = bool(stack.s.max() < 0.01)
-        calls["n"] += 0 if flat else 1
-        if not flat and calls["n"] == 1:
-            ang = ang.copy()
-            ang[np.where(~side)[0][0]] = PL.LEVEL_ANGLE_MAX + 10.0     # the first level face of the first triangle
-        return ang, who, side, skew
-    monkeypatch.setattr(PL, "cell_angles", tilted)
+    def tilted(*args):
+        sa, ss, la, ls = real(*args)
+        calls["n"] += 1
+        if calls["n"] == 1:                       # the first pass, the stack itself (the squashed one comes second)
+            la = [x.copy() for x in la]
+            la[0][0] = PL.LEVEL_ANGLE_MAX + 10.0  # the first level face of the first triangle
+        return sa, ss, la, ls
+    monkeypatch.setattr(PL, "_face_measures", tilted)
     st = PL.build(V, T, first=0.1, growth=1.2, n=4)
     tri = st.T[st.layered][0]
     assert PL.LEVEL_FACE_CHECK and st.record["cell_angle_level_bad_pass_0"] == 1
