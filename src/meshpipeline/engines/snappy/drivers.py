@@ -1931,8 +1931,9 @@ def _bind_declared_ports(t: dict, intake_patches: list, *, bore: bool = True
                          ) -> tuple[dict, str, str]:
     """Engine-shared binding seam - see port_binding.bind_intake (one implementation, so a
     combiner binds identically whichever engine meshes it)."""
-    from meshpipeline.engines.port_binding import bind_intake
-    return bind_intake(t, intake_patches, bore=bore)
+    # INS-54: openings measured elsewhere than the confirmed ones -> the inside wrap from the confirmed ones
+    from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
+    return bind_or_wrap(t, intake_patches, bore=bore)
 
 
 def _lid_hydraulic_diameters(srcs: dict, wall_key: str) -> dict:

@@ -71,13 +71,13 @@ def stage(ws: Path, state, geometry_path: str) -> dict:
 def finish_staging(ws: Path, state, t: dict) -> dict:
     """The staged record bound to the declaration, written as the hex core reads it (fluid_boundary.stl, the port
     gate's openings, bodyfit_staging.json) - for the shared staging's record or the inside wrap's (INS-54)."""
-    from meshpipeline.engines.port_binding import bind_intake
     from meshpipeline.engines.region_check import record_port_openings
     patches = [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)]
     input_kind = str(state.get("input_kind") or "").strip()
     fluid_domain = input_kind == "fluid-domain"
     bore = not fluid_domain
-    t, wall_name, note = bind_intake(t, patches, bore=bore)
+    from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
+    t, wall_name, note = bind_or_wrap(t, patches, bore=bore)       # INS-54 at the binding
     _write_boundary(ws / FLUID_BOUNDARY, t, wall_name)
     record_port_openings(ws, t["openings"], bore=bore, intake_patches=patches)
     roles = {str(p.get("name")): str(p.get("type") or "") for p in patches}

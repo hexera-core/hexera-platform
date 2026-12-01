@@ -387,3 +387,26 @@ def test_holes_marked_not_an_opening_are_left_alone_when_the_wrap_stays_in(tmp_p
     w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None, closed=closed)
     assert w.record["sealed_marked"] == [] and "sealed_holes" not in w.record
+
+
+def test_openings_measured_elsewhere_than_the_confirmed_ones_go_to_the_inside_wrap(tmp_path, monkeypatch):
+    """INS-54 at the binding: a staging whose openings are not where the user confirmed them (a BindError) hands the
+    fluid to the inside wrap built from the confirmed openings; the wrap's record is bound instead. With no wrap (ours
+    failed) the binding's own refusal stands."""
+    from meshpipeline.engines import port_binding as PB
+    (tmp_path / "_internal_stls").mkdir()
+    t = {"stls": {"wall": str(tmp_path / "_internal_stls" / "wall.stl")}, "openings": {}, "source": "brep"}
+    seen = []
+
+    def bind(rec, patches, *, bore=True):
+        seen.append(rec.get("source"))
+        if rec.get("source") != "inside_wrap":
+            raise PB.BindError("port 'outlet_1' states a location but the nearest detected opening is 41 mm away")
+        return rec, "wall", "bound"
+    monkeypatch.setattr(PB, "bind_intake", bind)
+    monkeypatch.setattr(IS, "stage_by_inside_wrap", lambda ws, out, **k: {"source": "inside_wrap", "why": k["why"]})
+    out, wall, _note = IS.bind_or_wrap(t, PORTS)
+    assert out["source"] == "inside_wrap" and "not where you marked them" in out["why"] and seen == ["brep", "inside_wrap"]
+    monkeypatch.setattr(IS, "stage_by_inside_wrap", lambda ws, out, **k: None)
+    with pytest.raises(PB.BindError):
+        IS.bind_or_wrap(t, PORTS)

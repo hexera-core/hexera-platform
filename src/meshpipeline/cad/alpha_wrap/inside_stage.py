@@ -152,6 +152,42 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
     return rec
 
 
+def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[dict, str, str]:
+    """INS-54 AT THE BINDING (engines/port_binding.bind_intake, for every internal engine): when the staging measured
+    its openings elsewhere than the ones the user confirmed (a stepped or recessed mouth read as another face - the
+    hard set's ball valve 00212239: the B-rep staging found no opening within 13 mm of a verified 58 mm outlet), the
+    inside wrap builds the fluid from the confirmed openings themselves and that is bound instead. When the wrap does
+    not apply or fails for a reason of ours, the binding's refusal stands; the wrap's own refusal (the user's to
+    settle) is raised in its words."""
+    from meshpipeline.engines.port_binding import BindError, bind_intake
+    try:
+        return bind_intake(t, intake_patches, bore=bore)
+    except BindError as exc:
+        if not bore or t.get("source") == "inside_wrap":
+            raise
+        wall = Path(str((t.get("stls") or {}).get("wall") or ""))
+        if not wall.name:
+            raise
+        out_dir = wall.parent
+        ws = out_dir.parent
+        from meshpipeline.engines.workspace_facts import read_input_kind
+        try:
+            wrapped = stage_by_inside_wrap(ws, out_dir, intake_patches=intake_patches, input_kind=read_input_kind(ws),
+                                           why=_why_words(f"the openings measured on it are not where you marked "
+                                                          f"them: {exc}"))
+        except Exception as e:  # noqa: BLE001 - the binding's refusal stands, unless the wrap's is the user's
+            from meshpipeline.cad.internal_surface import InternalSurfaceError
+            if isinstance(e, InternalSurfaceError):
+                raise
+            logger.debug("internal staging (%s): the inside wrap was not tried at the binding", RULE, exc_info=True)
+            wrapped = None
+        if wrapped is None:
+            raise
+        logger.info("internal staging (%s): the confirmed openings were not where the staging measured them; the "
+                    "inside wrap built the fluid from them instead (%s)", RULE, str(exc)[:200])
+        return bind_intake(wrapped, intake_patches, bore=bore)
+
+
 def _why_words(exc: BaseException | str) -> str:
     """The staging's stop, as the reason the wrap was used ('the staging could not close the fluid: ...')."""
     w = " ".join(str(exc).split()).rstrip(".")
@@ -247,5 +283,5 @@ def _file_safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", str(name)) or "patch"
 
 
-__all__ = ["REPORT_FILE", "RULE", "STAGE_SECONDS", "applies", "delivered_quality", "read_report",
+__all__ = ["REPORT_FILE", "RULE", "STAGE_SECONDS", "applies", "bind_or_wrap", "delivered_quality", "read_report",
            "stage_by_inside_wrap", "write_record"]

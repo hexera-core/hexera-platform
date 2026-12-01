@@ -1686,8 +1686,9 @@ def _neck_bridges(boxes: list) -> list[dict]:
 
 
 def _bind_intake_shared(t: dict, declaration: list, *, bore: bool = True):
-    from meshpipeline.engines.port_binding import bind_intake
-    return bind_intake(t, declaration, bore=bore)
+    # INS-54: openings measured elsewhere than the confirmed ones -> the inside wrap from the confirmed ones
+    from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
+    return bind_or_wrap(t, declaration, bore=bore)
 
 
 def _opening_widths(srcs: dict, wall_key: str, declaration: list, *, names) -> dict:
