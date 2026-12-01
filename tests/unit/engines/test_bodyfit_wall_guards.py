@@ -212,3 +212,18 @@ def test_a_part_without_voids_keeps_its_whole_wall(tmp_path):
     _case(tmp_path, lambda occ: occ.addBox(0, 0, 0, 0.3, 0.2, 0.15), wall_m=0.02, min_m=0.002, wall_area_m2=0.27)
     assert BM.main([str(tmp_path), "surface", "2"]) == 0
     assert "closed_pockets" not in json.loads((tmp_path / "bodyfit_surface.json").read_text())
+
+
+def test_faces_lying_on_each_other_are_a_fold_whichever_way_they_face():
+    # LAD-cfd-19's wall guard: two triangles on one edge, the second lying on the first (both corners on the same side
+    # of the edge, in its plane). _orient turns each CAD face out of the body on its own, so the two can face the same
+    # way (the rocket 00043928: 111 such edges a normals test read as none) or opposite ways - a fold either way
+    X = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.3, 1.0, 0.0], [0.6, 0.4, 0.0], [0.5, -1.0, 0.0],
+                  [0.5, 1.0, 0.02]])
+    same_way = np.array([[0, 1, 2], [0, 1, 3]])          # the edge run the same way round: both face +z
+    assert np.cross(X[1] - X[0], X[2] - X[0])[2] > 0 and np.cross(X[1] - X[0], X[3] - X[0])[2] > 0
+    assert len(BM.fold_edges(X, same_way)) == 1
+    assert len(BM.fold_edges(X, np.array([[0, 1, 2], [1, 0, 3]]))) == 1     # facing opposite ways
+    assert BM.fold_edges(X, np.array([[0, 1, 2], [1, 0, 4]])).shape == (0, 3)   # a flat sheet across the edge
+    # a sharp real edge (a thin trailing edge, about 1 degree) is not a fold
+    assert BM.fold_edges(X, np.array([[0, 1, 2], [1, 0, 5]])).shape == (0, 3)
