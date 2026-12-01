@@ -693,41 +693,6 @@ def _outward(X: np.ndarray, T: np.ndarray, groups: np.ndarray) -> np.ndarray:
     return T
 
 
-def _optimise_in_place(gmsh, spec: dict, rec: dict) -> None:
-    """LAD-cfd-25: the core quality pass on a fill gmsh holds as a model (routes iA and iB, whose fills are written from
-    gmsh): each of CORE_OPTIMISERS in turn, the fill read after each, and the best of all - the fill as made included -
-    kept. A state passed by is made again the one way it was made: the 3D mesh cleared, filled again (_gen3: the same
-    filler, the same seed) and the optimisers up to it run again. 122027 delivered iA with 12 core faces past 70 that
-    no optimiser had touched."""
-    opts = tuple(spec.get("core_optimisers", CORE_OPTIMISERS) or ())
-    if not opts:
-        return
-    from meshpipeline.engines import determinism as det
-    t0 = time.monotonic()
-
-    def worst() -> float:
-        tags, xyz, fill = _fill_now(gmsh)
-        return _worst_of(tags, xyz, fill) if len(fill) else 0.0
-
-    def run(methods) -> None:
-        for method in methods:
-            gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
-            gmsh.model.mesh.optimize(method)
-
-    readings = [worst()]
-    for method in opts:
-        run((method,))
-        readings.append(worst())
-    best = int(np.argmin(readings))
-    if best != len(readings) - 1:
-        gmsh.model.mesh.clear(gmsh.model.getEntities(3))
-        _gen3(gmsh, {})
-        run(opts[:best])
-    rec.update({"core_optimisers": list(opts), "core_worst_before": round(readings[0], 2),
-                "core_worst_steps": [round(v, 2) for v in readings[1:]], "core_worst_after": round(readings[best], 2),
-                "core_optimised_kept": bool(best > 0), "core_optimise_s": round(time.monotonic() - t0, 1)})
-
-
 def _gen3(gmsh, rec: dict) -> None:
     """LAD-cfd-25: HXT first; when it refuses the surface, Delaunay, then frontal."""
     notes = rec.setdefault("notes", [])
@@ -784,7 +749,6 @@ def route_b(ws: Path, spec: dict, rec: dict) -> int:
         t = time.monotonic()
         _gen3(gmsh, rec)
         rec["volume_s"] = round(time.monotonic() - t, 1)
-        _optimise_in_place(gmsh, spec, rec)
         _write(gmsh, ws, "iB", rec)
         return 0
     finally:
@@ -962,7 +926,6 @@ def route_a(ws: Path, spec: dict, rec: dict) -> int:
         t = time.monotonic()
         _gen3(gmsh, rec)
         rec["volume_s"] = round(time.monotonic() - t, 1)
-        _optimise_in_place(gmsh, spec, rec)
         known = {w[1] for w in WL} | {t_[1] for t_ in top}
         other = [s for _, s in gmsh.model.getEntities(2) if s not in known]
         named: dict[str, list[int]] = {k: [] for k in port_centre}
@@ -1164,7 +1127,7 @@ def main(argv: list[str]) -> int:
         elif stage == "iB":
             rc = route_b(ws, spec, rec)
         elif stage == "iBprobe":
-            # the fill probe (internal_run.fill_probe): whether the bare wall fills at all - no quality pass
+            # the fill probe (internal_run.fill_probe): whether the bare wall fills at all
             rc = route_b(ws, {**spec, "core_optimisers": ()}, rec)
         elif stage in ("iP", "iP1"):
             rc = route_p(ws, spec, rec, delaunay=stage == "iP1")

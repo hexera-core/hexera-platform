@@ -140,11 +140,10 @@ def test_gmsh_stages_mesh_a_straight_pipe(tmp_path):
         assert IM.main([str(tmp_path), stage, "2"]) == 0, json.loads((tmp_path / f"bodyfit_{stage}.json").read_text())
     a = json.loads((tmp_path / "bodyfit_iA.json").read_text())
     assert a["port_surfaces"]["in"] >= 1 and a["port_surfaces"]["out"] >= 1
-    # LAD-cfd-25: the core quality pass on iA's and iB's fills too, the best state kept (never worse than as made)
+    # LAD-cfd-25: the core quality pass is iP's alone - on iA and iB it made a big fill twice and never bettered a
+    # worst face (122027, 164305 and 145928 hit the 100-minute wall with it)
     for st in ("iA", "iB"):
-        r_ = json.loads((tmp_path / f"bodyfit_{st}.json").read_text())
-        assert len(r_["core_worst_steps"]) == len(IM.CORE_OPTIMISERS)
-        assert r_["core_worst_after"] == min([r_["core_worst_before"], *r_["core_worst_steps"]])
+        assert "core_worst_steps" not in json.loads((tmp_path / f"bodyfit_{st}.json").read_text())
     assert a["elements3d"].get("Prism 6", 0) > 0
     text = (tmp_path / "bodyfit_iA.msh").read_text()
     assert '"in"' in text and '"out"' in text and '"wall"' in text
