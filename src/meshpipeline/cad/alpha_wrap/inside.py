@@ -43,8 +43,13 @@ LID_RIM = 1.2
 #: the wrap size against the narrowest passage, the offset against the wrap size
 ALPHA_PER_PASSAGE = 0.25
 OFFSET_SHARE = 0.1
-#: the first wrap, before any passage is measured, is sized from the smallest opening: alpha = its size / 8
+#: the first wrap, before any passage is measured, is sized from the smallest opening: alpha = its size / 8, and never
+#: coarser than the part's diagonal / FIRST_ALPHA_DIAG (a 200 mm butterfly valve read alpha 24 mm from its bore alone,
+#: and the disc and stem inside came out rounded by 6 mm over 5% of the wall)
 FIRST_ALPHA_PER_OPENING = 0.125
+FIRST_ALPHA_DIAG = 150.0
+#: the wall handed on sits within this share of the smallest opening's size from the part's inside faces over 95% of it
+FAR_P95_SHARE = 0.03
 #: a measured narrowest passage asks a second wrap only when it wants alpha this much under the first one's
 REWRAP_SHARE = 0.8
 #: and that wrap is at most this many times finer (its cost grows with the square: 145189's 8x finer took 12 minutes)
@@ -872,8 +877,10 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         alpha, offset = _sizes_from(narrowest_mm)
         rec["alpha_from"] = "the narrowest passage given"
     else:
-        alpha, offset = FIRST_ALPHA_PER_OPENING * d_min, OFFSET_SHARE * FIRST_ALPHA_PER_OPENING * d_min
-        rec["alpha_from"] = "the smallest opening (its size / 8)"
+        a0 = min(FIRST_ALPHA_PER_OPENING * d_min, diag / FIRST_ALPHA_DIAG)
+        alpha, offset = a0, OFFSET_SHARE * a0
+        rec["alpha_from"] = ("the smallest opening (its size / 8)" if a0 < diag / FIRST_ALPHA_DIAG
+                             else f"the part's size (its diagonal / {FIRST_ALPHA_DIAG:g})")
     if seal_mm and min(0.5 * float(seal_mm), 0.25 * d_min) > alpha:
         # INS-8: the leak size the user confirmed - gaps up to it sealed (the wrap seals about 2 x alpha), never so
         # coarse that the smallest opening is under 4 wrap sizes across
@@ -921,6 +928,12 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
                  **{k: r.get(k) for k in ("seconds", "faces", "why", "memory", "timed_out")}}
         attempts.append(a_rec)
         rec["attempts"] = attempts
+        if not r.get("ok") and coarse is not None:
+            # the finer wrap ran out of time or memory: the coarser one is the fluid, its sealed gap size said
+            V, F, alpha, offset = coarse
+            a_rec["finer_failed_kept_coarser"] = True
+            rec["alpha_from"] += "; a finer wrap did not finish, so the coarser one is kept"
+            break
         if not r.get("ok"):
             if r.get("memory"):
                 refuse("memory", users=False, alpha=alpha, gb=WRAP_GB)
@@ -1098,6 +1111,11 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     remap = -np.ones(len(W2), np.int64)
     remap[used] = np.arange(len(used))
     rec["distances"] = M.distances(part_T, wet_part, W2[used], remap[wf], offset=offset)
+    p95 = float((rec["distances"] or {}).get("wall_to_file_p95_mm") or 0.0)
+    if p95 > FAR_P95_SHARE * d_min:
+        # a wall that far from the part is not its fluid (a 200 mm butterfly valve at alpha 24 mm: 6.4 mm over 5% of
+        # the wall, 33 mm at the worst): never handed on - the staging's own stop, or the next mesher, stands
+        refuse("too_far", users=False, p95=p95, limit=FAR_P95_SHARE * d_min)
     rec["closed_off"] = closed_off(part_T, lids_T, np.asarray([o.seed for o in ops]), V, F, alpha)
     if sealed:
         # WRAP-8: each hole marked not an opening that the wrap got out by, and that was then closed, is said

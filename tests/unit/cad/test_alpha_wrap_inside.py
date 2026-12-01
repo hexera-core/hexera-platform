@@ -122,7 +122,7 @@ def test_a_straight_tube_gives_one_space_with_its_two_openings(tmp_path, no_mmgs
     w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None)
     r = w.record
-    assert r["alpha_mm"] == pytest.approx(1.25)            # the smallest opening (10 mm) / 8
+    assert r["alpha_mm"] == pytest.approx(min(1.25, r["diag_mm"] / IW.FIRST_ALPHA_DIAG), rel=1e-3)
     assert len(r["attempts"]) == 1                          # the bore (10 mm) asks no finer wrap
     for name in ("inlet", "outlet"):
         assert r["patches"][name]["faces"] > 0
@@ -155,7 +155,8 @@ def test_a_plug_in_the_bore_keeps_both_spaces_and_says_the_wall_between(tmp_path
     the meshers' own rules decide (left out and told, or side by side); the wrap gives the told line its facts."""
     def skin(offset):                                       # the inlet's space ends at z=45, the outlet's at z=55
         return [cylinder(5.0 - offset, offset, 45.0 - offset), cylinder(5.0 - offset, 55.0 + offset, 100.0 - offset)]
-    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    part = np.concatenate([tube(), cylinder(5.0, 45.0, 55.0, nz=4)])          # the plug: metal across the bore
+    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None)
     sa = w.record["spaces_apart"]
     assert sa["inlet"] == "inlet" and sa["apart"][0]["openings"] == ["outlet"]
@@ -169,7 +170,8 @@ def test_a_plug_in_the_bore_keeps_both_spaces_and_says_the_wall_between(tmp_path
 def test_two_spaces_that_touch_are_a_seam_not_a_wall(tmp_path, no_mmgs):
     def skin(offset):
         return [cylinder(5.0 - offset, offset, 50.0 - offset), cylinder(5.0 - offset, 50.0 + offset, 100.0 - offset)]
-    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    part = np.concatenate([tube(), _disc(5.0, 50.0), _disc(5.0, 50.0)[:, ::-1]])  # a sheet across the bore
+    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
                        log=lambda s: None)
     sa = w.record["spaces_apart"]
     assert sa["apart"][0]["seam"] and "seam" in sa["words"] and "touch" in sa["words"]
@@ -351,7 +353,8 @@ def _box(c, h):
     return _orient(T, lambda q: bool(np.all(q > lo) and np.all(q < hi)))
 
 
-def test_a_side_bore_marked_not_an_opening_is_closed_only_when_the_wrap_gets_out_by_it(tmp_path, no_mmgs):
+def test_a_side_bore_marked_not_an_opening_is_closed_only_when_the_wrap_gets_out_by_it(tmp_path, no_mmgs,
+                                                                                         monkeypatch):
     """INS-54 / WRAP-7: holes marked not an opening are not lidded up front (a ring-sized lid on an outside O-ring groove
     cut a venturi's bore in two). The wrap runs without them; when it gets out, every marked hole on the part's outside
     is lidded as wall, and only the lids the fluid then reaches stay (a bolt hole's is never touched from inside); the
@@ -360,6 +363,7 @@ def test_a_side_bore_marked_not_an_opening_is_closed_only_when_the_wrap_gets_out
     T = tube(nz=40)
     c = T.mean(axis=1)
     T = T[~((c[:, 0] > 0) & (np.abs(c[:, 1]) < 2.0) & (np.abs(c[:, 2] - 50.0) < 2.0))]
+    monkeypatch.setattr(IW, "FAR_P95_SHARE", 10.0)       # the stub's box skin is not the part's shape
     marked = [{"name": "stem", "near_mm": [7.0, 0.0, 50.0], "diameter_mm": 4.0},
               {"name": "bolt", "near_mm": [0.0, 7.0, 90.0], "diameter_mm": 2.0}]
     closed = IW.closed_of(marked)
@@ -419,3 +423,12 @@ def test_openings_measured_elsewhere_than_the_confirmed_ones_go_to_the_inside_wr
     monkeypatch.setattr(IS, "stage_by_inside_wrap", lambda ws, out, **k: None)
     with pytest.raises(PB.BindError):
         IS.bind_or_wrap(t, PORTS)
+
+
+def test_a_wrapped_wall_far_from_the_part_is_never_handed_on(tmp_path, no_mmgs):
+    def skin(offset):                                   # a skin 1.5 mm inside the bore everywhere
+        return [cylinder(3.5, offset, 100.0 - offset)]
+    with pytest.raises(IW.InsideRefused) as e:
+        IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                       log=lambda s: None)
+    assert e.value.code == "too_far" and not e.value.users

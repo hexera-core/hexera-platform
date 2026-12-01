@@ -146,6 +146,9 @@ def inside_refused_words(code: str, **kw) -> str:
         return f"Wrapping the inside of your part did not finish within {float(kw.get('minutes') or 0):.0f} minutes."
     if code == "not_clean":
         return "The wrapped fluid wall could not be made clean enough to mesh (it crossed itself or did not close)."
+    if code == "too_far":
+        return (f"The wrapped fluid wall would sit up to {_mm(kw.get('p95'))} from your part's inside faces over 5% of "
+                "it, too far to stand for them.")
     if code == "too_big_wall":
         return str(kw.get("why") or "The wrapped fluid wall would be too big.")
     return "The inside of your part could not be wrapped" + (f" ({kw['why']})" if kw.get("why") else "") + "."
