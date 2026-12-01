@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -359,6 +360,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         rec["faces_flipped"] = _orient(gmsh, X, T, per)
         if _folded(gmsh, rec, None) or _crosses(gmsh, rec, None):
             return FOLDED
+        _closed_cavities_left_out(gmsh, X, rec)
         gmsh.option.setNumber("Mesh.StlOneSolidPerSurface", 0)
         gmsh.option.setNumber("Mesh.Binary", 1)
         for v in gmsh.model.getEntities(3):
@@ -421,7 +423,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
             bb = gmsh.model.getBoundingBox(2, abs(s))
             fc[abs(s)] = _box_face(bb[:3], bb[3:], lo, hi, tol)
         return fl, fc
-    fluid, faces = cut()
+    fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, *cut())
     over = _floor_overlap(gmsh, faces, spec, lo, hi)
     if over > 0 and len(fluid) == 1:
         # the cut kept the body's face lying in the floor as well as the whole floor under it (00061861, 00062024: a
@@ -434,7 +436,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         spare = []
         gmsh.option.setNumber("Geometry.ToleranceBoolean", CONTACT_FUZZ * span)
         try:
-            fluid, faces = cut()
+            fluid, faces = _closed_pockets_left_out(gmsh, spec, rec, *cut())
         finally:
             gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
         over = _floor_overlap(gmsh, faces, spec, lo, hi)
@@ -548,6 +550,129 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
                          float(spec["ground"]["at_m"]) * MM, atol=tol, rtol=0.0)
     rec["contact_nodes"] = int(contact.sum())
     return 0
+
+
+RULE_POCKET = "LAD-cfd-28"
+
+
+def pocket_words(pockets: list[dict], where: str = "under") -> str:
+    """The user's line for the air pockets the body and the floor ("under" the part) or the body alone ("inside" it)
+    close off (LAD-cfd-28)."""
+    if not pockets:
+        return ""
+    each = "; ".join(f"{p['volume_mm3']:,.0f} mm3 at ({p['at_mm'][0]:.1f}, {p['at_mm'][1]:.1f}, {p['at_mm'][2]:.1f})"
+                     for p in pockets[:3])
+    more = f" and {len(pockets) - 3} more" if len(pockets) > 3 else ""
+    if len(pockets) == 1:
+        return f"a pocket of air {where} the part is closed off from the flow and was left out: {each}"
+    return (f"{len(pockets)} pockets of air {where} the part are closed off from the flow and were left out: "
+            f"{each}{more}")
+
+
+def _closed_cavities_left_out(gmsh, X: np.ndarray, rec: dict) -> None:
+    """LAD-cfd-28 in the air: a closed shell of the wall facing inward (a void sealed inside the part - its signed
+    volume, with the wall facing the fluid, is negative) bounds air no flow reaches; its faces are taken off the
+    wall, with any shell inside it, and the record says how much and where. HXT cannot fill round them either: the
+    void and the part are two regions bounded by the one wall (00015480: three voids, 'duplicate volume', no fill)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    ents = [s for _, s in gmsh.model.getEntities(2)]
+    per: dict[int, np.ndarray] = {}
+    for s in ents:
+        et, _t, en = gmsh.model.mesh.getElements(2, s)
+        tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
+        per[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
+    T = np.vstack(list(per.values()))
+    owner = np.concatenate([np.full(len(per[s]), s) for s in ents])
+    n = len(X)
+    g = coo_matrix((np.ones(2 * len(T)), (np.concatenate([T[:, 0], T[:, 1]]), np.concatenate([T[:, 1], T[:, 2]]))),
+                   shape=(n, n))
+    k, lab = connected_components(g, directed=False)
+    if k < 2:
+        return
+    tl = lab[T[:, 0]]
+    tri = X[T]
+    six_v = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))
+    vol = np.bincount(tl, weights=six_v, minlength=k) / 6.0
+    shells = [c for c in range(k) if (tl == c).any()]
+    voids = [c for c in shells if vol[c] < 0]
+    if not voids:
+        return
+    drop = set(voids)
+    # a shell inside a void (a part within the hollow) is sealed off with it: one of its points inside the void's box
+    # and inside the void by a ray's crossings
+    for c in shells:
+        if c in drop:
+            continue
+        p = X[T[tl == c][0, 0]]
+        for v in voids:
+            tv = tri[tl == v]
+            lo, hi = tv.reshape(-1, 3).min(axis=0), tv.reshape(-1, 3).max(axis=0)
+            if (p > lo).all() and (p < hi).all() and _ray_parity(p, tv):
+                drop.add(c)
+                break
+    pockets = []
+    for c in sorted(drop):
+        if vol[c] < 0:
+            # the void's centroid: the tetrahedra from the origin to each face, weighted by their signed volumes
+            w = six_v[tl == c]
+            cen = (tri[tl == c].sum(axis=1) / 4.0 * w[:, None]).sum(axis=0) / float(w.sum())
+            pockets.append({"volume_mm3": round(float(-vol[c]), 3), "at_mm": [round(float(x), 3) for x in cen]})
+    gone = sorted({int(s) for s in owner[np.isin(tl, list(drop))]})
+    # gmsh keeps a surface a volume still holds: the volumes go first (the stage writes the surfaces alone anyway)
+    for v in gmsh.model.getEntities(3):
+        gmsh.model.removeEntities([v])
+    gmsh.model.removeEntities([(2, s) for s in gone])
+    rec["triangles"] = int((~np.isin(tl, list(drop))).sum())
+    rec["closed_pockets"] = {"rule": RULE_POCKET, "pockets": pockets, "faces_left_out": len(gone),
+                             "words": pocket_words(pockets, "inside")}
+
+
+def _ray_parity(p: np.ndarray, tri: np.ndarray) -> bool:
+    """Whether point p is inside the closed triangle shell tri (m, 3, 3): odd crossings of a ray from it (a slanted
+    direction, off the axes)."""
+    d = np.array([0.5773, 0.5774, 0.5775])
+    e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    h = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, h)
+    ok = np.abs(det) > 1e-300
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = p - tri[:, 0]
+    u = inv * np.einsum("ij,ij->i", s, h)
+    q = np.cross(s, e1)
+    v = inv * (q @ d)
+    t = inv * np.einsum("ij,ij->i", e2, q)
+    return bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)).sum() % 2)
+
+
+def _closed_pockets_left_out(gmsh, spec: dict, rec: dict, fluid: list[int],
+                             faces: dict[int, tuple[int, int] | None]) -> tuple[list[int], dict]:
+    """LAD-cfd-28, A POCKET THE BODY AND THE FLOOR CLOSE OFF: of the box less the body, the flow is the volume that
+    reaches the far field (a face on the inlet, the outlet or the far-field box faces); a volume bounded by the body
+    and the floor alone (an upturned cup on the ground) is sealed off from it - no air moves through it - so it is
+    left out: its faces go with it (none of them bounds the flow), and the record says how much and where. Two or
+    more volumes reaching the far field (the body splits the box) are left as they are: the stage stops on them."""
+    if len(fluid) < 2:
+        return fluid, faces
+    occ = gmsh.model.occ
+    reach = []
+    for v in fluid:
+        bnd = [abs(s) for _, s in gmsh.model.getBoundary([(3, v)], oriented=False)]
+        reach.append(any(faces.get(s) is not None and box_patch(spec, *faces[s]) != "ground" for s in bnd))
+    keep = [v for v, r in zip(fluid, reach, strict=True) if r]
+    if len(keep) != 1:
+        return fluid, faces
+    pockets = []
+    for v in fluid:
+        if v == keep[0]:
+            continue
+        pockets.append({"volume_mm3": round(float(occ.getMass(3, v)), 3),
+                        "at_mm": [round(float(x), 3) for x in occ.getCenterOfMass(3, v)]})
+    occ.remove([(3, v) for v in fluid if v != keep[0]], recursive=True)
+    occ.synchronize()
+    kept = {abs(s) for _, s in gmsh.model.getBoundary([(3, keep[0])], oriented=False)}
+    rec["closed_pockets"] = {"rule": RULE_POCKET, "pockets": pockets, "words": pocket_words(pockets)}
+    return keep, {s: f for s, f in faces.items() if s in kept}
 
 
 RULE_CONTACT = "LAD-cfd-27"
@@ -949,16 +1074,80 @@ def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str
     return out
 
 
-def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
+#: route P/P1: when gmsh stops on the filler surface at a point it names (a crossing the builder's check did not see),
+#: the columns there are lowered (prism_layers.lower_at) and the fill is tried again, at most this many times
+HXT_RETRIES = 3
+
+
+class _FillAgain(Exception):
+    """volume(): the filler's columns were lowered where gmsh stopped; fill again."""
+
+
+_PLC_POINT =re.compile(r"intersect at point \(\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)")
+
+
+def _plc_points(text: str) -> list[list[float]]:
+    """The points gmsh's boundary check names in its output ("A segment and a facet intersect at point (x,y,z)",
+    "Two facets intersect at point (x,y,z)"), each once."""
+    out: list[list[float]] = []
+    for m in _PLC_POINT.finditer(text):
+        p = [float(m.group(i)) for i in (1, 2, 3)]
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
+    """gmsh's 3-D mesh of route P's filler. True: made. False: gmsh stopped on a crossing of the filler surface at
+    points it named and the columns there were lowered (the caller fills again). gmsh's own words still reach the
+    log; any other stop is raised as before."""
+    import tempfile
+
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    with tempfile.TemporaryFile() as cap:
+        os.dup2(cap.fileno(), 1)
+        os.dup2(cap.fileno(), 2)
+        try:
+            gmsh.model.mesh.generate(3)
+            return True
+        except Exception as exc:
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            cap.seek(0)
+            pts = _plc_points(cap.read().decode(errors="replace"))
+            if tries >= HXT_RETRIES or not pts:
+                raise
+            n = PL.lower_at(stack, pts, rec)
+            rec.setdefault("filler_hxt_retries", []).append(
+                {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120]})
+            if not n:
+                raise
+            return False
+        finally:
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            os.close(saved[0])
+            os.close(saved[1])
+            cap.seek(0)
+            text = cap.read()
+            if text:
+                os.write(1, text)
+
+
+def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int = 0) -> int:
     import gmsh
     grounded = bool(spec.get("ground"))
     if grounded and route in ("A", "A2"):
         rec["why"] = ("gmsh's own layers cannot end on the ground (their side would cut the floor's mesh); route A is "
                       "not run on a body on the ground")
         return FAILED
-    if route in P_ROUTES and not _p_fits(ws, spec, rec):
-        return FAILED
-    stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
+    if stack is None:
+        if route in P_ROUTES and not _p_fits(ws, spec, rec):
+            return FAILED
+        stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
     _give_back_memory()
     _start(gmsh, _volume_threads())
     try:
@@ -1079,7 +1268,10 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
             gmsh.model.addPhysicalGroup(2, [fc[up], fc[down], *sides], name=spec["far_name"])
         gmsh.model.addPhysicalGroup(3, [vfl, *layer_vols], name="fluid")
         t = time.monotonic()
-        gmsh.model.mesh.generate(3)
+        if stack is None:
+            gmsh.model.mesh.generate(3)
+        elif not _generate_or_lower(gmsh, stack, rec, tries):
+            raise _FillAgain
         rec["volume_s"] = round(time.monotonic() - t, 1)
         types = {}
         for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
@@ -1100,8 +1292,12 @@ def volume(ws: Path, spec: dict, route: str, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / MM)
         gmsh.write(str(ws / f"bodyfit_{route}.msh"))
         return 0
+    except _FillAgain:
+        pass
     finally:
         gmsh.finalize()
+    # the columns where gmsh stopped were lowered: the same stack filled again (a fresh gmsh model)
+    return volume(ws, spec, route, rec, stack=stack, tries=tries + 1)
 
 
 def main(argv: list[str]) -> int:

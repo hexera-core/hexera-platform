@@ -457,6 +457,10 @@ def _seg_hits_tri(A, B, P0, P1, P2) -> np.ndarray:
 
 #: candidate pairs judged at once by crossing_triangles (its memory: about 0.4 KB a pair)
 CROSS_BLOCK = 500_000
+#: crossing_triangles also judges two triangles that share one corner (the far edge of each through the other): on
+#: thin parts a step side reached through the bare wall triangle next to it at a knife edge, the check read 0 and
+#: gmsh's HXT stopped ("Two facets intersect", glider wrap wall at (56.01, 16.66, 0.76) mm; lab 1 Dec)
+SHARED_CORNER_CROSSING = True
 #: rows (faces, cells, points) the stitch handles at once where it can go a block at a time
 BLOCK_ROWS = 1_000_000
 
@@ -557,9 +561,12 @@ def _box_pairs(lo: np.ndarray, hi: np.ndarray, block: int = CROSS_BLOCK):
 
 
 def crossing_triangles(P, F) -> np.ndarray:
-    """Indices of the triangles of surface (P, F) that cross another triangle they share no corner with. The
-    candidate pairs (boxes that meet: `_box_pairs`) are judged a block at a time, so the memory stays bounded on a
-    surface of millions of triangles."""
+    """Indices of the triangles of surface (P, F) that cross another triangle: one they share no corner with (an
+    edge through the other's inside), or one they share a single corner with whose far edge - the edge away from
+    that corner - goes through the other's inside (SHARED_CORNER_CROSSING: a step side over a knife edge through
+    the bare wall triangle beside it, which gmsh's HXT stops on as "segment and facet intersect"). The candidate pairs
+    (boxes that meet: `_box_pairs`) are judged a block at a time, so the memory stays bounded on a surface of millions
+    of triangles."""
     F = np.asarray(F, dtype=np.int64)
     if len(F) < 2:
         return np.zeros(0, dtype=np.int64)
@@ -567,8 +574,22 @@ def crossing_triangles(P, F) -> np.ndarray:
     hi = P[F].max(axis=1)
     out = []
     for a, b in _box_pairs(lo, hi):
-        share = (F[a][:, :, None] == F[b][:, None, :]).any(axis=(1, 2))
-        a, b = a[~share], b[~share]
+        eq = F[a][:, :, None] == F[b][:, None, :]
+        nshare = eq.sum(axis=(1, 2))
+        if SHARED_CORNER_CROSSING:
+            one = np.where(nshare == 1)[0]
+            if len(one):
+                a1, b1 = a[one], b[one]
+                ka = eq[one].any(axis=2).argmax(axis=1)            # the shared corner's place in each row
+                kb = eq[one].any(axis=1).argmax(axis=1)
+                hit = np.zeros(len(one), bool)
+                r = np.arange(len(one))
+                for x, kx, y in ((a1, ka, b1), (b1, kb, a1)):
+                    T0 = P[F[y]]
+                    hit |= _seg_hits_tri(P[F[x][r, (kx + 1) % 3]], P[F[x][r, (kx + 2) % 3]], T0[:, 0], T0[:, 1],
+                                         T0[:, 2])
+                out += [a1[hit], b1[hit]]
+        a, b = a[nshare == 0], b[nshare == 0]
         hit = np.zeros(len(a), bool)
         for x, y in ((a, b), (b, a)):
             T0 = P[F[y]]
@@ -578,6 +599,47 @@ def crossing_triangles(P, F) -> np.ndarray:
     if not out:
         return np.zeros(0, dtype=np.int64)
     return np.unique(np.concatenate(out))
+
+
+#: lower_at: the filler triangles nearest each point gmsh reported (their columns cut by UNTANGLE_CUT)
+LOWER_AT_NEAREST = 12
+
+
+def lower_at(stack: LayerStack, points, rec: dict | None = None) -> int:
+    """Where gmsh's HXT stopped on the filler surface ("segment and facet intersect" / "two facets intersect" at a
+    point it names) - a crossing the builder's own check did not see: the columns of the layered triangles under the
+    LOWER_AT_NEAREST filler triangles nearest each point are cut by UNTANGLE_CUT, as the untangle passes do (a node
+    cut under MIN_SCALE has no layers; the neighbour ratio kept). How many columns were lowered (0: nothing layered
+    there - lowering cannot mend it)."""
+    from scipy.spatial import cKDTree
+    pts = np.asarray(points, dtype=float).reshape(-1, 3)
+    if not len(pts) or stack.n == 0 or not stack.layered.any():
+        return 0
+    Pf, F = stack.filler_surface()
+    owners = _owners_of_filler(stack)
+    _d, near = cKDTree(Pf[F].mean(axis=1)).query(pts, k=min(LOWER_AT_NEAREST, len(F)))
+    tri = np.unique(owners[np.asarray(near).ravel()])
+    tri = tri[stack.layered[tri]]
+    nodes = np.unique(stack.T[tri].ravel())
+    nodes = nodes[stack.s[nodes] > 0]
+    if not len(nodes):
+        return 0
+    V, T = stack.V, stack.T
+    E = _edges(T)
+    total = float(stack.H[-1])
+    ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
+    stack.s[nodes] *= UNTANGLE_CUT
+    stack.s[stack.s < MIN_SCALE] = 0.0
+    stack.s = _ratio_limit(stack.s, E, ds)
+    stack.s[stack.s < MIN_SCALE] = 0.0
+    # a triangle made bare by the steps stays bare; one whose columns all went is bare now
+    stack.layered = stack.layered & (stack.s[T] > 0).any(axis=1)
+    used = np.zeros(len(V), bool)
+    used[T[stack.layered].ravel()] = True
+    stack.s = np.where(used, stack.s, 0.0)
+    if rec is not None:
+        rec["lowered_at_points_nodes"] = int(rec.get("lowered_at_points_nodes", 0)) + int(len(nodes))
+    return int(len(nodes))
 
 
 def _owners_of_filler(stack: LayerStack) -> np.ndarray:

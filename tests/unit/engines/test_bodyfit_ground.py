@@ -32,6 +32,10 @@ def _body(kind: str, ws: Path) -> None:
             occ.addCylinder(0, 0, 0.1, 0, 0.08, 0, 0.1)
         elif kind == "float":                     # a box 5 cm over the floor: no contact at all
             occ.addBox(0, 0, 0.05, 0.4, 0.2, 0.15)
+        elif kind == "cup":                       # an upturned cup on its rim: the air inside is closed off
+            outer = occ.addBox(0, 0, 0, 0.3, 0.2, 0.15)
+            inner = occ.addBox(0.05, 0.05, -0.01, 0.2, 0.1, 0.11)
+            occ.cut([(3, outer)], [(3, inner)])
         else:                                     # a block on four wheels, a gap under it
             b = occ.addBox(0, 0, 0.06, 0.6, 0.25, 0.14)
             wheels = [occ.addCylinder(x, y, 0.05, 0, 0.04, 0, 0.05) for x in (0.1, 0.5) for y in (-0.01, 0.22)]
@@ -173,6 +177,35 @@ def test_a_body_on_the_ground_meshes_closed_with_a_ground_wall(tmp_path, kind):
     assert BM.main([str(ws), "B"]) == 0
     msh = (ws / "bodyfit_B.msh").read_text()
     assert '"ground"' in msh and '"body"' in msh and '"farfield"' in msh
+
+
+def test_air_the_body_and_the_floor_close_off_is_left_out_and_said(tmp_path):
+    # LAD-cfd-28: an upturned cup on the floor - the box less the cup is two volumes, the flow and the air under the
+    # cup; the flow is kept (it reaches the far field), the pocket left out with its size and place in the record
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    ws, spec = _case(tmp_path, "cup")
+    assert spec["ground"]["at_m"] == pytest.approx(0.0, abs=1e-9)
+    assert BM.main([str(ws), "surface"]) == 0
+    srec = json.loads((ws / "bodyfit_surface.json").read_text())
+    pk = srec["closed_pockets"]
+    assert srec["fluid_volumes"] == 1 and pk["rule"] == BM.RULE_POCKET and len(pk["pockets"]) == 1
+    assert pk["pockets"][0]["volume_mm3"] == pytest.approx(0.2 * 0.1 * 0.1 * 1e9, rel=1e-6)
+    assert pk["pockets"][0]["at_mm"] == pytest.approx([150.0, 100.0, 50.0], abs=1e-3)
+    assert pk["words"].startswith("a pocket of air under the part is closed off from the flow and was left out: "
+                                  "2,000,000 mm3 at (150.0, 100.0, 50.0)")
+    # the wall is the cup's outside only (none of the pocket's faces), and the floor is the box's floor less the
+    # cup's whole outline (rim and pocket alike)
+    raw = (ws / "bodyfit_surface.stl").read_bytes()
+    n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+    tri = np.frombuffer(raw[84:84 + 50 * n], dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))["v"]
+    c = tri.mean(axis=1)
+    inside = (c[:, 0] > 50.5) & (c[:, 0] < 249.5) & (c[:, 1] > 50.5) & (c[:, 1] < 149.5) & (c[:, 2] < 99.5)
+    assert n > 0 and not inside.any()
+    fl = srec["floor"]
+    assert fl["footprint_mm2"] == pytest.approx(0.3 * 0.2 * 1e6, rel=1e-6)
+    assert fl["area_mm2"] + fl["footprint_mm2"] == pytest.approx(fl["box_floor_mm2"], rel=1e-7)
+    assert BM.main([str(ws), "P"]) == 0
+    assert BM.pocket_words([]) == ""
 
 
 def test_the_run_skips_gmsh_layers_on_the_ground_and_weighs_p_and_b(tmp_path, monkeypatch):

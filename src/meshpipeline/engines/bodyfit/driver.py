@@ -297,6 +297,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         refit = (rec.get("surface") or {}).get("wall_refit_words")
         if refit:
             lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
+        # LAD-cfd-28: air the body and the floor close off, left out of the fluid
+        pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
+        if pocket:
+            lines.append(str(pocket)[0].upper() + str(pocket)[1:] + ".")
         if lines:
             await _tell(publish, " ".join(lines), "bodyfit:route")
         said = str((rec.get("filler") or {}).get("sentence") or "")
