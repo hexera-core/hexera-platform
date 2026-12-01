@@ -84,7 +84,8 @@ def start(ws, t: dict, *, cad_path, to_metres, fluid_domain: bool = False,
         import meshpipeline
         from meshpipeline.sandbox.safe_exec import scrubbed_subprocess_env
         root = str(Path(meshpipeline.__file__).resolve().parents[1])     # this code, not another copy on the path
-        env = scrubbed_subprocess_env({"PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])})
+        # this process's own import path after it (as fea_plan_options does), never a raw environment read
+        env = scrubbed_subprocess_env({"PYTHONPATH": os.pathsep.join(dict.fromkeys([root] + [p for p in sys.path if p]))})
         with (ws / CHECK_LOG).open("w") as fh:
             proc = subprocess.Popen([sys.executable, "-u", "-m", "meshpipeline.engines.bodyfit.fluid_solid", str(ws)],
                                     cwd=str(ws), env=env, stdout=fh, stderr=subprocess.STDOUT,
