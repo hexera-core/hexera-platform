@@ -831,3 +831,20 @@ or decision_record`), 10 new in `tests/unit/engines/test_fea_ai_simplified.py`.
 
 **Next.** Live: the ticked tee should now reuse the unticked run's cached "refine nothing" (same words, same brief) and
 plan about 324k (-12.5%). Still blocked on the test account's credits.
+
+## 2026-12-01 - live: the simplified tee plans and builds smaller with one AI judgement
+
+`1b4ff2669` on dev-raymond (credit gate off for the slug: repository variable API_EXTRA_ENV_RAYMOND), tee_dn50_8b,
+ticked, the same words as the unticked run 3fc96463. Run f6a92d59: the AI section reads `source: the part as
+uploaded`, carried from key 48bc49f51efc506b - the unticked run's own key, so its "refine nothing" was replayed, not
+re-drawn; 34 faces matched, nothing to carry or drop.
+
+| tee_dn50_8b | planned | built | check | design | mesh | review |
+|---|---|---|---|---|---|---|
+| unticked (3fc96463) | 371k | 323k cells | - | 0:11 | 2:17 | 1:06 |
+| ticked, before AI-fea-10 (9abe36af) | 834k | 728k cells | ~2:00 | 0:25 | 3:07 | 1:23 |
+| ticked, AI-fea-10 (f6a92d59) | 324k | 282k cells | ~2:07 | 0:08 | 2:17 | 0:56 |
+
+-12.7% built cells, as the planner said (-12.5%). On this part the run itself is not faster: the check costs about two
+minutes and the 282k mesh took the same 2:17 to build as the 323k one; the saving is the customer's solve. (The
+console's 9:49 for f6a92d59 includes about four minutes waiting for a worker after the redeploy.)
