@@ -531,8 +531,10 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         return [], {"stage": op.split(":", 1)[1], "params": {}}
     if op == "split_aligned":  # C23: part-wide, it finds the near-coaxial groups itself - no located face needed
         # v5 step 7: a diagnosed near-coaxial close pair names the faces to split at the SAME angles (both of them)
+        # per-body diagnosis (owner 2026-11-30): ONE face a body fails on alone is split in its own frame (PR #582:
+        # split_aligned on the shaft body's cylinder F9 cleared its HXT failure)
         group = [f for f in ((defect.cause or {}).get("aligned_faces") or []) if live is None or f in live]
-        if len(group) >= 2:
+        if group:
             return group, {**DEFAULT_PARAMS[op], **_aligned_segments(defect), "scope": "targets"}
         return [], {**DEFAULT_PARAMS[op], **_aligned_segments(defect)}
     if op == "sew":

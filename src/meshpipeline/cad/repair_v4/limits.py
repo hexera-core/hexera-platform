@@ -89,6 +89,30 @@ PRE_ROUND_CHECK_BY_SHARE = 0.5
 PRE_ROUND_END_SHARE = 0.75
 
 
+#: CRS v5 DIAGNOSIS WINDOW: locating and diagnosing a round's defects, as a share of the class loop's wall. 0.25 until
+#: per-body diagnosis (owner 2026-11-30); RAISED by exactly the per-body share below, so every measurement that had
+#: the window before keeps the seconds it had. Measured on jig (f9501251fb30, the shaft part, 7 bodies, 3 failing
+#: members): the per-body step took 80 s cold; at a 300 s class loop 0.3 gives it 90 s (0.15 would have cut it).
+PER_BODY_SHARE = 0.3
+DIAGNOSIS_SHARE = 0.25 + PER_BODY_SHARE
+#: PER-BODY DIAGNOSIS (owner 2026-11-30, `repair_v5.per_body`): when the whole part fails a mesher, each body is meshed
+#: ALONE with the failing member(s), cheapest first, inside `PER_BODY_SHARE` of the class loop's wall (scaled with the
+#: part like every member timeout). PR #582 measured it by hand on 32 contact files: the bodies that fail ALONE are
+#: what blocks a file, and the whole-part failure often names a confusing place (a coaxial pair, when the shaft body
+#: fails by itself). One member on one body gets at most this long; at most this many bodies are meshed, the bodies
+#: the whole-part failure named first, then the smallest. Contact PAIRS (bodies within one element size) are meshed
+#: alone only when every body passes alone, at most this many, closest first.
+PER_BODY_MEMBER_TIMEOUT_S = 90.0
+PER_BODY_MAX_BODIES = 64
+PER_BODY_MAX_PAIRS = 12
+#: no body or pair is started with less than this left of the per-body share
+PER_BODY_MIN_START_S = 5.0
+#: SINGLE-BODY parts: the same idea per REGION - the body inside a box round each whole-part failure, grown by this
+#: many element sizes, meshed alone with the member that failed there; at most this many regions per round
+PER_REGION_GROW_H = 1.0
+PER_REGION_MAX = 4
+
+
 def fill_span_allowed(span: float, diagonal: float) -> bool:
     """True when a loop spanning `span` (same unit as `diagonal`) is within the fill cap. The op's refusal is the
     negation of this, so `span > MAX_FILL_SPAN_RATIO * diagonal` is written exactly once."""
