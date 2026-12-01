@@ -363,3 +363,51 @@ def test_a_member_the_doomed_cap_cut_is_not_meshed_body_by_body():
                                                                                   "overlapping_facets"),
                                _r("gmsh_alt", "crashed", "infrastructure"), _r("gmsh_prod")])
     assert PB.failing_members(v) == ["gmsh_default"]
+
+
+# --- tiny edges: collapse_edge aimed at a body's edges far under e when the cause gives it nothing ------------------
+
+def _lq_defect(**cause):
+    from meshpipeline.cad.repair_v4.local_verify import Defect
+
+    base = {"kind": "sliver", "aim": ["F417", "F418"], "fault": {"e_mm": 4.371}, "max_dev_mm": 4.371,
+            "feature_deg": 30.0}
+    return Defect("S@F298@alone:B7", "mesher", "low_quality", ("F298",), member="gmsh_prod", cls="low_quality",
+                  cause={**base, **cause}, rule="r",
+                  measurement={"alone": {"what": "body", "bodies": ["B7"], "h_mm": 34.77}})
+
+
+def test_tiny_edges_are_wanted_only_when_collapse_edge_has_nothing_to_aim_at():
+    from meshpipeline.cad.repair_v5 import quality as QL
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    assert T.wants_tiny_edges(_lq_defect(), QL.SLIVER_LADDER)
+    assert not T.wants_tiny_edges(_lq_defect(ends=["E5"]), QL.SLIVER_LADDER)
+    assert not T.wants_tiny_edges(_lq_defect(aim=["E5"]), QL.SLIVER_LADDER)
+    assert not T.wants_tiny_edges(_lq_defect(), (("merge_sliver",),))
+    whole = dataclasses_replace(_lq_defect(), measurement={})
+    assert not T.wants_tiny_edges(whole, QL.SLIVER_LADDER)
+
+
+def test_the_housing_tiny_edges_become_collapse_edges_ends():
+    from meshpipeline.cad.repair_v4.seq import aim_reason, params_for
+    from meshpipeline.cad.repair_v5 import quality as QL
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    def edge(sid, length, faces):
+        return QL.QualityFault("small_edge", sid, length / 4.371, "", faces=faces,
+                               measured={"length_mm": length, "e_mm": 4.371})
+
+    faults = [edge("E860", 0.0669, ("F314", "F456")), edge("E1215", 0.1992, ("F424", "F431")),
+              edge("E1140", 0.611, ("F397", "F424")),        # 0.14 e: small, not tiny
+              edge("E63", 0.1294, ("F30", "F33"))]           # tiny, on another body
+    got = T.tiny_edges(faults, {"F314", "F456", "F424", "F431", "F397"}, 4.371)
+    assert [f.entity for f in got] == ["E860", "E1215"]
+    d = _lq_defect()
+    assert aim_reason("collapse_edge", d) is not None
+    aimed = T.aim_tiny_edges(d, got)
+    assert aim_reason("collapse_edge", aimed) is None
+    targets, params = params_for("collapse_edge", aimed)
+    assert targets == ["E860", "E1215"] and params["max_length_mm"] == pytest.approx(0.1992 * QL.SIZE_MARGIN)
+    # the other rungs are aimed as before
+    assert params_for("merge_sliver", aimed)[0] == ["F417", "F418"]

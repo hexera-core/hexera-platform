@@ -535,6 +535,82 @@ def find_siblings(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
     return widen(defect, sibs, facts) if sibs else None
 
 
+# --- TINY EDGES (CRS v5 blocker round 2, shaft): why collapse_edge never fired on the housing -------------------------
+# A low_quality defect is aimed at what lies NEAREST the mesher's worst elements (`narrow.region_of`). At the part's
+# element size (e = 4.37 mm on f9501251fb30) nearly every face of the housing B7 is a "sliver", so the nearest thing
+# was a 3.99 mm-wide face 4.65 mm away, the cause kind became `sliver`, and its ends were that face's own short edges
+# (none): collapse_edge was "unaimable: aims at edges; the defect carries faces" in every round. The body's four
+# edges of 0.067 and 0.199 mm (two mirrored pairs, 1/65 and 1/22 of e) were never aimed. Lab 2026-12-01: collapsing
+# them (0.2 mm moved) took gmsh_prod on the WHOLE part from SICN 0.0051 to a pass (panel 1/4 -> 2/4).
+# So: a low_quality mesher defect a body fails alone, whose menu has collapse_edge and whose cause gives it nothing
+# to aim at, gets the body's edges under `TINY_EDGE_OF_E` x e as collapse_edge's ends. Only collapse_edge reads them;
+# its candidate is verified like every other.
+
+#: an edge this many times under e (the defect's own) is tiny: a mesher cannot resolve it at that element size
+TINY_EDGE_OF_E = 0.05
+#: at most this many tiny edges are aimed at once
+MAX_TINY_EDGES = 8
+
+
+def wants_tiny_edges(defect: Defect, menu: Sequence[Repair]) -> bool:
+    """A low_quality MESHER defect a body fails alone, with collapse_edge on its menu and nothing for it to aim at
+    (no edge in its aim, no ends). Pure."""
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    alone = (defect.measurement or {}).get("alone") or {}
+    cause = defect.cause or {}
+    return (defect.cls == QL.LOW_QUALITY and defect.kind == "mesher" and alone.get("what") == "body"
+            and len(alone.get("bodies") or ()) == 1 and ("collapse_edge",) in tuple(menu)
+            and not cause.get("ends") and not any(str(e)[:1] == "E" for e in cause.get("aim") or ())
+            and not cause.get("tiny_edges"))
+
+
+def tiny_edges(faults: list, faces: set, e_mm: float) -> list:
+    """The small_edge faults on `faces` (the body's) under `TINY_EDGE_OF_E` x `e_mm`, shortest first, at most
+    `MAX_TINY_EDGES`. Pure."""
+    out = [f for f in faults if f.kind == "small_edge" and set(f.faces) & faces
+           and float(f.measured.get("length_mm") or 0.0) < TINY_EDGE_OF_E * e_mm]
+    return sorted(out, key=lambda f: float(f.measured["length_mm"]))[:MAX_TINY_EDGES]
+
+
+def aim_tiny_edges(defect: Defect, edges: list) -> Defect:
+    """`defect` with collapse_edge's ends and size set to `edges` (small_edge faults). Pure."""
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    longest = max(float(f.measured["length_mm"]) for f in edges)
+    cause = {**(defect.cause or {}), "ends": [f.entity for f in edges], "max_length_mm": QL.SIZE_MARGIN * longest,
+             "tiny_edges": [f.entity for f in edges]}
+    return dataclasses.replace(defect, cause=cause,
+                               rule=f"{defect.rule}; + {len(edges)} tiny edge(s) of its body for collapse_edge "
+                                    f"(<= {longest:.3g} mm)")
+
+
+def find_tiny_edges(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
+    """`defect` with collapse_edge aimed at its body's tiny edges, or None (none, or nothing measured). Two kernel
+    calls: the body's faces, and the low_quality detector over them (`quality.measure`)."""
+    import tempfile
+
+    from meshpipeline.cad.repair_v4.sites import _call, _reverse
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    body = ((defect.measurement or {}).get("alone") or {}).get("bodies", [None])[0]
+    h = QL.h_of(defect) or float(((defect.measurement or {}).get("alone") or {}).get("h_mm") or 0.0)
+    if body not in ws.indices or not h:
+        return None
+    got = _call(pool, "v5_body_parts", {"brep_path": ws.brep_path, "out_dir": tempfile.mkdtemp(prefix="tiny_"),
+                                        "solids": [ws.indices[body]], "budget_s": 30.0})
+    idx = [int(f) for b in (got or {}).get("bodies") or [] for f in b.get("faces") or []]
+    if not idx:
+        return None
+    facts = QL.measure(pool, ws, h_mm=h, faces=idx)
+    if not facts:
+        return None
+    reverse = _reverse(ws)
+    faces = {reverse[("F", i)] for i in idx if ("F", i) in reverse}
+    edges = tiny_edges(QL.faults_of(facts, reverse, h_mm=h), faces, QL.e_of(h))
+    return aim_tiny_edges(defect, edges) if edges else None
+
+
 @dataclass
 class _Run:
     entrant: Entrant
@@ -595,6 +671,8 @@ class Tournament:
     _credit: float = 0.0
     #: (pool, state, defect) -> the defect widened to its body's sibling pairs, or None (`find_siblings`)
     sibling_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_siblings
+    #: (pool, state, defect) -> the defect with collapse_edge aimed at its body's tiny edges, or None
+    tiny_edge_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_tiny_edges
 
     def _deadline(self) -> float | None:
         return None if self.deadline is None else self.deadline + self._credit
@@ -624,6 +702,16 @@ class Tournament:
                        step: Callable[[str], None]) -> tuple[Workspace | None, str]:
         """`play`, first on the defect WIDENED to its body's sibling pairs (`find_siblings`) when it has any; when
         nothing survives that, on the defect as diagnosed - unless the slice or the walls stopped it."""
+        if wants_tiny_edges(defect, self.menu_of(defect)) and self._loop_left() > MIN_SLICE_S:
+            try:
+                aimed = self.tiny_edge_finder(pool, ws, defect)
+            except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
+                step(f"{Q.defect_line(defect)} -> tiny edges not measured: {type(failed).__name__}: {failed}")
+                aimed = None
+            if aimed is not None:
+                step(f"{Q.defect_line(defect)} -> collapse_edge aimed at the body's tiny edges: "
+                     f"{aimed.cause['tiny_edges']}")
+                defect = aimed
         wide = None
         if wants_siblings(defect) and self._loop_left() > MIN_SLICE_S:
             try:
