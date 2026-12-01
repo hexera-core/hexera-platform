@@ -190,6 +190,41 @@ export async function readJobRepairTrace(jobId: string): Promise<Read<AdminRepai
   return request(hexeraApiRoutes.adminOpsJobRepairTrace(jobId));
 }
 
+// ONE RUN'S RUN LOG (contracts/run_log.py in the platform repo): worker lifecycle, graph nodes,
+// mesh runs and every CRS agent step, in order. `after` is the last seq the reader holds.
+export type RunLogRecord = {
+  [field: string]: unknown;
+  event: string;
+  job_id: string;
+  seq: number;
+  severity: string;
+  source: string;
+  ts: string;
+};
+
+export type AdminRunLog = {
+  error: string;
+  job_id: string;
+  last_seq: number;
+  live: boolean;
+  more: boolean;
+  records: RunLogRecord[];
+  status: string;
+  summary: {
+    by_source: Record<string, number>;
+    errors: number;
+    files: { name: string; sha256: string }[];
+  };
+};
+
+export async function readJobRunLog(
+  jobId: string,
+  after = 0,
+  limit = 2000,
+): Promise<Read<AdminRunLog>> {
+  return request(hexeraApiRoutes.adminOpsJobRunLog(jobId, { after, limit }));
+}
+
 export async function readActivity(): Promise<Read<{ runs: AdminRun[] }>> {
   return request(hexeraApiRoutes.adminOpsActivity);
 }

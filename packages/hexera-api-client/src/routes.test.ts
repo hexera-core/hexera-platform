@@ -37,6 +37,14 @@ test("builds dynamic product API routes with encoded path segments", () => {
     "/api/v1/admin/ops/jobs/job%2Fone/repair-trace",
   );
   assert.equal(
+    hexeraApiRoutes.adminOpsJobRunLog("job/one"),
+    "/api/v1/admin/ops/jobs/job%2Fone/run-log",
+  );
+  assert.equal(
+    hexeraApiRoutes.adminOpsJobRunLog("job", { after: 42, limit: 500 }),
+    "/api/v1/admin/ops/jobs/job/run-log?after=42&limit=500",
+  );
+  assert.equal(
     hexeraApiRoutes.adminOpsOrganizations(0),
     "/api/v1/admin/ops/organizations?limit=0",
   );

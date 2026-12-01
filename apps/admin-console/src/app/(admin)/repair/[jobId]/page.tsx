@@ -133,7 +133,7 @@ export default async function RepairJobPage({
     <>
       <h1>Repair job {job.id.slice(0, 8)}</h1>
       <p className="admin-muted">
-        <Link href="/repair">← the queue</Link>
+        <Link href="/repair">← the queue</Link> · <Link href={`/jobs/${job.id}/log`}>run log</Link>
       </p>
 
       <Panel title="Where it stands">
