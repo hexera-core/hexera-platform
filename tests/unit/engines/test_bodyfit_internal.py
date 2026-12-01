@@ -147,9 +147,12 @@ def test_gmsh_stages_mesh_a_straight_pipe(tmp_path):
     assert a["elements3d"].get("Prism 6", 0) > 0
     text = (tmp_path / "bodyfit_iA.msh").read_text()
     assert '"in"' in text and '"out"' in text and '"wall"' in text
-    # route P: our own layers, none on the openings' rims, the caps closing the fill; every boundary face on a patch
+    # route P: our own layers, running into the openings' planes, the caps closing the fill; every boundary face on a
+    # patch
     rp = json.loads((tmp_path / "bodyfit_iP.json").read_text())
-    assert rp["ok"] and rp["rim_nodes_bare"] > 0 and rp["elements3d"]["Prism 6"] > 0
+    # the stack meets both flat caps in their plane: no bare rim, the caps meshed inside the ring of the tops
+    assert rp["ok"] and rp["caps_met_in_plane"] == 2 and rp["rim_nodes_bare"] == 0
+    assert "rim_in_plane_undone" not in rp and rp["elements3d"]["Prism 6"] > 0
     assert rp["stitch_boundary_faces_off_every_patch"] == 0 and rp["stitch_faces_shared_by_3_or_more"] == 0
     boundary = (tmp_path / "constant" / "polyMesh" / "boundary").read_text()
     for name in ("wall", "in", "out"):

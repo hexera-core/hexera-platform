@@ -47,6 +47,8 @@ import numpy as np
 
 RULE = "LAD-cfd-19"
 RULE_SLOT = "LAD-cfd-26"
+#: THE STACK MEETS ANOTHER BOUNDARY PLANE (build's `meets`; MEET_THROUGH_SHARE's note below)
+RULE_MEET = "ENG-15"
 VISIBLE_COS = 0.42          # about 65 degrees off a face's normal at most (a column leaning further makes the faces
                             # between its levels too far out of square: lab, 30 Nov, rocket)
 SMOOTH_COS = 0.94           # a node whose faces are all within about 20 degrees of each other is smoothed
@@ -113,6 +115,25 @@ class LayerStack:
     layered: np.ndarray           # (nt,) bool: the triangle carries prisms
     record: dict = field(default_factory=dict)
     bands: np.ndarray | None = None   # level boundaries of the step's bands (0 ... n); None = every level
+    #: THE STACK MEETS A PLANE (build's `meets`): per meet {"nodes", "normal", "origin", "loops" (wall-node loops
+    #: along the wall's open rim on that plane)}; None = no meet
+    meets: list | None = None
+
+    def meet_rings(self) -> list[list[np.ndarray]]:
+        """Per meet, its rim loops as the TOP points' ids (`points()`): the ring the stack's top leaves in the plane - a
+        collapsed column's top is the wall node itself. What is inside the rings is the boundary's own to close."""
+        if not self.meets:
+            return []
+        ids = self.column_ids()
+        return [[ids[np.asarray(lp, np.int64), self.n] for lp in m["loops"]] for m in self.meets]
+
+    def meet_points(self) -> list[np.ndarray]:
+        """Per meet, every point id of its rim nodes' columns (wall node and levels): the corners of the prism sides
+        that lie in the plane (their faces are the plane's boundary, not the wall's)."""
+        if not self.meets:
+            return []
+        ids = self.column_ids()
+        return [np.unique(ids[np.asarray(m["nodes"], np.int64)].ravel()) for m in self.meets]
 
     def band_levels(self) -> np.ndarray:
         return np.arange(self.n + 1) if self.bands is None else np.asarray(self.bands, dtype=np.int64)
@@ -977,6 +998,139 @@ def _floor_gap(V, D, floor) -> np.ndarray:
     return np.where(down > 1e-12, above / np.where(down > 1e-12, down, 1.0), np.inf)
 
 
+#: THE STACK MEETS ANOTHER BOUNDARY PLANE (build's `meets`: an internal wall's opening caps; the ground under a body):
+#: the wall's layers run straight into it, as every production layer mesher does - a node on the wall's rim in that
+#: plane keeps its stack, grown along its direction turned INTO the plane, so the prisms' sides on the rim lie on the
+#: plane (that boundary's own faces: a ring of quads per layer) and what is inside the ring of their tops is the
+#: boundary's to close. No taper to the rim, no flat cells where the wall meets it. A rim node whose turned direction
+#: leaves the visibility cone (the wall meets the plane at a shallow angle: about 25 degrees and under) has no layers
+#: (the taper, as before); the stack in the plane is held to the room across the rim (the slot rule, LAD-cfd-26, on the
+#: rim's own polygon); and a column whose top passes through the plane inside the rim is cut like a crossing.
+#: a point this share of the first layer past the plane is through it
+MEET_THROUGH_SHARE = 0.01
+
+
+def _plane_frame(normal) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    nn = np.asarray(normal, float)
+    nn = nn / max(float(np.linalg.norm(nn)), 1e-300)
+    a = np.eye(3)[int(np.argmin(np.abs(nn)))]
+    u = np.cross(nn, a)
+    u /= max(float(np.linalg.norm(u)), 1e-300)
+    return nn, u, np.cross(nn, u)
+
+
+def _open_loops(T: np.ndarray, nodes: np.ndarray) -> list[np.ndarray]:
+    """The loops of the wall's open edges (on one triangle only) with both ends among `nodes`; raises ValueError where
+    they do not chain into simple loops (a rim that touches itself)."""
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    k = np.sort(E, axis=1)
+    _u, inv, cnt = np.unique(k, axis=0, return_inverse=True, return_counts=True)
+    e = E[cnt[inv.ravel()] == 1]
+    on = np.zeros(int(max(int(T.max()) + 1, int(np.max(nodes)) + 1 if len(nodes) else 1)), bool)
+    on[np.asarray(nodes, np.int64)] = True
+    e = e[on[e[:, 0]] & on[e[:, 1]]]
+    nxt: dict[int, list[int]] = {}
+    for a, b in e.tolist():
+        nxt.setdefault(a, []).append(b)
+        nxt.setdefault(b, []).append(a)
+    if any(len(v) != 2 for v in nxt.values()):
+        raise ValueError("the rim is not a set of simple loops")
+    seen: set[int] = set()
+    loops = []
+    for s0 in sorted(nxt):
+        if s0 in seen:
+            continue
+        loop, prev, cur = [s0], -1, s0
+        seen.add(s0)
+        while True:
+            a, b = nxt[cur]
+            nx = b if a == prev else a
+            if nx == s0:
+                break
+            if nx in seen:
+                raise ValueError("the rim is not a set of simple loops")
+            loop.append(nx)
+            seen.add(nx)
+            prev, cur = cur, nx
+        loops.append(np.array(loop, np.int64))
+    return loops
+
+
+def _inside_2d(q: np.ndarray, polys: list[np.ndarray]) -> np.ndarray:
+    """Even-odd: which points q (k, 2) lie inside the loops (each (m, 2))."""
+    q = np.asarray(q, float).reshape(-1, 2)
+    odd = np.zeros(len(q), bool)
+    for p in polys:
+        a, b = p, np.roll(p, -1, axis=0)
+        for (x1, y1), (x2, y2) in zip(a.tolist(), b.tolist(), strict=True):
+            c = (y1 > q[:, 1]) != (y2 > q[:, 1])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                xs = x1 + (q[:, 1] - y1) * (x2 - x1) / (y2 - y1)
+            odd ^= c & (q[:, 0] < xs)
+    return odd
+
+
+def _meet_room(V: np.ndarray, D: np.ndarray, m: dict) -> np.ndarray:
+    """The free distance in the plane from each of the meet's nodes along its (turned) direction to its own rim's
+    other edges (inf where nothing is met): the room the stack has across the rim."""
+    nn, u, v = _plane_frame(m["normal"])
+    nodes = np.asarray(m["nodes"], np.int64)
+    out = np.full(len(nodes), np.inf)
+    segs = [(lp, np.roll(lp, -1)) for lp in m["loops"]]
+    if not segs:
+        return out
+    A = np.concatenate([s[0] for s in segs])
+    B = np.concatenate([s[1] for s in segs])
+    a2 = np.c_[V[A] @ u, V[A] @ v]
+    b2 = np.c_[V[B] @ u, V[B] @ v]
+    p2 = np.c_[V[nodes] @ u, V[nodes] @ v]
+    d2 = np.c_[D[nodes] @ u, D[nodes] @ v]
+    for i in range(len(nodes)):
+        e = b2 - a2
+        den = d2[i, 0] * e[:, 1] - d2[i, 1] * e[:, 0]
+        w = a2 - p2[i]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (w[:, 0] * e[:, 1] - w[:, 1] * e[:, 0]) / den
+            r = (w[:, 0] * d2[i, 1] - w[:, 1] * d2[i, 0]) / den
+        hit = (np.abs(den) > 1e-14) & (t > 1e-12) & (r >= 0) & (r <= 1) & (A != nodes[i]) & (B != nodes[i])
+        if hit.any():
+            out[i] = float(t[hit].min())
+    return out
+
+
+def _through_meets(stack: LayerStack) -> np.ndarray:
+    """The live nodes whose top stands past a meet's plane (MEET_THROUGH_SHARE of the first layer) over the inside of
+    that meet's rim or within the stack's height of the rim (a wall meeting the plane at a shallow angle: the columns
+    next to the rim lean through the plane just beside it, 157702): their stack would lift the layer top through the
+    boundary the plane is."""
+    if not stack.meets or stack.n == 0:
+        return np.zeros(0, np.int64)
+    live = stack.live_nodes()
+    top = stack.V[live] + stack.D[live] * (stack.s[live] * stack.H[-1])[:, None]
+    tol = MEET_THROUGH_SHARE * float(stack.H[1])
+    reach = float(stack.H[-1])
+    out = []
+    for m in stack.meets:
+        nn, u, v = _plane_frame(m["normal"])
+        sd = (top - m["origin"]) @ nn
+        cand = np.where(sd > tol)[0]
+        if not len(cand):
+            continue
+        polys = [np.c_[stack.V[lp] @ u, stack.V[lp] @ v] for lp in m["loops"]]
+        q = np.c_[top[cand] @ u, top[cand] @ v]
+        near = _inside_2d(q, polys)
+        for p in polys:
+            a, b = p, np.roll(p, -1, axis=0)
+            ab = b - a
+            for i in np.where(~near)[0]:
+                t = np.clip(np.einsum("ij,ij->i", q[i] - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-300),
+                            0.0, 1.0)
+                if float(np.min(np.linalg.norm(a + t[:, None] * ab - q[i], axis=1))) <= reach:
+                    near[i] = True
+        out.append(live[cand[near]])
+    return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
+
+
 #: CFDREQ-56: the local plan's top layer sits this far under FLAT_TOP of the node's smallest wall face, and no node's
 #: plan is more than LOCAL_PLAN_GRADE times its neighbour's (under NEIGHBOUR_RATIO, so the taper never fights it)
 RULE_LOCAL_PLAN = "CFDREQ-56"
@@ -1034,7 +1188,7 @@ def first_cells(stack: LayerStack, first: float) -> dict:
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
-          plan_scale=None, closing=None) -> LayerStack:
+          plan_scale=None, closing=None, meets=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -1046,7 +1200,11 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     stack everywhere. `closing` (points, triangles): the triangles that close the filler surface beyond the stack (an
     internal wall's opening caps), a corner under len(V) the wall node, one at or past it `points[i - len(V)]`; the
     filler surface may not cross them either (LAD-cfd-25: 157383, 157702 - a wall meeting its opening almost along it
-    lifts the layer top through the cap and no filler could fill)."""
+    lifts the layer top through the cap and no filler could fill). `meets` [{"nodes": wall node ids on the wall's
+    open rim in a plane, "normal": the plane's normal out of the fluid, "origin": a point of it}]: THE STACK MEETS THAT
+    PLANE (MEET_THROUGH_SHARE's rule above) - those nodes keep their stack, turned into the plane; the stack's
+    `meet_rings()` are the loops the caller closes inside. A meet whose rim is not simple loops is dropped (its nodes
+    bare, as `bare_nodes`). None: unchanged."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -1054,6 +1212,38 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     total = float(H[-1])
     D, visible = directions(V, T, rec)
     E = _edges(T)
+    kept_meets: list[dict] = []
+    meet_bare = np.zeros(len(V), bool)
+    if meets:
+        # the rim nodes' directions turned into their plane; judged by the cone on the turned direction
+        fn_, _a = _face_normals(V, T)
+        fh = fn_ / np.maximum(np.linalg.norm(fn_, axis=1)[:, None], 1e-300)
+        on = np.zeros(len(V), bool)
+        for m in meets:
+            nodes = np.unique(np.asarray(m["nodes"], np.int64))
+            try:
+                loops = _open_loops(T, nodes)
+            except ValueError:
+                meet_bare[nodes] = True
+                continue
+            nn = _plane_frame(m["normal"])[0]
+            d = D[nodes] - (D[nodes] @ nn)[:, None] * nn
+            L = np.linalg.norm(d, axis=1)
+            good = L > 1e-6
+            D[nodes[good]] = d[good] / L[good, None]
+            meet_bare[nodes[~good]] = True
+            on[nodes] = True
+            kept_meets.append({"nodes": nodes, "normal": nn, "origin": np.asarray(m["origin"], float),
+                               "loops": loops})
+        dots = np.einsum("tkj,tj->tk", D[T], fh)
+        w = np.full(len(V), 2.0)
+        for k in range(3):
+            np.minimum.at(w, T[:, k], dots[:, k])
+        visible = np.where(on, w >= VISIBLE_COS, visible)
+        rec["meet_rule"] = RULE_MEET
+        rec["meet_nodes"] = int(on.sum())
+        rec["meet_nodes_out_of_cone"] = int((on & ~visible).sum())
+        rec["meets_dropped"] = len(meets) - len(kept_meets)
     s = np.ones(len(V))
     slot_cut = np.zeros(len(V), bool)               # LAD-cfd-26 bound tighter than GAP_SHARE here
     slot_gap = np.full(len(V), np.inf)
@@ -1080,6 +1270,12 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
             slot_cut |= cut
             slot_gap = np.where(cut, np.minimum(slot_gap, g_), slot_gap)
             s = np.minimum(s, hs / total)
+        for m in kept_meets:
+            # the room across the rim, in the plane: the slot rule on the rim's own polygon (stacks on both sides)
+            room = _meet_room(V, D, m)
+            hs = _slot_height(room, edge[m["nodes"]], 2.0)
+            s[m["nodes"]] = np.minimum(s[m["nodes"]], hs / total)
+            rec["meet_nodes_room_cut"] = rec.get("meet_nodes_room_cut", 0) + int((hs < total).sum())
         rec["nodes_cut_slot_core"] = int(slot_cut.sum())
     if plan_scale is not None:
         # CFDREQ-56: the plan that follows the local wall size - a cap before every rule below
@@ -1089,14 +1285,18 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         rec["plan_scale_p50"] = float(np.median(sp)) if len(sp) else 1.0
     if floor is not None:
         on = _on_floor(V, floor)
-        s[on] = 0.0
         rec["nodes_on_ground"] = int(on.sum())
+        for m in kept_meets:
+            # a floor contact passed as a meet too (the ground's plane): its nodes keep their stack, in the plane
+            on[m["nodes"]] = False
+        s[on] = 0.0
     if bare_nodes is not None:
         # the caller's own nodes with no layers (an internal wall's rims where its staged caps close it): the stack
         # tapers down to them as to a sharp edge
         bare = np.asarray(bare_nodes, dtype=bool)
         s[bare] = 0.0
         rec["nodes_bare_asked"] = int(bare.sum())
+    s[meet_bare] = 0.0
     s[~visible] = 0.0
     s[s < MIN_SCALE] = 0.0
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
@@ -1107,7 +1307,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
 
     def carries(s_):
         return (s_[T] > 0).any(axis=1) & ~forced
-    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec)
+    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None)
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
@@ -1190,10 +1390,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         else:
             bad = crossing_triangles(Pf, F)
         rec[f"filler_crossings_pass_{it}"] = int(len(bad))
-        if not len(bad):
+        through = _through_meets(stack) if kept_meets else np.zeros(0, np.int64)
+        if kept_meets:
+            rec[f"meet_through_pass_{it}"] = int(len(through))
+        if not len(bad) and not len(through):
             break
         owners = _owners_of_filler(stack)[bad]
-        nodes = np.unique(stack.T[owners].ravel())
+        nodes = np.unique(np.concatenate([stack.T[owners].ravel(), through]))
         stack.s[nodes] *= UNTANGLE_CUT
         stack.s[stack.s < MIN_SCALE] = 0.0
         stack.s = _ratio_limit(stack.s, E, ds)
@@ -1499,5 +1702,5 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
             "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"]}
 
 
-__all__ = ["LayerStack", "RULE", "RULE_LOCAL_PLAN", "build", "cell_angles", "crossing_triangles", "first_cells",
+__all__ = ["LayerStack", "RULE", "RULE_LOCAL_PLAN", "RULE_MEET", "build", "cell_angles", "crossing_triangles", "first_cells",
            "local_plan_scale", "stack_heights", "step_bands", "stitch", "write_polymesh"]
