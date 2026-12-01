@@ -45,9 +45,9 @@ FIT_TOL3D_MM = 1e-5
 FIT_EDGE_GAP_MM = 1e-2
 #: points the plate is held to along each bound (BRepOffsetAPI_MakeFilling's NbPtsOnCur; its default is 15)
 FIT_POINTS_PER_EDGE = 15
-#: no rebuilt edge or vertex may need a tolerance over this (mm), unless the faces round the short edge already had
-#: one: a collapse that only meets within a grown tolerance has hidden the edge, not removed it
-MAX_NEW_TOLERANCE_MM = 1e-2
+#: no rebuilt edge or vertex may need a tolerance over this (mm; twice `FIT_EDGE_GAP_MM`, the margin a fitted edge's
+#: tolerance is given), unless the faces round the short edge already had one: a collapse that only meets within a grown tolerance has hidden the edge, not removed it
+MAX_NEW_TOLERANCE_MM = 2e-2
 #: one plate (one child process) may take this long (s) before it is killed and the candidate dropped
 PLATE_TIMEOUT_S = 60.0
 #: rounds of alternating projection for the point common to the faces round the short edge
@@ -686,6 +686,8 @@ def _collapse_at(shape: Any, edge: Any, point: Any, v1: Any, v2: Any, moved: lis
     from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Vertex
     from OCP.TopTools import TopTools_IndexedMapOfShape
 
+    # the tolerances round the edge as the part had them, read before anything below settles one in place
+    had = _max_tolerance(_compound_of(faces))
     builder = BRep_Builder()
     vnew = TopoDS_Vertex()
     builder.MakeVertex(vnew, point, 1e-7)
@@ -789,7 +791,7 @@ def _collapse_at(shape: Any, edge: Any, point: Any, v1: Any, v2: Any, moved: lis
         if not BRepCheck_Analyzer(new_face).IsValid():
             return "invalid_face: a rebuilt face round the short edge fails BRepCheck"
     grown = _max_tolerance(group)
-    if grown > max(MAX_NEW_TOLERANCE_MM, _max_tolerance(_compound_of([o for o, _n, _f in rebuilt]))):
+    if grown > max(MAX_NEW_TOLERANCE_MM, had):
         return (f"tolerance: a rebuilt edge or vertex needs a {grown:.3g} mm tolerance (over "
                 f"{MAX_NEW_TOLERANCE_MM:g} mm): the new geometry does not meet")
 
