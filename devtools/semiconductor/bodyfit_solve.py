@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+# Responsibility: run the conjugate acceptance solve on a body-fitted mesh and judge the mesh.
+# Boundaries: reads a finished mesh off disk and drives cht.py. It meshes nothing, and it decides
+# no physics of its own: every number it uses is either read from the mesh or named on the command
+# line and printed back.
+"""THE ACCEPTANCE TEST, ON A BODY-FITTED MESH.
+
+WHY A SEPARATE DRIVER FROM `semi.py`. `semi solve` is the operator tool for the cfMesh conjugate
+route and it reads its patch lists out of a `mesh-report.json` that route writes. The body-fitted
+engine writes no such file, and inventing one would mean a second place that says what the mesh
+contains. So this reads the regions and the patches STRAIGHT OFF THE MESH, out of each region's
+`polyMesh/boundary`, which is the only thing that cannot be out of date.
+
+WHAT THE TEST IS. Corintis judge a mesh by whether a conjugate case converges on it, not by
+checkMesh. So: put a known number of watts in through the die, drive coolant through the channels,
+run to steady state, and check that the same watts come out four ways over two interfaces. That
+whole instrument is `cht.py` and none of it is here. This file's job is to hand it a correct
+description of a three-region mesh and to print what came back.
+
+WHAT IT IS NOT. It is not a performance prediction for the customer's part. The window is cut out
+of the middle of the fin field, so both ends are OUR cut planes rather than their ports, the flow
+is whatever I set it to, and the heat is spread over the die's whole footprint rather than the
+power map their file does not carry. None of that affects what is being measured, which is whether
+the mesh can be solved on and conserves energy while it is. It does affect every temperature that
+comes out, and those are reported as what they are.
+
+THE ORDER MATTERS AND IT IS NOT OBVIOUS. The ports have to be cut out of `domain_box` BEFORE the
+case is written, because the field files name patches and a field naming a patch that is not there
+is fatal before the first iteration. And the case has to be written before the decomposition,
+because `decomposePar` copies the 0/ directory it finds.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load(name: str):
+    """Load a sibling devtool by path. None of this is an importable package."""
+    path = HERE / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"_bodyfit_solve_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cht = _load("cht")
+ports = _load("split_ports")
+
+#: The three regions the body-fitted engine builds, and what each is made of.
+#:
+#: The plate is COPPER. Calling it silicon, which was the harness's only material, is 148 W/m/K
+#: instead of 401 - most of the thermal resistance between the die and the coolant.
+MATERIALS = {"solid": "copper", "chip": "silicon"}
+
+BASHRC = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
+
+
+def regions_on_disk(run: Path) -> dict[str, list[str]]:
+    """Every region the mesh has, and its patches, read from `constant/<region>/polyMesh/boundary`.
+
+    A region with no `boundary` file is not a region: `constant/` also holds `triSurface`, the
+    thermo dictionaries and whatever else has been written beside the meshes, and a directory
+    listing alone would hand back `triSurface` as a region to solve.
+    """
+    out = {}
+    const = run / "constant"
+    if not const.is_dir():
+        raise ports.PortError(f"no {const}")
+    for d in sorted(const.iterdir()):
+        b = d / "polyMesh" / "boundary"
+        if d.is_dir() and b.is_file():
+            out[d.name] = list(ports.read_boundary(b.read_text(errors="replace")))
+    if not out:
+        raise ports.PortError(
+            f"nothing under {const} has a polyMesh/boundary, so the mesh has not been split into "
+            "regions yet. Run splitMeshRegions -cellZonesOnly first.")
+    return out
+
+
+def faces_on_disk(run: Path) -> dict[str, int]:
+    """Patch name to face count, across every region.
+
+    Flat, like `cht.write_case` wants, which means a patch name that appears on two regions keeps
+    only one count. That is fine for what it is used for - refusing a NAMED patch with no faces
+    behind it - and it is not fine for anything else, so nothing else uses it.
+    """
+    faces: dict[str, int] = {}
+    for d in sorted((run / "constant").iterdir()):
+        b = d / "polyMesh" / "boundary"
+        if d.is_dir() and b.is_file():
+            for name, n in ports.read_boundary(b.read_text(errors="replace")).items():
+                faces[name] = max(faces.get(name, 0), n)
+    return faces
+
+
+def build_spec(found: dict[str, list[str]], a):
+    """Describe the mesh to the harness, from what is actually on it."""
+    if cht.FLUID not in found:
+        raise ports.PortError(
+            f"the mesh has no {cht.FLUID} region, so there is nothing to drive coolant through. "
+            f"It has {sorted(found)}.")
+    solid_names = [r for r in found if r != cht.FLUID]
+    unknown = [r for r in solid_names if r not in MATERIALS]
+    if unknown:
+        raise ports.PortError(
+            f"nothing here says what region(s) {unknown} are made of. MATERIALS covers "
+            f"{sorted(MATERIALS)}. A material is not something to default: the conductivity is "
+            "most of the resistance between the die and the coolant.")
+    metals = {"copper": cht.COPPER, "silicon": cht.SILICON}
+    solids = tuple(cht.Solid(r, metals[MATERIALS[r]]) for r in sorted(solid_names))
+    if a.heated_region not in found:
+        raise ports.PortError(
+            f"the heat is meant to go into region {a.heated_region} and the mesh has "
+            f"{sorted(found)}.")
+    return cht.SolveSpec(
+        inlet="inlet", outlet="outlet", inlet_axis=a.inlet_axis,
+        heated_face=a.heated_face, heated_region=a.heated_region,
+        inlet_velocity=a.velocity, heat_flux=a.flux, iterations=a.iterations,
+        cores=a.cores, solids=solids,
+        region_patches=tuple((r, tuple(found[r])) for r in sorted(found)))
+
+
+def foam(run: Path, command: str, log: Path, timeout: int) -> tuple[int, float]:
+    script = f"source {BASHRC} >/dev/null 2>&1 || true\n{command}\n"
+    t0 = time.monotonic()
+    with log.open("w") as fh:
+        try:
+            rc = subprocess.run(["bash", "-lc", script], cwd=str(run), stdout=fh,
+                                stderr=subprocess.STDOUT, timeout=timeout,
+                                check=False).returncode
+        except subprocess.TimeoutExpired:
+            rc = 124
+    return rc, time.monotonic() - t0
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(description="the conjugate acceptance test on a body-fitted mesh")
+    p.add_argument("run_dir")
+    p.add_argument("--inlet-axis", default="xmin",
+                   help="the block face the inlet lies on. Said rather than guessed: a velocity "
+                        "pointing out of the inlet converges to coolant flowing backwards with a "
+                        "plausible temperature rise.")
+    p.add_argument("--heated-region", default="chip")
+    p.add_argument("--heated-face", default="domain_box",
+                   help="the patch of --heated-region the watts go in through")
+    p.add_argument("--velocity", type=float, default=1.0, help="m/s at the inlet")
+    p.add_argument("--flux", type=float, default=1.0e6, help="W/m2 on the heated face")
+    p.add_argument("--iterations", type=int, default=200)
+    p.add_argument("--chunk", type=int, default=50)
+    p.add_argument("--cores", type=int, default=0, help="0 means all but two")
+    p.add_argument("--timeout", type=int, default=7200, help="seconds, per stage")
+    p.add_argument("--skip-ports", action="store_true",
+                   help="the mesh already has inlet and outlet patches")
+    p.add_argument("--dry", action="store_true", help="write the case and stop")
+    a = p.parse_args(argv[1:])
+    run = Path(a.run_dir)
+    import os
+    if a.cores <= 0:
+        a.cores = max(1, (os.cpu_count() or 2) - 2)
+
+    found = regions_on_disk(run)
+    shape = ", ".join(f"{r} ({len(ps)} patches)" for r, ps in found.items())
+    print(f"regions on the mesh: {shape}")
+    for r, ps in found.items():
+        print(f"  {r}: {ps}")
+
+    if not a.skip_ports and "inlet" not in found.get(cht.FLUID, []):
+        print("\ncutting inlet and outlet out of the outer patch")
+        rc = ports.main(["split_ports", str(run), f"--inlet={'low' if a.inlet_axis.endswith('min') else 'high'}",
+                         f"--axis={a.inlet_axis[0]}"])
+        if rc != 0:
+            print("the ports could not be made; stopping", file=sys.stderr)
+            return 1
+        found = regions_on_disk(run)
+
+    spec = build_spec(found, a)
+    print(f"\ncoolant       {spec.coolant.name}: rho {spec.coolant.rho}, Cp {spec.coolant.cp}, "
+          f"mu {spec.coolant.mu}, k {spec.coolant.kappa} (Pr {spec.coolant.prandtl:.1f})")
+    for s in spec.solid_regions:
+        print(f"{s.name:<14}{s.metal.name}: k {s.metal.kappa} W/m/K, rho {s.metal.rho}")
+    print(f"driving       {spec.inlet_velocity} m/s in at {spec.inlet} on {spec.inlet_axis}, "
+          f"{spec.heat_flux / 1e4:.0f} W/cm2 into {spec.heated_region}/{spec.heated_face}, "
+          f"coolant in at {spec.inlet_temperature} K")
+    print(f"solving       {cht.SOLVER} on {spec.cores} core(s), at most {spec.iterations} "
+          f"iterations in chunks of {a.chunk}")
+
+    fluid_patches = found[cht.FLUID]
+    solid_patches = {r: ps for r, ps in found.items() if r != cht.FLUID}  # noqa: C416
+    try:
+        written = cht.write_case(run, spec, fluid_patches, solid_patches,
+                                 faces=faces_on_disk(run))
+    except cht.SolveError as exc:
+        print(f"\nREFUSED: {exc}", file=sys.stderr)
+        return 1
+    print(f"\nwrote {len(written)} files")
+    if a.dry:
+        return 0
+
+    stages: dict[str, float] = {}
+    rc, took = foam(run, cht.decompose_command(), run / "log.decomposePar", a.timeout)
+    stages["decomposePar"] = round(took, 1)
+    print(f"decomposePar  exited {rc} in {took / 60:.1f} min")
+    if rc != 0:
+        return 1
+
+    # CHUNKED, because none of the solver's own stopping mechanisms work: residualControl is read
+    # by nobody and runTimeControl ended a run at iteration 3 with every residual above 0.2.
+    text = ""
+    for start, end in cht.chunks(spec.iterations, a.chunk):
+        (run / "system" / "controlDict").write_text(cht.control_dict(spec, start=start, end=end))
+        log = run / f"log.solve-{end}"
+        rc, took = foam(run, cht.solver_command(spec.cores), log, a.timeout)
+        stages[f"solve:{end}"] = round(took, 1)
+        text = log.read_text(errors="replace")
+        done, converged = cht.progress(text)
+        print(f"solve {start:>4}-{end:<4} exited {rc} in {took / 60:.1f} min, "
+              f"{done} iterations, {'converged' if converged else 'not converged yet'}")
+        if rc != 0 or converged:
+            break
+
+    rep = cht.collect(run, spec, text)
+    print(f"\niterations    {rep.iterations_run}")
+    print(f"converged     {rep.converged}")
+    for k, last, target in rep.unmet:
+        print(f"  still above its target: {k} at {last:.3g}, wanted {target:.3g}")
+    print(f"T             {rep.t_min} to {rep.t_max} K")
+    print(f"mass          {rep.mass_in} in, {rep.mass_out} out -> "
+          f"{'closes' if rep.mass_closes else 'DOES NOT CLOSE'}")
+    print("heat, four readings over two interfaces")
+    for label, v in (("in, through the die's face", rep.q_in),
+                     ("die side of the die interface", rep.q_chip_side),
+                     ("plate side of the die interface", rep.q_plate_side),
+                     ("plate side of the coolant interface", rep.q_solid),
+                     ("coolant side of the coolant interface", rep.q_fluid),
+                     ("carried away by the coolant", rep.q_coolant)):
+        print(f"  {label:<40}{'-' if v is None else format(v, '.4g')} W")
+    if rep.notes:
+        print("\nworth knowing")
+        for n in rep.notes:
+            print(f"  - {n}")
+    if rep.problems:
+        print("\nPROBLEMS")
+        for x in rep.problems:
+            print(f"  - {x}")
+    else:
+        print("\nthe mesh held up: it solves, it conserves mass, and the heat closes both ways")
+
+    (run / "solve-report.json").write_text(json.dumps({
+        "regions": dict(found),
+        "materials": {s.name: s.metal.name for s in spec.solid_regions},
+        "inlet_axis": spec.inlet_axis, "velocity": spec.inlet_velocity,
+        "flux": spec.heat_flux, "heated": f"{spec.heated_region}/{spec.heated_face}",
+        "iterations_run": rep.iterations_run, "converged": rep.converged,
+        "unmet": [[k, last, t] for k, last, t in rep.unmet],
+        "t_min": rep.t_min, "t_max": rep.t_max,
+        "mass_in": rep.mass_in, "mass_out": rep.mass_out, "mass_closes": rep.mass_closes,
+        "q_in": rep.q_in, "q_chip_side": rep.q_chip_side, "q_plate_side": rep.q_plate_side,
+        "q_solid": rep.q_solid, "q_fluid": rep.q_fluid, "q_coolant": rep.q_coolant,
+        "inlet_area": rep.inlet_area, "outlet_area": rep.outlet_area,
+        "interface_area": rep.interface_area,
+        "stage_seconds": stages, "problems": rep.problems, "notes": rep.notes,
+    }, indent=2, sort_keys=True))
+    print(f"\nwrote {run / 'solve-report.json'}")
+    return 0 if rep.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
