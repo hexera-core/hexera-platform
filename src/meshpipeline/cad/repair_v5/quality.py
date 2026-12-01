@@ -58,6 +58,12 @@ MAX_SOFT_PER_KIND = 4
 SIZE_MARGIN = 1.05
 #: a low_quality defect aims at most this many faults of its cause's kind at its site (worst first). PROVISIONAL
 MAX_AIM = 4
+#: ...and only those at most this many times the worst one's size (ratio to e). The op is sized by the LARGEST aimed
+#: fault (`max_length_mm` / `max_width_mm`), so one rider 17x the worst made the whole repair a different one: on the
+#: shaft housing (f9501251fb30 B7) the site's 0.067 mm edges rode with a 1.13 mm one, collapse_edge was sized
+#: 1.19 mm, moved the part 1.13 mm, took 485 s and left the failure; the 0.067 mm and 0.199 mm edges collapsed
+#: alone (0.2 mm moved) took gmsh_prod on that body from SICN 0.0019 to a pass. PROVISIONAL
+RIDE_ALONG_OF_WORST = 4.0
 MULTI_KINDS = ("small_edge", "small_face", "sliver")
 #: no feature protection (merge_sliver's `feature_deg` for a small face)
 NO_PROTECTION_DEG = 180.0
@@ -102,8 +108,15 @@ class QualityFault:
 #: (sliver_all, REF b5a2c0f69) found them surviving on sliver defects - merge 14, remove_small 12, defeature 12,
 #: collapse (ends) a few, split_by_proximity 1, refit_cluster 1 - so the largest parts (3 entrants) get the three that
 #: earned it; unify_same_domain (1 survivor in 46, 0 on the crossing strips) is left out.
-SLIVER_LADDER: tuple[tuple[str, ...], ...] = (("merge_sliver",), ("remove_small",), ("defeature",), ("collapse_edge",),
-                                              ("split_by_proximity",), ("refit_cluster",))
+#: split_turn (fourth) replaces split_by_proximity (1 survivor in 46; on the shaft housing it came back NoParameters,
+#: "needs a measured gap", and still took an entrant slot). A CURVED strip narrower than a quarter element - a long
+#: fillet - is a sliver by width, and its facets cross because the mesher spans its turn with one chord, not because
+#: it is thin: on f9501251fb30's housing alone the 3.175 mm fillets F370/F376 (5 mm wide, 64 mm long) failed
+#: gmsh_default with overlapping facets, split_turn at 30 deg cleared them, merge_sliver/defeature handed them back.
+#: It is a pure split (nothing moves) aimed only at a facet_crossing_local cause's measured curved faces
+#: (`seq.params_for`): on a low_quality cause it is unaimable and takes no slot.
+SLIVER_LADDER: tuple[tuple[str, ...], ...] = (("merge_sliver",), ("remove_small",), ("defeature",), ("split_turn",),
+                                              ("collapse_edge",), ("refit_cluster",))
 
 
 def sliver_params(row: dict, reverse: dict, e: float, *, protect: bool) -> dict:
@@ -226,7 +239,8 @@ def attach_quality(defects: list[Defect], faults: list[QualityFault], sites: dic
         cause = _cause(pick)
         # the mesher's point rarely names ONE entity: the site's other faults of the same kind ride along, worst
         # first (dev, VM: the single worst face was often not the one the element failed at)
-        also = [f for f in hit if f.kind == pick.kind and f is not pick and f.kind in MULTI_KINDS][:MAX_AIM - 1]
+        also = [f for f in hit if f.kind == pick.kind and f is not pick and f.kind in MULTI_KINDS
+                and f.ratio <= RIDE_ALONG_OF_WORST * max(pick.ratio, 1e-12)][:MAX_AIM - 1]
         if also:
             cause["aim"] = [pick.entity, *(f.entity for f in also)]
             for key in ("max_length_mm", "max_width_mm"):

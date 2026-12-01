@@ -920,6 +920,10 @@ def aim_reason(op: str, defect: Defect) -> str | None:
         # CRS v5 fast loop: the measured cause names nothing this op can act on (`op_targets`): unaimable, so it
         # takes no entrant slot from a repair that can run
         return f"{op}: the measured cause names nothing it can act on"
+    if op in ("split_turn", "cut_knife") and not ((defect.cause or {}).get("op_params") or {}).get(op):
+        # sized only by a measured facet_crossing_local cause (`params_for`): on any other cause (a low_quality
+        # sliver on the shared sliver ladder) it could only come back NoParameters, so it takes no entrant slot
+        return f"{op} is sized by a measured facet_crossing_local cause, and this cause carries no parameters for it"
     aim = list((defect.cause or {}).get("aim") or [])
     if op == "collapse_edge":
         aim += list((defect.cause or {}).get("ends") or [])   # the sliver ladder: a sliver face's short ends
