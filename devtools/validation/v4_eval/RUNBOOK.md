@@ -544,9 +544,17 @@ and poll the file. If a runner was killed anyway, delete its VMs:
 `gcloud compute instances list --project hexera-dev --filter='name~<tag>'`, where `<tag>` is the 4-hex tag at the end of
 the run directory's name (`subset-<name>-<ts>-<tag>`); every VM of the run carries it.
 
-**Quota.** Every fix agent shares the C2D quota (~700 vCPU in the US). A side that cannot be placed waits up to 60 min
-(`CRS_SUBSET_QUOTA_WAIT_MIN`) for other runs to free quota, and lands in `europe-*` only when no US region holds it
-(staging there takes ~5 min instead of ~1, which the wall time shows).
+**Quota and machine families.** C2D is 100 vCPU per US region and shared by every fix agent, so the runner is not
+C2D-only. `snap/machine_families.json` lists the families in order of preference (C2D, N2D, C2, N2), each one's quota
+metric, size ladder and zones per region; every family is a `-standard-` shape at 4 GB/vCPU, so a slot is the same
+vCPU and memory on each. The runner reads every family's live quota (and the region-wide `CPUS` they all share) in
+every region, and places REF and BASE together: both on one family when any family holds both (like for like), else
+REF on one family and BASE on another, else both spread over families. Every US region is tried before any
+`europe-*` one (staging there takes ~5 min instead of ~1), and only then does the pair wait up to 60 min
+(`CRS_SUBSET_QUOTA_WAIT_MIN`) for the whole fleet to free. Within a side, the family order wins over compactness
+(C2D over two regions before N2D in one). `--families n2d` (or `CRS_SUBSET_FAMILIES=n2d,c2`) limits a run to those
+families. The table's header names each side's machines and says so when the sides ran on different families; every
+unit's `PROVENANCE.json` carries its VM's `machine_type` (e.g. `n2d-standard-64`), so walls are compared per family.
 
 **The subsets** (`subsets/`, built by `subsets/build_subsets.py` from the why-analysis of wave snap-nrm-202611290944,
 `docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md`). Each is a split file in the provisional v2 format, with
@@ -571,10 +579,11 @@ a changed list is a new name.
 `snap/profiles/subset.env`) at once, one per commit, each with groups `dev_v5` and `clean_v5` of the
 `fast_v5_dev`/`fast_v5_clean` waves (v5 only: `ALLOW_ARM_SUBSET=1`, so any v5 commit can be BASE). Every dev file is
 its own shard (`TARGET_MIN=1`), so a run lasts about as long as its slowest file plus boot and collect. The
-shared verdict cache is on, the budgets are the commit's own (1800 s file wall x budget scale), VMs are c2d (4 vCPU
+shared verdict cache is on, the budgets are the commit's own (1800 s file wall x budget scale), VMs are C2D first, else N2D, C2, N2 (4 vCPU
 per shard, panel threads 4, load at most 1.5 x vCPU), named `dev-crsv5-sub-*`, and deleted on the way out. The runner
-reads the live C2D quota of each region and gives REF and BASE disjoint slices of it, one region per side where one
-fits. A side refused for capacity (no zone had the machine, the quota moved) is relaunched in another region, up to
+reads the live quota of each family in each region and gives REF and BASE disjoint slices of it, one region per side
+where one fits. A side refused for capacity (no zone had the machine, the quota moved) is relaunched on another
+(region, family), up to
 4 tries; any other failure of one side stops the other. The honest table is written to `<run dir>/table.md` and
 `table.json`, and printed:
 

@@ -16,8 +16,9 @@
 #
 # What it does beyond the earlier snap-v1r launcher:
 #   * PER-ARM GROUPS, each sized to its own measured work; search_ai is capped at the in-flight ceiling by prep.py.
-#   * MULTI-REGION: REGIONS is a profile variable, not a hardcoded zone list. Every VM is c2d in every region, so
-#     one benchmark's wall_s stays comparable.
+#   * MULTI-REGION: REGIONS is a profile variable, not a hardcoded zone list. Each REGIONS entry names its machine
+#     family (c2d when it names none; families in machine_families.json), and every VM's PROVENANCE records its machine
+#     type, so walls are compared per family.
 #   * REGROUP: post.py presents the groups as one wave per split, so report.py's gates apply unchanged.
 # MEASURED cross-region cost (B17, one c2d VM per region): a verdict-cache get is 345 ms from us-east1 against
 # 110 ms in us-central1, input staging 71 MB in 6 s against 5 s, and the 4.34 GB image pulls in 50 s in BOTH.
@@ -175,22 +176,31 @@ if bad: sys.exit('LOAD REFUSED: ' + '; '.join(bad))
 [ "${PIPESTATUS[0]}" = 0 ] || die "a VM's planned load is over ${LOAD_FACTOR:-1.2} x its vCPU"
 
 # ---------------------------------------------------------------- 5. quota, per region, against the plan
+# Per region: each machine family's own metric (C2D_CPUS, N2D_CPUS, ... from the VM's quota_metric; a plan from
+# before the families file is c2d) and the region-wide CPUS, which every family draws from.
 python3 -I -c "
 import json,sys,collections
 plan=json.load(open(sys.argv[1]))
-need=collections.Counter()
-for v in plan['vms']: need[v['region']] += int(v['vcpu'])
-for r,n in sorted(need.items()): print(r,n)
+need=collections.defaultdict(collections.Counter)
+for v in plan['vms']:
+    need[v['region']][v.get('quota_metric') or 'C2D_CPUS'] += int(v['vcpu'])
+    need[v['region']]['CPUS'] += int(v['vcpu'])
+for r in sorted(need): print(r, ','.join(f'{m}={n}' for m,n in sorted(need[r].items())))
 " "$RUN/vm_plan.json" > "$RUN/quota_need.txt" || die "cannot read the VM plan"
 [ -s "$RUN/quota_need.txt" ] || die "the VM plan asks for no VM"
+log "machines: $(python3 -I -c "
+import json,sys,collections
+print(', '.join(f'{k} x{n}' for k,n in sorted(collections.Counter(v['region']+' '+v['machine'] for v in json.load(open(sys.argv[1]))['vms']).items())))
+" "$RUN/vm_plan.json")"
 while read -r REGION NEED; do
   gcloud compute regions describe "$REGION" --project $PROJECT --format=json </dev/null \
     > "$RUN/quota_$REGION.json" || die "cannot read $REGION quota"
   python3 -I -c "
 import json,sys
 q={x['metric']:x for x in json.load(open(sys.argv[1]))['quotas']}
-need=int(sys.argv[2]); region=sys.argv[3]; bad=[]
-for m in ('C2D_CPUS','CPUS'):
+region=sys.argv[3]; bad=[]
+for item in sys.argv[2].split(','):
+    m,need=item.split('='); need=int(need)
     free=q[m]['limit']-q[m]['usage']
     print(f'{region} {m}: limit {q[m][\"limit\"]:.0f} usage {q[m][\"usage\"]:.0f} free {free:.0f}, need {need}')
     if free < need: bad.append(f'{m} free {free:.0f} < {need}')
