@@ -1,4 +1,4 @@
-# Responsibility: Verify a delivered mesh with a confirmed opening missing is never a pass (VER-20), on any engine.
+# Responsibility: Verify a delivered mesh with a confirmed opening missing is never a pass (VER-24), on any engine.
 from __future__ import annotations
 
 from meshpipeline.contracts import decision_record as dr
@@ -21,7 +21,7 @@ def test_a_confirmed_opening_with_no_face_is_no_pass_whatever_built_the_mesh():
     for engine in ("cfmesh", "snappy", "bodyfit", "gmsh"):
         inputs = _inputs(engine, _manifest({"inlet": 224, "outlet_1": 224}))
         row = next(r for r in inputs["limits"] if r["key"] == "openings_reached")
-        assert row["measured"] == ["outlet_2"] and row["rule"] == "VER-20"
+        assert row["measured"] == ["outlet_2"] and row["rule"] == "VER-24"
         assert vl.words(row).startswith("The fluid does not reach outlet_2")
         outcome, _rule = dr.verdict(inputs)
         assert outcome != "pass", engine
