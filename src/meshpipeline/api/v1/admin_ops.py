@@ -208,6 +208,44 @@ async def read_job_repair_trace(job_id: str) -> dict:
     return out
 
 
+#: the most run-log records one read returns; a reader pages with `after`
+_RUN_LOG_READ_MAX = 2_000
+
+
+@router.get("/jobs/{job_id}/run-log", dependencies=[Depends(admin_dep)])
+async def read_job_run_log(job_id: str, after: int = 0, limit: int = 500) -> dict:
+    """THE RUN LOG (contracts/run_log.py): the job's ordered records - worker lifecycle, graph nodes, mesh launches
+    and every CRS agent step - with `seq` > `after`. A live reader polls with `after` = the `last_seq` it was given.
+    `live` says the job has not ended, so a reader knows whether to keep polling. Empty, never 404, for a job that
+    logged nothing (yet)."""
+    import asyncio
+
+    from meshpipeline.contracts import run_log
+
+    job = _parse_job(job_id)
+    bounded = max(1, min(int(limit), _RUN_LOG_READ_MAX))
+    async with get_db() as db:
+        row = await _job_state(db, job)
+    if row is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        records = await asyncio.to_thread(run_log.read, str(job), after=max(0, int(after)), limit=bounded)
+        error = ""
+    except Exception as exc:  # noqa: BLE001 - the page says the log is unreadable, rather than a 500
+        records, error = [], f"{type(exc).__name__}: the run log could not be read"
+    status = getattr(row[0], "value", row[0])
+    last = max((int(r.get("seq") or 0) for r in records), default=max(0, int(after)))
+    return {"job_id": str(job), "status": str(status), "live": row[1] is None,
+            "records": records, "last_seq": last, "more": len(records) >= bounded,
+            "summary": run_log.summary(records), "error": error}
+
+
+async def _job_state(db, job_id: uuid.UUID):
+    """(status, ended_at) of the job, or None when there is no such job."""
+    return (await db.execute(select(SimulationJob.status, SimulationJob.ended_at)
+                             .where(SimulationJob.id == job_id))).first()
+
+
 def _as_dict(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 

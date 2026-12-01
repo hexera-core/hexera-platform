@@ -28,7 +28,7 @@ export default async function JobWhyPage({ params }: { params: Promise<{ jobId: 
       <h1>Why this run did what it did</h1>
       <p className="admin-lede">
         Run {jobId}. Each line is one decision the run made on its own, and the written rule
-        behind it.
+        behind it. <a href={`/jobs/${jobId}/log`}>The run log</a> has every step it took.
       </p>
 
       {why.error ? (

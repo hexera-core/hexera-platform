@@ -26,6 +26,15 @@ export const hexeraApiRoutes = {
   // One run's repair investigation trace (dev diagnostics): per region, why no package.
   adminOpsJobRepairTrace: (jobId: PathSegment): ApiPath =>
     `${HEXERA_API_PREFIX}/admin/ops/jobs/${segment(jobId)}/repair-trace`,
+  // One run's run log: worker lifecycle, graph nodes, mesh runs and every CRS agent step, paged by
+  // `after` (the last seq a reader holds) so a live view polls for only what is new.
+  adminOpsJobRunLog: (jobId: PathSegment, query: { after?: number; limit?: number } = {}): ApiPath => {
+    const params = new URLSearchParams();
+    if (query.after) params.set("after", String(query.after));
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const suffix = params.toString();
+    return `${HEXERA_API_PREFIX}/admin/ops/jobs/${segment(jobId)}/run-log${suffix ? `?${suffix}` : ""}`;
+  },
   adminOpsOrganization: (organizationId: PathSegment): ApiPath =>
     `${HEXERA_API_PREFIX}/admin/ops/organizations/${segment(organizationId)}`,
   adminOpsOrganizationCreditGrants: (organizationId: PathSegment): ApiPath =>

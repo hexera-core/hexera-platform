@@ -53,7 +53,7 @@ export default async function ActivityPage() {
                   <td>{run.attempts.toLocaleString("en-US")}</td>
                   <td>{compactDate(run.lease_heartbeat_at)}</td>
                   <td>
-                    <a href={`/jobs/${run.id}/why`}>why</a>
+                    <a href={`/jobs/${run.id}/why`}>why</a> · <a href={`/jobs/${run.id}/log`}>log</a>
                   </td>
                 </tr>
               ))}

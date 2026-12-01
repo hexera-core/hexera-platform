@@ -190,6 +190,9 @@ async def hand_back(session_factory, ownership, *, jlog: Any = logger, lease_rep
                      "a second message may follow, and its claim will refuse it",
                      job_id, type(exc).__name__)
     _announce(ownership, job_id)
+    from meshpipeline.contracts import run_log
+    run_log.record(job_id, "job", "job_handed_back", severity="WARNING",
+                   generation=int(ownership.execution_generation or 0))
     jlog.warning("job %s handed back to the queue (generation %d) - the next free worker runs it",
                  job_id, ownership.execution_generation)
     return {"job_id": job_id, "status": "handed_back"}

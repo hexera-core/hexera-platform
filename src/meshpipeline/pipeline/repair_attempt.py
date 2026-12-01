@@ -644,6 +644,8 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
         # events the repair view reads (the lane's own Lane, which numbers and re-says them)
         relay = ProgressRelay(str(job_id), lane=lane).start()
         extra["on_progress"] = relay.push
+    from meshpipeline.pipeline import crs_run_log  # every CRS agent step into the job's run log (admin view)
+    stop_crs_log = crs_run_log.start(str(job_id)) if answer is None else (lambda: None)
     try:
         # OFF THE EVENT LOOP AND ON A CLOCK. ShapeFix on a real part is seconds of CPU with no
         # await points, and on a pathological one it can run past the job's remaining deadline -
@@ -670,6 +672,7 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
         finally:
             if relay is not None:
                 await relay.stop()
+            stop_crs_log()
         for item in repair_report.measurements if answer is None else ():
             if item.name == "investigation_trace" and isinstance(item.value, dict):
                 await _park_trace(str(job_id), {"investigation_trace": item.value})
