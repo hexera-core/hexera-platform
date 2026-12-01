@@ -152,6 +152,10 @@ def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
     return out
 
 
+#: CFDREQ-61: an added size point never asks under this share of the law's size where it stands: 147264's wall under
+#: added sizes down to a quarter of the law ("Impossible to mesh periodic surface 1") meshed in one run of three - a
+#: gentler step keeps gmsh's wall the same run to run
+GATE_ADDED_MIN_FACTOR = 0.5
 #: CFDREQ-61: the 2D algorithms the gate pass's re-mesh tries in turn (gmsh's Frontal-Delaunay, Delaunay, MeshAdapt):
 #: 147264's finer wall stopped in the first with "Impossible to mesh periodic surface 1" on every run
 GATE_2D_ALGORITHMS = (6, 5, 1)
@@ -212,7 +216,8 @@ def gate_added_points(law, nodes: np.ndarray, across: np.ndarray, aim: float,
     """CFDREQ-61: size points of their own at the wall nodes reading under `floor` cells across - where the plan has no
     size point near (a stretch of the fluid's wall its field did not sample: 184527, 168427 and 178394 read 8.0 across
     where the law had grown to 0.88 mm from points too far off for their scaling to reach). Each asks the size that
-    puts `aim` cells across the passage the node reads (the law's size there x reading / aim, never under a quarter of
+    puts `aim` cells across the passage the node reads (the law's size there x reading / aim, never under
+    GATE_ADDED_MIN_FACTOR of
     it), held across that passage (its half-width, reading x size / 2), one per cell of that size.
     (points, sizes, holds), in the units of `nodes`."""
     a = np.asarray(across, float)
@@ -222,7 +227,7 @@ def gate_added_points(law, nodes: np.ndarray, across: np.ndarray, aim: float,
         return np.zeros((0, 3)), z, z
     X = np.asarray(nodes, float)[low]
     h = np.asarray(law.many(X), float)
-    want = h * np.clip(a[low] / float(aim), 0.25, 1.0)
+    want = h * np.clip(a[low] / float(aim), GATE_ADDED_MIN_FACTOR, 1.0)
     hold = 0.5 * a[low] * h
     key = np.floor(X / np.maximum(want, 1e-12)[:, None]).astype(np.int64)
     _k, first = np.unique(key, axis=0, return_index=True)
@@ -580,6 +585,8 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             gmsh.model.mesh.clear()
             _generate(gmsh, 2)
             rec["gate_undone_after_error"] = True
+            rec["gate_said"] = ("The wall made finer for the passages under 12 cells across could not be meshed "
+                                f"({rec['gate_error']}); it was meshed as planned")
             rec["wall_estimate"] = wall_cells(spec, count())
     rec["gate_s"] = round(time.monotonic() - t0, 1)
     return count()
