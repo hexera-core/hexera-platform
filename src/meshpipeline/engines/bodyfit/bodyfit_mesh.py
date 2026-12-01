@@ -221,6 +221,58 @@ def _crosses(gmsh, rec: dict, wall: list[int] | None) -> bool:
     return True
 
 
+#: the wall's needles and caps mended before any cell stands on them (engines/bodyfit/wall_clean); False: the wall as
+#: gmsh meshed it
+WALL_CLEAN = True
+#: ...mended again with the nodes where it folded or crossed itself frozen, at most this many times in all
+WALL_CLEAN_TRIES = 3
+
+
+def _clean_wall(X: np.ndarray, T: np.ndarray, spec: dict, rec: dict, fixed: np.ndarray | None = None
+                ) -> np.ndarray | None:
+    """The wall's triangles with its thin triangles collapsed and its pairs flipped (wall_clean.clean, the wall cell
+    from the plan), or None to keep the wall as meshed. A cleanup never hands on a worse wall: where the mended wall
+    folds or crosses itself, the nodes there are frozen (no step touches them) and the wall is mended again from the
+    meshed one, at most WALL_CLEAN_TRIES times in all; a wall still folding or crossing, or open where the meshed one
+    is not, is kept as meshed. The record says what was done (wall_clean)."""
+    if not WALL_CLEAN or not len(T):
+        return None
+    from meshpipeline.engines.bodyfit import wall_clean as WC
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_edges
+    t = time.monotonic()
+    frozen = np.zeros(len(X), bool)
+    used = np.unique(T)
+    at = {tuple(p): int(i) for i, p in zip(used.tolist(), X[used].tolist(), strict=True)}
+    out: dict = {}
+    Tc: np.ndarray | None = None
+    for k in range(WALL_CLEAN_TRIES):
+        out = {"tries": k + 1}
+        Tc = WC.clean(X, T, float(spec["wall_m"]) * MM, fixed, out, frozen)
+        if not out.get("wall_thin_collapsed") and not out.get("wall_edges_flipped"):
+            return None
+        folds = fold_edges(X, Tc)
+        cross = wall_crossings(X, Tc) if not len(folds) else np.zeros(0, np.int64)
+        if not len(folds) and not len(cross):
+            break
+        out["left"] = {"folds": int(len(folds)), "crossing_triangles": int(len(cross))}
+        frozen[np.unique(Tc[cross])] = True
+        for p in folds.tolist():
+            if tuple(p) in at:
+                frozen[at[tuple(p)]] = True
+        Tc = None
+    out["seconds"] = round(time.monotonic() - t, 2)
+    out["frozen_nodes"] = int(frozen.sum())
+    why = ("folds or crosses itself" if Tc is None else
+           "opens" if len(boundary_edges(Tc)) != len(boundary_edges(T)) else "")
+    rec["wall_clean"] = out
+    if why or Tc is None:
+        out["undone"] = f"the mended wall {why}: the wall is kept as meshed"
+        return None
+    rec["triangles_meshed"] = int(len(T))
+    rec["triangles"] = int(len(Tc))
+    return Tc
+
+
 def _shared_edges_words(n: int) -> str:
     """The plain reason for a wall whose edges are shared by more than two of its triangles (parts of the body that
     touch along a line or a face): HXT stops on it ("duplicated facets", lab 00115811: 27 such edges)."""
@@ -379,6 +431,12 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         if _folded(gmsh, rec, None) or _crosses(gmsh, rec, None):
             return FOLDED
         _closed_cavities_left_out(gmsh, X, rec)
+        Xw, Tw = _wall_mesh(gmsh, None)
+        Tc = _clean_wall(Xw, Tw, spec, rec)
+        if Tc is not None:
+            # the wall with its needles and caps mended (engines/bodyfit/wall_clean), single precision as gmsh writes
+            _write_stl(ws / SURFACE_STL, Xw[Tc])
+            return 0
         gmsh.option.setNumber("Mesh.StlOneSolidPerSurface", 0)
         gmsh.option.setNumber("Mesh.Binary", 1)
         for v in gmsh.model.getEntities(3):
@@ -540,6 +598,14 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     # the points as the wall's STL keeps them (single precision), so the box's contact nodes are the wall's exactly
     X32 = X.astype(np.float32).astype(float)
     Tw = np.vstack([per[s] for s in wall])
+    # the wall's needles and caps mended (engines/bodyfit/wall_clean); the box's nodes - the contact among them - stay
+    box_nodes = np.zeros(len(X), bool)
+    for s, f in faces.items():
+        if f is not None and len(per[s]):
+            box_nodes[per[s].ravel()] = True
+    Tc = _clean_wall(X32, Tw, spec, rec, fixed=box_nodes)
+    if Tc is not None:
+        Tw = Tc
     _write_stl(ws / SURFACE_STL, X32[Tw])
     patch_tris: dict[str, list[np.ndarray]] = {p: [] for p in BOX_PATCHES}
     for s, f in faces.items():
