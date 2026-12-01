@@ -19,11 +19,10 @@ its own measured work:
     dev input_only  4.3 core-h
     clean, all arms 0.3 core-h
 
---regions is `<region>:<vcpu>:<zone,zone,...>` repeated, e.g.
-    us-central1:88:us-central1-b,us-central1-a us-east1:96:us-east1-b,us-east1-c
-The vCPU figure per region is what the LIVE quota allows (B14 measured C2D_CPUS 100 and the region-wide CPUS 200
-with ~92 vCPU of other people's VMs in us-central1, so 88 there leaves them headroom and needs no quota raise).
-Every VM is c2d in every region, so `wall_s` stays comparable between files of one benchmark.
+--regions is `<region>:<vcpu>:<zone,zone,...>[:<family>]` repeated (family default c2d), e.g.
+    us-central1:88:us-central1-b,us-central1-a us-east1:96:us-east1-b,us-east1-c:n2d
+The vCPU figure per region is what the LIVE quota of that family allows (crs_subset.py reads it). The families and
+their ladders are data (machine_families.json); every VM records its family, so walls are compared per family.
 
 Refuses (exit 1) for every reason v1r's prep refuses, plus: a group whose arms are not the wave's arms, a model
 group over the throttle ceiling, more shard slots demanded than the regions can hold, and a VM plan that leaves a
@@ -54,8 +53,35 @@ GROUPS: tuple[tuple[str, tuple[str, ...], str], ...] = (
 #: each arm's measured share of a dev file's four-arm seconds (lane B14, fitted on v2's rows). Used ONLY for a file
 #: with no prior row of that arm, so a new file is still packed sensibly instead of as a four-arm average.
 ARM_SHARE = {"input_only": 0.06, "staged": 0.14, "search_det": 0.39, "search_ai": 0.41}
-#: c2d machine sizes, largest first: a region's vCPU budget is filled with these.
-C2D_LADDER = (56, 32, 16, 8, 4)
+#: THE MACHINE FAMILIES, as data (machine_families.json beside this file): each family's quota metric, its size
+#: ladder (largest first: a region's vCPU budget is filled with these), its GB per vCPU and the zones per region that
+#: offer every size of its ladder. Every family is a `-standard-` shape at 4 GB/vCPU, so a slot (VCPU_PER_SHARD vCPU,
+#: its share of RAM) is the same size whichever family it lands on; only the CPU's speed differs, and the run records
+#: which family it ran on. The order of `families` is the order of preference.
+FAMILIES_FILE = Path(__file__).resolve().parent / "machine_families.json"
+DEFAULT_FAMILY = "c2d"
+
+
+def load_families(path: Path = FAMILIES_FILE) -> dict:
+    """{"families": {name: {quota_metric, ladder, gb_per_vcpu, zones}}, "order": [names], "regions": [...]}. Refuses a
+    family whose GB per vCPU differs from the others': a slot would then not be the same size on every family."""
+    body = json.loads(path.read_text())
+    fams = {f["name"]: {**f, "ladder": tuple(sorted(f["ladder"], reverse=True))} for f in body["families"]}
+    gbs = {f["gb_per_vcpu"] for f in fams.values()}
+    if len(gbs) != 1:
+        raise SystemExit(f"REFUSED: {path}: families differ in GB per vCPU ({sorted(gbs)}); a slot must be one size")
+    return {"families": fams, "order": [f["name"] for f in body["families"]], "regions": list(body["regions"])}
+
+
+FAMILIES = load_families()
+#: c2d machine sizes, largest first (kept for callers that predate the families file)
+C2D_LADDER = FAMILIES["families"]["c2d"]["ladder"]
+
+
+def ladder_of(family: str) -> tuple[int, ...]:
+    if family not in FAMILIES["families"]:
+        raise SystemExit(f"REFUSED: no machine family {family!r}; have {FAMILIES['order']}")
+    return FAMILIES["families"][family]["ladder"]
 #: vCPU per shard. Two is one physical core on c2d, which is what v2 measured its walls with; one vCPU halves the
 #: core AND the 4 GB/vCPU memory, which lane B14 refused to assume without a pilot.
 VCPU_PER_SHARD = 2
@@ -203,12 +229,14 @@ def parse_regions(specs: list[str]) -> list[dict]:
     out = []
     for spec in specs:
         parts = spec.split(":")
-        if len(parts) != 3 or not parts[2]:
-            raise SystemExit(f"REFUSED: --regions wants <region>:<vcpu>:<zone,zone>, not {spec!r}")
+        if len(parts) not in (3, 4) or not parts[2]:
+            raise SystemExit(f"REFUSED: --regions wants <region>:<vcpu>:<zone,zone>[:<family>], not {spec!r}")
         region, vcpu, zones = parts[0], int(parts[1]), [z for z in parts[2].split(",") if z]
-        if vcpu < min(C2D_LADDER):
-            raise SystemExit(f"REFUSED: region {region} has {vcpu} vCPU, under one {min(C2D_LADDER)}-vCPU VM")
-        out.append({"region": region, "vcpu": vcpu, "zones": zones})
+        family = parts[3] if len(parts) == 4 and parts[3] else DEFAULT_FAMILY
+        ladder = ladder_of(family)
+        if vcpu < min(ladder):
+            raise SystemExit(f"REFUSED: region {region} has {vcpu} vCPU, under one {min(ladder)}-vCPU {family} VM")
+        out.append({"region": region, "vcpu": vcpu, "zones": zones, "family": family})
     return out
 
 
@@ -229,20 +257,25 @@ def load_prior_walls(path: Path) -> dict[str, dict[str, float]]:
 
 def vms_for(regions: list[dict], label: str, ts: str = "", vcpu_per_shard: float = 0.0, threads: int = 0,
             load_factor: float = LOAD_FACTOR) -> list[dict]:
-    """A region's vCPU budget filled with c2d VMs, largest first. Every VM is c2d so one benchmark's walls stay
-    comparable across regions; the size ladder only decides how the budget is cut up. `threads` is a unit's real
-    thread count (`unit_threads`); 0 sizes by vCPU per shard alone (the pre-round-2 rule)."""
+    """A region's vCPU budget filled with VMs of its family (`family`, default c2d), largest first. The size ladder only
+    decides how the budget is cut up; the family is recorded on every VM so walls are compared per family. `threads`
+    is a unit's real thread count (`unit_threads`); 0 sizes by vCPU per shard alone (the pre-round-2 rule)."""
     vms = []
+    count: dict[str, int] = defaultdict(int)   # per REGION across families: two families in one region never share a name
     for r in regions:
-        left, n = r["vcpu"], 0
-        while left >= min(C2D_LADDER):
-            size = next(s for s in C2D_LADDER if s <= left)
-            n += 1
+        family = r.get("family") or DEFAULT_FAMILY
+        ladder = ladder_of(family)
+        left = r["vcpu"]
+        while left >= min(ladder):
+            size = next(s for s in ladder if s <= left)
+            count[r["region"]] += 1
+            n = count[r["region"]]
             left -= size
             # the run stamp is IN the name: a name is unique per run, so a retried create can never yield two VMs of one
             # name in two zones that nothing keyed on name can tell apart (the B17 pilot's leaked VM)
             vms.append({"name": f"{VM_PREFIX}-{label}-{r['region']}-{n}" + (f"-{ts}" if ts else ""), "region": r["region"],
-                        "zones": r["zones"], "machine": f"c2d-standard-{size}", "vcpu": size,
+                        "zones": r["zones"], "machine": f"{family}-standard-{size}", "vcpu": size, "family": family,
+                        "quota_metric": FAMILIES["families"][family]["quota_metric"],
                         "slots": slots_for(size, vcpu_per_shard, threads, load_factor),
                         "unit_threads": threads, "units": []})
     return vms
@@ -556,8 +589,9 @@ def main() -> int:  # noqa: PLR0915 - one linear script: read, plan, refuse, wri
     manifest["splits"] = {k: {"path": str(splits[k]), "sha256": sha_of(splits[k]), "files": len(files[k]),
                               "input_bytes": sum(staged[f["sha256"]][0] for f in files[k])} for k in splits}
     manifest["inputs"] = {f["sha256"]: staged[f["sha256"]][1] for k in files for f in files[k]}
-    manifest["vms"] = [{k: v[k] for k in ("name", "region", "zones", "machine", "vcpu", "slots", "predicted_s",
-                                          "unit_threads", "planned_load")} for v in vms]
+    manifest["vms"] = [{k: v[k] for k in ("name", "region", "zones", "machine", "family", "vcpu", "slots",
+                                          "predicted_s", "unit_threads", "planned_load")} for v in vms]
+    manifest["machine_families"] = sorted({v["family"] for v in vms})
     manifest["sizing"] = {"unit_threads": threads, "panel_threads": a.panel_threads, "workers": a.workers,
                           "kernel_pool_workers": a.kernel_pool_workers, "load_factor": a.load_factor,
                           "rule": "slots = min(vcpu / vcpu_per_shard, floor(vcpu x load_factor / unit_threads)); "

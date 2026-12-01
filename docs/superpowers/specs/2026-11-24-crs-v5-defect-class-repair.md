@@ -102,6 +102,12 @@ Full design, post-mortem, prior art and predictions: Claude Doc "CRS v5 - Defect
   fidelity bound (snap/glue the faces so they touch or share topology). Moved distance reported as deviation; loss
   guard and gaming flags still apply. Supersedes the conformal pass's "fuzzy capped below the smallest real gap".
   Evidence: 44 of 93 unclean round-3 files have a face pair at a median 1.1% of the element size; splits cannot fix it.
+- TIME SPLIT B (owner, 2026-11-30): class loop 1.0x the search window, fallback unchanged. The split is data in
+  `limits.py` (`CLASS_LOOP_SHARE` 1.0, was 0.5; `MIN_FALLBACK_S` 60). The fallback still gets the whole search wall;
+  where the file wall cannot fit both, the class loop is shortened so the fallback keeps at least `MIN_FALLBACK_S`.
+  Evidence (snap-nrm-202611290944): on the 74 unrepaired files the fallback took 53% of the time and cleaned 0, 126
+  defects were never attempted and a median 871 s of file wall went unused; B fits the file wall on 60 of 74
+  unrepaired and 35 of 35 repaired files and costs none of the fallback's 13 rescues.
 - DEFERRED: local re-surfacing (approximating patch) of unrepairable regions; revisit only after the full paired wave.
 - NO RIGID MOVEMENT LIMIT (owner, 2026-11-29: "we might need to readjust a wall by a meter"). Supersedes the fidelity
   bound min(0.1 mm, 0.1% of the diagonal) as a delivery/acceptance rule, and the same day's interim "lenient bound"

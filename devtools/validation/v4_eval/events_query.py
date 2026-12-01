@@ -229,6 +229,28 @@ def mesher(ev: list[dict]) -> str:
     return out
 
 
+def blockers(ev: list[dict]) -> str:
+    """Per file and member: which body (pair, region) fails ALONE, what the whole-part failure named, whether they
+    differ, and the per-body seconds - from the `per_body` events (`repair_v5.per_body`). The why-analysis reads this
+    to say which body blocks each file."""
+    rows = []
+    for e in ev:
+        if e.get("event") != "per_body":
+            continue
+        for member, b in sorted((e.get("blockers") or {}).items()):
+            alone = (b.get("fail_alone") or b.get("pairs_fail_alone") or b.get("regions_fail_alone") or [])
+            rows.append([str(e.get("file_sha256") or "")[:12], e.get("arm"), e.get("round"), e.get("mode"), member,
+                         "/".join(alone) or "-", "/".join(b.get("whole_part_named") or []) or "-",
+                         "yes" if b.get("different") else "", f"{float(e.get('seconds') or 0):.0f}"])
+    if not rows:
+        return "no per_body events"
+    files = {(r[0], r[1]) for r in rows}
+    diff = {(r[0], r[1]) for r in rows if r[7]}
+    return (_table(rows, ["file", "arm", "round", "mode", "member", "fails alone", "whole part named", "different",
+                          "per_body_s"])
+            + f"\n\n{len(diff)} of {len(files)} file/arm(s): per-body named a different blocker than the whole part")
+
+
 def killed(ev: list[dict]) -> str:
     """Files with a `file_start` and no `file_end`: the process died with the file open (OOM kill, VM loss,
     SIGKILL). Their last heartbeat and last event say where they were and how big."""
@@ -327,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--top", type=int, default=10)
     sub.add_parser("mesher")
     sub.add_parser("killed")
+    sub.add_parser("blockers")
     q = sub.add_parser("sql")
     q.add_argument("query")
     a = p.parse_args(argv)
@@ -342,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
            "failures": lambda: failures(ev, [k.strip() for k in a.by.split(",") if k.strip()]),
            "timeline": lambda: timeline(ev, a.file, not a.no_heartbeat),
            "walltime": lambda: walltime(ev), "exceptions": lambda: exceptions(ev, a.top),
-           "mesher": lambda: mesher(ev), "killed": lambda: killed(ev)}[a.cmd]()
+           "mesher": lambda: mesher(ev), "killed": lambda: killed(ev), "blockers": lambda: blockers(ev)}[a.cmd]()
     print(out)
     return 0
 

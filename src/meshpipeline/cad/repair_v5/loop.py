@@ -33,6 +33,7 @@ from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
+from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
 from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import conformal as C
@@ -319,8 +320,8 @@ def _quality_remeasured(pool: Any, ws_before: Workspace, ws_after: Workspace, de
 
 
 #: the class loop's wall as a share of the search wall, ON TOP of it (CRS v5 r2: the fallback keeps the whole search
-#: wall, so v5 never gives search_ai less time than its own arm has)
-SEQ_SHARE = 0.5
+#: wall, so v5 never gives search_ai less time than its own arm has). Data in `limits.py` (the owner's split)
+SEQ_SHARE = LIM.CLASS_LOOP_SHARE
 # --- CRS v5 r2: PHASE SHARES of the class loop's wall (`wall_s * seq_share`), per round, so every class gets a turn.
 # Measured on the step-13 wave (4a263b160, 95 dev rows; 45 files left 222 defects never tried): of those 45 files'
 # wall, the conformal pass took 13%, diagnosis (sites + detectors) 13%, tournaments 16%; on 14 files the pass alone
@@ -333,7 +334,9 @@ CONFORMAL_END_SHARE = LIM.PRE_ROUND_END_SHARE
 #: locating and diagnosing the round's defects: past this share the remaining kernel measurements are not started
 #: (each degrades its cause, as a failed measurement always did) so the defects still get their tournaments. r2h: a
 #: defect whose measurement was cut keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`
-DIAGNOSIS_SHARE = 0.25
+DIAGNOSIS_SHARE = LIM.DIAGNOSIS_SHARE
+#: per-body diagnosis (`per_body`, owner 2026-11-30): its share of the class loop's wall, inside the diagnosis window
+PER_BODY_SHARE = LIM.PER_BODY_SHARE
 # --- CRS v5 r2h: every phase in its own bounded share (owner decision 2026-11-26). Step-14 wave (df39e5e29, 145 v5
 # files, 160,823 s): fallback 50.0%, staged healer 14.6%, tournaments 11.8%, diagnosis 5.0%, conformal 4.9%, input
 # verdict 4.6%, final gates 3.6%, heal confirm 2.6%, round panels 1.8%; the loss guard alone 17% (26,646 s).
@@ -343,30 +346,34 @@ DIAGNOSIS_SHARE = 0.25
 PANEL_SHARE = 0.25
 #: the staged healer's share of the (size-scaled) FILE wall; stages past it are skipped and recorded (`stages`)
 HEAL_SHARE = 0.15
-#: the delivery's reserve: this times the input verdict's own seconds (the same full panel on a similar part) is kept
-#: on the file wall after the class loop (and the fallback) for the delivered part's full panel
-DELIVER_RESERVE_FACTOR = 1.25
+#: the delivery's reserve on the file wall, kept after the class loop and the fallback: data in `limits.py`
+#: (`deliver_reserve_s`: the input verdict's seconds x a factor, never under a measured floor)
+deliver_reserve_s = LIM.deliver_reserve_s
 
 
 #: one phase's pool: calls clipped to the phase's end, none started after it (moved to `seq` in CRS v5 r2h, where
 #: `apply_repair` bounds a whole repair with it too)
 DeadlinePool = Q.DeadlinePool
-def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None) -> tuple[float, str]:
+def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None,
+                  fallback_s: float = 0.0) -> tuple[float, str]:
     """(the class loop's wall, why it was shortened or ""). r2h: the delivery (its full panel) keeps `reserve_s` of
     the FILE wall: the loop plus its full checks' share (`PANEL_SHARE`) must end in time for it. On the r2h VM run
     af9fc48e7581 reached `deliver` with 110 s of its 900 s left and lost the file to a panel that could not start.
-    Pure."""
-    if not reserve_s or file_left is None:
+    TIME SPLIT B (owner, 2026-11-30): the fallback keeps `fallback_s` (`MIN_FALLBACK_S` when one is configured) of
+    the file wall too, so a longer class loop never leaves it too little to start. Pure."""
+    kept = (reserve_s or 0.0) + fallback_s
+    if not kept or file_left is None:
         return loop_wall, ""
-    room = max(0.0, (file_left - reserve_s) / (1.0 + PANEL_SHARE))
+    room = max(0.0, (file_left - kept) / (1.0 + PANEL_SHARE))
     if room >= loop_wall:
         return loop_wall, ""
-    return room, (f"class loop: {room:.0f} s, not {loop_wall:.0f} s - the file wall keeps {reserve_s:.0f} s for the "
-                  f"delivery's full panel")
+    return room, (f"class loop: {room:.0f} s, not {loop_wall:.0f} s - the file wall keeps {reserve_s or 0.0:.0f} s for "
+                  f"the delivery's full panel" + (f" and {fallback_s:.0f} s for the fallback" if fallback_s else ""))
 
 
-#: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing)
-MIN_FALLBACK_S = 60.0
+#: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing).
+#: Data in `limits.py`; the class loop is shortened to leave it this much of the file wall (`fit_loop_wall`)
+MIN_FALLBACK_S = LIM.MIN_FALLBACK_S
 
 #: (start state, its full verdict, wall seconds left) -> a `search.SearchResult`-shaped result
 Fallback = Callable[[Workspace, Any, float], Any]
@@ -440,7 +447,8 @@ def repair_v5(
     t0 = clock()
     loop_wall = wall_s * seq_share
     notes: list[str] = []
-    loop_wall, why = fit_loop_wall(loop_wall, wall.remaining_s(), reserve_s)
+    loop_wall, why = fit_loop_wall(loop_wall, wall.remaining_s(), reserve_s,
+                                   MIN_FALLBACK_S if fallback is not None else 0.0)
     if why:
         notes.append(why)
     panel_s = PANEL_SHARE * loop_wall          # the full checks' own share, on top of the loop's wall (r2h)
@@ -470,6 +478,8 @@ def repair_v5(
                     + ("" if facts.get("facts_measured", True) else " [facts unmeasured]"))
             if not notes or notes[-1] != line:
                 notes.append(line)
+            if (facts.get("per_body") or {}).get("line"):
+                notes.append(facts["per_body"]["line"])
             if trace is not None:
                 trace.record("v5_brep_facts", **facts)
 
@@ -477,7 +487,7 @@ def repair_v5(
         timed = DeadlinePool(pool, until, clock, diag_window["spent"])
         out = (diagnose(pool, ws, verdict, sites, defects) if diagnose is not None
                else D.diagnose(timed, ws, verdict, sites, defects, h_mm=h_mm, source_step=original, report=report,
-                            pair_cache=pair_cache))
+                            pair_cache=pair_cache, per_body_s=PER_BODY_SHARE * loop_wall, clock=clock))
         spent = {k: round(v, 1) for k, v in sorted(diag_window["spent"].items(), key=lambda kv: -kv[1])}
         skipped = {k: v for k, v in spent.items() if k.startswith("skipped:")}
         if skipped:
@@ -495,16 +505,22 @@ def repair_v5(
         judged_start = True
     else:
         judged_start = False
+    # CRS v5 HARD PHASE LIMITS: the class loop, its full checks included, ENDS at its wall plus the full checks' share
+    # (`wall.phase`: panels clip to it or are not started, kernel calls still running at it are cut). Before, only
+    # starting work was stopped there, and a round-end panel could run into the time kept for the fallback and the
+    # delivery (Greptile P1 on #575)
+    loop_end = t0 + loop_wall + panel_s
     pre_round = (C.ConformalPass(judge=judge, original=original, log=matches, guard=guard, clock=clock,
                                  deadline=t0 + loop_wall, trace=trace, budget_s=CONFORMAL_SHARE * loop_wall,
                                  check_by_s=CONFORMAL_CHECK_BY_SHARE * loop_wall,
                                  end_s=CONFORMAL_END_SHARE * loop_wall,
                                  **{k: seq_kwargs[k] for k in ("op_timeout_s",) if k in seq_kwargs})
                  if conformal else None)
-    outcome = Q.repair_sequentially(
-        pool, start, original, judge=judge, sites_of=timed_sites, run_stage=stage, verify=local_check,
-        start_verdict=start_verdict, wall_s=loop_wall, clock=clock, trace=trace,
-        diagnose=diagnosed, repair_defect=runner, pre_round=pre_round, panel_credit_s=panel_s, **seq_kwargs)
+    with wall.phase(_monotonic_at(loop_end, clock)):
+        outcome = Q.repair_sequentially(
+            pool, start, original, judge=judge, sites_of=timed_sites, run_stage=stage, verify=local_check,
+            start_verdict=start_verdict, wall_s=loop_wall, clock=clock, trace=trace,
+            diagnose=diagnosed, repair_defect=runner, pre_round=pre_round, panel_credit_s=panel_s, **seq_kwargs)
     best, verdict = outcome.best, outcome.verdict
     if judged_start:
         outcome.counters.full_checks += 1
@@ -528,13 +544,21 @@ def repair_v5(
         why, result = f"not run: {left:.0f} s of wall left (< {MIN_FALLBACK_S:g} s)", None
     else:
         EV.enter("fallback", wall_left_s=round(left, 1), **EV.NO_DEFECT)
-        result, best, verdict, improved, why = _run_fallback(fallback, judge, start, start_verdict, best, verdict,
-                                                             left, clock)
+        # HARD: the fallback (both starts, every in-flight check, the search's own final verdict) ends within `left`,
+        # so the delivery keeps its reserve (`wall.phase`; before, the search's last checks ran 50-400 s past it)
+        with wall.phase(time.monotonic() + left):
+            result, best, verdict, improved, why = _run_fallback(fallback, judge, start, start_verdict, best,
+                                                                 verdict, left, clock)
     EV.emit("fallback_end", ran=result is not None, reason=why)
     if trace is not None:
         trace.record("v5_fallback", line=why)
     return V5Outcome(seq=outcome, fallback=result, fallback_why=why, best=best, verdict=verdict, matches=matches,
                      notes=notes, fallback_improved=improved)
+
+
+def _monotonic_at(at: float, clock: Callable[[], float]) -> float:
+    """`at` on `clock` as a `time.monotonic` instant (the phase deadline is monotonic; tests hand in their own clock)."""
+    return time.monotonic() + (at - clock())
 
 
 def fallback_starts(judge: Any, start: Workspace, start_verdict: Any, best: Workspace,
@@ -590,7 +614,16 @@ def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdic
             if budget < MIN_FALLBACK_S:
                 break
         t = clock()
-        runs.append((name, budget, fallback(ws0, v0, budget)))
+        try:
+            got = fallback(ws0, v0, budget)
+        except PanelWallExhausted as cut_by:
+            # a check the search could not do without (its start's verdict) was cut at the fallback's hard end: the
+            # search measured nothing, the class loop's state stands
+            cut = f"search_ai from the {name} state cut at its phase's end ({cut_by})"
+            if not runs:
+                return None, best, verdict, False, cut + "; no better than the class loop"
+            break
+        runs.append((name, budget, got))
         budget -= clock() - t
         if bool(getattr(runs[-1][2], "clean", False)):
             break

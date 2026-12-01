@@ -78,8 +78,12 @@ MAX_TURN_FACES = 24
 #: curvature row and `cut_knife` the knife row; on fix B's targets the old seeds' ops could not do it (split_angle
 #: floors at 30 deg and divides only surfaces of revolution; unify/defeature found nothing to change).
 KIND_REPAIRS: dict[str, tuple[tuple[str, ...], ...]] = {
-    "curved_face": (("split_turn",), ("split_angle",), ("split_closed",), ("reapproximate",), ("defeature",)),
-    "closed_face": (("split_turn",), ("split_closed",), ("split_angle",), ("reapproximate",), ("defeature",)),
+    # per-body diagnosis (owner 2026-11-30): split_aligned splits a cylinder/cone a body fails on ALONE in its own
+    # frame (PR #582: the shaft body's duplicated facets on its long cylinder; declines anything not revolved)
+    "curved_face": (("split_turn",), ("split_angle",), ("split_aligned",), ("split_closed",), ("reapproximate",),
+                    ("defeature",)),
+    "closed_face": (("split_turn",), ("split_closed",), ("split_aligned",), ("split_angle",), ("reapproximate",),
+                    ("defeature",)),
     "c1_break": (("split_continuity",), ("split_turn",), ("split_angle",), ("reapproximate",), ("defeature",)),
     "bad_param": (("reapproximate",), ("to_canonical",), ("split_turn",), ("split_angle",), ("defeature",)),
     "spline_analytic": (("to_canonical",), ("reapproximate",), ("split_turn",), ("split_angle",), ("defeature",)),
@@ -97,6 +101,8 @@ KIND_REPAIRS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 #: the surface types `reapproximate` can refit (on a plane or cylinder it is a no-op or declines)
 SPLINE_TYPES = ("BSplineSurface", "BezierSurface")
+#: the surface types `split_aligned` splits (it declines anything else: `ops/imprint._split_aligned`)
+REVOLVED_TYPES = ("Cylinder", "Cone")
 #: the general row (a crossing no measured property explains)
 GENERAL_ROW: tuple[tuple[str, ...], ...] = (("split_turn",), ("split_angle",), ("reapproximate",),
                                             ("unify_same_domain",), ("defeature",))
@@ -346,6 +352,7 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
     if kind == "knife_edge":
         # fix G: cut the wedge where it reaches the fidelity bound in thickness, no farther than half an element
         params["cut_knife"] = {"width_mm": fidelity_mm(diag_mm), "max_reach_mm": round(0.5 * h_mm, 6) or 1.0}
+    revolved = [f for f in aim if (faces.get(f) or {}).get("type") in REVOLVED_TYPES][:1]
     members = sorted({m for r in local for m, n in (r.get("by_member") or {}).items() if n})
     by_member = {m: sum(int((r.get("by_member") or {}).get(m) or 0) for r in local) for m in members}
     sized = sliver_sizes([(faces.get(f) or {}).get("sliver") or {} for f in aim]) if kind == "sliver" else {}
@@ -368,7 +375,11 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
         # split_turn acts on the curved faces of the local pairs (`turn_faces`): with none (planar pairs) it is
         # unaimable rather than a NoParameters entrant (e91b70f1e37c, de9ad40118a4: knife rows on planes)
         "op_targets": {"reapproximate": [f for f in aim if (faces.get(f) or {}).get("type") in SPLINE_TYPES],
-                       "split_turn": list(turning)},
+                       "split_turn": list(turning),
+                       # split_aligned only on a measured cylinder/cone of the aim (each in its own frame); none ->
+                       # unaimable, never its part-wide scope
+                       "split_aligned": revolved},
+        "aligned_faces": revolved,
     }
 
 

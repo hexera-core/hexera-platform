@@ -18,14 +18,14 @@ from meshpipeline.cad.repair_v4.ops.shells import _entities  # noqa: E402
 SHORT = 0.007
 
 
-def _prism() -> Any:
-    """A 100 x 50 x 30 block whose top-left corner is cut by a SHORT edge: its side face there is a SHORT x 30 mm
-    sliver, and the top and bottom faces carry a SHORT mm edge."""
+def _prism(short: float = SHORT) -> Any:
+    """A 100 x 50 x 30 block whose top-left corner is cut by a `short` edge: its side face there is a `short` x 30 mm
+    sliver, and the top and bottom faces carry a `short` mm edge."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
     from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
     from OCP.gp import gp_Pnt, gp_Vec
 
-    d = SHORT / 2 ** 0.5
+    d = short / 2 ** 0.5
     poly = BRepBuilderAPI_MakePolygon()
     for x, y in ((0, 0), (100, 0), (100, 50), (50 + d, 50), (50, 50 - d), (0, 50 - d)):
         poly.Add(gp_Pnt(x, y, 0))
@@ -114,15 +114,37 @@ def test_merge_sliver_merges_a_narrow_side_face_into_its_neighbour(tmp_path: Pat
 
 
 @pytest.mark.parametrize("already_broken", [False, True])
-def test_collapse_edge_collapses_a_short_edge(tmp_path: Path, already_broken: bool) -> None:
-    part = _prism()
+@pytest.mark.parametrize("short", [SHORT, 0.5])
+def test_collapse_edge_removes_a_short_edge_for_real(tmp_path: Path, already_broken: bool, short: float) -> None:
+    # PR #581's probe: the old collapse (ShapeFix_Wire::FixSmall) grew the merged vertex's tolerance to about half the
+    # edge in 125 of 131 applied collapses and moved nothing. A real collapse moves the neighbouring edges' ends to one
+    # vertex and re-fits the faces round it: the edge is gone, the tolerances stay as they were, the part stays valid.
+    part = _prism(short)
     shape = _with(part, _broken_box()) if already_broken else part
-    edge = _index(shape, "edge", lambda e: _length(e) < 0.01)
-    answer, out = _call(Q._collapse_edge, shape, tmp_path, "edge", edge, {"max_length_mm": 0.01})
+    edge = _index(shape, "edge", lambda e: abs(_length(e) - short) < 1e-6)
+    edges_before = len(_entities(shape, "edge"))
+    answer, out = _call(Q._collapse_edge, shape, tmp_path, "edge", edge, {"max_length_mm": 1.05 * short})
     assert out is not None, answer
-    assert sum(1 for e in _entities(out, "edge") if _length(e) < 0.01) < sum(
-        1 for e in _entities(shape, "edge") if _length(e) < 0.01)
+    assert len(_entities(out, "edge")) == edges_before - 1
+    assert sum(1 for e in _entities(out, "edge") if abs(_length(e) - short) < 1e-6) == sum(
+        1 for e in _entities(shape, "edge") if abs(_length(e) - short) < 1e-6) - 1
+    assert Q._max_tolerance(out) <= max(Q._max_tolerance(shape), 1e-3)     # nothing hidden in a tolerance
     assert len(Q._faults(out)) <= len(Q._faults(shape))     # read back from a file: no identity to match by
+    moved = answer["params"]["measured"]
+    assert 0 < moved["old_to_new"] <= 1.05 * short
+    assert moved["collapsed"][0]["edges_moved"] >= 2
+
+
+def test_collapse_edge_leaves_a_part_it_cannot_collapse_untouched(tmp_path: Path) -> None:
+    # a cylinder's seam closes the face on itself: there is no pair of vertices to merge, so the op declines
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.TopoDS import TopoDS
+
+    shape = BRepPrimAPI_MakeCylinder(5.0, 0.4).Shape()
+    seam = _index(shape, "edge", lambda e: not BRep_Tool.Degenerated_s(TopoDS.Edge_s(e)) and _length(e) < 0.5)
+    answer, out = _call(Q._collapse_edge, shape, tmp_path, "edge", seam, {"max_length_mm": 0.5})
+    assert out is None and "seam" in answer["declined"], answer
 
 
 def _with_vertex_tolerance(shape: Any, tol: float) -> Any:
