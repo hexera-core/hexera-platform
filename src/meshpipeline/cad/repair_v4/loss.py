@@ -44,11 +44,10 @@ is refused. A body is lost when its volume is GONE, not when its identity was me
 A solid-less input (loose faces, a shell) has no volume to keep and cannot trip the VOLUME rule: a correct
 heal that makes it a solid must never be refused for it (the same exemption `faithful_kernel` makes).
 
-THE SURFACE FALLBACK (CRS v5 round 2, item loss). That exemption was a hole: 782680a42964 (an open-shell input
-the kernel calls solid-less) was delivered keeping 0.8% of the input's volume and ~11% of its face area, because a
-rule with nothing to measure refused nothing. So WHEN THE VOLUME RULE CANNOT SPEAK - a solid-less input, or a
-volume measurement that produced nothing (a failed call, every body's Boolean failed, an output solid that cannot
-be oriented) - two cruder measurements of the same question stand in, against the same ORIGINAL input:
+THE SURFACE FALLBACK (CRS v5 round 2, item loss). That exemption was a hole: a rule with nothing to measure refused
+nothing, whatever the output kept. So WHEN THE VOLUME RULE CANNOT SPEAK - a solid-less input, or a volume
+measurement that produced nothing (a failed call, every body's Boolean failed, an output solid that cannot be
+oriented) - two cruder measurements of the same question stand in, against the same ORIGINAL input:
 
 3. the surface: the output may not keep under `AREA_KEEP_FRACTION` (25%) of the input's total face area;
 4. the extent: the output's bounding box may not collapse - its diagonal, or any axis that is a real extent of the
@@ -66,6 +65,15 @@ They cannot refuse a legitimate repair, which is why the thresholds are where th
   small share of the surface: the 90% exemption keeps that repair, and an extent rule that also took 10% of the
   area would already be refusing a part that lost most of its box. Axes the input barely has (a flat sheet's
   thickness, under 1% of the diagonal) are not compared: their ratio is noise.
+- ONE FACE THAT OUTWEIGHS ALL THE OTHERS TOGETHER (over half a shape's area) is left out of that shape's area and
+  box, on both sides (`loss_kernel._area_box`). The case that prompted this fallback, 782680a42964, was reported as
+  "delivered keeping 0.8% of the volume, 11% of the area", but its output BREP keeps every face (area 1.0): the
+  numbers compare the delivered STEP against the input as READ, whose offset face F590 is a broken surface of
+  649,000 mm2 (90% of the read area, a mesh spanning 2.8 m on a 0.17 m part) that the STEP writer re-encodes sanely.
+  Counted, that one face would make a repair that FIXED it read "kept 11%" and a collapsed box, and be refused.
+  Left out, such a fix reads ~1.0, while a fragment that keeps only a dominant face still reads ~0 (its own
+  dominant face is left out too). A single face that is truly most of a part (a sphere, a one-face sheet) leaves
+  nothing to compare and fails open; the volume rule still covers every input that has a volume.
 These rules only run where the volume rule cannot: a measured volume decides on its own, exactly as before.
 
 FAIL-OPEN, DELIBERATELY. Anything that stops the measurement - a failed Boolean, a timeout, a dead pool,

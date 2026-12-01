@@ -30,9 +30,10 @@ def _solidless(surface: dict | None) -> dict:
             "surface": surface}
 
 
-def test_the_782680a42964_case_is_refused_on_the_AREA_rule() -> None:
-    """An open-shell input the kernel calls solid-less, delivered keeping ~11% of its face area (and 0.8% of its
-    volume) inside an unchanged box: the volume rule had nothing to measure and delivered it."""
+def test_a_solidless_FRAGMENT_is_refused_on_the_AREA_rule() -> None:
+    """An open-shell input the kernel calls solid-less, output keeping ~11% of its face area inside an unchanged box:
+    the volume rule had nothing to measure and delivered it. (The case reported this way, 782680a42964, turned out to
+    keep every face; its numbers came from one broken input face, which the kernel now leaves out - loss.py.)"""
     report = from_kernel(_solidless(_surface(1000.0, 107.7)))
     assert report.solidless
     assert report.catastrophic

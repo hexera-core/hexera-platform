@@ -367,9 +367,19 @@ def _shape_of(solid, sig: tuple) -> tuple:
     return got
 
 
-def _area_box(shape) -> tuple[float, tuple]:
-    """(total area of the shape's DISTINCT faces, its geometric box corners or ()). Faces are taken once each (an
-    indexed map), so a face shared by two shells of a compound is not counted twice; the box ignores any mesh."""
+#: a face holding more than this share of its shape's total area is left out of the surface fallback's area and box
+#: (`_area_box`): see loss.py, THE SURFACE FALLBACK
+DOMINANT_FACE_SHARE = 0.5
+
+
+def _area_box(shape) -> tuple[float, tuple, float, int]:
+    """(area, box corners or (), raw area, faces left out) of the shape's DISTINCT faces (an indexed map: a face shared
+    by two shells is counted once; the boxes ignore any mesh).
+
+    A face holding more than `DOMINANT_FACE_SHARE` of the total is LEFT OUT of the area and the box (and reported in
+    the count): one face outweighing everything else together is, on the inputs this fallback serves, a broken
+    surface rather than the part - 782680a42964's offset face F590 is 90% of the area read from the STEP and spans
+    2.8 m on a 0.17 m part - and a ratio it dominates would measure that face, not the part."""
     from OCP.Bnd import Bnd_Box
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepGProp import BRepGProp
@@ -380,14 +390,18 @@ def _area_box(shape) -> tuple[float, tuple]:
 
     faces = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
-    area = 0.0
+    areas = []
     for i in range(1, faces.Extent() + 1):
         props = GProp_GProps()
         BRepGProp.SurfaceProperties_s(faces.FindKey(i), props)
-        area += abs(float(props.Mass()))
+        areas.append(abs(float(props.Mass())))
+    raw = sum(areas)
+    keep = [i for i, a in enumerate(areas) if a <= DOMINANT_FACE_SHARE * raw]
     box = Bnd_Box()
-    BRepBndLib.Add_s(shape, box, False)
-    return area, (tuple(float(v) for v in box.Get()) if not box.IsVoid() else ())
+    for i in keep:
+        BRepBndLib.Add_s(faces.FindKey(i + 1), box, False)
+    corners = tuple(float(v) for v in box.Get()) if not box.IsVoid() else ()
+    return sum(areas[i] for i in keep), corners, raw, len(areas) - len(keep)
 
 
 def _surface(side: _InputSide, repaired) -> dict:
@@ -396,11 +410,12 @@ def _surface(side: _InputSide, repaired) -> dict:
     try:
         if side.area_box is None:
             side.area_box = _area_box(read_brep(side.path))
-        area_in, box_in = side.area_box
-        area_out, box_out = _area_box(repaired)
+        area_in, box_in, raw_in, dominant_in = side.area_box
+        area_out, box_out, raw_out, dominant_out = _area_box(repaired)
     except Exception as exc:  # noqa: BLE001 - unmeasured, which refuses nothing
         return {"error": f"{type(exc).__name__}: {exc}"[:200]}
-    return {"area_in": area_in, "area_out": area_out, "box_in": list(box_in), "box_out": list(box_out)}
+    return {"area_in": area_in, "area_out": area_out, "box_in": list(box_in), "box_out": list(box_out),
+            "raw_area_in": raw_in, "raw_area_out": raw_out, "dominant_in": dominant_in, "dominant_out": dominant_out}
 
 
 @register("v4_volume_loss")
