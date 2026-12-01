@@ -124,8 +124,8 @@ def main(argv) -> int:
     except (OSError, ValueError) as exc:
         print(f"coverage   could not read a surface: {exc}")
         return 1
-    cov = P.surface_coverage(domain, held)
-    print("coverage   " + ", ".join(f"{k} {v * 100:.2f}% held" for k, v in sorted(cov.items())))
+    cov = P.window_inside(domain, held)
+    print("coverage   " + ", ".join(f"{k}: {v * 100:.2f}% of the window inside it" for k, v in sorted(cov.items())))
     for k, (lo, hi) in sorted(held.items()):
         print(f"           {k:<8} x {lo[0] * 1e3:9.4f} to {hi[0] * 1e3:9.4f}, "
               f"z {lo[2] * 1e3:9.4f} to {hi[2] * 1e3:9.4f} mm")

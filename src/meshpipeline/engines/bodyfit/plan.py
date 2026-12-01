@@ -724,23 +724,56 @@ def zones_are_separable(boxes: dict[str, Box], *, tol: float = 0.0) -> str:
                         f"instead")
     return ""
 
-#: How much of a zoned surface the domain has to hold before a run is worth starting.
+#: How much of the domain has to lie inside a zoned surface before a run is worth starting.
 #:
-#: Not 100%: a window is allowed to be a window, and every proven run on this route has cut the
-#: chip in y and the fin field at its ends. 50% is the line between "a window into the part" and
-#: "mostly somewhere else" - the plate run that prompted this held 20.81% of the fin field and
-#: nobody noticed until the cells were counted.
-MIN_SURFACE_HELD = 0.50
+#: THIS IS THE FRACTION OF THE WINDOW, NOT OF THE PART, and the direction is the whole point. The
+#: first version of this refusal measured how much of the SURFACE the window held, which catches
+#: the plate window and also refuses the 0.8 mm reference probe the route was developed on - 0.02%
+#: of the fin field, and a perfectly good window, wholly inside it.
+#:
+#: What went wrong was never that too little of the part was in the window. It was that too much of
+#: the window was outside the part: 19.81% wetted, and the other 80% blank metal meshed for five
+#: hours and fifty minutes.
+#:
+#: 0.50 rather than something near 1: a domain is allowed a margin of metal around the coolant, and
+#: the solid is a region of the mesh in its own right. Half is the line between a window on the
+#: part and a window mostly next to it.
+MIN_WINDOW_INSIDE = 0.50
 
 
-def surface_coverage(domain: Box, bounds: dict) -> dict:
-    """For each named surface, the fraction of its plan footprint the domain contains.
+def _plan_overlap(domain: Box, lo, hi) -> float:
+    """Fraction of the domain's plan footprint that lies within lo..hi.
 
-    Plan footprint, not volume: these parts are a thin band in depth and every domain here cuts
-    them in depth on purpose, so a volume fraction would report every correct window as a failure.
-    What goes wrong is lateral position, and that is what this measures.
+    PLAN, ignoring depth, on purpose. Every proven run on this route cuts its surfaces in depth:
+    the die is 3.549 mm thick in a 3.428 mm domain, and the fin band is 1.5 mm of it. A depth term
+    would report every correct window as a failure.
+    """
+    f = 1.0
+    for ax in (0, 2):
+        span = domain.hi[ax] - domain.lo[ax]
+        if span <= 0.0:
+            return 0.0
+        over = min(domain.hi[ax], hi[ax]) - max(domain.lo[ax], lo[ax])
+        f *= max(0.0, over) / span
+    return f
 
-    `bounds` maps a surface name to ((xlo, ylo, zlo), (xhi, yhi, zhi)) in metres.
+
+def window_inside(domain: Box, bounds: dict) -> dict:
+    """Per surface, the fraction of the DOMAIN that lies inside that surface's bounds.
+
+    This is what decides. `bounds` maps a surface name to ((xlo, ylo, zlo), (xhi, yhi, zhi)) in
+    metres, and for the coolant it must be the bounds IN THE FIN BAND: the coolant is a manifold
+    running y 21.61 to 58.68 mm whose whole bounding box spans x -59.58 to 110.63, where the fin
+    field spans -5.93 to 51.77. Checked against the first of those, nothing is checked.
+    """
+    return {name: _plan_overlap(domain, lo, hi) for name, (lo, hi) in bounds.items()}
+
+
+def surface_held(domain: Box, bounds: dict) -> dict:
+    """Per surface, the fraction of that SURFACE the domain contains.
+
+    Reported, not gated on. It is how a person sees what a window is: 20.81% of the fin field says
+    more about the plate run than 19.81% wetted does. But gating on it refuses every probe.
     """
     out = {}
     for name, (lo, hi) in bounds.items():
@@ -756,31 +789,40 @@ def surface_coverage(domain: Box, bounds: dict) -> dict:
 
 
 def refuse_for_surface_coverage(domain: Box, bounds: dict,
-                                *, floor: float = MIN_SURFACE_HELD) -> str:
-    """Refuse a domain that holds less than `floor` of a surface it is meant to zone.
+                                *, floor: float = MIN_WINDOW_INSIDE) -> str:
+    """Refuse a domain that lies mostly outside every surface it is meant to zone.
 
-    THIS IS THE CHECK THAT WAS MISSING. Every other refusal here is about the mesh: how fine it
-    is, whether it divides, whether the zones can be separated, whether it fits in memory. All
-    five passed on a domain that contained a fifth of the part, because not one of them compares
-    the domain's POSITION with the geometry's.
+    EVERY surface has to clear the floor, not just the best one, because a surface that is not in
+    the domain produces NO REGION. Measured: a 1 mm window at x 60 to 61, z 50 to 51 sits inside
+    the chip STL's bounds and has no coolant within 8 mm of it, and the mesh came out as 20,400
+    cells in one solid region with fluid 0 and chip 0. Gating on the best surface accepts that.
+
+    THIS IS THE CHECK THAT WAS MISSING. Every other refusal here is about the mesh: how fine it is,
+    whether it divides, whether the zones separate, whether it fits in memory. All five passed on a
+    window with the fin field's exact SIZE at an origin 42.03 mm along x and 11.69 mm along z from
+    where the fin field starts.
     """
-    held = surface_coverage(domain, bounds)
-    # The epsilon is float slack, not a loosening: a window cut to exactly half the part
-    # computes as 0.49999999999999994 and a bare `<` refuses it for a reason that has
-    # nothing to do with the mesh.
-    bad = sorted((v, k) for k, v in held.items() if v < floor - 1e-9)
-    if not bad:
+    inside = window_inside(domain, bounds)
+    if not inside:
         return ""
-    worst = ", ".join(
-        f"{k} at {v * 100:.2f}%" for v, k in bad)
+    worst = min(inside.values())
+    if worst >= floor - 1e-9:
+        return ""
+    # The epsilon above is float slack, not a loosening: a window cut to exactly half computes as
+    # 0.49999999999999994 and a bare comparison refuses it for a reason that is not about the mesh.
+    held = surface_held(domain, bounds)
+    says = ", ".join(
+        f"{k}: {v * 100:.2f}% of the window is inside it, and it holds {held[k] * 100:.2f}% of it"
+        for k, v in sorted(inside.items()))
     where = ", ".join(
         f"{k} spans x {lo[0] * 1e3:.4f} to {hi[0] * 1e3:.4f}, z {lo[2] * 1e3:.4f} to "
         f"{hi[2] * 1e3:.4f} mm" for k, (lo, hi) in sorted(bounds.items()))
-    return (f"the domain holds too little of what it is meant to mesh: {worst}, against a floor "
-            f"of {floor * 100:.0f}%. The domain is x {domain.lo[0] * 1e3:.4f} to "
-            f"{domain.hi[0] * 1e3:.4f}, z {domain.lo[2] * 1e3:.4f} to {domain.hi[2] * 1e3:.4f} "
-            f"mm, and {where}. A window of the right SIZE in the wrong PLACE passes every other "
-            "check here and meshes blank metal for hours.")
+    return (f"the domain lies mostly outside something it is meant to mesh. {says}; the worst of "
+            f"those is {worst * 100:.2f}% against a floor of {floor * 100:.0f}%. The domain is x "
+            f"{domain.lo[0] * 1e3:.4f} to {domain.hi[0] * 1e3:.4f}, z "
+            f"{domain.lo[2] * 1e3:.4f} to {domain.hi[2] * 1e3:.4f} mm, and {where}. A window of "
+            "the right SIZE in the wrong PLACE passes every other check here and meshes blank "
+            "metal for hours.")
 
 
 def refuse_for_memory(plan: Plan, available_bytes: float, *, margin: float = 1.25) -> str:

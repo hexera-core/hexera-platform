@@ -11,6 +11,14 @@ meshed for five hours and fifty minutes on a 32-core box and produced a correct 
 59,058,510 cell mesh: three regions, every checkMesh OK, 100% hexahedra in the fluid, both
 interfaces conformal. Correct, and of 20.81% of the part.
 
+AND THE DIRECTION OF THE TEST MATTERS. My first version refused a domain that held too little OF
+THE SURFACE. That catches the plate window, and it also refuses the 0.8 mm reference probe this
+whole route was developed on, which holds 0.02% of the fin field and is a perfectly good window
+wholly inside it. The failure was never that too little of the part was in the window; it was that
+too much of the window was outside the part. So what decides is the fraction of the WINDOW inside
+each surface, and every surface has to clear the floor rather than the best one, because a surface
+that is not in the domain produces no region at all.
+
 Every number in here is measured off the real files, not invented.
 """
 import struct
@@ -29,6 +37,15 @@ CHIP = ((-7.8265e-3, 16.5612e-3, 2.6019e-3), (62.1735e-3, 20.1102e-3, 81.2173e-3
 TYPED = P.Box("window", (36.1e-3, 19.6817e-3, 28.6e-3), (93.8e-3, 23.11e-3, 78.6e-3))
 MEASURED = P.Box("window", (-5.9275e-3, 19.6817e-3, 16.9096e-3),
                  (51.7744e-3, 23.11e-3, 66.9096e-3))
+
+#: The 0.8 mm window the route was developed on, inside the fin field. It holds 0.02% of the fin
+#: field and it is not a mistake.
+PROBE = P.Box("window", (0.01995333, 19.6817e-3, 0.040400),
+              (0.020758368, 23.11e-3, 0.041205038))
+
+#: The 1 mm window that produced 20,400 cells in ONE region: fluid 0, chip 0, solid 20,400. It is
+#: inside the chip STL's bounds and there is no coolant within 8 mm of it.
+EMPTY = P.Box("window", (0.060, 19.6817e-3, 0.050), (0.061, 23.11e-3, 0.051))
 
 
 def test_the_two_windows_really_are_the_same_size(self=None):
@@ -53,9 +70,29 @@ def test_the_measured_window_is_accepted():
     assert P.refuse_for_surface_coverage(MEASURED, {"coolant": FIN, "chip": CHIP}) == ""
 
 
+def test_the_small_probe_the_route_was_built_on_is_accepted():
+    # It holds 0.02% of the fin field and it is wholly inside it. A refusal measured the other way
+    # round would reject every probe this route has ever used.
+    assert P.surface_held(PROBE, {"coolant": FIN})["coolant"] < 0.001
+    assert P.window_inside(PROBE, {"coolant": FIN})["coolant"] == pytest.approx(1.0)
+    assert P.refuse_for_surface_coverage(PROBE, {"coolant": FIN, "chip": CHIP}) == ""
+
+
+def test_a_window_inside_one_surface_and_nowhere_near_another_is_refused():
+    # Measured: this one meshed 20,400 cells into ONE region, fluid 0 and chip 0, because there is
+    # no coolant within 8 mm of it - even though it sits inside the chip STL's bounds. Gating on
+    # the BEST surface accepts it; every surface has to clear the floor.
+    inside = P.window_inside(EMPTY, {"coolant": FIN, "chip": CHIP})
+    assert inside["coolant"] == 0.0
+    assert inside["chip"] == pytest.approx(1.0)
+    why = P.refuse_for_surface_coverage(EMPTY, {"coolant": FIN, "chip": CHIP})
+    assert why
+    assert "coolant" in why
+
+
 def test_how_much_of_each_thing_each_window_holds():
-    typed = P.surface_coverage(TYPED, {"coolant": FIN, "chip": CHIP})
-    meas = P.surface_coverage(MEASURED, {"coolant": FIN, "chip": CHIP})
+    typed = P.surface_held(TYPED, {"coolant": FIN, "chip": CHIP})
+    meas = P.surface_held(MEASURED, {"coolant": FIN, "chip": CHIP})
     assert typed["coolant"] == pytest.approx(0.2081, abs=5e-4)
     assert meas["coolant"] == pytest.approx(1.0, abs=1e-6)
     # The die reaches past the fin field on both axes - x -7.83 to 62.17 against the field's
@@ -67,40 +104,45 @@ def test_how_much_of_each_thing_each_window_holds():
 
 def test_coverage_ignores_depth_on_purpose():
     # Every proven run on this route cuts the chip in y - the die is 3.549 mm thick and the domain
-    # is 3.428 mm tall. A volume fraction would report every correct window as a failure.
+    # is 3.428 mm tall. A depth term would report every correct window as a failure.
     tall = P.Box("window", (-5.9275e-3, 0.0, 16.9096e-3), (51.7744e-3, 1.0, 66.9096e-3))
     flat = P.Box("window", (-5.9275e-3, 19.6e-3, 16.9096e-3), (51.7744e-3, 19.7e-3, 66.9096e-3))
-    assert (P.surface_coverage(tall, {"coolant": FIN})["coolant"]
-            == P.surface_coverage(flat, {"coolant": FIN})["coolant"])
+    for f in (P.surface_held, P.window_inside):
+        assert f(tall, {"coolant": FIN})["coolant"] == f(flat, {"coolant": FIN})["coolant"]
 
 
 def test_a_window_that_misses_entirely_is_refused_rather_than_dividing_by_zero():
     away = P.Box("window", (0.2, 19.6817e-3, 0.2), (0.3, 23.11e-3, 0.3))
-    cov = P.surface_coverage(away, {"coolant": FIN})
-    assert cov["coolant"] == 0.0
+    assert P.surface_held(away, {"coolant": FIN})["coolant"] == 0.0
+    assert P.window_inside(away, {"coolant": FIN})["coolant"] == 0.0
     assert "0.00%" in P.refuse_for_surface_coverage(away, {"coolant": FIN})
 
 
-def _window_holding(fraction):
-    """A window holding exactly `fraction` of the fin field in x and all of it in z."""
-    span = FIN[1][0] - FIN[0][0]
-    return P.Box("window", (FIN[1][0] - fraction * span, 19.6817e-3, 16.9096e-3),
-                 (FIN[1][0], 23.11e-3, 66.9096e-3))
+def _window_with_fraction_inside(fraction):
+    """A window of which exactly `fraction` lies inside the fin field in x, all of it in z.
+
+    Built by hanging the window off the fin field's high-x end, so the part inside is
+    `fraction` of the window and the rest is past the end of the coolant.
+    """
+    span = 0.010
+    inside = fraction * span
+    x1 = FIN[1][0] + (span - inside)
+    return P.Box("window", (x1 - span, 19.6817e-3, 16.9096e-3), (x1, 23.11e-3, 66.9096e-3))
 
 
-def test_a_window_is_allowed_to_be_a_window_and_the_floor_is_half():
-    # The floor is a floor, not a demand for the whole part: every proven run on this route is a
-    # window. So the boundary is pinned from both sides rather than asserted once, because a
-    # strict comparison on a computed fraction refuses the exact-half case for a floating point
-    # reason that has nothing to do with the mesh.
-    assert P.MIN_SURFACE_HELD == 0.50
-    for frac, refused in ((0.70, False), (0.5001, False), (0.50, False),
-                          (0.4999, True), (0.30, True)):
-        w = _window_holding(frac)
-        cov = P.surface_coverage(w, {"coolant": FIN})
-        assert cov["coolant"] == pytest.approx(frac, abs=1e-6), frac
+def test_a_window_is_allowed_a_margin_and_the_floor_is_half():
+    # The floor is a floor, not a demand that the window be exactly the part: the solid is a
+    # region of the mesh in its own right and a margin of metal around the coolant is wanted. The
+    # boundary is pinned from both sides because a strict comparison on a computed fraction
+    # refuses the exact-half case for a floating point reason, not a mesh one.
+    assert P.MIN_WINDOW_INSIDE == 0.50
+    for frac, refused in ((0.90, False), (0.5001, False), (0.50, False),
+                          (0.4999, True), (0.20, True)):
+        w = _window_with_fraction_inside(frac)
+        ins = P.window_inside(w, {"coolant": FIN})
+        assert ins["coolant"] == pytest.approx(frac, abs=1e-6), frac
         why = P.refuse_for_surface_coverage(w, {"coolant": FIN})
-        assert bool(why) is refused, (frac, cov["coolant"], why[:80])
+        assert bool(why) is refused, (frac, ins["coolant"], why[:80])
 
 
 # #
