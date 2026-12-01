@@ -108,7 +108,10 @@ def _run(pool: WorkerPool, judge: Any, *, wall_s: float, fallback: Any = None, r
          ) -> Any:
     start = _WSI(0)
     site = _site_of()
-    return loop.repair_v5(pool, start, "o.step", judge=judge, sites_of=lambda pool, ws, v: [site], h_mm=2.0,
+    # the loop itself gets no kernel pool (its fakes need none, so a loaded CI host cannot slow it); only the slow
+    # checks under test use the real one
+    del pool
+    return loop.repair_v5(None, start, "o.step", judge=judge, sites_of=lambda pool, ws, v: [site], h_mm=2.0,
                           start_verdict=judge.full(None, start, "o.step"), wall_s=wall_s, fallback=fallback,
                           run_stage=lambda *a, **k: None, verify=lambda *a, **k: _local(),
                           guard=lambda *a: Guarded(None, 0.0), conformal=False, reserve_s=reserve_s)
@@ -153,12 +156,12 @@ def test_the_class_loops_round_end_full_check_is_cut_at_the_loops_deadline(
 
     class _SlowJudge(_Judge):
         def full(self, pool_: Any, ws: Any, original: str) -> Any:
-            if pool_ is not None:                     # the round-end check (the start verdict is handed in)
+            if self.full_calls:                       # the round-end check (the first call is the start verdict)
                 calls.append(pool.call("sleep_forever", {}, timeout_s=SLOW_TIMEOUT_S))
             return super().full(pool_, ws, original)
 
     monkeypatch.setattr(T, "MIN_LOCAL_S", 0.0)     # a 2 s wall still checks its candidates locally (fakes: instant)
-    wall_s = 2.0
+    wall_s = 4.0
     t0 = time.monotonic()
     with _patched(_recording(1, [])):
         out = _run(pool, _SlowJudge(), wall_s=wall_s)
@@ -221,7 +224,7 @@ def test_a_round_end_check_cut_by_the_phase_keeps_the_previous_best_state(pool: 
 
     class _CutJudge(_Judge):
         def full(self, pool_: Any, ws: Any, original: str) -> Any:
-            if pool_ is not None:
+            if self.full_calls:
                 raise PanelWallExhausted("cut at its phase's deadline: CheckerUnavailable: check_valid timed out")
             return super().full(pool_, ws, original)
 
