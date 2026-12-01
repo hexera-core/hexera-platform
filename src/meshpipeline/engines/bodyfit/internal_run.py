@@ -101,6 +101,14 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
         return entry
 
 
+def gate_changed_wall(surf: dict) -> bool:
+    """CFDREQ-61: whether the gate pass left the wall finer than planned - sizes scaled, and the pass neither skipped
+    (predicted past the limit), undone at the limit nor given back after a failed re-mesh. Only then is the finer
+    wall's fill probed (a probe costs the bare fill: 100-250 s on the board's big walls)."""
+    return (int(surf.get("gate_points_scaled") or 0) > 0 and not surf.get("gate_skipped_at_limit")
+            and not surf.get("gate_undone_at_limit") and not surf.get("gate_undone_after_error"))
+
+
 def ib_layer_ranks() -> int:
     """REPEATABLE (engines/determinism.py): route iB's snappy layer ranks from the job's configuration, as the external
     route B reads them (runner._snappy_ranks: determinism.snappy_ranks), not the cores this machine has - the
@@ -116,7 +124,7 @@ def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
     from meshpipeline.engines.bodyfit import runner as R
     t0 = time.monotonic()
     try:
-        rc, rec = _stage(ws, "iB", timeout=min(R.PROBE_SECONDS, max(30.0, deadline - time.monotonic())),
+        rc, rec = _stage(ws, "iBprobe", timeout=min(R.PROBE_SECONDS, max(30.0, deadline - time.monotonic())),
                          threads=threads)
     except subprocess.TimeoutExpired as exc:
         return {"ok": None, "hxt": None, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
@@ -242,7 +250,7 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
                          "used_gib": float(getattr(exc, "used_gib", 0.0) or 0.0)}
     record["surface"] = surf
     timing["surface_s"] = surf.get("seconds")
-    if rc_s == 0 and int(surf.get("gate_points_scaled") or 0) > 0:
+    if rc_s == 0 and gate_changed_wall(surf):
         # CFDREQ-61: a wall the gate pass made finer that no 3D filler can fill goes back to the plan's sizes (147264:
         # HXT, Delaunay and the frontal filler all stopped on the finer wall, the planned one filled)
         rc_s, surf = _undo_gate_if_unfillable(ws, spec, surf, record, deadline=min(deadline, share_by),
