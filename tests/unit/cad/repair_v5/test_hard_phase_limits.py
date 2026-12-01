@@ -104,8 +104,8 @@ def _site_of() -> Any:
                  graph={"mesher_faces": ["F1"]})
 
 
-def _run(pool: WorkerPool, judge: Any, *, wall_s: float, fallback: Any = None, reserve_s: float | None = None
-         ) -> Any:
+def _run(pool: WorkerPool, judge: Any, *, wall_s: float, fallback: Any = None, reserve_s: float | None = None,
+         **kw: Any) -> Any:
     start = _WSI(0)
     site = _site_of()
     # the loop itself gets no kernel pool (its fakes need none, so a loaded CI host cannot slow it); only the slow
@@ -114,7 +114,7 @@ def _run(pool: WorkerPool, judge: Any, *, wall_s: float, fallback: Any = None, r
     return loop.repair_v5(None, start, "o.step", judge=judge, sites_of=lambda pool, ws, v: [site], h_mm=2.0,
                           start_verdict=judge.full(None, start, "o.step"), wall_s=wall_s, fallback=fallback,
                           run_stage=lambda *a, **k: None, verify=lambda *a, **k: _local(),
-                          guard=lambda *a: Guarded(None, 0.0), conformal=False, reserve_s=reserve_s)
+                          guard=lambda *a: Guarded(None, 0.0), conformal=False, reserve_s=reserve_s, **kw)
 
 
 def test_the_fallback_is_cut_at_its_window_so_the_delivery_keeps_its_reserve(
@@ -160,11 +160,13 @@ def test_the_class_loops_round_end_full_check_is_cut_at_the_loops_deadline(
                 calls.append(pool.call("sleep_forever", {}, timeout_s=SLOW_TIMEOUT_S))
             return super().full(pool_, ws, original)
 
-    monkeypatch.setattr(T, "MIN_LOCAL_S", 0.0)     # a 2 s wall still checks its candidates locally (fakes: instant)
+    monkeypatch.setattr(T, "MIN_LOCAL_S", 0.0)     # a short wall still checks its candidates locally (fakes: instant)
     wall_s = 4.0
     t0 = time.monotonic()
     with _patched(_recording(1, [])):
-        out = _run(pool, _SlowJudge(), wall_s=wall_s)
+        # the loop's OWN clock stands still, so however slow the host its round always reaches the round-end check;
+        # the phase deadline is real time (`time.monotonic`), which is what the check must be cut by
+        out = _run(pool, _SlowJudge(), wall_s=wall_s, clock=lambda: 0.0)
     took = time.monotonic() - t0
     loop_end = wall_s * loop.SEQ_SHARE * (1.0 + loop.PANEL_SHARE)
     assert calls and calls[0].status == "timeout" and "phase's deadline" in (calls[0].error or "")
