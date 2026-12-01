@@ -145,7 +145,7 @@ def _place(model: EcxmlModel, collapse) -> Placement:
     spans = _volume_spans(objs, snapped, noise)
     # Every plate's DECLARED plane is a boundary for every other plate's gap. Read off the file,
     # so two plates in one gap partition it the same way whichever order they are declared in.
-    plate_planes = _plate_planes(objs, snapped)
+    plate_planes = _plate_planes(objs, snapped, noise)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):

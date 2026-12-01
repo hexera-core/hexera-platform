@@ -158,8 +158,10 @@ def test_a_plate_whose_plane_is_inside_a_solid_is_not_built_at_all(tmp_path):
     assert got["slab"]["v"] == pytest.approx(W * W * 3.0 * MM, rel=1e-9), (
         "the slab must be whole; 100 mm3 of it was being replaced by the plate's material")
     why = _note_about(r, "fill")
-    assert "inside slab" in why
-    assert "cut that solid open" in why
+    assert "100% of its footprint lies inside slab" in why, (
+        "the share is in the sentence, because 51% deleting a whole plate and 49% keeping it is a "
+        "knife edge the customer has to be able to see")
+    assert "cut a solid open" in why
     assert not [n for n in r.notes if "verwrite" in n], (
         f"an overlap note is not the right report for this: {r.notes}")
 
@@ -464,6 +466,195 @@ def test_a_plate_over_two_stacks_takes_the_thinner_gap_and_says_the_gap_varies(t
     assert "70 um" in why and "500 um" in why
     assert "the only gap here" not in why, (
         "a gap that varies sevenfold across the footprint is not the only gap here")
+
+
+# ------------------------- what the audit's completeness critic found, measured on 23 of its own --
+def test_two_blockers_that_overlap_in_plan_do_not_have_their_shares_added(tmp_path):
+    """The share of the footprint each body covers is its own rectangle ratio, and summing them
+    counts the part two bodies BOTH cover twice, so the total stops being the fraction of the plate
+    that is covered by anything.
+
+    Measured on the version that summed them: a pad covering 40% of a plate at 70 um and a cap
+    covering 40% at 500 um, overlapping each other over 20%, so the union is 60% and neither
+    reaches half - but the sum is 0.8, it crossed the bar, and the gap chosen was the FARTHER one.
+    The plate came out 500 um where its void is 70 um and replaced **85.8% of a 4 W block**, under
+    a note calling 500 um "the thinnest gap that covers half the plate".
+
+    The footprint is cut into the rectangles the candidates' own edges make now, each piece takes
+    the nearest gap over it, and the vote is over the BLOCKED area: the open part of a footprint
+    faces no solid, so it has no gap to vote with.
+    """
+    d = _mats(Ecxml("two blockers that overlap in plan", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (22 * MM, 10 * MM, 10 * MM))
+    d.block("base", (0, 0, 0), (20 * MM, 8 * MM, 1.0 * MM), "Si")
+    d.block("pad", (0, 0, 1.07 * MM), (8 * MM, 8 * MM, 0.5 * MM), "Cu", 4.0)
+    d.block("cap", (4 * MM, 0, 1.6 * MM), (8 * MM, 8 * MM, 1.0 * MM), "Al")
+    d.plate("die_attach", (0, 0, 1.0 * MM), (20 * MM, 8 * MM, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert got["die_attach"]["z"] == (pytest.approx(1.0 * MM, abs=BBOX),
+                                      pytest.approx(1.07 * MM, abs=BBOX)), (
+        "70 um covers two thirds of the blocked footprint; 500 um covers one third and drives the "
+        "plate through the pad")
+    assert got["pad"]["v"] == pytest.approx(8 * MM * 8 * MM * 0.5 * MM, rel=1e-6), (
+        "the pad dissipates 4 W and must be whole")
+    assert "VARIES across its footprint" in _note_about(r, "die_attach")
+
+
+def test_the_vote_is_over_the_blocked_area_and_not_over_the_whole_plate():
+    """The unit behind it. Half of the blocked area, not half of the plate: counting the open part
+    in the denominator hands the vote to the FARTHER gap whenever the blockers together cover more
+    than half but none covers half on its own."""
+    from meshpipeline.cad.ingest.ecxml_build import _gap_against, _Span
+
+    dom = _Box((0.0, 0.0, 0.0), (20.0, 8.0, 10.0))
+    foot = _Box((0.0, 0.0, 1.0), (20.0, 8.0, 2.0))
+    spans = [_Span(_Box((0.0, 0.0, 1.07), (8.0, 8.0, 1.57)), "pad"),
+             _Span(_Box((4.0, 0.0, 1.6), (12.0, 8.0, 2.6)), "cap")]
+    g = _gap_against(foot, 2, 1.0, spans, dom, 1e-9)
+    assert g.up == pytest.approx(0.07, abs=1e-12) and g.up_by == "pad"
+    assert g.spread("up") == (pytest.approx(0.07, abs=1e-12), pytest.approx(0.6, abs=1e-12))
+    # the shares as rectangles really do sum past half while the union does not reach it
+    assert spans[0].share(foot, 2) == pytest.approx(0.4, abs=1e-12)
+    assert spans[1].share(foot, 2) == pytest.approx(0.4, abs=1e-12)
+
+
+def test_a_plate_most_of_which_is_buried_says_which_share_and_what_the_rest_faces(tmp_path):
+    """A body crossing the plane over 51% of a plate still means it cannot be built - one plate is
+    one thickness - but the sentence used to say "its plane lies inside X, so there is no gap for
+    it on either side", which is false over the other 49%. The measurement that found a real void
+    over that part was taken and thrown away.
+
+    The flip is on a knife edge: 0.4 mm of one block's edge moves the plate between fully present
+    and fully absent, so the share belongs in the sentence.
+    """
+    d = _mats(Ecxml("a standoff crossing 51% of the footprint", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (22 * MM, 10 * MM, 10 * MM))
+    d.block("standoff", (0, 0, 0.5 * MM), (10.2 * MM, 8 * MM, 1.0 * MM), "Cu", 3.0)
+    d.block("pad", (10.2 * MM, 0, 0.4 * MM), (9.8 * MM, 8 * MM, 0.6 * MM), "Si")
+    d.block("cap", (10.2 * MM, 0, 1.07 * MM), (9.8 * MM, 8 * MM, 1.0 * MM), "Al")
+    d.plate("die_attach", (0, 0, 1.0 * MM), (20 * MM, 8 * MM, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert "die_attach" not in got
+    why = _note_about(r, "die_attach")
+    assert "51% of its footprint lies inside standoff" in why
+    assert "the other 49% faces a gap this plate cannot also fill" in why
+    assert "one plate is one thickness" in why
+    row = next(q for q in r.sidecar["not_built"] if q["name"] == "die_attach")
+    assert row["buried_share"] == pytest.approx(0.51, abs=0.005)
+    assert got["standoff"]["v"] == pytest.approx(10.2 * MM * 8 * MM * 1.0 * MM, rel=1e-6)
+
+
+def test_a_plate_wedged_between_two_solids_is_not_told_it_is_inside_one_of_them(tmp_path):
+    """The other half of the same sentence. A plate flush between two solids has no room either
+    side, which asks the customer for a different correction from a plate buried in one solid, and
+    saying its plane "lies inside" the thing resting on it is simply false."""
+    d = _mats(Ecxml("a plate wedged between two solids", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (13 * MM, 13 * MM, 13 * MM))
+    d.block("base", (0, 0, 0), (W, W, 1.0 * MM), "Si")
+    d.block("pad", (0, 0, 1.0 * MM), (W, W, 0.5 * MM), "Cu")
+    d.plate("film", (0, 0, 1.0 * MM), (W, W, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert "film" not in got
+    why = _note_about(r, "film")
+    assert "pad is flush against it above and base below" in why
+    assert "no room for it on either side" in why
+    assert "lies inside" not in why, "nothing is inside anything here"
+    assert "Leave a void for it" in str(
+        next(q for q in r.sidecar["not_built"] if q["name"] == "film")["why"])
+    for name, v in (("base", W * W * 1.0 * MM), ("pad", W * W * 0.5 * MM)):
+        assert got[name]["v"] == pytest.approx(v, rel=1e-9), f"{name} must be whole"
+
+
+def test_two_plates_on_the_two_faces_of_one_void_are_both_refused(tmp_path):
+    """A plane ON the far face of my gap is the same number the bounding solid already gave, so it
+    is no boundary for me and mine is none for it, and both plates are sized to the WHOLE void.
+
+    Measured: a solder layer and a grease layer declared on the two faces of one 300 um void, both
+    with a sentinel. In the fused build the grease won the overlap and the whole solder layer was
+    dropped under "objects that take precedence overwrite all of it"; in the PLACED path, which is
+    what the mesher meshes, both occupied the same 84 mm3 and the material a cell got was decided
+    by paint order. 19x the resistance across a DBC-to-baseplate joint.
+
+    The file does not say how the void divides, so neither does this. Both detect the other
+    symmetrically, so the answer does not depend on file order.
+    """
+    d = _mats(Ecxml("two plates on the two faces of one void", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (22 * MM, 16 * MM, 10 * MM))
+    d.block("dbc", (0, 0, 0), (20 * MM, 14 * MM, 1.2 * MM), "Cu")
+    d.block("baseplate", (0, 0, 1.5 * MM), (20 * MM, 14 * MM, 2.0 * MM), "Al")
+    d.plate("solder", (0, 0, 1.2 * MM), (20 * MM, 14 * MM, 1.0 * MM), "+xy", "B")
+    d.plate("grease", (0, 0, 1.5 * MM), (20 * MM, 14 * MM, 1.0 * MM), "+xy", "C")
+    r, got = _built(tmp_path, d)
+    assert "solder" not in got and "grease" not in got
+    for mine, theirs in (("solder", "grease"), ("grease", "solder")):
+        why = _note_about(r, mine)
+        assert f"It and {theirs} are both declared on a face of the same 300 um gap" in why
+        assert "does not say how that gap divides" in why
+    assert not [n for n in r.notes if "precedence" in n], (
+        f"a precedence race is not the report for this: {r.notes}")
+
+
+def test_two_plates_that_really_do_partition_a_void_are_still_built(tmp_path):
+    """The control for the refusal above, and the distinction it rests on. Two planes 60 um apart
+    INSIDE a 100 um void genuinely divide it, and there the other plate's plane IS what bounds my
+    gap - `_Gap.by` names it. The refusal is for a rival sitting ON the solid that already bounded
+    me, whose plane is the same number the solid gave."""
+    d = _mats(Ecxml("two plates that partition a void", producer="Icepak"))
+    d.block("floor", (0, 0, 0), (W, W, 1.0 * MM), "Si")
+    d.block("ceiling", (0, 0, 1.1 * MM), (W, W, 0.9 * MM), "Si")
+    d.plate("lower", (0, 0, 1.00 * MM), (W, W, 1.0 * MM), "+xy", "A")
+    d.plate("upper", (0, 0, 1.06 * MM), (W, W, 1.0 * MM), "+xy", "B")
+    _r, got = _built(tmp_path, d)
+    assert got["lower"]["z"] == (pytest.approx(1.00 * MM, abs=BBOX),
+                                 pytest.approx(1.06 * MM, abs=BBOX))
+    assert got["upper"]["z"] == (pytest.approx(1.06 * MM, abs=BBOX),
+                                 pytest.approx(1.10 * MM, abs=BBOX))
+
+
+def test_a_plate_with_no_volume_does_not_bound_another_plates_gap(tmp_path):
+    """`_plate_planes` is a pre-pass, so it cannot know which plates will become solids - and it
+    was emitting a plane for a `solid2dBlock` with no size along its normal, which the same build
+    files under "not in the mesh: the air flows through it". An object with no volume anywhere in
+    the mesh was setting the thickness of one that has.
+
+    Measured: a true 2D shield foil at 0.680 mm cut a bond line declared in a 160 um void down to
+    80 um, and the other 80 um - 7.68 mm3 of a 3.4 W/mK TIM - shipped as air at 131x the
+    resistance.
+    """
+    d = _mats(Ecxml("a baffle bounding a bond line", producer="Icepak"))
+    d.domain((-1 * MM, -1 * MM, -1 * MM), (14 * MM, 10 * MM, 5 * MM))
+    d.block("carrier", (0, 0, 0), (12 * MM, 8 * MM, 0.6 * MM), "Cu")
+    d.block("lid", (0, 0, 0.76 * MM), (12 * MM, 8 * MM, 1.0 * MM), "Al")
+    d.plate("shield_foil", (0, 0, 0.68 * MM), (12 * MM, 8 * MM, 0.0), "+xy", "C")
+    d.plate("bondline", (0, 0, 0.6 * MM), (12 * MM, 8 * MM, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert got["bondline"]["z"] == (pytest.approx(0.6 * MM, abs=BBOX),
+                                    pytest.approx(0.76 * MM, abs=BBOX)), (
+        "the whole 160 um void is the bond line's; the foil is not in the mesh at all")
+    assert got["bondline"]["v"] == pytest.approx(12 * MM * 8 * MM * 0.16 * MM, rel=1e-6)
+    assert any(b["name"] == "shield_foil" for b in r.sidecar["baffles"])
+
+
+def test_a_plates_footprint_is_clipped_to_the_domain_before_its_shares_are_measured(tmp_path):
+    """The share was taken over the DECLARED footprint, which is never clipped to the air box,
+    while the plate that gets built IS. So a plate most of whose footprint hangs outside the box
+    gave every real blocker a minority share, the rule switched off as "mostly facing the domain",
+    and the sentinel was kept.
+
+    Measured: a 10 mm plate in a 4 mm air box kept its 1 mm against a 70 um void - 14x - so how
+    tightly the customer cropped the box decided whether the gap rule ran at all.
+    """
+    d = _mats(Ecxml("a plate hanging out of the air box", producer="Icepak"))
+    d.domain((0.0, 0.0, 0.0), (4 * MM, 4 * MM, 2 * MM))
+    d.block("interposer", (0, 0, 0), (4 * MM, 4 * MM, 0.5 * MM), "Si")
+    d.block("die", (0, 0, 0.57 * MM), (4 * MM, 4 * MM, 0.5 * MM), "Si")
+    d.plate("c4_underfill", (0, 0, 0.5 * MM), (10 * MM, 10 * MM, 1.0 * MM), "+xy", "A")
+    r, got = _built(tmp_path, d)
+    assert got["c4_underfill"]["z"] == (pytest.approx(0.5 * MM, abs=BBOX),
+                                        pytest.approx(0.57 * MM, abs=BBOX))
+    assert got["die"]["v"] == pytest.approx(4 * MM * 4 * MM * 0.5 * MM, rel=1e-6), (
+        "the die must be whole; the inflated plate was overwriting 90% of it")
+    assert "sentinel" in _note_about(r, "c4_underfill")
 
 
 # ------------------------------- a cylinder swept ACROSS the plate, which the audit found next --

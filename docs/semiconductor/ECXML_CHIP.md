@@ -335,3 +335,48 @@ are the same thing in the file, so there is nothing to measure that tells them a
 states the thickness it built, and no bar is invented to guess. The real chip's 50 um underfill on
 a 50 mm plate is 1/1000 of its width, so any aspect-ratio bar tight enough to catch 200 nm would
 have caught the one layer we know is right.
+
+### And six the completeness critic found, five of them in the fix itself
+
+The audit's last agent asked what its eight lenses had missed, ran 23 cases of its own, and
+archived the tree it measured against so it could re-run every case on both: **all six produce
+byte-identical geometry on the frozen and the live tree**, and **none of them touches the real
+customer file**, which it verified object by object.
+
+| configuration | was | is |
+|---|---|---|
+| two blockers overlapping **each other** in plan, 40% + 40% at 70 um and 600 um | shares ADDED to 0.8, bar crossed, **the farther gap taken**: 85.8% of a 4 W block replaced | 70 um, the block whole |
+| a standoff crossing **51%** of a plate | the whole plate deleted, told "its plane lies inside X, so there is no gap for it on either side" | still not built, and the sentence says **51% buried and what the other 49% faces** |
+| a plate **flush between two solids** | told its plane "lies inside" the thing resting on it | told what is flush above and below, and asked for a void |
+| two sentinel plates on the **two faces of one void** | both took the whole void; grease won the overlap, the **solder layer was dropped** under "precedence", and in the PLACED path both occupied the same 84 mm3 | **both refused**, naming each other and the gap |
+| a **zero-thickness** plate, "not in the mesh" | bounded a real bond line: half a declared TIM shipped as air | no volume, no boundary |
+| a plate hanging **out of the air box** | every blocker a minority of its DECLARED footprint, rule off, 1 mm kept against a 70 um void | footprint clipped to the domain first |
+
+**THE FOOTPRINT IS AN ARRANGEMENT NOW, NOT A SUM OF SHARES.** Each body's share was its own
+rectangle ratio of the plate, and two bodies that overlap *each other* were both counted in full,
+so the total stopped being the fraction of the plate covered by anything. The footprint is cut
+into the rectangles the candidates' own edges make, each piece takes the nearest gap over it, and
+the vote is **over the blocked area and not over the whole plate**: the open part of a footprint
+faces no solid, so it has no gap to vote with. That is the same half, asked about the right
+denominator - a 10 um sliver over 0.1% of a plate still loses, because 0.1% is not half of
+anything.
+
+**A RIVAL THAT DIVIDES NOTHING IS THE REFUSAL CASE.** Two planes 60 um apart *inside* a 100 um
+void genuinely partition it, and there the other plate's plane is what bounds my gap. A plate
+sitting *on* the solid that already bounded me gives the same number the solid gave, so neither is
+a boundary for the other and both are sized to the whole void. The file does not say how that void
+divides, so neither does this: both plates are refused, each naming the other, and because the
+detection is symmetric the answer does not depend on file order.
+
+**What the critic found that is NOT fixed.** `ecxml_place._closing` moves a face by coordinate
+VALUE when a thin layer is carried as a resistance, so collapsing a 0.3 um barrier in one stack
+moved an unrelated block's face 20 mm away, and `build()` collapses nothing - so the STEP we ship
+says 0.600000 mm where the mesh says 0.600300. Sub-micron at this model size, and it is the
+second-source-of-truth class that has cost a delivery before. The move should be keyed by object.
+Left open, in `ecxml_place.py:300`.
+
+**Verified:** 35 tests in
+`tests/unit/cad/test_a_2d_plate_lands_on_the_side_of_its_plane_the_stack_puts_it.py`, 8 of them
+failing on the commit before. The `.ecxml_lab` corpus is identical to the branch's first commit
+across all 34 files, and the real chip's three region volumes are unchanged to the digit with the
+same two `not_built` rows (`inlet` and `outlet`, outside the solution domain, on both versions).

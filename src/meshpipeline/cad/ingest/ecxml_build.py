@@ -796,7 +796,7 @@ def build(model: EcxmlModel) -> EcxmlBuild:
     spans = _volume_spans(objs, snapped, noise)
     # Every plate's DECLARED plane is a boundary for every other plate's gap. Read off the file,
     # so two plates in one gap partition it the same way whichever order they are declared in.
-    plate_planes = _plate_planes(objs, snapped)
+    plate_planes = _plate_planes(objs, snapped, noise)
     for o in objs:
         k = o.kind
         if k in ("assembly", "heatsink"):
@@ -1360,7 +1360,8 @@ def _volume_spans(objs, snapped, noise: float = 0.0) -> list[_Span]:
     return out
 
 
-def _plate_planes(objs, snapped) -> list[tuple[int, float, _Box, int, str]]:
+def _plate_planes(objs, snapped, noise: float = 0.0
+                  ) -> list[tuple[int, float, _Box, int, str, float]]:
     """Every 2D plate's declared plane, as (axis, at, footprint, order, label).
 
     A PLATE'S OWN PLANE IS A BOUNDARY FOR THE OTHER PLATES. Two plates declared in one gap were
@@ -1378,7 +1379,16 @@ def _plate_planes(objs, snapped) -> list[tuple[int, float, _Box, int, str]]:
             continue
         box = snapped(o)
         axis = axis_of_plane(o.plane)
-        out.append((axis, box.lo[axis], box, o.order, o.label))
+        declared = box.hi[axis] - box.lo[axis]
+        # A PLATE WITH NO THICKNESS IS NOT A BOUNDARY. A `solid2dBlock` with no size along its own
+        # normal is a surface, filed under `baffles` as "not in the mesh: the air flows through
+        # it" - and its plane was in this list anyway, so an object with no volume anywhere in the
+        # mesh set the thickness of one that has. Measured: a true 2D shield foil at 0.680 mm cut
+        # a bond line declared in a 160 um void down to 80 um, and the other 80 um - 7.68 mm3 of a
+        # 3.4 W/mK TIM - shipped as air at 131x the resistance.
+        if declared <= noise:
+            continue
+        out.append((axis, box.lo[axis], box, o.order, o.label, declared))
     return out
 
 
@@ -1409,6 +1419,11 @@ class _Gap:
     down_by: str = ""
     up_range: tuple[float, float] | None = None
     down_range: tuple[float, float] | None = None
+    #: The share of the footprint a straddling solid buries. A plane is only "inside a solid" when
+    #: most of the plate is, and the refusal says which share, because 51% deleting a whole plate
+    #: and 49% keeping it is a knife edge the customer has to be able to see.
+    up_buried: float = 0.0
+    down_buried: float = 0.0
 
     def on(self, side: str) -> float:
         return self.up if side == "up" else self.down
@@ -1425,6 +1440,91 @@ class _Gap:
         return r if r and r[1] - r[0] > 0 else None
 
 
+def _overlap_rect(a: _Box, b: _Box, cross) -> tuple[float, float, float, float] | None:
+    """The rectangle two boxes share across `cross`, or None when they share none."""
+    u, v = cross
+    lo_u, hi_u = max(a.lo[u], b.lo[u]), min(a.hi[u], b.hi[u])
+    lo_v, hi_v = max(a.lo[v], b.lo[v]), min(a.hi[v], b.hi[v])
+    if hi_u <= lo_u or hi_v <= lo_v:
+        return None
+    return lo_u, hi_u, lo_v, hi_v
+
+
+def _nearest_over_footprint(side: str, cands, foot: _Box, cross, room: float):
+    """What a plate faces on one side, area by area, as an exact arrangement of its footprint.
+
+    Returns `(gap, bounded, by, spread, open_share, straddle_share)`.
+
+    WHY AN ARRANGEMENT AND NOT A SUM OF SHARES. Each body's share of the footprint is its own
+    rectangle ratio, and two bodies that overlap EACH OTHER in plan are then both counted in full,
+    so the total is not the fraction of the plate that is covered by anything. Measured on the
+    version that summed them: a pad covering 40% and a cap covering 40%, overlapping over 20%, so
+    the union is 60% and neither reaches half - but the sum is 0.8, which crossed the bar, and the
+    gap chosen was the FARTHER of the two. The plate came out 500 um where its void is 70 um and
+    replaced **85.8% of a 4 W block**, under a note calling 500 um "the thinnest gap that covers
+    half the plate".
+
+    So the footprint is cut into the rectangles the candidates' own edges make, each piece takes
+    the NEAREST gap over it, and the answer is the smallest gap whose pieces reach half the
+    footprint. Exact for rectangles, and a cylinder's rectangle over-states its coverage, which is
+    the safe direction: more coverage for a nearer body means a thinner gap, and a thinner plate
+    cannot overlap anything.
+    """
+    u, v = cross
+    area = (foot.hi[u] - foot.lo[u]) * (foot.hi[v] - foot.lo[v])
+    if area <= 0:
+        return room, False, "", None, 1.0, 0.0
+    us = sorted({foot.lo[u], foot.hi[u], *(c[0] for c in cands), *(c[1] for c in cands)})
+    vs = sorted({foot.lo[v], foot.hi[v], *(c[2] for c in cands), *(c[3] for c in cands)})
+    us = [x for x in us if foot.lo[u] - 1e-15 <= x <= foot.hi[u] + 1e-15]
+    vs = [y for y in vs if foot.lo[v] - 1e-15 <= y <= foot.hi[v] + 1e-15]
+    by_gap: dict[float, float] = {}
+    names: dict[float, str] = {}
+    open_area = straddle_area = 0.0
+    for i in range(len(us) - 1):
+        for j in range(len(vs) - 1):
+            cu, cv = (us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2
+            a = (us[i + 1] - us[i]) * (vs[j + 1] - vs[j])
+            if a <= 0:
+                continue
+            best, best_name, straddles = None, "", False
+            for lo_u, hi_u, lo_v, hi_v, gap, strad, name in cands:
+                if not (lo_u <= cu <= hi_u and lo_v <= cv <= hi_v):
+                    continue
+                if gap is None:
+                    continue
+                if best is None or gap < best:
+                    best, best_name, straddles = gap, name, strad
+            if best is None:
+                open_area += a
+                continue
+            if straddles:
+                straddle_area += a
+            by_gap[best] = by_gap.get(best, 0.0) + a
+            names.setdefault(best, best_name)
+    if not by_gap:
+        return room, False, "", None, 1.0, 0.0
+    occurring = sorted(by_gap)
+    spread = (min(occurring), max(occurring)) if len(occurring) > 1 else None
+    # HALF OF THE BLOCKED AREA, not half of the plate. The open part of the footprint faces no
+    # solid, so it has no gap to vote with, and counting it in the denominator hands the vote to
+    # the FARTHER gap whenever the blockers together cover more than half but none covers half on
+    # its own. Measured: a pad over 40% at 70 um and a cap over 40% at 500 um, overlapping over
+    # 20%, gave 500 um and drove the plate through 85.8% of a 4 W block. Over the blocked 60% the
+    # 70 um covers two thirds, which is the gap most of the blocked plate faces.
+    #
+    # It is the same half, asked about the right denominator: a 10 um sliver over 0.1% of a plate
+    # whose other 99.9% faces 500 um still loses, because 0.1% is not half of anything.
+    blocked = sum(by_gap.values())
+    acc = 0.0
+    for gap in occurring:
+        acc += by_gap[gap]
+        if acc >= blocked * MAJORITY_SHARE - 1e-15:
+            return (min(gap, room), True, names[gap], spread,
+                    open_area / area, straddle_area / area)
+    return room, False, "", spread, open_area / area, straddle_area / area
+
+
 def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
                  noise: float, planes=(), order: int | None = None) -> _Gap:
     """The free span above and below `plane` along `axis`, over the plate's own footprint.
@@ -1438,81 +1538,67 @@ def _gap_against(box: _Box, axis: int, plane: float, spans, domain: _Box,
     is how a plate whose 70 um void sat BELOW it came to be built 70 um UPWARD into open air,
     leaving the void it was declared for as air: the original pathology exactly, reached by a
     configuration the first real file does not contain.
+
+    THE FOOTPRINT IS CLIPPED TO THE DOMAIN, because the plate that gets built is. Measured on the
+    version that was not: a 10 mm plate in a 4 mm air box gave every real blocker a 40% share of
+    its DECLARED footprint, none reached half, the rule switched off as "mostly facing the domain",
+    and the plate kept its 1 mm sentinel against a 70 um void - so how tightly the customer
+    cropped the air box decided whether the gap rule ran at all.
     """
+    cross = [i for i in range(3) if i != axis]
+    lo = [max(box.lo[i], domain.lo[i]) if i in cross else box.lo[i] for i in range(3)]
+    hi = [min(box.hi[i], domain.hi[i]) if i in cross else box.hi[i] for i in range(3)]
+    foot = _Box(lo, hi) if all(hi[i] > lo[i] for i in cross) else box
     room = {"up": max(0.0, domain.hi[axis] - plane), "down": max(0.0, plane - domain.lo[axis])}
-    # (gap, share, name) per side, and the share of the footprint a body CROSSES the plane over
-    cand: dict[str, list[tuple[float, float, str]]] = {"up": [], "down": []}
-    straddle, straddle_by = 0.0, ""
+
+    cand: dict[str, list] = {"up": [], "down": []}
     for s in spans:
-        if not s.over(box, axis, noise):
+        if not s.over(foot, axis, noise):
             continue
-        share = s.share(box, axis)
-        if share <= 0:
+        rect = _overlap_rect(s.box, foot, cross)
+        if rect is None:
             continue
-        lo_a, hi_a = s.extent_along(box, axis)
+        lo_a, hi_a = s.extent_along(foot, axis)
         if lo_a < plane - noise and hi_a > plane + noise:
-            straddle += share
-            straddle_by = straddle_by or s.name
-            cand["up"].append((0.0, share, s.name))
-            cand["down"].append((0.0, share, s.name))
+            for side in ("up", "down"):
+                cand[side].append((*rect, 0.0, True, s.name))
             continue
         if lo_a >= plane - noise:
-            cand["up"].append((max(0.0, lo_a - plane), share, s.name))
+            cand["up"].append((*rect, max(0.0, lo_a - plane), False, s.name))
         if hi_a <= plane + noise:
-            cand["down"].append((max(0.0, plane - hi_a), share, s.name))
-    for p_axis, at, foot, p_order, label in planes:
+            cand["down"].append((*rect, max(0.0, plane - hi_a), False, s.name))
+    for p_axis, at, p_foot, p_order, label, _declared in planes:
         if p_axis != axis or (order is not None and p_order == order):
             continue
-        sp = _Span(foot)
-        if not sp.over(box, axis, noise):
+        sp = _Span(p_foot)
+        if not sp.over(foot, axis, noise):
             continue
-        share = sp.share(box, axis)
-        if share <= 0:
+        rect = _overlap_rect(p_foot, foot, cross)
+        if rect is None:
             continue
         if at > plane + noise:
-            cand["up"].append((at - plane, share, label))
+            cand["up"].append((*rect, at - plane, False, label))
         elif at < plane - noise:
-            cand["down"].append((plane - at, share, label))
-    # THE PLANE IS ONLY "INSIDE A SOLID" WHEN THAT IS TRUE OF MOST OF THE PLATE. A 0.1 mm pin
-    # crossing a 10 mm plate used to switch the whole rule off and drop the plate from the mesh.
-    if straddle > MAJORITY_SHARE:
-        return _Gap(0.0, 0.0, True, True, straddle_by, straddle_by)
+            cand["down"].append((*rect, plane - at, False, label))
 
     g = _Gap(room["up"], room["down"])
     for side in ("up", "down"):
-        rows = sorted(cand[side])
-        total = sum(r[1] for r in rows)
-        if total <= MAJORITY_SHARE:
-            continue                            # most of this side faces the domain, not a solid
-        # WHICH BODIES ARE THE NEAREST ANYWHERE, for the spread. Nearer bodies that already cover
-        # the whole footprint leave nothing for a further one to be nearest over, so a rail lying
-        # 2.86 mm above a plate under a lid 1.5 mm above it is not a gap that "varies from 1.5 to
-        # 2.86": the lid is nearer everywhere. Taking `rows[0]` against `rows[-1]` claimed a
-        # spread that does not exist whenever two bodies stack over one footprint.
-        acc, nearest = 0.0, []
-        for gap, share, _name in rows:
-            if acc < 1.0 - 1e-12:
-                nearest.append(min(gap, room[side]))
-            acc += share
-        acc = 0.0
-        for gap, share, name in rows:
-            acc += share
-            # `>=`, NOT `>`. An exact half-and-half split - a plate over two stacks, 70 um above
-            # one and 500 um above the other - fell through to the THICKER gap on `>`, and the
-            # plate then overwrote 43% of the lower lid. The thinnest gap that reaches half the
-            # footprint is the only choice that cannot overlap what the plate mostly faces.
-            if acc >= MAJORITY_SHARE - 1e-12:
-                gap = min(gap, room[side])
-                spread = (min(nearest), max(nearest)) if nearest else None
-                if side == "up":
-                    g.up, g.up_bounded, g.up_by = gap, True, name
-                    g.up_range = spread
-                else:
-                    g.down, g.down_bounded, g.down_by = gap, True, name
-                    g.down_range = spread
-                break
+        gap, bounded, by, spread, _open, strad = _nearest_over_footprint(
+            side, cand[side], foot, cross, room[side])
+        if side == "up":
+            g.up, g.up_bounded, g.up_by, g.up_range = gap, bounded, by, spread
+            g.up_buried = strad
+        else:
+            g.down, g.down_bounded, g.down_by, g.down_range = gap, bounded, by, spread
+            g.down_buried = strad
+    # THE PLANE IS ONLY "INSIDE A SOLID" WHEN THAT IS TRUE OF MOST OF THE PLATE, measured over the
+    # arrangement and not over a sum of shares. A 0.1 mm pin crossing a 10 mm plate used to switch
+    # the whole rule off and drop the plate from the mesh.
+    if max(g.up_buried, g.down_buried) > MAJORITY_SHARE:
+        inside = g.up_by or g.down_by
+        return _Gap(0.0, 0.0, True, True, inside, inside,
+                    up_buried=g.up_buried, down_buried=g.down_buried)
     return g
-
 
 #: A thickness this much of a gap or less is "the gap exactly". Relative, because the gap and the
 #: declaration come from the same file's own decimal places - the real chip's 50 um underfill
@@ -1674,24 +1760,72 @@ def _plate(o: Obj, box: _Box, domain: _Box, noise: float, parts: list[_Part], re
         g = _Gap(max(0.0, domain.hi[axis] - at), max(0.0, at - domain.lo[axis]))
 
     if g.up <= noise and g.down <= noise:
-        # NO GAP ON EITHER SIDE: the plane is inside a solid. The declared box used to be built
-        # straight through it, because the override needed a non-zero gap to fire - measured at
-        # 33.3% of a 3 mm slab overwritten by a 1 mm sentinel. A plate that cannot be placed is
-        # not built, and the customer is told which solid its plane is inside.
+        # NO GAP ON EITHER SIDE. The declared box used to be built straight through whatever was
+        # there, because the override needed a non-zero gap to fire - measured at 33.3% of a 3 mm
+        # slab overwritten by a 1 mm sentinel. A plate that cannot be placed is not built.
+        #
+        # AND THE SENTENCE HAS TO SAY WHICH OF TWO THINGS HAPPENED, because they ask the customer
+        # for different corrections. A plate BURIED in one solid wants moving to a face. A plate
+        # WEDGED between two solids that are flush against its plane wants a void made for it, and
+        # saying its plane "lies inside" the thing resting on it is simply false.
+        buried = max(g.up_buried, g.down_buried)
+        if buried > 0:
+            where = (f"{buried * 100:.0f}% of its footprint lies inside {g.up_by or 'a solid'}"
+                     + (f", and the other {(1 - buried) * 100:.0f}% faces a gap this plate cannot "
+                        f"also fill, because one plate is one thickness"
+                        if buried < 1 - 1e-9 else ""))
+            fix = "Split it, or move it to a face, in the authoring tool"
+        else:
+            where = (f"{g.up_by or 'a solid'} is flush against it above and "
+                     f"{g.down_by or 'a solid'} below, so there is no room for it on either side")
+            fix = ("Leave a void for it, or give it the thickness of one, in the authoring tool")
         records["not_built"].append({
             "name": o.name, "kind": "solid2dBlock", "path": list(o.path), **rect,
             "material": o.material or None, "power_W": o.power,
-            "why": (f"its plane lies inside {g.up_by or 'another solid'}, so there is no gap for "
-                    f"it on either side and no thickness to give it. Building the file's "
-                    f"{_um(declared)} would cut that solid open. Move the plate to a face, or "
-                    f"give it a real thickness, in the authoring tool")})
-        notes.append(f"{o.label}: not meshed. Its plane lies inside "
-                     f"{g.up_by or 'another solid'}, so there is no gap for it on either side; "
-                     f"building the file's {_um(declared)} along its normal would have cut that "
-                     f"solid open")
-        return f"not built (its plane is inside {g.up_by or 'another solid'})"
+            "buried_share": round(buried, 6),
+            "why": (f"there is no thickness to give it: {where}. Building the file's "
+                    f"{_um(declared)} would cut a solid open. {fix}")})
+        notes.append(f"{o.label}: not meshed, because {where}. Building the file's "
+                     f"{_um(declared)} along its normal would have cut a solid open")
+        return f"not built ({'buried in ' + (g.up_by or 'a solid') if buried else 'no room'})"
 
     side, thickness, why, from_geometry = _side_for(declared, g, sign_of_plane(o.plane))
+    # TWO PLATES ON THE TWO FACES OF ONE VOID BOTH TAKE THE WHOLE VOID, and `_plate_planes` cannot
+    # stop it: a plane ON the far face of my gap is the same number the bounding solid already
+    # gave, so it is not a boundary for me and mine is not one for it. Measured: a solder layer
+    # and a grease layer declared on the two faces of one 300 um void, both with a sentinel, both
+    # sized to all 300 um. In the fused build the grease wins the overlap and the whole solder
+    # layer is dropped under "objects that take precedence overwrite all of it"; in the PLACED
+    # path - which is what the mesher meshes - both occupy the same 84 mm3 and the material a cell
+    # gets is decided by paint order. 19x the resistance across a DBC-to-baseplate joint.
+    #
+    # The file does not say how the void divides, so neither does this. Both plates detect the
+    # other symmetrically, so both are refused and the answer does not depend on file order.
+    # AND THE RIVAL HAS TO BE ONE THAT DIVIDES NOTHING. Two plates whose planes are 60 um apart
+    # INSIDE a 100 um void do partition it, and that is the case `_plate_planes` exists for: there
+    # the other plate's plane IS what bounds my gap, so `g.by(side)` names it. The bad case is a
+    # rival sitting ON the solid that already bounded me, where its plane is the same number the
+    # solid gave and neither plate is a boundary for the other.
+    far = at + thickness if side == "up" else at - thickness
+    rival = next((lbl for p_axis, p_at, p_foot, p_order, lbl, p_dec in planes
+                  if p_axis == axis and p_order != o.order
+                  and lbl != g.by(side)
+                  and abs(p_at - far) <= max(noise, thickness * EXACT_FILL_REL)
+                  and p_dec > thickness + noise
+                  and _Span(p_foot).over(box, axis, noise)), "")
+    if rival and abs(thickness - declared) > noise:
+        records["not_built"].append({
+            "name": o.name, "kind": "solid2dBlock", "path": list(o.path), **rect,
+            "material": o.material or None, "power_W": o.power,
+            "why": (f"it and {rival} are both declared on a face of the same {_um(thickness)} "
+                    f"gap, and both carry a size the gap does not match ({_um(declared)} here), "
+                    f"so the file does not say how the gap divides between them. Give each its "
+                    f"real thickness in the authoring tool")})
+        notes.append(f"{o.label}: not meshed. It and {rival} are both declared on a face of the "
+                     f"same {_um(thickness)} gap and both carry a sentinel, so the file does not "
+                     f"say how that gap divides between them. Taking the whole gap for either "
+                     f"would put one material where the other belongs")
+        return f"not built (it and {rival} claim the same gap)"
     spread = g.spread(side)
     if spread:
         # One plate is one thickness, and the thinnest gap that covers half the footprint is the
