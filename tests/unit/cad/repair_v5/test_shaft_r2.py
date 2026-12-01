@@ -424,3 +424,17 @@ def test_a_widened_defect_is_played_with_its_pure_splits_only():
     assert T.sibling_menu(d, QL.SLIVER_LADDER) == QL.SLIVER_LADDER
     brief = T.Brief(wide, T.sibling_menu(wide, QL.SLIVER_LADDER), None)  # type: ignore[arg-type]
     assert [e.repair for e in T.rule_seed(brief)] == [("split_turn",)]
+
+
+def test_a_crossing_fix_that_leaves_a_quality_failure_is_progress_not_still_there():
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    d = _alone_defect()
+    ok = {"member": "gmsh_default", "member_status": "fail", "member_error_kind": "low_quality",
+          "predicted_after": {"gmsh_default": 0, "gmsh_prod": 0}}
+    assert T.crossing_cleared(d, ok)
+    assert not T.crossing_cleared(d, {**ok, "member_error_kind": "overlapping_facets"})
+    assert not T.crossing_cleared(d, {**ok, "predicted_after": {"gmsh_default": 2}})
+    assert not T.crossing_cleared(d, {**ok, "predicted_after": None})
+    assert not T.crossing_cleared(d, {**ok, "member_status": "pass"})
+    assert not T.crossing_cleared(dataclasses_replace(d, cls="low_quality"), ok)

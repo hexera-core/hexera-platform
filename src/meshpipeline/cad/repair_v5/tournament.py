@@ -516,6 +516,29 @@ def sibling_menu(defect: Defect, menu: Sequence[Repair]) -> tuple[Repair, ...]:
     return tuple(r for r in menu if all(op in SIBLING_OPS for op in r))
 
 
+#: the member failures that are a QUALITY defect of their own (low_quality's), not a crossing
+QUALITY_KINDS = frozenset({"low_quality", "inverted_elements"})
+
+
+def crossing_cleared(defect: Defect, detail: dict) -> bool:
+    """A facet_crossing_local candidate whose local check says the CROSSING is gone while the member still fails -
+    on quality: the predictor reads no crossing at the member, and the member's mesh fails with a quality kind, not
+    the defect's code. Measured on f9501251fb30 (lab, 2026-12-01): split_turn on the housing's two fillet pairs
+    took gmsh_default on the body from overlapping_facets to low_quality (the housing's other defect, its tiny
+    edges), and the tournament threw it away as "still there". Pure."""
+    from meshpipeline.cad.repair_v5 import facet_local as FL
+
+    if defect.cls != FL.CLASS or defect.kind != "mesher" or defect.code in QUALITY_KINDS:
+        return False
+    if detail.get("member_status") != "fail" or detail.get("member_error_kind") not in QUALITY_KINDS:
+        return False
+    after = detail.get("predicted_after")
+    if not isinstance(after, dict) or not after:
+        return False
+    at = after.get(defect.member) if defect.member in after else sum(int(v or 0) for v in after.values())
+    return at == 0
+
+
 def wants_siblings(defect: Defect) -> bool:
     """A facet_crossing_local defect a BODY fails alone, with a measured pair: the body's other copies are looked
     for. Pure."""
@@ -1118,6 +1141,15 @@ class Tournament:
         mesh = defect.kind == Q.MESHER and bool(defect.member)
         if local.new_hard:
             self._set(run, applied=True, key="new_defect", reason=local.line(), heat="validity", result="new_defect")
+        elif not local.gone and crossing_cleared(defect, detail):
+            # the crossing is gone (the predictor reads none, the member's mesh no longer fails on it) and the member
+            # now fails on QUALITY - a defect of its own, played after it: progress, never a repair (as `moved`)
+            self._set(run, applied=True, key=MOVED, heat="mesh", result=MOVED,
+                      reason=f"{local.line()} [the crossing is gone; {detail.get('member')} now fails on "
+                             f"{detail.get('member_error_kind')}, a defect of its own]")
+            run.ws, run.partial = applied.ws, True
+            sicn = detail.get("member_min_sicn")
+            run.sicn = float(sicn) if sicn is not None else None
         elif not local.gone and detail.get("moved"):
             # fix #2: the worst element moved away and the member still fails: progress, never a repair
             self._set(run, applied=True, key=MOVED, reason=local.line(), heat="mesh", result=MOVED)
