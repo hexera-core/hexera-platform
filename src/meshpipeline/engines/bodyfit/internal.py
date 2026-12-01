@@ -181,7 +181,6 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
         import pyvista as pv
         from OCP.BRep import BRep_Builder, BRep_Tool
         from OCP.BRepGProp import BRepGProp
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         from OCP.BRepTools import BRepTools
         from OCP.GProp import GProp_GProps
         from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
@@ -199,7 +198,8 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
         if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
             return None
         diag = float(np.linalg.norm(bb[3:] - bb[:3]))
-        BRepMesh_IncrementalMesh(shape, SOLID_FIELD_DEFLECTION * diag, False, 0.3, True)
+        from meshpipeline.cad.occ_box import incremental_mesh
+        incremental_mesh(shape, SOLID_FIELD_DEFLECTION * diag, 0.3)
         P: list = []
         F: list = []
         ex = TopExp_Explorer(shape, TopAbs_FACE)
@@ -296,7 +296,6 @@ def wetted(ws: Path, pts: np.ndarray) -> np.ndarray | None:
         from OCP.Bnd import Bnd_Box
         from OCP.BRep import BRep_Builder
         from OCP.BRepBndLib import BRepBndLib
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         from OCP.BRepTools import BRepTools
         from OCP.TopoDS import TopoDS_Shape
         from scipy.spatial import cKDTree
@@ -309,7 +308,8 @@ def wetted(ws: Path, pts: np.ndarray) -> np.ndarray | None:
         bb = Bnd_Box()
         BRepBndLib.Add_s(shape, bb)
         diag = float(np.linalg.norm(np.array(bb.CornerMax().Coord()) - np.array(bb.CornerMin().Coord())))
-        BRepMesh_IncrementalMesh(shape, 0.5 * WET_TOL * diag, False, 0.3, True)
+        from meshpipeline.cad.occ_box import incremental_mesh
+        incremental_mesh(shape, 0.5 * WET_TOL * diag, 0.3)
         T = np.asarray(_triangles_of(shape), float).reshape(-1, 3, 3)
         if not len(T):
             return None

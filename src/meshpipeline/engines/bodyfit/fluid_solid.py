@@ -642,7 +642,6 @@ def _leak(faces, caps, ports, diag, in_material, job) -> tuple[str, dict]:
     inlet = next((p for p in ports if p["role"] == "inlet"), ports[0])
     try:
         from OCP.BRep import BRep_Builder
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         from OCP.TopoDS import TopoDS_Compound
 
         from meshpipeline.cad.cad_tessellate import _triangles_of
@@ -654,7 +653,8 @@ def _leak(faces, caps, ports, diag, in_material, job) -> tuple[str, dict]:
             bld.Add(comp, f)
         for c in caps:
             bld.Add(comp, c["face"])
-        BRepMesh_IncrementalMesh(comp, 2e-3 * diag, False, 0.5, True)
+        from meshpipeline.cad.occ_box import incremental_mesh
+        incremental_mesh(comp, 2e-3 * diag, 0.5)
         T = np.asarray(_triangles_of(comp), float).reshape(-1, 3, 3)
         if not len(T):
             return "no_fluid", {}
