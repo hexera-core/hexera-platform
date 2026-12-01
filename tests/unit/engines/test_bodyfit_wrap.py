@@ -189,3 +189,13 @@ def test_a_refused_wrap_builds_nothing_and_keeps_the_words(tmp_path):
                    deadline=time.monotonic() + 600, share_by=time.monotonic() + 600, threads=1, log_lines=[])
     assert best is None and record["wrap"]["refused"] == "open surfaces"
     assert WRP.refused_output(record) == "The file could not be wrapped"
+
+
+def test_the_layer_count_fits_the_wrapped_walls_cells():
+    V, F = _box(n=10, size=10.0)                         # 1 mm cells: face width ~0.71 mm, room ~0.29 mm
+    assert WRP.wall_layer_count(V, F, first=0.065, growth=1.2, n=15) == 9
+    assert WRP.wall_layer_count(V, F, first=0.001, growth=1.2, n=5) == 5      # a small stack keeps every layer
+    assert WRP.wall_layer_count(V, F, first=1.0, growth=1.2, n=5) == 1        # never fewer than one
+    s = WRP.first_cell_words({"asked_mm": 0.065, "area_at_ask_share": 0.8, "area_half_ask_share": 0.95},
+                             {"asked": 15, "used": 9})
+    assert "15 wall layers were asked" in s and "hold 9" in s

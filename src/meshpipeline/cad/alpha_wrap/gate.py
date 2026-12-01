@@ -34,6 +34,10 @@ UNDERSIZE = 0.25
 COS_TURN = 0.70
 RELAX_COS = 0.34
 LMAX_SHARE = 0.25
+#: the leftover pass (70-degree turn): the surface may move RELAX_TOL x the tolerance (the tolerance is half the wall's
+#: Hausdorff bound, so 2 x the bound) and RELAX_LMAX_SHARE of the sliver's longest edge
+RELAX_TOL = 4.0
+RELAX_LMAX_SHARE = 0.5
 REDO_ROUNDS = 6
 #: the pass's time: the whole gate stops making moves past this (the wall it has is judged as it is)
 GATE_SECONDS = 1200.0
@@ -526,7 +530,10 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         ops_u = W.run_undersize(UNDERSIZE, QBAD, tol, 10 ** 7, deadline) if target is not None else 0
         ops = W.run(QBAD, tol, 30 * n_bad + 1000, deadline)
         W.cos_turn = RELAX_COS
-        ops_r = W.run(QBAD, tol, 30 * n_bad + 1000, deadline)
+        # the leftovers sit on sharp creases: they go only by chamfering the crease a little - up to RELAX_TOL x the
+        # tolerance (2 x the wall's Hausdorff bound) and half the sliver's longest edge (lab: the 381-shell car passed
+        # every check only with it; without, one face at skew 4.27)
+        ops_r = W.run(QBAD, RELAX_TOL * tol, 30 * n_bad + 1000, deadline, lmax_share=RELAX_LMAX_SHARE)
         W.cos_turn = COS_TURN
         Vn, Fn, used = W.compact()
         c = wall_crossings(Vn, Fn)

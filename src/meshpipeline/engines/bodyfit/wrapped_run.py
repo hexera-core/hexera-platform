@@ -33,8 +33,8 @@ BARE_RING = 2
 #: bad places this many stack heights from the wall or nearer are the layers' (farther ones the fill's)
 NEAR_STACKS = 2.0
 #: the wrap stage's own time, at most this share of the job's (its escalation and remesh included)
-WRAP_TIME_SHARE = 0.35
-WRAP_MAX_SECONDS = 2400.0
+WRAP_TIME_SHARE = 0.45
+WRAP_MAX_SECONDS = 3600.0
 #: the reasons a file is wrapped (bodyfit_spec.json "wrap": {"reason": ...})
 REASON_STL = "stl"
 REASON_NOT_CLOSED = "not_closed"
@@ -59,6 +59,23 @@ def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
     if surface_rc in (BM.NOT_CLOSED, BM.FOLDED):
         return True, ""
     return False, "the file's own surface is sound"
+
+
+def wall_layer_count(V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int) -> int:
+    """CFDREQ-56: the most layers (at most `n`) whose top layer, grown from the asked first height at the asked growth,
+    stays within prism_layers.LOCAL_PLAN_MARGIN x FLAT_TOP of the wall's median face width (the square root of its
+    area) - so the asked first cell holds over most of a fine wrapped wall instead of every layer being squashed. At
+    least 1."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    if n <= 1 or first <= 0 or not len(T):
+        return int(n)
+    _nrm, area = PL._face_normals(np.asarray(V, float), np.asarray(T, np.int64))
+    width = float(np.median(np.sqrt(np.maximum(area, 0.0))))
+    room = PL.LOCAL_PLAN_MARGIN * PL.FLAT_TOP * width
+    k = 1
+    while k < n and first * growth ** k <= room:
+        k += 1
+    return int(k)
 
 
 def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
@@ -146,6 +163,20 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         return None
     log_lines.append(f"[bodyfit] wrapped wall: {w.get('wall_triangles')} triangles, alpha {w.get('alpha_mm'):.4g} mm")
     spec["wrapped"] = True
+    # CFDREQ-56: the layer count the wrapped wall's cells hold at the asked first height (the stack is then scaled
+    # down only where the wall is finer than that)
+    try:
+        Vw, Tw = BM._read_wall(ws)
+        n_asked = int(spec.get("layers") or 0)
+        n_used = wall_layer_count(Vw, Tw, first=float(spec.get("first_m") or 0.0) * BM.MM,
+                                  growth=float(spec.get("layer_growth") or 1.2), n=n_asked)
+        if n_used != n_asked:
+            spec["layers_asked"] = n_asked
+            spec["layers"] = n_used
+            record["wrap"]["layers"] = {"asked": n_asked, "used": n_used, "rule": "CFDREQ-56"}
+            log_lines.append(f"[bodyfit] wrapped wall: {n_used} layers of the {n_asked} asked fit its cells")
+    except (OSError, ValueError) as exc:
+        log_lines.append(f"[bodyfit] layer count kept ({exc})")
     P.write_spec(ws, spec)
     prepare()
     best: dict | None = None
@@ -222,24 +253,31 @@ def delivered(record: dict) -> dict:
     fc = w.get("first_cells")
     if isinstance(fc, dict):
         out["first_cells"] = fc
+    if isinstance(w.get("layers"), dict):
+        out["layers"] = w["layers"]
     out["words"] = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
-    fw = first_cell_words(fc)
+    fw = first_cell_words(fc, w.get("layers"))
     if fw:
         out["first_cell_words"] = fw
     return out
 
 
-def first_cell_words(fc) -> str:
-    """CFDREQ-56: the first-cell height reached against the one asked, in one sentence."""
+def first_cell_words(fc, layers=None) -> str:
+    """CFDREQ-56: the first-cell height reached against the one asked (and the layers the wrapped wall held against the
+    count asked), in plain words."""
     if not isinstance(fc, dict) or not fc.get("asked_mm"):
         return ""
     from meshpipeline.cad.alpha_wrap.words import _mm
+    count = ""
+    if isinstance(layers, dict) and layers.get("asked") and layers.get("used") != layers.get("asked"):
+        count = (f"{layers['asked']} wall layers were asked; the wrapped wall's cells hold {layers['used']} at the "
+                 "asked first height, so that many were built. ")
     at = 100.0 * float(fc.get("area_at_ask_share") or 0.0)
     half = 100.0 * float(fc.get("area_half_ask_share") or 0.0)
     if at >= 99.0:
-        return f"The first wall cell is {_mm(fc['asked_mm'])} tall everywhere, as asked."
+        return count + f"The first wall cell is {_mm(fc['asked_mm'])} tall everywhere, as asked."
     med = fc.get("first_p50_mm")
-    return (f"The first wall cell was asked at {_mm(fc['asked_mm'])}; on the wrapped wall it reaches that on {at:.0f}% "
+    return count + (f"The first wall cell was asked at {_mm(fc['asked_mm'])}; on the wrapped wall it reaches that on {at:.0f}% "
             f"of the wall and at least half of it on {half:.0f}%" + (f" (median {_mm(med)})" if med else "")
             + ": the layers are made thinner where the wall's cells are small, so each cell keeps a sound shape.")
 

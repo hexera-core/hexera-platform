@@ -25,7 +25,7 @@ THIN_FLOOR_OFFSETS = 2.0
 #: the gate may move the surface at most this share of the wall's Hausdorff bound
 GATE_TOL_SHARE = 0.5
 #: shares of the stage's time: the wrap (with its escalation), the remesh, the gate
-WRAP_SHARE, REMESH_SHARE = 0.35, 0.3
+WRAP_SHARE, REMESH_SHARE = 0.5, 0.25
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
