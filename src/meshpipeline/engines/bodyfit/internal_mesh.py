@@ -152,6 +152,30 @@ def gate_reading(X: np.ndarray, Tw: np.ndarray) -> np.ndarray:
     return out
 
 
+#: CFDREQ-61: the 2D algorithms the gate pass's re-mesh tries in turn (gmsh's Frontal-Delaunay, Delaunay, MeshAdapt):
+#: 147264's finer wall stopped in the first with "Impossible to mesh periodic surface 1" on every run
+GATE_2D_ALGORITHMS = (6, 5, 1)
+
+
+def _gate_generate(gmsh, rec: dict) -> None:
+    """The gate pass's re-mesh of the wall, each of GATE_2D_ALGORITHMS in turn until one meshes it (raises the last
+    error when none does); the algorithm that did is recorded when it is not the first."""
+    err: Exception | None = None
+    for alg in GATE_2D_ALGORITHMS:
+        gmsh.option.setNumber("Mesh.Algorithm", alg)
+        gmsh.model.mesh.clear()
+        try:
+            _generate(gmsh, 2)
+        except Exception as exc:  # noqa: BLE001 - the next algorithm is tried
+            err = exc
+            continue
+        if alg != GATE_2D_ALGORITHMS[0]:
+            rec["gate_2d_algorithm"] = alg
+        return
+    gmsh.option.setNumber("Mesh.Algorithm", GATE_2D_ALGORITHMS[0])
+    raise err if err is not None else RuntimeError("no 2D algorithm meshed the wall")
+
+
 def wall_triangles_predicted(ntri: int, areas: np.ndarray, h_now: np.ndarray, h_new: np.ndarray) -> int:
     """CFDREQ-61: the wall's triangle count under new sizes, from its count as meshed: triangles go as area / size^2,
     so the count scales by sum(area / h_new^2) / sum(area / h_now^2) over the same (sampled) wall triangles."""
@@ -514,7 +538,7 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
             gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
             gmsh.model.mesh.clear()
             try:
-                _generate(gmsh, 2)
+                _gate_generate(gmsh, rec)
             except Exception as exc:  # noqa: BLE001 - the scaled plan alone is tried next
                 if not len(ap):
                     raise
@@ -524,8 +548,7 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
                 IP.write_sizes(size_file, *scaled_only)
                 rec["gate_points_added"] = 0
                 gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
-                gmsh.model.mesh.clear()
-                _generate(gmsh, 2)
+                _gate_generate(gmsh, rec)
             ntri = count()
             rec["gate_remesh_s"] = round(time.monotonic() - t1, 1)
             if allowed and wall_cells(spec, ntri) > allowed:
