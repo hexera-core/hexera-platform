@@ -20,6 +20,7 @@ Identity under each op (measured on the real kernel, see tests/native/..._ops_sh
 
 from __future__ import annotations
 
+import functools
 import math
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ from meshpipeline.cad.repair_v4.limits import coincidence_tolerance
 # Task 11's ops/__init__ owns these. This was a try/except shim while the two tasks ran in
 # parallel; a swallowed ImportError would have silently installed DIFFERENT exception classes, so
 # `except ops.OpDeclined` elsewhere would miss them while these tests still passed. Hard import.
-from meshpipeline.cad.repair_v4.ops import OpDeclined, OpFailed
+from meshpipeline.cad.repair_v4.ops import OpDeclined, OpFailed, _timed
 from meshpipeline.cad.repair_v4.types import Site, StableId
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 from meshpipeline.cad.repair_v4.workspace import Diff, Workspace, apply_history
@@ -122,7 +123,7 @@ def _run(pool: WorkerPool, ws: Workspace, op: str, kernel_fn: str, targets: list
     out_path = str(brep.with_name(f"{brep.stem.split('.', 1)[0]}.{op}.{uuid4().hex[:8]}.brep"))  # bounded: see bodies
     payload = {
         "brep_path": ws.brep_path, "out_path": out_path, "quantum": ws.quantum, "params": params,
-        "part_diag_mm": ws.part_diag_mm,
+        "part_diag_mm": ws.part_diag_mm, "budget_s": timeout_s,   # the kernel bounds each of several calls in it
         "targets": [{"id": t, "type": _KIND_OF_PREFIX[t[0]], "index": ws.indices[t]} for t in targets],
         # kernel index -> stable id, so the kernel can name what it removes in `declared_removed`
         "ids": {f"{_KIND_OF_PREFIX[sid[0]]}:{index}": sid for sid, index in ws.indices.items()},
@@ -342,11 +343,75 @@ def _count_small(shape: Any, max_width: float) -> dict[str, int]:
             "edges": sum(1 for e in _entities(shape, "edge") if _width(e, "edge") <= max_width)}
 
 
+def _defeatured_whole(shape: Any, faces: list[Any]) -> tuple[tuple[Any, Any] | None, str]:
+    """ONE BRepAlgoAPI_Defeaturing call of `faces` on the whole `shape`: ((result, history), "") or (None, why)."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
+    from OCP.TopTools import TopTools_ListOfShape
+
+    defeature = BRepAlgoAPI_Defeaturing()
+    defeature.SetShape(shape)
+    tools = TopTools_ListOfShape()
+    for face in faces:
+        tools.Append(face)
+    defeature.AddFacesToRemove(tools)
+    defeature.SetToFillHistory(True)
+    defeature.Build()
+    if not defeature.IsDone():
+        return None, "defeaturing failed"
+    return (defeature.Shape(), defeature.History()), ""
+
+
+def _face_now(history: Any, face: Any) -> Any | None:
+    """What `face` became under `history`: itself, its one same-kind replacement, or None (removed or split)."""
+    if history is None:
+        return face
+    if history.IsRemoved(face):
+        return None
+    pieces = [g for g in history.Modified(face) if g.ShapeType() == face.ShapeType()]
+    return face if not pieces else pieces[0] if len(pieces) == 1 else None
+
+
+def _faces_removed(old: Any, faces: list[Any], ids: list[str], budget: _timed.Budget, params: dict,
+                   defeatured: Any = None) -> tuple[tuple[Any, Any] | None, str]:
+    """`remove_small`'s defeaturing of `faces` (named `ids`) from `old`: ((result, history), "") or (None, why).
+
+    ONE face: one call, as before (the op's own limit bounds it). SEVERAL: the whole set's call first, with its own
+    limit (`_timed.BATCH_CALL_S`): where it finishes, the result is the one it always was. When it overruns or
+    crashes, ONE FACE AT A TIME (`_timed.UNIT_CALL_S` each, on the running shape): a face whose call hangs or fails is
+    skipped and named in `params["faces_skipped"]`, the others' removals are kept (round 1's merge_sliver pattern;
+    dev 7f07861fcd0f: the batch call hit the 300 s op limit). A batch that answers "failed" quickly is NOT retried
+    face by face: that is the loose-faces case the caller collapses with ShapeFix_FixSmallFace, as before."""
+    call = defeatured or _defeatured_whole
+    if len(faces) == 1:
+        return call(old, faces)
+    got, why = _timed.bounded(lambda: call(old, faces), _timed.BATCH_CALL_S, budget)
+    if got is not None or not _timed.is_hang(why):
+        return got, why
+    current, history = old, None
+    skipped: dict[str, str] = {"batch": why}
+    for face, sid in zip(faces, ids, strict=True):
+        now = _face_now(history, face)
+        if now is None:
+            skipped[sid] = "gone or split by an earlier removal"
+            continue
+        step, why_one = _timed.bounded(functools.partial(call, current, [now]), _timed.UNIT_CALL_S, budget)
+        if step is None:
+            skipped[sid] = why_one
+            continue
+        current = step[0]
+        if history is None:
+            history = step[1]
+        else:
+            history.Merge(step[1])
+    params["faces_skipped"] = skipped
+    if history is None:
+        return None, f"timeout: no face's call finished ({skipped})"
+    return (current, history), ""
+
+
 @register_kernel_fn("op_remove_small")
 def _remove_small(payload: dict) -> dict:
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
     from OCP.ShapeFix import ShapeFix_FixSmallFace, ShapeFix_Wireframe
-    from OCP.TopTools import TopTools_ListOfShape
 
     from meshpipeline.cad.repair_v4 import ws_kernel
 
@@ -372,16 +437,13 @@ def _remove_small(payload: dict) -> dict:
 
     shape, history, via = old, None, []
     if wanted["face"]:
-        defeature = BRepAlgoAPI_Defeaturing()
-        defeature.SetShape(old)
-        tools = TopTools_ListOfShape()
-        for face in wanted["face"]:
-            tools.Append(face)
-        defeature.AddFacesToRemove(tools)
-        defeature.SetToFillHistory(True)
-        defeature.Build()
-        if defeature.IsDone():
-            shape, history, via = defeature.Shape(), defeature.History(), ["defeaturing"]
+        budget = _timed.op_budget(payload)
+        got, why = _faces_removed(old, wanted["face"], [t["id"] for t in payload["targets"] if t["type"] == "face"],
+                                  budget, params)
+        if got is not None:
+            shape, history, via = got[0], got[1], ["defeaturing"]
+        elif _timed.is_hang(why):
+            return {"declined": f"no_change: no defeaturing call of the small faces finished ({why})"}
         else:  # no solid to heal around (loose faces): collapse strip and spot faces instead
             fixer = ShapeFix_FixSmallFace()
             fixer.Init(old)
