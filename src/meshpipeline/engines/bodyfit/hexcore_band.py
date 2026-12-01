@@ -120,6 +120,16 @@ def flat_tets(X: np.ndarray, T: np.ndarray, size: float) -> int:
     return int(((vol <= 0) | (height < HX.BAND_HEIGHT_FLOOR * float(size))).sum())
 
 
+def boundary_faces_count(T: np.ndarray) -> int:
+    """How many faces of the tetrahedra T are on no other of them (the fill's boundary)."""
+    T = np.asarray(T, np.int64).reshape(-1, 4)
+    if not len(T):
+        return 0
+    f = np.sort(np.concatenate([T[:, [1, 2, 3]], T[:, [0, 2, 3]], T[:, [0, 1, 3]], T[:, [0, 1, 2]]]), axis=1)
+    _u, c = np.unique(f, axis=0, return_counts=True)
+    return int((c == 1).sum())
+
+
 def _flat_band(gmsh, size: float) -> int:
     tags, xyz, _p = gmsh.model.mesh.getNodes()
     X = np.zeros((int(tags.max()) + 1, 3))
@@ -301,23 +311,12 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
 
     from scipy.spatial import cKDTree
 
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     from meshpipeline.engines.bodyfit import prism_layers as PL
     P = stack.points()
-    tags, xyz, _p = gmsh.model.mesh.getNodes()
-    xyz = xyz.reshape(-1, 3)
-    tags = tags.astype(np.int64)
     span = float(np.ptp(np.vstack([P, join_xyz]), axis=0).max()) or 1.0
-    dist, near = cKDTree(P).query(xyz, k=1)
-    extra = dist > 1e-9 * span
-    gidx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
-    gidx[tags[~extra]] = near[~extra]
-    gidx[tags[extra]] = len(P) + np.arange(int(extra.sum()))
-    Pall = np.vstack([P, xyz[extra]])
-    et, _e, en = gmsh.model.mesh.getElements(3)
-    tets = np.zeros((0, 4), dtype=np.int64)
-    for k, conn in zip(et, en, strict=True):
-        if int(k) == 4:
-            tets = gidx[conn.astype(np.int64).reshape(-1, 4)]
+    # the band's tetrahedra after the judged quality pass (LAD-cfd-19, bodyfit_mesh.kept_fill)
+    Pall, tets, _matched = BM.kept_fill(gmsh, stack, rec, float(rec.get("band_top_mm") or float(spec["wall_m"]) * MM))
     jd, jn = cKDTree(Pall).query(join_xyz, k=1)
     on_join = np.zeros(len(Pall), bool)
     on_join[jn[jd <= 1e-9 * span]] = True
@@ -350,4 +349,5 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
                          "layer cells (step bands merged)": res.get("layer_cells")}
 
 
-__all__ = ["DELAUNAY_ROUTES", "FILL_AGAIN", "boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]
+__all__ = ["DELAUNAY_ROUTES", "FILL_AGAIN", "boundary_edges", "boundary_faces_count", "chain_loops", "close_on_join",
+           "flat_tets", "nest_loops"]

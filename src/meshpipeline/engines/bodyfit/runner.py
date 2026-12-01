@@ -664,7 +664,9 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         bare = P.no_layer_words(q.get("layer_area_any_pct"))
         record["pick"]["no_layer_words"] = bare
         q["bodyfit"] = {"route": built["route"], "why": built["why"], "no_layer_words": bare,
-                        "routes": record["routes"], "filler": record.get("filler")}
+                        "routes": record["routes"], "filler": record.get("filler"),
+                        # ENG-14: what the wall stage mended (triangles, the largest move in mm and in wall cells)
+                        "wall_mend": (record.get("surface") or {}).get("wall_clean")}
         if wrapped:
             # WRAP-6: a mesh built on a wrapped wall says so, with its own numbers, wherever the mesh's record goes
             q["wrap"] = WRP.delivered(record)
