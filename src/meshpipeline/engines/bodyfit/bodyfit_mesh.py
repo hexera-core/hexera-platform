@@ -658,7 +658,8 @@ def _closed_pockets_left_out(gmsh, spec: dict, rec: dict, fluid: list[int],
     reach = []
     for v in fluid:
         bnd = [abs(s) for _, s in gmsh.model.getBoundary([(3, v)], oriented=False)]
-        reach.append(any(faces.get(s) is not None and box_patch(spec, *faces[s]) != "ground" for s in bnd))
+        on_box = [f for f in (faces.get(s) for s in bnd) if f is not None]
+        reach.append(any(box_patch(spec, *f) != "ground" for f in on_box))
     keep = [v for v, r in zip(fluid, reach, strict=True) if r]
     if len(keep) != 1:
         return fluid, faces
