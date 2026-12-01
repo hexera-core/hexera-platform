@@ -501,6 +501,21 @@ def widen(defect: Defect, sibs: list[dict], faces: dict) -> Defect:
                                rule=f"{defect.rule}; + {len(sibs)} sibling pair(s) of the same signature: {named}")
 
 
+#: the ops a WIDENED defect is played with: the pure splits (exact, nothing moves - the same split on every copy).
+#: Measured on f9501251fb30 (lab, 2026-12-01): with the whole sliver ladder on both fillet pairs merge_sliver and
+#: defeature each ran into their 242 s op timeout and the split the copies needed was left unchecked at the loop's
+#: wall; split_turn alone on both pairs took 5 s and cleared gmsh_default's overlapping facets on the whole part
+SIBLING_OPS = frozenset({"split_turn", "split_angle", "split_closed", "split_aligned", "split_continuity"})
+
+
+def sibling_menu(defect: Defect, menu: Sequence[Repair]) -> tuple[Repair, ...]:
+    """`menu` for a defect widened to its siblings: its pure splits only (`SIBLING_OPS`), in order; any other
+    defect's menu unchanged. Pure."""
+    if not (defect.cause or {}).get("siblings"):
+        return tuple(menu)
+    return tuple(r for r in menu if all(op in SIBLING_OPS for op in r))
+
+
 def wants_siblings(defect: Defect) -> bool:
     """A facet_crossing_local defect a BODY fails alone, with a measured pair: the body's other copies are looked
     for. Pure."""
@@ -804,7 +819,7 @@ class Tournament:
     def play(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
              step: Callable[[str], None], pair: Pair | None = None) -> tuple[Workspace | None, str]:
         """(the winner's state, "") or (None, why nothing won). Every candidate is logged."""
-        brief = Brief(defect, tuple(self.menu_of(defect)), ws, pair)
+        brief = Brief(defect, tuple(sibling_menu(defect, self.menu_of(defect))), ws, pair)
         head = Q.defect_line(defect, pair=pair)
         unrepairable = (defect.cause or {}).get("unrepairable")
         if unrepairable:

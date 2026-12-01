@@ -411,3 +411,16 @@ def test_the_housing_tiny_edges_become_collapse_edges_ends():
     assert targets == ["E860", "E1215"] and params["max_length_mm"] == pytest.approx(0.1992 * QL.SIZE_MARGIN)
     # the other rungs are aimed as before
     assert params_for("merge_sliver", aimed)[0] == ["F417", "F418"]
+
+
+def test_a_widened_defect_is_played_with_its_pure_splits_only():
+    from meshpipeline.cad.repair_v5 import quality as QL
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    d = _alone_defect()
+    _cause, rows, faces = _housing()
+    wide = T.widen(d, [rows[1]], faces)
+    assert T.sibling_menu(wide, QL.SLIVER_LADDER) == (("split_turn",),)
+    assert T.sibling_menu(d, QL.SLIVER_LADDER) == QL.SLIVER_LADDER
+    brief = T.Brief(wide, T.sibling_menu(wide, QL.SLIVER_LADDER), None)  # type: ignore[arg-type]
+    assert [e.repair for e in T.rule_seed(brief)] == [("split_turn",)]
