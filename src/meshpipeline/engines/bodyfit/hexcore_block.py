@@ -551,6 +551,13 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         open_ok = np.abs(m["points"][:, floor[0]] - plane) <= tol
     removed, cut = cut_and_repair(m, removed, body_cells, open_ok=open_ok)
     rec.update(cut)
+    if cut["pinch_rounds"] and cut["pinch_rounds"][-1] > 0:
+        # the repair ran out of rounds with the cut surface still pinched: a band closed on it has faces of the join
+        # meeting edge to edge in one cube plane, and gmsh fills them with flat tetrahedra (wrap lab, wall v3_12_c:
+        # 30 rounds, 1,000 -> 100 pinched faces, 15 negative-volume and 51 flat tetrahedra on cube planes)
+        return stop(f"the cut stayed pinched after {len(cut['pinch_rounds'])} rounds "
+                    f"({cut['pinch_rounds'][-1]} faces)",
+                    "the cubes' edge round the body could not be made clean here, so plain tetrahedra fill the air")
     ground_name = str(spec["ground"]["name"]) if floor is not None else ""
     box_cells = owners({p["name"] for p in patches if p["name"] not in (HX.BODY_PATCH, ground_name)})
     if removed[box_cells].any():

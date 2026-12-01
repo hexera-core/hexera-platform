@@ -74,6 +74,9 @@ FACE_MARGIN = 0.366
 #: 0.48-0.50 on the tetrahedral fill of 3 parts) - and the board's last-layer-to-first-cell floor it is held to
 FIRST_CELL_PER_SIZE = 0.5
 L3_FLOOR = 0.30
+#: LAD-cfd-23's guard: a band tetrahedron whose height (3 x volume over its largest face) is under this share of the band's
+#: cell on the layer top is flat - a broken cell (corners in one plane), never a sliver worth keeping
+BAND_HEIGHT_FLOOR = 1e-6
 #: route B with the cubes: snappyHexMesh's room rule (maxThicknessToMedialRatio, 0.3 on the tetrahedra) on the band
 #: alone. Its far side is the join, which snappy reads as the other side of a gap: at 0.3 the stack came out at half
 #: the plan (board part 00039457, cubes delivered: stack 1.02 against the plan's 1.78 mm, CB-L3 0.30; the tetrahedra
@@ -314,7 +317,7 @@ def _cells(n) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["BAND_FIRST_CELLS", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
+__all__ = ["BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
            "RULE_BUILD", "RULE_CHOICE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
            "fill_may_cause", "filler_words", "in_fill", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
            "wake_level"]

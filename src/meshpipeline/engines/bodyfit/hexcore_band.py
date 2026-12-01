@@ -69,6 +69,12 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
         types[gmsh.model.mesh.getElementProperties(int(et))[0]] = int(len(etags))
     rec["elements3d"] = types
     rec["band_cells"] = int(sum(types.values()))
+    flat = _flat_band(gmsh, h0)
+    rec["band_flat_tets"] = flat
+    if flat:
+        # LAD-cfd-23's guard: a band tetrahedron with no real height (its corners in one plane - on the stepped join, a
+        # pinch the cut repair left) is a broken cell; the route is built with plain tetrahedra instead
+        raise ValueError(f"{flat} band tetrahedra have no height (under {HX.BAND_HEIGHT_FLOOR:g} of the band's cell)")
     if stack is not None:
         _write_layered(gmsh, ws, spec, stack, xyz, rec, floor=_floor_of(j))
         return 0
@@ -82,6 +88,30 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
 
 #: a point is on the floor when it is this share of the model's span from it (bodyfit_mesh's own box tolerance)
 FLOOR_TOL = 1e-6
+
+
+def flat_tets(X: np.ndarray, T: np.ndarray, size: float) -> int:
+    """How many tetrahedra (rows of T into points X) are inverted or flat: a height (3 x volume over the largest face)
+    under HX.BAND_HEIGHT_FLOOR of `size`."""
+    T = np.asarray(T, np.int64).reshape(-1, 4)
+    if not len(T):
+        return 0
+    a, b, c, d = (np.asarray(X, float)[T[:, k]] for k in range(4))
+    vol = np.einsum("ij,ij->i", np.cross(b - a, c - a), d - a) / 6.0
+    faces = [np.linalg.norm(np.cross(q - p, r - p), axis=1) / 2.0 for p, q, r in ((a, b, c), (a, b, d), (a, c, d), (b, c, d))]
+    height = 3.0 * np.abs(vol) / np.maximum(np.max(faces, axis=0), 1e-300)
+    return int(((vol <= 0) | (height < HX.BAND_HEIGHT_FLOOR * float(size))).sum())
+
+
+def _flat_band(gmsh, size: float) -> int:
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(tags.max()) + 1, 3))
+    X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
+    n = 0
+    for k, conn in zip(*gmsh.model.mesh.getElements(3)[::2], strict=True):
+        if int(k) == 4:
+            n += flat_tets(X, conn.astype(np.int64).reshape(-1, 4), size)
+    return n
 
 
 def _floor_of(j) -> tuple[int, float] | None:
@@ -303,4 +333,4 @@ def _write_layered(gmsh, ws: Path, spec: dict, stack, join_xyz: np.ndarray, rec:
                          "layer cells (step bands merged)": res.get("layer_cells")}
 
 
-__all__ = ["boundary_edges", "chain_loops", "close_on_join", "nest_loops"]
+__all__ = ["boundary_edges", "chain_loops", "close_on_join", "flat_tets", "nest_loops"]

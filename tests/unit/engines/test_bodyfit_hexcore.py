@@ -552,3 +552,11 @@ def test_a_build_stopped_by_memory_ends_that_build_only(tmp_path):
     calls.clear()
     e = HB.filled(cubes_stop, tmp_path, "P", _spec())
     assert calls == [HX.CUBES] and e["stopped"] == "memory"      # the same route with tetrahedra is not tried
+
+
+def test_a_flat_or_inverted_band_tetrahedron_is_counted():
+    from meshpipeline.engines.bodyfit import hexcore_band as HBand
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0]], float)
+    assert HBand.flat_tets(X, [[0, 1, 2, 3]], 1.0) == 0           # a sound tetrahedron
+    assert HBand.flat_tets(X, [[0, 1, 2, 4]], 1.0) == 1           # four corners in one cube plane
+    assert HBand.flat_tets(X, [[0, 2, 1, 3]], 1.0) == 1           # inverted
