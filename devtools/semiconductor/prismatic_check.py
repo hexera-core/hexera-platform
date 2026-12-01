@@ -39,14 +39,38 @@ THE BARS, and why they are these numbers.
   1500 * tan(1 deg) = 26.2 um, so 52.4 um off a 100.42 um channel: 52% of the channel, 6.8 cells.
   Unmissable by either instrument.
 
-  usage: prismatic_check.py <step file> [axis] [--bands] [--bisect]
+  usage: prismatic_check.py <step file> [axis] [--bands] [--bisect] [--steps=N] [--finest=MM]
 
-    axis      x, y or z. Default y, which is the plate normal on the Corintis part.
-    --only=N  only the part whose name contains N (sectioning the fin core is ~8 s a slice)
-    --bands   run the cross-section ladder as well as the tilt census (slower: ~8 s per section)
-    --bisect  refine each cross-section break to 1e-4 mm
+    axis       x, y or z. Default y, which is the plate normal on the Corintis part.
+    --only=N   only the part whose name contains N (sectioning the fin core is ~8 s a slice)
+    --bands    run the cross-section ladder as well as the tilt census (~8 s per section)
+    --bisect   refine each cross-section break to 1e-4 mm
+    --steps=N  samples in the ladder (default 24). The ladder CANNOT SEE A BAND THINNER THAN
+               span/(N-1), so the default over the 41.836 mm plate is blind below 1.819 mm -
+               and the fin band it exists to find is 1.500 mm. See below.
+    --finest=MM  the thinnest band the answer has to be trusted for. Without it the ladder
+               reports its own resolution and REFUSES to say "one sweep covers the part"; with
+               it, a ladder too coarse for MM is refused and told how many steps it needs.
 
   e.g.  prismatic_check.py /home/rehaan/corintis_in/ColdPlateAssembly_CLEAN.step y --bands --bisect
+
+WHAT THE LADDER CANNOT SEE, which it now says out loud. A ladder of N samples resolves
+span/(N-1), and a band thinner than one step can have BOTH its faces inside one interval, so no
+sample lands in it and the signature never changes. The ladder then reports one band and the run
+printed "SWEEP BANDS 1. One sweep covers the part." - an unqualified claim from an instrument
+that could not see the feature. On the real plate the default step is 1.819 mm against a 1.500 mm
+fin band: the break at 21.6102 mm was found because one sample happened to land inside the band,
+not because the ladder could resolve it. Three verdicts came out of this wrong. The verdict is
+now always printed with the resolution beside it, and an unqualified pass is refused.
+
+The ends are blind too: the ladder insets by 0.2% of the span off each cap, because a section
+exactly on a cap returns the cap outline instead of the band. On the plate that is 84 um at each
+end, and a band thinner than that is invisible by construction.
+
+A SECTION THAT FAILS IS NOT A BAND BOUNDARY. `BRepAlgoAPI_Section` can return not-done, and the
+comparison treated `None` as "different from everything", so one failed section split a band in
+two and two consecutive failures reported a break between two failures. Failures are counted and
+reported, and they do not create bands.
 
 Needs the repo on the path for meshpipeline.cad.regions, and OCP. Read-only, no cloud, no docker.
 """
@@ -260,42 +284,134 @@ def extent(shape, axis: int) -> tuple[float, float]:
     return lo[axis], hi[axis]
 
 
-def band_ladder(shape, axis: int, steps: int = 24, bisect: bool = False) -> list[dict]:
-    """Walk the sweep axis and report every place the cross-section changes.
+#: Fraction of the span the ladder stays off each end cap. A section exactly on a cap returns the
+#: cap outline instead of the band, so the ends cannot be sampled - and a band thinner than this
+#: inset is invisible by construction, which `ladder_plan` reports as `end_blind_mm`.
+INSET_FRAC = 0.002
+
+
+def ladder_plan(span: float, steps: int, *, inset_frac: float = INSET_FRAC) -> dict:
+    """What a ladder of `steps` samples over `span` can and cannot see. Pure arithmetic.
+
+    THE NUMBER THAT WAS MISSING. `step_mm` is the resolution of the whole instrument: a band
+    thinner than one step can have both its faces inside one interval, so no sample lands in it
+    and the cross-section signature never changes. The run then reports one band and says one
+    sweep covers the part, which is a claim the instrument cannot support.
+
+    On the real plate, span 41.836 mm at the default 24 steps, the step is 1.819 mm and the fin
+    band is 1.500 mm. The break at 21.6102 mm was found because one sample happened to land inside
+    the band, not because the ladder could resolve it.
+    """
+    if not math.isfinite(span) or span <= 0:
+        return {"steps": steps, "span": span, "ok": False,
+                "why": f"the part has no extent along this axis ({span})"}
+    if steps < 2:
+        return {"steps": steps, "span": span, "ok": False,
+                "why": f"a ladder needs at least 2 samples to have a step, not {steps}"}
+    inset = span * inset_frac
+    sampled = span - 2 * inset
+    step = sampled / (steps - 1)
+    return {"steps": steps, "span": span, "inset": inset, "sampled": sampled,
+            "step_mm": step, "blind_below_mm": step, "end_blind_mm": inset, "ok": True, "why": ""}
+
+
+def steps_for(span: float, finest: float, *, inset_frac: float = INSET_FRAC) -> int:
+    """How many samples it takes to resolve a band of `finest` mm, so a refusal can say the cost."""
+    if finest <= 0:
+        raise ValueError(f"the finest band must be a positive length, got {finest}")
+    sampled = span * (1.0 - 2 * inset_frac)
+    return max(2, int(math.ceil(sampled / finest)) + 1)
+
+
+def ladder_verdict(bands: list[dict], meta: dict, *, finest: float | None = None) -> tuple[str, bool]:
+    """The sentence this ladder is entitled to say, and whether it is a pass.
+
+    The old code printed "SWEEP BANDS 1. One sweep covers the part." whenever it found no break,
+    with nothing about what it could see. One band means ONE OF TWO THINGS - the part really is
+    one band, or the ladder stepped over every break - and the resolution is what tells them
+    apart. So a single-band result is never an unqualified pass.
+    """
+    if not meta.get("ok"):
+        return ("LADDER REFUSED  " + str(meta.get("why", "")), False)
+    step = meta["step_mm"]
+    failed = meta.get("failed", 0)
+    ends = meta["end_blind_mm"]
+    if failed:
+        return (f"LADDER REFUSED  {failed} of {meta['steps']} sections could not be built, so the "
+                f"ladder has holes in it and a missing break cannot be told from an absent one",
+                False)
+    if len(bands) > 1:
+        return (f"SWEEP BANDS   {len(bands)}. The part cannot be swept in one piece. (ladder "
+                f"resolution {step:.4f} mm; a band thinner than that could still be hidden inside "
+                f"any of these)", False)
+    if finest is None:
+        tenth = steps_for(meta["span"], meta["span"] / 10.0)
+        return (f"SWEEP BANDS   1 at this ladder's resolution of {step:.4f} mm, and {ends:.4f} mm "
+                f"at each end. NOT a pass: pass --finest=MM to say what thinness the answer has "
+                f"to hold for, or --steps={tenth} to resolve a tenth of the span.", False)
+    if step > finest:
+        need = steps_for(meta["span"], finest)
+        return (f"LADDER REFUSED  resolution {step:.4f} mm against a {finest:.4f} mm band to be "
+                f"trusted for. A band that thin can sit inside one step and never change the "
+                f"signature. Re-run with --steps={need} ({need} sections, about "
+                f"{round(need * 8 / 60.0)} minutes at 8 s each)", False)
+    if ends > finest:
+        return (f"LADDER REFUSED  the {ends:.4f} mm inset off each end cap is thicker than the "
+                f"{finest:.4f} mm band to be trusted for, so a band at either end is invisible "
+                f"by construction", False)
+    return (f"SWEEP BANDS   1. One sweep covers the part, down to bands of {finest:.4f} mm "
+            f"(ladder resolution {step:.4f} mm, ends blind below {ends:.4f} mm)", True)
+
+
+def band_ladder(shape, axis: int, steps: int = 24,
+                bisect: bool = False) -> tuple[list[dict], dict]:
+    """Walk the sweep axis and report every place the cross-section changes, and what it can see.
 
     The ladder is coarse on purpose: it finds WHERE a break is, then bisection pins it. Sectioning
     the real plate core takes about 8 s, so 24 samples plus three bisections is a couple of minutes
-    and a 400-sample ladder is an hour for the same answer.
+    and a 400-sample ladder is an hour for the same answer. What was wrong was not the coarseness,
+    it was that the coarseness was never reported - see `ladder_plan` and `ladder_verdict`.
     """
     lo, hi = extent(shape, axis)
     span = hi - lo
-    if span <= 0:
-        return []
-    # Stay off the end faces: a section exactly on a cap returns the cap outline, not the band.
-    inset = span * 0.002
-    ys = [lo + inset + (span - 2 * inset) * k / (steps - 1) for k in range(steps)]
+    meta = ladder_plan(span, steps)
+    if not meta["ok"]:
+        return [], meta
+    inset = meta["inset"]
+    ys = [lo + inset + meta["sampled"] * k / (steps - 1) for k in range(steps)]
 
     samples = []
+    failed = 0
     for y in ys:
         sig = section_signature(shape, axis, y)
+        if sig is None:
+            failed += 1
         samples.append((y, sig))
+    meta["failed"] = failed
+    meta["lo"], meta["hi"] = lo, hi
+    # A FAILED SECTION IS NOT A BAND BOUNDARY. `None` compared unequal to everything including
+    # itself, so one failure split a band in two and two consecutive failures reported a break
+    # between two failures. The failures are counted above and refuse the verdict; the bands are
+    # built from the sections that worked.
+    good = [(y, sig) for y, sig in samples if sig is not None]
+    if not good:
+        return [], meta
 
     bands: list[dict] = []
-    run_start, run_sig = samples[0]
-    for i in range(1, len(samples)):
-        y, sig = samples[i]
-        same = (sig is not None and run_sig is not None
-                and sig[0] == run_sig[0] and sig[2] == run_sig[2])
-        if not same:
-            prev_y = samples[i - 1][0]
-            break_lo, break_hi = prev_y, y
-            if bisect:
-                break_lo, break_hi = _bisect(shape, axis, prev_y, y, run_sig)
-            bands.append({"lo": run_start, "hi": break_lo, "sig": run_sig,
-                          "break_window": (break_lo, break_hi)})
-            run_start, run_sig = y, sig
-    bands.append({"lo": run_start, "hi": samples[-1][0], "sig": run_sig, "break_window": None})
-    return bands
+    run_start, run_sig = good[0]
+    for i in range(1, len(good)):
+        y, sig = good[i]
+        if sig[0] == run_sig[0] and sig[2] == run_sig[2]:
+            continue
+        prev_y = good[i - 1][0]
+        break_lo, break_hi = prev_y, y
+        if bisect:
+            break_lo, break_hi = _bisect(shape, axis, prev_y, y, run_sig)
+        bands.append({"lo": run_start, "hi": break_lo, "sig": run_sig,
+                      "break_window": (break_lo, break_hi)})
+        run_start, run_sig = y, sig
+    bands.append({"lo": run_start, "hi": good[-1][0], "sig": run_sig, "break_window": None})
+    return bands, meta
 
 
 def _bisect(shape, axis: int, lo: float, hi: float, lo_sig, tol: float = 1e-4):
@@ -325,6 +441,12 @@ def main(argv: list[str]) -> int:
     axis_name = args[1] if len(args) > 1 else "y"
     only = next((f.split("=", 1)[1] for f in flags if f.startswith("--only=")), "")
     axis = _axis_index(axis_name)
+    steps = int(next((f.split("=", 1)[1] for f in flags if f.startswith("--steps=")), 24))
+    raw = next((f.split("=", 1)[1] for f in flags if f.startswith("--finest=")), "")
+    finest = float(raw) if raw else None
+    if finest is not None and finest <= 0:
+        print(f"--finest must be a positive length in mm, got {finest}")
+        return 2
 
     import meshpipeline
     print(f"meshpipeline from {meshpipeline.__file__}")
@@ -366,8 +488,14 @@ def main(argv: list[str]) -> int:
         overall_ok = overall_ok and r["passes"]
 
         if "--bands" in flags:
-            print("  cross-section ladder:")
-            bands = band_ladder(shape, axis, bisect="--bisect" in flags)
+            bands, meta = band_ladder(shape, axis, steps=steps, bisect="--bisect" in flags)
+            if meta.get("ok"):
+                bad = (f", {meta['failed']} SECTION(S) FAILED" if meta.get("failed") else "")
+                print(f"  cross-section ladder: {meta['steps']} samples, step "
+                      f"{meta['step_mm']:.4f} mm, {meta['end_blind_mm']:.4f} mm blind at each "
+                      f"end{bad}")
+            else:
+                print(f"  cross-section ladder: {meta.get('why')}")
             for b in bands:
                 sig = b["sig"]
                 desc = ("%5d edges  len %12.4f mm  %s" % (sig[0], sig[1], sig[2])) if sig else "no section"
@@ -375,15 +503,18 @@ def main(argv: list[str]) -> int:
                 if b["break_window"]:
                     w = b["break_window"]
                     print(f"        break in ({w[0]:.6f}, {w[1]:.6f})  width {w[1] - w[0]:.2e} mm")
-            if len(bands) > 1:
-                print("  SWEEP BANDS   %d. The part cannot be swept in one piece." % len(bands))
-            else:
-                print("  SWEEP BANDS   1. One sweep covers the part.")
+            line, swept = ladder_verdict(bands, meta, finest=finest)
+            print("  " + line)
+            overall_ok = overall_ok and swept
 
     print("=" * 78)
-    print("TILT, every part: %s" % ("PASS" if overall_ok else "FAIL"))
+    print("EVERY PART: {}".format("PASS" if overall_ok else "FAIL"))
     print("A tilt pass is NOT a sweep pass. Read the band ladder: a face that stops and another")
     print("that starts are both perfectly vertical, and a sweep still cannot cross between them.")
+    if "--bands" in flags and finest is None:
+        print("AND A LADDER WITH NO --finest IS NOT A PASS. It resolves span/(steps-1), which at")
+        print("24 steps over the 41.836 mm plate is 1.819 mm against a 1.500 mm fin band, so a")
+        print("band it cannot see reads exactly like a band that is not there.")
     del doc
     return 0 if overall_ok else 1
 
