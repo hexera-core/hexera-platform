@@ -54,6 +54,7 @@ from meshpipeline.cad.repair_v4.kernel_calls import register as register_kernel_
 from meshpipeline.cad.repair_v4.ops import (  # noqa: F401  (the contract's exceptions)
     OpDeclined,
     OpFailed,
+    _timed,
     run_kernel_op,
 )
 from meshpipeline.cad.repair_v4.types import Site, StableId
@@ -514,13 +515,26 @@ def _gone(shape: Any, sigs: Any, tol: float, index: Any) -> bool:
     return not any(find_faces(shape, [s], tol, index=index) is not None for s in sigs)
 
 
-def remove_features(shape: Any, features: list[tuple[str, Any]], tol: float
+def _pair(got: tuple[Any | None, Any | None, str]) -> tuple[tuple[Any, Any] | None, str]:
+    """`defeature`'s (result, history, why) as ((result, history) or None, why), the shape `_timed.bounded` takes."""
+    out, history, why = got
+    return ((out, history) if out is not None else None), why
+
+
+def remove_features(shape: Any, features: list[tuple[str, Any]], tol: float, budget: _timed.Budget | None = None
                     ) -> tuple[Any, Any, list[str], dict[str, str], str]:
     """Remove each (id, face signatures) from `shape`. Returns (shape, history or None, removed ids,
     {id: why not}, "batch" | "one_at_a_time" | "none").
 
     One call first. The kernel can report success for a set in which some features did not move, so afterwards each
-    feature counts as removed only when none of its faces is still there."""
+    feature counts as removed only when none of its faces is still there.
+
+    SEVERAL features: every call has its own time limit (`_timed.bounded`, within `budget`). The whole set's call
+    first (`BATCH_CALL_S`): where it finishes, the result is the one it always was. When it overruns, crashes or
+    fails, one feature at a time (`UNIT_CALL_S` each): a feature whose call hangs is SKIPPED (its reason says
+    "timeout"), the others' removals are kept. Dev 7f07861fcd0f: the class loop's defeature lost the whole 300 s op
+    limit on one such call. ONE feature is one unbounded call, as before (the op's own limit bounds it)."""
+    budget = budget or _timed.Budget(None)
     index = face_sigs(shape)
     located = []
     failed: dict[str, str] = {}
@@ -532,8 +546,15 @@ def remove_features(shape: Any, features: list[tuple[str, Any]], tol: float
             located.append((fid, sigs, faces))
     if not located:
         return shape, None, [], failed, "none"
+    several = len(located) > 1
 
-    out, history, why = defeature(shape, [f for _, _, faces in located for f in faces])
+    def call(base: Any, faces: Any, cap_s: float) -> tuple[Any | None, Any | None, str]:
+        if not several:
+            return defeature(base, faces)
+        got, why = _timed.bounded(lambda: _pair(defeature(base, faces)), cap_s, budget)
+        return (got[0], got[1], "") if got is not None else (None, None, why)
+
+    out, history, why = call(shape, [f for _, _, faces in located for f in faces], _timed.BATCH_CALL_S)
     if out is not None:
         after = face_sigs(out)
         removed = []
@@ -550,7 +571,7 @@ def remove_features(shape: Any, features: list[tuple[str, Any]], tol: float
         if faces is None:
             failed[fid] = "its faces were not found after an earlier removal"
             continue
-        nxt, step, why_one = defeature(cur, faces)
+        nxt, step, why_one = call(cur, faces, _timed.UNIT_CALL_S)
         if nxt is None:
             failed[fid] = why_one
             continue
@@ -633,7 +654,8 @@ def _op_defeature(payload: dict) -> dict:
         features.append((f"g{g}", sigs))
     box = _bbox([old])
     diag = math.dist(box[:3], box[3:])
-    shape, history, removed, failed, via = remove_features(old, features, 1e-5 * diag)
+    shape, history, removed, failed, via = remove_features(old, features, 1e-5 * diag,
+                                                           _timed.op_budget(payload))
     if not removed or history is None:
         why = "; ".join(f"{k}: {v}" for k, v in failed.items()) or "nothing to remove"
         return {"declined": f"no_change: defeaturing removed none of the {len(features)} feature(s) ({why})"}
@@ -689,6 +711,7 @@ class Defeature:
             "params": dict(params),
             "targets": [{"id": t, "type": "face", "index": ws.indices[t]} for t in targets],
             "ids": {f"face:{index}": sid for sid, index in ws.indices.items() if sid[:1] == "F"},
+            "budget_s": timeout_s,      # the kernel bounds each of several calls within it (`_timed`)
         }
         return run_kernel_op(pool, ws, kernel_fn="op_defeature", op=self.name, payload=payload, timeout_s=timeout_s)
 
