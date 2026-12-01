@@ -62,8 +62,33 @@ from pathlib import Path
 #: better, but this module is deliberately standalone: it must not drag `src/` onto the path.
 FLUID = "fluid"
 SOLID = "solid"
+#: The third region the body-fitted engine builds: the die, inside the plate.
+CHIP = "chip"
 FLUID_TO_SOLID = "fluid_to_solid"
 SOLID_TO_FLUID = "solid_to_fluid"
+
+#: Every patch `splitMeshRegions` makes for an interface is named `<mine>_to_<theirs>`, so one test
+#: covers all of them and a region gaining a neighbour needs no new constant. The two names above
+#: are kept because they are the two-region case and they are referred to by name elsewhere.
+_TO = "_to_"
+
+
+def is_interface(patch: str, region: str) -> bool:
+    """Is this patch of `region` a conformal interface onto another region?
+
+    WHY NOT A LIST OF KNOWN NAMES. The two-region version tested `patch == FLUID_TO_SOLID`, which
+    is correct for two regions and silently wrong for three: the fluid of a part whose coolant
+    touches the die has a `fluid_to_chip` patch, that test does not match it, and it falls to the
+    `else` branch and becomes an ADIABATIC WALL. The run then converges, conserves mass, and
+    reports a part cooled through an interface that was carrying nothing. Nothing else in the audit
+    would catch it, because the watts that went missing never entered the fluid in the first place.
+    """
+    return patch.startswith(region + _TO)
+
+
+def neighbour_of(patch: str, region: str) -> str:
+    """Which region is on the other side of `patch`. Only meaningful if `is_interface`."""
+    return patch[len(region) + len(_TO):]
 
 
 class SolveError(RuntimeError):
@@ -99,13 +124,35 @@ class Coolant:
 
 @dataclass(frozen=True)
 class Metal:
-    """Silicon, as the die and the channel walls."""
+    """Silicon, as the die and the channel walls.
+
+    The defaults are silicon because that is what the two-region unit cells were, and changing a
+    default silently changes every past comparison. `COPPER` is below, named, for the plate.
+    """
 
     name: str = "silicon"
     rho: float = 2329.0
     cp: float = 705.0
     kappa: float = 148.0
     mol_weight: float = 28.09
+
+
+#: Silicon, as the die. The same numbers as the `Metal` defaults, named so a spec reads honestly.
+SILICON = Metal()
+
+#: Copper, as the cold plate. A Corintis plate is copper and the die is silicon, so a plate run
+#: that calls everything "silicon" is out by a factor of 2.7 on the conductivity that carries the
+#: heat from the die to the coolant - 401 against 148 W/m/K. That is not a rounding error in a
+#: conjugate problem: it is most of the thermal resistance between the two.
+COPPER = Metal(name="copper", rho=8960.0, cp=385.0, kappa=401.0, mol_weight=63.55)
+
+
+@dataclass(frozen=True)
+class Solid:
+    """One solid region and what it is made of."""
+
+    name: str
+    metal: Metal = field(default_factory=Metal)
 
 
 @dataclass(frozen=True)
@@ -117,6 +164,25 @@ class SolveSpec:
     #: The face heat is put in through. Chip-side by convention, and reported either way so that a
     #: part built the other way up is noticed rather than silently cooled from the wrong side.
     heated_face: str = "zmin"
+    #: The block face the INLET PATCH lies on, when the patch is not named after one.
+    #:
+    #: On a unit cell the inlet is a block face and `inlet` is `xmin`, which says both which patch
+    #: and which way the coolant goes. On a plate the engine leaves the whole outer boundary as one
+    #: patch, so the run cuts `inlet` and `outlet` out of `domain_box` and the patch name carries
+    #: no direction at all. This is where the direction goes instead.
+    #:
+    #: EMPTY MEANS THE PATCH NAME IS THE FACE, which is every run before the plate. It is not
+    #: defaulted to an axis: a velocity pointing out of the inlet gives a run that converges to
+    #: coolant flowing backwards with a plausible-looking temperature rise, so the direction is
+    #: either said or refused, never assumed.
+    inlet_axis: str = ""
+    #: WHICH solid region `heated_face` belongs to. With one solid this is that solid and there is
+    #: nothing to choose. With three regions it matters and guessing is not safe: `domain_box` is a
+    #: patch on the fluid, on the chip AND on the plate, because the engine leaves the whole outer
+    #: boundary as one patch and the split hands each region the faces it owns. A flux written onto
+    #: the wrong region's `domain_box` heats the plate's outside instead of the die and still
+    #: converges.
+    heated_region: str = SOLID
     inlet_velocity: float = 1.0          # m/s
     heat_flux: float = 1.0e6             # W/m2, which is 100 W/cm2
     inlet_temperature: float = 300.0     # K
@@ -128,6 +194,18 @@ class SolveSpec:
     #: solver's and not the mesh's; 5% is loose enough not to blame the mesh for that and tight
     #: enough that a staircased wetted area shows.
     heat_tol: float = 0.05
+    #: The solid regions, in the order `regionProperties` should list them, each with its own
+    #: material. EMPTY MEANS THE TWO-REGION CASE: one region called `solid`, made of `metal`. That
+    #: default is what every run before three regions existed was, and it has to keep meaning
+    #: exactly that or the comparisons against those runs stop being comparisons.
+    solids: tuple = ()
+    #: Every region of the mesh and the patches it has, as ((region, (patch, ...)), ...). A tuple
+    #: of tuples rather than a dict so the spec stays frozen and comparable.
+    #:
+    #: EMPTY MEANS THE TWO-REGION SHAPE, exactly as before three regions existed. Set, it is the
+    #: only thing the heat objects are written from, so every writer sees the same map and a
+    #: controlDict rewritten mid-run cannot come back with a different audit than it started with.
+    region_patches: tuple = ()
     #: Ranks to solve on.
     #:
     #: THE SOLVER SCALES AND THE MESHER DOES NOT, and keeping the two straight matters. cfMesh was
@@ -137,6 +215,23 @@ class SolveSpec:
     #: cell conjugate case took 4.6 s, so a converged answer was two hours away and no sweep was
     #: ever going to happen.
     cores: int = 8
+
+    @property
+    def patch_map(self) -> dict:
+        return {r: list(ps) for r, ps in self.region_patches}
+
+    @property
+    def solid_regions(self) -> tuple:
+        """The solid regions this run has, resolved. One `solid` of `metal` if none were given."""
+        return self.solids or (Solid(SOLID, self.metal),)
+
+    def metal_of(self, region: str) -> Metal:
+        for s in self.solid_regions:
+            if s.name == region:
+                return s.metal
+        raise SolveError(
+            f"nothing in this spec says what region {region} is made of; it has "
+            f"{[s.name for s in self.solid_regions]}")
 
 
 # #
@@ -160,7 +255,10 @@ def inlet_vector(face: str, speed: float) -> tuple[float, float, float]:
     out plausible because the energy equation does not care which way round the ends are.
     """
     if face not in _AXIS:
-        raise SolveError(f"{face!r} is not a block face")
+        raise SolveError(
+            f"{face!r} is not a block face, so nothing here says which way the coolant goes "
+            f"through it. Name the face it lies on in `inlet_axis` - one of {sorted(_AXIS)} - "
+            "rather than leaving the direction to be guessed from a patch name.")
     axis, sign = _AXIS[face]
     v = [0.0, 0.0, 0.0]
     v[axis] = -sign * abs(speed)
@@ -188,7 +286,9 @@ def fluid_T(spec: SolveSpec, patches: list[str]) -> str:
             entries[p] = (f"        type            inletOutlet;\n"
                           f"        inletValue      uniform {spec.inlet_temperature};\n"
                           f"        value           uniform {spec.inlet_temperature};\n")
-        elif p == FLUID_TO_SOLID:
+        elif is_interface(p, FLUID):
+            # Any `fluid_to_*`, not just `fluid_to_solid`. See `is_interface` for what the narrow
+            # test costs on a three-region mesh.
             entries[p] = coupled
         else:
             entries[p] = "        type            zeroGradient;\n"
@@ -199,7 +299,7 @@ def fluid_T(spec: SolveSpec, patches: list[str]) -> str:
 
 
 def fluid_U(spec: SolveSpec, patches: list[str]) -> str:
-    vx, vy, vz = inlet_vector(spec.inlet, spec.inlet_velocity)
+    vx, vy, vz = inlet_vector(spec.inlet_axis or spec.inlet, spec.inlet_velocity)
     entries: dict[str, str] = {}
     for p in patches:
         if p == spec.inlet:
@@ -254,15 +354,19 @@ def fluid_p(spec: SolveSpec, patches: list[str]) -> str:
     return _uniform_pressure("0/fluid", patches)
 
 
-def solid_T(spec: SolveSpec, patches: list[str]) -> str:
+def solid_T(spec: SolveSpec, patches: list[str], region: str = SOLID) -> str:
     entries: dict[str, str] = {}
+    heated_here = region == spec.heated_region
     for p in patches:
-        if p == SOLID_TO_FLUID:
+        if is_interface(p, region):
+            # EVERY interface this region has, which on a plate is two: `solid_to_fluid` carries
+            # the heat out to the coolant and `solid_to_chip` carries it in from the die. Coupling
+            # one and walling the other is the failure `is_interface` exists to stop.
             entries[p] = ("        type            compressible::turbulentTemperatureRadCoupledMixed;\n"
                           "        Tnbr            T;\n"
                           "        kappaMethod     solidThermo;\n"
                           f"        value           uniform {spec.inlet_temperature};\n")
-        elif p == spec.heated_face:
+        elif heated_here and p == spec.heated_face:
             # A FIXED FLUX, not a fixed temperature, and that choice is what makes this a test.
             # Q_in is then q times this patch's area and nothing else, so it can be compared with
             # what comes out. Hold the face at a temperature instead and Q_in becomes an output of
@@ -274,19 +378,27 @@ def solid_T(spec: SolveSpec, patches: list[str]) -> str:
                           f"        value           uniform {spec.inlet_temperature};\n")
         else:
             entries[p] = "        type            zeroGradient;\n"
-    return (_head("volScalarField", "T", "0/solid")
+    return (_head("volScalarField", "T", f"0/{region}")
             + "dimensions      [0 0 0 1 0 0 0];\n"
             + f"internalField   uniform {spec.inlet_temperature};\n\n"
             + _boundary_field(entries))
 
 
-def solid_p(spec: SolveSpec, patches: list[str]) -> str:
-    return _uniform_pressure("0/solid", patches)
+def solid_p(spec: SolveSpec, patches: list[str], region: str = SOLID) -> str:
+    return _uniform_pressure(f"0/{region}", patches)
 
 
-def region_properties() -> str:
+def region_properties(solids: tuple = (SOLID,)) -> str:
+    """The one file that says which regions exist and which of them are fluid.
+
+    A region present in `constant/` and ABSENT HERE is not solved and not warned about: the mesh
+    carries it, the solver steps over it, and the heat that should have crossed it goes nowhere.
+    On a three-region plate that is the whole die. So this is written from the regions the mesh
+    actually has, never from a default.
+    """
+    names = " ".join(solids)
     return (_head("dictionary", "regionProperties", "constant")
-            + f"regions\n(\n    fluid       ({FLUID})\n    solid       ({SOLID})\n);\n")
+            + f"regions\n(\n    fluid       ({FLUID})\n    solid       ({names})\n);\n")
 
 
 def gravity() -> str:
@@ -312,8 +424,8 @@ def fluid_thermo(c: Coolant) -> str:
             "}\n")
 
 
-def solid_thermo(m: Metal) -> str:
-    return (_head("dictionary", "thermophysicalProperties", "constant/solid")
+def solid_thermo(m: Metal, region: str = SOLID) -> str:
+    return (_head("dictionary", "thermophysicalProperties", f"constant/{region}")
             + "thermoType\n{\n"
             "    type            heSolidThermo;\n    mixture         pureMixture;\n"
             "    transport       constIso;\n    thermo          hConst;\n"
@@ -412,6 +524,19 @@ FN_HEAT_FLUID = "heatFluid"
 FN_HEAT_SOLID = "heatSolid"
 
 
+def heat_function(region: str) -> str:
+    """The `wallHeatFlux` object name for a region.
+
+    The two established names are returned unchanged for `fluid` and `solid`, because the .dat
+    files of every run recorded so far are under those directories and `--reuse` reads them.
+    """
+    if region == FLUID:
+        return FN_HEAT_FLUID
+    if region == SOLID:
+        return FN_HEAT_SOLID
+    return "heat" + region[:1].upper() + region[1:]
+
+
 def _surface_value(name: str, region: str, patch: str, operation: str,
                    fields: str, weight: str | None = None) -> str:
     w = f"        weightField     {weight};\n" if weight else ""
@@ -463,6 +588,30 @@ def _wall_heat_flux(name: str, region: str, patches: tuple[str, ...]) -> str:
 _WHAT_DOES_NOT_WORK = ("residualControl", "runTimeControl")
 
 
+def _heat_objects(spec: SolveSpec, interfaces: dict) -> list[str]:
+    """One `wallHeatFlux` per region, over that region's own interfaces and heated face.
+
+    `interfaces` maps region name to that region's patch list, as read from the mesh. Without it
+    the two-region shape is written, unchanged, so a caller that has not been updated gets exactly
+    what it got before.
+    """
+    if not interfaces:
+        return [_wall_heat_flux(FN_HEAT_FLUID, FLUID, (FLUID_TO_SOLID,)),
+                _wall_heat_flux(FN_HEAT_SOLID, SOLID, (SOLID_TO_FLUID, spec.heated_face))]
+    out = []
+    for region in sorted(interfaces):
+        patches = [p for p in interfaces[region] if is_interface(p, region)]
+        if region == spec.heated_region and spec.heated_face not in patches:
+            patches.append(spec.heated_face)
+        if not patches:
+            # A region with no interface and no heat is not part of the thermal path at all. Say
+            # nothing about it rather than writing an object over an empty patch list, which
+            # `wallHeatFlux` accepts and then reports a zero that looks like a measurement.
+            continue
+        out.append(_wall_heat_flux(heat_function(region), region, tuple(patches)))
+    return out
+
+
 def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None) -> str:
     fns = [
         # Mass in and mass out, and both patch areas. The areas are the point as much as the
@@ -481,8 +630,7 @@ def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None) -> 
         # balance looking like a mesh defect.
         _surface_value("inletBulkT", FLUID, spec.inlet, "weightedSum", "T", weight="phi"),
         _surface_value("outletBulkT", FLUID, spec.outlet, "weightedSum", "T", weight="phi"),
-        _wall_heat_flux(FN_HEAT_FLUID, FLUID, (FLUID_TO_SOLID,)),
-        _wall_heat_flux(FN_HEAT_SOLID, SOLID, (SOLID_TO_FLUID, spec.heated_face)),
+        *_heat_objects(spec, spec.patch_map),
     ]
     # `startFrom latestTime` on every chunk after the first, which is what lets the run be stopped,
     # looked at, and picked up again where it left off. `purgeWrite 2` so a long run does not keep
@@ -563,22 +711,53 @@ def chunks(total: int, size: int) -> list[tuple[int, int]]:
 
 
 def write_case(workspace: Path, spec: SolveSpec, fluid_patches: list[str],
-               solid_patches: list[str], faces: dict[str, int] | None = None) -> list[str]:
-    """Write every file the solve needs onto a workspace that already holds the two meshes.
+               solid_patches, faces: dict[str, int] | None = None) -> list[str]:
+    """Write every file the solve needs onto a workspace that already holds the meshes.
 
     The patch lists come from the MESH, read out of each region's polyMesh/boundary, never from a
     list of what the block was supposed to have. `splitMeshRegions` keeps on each side only the
     faces that side owns, so the fluid region of a part whose coolant never reaches zmax has no
     zmax patch at all - and a field file naming a patch that is not there is a fatal error before
     the first iteration.
+
+    `solid_patches` is either one region's list, which means the two-region case and the region
+    `solid`, or a mapping of region name to that region's patches, which is how a three-region
+    plate is passed. Both are accepted so that every two-region caller and every two-region run
+    recorded before this keeps working unchanged.
     """
     ws = Path(workspace)
+    by_region = ({SOLID: list(solid_patches)} if isinstance(solid_patches, (list, tuple, set))
+                 else {r: list(p) for r, p in solid_patches.items()})
+    # THE MESH DECIDES WHICH REGIONS EXIST, not the spec. A spec naming a region the mesh does not
+    # have would write fields into a directory the solver never reads; a mesh region the spec does
+    # not name is worse, because `regionProperties` then leaves it out and the solver steps over it
+    # in silence. Both are refused here, before anything is written.
+    named = [s.name for s in spec.solid_regions]
+    if sorted(named) != sorted(by_region):
+        raise SolveError(
+            f"the mesh has solid regions {sorted(by_region)} and the spec describes "
+            f"{sorted(named)}. A region the spec leaves out is left out of regionProperties too, "
+            "and then it is not solved and nothing says so.")
+    if spec.region_patches:
+        # TWO SOURCES OF TRUTH IS THE BUG, not the mismatch. If the spec carries a map and the
+        # caller hands a different one, the fields get written from the argument and the heat
+        # objects from the spec, so the audit measures patches the fields never configured. Refuse
+        # rather than pick one.
+        mine = {FLUID: sorted(fluid_patches), **{r: sorted(p) for r, p in by_region.items()}}
+        theirs = {r: sorted(p) for r, p in spec.patch_map.items()}
+        if mine != theirs:
+            raise SolveError(
+                "the spec's region_patches and the patch lists passed to write_case disagree: "
+                f"passed {mine}, spec has {theirs}. The fields would be written from one and the "
+                "heat objects from the other.")
+    heated_patches = by_region.get(spec.heated_region, [])
     for role, face, present in (("inlet", spec.inlet, fluid_patches),
                                 ("outlet", spec.outlet, fluid_patches),
-                                ("heated face", spec.heated_face, solid_patches)):
+                                ("heated face", spec.heated_face, heated_patches)):
         if face not in present:
+            where = spec.heated_region if role == "heated face" else FLUID
             raise SolveError(
-                f"the {role} is {face}, and that region's mesh has no such patch. It has "
+                f"the {role} is {face}, and region {where} has no such patch. It has "
                 f"{sorted(present)}. Either the coolant does not reach that face or the part is "
                 "built the other way up.")
         # A NAMED PATCH WITH ZERO FACES is the failure worth catching here, and the heated face is
@@ -593,30 +772,55 @@ def write_case(workspace: Path, spec: SolveSpec, fluid_patches: list[str],
                 f"{'flow through' if role != 'heated face' else 'put heat through'}. On the heated "
                 "face that means zero watts in, which makes every energy comparison vacuous rather "
                 "than failed.")
+    # THE INTERFACES HAVE TO MATCH UP, both ways. `fluid_to_solid` on the fluid needs
+    # `solid_to_fluid` on the solid or the coupled condition has nothing to read `Tnbr` from, and
+    # the error OpenFOAM gives for that names a field, not a patch. Checking it here costs nothing
+    # and the alternative is reading a stack trace.
+    sides = {FLUID: list(fluid_patches), **by_region}
+    for region, patches in sides.items():
+        for p in patches:
+            if not is_interface(p, region):
+                continue
+            other = neighbour_of(p, region)
+            want = f"{other}{_TO}{region}"
+            if other not in sides:
+                raise SolveError(
+                    f"region {region} has an interface patch {p}, so there should be a region "
+                    f"{other}, and the mesh has {sorted(sides)}.")
+            if want not in sides[other]:
+                raise SolveError(
+                    f"{region} has {p} but {other} has no {want}, so that interface is coupled "
+                    f"from one side only. {other} has {sorted(sides[other])}.")
+
     written = []
-    for rel, text in (
-        ("constant/regionProperties", region_properties()),
+    files = [
+        ("constant/regionProperties", region_properties(tuple(s.name for s in spec.solid_regions))),
         ("constant/g", gravity()),
         ("constant/fluid/thermophysicalProperties", fluid_thermo(spec.coolant)),
         ("constant/fluid/turbulenceProperties", turbulence()),
-        ("constant/solid/thermophysicalProperties", solid_thermo(spec.metal)),
         ("0/fluid/T", fluid_T(spec, fluid_patches)),
         ("0/fluid/U", fluid_U(spec, fluid_patches)),
         ("0/fluid/p_rgh", fluid_p_rgh(spec, fluid_patches)),
         ("0/fluid/p", fluid_p(spec, fluid_patches)),
-        ("0/solid/T", solid_T(spec, solid_patches)),
-        ("0/solid/p", solid_p(spec, solid_patches)),
         ("system/controlDict", control_dict(spec)),
         ("system/fvSchemes", fv_schemes(FLUID)),
         ("system/fvSolution", fv_solution(FLUID)),
         ("system/fluid/fvSchemes", fv_schemes(FLUID)),
         ("system/fluid/fvSolution", fv_solution(FLUID)),
-        ("system/solid/fvSchemes", fv_schemes(SOLID)),
-        ("system/solid/fvSolution", fv_solution(SOLID)),
         ("system/decomposeParDict", decompose_dict(spec.cores)),
         ("system/fluid/decomposeParDict", decompose_dict(spec.cores)),
-        ("system/solid/decomposeParDict", decompose_dict(spec.cores)),
-    ):
+    ]
+    for solid in spec.solid_regions:
+        r, ps = solid.name, by_region[solid.name]
+        files += [
+            (f"constant/{r}/thermophysicalProperties", solid_thermo(solid.metal, r)),
+            (f"0/{r}/T", solid_T(spec, ps, r)),
+            (f"0/{r}/p", solid_p(spec, ps, r)),
+            (f"system/{r}/fvSchemes", fv_schemes(r)),
+            (f"system/{r}/fvSolution", fv_solution(r)),
+            (f"system/{r}/decomposeParDict", decompose_dict(spec.cores)),
+        ]
+    for rel, text in files:
         path = ws / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -835,6 +1039,10 @@ class SolveReport:
     q_solid: float | None = None
     q_fluid: float | None = None
     q_coolant: float | None = None
+    #: The SECOND interface, when there is one: the same watts crossing from the die into the
+    #: plate, read from each side. None on a two-region part, which has no such interface.
+    q_chip_side: float | None = None
+    q_plate_side: float | None = None
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -977,7 +1185,15 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
     r.interface_area = dat_value(ws, FN_HEAT_FLUID, "Area")
     r.q_fluid = heat_through(ws, FN_HEAT_FLUID, FLUID_TO_SOLID)
     r.q_solid = heat_through(ws, FN_HEAT_SOLID, SOLID_TO_FLUID)
-    r.q_in = heat_through(ws, FN_HEAT_SOLID, spec.heated_face)
+    # FROM THE HEATED REGION'S OWN OBJECT. `wallHeatFlux` takes one region, so when the heat goes
+    # in through the die this patch is not on `heatSolid` at all and the old read came back None -
+    # which skips every comparison against Q_in and leaves the verdict with nothing behind it.
+    r.q_in = heat_through(ws, heat_function(spec.heated_region), spec.heated_face)
+    extra = [x.name for x in spec.solid_regions if x.name != SOLID]
+    if extra:
+        other = extra[0]
+        r.q_chip_side = heat_through(ws, heat_function(other), f"{other}{_TO}{SOLID}")
+        r.q_plate_side = heat_through(ws, FN_HEAT_SOLID, f"{SOLID}{_TO}{other}")
 
     if r.mass_in is not None and r.bulk_t_in is not None and r.bulk_t_out is not None:
         r.q_coolant = abs(r.mass_in) * spec.coolant.cp * (r.bulk_t_out - r.bulk_t_in)
@@ -1019,9 +1235,15 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
         r.problems.append(
             f"mass does not balance: {r.mass_in} kg/s in against {r.mass_out} out. They should sum "
             "to zero to solver tolerance.")
-    for label, value in (("solid side against the heated face", r.heat_gap(r.q_in, r.q_solid)),
-                         ("fluid side against the solid side", r.heat_gap(r.q_solid, r.q_fluid)),
-                         ("the coolant against the heated face", r.heat_gap(r.q_in, r.q_coolant))):
+    comparisons = [("solid side against the heated face", r.heat_gap(r.q_in, r.q_solid)),
+                   ("fluid side against the solid side", r.heat_gap(r.q_solid, r.q_fluid)),
+                   ("the coolant against the heated face", r.heat_gap(r.q_in, r.q_coolant))]
+    if r.q_chip_side is not None or r.q_plate_side is not None:
+        # The die-to-plate interface, both sides. Checked only when the mesh has one, so a
+        # two-region part is judged by exactly the three comparisons it was judged by before.
+        comparisons.append(("the plate side against the die side",
+                            r.heat_gap(r.q_chip_side, r.q_plate_side)))
+    for label, value in comparisons:
         if value is None:
             # A PROBLEM, not a note. A comparison that could not be made is not a comparison that
             # passed, and the whole claim this harness makes is that four readings of the same watts
