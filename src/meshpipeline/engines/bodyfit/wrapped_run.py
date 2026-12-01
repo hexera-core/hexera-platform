@@ -58,11 +58,17 @@ WRAP_STAGE_MIN_M = 24.0
 #: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
 #: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
 JOB_STEP_MIN = 30.0
-HEXCORE_MIN = 5.0
+#: the hex core build, refit to the FAILING case (site job 0828d46c: 13.0 min on a 1.2 M wall before "the cut stayed
+#: pinched"); a core that builds takes 1.5-2.4 min per M - the plan prices the slow case
+HEXCORE_MIN = 11.0
 ROUND_MIN = 5.5
 ROUND_MIN2 = 3.2
 TAIL_MIN = 3.0
 TAIL_MIN_M = 3.0
+#: WHEN THE CUBE FILL IS NOT BUILT the fill falls to tetrahedra from the wall's own cells: measured on the glider (a
+#: 651,938-triangle wall): 46,270,773 cells and 23-26 minutes for one round - per wall triangle and per M
+TETS_CELLS_PER_WALL_TRIANGLE = 71.0
+TETS_ROUND_MIN = 40.0
 #: words a user may write that say to wait for the wrapped hex core mesh (lift the 60-minute cap)
 PATIENCE = ("take longer", "takes longer", "taking longer", "however long", "no matter how long", "don't mind waiting",
             "do not mind waiting", "happy to wait", "willing to wait", "can wait", "even if it is slow",
@@ -341,6 +347,24 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     hx = record.get("hexcore") or {}
     if not hx.get("ok") and any(t in str(hx.get("why") or "") for t in ("Timeout", "Stalled")):
         cuts.append("the cube fill (tetrahedra filled instead)")
+    ceiling = int(info.get("cell_ceiling") or CELL_CEILING_DEFAULT)
+    if hx and not hx.get("ok"):
+        # LAD-cfd-30: NO CUBE FILL - the plan priced cubes; the tetrahedra fill from the wall's own cells is far bigger
+        # and slower (site job 0828d46c: cut at 60 minutes in its first round, nothing kept). Re-planned from sizes now
+        m = tris / 1e6
+        cells = int(TETS_CELLS_PER_WALL_TRIANGLE * tris)
+        need = HEXCORE_MIN * m + 1.0 + TETS_ROUND_MIN * m + TAIL_MIN + TAIL_MIN_M * m
+        record["wrap"]["clock"].update(tets_cells_predicted=cells, tets_predicted_min=round(need, 1))
+        if cells > ceiling or need > left_min:
+            said = (f"the cube fill could not be built on the wrapped wall ({str(hx.get('why') or 'it stopped')}); "
+                    f"filling with tetrahedra from the wall's cells would make about {cells:,} cells")
+            said += (f", past the {ceiling:,} built without asking" if cells > ceiling else
+                     f" and take about {need:.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left")
+            said += "; the other meshers take the file as drawn instead"
+            record["wrap"]["refused"] = said
+            log_lines.append(f"[bodyfit] wrap stepped aside after the cube fill: {said}")
+            return None
+        rounds_allowed = 0
     best: dict | None = None
     best_round = -1
     bare = np.zeros((0, 3))
@@ -372,10 +396,10 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {said}")
         if "mesh_ok" not in r:
             break
-        ceiling = int(info.get("cell_ceiling") or CELL_CEILING_DEFAULT)
-        if best is not None and int(r.get("cells") or 0) > ceiling:
+        if int(r.get("cells") or 0) > ceiling:
+            # past the cells a job builds without asking: never replaces a sound round, and never delivered as round 0
             over = {"round": k, "cells": int(r.get("cells") or 0), "ceiling": ceiling, "filler": r.get("filler"),
-                    "kept_round": best_round, "kept_cells": int(best.get("cells") or 0)}
+                    "kept_round": best_round, "kept_cells": int(best.get("cells") or 0) if best else 0}
             rounds.append({"round": k, "over_ceiling": True, **over})
             record["wrap"]["over_ceiling"] = over
             log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {over['cells']:,} cells, past the "
@@ -401,6 +425,21 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     if cuts:
         record["wrap"]["clock_cuts"] = list(dict.fromkeys(cuts))
     if best is None:
+        # NO SOUND ROUND: a told step aside, never a silent failure (site job 0828d46c read "engine_crashed")
+        from meshpipeline.cad.alpha_wrap.words import refused_words
+        last: dict = next((x for x in reversed(record.get("routes") or []) if x.get("bare_round") is not None), {})
+        over = record["wrap"].get("over_ceiling")
+        by_clock = bool(cuts)
+        if by_clock:
+            said = f"stopped by the time limit at {', '.join(dict.fromkeys(cuts))} before any round was sound"
+        elif over:
+            said = (f"its mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} built "
+                    "without asking")
+        else:
+            said = f"no round of its layers and fill came out sound ({last.get('why') or 'no mesh'})"
+        said += "; the other meshers take the file as drawn instead"
+        record["wrap"].update(refused=said, by_clock=by_clock, words=refused_words(said, by_clock=by_clock))
+        log_lines.append(f"[bodyfit] wrap stepped aside: {said}")
         return None
     restore(ws, "P")
     src = ws / "_bare_best.npy"
@@ -455,7 +494,7 @@ def delivered(record: dict) -> dict:
         words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
                   f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
     over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
-    if over:
+    if over and over.get("kept_cells"):
         words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "
                   f"built without asking, so the round before it ({int(over['kept_cells']):,} cells) was kept.")
     out["words"] = words
