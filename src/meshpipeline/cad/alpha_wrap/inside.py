@@ -247,6 +247,8 @@ def rim_reading(T: np.ndarray, o: Opening, n: np.ndarray, depth: float) -> dict:
             "segments": int(len(seg)), "nearest_mm": round(float(r.min()), 4)}
 
 
+#: a lid reaches at most this share of the way to the nearest other opening's centre (never under its own mouth)
+LID_NEIGHBOUR_SHARE = 0.45
 #: the mouth's outline is read in this many angles round its centre
 RIM_BINS = 72
 #: and is kept when it rings the centre over this share of the angles (the gaps between are filled from either side)
@@ -671,7 +673,7 @@ def piece_openings(F: np.ndarray, nv: int, lab: np.ndarray, ops: list[Opening]) 
     """(piece label per face, the openings each piece holds) of the skin."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import pieces
     pl = pieces(F, nv)
-    groups = [set() for _ in range(int(pl.max()) + 1 if len(pl) else 0)]
+    groups: list[set[str]] = [set() for _ in range(int(pl.max()) + 1 if len(pl) else 0)]
     for p, k in zip(pl.tolist(), lab.tolist(), strict=True):
         if k > 0:
             groups[p].add(ops[k - 1].name)
@@ -865,6 +867,16 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     for c in closed:
         # a marked hole's lid spans its own mouth (the bore's outline), never a ring candidate's outer size
         c.lid_radius = LID_RIM * float(c.rim.max()) if c.rim is not None else LID_HALF * c.half
+    # LIDS NEVER OVERLAP: each lid at most LID_NEIGHBOUR_SHARE of the way to the nearest other opening's centre, but
+    # always over its own mouth (1.05 x its outline) - 16 slots on a cone (00194383) had 1.5 x half-diagonal discs
+    # lying over each other and out past the part, and the flood filled the space between them and the cone
+    allo = [*ops, *closed]
+    for o in allo:
+        others = [float(np.linalg.norm(o.centre - q.centre)) for q in allo if q is not o]
+        if others:
+            cap = LID_NEIGHBOUR_SHARE * min(others)
+            floor = 1.05 * float(o.rim.max()) if o.rim is not None else 1.05 * o.half
+            o.lid_radius = max(min(o.lid_radius, cap), floor)
     rec["closed_holes"] = {c.name: {"centre_mm": _r(c.centre), "normal": _r(c.normal, 5), "half_mm": round(c.half, 4),
                                     "lid_radius_mm": round(c.lid_radius, 4), **c.plane} for c in closed}
     rec["openings"] = {o.name: {"role": o.role, "centre_mm": _r(o.centre), "normal": _r(o.normal, 5),
@@ -1018,13 +1030,27 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     rec["beyond_part_box_mm"] = round(beyond, 5)
     lab = lid_faces(V, F, ops, offset)
     pl, groups = piece_openings(F, len(V), lab, ops)
+    if len(groups) > 1 and any(groups) and not all(groups):
+        # a piece that holds no opening is no fluid the openings lead into (a 0.7 mm3 speck on a spray bar, a thin
+        # slab cut off between a fan's hub and its lid): dropped, said in the record
+        keep = np.isin(pl, [k for k, g in enumerate(groups) if g])
+        rec["pieces_without_openings_dropped"] = int(sum(1 for g in groups if not g))
+        F = F[keep]
+        used = np.unique(F)
+        remap = -np.ones(len(V), np.int64)
+        remap[used] = np.arange(len(used))
+        V, F = V[used], remap[F]
+        lab = lid_faces(V, F, ops, offset)
+        pl, groups = piece_openings(F, len(V), lab, ops)
+        beyond = float(max((lo - V.min(axis=0)).max(), (V.max(axis=0) - hi).max()))
+        rec["beyond_part_box_mm"] = round(beyond, 5)
     rec["spaces"] = [{"openings": sorted(g), "faces": int((pl == k).sum())} for k, g in enumerate(groups)]
     if beyond > LEAK_OFFSETS * offset:
         _leak_refusal(refuse, part_T, lids_T, ops, V, F, pl, groups, lo, hi, offset, alpha=alpha, d_min=d_min,
                       workdir=workdir, program=program, timeout=WRAP_TIME_SHARE * max(60.0, deadline - time.monotonic()))
     by_name = {o.name: o for o in ops}
-    reached = set().union(*groups) if groups else set()
-    missing = [o.name for o in ops if o.name not in reached]
+    reached_names: set[str] = set().union(*groups) if groups else set()
+    missing = [o.name for o in ops if o.name not in reached_names]
     if missing:
         refuse("not_reached", names=missing, planes={n: rec["openings"][n] for n in missing})
     inlets = [o.name for o in ops if o.role == "inlet"]

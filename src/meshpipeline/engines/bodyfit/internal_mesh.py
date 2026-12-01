@@ -336,6 +336,8 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
         sv = np.clip(sv * grow, hmin, hmax)
         rec["wall_refits"] = k + 1
     rec["remesh_s"] = round(time.monotonic() - t0, 1)
+    assert W is not None and WF is not None and WL is not None
+    WL = np.asarray(WL, np.int64)
     target = np.clip(law.many(W), hmin, hmax)
     W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target,
                            seconds=600.0)

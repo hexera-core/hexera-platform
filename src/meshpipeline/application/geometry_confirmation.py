@@ -573,7 +573,7 @@ def closed_holes_of(record) -> list[dict]:
     confirmation: [{"name", "near_mm", "diameter_mm" | "width_mm"+"height_mm"}]; [] when none (or external flow)."""
     if not isinstance(record, dict) or record.get("flow") != "internal":
         return []
-    out = []
+    out: list[dict] = []
     for o in record.get("openings") or []:
         if not isinstance(o, dict) or o.get("role") != "not_an_opening":
             continue
