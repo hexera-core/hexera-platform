@@ -273,6 +273,21 @@ def main(argv: list[str]) -> int:
     print(f"solving       {cht.SOLVER} on {spec.cores} core(s), at most {spec.iterations} "
           f"iterations in chunks of {a.chunk}")
 
+    # CLEAR THE PREVIOUS RUN FIRST, and this is not housekeeping.
+    #
+    # `controlDict` uses `startFrom latestTime`, because the run is chunked, because none of this
+    # solver's own stopping mechanisms work. So a workspace with time directories in it CONTINUES
+    # them, and `decomposePar -force` decomposes that latest time rather than time 0. Measured: a
+    # run that had its inlet corrected from (1 0 0) to (0 0 1) solved 1500 more iterations against
+    # the old (1 0 0), drove the coolant into the fin sidewalls, reported sum(phi) as exactly zero
+    # and heated the metal to 562 K. Everything about it looked like a mesh problem.
+    readings, times = cht.clear_previous_run(run)
+    posts = cht.clear_post(run)
+    if times or readings or posts:
+        print(f"\ncleared an earlier run from this workspace: {times} time director(y/ies), "
+              f"{readings} reading(s), {posts} postProcessing director(y/ies). Without this the "
+              "solver would continue that run instead of reading what is about to be written.")
+
     fluid_patches = found[cht.FLUID]
     solid_patches = {r: ps for r, ps in found.items() if r != cht.FLUID}  # noqa: C416
     try:
@@ -290,7 +305,12 @@ def main(argv: list[str]) -> int:
         return 0
 
     stages: dict[str, float] = {}
-    rc, took = foam(run, cht.decompose_command(), run / "log.decomposePar", a.timeout)
+    # `-time 0` as well as the clearing above, because the two failures are different: clearing
+    # removes a previous run, and this says which time to decompose even if something else has
+    # left a directory behind. Belt and braces on the one thing that made a correct case solve the
+    # wrong question.
+    rc, took = foam(run, cht.decompose_command() + " -time 0",
+                    run / "log.decomposePar", a.timeout)
     stages["decomposePar"] = round(took, 1)
     print(f"decomposePar  exited {rc} in {took / 60:.1f} min")
     if rc != 0:
