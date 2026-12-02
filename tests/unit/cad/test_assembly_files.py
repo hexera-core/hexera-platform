@@ -23,8 +23,8 @@ def _write(shape, path: Path, unit: str = "MM") -> Path:
     from OCP.Interface import Interface_Static
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
+    w = STEPControl_Writer()  # first: it registers write.step.unit, which a set before it would miss
     Interface_Static.SetCVal_s("write.step.unit", unit)
-    w = STEPControl_Writer()
     w.Transfer(shape, STEPControl_AsIs)
     w.Write(str(path))
     Interface_Static.SetCVal_s("write.step.unit", "MM")
