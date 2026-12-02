@@ -1193,6 +1193,9 @@ def test_a_whole_part_reading_over_the_budget_refuses_whatever_the_clusters_read
     pv = _bound_verify(plate, simplified, feats, runner, budget=0.001)
     assert pv.accepted == () and "clusters" not in pv.package and pv.package["change"] == pytest.approx(-0.0015)
     assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
+    # every feature kept and the original already solved: the whole part's reading was free, so it came first and
+    # the clusters were never cut
+    assert not any("/clusters/" in s.get("work", "") for s in runner.specs)
 
 
 def test_the_clusters_solve_beside_the_whole_part_package_on_half_its_threads():
@@ -1256,3 +1259,21 @@ def test_a_cluster_the_clock_stops_keeps_nothing():
                           max_tets=10 ** 6, runner=Late(), jobs=1)
     assert pv.accepted == () and pv.package["method"] == "clusters" and not pv.package["ok"]
     assert {v.reason for v in pv.verdicts} == {"package_not_verified"}
+
+
+def test_a_piece_holds_the_memory_of_its_curvature_refined_mesh(tmp_path):
+    plate = _plate_with_holes()
+    _, feats = _features(plate)
+    bb = V.bbox_of(plate)
+    h = 20.0                                       # pieces at 10 mm: the 4 mm holes' walls mesh at 2.1 mm
+    cuts, failed = V._cut_pieces(plate, feats, bb=bb, diag=math.dist(bb[:3], bb[3:]), h=h, max_tets=10 ** 6,
+                                 tol=1e-4, root=tmp_path)
+    assert not failed and cuts
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+    for _, _, wd, est in cuts:
+        piece = TopoDS_Shape()
+        BRepTools.Read_s(piece, str(wd / "orig.brep"), BRep_Builder())
+        by_volume = V.estimated_tets(V.volume(piece), h / V.REFINE)
+        assert est == max(by_volume, V.mesh_tets(piece, h / V.REFINE)) > by_volume     # the holes' walls count

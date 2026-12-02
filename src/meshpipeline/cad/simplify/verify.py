@@ -1565,11 +1565,25 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                  for c, g in zip(together, (g for g in groups if len(g) > 1), strict=True)],
                     "alone": sum(1 for g in groups if len(g) == 1), "group_change": group_change}
 
+        def wanted(whole_part: dict) -> bool:
+            # the clusters are wanted unless the whole part has refused the package: read the possible way, over
+            return bool(whole_part.get("noise") or (whole_part.get("ok")
+                                                    and abs(float(whole_part.get("change") or 0.0)) <= budget))
+
         local: dict | None = None
+        every = accepted == {f.id for f in features}
         if accepted == set(grouped):
             package = group_package           # that group alone, already measured
+        elif every and known_original is not None and known_original[1] == mode:
+            # the whole part's reading costs nothing (the driver against the original already solved): taken first,
+            # the clusters are cut and solved only when it has not refused the package (SHF08: -0.405%, 24 s saved)
+            package = _against_its_sign(
+                _check_package(t_orig, kept, every=True, w_all=float(w_global), runner=runner, root=root, h=h,
+                               mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left,
+                               known_original=known_original), kept, budget)
+            cut = cut_clusters() if PACKAGE_BY_CLUSTERS and wanted(package) else None
+            local = by_clusters(cut) if cut is not None else None
         else:
-            every = accepted == {f.id for f in features}
             why_not = _write_package(t_orig, kept, every=every, root=root, tol=tol)
             cut = cut_clusters() if PACKAGE_BY_CLUSTERS else None
             if why_not:
@@ -1593,8 +1607,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS): a whole-part reading inside the budget is kept only when the
         # clusters' is too, and one read against its sign is replaced by theirs; one over the budget refuses. A
         # package that is one bounded group was measured whole by the bound
-        if local is not None and (package.get("noise") or (package.get("ok")
-                                                            and abs(float(package.get("change") or 0.0)) <= budget)):
+        if local is not None and wanted(package):
             package = _with_clusters(package, local)
         if package.get("noise") and PACKAGE_REMEASURE:
             # the pair is timed as the solves already made were, alone; side by side when both fit the memory
@@ -1681,7 +1694,9 @@ def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[flo
         wd.mkdir()
         write_brep(piece, wd / "orig.brep")
         write_brep(piece_s, wd / "simp.brep")
-        cuts.append((f, region, wd, est_p))
+        # the pieces' memory (TetBudget) by mesh_tets: nist_ctc_05's fifteen pieces meshed to 0.78-1.05x of it and to
+        # 0.9-1.8x of the volume alone (3 Dec); the volume still decides which regions are too large to cut
+        cuts.append((f, region, wd, max(est_p, mesh_tets(piece, h_loc))))
     return cuts, failed
 
 

@@ -1305,3 +1305,23 @@ on its clusters' -0.1026% (the same to 1e-11). A 47-part rescreen of b9d47ed85 h
 Its times were not usable: the sharded unit suite ran on the same machine, and its later pytest invocations escaped
 the CPU pinning. Suite on f0a37f658: 26,443 passed; the one failure is the PYTHONPATH artefact of running it from a
 worktree (it passes in the main tree). On b9d47ed85, tests/unit/cad and tests/unit/pipeline: 6,834 passed.
+
+**Live on b9d47ed85, the rest:** holeplate_r2 removed 2 holes (0.072%, both readings inside) with a 95.8 s check.
+The heat sink removed 24 fillets (0.003%) with a 28.6 s check (36.3 s on cc04979e5).
+
+## 2026-12-03 (late night) - the pieces' memory by mesh_tets; a free whole-part reading taken before the clusters
+
+- **The pieces' memory** (`TetBudget`) now holds max(volume estimate, `mesh_tets`) for each piece. nist_ctc_05's
+  fifteen pieces meshed to 0.78-1.05x of mesh_tets and to 0.9-1.8x of the volume estimate. The volume estimate still
+  decides which regions are too large to cut, so which features are checked does not change. Only how many large
+  pieces solve at once can.
+- **SHF08 lost 24 s to b9d47ed85**: every feature kept, so its whole-part reading is the driver against the original
+  already solved, free. It read -0.405%, over the budget, but the clusters were still cut and solved beside it. When
+  the whole part's reading costs nothing it is now taken first, and the clusters are solved only when it has not
+  refused the package. SHF08: 59.8 s -> 33.0 s.
+
+Rescreen (47 parts, quiet machine, three pinned containers): the same seven parts kept with the same features (heat
+sink 23.3 s, KFL08 45.8, elbow 46.9, SK08 6.6, holeplate_r2 63.5, tee 33.7, tee_reducing 41.5). Total 1360 s ->
+1303 s. nist_ctc_05 is at its clock's edge locally with three containers on the machine. With the previous build it
+read -0.1021% over the budget, and with this one cluster2 missed the clock (119.4 s). Its pieces, and so its clusters,
+differ from run to run as the clock cuts them. Alone it finishes in 107-108 s.
