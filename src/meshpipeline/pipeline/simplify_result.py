@@ -206,7 +206,7 @@ def _refused_said(c: dict) -> str:
         said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% on "
                 f"its own (largest {largest:.4f}%), but ")
         if c["together"] == "over" and c.get("together_pct") is not None:
-            said += f"the whole-part check of them removed together measured {c['together_pct']:+.4f}%{limit}."
+            said += f"removed together they measured {c['together_pct']:+.4f}%{limit}."
         elif c["together"] == "noise":
             again = ", even measured again at two other mesh sizes" if c.get("together_again", 0) >= 2 else ""
             said += ("the whole-part check of them removed together is not precise enough on this part to confirm "

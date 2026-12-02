@@ -1186,13 +1186,37 @@ def test_a_whole_part_reading_inside_the_budget_is_kept_only_when_the_clusters_a
     assert pv.accepted == () and {v.reason for v in pv.verdicts} == {"package_over_budget"}
 
 
-def test_a_whole_part_reading_over_the_budget_refuses_without_the_clusters():
+def test_a_whole_part_reading_over_the_budget_refuses_whatever_the_clusters_read():
     runner = _NoisyRunner({1.0: -0.0015})
     plate = _plate_with_holes()
     simplified, feats = _features(plate)
     pv = _bound_verify(plate, simplified, feats, runner, budget=0.001)
-    assert pv.accepted == () and "clusters" not in pv.package
-    assert not any("/clusters/" in s.get("work", "") for s in runner.specs)
+    assert pv.accepted == () and "clusters" not in pv.package and pv.package["change"] == pytest.approx(-0.0015)
+    assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
+
+
+def test_the_clusters_solve_beside_the_whole_part_package_on_half_its_threads():
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+
+    class Meeting(_Runner):
+        def __init__(self):
+            super().__init__()
+            self.cluster_started = threading.Event()
+            self.met: bool | None = None
+
+        def __call__(self, spec, budget_s):
+            if "/clusters/" in str(spec.get("work", "")):
+                self.cluster_started.set()
+            elif spec["kind"] == V.DRIVER and Path(spec["brep"]).stem == "package_original":
+                self.met = self.cluster_started.wait(timeout=10)
+            return super().__call__(spec, budget_s)
+    runner = Meeting()
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=runner, jobs=2)
+    assert runner.met is True and pv.package["method"] == "clusters+whole"
+    whole = [s for s in runner.specs if s["kind"] == V.DRIVER and Path(s["brep"]).stem == "package_original"]
+    assert [s.get("threads") for s in whole] == [V.WHOLE_THREADS // 2]
 
 
 def test_a_whole_part_reading_against_its_sign_is_replaced_by_the_clusters():

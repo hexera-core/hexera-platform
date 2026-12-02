@@ -238,6 +238,6 @@ def test_features_that_passed_alone_but_not_together_say_which_way_the_package_f
     assert "not precise enough on this part to confirm it, even measured again at two other mesh sizes." in s["said"]
     assert s["together_again"] == 2
     s = _refused_together("package_over_budget", {"ok": True, "change": 0.0012})
-    assert "removed together measured +0.1200% (limit 0.10%)." in s["said"]
+    assert "but removed together they measured +0.1200% (limit 0.10%)." in s["said"]
     s = _refused_together("package_not_verified", {"ok": False, "why": "the package did not solve"})
     assert "removed together they could not be measured." in s["said"]

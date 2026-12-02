@@ -1273,3 +1273,21 @@ nist_ctc_05 loses its local simplification to the clock, not to a reading. Its e
 reading that this part makes anywhere from -0.18% to +0.09%. Live it could not finish the check anyway (2.2x slower).
 **Next for it:** solve the clusters beside the whole-part package instead of after it (independent work; the
 OpenCASCADE cuts must stay in one thread). That saves about the package's 14 s, which is roughly what cluster2 lacked.
+
+**Clusters beside the whole part (same day).** Every geometry step (`_write_package`, the clusters' cuts) is now made
+first, in the one thread that may run OpenCASCADE. Then the whole-part package solve (half the solver threads, its
+tets held against the pieces' memory) and the clusters' pieces run at once, so a whole-part reading over the budget
+no longer saves the clusters' solves. nist_ctc_05, locally (worker pin):
+
+| run | whole part | clusters (local sum / 0.9) | check | outcome |
+|---|---|---|---|---|
+| clusters after the whole part | -0.011% | cluster2 out of time | 118.1 s | refused: out of time |
+| clusters beside it | inside | -0.0923% / 0.9 = **-0.1026%** | 114 s | refused: over the 0.1% budget |
+
+Its four clusters read -0.026% (hole2, 3, 9 against a members' sum of -0.019%) and so on. The part solved at h/2 put
+this package at -0.071%, so the margin `CLUSTER_READS` adds is what refuses it: nist_ctc_05 sits at the budget, and
+the check now says so on a measurement instead of deciding on chance. holeplate_r2: kept as before, 53.1 s against
+66.9 s.
+
+The refusal now reads "... but removed together they measured -0.1026% (limit 0.10%)." The old wording said
+"the whole-part check", which is wrong when the clusters decide.

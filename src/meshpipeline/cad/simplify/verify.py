@@ -1530,11 +1530,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                   estimated_change=change, driver=driver_info)
         kept = [f for f in features if f.id in accepted]
 
-        def by_clusters() -> dict | None:
-            """The package from local pieces (PACKAGE_BY_CLUSTERS): each cluster of accepted features whose regions
-            overlap removed together in one piece, plus the lone features' and a bounded group's own changes. None
-            when that cannot be measured here - a feature with no region, a cluster's region the whole part or too
-            large, or a cut that moved (the whole-part solve decides instead); not measured when the clock ran out."""
+        def cut_clusters() -> tuple | None:
+            """The clusters of accepted features whose regions overlap, cut (OpenCASCADE: this thread only):
+            (groups, cluster features, their cuts, why any could not be cut), or None when a kept feature has no
+            region of its own (PACKAGE_BY_CLUSTERS)."""
             regions = {f.id: region for f, region, _, _ in cuts}
             alone = [f for f in kept if f.id not in grouped]
             if any(f.id not in regions or results[f.id].estimate is None for f in alone):
@@ -1544,6 +1543,13 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             (root / "clusters").mkdir(exist_ok=True)
             ccuts, cfailed = _cut_pieces(t_orig, together, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol,
                                          root=root / "clusters", go_on=lambda: left() > 0)
+            return groups, together, ccuts, cfailed
+
+        def by_clusters(cut: tuple) -> dict | None:
+            """The package from the clusters' pieces plus the lone features' and a bounded group's own changes. None
+            when that cannot be measured here - a cluster's region the whole part or too large, or a cut that moved
+            (the whole part decides alone); not measured when the clock ran out."""
+            groups, together, ccuts, cfailed = cut
             measured = solve_pieces(ccuts, 0.0)
             for e in [*cfailed.values(), *measured.values()]:
                 if not e.ok and any(w in str(e.why) for w in ("out of time", "timed out")):
@@ -1559,22 +1565,37 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                  for c, g in zip(together, (g for g in groups if len(g) > 1), strict=True)],
                     "alone": sum(1 for g in groups if len(g) == 1), "group_change": group_change}
 
+        local: dict | None = None
         if accepted == set(grouped):
             package = group_package           # that group alone, already measured
         else:
-            package = _check_package(t_orig, kept, every=accepted == {f.id for f in features},
-                                     w_all=float(w_global), runner=runner, root=root, h=h, mode=mode, lc=lc,
-                                     max_tets=max_tets, tol=tol, left=left, known_original=known_original)
+            every = accepted == {f.id for f in features}
+            why_not = _write_package(t_orig, kept, every=every, root=root, tol=tol)
+            cut = cut_clusters() if PACKAGE_BY_CLUSTERS else None
+            if why_not:
+                package = {"ok": False, "why": why_not}
+            else:
+                # THE CLUSTERS BESIDE THE WHOLE PART: every cut is made, so the whole-part solve (half the threads,
+                # its tets held against the pieces' memory) and the clusters' pieces run at once
+                beside = bool(cut and cut[2])
+                pkg_tets = mesh_tets(t_orig, h) if beside else 0
+
+                def whole_part() -> dict:
+                    with memory.hold(pkg_tets):
+                        return _check_package(t_orig, kept, every=every, w_all=float(w_global), runner=runner,
+                                              root=root, h=h, mode=mode, lc=lc, max_tets=max_tets, tol=tol,
+                                              left=left, known_original=known_original, written=True,
+                                              threads=max(1, WHOLE_THREADS // 2) if beside else None)
+                pending_whole = whole.submit(whole_part)
+                local = by_clusters(cut) if cut is not None else None
+                package = pending_whole.result()
         package = _against_its_sign(package, kept, budget)
-        # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS), unless the whole part has already refused it: a whole-part
-        # reading inside the budget is kept only when the clusters' is too, and one read against its sign is
-        # replaced by theirs. A package that is one bounded group was measured whole by the bound
-        if (PACKAGE_BY_CLUSTERS and accepted != set(grouped)
-                and (package.get("noise") or (package.get("ok")
-                                              and abs(float(package.get("change") or 0.0)) <= budget))):
-            local = by_clusters()
-            if local is not None:
-                package = _with_clusters(package, local)
+        # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS): a whole-part reading inside the budget is kept only when the
+        # clusters' is too, and one read against its sign is replaced by theirs; one over the budget refuses. A
+        # package that is one bounded group was measured whole by the bound
+        if local is not None and (package.get("noise") or (package.get("ok")
+                                                            and abs(float(package.get("change") or 0.0)) <= budget)):
+            package = _with_clusters(package, local)
         if package.get("noise") and PACKAGE_REMEASURE:
             # the pair is timed as the solves already made were, alone; side by side when both fit the memory
             alone = max(driver_s, original_s) / (SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0)
@@ -1808,7 +1829,8 @@ def _solve_whole(runner, root: Path, name: str, m: int, *, h: float, lc: AnyLoad
 
 def _solve_original(t_orig, runner, root: Path, mode: int, **kw) -> tuple[dict, int]:
     """The trimmed original, in the driver's mode or, when it does not mesh so, the next ones. (answer, mode)"""
-    write_brep(t_orig, root / "package_original.brep")
+    if not (root / "package_original.brep").exists():
+        write_brep(t_orig, root / "package_original.brep")
     orig: dict = {}
     m = mode
     for m in range(mode, len(MESH_MODES)):
@@ -1898,9 +1920,28 @@ def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all
             "reused_driver": m == mode, "ho": ho, "alg3d": alg3d}
 
 
+def _write_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, root: Path, tol: float) -> str:
+    """The geometry _check_package solves, written: root/package.brep (the trimmed original with only the accepted
+    features removed; not when they are every feature - the driver's part) and root/package_original.brep. '' or
+    why not."""
+    if not (root / "package_original.brep").exists():
+        write_brep(t_orig, root / "package_original.brep")
+    if every:
+        return ""
+    faces = find_faces(t_orig, [s for f in accepted for s in f.faces], tol)
+    if faces is None:
+        return "the accepted features were not found again"
+    package_shape, why = defeature(t_orig, faces)
+    if package_shape is None:
+        return f"the accepted features could not be removed together: {why}"
+    write_brep(package_shape, root / "package.brep")
+    return ""
+
+
 def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, w_all: float, runner,
                    root: Path, h: float, mode: int, lc: AnyLoadCase, max_tets: int, tol: float,
-                   left: Callable[[], float], known_original: tuple[float, int] | None = None) -> dict:
+                   left: Callable[[], float], known_original: tuple[float, int] | None = None,
+                   written: bool = False, threads: int | None = None) -> dict:
     """The accepted features removed TOGETHER, measured: one solve of the trimmed original and, unless
     the accepted set is every feature (the driver already solved that part), one of the trimmed
     original with only the accepted ones removed - both loaded as the driver is, at the driver's size.
@@ -1908,17 +1949,14 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
     driver's own answer is then not reused, as it was meshed the other way. `known_original` is (W, mode) of
     the original already solved (by _bound_package).
     Returns {ok, change, w_original, w_package, reused_driver, alg3d, ho, brep} (brep: the name of the package's
-    part in `root`) or {ok: False, why}."""
-    package_shape = None
-    if not every:
-        faces = find_faces(t_orig, [s for f in accepted for s in f.faces], tol)
-        if faces is None:
-            return {"ok": False, "why": "the accepted features were not found again"}
-        package_shape, why = defeature(t_orig, faces)
-        if package_shape is None:
-            return {"ok": False, "why": f"the accepted features could not be removed together: {why}"}
-        write_brep(package_shape, root / "package.brep")
-    kw: dict[str, Any] = {"h": h, "lc": lc, "max_tets": max_tets, "left": left}
+    part in `root`) or {ok: False, why}. `written`: root/package.brep and root/package_original.brep are already
+    written (_write_package), so this touches no geometry and may run beside the thread that does; `threads` the
+    solver threads of each solve (None: WHOLE_THREADS)."""
+    if not written:
+        why = _write_package(t_orig, accepted, every=every, root=root, tol=tol)
+        if why:
+            return {"ok": False, "why": why}
+    kw: dict[str, Any] = {"h": h, "lc": lc, "max_tets": max_tets, "left": left, "threads": threads}
 
     def solve(name: str, m: int) -> dict:
         return _solve_whole(runner, root, name, m, **kw)
@@ -1936,7 +1974,7 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
     if reused:
         w_p = w_all
     else:
-        if package_shape is None:          # every feature, but the driver was meshed another way
+        if every:                          # every feature, but the driver was meshed another way
             src = root / "driver.brep"
             (root / "package.brep").write_bytes(src.read_bytes())
         pkg = solve("package", m)
