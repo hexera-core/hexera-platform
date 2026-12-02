@@ -26,6 +26,7 @@ from meshpipeline.engines import shell_mesh, shell_quality, shell_repair
 from meshpipeline.engines import shell_plan as plan_rules
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh, edge_census, orient
 
@@ -942,6 +943,15 @@ def _even_faces(gmsh, tag_of: dict[int, int], fixed: set[int], floor: dict[int, 
         # (clearing only the curves given a segment more left their end nodes behind: gmsh found open loops)
         gmsh.model.mesh.clear()
     return len(bumped)
+
+
+def _clean_candidates(gmsh, tag_of: dict[int, int], mapped, grids, thin_strips, strip_steps, rings, grid_cells,
+                      square_cells, band_of) -> list[int]:
+    """SHMESH-110: the faces no structured step took - not strip-mapped, not a mapped grid, not a washer's ring, not
+    a cell of a gridded face or round plate, not a square ring's strip, not a polar band - in tag order."""
+    taken = (set(mapped) | set(grids) | set(thin_strips) | set(strip_steps) | {w.annulus for w in rings}
+             | set(grid_cells) | set(square_cells) | set(band_of))
+    return [t for t in sorted(tag_of) if t not in taken]
 
 
 def _arc_radius(gmsh, curve: int) -> float | None:
@@ -6424,6 +6434,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         gmsh.model.mesh.field.setNumbers(mn, "FieldsList", fields)
         gmsh.model.mesh.field.setAsBackgroundMesh(mn)
         evened = 0
+        clean_faces: list[int] = []          # SHMESH-110: free faces to mesh again as quasi-structured quads
+        clean_done: dict = {}
+        clean_uneven: dict = {}              # SHMESH-111: {why a curve was left odd: count}
         washer_curves = ST.set_counts(gmsh, rings)
         band_of: dict[int, ST.Band] = {}
         for bd in bands:
@@ -6452,6 +6465,16 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 # SHMESH-52: nor over half the size a place was asked for (finer than half its wall: as asked)
                 floors = {t: min(v, 0.5 * float(rows[tag_of[t]]["size_mm"]) / mm) if "place" in rows[tag_of[t]]
                           else v for t, v in floors.items()}
+            if SQQ.CLEAN_FREE and structure != "free":
+                # SHMESH-111: the free faces to be meshed again as quasi-structured quads take an even count on
+                # every curve (before the faces' own evening, which then leaves their curves alone)
+                clean_cand = _clean_candidates(gmsh, tag_of, mapped, grids, thin_strips, strip_steps, rings, grid_cells,
+                                               square_cells, band_of)
+                clean_even, _bumped, clean_uneven = SQQ.even_curves(gmsh, clean_cand, fixed, floors)
+                fixed |= {abs(int(c)) for t in clean_even for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
+                # (a face with a curve left odd is cleaned too, one triangle at each such curve; its curves are left to
+                # SHMESH-19's evening, so a face that keeps its first mesh is as before)
+                clean_faces = list(clean_cand)
             evened = _even_faces(gmsh, tag_of, fixed, floors)
         if PLANE_ALGORITHM is not None and structure != "free":
             # SHMESH-42: flat faces meshed free by the quad-aligned algorithm (rows along their edges)
@@ -6482,6 +6505,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             # (round 10 census, measuring only: the faces narrower than their size and how they meet their neighbours)
             _sliver_census(gmsh, tag_of, rows, mm, set(mapped) | set(grids) | {w.annulus for w in rings})
         _generate(gmsh, tag_of)
+        if clean_faces:
+            # SHMESH-110: the free faces meshed again as quasi-structured quads, each kept only where cleaner
+            clean_done = SQQ.remesh(gmsh, clean_faces, {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces})
         node_tags, coords, _p = gmsh.model.mesh.getNodes()
         tags = np.asarray(node_tags, dtype=np.int64)
         index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
@@ -7959,6 +7985,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                   for why_, ks in sorted(skipped_where.items())},
                             "switched_off": structure,
                             "hole_list": hole_lines[:HOLE_LINES]}
+    if clean_done.get("tried") or clean_uneven:
+        # SHMESH-110: the free faces meshed again as quasi-structured quads, and why the others kept their first mesh
+        why_c = dict(clean_done.get("why") or {})
+        for k_, v_ in clean_uneven.items():
+            why_c[f"curves left odd: {k_} (SHMESH-111)"] = int(v_)
+        quality["structure"]["clean_free"] = {"tried": int(clean_done.get("tried") or 0),
+                                              "kept": int(clean_done.get("kept") or 0), "why": dict(sorted(why_c.items())),
+                                              "placed": int(clean_done.get("placed") or 0)}
     if zero_kept:
         quality["structure"]["grids_kept_no_triangle"] = zero_kept
     quality["structure"]["transition_cells"] = int(n_trans)   # (SHMESH-51o28: cells made transition cells)
@@ -10616,6 +10650,10 @@ def element_offsets(mesh: ShellMesh, mids: dict[str, dict]) -> int:
     return int(np.count_nonzero(z))
 
 
+#: SHMESH-113: the clean measures of every delivered shell mesh in its record (quality["clean"])
+CLEAN_MEASURE = True
+
+
 def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | None = None,
              requirements: dict | None = None, surface: Path | str | None = None,
              record: dict | None = None) -> tuple[ShellMesh, dict]:
@@ -10685,6 +10723,12 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
         tt = applied["target"]
         tt["built"] = int(mesh.n_elements)
         tt["held"] = bool(tt.get("held")) or (not tt.get("kept_rules") and not plan_rules.count_met(mesh.n_elements, target))
+    if CLEAN_MEASURE:
+        # SHMESH-113: how clean the delivered mesh looks (irregular nodes, quads, holes, bends), for the result
+        from meshpipeline.engines import shell_clean
+
+        g_mm = ((requirements or {}).get("sizes") or {}).get("global_mm")
+        applied.setdefault("quality", {})["clean"] = shell_clean.measure(mesh, float(g_mm) if g_mm else None)
     (out / "shell_plan.json").write_text(json.dumps(applied, indent=1, sort_keys=True, default=float))
     return mesh, applied
 
