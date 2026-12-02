@@ -83,14 +83,15 @@ def test_every_internal_engine_declares_how_many_passages_one_job_meshes():
     assert set(declared) == set(ladder_order("internal"))
     # cfMesh meshes every passage side by side, up to what one mesh holds (its driver's own limit);
     # Netgen fills every closed piece of the staged boundary in one volume; snappy fills the one
-    # its seed point is in; VMTK and gmsh fill one lumen / one volume
+    # its seed point is in; VMTK and gmsh fill one lumen / one volume; the hex core meshes each separate space with
+    # its own inlet and outlet and puts them side by side (internal_run.run_spaces)
     assert declared == {"cfmesh": MAX_PASSAGES, "netgen": MAX_PASSAGES, "snappy": 1, "vmtk": 1,
-                        "gmsh": 1, "bodyfit": 1}
+                        "gmsh": 1, "bodyfit": MAX_PASSAGES}
 
 
 def test_the_snappy_refusal_names_the_engines_the_declarations_name():
     from meshpipeline.engines.snappy.drivers import _meshes_them
-    assert _meshes_them(2) == ("Mesh it with cfMesh or Netgen, which mesh separate passages side by "
+    assert _meshes_them(2) == ("Mesh it with cfMesh, hex core or Netgen, which mesh separate passages side by "
                                "side, or ")
     assert _meshes_them(MAX_PASSAGES + 1) == "Or "        # past every engine: one file per passage
 
@@ -98,8 +99,8 @@ def test_the_snappy_refusal_names_the_engines_the_declarations_name():
 @pytest.mark.parametrize("n, flow, expect", [
     (None, "internal", {"cfmesh", "snappy", "vmtk", "gmsh", "netgen", "bodyfit"}),   # not counted: nothing ruled out
     (1, "internal", {"cfmesh", "snappy", "vmtk", "gmsh", "netgen", "bodyfit"}),
-    (2, "internal", {"cfmesh", "netgen"}),
-    (MAX_PASSAGES, "internal", {"cfmesh", "netgen"}),
+    (2, "internal", {"cfmesh", "netgen", "bodyfit"}),
+    (MAX_PASSAGES, "internal", {"cfmesh", "netgen", "bodyfit"}),
     (MAX_PASSAGES + 1, "internal", set()),
     (5, "external", {"cfmesh", "snappy", "gmsh", "bodyfit"}),                # passages are an internal fact
 ])
@@ -123,7 +124,7 @@ def _two_tubes(scale: float = 1.0) -> tuple[np.ndarray, list[dict]]:
 
     tris = np.asarray(tube(0.0) + tube(0.03), dtype=float) * scale
     return tris, [port("inlet", "inlet", 5, 0), port("outlet", "outlet", 5, 40),
-                  port("outlet_2", "outlet", 35, 0), port("outlet_3", "outlet", 35, 40),
+                  port("inlet_2", "inlet", 35, 0), port("outlet_3", "outlet", 35, 40),
                   {"name": "wall", "type": "wall"}]
 
 
@@ -132,6 +133,9 @@ def test_the_staging_counts_two_tubes_that_do_not_touch_as_two_passages():
     assert passage_count(tris, patches) == 2
     assert passage_count(tris[:8], patches[:2] + patches[-1:]) == 1
     assert passage_count(tris, patches[:1]) is None                # one opening: nothing to count
+    # a tube no inlet opens into is told and left out by the meshers' own staging (INS-40): no passage to count
+    no_inlet = [patches[0], patches[1], {**patches[2], "name": "outlet_2", "type": "outlet"}, *patches[3:]]
+    assert passage_count(tris, no_inlet) == 1
 
 
 def test_the_shape_traits_carry_the_passage_count(tmp_path):

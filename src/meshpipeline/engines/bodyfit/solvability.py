@@ -89,14 +89,9 @@ def _check_polymesh_solvability(workspace: Path, metrics_out: dict) -> tuple[boo
 
 def _passages_meshed(workspace: Path) -> int:
     """How many separate passages the case was meshed as: 1, or 1 + the further passages its
-    PASSAGES_FILE lists."""
-    import json
-
-    from meshpipeline.cad.fluid_passages import PASSAGES_FILE
-    try:
-        return 1 + len(json.loads((Path(workspace) / PASSAGES_FILE).read_text()).get("runs") or [])
-    except (OSError, ValueError, AttributeError):
-        return 1
+    PASSAGES_FILE lists, or the separate spaces it records (internal_run.run_spaces)."""
+    from meshpipeline.cad.fluid_passages import passages_side_by_side
+    return passages_side_by_side(workspace)
 
 
 def _assemble_pinned_laplacian(owner, neigh, n_cells: int, pins=(0,)):
