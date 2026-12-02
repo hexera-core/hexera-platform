@@ -117,10 +117,11 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     target, _lim, _r = RM.size_field(W, WF, hmax=hmax_mm, hmin=hmin_mm, thin_floor=THIN_FLOOR_OFFSETS * offset,
                                      budget=int(budget) if budget else RM.TRI_BUDGET)
     tol = GATE_TOL_SHARE * float((rrec.get("hausdorff_mm") or [hmax_mm / 20.0])[0])
+    # WRAP-5 in external flow: separate parts of the body (loose blades, wheels) may be separate closed skins
     W, WF, grec = G.gate(W, WF, tol=tol, target=target,
-                         seconds=G.GATE_SECONDS)
+                         seconds=G.GATE_SECONDS, several=True)
     W = float32_round(W)
-    grec["checks"] = G.checks(W, WF)
+    grec["checks"] = G.checks(W, WF, several=True)
     rec["gate"] = grec
     if grec.get("timed_out"):
         # the gate's passes are bounded by counts; its clock fired as the backstop - said, never silent
@@ -131,7 +132,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         refuse("the wrapped wall could not be made clean (" + ", ".join(
             s for s in (f"{ck['open_edges']} open edges" if ck["open_edges"] else "",
                         f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",
-                        f"{ck['pieces']} pieces" if ck["pieces"] != 1 else "") if s) + ")")
+                        f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
+                        f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")")
+    rec["wall_pieces"] = int(ck["pieces"])
     write_stl(workdir / WALL_FILE, W, WF)
     rec["distances"] = M.distances(Tc, wet, W, WF, offset=offset)
     step("measures", t)
