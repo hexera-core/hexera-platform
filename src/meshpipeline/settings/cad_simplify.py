@@ -44,6 +44,12 @@ CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "60
 #: in the part, so the clock bounds what the check costs and never what it accepts.
 CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "120"))
 
+#: Seconds the FEATURE REMOVAL may start new kernel calls for, before the check. One call removes every feature on
+#: most parts; when it fails, each feature is removed alone, a kernel call on the whole part each - nist_ftc_07 spent
+#: 168 s there (16 calls of ~10 s) before its check began. A call cannot be stopped, so one may finish past this; a
+#: feature not tried stays in the part.
+CAD_SIMPLIFY_REMOVE_S: float = float(optional_env("CAD_SIMPLIFY_REMOVE_S", "60"))
+
 #: The most features one attempt removes and verifies, the costliest first (the inspection's
 #: estimated surface cells). Each costs two small local solves.
 CAD_SIMPLIFY_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_MAX_FEATURES", "24"))

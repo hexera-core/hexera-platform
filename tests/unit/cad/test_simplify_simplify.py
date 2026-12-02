@@ -366,3 +366,60 @@ def test_a_check_that_ran_out_before_any_verdict_says_so(tmp_path, monkeypatch):
         simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished=set()))
     assert not (tmp_path / "out.step").exists()
     assert caught.value.measurements["check_out_of_time"] == 2 and "check_stopped" not in caught.value.measurements
+
+
+# THE REMOVAL'S OWN CLOCK (CAD_SIMPLIFY_REMOVE_S)
+
+
+def _plate_features(tmp_path):
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import recognise
+    shape = _read_shape(_write_plate(tmp_path / "part.step"))
+    cands, diag = recognise(shape)
+    sigs = [s for s, _ in V.face_sigs(shape)]
+    holes = [c for c in cands if c.kind is FeatureKind.hole]
+    return shape, [(c.id, tuple(sigs[i - 1] for i in c.faces)) for c in holes], 1e-5 * diag
+
+
+def _combined_call_fails(monkeypatch):
+    real = V.defeature
+    calls: list[int] = []
+
+    def defeature(shape, faces):
+        calls.append(len(faces))
+        if len(calls) == 1:
+            return None, "the kernel refused the set"
+        return real(shape, faces)
+    monkeypatch.setattr(V, "defeature", defeature)
+    return calls
+
+
+def test_one_at_a_time_removal_starts_no_kernel_call_past_its_deadline(tmp_path, monkeypatch):
+    import time
+
+    from meshpipeline.cad.simplify.simplify import REMOVE_LATE_WHY, remove_features
+    shape, feats, tol = _plate_features(tmp_path)
+    calls = _combined_call_fails(monkeypatch)
+    out, removed, failed = remove_features(shape, feats, tol, deadline=time.monotonic() - 1.0)
+    assert len(calls) == 1 and removed == [] and out is shape         # only the combined call ran
+    assert failed == {fid: REMOVE_LATE_WHY for fid, _ in feats}
+
+
+def test_without_a_deadline_each_feature_is_removed_alone_after_the_combined_call_fails(tmp_path, monkeypatch):
+    from meshpipeline.cad.simplify.simplify import remove_features
+    shape, feats, tol = _plate_features(tmp_path)
+    calls = _combined_call_fails(monkeypatch)
+    _, removed, failed = remove_features(shape, feats, tol)
+    assert len(calls) == 1 + len(feats) and sorted(removed) == sorted(f for f, _ in feats) and failed == {}
+
+
+def test_a_part_whose_removal_clock_ran_out_keeps_those_features_and_says_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 0.0)
+    _combined_call_fails(monkeypatch)
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}))
+    assert not (tmp_path / "out.step").exists()
+    assert "removal limit" in str(caught.value) and caught.value.measurements["remove_out_of_time"] == 2
+    assert {op["reason"] for op in caught.value.measurements["operations"] if op["status"] == "not_removed"} == {
+        "not tried: the removal reached its time limit"}

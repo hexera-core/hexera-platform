@@ -73,7 +73,10 @@ def _section(state: Mapping) -> dict:
         if outcome == "refused":
             checked = _checked(attempt)
             out.update(checked)
-            if checked["stopped"] or (checked["out_of_time"] and not checked["checked_count"]):
+            if checked["remove_late"] and not checked["checked_count"]:
+                limit = f"its {checked['remove_s']:.0f} s limit" if checked.get("remove_s") else "its time limit"
+                out["said"] = f"The features could not be removed within {limit}, so the part was meshed as uploaded."
+            elif checked["stopped"] or (checked["out_of_time"] and not checked["checked_count"]):
                 out["said"] = _out_of_time_said(checked)
             elif checked["abstained"]:
                 out["said"] = ABSTAINED_WORDS
@@ -146,6 +149,9 @@ def _checked(attempt: Mapping) -> dict:
             "out_of_time": int(measurements.get("check_out_of_time") or 0),
             # the clock stopped a whole-part solve (the driver, or the package that every judged feature rode on)
             "stopped": str(measurements.get("check_stopped") or ""),
+            # the removal's clock (CAD_SIMPLIFY_REMOVE_S) stopped before any feature came off
+            "remove_late": int(measurements.get("remove_out_of_time") or 0),
+            "remove_s": measurements.get("remove_s"),
             "check_s": measurements.get("check_s")}
 
 

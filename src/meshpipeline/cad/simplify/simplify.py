@@ -91,11 +91,18 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
     return chosen[:max(0, int(max_features))], skipped
 
 
-def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float) -> tuple[object, list[str], dict[str, str]]:
+#: why a feature the removal's clock did not reach stays in the part
+REMOVE_LATE_WHY = "not tried: the removal reached its time limit"
+
+
+def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
+                    deadline: float | None = None) -> tuple[object, list[str], dict[str, str]]:
     """Remove each (id, face signatures) from `shape`. Returns (shape, removed ids, {id: why not}).
 
     One call first. The kernel can report success for a set in which some features did not move,
-    so afterwards each feature counts as removed only when none of its faces is still there."""
+    so afterwards each feature counts as removed only when none of its faces is still there. When that call fails,
+    one at a time - each a kernel call on the whole part (10 s each on nist_ftc_07) - and none started after
+    `deadline` (time.monotonic()): a feature not tried stays in the part."""
     from meshpipeline.cad.simplify.verify import defeature, face_sigs, find_faces
 
     index = face_sigs(shape)
@@ -125,6 +132,9 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float)
                 len(located), why)
     cur, removed = shape, []
     for fid, sigs, _ in located:
+        if deadline is not None and time.monotonic() >= deadline:
+            failed[fid] = REMOVE_LATE_WHY
+            continue
         faces = find_faces(cur, sigs, tol)
         if faces is None:
             failed[fid] = "its faces were not found after an earlier removal"
@@ -256,7 +266,8 @@ def _only_volume(exc: SimplifyRefused) -> bool:
             and abs(float(m.get("volume_change") or 0.0)) > scfg.CAD_SIMPLIFY_MAX_VOLUME_CHANGE)
 
 
-def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0: dict):
+def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0: dict,
+                       deadline: float | None = None):
     """The removed set cut down to fit the volume cap: each feature's own volume change measured on the original, the
     smallest kept while their sum stays inside the cap (one large functional bore must not sink every small fillet),
     then removed together again. (shape, kept ids, {id: why not}) or None when nothing fits."""
@@ -267,6 +278,8 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
         return None
     own: dict[str, float] = {}
     for fid in removed:
+        if deadline is not None and time.monotonic() >= deadline:
+            break                                  # not measured, so not kept: the removal's clock
         one, done, _ = remove_features(shape, [(fid, sigs[fid])], tol)
         if done:
             own[fid] = (volume(one) - v0) / v0
@@ -443,7 +456,10 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     sigs = {c.id: tuple(all_sigs[i - 1] for i in c.faces) for c in chosen}
     tol = 1e-5 * diag
 
-    simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol)
+    # THE REMOVAL'S OWN CLOCK (CAD_SIMPLIFY_REMOVE_S): kernel calls cannot be stopped, but no new one starts after it
+    removal_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
+    simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol,
+                                                  deadline=removal_deadline)
     if removed:
         # NO NEW INSIDE CORNER: a removal that leaves one is put back, and the rest removed again from the original
         by_cid = {c.id: c for c in chosen}
@@ -457,13 +473,19 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
         corner = "removing it leaves a sharp inside corner"
+        late = sum(1 for w in failed.values() if w == REMOVE_LATE_WHY)
+        if late:
+            measurements["remove_out_of_time"] = late
+            measurements["remove_s"] = float(scfg.CAD_SIMPLIFY_REMOVE_S)
         why = ("every removal would leave a sharp inside corner" if failed and set(failed.values()) == {corner}
-               else "the kernel removed none of the chosen features")
+               else f"the features could not be removed within the {scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit"
+               if late else "the kernel removed none of the chosen features")
         raise SimplifyRefused(why, measurements=measurements)
     try:
         measurements["t0"] = t0_checks(shape, simplified)
     except SimplifyRefused as exc:
-        trimmed = _within_volume_cap(shape, removed, sigs, tol, exc.measurements) if _only_volume(exc) else None
+        trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=removal_deadline)
+                   if _only_volume(exc) else None)
         if trimmed is None:
             measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None))
             raise SimplifyRefused(str(exc), measurements=measurements) from None

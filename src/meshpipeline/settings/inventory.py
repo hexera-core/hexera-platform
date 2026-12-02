@@ -389,6 +389,8 @@ INVENTORY: list[Group] = [
                help="seconds the run waits for a simplification attempt (defeaturing and every verification solve) before going on with the geometry it had"),
         EnvVar("CAD_SIMPLIFY_CHECK_S", "120", kind="float", exposure="internal",
                help="seconds the simulation check itself may spend inside CAD_SIMPLIFY_TIMEOUT_S; a feature it has not verified by then stays in the part"),
+        EnvVar("CAD_SIMPLIFY_REMOVE_S", "60", kind="float", exposure="internal",
+               help="seconds the feature removal may start new kernel calls for, before the check; a feature not tried by then stays in the part"),
         EnvVar("CAD_SIMPLIFY_MAX_FEATURES", "24", kind="int", exposure="internal",
                help="the most features one attempt removes and verifies, the costliest first"),
         EnvVar("CAD_SIMPLIFY_MAX_VOLUME_CHANGE", "0.05", kind="float", exposure="internal",

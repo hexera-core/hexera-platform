@@ -166,3 +166,11 @@ def test_a_package_check_the_clock_stopped_claims_nothing_about_the_features_it_
                                                                  "detail": {"measurements": m}}})
     assert s["said"] == ("The simplification check could not finish within its 120 s limit, so the part was meshed as "
                          "uploaded.")
+
+
+def test_a_removal_its_clock_stopped_says_so():
+    m = {"budget": 0.001, "remove_out_of_time": 3, "remove_s": 60.0, "operations": [
+        {"feature": "blend31", "kind": "blend", "status": "not_removed", "reason": "not tried: the removal reached its time limit"}]}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"] == "The features could not be removed within its 60 s limit, so the part was meshed as uploaded."

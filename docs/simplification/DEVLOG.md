@@ -988,3 +988,20 @@ main's constraint on a database that ran ours first (raymond), where Alembic wil
 solve fits 16 GB; four would not). verify.TetBudget lets the pieces running at once hold at most max_tets estimated
 tets together: nist_ctc_05's pieces (7-31k each) run four at once unchanged (151.7 s against 151.9 s with the
 budget off, same load), and a large piece runs alone.
+
+## 2026-12-02 (afternoon) - the corpus under the clock, and a clock on the removal
+
+**The corpus, clean** (all 47, the code at 3d810751c frozen, three e2-standard-4-like containers): **8 of 47 simplify**
+- heat sink, PVC elbow, SK08, holeplate_r2, tee_dn50_8b, tee_reducing, KFL08, nist_ctc_05. Schenkel is the one lost
+since the 9 (its holes now measure over the budget; its fillets' regions are too large to solve). The 39 others: no
+candidate feature 14; every feature checked and over the budget 13; the part too large for the check 6; the check's
+clock 5 (nist_ftc_07, nist_ctc_04, nist_stc_06, impeller_8swept, impeller_12swept); the driver solve failed 2; every
+removal leaves an inside corner 1. (A first screen was void: it read the live tree while verify.py was mid-edit, and
+its solve children died on a SyntaxError. Screens now mount a git-archive snapshot.)
+
+**The removal had no clock.** nist_ftc_07 took 289 s against a 120 s check: 168 s of it in remove_features, before
+the check - the one-call defeaturing failed, then 15 single-feature kernel calls on the whole part at ~10 s each (12
+of them changing nothing). CAD_SIMPLIFY_REMOVE_S = 60 s: no kernel call starts after it (one in flight finishes), a
+feature not tried stays in the part, and a part that lost every feature to it says so ("could not be removed within
+its 60 s limit"). nist_ftc_07: 289 s -> 81 s, refused either way. The 8 that simplify are unchanged (same features,
+48-68 s each).
