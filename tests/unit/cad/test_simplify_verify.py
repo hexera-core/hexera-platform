@@ -681,3 +681,31 @@ def test_the_driver_names_mesh_surfaces_by_the_named_faces_boxes_and_a_piece_dri
     assert V.plane_of((150, 0, 0, 150, 60, 10), region, 1e-6, lc) == "CX0"
     assert V.plane_of((200, 10, 2, 200, 50, 8), region, 1e-6, lc) == "TRIM"     # part of the loaded face
     assert V.plane_of((160, 0, 10, 200, 60, 10), region, 1e-6, lc) is None
+
+
+def test_a_piece_child_solves_on_one_thread_and_a_whole_part_child_on_several(tmp_path, monkeypatch):
+    import json
+    import subprocess
+
+    seen: list = []
+
+    class _Proc:
+        returncode = 0
+
+        def __init__(self, cmd, **kw):
+            spec = json.loads(Path(cmd[-1]).read_text())
+            seen.append((spec["kind"], spec["threads"], {k: kw["env"].get(k) for k in V.CHILD_ENV}))
+            Path(spec["answer"]).write_text(json.dumps({"ok": True}))
+
+        def communicate(self, timeout=None):
+            return "", ""
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", _Proc)
+    for kind in (V.PIECE, V.DRIVER):
+        assert V.run_job_in_child({"kind": kind, "work": str(tmp_path / kind)}, 10.0) == {"ok": True}
+    one = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+    assert seen == [(V.PIECE, V.PIECE_THREADS, one), (V.DRIVER, V.WHOLE_THREADS, one)]
+    assert (V.PIECE_THREADS, V.PIECE_JOBS) == (1, 4)

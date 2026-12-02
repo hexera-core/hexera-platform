@@ -936,3 +936,32 @@ counts the unreached features apart when some others were measured.
 Live after the wording fix (run 9f4756a8, deploy 46822771853): the page says "The simplification check could not
 finish within its 120 s limit, so the part was meshed as uploaded."; the API section carries out_of_time 20,
 checked_count 0. Check 1:42, 719k cells; the 9:09 total again holds 2:14 queued for the fresh fleet.
+
+## 2026-12-02 (later) - the check twice as fast, every estimate the same
+
+Profiling one nist_ctc_05 piece (21k tets, 5.7 s): 16 CG iterations 3.7 s, most of it threads waiting on locks;
+each 100k-entry vector norm 5 ms where it needs 0.1 (BLAS sized to the host oversubscribing the solver's own
+threads). Changed (cad/simplify/verify): pieces run four at once on ONE solver thread each (PIECE_JOBS 4,
+PIECE_THREADS 1), whole-part solves keep four (WHOLE_THREADS), and every solve child runs BLAS/OpenMP at one thread
+(CHILD_ENV). Measured on nist_ctc_05, no clock, the worker image pinned like an e2-standard-4 (2 cores + their
+hyperthreads):
+
+| configuration | check | pieces | kept |
+|---|---|---|---|
+| before (2 pieces x 4 threads, BLAS free) | 176 s | 113 s | 15 |
+| 4 pieces x 1 thread, everything 1 thread | 131 s | 65 s | 15 |
+| 2 pieces x 2 threads, BLAS 1 | 124 s | 75 s | 15 |
+| **now** (4 pieces x 1, whole parts x 4, BLAS 1) | **94 s** | 52 s | 15 |
+
+Every feature's estimate identical to the 7th digit in all four; the package's measured change agrees to 9 digits
+(0.069371%). Under the 120 s clock (same pinning):
+
+| part | before | now |
+|---|---|---|
+| nist_ctc_05 | nothing (no time for a piece) | 13 kept in 96 s, 0.032%; 6 not reached stay |
+| Schenkel | nothing | nothing in 72 s: 3 fillets' regions need ~580k tets (over 500k), 3 holes' pieces stopped |
+| nist_stc_06 | nothing | nothing, 120 s |
+
+The corpus under the clock (unpinned run before this change): SK08 20 s, KFL08 72 s, PVC elbow 93 s, holeplate_r2
+101 s, tee_reducing 89 s, tee_dn50_8b 88 s, heat sink 48 s all still simplify; with nist_ctc_05 back that is 8 of
+the 9 (Schenkel the one lost to the clock).

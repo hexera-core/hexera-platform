@@ -89,8 +89,18 @@ MESH_VOLUME_TOLERANCE = 0.005
 #: the volume of a regular tetrahedron of edge h is this times h cubed: the element estimate a
 #: size is checked against before anything is meshed
 _TET_VOLUME = 1.0 / (6.0 * math.sqrt(2.0))
-#: local pieces solved at once, each its own child with CalculiX on one thread
-PIECE_JOBS = 2
+#: local pieces solved at once, each its own child on PIECE_THREADS. A piece is small (15-40k tets), so threads
+#: inside one solve mostly wait on each other: on nist_ctc_05 (2 Dec, 4 cores) four one-thread pieces at once took
+#: the 20 features' pieces from 108 s (two at once, four threads each) to 50 s, every estimate identical
+PIECE_JOBS = 4
+#: the iterative solver's threads (cad/simplify/fe_solve.THREADS) in a piece's child and in a whole-part solve's (the
+#: driver, the bound's, the package's): a whole part is large enough to gain from them (1.7x at 300k tets)
+PIECE_THREADS = 1
+WHOLE_THREADS = 4
+#: every solve child's BLAS and OpenMP pools at one thread: the solver threads its own work (fe_solve), and a BLAS
+#: sized to the host's cores oversubscribes them - the vector products of CG took 5 ms where they need 0.1. Measured:
+#: the whole check 166 s -> 125 s on nist_ctc_05 from this alone, every estimate identical
+CHILD_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 #: Measure the accepted features removed TOGETHER before anything is kept (_check_package): the sum of
 #: the members is not a bound, so the package's own measurement decides. Off only in tests that study
 #: the per-feature ledger alone.
@@ -861,11 +871,13 @@ def run_job_in_child(spec: Mapping, budget_s: float) -> dict:
     work = Path(spec["work"])
     work.mkdir(parents=True, exist_ok=True)
     spec_path, answer = work / "spec.json", work / "answer.json"
-    spec_path.write_text(json.dumps({**spec, "budget_s": budget_s, "answer": str(answer)}))
+    threads = int(spec.get("threads") or (PIECE_THREADS if spec.get("kind") == PIECE else WHOLE_THREADS))
+    spec_path.write_text(json.dumps({**spec, "budget_s": budget_s, "answer": str(answer), "threads": threads}))
     cmd = [sys.executable, "-W", "ignore", "-m", "meshpipeline.cad.simplify.verify", str(spec_path)]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, start_new_session=True, text=True)
+                                stderr=subprocess.PIPE, start_new_session=True, text=True,
+                                env={**os.environ, **CHILD_ENV})
     except OSError as exc:
         return {"ok": False, "why": f"the solver process did not start: {type(exc).__name__}"}
     try:
@@ -891,6 +903,9 @@ def _child_main(argv: Sequence[str]) -> int:
     """`python -m meshpipeline.cad.simplify.verify SPEC`: one job, its answer written beside it."""
     spec = json.loads(Path(argv[0]).read_text())
     deadline = time.monotonic() + float(spec.get("budget_s", 3600)) - 1.0
+    if spec.get("threads"):
+        from meshpipeline.cad.simplify import fe_solve
+        fe_solve.THREADS = int(spec["threads"])   # the row slabs and element batches of this child's solve
     try:
         res = run_job(spec, deadline=deadline)
     except Exception as exc:  # noqa: BLE001 - one bad job is a failed row, not a dead parent
