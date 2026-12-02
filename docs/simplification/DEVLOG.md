@@ -1049,3 +1049,11 @@ still over its 120 s; this narrows the gap, it does not close it.
 runs 1.23-1.46x slower than alone (four readings, nist and heat sink), and the package solves alone, so a reserve on
 the side-by-side time would have taken back what the overlap saved - live, enough again to start no piece on nist.
 It is now sized on the time alone (`SIDE_BY_SIDE_SLOWDOWN = 1.25`).
+
+**A clock on the regions' cutting.** Rescreening the five parts the clock refused: impeller_12swept now refuses at
+64 s (was 113 s; the original and driver side by side, then no room for its large pieces), impeller_8swept at 71 s
+(was 85 s), nist_ftc_07 and nist_stc_06 as before. But nist_ctc_04 took 150 s (was 122 s): its driver meshes to 2.3M
+tets and is refused, while the parent cut regions for 138 s - one uninterruptible kernel call on the whole part per
+feature, with no clock between them, and holding the interpreter lock, which delays the solve children's time-outs.
+The cutting now reads the clock and the driver before each feature (a feature not cut is out of time); nist_ctc_04
+126.6 s.

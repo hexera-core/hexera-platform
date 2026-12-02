@@ -1244,7 +1244,14 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         driving = whole.submit(_drive, runner, root, h=h, lc=lc, max_tets=max_tets, left=left)
         # THE PIECES' GEOMETRY IS CUT WHILE THOSE SOLVE, in this thread: OpenCASCADE Booleans on one shared shape are
         # not something to run from several threads, and the solves are children the pool's threads only wait on
-        cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root)
+        def go_on() -> bool:
+            # each cut is an uninterruptible kernel call on the whole part (nist_ctc_04: 138 s for all of them,
+            # its driver failing meanwhile), so the clock and the driver are read before each
+            if left() <= 0:
+                return False
+            return not (driving.done() and not driving.result()[0].get("ok"))
+        cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root,
+                                    go_on=go_on)
         drv, mode = driving.result()
         ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
@@ -1398,15 +1405,19 @@ def _drive(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int,
 
 
 def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[float], diag: float, h: float,
-                max_tets: int, tol: float, root: Path) -> tuple[list[tuple[FeatureToVerify, tuple, Path, int]],
-                                                                dict[str, FeatureEstimate]]:
+                max_tets: int, tol: float, root: Path, go_on: Callable[[], bool] = lambda: True,
+                ) -> tuple[list[tuple[FeatureToVerify, tuple, Path, int]], dict[str, FeatureEstimate]]:
     """Each feature's local region cut from the trimmed original, the feature found again inside it and removed
     THERE, both written as BREPs: [(feature, region, its directory, estimated tets)], and the features that could not
-    be cut, with why. Geometry only - nothing here needs the driver - so it runs while the whole-part solves do."""
+    be cut, with why. Geometry only - nothing here needs the driver - so it runs while the whole-part solves do.
+    `go_on()` is read before each feature; once it is false the rest are out of time, never cut."""
     h_loc = h / REFINE
     cuts: list[tuple[FeatureToVerify, tuple, Path, int]] = []
     failed: dict[str, FeatureEstimate] = {}
     for f in features:
+        if not go_on():
+            failed[f.id] = FeatureEstimate(f.id, False, why="out of time before its region was cut")
+            continue
         zpad = zone_pad(f.radius, diag)
         pad = max(REGION_K * f.radius, zpad + 4 * h_loc)
         region = (f.bbox[0] - pad, f.bbox[1] - pad, f.bbox[2] - pad,

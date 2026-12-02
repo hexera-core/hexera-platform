@@ -854,3 +854,22 @@ def test_a_whole_part_solve_never_goes_to_a_pooled_child(tmp_path, monkeypatch):
         assert fresh == [V.DRIVER] and not pool._all
     finally:
         pool.close()
+
+
+def test_the_regions_stop_being_cut_once_told_and_the_rest_are_out_of_time(tmp_path):
+    plate = _plate_with_holes()
+    _, feats = _features(plate)
+    assert len(feats) >= 2
+    bb = V.bbox_of(plate)
+    asked: list[int] = []
+
+    def go_on():
+        asked.append(1)
+        return len(asked) == 1                      # the first feature only
+
+    cuts, failed = V._cut_pieces(plate, feats, bb=bb, diag=1.0, h=2.0, max_tets=10 ** 6, tol=1e-4, root=tmp_path,
+                                 go_on=go_on)
+    assert [c[0].id for c in cuts] == [feats[0].id]
+    assert set(failed) == {f.id for f in feats[1:]}
+    assert all(e.why == "out of time before its region was cut" for e in failed.values())
+    assert all(any(w in e.why for w in ("out of time", "timed out")) for e in failed.values())   # counted as the clock
