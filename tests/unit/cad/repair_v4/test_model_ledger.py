@@ -9,6 +9,7 @@ import pytest
 
 from meshpipeline.cad.repair_v4.model_ledger import (
     WAVE_CAPS_USD,
+    wave_cap_usd,
     FileMarkerStore,
     LostShardLog,
     ObjectMarkerStore,
@@ -113,17 +114,22 @@ def test_a_ledger_refuses_a_cap_that_is_not_a_cap(cap):
         WaveLedger.for_test(cap_usd=cap)
 
 
-def shard(tmp_path, i, *, n=12, wave="normal", wave_id="w1", markers=None, path=None):
+#: the normal wave these tests run: 10 files, so its cap is $5 x 10 + 20% = $60 (owner 2026-12-02; was a fixed $50)
+WAVE_FILES = 10
+NORMAL_CAP = 60.0
+
+
+def shard(tmp_path, i, *, n=12, wave="normal", wave_id="w1", markers=None, path=None, n_files=WAVE_FILES):
     return WaveLedger.for_shard(wave, wave_id=wave_id, n_shards=n, shard_index=i,
                                 path=path or tmp_path / f"shard{i}.jsonl",
-                                markers=markers or FileMarkerStore(tmp_path / "bucket"))
+                                markers=markers or FileMarkerStore(tmp_path / "bucket"), n_files=n_files)
 
 
 def test_shard_slices_bound_the_wave_with_no_shared_state(tmp_path):
-    # 12 shards, each on its own "host" (its own log file, no common lock), the $50 normal wave
+    # 12 shards, each on its own "host" (its own log file, no common lock), a $60 normal wave (10 files)
     n = 12
     shards = [shard(tmp_path, i, n=n) for i in range(n)]
-    assert all(s.cap_usd == pytest.approx(50.0 / 12) for s in shards)
+    assert all(s.cap_usd == pytest.approx(NORMAL_CAP / 12) for s in shards)
     total = 0.0
     for ledger in shards:
         for _ in range(1000):
@@ -133,12 +139,25 @@ def test_shard_slices_bound_the_wave_with_no_shared_state(tmp_path):
                 break
             _settle(ledger, a.reservation, "f", 0.37)
             total += 0.37
-    assert total <= 50.0                                   # the wave bound, whatever the placement
-    assert total > 50.0 - n * 0.37                         # and the slices are actually used
+    assert total <= NORMAL_CAP                             # the wave bound, whatever the placement
+    assert total > NORMAL_CAP - n * 0.37                         # and the slices are actually used
 
 
 def test_the_wave_caps_are_the_owners_named_limits():
-    assert WAVE_CAPS_USD == {"normal": 50.0, "checkpoint": 300.0, "held_out": 250.0}
+    assert WAVE_CAPS_USD == {"normal": None, "checkpoint": 300.0, "held_out": 250.0}
+    # a normal wave is priced by its files: $5 x files + 20% (owner, 2026-12-02)
+    assert wave_cap_usd("normal", 24) == 144.0 and wave_cap_usd("normal", 119) == 714.0
+    assert wave_cap_usd("normal", WAVE_FILES) == NORMAL_CAP and wave_cap_usd("checkpoint", 3) == 300.0
+    with pytest.raises(ValueError, match="file count"):
+        wave_cap_usd("normal")
+
+
+def test_every_shard_of_a_normal_wave_prices_it_from_the_same_file_count(tmp_path):
+    shard(tmp_path, 0, n=2)
+    with pytest.raises(ShardArithmeticError):
+        shard(tmp_path, 1, n=2, n_files=WAVE_FILES + 1)
+    with pytest.raises(ValueError, match="file count"):
+        shard(tmp_path, 1, n=2, n_files=None)
 
 
 def test_a_typed_number_above_the_largest_wave_is_refused():
@@ -155,9 +174,9 @@ def test_an_unknown_wave_type_is_refused(tmp_path):
 def test_a_restarted_shard_resumes_its_spend_rather_than_resetting_it(tmp_path):
     first = shard(tmp_path, 0, n=2)
     a = first.admit("f", 1.0, file_ceiling_usd=100.0)
-    _settle(first, a.reservation, "f", 24.5)
+    _settle(first, a.reservation, "f", 29.5)                     # of its $30 slice ($60 / 2)
     again = shard(tmp_path, 0, n=2)                        # the process restarted; marker and log both exist
-    assert again.spent_usd() == pytest.approx(24.5)
+    assert again.spent_usd() == pytest.approx(29.5)
     assert not again.admit("g", 1.0, file_ceiling_usd=100.0).ok
 
 
@@ -328,10 +347,10 @@ def test_a_settled_row_records_the_cache_write_tokens_it_was_priced_on():
     [row] = ledger.entries()
     assert (row["cache_write_tokens"], row["cache_write_30m_tokens"]) == (60, 50)
 def test_cap_to_lowers_a_shard_slice_and_the_lowered_cap_binds(tmp_path):
-    # Task 49: a $5 smoke inside the $50 normal wave. 12 admissions of $0.40 fit $5.00 exactly (12 x 0.40 = 4.80),
+    # Task 49: a $5 smoke inside a $60 normal wave. 12 admissions of $0.40 fit $5.00 exactly (12 x 0.40 = 4.80),
     # the 13th would make $5.20 and is refused by the WAVE cap, not by luck.
     ledger = shard(tmp_path, 0, n=1)
-    assert ledger.cap_usd == 50.0
+    assert ledger.cap_usd == NORMAL_CAP
     ledger.cap_to(5.0)
     assert ledger.cap_usd == 5.0
     spent = 0.0
@@ -346,13 +365,13 @@ def test_cap_to_lowers_a_shard_slice_and_the_lowered_cap_binds(tmp_path):
 
 
 def test_cap_to_never_raises_the_cap_and_refuses_nonsense(tmp_path):
-    ledger = shard(tmp_path, 0, n=12)           # slice = 50/12
+    ledger = shard(tmp_path, 0, n=12)           # slice = 60/12
     with pytest.raises(ValueError, match="only lower"):
         ledger.cap_to(10.0)
     for bad in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             ledger.cap_to(bad)
-    assert ledger.cap_usd == pytest.approx(50.0 / 12)
+    assert ledger.cap_usd == pytest.approx(NORMAL_CAP / 12)
 
 
 def test_the_file_ceiling_binds_under_a_lowered_cap(tmp_path):
