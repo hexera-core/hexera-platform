@@ -1069,3 +1069,32 @@ not the 1.25x of the local pin, and the reserve sized on those times left the pi
 solves on half the threads (two on two physical cores lose nothing: 10.8 s against 10.4 locally; side by side 1.21
 and 1.18x, `SIDE_BY_SIDE_SLOWDOWN = 1.2`), and the run's `seconds` carry the original's solve too, so the live
 slowdown is read rather than assumed.
+
+## 2026-12-02 (night) - live, the pieces start; and the package check's own noise
+
+**Live (cc04979e5), nist_ctc_05:** with half the threads each, the driver's solve took 18.6 s beside the original (was
+30.5 s on four threads; 14.8 s alone) and the original's 28.4 s, and the pieces started: hole2 and hole3 were checked
+(+0.0027%, -0.0032%), 18 features ran out of the clock. Then the package of those two measured **+0.1076%**, over the
+0.10% budget, and nothing was kept. Reproduced locally with exactly those two pieces: the same +0.1076%.
+
+**That reading is impossible.** Filling holes adds material, and under displacement control W can only grow, so the
+change must be <= 0. Mesh-to-mesh noise, measured (the trimmed original and the two-hole package, each at h x 0.98, 1,
+1.02):
+
+| part | package | h x 0.98 | h x 1 | h x 1.02 | original alone across the three |
+|---|---|---|---|---|---|
+| nist_ctc_05 | hole2 + hole3 | -0.0041% | **+0.1076%** | -0.0070% | 0.29% |
+| heat sink | all 24 | -0.0124% | -0.0066% | +0.0012% | 0.036% |
+| tee_dn50_8b | all 8 | -0.0014% | -0.0014% | +0.0007% | 0.0074% |
+
+Pairing the package with the original at the same size cancels most of the noise, and on the tee and the heat sink what
+remains is a hundredth of the budget. On nist_ctc_05 the whole-part solves themselves move 0.29% with a 2% change of
+size, and one paired reading in three was off by the whole budget: there the package check decides by chance - it can
+refuse two harmless holes (as live), and in principle accept a package over the budget. The ledger still bounds the
+sum of the members (<= the budget), so the exposure is the interaction excess the package check exists to catch.
+
+**Next (not built).** A package check whose noise is measured, not assumed: re-measure at a second mesh size when the
+first reading has the impossible sign for a one-signed package or lies near the budget, and decide only when the
+readings agree; or check interactions only within clusters of features whose regions overlap, in a local piece (finer,
+far less noisy) - features apart do not interact to first order. Either is a change to the rule that the package
+decides, and both cost solves the live clock does not have on nist_ctc_05.
