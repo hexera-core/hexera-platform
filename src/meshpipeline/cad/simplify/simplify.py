@@ -250,8 +250,8 @@ def _load_case(shape, held: Sequence[int], loaded: Sequence[int]):
         try:
             return V.user_load_case(shape, held, loaded), "user", ""
         except ValueError as exc:
-            return V.load_case(V.bbox_of(shape)), "standard", str(exc)
-    return V.load_case(V.bbox_of(shape)), "standard", ""
+            return V.load_case(V.tight_bbox_of(shape)), "standard", str(exc)
+    return V.load_case(V.tight_bbox_of(shape)), "standard", ""
 
 
 #: why a feature left out to keep the removed material under CAD_SIMPLIFY_MAX_VOLUME_CHANGE is not removed

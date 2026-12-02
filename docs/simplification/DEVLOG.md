@@ -1155,3 +1155,25 @@ running other jobs meanwhile.
 the cluster-local check (features apart do not interact to first order, so measure interactions only where regions
 overlap, in a piece at h/2). KP08's 1.16x, the one case that made the package decide, was 0.138% against a sum of
 0.119% on a part whose own noise floor is 0.063% (DEVLOG 2026-11-21), so it is weak evidence of interaction.
+
+## 2026-12-02 (late night, later) - the standard load is placed on the part's real extent
+
+**The bug.** `bbox_of` is OpenCASCADE's quick box, which reaches a B-spline's control points. DN15_Stamped_Flange's
+round edge is a B-spline: its quick box is +-51.4 where the part ends at +-47.5, so the 3% end trim (+-48.3) cut
+nothing. Every driver, in all three mesher modes, then failed with "no trimmed end faces to load" (82 s locally, the
+whole 120 s clock live). The load case is now built on `tight_bbox_of` (`BRepBndLib.AddOptimal`, the quick box as
+fallback), in `simplify._load_case` and in `verify_package`'s default. The part's diagonal, and with it h, still comes
+from the quick box, so no other part's mesh size moves. A trimmed part with no flat face on each end cut now abstains
+before any mesh (`_has_end_faces`, the same test `_driver_pick` makes on the mesh), and that failure is never retried
+in another mesher mode.
+
+**Which corpus parts it moves** (all 47 scanned; the other 41 have the same cut planes to 1e-4 of their length, so
+their screens cannot change):
+
+| part | load case | before | after |
+|---|---|---|---|
+| DN15_Stamped_Flange | trim moved 3.9%, ends now exist | driver failed, no end faces (82 s) | the driver meshes (391k tets) but its solve does not finish inside 120 s: out of time |
+| PVC_90d_Elbow_32mm | longest axis X -> Y (a near-tie the quick box broke wrongly) | kept blend9 | kept blend6 (bound 0.074%, 51.6 s) |
+| KFL08 housing | trim moved 0.23% | kept blend4 | kept blend4 |
+| Hirth joint | axis changes | no candidate | no candidate |
+| nist_ctc_03, nist_ftc_07 | no end face under either box | refused (too large; removal clock) | the same |

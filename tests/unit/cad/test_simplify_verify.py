@@ -2,6 +2,7 @@
 # Boundaries: no gmsh and no CalculiX - the mesher, solver and job runner are fakes; OpenCASCADE builds the geometry. tests/native/test_native_simplify_verify.py runs the real tools.
 from __future__ import annotations
 
+import math
 import threading
 import time
 from pathlib import Path
@@ -986,3 +987,45 @@ def test_a_package_read_its_own_way_is_not_measured_again_even_over_the_budget()
     assert all(s == 1.0 for _, s in runner.scales) and "remeasured" not in pv.package
     assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
 
+
+# THE LOAD CASE IS PLACED ON THE PART'S GEOMETRY, NOT ITS CURVES' CONTROL POINTS
+
+
+def _bspline_disc():
+    pytest.importorskip("OCP")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.Geom import Geom_Circle
+    from OCP.GeomConvert import GeomConvert
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+    # a round flange whose edge is a B-spline, as DN15_Stamped_Flange's is: the quick box reaches its control points
+    edge = BRepBuilderAPI_MakeEdge(GeomConvert.CurveToBSplineCurve_s(
+        Geom_Circle(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 47.5))).Edge()
+    face = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire()).Face()
+    return BRepPrimAPI_MakePrism(face, gp_Vec(0, 11.5, 0)).Shape()
+
+
+def test_the_end_trim_is_placed_on_the_tight_box_so_a_round_flange_has_ends_to_load():
+    disc = _bspline_disc()
+    loose, tight = V.bbox_of(disc), V.tight_bbox_of(disc)
+    assert loose[3] > 50.0 and tight[3] == pytest.approx(47.5, abs=1e-3)
+    diag = math.dist(loose[:3], loose[3:])
+    on_loose, on_tight = V.load_case(loose), V.load_case(tight)
+    assert not V._has_end_faces(V.trim(disc, on_loose, diag), on_loose)       # the cuts miss the part
+    assert V._has_end_faces(V.trim(disc, on_tight, diag), on_tight)
+
+
+def test_a_part_with_no_faces_at_its_trimmed_ends_abstains_before_any_mesh():
+    disc = _bspline_disc()
+    runner = _Runner()
+    pv = V.verify_package(disc, disc, [], budget=0.001, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=runner, load=V.load_case(V.bbox_of(disc)))
+    assert runner.specs == [] and "no faces at its trimmed ends" in pv.abstained
+    pv = V.verify_package(disc, disc, [], budget=0.001, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=_Runner())
+    assert not pv.abstained or "trimmed ends" not in pv.abstained                # placed on the tight box
+
+
+def test_a_driver_with_no_trimmed_end_faces_is_not_retried_in_other_mesher_modes():
+    assert not V._retry_mesh({"ok": False, "why": "no trimmed end faces to load"})
+    assert V._retry_mesh({"ok": False, "why": "worker died"})

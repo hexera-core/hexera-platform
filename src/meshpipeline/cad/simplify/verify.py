@@ -361,6 +361,23 @@ def bbox_of(shape) -> tuple[float, float, float, float, float, float]:
     return (x0, y0, z0, x1, y1, z1)
 
 
+def tight_bbox_of(shape) -> tuple[float, float, float, float, float, float]:
+    """The part's bounding box at its geometry, not at its curves' control points: bbox_of (OpenCASCADE's quick box)
+    put DN15_Stamped_Flange's round edge at +-51.4 where the part ends at +-47.5, so the 3% end trim (+-48.3) cut
+    nothing and no driver could be loaded. bbox_of when the exact box cannot be had."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    b = Bnd_Box()
+    try:
+        BRepBndLib.AddOptimal_s(shape, b, False, False)
+    except Exception:  # noqa: BLE001 - the quick box is the fallback, as it was before
+        return bbox_of(shape)
+    if b.IsVoid():
+        return bbox_of(shape)
+    x0, y0, z0, x1, y1, z1 = (float(v) for v in b.Get())
+    return (x0, y0, z0, x1, y1, z1)
+
+
 def volume(shape) -> float:
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
@@ -400,6 +417,23 @@ def trim(shape, lc: AnyLoadCase, diag: float):
     if out is None:
         raise RuntimeError("the load case's end trim failed")
     return out
+
+
+def _has_end_faces(t_orig, lc: LoadCase) -> bool:
+    """Whether the trimmed part has a flat face on each end cut, as the driver's mesh needs (_driver_pick)."""
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    tol = 1e-5 * (lc.hi - lc.lo)
+    ends = set()
+    ex = TopExp_Explorer(t_orig, TopAbs_FACE)
+    while ex.More():
+        b = bbox_of(ex.Current())
+        if b[lc.axis + 3] - b[lc.axis] <= tol:
+            for name, cut in (("lo", lc.lo_cut), ("hi", lc.hi_cut)):
+                if abs(b[lc.axis] - cut) <= tol:
+                    ends.add(name)
+        ex.Next()
+    return ends == {"lo", "hi"}
 
 
 def write_brep(shape, path: Path) -> None:
@@ -1233,7 +1267,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     features = list(features)
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
-    lc: AnyLoadCase = load if load is not None else load_case(bb)
+    lc: AnyLoadCase = load if load is not None else load_case(tight_bbox_of(original))
     t_orig, t_simp = trim(original, lc, diag), trim(simplified, lc, diag)
     wall = wall_thickness(t_orig, diag)
     h = mesh_size(diag, wall)
@@ -1244,6 +1278,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         return _abstain(features, f"the part needs about {est} tets at {h:.3g} (half its thinnest "
                         f"wall), more than this check solves ({max_tets})", budget=budget,
                         margin=margin, driver=driver_info)
+    if isinstance(lc, LoadCase) and not _has_end_faces(t_orig, lc):
+        # known before any mesh: the driver could only fail, in every mesher mode (DN15_Stamped_Flange, 82 s)
+        return _abstain(features, "the standard test load could not be placed: the part has no faces at its trimmed "
+                        "ends", budget=budget, margin=margin, driver=driver_info)
 
     def left() -> float:
         return deadline - time.monotonic() - CHILD_MARGIN_S
@@ -1568,8 +1606,9 @@ def _remeasure(package: dict, accepted: Sequence[FeatureToVerify], *, t_orig, bu
 def _retry_mesh(r: Mapping) -> bool:
     """A failed job that another mesher mode might answer: not one that ran out of time, and not a mesh too large
     to solve (it is as large meshed any other way)."""
-    return not (r.get("ok") or r.get("timed_out") or "tets is more" in str(r.get("why", ""))
-                or "out of time" in str(r.get("why", "")))
+    why = str(r.get("why", ""))
+    return not (r.get("ok") or r.get("timed_out") or "tets is more" in why or "out of time" in why
+                or "no trimmed end faces" in why)
 
 
 def _solve_whole(runner, root: Path, name: str, m: int, *, h: float, lc: AnyLoadCase, max_tets: int,
