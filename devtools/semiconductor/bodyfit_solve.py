@@ -42,6 +42,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+#: The two dictionaries any fvMesh reads. `createPatch` builds one; `topoSet` does not.
+FV_SCHEMES = "fvSchemes"
+FV_SOLUTION = "fvSolution"
+
 
 def _load(name: str):
     """Load a sibling devtool by path. None of this is an importable package."""
@@ -69,6 +73,35 @@ MATERIALS = {"solid": "copper", "chip": "silicon"}
 #: exit 127 from every utility, which is the shell saying "command not found" and reads downstream
 #: like a mesh that could not be processed.
 IMAGE = ports.IMAGE
+
+
+def write_region_fv_dicts(run: Path, region: str) -> list[Path]:
+    """Put `system/<region>/fvSchemes` and `fvSolution` on disk, before anything builds an fvMesh.
+
+    WHY THIS EXISTS, MEASURED. `createPatch -region fluid -overwrite` builds an fvMesh and so reads
+    the region's `fvSchemes`. On the plate it died with `cannot find file
+    "/case/system/fluid/fvSchemes"` and the ports were never cut. `topoSet` does not build an
+    fvMesh, which is why the step before it had just succeeded.
+
+    AND WHY IT HAD NEVER FAILED BEFORE. `cht.write_case` writes those two files, and it runs AFTER
+    the ports are cut, on purpose: a field naming a patch that does not exist yet is fatal before
+    the first iteration, so the patches must exist first. The reference window had the files left
+    over from an earlier `write_case` on the same case, so the ports step was quietly relying on a
+    previous run. A case restored from an archive carries `constant/` and nothing else, so there was
+    no leftover state to rely on.
+
+    THE TEXT COMES FROM `cht`, not from here. A second fvSchemes in this file would be a second
+    source of truth for the discretisation, and `write_case` would later overwrite this copy with
+    its own without saying so, so the two could drift apart unobserved.
+    """
+    out = []
+    for name, text in ((FV_SCHEMES, cht.fv_schemes(region)),
+                       (FV_SOLUTION, cht.fv_solution(region))):
+        path = run / "system" / region / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        out.append(path)
+    return out
 
 
 def regions_on_disk(run: Path) -> dict[str, list[str]]:
@@ -333,6 +366,12 @@ def main(argv: list[str]) -> int:
 
     if not a.skip_ports and "inlet" not in found.get(cht.FLUID, []):
         print("\ncutting inlet and outlet out of the outer patch")
+        # BEFORE createPatch, which builds an fvMesh and reads these. `write_case` writes them too
+        # and runs later, so on a case that has been solved before they are already there and this
+        # changes nothing. On a fresh one, or one restored from an archive of `constant/`, it is the
+        # difference between cutting the ports and `cannot find file system/fluid/fvSchemes`.
+        for p in write_region_fv_dicts(run, cht.FLUID):
+            print(f"  ensured {p.relative_to(run)}")
         rc = ports.main(["split_ports", str(run), f"--inlet={'low' if a.inlet_axis.endswith('min') else 'high'}",
                          f"--axis={a.inlet_axis[0]}"])
         if rc != 0:
