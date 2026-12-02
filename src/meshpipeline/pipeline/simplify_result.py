@@ -52,13 +52,19 @@ def _pct(x: Any) -> float | None:
 
 def _seconds(seconds: Any, verification: Any) -> dict:
     """Where the attempt's time went - removal, check, the whole simplification, the staging proof - and the check's
-    whole-part solve (its tets, meshing and solving seconds). {} when nothing was timed."""
+    whole-part solves (the driver's, and the original's with whether it ran beside the driver: tets, meshing and solving
+    seconds). {} when nothing was timed."""
     out: dict[str, Any] = {k: v for k, v in (seconds.items() if isinstance(seconds, Mapping) else ())
                            if isinstance(v, (int, float))}
     driver = verification.get("driver") if isinstance(verification, Mapping) else None
     if isinstance(driver, Mapping) and driver.get("solve_s") is not None:
         out["driver"] = {"tets": driver.get("elements"), "mesh": round(float(driver.get("mesh_s") or 0.0), 1),
                          "solve": round(float(driver.get("solve_s") or 0.0), 1)}
+        original = driver.get("original")
+        if isinstance(original, Mapping) and original.get("solve_s") is not None:
+            out["original"] = {"tets": original.get("elements"), "mesh": round(float(original.get("mesh_s") or 0.0), 1),
+                               "solve": round(float(original.get("solve_s") or 0.0), 1),
+                               "beside_driver": bool(original.get("side_by_side"))}
     return out
 
 

@@ -141,10 +141,10 @@ PACKAGE_RESERVE_DRIVERS = 2.5
 #: of one accepted hole (nearly the original, 40 s) ran out of a reserve made for the driver (25 s) under the check's
 #: 120 s clock (nist_ctc_05, 1 Dec), and the features it had verified were all lost
 PACKAGE_RESERVE_LARGER = 1.5
-#: how much slower each of the driver and the original solves when the two run side by side (verify_package) than
-#: alone - measured at the worker's two cores on 2 Dec: nist_ctc_05 1.31 and 1.23, heat sink 1.46 and 1.26. The reserve
-#: is for ONE package solve, made alone, so it is sized on their times divided by this
-SIDE_BY_SIDE_SLOWDOWN = 1.25
+#: how much slower each of the driver and the original solves when the two run side by side (verify_package, two
+#: solver threads each) than alone on four - measured at the worker's two cores on 2 Dec: nist_ctc_05 1.21 and 1.18.
+#: The reserve is for ONE package solve, made alone, so it is sized on their times divided by this
+SIDE_BY_SIDE_SLOWDOWN = 1.2
 #: the mesher settings tried in turn when a mesh fails, as (high-order optimiser, gmsh Algorithm3D). The
 #: optimiser ABORTS the process on some curved parts (KFL08) -> straight-sided; gmsh's Delaunay rejects some
 #: surface meshes as self-intersecting ("PLC Error": nist_stc_06's trimmed original, at every size and 2D
@@ -1237,11 +1237,16 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         # 2 Dec). Only when both fit the one-solve memory (max_tets), and only in the driver's usual mesher mode: a
         # driver meshed another way solves the original again in its own (_bound_package).
         early_original = None
+        half: int | None = None
         if bounding and est + estimated_tets(volume(t_orig), h) <= max_tets:
+            # each on half the solver threads: two four-thread solves on the worker's four vCPUs each ran 2.06x
+            # slower than alone (live nist_ctc_05, 2 Dec: the driver's solve 30.5 s against 14.8; its single-thread
+            # meshing 10.0 against 10.2), where two threads lose nothing on two physical cores (10.8 s against 10.4)
+            half = max(1, WHOLE_THREADS // 2)
             write_brep(t_orig, root / "package_original.brep")
             early_original = whole.submit(_solve_whole, runner, root, "package_original", 0, h=h, lc=lc,
-                                          max_tets=max_tets, left=left)
-        driving = whole.submit(_drive, runner, root, h=h, lc=lc, max_tets=max_tets, left=left)
+                                          max_tets=max_tets, left=left, threads=half)
+        driving = whole.submit(_drive, runner, root, h=h, lc=lc, max_tets=max_tets, left=left, threads=half)
         # THE PIECES' GEOMETRY IS CUT WHILE THOSE SOLVE, in this thread: OpenCASCADE Booleans on one shared shape are
         # not something to run from several threads, and the solves are children the pool's threads only wait on
         def go_on() -> bool:
@@ -1272,8 +1277,13 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             solved = early_original.result() if early_original is not None else None
             original = (solved, 0) if solved and mode == 0 and solved.get("ok") and solved.get("energy") else None
             side_by_side = original is not None
+            if solved is not None:
+                driver_info["original"] = {"elements": solved.get("elements"), "mesh_s": solved.get("mesh_s"),
+                                           "solve_s": solved.get("solve_s"), "side_by_side": True, "threads": half}
             bound = _bound_package(t_orig, t_simp, features, w_all=float(w_global), runner=runner, root=root, h=h,
                                    mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left, original=original)
+            if not side_by_side and bound.get("original_s") is not None:
+                driver_info["original"] = {"seconds": bound.get("original_s"), "side_by_side": False}
             if bound.get("ok") and bound["bound"] <= budget:
                 detail = (f"inside the bound of every subset of the removed features: "
                           f"{bound['bound']:.4%} against {budget:.2%}")
@@ -1387,7 +1397,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
 
 def _drive(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int,
-           left: Callable[[], float]) -> tuple[dict, int]:
+           left: Callable[[], float], threads: int | None = None) -> tuple[dict, int]:
     """The driver solve of root/driver.brep in the mesher's modes in turn (MESH_MODES): (answer, mode). Every piece
     then uses the driver's mode."""
     drv: dict = {}
@@ -1396,9 +1406,10 @@ def _drive(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int,
         if left() <= 0:
             drv = {"ok": False, "why": "out of time before the driver solve"}
             break
-        drv = runner({"kind": DRIVER, "brep": str(root / "driver.brep"), "h": h, "ho": ho, "alg3d": alg3d,
-                      "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"driver{mode}"),
-                      "field": str(root / f"driver{mode}" / "field.npz")}, left())
+        spec = {"kind": DRIVER, "brep": str(root / "driver.brep"), "h": h, "ho": ho, "alg3d": alg3d,
+                "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"driver{mode}"),
+                "field": str(root / f"driver{mode}" / "field.npz")}
+        drv = runner({**spec, "threads": threads} if threads else spec, left())
         if not _retry_mesh(drv):
             break
     return drv, mode
@@ -1457,16 +1468,18 @@ def _retry_mesh(r: Mapping) -> bool:
 
 
 def _solve_whole(runner, root: Path, name: str, m: int, *, h: float, lc: AnyLoadCase, max_tets: int,
-                 left: Callable[[], float]) -> dict:
-    """One global solve of root/<name>.brep, loaded as the driver is, in mesher mode `m`."""
+                 left: Callable[[], float], threads: int | None = None) -> dict:
+    """One global solve of root/<name>.brep, loaded as the driver is, in mesher mode `m`, on `threads` solver threads
+    (None: WHOLE_THREADS)."""
     budget_s = left()
     if budget_s <= 0:
         return {"ok": False, "why": "out of time"}
     ho, alg3d = MESH_MODES[m]
     try:
-        return runner({"kind": DRIVER, "brep": str(root / f"{name}.brep"), "h": h, "ho": ho, "alg3d": alg3d,
-                       "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"{name}{m}"),
-                       "field": str(root / f"{name}{m}" / "field.npz")}, budget_s)
+        spec = {"kind": DRIVER, "brep": str(root / f"{name}.brep"), "h": h, "ho": ho, "alg3d": alg3d,
+                "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"{name}{m}"),
+                "field": str(root / f"{name}{m}" / "field.npz")}
+        return runner({**spec, "threads": threads} if threads else spec, budget_s)
     except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
         return {"ok": False, "why": type(exc).__name__}
 

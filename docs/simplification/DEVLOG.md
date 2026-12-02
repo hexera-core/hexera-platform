@@ -1057,3 +1057,15 @@ tets and is refused, while the parent cut regions for 138 s - one uninterruptibl
 feature, with no clock between them, and holding the interpreter lock, which delays the solve children's time-outs.
 The cutting now reads the clock and the driver before each feature (a feature not cut is out of time); nist_ctc_04
 126.6 s.
+
+**The corpus, rescreened** (6462dec54 frozen, all 47, three e2-like containers): the same 8 of 47 simplify with
+identical kept feature lists, and every refusal is the same as the clean screen's (nist_ftc_07 now stops at the
+removal clock, as above). The screen's 47 attempts took 1312 s against 1454 s.
+
+**Live, the overlap** (2927e76f0): nist_ctc_05's check 88.5 s -> 57.4 s, the engine stage 1:38 -> 1:07 - and still no
+piece started. The driver's meshing (one thread) took the same time beside the original (10.0 s against 10.2), but its
+solve took 30.5 s against 14.8: two four-thread solves on the worker's four vCPUs ran each 2.06x slower than alone,
+not the 1.25x of the local pin, and the reserve sized on those times left the pieces nothing. Side by side, each now
+solves on half the threads (two on two physical cores lose nothing: 10.8 s against 10.4 locally; side by side 1.21
+and 1.18x, `SIDE_BY_SIDE_SLOWDOWN = 1.2`), and the run's `seconds` carry the original's solve too, so the live
+slowdown is read rather than assumed.

@@ -516,6 +516,23 @@ def test_the_original_solves_beside_the_driver_and_the_bound_reuses_it():
     assert pv.package["method"] == "bound" and pv.package["reused_driver"] is True
 
 
+def test_side_by_side_the_driver_and_the_original_each_get_half_the_solver_threads(monkeypatch):
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    runner = _MeetingRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    whole = {Path(s["brep"]).stem: s.get("threads") for s in runner.specs if s["kind"] == V.DRIVER}
+    assert whole == {"driver": V.WHOLE_THREADS // 2, "package_original": V.WHOLE_THREADS // 2}
+    assert pv.driver["original"]["side_by_side"] is True and pv.driver["original"]["threads"] == V.WHOLE_THREADS // 2
+    # one after the other, each has them all (the spec carries none: the child's default, WHOLE_THREADS)
+    monkeypatch.setattr(V, "estimated_tets", lambda volume, h: 600)
+    alone = _VolumeRunner()
+    pv = V.verify_package(plate, simplified, feats, budget=0.02, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=1000, runner=alone, jobs=1)
+    assert all(s.get("threads") is None for s in alone.specs if s["kind"] == V.DRIVER)
+    assert pv.driver["original"]["side_by_side"] is False
+
+
 def test_the_original_waits_for_the_driver_when_the_two_would_not_fit_the_memory_together(monkeypatch):
     plate = _plate_with_holes()
     simplified, feats = _features(plate)

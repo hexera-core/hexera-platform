@@ -190,3 +190,15 @@ def test_the_section_says_where_the_attempts_time_went():
         "remove": 80.1, "simplify": 80.6}
     assert "seconds" not in section({"simplify_requested": True,
                                      "simplify_attempt": {"attempted": False, "outcome": "refused"}})
+
+
+def test_the_section_times_the_original_and_says_whether_it_solved_beside_the_driver():
+    driver = {"elements": 118336, "mesh_s": 10.04, "solve_s": 30.46,
+              "original": {"elements": 167458, "mesh_s": 11.6, "solve_s": 18.94, "side_by_side": True, "threads": 2}}
+    attempt = {"attempted": True, "outcome": "simplified", "operations": [],
+               "verification": {"budget": 0.001, "estimated_change": -1e-5, "driver": driver}, "seconds": {"check": 57.4}}
+    s = section({"simplify_requested": True, "simplify_attempt": attempt})
+    assert s["seconds"]["original"] == {"tets": 167458, "mesh": 11.6, "solve": 18.9, "beside_driver": True}
+    alone = {**driver, "original": {"seconds": 31.0, "side_by_side": False}}
+    attempt = {**attempt, "verification": {**attempt["verification"], "driver": alone}}
+    assert "original" not in section({"simplify_requested": True, "simplify_attempt": attempt})["seconds"]
