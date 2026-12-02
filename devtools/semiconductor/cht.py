@@ -668,9 +668,37 @@ def decompose_dict(cores: int) -> str:
             + f"numberOfSubdomains {max(1, int(cores))};\nmethod          scotch;\n")
 
 
+#: The shared-memory component's name. Open MPI 4.x calls it vader; 5.x renamed it sm, and the
+#: parameter below renames with it. Pinned to the Open MPI in the image we solve in, which is 4.1.2.
+MPI_SHM_BTL = "vader"
+
 #: OpenMPI refuses to start as root without being told to. The container runs as root because the
 #: mesh is written into a mounted tree, so this is not a choice either.
-MPI_FLAGS = ("--allow-run-as-root", "-mca", "btl_base_warn_component_unused", "0")
+#:
+#: AND it is told not to use CMA, which is the one flag here that was paid for. MEASURED on a
+#: 59,058,510 cell plate, Open MPI 4.1.2 in the mesh image, 16 ranks:
+#:
+#:   68,548 x "Read -1, expected <N>, errno = 1", stuck on iteration 1 after 87 minutes with all
+#:   16 cores pinned. errno 1 is EPERM. Messages ran from 4,253 B to 354,728,250 B.
+#:
+#: `ompi_info` in that image reports btl_vader_single_copy_mechanism = cma, so vader moves large
+#: messages with process_vm_readv, and Docker's default seccomp profile gates that syscall behind
+#: CAP_SYS_PTRACE. The container reports Seccomp: 2 and no cap_sys_ptrace in CapEff, so every
+#: single-copy transfer is refused. `none` falls back to the shared-memory FIFO, which needs no
+#: capability.
+#:
+#: THE SMALL CASE DID NOT SHOW IT. The same image and the same flags ran the window case to 1500
+#: iterations with p_rgh at 3.37e-10, heat closed to 0.00% and mass closed, logging 40 of those
+#: lines instead of 68,548: its messages fit in the FIFO and never reached CMA. A reference case
+#: that is smaller than the real one does not exercise this.
+#:
+#: --cap-add=SYS_PTRACE would keep CMA and save one memcpy per large message, but it has to be
+#: granted everywhere a container is launched, it is a privilege the solve does not otherwise need,
+#: and it is not available in every runtime. Correctness should not depend on a host privilege;
+#: add the capability as an optimisation if the copy ever measures.
+MPI_FLAGS = ("--allow-run-as-root",
+             "-mca", "btl_base_warn_component_unused", "0",
+             "-mca", f"btl_{MPI_SHM_BTL}_single_copy_mechanism", "none")
 
 
 SOLVER = "chtMultiRegionSimpleFoam"
@@ -1345,7 +1373,7 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
 
 
 __all__ = ["Coolant", "Metal", "SolveSpec", "SolveError", "SolveReport",
-           "FLUID", "SOLID", "FLUID_TO_SOLID", "SOLID_TO_FLUID", "MPI_FLAGS",
+           "FLUID", "SOLID", "FLUID_TO_SOLID", "SOLID_TO_FLUID", "MPI_FLAGS", "MPI_SHM_BTL",
            "RESIDUAL_TARGETS", "RESIDUAL_DEFAULT", "residual_target",
            "SOLVER", "inlet_vector", "solid_p", "decompose_dict", "decompose_command",
            "solver_command", "solve_commands", "chunks", "control_dict", "write_case",
