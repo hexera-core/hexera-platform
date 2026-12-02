@@ -1004,6 +1004,53 @@ def clear_previous_run(root: Path) -> tuple[int, int]:
     return readings, times
 
 
+#: `processor` followed by digits and nothing else. OpenFOAM's collated format writes a
+#: `processors<N>` directory beside the singular ones and a reconstruction reads THAT instead, so
+#: the plural must not be swept up with the singular.
+_PROCESSOR_DIR = re.compile(r"^processor(\d+)$")
+
+
+def clear_orphan_processors(root: Path, cores: int) -> list[str]:
+    """Remove the processor directories a decomposition into `cores` will not overwrite.
+
+    MEASURED. The plate run root held 30 `processor*` directories while 16 ranks ran. An earlier
+    attempt decomposed into 30 and had its solver refuse the rank count; the next decomposed into
+    16. `decomposePar -force` rewrites processor0 through processor15 and leaves processor16 through
+    processor29 holding the earlier decomposition's mesh and fields.
+
+    THE ONE CHECK YOU WOULD RUN SAYS THEY ARE FINE. All thirty directories' mtimes read the earlier
+    attempt's time, because decomposePar rewrites their contents and not the directories themselves.
+
+    `reconstructPar` counts the processor directories it finds, so thirty present where sixteen were
+    used is either a refusal or a reconstruction across two decompositions, and a mesh or a field
+    read back from that is not this run's.
+
+    `clear_previous_run` does NOT cover this. That removes the TIME directories inside each
+    processor directory, which is a different defect with a different cause, and a processor
+    directory whose time directories are gone is still there and still counted.
+
+    Called before a decomposition into `cores` subdomains, which then rewrites 0 .. cores-1. A
+    serial run therefore keeps processor0, which a serial solve never reads because it reads the
+    mesh in `constant/`. Returns the names removed, in numeric order.
+    """
+    ws = Path(root)
+    if not ws.is_dir():
+        return []
+    keep = max(1, int(cores))
+    gone = []
+    for d in ws.iterdir():
+        if not d.is_dir():
+            continue
+        m = _PROCESSOR_DIR.match(d.name)
+        if m is None or int(m.group(1)) < keep:
+            continue
+        gone.append((int(m.group(1)), d))
+    gone.sort()
+    for _n, d in gone:
+        shutil.rmtree(d, ignore_errors=True)
+    return [d.name for _n, d in gone]
+
+
 def clear_post(root: Path) -> int:
     """Delete the whole postProcessing tree. Call before a solve, never before reading one.
 
@@ -1378,4 +1425,4 @@ __all__ = ["Coolant", "Metal", "SolveSpec", "SolveError", "SolveReport",
            "SOLVER", "inlet_vector", "solid_p", "decompose_dict", "decompose_command",
            "solver_command", "solve_commands", "chunks", "control_dict", "write_case",
            "read_log", "read_dat", "dat_files", "dat_value", "heat_through", "collect",
-           "POST", "clear_post", "clear_previous_run", "progress"]
+           "POST", "clear_post", "clear_previous_run", "clear_orphan_processors", "progress"]

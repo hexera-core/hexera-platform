@@ -431,6 +431,19 @@ def main(argv: list[str]) -> int:
         return 0
 
     stages: dict[str, float] = {}
+
+    # BELOW the dry guard, because this one is only wrong if a decomposition follows it. A run root
+    # that held 30 processor directories while 16 ranks ran is what bought this: decomposePar -force
+    # rewrites 0 .. cores-1 and leaves the rest holding the previous decomposition, reconstructPar
+    # counts what it finds, and every directory's mtime reads the earlier attempt's time so nothing
+    # looks stale. See cht.clear_orphan_processors.
+    orphans = cht.clear_orphan_processors(run, spec.cores)
+    if orphans:
+        print(f"removed {len(orphans)} processor director(y/ies) a {spec.cores}-way decomposition "
+              f"would not have overwritten, left by a wider one: {orphans[0]} .. {orphans[-1]}. "
+              "reconstructPar counts the directories it finds, so these would have been read back "
+              "as part of this run.")
+
     # `-time 0` as well as the clearing above, because the two failures are different: clearing
     # removes a previous run, and this says which time to decompose even if something else has
     # left a directory behind. Belt and braces on the one thing that made a correct case solve the
