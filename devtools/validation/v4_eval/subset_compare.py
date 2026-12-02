@@ -12,13 +12,16 @@ out dir for that arm, and its exclusions every `EXCLUDED.json`. Every row goes t
 (`report._row_from_dict`), so a row the report would refuse is counted as refused here, never as a result.
 
 What it prints, and nothing else as a headline (BRIEF, "Honest metric"):
-  * repaired X of N broken, per side: input broken, output valid + every panel member passes, not gaming-flagged
-    (`report.ArmRow.repaired`). N counts the dev files with a CONCLUSIVE row whose input is broken; an input-clean
+  * repaired X of N broken, per side: input broken, output valid + every panel member passes, and still the same
+    part (CRS rule 3: the verifier, else `verdict.same_part`; `report.ArmRow.repaired`), with the old rule's count
+    (`repaired_v0`: not gaming-flagged) beside it. N counts the dev files with a CONCLUSIVE row whose input is broken; an input-clean
     dev file is never counted;
   * per-file flips: dev files repaired on one side and conclusive but not repaired on the other, named;
   * clean-control regressions: clean-split files whose input was clean and whose output is not (must be 0);
   * inconclusive: rows marked inconclusive, EXCLUDED files, and files with no row at all, per side and split;
-  * deviation spread of the repaired files (report.repaired_block: buckets, median, max, needs review > 0.1 mm).
+  * deviation spread of the repaired files (report.repaired_block: buckets, median, max, needs review > 0.1 mm);
+  * CRS rule 7, each its own named list: repair gains (against the other side), rule-flips, verifier rescues and
+    verifier vetoes (`report.rule_lists`), and the standing set's rotation swaps (the dev split's `rotations`).
 """
 from __future__ import annotations
 
@@ -107,9 +110,10 @@ def status(side: Side, sha: str) -> str:
     return "missing"
 
 
-def summarize(side: Side, dev: dict[str, dict], clean: dict[str, dict]) -> dict[str, Any]:
+def summarize(side: Side, dev: dict[str, dict], clean: dict[str, dict], other: Side | None = None) -> dict[str, Any]:
     conclusive = [side.rows[s] for s in dev if s in side.rows and not side.rows[s].inconclusive]
     block = report.repaired_block(conclusive)
+    lists = report.rule_lists(conclusive, baseline=other.rows if other is not None else None)
     words = {s: status(side, s) for s in dev}
     cwords = {s: status(side, s) for s in clean}
     regressions = sorted(s for s in clean if s in side.rows and not side.rows[s].inconclusive
@@ -120,6 +124,8 @@ def summarize(side: Side, dev: dict[str, dict], clean: dict[str, dict]) -> dict[
     return {
         "label": side.label, "arm": side.arm, "out": str(side.out),
         "headline": block["headline"], "repaired": block["repaired"], "broken": block["broken"],
+        "repaired_old_rule": block["repaired_old_rule"], "clean_but_not_same_part": block["clean_but_not_same_part"],
+        "same_part": lists,
         "clean_but_gaming_flagged": block["clean_but_gaming_flagged"], "needs_review": block["needs_review"],
         "deviation_mm": block["deviation_mm"], "review_above_mm": block["review_above_mm"],
         "dev_input_clean": count(words, "clean_in"),
@@ -156,7 +162,7 @@ def _dev_line(d: dict) -> str:
     return f"median {med} mm, max {mx} mm; {nz or 'none measured'}; unmeasured {dv['unmeasured']}"
 
 
-def markdown(title: str, sa: dict, sb: dict, fl: list[dict], n_dev: int) -> str:
+def markdown(title: str, sa: dict, sb: dict, fl: list[dict], n_dev: int, rotations: list[dict] | None = None) -> str:
     a, b = sa["label"], sb["label"]
     def unm(d: dict) -> str:
         return ", ".join(f"{k} {v}" for k, v in d.items() if v) or "0"
@@ -164,13 +170,15 @@ def markdown(title: str, sa: dict, sb: dict, fl: list[dict], n_dev: int) -> str:
     losses = sum(1 for f in fl if f["measured_flip"] and f["direction"] == "loss")
     lines = [f"# {title}", "",
              f"| | {a} ({sa['arm']}) | {b} ({sb['arm']}) |", "|---|---|---|",
-             f"| **repaired of broken** | **{sa['repaired']} of {sa['broken']}** | **{sb['repaired']} of {sb['broken']}** |",
+             f"| **repaired of broken** (clean + same part) | **{sa['repaired']} of {sa['broken']}** "
+             f"| **{sb['repaired']} of {sb['broken']}** |",
+             f"| repaired under the old rule (not gaming-flagged) | {sa['repaired_old_rule']} | {sb['repaired_old_rule']} |",
+             f"| clean but not the same part (not counted) | {sa['clean_but_not_same_part']} "
+             f"| {sb['clean_but_not_same_part']} |",
              f"| dev files in the subset | {n_dev} | {n_dev} |",
              f"| dev input clean (not counted) | {sa['dev_input_clean']} | {sb['dev_input_clean']} |",
              f"| dev unmeasured (inconclusive / excluded / refused / missing) | {unm(sa['dev_unmeasured'])} "
              f"| {unm(sb['dev_unmeasured'])} |",
-             f"| clean but gaming-flagged (not counted) | {sa['clean_but_gaming_flagged']} "
-             f"| {sb['clean_but_gaming_flagged']} |",
              f"| repaired that would wait for review (> {sa['review_above_mm']:g} mm) | {sa['needs_review']} "
              f"| {sb['needs_review']} |",
              f"| deviation spread (repaired) | {_dev_line(sa)} | {_dev_line(sb)} |",
@@ -186,6 +194,10 @@ def markdown(title: str, sa: dict, sb: dict, fl: list[dict], n_dev: int) -> str:
         lines += [f"| file | {a} | {b} | |", "|---|---|---|---|"]
         lines += [f"| {f['sha12']} `{f['name']}` | {f[a]} | {f[b]} | {f['direction']} |" for f in fl]
         lines.append("")
+    lines += ["**Same part (CRS rule 7): repair gains, rule-flips, verifier rescues and vetoes, each listed apart.**", ""]
+    for d in (sa, sb):
+        lines += report.same_part_lines(d["label"], d["same_part"]) + [""]
+    lines += ["**Standing-set rotation swaps:**", ""] + report.rotations_lines(rotations or []) + [""]
     for d in (sa, sb):
         for s in d["clean_regressions"]:
             lines.append(f"- REGRESSION ({d['label']}): clean-control {s[:12]} came out not clean")
@@ -200,11 +212,12 @@ def compare(a: Side, b: Side, dev_split: Path, clean_split: Path, title: str) ->
     dev, clean = split_files(dev_split), split_files(clean_split)
     load(a)
     load(b)
-    sa, sb = summarize(a, dev, clean), summarize(b, dev, clean)
+    sa, sb = summarize(a, dev, clean, other=b), summarize(b, dev, clean, other=a)
     fl = flips(a, b, dev)
+    rotations = report.rotations_of(json.loads(Path(dev_split).read_text()))
     body = {"title": title, "dev_split": str(dev_split), "clean_split": str(clean_split), "dev_files": len(dev),
-            "sides": [sa, sb], "flips": fl}
-    return markdown(title, sa, sb, fl, len(dev)), body
+            "sides": [sa, sb], "flips": fl, "rotations": rotations}
+    return markdown(title, sa, sb, fl, len(dev), rotations), body
 
 
 def main(argv: list[str] | None = None) -> int:
