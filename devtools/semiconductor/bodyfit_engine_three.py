@@ -319,7 +319,16 @@ def main(argv) -> int:
         c = p.centre
         for i in range(3):
             keep &= (thi[:, i] >= c[:, i].min() - 3e-3) & (tlo[:, i] <= c[:, i].max() + 3e-3)
-        err = M.wall_position_error(p, tri[keep], band=(BAND_LO, BAND_HI))
+        # ONE CORE WAS 4.5 HOURS ON THIS PATCH, which is why this measurement had never
+        # been run at plate scale: 5,387,302 faces at the measured 333 points/s, each
+        # needing the exact distance to the nearest of about 1,748 candidate triangles.
+        # Every point is independent of every other, so the box's cores answer the same
+        # question in about a sixteenth of the time, and the answer is bit-identical
+        # because the chunks and their order are unchanged.
+        nw = M.default_workers()
+        print(f"wall       measuring {len(p.centre):,} faces against the CAD on {nw} "
+              f"physical core(s)")
+        err = M.wall_position_error(p, tri[keep], band=(BAND_LO, BAND_HI), workers=nw)
         across = M.cells_across(p, 0, CHANNEL, band=(BAND_LO, BAND_HI))
         # THE CELL COMES OFF THE MESH, not off the plan. `min(plan.target_m)` is the cell that was
         # ASKED for, and feeding it here made the across arm a channel-width check wearing a

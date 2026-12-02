@@ -856,8 +856,119 @@ def _radius_buckets(tc, rad, cKDTree):  # noqa: N803
     return out
 
 
+def _tree_chunk(Q, buckets, A, B, C):  # noqa: N803
+    """One chunk of points against the bucketed trees. The serial inner loop, lifted out whole.
+
+    Both the serial and the parallel path call THIS, so there is one piece of arithmetic and not
+    two that have to be kept agreeing.
+    """
+    import numpy as np
+
+    out = np.empty(len(Q), dtype=float)
+    # `near_d` is a genuine upper bound on the answer, because a triangle's centroid lies INSIDE
+    # it, so the distance to the nearest centroid is at least the distance to its triangle. Taken
+    # across buckets, since the nearest centroid may be in any of them.
+    near_d = np.full(len(Q), np.inf)
+    near_j = np.zeros(len(Q), dtype=np.int64)
+    for idx, tree, _r in buckets:
+        d, k = tree.query(Q, k=1)
+        closer = d < near_d
+        near_d[closer] = d[closer]
+        near_j[closer] = idx[np.asarray(k)[closer]]
+    cands: list[list] = [[] for _ in range(len(Q))]
+    for idx, tree, r_max in buckets:
+        # Per bucket, so the walls are queried at the walls' own radius. A global max puts every
+        # point's ball around the largest triangle anywhere in the set.
+        for i, hit in enumerate(tree.query_ball_point(Q, near_d + r_max)):
+            if hit:
+                cands[i].append(idx[np.asarray(hit, dtype=np.int64)])
+    for i in range(len(Q)):
+        pick = (np.concatenate(cands[i]) if cands[i]
+                else np.array([near_j[i]], dtype=np.int64))
+        out[i] = _point_triangle(Q[i], A[pick], B[pick], C[pick]).min()
+    return out
+
+
+#: Filled once per worker process by `_worker_init`, so the triangles and their trees are built
+#: once per worker rather than once per chunk.
+_WORKER: dict = {}
+
+
+def _worker_init(tri):
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    tc = tri.mean(axis=1)
+    rad = np.max(np.linalg.norm(tri - tc[:, None, :], axis=2), axis=1)
+    _WORKER["buckets"] = _radius_buckets(tc, rad, cKDTree)
+    _WORKER["abc"] = (tri[:, 0, :], tri[:, 1, :], tri[:, 2, :])
+
+
+def _worker_chunk(Q):
+    a, b, c = _WORKER["abc"]
+    return _tree_chunk(Q, _WORKER["buckets"], a, b, c)
+
+
+def default_workers() -> int:
+    """PHYSICAL cores, which is what a numpy-bound loop gets anything out of.
+
+    MEASURED on the mesh box: `nproc` says 32 and `lscpu` says 2 sockets x 8 cores x 2 threads, so
+    asking for 32 oversubscribes 16 real cores. `core id` is only unique WITHIN a socket, so the
+    pair (physical id, core id) is what has to be counted - keying on `core id` alone halves every
+    two-socket machine. Open MPI counts slots the same way; see devtools cht.mpi_slots.
+    """
+    import os
+
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return max(1, os.cpu_count() or 1)
+    pairs = set()
+    phys = core = None
+    for line in text.splitlines() + [""]:
+        if not line.strip():
+            if phys is not None and core is not None:
+                pairs.add((phys, core))
+            phys = core = None
+            continue
+        if line.startswith("physical id"):
+            phys = line.split(":", 1)[1].strip()
+        elif line.startswith("core id"):
+            core = line.split(":", 1)[1].strip()
+    return len(pairs) if pairs else max(1, os.cpu_count() or 1)
+
+
+def _parallel_chunks(points, tri, workers: int, step: int):
+    """The same chunks, solved in parallel, concatenated in order. None if a pool cannot start.
+
+    Returns None rather than raising, so a measurement that cannot be parallelised is still a
+    measurement. Every reason a pool fails here - no fork, a daemonic parent, no /dev/shm in the
+    container - is a reason to be slower and not a reason to have no answer.
+    """
+    import numpy as np
+
+    try:
+        from concurrent.futures import ProcessPoolExecutor
+    except ImportError:
+        return None
+    chunks = [points[s0:s0 + step] for s0 in range(0, len(points), step)]
+    if len(chunks) < 2:
+        return None
+    try:
+        with ProcessPoolExecutor(max_workers=min(workers, len(chunks)),
+                                 initializer=_worker_init, initargs=(tri,)) as pool:
+            # `map` preserves input order, which is what keeps this bit-identical to serial.
+            parts = list(pool.map(_worker_chunk, chunks))
+    except Exception:  # noqa: BLE001 - any failure to parallelise falls back to answering slowly
+        return None
+    if len(parts) != len(chunks) or any(p is None for p in parts):
+        return None
+    return np.concatenate(parts)
+
+
 def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
-                        tree_chunk: int = 20_000):
+                        tree_chunk: int = 20_000, workers: int = 1):
     """Exact distance from each point to the nearest triangle of a surface.
 
     Exact point-to-TRIANGLE, not point-to-vertex and not point-to-centroid: a 100 um channel
@@ -923,6 +1034,14 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
     rad = np.max(np.linalg.norm(tri - tc[:, None, :], axis=2), axis=1)
     out = np.empty(len(points))
 
+    if len(points) and not len(tri):
+        # NO SURFACE TO BE A DISTANCE FROM. Pre-existing behaviour was
+        # `ValueError: zero-size array to reduction operation minimum which has no identity`, from
+        # inside numpy, on both the tree and the dense path. It is reachable: the caller culls the
+        # STL to the patch's bounding box grown by 3 mm, and a patch that misses the surface culls
+        # every triangle. `inf` is the honest distance to nothing, and `gates._unreadable` already
+        # turns a non-finite measurement into a refused gate that says so.
+        return np.full(len(points), np.inf)
     if not dense and len(tri) and len(points):
         try:
             from scipy.spatial import cKDTree
@@ -931,29 +1050,14 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
         if cKDTree is not None:
             buckets = _radius_buckets(tc, rad, cKDTree)
             step = max(1, int(tree_chunk))
+            if int(workers) > 1:
+                # SAME CHUNKS, SAME ORDER, so the answer is bit-identical to the serial path.
+                got = _parallel_chunks(points, tri, int(workers), step)
+                if got is not None:
+                    return got
+                # fall through and answer serially rather than not answering
             for s0 in range(0, len(points), step):
-                Q = points[s0:s0 + step]
-                # `best` is a genuine upper bound on the answer, because a triangle's centroid lies
-                # INSIDE it, so the distance to the nearest centroid is at least the distance to
-                # its triangle. Taken across buckets, since the nearest centroid may be in any.
-                near_d = np.full(len(Q), np.inf)
-                near_j = np.zeros(len(Q), dtype=np.int64)
-                for idx, tree, _r in buckets:
-                    d, k = tree.query(Q, k=1)
-                    closer = d < near_d
-                    near_d[closer] = d[closer]
-                    near_j[closer] = idx[np.asarray(k)[closer]]
-                cands: list[list] = [[] for _ in range(len(Q))]
-                for idx, tree, r_max in buckets:
-                    # Per bucket, so the walls are queried at the walls' own radius. A global max
-                    # puts every point's ball around the largest triangle anywhere in the set.
-                    for i, hit in enumerate(tree.query_ball_point(Q, near_d + r_max)):
-                        if hit:
-                            cands[i].append(idx[np.asarray(hit, dtype=np.int64)])
-                for i in range(len(Q)):
-                    pick = (np.concatenate(cands[i]) if cands[i]
-                            else np.array([near_j[i]], dtype=np.int64))
-                    out[s0 + i] = _point_triangle(Q[i], A[pick], B[pick], C[pick]).min()
+                out[s0:s0 + step] = _tree_chunk(points[s0:s0 + step], buckets, A, B, C)
             return out
 
     for s in range(0, len(points), chunk):
@@ -1004,7 +1108,7 @@ def _point_triangle(p, A, B, C):
 
 
 def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = None,
-                        depth_axis: int = 1) -> dict:
+                        depth_axis: int = 1, workers: int = 1) -> dict:
     """How far this patch sits from the CAD, area-weighted, as a distribution, AND PER AXIS.
 
     THE GATE IS AREA-WEIGHTED, and the raw maximum is reported without gating on it. What a
@@ -1031,7 +1135,7 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     c, a, u = p.centre[keep], p.area[keep], p.normal[keep]
     if not len(c):
         return {"faces": 0, "area_share": (0.0, 0.0, 0.0), "why": "no faces in the band"}
-    d = distance_to_surface(c, tri)
+    d = distance_to_surface(c, tri, workers=workers)
     w = a / a.sum()
     # Share of area whose normal lies along each axis, within a degree. The three need not sum to
     # one: a snapped wall at 23 degrees belongs to none of them, and that is itself informative.
