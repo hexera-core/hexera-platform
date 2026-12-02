@@ -389,6 +389,100 @@ def patch_geometry(polymesh: Path, patch: str) -> Patch:
     return Patch(patch, cent, unit, area)
 
 
+#: How close two face areas have to be, relatively, to count as the same area. The fluid region is
+#: reported by checkMesh at max skewness 1.80e-12 and max non-orthogonality 0, so a lattice's faces
+#: agree far tighter than this; 1e-3 is loose enough that a real snapped mesh is not refused for
+#: rounding and tight enough that two genuinely different cell sizes are two populations.
+AREA_SAME_REL = 1.0e-3
+
+#: What share of one axis's faces must sit at that axis's modal area before the region is treated as
+#: a lattice. Below this the cell is refused rather than averaged, because an average over two
+#: populations is a number belonging to neither.
+AREA_POP_FLOOR = 0.95
+
+#: How far a face normal may be from an axis and still count as normal to it.
+AREA_AXIS_DEG = 1.0
+
+
+def cell_from_patch_areas(p: Patch, *, rel_tol: float = AREA_SAME_REL,
+                          pop_floor: float = AREA_POP_FLOOR,
+                          angle_deg: float = AREA_AXIS_DEG) -> dict:
+    """The cell edges along all three axes, from one patch's face areas.
+
+    For an axis-aligned box cell an x-normal face has area dy*dz, a y-normal face dx*dz and a
+    z-normal face dx*dy, so dx = sqrt(A_y * A_z / A_x) and likewise for the other two. Every input
+    is a reading off the mesh; no planned or requested figure enters.
+
+    WHY NOT `cell_pitch`. That counts internal face planes and divides the span by the count, which
+    needs the planes to tile the span. They do on the root mesh, which costs about 99 GB to read,
+    and they do not on a region, where they stop at every wall - measured, 6.78 cells across a
+    channel whose true count is 13. This reads a patch, which is what the rest of the measurement
+    already reads.
+
+    THE PRECONDITION IS MEASURED, NOT ASSUMED. The arithmetic holds only for a lattice, so each
+    axis's faces must have one area. The share at the modal area is reported either way, and a
+    region whose faces are not one population per axis is refused with that share in the reason.
+
+    Returns `cell_m` as a 3-tuple, or None with `why` set, plus the per-axis evidence.
+    """
+    import numpy as np
+
+    out: dict = {"cell_m": None, "axes": [], "faces": int(len(p.area)), "why": ""}
+    if not len(p.area):
+        out["why"] = f"patch {p.name!r} has no faces, so it has no areas to read a cell from"
+        return out
+
+    cos_lim = np.cos(np.radians(angle_deg))
+    nrm = np.asarray(p.normal, dtype=float)
+    area = np.asarray(p.area, dtype=float)
+    modal = []
+    aligned_any = np.zeros(len(area), dtype=bool)
+    for axis in range(3):
+        keep = np.abs(nrm[:, axis]) > cos_lim
+        aligned_any |= keep
+        a = area[keep]
+        rec: dict = {"axis": axis, "faces": int(keep.sum())}
+        if not len(a):
+            rec.update({"modal_area_m2": None, "share": 0.0, "spread_rel": None})
+            modal.append(None)
+            out["axes"].append(rec)
+            continue
+        med = float(np.median(a))
+        near = np.abs(a - med) <= rel_tol * max(abs(med), 1e-300)
+        share = float(near.mean())
+        sel = a[near] if near.any() else a
+        rec.update({"modal_area_m2": float(np.mean(sel)),
+                    "share": share,
+                    "spread_rel": float((a.max() - a.min()) / max(abs(med), 1e-300))})
+        modal.append(rec["modal_area_m2"] if share >= pop_floor else None)
+        out["axes"].append(rec)
+
+    out["axis_aligned_share"] = float(aligned_any.mean())
+    missing = [r["axis"] for r in out["axes"] if r["faces"] == 0]
+    if missing:
+        out["why"] = (
+            f"patch {p.name!r} has no faces normal to axis/axes {missing} within {angle_deg:g} "
+            f"degrees, so the area of a face on that axis is unknown and the cell cannot be "
+            f"solved. Face counts by axis: "
+            f"{[(r['axis'], r['faces']) for r in out['axes']]}")
+        return out
+    weak = [(r["axis"], round(r["share"], 4)) for r in out["axes"] if r["share"] < pop_floor]
+    if weak:
+        out["why"] = (
+            f"patch {p.name!r} is not one area per axis, so its cells are not one size and this "
+            f"arithmetic would return a number belonging to neither: axis/share at the modal area "
+            f"{weak}, against a floor of {pop_floor:g} at a relative tolerance of {rel_tol:g}. "
+            f"Spreads by axis: "
+            f"{[(r['axis'], None if r['spread_rel'] is None else round(r['spread_rel'], 6)) for r in out['axes']]}")
+        return out
+
+    ax, ay, az = modal
+    out["cell_m"] = (float(np.sqrt(ay * az / ax)),
+                     float(np.sqrt(ax * az / ay)),
+                     float(np.sqrt(ax * ay / az)))
+    return out
+
+
 def wall_clusters(p: Patch, axis: int, *, tol: float = CLUSTER_TOL_M,
                   band: tuple[float, float] | None = None,
                   depth_axis: int = 1) -> list[tuple[float, int, float]]:
