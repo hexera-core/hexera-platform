@@ -163,7 +163,56 @@ Three rules that come out of it:
 1. **Quote a cell count with its manifest path**, or it is a recollection. Six plate runs between
    279.3M and 328.7M exist and they are all real.
 2. **A payload is not a mesh.** Check Table B before drawing anything or counting anything.
-3. **No plate run has ever passed `checkMesh`.** Every delivered manifest says `mesh_ok False`,
-   and that is route-independent: it was true before the route change and it is the thing Phase 3
-   has to answer, because the customer's bar is a converging conjugate case rather than
-   `checkMesh`.
+3. **No cfMesh plate run ever passed `checkMesh`.** Every delivered manifest in Table C says
+   `mesh_ok False`, and that was true of every route we had until 2026-12-02. **It is no longer
+   true in general:** both body-fitted plate runs in Table D pass `checkMesh` on all three regions.
+   That does not retire the Phase 3 question, because the customer's bar is a converging conjugate
+   case rather than `checkMesh`, and it does change which route is carrying the delivery.
+
+
+---
+
+## 7. Table D: the body-fitted plate runs
+
+Two runs, a day apart, both from `devtools/semiconductor/bodyfit_engine_three.py`, and both
+**59,058,510 cells to the digit**. Same total, very different mesh, because the first window was in
+the wrong place. The spans were right to 2 um, so nothing about the SIZE of it looked wrong.
+
+| Run | window x, z in mm | wetted | fin field held | fluid | chip | solid |
+|---|---|---|---|---|---|---|
+| `bodyfit-plate`, 2026-12-01 | 36.1 to 93.8, 28.6 to 78.6 | 19.81% | 20.81% | 2,878,428 | 881,328 | 55,298,754 |
+| `bodyfit-plate2`, 2026-12-02 | -5.9275 to 51.7744, 16.9096 to 66.9096 | **95.50%** | **100%** | **12,865,748** | 3,180,800 | 43,011,962 |
+
+The first window is offset +42.03 mm in x and +11.69 mm in z. The cost of that is visible in one
+number: the corrected run holds **4.5x the coolant cells in the same cell budget**, because the
+first one spent most of its budget meshing solid copper.
+
+Per-region `checkMesh` on the corrected run, read out of `log.checkMesh.<region>`:
+
+| Region | Cells | hexahedra | max non-orth | max skewness | max aspect | Total volume, m3 |
+|---|---|---|---|---|---|---|
+| fluid | 12,865,748 | **100%** | **0** | 1.80e-12 | 13.84 | 1.07311077293e-06 |
+| chip | 3,180,800 | **100%** | **0** | 2.49e-09 | 4.62 | 1.06122107976e-06 |
+| solid | 43,011,962 | 99.46% | 29.27, avg 2.73 | 2.90 | 13.84 | 7.75676002167e-06 |
+
+All three read `Mesh OK` and `Number of regions: 1 (OK)`. The solid carries 231,602 polyhedra and
+the other two carry none. **Interface conformality on this run is NOT measured yet.** It was
+measured on the first run, at 977,758 and 63,979 faces, and it is not carried over here: these are
+different meshes and the point of the register is that a number without its own measurement is a
+recollection.
+
+**The cell size in this table is not in this table.** Volume over cells gives an isotropic
+equivalent of 43.7 um for the fluid, which is not the resolution of anything: the refinement is in
+x alone because x is what resolves channel width, so the cell is about 8.4 um across the channel and
+about 100 um along the fin and through the depth, and the aspect ratio of 13.84 is that. Any single
+number called "the cell" for a body-fitted mesh needs its axis named. See
+[[project-hexera-mesh-register]] and `ACCEPTANCE.md`.
+
+Archive and logs: `gs://dev-rehaan-artifacts-224734058693/corintis/bodyfit-plate2/20261201-1917/`.
+`OUTCOME.txt` there reads `exit_code=0`, `wetted=95.50pct`, `fin_field_held=100pct`.
+
+**What neither run has yet** is a measured wall position and a measured cells-across at plate scale.
+The engine measures those after the mesh, and on the plate that measurement is
+O(patch faces x STL triangles): it ran 2 h 26 m on a 5.39 M face patch without finishing and had to
+be killed to get the mesh off the box inside its cap. That cost is fixed, and `--measure-only` runs
+the measurement over a case that is already meshed.
