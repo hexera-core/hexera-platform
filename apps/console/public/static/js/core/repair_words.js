@@ -78,9 +78,9 @@ const CODE_SHAPED = [
 ];
 
 /** True when `text` is safe to put in front of the customer as written. */
-export function isPlain(text) {
+export function isPlain(text, maxLen = 240) {
   const t = String(text || "").trim();
-  if (!t || t.length > 240) return false;
+  if (!t || t.length > maxLen) return false;
   const low = t.toLowerCase();
   if (FORBIDDEN_TERMS.some((w) => new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`).test(low))) return false;
   return !CODE_SHAPED.some((re) => re.test(t));
@@ -387,10 +387,8 @@ export function flagLines(r) {
  *  none or it is not plain words. */
 export function summaryParagraph(r) {
   const text = String((r || {}).summary || "").split(/\s+/).filter(Boolean).join(" ");
-  if (!text || text.length > 900) return "";
-  // isPlain judges one line of at most 240 characters, so the paragraph is judged sentence by sentence
-  const sentences = text.split(/(?<=[.!?])\s+/);
-  return sentences.every((s) => isPlain(s)) ? text : "";
+  // the paragraph's own limit (the server's, pipeline/repair_result.SUMMARY_MAX_CHARS), not a line's 240
+  return isPlain(text, 900) ? text : "";
 }
 
 /** What we did for one problem, from its status, its change and its plain reason. */

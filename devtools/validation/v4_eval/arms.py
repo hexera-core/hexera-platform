@@ -621,17 +621,16 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
 
     if h_mm is None or not h_mm > 0:
         raise ValueError("v5 diagnoses at the mesh size: it needs --h-mm > 0 (or auto)")
-    from meshpipeline.cad.repair_v4.proposer import FILE_USD_CEILING
     from meshpipeline.cad.repair_v5 import verifier as V
 
     trace = Trace()
     trace.record("start", arm="v5")
     # THE FILE'S MODEL BUDGET, as the product sizes it (owner, 2026-12-02: $2-5 by part complexity, in product and
-    # eval alike): the search spends all of it but the verifier's reserve. The arm's own `model_usd` only says that
-    # this is a model arm; a non-model arm (no route) spends nothing either way.
+    # eval alike): the search spends all of it but the verifier's reserve. Never above the arm's declared per-file
+    # ceiling (`evalspec.ARMS["v5"]`, which an operator's `--file-usd-cap` lowers), so the report never refuses a row.
     faces, bodies = V.part_counts(ws)
     file_budget = V.file_budget_usd(bodies=bodies or None, faces=faces or None, defects=V.defect_count(v_in),
-                                    ceiling_usd=FILE_USD_CEILING)
+                                    ceiling_usd=arm.budget.model_usd)
     search_cap = V.search_cap_usd(file_budget)
     spent: dict[str, Any] = {"usd": 0.0, "ai_unavailable": False, "unmeasured": False, "triage": None}
 

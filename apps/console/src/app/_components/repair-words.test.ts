@@ -151,5 +151,7 @@ test("the repair's one-paragraph summary is shown only when every sentence is pl
   assert.equal(W.summaryParagraph({ summary: `  ${said.replace(". ", ".\n\n")} ` }), said);
   assert.equal(W.summaryParagraph({ summary: "The union_volume metric failed." }), "");
   assert.equal(W.summaryParagraph({}), "");
+  const long = `We repaired the part. ${"Its overall shape, size, holes, mounting faces and every design feature you drew ".repeat(3)}are unchanged.`;
+  assert.ok(long.split(". ")[1].length > 240 && W.summaryParagraph({ summary: long }) === long);
   assert.ok(W.flagLines({ flags: ["changes_significant"] })[0].startsWith("Changes may be significant."));
 });

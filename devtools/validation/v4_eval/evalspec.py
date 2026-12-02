@@ -364,10 +364,12 @@ ARMS: dict[str, Arm] = {a.name: a for a in (
     Arm("search_seq_ai", "sequential defect repair with the AI picking where the table cannot decide",
         Budget(SHARED_BUDGET.wall_s, SHARED_BUDGET.ops, model_usd=1.00), True),
     # CRS v5 (owner-approved redesign, 2026-11-24): diagnose into defect classes, the class's dedicated repairs with
-    # local checks, then v4's search_ai from the best state if not clean and time remains. Same wall and op cap;
-    # the model ceiling is the owner's $1.00 per file (spent by the fallback).
-    Arm("v5", "defect-class repair, then search_ai as the fallback",
-        Budget(SHARED_BUDGET.wall_s, SHARED_BUDGET.ops, model_usd=1.00), True),
+    # local checks, then v4's search_ai from the best state if not clean and time remains. Same wall and op cap.
+    # The model ceiling is $5.00 per file (owner, 2026-12-02: $2-5 by part complexity, product and eval alike, shared
+    # by the search and the verifier); the arm sizes each file's budget under it (`repair_v5.verifier.file_budget_usd`)
+    # and `--file-usd-cap` still lowers it.
+    Arm("v5", "defect-class repair, then search_ai as the fallback, then the verifier",
+        Budget(SHARED_BUDGET.wall_s, SHARED_BUDGET.ops, model_usd=5.00), True),
     Arm("v3_meshability_pass_ai", "v3 as it ships (meshability pass + AI), run once for comparison",
         SHARED_BUDGET, False, spend_metered=False),  # calls a model; its spend is v3's, not this ledger's
 )}
