@@ -1158,7 +1158,7 @@ class Tournament:
             same = self.same_part(ws, applied.ws, list(applied.diffs),
                                   volume_ratio=getattr(guarded, "volume_ratio", None),
                                   part_kept=getattr(guarded, "part_kept", None))
-            m.same_part = run.same_part = same.verdict
+            m.same_part = run.same_part = EC.rank_verdict(same)
             if same.clearly_fails:
                 # clearly not the same part: dropped before the (costly) local check; the search goes on
                 self._set(run, applied=True, key=NOT_SAME_PART, reason="; ".join(same.reasons), heat="same_part",

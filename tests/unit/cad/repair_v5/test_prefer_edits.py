@@ -163,3 +163,16 @@ def test_the_default_cheap_check_ignores_the_volume_after_an_earlier_join() -> N
     assert got.metric("union_volume").status == SP.UNRELIABLE and not got.clearly_fails
     after.history = [{"op": "defeature"}]
     assert EC.cheap_check(before, after, [{"op": "defeature"}], volume_ratio=0.5, part_kept=0.5).clearly_fails
+
+
+def test_a_candidate_whose_measurable_metrics_all_pass_ranks_as_a_pass() -> None:
+    before, after = _WS(), _WS()
+    after.history = [{"op": "split_turn"}]
+    got = EC.cheap_check(before, after, [{"op": "split_turn"}], volume_ratio=1.0, part_kept=1.0)
+    assert got.verdict == SP.UNRELIABLE and EC.rank_verdict(got) == SP.PASS     # bbox is never measured cheaply
+    # an unsized removal is not ranked below a split for it (no op records sizes yet) ...
+    unsized = EC.cheap_check(before, after, [{"op": "defeature"}], volume_ratio=1.0, part_kept=1.0)
+    assert unsized.metric("removed_features").status == SP.UNRELIABLE and EC.rank_verdict(unsized) == SP.PASS
+    # ... but an unmeasured volume is
+    unmeasured = EC.cheap_check(before, after, [{"op": "defeature"}], volume_ratio=None, part_kept=None)
+    assert EC.rank_verdict(unmeasured) == SP.UNRELIABLE

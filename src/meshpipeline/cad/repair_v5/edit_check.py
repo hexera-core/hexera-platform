@@ -1,7 +1,8 @@
 # Responsibility: CRS v5's CHEAP "still the same part" check DURING the search (lenient-rules plan section 5, PR E):
 #                 one tournament candidate's op record handed to `same_part.same_part_cheap`. A candidate that CLEARLY
 #                 fails is dropped from its tournament; "unreliable" never drops anything (the verifier decides).
-# Owns: `CheapSamePart` (how a heat calls the check), `cheap_check` (the default), `REMOVAL_OPS` (the ops the ladder
+# Owns: `CheapSamePart` (how a heat calls the check), `cheap_check` (the default), `rank_verdict` (the answer a
+#       tournament ranks by), `REMOVAL_OPS` (the ops the ladder
 #       puts ahead of splits on a small defect) and `feature_limit_mm` (rule 4's size, from `same_part`).
 # Boundaries: the metrics are `repair_v4/verdict/same_part.py`'s (PR C); this module only decides what of the
 #             candidate's record they are given. Volume numbers are the loss guard's (`tournament.loss_guard`).
@@ -20,6 +21,12 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from meshpipeline.cad.repair_v4.verdict import same_part as SP
+
+#: the metrics the cheap form MEASURES on every candidate (it always reports bbox and destroyed_part unreliable).
+#: removed_features is left out of the RANK: no op records its removed-group sizes yet (`same_part.REMOVED_SIZES`),
+#: so every removal reads "unreliable" there, and ranking on it would put every split (nothing removed: a pass)
+#: ahead of every removal - the opposite of preferring edits. A measured removed_features FAIL still drops it.
+CHEAP_MEASURED = ("body_count", "union_volume")
 
 PASS, FAIL, UNRELIABLE = SP.PASS, SP.FAIL, SP.UNRELIABLE
 
@@ -57,3 +64,16 @@ def cheap_check(before: Any, after: Any, diffs: Sequence[Any], *, volume_ratio: 
     diag = getattr(after, "part_diag_mm", None) or getattr(before, "part_diag_mm", None)
     return SP.same_part_cheap(list(diffs), part_diag_mm=diag, bodies_before=SP.body_count_of(before),
                               bodies_after=SP.body_count_of(after), volume_ratio=volume_ratio, part_kept=part_kept)
+
+
+def rank_verdict(result: SP.SamePartResult) -> str:
+    """The answer a tournament RANKS by: the cheap form never says "pass" overall (it cannot measure the bbox or the
+    destroyed-part signal), so every surviving candidate would rank alike. Here a candidate whose body count and
+    union volume (`CHEAP_MEASURED`) both pass ranks as a pass, ahead of one with either unreliable. Dropping still
+    reads `result.clearly_fails` only."""
+    if result.verdict == FAIL:
+        return FAIL
+    measured = [result.metric(name) for name in CHEAP_MEASURED]
+    if all(m is not None and m.status == PASS for m in measured):
+        return PASS
+    return result.verdict
