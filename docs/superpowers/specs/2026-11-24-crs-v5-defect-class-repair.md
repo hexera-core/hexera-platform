@@ -3,9 +3,10 @@
 ## Why
 v4's general search over ~20 operations stopped scaling. A sweep with up to 2 hours and 3 steps per file found zero extra clean files. Most of the last day's bugs were in the machinery around repair (harness, caches, bookkeeping, agent hand-offs), not in geometry. The real progress came from diagnosing specific defects and writing one targeted repair for each. Example: crossing facets on a near-coaxial shaft and bore, fixed by the aligned split. v5 is shaped like Raymond's simplification work: recognise, repair with a dedicated operation, verify cheap-first, keep or revert.
 
-## Goal and rules (unchanged owner decisions)
-- Clean = valid + meshes on all four meshers with their shipped settings (prod gmsh, default gmsh, alt gmsh, Netgen). Faithfulness is reported, never gating. Never tune the meshers to make files pass.
-- Safety guards stay: catastrophic-loss refusal (<10% of a body's volume, or a lost body), degenerate-Boolean and inside-out refusal, gaming flags (>25% volume, >10% bbox shrink) reported.
+## Goal and rules (owner decisions; updated 2026-12-02)
+- Clean = valid + meshes on all four meshers with their shipped settings (prod gmsh, default gmsh, alt gmsh, Netgen). Never tune the meshers to make files pass.
+- Success is "clean AND still the same part". This supersedes "faithfulness is reported, never gating" and the gaming-flag thresholds (>25% volume, >10% bbox shrink): see AGENTS.md "CRS rules" 2-4 (owner, 2026-12-01 / 2026-12-02). Same part = metrics (body count after intended joins and drops, each real bbox axis within ±20% or 2 mm, union volume within 30%, each removed feature under max(2 mm, 1% of the diagonal)) plus a verifier agent whose judgment wins; the only hard floor is a mesh-invalid output. Plan: `2026-12-02-crs-v5-lenient-rules-plan.md`.
+- Safety guards stay: degenerate-Boolean and inside-out refusal. The catastrophic-loss check (<10% of the volume, area or bbox kept) becomes a strong fail signal for the same-part verdict instead of a refusal on its own.
 - No merge to main, no deploy, no prod flags. Held-out split sealed; one run only, after a freeze tag.
 - Feature first: no full test suites before merges; tiny targeted tests only.
 - Count DISTINCT PARTS, not files (dev_v2 contains duplicate geometries).
