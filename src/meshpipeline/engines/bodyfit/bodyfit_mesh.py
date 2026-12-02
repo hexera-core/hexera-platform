@@ -360,13 +360,15 @@ THREADS = [0]
 HEXCORE = [False]
 
 
-def _volume_threads() -> int:
+def _volume_threads(spec: dict | None = None) -> int:
     """The volume stages' gmsh threads (HXT, the band, the optimisers): every core the job has (determinism.
-    fill_threads; the founder, 1 Dec: speed over the same mesh twice), MESH_GMSH_THREADS=1 for one. In parallel the
+    fill_threads; the founder, 1 Dec: speed over the same mesh twice), MESH_GMSH_THREADS=1 for one, and one for a mesh
+    planned under determinism.SMALL_FILL_CELLS (`spec`'s estimated cells: there the threads cost more). In parallel the
     fill differs a little from run to run (rotor 00008237, route P, three runs: 492,484 / 491,897 / 489,982
     tetrahedra); on one thread it is the same to the last tetrahedron (lab, 30 Nov)."""
     from meshpipeline.engines import determinism as det
-    return det.fill_threads()
+    planned = int((spec or {}).get("estimated_cells") or 0) or None
+    return det.fill_threads(planned)
 
 
 def _wall_threads() -> int:
@@ -1437,7 +1439,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
             return FAILED
         stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
     _give_back_memory()
-    rec["fill_threads"] = _volume_threads()
+    rec["fill_threads"] = _volume_threads(spec)
     _start(gmsh, rec["fill_threads"])
     try:
         gmsh.model.add("vol")

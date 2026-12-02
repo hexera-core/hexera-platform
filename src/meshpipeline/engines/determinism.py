@@ -155,11 +155,27 @@ def gmsh_threads() -> int:
     return _GMSH_THREADS or job_cpus()
 
 
-def fill_threads() -> int:
+#: ONE THREAD FOR A SMALL FILL: a hex core volume fill planned under this many cells runs on one thread - its threads
+#: cost more than they save. Measured 2 Dec (lab fillbench, e2-standard-16, the fill sized by gmsh's own fields as
+#: the external routes size it, HXT + optimiser), seconds on 1 / 2 / 4 threads: 16 k tetrahedra 0.16 / 0.20 / 0.31,
+#: 40 k 0.38 / 0.43 / 0.79, 84 k 1.98 / 1.35 / 1.37 - the threads pay from about 80 k tetrahedra
+SMALL_FILL_CELLS = 100_000
+
+
+def fill_threads(cells: int | None = None, *, python_sizes: bool = False) -> int:
     """The threads of a CFD-fitted (hex core) volume fill - HXT and gmsh's optimisers (the founder, 1 Dec: no need for
     the same mesh twice, use the cores): MESH_GMSH_THREADS when set (1 = the same mesh to the byte, for our tests),
-    else every core the job has (job_cpus), at most MAX_GMSH_THREADS. The walls stay on GMSH_THREADS."""
-    return max(1, min(int(_GMSH_THREADS or job_cpus()), MAX_GMSH_THREADS))
+    else every core the job has (job_cpus), at most MAX_GMSH_THREADS - but ONE where the threads cost more than they
+    save: a fill planned under SMALL_FILL_CELLS `cells`, and every fill sized by a Python size callback
+    (`python_sizes`: the internal routes' growth law, internal_mesh.size_law). gmsh's threads all wait on Python's one
+    lock for every size they ask; measured 2 Dec on the same fill, 1 / 2 / 4 threads: 16 k tetrahedra 1.6 / 3.4 /
+    8.8 s, 40 k 4.1 / 9.5 / 25.7 s, 90 k 10.3 / 23.7 / 64.2 s (abc 180172 on the board: its route P fill 3.5 s on one
+    thread, 14.7 s on eight). The walls stay on GMSH_THREADS."""
+    if _GMSH_THREADS:
+        return max(1, min(int(_GMSH_THREADS), MAX_GMSH_THREADS))
+    if python_sizes or (cells is not None and 0 < int(cells) < SMALL_FILL_CELLS):
+        return 1
+    return max(1, min(int(job_cpus()), MAX_GMSH_THREADS))
 
 
 def native_environment(engine: str) -> dict[str, str]:
@@ -598,7 +614,7 @@ def comparable(a: dict, b: dict) -> list[str]:
 __all__ = [
     "GMSH_RANDOM_SEED", "GMSH_THREADS", "GUARD_TRIPS_FILE", "MAX_GMSH_THREADS", "MAX_NATIVE_THREADS",
     "MESH_CFMESH_THREADS", "MESH_GMSH_THREADS", "cpu_quota", "machine_threads",
-    "MESH_DETERMINISTIC", "MESH_SNAPPY_RANKS", "MESH_THREADS", "SNAPPY_DECOMPOSITION", "STAMP_FILE",
+    "MESH_DETERMINISTIC", "MESH_SNAPPY_RANKS", "MESH_THREADS", "SMALL_FILL_CELLS", "SNAPPY_DECOMPOSITION", "STAMP_FILE",
     "clear_guard_trips", "comparable", "drain_process_guard_trips", "drain_process_notes", "drop_attempt_start", "guard_trips", "mark_attempt_start",
     "native_environment",
     "note_guard_trip", "note_setting", "note_time_limit", "restore_attempt_start",

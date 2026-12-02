@@ -280,13 +280,14 @@ def _threads() -> int:
 
 def _start(gmsh, *, volume: bool = False) -> None:
     """As the external engine runs (bodyfit_mesh._start, _mesh_wall): every pass from the fixed seed (_generate), the
-    wall's curves and surfaces on one thread, the volume stages on every core the job has (determinism.fill_threads;
-    the founder, 1 Dec: speed over the same mesh twice - two runs may differ a little, 125115 181,295 / 181,123 cells
-    and 140633 1,708,073 / 1,706,994 on the board). The wall's stage keeps to GMSH_THREADS (one): with gmsh's loops on
+    wall's curves and surfaces on one thread, and the volume stages on one too: every internal fill is sized by the
+    plan's growth law as a Python callback (size_law), and gmsh's threads only queue on Python's lock for it - two to
+    six times slower on 2 to 4 threads at every size measured (determinism.fill_threads, python_sizes). MESH_GMSH_THREADS
+    still names a count. The wall's stage keeps to GMSH_THREADS (one): with gmsh's loops on
     every core, 147264's gate re-mesh raised "Impossible to mesh periodic surface 1" in one run and meshed in the next,
     the wall before it the same to the node."""
     from meshpipeline.engines import determinism as det
-    n = det.fill_threads() if volume else int(det.GMSH_THREADS)
+    n = det.fill_threads(python_sizes=True) if volume else int(det.GMSH_THREADS)
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 2)
