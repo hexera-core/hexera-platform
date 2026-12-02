@@ -50,9 +50,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -101,6 +103,28 @@ WHOLE_THREADS = 4
 #: sized to the host's cores oversubscribes them - the vector products of CG took 5 ms where they need 0.1. Measured:
 #: the whole check 166 s -> 125 s on nist_ctc_05 from this alone, every estimate identical
 CHILD_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+
+
+class TetBudget:
+    """THE PIECES' MEMORY: the pieces solving at once hold at most `cap` estimated tets together - the size one
+    whole-part solve is proven to fit (max_tets) - so four small pieces run side by side and a large one alone. A
+    piece larger than the cap runs only when nothing else does."""
+
+    def __init__(self, cap: int):
+        self.cap, self.used, self._cv = max(int(cap), 1), 0, threading.Condition()
+
+    @contextmanager
+    def hold(self, tets: int) -> Iterator[None]:
+        n = min(max(int(tets), 0), self.cap)
+        with self._cv:
+            self._cv.wait_for(lambda: self.used == 0 or self.used + n <= self.cap)
+            self.used += n
+        try:
+            yield
+        finally:
+            with self._cv:
+                self.used -= n
+                self._cv.notify_all()
 #: Measure the accepted features removed TOGETHER before anything is kept (_check_package): the sum of
 #: the members is not a bound, so the package's own measurement decides. Off only in tests that study
 #: the per-feature ledger alone.
@@ -1172,7 +1196,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 continue
             np.savez(wd / "drive.npz", xyz=gxyz[near], u=gu[near])
             base = {"kind": PIECE, "h": h_loc, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(), "max_tets": max_tets,
-                    "region": list(region), "tol": tol, "drive": str(wd / "drive.npz")}
+                    "region": list(region), "tol": tol, "drive": str(wd / "drive.npz"), "est_tets": est_p}
             pending.append((f, {**base, "brep": str(wd / "orig.brep"), "work": str(wd / "o")},
                             {**base, "brep": str(wd / "simp.brep"), "work": str(wd / "s")}))
 
@@ -1185,14 +1209,17 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         else:
             reserve = PACKAGE_RESERVE_DRIVERS * driver_s
 
+        memory = TetBudget(max_tets)
+
         def _run(spec: dict) -> dict:
-            budget_s = left() - reserve
-            if budget_s <= 0:
-                return {"ok": False, "why": "out of time"}
-            try:
-                return runner(spec, budget_s)
-            except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
-                return {"ok": False, "why": f"{type(exc).__name__}"}
+            with memory.hold(int(spec.get("est_tets") or 0)):
+                budget_s = left() - reserve          # read once the piece may start: the wait spends the clock
+                if budget_s <= 0:
+                    return {"ok": False, "why": "out of time"}
+                try:
+                    return runner(spec, budget_s)
+                except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
+                    return {"ok": False, "why": f"{type(exc).__name__}"}
 
         specs = [s for _, so, ss in pending for s in (so, ss)]
         if jobs <= 1:

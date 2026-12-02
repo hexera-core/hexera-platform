@@ -978,3 +978,13 @@ longest axis, the far end moved 0.1% of the length along the second), on e2-stan
 -24% on the solve itself. The energies differ by 0.20% - not a check of the 0.069% estimate: the two are different
 meshes (different sizes; that ticked run predates the inch fix, so its micro refinement differed too) and the end
 bands catch different nodes (549 against 561 clamped), so mesh-to-mesh differences of this order are expected.
+
+**The merge with main left two Alembic heads** (main's 0026_review_item_change_origin and our 0026_simplified_cad,
+both behind 0025), and the deploy's migration job refused it - nothing rolled out. As 0025_repair_bypass_reconcile
+did for 0023: main's 0026 goes first, ours keeps its applied id behind it, and 0027_review_origin_reconcile writes
+main's constraint on a database that ran ours first (raymond), where Alembic will never run main's 0026.
+
+**The pieces' memory.** Four pieces at once could, in principle, be four pieces near the 500k cap (one whole-part
+solve fits 16 GB; four would not). verify.TetBudget lets the pieces running at once hold at most max_tets estimated
+tets together: nist_ctc_05's pieces (7-31k each) run four at once unchanged (151.7 s against 151.9 s with the
+budget off, same load), and a large piece runs alone.

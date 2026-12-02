@@ -709,3 +709,45 @@ def test_a_piece_child_solves_on_one_thread_and_a_whole_part_child_on_several(tm
     one = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
     assert seen == [(V.PIECE, V.PIECE_THREADS, one), (V.DRIVER, V.WHOLE_THREADS, one)]
     assert (V.PIECE_THREADS, V.PIECE_JOBS) == (1, 4)
+
+
+def test_the_pieces_at_once_never_hold_more_than_one_whole_part_solve_of_tets():
+    import threading
+
+    budget = V.TetBudget(500)
+    held, peak, lock = [0], [0], threading.Lock()
+
+    def piece(tets):
+        with budget.hold(tets):
+            with lock:
+                held[0] += tets
+                peak[0] = max(peak[0], held[0])
+            time.sleep(0.02)
+            with lock:
+                held[0] -= tets
+
+    sizes = [100] * 4 + [400, 400] + [900]       # four small ones together; the large ones two at most; 900 alone
+    threads = [threading.Thread(target=piece, args=(n,)) for n in sizes]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert not any(t.is_alive() for t in threads)
+    assert peak[0] <= 900 and budget.used == 0
+    # never two 400s together, and the 900 never beside anything
+    big = V.TetBudget(500)
+    with big.hold(400):
+        ok = threading.Event()
+        t = threading.Thread(target=lambda: (big.hold(400).__enter__(), ok.set()))
+        t.start()
+        assert not ok.wait(0.1)
+    assert ok.wait(1.0)
+
+
+def test_each_piece_says_how_large_it_is_expected_to_be():
+    plate, simplified, feats = _package()
+    runner = _Runner()
+    V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5, deadline=time.monotonic() + 120,
+                     max_tets=10 ** 6, runner=runner, jobs=4)
+    pieces = [s for s in runner.specs if s["kind"] == V.PIECE]
+    assert pieces and all(int(s["est_tets"]) > 0 for s in pieces)
