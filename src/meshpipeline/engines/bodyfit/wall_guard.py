@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from typing import Any
 
 import numpy as np
 
@@ -122,7 +123,7 @@ def eval_field(gmsh, fid: int, X: np.ndarray, memo: dict | None = None) -> np.nd
             out = np.minimum.reduce(subs) if ftype == "Min" else np.maximum.reduce(subs)
     elif ftype == "MathEval":
         expr = F.getString(fid, "F").replace("^", "**")
-        names = {f"F{k}": eval_field(gmsh, int(k), X, memo) for k in set(re.findall(r"F(\d+)", expr))}
+        names: dict[str, Any] = {f"F{k}": eval_field(gmsh, int(k), X, memo) for k in set(re.findall(r"F(\d+)", expr))}
         names.update(x=X[:, 0], y=X[:, 1], z=X[:, 2], min=np.minimum, max=np.maximum, sqrt=np.sqrt, abs=np.abs,
                      exp=np.exp, log=np.log, sin=np.sin, cos=np.cos, Fabs=np.abs, Sqrt=np.sqrt)
         try:
