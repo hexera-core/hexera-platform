@@ -1105,3 +1105,8 @@ refusal, and the customer is told why: "Checked 2 holes with a local simulation.
 0.10% on its own (largest 0.0032%), but the whole-part check of them removed together is not precise enough on this
 part to confirm it." A package truly over the budget still reads "measured +x% (limit 0.10%)". The re-measurement that
 could rescue such parts is the open item above.
+
+**Live, the rest (cc04979e5):** the heat sink simplifies (24 fillets, 0.002%) with a 36.3 s check, the original solved
+beside the driver (driver 6.6 + 14.7 s, original 8.4 + 22.3 s). The tee simplifies (8 holes, 0.004%) with a 102.9 s
+check: its pair is over the side-by-side memory limit, so its driver (18.0 + 30.6 s) and original still solve one after
+the other.
