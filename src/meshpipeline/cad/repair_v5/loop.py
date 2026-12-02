@@ -355,6 +355,34 @@ HEAL_SHARE = 0.15
 deliver_reserve_s = LIM.deliver_reserve_s
 
 
+class NoRepeatPass:
+    """The round's pre-pass (`conformal.ConformalPass`), NOT RUN AGAIN after a round where it ran, was judged by its
+    full check and made no drop (`still_there`), while the targeted failures it would be judged on (overlaps,
+    crossing meshers, hard codes) are no more than they were then. CRS v5 blocker round 2 (shaft): on f9501251fb30 the
+    pass took 175-270 s of every round (measure, imprint, guard, its own full check) to revert with "overlaps 0->0,
+    crossings 1->1: no drop" - and the second round the part needed (the housing's mirrored fillet pair) never fitted.
+    The tournaments between rounds repair defects in place; when they add an overlap or a crossing the pass runs again."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self._no_drop_at: Any = None       # the `conformal.PassFacts` of the round whose pass made no drop
+
+    def __call__(self, pool: Any, ws: Workspace, verdict: Any, *, counters: Any,
+                 step: Callable[[str], None]) -> tuple[Workspace, Any] | None:
+        now = C.facts_of(verdict)
+        was = self._no_drop_at
+        if was is not None and now.overlaps <= was.overlaps and now.crossings <= was.crossings and now.hard <= was.hard:
+            step(f"conformal pass: not run again (it made no drop last round, and overlaps {now.overlaps}, crossings "
+                 f"{now.crossings} are no more than then)")
+            return None
+        log = getattr(self.inner, "log", None)
+        seen = len(log.records) if log is not None else 0
+        got = self.inner(pool, ws, verdict, counters=counters, step=step)
+        mine = [r for r in (log.records[seen:] if log is not None else []) if r.op == C.TIER]
+        self._no_drop_at = now if got is None and mine and mine[-1].result == "still_there" else None
+        return got
+
+
 #: one phase's pool: calls clipped to the phase's end, none started after it (moved to `seq` in CRS v5 r2h, where
 #: `apply_repair` bounds a whole repair with it too)
 DeadlinePool = Q.DeadlinePool
@@ -514,11 +542,11 @@ def repair_v5(
     # starting work was stopped there, and a round-end panel could run into the time kept for the fallback and the
     # delivery (Greptile P1 on #575)
     loop_end = t0 + loop_wall + panel_s
-    pre_round = (C.ConformalPass(judge=judge, original=original, log=matches, guard=guard, clock=clock,
+    pre_round = (NoRepeatPass(C.ConformalPass(judge=judge, original=original, log=matches, guard=guard, clock=clock,
                                  deadline=t0 + loop_wall, trace=trace, budget_s=CONFORMAL_SHARE * loop_wall,
                                  check_by_s=CONFORMAL_CHECK_BY_SHARE * loop_wall,
                                  end_s=CONFORMAL_END_SHARE * loop_wall,
-                                 **{k: seq_kwargs[k] for k in ("op_timeout_s",) if k in seq_kwargs})
+                                 **{k: seq_kwargs[k] for k in ("op_timeout_s",) if k in seq_kwargs}))
                  if conformal else None)
     with wall.phase(_monotonic_at(loop_end, clock)):
         outcome = Q.repair_sequentially(

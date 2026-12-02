@@ -12,7 +12,8 @@ from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
 
-CALL_BUDGET_S = 30.0
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+CALL_BUDGET_S = 90.0
 MAX_ENTITIES = 12
 MAX_PAIR_ENTITIES = 6
 

@@ -166,13 +166,11 @@ def turn_cuts(face: Any, max_deg: float, closed_deg: float | None = None) -> dic
 def _turn_split(old: Any, payload: dict, max_deg: float, closed_deg: float | None = None
                 ) -> tuple[Any, Any, dict, int] | str:
     """(new shape, history, plan, iso-curves) of splitting the targets at `max_deg`, or why not."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
     from OCP.TopoDS import TopoDS
-    from OCP.TopTools import TopTools_ListOfShape
 
     from meshpipeline.cad.repair.gap_split import iso_edges
     from meshpipeline.cad.repair_v4 import ws_kernel
-    from meshpipeline.cad.repair_v4.ops.split import guard, settle_same_parameter
+    from meshpipeline.cad.repair_v4.ops.split import guard, split_in_bodies
 
     faces = ws_kernel._maps(old)["face"]
     edges: list[Any] = []
@@ -188,25 +186,14 @@ def _turn_split(old: Any, payload: dict, max_deg: float, closed_deg: float | Non
             return f"too_fine: more than {MAX_ISO_EDGES} iso-curves at {max_deg:g} deg"
     if not edges:
         return f"no_change: every target turns under {max_deg:g} deg in each direction ({plan})"
-    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
-    arguments.Append(old)
-    for edge in edges:
-        tools.Append(edge)
-    splitter = BRepAlgoAPI_Splitter()
-    splitter.SetArguments(arguments)
-    splitter.SetTools(tools)
-    splitter.SetToFillHistory(True)
-    splitter.SetRunParallel(False)  # identical runs must give identical shapes
-    try:
-        splitter.Build()
-    except Exception as exc:  # noqa: BLE001 - a kernel refusal is a decline
-        return f"split_failed: the splitter raised {type(exc).__name__}"
-    if not splitter.IsDone():
-        return "split_failed: the splitter reported errors"
-    new = splitter.Shape()
-    settle_same_parameter(old, new)
+    # CRS v5 r2 contacts: hand the splitter only the bodies that own the targets (`split.split_in_bodies`); the whole
+    # part made touching bodies cut each other (80c009cb7456: 23 solids -> 81 on every split_turn)
+    got = split_in_bodies(old, [faces.FindKey(i) for i in payload["faces"]], edges)
+    if isinstance(got, str):
+        return got
+    new, history = got
     why = guard(old, new)
-    return why if why is not None else (new, splitter.History(), plan, len(edges))
+    return why if why is not None else (new, history, plan, len(edges))
 
 
 #: when the split is refused (BRepCheck), the op retries this many divisors FINER only (the sag bound holds): on

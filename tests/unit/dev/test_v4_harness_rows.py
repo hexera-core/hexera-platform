@@ -101,7 +101,7 @@ def prov_of(out: Path) -> dict:
 
 def test_the_harness_writes_rows_the_report_loads_and_counts(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_deterministic"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
     seen: list[tuple[str, str]] = []
 
@@ -126,7 +126,7 @@ def test_the_harness_writes_rows_the_report_loads_and_counts(tmp_path, monkeypat
 
 def test_plan_provenance_is_copied_into_the_shard_and_the_report_can_verify_the_slot(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["heldout"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
     assert go(monkeypatch, argv, sp, lambda e, a, s: (conclusive_row(e, a), None)) == 0, prov_of(out).get("error")
     prov = prov_of(out)
@@ -155,7 +155,7 @@ def test_a_shard_without_the_plan_is_what_the_heldout_report_refuses(tmp_path, m
     """The sibling of the test above: strip the provenance the harness copies and the report refuses, so the copy is
     load-bearing and not decorative."""
     wave = ev.WAVES["heldout"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
     assert go(monkeypatch, argv, sp, lambda e, a, s: (conclusive_row(e, a), None)) == 0
     p = out / "PROVENANCE.json"
@@ -169,7 +169,7 @@ def test_a_shard_without_the_plan_is_what_the_heldout_report_refuses(tmp_path, m
 
 def test_a_plan_for_another_wave_is_not_stamped_on_this_shard(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_checkpoint"]
-    other = ev.plan_wave(wave, wave_id="some-other-wave", n_shards=1, markers=world)
+    other = ev.plan_wave(wave, wave_id="some-other-wave", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=other)  # shard says --wave-id wv1
     assert go(monkeypatch, argv, sp, lambda e, a, s: (conclusive_row(e, a), None)) == 4
     assert "wave_id" in prov_of(out)["error"] and not (out / "rows.json").exists()
@@ -180,7 +180,7 @@ def test_a_plan_for_another_wave_is_not_stamped_on_this_shard(tmp_path, monkeypa
 
 def test_a_search_that_measured_nothing_cannot_be_written_as_a_conclusive_row(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_search"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
 
     def liar(entry, arm, source):  # inconclusive=False beside a search that says nothing was measured
@@ -194,7 +194,7 @@ def test_a_search_that_measured_nothing_cannot_be_written_as_a_conclusive_row(tm
 
 def test_an_inconclusive_row_and_an_excluded_file_are_written_as_such_never_as_failures(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_search"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
 
     def runner(entry, arm, source):
@@ -221,7 +221,7 @@ def test_an_inconclusive_row_and_an_excluded_file_are_written_as_such_never_as_f
 
 def test_a_missing_input_is_excluded_not_a_failure(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_deterministic"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
     (tmp_path / "inputs" / _sha(3) / "f3.step").unlink()
     assert go(monkeypatch, argv, sp, lambda e, a, s: (conclusive_row(e, a), None)) == 0
@@ -232,7 +232,7 @@ def test_with_no_runner_the_harness_calls_the_real_arm_dispatch_not_a_second_one
     """`--mode harness` with a plan IS `run_arms`: with no per-file runner it calls `arms.run_file` (22c's dispatch);
     the old refusal (ArmDispatchMissing) is gone because the dispatch it waited for exists."""
     wave = ev.WAVES["dev_deterministic"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
     seen: list[str] = []
 
@@ -249,7 +249,7 @@ def test_with_no_runner_the_harness_calls_the_real_arm_dispatch_not_a_second_one
 
 def test_a_tuning_purpose_cannot_run_the_heldout_split(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["heldout"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan, extra=("--purpose", "tuning"))
     assert go(monkeypatch, argv, sp, lambda e, a, s: (conclusive_row(e, a), None)) == 4
     assert "HeldOutInTuning" in prov_of(out)["error"] and not (out / "rows.json").exists()
@@ -257,14 +257,14 @@ def test_a_tuning_purpose_cannot_run_the_heldout_split(tmp_path, monkeypatch, wo
 
 def test_a_tuning_purpose_is_fine_on_the_dev_split(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_deterministic"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan, extra=("--purpose", "tuning"))
     assert go(monkeypatch, argv, sp, lambda e, a, s: (conclusive_row(e, a), None)) == 0
 
 
 def test_fusion_360_in_a_split_is_refused_before_any_file_runs(tmp_path, monkeypatch, world) -> None:
     wave = ev.WAVES["dev_deterministic"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan, source="f360")
     called: list[str] = []
     assert go(monkeypatch, argv, sp, lambda e, a, s: called.append(a) or (conclusive_row(e, a), None)) == 4
@@ -416,7 +416,7 @@ def test_a_harness_shard_of_a_search_wave_without_an_element_size_is_refused(tmp
     """`--mode harness` skips the parser's arm resolution (the plan names the arms), so this is the only guard on that
     path: there is no default element size, and a search without one is not a measurement."""
     wave = ev.WAVES["dev_search"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     argv, out, sp = run_shard(tmp_path, wave, runner=None, plan=plan)
     i = argv.index("--h-mm")
     del argv[i:i + 2]
@@ -429,7 +429,7 @@ def test_a_harness_shard_of_a_search_wave_without_an_element_size_is_refused(tmp
 
 def _late_shard(tmp_path, world):
     wave = ev.WAVES["dev_deterministic"]
-    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world)
+    plan = ev.plan_wave(wave, wave_id="wv1", n_shards=1, markers=world, n_files=12)
     return run_shard(tmp_path, wave, runner=None, plan=plan, n=1, extra=("--file-timeout-s", "0.3"))
 
 

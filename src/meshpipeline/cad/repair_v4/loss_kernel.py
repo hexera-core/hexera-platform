@@ -27,6 +27,12 @@ Boolean per input body on every candidate (~190 s per candidate on b25999e0f8be,
      measurement for a self-intersecting body or one Common calls lost), and - when there are several - in
      parallel kernel calls (`loss.check_loss` fans them out with `bodies`).
 Bbox-prefiltered as before: a body whose box does not touch an output solid's box gets no Boolean against it.
+
+THE SURFACE FALLBACK (CRS v5 round 2, item loss): when there is no volume to measure (a solid-less input) or the
+volume measurement produced nothing, the call also reports `surface` - total face area and bounding box of both
+shapes (`_surface`) - and a call with `surface_only` measures only that, for a parent whose volume call failed
+outright.
+`loss.py` applies the thresholds.
 """
 
 from __future__ import annotations
@@ -225,6 +231,11 @@ class _InputSide:
     samples: dict[int, dict] = field(default_factory=dict)
     #: lazily filled (in the worker only): body index -> its `_shape_signature`
     shapes: dict[int, tuple] = field(default_factory=dict)
+    #: lazily filled (in the worker only): the original's `_area_box` (total face area, box corners)
+    area_box: tuple | None = None
+    #: lazily filled (in the worker only): the original's union volume (`_union_volume`), and whether it was tried
+    union_in: float | None = None
+    union_tried: bool = False
 
 
 #: the worker's input sides (a handful of files at most: one per file the worker serves at a time)
@@ -359,6 +370,57 @@ def _shape_of(solid, sig: tuple) -> tuple:
     return got
 
 
+#: a face holding more than this share of its shape's total area is left out of the surface fallback's area and box
+#: (`_area_box`): see loss.py, THE SURFACE FALLBACK
+DOMINANT_FACE_SHARE = 0.5
+
+
+def _area_box(shape) -> tuple[float, tuple, float, int]:
+    """(area, box corners or (), raw area, faces left out) of the shape's DISTINCT faces (an indexed map: a face shared
+    by two shells is counted once; the boxes ignore any mesh).
+
+    A face holding more than `DOMINANT_FACE_SHARE` of the total is LEFT OUT of the area and the box (and reported in
+    the count): one face outweighing everything else together is, on the inputs this fallback serves, a broken
+    surface rather than the part - 782680a42964's offset face F590 is 90% of the area read from the STEP and spans
+    2.8 m on a 0.17 m part - and a ratio it dominates would measure that face, not the part."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
+    areas = []
+    for i in range(1, faces.Extent() + 1):
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(faces.FindKey(i), props)
+        areas.append(abs(float(props.Mass())))
+    raw = sum(areas)
+    keep = [i for i, a in enumerate(areas) if a <= DOMINANT_FACE_SHARE * raw]
+    box = Bnd_Box()
+    for i in keep:
+        BRepBndLib.Add_s(faces.FindKey(i + 1), box, False)
+    corners = tuple(float(v) for v in box.Get()) if not box.IsVoid() else ()
+    return sum(areas[i] for i in keep), corners, raw, len(areas) - len(keep)
+
+
+def _surface(side: _InputSide, repaired) -> dict:
+    """The surface fallback's numbers (`loss.surface_report` applies the rule): areas and box corners of the original
+    (computed once per file) and of `repaired`. `{"error": ...}` when either cannot be measured - never a zero."""
+    try:
+        if side.area_box is None:
+            side.area_box = _area_box(read_brep(side.path))
+        area_in, box_in, raw_in, dominant_in = side.area_box
+        area_out, box_out, raw_out, dominant_out = _area_box(repaired)
+    except Exception as exc:  # noqa: BLE001 - unmeasured, which refuses nothing
+        return {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    return {"area_in": area_in, "area_out": area_out, "box_in": list(box_in), "box_out": list(box_out),
+            "raw_area_in": raw_in, "raw_area_out": raw_out, "dominant_in": dominant_in, "dominant_out": dominant_out}
+
+
 @register("v4_volume_loss")
 def _volume_loss(payload: dict) -> dict:
     """Per-input-body and whole-part KEPT volume of `repaired` against `original` (both BREP paths).
@@ -370,11 +432,15 @@ def _volume_loss(payload: dict) -> dict:
     CRS v5 r2h: `screened` names the bodies the exact screen kept unchanged (no Boolean). `bodies` (a list of `S<k>`)
     restricts the call to those input bodies, and `defer_over` (an int) makes a call whose changed bodies number
     more than that measure none of them and return them as `deferred` - `loss.check_loss` then measures them in
-    parallel calls and merges (`kept_sum`/`vol_sum` are the part-level sums for that merge).
+    parallel calls and merges (`kept_sum`/`vol_sum` are the part-level sums for that merge). `surface_only` returns
+    only `surface` (`_surface`): `loss.check_loss`'s fallback when its volume call failed outright.
     """
     start = time.perf_counter()
     side = _input_side(payload["original"])
     repaired = read_brep(payload["repaired"])
+    if payload.get("surface_only"):
+        # the parent's volume call failed outright: only the surface fallback, so that failure is not by itself a pass
+        return {"surface_only": True, "surface": _surface(side, repaired), "seconds": time.perf_counter() - start}
     max_bodies = int(payload.get("max_bodies") or 64)
     # the rule's floor, only to know when Common's answer needs a second measurement (loss.py applies the rule)
     keep_fraction = float(payload.get("keep_fraction") or 0.10)
@@ -384,8 +450,9 @@ def _volume_loss(payload: dict) -> dict:
     vol_out = _volume(repaired)
     if not raw_in or vol_in <= 0.0:
         # no volume to keep: a loose-faces or shell input. Reported, never refused (loss.py).
+        # The volume rule cannot apply, so the surface fallback is measured instead (loss.py).
         return {"solidless": True, "bodies": {}, "bodies_total": len(raw_in), "part_kept": None,
-                "volume_ratio": None, "seconds": time.perf_counter() - start}
+                "volume_ratio": None, "surface": _surface(side, repaired), "seconds": time.perf_counter() - start}
 
     fixed_out = [_positive(s) for s in raw_out]
     out_solids = [s for s, _v in fixed_out if s is not None]
@@ -400,7 +467,7 @@ def _volume_loss(payload: dict) -> dict:
                 "unmeasured_why": f"{unorientable_out} output solid(s) could not be oriented positive",
                 "inverted": {"input": inverted_in, "output": inverted_out,
                              "unorientable_input": unorientable_in, "unorientable_output": unorientable_out},
-                "seconds": time.perf_counter() - start}
+                "surface": _surface(side, repaired), "seconds": time.perf_counter() - start}
     out_sigs = [_signature(s, v) for s, v in fixed_out]
     order = sorted(range(len(in_solids)), key=lambda i: volumes[i], reverse=True)[:max_bodies]
     only = {str(b) for b in payload["bodies"]} if payload.get("bodies") is not None else None
@@ -495,8 +562,11 @@ def _volume_loss(payload: dict) -> dict:
         bodies[name] = min(1.0, common / volumes[i])
         kept_sum += min(common, volumes[i])
         vol_sum += volumes[i]
+    # the volume measured nothing at all (every body unmeasured, none deferred): the surface fallback stands in
+    surface = _surface(side, repaired) if vol_sum <= 0.0 and not deferred else None
     return {
         "solidless": False,
+        "surface": surface,
         "bodies": bodies,
         "bodies_total": len(raw_in),
         "bodies_after": len(raw_out),
@@ -548,3 +618,62 @@ def _kept_tessellated_cached(side: _InputSide, i: int, out_tris: list) -> dict:
     except Exception as exc:  # noqa: BLE001 - unmeasured, never a zero
         return {"kept": None, "error": f"{type(exc).__name__}: {exc}"[:200]}
     return {k: (round(v, 9) if isinstance(v, float) else v) for k, v in got.items()}
+
+
+# --- CRS rule 3: the UNION volume (overlaps counted once), for `verdict.same_part` ---------------------------------
+
+#: more solids than this are not fused for the union measurement: it is reported unmeasured instead
+UNION_MAX_SOLIDS = 64
+
+
+def _union_volume(solids: list) -> float | None:
+    """The volume the solids occupy together, each overlap counted ONCE (`BRepAlgoAPI_Fuse` of all of them). One
+    solid is its own volume. None when it cannot be measured (too many solids, a failed fuse)."""
+    if not solids:
+        return 0.0
+    if len(solids) == 1:
+        return abs(_volume(solids[0]))
+    if len(solids) > UNION_MAX_SOLIDS:
+        return None
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.TopTools import TopTools_ListOfShape
+
+    def listed(shapes: list) -> TopTools_ListOfShape:
+        out = TopTools_ListOfShape()
+        for s in shapes:
+            out.Append(s)
+        return out
+
+    op = BRepAlgoAPI_Fuse()
+    op.SetArguments(listed(solids[:1]))
+    op.SetTools(listed(solids[1:]))
+    op.SetNonDestructive(True)
+    op.Build()
+    if not op.IsDone():
+        return None
+    return abs(_volume(op.Shape()))
+
+
+@register("v4_union_volume")
+def _union_volume_call(payload: dict) -> dict:
+    """`{"union_in": .., "union_out": .., "union_volume_ratio": ..}`: the input's and the output's union volume, on
+    positively oriented solids (`_positive`). The input's is computed once per file. Any part it cannot measure is
+    None (`verdict.same_part` then reads the union-volume metric as unreliable or bounded)."""
+    start = time.perf_counter()
+    side = _input_side(payload["original"])
+    if side.union_in is None and not side.union_tried:
+        side.union_tried = True
+        try:
+            side.union_in = _union_volume([s for s, _v in side.fixed if s is not None]) if not side.unorientable else None
+        except Exception:  # noqa: BLE001 - unmeasured, never a number
+            side.union_in = None
+    union_out: float | None
+    try:
+        fixed_out = [_positive(s) for s in _solids(read_brep(payload["repaired"]))]
+        union_out = None if any(s is None for s, _v in fixed_out) else _union_volume([s for s, _v in fixed_out])
+    except Exception:  # noqa: BLE001 - unmeasured, never a number
+        union_out = None
+    union_in = side.union_in
+    ratio = None if union_in is None or union_out is None or union_in <= 0.0 else union_out / union_in
+    return {"union_in": union_in, "union_out": union_out, "union_volume_ratio": ratio,
+            "seconds": time.perf_counter() - start}

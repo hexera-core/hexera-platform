@@ -24,10 +24,13 @@ from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5.result import ProgressMapper, RepairResultV5, from_v5
 
 #: the AI proposer's model rounds per file in the broader repair (as measured: run_arm.py `--max-turns` default)
-MAX_TURNS = 12
+#: raised 3x by owner rule 2026-12-02 (was 12)
+MAX_TURNS = 36
 #: the broader repair's applied-op budget (evalspec.Budget.ops, as measured)
-SEARCH_OPS = 60
-READ_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 60)
+SEARCH_OPS = 180
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+READ_TIMEOUT_S = 900.0
 WRITE_TIMEOUT_S = 120.0
 #: seconds of the file wall kept back for the STEP write and the teardown
 WRITE_RESERVE_S = 30.0
@@ -239,6 +242,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         adaptive_cheap_members,
         set_evidence_order,
     )
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
     from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
     from meshpipeline.cad.repair_v4.workspace import Workspace
     from meshpipeline.cad.repair_v5 import events as EV
@@ -330,10 +334,15 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                             ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
-        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
         stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
         delivered = S.deliverable(stand_in, v_in, loss=loss)
         out_v = v_in if delivered is None else judge.full(pool, delivered, source)
+        # CRS rule 3: the metric half of "still the same part" on what is delivered (the verifier decides on top of
+        # it); the destroyed-part signal is one of its metrics and no longer refuses the delivery
+        sp = (same_part(getattr(out_v, "faithful", None), loss, delivered.history,
+                        part_diag_mm=getattr(delivered, "part_diag_mm", None))
+              if delivered is not None else None)
         judgment = None
         if delivered is not None:
             staging = str(Path(work) / "out.step")
@@ -345,7 +354,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
             if not written.ok:
                 raise V5Unavailable(f"the repaired STEP could not be written ({written.status}: {written.error})")
             # THE VERIFIER, once, on the final output only (plan 2026-12-02 section 4): it wins over the metrics
-            judgment = _verify(source, delivered, out_v, loss, staging, outcome=outcome, ledger=ledger,
+            judgment = _verify(source, delivered, out_v, loss, sp, staging, outcome=outcome, ledger=ledger,
                                digest=digest, budget=budget, route=route, job_id=job_id,
                                time_left_s=deadline_s - clock() - WRITE_RESERVE_S)
             shutil.move(staging, dest)
@@ -356,9 +365,10 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
                          gap_closed=delivered is not None and GC.closed_any(delivered.history),
-                         gap_opened=delivered is not None and GC.opened_any(delivered.history),
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history), same_part=sp,
                          summary=judgment.customer_summary if judgment is not None else "",
-                         changes_significant=bool(judgment is not None and judgment.changes_significant))
+                         changes_significant=bool(judgment is not None and judgment.changes_significant),
+                         verifier_decided=bool(judgment is not None and judgment.decided_by == "verifier"))
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),
@@ -366,6 +376,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                  "fallback": {"ran": outcome.fallback is not None, "why": outcome.fallback_why,
                               "improved": bool(outcome.fallback_improved), "searches": searches},
                  "loss": loss.row() if loss is not None else None,
+                 "same_part": sp.row() if sp is not None else None,
                  "verifier": judgment.row() if judgment is not None else None,
                  "spend_usd": {"file": round(spend, 5), "cap": cap, "budget": budget, "search_cap": search_cap,
                                "verifier": (round(judgment.verdict.cost_usd, 5)
@@ -381,13 +392,14 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         set_evidence_order(None)
 
 
-def _verify(source: str, delivered: Any, out_v: Any, loss: Any, step_path: str, *, outcome: Any, ledger: Any,
+def _verify(source: str, delivered: Any, out_v: Any, loss: Any, sp: Any, step_path: str, *, outcome: Any, ledger: Any,
             digest: str, budget: float, route: str, job_id: str, time_left_s: float) -> Any:
     """The verifier's `Judgment` of the delivered output written at `step_path` (`verifier.judge_delivery`, which
     logs it as the `v5_verifier` event the job's run log relays to the admin view). Never raises."""
     from meshpipeline.cad.repair_v5 import verifier as V
 
     return V.judge_delivery(input_path=source, output_path=step_path, delivered=delivered, out_v=out_v, loss=loss,
+                            same_part_result=sp,
                             matches=outcome.matches.records, history=outcome.seq.counters.history, ledger=ledger,
                             file_id=digest, budget_usd=budget, route=route, job_id=job_id, time_left_s=time_left_s)
 

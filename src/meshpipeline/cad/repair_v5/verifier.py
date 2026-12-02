@@ -11,7 +11,7 @@
 #             call. It never raises out of `verify`: a refused, failed or unreadable call leaves the metrics to decide.
 #             It runs ONCE, on the final delivered output, never on a partial step (plan 2026-12-02 section 4).
 # Collaborates with: repair_v5/engine.py (product delivery), devtools/validation/v4_eval/arms.py (the eval's v5 arm),
-#                    repair_v4/verdict/same_part.py (the metrics, PR C), the CRS renderer (PR D1),
+#                    repair_v4/verdict/same_part.py (the metrics), repair_v4/site_renders.py (the pictures),
 #                    contracts/run_log.py (the internal verdict reaches the run log as the `v5_verifier` event).
 """The verifier agent (docs/superpowers/specs/2026-12-02-crs-v5-lenient-rules-plan.md, sections 3, 4 and 13)."""
 
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib
 import json
 import math
 import re
@@ -653,6 +652,10 @@ class Judgment:
         """The internal record (run log, admin trace, eval row): everything, model and cost included."""
         v = self.verdict
         return {"version": VERIFIER_VERSION, "same_part": self.same_part, "repaired": self.repaired,
+                "verdict": "same_part" if self.same_part else "not_same_part",
+                "rescued": self.override == RESCUE, "vetoed": self.override == VETO,
+                "confidence": round(v.confidence, 3) if v is not None else None,
+                "cost_usd": round(v.cost_usd, 5) if v is not None and not self.cached else 0.0,
                 "decided_by": self.decided_by, "override": self.override, "metric_verdict": self.metric_verdict,
                 "mesh_valid": self.mesh_valid, "changes_significant": self.changes_significant,
                 "metrics": [asdict(m) for m in self.metrics],
@@ -737,22 +740,17 @@ def verify(inputs: VerifierInputs, *, call: ModelCall | None, route: str, cache:
                     output_key=inputs.output_key)
 
 
-# --------------------------------------------------------------------------- seams to PR C and PR D1
+# --------------------------------------------------------------------------- the metrics and the pictures
 
 
 def same_part_check(faithful: Any, loss: Any, history: Any, *, part_diag_mm: float | None = None) -> Any:
-    """PR C's metric check (`repair_v4.verdict.same_part.same_part`) on the delivered output, or None while that
-    module is not on this branch (the verifier then sees every metric as unreliable and decides alone)."""
+    """The metric check (`repair_v4.verdict.same_part.same_part`) on the delivered output, or None when it raised (a
+    metric check that fails is "unreliable" for the verifier, never a crash at delivery)."""
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
+
     try:
-        mod = importlib.import_module("meshpipeline.cad.repair_v4.verdict.same_part")
-    except ImportError:
-        return None
-    fn = getattr(mod, "same_part", None)
-    if fn is None:
-        return None
-    try:
-        return fn(faithful, loss, list(history or ()), part_diag_mm=part_diag_mm)
-    except Exception:  # noqa: BLE001 - a metric check that fails is "unreliable", never a crash at delivery
+        return same_part(faithful, loss, list(history or ()), part_diag_mm=part_diag_mm)
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -802,7 +800,7 @@ def judge_delivery(*, input_path: str, output_path: str, delivered: Any, out_v: 
                    matches: Iterable[Any], history: Iterable[Mapping[str, Any]], ledger: Any, file_id: str,
                    budget_usd: float, route: str | None, job_id: str = "", cache: VerdictCache | None = None,
                    render_fn: Callable[..., Any] | None = None, call: ModelCall | None = None,
-                   time_left_s: float | None = None) -> Judgment | None:
+                   time_left_s: float | None = None, same_part_result: Any = None) -> Judgment | None:
     """The whole delivery step, shared by the product engine and the eval's v5 arm: the metric check on the delivered
     output, its repaired sites and their renders, then ONE metered verifier call on the file's ledger (at the full
     `budget_usd`, so it reaches the reserve the search left), logged as the `v5_verifier` event.
@@ -822,7 +820,8 @@ def judge_delivery(*, input_path: str, output_path: str, delivered: Any, out_v: 
         history = list(history)
         faithful = getattr(out_v, "faithful", None)
         diffs = list(getattr(delivered, "history", None) or ())
-        sp = same_part_check(faithful, loss, diffs)
+        sp = (same_part_result if same_part_result is not None
+              else same_part_check(faithful, loss, diffs, part_diag_mm=getattr(delivered, "part_diag_mm", None)))
         metric_verdict, metrics = metric_rows(sp)
         sites = sites_from(matches, history, diffs)
         key = output_key(output_path)

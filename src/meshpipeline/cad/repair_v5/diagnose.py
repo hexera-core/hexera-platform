@@ -117,11 +117,13 @@ CLOSE_KINDS = CROSSING_KINDS | {"netgen_meshing_failed"}
 #: the whole-part scan (once per file): pairs within this share of the part's diagonal (and within GAP_REACH_H x h),
 #: under this time cap, at most this many. CALIBRATED on the baseline's overlapping_facets dev files (step 7 report).
 SCAN_GAP_OF_DIAG = 0.01
-SCAN_BUDGET_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+SCAN_BUDGET_S = 180.0
 SCAN_MAX_PAIRS = 64
 #: at most this many close candidates per site are meshed by the predictor, in this much time
 MAX_PREDICTED = 8
-PREDICT_BUDGET_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+PREDICT_BUDGET_S = 180.0
 #: a predictor answer CONFIRMS the class (step 7): a close pair whose facets cross at no member is not close_faces
 CONFIRM_BY_PREDICTOR = True
 
@@ -528,7 +530,8 @@ def measure_faults(pool: Any, ws: Any, *, header_unit: str | None = None) -> tup
 
 
 #: the detectors' share of one diagnosis (the kernel stops and says `truncated` past it)
-FACTS_BUDGET_S = 30.0
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+FACTS_BUDGET_S = 90.0
 _UNITS_CACHE: dict[str, str | None] = {}
 
 

@@ -91,6 +91,143 @@ def _finish(old: Any, new: Any, history: Any, payload: dict, *, op: str, params:
     return record
 
 
+def body_scope(owners: set[int], shared: list[set[int]], n_solids: int) -> set[int] | None:
+    """The solids (1-based indices) a split of faces owned by `owners` may hand the splitter: the owners plus every
+    solid joined to one of them through a shared sub-shape (`shared`: the solids each shared vertex/edge belongs to),
+    transitively. None when that is no narrower than the whole part (split the part as before). Pure.
+
+    CRS v5 r2 contacts: a General-Fuse splitter given the WHOLE part also intersects its solids with one another, so
+    on a part whose separate bodies touch (80c009cb7456: 23 solids, contacts at gap 0, the conformal imprint refused)
+    every split_by_proximity / split_turn turned 23 solids into 81-108 and `guard` declined all of them. Bodies that
+    share topology must be split together (a shared face split on one side only is a crack); bodies that only touch
+    must not be handed to the splitter at all."""
+    scope = set(owners)
+    if not scope:
+        return None
+    grew = True
+    while grew:
+        grew = False
+        for group in shared:
+            if group & scope and not group <= scope:
+                scope |= group
+                grew = True
+    return None if len(scope) >= n_solids else scope
+
+
+def _scoped_arguments(old: Any, faces: list[Any]) -> tuple[list[Any], list[Any]] | None:
+    """(the top-level children of `old` to split, the children kept as they are), or None to split the whole part:
+    `body_scope` of the solids owning `faces` (TopoDS faces of `old`). The whole part when `old` is not a plain
+    unlocated compound whose children hold the scope solids directly, when a face has no solid, or when the scope is
+    every solid."""
+    from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS_Iterator
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+    if old.ShapeType() != TopAbs_COMPOUND or not old.Location().IsIdentity():
+        return None
+    solids = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(old, TopAbs_SOLID, solids)
+    if solids.Extent() < 2:
+        return None
+
+    def owners_of(kind: Any) -> TopTools_IndexedDataMapOfShapeListOfShape:
+        table = TopTools_IndexedDataMapOfShapeListOfShape()
+        TopExp.MapShapesAndAncestors_s(old, kind, TopAbs_SOLID, table)
+        return table
+
+    by_face = owners_of(TopAbs_FACE)
+    owners: set[int] = set()
+    for face in faces:
+        index = by_face.FindIndex(face)
+        found = {solids.FindIndex(s) for s in by_face.FindFromIndex(index)} if index else set()
+        if not found:
+            return None                                       # a face outside every solid: no body to scope to
+        owners |= found
+    shared = []
+    for kind in (TopAbs_EDGE, TopAbs_VERTEX):
+        table = owners_of(kind)
+        for i in range(1, table.Extent() + 1):
+            group = {solids.FindIndex(s) for s in table.FindFromIndex(i)}
+            if len(group) > 1:
+                shared.append(group)
+    scope = body_scope(owners, shared, solids.Extent())
+    if scope is None:
+        return None
+    inside, outside, placed = [], [], set()
+    iterator = TopoDS_Iterator(old)
+    while iterator.More():
+        child = iterator.Value()
+        index = solids.FindIndex(child) if child.ShapeType() == TopAbs_SOLID else 0
+        if index in scope:
+            inside.append(child)
+            placed.add(index)
+        else:
+            outside.append(child)
+        iterator.Next()
+    if placed != scope:
+        return None                                           # a scope solid nested deeper: split the whole part
+    return inside, outside
+
+
+def split_in_bodies(old: Any, faces: list[Any], edges: list[Any]) -> tuple[Any, Any] | str:
+    """Split `faces` of `old` along `edges` with a `BRepAlgoAPI_Splitter`, handing it only the solids that own the
+    faces (`body_scope`); every other top-level child of `old` is put back unchanged (same TShape, so its ids
+    survive). (new shape, splitter history) or why not. SameParameter is settled on the result, as before."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.TopoDS import TopoDS_Compound, TopoDS_Iterator
+    from OCP.TopTools import TopTools_ListOfShape
+
+    scoped = _scoped_arguments(old, faces)
+    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    for shape in (scoped[0] if scoped is not None else [old]):
+        arguments.Append(shape)
+    for edge in edges:
+        tools.Append(edge)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(arguments)
+    splitter.SetTools(tools)
+    splitter.SetToFillHistory(True)
+    splitter.SetRunParallel(False)  # identical runs must give identical shapes
+    try:
+        splitter.Build()
+    except Exception as exc:  # noqa: BLE001 - a kernel refusal is a decline
+        return f"split_failed: the splitter raised {type(exc).__name__}"
+    if not splitter.IsDone():
+        return "split_failed: the splitter reported errors"
+    if scoped is None:
+        new = splitter.Shape()
+    else:
+        # the split bodies' images, in the part's own child order; the bodies outside the scope as they were
+        images, got = [], splitter.Shape()
+        iterator = TopoDS_Iterator(got)
+        while iterator.More():
+            images.append(iterator.Value())
+            iterator.Next()
+        if len(images) != len(scoped[0]):
+            return (f"split_failed: the op changed the solid count of the split bodies from {len(scoped[0])} "
+                    f"to {len(images)}")
+        new = TopoDS_Compound()
+        builder = BRep_Builder()
+        builder.MakeCompound(new)
+        replaced = {}
+        for body in scoped[0]:
+            modified = list(splitter.Modified(body))
+            if splitter.IsDeleted(body) or len(modified) > 1:
+                return "split_failed: the splitter removed or divided a body"
+            replaced[id(body)] = modified[0] if modified else body
+        iterator = TopoDS_Iterator(old)
+        inside = list(scoped[0])
+        while iterator.More():
+            child = iterator.Value()
+            hit = next((b for b in inside if b.IsEqual(child)), None)
+            builder.Add(new, replaced[id(hit)] if hit is not None else child)
+            iterator.Next()
+    settle_same_parameter(old, new)
+    return new, splitter.History()
+
+
 def _face_compound(old: Any, indices: list[int]) -> Any:
     """A compound of the faces at `indices` of `old` (the very same TShapes)."""
     from OCP.BRep import BRep_Builder
@@ -224,10 +361,9 @@ def _split_continuity(payload: dict) -> dict:
 @register_kernel_fn("op_split_by_proximity")
 def _split_by_proximity(payload: dict) -> dict:
     """Split each face of each pair along iso-curves fine enough that a chord across a patch sags
-    less than `target_ratio` of the gap between the pair (gap_split's plan), all in one splitter."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    less than `target_ratio` of the gap between the pair (gap_split's plan), all in one splitter, handed only the
+    bodies that own the pairs' faces (`split_in_bodies`)."""
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.TopTools import TopTools_ListOfShape
 
     from meshpipeline.cad.repair import gap_split
     from meshpipeline.cad.repair.localize import _face_area
@@ -240,10 +376,12 @@ def _split_by_proximity(payload: dict) -> dict:
     size = gap_split._mesh_size(diagonal)
     area = sum(float(_face_area(faces.FindKey(i))) for i in range(1, faces.Extent() + 1))
     groups: list[tuple[list[int], list]] = []      # (pair, its iso-edges), in the caller's order
+    shapes: dict[int, Any] = {}                    # face index -> the face of `old`, to find its body
     done: set[int] = set()
     count = 0
     for a, b in payload["pairs"]:
         fa, fb = faces.FindKey(a), faces.FindKey(b)
+        shapes[a], shapes[b] = fa, fb
         extrema = BRepExtrema_DistShapeShape(fa, fb)
         if not extrema.IsDone():
             return {"declined": f"unmeasurable: no distance between faces {a} and {b}"}
@@ -265,31 +403,15 @@ def _split_by_proximity(payload: dict) -> dict:
     if not groups:
         return {"declined": "no_change: no face of the pairs is curved enough to sag across its gap"}
 
-    def split_with(shape: Any, edges: list) -> tuple[Any, Any] | str:
-        arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
-        arguments.Append(shape)
-        for edge in edges:
-            tools.Append(edge)
-        splitter = BRepAlgoAPI_Splitter()
-        splitter.SetArguments(arguments)
-        splitter.SetTools(tools)
-        splitter.SetToFillHistory(True)
-        splitter.SetRunParallel(False)  # identical runs must give identical shapes
-        try:
-            splitter.Build()
-        except Exception as exc:  # noqa: BLE001 - a kernel refusal is a decline, as in gap_split
-            return f"split_failed: the splitter raised {type(exc).__name__}"
-        if not splitter.IsDone():
-            return "split_failed: the splitter reported errors"
-        new = splitter.Shape()
+    def split_with(shape: Any, pairs: list[list[int]], edges: list) -> tuple[Any, Any] | str:
         # CRS v5 fix #2: the split's new edges get pcurves whose SameParameter flag the geometry may not honour, as the
-        # divide family's do (`settle_same_parameter`); without this the low_quality rule seed read "invalidated" on
-        # every try at 84148b671b4f's narrow faces (snap-nrm wave: 8 declines, the rule seed never applied)
-        settle_same_parameter(shape, new)
-        return new, splitter.History()
+        # divide family's do (`settle_same_parameter`, inside `split_in_bodies`); without it the low_quality rule seed
+        # read "invalidated" on every try at 84148b671b4f's narrow faces (snap-nrm wave: 8 declines). A face an
+        # earlier pair already split is not in `shape`: the body scope then falls back to the whole part.
+        return split_in_bodies(shape, [shapes[i] for pair in pairs for i in pair], edges)
 
     params: dict[str, Any] = {"target_ratio": payload["target_ratio"]}
-    whole = split_with(old, [e for _, edges in groups for e in edges])
+    whole = split_with(old, [pair for pair, _ in groups], [e for _, edges in groups for e in edges])
     if isinstance(whole, str):
         return {"declined": whole}
     if len(groups) > 1 and (guard(old, whole[0]) or "").startswith("invalidated"):
@@ -297,7 +419,7 @@ def _split_by_proximity(payload: dict) -> dict:
         # and say which pairs were left (a decline of all of them was the old answer)
         current, history, dropped = old, None, []
         for pair, edges in groups:
-            got = split_with(current, edges)
+            got = split_with(current, [pair], edges)
             if isinstance(got, str) or guard(current, got[0]) is not None:
                 dropped.append(pair)
                 continue

@@ -180,6 +180,17 @@ def finish_of(fields: dict) -> str:
     return FINISHED
 
 
+def _same_part_row(out_v: Any, loss: Any, delivered: Any) -> dict | None:
+    """CRS rule 3: the delivered state's `verdict.same_part` row (report.py scores the new rule from it), or None when
+    the input was shipped."""
+    if delivered is None:
+        return None
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
+
+    return same_part(getattr(out_v, "faithful", None), loss, getattr(delivered, "history", ()),
+                     part_diag_mm=getattr(delivered, "part_diag_mm", None)).row()
+
+
 def _layers(v: Any, prefix: str) -> dict:
     faithful_ok = bool(v.faithful is not None and v.faithful.ok)
     f = v.faithful
@@ -551,7 +562,7 @@ def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, so
     # arm's own start, so a healer-only gain is still delivered (the same rule `_search_arm` applies)
     stand_in: Any = SimpleNamespace(changed=outcome.best.brep_path != ws.brep_path, best=outcome.best,
                                     best_verdict=outcome.verdict)
-    loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path)
+    loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True)
             if outcome.best.brep_path != ws.brep_path else None)
     delivered = deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
@@ -561,6 +572,7 @@ def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, so
     fields: dict[str, Any] = {
         **outcome.counters.row(),
         "loss": (loss.row() if loss is not None else None),
+        "same_part": _same_part_row(out_v, loss, delivered),
         **({"ai_stop_reason": picker.stop_reason} if picker is not None and picker.stop_reason else {}),
         # the owner's readable trace, one line per step and one per round, on the row as it is written
         "_triage": {"seq": {"lines": outcome.rounds and outcome.lines() or [],
@@ -621,6 +633,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
 
     if h_mm is None or not h_mm > 0:
         raise ValueError("v5 diagnoses at the mesh size: it needs --h-mm > 0 (or auto)")
+    from meshpipeline.cad.repair_v4.verdict import same_part as SP
     from meshpipeline.cad.repair_v5 import verifier as V
 
     trace = Trace()
@@ -678,15 +691,17 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     changed = outcome.best.brep_path != ws.brep_path
     _events().enter("deliver", changed=changed, **_events().NO_DEFECT)
     stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
-    loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+    loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
     delivered = S.deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
     # THE VERIFIER, once, on the final delivered output (plan 2026-12-02 section 4); its verdict wins over the
     # metrics and goes in the row (`verifier`) for the report's rescues and vetoes
+    sp_row = _same_part_row(out_v, loss, delivered)
     judgment = (V.judge_delivery(input_path=source, output_path=delivered.brep_path, delivered=delivered, out_v=out_v,
                                  loss=loss, matches=outcome.matches.records, history=outcome.seq.counters.history,
                                  ledger=ledger, file_id=entry.sha256, budget_usd=file_budget, route=route,
-                                 job_id=job_id)
+                                 job_id=job_id,
+                                 same_part_result=SP.SamePartResult.from_row(sp_row) if sp_row else None)
                 if delivered is not None else None)
     verifier_usd = (judgment.verdict.cost_usd if judgment is not None and judgment.verdict is not None
                     and not judgment.cached else 0.0)
@@ -697,6 +712,10 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     fields: dict[str, Any] = {
         **outcome.seq.counters.row(),
         "loss": (loss.row() if loss is not None else None),
+        "same_part": sp_row,
+        # the verifier's verdict, when it decided (report.py's rescue and veto lists read it); a run where it could not
+        # decide leaves the metrics to decide and keeps its record in the triage only
+        "verifier": judgment.row() if judgment is not None and judgment.decided_by == V.BY_VERIFIER else None,
         "fallback_ran": outcome.fallback is not None,
         "fallback_improved": bool(outcome.fallback is not None and outcome.fallback_improved),
         "clean_before_fallback": bool(getattr(outcome.seq.verdict, "clean", False)),
@@ -717,10 +736,10 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
                          "budget": file_budget, "search_cap": search_cap,
                          "agent": round(agent.spent_usd, 5) if agent else None,
                          "describe": round(describe.spent_usd, 5) if describe else None},
-        # the verifier's internal verdict (`verifier.Judgment.row()`: same_part, override rescue|veto, ...). In the
-        # triage until report.py's ArmRow declares a `verifier` field (PR C owns the report)
+        # the verifier's full internal record, whoever decided (`verifier.Judgment.row()`). Not under the key
+        # "verifier": report.py reads that one as the verifier's verdict, and a metrics-decided record is not one
         "_triage": {"v5": {"lines": outcome.lines(), "fallback": outcome.fallback_why,
-                           "verifier": judgment.row() if judgment is not None else None,
+                           "verifier_record": judgment.row() if judgment is not None else None,
                            "agent": agent.summary() if agent is not None else None,
                            "describe": describe.summary() if describe is not None else None,
                            "matches": outcome.matches.counts(),

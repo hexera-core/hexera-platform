@@ -410,11 +410,11 @@ CRS_V5_AGENT: bool = bool_env("CRS_V5_AGENT", "false")
 CRS_V5_FALLBACK: bool = bool_env("CRS_V5_FALLBACK", "true")
 
 #: CRS v5: the whole file's wall, in seconds - read, heal, class repairs, broader repair and delivery. The measured
-#: dev waves ran 1800 s base. The node's outer clock is this plus CAD_REPAIR_TIMEOUT_S (the v3 fallback's own).
-CRS_V5_FILE_WALL_S: float = float(optional_env("CRS_V5_FILE_WALL_S", "1800"))
+#: dev waves ran 1800 s base; raised 3x by owner rule 2026-12-02 (was 1800). The node's outer clock is this plus CAD_REPAIR_TIMEOUT_S (the v3 fallback's own).
+CRS_V5_FILE_WALL_S: float = float(optional_env("CRS_V5_FILE_WALL_S", "5400"))
 
-#: CRS v5: the broader repair's search wall, in seconds (the class loop gets `limits.CLASS_LOOP_SHARE` of it on top). As measured: 600.
-CRS_V5_SEARCH_WALL_S: float = float(optional_env("CRS_V5_SEARCH_WALL_S", "600"))
+#: CRS v5: the broader repair's search wall, in seconds (the class loop gets `limits.CLASS_LOOP_SHARE` of it on top). As measured: 600; raised 3x by owner rule 2026-12-02.
+CRS_V5_SEARCH_WALL_S: float = float(optional_env("CRS_V5_SEARCH_WALL_S", "1800"))
 
 
 def v5_force_fail() -> bool:

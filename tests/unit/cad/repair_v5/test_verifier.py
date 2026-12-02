@@ -366,3 +366,34 @@ def test_one_worst_case_verifier_call_fits_in_the_reserve_on_the_dearest_route()
     n, tokens = images_in(messages)
     est += max(0, tokens - n * IMAGE_TOKENS) * 10.0 / 1e6
     assert n == 2 * V.MAX_SITES + 2 * V.MAX_WHOLE_VIEWS and est < V.VERIFIER_RESERVE_USD
+
+
+def test_when_the_verifier_decides_the_metric_flags_give_way() -> None:
+    from meshpipeline.cad.repair_v5.result import CHANGES_SIGNIFICANT, PART_DESTROYED, SAME_PART_FAIL, from_v5
+
+    verdict = SimpleNamespace(clean=True, panel=[], faithful=None)
+    failed = SimpleNamespace(verdict="fail", destroyed=True)
+
+    def run(**kw: Any) -> Any:
+        return from_v5(choice="meshing", input_verdict=SimpleNamespace(clean=False), final_verdict=verdict,
+                       delivered=True, history=(), matches=(), seconds=1.0, spend_usd=0.5, same_part=failed, **kw)
+
+    alone = run()
+    assert SAME_PART_FAIL in alone.flags and PART_DESTROYED in alone.flags and alone.needs_review
+    rescued = run(verifier_decided=True)
+    assert not ({SAME_PART_FAIL, PART_DESTROYED} & set(rescued.flags)) and not rescued.needs_review
+    vetoed = run(verifier_decided=True, changes_significant=True)
+    assert vetoed.flags == (CHANGES_SIGNIFICANT,) and not vetoed.needs_review
+
+
+def test_the_row_the_report_reads_names_rescues_and_vetoes() -> None:
+    row = V.verify(_inputs(metric="fail"), call=FakeModel(_answer(True)), route="r").row()
+    assert row["rescued"] and not row["vetoed"] and row["verdict"] == "same_part" and row["confidence"] == 0.9
+    row = V.verify(_inputs(metric="pass"), call=FakeModel(_answer(False)), route="r").row()
+    assert row["vetoed"] and not row["rescued"] and row["verdict"] == "not_same_part"
+
+
+def test_the_real_metric_check_feeds_the_verifier() -> None:
+    sp = V.same_part_check(None, None, [])
+    verdict, rows = V.metric_rows(sp)
+    assert sp is not None and verdict in V.METRIC_STATUSES and {r.name for r in rows} >= {"bbox", "union_volume"}
