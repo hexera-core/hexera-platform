@@ -182,7 +182,7 @@ def render_sites(input_path: str | Path, output_path: str | Path, sites: Sequenc
     views = WHOLE_VIEWS if whole_views else {}
     try:
         raw = bounded_child.run(_site_render_kernel,
-                                (str(input_path), str(output_path), [s.to_json() for s in chosen],
+                                (str(Path(input_path).resolve()), str(Path(output_path).resolve()), [s.to_json() for s in chosen],
                                  {k: list(v) for k, v in views.items()}, [int(site_px), int(whole_px)]),
                                 float(budget_s))
     except Exception as exc:  # noqa: BLE001 - a render is evidence; failure is a result
@@ -263,6 +263,7 @@ def site_camera(frame: Box, part: Box) -> Camera:
 
 
 def _read(path: str) -> Any:
+    from meshpipeline.cad.repair_v4 import kernel_calls  # noqa: F401 - first: it wires the kernel modules
     from meshpipeline.cad.repair_v4.ws_kernel import read_brep
 
     if path.lower().endswith((".brep", ".brp")):
@@ -332,12 +333,18 @@ def _draw(surface: Any, highlight: Sequence[int], frame: Box | None, camera: Cam
     try:
         plotter.background_color = pv.Color("white")
         # every face drawn unmerged, so each face's boundary is its own outline: the B-rep's edges, not the triangles
-        plotter.add_mesh(surface, color=BASE_COLOUR, smooth_shading=False, specular=0.15)
-        if highlight:
-            mask = np.isin(surface.cell_data["face"], np.asarray(list(highlight), dtype=np.int64))
-            if mask.any():
-                plotter.add_mesh(surface.extract_cells(np.nonzero(mask)[0]), color=SITE_COLOUR,
-                                 smooth_shading=False)
+        # the named faces are cut OUT of the base and drawn on their own: an overlay would z-fight the base
+        mask = (np.isin(surface.cell_data["face"], np.asarray(list(highlight), dtype=np.int64)) if highlight
+                else np.zeros(surface.n_cells, dtype=bool))
+        if mask.all():
+            plotter.add_mesh(surface, color=SITE_COLOUR, smooth_shading=False, specular=0.15)
+        elif mask.any():
+            plotter.add_mesh(surface.extract_cells(np.nonzero(~mask)[0]), color=BASE_COLOUR, smooth_shading=False,
+                             specular=0.15)
+            plotter.add_mesh(surface.extract_cells(np.nonzero(mask)[0]), color=SITE_COLOUR, smooth_shading=False,
+                             specular=0.15)
+        else:
+            plotter.add_mesh(surface, color=BASE_COLOUR, smooth_shading=False, specular=0.15)
         outline = surface.extract_feature_edges(boundary_edges=True, feature_edges=False,
                                                 non_manifold_edges=False, manifold_edges=False)
         if outline.n_points:
