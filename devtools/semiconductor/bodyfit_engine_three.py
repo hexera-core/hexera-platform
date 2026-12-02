@@ -185,33 +185,40 @@ def main(argv) -> int:
                   castellate="--castellate" in sys.argv)
     print(f"stages     {len(st)}: " + " -> ".join(s.name for s in st))
 
-    if case.exists():
-        shutil.rmtree(case)
-    (case / "constant" / "triSurface").mkdir(parents=True)
-    (case / "system").mkdir(exist_ok=True)
-    shutil.copy(FLUID, case / "constant" / "triSurface" / "coolant.stl")
-    shutil.copy(CHIP, case / "constant" / "triSurface" / "chip.stl")
-    from meshpipeline.engines.bodyfit import dicts
-    for name, text in dicts.case_skeleton().items():
-        (case / "system" / name).write_text(text)
-    for s in st:
-        if s.dict_name:
-            # a region's dicts live in `system/<region>/`, so a dict name may carry a directory
-            out_path = case / "system" / s.dict_name
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(s.dict_text)
-    print("case written from the engine's own modules, no hand-written dicts")
-
-    # --measure-only RUNS NOTHING AND MEASURES WHAT IS THERE. Everything below this point reads
-    # the case off disk - the checkMesh logs, the boundary files, the polyMesh - so the gates and
-    # the measurement work unchanged over a mesh that already exists. Added because the plate mesh
-    # was finished and good and its measurement had to be killed for taking longer than the mesh;
-    # the alternative was re-meshing for 7 h, or keeping a second copy of the call sequence that
+    # --measure-only WRITES NOTHING AND RUNS NOTHING. Everything below this branch reads the case
+    # off disk - the checkMesh logs, the boundary files, the polyMesh - so the gates and the
+    # measurement work unchanged over a mesh that already exists. It exists because the plate mesh
+    # was finished and good and the measurement after it had to be killed for taking longer than
+    # the mesh did; the alternatives were a 7 h re-mesh, or a second copy of the call sequence that
     # decides which band, which patch, which axis and which cell, and a second copy of THAT is a
-    # second source of truth for the delivered resolution.
+    # second source of truth for what the delivered resolution IS.
+    #
+    # THE GUARD STARTS HERE AND NOT TWENTY LINES LOWER, which is the whole lesson. The first
+    # version of it wrapped only the docker stage run, because that is the part that MESHES. The
+    # `shutil.rmtree(case)` below rebuilds the case from scratch on every run, so --measure-only
+    # deleted the 59,058,510 cell mesh it had been asked to measure, and every log.* beside it. A
+    # guard on a read-only mode has to cover everything that WRITES, not everything that is slow.
     if "--measure-only" in argv:
-        print("--measure-only  nothing is run; the case on disk is measured as it stands")
+        print("--measure-only  nothing is written and nothing is run; "
+              "the case on disk is measured as it stands")
     else:
+        if case.exists():
+            shutil.rmtree(case)
+        (case / "constant" / "triSurface").mkdir(parents=True)
+        (case / "system").mkdir(exist_ok=True)
+        shutil.copy(FLUID, case / "constant" / "triSurface" / "coolant.stl")
+        shutil.copy(CHIP, case / "constant" / "triSurface" / "chip.stl")
+        from meshpipeline.engines.bodyfit import dicts
+        for name, text in dicts.case_skeleton().items():
+            (case / "system" / name).write_text(text)
+        for s in st:
+            if s.dict_name:
+                # a region's dicts live in `system/<region>/`, so a name may carry a directory
+                out_path = case / "system" / s.dict_name
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(s.dict_text)
+        print("case written from the engine's own modules, no hand-written dicts")
+
         uid = os.getuid()
         script = "; ".join(f"{' '.join(s.argv)} > {s.log_name()} 2>&1" for s in st) + "; true"
         subprocess.run(f"docker run --rm -u {uid}:{uid} -v {case.resolve()}:/case -w /case "
