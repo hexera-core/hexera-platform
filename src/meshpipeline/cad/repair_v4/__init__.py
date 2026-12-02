@@ -85,7 +85,8 @@ VERDICT_ONLY_ARMS = ("input_only", "staged")
 ROUTE: str | None = None
 #: Time kept back out of the deadline for the STEP write and the teardown.
 WRITE_RESERVE_S = 30.0
-READ_TIMEOUT_S = 120.0
+#: raised 3x by owner rule 2026-12-02 (was 120.0)
+READ_TIMEOUT_S = 360.0
 WRITE_TIMEOUT_S = 120.0
 
 

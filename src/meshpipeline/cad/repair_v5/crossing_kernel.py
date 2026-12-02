@@ -16,7 +16,8 @@ from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
 
-CALL_BUDGET_S = 45.0
+#: raised 3x by owner rule 2026-12-02 (was 45.0)
+CALL_BUDGET_S = 135.0
 MAX_NAMED_FACES = 12
 MAX_PARTNERS_PER_FACE = 8
 

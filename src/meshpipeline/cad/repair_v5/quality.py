@@ -271,9 +271,8 @@ def attach_quality(defects: list[Defect], faults: list[QualityFault], sites: dic
 
 
 #: the detectors' share of one diagnosis
-FACTS_BUDGET_S = 30.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+FACTS_BUDGET_S = 90.0
 def measure(pool: Any, ws: Any, *, h_mm: float, faces: list[int] | None = None) -> dict | None:
     """One `v5_quality_facts` call on `ws` at e = `E_OF_H` x `h_mm`; None when the kernel gave no answer (a
     measurement that failed degrades the causes, never loses a defect)."""
@@ -323,9 +322,8 @@ STRIP_WIDTH_OF_H = 1.0
 #: schema range [30, 60]
 STRIP_SPLIT_SHARE = 0.75
 STRIP_DEG_RANGE = (30.0, 60.0)
-STRIP_BUDGET_S = 20.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 20.0)
+STRIP_BUDGET_S = 60.0
 def strip_points(sites: Any, member: str | None, first: list, panel: Any = ()) -> list[tuple[float, float, float]]:
     """The defect's own worst points first, then every other site's points of the SAME member, then the full check's
     own located worst elements of that member (`panel`: the verdict's members), deduplicated: the mesher's worst
