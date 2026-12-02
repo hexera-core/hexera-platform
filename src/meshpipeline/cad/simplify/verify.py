@@ -41,10 +41,17 @@ per-feature pieces decide as above.
 
 A PACKAGE READ AGAINST ITS SIGN. By the same monotonicity a package whose removals all add material can only
 lower the compliance. A reading the other way (beyond PACKAGE_SIGN_TOL of the budget) is the two whole-part
-meshes disagreeing, and the package is measured again at two other mesh sizes (_remeasure), decided only when
-both readings are possible and agree. Readings that are impossible again are not noise but the whole-part
-mesh's own error around the removed features - nist_ctc_05's fifteen features read +0.069% and +0.088% at
-1.00 and 1.02 x the size - and the package stays not measured.
+meshes disagreeing: the clusters decide (below) or, when they cannot be measured, the package is measured again at
+two other mesh sizes (_remeasure), decided only when both readings are possible and agree. Nearby sizes can
+disagree the same way (nist_ctc_05's fifteen features: +0.069% and +0.088% at 1.00 and 1.02 x the size, -0.020%
+with its end trim moved 0.1 mm), and then the package stays not measured.
+
+THE PACKAGE, LOCALLY. The whole-part package solve is at the driver's size, and on some parts its two meshes differ by
+as much as the budget (nist_ctc_05: -0.18% to +0.09% for one package as its meshes moved by a hair). So the accepted
+features are also measured in pieces: those whose regions overlap removed together in one piece per cluster, the
+rest by their own estimates, summed. Features apart act on each other only through the whole part's field, which the
+driver already carries. A package is kept only when both readings are inside the budget, at the larger; when the
+whole part read against its sign, on the clusters' alone; when the clusters cannot be measured, as before.
 """
 from __future__ import annotations
 
@@ -165,6 +172,17 @@ PACKAGE_SIGN_TOL = 0.1
 #: second kind again, and the package stays not measured
 PACKAGE_REMEASURE: tuple[float, ...] = (1.02, 0.98)
 PACKAGE_AGREE_TOL = 0.25
+#: THE PACKAGE, LOCALLY (_clusters, verify_package): the accepted features whose regions overlap are removed together in
+#: one piece per cluster, at the pieces' size, and the package is the clusters' and the lone features' estimates
+#: summed. The whole-part package solve, at the driver's size, read nist_ctc_05's fifteen features anywhere from
+#: -0.18% to +0.09% as its meshes moved by a hair, where the part solved at half the size read -0.071% and the
+#: clusters -0.082%; on the parts it reads precisely the clusters agree with it to 0.01% of the part's stiffness
+#: (tees, heat sink, holeplate_r2, 3 Dec). Both must be inside the budget (_with_clusters); the clusters alone decide
+#: only when the whole part read against its sign, and the whole part alone when the clusters cannot be measured.
+PACKAGE_BY_CLUSTERS = True
+#: the local estimates read low against the whole part (bench median 0.94 x; holeplate_r2 0.92 x), so the clusters'
+#: package counts as their sum divided by this
+CLUSTER_READS = 0.9
 #: a re-measurement's mesh holds up to (1 / 0.98)^3 = 1.06 times the driver-size one's tets: its solves are expected to
 #: take this much longer than those already timed
 REMEASURE_SLOWER = 1.1
@@ -1446,21 +1464,6 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         gxyz, gu = field_npz["xyz"], field_npz["u"]
 
         h_loc = h / REFINE
-        pending: list[tuple[FeatureToVerify, dict, dict]] = []
-        for f, region, wd, est_p in cuts:
-            if f.id in grouped:
-                continue
-            lo, hi = np.array(region[:3]) - 2 * h, np.array(region[3:]) + 2 * h
-            near = np.all((gxyz >= lo) & (gxyz <= hi), axis=1)
-            if int(near.sum()) < 4:
-                results[f.id] = FeatureEstimate(f.id, False, why="the driver has no nodes in its region")
-                continue
-            np.savez(wd / "drive.npz", xyz=gxyz[near], u=gu[near])
-            base = {"kind": PIECE, "h": h_loc, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(), "max_tets": max_tets,
-                    "region": list(region), "tol": tol, "drive": str(wd / "drive.npz"), "est_tets": est_p}
-            pending.append((f, {**base, "brep": str(wd / "orig.brep"), "work": str(wd / "o")},
-                            {**base, "brep": str(wd / "simp.brep"), "work": str(wd / "s")}))
-
         driver_s = float(drv.get("mesh_s") or 0.0) + float(drv.get("solve_s") or 0.0)
         # the original's solve already made by the bound is not reserved again: the package's one solve is
         if not PACKAGE_CHECK:
@@ -1473,25 +1476,45 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
         memory = TetBudget(max_tets)
 
-        def _run(spec: dict) -> dict:
-            with memory.hold(int(spec.get("est_tets") or 0)):
-                budget_s = left() - reserve          # read once the piece may start: the wait spends the clock
-                if budget_s <= 0:
-                    return {"ok": False, "why": "out of time"}
-                try:
-                    return runner(spec, budget_s)
-                except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
-                    return {"ok": False, "why": f"{type(exc).__name__}"}
+        def solve_pieces(items, keep_back: float) -> dict[str, FeatureEstimate]:
+            """Each (feature, region, directory, estimated tets) solved as a pair of pieces under the driver's field,
+            `keep_back` seconds of the clock left for what follows: {id: estimate}."""
+            out: dict[str, FeatureEstimate] = {}
+            pending: list[tuple[FeatureToVerify, dict, dict]] = []
+            for f, region, wd, est_p in items:
+                lo, hi = np.array(region[:3]) - 2 * h, np.array(region[3:]) + 2 * h
+                near = np.all((gxyz >= lo) & (gxyz <= hi), axis=1)
+                if int(near.sum()) < 4:
+                    out[f.id] = FeatureEstimate(f.id, False, why="the driver has no nodes in its region")
+                    continue
+                np.savez(wd / "drive.npz", xyz=gxyz[near], u=gu[near])
+                base = {"kind": PIECE, "h": h_loc, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(),
+                        "max_tets": max_tets, "region": list(region), "tol": tol, "drive": str(wd / "drive.npz"),
+                        "est_tets": est_p}
+                pending.append((f, {**base, "brep": str(wd / "orig.brep"), "work": str(wd / "o")},
+                                {**base, "brep": str(wd / "simp.brep"), "work": str(wd / "s")}))
 
-        specs = [s for _, so, ss in pending for s in (so, ss)]
-        if jobs <= 1:
-            answers = [_run(s) for s in specs]
-        else:
-            with ThreadPoolExecutor(max_workers=jobs) as ex:
-                answers = list(ex.map(_run, specs))
-        for n, (f, _, _) in enumerate(pending):
-            po, ps = answers[2 * n], answers[2 * n + 1]
-            results[f.id] = _estimate(f.id, po, ps, float(w_global))
+            def _run(spec: dict) -> dict:
+                with memory.hold(int(spec.get("est_tets") or 0)):
+                    budget_s = left() - keep_back    # read once the piece may start: the wait spends the clock
+                    if budget_s <= 0:
+                        return {"ok": False, "why": "out of time"}
+                    try:
+                        return runner(spec, budget_s)
+                    except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
+                        return {"ok": False, "why": f"{type(exc).__name__}"}
+
+            specs = [x for _, so, ss in pending for x in (so, ss)]
+            if jobs <= 1:
+                answers = [_run(x) for x in specs]
+            else:
+                with ThreadPoolExecutor(max_workers=jobs) as ex:
+                    answers = list(ex.map(_run, specs))
+            for n, (f, _, _) in enumerate(pending):
+                out[f.id] = _estimate(f.id, answers[2 * n], answers[2 * n + 1], float(w_global))
+            return out
+
+        results.update(solve_pieces([c for c in cuts if c[0].id not in grouped], reserve))
 
         for fid in grouped:
             results[fid] = FeatureEstimate(fid, True, why="bounded with its group, not solved alone")
@@ -1505,15 +1528,53 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         if not accepted or not PACKAGE_CHECK:
             return PackageVerdict(verdicts, estimates, budget, margin, spent=spent,
                                   estimated_change=change, driver=driver_info)
+        kept = [f for f in features if f.id in accepted]
+
+        def by_clusters() -> dict | None:
+            """The package from local pieces (PACKAGE_BY_CLUSTERS): each cluster of accepted features whose regions
+            overlap removed together in one piece, plus the lone features' and a bounded group's own changes. None
+            when that cannot be measured here - a feature with no region, a cluster's region the whole part or too
+            large, or a cut that moved (the whole-part solve decides instead); not measured when the clock ran out."""
+            regions = {f.id: region for f, region, _, _ in cuts}
+            alone = [f for f in kept if f.id not in grouped]
+            if any(f.id not in regions or results[f.id].estimate is None for f in alone):
+                return None
+            groups = _clusters(alone, regions)
+            together = [_cluster_feature(n, g) for n, g in enumerate(g for g in groups if len(g) > 1)]
+            (root / "clusters").mkdir(exist_ok=True)
+            ccuts, cfailed = _cut_pieces(t_orig, together, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol,
+                                         root=root / "clusters", go_on=lambda: left() > 0)
+            measured = solve_pieces(ccuts, 0.0)
+            for e in [*cfailed.values(), *measured.values()]:
+                if not e.ok and any(w in str(e.why) for w in ("out of time", "timed out")):
+                    return {"ok": False, "method": "clusters", "why": f"{e.id}: {e.why}"}
+                if not e.ok or e.estimate is None or (e.cut_mismatch or 0.0) > CUT_MISMATCH_LIMIT:
+                    return None
+            lone = sum(float(results[g[0].id].estimate or 0.0) for g in groups if len(g) == 1)
+            local = group_change + lone + sum(float(e.estimate or 0.0) for e in measured.values())
+            return {"ok": True, "method": "clusters", "change": local / CLUSTER_READS, "local_sum": local,
+                    "clusters": [{"members": [f.id for f in g], "estimate": measured[c.id].estimate,
+                                  "members_sum": sum(float(results[f.id].estimate or 0.0) for f in g),
+                                  "elements": measured[c.id].elements}
+                                 for c, g in zip(together, (g for g in groups if len(g) > 1), strict=True)],
+                    "alone": sum(1 for g in groups if len(g) == 1), "group_change": group_change}
+
         if accepted == set(grouped):
             package = group_package           # that group alone, already measured
         else:
-            package = _check_package(t_orig, [f for f in features if f.id in accepted],
-                                     every=accepted == {f.id for f in features}, w_all=float(w_global),
-                                     runner=runner, root=root, h=h, mode=mode, lc=lc, max_tets=max_tets,
-                                     tol=tol, left=left, known_original=known_original)
-        kept = [f for f in features if f.id in accepted]
+            package = _check_package(t_orig, kept, every=accepted == {f.id for f in features},
+                                     w_all=float(w_global), runner=runner, root=root, h=h, mode=mode, lc=lc,
+                                     max_tets=max_tets, tol=tol, left=left, known_original=known_original)
         package = _against_its_sign(package, kept, budget)
+        # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS), unless the whole part has already refused it: a whole-part
+        # reading inside the budget is kept only when the clusters' is too, and one read against its sign is
+        # replaced by theirs. A package that is one bounded group was measured whole by the bound
+        if (PACKAGE_BY_CLUSTERS and accepted != set(grouped)
+                and (package.get("noise") or (package.get("ok")
+                                              and abs(float(package.get("change") or 0.0)) <= budget))):
+            local = by_clusters()
+            if local is not None:
+                package = _with_clusters(package, local)
         if package.get("noise") and PACKAGE_REMEASURE:
             # the pair is timed as the solves already made were, alone; side by side when both fit the memory
             alone = max(driver_s, original_s) / (SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0)
@@ -1616,6 +1677,52 @@ def _against_its_sign(package: dict, accepted: Sequence[FeatureToVerify], budget
     return {**package, "ok": False, "noise": True,
             "why": (f"together they measured {c:+.4%}, a change removing them cannot make: the whole-part meshes of "
                     f"this part differ by more than the reading")}
+
+
+def _with_clusters(whole: dict, local: dict) -> dict:
+    """The package once the clusters are measured (PACKAGE_BY_CLUSTERS): not measured when they were not; theirs
+    alone when the whole part read against its sign (`noise`); else both, at the larger reading - the whole part
+    guards against a piece that reads low (KFL08's one fillet: its piece +0.099% where the part solved at a half and
+    a fifth of the size read +0.033% and -0.013%), the clusters against the whole part's own mesh noise."""
+    if not local.get("ok"):
+        return {**local, "whole": whole}
+    if whole.get("noise"):
+        return {**local, "whole": whole}
+    worst = max((float(whole["change"]), float(local["change"])), key=abs)
+    return {**local, "method": "clusters+whole", "change": worst, "whole": whole}
+
+
+def _clusters(features: Sequence[FeatureToVerify], regions: Mapping[str, Sequence[float]]) -> list[list[FeatureToVerify]]:
+    """The features grouped by overlapping regions (transitively), in their order: features whose regions do not
+    overlap act on each other only through the whole part's field, which the driver already holds."""
+    def overlap(a: Sequence[float], b: Sequence[float]) -> bool:
+        return all(a[i] < b[i + 3] and b[i] < a[i + 3] for i in range(3))
+    parent = {f.id: f.id for f in features}
+
+    def find(k: str) -> str:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+    for i, a in enumerate(features):
+        for b in features[i + 1:]:
+            if overlap(regions[a.id], regions[b.id]):
+                parent[find(a.id)] = find(b.id)
+    groups: dict[str, list[FeatureToVerify]] = {}
+    for f in features:
+        groups.setdefault(find(f.id), []).append(f)
+    return list(groups.values())
+
+
+def _cluster_feature(n: int, members: Sequence[FeatureToVerify]) -> FeatureToVerify:
+    """A cluster as one feature: every member's faces, their joint box, the largest radius (so its region holds each
+    member's own)."""
+    lo = [min(f.bbox[i] for f in members) for i in range(3)]
+    hi = [max(f.bbox[i + 3] for f in members) for i in range(3)]
+    box = (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
+    adds = {f.adds for f in members}
+    return FeatureToVerify(f"cluster{n}", "cluster", max(f.radius for f in members), box,
+                           tuple(sig for f in members for sig in f.faces), adds=adds.pop() if len(adds) == 1 else None)
 
 
 def _remeasure(package: dict, accepted: Sequence[FeatureToVerify], *, t_orig, budget: float, runner, root: Path,

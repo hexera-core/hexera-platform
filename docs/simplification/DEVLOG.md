@@ -1217,3 +1217,59 @@ sign, inside the budget) where they had read +0.0694% and +0.0882%. The per-feat
 about -0.08%. So the accept now agrees with the ledger, but on this part the whole-part package check is about as
 precise as the budget itself. Whether it accepts depends on sub-millimetre geometry. The cluster-local check (DEVLOG
 2 Dec, late night) is the way to make it not depend on that.
+
+## 2026-12-03 (later) - the package measured locally as well: clusters of overlapping features in one piece each
+
+**The experiment** (`scratchpad prof/cluster_exp.py`, bench only, 16 vCPU). Each part's kept features were grouped
+by overlapping regions (transitively). Each cluster was measured in one piece at the pieces' size, with all its
+members removed together and the package (the part with those features removed) as the driver. The cluster-local
+package is the clusters' estimates plus the lone features' own, summed. It was compared with the whole-part package
+(original against package) at several mesh sizes. Changes are in % of the part's stiffness:
+
+| part | clusters | cluster-local | sum of members | whole at h | finer whole solves |
+|---|---|---|---|---|---|
+| nist_ctc_05 (15 features) | 4 (3, 4, 5, 3) | -0.082 | -0.114 | -0.177 / -0.071 / -0.105 (1.00 / 1.02 / 0.98 h); elsewhere +0.069, +0.088, -0.020, -0.011 | -0.039 (h/1.5), **-0.071 (h/2)** |
+| tee_dn50_8b (8 holes) | 1 (all 8) | -0.0014 | **+0.0376** | -0.0042 | -0.0024 |
+| tee_reducing (4 holes) | none | +0.0009 | +0.0009 | +0.0001 | -0.0001 |
+| holeplate_r2 (2 holes) | none | -0.064 | -0.064 | -0.069 | -0.071 |
+| heat sink (24 fillets) | 2 | -0.0000 | +0.0000 | +0.0033 | +0.0022 |
+| PVC elbow (1 fillet) | - | -0.078 | -0.078 | -0.074 | -0.044 |
+| KFL08 (1 fillet) | - | **+0.099** | +0.099 | -0.039 | +0.039 (h/1.5), +0.033 (h/2), -0.013 (h/2.5) |
+
+- The cluster-local reading agrees with the best whole-part reading to about 0.01% wherever the whole part is precise
+  (the tees, the heat sink, holeplate_r2). On nist_ctc_05 it is within 0.011% of the h/2 solve, while the whole part
+  at the driver's size reads anywhere from -0.18% to +0.09%.
+- The sum of members is worse than the clusters: the tee's 8 holes sum to +0.038% (the impossible sign) against
+  -0.0014% for the cluster. Nearby holes shadow each other (nist clusters 0.81x and 0.89x their members' sum).
+- **A single piece can be off by the whole budget**: KFL08's fillet reads +0.099% in its piece where the part solved
+  at h/2 and h/2.5 reads +0.033% and -0.013%. That error is the safe direction, but nothing says the next one will be.
+  On the parts where the whole-part solve is precise, it is the only guard against a piece that reads low.
+
+**So both decide** (`PACKAGE_BY_CLUSTERS`, `_with_clusters`):
+- The whole-part package is solved as before. Over the budget (and read the possible way), it refuses, and the
+  clusters are not solved.
+- Inside the budget, the clusters are solved too (lone features add their own estimates, no new solve). The package
+  is kept only when the clusters' reading is also inside, and it reports the larger of the two. The clusters' sum is
+  divided by `CLUSTER_READS` = 0.9, because pieces read low (bench median 0.94x; holeplate_r2 0.92x).
+- Read against its sign (the whole part shown to be noise), the clusters decide alone. That replaces the
+  re-measurement wherever the clusters can be cut.
+- A cluster that cannot be measured here (its region the whole part, too large, a cut that moved) leaves the
+  whole-part rules as they were. A cluster the clock stops keeps nothing.
+
+This is never less safe than before, except that a whole-part reading against its sign is now decided by the
+clusters instead of refused.
+
+**Rescreen (47 parts):**
+
+| part | before | after |
+|---|---|---|
+| holeplate_r2 | kept 2 holes, 58.8 s | kept, 66.9 s: whole -0.069%, clusters (2 lone holes) -0.064 / 0.9; package -0.072% |
+| nist_ctc_05 | kept 15 (whole read -0.020%) | **refused**: the whole read -0.011%; the clusters started at 95 s and cluster2 ran out of the clock (119.6 s) |
+| nist_ctc_04 | out of time, 135.7 s | refused in 9.0 s (the previous commit) |
+
+The six bound-path parts are unchanged, as is everything else. Total 1404 s -> 1334 s.
+
+nist_ctc_05 loses its local simplification to the clock, not to a reading. Its earlier keep rested on a whole-part
+reading that this part makes anywhere from -0.18% to +0.09%. Live it could not finish the check anyway (2.2x slower).
+**Next for it:** solve the clusters beside the whole-part package instead of after it (independent work; the
+OpenCASCADE cuts must stay in one thread). That saves about the package's 14 s, which is roughly what cluster2 lacked.

@@ -2,6 +2,7 @@
 # Boundaries: no gmsh and no CalculiX - the mesher, solver and job runner are fakes; OpenCASCADE builds the geometry. tests/native/test_native_simplify_verify.py runs the real tools.
 from __future__ import annotations
 
+import dataclasses
 import math
 import threading
 import time
@@ -156,6 +157,12 @@ def test_a_mesh_larger_than_the_check_solves_is_not_solved(tmp_path):
                     mesher=lambda *a: _mesh({"NFIX": [1], "NLOAD": [10]}), solver=_solver(seen))
     assert not out["ok"] and "tets" in out["why"] and seen == []
 
+
+@pytest.fixture
+def whole_part_package(monkeypatch):
+    """The whole-part package check, which decides when the clusters cannot be measured (PACKAGE_BY_CLUSTERS), studied
+    on its own."""
+    monkeypatch.setattr(V, "PACKAGE_BY_CLUSTERS", False)
 
 # THE PACKAGE, ON A REAL PLATE WITH A FAKE RUNNER
 
@@ -338,6 +345,7 @@ def _verify(runner, *, budget=0.002, margin=0.5):
                                    deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_every_feature_kept_reuses_the_driver_and_reports_the_measured_change():
     runner = _PackageRunner(w_original=1.0e6, w_all=1.0e6 * (1 + 0.0009))
     feats, pv = _verify(runner)
@@ -349,6 +357,7 @@ def test_every_feature_kept_reuses_the_driver_and_reports_the_measured_change():
     assert pv.to_dict()["package"]["change"] == pytest.approx(-0.0009)
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_an_original_that_does_not_mesh_is_solved_with_its_package_in_the_next_mesher_mode():
     # every feature kept, but the trimmed original meshes only frontally: the driver's answer, meshed the
     # default way, is not compared with it - the simplified part is solved again in the original's mode
@@ -362,6 +371,7 @@ def test_an_original_that_does_not_mesh_is_solved_with_its_package_in_the_next_m
     assert sorted(pv.accepted) == sorted(f.id for f in feats)
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_package_that_measures_over_budget_keeps_nothing():
     feats, pv = _verify(_PackageRunner(w_original=1.0e6, w_all=1.0e6 * (1 + 0.005)))
     assert pv.accepted == ()
@@ -370,6 +380,7 @@ def test_a_package_that_measures_over_budget_keeps_nothing():
     assert pv.spent == 0.0 and pv.estimated_change == 0.0
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_package_that_cannot_be_measured_keeps_nothing():
     feats, pv = _verify(_PackageRunner(fail_original=True))
     assert pv.accepted == ()
@@ -377,6 +388,7 @@ def test_a_package_that_cannot_be_measured_keeps_nothing():
     assert "the original did not solve" in pv.verdicts[0].detail
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_partial_package_is_solved_with_only_the_kept_features_removed():
     # margin 1.0 and a budget between one hole's 0.0503% and two: the ledger keeps exactly one
     runner = _PackageRunner(w_original=1.0e6, w_some=1.0e6 * (1 + 0.0005))
@@ -582,6 +594,7 @@ def test_a_group_that_is_not_one_signed_is_not_bounded_and_the_pieces_decide_its
     assert pv.package["ok"] and pv.package.get("method") != "bound"
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_one_signed_package_is_bounded_only_when_the_booleans_agree_with_its_labels():
     plate = _plate_with_holes()
     simplified, feats = _features(plate, adds={"hole0": False, "hole1": False})   # filled holes said to take material
@@ -592,6 +605,7 @@ def test_a_one_signed_package_is_bounded_only_when_the_booleans_agree_with_its_l
     assert pv.package.get("method") != "bound"
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_bound_over_the_budget_hands_the_original_s_solve_to_the_package_check():
     # each hole's piece reads about 0.42%, both together 0.84%: over a 0.6% budget, so the bound fails and the
     # ledger keeps one - and the package check reuses the original the bound already solved
@@ -663,6 +677,7 @@ def test_a_group_inside_the_budget_alone_is_kept_and_only_the_other_group_gets_p
     assert pv.package["method"] == "bound_group" and pv.estimated_change == pytest.approx(pv.driver["bound"]["removes"])
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_the_ledger_adds_to_a_kept_group_from_what_that_group_spent_and_the_package_decides():
     part = _ribbed_plate()
     simplified, feats = _features(part)
@@ -944,6 +959,7 @@ def _noisy(runner, budget=0.001):
     return feats, _bound_verify(plate, simplified, feats, runner, budget=budget)
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_package_read_against_its_sign_is_decided_on_two_readings_at_other_sizes_that_agree():
     runner = _NoisyRunner({1.0: +0.001076, 1.02: -0.000070, 0.98: -0.000041})     # nist_ctc_05's three readings
     feats, pv = _noisy(runner)
@@ -956,6 +972,7 @@ def test_a_package_read_against_its_sign_is_decided_on_two_readings_at_other_siz
     assert again == [("driver", 0.98), ("driver", 1.02), ("package_original", 0.98), ("package_original", 1.02)]
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_readings_at_other_sizes_that_disagree_keep_the_package_not_measured():
     _, pv = _noisy(_NoisyRunner({1.0: +0.001076, 1.02: -0.000010, 0.98: -0.000900}))
     assert pv.accepted == () and pv.package["noise"] is True
@@ -963,6 +980,7 @@ def test_readings_at_other_sizes_that_disagree_keep_the_package_not_measured():
     assert {v.reason for v in pv.verdicts} == {"package_not_verified"}
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_reading_against_its_sign_again_ends_the_re_measurement():
     runner = _NoisyRunner({1.0: +0.001076, 1.02: +0.000500, 0.98: -0.000041})
     _, pv = _noisy(runner)
@@ -970,12 +988,14 @@ def test_a_reading_against_its_sign_again_ends_the_re_measurement():
     assert not any(s == 0.98 for _, s in runner.scales)                          # the finer pair never solved
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_readings_that_agree_but_measure_over_the_budget_keep_nothing():
     _, pv = _noisy(_NoisyRunner({1.0: +0.001076, 1.02: -0.001100, 0.98: -0.001050}))
     assert pv.accepted == () and pv.package["ok"] is True and pv.package["change"] == pytest.approx(-0.0011)
     assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_no_re_measurement_starts_when_the_clock_cannot_hold_both_pairs():
     # the driver and the original took 60 s side by side: each pair ~66 s, 132 s for both, under 120 s left
     runner = _NoisyRunner({1.0: +0.001076, 1.02: -0.000070, 0.98: -0.000041}, solve_s=60.0)
@@ -984,6 +1004,7 @@ def test_no_re_measurement_starts_when_the_clock_cannot_hold_both_pairs():
     assert pv.accepted == () and "out of time" in pv.package["why"] and pv.package["remeasured"] == []
 
 
+@pytest.mark.usefixtures("whole_part_package")
 def test_a_package_read_its_own_way_is_not_measured_again_even_over_the_budget():
     runner = _NoisyRunner({1.0: -0.001500, 1.02: -0.000070, 0.98: -0.000041})
     _, pv = _noisy(runner)
@@ -1083,3 +1104,131 @@ def test_a_part_whose_curvature_would_make_too_large_a_mesh_abstains_before_mesh
                           max_tets=limit, runner=runner, load=lc)
     assert runner.specs == [] and pv.driver["mesh_tets"] <= limit < pv.driver["original_mesh_tets"]
     assert "finer on its curved faces" in pv.abstained
+
+
+# THE PACKAGE, LOCALLY: overlapping features measured together in one piece
+
+
+def _plate_with_holes_at(*xs):
+    pytest.importorskip("OCP")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    for x in xs:
+        hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(float(x), 30, -1), gp_Dir(0, 0, 1)), 4.0, 12.0).Shape()
+        plate = BRepAlgoAPI_Cut(plate, hole).Shape()
+    return plate
+
+
+def _unlabelled(plate):
+    """Every recognised feature, its direction unknown (no bound is tried), and the part with all of them removed."""
+    from meshpipeline.cad.simplify.recognise import recognise
+    cands, _ = recognise(plate)
+    index = V.face_sigs(plate)
+    feats = [V.FeatureToVerify(c.id, c.kind.value, c.radius, c.bbox, tuple(index[i - 1][0] for i in c.faces))
+             for c in cands]
+    simplified, why = V.defeature(plate, [index[i - 1][1] for c in cands for i in c.faces])
+    assert simplified is not None, why
+    return simplified, feats
+
+
+def test_features_are_clustered_by_overlapping_regions_transitively():
+    def f(i):
+        return V.FeatureToVerify(f"f{i}", "hole", 1.0, (0, 0, 0, 1, 1, 1), ())
+    regions = {"f0": (0, 0, 0, 2, 2, 2), "f1": (1, 1, 1, 3, 3, 3), "f2": (2.5, 2.5, 2.5, 4, 4, 4),
+               "f3": (10, 10, 10, 11, 11, 11)}
+    groups = V._clusters([f(i) for i in range(4)], regions)
+    assert [[x.id for x in g] for g in groups] == [["f0", "f1", "f2"], ["f3"]]
+    joint = V._cluster_feature(0, [V.FeatureToVerify("a", "hole", 2.0, (0, 0, 0, 1, 1, 1), (), adds=True),
+                                   V.FeatureToVerify("b", "hole", 3.0, (5, -1, 0, 6, 1, 2), (), adds=True)])
+    assert joint.bbox == (0, -1, 0, 6, 1, 2) and joint.radius == 3.0 and joint.adds is True
+
+
+def test_overlapping_features_are_measured_together_in_one_piece_beside_the_whole_part():
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+    runner = _Runner()
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=runner, jobs=1)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["method"] == "clusters+whole" and len(pv.package["clusters"]) == 1
+    cluster = pv.package["clusters"][0]
+    assert sorted(cluster["members"]) == sorted(f.id for f in feats)
+    both = -(2 * np.pi * 16 * 10) / 1.0e6                       # the cluster's piece holds both holes filled
+    assert cluster["estimate"] == pytest.approx(both, rel=1e-3)
+    # the whole part (this runner: no change) and the clusters' (both / CLUSTER_READS): the larger is the package's
+    assert pv.package["whole"]["change"] == pytest.approx(0.0)
+    assert pv.package["change"] == pytest.approx(both / V.CLUSTER_READS, rel=1e-3)
+    assert pv.estimated_change == pytest.approx(pv.package["change"])
+    assert sum("/clusters/" in s["work"] for s in runner.specs) == 2
+
+
+def test_lone_features_are_summed_without_a_cluster_piece():
+    plate = _plate_with_holes_at(40.0, 160.0)
+    simplified, feats = _unlabelled(plate)
+    runner = _Runner()
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=runner, jobs=1)
+    assert pv.package["method"] == "clusters+whole" and pv.package["clusters"] == [] and pv.package["alone"] == 2
+    assert pv.package["local_sum"] == pytest.approx(sum(e.estimate for e in pv.estimates))
+    assert not any("/clusters/" in s["work"] for s in runner.specs)
+
+
+def test_a_whole_part_reading_inside_the_budget_is_kept_only_when_the_clusters_agree():
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+    # the two holes each read 0.05%, under the 0.1% screen at a 0.2% budget; together 0.11% after CLUSTER_READS:
+    # over a budget of 0.105% that each, and their sum, are inside
+    pv = V.verify_package(plate, simplified, feats, budget=0.00105, margin=1.0, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=_Runner(), jobs=1)
+    assert pv.package["whole"]["change"] == pytest.approx(0.0) and abs(pv.package["change"]) > 0.00105
+    assert pv.accepted == () and {v.reason for v in pv.verdicts} == {"package_over_budget"}
+
+
+def test_a_whole_part_reading_over_the_budget_refuses_without_the_clusters():
+    runner = _NoisyRunner({1.0: -0.0015})
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.001)
+    assert pv.accepted == () and "clusters" not in pv.package
+    assert not any("/clusters/" in s.get("work", "") for s in runner.specs)
+
+
+def test_a_whole_part_reading_against_its_sign_is_replaced_by_the_clusters():
+    runner = _NoisyRunner({1.0: +0.001076})                    # nist_ctc_05's two holes, read the impossible way
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.001)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["method"] == "clusters" and pv.package["whole"]["noise"] is True
+    assert abs(pv.package["change"]) < 0.0001 and not any(s == 1.02 for _, s in runner.scales)   # not re-measured
+
+
+def test_a_cluster_that_cannot_be_cut_leaves_the_package_to_the_whole_part_solve(monkeypatch):
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+    real = V._cluster_feature
+    # a cluster whose region would hold the whole part
+    monkeypatch.setattr(V, "_cluster_feature",
+                        lambda n, members: dataclasses.replace(real(n, members), radius=1000.0))
+    runner = _Runner()
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=runner, jobs=1)
+    assert pv.package.get("method") != "clusters" and pv.package["reused_driver"] is True
+    assert "package_original" in [Path(s["brep"]).stem for s in runner.specs if s["kind"] == V.DRIVER]
+
+
+def test_a_cluster_the_clock_stops_keeps_nothing():
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+
+    class Late(_Runner):
+        def __call__(self, spec, budget_s):
+            if "/clusters/" in str(spec.get("work", "")):
+                return {"ok": False, "why": "timed out", "timed_out": True}
+            return super().__call__(spec, budget_s)
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=Late(), jobs=1)
+    assert pv.accepted == () and pv.package["method"] == "clusters" and not pv.package["ok"]
+    assert {v.reason for v in pv.verdicts} == {"package_not_verified"}
