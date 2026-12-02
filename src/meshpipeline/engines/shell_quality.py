@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -105,6 +105,10 @@ class InForce:
     protect: frozenset = frozenset()
     #: SHMESH-86b: the nodes of those faces' elements (the relaxing has no faces)
     protect_nodes: frozenset = frozenset()
+    #: SHMESH-87c: quads are PREFERRED, not required (the user gave quality aims and did not hold the mesh to quads):
+    #: a triangle may take a quad's place where that brings an element inside the user's targets (split_aimed_quads,
+    #: the per-line rule's triangle line). False (no aims, or quads asked strictly): every step as before
+    tria_free: bool = False
 
     @property
     def extra(self) -> bool:
@@ -120,8 +124,7 @@ def with_edges(limits: InForce, edges: tuple) -> InForce:
     user named no limit and no edge."""
     if not limits.aims or not any(e is not None for e in edges):
         return limits
-    return InForce(hard=limits.hard, aims=limits.aims, edges=tuple(edges), protect=limits.protect,
-                   protect_nodes=limits.protect_nodes)
+    return replace(limits, edges=tuple(edges))
 
 
 def with_protect(limits: InForce, faces, nodes=()) -> InForce:
@@ -129,8 +132,7 @@ def with_protect(limits: InForce, faces, nodes=()) -> InForce:
     allowance on; unchanged with no user limit."""
     if not limits.aims:
         return limits
-    return InForce(hard=limits.hard, aims=limits.aims, edges=limits.edges, protect=frozenset(int(f) for f in faces),
-                   protect_nodes=frozenset(int(v) for v in nodes))
+    return replace(limits, protect=frozenset(int(f) for f in faces), protect_nodes=frozenset(int(v) for v in nodes))
 
 
 def _band_rows(xyz: np.ndarray, els: np.ndarray, limits: InForce, m: dict | None = None) -> np.ndarray:
@@ -333,6 +335,24 @@ def line_rule_ok(rise: np.ndarray, slack: np.ndarray, limits: InForce, rule: str
     return ok if first is None else (ok | first)
 
 
+#: SHMESH-87c: with quads preferred (InForce.tria_free) the triangle count is no line a change must hold where the change
+#: takes an element back inside one of the user's targets and puts none outside one (no band count rises, one falls):
+#: a triangle there fits better than the quad it replaces. Off, or with quads asked strictly: the line as before
+TRIA_FOR_TARGET = True
+
+
+def _tria_paid(rise: np.ndarray, limits: InForce) -> np.ndarray | None:
+    """(changes,) bool: SHMESH-87c - the changes whose rise in triangles is paid for by an element back inside a user
+    target (a band count falls, none rises); None when the triangle line holds as before."""
+    if not (TRIA_FOR_TARGET and limits.tria_free and limits.aims):
+        return None
+    band = line_groups(limits)["band"]
+    if not len(band):
+        return None
+    b = rise[:, band]
+    return (b < 0).any(axis=1) & ~(b > 0).any(axis=1)
+
+
 def _line_rule_ok(rise: np.ndarray, slack: np.ndarray, limits: InForce, rule: str | None,
                   missed: np.ndarray | None, near: np.ndarray | None) -> np.ndarray:
     """line_rule_ok without SHMESH-89."""
@@ -348,8 +368,11 @@ def _line_rule_ok(rise: np.ndarray, slack: np.ndarray, limits: InForce, rule: st
         if near is not None and len(band):
             soft = ((rise[:, band] < 0) & (np.atleast_2d(np.asarray(near)) < 0)).any(axis=1)
         hard_edge = edge[[1, 3]]                                  # (the tolerance lines)
+    tri_paid = _tria_paid(rise, limits)
     if rule == "strict":
         over = rise > slack[None, :]
+        if tri_paid is not None:
+            over[:, g["triangles"][0]] &= ~tri_paid
         ok = ~over.any(axis=1)
         if len(edge):
             tol_up = over[:, hard_edge].any(axis=1)
@@ -357,6 +380,9 @@ def _line_rule_ok(rise: np.ndarray, slack: np.ndarray, limits: InForce, rule: st
             ok |= ~over.any(axis=1) & (reason | (soft & ~tol_up))
         return ok
     rest, tri = g["rest"], g["triangles"]
+    if tri_paid is not None:
+        rise = rise.copy()
+        rise[tri_paid, tri[0]] = np.minimum(rise[tri_paid, tri[0]], 0)
     ok = ~(rise[:, sev] > 0).any(axis=1)                          # (a)
     if len(edge):
         rest_ne = np.setdiff1d(rest, edge)
@@ -558,6 +584,12 @@ def _tria_aim(xyz: np.ndarray, trias: np.ndarray, limits: InForce) -> np.ndarray
 #: the element count). Cut line by line, a quad over 135 degrees, under 45 and under 0.6 was counted three times
 AIMED_COVER = True
 AIMED_MARGIN = 0.8
+#: SHMESH-87c: with quads preferred (InForce.tria_free) the aimed cut aims at the user's targets, not their allowance,
+#: and the triangle pairing and walking keep no margin. OFF, measured: every quad in the band cut gave a gridded web
+#: triangles, and the structured steps (which count triangles as a grid's cost, SHMESH-77) freed the grid - 36 bolt
+#: holes in boxes became rings in a free face, 5022 quads became 6076. The allowance is the user's own: inside it a
+#: quad stays a quad
+AIM_TO_TARGET = False
 
 
 def _clean_cut(xyz: np.ndarray, quads: np.ndarray, limits: InForce) -> np.ndarray:
@@ -570,6 +602,10 @@ def _clean_cut(xyz: np.ndarray, quads: np.ndarray, limits: InForce) -> np.ndarra
         bad = _tria_past(tm, limits) | (aim_score(tm, "tria", limits, len(t)) > 0)
         out |= ~bad.reshape(-1, 2).any(axis=1)
     return out
+
+
+#: (the report's reading of it: engines/shell_requirements, SHMESH-87c)
+clean_cut = _clean_cut
 
 
 def _cover(xyz: np.ndarray, quads: np.ndarray, limits: InForce, want: np.ndarray,
@@ -628,7 +664,11 @@ def split_aimed_quads(xyz: np.ndarray, quads: np.ndarray, n_elements: int, limit
             over &= ~beyond
         far = (target - v) if op == ">=" else (v - target)
         if AIMED_COVER:
-            spare = int(math.floor(float(share) * AIMED_MARGIN * n_elements + 1e-9))
+            # SHMESH-87c: with quads preferred, every quad the relaxing left outside a target is cut where its two
+            # triangles are inside every target (_cover takes only such quads): the allowance is for what the shape
+            # allows no better, not a share to fill with quads
+            spare = 0 if (AIM_TO_TARGET and limits.tria_free) else \
+                int(math.floor(float(share) * AIMED_MARGIN * n_elements + 1e-9))
             bands.append((over, spare, far))
             continue
         spare = int(math.floor(float(share) * n_elements + 1e-9))
@@ -1300,7 +1340,8 @@ def walk_trias(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: li
     # takes out count as its gain
     held = WALK_LINES and PER_LINE and bool(limits.aims)
     if held:
-        slack_w = line_slack(xyz, quads, trias, limits)
+        # SHMESH-87c: with quads preferred no walk puts an element outside a target to take triangles out
+        slack_w = line_slack(xyz, quads, trias, limits, margin=0.0 if (AIM_TO_TARGET and limits.tria_free) else None)
         missed_w = line_missed(xyz, quads, trias, limits) if EDGE_REASON else None
         e_cols = edge_cols(limits) if EDGE_REASON else np.zeros(0, dtype=np.int64)
 
@@ -1442,7 +1483,7 @@ def pair_trias(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, t_face: li
     if held:
         lq = line_matrix(xyz, Q, limits, m=m if limits.extra else None).astype(np.int64)
         lt = line_matrix(xyz, trias, limits).astype(np.int64)
-        slack_p = line_slack(xyz, quads, trias, limits)
+        slack_p = line_slack(xyz, quads, trias, limits, margin=0.0 if (AIM_TO_TARGET and limits.tria_free) else None)
         missed_p = line_missed(xyz, quads, trias, limits) if EDGE_REASON else None
         e_cols = edge_cols(limits) if EDGE_REASON else np.zeros(0, dtype=np.int64)
     for r in order:
@@ -1965,8 +2006,7 @@ def within_allowance(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, limi
                 at = float(outer) + (float(target) - float(outer)) * NEAR_OUTER if NEAR_MEND else outer
                 row = (shape, key, op, at, outer, share)
         aims.append(row)
-    return InForce(hard=limits.hard, aims=tuple(aims), edges=limits.edges, protect=limits.protect,
-                   protect_nodes=limits.protect_nodes)
+    return replace(limits, aims=tuple(aims))
 
 
 #: SHMESH-28c: the mend judges a round's candidates in one batch (sums, maxima and minima over their new elements
@@ -2681,8 +2721,9 @@ def _stat(v: np.ndarray, worst: str) -> dict:
             "median": float(f"{float(np.median(v)):.6g}")}
 
 
-def measure(mesh: ShellMesh) -> dict:
-    """The figures, their worst and median, how many elements are past each limit, validity and the notes."""
+def measure(mesh: ShellMesh, *, aims: bool = False) -> dict:
+    """The figures, their worst and median, how many elements are past each limit, validity and the notes. `aims`: the
+    user gave quality aims (SHMESH-87c) - the share of triangles is whatever meets them best, so no note on it."""
     q = quad_measures(mesh.xyz, mesh.quads) if len(mesh.quads) else {}
     t = tria_measures(mesh.xyz, mesh.trias) if len(mesh.trias) else {}
     n = mesh.n_elements
@@ -2720,7 +2761,7 @@ def measure(mesh: ShellMesh) -> dict:
     if out["nastran_past"]:
         out["notes"].insert(0, "Past Nastran's own GEOMCHECK limits: " + ", ".join(
             f"{v} elements by {k}" for k, v in out["nastran_past"].items()) + ".")
-    if n and len(mesh.trias) / n > TRIA_SHARE:
+    if n and len(mesh.trias) / n > TRIA_SHARE and not aims:
         out["notes"].append(f"{100 * len(mesh.trias) / n:.1f}% of elements are triangles (target under "
                             f"{100 * TRIA_SHARE:.0f}%).")
     if bad and not VALID_TWINS:
@@ -2894,4 +2935,4 @@ def element_angle_deg(radius: float, size: float) -> float:
 
 __all__ = ["AIM_BAND", "AIM_OUTER", "IN_FORCE", "InForce", "LIMITS", "NASTRAN_LIMITS", "TRIA_SHARE", "aim_score",
            "measure", "nastran_past", "quad_measures", "absorb_caps", "flip_past_trias", "split_aimed_quads",
-           "split_past_quads", "tria_measures"]
+           "split_past_quads", "tria_measures", "clean_cut"]

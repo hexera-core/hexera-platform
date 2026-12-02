@@ -417,14 +417,22 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             judged = sum(1 for r in asked if r.get("met") in (True, False))
             said = (f"Delivered, with notes: the shell is valid; {missed} of the {judged} limits your notes set "
                     "could not be fully met (each is listed with how far off it is).")
+        crit_c = str(_map(q.get("requirements")).get("criteria") or "")
+        if crit_c:
+            said = f"{crit_c} {said}"
     else:
         outcome, said = "pass", "Every element meets the shell limits and Nastran's own checks."
         if mine:
             # judged by the user's own limits alone: said so, and the edge-length targets with their share
             said = "Passed: every limit your notes set is met, and every element is inside Nastran's own checks."
+            crit = str(_map(q.get("requirements")).get("criteria") or "")
+            if crit:
+                # NOTE-14 (amended): the user's quality limits are aims - how the mesh stands against them, first
+                said = f"{crit} Every element is valid and inside Nastran's own checks."
             shares = [f"{r.get('outside_pct'):g}% of elements have an edge "
                       f"{'shorter' if r.get('field') == 'min_edge' else 'longer'} than you asked"
-                      for r in asked if r.get("target") and r.get("met") is None and r.get("outside")]
+                      for r in asked if r.get("target") and r.get("met") is None and r.get("outside")
+                      and r.get("field") in ("min_edge", "max_edge")]
             if shares:
                 said += " Edge-length targets: " + "; ".join(shares) + "."
         elif asked and all(r.get("met") is True for r in asked):

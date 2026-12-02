@@ -63,7 +63,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from meshpipeline.contracts import mesh_controls as _MC
 from meshpipeline.contracts.event_stream import StaleExecutionPublish
@@ -204,7 +204,8 @@ words for it, copied exactly (one line or phrase, as short as holds the whole re
   else "none".
 - sizes: element (or CFD cell) sizes for the WHOLE mesh.
   global = the element or cell size they want everywhere ("Global Mesh Size = 10 mm", "keep elements around 5 mm",
-  "mesh at 0.2 in", "element size 3", "base cell size 20 mm", "background cells 50 mm", "cells around 5 mm").
+  "mesh at 0.2 in", "element size 3", "base cell size 20 mm", "background cells 50 mm", "cells around 5 mm",
+  "Nominal element size = 5 mm", "target element size 8 mm", "average element size 4 mm").
   min_edge = the shortest element edge / smallest element or cell size allowed ("min cell size 0.5 mm"); max_edge =
   the longest / largest allowed ("max cell size 100 mm", "no cell bigger than 0.1 m", "far-field cells max 0.5 m":
   the cells far from the body are the largest). A RANGE of sizes for the whole mesh ("element size 1-2 mm", "2 to
@@ -242,8 +243,9 @@ words for it, copied exactly (one line or phrase, as short as holds the whole re
   length 4.2 m"; a length unit), kinematic_viscosity ("nu = 1.5e-5 m2/s"; unit m2/s), reynolds ("Re = 3e6"; unit
   none), air / water (the fluid is named; value 0, unit none). The physics lines are "not_mesh" too: list them under
   other as well.
-- element_kind: quads_only ("no triangles", "quad mesh only", "all quads"), triangles_only ("tria mesh", "triangles
-  only"), max_triangle_percent ("at most 5% trias" -> value 5), linear ("first order", "linear elements", "tet4"),
+- element_kind: quads_only ("no triangles", "quad mesh only", "all quads"; also quads PREFERRED: "mostly quads",
+  "quad-dominant", "use triangles where they fit better"), triangles_only ("tria mesh", "triangles only" - never words
+  that only allow some triangles), max_triangle_percent ("at most 5% trias" -> value 5), linear ("first order", "linear elements", "tet4"),
   quadratic ("second order", "tet10", "mid-side nodes"), free_mesh ("free mesh", "paved mesh", "no mapped mesh",
   "unstructured quads"), no_washers ("no washers", "no rings round the holes"), structured ("washers round holes",
   "mapped mesh", "structured quads", "rings of quads round bolt holes"). value 0 unless it is max_triangle_percent.
@@ -763,7 +765,10 @@ _NO_KIND = re.compile(r"\b(?:no|without|avoid|zero|never|not)\s+(?:\w+\s+){0,2}?
 def _kind_said(what: str, quote: str) -> str:
     """The element kind the user's words say, when they name one they do NOT want: "no triangles" is quads only
     and "no quads" triangles only, whatever the model read (it read "no triangles" as triangles only on 3 of 10
-    tries). Any other entry is left as read."""
+    tries). NOTE-28: words that PREFER quads ("mostly quads", "use triangles where they fit better") are quads -
+    never triangles only, whatever the model read. Any other entry is left as read."""
+    if what in ("quads_only", "triangles_only") and prefers_quads(quote):
+        return "quads_only"
     m = _NO_KIND.search(str(quote or ""))
     if m is None or what not in ("quads_only", "triangles_only"):
         return what
@@ -786,10 +791,89 @@ _SAID_QUADS = re.compile(
     re.I)
 
 
+RULE_NOMINAL = "NOTE-27"
+#: NOTE-27: A SIZE NAMED AS THE ELEMENT SIZE FOR THE WHOLE MESH - "nominal element size", "target element size",
+#: "average element size", "typical element length", "global mesh size" - is the global size, whatever field the model
+#: put it in; with no bound word (min, max, shortest, ...) beside it
+_NOMINAL = re.compile(r"\b(?:nominal|target|average|mean|typical|global|base|overall)\s+(?:(?:mesh|element|elem\.?|"
+                      r"cell|shell)\s+)*(?:size|length)\b", re.I)
+#: the names the rules read a global size from by themselves when the model read none: the less common ones (a
+#: "global mesh size" the model reads; a reading the model got wrong stays nothing applied, said - NOTE-9)
+_NOMINAL_RESCUE = re.compile(r"\b(?:nominal|target|average|mean|typical)\s+(?:(?:mesh|element|elem\.?|cell|shell)\s+)*"
+                             r"(?:size|length)\b", re.I)
+_BOUND_WORDS = re.compile(r"\b(?:min\w*|max\w*|shortest|longest|smallest|largest|least|most|at\s+least|at\s+most)\b"
+                          r"|[<>≤≥]", re.I)
+_NOMINAL_VALUE = re.compile(r"\s*[:=]?\s*(?:of\s+|is\s+|about\s+|around\s+|approx\w*\s+|~\s*)?(\d+(?:\.\d+)?|\.\d+)\s*"
+                            r"(mm|millimet(?:er|re)s?|cm|m|in|inch(?:es)?|\"|um|µm|microns?)?(?![\w.])", re.I)
+_NOMINAL_UNITS = {"millimeter": "mm", "millimetre": "mm", "millimeters": "mm", "millimetres": "mm", "inch": "in",
+                  "inches": "in", '"': "in", "µm": "um", "micron": "um", "microns": "um"}
+
+
+def _nominal_sizes(entries: list[dict], notes: str, taken: Sequence[str] = ()) -> list[dict]:
+    """NOTE-7: the model's size entries with a size named as THE element size ("Nominal element size = 5 mm") read as
+    the global size, whatever field the model gave it; and, when no entry is the global size, one read by the rules
+    from the first line of the notes that names it with one number and that no other field read (`taken`: the quotes
+    of a size in a place, a control, a count, layers). Every number is still checked against the quote."""
+    out = []
+    for e in entries:
+        q = str(e.get("quote") or "")
+        if (str(e.get("what")) in ("min_edge", "max_edge") and _NOMINAL.search(q) and not _BOUND_WORDS.search(q)
+                and str(e.get("unit") or "") != "x_global"):
+            e = {**e, "what": "global"}
+        out.append(e)
+    if any(str(e.get("what")) == "global" for e in out):
+        return out
+    for piece in re.split(r"\n+|(?<=[.!?;])\s+", str(notes or "")):
+        piece = " ".join(piece.split())
+        m = _NOMINAL_RESCUE.search(piece)
+        if not m or _BOUND_WORDS.search(piece) or re.search(r"\bx\s*global|times\b", piece, re.I):
+            continue
+        if any(t and (_squash(t) in _squash(piece) or _squash(piece) in _squash(t)) for t in taken):
+            continue
+        v = _NOMINAL_VALUE.match(piece, m.end())
+        if v is None:
+            continue
+        unit = (v.group(2) or "none").lower()
+        unit = _NOMINAL_UNITS.get(unit, unit)
+        if unit not in SIZE_UNITS:
+            continue
+        out.append({"what": "global", "value": float(v.group(1)), "unit": unit, "quote": piece[:400]})
+        break
+    return out
+
+
+RULE_PREFERS_QUADS = "NOTE-28"
+#: NOTE-28: THE WORDS THAT PREFER QUADS - quads as much as possible, a triangle where it fits better: "mostly
+#: quads", "quad-dominant", "quads preferred", "quads where possible", "a few triangles", "triangles where needed /
+#: where they fit better / where a quad can't be well shaped". Read as quads (the Quads choice), never triangles only
+_PREFER_QUADS = re.compile(
+    rf"\b(?:(?:mostly|mainly|largely|predominantly|primarily|preferably|ideally|prefer(?:red|ably)?)\s+(?:4[- ]node\s+)?"
+    rf"{_QUAD}|{_QUAD}[- ]dominant|{_QUAD}\s+(?:are\s+)?(?:preferred|where(?:ver)?\s+possible|as\s+much\s+as\s+possible|"
+    rf"mostly|first)|(?:a\s+few|some|occasional|fewest)\s+{_TRIA}|{_TRIA}\s+(?:only\s+)?(?:where|when|if)\s+(?:they(?:'re|\s+"
+    rf"are)?\s+|it\s+is\s+|it's\s+)?(?:needed|necessary|required|unavoidable|better|fit|fits|fitting|suit|suits|"
+    rf"appropriate|a\s+quad\s+(?:can(?:no|')?t|cannot|would|does(?:n't|\s+not)))\w*)", re.I)
+
+
+def prefers_quads(text: str) -> bool:
+    """NOTE-28: the words prefer quads, a triangle where it fits better (_PREFER_QUADS)."""
+    return bool(_PREFER_QUADS.search(str(text or "")))
+
+
+#: the words a preferred-quads row says (NOTE-28)
+PREFERRED_WORDS = "shell elements: mostly quads, triangles where they fit better"
+
+
+def kind_words(want: str, quote: str) -> str:
+    """The words a shell element-kind row says: PREFERRED_WORDS for words that prefer quads, else KIND_WORDS."""
+    return PREFERRED_WORDS if want == "quads" and prefers_quads(quote) else KIND_WORDS[want]
+
+
 def kind_in_words(text: str) -> str:
-    """NOTE-11: the shell element kind a piece of words names - "quads" (quads only), "triangles" or "" - the FIRST one
-    written when it names both."""
+    """NOTE-11: the shell element kind a piece of words names - "quads" (quads only, or quads preferred: NOTE-28),
+    "triangles" or "" - the FIRST one written when it names both; words that prefer quads are quads."""
     t = str(text or "")
+    if prefers_quads(t):
+        return "quads"
     q, r = _SAID_QUADS.search(t), _SAID_TRIANGLES.search(t)
     if q and r:
         return "quads" if q.start() < r.start() else "triangles"
@@ -1424,7 +1508,9 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
         return [e for _i, e in ranked]
 
     # sizes: the global size first (the others may be multiples of it), each kind in the order written
-    sizes = order(_rows_of(raw, "sizes"))
+    sizes = order(_nominal_sizes(_rows_of(raw, "sizes"), notes,
+                                 [str(x.get("quote") or "") for k in ("local", "controls", "counts", "layers")
+                                  for x in _rows_of(raw, k)]))
     sizes_swapped: dict[str, tuple[str, str]] = {}
     pending: list[tuple[str, float, float | None, str, float, str]] = []
     for e in sorted(sizes, key=lambda e: 0 if str(e.get("what")) == "global" else 1):
@@ -1540,7 +1626,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
                                 ""), quote)
                     unrow("quads_only", "triangles_only")
                 k["shell"] = want
-                row(what, quote, KIND_WORDS[want])
+                row(what, quote, kind_words(want, quote))
         elif what in PATTERNS:
             # SHMESH-43: the pattern - the one written later; "no washers" beside a free mesh is part of it
             if k.get("structure") == "free" and PATTERNS[what] == "no_washers":
@@ -1580,7 +1666,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
             want, rescued = got_kind
             out["kind"]["shell"] = want
             covered.append(rescued)
-            row("quads_only" if want == "quads" else "triangles_only", rescued, KIND_WORDS[want])
+            row("quads_only" if want == "quads" else "triangles_only", rescued, kind_words(want, rescued))
     if out["kind"]["shell"] == "quads" and out["kind"]["tria_percent_max"] is not None:
         # "quads, triangles under 5%": the share is the ask, said once (quads only would read as none at all)
         out["rows"] = [r for r in out["rows"] if r["field"] != "quads_only"]
@@ -1743,6 +1829,11 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
     if (kinds_whole and set(kinds_whole) != {"any"}) or kinds_lines:
         out["applies_to"] = {"whole": kinds_whole or ["any"], "lines": kinds_lines}
 
+    def kind_read(text: str) -> bool:
+        """NOTE-11 / NOTE-28: words already read as the element kind - by the fixed phrases, or words that prefer
+        quads where quads were read (never told again as not applied or as guidance)."""
+        return bool(kind_in_words(text)) and bool(rescued or (prefers_quads(text) and out["kind"]["shell"] == "quads"))
+
     # what fits no field (NOTE-8): told, never silently dropped
     not_applied: list[str] = []
     not_mesh: list[str] = []             # NOTE-12: asks that are no mesh setting, told with what to do instead
@@ -1752,7 +1843,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
         if not quote:
             continue        # only a note's label ("[n1] (typed in the notes box)"): the application's words, no ask
         covered.append(quote)
-        if rescued and kind_in_words(quote):
+        if kind_read(quote):
             continue        # NOTE-11: read above as the element kind
         if asks_nothing(quote):
             continue        # NOTE-8: a yes or a verdict ("the rest looks good") asks nothing, so nothing is left out
@@ -1772,7 +1863,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
     # notes' own labels and fences are the application's words, never told back as the user's)
     bare = _unmarked(notes)
     for piece in _left_over(bare, covered):
-        if piece not in not_applied and not (rescued and kind_in_words(piece)) and not asks_nothing(piece):
+        if piece not in not_applied and not kind_read(piece) and not asks_nothing(piece):
             not_applied.append(piece)
     # NOTE-12's floor: an ask AROUND the mesh (the files, their units, numbering, time, cost, the data) that the reading
     # listed nowhere is told as not a mesh setting - two words are enough ("export CGNS")
@@ -2146,8 +2237,17 @@ def strictness(row: Mapping) -> str:
 def _strict_report(r: dict) -> None:
     """NOTE-14 on a measured row, from the strictness the user SAID (row "strictness"): a flexible limit outside is a
     target told with how many and by how much - never "not met"; a hard edge length is judged (met only with no
-    element outside). A row with no strictness said is as every route reports it."""
+    element outside). A row with no strictness said is as every route reports it. NOTE-14 (amended): a shell's
+    quality limit (a row the route marked `aim`) is an aim unless the user said it is hard - outside what they allowed
+    it is told with its shares (within, in the band, beyond), never "not met"; said hard, it is judged as before."""
     said = r.get("strictness")
+    if r.get("aim"):
+        if said == "hard":
+            r["aim"] = False
+        else:
+            if r.get("met") is False:
+                r.update(met=None, target=True)
+            return
     if said == "flexible" and r.get("met") is False:
         r.update(met=None, target=True, flexible=True, delivered=f"flexible - {r.get('delivered')}")
     elif said == "flexible" and r.get("target") and r.get("met") is None:
@@ -2287,7 +2387,10 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
     """(how a row that is told, not judged, stands; its status in plain words; its measured figure in words) for a
     requirement row with no met / not met: an edge-length target with its share outside, the nearest there is, a
     setting applied, or not applied. NOTE-14: a limit the user said is flexible, outside in places, is "Flexible" -
-    never "Met", never "not met" - with the share outside (of a quality limit: "outside", it may bound either way)."""
+    never "Met", never "not met" - with the share outside (of a quality limit: "outside", it may bound either way).
+    A shell's aim (NOTE-14 amended) past what was allowed is "Nearly all" (or "Most"), with the share past it."""
+    if r.get("aim") and r.get("target"):
+        return "aim", str(r.get("aim_status") or "Nearly all"), str(r.get("aim_shown") or "")
     if r.get("target"):
         share = float(r.get("outside_pct") or 0.0)
         f = str(r.get("field") or "")
@@ -2401,7 +2504,12 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int = 0) ->
     edges = [r for r in targets if r.get("field") in ("min_edge", "max_edge") and not r.get("flexible")]
     if edges:
         out += f"; {len(edges)} edge-length target{'' if len(edges) == 1 else 's'}"
-    flexible = [r for r in targets if r not in edges]
+    aims = [r for r in targets if r.get("aim")]
+    if aims:
+        # NOTE-14 (amended): a shell's aim past what was allowed - met on nearly all elements, never "not met"
+        out += f"; {len(aims)} met on {'most' if any(r.get('aim_status') == 'Most' for r in aims) else 'nearly all'} " \
+               "elements"
+    flexible = [r for r in targets if r not in edges and r not in aims]
     if flexible:
         # NOTE-14: a limit the user said is flexible (an edge length too) - information, never "not met"
         out += f"; {len(flexible)} flexible limit{'' if len(flexible) == 1 else 's'}"
@@ -2545,7 +2653,8 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
     return got if got is not None else without("invalid", "it gave no reading")
 
 
-__all__ = ["CONSUMER", "FILE", "KINDS", "KIND_WORDS", "kind_in_words", "MAX_LIVE", "asked_rows", "change_of", "not_applied_words", "finish_report", "limit_row", "line", "live_words",
+__all__ = ["CONSUMER", "FILE", "KINDS", "KIND_WORDS", "PREFERRED_WORDS", "RULE_NOMINAL", "RULE_PREFERS_QUADS", "kind_in_words",
+           "prefers_quads", "MAX_LIVE", "asked_rows", "change_of", "not_applied_words", "finish_report", "limit_row", "line", "live_words",
            "pct", "report_words", "share_words", "summary", "MEASURES", "RULE_NOTHING", "RULE_NOT_APPLIED", "RULE_READ", "SHAPES", "SIZES", "SYSTEM",
            "TOOL", "UNITS_MM", "UNREAD_WORDS", "check", "decide", "decisions", "empty", "is_empty", "limit_words",
            "messages_for", "notes_text", "read", "requirements_of", "section", "tool", "wanted", "words", "write"]

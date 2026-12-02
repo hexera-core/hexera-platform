@@ -1170,7 +1170,7 @@ def _rows_worse(a: dict, b: dict, past_more: int = 0) -> list[str]:
         if o is None:
             continue
         name = str(r.get("name") or r.get("field") or r.get("id"))
-        if o.get("met") is not False and r.get("met") is False:
+        if not SR.missed(o) and SR.missed(r):
             out.append(f"{name} not met")
             continue
         for key in ("beyond", "outside"):
@@ -4438,7 +4438,7 @@ def _face_keep(best: tuple, pool: list, requirements) -> tuple | None:
     mesh.held_kind = np.concatenate(hk_all)[used_all]  # type: ignore[attr-defined]
     applied = copy.deepcopy(a0)
     q = applied.setdefault("quality", {})
-    q.update(shell_quality.measure(mesh))
+    q.update(shell_quality.measure(mesh, aims=bool(lim.aims)))
     q["per_face"] = shell_quality.per_face(mesh)
     if "face_trias" in q:
         fo_t = np.asarray(mesh.face_of[len(Q):], dtype=np.int64)  # type: ignore[attr-defined]
@@ -7874,7 +7874,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     varied = node_walls(mesh, mids)
     offset = element_offsets(mesh, mids)
     census = edge_census(mesh)
-    quality = shell_quality.measure(mesh)
+    quality = shell_quality.measure(mesh, aims=bool(lim.aims))
     quality["per_face"] = shell_quality.per_face(mesh, (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm"),
                                                  aims=lim.aims)
     tria_told = _trias_told(mesh, lim, node_why)

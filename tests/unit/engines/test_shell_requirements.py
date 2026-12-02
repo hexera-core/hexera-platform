@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -150,11 +151,17 @@ def test_a_quad_past_a_user_limit_is_cut_only_when_the_cut_mends_it_and_only_pas
     quads = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]])
     m = SQ.quad_measures(xyz, quads, extra=True)
     assert 135.0 < m["max_angle_quad"][1] < 150.0 and not SQ._quad_past(m)[1]
-    keep, tri, came = SQ.split_aimed_quads(xyz, quads, n_elements=3, limits=lim)       # 1% of 3: no allowance
+    held = replace(lim, tria_free=False)                     # quads held strictly: the allowance decides
+    keep, tri, came = SQ.split_aimed_quads(xyz, quads, n_elements=3, limits=held)      # 1% of 3: no allowance
     assert keep.tolist() == [0, 2] and came.tolist() == [1, 1] and len(tri) == 2
     t = SQ.tria_measures(xyz, tri, extra=True)
     assert not SQ._tria_past(t).any() and not SQ.aim_score(t, "tria", lim, 2).any()
-    # inside the share the user allows, the quad stays a quad
+    # inside the share the user allows, a quad held strictly stays a quad
+    keep, tri, _came = SQ.split_aimed_quads(xyz, quads, n_elements=1000, limits=held)
+    assert keep.tolist() == [0, 1, 2] and len(tri) == 0
+    # SHMESH-87c: quads preferred (no strict words), inside the allowance the quad stays a quad too (the allowance is
+    # the user's own; cutting to the target freed gridded faces)
+    assert lim.tria_free is True and SQ.AIM_TO_TARGET is False
     keep, tri, _came = SQ.split_aimed_quads(xyz, quads, n_elements=1000, limits=lim)
     assert keep.tolist() == [0, 1, 2] and len(tri) == 0
     # and with no user limit nothing is ever cut here
@@ -231,8 +238,19 @@ def test_the_element_kind():
             {"what": what, "value": value, "quote": text}]}), text)[0]
 
     assert SR.kind_of(kind("triangles_only", text="triangles only")) == "triangles"
-    assert SR.kind_of(kind("quads_only", text="no triangles")) == "quads"
-    assert SR.kind_of(kind("max_triangle_percent", 5, "max 5% trias")) == "quads"
+    # SHMESH-87c: "quads only" / "no triangles" is the Quads preference; strict words hold it
+    for said in ("no triangles", "quads only", "all quads"):
+        assert SR.kind_of(kind("quads_only", text=said)) is None, said
+    for said in ("no triangles at all", "quads only, no exceptions", "strictly quads only", "must be quads only",
+                 "100% quads", "zero triangles"):
+        assert SR.kind_of(kind("quads_only", text=said)) == "quads", said
+    assert SR.kind_of(kind("max_triangle_percent", 5, "max 5% trias")) == "quads"      # their number holds
+    # the limits in force know which: quads preferred lets a triangle in where it brings an element inside a target
+    with_aims = criteria()
+    assert SR.limits_in_force(with_aims).tria_free is True
+    with_aims["rows"].append({"id": "e9", "field": "quads_only", "quote": "no triangles at all", "asked": "x"})
+    with_aims["kind"]["shell"] = "quads"
+    assert SR.limits_in_force(with_aims).tria_free is False
 
 
 # ------------------------------------------------------------------ SHMESH-26: asked against delivered --------
@@ -265,10 +283,12 @@ def test_every_requirement_is_told_asked_against_delivered():
                                           "limit:min_angle"]
     assert by
     aspect = rows[4]
-    assert (aspect["outside"], aspect["beyond"], aspect["met"], aspect["excess"]) == (3, 1, False, 1)
-    assert aspect["outside_pct"] == 1.5 and aspect["worst"] == 8.0
-    assert MR.line(aspect) == ("Aspect ratio under 4 (up to 1% of elements between 4 and 6): not fully met - 1.5% of "
-                               "elements (3) are over 4, 1 of them over 6; the worst is 8.")
+    # NOTE-14 (amended): a quality limit is an aim - past what was allowed it is told with its shares, never "not met"
+    assert (aspect["outside"], aspect["beyond"], aspect["met"], aspect["excess"]) == (3, 1, None, 0)
+    assert (aspect["within"], aspect["band"], aspect["allowed"], aspect["excess_aim"]) == (197, 2, 2, 1)
+    assert aspect["outside_pct"] == 1.5 and aspect["worst"] == 8.0 and aspect["aim_status"] == "Nearly all"
+    assert MR.line(aspect) == ("Aspect ratio under 4 (up to 1% of elements between 4 and 6): nearly all - 98.5% under "
+                               "4, 1% between 4 and 6 (1% allowed), 0.5% (1) over 6, the worst 8.")
     # an edge length is a target: reported with the percent outside, never a missed limit
     longest = rows[2]
     assert (longest["outside"], longest["met"], longest["worst"]) == (3, None, 80.0)
@@ -276,27 +296,34 @@ def test_every_requirement_is_told_asked_against_delivered():
                                 "elements (3) have an edge longer than 15 mm (the longest is 80 mm).")
     assert rows[0]["met"] is True and MR.line(rows[0]) == "Global element size 10 mm: met - elements are about 10 mm."
     assert MR.line(rows[3]) == "Warpage under 15° (up to 1% of elements between 15° and 30°): met."
-    assert (rep["met"], rep["missed"]) == (8, 1) and rep["definitions"] == SR.DEFINITIONS
-    # the closing message's one line, and the verdict's rows: a miss is a note with its own plain words
+    assert (rep["met"], rep["missed"]) == (8, 0) and rep["definitions"] == SR.DEFINITIONS
+    # the one line on the criteria, then the counts: never "not fully met" for an aim
+    assert rep["criteria"] == ("Meets your criteria on nearly all elements. Past what you allowed: Aspect ratio under "
+                               "4: 1 element, in 1 place.")
     said = SR.summary(rep)
-    assert said == "Of the 10 things you asked for: 8 met, 1 not fully met; 1 edge-length target."
+    assert said == (rep["criteria"] + " Of the 10 things you asked for: 8 met; 1 edge-length target; 1 met on nearly "
+                    "all elements.")
     # every ask follows the counts, each with its outcome, never cut
     whole = MR.closing(said, rep)
     assert whole.startswith(said + " ") and all(MR.line(r) in whole for r in rows if r.get("met") is not None)
+    assert MR.line(aspect) in whole and "not fully met" not in whole
     assert ("Longest element edge under 15 mm (1.5 x the global size): target, not met - 1.5% of elements (3) have "
             "an edge longer than 15 mm (the longest is 80 mm).") in whole
+    # the verdict's rows: an aim is never a verdict's limit (it is told, with its status)
     asked = MR.asked_rows({"requirements": rep})
-    assert [r["key"] for r in asked] == [f"asked_r{k}" for k in (1, 2, 4, 5, 6, 7, 8, 9, 10)]
-    assert [r["measured"] for r in asked] == [0, 0, 0, 1, 0, 0, 0, 0, 0]
-    assert all(r["op"] == "==" and r["limit"] == 0 and r["said"] for r in asked)
+    assert [r["key"] for r in asked] == [f"asked_r{k}" for k in (1, 2, 4, 6, 7, 8, 9, 10)]
+    assert all(r["measured"] == 0 and r["op"] == "==" and r["limit"] == 0 and r["said"] for r in asked)
+    told = {r["key"]: r for r in MR.asked_rows({"requirements": rep}, told=True)}
+    assert (told["asked_r5"]["status"], told["asked_r5"]["shown"]) == ("Nearly all", "0.5% past what you allowed")
 
 
 def test_two_elements_in_the_band_are_inside_the_one_percent_the_user_allows():
     mesh = _mesh([_rect(10, 10)] * 198 + [_rect(50, 10)] * 2)
     aspect = SR.report(mesh, criteria())["rows"][4]
     assert (aspect["outside"], aspect["beyond"], aspect["met"], aspect["excess"]) == (2, 0, True, 0)
-    assert MR.line(aspect) == ("Aspect ratio under 4 (up to 1% of elements between 4 and 6): met - 1% of elements (2) "
-                               "are over 4, none over 6; the worst is 5.")
+    assert MR.line(aspect) == ("Aspect ratio under 4 (up to 1% of elements between 4 and 6): met - 99% under 4, 1% "
+                               "between 4 and 6 (1% allowed), none over 6, the worst 5.")
+    assert SR.criteria_words(SR.report(mesh, criteria())) == "Meets your criteria."
 
 
 def test_what_a_shell_cannot_take_is_told_as_not_applied_never_as_met():
@@ -314,9 +341,93 @@ def test_what_a_shell_cannot_take_is_told_as_not_applied_never_as_met():
     assert rows["quadratic"]["met"] is None and rows["quadratic"]["applied"] is False
     assert rows["limit:non_orthogonality"]["met"] is None and "not a measure of shell elements" in rows[
         "limit:non_orthogonality"]["delivered"]
-    assert rows["quads_only"]["met"] is False and rows["quads_only"]["outside"] == 1
-    assert "10% of elements (1) are triangles" in rows["quads_only"]["delivered"]
+    # SHMESH-87c: "no triangles" is the Quads preference - applied, told with the triangles it kept, never missed
+    assert rows["quads_only"]["met"] is None and rows["quads_only"]["outside"] == 1
+    assert rows["quads_only"]["delivered"] == "mostly quads - 1 triangle (10%) where a quad would have been badly shaped"
     assert not any("met" == MR.line(r).split(": ")[-1].rstrip(".") for r in rows.values() if r["met"] is not True)
+    # said strictly, it is judged as before
+    strict = MR.check(json.dumps({"stated_unit": "none", "other": [], "sizes": [], "limits": [], "element_kind": [
+        {"what": "quads_only", "value": 0, "quote": "no triangles at all"}]}), "no triangles at all")[0]
+    row = SR.report(mesh, strict)["rows"][0]
+    assert row["met"] is False and "10% of elements (1) are triangles" in row["delivered"]
+
+
+# ------------------------------------------------------------------ NOTE-14 (amended): a criteria list is an aim --
+def test_a_limit_said_hard_is_still_judged():
+    req = criteria()
+    req["strictness"] = [{"target": "aspect_ratio", "strictness": "hard", "quote": "the aspect ratio is a hard limit"}]
+    MR.apply_strictness(req)
+    mesh = _mesh([_rect(10, 10)] * 197 + [_rect(50, 10)] * 2 + [_rect(80, 10)])
+    rep = SR.report(mesh, req)
+    aspect = rep["rows"][4]
+    assert aspect["met"] is False and aspect["excess"] == 1 and not aspect["aim"]
+    assert MR.line(aspect).startswith("Aspect ratio under 4 (up to 1% of elements between 4 and 6): not fully met - ")
+    assert rep["missed"] == 1 and rep["criteria"] == ("Meets your criteria on nearly all elements. Past what you "
+                                                      "allowed: Aspect ratio under 4: 1 element, in 1 place.")
+
+
+def test_a_line_missed_on_many_elements_is_told_as_most_or_aimed_at_never_failed():
+    most = _mesh([_rect(10, 10)] * 190 + [_rect(80, 10)] * 10)            # 5% past the outer limit
+    rep = SR.report(most, criteria())
+    aspect = rep["rows"][4]
+    assert aspect["aim_status"] == "Most" and MR.line(aspect).split(": ", 1)[1].startswith("most - 95% under 4")
+    assert rep["criteria"].startswith("Meets your criteria on most elements. Past what you allowed: Aspect ratio "
+                                      "under 4: 10 elements, in 10 places.")
+    many = _mesh([_rect(10, 10)] * 100 + [_rect(80, 10)] * 100)
+    aspect = SR.report(many, criteria())["rows"][4]
+    assert aspect["aim_status"] == "Aimed at" and aspect["met"] is None
+    for rep_ in (rep, SR.report(many, criteria())):
+        # (a size the mesh could not hold is a size's own row: only the quality aims are read here)
+        words = " ".join([rep_["criteria"], *(MR.line(r) for r in rep_["rows"] if "excess_aim" in r)]).lower()
+        assert "fail" not in words and "bad" not in words and "not fully met" not in words, words
+
+
+def test_a_share_never_reads_0_or_100_unless_it_is():
+    assert (SR.share_of(1, 25000), SR.share_of(24999, 25000), SR.share_of(0, 9), SR.share_of(9, 9)) == (
+        "0.004%", "99.996%", "0%", "100%")
+
+
+def test_places_are_elements_that_touch():
+    mesh = _mesh([], [[(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(5, 5, 0), (6, 5, 0), (5, 6, 0)]])
+    mesh.trias = np.array([[0, 1, 2], [1, 2, 3]], dtype=np.int64)
+    assert SR.places_of(mesh, [0, 1]) == 1
+    two = _mesh([], [[(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(5, 5, 0), (6, 5, 0), (5, 6, 0)]])
+    assert SR.places_of(two, [0, 1]) == 2 and SR.places_of(two, []) == 0
+
+
+def test_with_quality_aims_the_triangle_share_is_no_note():
+    mesh = _mesh([_rect(10, 10)] * 8, [[(0, 0, 0), (10, 0, 0), (0, 10, 0)]] * 2)
+    assert any("are triangles" in n for n in SQ.measure(mesh)["notes"])
+    assert not any("are triangles" in n for n in SQ.measure(mesh, aims=True)["notes"])
+
+
+def test_held_to_quads_strictly_says_what_it_cost():
+    # a kite with a 138-degree corner: two triangles inside every target could take its place
+    kite = [(20, 0, 0), (30, 0, 0), (31, 9, 0), (25, 7.5, 0)]
+    mesh = _mesh([_rect(10, 10)] * 300 + [kite])
+    req = criteria()
+    req["kind"]["shell"] = "quads"
+    req["rows"].append({"id": "e9", "field": "quads_only", "quote": "no triangles at all", "asked": "quads only"})
+    row = next(r for r in SR.report(mesh, req)["rows"] if r["field"] == "quads_only")
+    assert row["met"] is True and row["quads_cost"] == 1
+    assert row["delivered"].endswith("held to quads as you asked - 1 quad outside your limits could each have been "
+                                     "two triangles inside them")
+
+
+def test_quads_preferred_lets_a_triangle_in_where_it_brings_an_element_inside_a_target():
+    lim = SR.limits_in_force(criteria())
+    g = SQ.line_groups(lim)
+    rise = np.zeros((2, len(SQ.line_names(lim))), dtype=np.int64)
+    rise[:, g["triangles"][0]] = 2                    # two triangles more ...
+    rise[0, g["band"][0]] = -1                        # ... and one element back inside a target (row 0 only)
+    slack = np.zeros(rise.shape[1], dtype=np.int64)
+    assert SQ.line_rule_ok(rise, slack, lim).tolist() == [True, False]
+    assert SQ.line_rule_ok(rise, slack, lim, rule="ranked").tolist() == [True, False]
+    held = replace(lim, tria_free=False)              # quads held strictly: the triangle line holds as before
+    assert SQ.line_rule_ok(rise, slack, held).tolist() == [False, False]
+    # a change that puts an element outside another target is not paid for
+    rise[0, g["band"][1]] = 1
+    assert SQ.line_rule_ok(rise, slack, lim).tolist() == [False, False]
 
 
 # ------------------------------------------------------------------ the real shell run -------------------------
@@ -542,3 +653,17 @@ def test_a_mesh_past_a_limit_is_set_against_435s_steps_and_the_record_tells_both
         assert {"elements", "trias", "past_solver", "nastran_past", "lines"} <= set(c) and len(c["lines"]) == 7
         assert all({"id", "asked", "outside", "beyond", "worst", "met"} <= set(r) for r in c["lines"])
     assert kept["why"] and set(kept["standing"]) == set(names)
+
+
+def test_cutting_to_the_target_is_a_switch_left_off(monkeypatch):
+    lim = SR.limits_in_force(criteria())
+    xyz = np.array([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0],
+                    [20, 0, 0], [30, 0, 0], [31, 9, 0], [25, 7.5, 0],
+                    [40, 0, 0], [90, 0, 0], [90, 10, 0], [40, 10, 0]], dtype=float)
+    quads = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]])
+    monkeypatch.setattr(SQ, "AIM_TO_TARGET", True)
+    # on, the cut aims at the target inside the allowance too; the aspect-5 quad, which no cut mends, stays a quad
+    keep, tri, came = SQ.split_aimed_quads(xyz, quads, n_elements=1000, limits=lim)
+    assert keep.tolist() == [0, 2] and came.tolist() == [1, 1] and len(tri) == 2
+    keep, tri, _came = SQ.split_aimed_quads(xyz, quads, n_elements=1000, limits=replace(lim, tria_free=False))
+    assert keep.tolist() == [0, 1, 2] and len(tri) == 0

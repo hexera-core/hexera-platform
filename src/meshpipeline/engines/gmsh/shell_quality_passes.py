@@ -251,7 +251,7 @@ def _summary(state: Mapping, lines: list[dict]) -> list[dict]:
     for ln in lines:
         if ln["kind"] == "user":
             r = rows.get(ln["id"]) or {}
-            out.append({"past": r.get("met") is False, "worst": r.get("worst"), "n": int(r.get("outside") or 0),
+            out.append({"past": SR.missed(r), "worst": r.get("worst"), "n": int(r.get("outside") or 0),
                         "beyond": int(r.get("beyond") or 0)})
         elif ln["kind"] == "ours":
             w = ((q.get("figures") or {}).get(ln["id"]) or {}).get("worst")
