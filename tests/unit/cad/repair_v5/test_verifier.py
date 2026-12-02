@@ -275,6 +275,11 @@ def test_only_edits_in_the_delivered_lineage_are_sites() -> None:
     diffs = [SimpleNamespace(op="defeature", params={"faces": ["F3"], "measured": {}})]
     assert [s.op for s in V.sites_from([kept, lost], (), diffs)] == ["defeature"]
     assert len(V.sites_from([kept, lost], (), None)) == 2
+    multi = SimpleNamespace(result="won", defect_id="D3", op="sew_gap+make_volume", defect_class="c",
+                            params=[{"tol": 0.1}, {}])
+    chain = [SimpleNamespace(op="sew_gap", params={"tol": 0.1}), SimpleNamespace(op="make_volume", params={})]
+    assert [s.op for s in V.sites_from([multi], (), chain)] == ["sew_gap+make_volume"]
+    assert V.sites_from([multi], (), chain[::-1]) == ()
 
 
 def _delivery(tmp_path: Path, **kw: Any) -> tuple[Any, list]:

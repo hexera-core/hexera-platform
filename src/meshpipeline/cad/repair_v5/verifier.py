@@ -197,20 +197,31 @@ def _short_params(p: Any) -> dict[str, Any]:
 MAX_SITES = 6
 
 
+def _diff_matches(diff: Any, op: str, params: Any) -> bool:
+    if str(getattr(diff, "op", "")) != op:
+        return False
+    have = getattr(diff, "params", None)
+    if not isinstance(params, Mapping) or not params or not isinstance(have, Mapping):
+        return True
+    return all(have.get(k) == v for k, v in params.items() if k in have)
+
+
 def _in_lineage(op: str, params: Sequence[Any], diffs: Sequence[Any] | None) -> bool:
-    """Whether the delivered lineage (`Workspace.history`) holds an edit by `op` with these parameters. None: no
-    lineage given (everything counts)."""
+    """Whether the delivered lineage (`Workspace.history`) holds this candidate's edits. A candidate of several
+    operations names them joined by `+` (`sew_gap+make_volume`) with one parameter dict each; the history records
+    each operation on its own, so every one must be found, in order. None: no lineage given (everything counts)."""
     if diffs is None:
         return True
-    want = [p for p in params if isinstance(p, Mapping)]
-    for d in diffs:
-        if str(getattr(d, "op", "")) != op:
-            continue
-        have = getattr(d, "params", None)
-        if not want or not isinstance(have, Mapping) or any(
-                all(have.get(k) == v for k, v in p.items() if k in have) for p in want):
-            return True
-    return False
+    ops = [o for o in op.split("+") if o]
+    at = 0
+    for i, name in enumerate(ops):
+        want = params[i] if i < len(params) else None
+        while at < len(diffs) and not _diff_matches(diffs[at], name, want):
+            at += 1
+        if at >= len(diffs):
+            return False
+        at += 1
+    return bool(ops)
 
 
 def sites_from(matches: Iterable[Any], history: Iterable[Mapping[str, Any]] = (),
