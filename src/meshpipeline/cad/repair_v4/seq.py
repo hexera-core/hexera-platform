@@ -20,9 +20,9 @@ whose first step alone looks worse than doing nothing. The rule table's two-step
 to that - most of lane D's oracle wins are 2-step chains whose first step alone changes nothing - and nothing
 here searches past them.
 
-THE GUARDS ARE NOT RELAXED. Every kept state goes through the same delivery gate as the other arms, B22's
-catastrophic-loss refusal included, and a repair that keeps under a tenth of the part is refused here exactly as
-it is there.
+THE GUARDS ARE THE SAME. Every kept state goes through the same delivery gate as the other arms. Since CRS rule 3
+(2026-12-02) B22's catastrophic loss is a destroyed-part SIGNAL there (`verdict.same_part`), not a refusal, and it is
+the same signal here.
 """
 
 from __future__ import annotations

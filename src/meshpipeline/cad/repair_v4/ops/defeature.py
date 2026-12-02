@@ -178,6 +178,28 @@ def _bbox(shapes: Any) -> tuple[float, float, float, float, float, float]:
     return (x0, y0, z0, x1, y1, z1)
 
 
+def removed_sizes(faces: list[Any], sigs_all: list[tuple[Any, Any]], targets: list[dict],
+                  groups: list[list[int]], removed: list[str]) -> list[dict]:
+    """CRS rule 4 (`verdict.same_part`, `REMOVED_SIZES`): each REMOVED group's size on the state before the op - the
+    diagonal of its faces' true box (`AddOptimal`: a B-spline's control net would overstate it) and its area."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    out: list[dict] = []
+    for g, members in enumerate(groups):
+        gid = f"g{g}"
+        if gid not in removed:
+            continue
+        idx = [targets[m]["index"] - 1 for m in members]
+        box = Bnd_Box()
+        for i in idx:
+            BRepBndLib.AddOptimal_s(faces[i], box, False, False)
+        diag = 0.0 if box.IsVoid() else math.dist(box.Get()[:3], box.Get()[3:])
+        out.append({"id": gid, "kind": "feature", "diag_mm": float(diag),
+                    "area_mm2": float(sum(float(sigs_all[i][0].area) for i in idx)), "faces": len(idx)})
+    return out
+
+
 def feature_size(radius: float) -> float:
     """The element edge PLAN-fea-4 asks of a round: a quarter-turn of arc over 6 elements."""
     return (0.5 * math.pi * radius) / ELEMENTS_PER_QUARTER_TURN
@@ -659,7 +681,8 @@ def _op_defeature(payload: dict) -> dict:
     if not removed or history is None:
         why = "; ".join(f"{k}: {v}" for k, v in failed.items()) or "nothing to remove"
         return {"declined": f"no_change: defeaturing removed none of the {len(features)} feature(s) ({why})"}
-    params.update(via=via, removed_groups=removed, not_removed=failed, t0=t0_report(old, shape))
+    params.update(via=via, removed_groups=removed, not_removed=failed, t0=t0_report(old, shape),
+                  removed_sizes=removed_sizes(faces, sigs_all, targets, groups, removed))
     ws_kernel.write_brep(shape, payload["out_path"])
     declared: list[str] = []
     for i in range(1, fmap.Extent() + 1):

@@ -93,10 +93,17 @@ def test_a_failed_CALL_refuses_nothing_and_says_so() -> None:
 
 # --- the delivery gate --------------------------------------------------------------------------
 
-def test_the_gate_REFUSES_a_catastrophic_state_that_beats_the_input_on_the_panel() -> None:
+def test_the_gate_DELIVERS_a_destroyed_state_and_same_part_fails_it() -> None:
+    """CRS rule 3 (2026-12-02): the destroyed-part thresholds are a SIGNAL, no longer a refusal on their own. The
+    state ships (the best valid output), and `verdict.same_part` fails it as destroyed, which flags it for review."""
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
+
     lost = from_kernel(_kernel({"S1": 0.0005}, part_kept=0.0005))
+    assert lost.destroyed and lost.catastrophic          # the old name is the same signal
     res = _Res(changed=True, best="the-fragment", best_verdict=_V(True, 4), best_loss=lost)
-    assert deliverable(res, _V(True, 1), score_fn=_score) is None
+    assert deliverable(res, _V(True, 1), score_fn=_score) == "the-fragment"
+    verdict = same_part(None, lost, [{"op": "defeature", "params": {}}])
+    assert verdict.verdict == "fail" and verdict.destroyed
 
 
 def test_the_gate_delivers_the_same_state_when_the_loss_was_NOT_measured() -> None:
@@ -114,13 +121,20 @@ def test_a_result_with_no_loss_field_at_all_still_delivers() -> None:
     assert deliverable(NoLoss(), _V(True, 1), score_fn=_score) == "the-output"
 
 
-def test_an_explicit_loss_argument_overrides_the_result_and_refuses() -> None:
-    """How the staged arm meets the same gate (`arms._confirmed_or_input`)."""
+def test_an_explicit_loss_argument_is_accepted_and_refuses_nothing() -> None:
+    """How the staged arm meets the same gate (`arms._confirmed_or_input`); a lost body is a signal (CRS rule 3)."""
     class NoLoss:
         changed, best, best_verdict = True, "the-output", _V(True, 4)
 
     lost = from_kernel(_kernel({"S1": 1.0, "S2": 0.0}, part_kept=0.5))
-    assert deliverable(NoLoss(), _V(True, 1), score_fn=_score, loss=lost) is None
+    assert lost.destroyed
+    assert deliverable(NoLoss(), _V(True, 1), score_fn=_score, loss=lost) == "the-output"
+
+
+def test_the_only_hard_floor_at_the_gate_is_a_valid_regression() -> None:
+    lost = from_kernel(_kernel({"S1": 0.0005}, part_kept=0.0005))
+    res = _Res(changed=True, best="the-fragment", best_verdict=_V(False, 4), best_loss=lost)
+    assert deliverable(res, _V(True, 1), score_fn=_score) is None
 
 
 def test_a_payload_that_measured_NOTHING_claims_nothing() -> None:

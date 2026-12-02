@@ -22,11 +22,10 @@ from typing import Any, Protocol
 
 from meshpipeline.cad.repair_v4.verdict import same_part as SP
 
-#: the metrics the cheap form MEASURES on every candidate (it always reports bbox and destroyed_part unreliable).
-#: removed_features is left out of the RANK: no op records its removed-group sizes yet (`same_part.REMOVED_SIZES`),
-#: so every removal reads "unreliable" there, and ranking on it would put every split (nothing removed: a pass)
-#: ahead of every removal - the opposite of preferring edits. A measured removed_features FAIL still drops it.
-CHEAP_MEASURED = ("body_count", "union_volume")
+#: the metrics the cheap form MEASURES on every candidate (it always reports bbox and destroyed_part unreliable). The
+#: removal ops record their removed-group sizes (`same_part.REMOVED_SIZES`), so removed_features is measured too: a
+#: removal that recorded none ranks as unreliable, below a sized one.
+CHEAP_MEASURED = ("body_count", "union_volume", "removed_features")
 
 PASS, FAIL, UNRELIABLE = SP.PASS, SP.FAIL, SP.UNRELIABLE
 
@@ -68,9 +67,9 @@ def cheap_check(before: Any, after: Any, diffs: Sequence[Any], *, volume_ratio: 
 
 def rank_verdict(result: SP.SamePartResult) -> str:
     """The answer a tournament RANKS by: the cheap form never says "pass" overall (it cannot measure the bbox or the
-    destroyed-part signal), so every surviving candidate would rank alike. Here a candidate whose body count and
-    union volume (`CHEAP_MEASURED`) both pass ranks as a pass, ahead of one with either unreliable. Dropping still
-    reads `result.clearly_fails` only."""
+    destroyed-part signal), so every surviving candidate would rank alike. Here a candidate whose measurable metrics
+    (`CHEAP_MEASURED`: body count, union volume, removed features) all pass ranks as a pass, ahead of one with any
+    of them unreliable. Dropping still reads `result.clearly_fails` only."""
     if result.verdict == FAIL:
         return FAIL
     measured = [result.metric(name) for name in CHEAP_MEASURED]

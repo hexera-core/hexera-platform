@@ -17,11 +17,12 @@ THE METRICS
 2. `bbox` - each REAL axis of the input box (at least `AXIS_MIN_SHARE` of its diagonal) within +-`BBOX_TOLERANCE`
    of the input's extent, or within `BBOX_ABS_MM`. Without per-axis extents (older reports) the diagonal stands in,
    and the metric says so in its reasons.
-3. `union_volume` - |out/in - 1| <= `UNION_VOLUME_TOLERANCE`, overlaps counted once. UNRELIABLE when either side is
-   solidless or unmeasured (782680a42964 reads 0.8% on broken input faces). When the history joined bodies, the plain
-   ratio double-counts the input's overlaps, so the measure is the two sound bounds instead: the share of the input
-   the output still occupies (`loss.part_kept`, the common volume) bounds the removal, and the plain ratio bounds the
-   growth (the union of the input is at most its plain volume).
+3. `union_volume` - |out/in - 1| <= `UNION_VOLUME_TOLERANCE`, overlaps counted once: the union of each side
+   (`loss.check_loss(union=True)`, `detail["union_volume_ratio"]`, measured at delivery). UNRELIABLE when either side
+   is solidless or unmeasured (782680a42964 reads 0.8% on broken input faces). Without the union measurement, a
+   history with no overlap join uses the plain ratio; after an overlap join the plain ratio divides by the SUMMED
+   input volume, so only the removal is bounded (`loss.part_kept`, the common volume, fails it under 70%) and the
+   metric is otherwise unreliable.
 4. `removed_features` - every removed feature group, and every dropped body, has a bbox diagonal
    <= max(`FEATURE_ABS_MM`, `FEATURE_DIAG_SHARE` x the part diagonal). Sizes come from the op record
    (`Diff.params["removed_sizes"]`, see `REMOVED_SIZES`); a removal op that recorded none makes the metric
@@ -87,14 +88,15 @@ JOIN_OPS = frozenset({"fuse", "boolean_by_volume", "resolve_cluster", "conformal
 #: ... and drops (rule 4 sizes them)
 DROP_OPS = frozenset({"drop_solid", "fragment_drop_small"})
 #: ops that remove a feature (a connected group of faces); rule 4 sizes them
-FEATURE_REMOVAL_OPS = frozenset({"defeature", "remove_small", "cut_knife"})
+FEATURE_REMOVAL_OPS = frozenset({"defeature", "remove_small", "cut_knife", "merge_sliver", "collapse_edge"})
 #: joins that can merge OVERLAPPING bodies, after which a plain volume ratio double-counts the input's overlaps
 OVERLAP_JOIN_OPS = frozenset({"fuse", "boolean_by_volume", "resolve_cluster", "conformalise", "drop_duplicate_body",
                               "fragment_drop_small"})
 
 #: the op-record key rule 4 reads: `Diff.params[REMOVED_SIZES]` = [{"id": str, "diag_mm": float,
 #: "area_mm2": float | None, "kind": "feature" | "body"}], one per removed group or dropped body, measured on the
-#: state BEFORE the op. An op may instead put a single site's size in `params["measured"]` under one of
+#: state BEFORE the op (an empty list: the op removed nothing). Written by `ws_kernel.history_record` for every op in
+#: `ws_kernel.SIZED_OPS` from the op's own history, or by the op itself (defeature, fragment_drop_small). An op may instead put a single site's size in `params["measured"]` under one of
 #: `SIZE_KEYS` (and `area_mm2`).
 REMOVED_SIZES = "removed_sizes"
 SIZE_KEYS = ("diag_mm", "diagonal_mm", "size_mm", "span_mm")
@@ -333,6 +335,8 @@ def union_volume_metric(faithful: Any, loss: Any, history: Sequence[Any]) -> Met
         return MetricResult("union_volume", UNRELIABLE, ("the input has no solids (solidless read): no volume",))
     detail = _get(loss, "detail", {}) or {}
     union = _num(detail.get("union_volume_ratio")) if isinstance(detail, Mapping) else None
+    if union is None:
+        union = _num(_get(loss, "union_volume_ratio"))       # a `LossReport.row()` carries it at the top level
     if union is not None:
         return _volume_verdict(union, union, "loss.union_volume_ratio")
     loss_measured = loss is not None and bool(_get(loss, "measured"))
@@ -356,9 +360,16 @@ def union_volume_metric(faithful: Any, loss: Any, history: Sequence[Any]) -> Met
                             (f"bodies were joined ({', '.join(sorted(set(joined)))}): the plain ratio {plain:.3g} "
                              "counts the input's overlaps twice and the common volume was not measured",),
                             {"plain_ratio": plain})
-    # removal is bounded by what the output still occupies of the input; growth by the plain ratio (union <= sum)
-    low, high = kept, max(plain, 1.0)
-    return _volume_verdict(low, high, "loss.part_kept + loss.volume_ratio (bodies joined)")
+    # Without the union measurement only the REMOVAL is bounded: the output still occupies `part_kept` of the input.
+    # Growth is not: the plain ratio divides by the SUMMED input volume, which exceeds the occupied (union) volume by
+    # the overlaps, so a real growth can read as a shrink (summed 200, occupied 100, output 150: plain 0.75 for +50%).
+    source = "loss.part_kept (bodies joined; union volume not measured)"
+    if 1.0 - kept > UNION_VOLUME_TOLERANCE:
+        return _volume_verdict(kept, 1.0, source)
+    return MetricResult("union_volume", UNRELIABLE,
+                        (f"bodies were joined ({', '.join(sorted(set(joined)))}) and the union volume was not "
+                         f"measured: removal is bounded (kept {kept:.3g}) but growth is not",),
+                        {"part_kept": kept, "plain_ratio": plain, "source": source})
 
 
 def _volume_verdict(low: float, high: float, source: str) -> MetricResult:
@@ -382,7 +393,10 @@ def removed_sites(history: Sequence[Any], part_diag_mm: float | None) -> tuple[l
             continue
         kind: Literal["feature", "body"] = "body" if op in DROP_OPS else "feature"
         params = _params(diff)
-        rows: list[Mapping[str, Any]] = [r for r in (params.get(REMOVED_SIZES) or ()) if isinstance(r, Mapping)]
+        recorded = params.get(REMOVED_SIZES)
+        rows: list[Mapping[str, Any]] = [r for r in (recorded or ()) if isinstance(r, Mapping)]
+        if isinstance(recorded, (list, tuple)) and not recorded:
+            continue                    # the op recorded its removals, and there were none (a merge, say)
         if not rows:
             raw = params.get("measured")
             measured: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}

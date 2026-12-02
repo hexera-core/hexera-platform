@@ -242,6 +242,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         adaptive_cheap_members,
         set_evidence_order,
     )
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
     from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
     from meshpipeline.cad.repair_v4.workspace import Workspace
     from meshpipeline.cad.repair_v5 import events as EV
@@ -327,7 +328,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                             ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
-        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
         stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
         delivered = S.deliverable(stand_in, v_in, loss=loss)
         out_v = v_in if delivered is None else judge.full(pool, delivered, source)
@@ -344,11 +345,16 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         else:
             shutil.copyfile(source, dest)
         spend = float(ledger.file_spent_usd(digest))
+        # CRS rule 3: the metric half of "still the same part" on what is delivered (the verifier, PR D2, decides on
+        # top of it); the destroyed-part signal is one of its metrics and no longer refuses the delivery
+        sp = (same_part(getattr(out_v, "faithful", None), loss, delivered.history,
+                        part_diag_mm=getattr(delivered, "part_diag_mm", None))
+              if delivered is not None else None)
         result = from_v5(choice=choice, input_verdict=v_in, final_verdict=out_v, delivered=delivered is not None,
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
                          gap_closed=delivered is not None and GC.closed_any(delivered.history),
-                         gap_opened=delivered is not None and GC.opened_any(delivered.history))
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history), same_part=sp)
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),
@@ -356,6 +362,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                  "fallback": {"ran": outcome.fallback is not None, "why": outcome.fallback_why,
                               "improved": bool(outcome.fallback_improved), "searches": searches},
                  "loss": loss.row() if loss is not None else None,
+                 "same_part": sp.row() if sp is not None else None,
                  "spend_usd": {"file": round(spend, 5), "cap": cap,
                                "agent": round(agent.spent_usd, 5) if agent is not None else None,
                                "describe": round(describe.spent_usd, 5)},

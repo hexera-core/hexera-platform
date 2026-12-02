@@ -32,11 +32,34 @@ def _defeature(diag_mm: float, area: float = 1.0) -> Diff:
 
 
 def test_a_fused_overlap_passes() -> None:
-    # two overlapping bodies fused into one: the plain ratio drops (overlap counted twice before), nothing is lost
+    # two overlapping bodies fused into one: the plain ratio drops (overlap counted twice before); the UNION is kept
     fuse = _diff("fuse", modified={"B1": ["B3"], "B2": ["B3"]})
-    got = SP.same_part(_faithful(before=2, after=1, volume=0.6), _loss(part_kept=0.999, volume_ratio=0.6), [fuse])
+    loss = _loss(part_kept=0.999, volume_ratio=0.6, detail={"union_volume_ratio": 1.0})
+    got = SP.same_part(_faithful(before=2, after=1, volume=0.6), loss, [fuse])
     assert got.verdict == SP.PASS, got.reasons
     assert got.metric("body_count").value["expected"] == 1
+
+
+def test_growth_after_a_join_is_measured_against_the_union_not_the_summed_volume() -> None:
+    # summed input 200, occupied (union) 100, output 150: plain 0.75 hides a +50% growth (Greptile P1 on #593)
+    fuse = _diff("fuse", modified={"B1": ["B3"], "B2": ["B3"]})
+    grown = SP.same_part(_faithful(before=2, after=1, volume=0.75),
+                         _loss(part_kept=1.0, volume_ratio=0.75, detail={"union_volume_ratio": 1.5}), [fuse])
+    assert grown.metric("union_volume").status == SP.FAIL
+    # without the union measurement the growth is not bounded: unreliable, never a pass
+    unknown = SP.same_part(_faithful(before=2, after=1, volume=0.75), _loss(part_kept=1.0, volume_ratio=0.75), [fuse])
+    assert unknown.metric("union_volume").status == SP.UNRELIABLE
+    # ... while a removal is still bounded by the common volume kept
+    cut = SP.same_part(_faithful(before=2, after=1, volume=0.5), _loss(part_kept=0.6, volume_ratio=0.5), [fuse])
+    assert cut.metric("union_volume").status == SP.FAIL
+    # a loss ROW (report.py) carries the union ratio at the top level
+    row = {**_loss(part_kept=1.0, volume_ratio=0.75).row(), "union_volume_ratio": 1.5}
+    assert SP.same_part(_faithful(volume=0.75), row, [fuse]).metric("union_volume").status == SP.FAIL
+
+
+def test_an_op_that_recorded_no_removals_is_sized_and_passes() -> None:
+    merge = _diff("merge_sliver", modified={"B1": ["B2"]}, params={SP.REMOVED_SIZES: []})
+    assert SP.same_part(_faithful(), _loss(), [merge]).metric("removed_features").status == SP.PASS
 
 
 def test_a_small_fillet_removed_on_a_100mm_part_passes() -> None:

@@ -170,9 +170,58 @@ def test_a_candidate_whose_measurable_metrics_all_pass_ranks_as_a_pass() -> None
     after.history = [{"op": "split_turn"}]
     got = EC.cheap_check(before, after, [{"op": "split_turn"}], volume_ratio=1.0, part_kept=1.0)
     assert got.verdict == SP.UNRELIABLE and EC.rank_verdict(got) == SP.PASS     # bbox is never measured cheaply
-    # an unsized removal is not ranked below a split for it (no op records sizes yet) ...
+    # a removal that recorded no removed-group size is unreliable there, so it ranks below a sized one
     unsized = EC.cheap_check(before, after, [{"op": "defeature"}], volume_ratio=1.0, part_kept=1.0)
-    assert unsized.metric("removed_features").status == SP.UNRELIABLE and EC.rank_verdict(unsized) == SP.PASS
-    # ... but an unmeasured volume is
-    unmeasured = EC.cheap_check(before, after, [{"op": "defeature"}], volume_ratio=None, part_kept=None)
+    assert unsized.metric("removed_features").status == SP.UNRELIABLE and EC.rank_verdict(unsized) == SP.UNRELIABLE
+    # and an unmeasured volume is unreliable too
+    unmeasured = EC.cheap_check(before, after, [{"op": "split_turn"}], volume_ratio=None, part_kept=None)
     assert EC.rank_verdict(unmeasured) == SP.UNRELIABLE
+
+
+def _sized_apply(sizes: dict[str, list[dict] | None]) -> Any:
+    """Every repair applies on a new 100 mm part state; a removal op records `sizes[op]` as its removed groups."""
+    def apply(pool: Any, ws: Any, repair: Any, defect: Any, **kw: Any) -> Any:
+        op = repair[0]
+        out = _WS(int(ws.labels["q"]) + 1, name="+".join(repair))
+        out.part_diag_mm = 100.0
+        params = {SP.REMOVED_SIZES: sizes[op]} if sizes.get(op) is not None else {}
+        diff = {"op": op, "params": params}
+        out.history = [diff]
+        return seq._Applied(out, [diff], ("B1",), [])
+    return apply
+
+
+def _intact(pool: Any, before: Any, after: Any) -> T.Guarded:
+    return T.Guarded(None, 0.0, None, 1.0, 1.0)
+
+
+def _small_defect_tournament(sizes: dict[str, list[dict] | None]) -> T.Tournament:
+    d = _defect(box=_box(1.0))
+    menu = loop.prefer_edits(d, (("split_aligned",), ("defeature",)), key="close_faces", part_diag_mm=100.0)
+    assert menu[0] == ("defeature",)                           # the small defect puts the removal first
+    start = _WS()
+    start.part_diag_mm = 100.0
+    t = T.Tournament(menu_of=lambda _d: menu, verify=lambda *a, **k: _local(), guard=_intact)
+    with _patched(_sized_apply(sizes)):
+        t(None, start, d, counters=seq.SeqCounters(), step=lambda line: None)
+    return t
+
+
+def test_a_small_sized_removal_now_ranks_ahead_of_a_split() -> None:
+    """The removal ops record their removed-group sizes, so a small removal's cheap check is a PASS (body count,
+    union volume, removed features all measured) and it ranks with the split, ahead of it as the rule seed."""
+    t = _small_defect_tournament({"defeature": [{"id": "g1", "diag_mm": 1.5, "kind": "feature"}]})
+    by = {m.op: m for m in t.log.records if not m.params}
+    assert by["defeature"].same_part == SP.PASS and by["split_aligned"].same_part == SP.PASS
+    assert (by["defeature"].result, by["split_aligned"].result) == ("won", "survived")
+
+
+def test_an_unsized_removal_ranks_below_a_split_and_an_oversized_one_is_dropped() -> None:
+    t = _small_defect_tournament({"defeature": None})
+    by = {m.op: m for m in t.log.records if not m.params}
+    won = next(m for m in t.log.records if m.result == "won")
+    assert by["defeature"].same_part == SP.UNRELIABLE and won.op == "split_aligned"
+    t = _small_defect_tournament({"defeature": [{"id": "g1", "diag_mm": 25.0, "kind": "feature"}]})
+    by = {m.op: m for m in t.log.records if not m.params}
+    won = next(m for m in t.log.records if m.result == "won")
+    assert by["defeature"].result == T.NOT_SAME_PART and won.op == "split_aligned"
