@@ -8,8 +8,8 @@
 import { getGeometrySkin, getJob, getRepairReport, getRepairSurfaces } from "../api/endpoints.js";
 import { repairOf } from "../realtime/stream.js";
 import { esc, fmtBytes } from "../core/format.js";
-import { byType, countOf, flagLines, headlineOf, repairFiles, repairKeyNumbers, traceRows, traceSentence }
-  from "../core/repair_words.js";
+import { LEGEND, flagLines, headlineOf, repairFiles, repairKeyNumbers, reviewThresholdMm, reviewWords, traceRows,
+  traceSentence } from "../core/repair_words.js";
 import { keyNumbersHtml, verdictHtml } from "../viewer/result_panel.js";
 import { bindFreshDownloads, downloadAttrs } from "./download.js";
 
@@ -35,7 +35,7 @@ const REPORT_ROUTES = [["repair_report_html", "html", "Repair report (HTML)"],
 function reportButtons(files) {
   return REPORT_ROUTES.filter(([t]) => !files.some((f) => f.type === t)).map(([, kind, name]) =>
     `<a class="v-dlbtn rr-rep" href="#" role="button" data-kind="${kind}"><b>${esc(name)}</b>`
-    + `<span>${kind.toUpperCase()}</span></a>`).join("");
+    + `<span>${kind.toUpperCase()}</span></a>`);
 }
 function bindReports(box, job) {
   box.querySelectorAll(".rr-rep").forEach((a) => {
@@ -61,38 +61,60 @@ function bindReports(box, job) {
   });
 }
 
-function downloadsHtml(job, files, { reports = false } = {}) {
-  const extra = reports ? reportButtons(files) : "";
+const DOWN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"'
+  + ' stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/></svg>';
+const CHEV = '<svg class="rp-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"'
+  + ' aria-hidden="true"><path d="M3.5 2l3 3-3 3"/></svg>';
+
+function downloadsHtml(job, files, extra = "") {
   if (!files.length && !extra) return '<p class="rr-none">No repair files were kept for this run.</p>';
   return files.map((f, i) => {
     // The repaired geometry leads in the accent, the way the mesh case does in the viewer: it is
     // the thing the customer came for.
-    const primary = i === 0 && f.type === "repaired_cad" ? " primary" : "";
-    return `<a class="v-dlbtn${primary}" href="${attr(f.url || "#")}"${downloadAttrs(job, f)} download
-               target="_blank" rel="noopener"><b>${esc(f.name || f.label || "File")}</b
+    const primary = i === 0 && f.type === "repaired_cad";
+    return `<a class="v-dlbtn${primary ? " primary" : ""}" href="${attr(f.url || "#")}"${downloadAttrs(job, f)} download
+               target="_blank" rel="noopener">${primary ? DOWN : ""}<b>${esc(f.name || f.label || "File")}</b
                ><span>${fmtBytes(f.size)}</span></a>`;
   }).join("") + extra;
 }
 
-/** The problems by plain type, one line each ("3 thin gaps: 2 fixed"). */
-export function typesHtml(r) {
-  const rows = byType(r);
-  if (!rows.length) return "";
-  return `<ul class="rr-types">${rows.map((t) => `<li><b>${esc(countOf(t.type, t.found, t.typeText))}</b>`
-    + `<span>${t.fixed === t.found ? "all fixed" : `${t.fixed} fixed`}</span></li>`).join("")}</ul>`;
+/** One fold of the panel: a summary line with its count, the body under it. */
+function fold(cls, title, n, body, open = false) {
+  return `<details class="rp-drop ${cls}"${open ? " open" : ""}><summary>${CHEV}${esc(title)}`
+    + `${n ? ` <span class="rp-n">${n}</span>` : ""}</summary>${body}</details>`;
 }
 
-/** The plain trace: problem -> what we did -> result, a row per problem, each a button that looks at its pin. */
-export function traceHtml(r) {
+const STATUS_WORDS = Object.fromEntries(LEGEND.map((l) => [l.key, l.label]));
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** THE PROBLEMS, one row per pin: its number, its colour, its plain name and what it came to - and, for one not
+ *  fixed, why, in a quiet line. Each row looks at its pin, as clicking the pin does. Open by default only when
+ *  something was left: an all-fixed list is there for the asking. */
+export function problemsHtml(r) {
   const rows = traceRows(r);
   if (!rows.length) return "";
-  return `<details class="rp-drop rr-trace-drop"${rows.length <= 12 ? " open" : ""}><summary>`
-    + `<svg class="rp-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 2l3 3-3 3"/></svg>`
-    + `What we did <span class="rp-n">${rows.length}</span></summary>`
-    + `<ol class="rr-trace">${rows.map((t) => `<li class="${t.status}"><button type="button" class="rr-go" data-id="${attr(t.id)}"`
-      + ` aria-label="Look at problem ${t.n}"><span class="rr-n">${t.n}</span>`
-      + `<i class="rpv-dot ${t.status}" aria-hidden="true"></i><span class="rr-t">${esc(traceSentence(t))}</span></button></li>`).join("")}`
-    + `</ol></details>`;
+  const list = `<ol class="rr-plist">${rows.map((t) => `<li class="${t.status}"><button type="button" class="rr-go"`
+    + ` data-id="${attr(t.id)}" aria-label="Look at problem ${t.n}"><span class="rr-n">${t.n}</span>`
+    + `<i class="rpv-dot ${t.status}" aria-hidden="true"></i><span class="rr-t">${esc(cap(t.problem))}`
+    + `${t.reason ? `<small>${esc(cap(t.reason))}</small>` : ""}</span>`
+    + `<span class="rr-s">${esc(STATUS_WORDS[t.status])}</span></button></li>`).join("")}</ol>`;
+  return fold("rr-probs", "Problems", rows.length, list, rows.some((t) => t.status !== "fixed"));
+}
+
+/** WHAT WE DID: the plain trace (problem -> what we did -> result, each row looking at its pin), then the numbers a
+ *  customer rarely needs - meshing tools, volume, size, time - and the review threshold, quietly. */
+export function traceHtml(r, facts = []) {
+  const rows = traceRows(r);
+  if (!rows.length) return "";
+  const rt = reviewThresholdMm(r);
+  const trace = `<ol class="rr-trace">${rows.map((t) => `<li class="${t.status}"><button type="button" class="rr-go"`
+    + ` data-id="${attr(t.id)}" aria-label="Look at problem ${t.n}"><span class="rr-n">${t.n}</span>`
+    + `<i class="rpv-dot ${t.status}" aria-hidden="true"></i><span class="rr-t">${esc(traceSentence(t))}</span></button></li>`).join("")}`
+    + "</ol>";
+  const dl = facts.length ? `<dl class="rr-facts">${facts.map((x) => `<div><dt>${esc(x.k)}</dt>`
+    + `<dd${x.sub ? ` title="${attr(x.sub)}"` : ""}>${esc(x.v)}</dd></div>`).join("")}</dl>` : "";
+  const foot = rt != null ? `<p class="rr-foot">${esc(cap(reviewWords(rt)))}.</p>` : "";
+  return fold("rr-trace-drop", "What we did", 0, trace + dl + foot);
 }
 
 function flagsHtml(r) {
@@ -101,21 +123,46 @@ function flagsHtml(r) {
   return `<ul class="rr-flags">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;
 }
 
-/** The whole side panel, as HTML: headline, key numbers, flags, files, problems by type and the trace. */
+/** Whether the change is one the customer must look at: waiting for them, or past the review threshold. */
+function needsReview(r) {
+  const mx = Number(r.max_change_mm), rt = reviewThresholdMm(r);
+  return !!r.waiting_for_review || (Number.isFinite(mx) && rt != null && mx > rt);
+}
+
+/* THE TWO FIGURES AT THE TOP (owner, 1 Dec: "don't overcomplicate the right side ... be smart with what the user
+   wants to see"): how many problems were fixed and the largest change. The review threshold is said beside the change
+   only when the change is past it; every other number waits in "What we did". */
+const TOP_KEYS = ["Problems fixed", "Largest change"];
+
+/** The whole side panel, as HTML: one status line, two figures, the repaired STEP, then three folds - Problems,
+ *  What we did, Other files. With nothing found, the line and the files alone. */
 export function repairResultHtml(job, data) {
   const r = data.repair || {};
   const files = repairFiles(data.files);
-  const alongside = r.choice !== "standalone" && data.pass;
+  const total = (r.problems || []).length;
+  const main = files[0] && files[0].type === "repaired_cad" ? files[0] : null;
+  const rest = main ? files.slice(1) : files;
+  const reportList = r.ran !== false ? reportButtons(files) : [], reports = reportList.join("");
+  const keys = total ? repairKeyNumbers(r) : [];
+  const review = needsReview(r);
+  const top = keys.filter((x) => TOP_KEYS.includes(x.k))
+    .map((x) => (x.k === "Largest change" && !review ? { ...x, sub: "" } : x));
+  const facts = keys.filter((x) => !TOP_KEYS.includes(x.k));
+  const nRest = rest.length + reportList.length;
+  const otherFiles = main ? (nRest ? fold("rr-files", "Other files", nRest,
+    `<div class="v-dl">${downloadsHtml(job, rest, reports)}</div>`) : "")
+    : "";
+  const lists = problemsHtml(r) + traceHtml(r, facts) + otherFiles;
   return `<div class="v-bar">
       <div class="v-sec v-head rp-head">
-        <p class="rr-eyebrow">CAD repair${alongside ? " · used for your mesh" : ""}</p>
-        ${verdictHtml(headlineOf(r, { hasFile: files.some((f) => f.type === "repaired_cad"), meshed: !!data.pass }))}
-        <div class="rp-keys-host">${keyNumbersHtml(repairKeyNumbers(r))}</div>
+        <p class="rr-eyebrow">CAD repair</p>
+        ${verdictHtml(headlineOf(r, { hasFile: !!main, meshed: !!data.pass }))}
+        <div class="rp-keys-host">${keyNumbersHtml(top)}</div>
         ${flagsHtml(r)}
+        ${main ? `<div class="v-dl rr-main">${downloadsHtml(job, [main])}</div>` : ""}
       </div>
-      <div class="v-sec rr-dl"><div class="v-sec-h">Files</div><div class="v-dl">${downloadsHtml(job, files, { reports: r.ran !== false })}</div></div>
-      ${typesHtml(r) ? `<div class="v-sec"><div class="v-sec-h">Problems found</div>${typesHtml(r)}</div>` : ""}
-      ${traceHtml(r) ? `<div class="v-sec rp-lists">${traceHtml(r)}</div>` : ""}
+      ${lists ? `<div class="v-sec rp-lists">${lists}</div>` : ""}
+      ${main ? "" : `<div class="v-sec rr-dl"><div class="v-sec-h">Files</div><div class="v-dl">${downloadsHtml(job, rest, reports)}</div></div>`}
     </div>
     <div class="v-canvas rr-canvas" id="rr-canvas-${attr(job)}">
       <div class="v-loading" id="rr-load-${attr(job)}"><div>Loading your part…</div></div>
@@ -287,8 +334,7 @@ export function openRepairPanel(job, anchorEl, data) {
         <div class="v-row v-titlerow"><b class="v-title">${esc(headline)}</b></div>
       </div></div>
     <div class="v-why">${esc(line)}</div>
-    <div class="v-sec"><div class="v-dl">${downloadsHtml(job, files)}</div></div>`;
-  bindFreshDownloads(box);
+    <div class="v-sec"><div class="v-dl">${downloadsHtml(job, files)}</div></div>`;  bindFreshDownloads(box);
   anchorEl.appendChild(box);
   return box;
 }

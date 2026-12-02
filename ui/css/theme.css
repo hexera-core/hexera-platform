@@ -1498,19 +1498,28 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-flags{margin:0;padding-left:18px;color:var(--text-muted);font-size:var(--fs-sm);line-height:1.5}
 .rr-dl .v-dl{display:flex;flex-direction:column;gap:6px}
 .rr-none{margin:0;color:var(--text-faint);font-size:var(--fs-sm)}
-.rr-types{list-style:none;margin:0;padding:0}
-.rr-types li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--divider);font-size:var(--fs-md)}
-.rr-types li:first-child{border-top:0}
-.rr-types b{font-weight:500}
-.rr-types span{color:var(--text-faint);font-size:var(--fs-sm)}
-.rr-trace{list-style:none;margin:0;padding:0 8px 8px}
+/* (2026-12-01, owner: "don't overcomplicate the right side"): one status line, two figures, the repaired STEP as the
+   one filled button, then three quiet folds - Problems (open only when something was left), What we did, Other files */
+.rr-main .v-dlbtn.primary{margin-bottom:0}
+.v-dl .v-dlbtn.primary>svg{color:inherit}
+.rr-trace,.rr-plist{list-style:none;margin:0;padding:0 8px 8px}
 .rr-go{display:flex;align-items:baseline;gap:8px;width:100%;padding:7px 4px;border:0;border-top:1px solid var(--divider);
   background:none;color:var(--text-muted);font:inherit;font-size:var(--fs-sm);line-height:1.45;text-align:left;cursor:pointer;border-radius:var(--r-sm,6px)}
-.rr-trace li:first-child .rr-go{border-top:0}
+.rr-trace li:first-child .rr-go,.rr-plist li:first-child .rr-go{border-top:0}
 .rr-go:hover,.rr-go.on{color:var(--text)}
 .rr-go:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:1px}
 .rr-n{flex:none;min-width:18px;color:var(--text-faint);font-variant-numeric:tabular-nums}
 .rr-t{min-width:0}
+.rr-plist .rr-t{flex:1 1 auto;color:var(--text)}
+.rr-plist .rr-t small{display:block;margin-top:2px;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4}
+.rr-s{flex:none;color:var(--text-faint);font-size:var(--fs-xs)}
+.rr-plist li:not(.fixed) .rr-s{color:var(--text-muted)}
+.rr-facts{display:grid;gap:0;margin:0 12px;padding:6px 0 0;border-top:1px solid var(--divider)}
+.rr-facts div{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:var(--fs-sm)}
+.rr-facts dt{color:var(--text-faint)}
+.rr-facts dd{margin:0;color:var(--text);font-variant-numeric:tabular-nums}
+.rr-foot{margin:4px 12px 10px;color:var(--text-faint);font-size:var(--fs-xs)}
+.rr-files .v-dl{display:flex;flex-direction:column;gap:1px;padding:0 4px 4px}
 .rr-canvas{position:relative}
 
 /* the pins and their legend: one colour per result, dark ink on each for contrast */
