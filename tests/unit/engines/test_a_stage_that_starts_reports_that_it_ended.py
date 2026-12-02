@@ -1166,3 +1166,86 @@ def test_the_rate_floor_sits_between_the_two_measurements_that_bound_it(engine):
     assert engine.RATE_MIN_S <= 2.621, (
         f"the floor is {engine.RATE_MIN_S} s, above the 2.621 s read_points stage in `measure`'s "
         f"own measured split, so a real stage's rate is being suppressed as clock noise")
+
+
+# ------------------------------- ELEVEN: a dead stage stops the chain, on two instruments
+#
+# THE EVIDENCE THE ABORT RESTS ON. The 497 chain produced a mesh that solved 20 outer iterations
+# with zero faults, so it is a good run, and all 23 of its stage logs end with `End` with no
+# `FOAM FATAL` anywhere. So aborting on a dead stage will not break a build that works.
+#
+# AND THE ONE CASE IT CANNOT RULE OUT, from the same table: the three `checkMesh` stages print
+# `End` AND exit non-zero, because that is what checkMesh does when checks fail. So a utility that
+# prints `End` and still exits non-zero exists, and an abort on the exit code alone could kill a
+# working build on one. Hence two instruments that have to agree, and a disagreement that is
+# printed rather than acted on.
+ABORT_TERMS = ("returncode", "ended", "EXIT_REPORTED_NOT_GATED")
+
+
+def _loop_breaks(tree):
+    """Every `break` in the driver, with the `ast.If` that guards it."""
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.If):
+            continue
+        if any(isinstance(sub, ast.Break) for stmt in n.body for sub in ast.walk(stmt)):
+            out.append(n)
+    return out
+
+
+def test_a_dead_building_stage_stops_the_chain_only_when_both_instruments_agree():
+    """The abort consults the exit code AND the log, and exempts the reported-not-gated stages.
+
+    A STRUCTURAL CLAIM, because the condition sits inside a loop that runs a container per stage
+    and cannot be driven from a unit test without a mesher. What it pins is that all three terms
+    are in the guard: drop the log term and the abort fires on an exit code alone, which is the one
+    case the 497 chain gave no evidence for; drop the exemption and a `checkMesh` reporting failed
+    checks kills the chain before the other two regions are ever checked.
+    """
+    tree = ast.parse(ENGINE.read_text(errors="replace"))
+    guards = _loop_breaks(tree)
+    assert guards, (
+        "no `break` guarded by an `if` anywhere in the driver, so the chain never stops early and "
+        "a dead stage still gets 16 more stages built on top of it")
+    src = ENGINE.read_text(errors="replace")
+    best = max(guards, key=lambda g: sum(
+        term in ast.get_source_segment(src, g.test) for term in ABORT_TERMS))
+    cond = ast.get_source_segment(src, best.test)
+    missing = [term for term in ABORT_TERMS if term not in cond]
+    assert not missing, (
+        f"the abort condition {cond!r} does not consult {missing}. All three are load-bearing: "
+        f"the exit code is the only instrument for 13 of 20 stages, the log is what rules out a "
+        f"utility that prints End and exits non-zero, and the exemption is what stops a checkMesh "
+        f"reporting failed checks from killing the chain")
+
+
+def test_a_stage_log_is_read_for_an_END_LINE_and_not_for_the_word(engine, tmp_path):
+    """`End` at the start of a line, not the word anywhere in the file.
+
+    Anchoring matters: snappyHexMesh prints plenty of prose, and a stage that merely MENTIONS an
+    end has not reached one. `Finished meshing` counts too, because that is what the 497 run's
+    snappyHexMesh printed beside it (`Finished meshing in = 10585.65 s.`).
+
+    A MISSING LOG IS None AND NOT False. None means there was nothing to read, which is a different
+    answer from "it did not finish" - and it has to be, because the abort only fires on an explicit
+    False. A missing log reading False would make a stage that never wrote one look dead.
+    """
+    cases = {
+        "End\n": True,
+        "Create mesh ...\nEnd\n": True,
+        "Finished meshing in = 10585.65 s.\nEnd\n": True,
+        "Finished meshing in = 10585.65 s.\n": True,
+        "  End\n": False,                       # indented, so not an end line
+        "Reached the End of the list\n": False,  # the word, not the line
+        "--> FOAM FATAL ERROR:\nsomething\n": False,
+        "": False,
+    }
+    for text, want in cases.items():
+        p = tmp_path / "log.x"
+        p.write_text(text)
+        got = engine._stage_ended(p)
+        assert got is want, (
+            f"a log of {text!r} read as ended={got!r}, not {want!r}")
+    assert engine._stage_ended(tmp_path / "log.not_there") is None, (
+        "a log that does not exist must read None, not False: None is `nothing to read` and False "
+        "is `it did not finish`, and the abort fires only on False")

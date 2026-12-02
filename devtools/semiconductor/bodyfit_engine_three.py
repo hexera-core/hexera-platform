@@ -9,6 +9,7 @@ what was measured, the mesh either does not come out or does not pass.
 Run: .venv/bin/python3 -I /home/rehaan/af/engine_three.py [case dir]
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -404,6 +405,20 @@ def _internal_face_count(polymesh: Path) -> tuple[int | None, int, str]:
     return internal, size, ""
 
 
+def _stage_ended(log: Path) -> bool | None:
+    """Did this stage's log say it finished. None when there is no log to read.
+
+    `End` is what every OpenFOAM utility prints on the way out, and `Finished meshing` is what
+    snappyHexMesh prints as well. Anchored to the start of a line so a stage that merely mentions
+    the word does not count as having finished.
+    """
+    try:
+        t = log.read_text(errors="replace")
+    except OSError:
+        return None
+    return bool(re.search(r"^(End|Finished meshing)", t, re.M))
+
+
 def main(argv) -> int:
     case = Path(argv[1] if len(argv) > 1 else "/home/rehaan/af/eng3")
     k = next((float(a.split("=")[1]) for a in argv if a.startswith("--wide=")), 1.0)
@@ -634,6 +649,27 @@ def main(argv) -> int:
                 # matters, and the gate below reports the whole set either way.
                 if r.returncode != 0:
                     stg.say(f"EXIT {r.returncode}")
+                # THE SECOND INSTRUMENT, and the reason there are two. Measured on the 497 chain
+                # that produced a mesh which solved 20 outer iterations with zero faults: all 23
+                # of its stage logs end with `End` and none holds a `FOAM FATAL`. So a good run's
+                # stages do finish cleanly. But the same table shows `End` is not exit 0 - the
+                # three `checkMesh` stages print it while reporting failed checks - so a utility
+                # that prints `End` and still exits non-zero is a case I have no evidence about.
+                ended = _stage_ended(case / stage.log_name())
+                if r.returncode != 0 and ended is False and stage.argv[0] not in G.EXIT_REPORTED_NOT_GATED:
+                    # BOTH instruments agree this stage is dead. Every real failure gives both: a
+                    # segfault leaves neither, a FOAM FATAL prints its error and no `End`.
+                    stg.say(f"DEAD: exit {r.returncode} and no End line in {stage.log_name()}. "
+                            f"Stopping the chain rather than building {len(st) - i} more stage(s) "
+                            f"on top of it")
+                    break
+                if (r.returncode != 0) != (ended is False) and ended is not None:
+                    # The instruments DISAGREE, which is the case with no evidence behind it. It is
+                    # printed loudly and the chain carries on, so the next run says which way this
+                    # goes instead of me guessing now.
+                    stg.say(f"INSTRUMENTS DISAGREE: exit {r.returncode} but "
+                            f"{'an' if ended else 'no'} End line in {stage.log_name()}. Carrying "
+                            f"on, because this is the one case the 497 chain gave no evidence for")
 
     # EVERY FINDING BELOW IS JUDGED, which it was not. These were printed in full and then
     # scored ROSTER PASS with exit 0, because only the three measurement arms reached the roster:
