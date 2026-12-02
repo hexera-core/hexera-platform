@@ -64,7 +64,8 @@ MAX_TOTAL_VCPU = 100
 #:   - THE COST OF THE RAISE: 335 -> 400 vCPU-h, 54.8 -> 68.5 VM-h, $20.7 -> $25.8 (96 shards, LPT, $0.377/VM-h).
 #:     Per shard the worst case a single pathological file can burn doubles, from 900 s to 1800 s - about 7.4% of
 #:     a 6.7 h shard instead of 4.8% of a 5.2 h one. That is what the wall is for and the price of widening it.
-DEFAULT_FILE_TIMEOUT_S = 1800.0
+#: raised 3x by owner rule 2026-12-02 (was 1800.0)
+DEFAULT_FILE_TIMEOUT_S = 5400.0
 #: CRS v5 step 4 (owner decision 2026-11-24): DEFAULT_FILE_TIMEOUT_S and `Budget.wall_s` are BASE walls. A large part's
 #: are multiplied by `meshpipeline.cad.repair_v4.limits.budget_scale` (in [1, BUDGET_SCALE_MAX]) once the part is read
 #: (`arms.FileBudget`), so one file can hold a shard for up to this many seconds. Restated here (this file stays
@@ -313,8 +314,9 @@ class Budget:
     applied (`search.Budget`, Task 53), so neither arm can buy a chain of geometry work for one budget
     unit by routing through a multi-op stage."""
 
-    wall_s: float = 600.0
-    ops: int = 60
+    #: raised 3x by owner rule 2026-12-02 (was 600.0 s and 60 ops)
+    wall_s: float = 1800.0
+    ops: int = 180
     model_usd: float = 0.0
 
     def __post_init__(self) -> None:

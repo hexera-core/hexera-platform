@@ -571,6 +571,7 @@ entries copied verbatim; `notes` holds each file's bucket, the classes v5 left a
 | `timed_out` | 14 | primary cause: the class loop ran out of time |
 | `clean_control_10` | 10 | a fixed seeded sample of the 40 clean files; the clean side of every bucket run |
 | `smoke` | 15 + 5 clean | two short files per bucket, one v5-repaired regression guard (2a387cc52f65), 5 controls |
+| `standing` | 19 + 5 clean | the day-to-day iteration set (AGENTS.md "CRS rules" 6): every blocker group of unrepaired_74, the verifier case 782680a42964, one regression watch; clean control `smoke_clean_5`. It rotates: note each swap in the results table |
 
 A file can sit in several buckets (the appendix lists every class left). A subset list is never edited in place:
 a changed list is a new name.
@@ -579,7 +580,7 @@ a changed list is a new name.
 `snap/profiles/subset.env`) at once, one per commit, each with groups `dev_v5` and `clean_v5` of the
 `fast_v5_dev`/`fast_v5_clean` waves (v5 only: `ALLOW_ARM_SUBSET=1`, so any v5 commit can be BASE). Every dev file is
 its own shard (`TARGET_MIN=1`), so a run lasts about as long as its slowest file plus boot and collect. The
-shared verdict cache is on, the budgets are the commit's own (1800 s file wall x budget scale), VMs are C2D first, else N2D, C2, N2 (4 vCPU
+shared verdict cache is on, the budgets are the commit's own (5400 s file wall x budget scale since the 3x raise of 2026-12-02; VMs live up to `MAX_RUN` 8 h), VMs are C2D first, else N2D, C2, N2 (4 vCPU
 per shard, panel threads 4, load at most 1.5 x vCPU), named `dev-crsv5-sub-*`, and deleted on the way out. The runner
 reads the live quota of each family in each region and gives REF and BASE disjoint slices of it, one region per side
 where one fits. A side refused for capacity (no zone had the machine, the quota moved) is relaunched on another

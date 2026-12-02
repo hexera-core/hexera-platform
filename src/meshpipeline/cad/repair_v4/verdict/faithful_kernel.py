@@ -38,7 +38,8 @@ REPORTED = ("ok", "reasons", "max_dev_mm", "bound_mm", "diag_mm", "diag_after_mm
 FILL_SPAN_FRACTION = MAX_FILL_SPAN_RATIO  # the op's cap, from limits.py; never a second typed 5%
 RATIO_TOLERANCE = 0.02
 SAMPLES = 600
-BUDGET_S = 240.0
+#: raised 3x by owner rule 2026-12-02 (was 240.0)
+BUDGET_S = 720.0
 _FACE_ID = re.compile(r"^F(\d+)$")
 
 

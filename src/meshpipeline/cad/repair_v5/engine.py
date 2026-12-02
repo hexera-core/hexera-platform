@@ -24,10 +24,13 @@ from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5.result import ProgressMapper, RepairResultV5, from_v5
 
 #: the AI proposer's model rounds per file in the broader repair (as measured: run_arm.py `--max-turns` default)
-MAX_TURNS = 12
+#: raised 3x by owner rule 2026-12-02 (was 12)
+MAX_TURNS = 36
 #: the broader repair's applied-op budget (evalspec.Budget.ops, as measured)
-SEARCH_OPS = 60
-READ_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 60)
+SEARCH_OPS = 180
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+READ_TIMEOUT_S = 900.0
 WRITE_TIMEOUT_S = 120.0
 #: seconds of the file wall kept back for the STEP write and the teardown
 WRITE_RESERVE_S = 30.0

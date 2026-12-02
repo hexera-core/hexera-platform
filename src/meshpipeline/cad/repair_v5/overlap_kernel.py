@@ -31,9 +31,8 @@ from meshpipeline.cad.repair_v4.kernel_calls import register
 DUP_REL = 1e-6
 MAX_FACTS_SOLIDS = 400
 #: the wall the per-pair overlap volumes may take inside one `v5_overlap_facts` call
-COMMON_BUDGET_S = 30.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+COMMON_BUDGET_S = 90.0
 def _props(solid: Any) -> dict:
     from OCP.Bnd import Bnd_Box
     from OCP.BRepBndLib import BRepBndLib

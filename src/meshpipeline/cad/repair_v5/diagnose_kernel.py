@@ -22,7 +22,8 @@ from typing import Any
 from meshpipeline.cad.repair_v4.kernel_calls import register
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 
-CALL_BUDGET_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+CALL_BUDGET_S = 180.0
 MAX_NAMED_FACES = 12
 MAX_PARTNERS_PER_FACE = 6
 _CURVED = ("cylinder", "cone")
