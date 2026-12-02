@@ -1,7 +1,8 @@
 # Responsibility: CRS v5's ONE repair path: diagnose every defect into a class (`diagnose`), run ONE tournament per
 #                 defect over its class menu (`tournament`), one full panel per round, and - if the part is still
 #                 not clean and time remains - v4's AI search from search_ai's start, then from the class state.
-# Owns: `CLASS_REPAIRS` (class -> its menu, rule repair first), `table_key`, `v5_table`, `repair_v5`, `V5Outcome`,
+# Owns: `CLASS_REPAIRS` (class -> its menu, rule repair first), `table_key`, `v5_table`, `prefer_edits` (removals
+#       ahead of splits on a small defect), `repair_v5`, `V5Outcome`,
 #       `remeasuring` (the local check for faults layer 1 cannot see), the wall split with the fallback, and the
 #       fallback's starts (`fallback_starts`).
 # Boundaries: the loop is `repair_v4.seq.repair_sequentially` (handed `diagnose` and the tournament as its
@@ -24,6 +25,7 @@ file wall).
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -38,6 +40,7 @@ from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import conformal as C
 from meshpipeline.cad.repair_v5 import diagnose as D
+from meshpipeline.cad.repair_v5 import edit_check as EC
 from meshpipeline.cad.repair_v5 import events as EV
 from meshpipeline.cad.repair_v5 import facet_local as FL
 from meshpipeline.cad.repair_v5 import gap_close as GC
@@ -166,6 +169,64 @@ def v5_table(*, legacy: dict[str, tuple[Repair, ...]]) -> dict[str, tuple[Repair
     """ONE lookup table for the tournaments: the class menus, plus v4's per-code rows for `unknown` defects. Not
     capped here: the tournament caps its entrants and logs every one it leaves out."""
     return {**{f"{UNKNOWN_PREFIX}{k}": tuple(v) for k, v in legacy.items()}, **CLASS_REPAIRS}
+
+
+# --- PREFER GEOMETRY EDITS (CRS v5 lenient rules, plan section 5, PR E) -------------------------------------------
+#: the SPLIT ops: they subdivide faces so the facets sag less and move nothing, but leave the small feature in place
+SPLIT_OPS = frozenset({"split_turn", "split_angle", "split_aligned", "split_by_proximity", "split_closed",
+                       "split_continuity"})
+#: the REMOVAL / MERGE ops that go ahead of the splits on a small defect (`edit_check.REMOVAL_OPS`: defeature,
+#: merge_sliver, remove_small, and cut_knife - the knife edge's thin tip cut off, `ops/local_facets.CutKnife`)
+REMOVAL_OPS = EC.REMOVAL_OPS
+
+
+def split_first(defect: Defect, key: str) -> bool:
+    """Do the splits stay first whatever the defect's size? Only for a shaft-in-bore or coaxial row (owner,
+    2026-12-02): there the shared-angle split IS the repair (C23: split_aligned took f9501251fb30's shaft-in-bore to
+    a mesh) and a removal would take material off a fitted pair. Coaxial = the row's key (`close_faces:coaxial`,
+    `close_faces:*_coaxial*`), the cause's `coaxial` flag or a near-coaxial face pair; shaft = a body meshed alone
+    with its crossing face aimed for `split_aligned` (`per_body.annotate`)."""
+    cause = defect.cause or {}
+    if "coaxial" in key or cause.get("coaxial"):
+        return True
+    if any(isinstance(p, dict) and p.get("split_aligned_coaxial") for p in cause.get("face_pairs") or ()):
+        return True
+    return bool(cause.get("alone") and cause.get("aligned_faces"))
+
+
+def defect_size_mm(defect: Defect) -> float | None:
+    """The defect's MEASURED size: the diagonal of its located box (the union of its faces' boxes, rule 4's
+    "bbox diagonal of the removed group"). None when it has no box, or only a point (nothing sized it)."""
+    box = defect.box
+    if not box or len(box) != 6:
+        return None
+    try:
+        d = math.dist(box[:3], box[3:])
+    except (TypeError, ValueError):
+        return None
+    return d if math.isfinite(d) and d > 0.0 else None
+
+
+def prefer_edits(defect: Defect, row: tuple[Repair, ...], *, key: str,
+                 part_diag_mm: float | None) -> tuple[Repair, ...]:
+    """`row` with its REMOVAL rows (`REMOVAL_OPS`, no split in them) moved ahead of the first split row, when the
+    defect's measured size is within rule 4 (max(2 mm, 1% of the part diagonal), `edit_check.feature_limit_mm`) and
+    the row is not a shaft-in-bore or coaxial row (`split_first`). Order is otherwise kept, so the first removal
+    becomes the rule seed. An unsized defect, a large one, or a row with no split before a removal is unchanged."""
+    if not row or split_first(defect, key):
+        return row
+    size = defect_size_mm(defect)
+    diag = part_diag_mm or (defect.measurement or {}).get("diagonal_mm")
+    if size is None or size > EC.feature_limit_mm(float(diag) if diag else None):
+        return row
+    first = next((i for i, r in enumerate(row) if set(r) & SPLIT_OPS), None)
+    if first is None:
+        return row
+    tail = row[first:]
+    moved = tuple(r for r in tail if set(r) & REMOVAL_OPS and not set(r) & SPLIT_OPS)
+    if not moved:
+        return row
+    return (*row[:first], *moved, *(r for r in tail if r not in moved))
 
 
 #: the fault kinds a validity defect is judged by RE-MEASURING (`brep_faults`), because layer 1's local check cannot
@@ -497,7 +558,11 @@ def repair_v5(
     stage = run_stage if run_stage is not None else Q.stage_runner()
     matches = T.MatchLog()
     local_check = predicting(remeasuring(moving(verify if verify is not None else Q.verify_local), original))
-    runner = T.Tournament(menu_of=lambda d: table.get(table_key(d), ()), verify=local_check, guard=guard,
+    def menu_of(d: Defect) -> tuple[Repair, ...]:
+        key = table_key(d)
+        return prefer_edits(d, table.get(key, ()), key=key, part_diag_mm=getattr(start, "part_diag_mm", None))
+
+    runner = T.Tournament(menu_of=menu_of, verify=local_check, guard=guard,
                           run_stage=stage, log=matches, sources=tuple(sources), budget=budget, clock=clock,
                           deadline=t0 + loop_wall, trace=trace, panel_credit_s=panel_s,
                           **{k: seq_kwargs[k] for k in ("op_timeout_s", "local_timeout_s") if k in seq_kwargs})
