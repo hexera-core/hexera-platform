@@ -55,7 +55,7 @@ SLIVER_WALLS2 = 1.0
 #: a pair farther apart than this many times the nearest partner of either face is two walls across a hollow
 NEAREST_SLACK = 1.25
 #: the sheet's pairs are within this band of its thickness (the area-weighted median of the pairs)
-THICK_BAND = (0.5, 2.0)
+THICK_BAND = (1.0 / 3.0, 3.0)
 #: two faces within this share of their distance of each other touch: no sheet's two skins (SURF-20)
 TOUCH_SHARE = 0.5
 #: the thickness range said is the pairs' at this share and its complement of the area they stand for
@@ -198,12 +198,16 @@ def _pairs(own: np.ndarray, other: np.ndarray, dist: np.ndarray, m: int) -> list
         if spread <= EVEN_SPREAD:
             out.append(Pair(a=a, b=b, thickness_mm=med, spread=spread, rays=len(ds)))
     # a face's own wall is its NEAREST partner: a pair farther than NEAREST_SLACK times the nearest of both its faces
-    # is two walls looking at each other across a hollow (a channel's two flanges), not a sheet
+    # is two walls looking at each other across a hollow (a channel's two flanges), not a sheet. Only a partner that
+    # holds PAIR_SHARE of a face's own rays sets its nearest: a small face a step away does not unmake a big
+    # face's wall
     nearest: dict[int, float] = {}
     for p in out:
-        for k in (p.a, p.b):
-            nearest[k] = min(nearest.get(k, math.inf), p.thickness_mm)
-    return [p for p in out if p.thickness_mm <= NEAREST_SLACK * min(nearest[p.a], nearest[p.b])]
+        for k, o in ((p.a, p.b), (p.b, p.a)):
+            if from_a.get((k, o), 0) >= max(PAIR_MIN_RAYS, PAIR_SHARE * max(per_face[k], 1)):
+                nearest[k] = min(nearest.get(k, math.inf), p.thickness_mm)
+    return [p for p in out
+            if p.thickness_mm <= NEAREST_SLACK * min(nearest.get(p.a, math.inf), nearest.get(p.b, math.inf))]
 
 
 def _in_band(pairs: list[Pair], areas: np.ndarray) -> tuple[list[Pair], float]:
