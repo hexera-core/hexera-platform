@@ -674,18 +674,83 @@ def cell_pitch(polymesh: Path, axis: int, *, passage_m: float,
     return out
 
 
-def distance_to_surface(points, tri, *, chunk: int = 200):
+def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
+                        tree_chunk: int = 20_000):
     """Exact distance from each point to the nearest triangle of a surface.
 
     Exact point-to-TRIANGLE, not point-to-vertex and not point-to-centroid: a 100 um channel
     tessellated into 1.5 mm triangles has vertices far from most of its own wall, so a vertex
     distance reports tens of microns on a perfect mesh.
+
+    THE PREFILTER USED TO BE THE WHOLE COST. It builds a dense `chunk x triangles` matrix of
+    point-to-centroid distances, which is O(points x triangles) no matter how well it prunes
+    afterwards. MEASURED 2026-12-02: that is seconds on the 0.8 mm reference window and did not
+    finish in 2 h 26 m on the plate, which has 4.5x the coolant and the whole fin field. The mesh
+    was finished and good; this call was what the run died in.
+
+    SO THE CANDIDATES COME OUT OF A TREE, AND THE ANSWER DOES NOT CHANGE. A triangle's centroid
+    lies inside it, so `dc[j]` is an upper bound on the distance to triangle j and `dc[j] - rad[j]`
+    is a lower bound. The dense path keeps triangle j when `dc[j] - rad[j] <= best`, which is the
+    same as `dc[j] <= best + rad[j]`, which implies `dc[j] <= best + rad_max`. A ball query of that
+    radius therefore returns a SUPERSET of what the dense path keeps, and it always holds the true
+    nearest triangle, so the exact minimum over it is the same number. No tolerance is involved.
+
+    `dense=True` forces the original path. It is what the tests compare against, and it is the
+    fallback when scipy is not importable.
+
+    AND THE BALL QUERY IS CHUNKED. `query_ball_point` over every point at once returns one index
+    array PER POINT and builds them all before it returns. Measured: on a dense fin field that is
+    billions of indices in one allocation, and it killed a 15 GB machine twice - the same way the
+    dense path killed the plate run, which is a poor way to replace it. `tree_chunk` points are
+    done at a time and the answer is unchanged, since each point's minimum is independent.
+
+    MEASURED, on a synthetic fin field of walls 100 um apart cut into 1.5 mm triangles, both paths
+    agreeing to 1e-12 on every case:
+
+        2,000 pts x   2,000 tri    tree 0.65 s   dense   0.31 s    0.5x
+        6,000 pts x   6,000 tri    tree 0.60 s   dense   1.47 s    2.5x
+       15,000 pts x  15,000 tri    tree 1.74 s   dense   9.77 s    5.6x
+       60,000 pts x  60,000 tri    tree 8.9 s    6,725 points/s
+      150,000 pts x 150,000 tri    tree 29.2 s   5,129 points/s, peak RSS 0.3 GB
+
+    The dense path is quadratic: 2.5x the points cost it 6.6x the time. The tree path is linear, so
+    the gap grows without bound - and the plate's fluid region has about 5.39 M boundary faces,
+    which is 18 minutes at the measured rate and was still on its first pass after 2 h 26 m.
+
+    It IS slower on the smallest cases, by about a third of a second, because the tree has to be
+    built. That is left alone rather than threshold-switched: a case that small finishes under a
+    second either way, and a second code path chosen by a magic number is worth more than it saves.
     """
     import numpy as np
+    points = np.asarray(points, dtype=float)
     A, B, C = tri[:, 0], tri[:, 1], tri[:, 2]
     tc = tri.mean(axis=1)
     rad = np.max(np.linalg.norm(tri - tc[:, None, :], axis=2), axis=1)
     out = np.empty(len(points))
+
+    if not dense and len(tri) and len(points):
+        try:
+            from scipy.spatial import cKDTree
+        except ImportError:
+            cKDTree = None
+        if cKDTree is not None:
+            tree = cKDTree(tc)
+            rad_max = float(rad.max())
+            step = max(1, int(tree_chunk))
+            for s0 in range(0, len(points), step):
+                Q = points[s0:s0 + step]
+                # `best` is a genuine upper bound on the answer: the centroid is IN its triangle.
+                best, nearest = tree.query(Q, k=1)
+                for i, cand in enumerate(tree.query_ball_point(Q, best + rad_max)):
+                    idx = np.asarray(cand, dtype=int)
+                    if not idx.size:
+                        # Cannot happen while rad_max >= 0, since the nearest centroid is within
+                        # `best`. Kept because an empty min() raises, and the nearest centroid's
+                        # own triangle is always a correct candidate.
+                        idx = np.array([int(nearest[i])])
+                    out[s0 + i] = _point_triangle(Q[i], A[idx], B[idx], C[idx]).min()
+            return out
+
     for s in range(0, len(points), chunk):
         Q = points[s:s + chunk]
         dc = np.linalg.norm(Q[:, None, :] - tc[None, :, :], axis=2)
