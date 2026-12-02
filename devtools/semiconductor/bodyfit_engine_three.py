@@ -46,6 +46,10 @@ def _wide(win, k):
     return (lo, lo + (hi - lo) * k)
 CHANNEL = 100.63e-6
 
+#: The regions the deliverable is made of. A case that arrives with fewer has not had its
+#: missing gates fail - it has had them silently not run, which scored ROSTER PASS.
+EXPECTED_REGIONS = ("chip", "fluid", "solid")
+
 
 def main(argv) -> int:
     case = Path(argv[1] if len(argv) > 1 else "/home/rehaan/af/eng3")
@@ -225,17 +229,25 @@ def main(argv) -> int:
                        f"--entrypoint bash {IMAGE} -lc \"source {N.BASHRC}; {script}\"",
                        shell=True, check=False)
 
+    # EVERY FINDING BELOW IS JUDGED, which it was not. These were printed in full and then
+    # scored ROSTER PASS with exit 0, because only the three measurement arms reached the roster:
+    # `Failed 5 mesh checks.` on two regions, a snap with 7,431 illegal faces, a blockMesh FATAL, a
+    # layers pass that added nothing, a split with no region count, and one region instead of three.
+    stage_vs: list = []
+
     bm = (case / "log.blockMesh")
     if bm.exists():
         t = bm.read_text(errors="replace")
         print("blockMesh  " + ("FATAL: " + t.split("FATAL")[1].splitlines()[1].strip()
                                if "FATAL" in t else "ok"))
+        stage_vs.append(G.gate_block_mesh(t))
     log = case / "log.snappyHexMesh"
     if log.exists():
         t = log.read_text(errors="replace")
         v = N.snappy_verdict(t)
         print(f"snap       finished={v['finished']} illegal={v['illegal']} "
               f"cells={v['snapped_cells']} {v['why']}"[:160])
+        stage_vs.append(G.gate_snap(v))
         print(f"           nested-surface flood line x{t.count('already marked as being in zone')}")
         if layers:
             assert not N.layers_were_added(t)[0], (
@@ -259,13 +271,17 @@ def main(argv) -> int:
         zone = lg.name.rsplit(".", 1)[1]
         ok, why = N.layers_only_verdict(lg.read_text(errors="replace"))
         print(f"layers     {zone}: " + ("ADDED, " + why if ok else "NONE. " + why))
+        stage_vs.append(G.gate_layers(zone, ok, why, requested=bool(layers)))
     sl = case / "log.split"
     if sl.exists():
-        print(f"split      {N.split_verdict(sl.read_text(errors='replace'))}")
+        sv = N.split_verdict(sl.read_text(errors="replace"))
+        print(f"split      {sv}")
+        stage_vs.append(G.gate_split(sv, len(EXPECTED_REGIONS)))
     regions = sorted(p.name for p in (case / "constant").iterdir()
                      if p.is_dir() and p.name not in ("triSurface", "polyMesh",
                                                       "extendedFeatureEdgeMesh"))
     print(f"regions    {len(regions)}: " + ", ".join(regions))
+    stage_vs.append(G.gate_regions(regions, EXPECTED_REGIONS))
     # ONE checkMesh PER DELIVERED REGION. `-allRegions` reads constant/regionProperties, which
     # this chain never wrote, so it warned once and checked the PRE-SPLIT root mesh - every
     # `Mesh OK` the chain ever reported was the wrong mesh.
@@ -273,8 +289,10 @@ def main(argv) -> int:
         cm = case / f"log.checkMesh.{region}"
         if not cm.exists():
             print(f"check      {region}: no log")
+            stage_vs.append(G.gate_check_mesh(region, None))
             continue
         t = cm.read_text(errors="replace")
+        stage_vs.append(G.gate_check_mesh(region, t))
         if "No regionProperties" in t:
             print(f"check      {region}: WRONG MESH - fell back to the default region")
         keep = [ln.strip() for ln in t.splitlines()
@@ -361,6 +379,18 @@ def main(argv) -> int:
         for a, b in (("fluid", "solid"), ("chip", "solid")):
             if (case / "constant" / a).exists() and (case / "constant" / b).exists():
                 vs.append(G.gate_conformal(M.conformality(case, a, b)))
+            else:
+                # A MISSING REGION USED TO REMOVE ITS OWN GATE. Measured: a case with
+                # `regions 1: fluid` ran ZERO conformal gates and the two arms that did run
+                # carried it to ROSTER PASS and exit 0, with the chip never mentioned again. A
+                # roster that is SHORTER because a region is missing reads exactly like a roster
+                # that is clean.
+                absent = [r for r in (a, b) if not (case / "constant" / r).exists()]
+                vs.append(G.Verdict(
+                    f"conformal {a}/{b}", False,
+                    f"region(s) {absent} are not on this mesh, so this interface cannot be "
+                    f"measured and was not judged. An unjudged interface is not a conformal one"))
+        vs += stage_vs
         ok, lines = G.judge(*vs)
         for line in lines:
             print(line[:200])

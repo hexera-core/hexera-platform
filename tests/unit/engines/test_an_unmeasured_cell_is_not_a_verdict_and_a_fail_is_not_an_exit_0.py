@@ -86,13 +86,89 @@ class _Patch:
         return 4
 
 
-def _case(tmp_path: Path, *, fluid: bool) -> Path:
+#: A clean `checkMesh` log, in the shape the real one has. `gate_check_mesh` reads the verdict out
+#: of this and the engine prints a selection of its lines, so a fixture standing for a GOOD mesh has
+#: to carry one per region.
+CHECK_OK = """Checking geometry...
+    cells:            12865748
+    Number of regions: 1 (OK).
+    Max aspect ratio = 13.8429124338 OK.
+    Mesh non-orthogonality Max: 0 average: 0
+    Max skewness = 1.8e-12 OK.
+Mesh OK.
+End
+"""
+
+#: The log the reviewer used, verbatim in its numbers: this was printed in full by the engine and
+#: then scored ROSTER PASS with exit 0.
+CHECK_BAD = """Checking geometry...
+    cells:            12865748
+    Number of regions: 59
+ ***Max non-orthogonality 89.9 > 70
+    Max skewness = 18.2 FAILED
+Failed 5 mesh checks.
+End
+"""
+
+SNAP_OK = """Initial mesh : cells:59058510
+Snapped mesh : cells:59058510
+Finished meshing without any errors
+End
+"""
+
+#: 7,431 illegal faces, which snappyHexMesh reports itself and no later stage removes.
+SNAP_ILLEGAL = """Initial mesh : cells:59058510
+Snapped mesh : cells:59058510
+Finished meshing with 7431 illegal faces
+End
+"""
+
+#: A stage that DIED rather than one that passed. `native.snappy_verdict` is explicit that a
+#: missing verdict is not a clean one.
+SNAP_NO_VERDICT = """Initial mesh : cells:59058510
+End
+"""
+
+BLOCK_OK = "Creating block mesh from\n    system/blockMeshDict\nEnd\n"
+BLOCK_FATAL = ("--> FOAM FATAL ERROR:\n"
+               "    the blocks do not fill the domain\n\nFOAM exiting\n")
+
+
+def _case(tmp_path: Path, *, fluid: bool = True, chip: bool = True, checks: str = "ok",
+          split: int | None = 3, snap: str = "clean", block: str = "clean") -> Path:
+    """A case on disk, complete and clean unless a knob says otherwise.
+
+    Every knob corresponds to one finding the engine prints. The defaults are a mesh that should
+    pass everything, so a test that turns one knob is testing one thing.
+    """
     case = tmp_path / "case"
     subs = ["constant/solid/polyMesh", "constant/polyMesh", "constant/triSurface"]
     if fluid:
         subs.append("constant/fluid/polyMesh")
+    if chip:
+        subs.append("constant/chip/polyMesh")
     for sub in subs:
         (case / sub).mkdir(parents=True, exist_ok=True)
+
+    regions = [r for r, on in (("solid", True), ("fluid", fluid), ("chip", chip)) if on]
+    if checks != "none":
+        for r in regions:
+            body = {"ok": CHECK_OK, "bad": CHECK_BAD,
+                    "wrongmesh": CHECK_OK.replace("Checking geometry...",
+                                                  "No regionProperties found\nChecking geometry..."),
+                    "noverdict": "Checking geometry...\n    cells:  12865748\nEnd\n"}[checks]
+            (case / f"log.checkMesh.{r}").write_text(body, encoding="utf-8")
+    if split is not None:
+        (case / "log.split").write_text(f"Number of regions:{split}\nEnd\n", encoding="utf-8")
+    elif split is None:
+        pass
+    if snap != "none":
+        (case / "log.snappyHexMesh").write_text(
+            {"clean": SNAP_OK, "illegal": SNAP_ILLEGAL, "noverdict": SNAP_NO_VERDICT}[snap],
+            encoding="utf-8")
+    if block != "none":
+        (case / "log.blockMesh").write_text(
+            {"clean": BLOCK_OK, "fatal": BLOCK_FATAL}[block], encoding="utf-8")
     return case
 
 
@@ -349,3 +425,113 @@ def test_the_default_fixture_leaves_the_real_second_instrument_in_place(engine, 
         "the real cell_from_patch_areas was not reached, so the default fixture is not exercising "
         f"the path the older tests rely on:\n{out}")
     assert rc != 0
+
+
+# ----------------------------------------------- FOUR: every finding the engine prints is judged
+# The reviewer's measurement, on the engine's own deliberately-GOOD fixtures: each of these was
+# printed in full by the engine and then scored ROSTER PASS with exit 0, because only the three
+# measurement arms reached the roster.
+
+def _good(engine, monkeypatch, case, capsys):
+    """Drive a complete clean case, and assert the fixture itself passes."""
+    rc = _drive(engine, monkeypatch, case, pitch_m=8.3858e-6, position_m=1.0e-9)
+    out = capsys.readouterr().out
+    return rc, out
+
+
+def test_the_complete_clean_fixture_passes_so_the_tests_below_mean_something(
+        engine, monkeypatch, tmp_path, capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path), capsys)
+    assert "ROSTER     PASS" in out, (
+        f"the fixture standing for a GOOD mesh does not pass, so every test below is vacuous:"
+        f"\n{out}")
+    assert rc == 0
+
+
+def test_a_checkmesh_that_failed_five_checks_fails_the_roster(engine, monkeypatch, tmp_path,
+                                                              capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, checks="bad"), capsys)
+    assert "Failed 5 mesh checks" in out
+    assert "ROSTER     PASS" not in out, (
+        f"a mesh failing five of checkMesh's own checks was reported as passing:\n{out}")
+    assert "ROSTER     FAIL" in out
+    assert rc != 0
+
+
+def test_a_region_with_no_checkmesh_log_fails_the_roster(engine, monkeypatch, tmp_path, capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, checks="none"), capsys)
+    assert "no log" in out
+    assert "ROSTER     PASS" not in out, "an unchecked region was reported as a clean one"
+    assert rc != 0
+
+
+def test_checkmesh_on_the_wrong_mesh_fails_the_roster(engine, monkeypatch, tmp_path, capsys):
+    # `-allRegions` reads constant/regionProperties, which this chain never writes, so checkMesh
+    # warned once and checked the PRE-SPLIT root mesh. Its verdict is about a different mesh.
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, checks="wrongmesh"), capsys)
+    assert "WRONG MESH" in out
+    assert "ROSTER     PASS" not in out
+    assert rc != 0
+
+
+def test_a_checkmesh_log_with_no_verdict_fails_the_roster(engine, monkeypatch, tmp_path, capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, checks="noverdict"), capsys)
+    assert "ROSTER     PASS" not in out
+    assert rc != 0
+
+
+def test_a_snap_with_illegal_faces_fails_the_roster(engine, monkeypatch, tmp_path, capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, snap="illegal"), capsys)
+    assert "illegal=7431" in out
+    assert "ROSTER     PASS" not in out, (
+        f"a snap that finished with 7,431 illegal faces was reported as passing:\n{out}")
+    assert rc != 0
+
+
+def test_a_snap_that_never_reached_a_verdict_fails_the_roster(engine, monkeypatch, tmp_path,
+                                                              capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, snap="noverdict"), capsys)
+    assert "ROSTER     PASS" not in out, "a stage that died was reported as a clean one"
+    assert rc != 0
+
+
+def test_a_blockmesh_fatal_fails_the_roster(engine, monkeypatch, tmp_path, capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, block="fatal"), capsys)
+    assert "blockMesh  FATAL" in out
+    assert "ROSTER     PASS" not in out
+    assert rc != 0
+
+
+def test_a_split_that_produced_one_region_fails_the_roster(engine, monkeypatch, tmp_path, capsys):
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, split=1), capsys)
+    assert "ROSTER     PASS" not in out, (
+        "a split that found one region and did nothing was reported as passing")
+    assert rc != 0
+
+
+def test_a_missing_region_fails_its_interface_instead_of_removing_it(engine, monkeypatch, tmp_path,
+                                                                     capsys):
+    # THE WORST OF THEM. A case with no chip ran ZERO chip conformal gates, and the arms that did
+    # run carried it to ROSTER PASS with exit 0, the chip never mentioned again. A roster that is
+    # SHORTER because a region is missing reads exactly like a roster that is clean.
+    rc, out = _good(engine, monkeypatch, _case(tmp_path, chip=False), capsys)
+    assert "ROSTER     PASS" not in out, (
+        f"a case missing a region of the deliverable was reported as passing:\n{out}")
+    assert "conformal chip/solid" in out, (
+        "the chip interface was not mentioned at all, which is the defect")
+    assert "chip" in out.split("ROSTER", 1)[0]
+    assert rc != 0
+
+
+def test_the_roster_now_judges_more_than_three_arms(engine, monkeypatch, tmp_path, capsys):
+    # The count is the point: three arms out of nine findings printed is what let all of the above
+    # through. This asserts the roster grew rather than that any one gate exists.
+    _rc, out = _good(engine, monkeypatch, _case(tmp_path), capsys)
+    verdicts = [ln for ln in out.splitlines() if ln.startswith(("PASS  ", "FAIL  ", "N/A  "))]
+    assert len(verdicts) >= 9, (
+        f"the roster carries {len(verdicts)} verdict line(s); the engine prints nine findings and "
+        f"three of them used to be all that were judged:\n" + "\n".join(verdicts))
+    names = " ".join(verdicts)
+    for expect in ("wall position", "cells across", "conformal", "checkMesh", "snap", "regions",
+                   "split", "blockMesh"):
+        assert expect in names, f"{expect} is printed by the engine but not in the roster"

@@ -352,6 +352,140 @@ def gate_conformal(conf: dict) -> Verdict:
     return Verdict("conformal interface", not bad, why + ("; " + "; ".join(bad) if bad else ""))
 
 
+def gate_check_mesh(region: str, text: str | None) -> Verdict:
+    """checkMesh's own verdict on one region, put into the roster.
+
+    MEASURED: a log carrying `Number of regions: 59`, `***Max non-orthogonality 89.9 > 70`,
+    `Max skewness = 18.2 FAILED` and `Failed 5 mesh checks.` was printed in full by the engine and
+    then scored ROSTER PASS with exit 0, because it was never appended to the roster.
+
+    A MISSING LOG IS NOT A PASS and neither is the wrong mesh. `-allRegions` reads
+    constant/regionProperties, which this chain never writes, so checkMesh warned once and checked
+    the PRE-SPLIT root mesh - every `Mesh OK` the chain reported before that was fixed was about a
+    different mesh than the one being delivered. That shows up as `No regionProperties` in the log
+    and it is a FAIL, not a note.
+    """
+    name = f"checkMesh {region}"
+    if text is None:
+        return Verdict(name, False,
+                       f"there is no log.checkMesh.{region}, so this region has not been checked. "
+                       f"An unchecked region is not a clean one")
+    if "No regionProperties" in text:
+        return Verdict(name, False,
+                       "checkMesh fell back to the default region, so it checked the PRE-SPLIT "
+                       "root mesh and not this region. Its verdict is about a different mesh")
+    failed = [ln.strip() for ln in text.splitlines()
+              if "Failed" in ln and "mesh check" in ln]
+    if failed:
+        bad = [ln.strip() for ln in text.splitlines()
+               if ln.strip().startswith("***") or "FAILED" in ln][:4]
+        return Verdict(name, False,
+                       f"{failed[-1]} " + (" | ".join(bad) if bad else ""))
+    if "Mesh OK" not in text:
+        return Verdict(name, False,
+                       "the log carries neither `Mesh OK` nor a `Failed N mesh checks` line, so "
+                       "checkMesh did not reach a verdict on this region")
+    keep = [ln.strip() for ln in text.splitlines()
+            if any(w in ln for w in ("cells:", "Number of regions", "Max aspect",
+                                     "non-orthogonality", "Max skewness"))][:5]
+    return Verdict(name, True, "Mesh OK: " + " | ".join(keep))
+
+
+def gate_regions(found, expected) -> Verdict:
+    """Every region the deliverable is made of has to be on the mesh.
+
+    MEASURED: a case with `regions 1: fluid` ran ZERO conformal gates - the loop that pairs regions
+    silently skips a pair whose region is absent - and the two gates that did run carried it to
+    ROSTER PASS with exit 0. The chip was never mentioned again. A three-region deliverable that
+    arrives with one region is not a pass; it is a mesh that lost two regions.
+    """
+    have = sorted(str(r) for r in found)
+    want = sorted(str(r) for r in expected)
+    missing = [r for r in want if r not in have]
+    if missing:
+        return Verdict("regions", False,
+                       f"{missing} missing from the mesh, which carries {have}. Every gate that "
+                       f"needs a missing region is silently not run, so a roster without it is "
+                       f"shorter rather than worse")
+    extra = [r for r in have if r not in want]
+    return Verdict("regions", True,
+                   f"all of {want} present" + (f", and also {extra}" if extra else ""))
+
+
+def gate_snap(v: dict) -> Verdict:
+    """snappyHexMesh's own illegal-face count, put into the roster.
+
+    MEASURED: `snap finished=True illegal=7431` scored ROSTER PASS and exit 0, and so did
+    `finished=False illegal=None`, which is a stage that DIED rather than one that passed.
+    `native.snappy_verdict` already draws that distinction in words - "A missing verdict is not a
+    clean one" - and the roster threw it away.
+    """
+    if not v.get("finished"):
+        return Verdict("snap", False, v.get("why") or "the snap did not reach a verdict")
+    illegal = v.get("illegal")
+    if illegal is None:
+        return Verdict("snap", False,
+                       "the snap reports no illegal-face count, so it did not reach a verdict")
+    if illegal > 0:
+        return Verdict("snap", False,
+                       f"the snap finished with {illegal:,} illegal face(s), which it reports "
+                       f"itself and which no later stage removes")
+    cells = v.get("snapped_cells")
+    return Verdict("snap", True,
+                   "finished with no illegal faces"
+                   + (f", {cells:,} cells" if isinstance(cells, int) else ""))
+
+
+def gate_block_mesh(text: str | None) -> Verdict:
+    """blockMesh either built the background or it did not.
+
+    MEASURED: `blockMesh FATAL: the blocks do not fill the domain` scored ROSTER PASS and exit 0.
+    A missing log is N/A rather than a FAIL, because a case can legitimately be measured after
+    being built by another path; a log that says FATAL is not open to interpretation.
+    """
+    if text is None:
+        return Verdict("blockMesh", None, "no log.blockMesh, so this stage is not being judged")
+    if "FOAM FATAL" in text or "FATAL" in text:
+        after = ""
+        for i, ln in enumerate(text.splitlines()):
+            if "FATAL" in ln:
+                after = " ".join(x.strip() for x in text.splitlines()[i + 1:i + 3] if x.strip())
+                break
+        return Verdict("blockMesh", False, f"FATAL: {after[:200]}")
+    return Verdict("blockMesh", True, "no FATAL in the log")
+
+
+def gate_split(v: dict, expected: int) -> Verdict:
+    """splitMeshRegions has to have produced the regions the deliverable needs.
+
+    MEASURED: a split log with no `Number of regions:` line at all scored ROSTER PASS and exit 0,
+    and so did one reporting a single region - which `native.split_verdict` describes as the split
+    having "found one region and did nothing, so the zones were not formed".
+    """
+    n = v.get("regions")
+    if n is None:
+        return Verdict("split", False, v.get("why") or "the split log carries no region count")
+    if n < expected:
+        return Verdict("split", False,
+                       f"the split produced {n} region(s) and the deliverable needs {expected}"
+                       + (f": {v['why']}" if v.get("why") else ""))
+    return Verdict("split", True, f"{n} region(s), which is the {expected} needed or more")
+
+
+def gate_layers(zone: str, added: bool, why: str, *, requested: bool) -> Verdict:
+    """A layer pass that was asked for and added nothing is a failure, not a note.
+
+    MEASURED: `layers fluid: NONE. the log has no 'Layer mesh : cells:' line` scored ROSTER PASS
+    and exit 0. `native.layers_only_verdict` is explicit that a missing line is not a pass.
+    """
+    name = f"layers {zone}"
+    if not requested:
+        return Verdict(name, None, "no layer pass was asked for on this run")
+    if not added:
+        return Verdict(name, False, why or "the layer pass added nothing")
+    return Verdict(name, True, why or "layers added")
+
+
 def judge(*verdicts: Verdict) -> tuple[bool, list[str]]:
     """The whole roster. An N/A does not fail, and IT DOES NOT PASS EITHER.
 
