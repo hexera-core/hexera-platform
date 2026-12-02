@@ -1291,3 +1291,17 @@ the check now says so on a measurement instead of deciding on chance. holeplate_
 
 The refusal now reads "... but removed together they measured -0.1026% (limit 0.10%)." The old wording said
 "the whole-part check", which is wrong when the clusters decide.
+
+## 2026-12-03 (night) - live: the tee's pair side by side (103 s -> 64 s); the elbow on its real axis; nist out of time early
+
+| build | part | check | outcome |
+|---|---|---|---|
+| 00178a61c (load on the tight box) | PVC_90d_Elbow_32mm | 67.5 s (driver 17.2 + 41.0 s, original 19.5 + 45.0 s, side by side) | removed 1 fillet (blend6), 0.074%; run 5:38, 502k cells |
+| 994da4cb7 (mesh_tets) | tee_dn50_8b | **64.4 s** (was 102.9 s on cc04979e5): driver 18.6 + 38.3 s and original 19.1 + 40.0 s, now side by side | removed 8 holes, 0.004% |
+| b9d47ed85 (clusters beside the whole part) | nist_ctc_05 | 66.2 s | refused, no piece started: the pair took about 60 s live, and the package's reserve (1.5 x the larger solve, made alone) left the pieces nothing |
+
+**Locally on b9d47ed85**, on a quiet machine (the worker pin, twice): nist_ctc_05 107.2 s and 108.3 s, refused both times
+on its clusters' -0.1026% (the same to 1e-11). A 47-part rescreen of b9d47ed85 has the same outcomes as f0a37f658's.
+Its times were not usable: the sharded unit suite ran on the same machine, and its later pytest invocations escaped
+the CPU pinning. Suite on f0a37f658: 26,443 passed; the one failure is the PYTHONPATH artefact of running it from a
+worktree (it passes in the main tree). On b9d47ed85, tests/unit/cad and tests/unit/pipeline: 6,834 passed.
