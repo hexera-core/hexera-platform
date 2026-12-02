@@ -112,6 +112,11 @@ def words(rec: dict) -> str:
     if _told_by_place(s.get("cleaned"), closing):
         # SURF-12 / SURF-13: one sentence per place - what was done there, by how much, where - then what is open
         said += place_words(s.get("cleaned"), closing)
+        edge_n = sum(1 for r in (closing or {}).get("places") or [] if r.get("not_gap"))
+        if edge_n:
+            said.append(f"{_count(edge_n, 'place')} where the mid-faces' edges do not meet "
+                        f"{'lies' if edge_n == 1 else 'lie'} on the sheet's own edge (a hole or its outline) or "
+                        f"{'is' if edge_n == 1 else 'are'} joined in the mesh: not {'a gap' if edge_n == 1 else 'gaps'}.")
         n_open = int(rec.get("open_edges") or 0)
         if n_open:
             said.append(f"The surfaces still do not meet at {_count(n_open, 'place')}: the shell has gaps there.")
@@ -143,7 +148,8 @@ def _gap(mm: float) -> str:
 
 #: SURF-13: where the reach came from, as the words say it
 REACH_WORDS = {"notes": "the gap your notes allow", "asked": "the element size you asked for",
-               "run": "the element size of this mesh", "part": "1/100 of the part's size"}
+               "run": "the element size of this mesh", "part": "1/100 of the part's size",
+               "wall": "three quarters of the sheet's thickness"}
 #: the most places told one by one (the rest are in the run's record)
 MAX_TOLD = 12
 
@@ -217,6 +223,8 @@ def place_words(cleaned: dict | None, closing: dict | None) -> list[str]:
         rows = [{"at_mm": p.get("at_mm"), "gap_mm": p.get("gap_mm"), "faces": p.get("faces"), "closed": False,
                  "why": ""} for p in c.get("places") or []]
     for r in rows:
+        if r.get("not_gap"):
+            continue                    # SURF-20b: the sheet's own edge, or joined in the mesh (told once, words)
         gap = _gap(float(r.get("gap_mm") or 0.0))
         where = f"At {_at(r.get('at_mm'))}, the {gap} gap between {_between(r.get('faces') or [])}"
         if r.get("closed"):
@@ -550,6 +558,113 @@ SAME_THICKNESS = 0.05
 THICKNESS_VARIES = 0.05
 #: the faces left out named one by one up to this many
 SKINS_NAMED = 6
+#: SURF-20b: the mid-faces are never fused as a whole part at once (SURF-2's imprint, in the reading and as SURF-12's
+#: last way to join a changed face): mid-faces of neighbouring pairs lap a hair at each bend, so the fuse always
+#: changes the area past IMPRINT_AREA and is refused - on a stamped part 4 tries, 40 s each, none kept, of a 4 min
+#: reading. A changed face is still joined to the faces concerned (surface_mend._imprint_some). False: as before
+WHOLE_IMPRINT_MIDS = False
+#: SURF-20b: THE SURFACES ARE MADE TO MEET ACROSS AT LEAST THIS SHARE OF THE WALL. Mid-faces of two plates meeting at a
+#: corner or a rib's foot end where the other plate's skin starts: half a wall short of its mid-face, whatever the
+#: part's size - and SURF-12's reach is 1/100 of the part (a 40 mm bracket of 3.3 mm plate: 0.4 mm, its 11 mid-faces
+#: never joined, 68% of its mid-surface meshed). Holes stay open (hole_max_mm, the wall)
+JUNCTION_REACH = 0.75
+
+
+#: SURF-20b: THE MESHER'S FIRST STEP DONE ONCE. Before each whole mesh it makes, the shell mesher cuts every closed
+#: face at its seam and re-makes every offset face as a B-spline, then fuses the surface back together
+#: (shell_adapter.split_closed, SHMESH-11/11g/30) - the same input each time, the same surface out. A pair's mid-face
+#: lies on an offset of its skin, so on SURF-20b nearly every face is re-made: on a stamped part 82 s a mesh, three
+#: meshes (the first and SHMESH-76's two), 245 s of a 363 s shell mesh. Here it runs once, by the mesher's own
+#: function, on the surface as written; the mesher then finds nothing to cut or re-make. When it fails the surface is
+#: left as written (the mesher does it, or meshes whole, as before)
+SPLIT_ONCE = True
+
+
+def _split_once(out: Path, record: dict) -> None:
+    """SPLIT_ONCE on the surface written in `out`: midsurface.brep replaced by the split one, shell.json written again
+    with its owners as surface_faces (`record` itself is left as it was: written again with the surface as sewn, the
+    two still agree)."""
+    import tempfile
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    brep = out / ms.SURFACE_FILE
+    try:
+        with tempfile.TemporaryDirectory(prefix="surface_split_") as tmp:
+            cut = Path(tmp) / "cut.brep"
+            owners = sa.split_closed(brep, list(record["surface_faces"]), cut)
+            if not cut.exists():
+                return
+            cut.replace(brep)
+    except (ValueError, OSError) as exc:
+        logger.info("surface run: the mid-surface was not split ahead of the mesher (%s)", exc)
+        return
+    (out / ms.RECORD_FILE).write_text(json.dumps({**record, "surface_faces": list(owners)}, indent=1, sort_keys=True))
+
+
+#: SURF-20b: A PLACE ON THE SHEET'S OWN EDGE IS NO GAP. The reading finds the places where mid-faces' edges do not
+#: meet; on a sheet given as two skins many of them are a hole's rim or the outline, where the mid-faces of the pairs
+#: round it end a little apart (a stamped part: 10 of its 11 places, told "the shell has gaps there" while the mesh
+#: had none). A place left open is told as the sheet's edge when it lies within SHEET_EDGE_NEAR walls of the skins'
+#: edge faces (the thin faces between the two skins: the outline and the holes' walls), and as joined when the mesh
+#: has no free edge within half its gap (and half a wall) of it; only the rest are told as gaps. False: all as gaps
+SHEET_EDGES_TOLD = True
+SHEET_EDGE_NEAR = 1.0
+
+
+def _not_gaps(closing: dict | None, mesh, skin_faces: list, skins, *, mm_per_unit: float) -> int:
+    """SHEET_EDGES_TOLD on the places SURF-13 left open (marked in place: "not_gap" "edge" | "joined"): how many."""
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    rows = [r for r in (closing or {}).get("places") or [] if not r.get("closed")]
+    if not rows:
+        return 0
+    mm = float(mm_per_unit)
+    t = float(skins.thickness_mm)
+    edges = ms._compound([skin_faces[k] for k in skins.edges if k < len(skin_faces)]) if skins.edges else None
+    a_, b_ = _free_mesh_edges(mesh)
+    n = 0
+    for r in rows:
+        at = np.array([float(v) for v in r.get("at_mm") or []][:3])
+        if len(at) != 3:
+            continue
+        gap = float(r.get("gap_mm") or 0.0)
+        if edges is not None:
+            d = BRepExtrema_DistShapeShape(ms._vertex(at / mm), edges)
+            if d.IsDone() and float(d.Value()) * mm <= SHEET_EDGE_NEAR * t:
+                r["not_gap"] = "edge"
+                n += 1
+                continue
+        if len(a_):
+            ab = b_ - a_
+            s_ = np.clip(((at - a_) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-30), 0.0, 1.0)
+            if float(np.linalg.norm(a_ + ab * s_[:, None] - at, axis=1).min()) > max(0.5 * gap, 0.5 * t):
+                r["not_gap"] = "joined"
+                n += 1
+    return n
+
+
+def _free_mesh_edges(mesh) -> tuple:
+    """The ends (mm) of the mesh's free edges: those of one element only."""
+    from collections import Counter
+
+    import numpy as np
+
+    count: Counter = Counter()
+    for e in mesh.elements():
+        k = len(e)
+        for i in range(k):
+            a, b = int(e[i]), int(e[(i + 1) % k])
+            count[(min(a, b), max(a, b))] += 1
+    free = [e for e, c in count.items() if c == 1]
+    if not free:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    ij = np.array(free)
+    return mesh.xyz[ij[:, 0]], mesh.xyz[ij[:, 1]]
 
 
 def _closes(shape) -> bool:
@@ -708,6 +823,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
         part_mm2 = float(ms._area(shape)) * float(mm_per_unit) ** 2      # MESH-1c: the file's face area, as read
         skins = None
         hole_max = None
+        skin_faces: list = []
         if TWO_SKINS and not closed_skin and not sm.has_solid(shape) and not _closes(shape):
             # SURF-20: both sides of a sheet, given as loose faces - meshed at the mid-faces of its pairs (SURF-20b),
             # else sewn into a solid and sent down the solid route's mid-surface (SURF-20a); never both skins
@@ -722,6 +838,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
                         return done
                     skins = None
                 else:
+                    skin_faces = ms._faces(shape)
                     shape, said_shell = mids, True
                     hole_max = float(skins.thickness_mm)   # SURF-20: a punched hole is no narrower than the sheet
                     part_mm2 = float(skins.paired_mm2)          # MESH-1c: the mid-surface is half of it
@@ -730,7 +847,9 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
         reading, sewn = sm.read(shape, mm_per_unit=mm_per_unit, said_shell=said_shell or given,
                                 stitch=stitch, sew_mm=sew_mm, holes_mm=holes_mm, mend=mend,
                                 element_mm=_global_mm(requirements), wall_mm=wall if given else None,
-                                closed_skin=closed_skin, hole_max_mm=hole_max)
+                                closed_skin=closed_skin, hole_max_mm=hole_max,
+                                whole_imprint=not (skins is not None and not WHOLE_IMPRINT_MIDS),
+                                reach_min_mm=JUNCTION_REACH * float(skins.thickness_mm) if skins is not None else None)
         if reading["kind"] == "closed" and (said_shell or given):
             # SURF-19: the solid route made no solid of these faces (it sent the file here), and they close: the part
             # is never handed back between the two routes. A shell was asked for: the faces are the part's skin
@@ -769,6 +888,8 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
                                         given=dict.fromkeys(walls, given))
             out = ws / shell_run.FOLDER
             sm.write(record, surface, out)
+            if skins is not None and SPLIT_ONCE:
+                _split_once(out, record)
             rec.update(bodies={"shell": len(sheets)}, extract_s=round(time.time() - started, 1), solid_bodies=0,
                        open_edges=int(sum(int(r.get("open_edges") or 0) for r in record["sewn"])),
                        free_edges=int(sum(s["free_edges"] for s in sheets)))
@@ -803,6 +924,9 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
                 if closing.get("closed"):
                     _after_close(out, record, applied, closing)
                     rec["open_edges"] = max(0, int(rec["open_edges"]) - int(closing["closed"]))
+                if skins is not None and SHEET_EDGES_TOLD:
+                    rec["open_edges"] = max(0, int(rec["open_edges"]) - _not_gaps(closing, mesh, skin_faces, skins,
+                                                                                    mm_per_unit=mm_per_unit))
             # SURF-13: a flat triangle past Nastran's limits at a seam (a node more on one side, zipped by a triangle
             # of no area) taken into the element across it
             mesh, flat = _absorb_flat(mesh, applied, out)

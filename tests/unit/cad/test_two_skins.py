@@ -117,6 +117,53 @@ def test_mid_faces_of_the_pairs():
     assert all(t == pytest.approx(T, rel=0.02) for t in got.mid_t_mm)
 
 
+def sloped_plate(slope_deg: float = 35.0, r: float = 5.0):
+    """A flat plate T thick, sloped `slope_deg` about x, a round hole r punched straight down through it (z), written
+    as its loose faces: both skins' holes are ellipses a wall's slope apart."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf
+
+    box = BRepPrimAPI_MakeBox(gp_Pnt(-40, -40, -T / 2), 80, 80, T).Shape()
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), math.radians(slope_deg))
+    plate = BRepBuilderAPI_Transform(box, turn, True).Shape()
+    return sx.compound(sx.faces_of(sx._cut(plate, sx._cyl((0, 0, -30), (0, 0, 1), r, 60))))
+
+
+def _nearest_to_axis(mids) -> float:
+    import numpy as np
+
+    pts = np.vstack([ts._nodes(f, 0.05, 0.5) for f in mids])
+    return float(np.hypot(pts[:, 0], pts[:, 1]).min())
+
+
+def test_a_hole_on_a_slope_is_cut_on_its_bore(monkeypatch):
+    # the pair's half-offsets lap with both skins' holes cut: the hole as two ellipses laid over each other, horns of
+    # metal where they cross. Drawn again on its bore: round about the bore's axis, the bore's own width
+    monkeypatch.setattr(ts, "ROUND_HOLES", False)
+    before = ts.read(sloped_plate(), mm_per_unit=1.0)
+    monkeypatch.setattr(ts, "ROUND_HOLES", True)
+    got = ts.read(sloped_plate(), mm_per_unit=1.0)
+    assert got is not None and got.holes_rounded == 1 and got.summary()["holes_rounded"] == 1
+    assert _nearest_to_axis(got.mids) == pytest.approx(5.0, abs=0.02)
+    # metal given back where the two holes did not lap, never taken
+    assert sum(ms._area(f) for f in got.mids) > sum(ms._area(f) for f in before.mids)
+    # a hole square to its sheet is left as the pairs cut it
+    assert ts.read(sloped_plate(0.0), mm_per_unit=1.0).holes_rounded == 0
+
+
+def test_the_mid_faces_are_never_fused_as_a_whole(tmp_path, monkeypatch):
+    from meshpipeline.cad import surface_model as sm
+
+    calls: list[int] = []
+    real = sm.imprint
+    monkeypatch.setattr(sm, "imprint", lambda sewn: calls.append(1) or real(sewn))
+    rec = _run(tmp_path, loose_skins())
+    assert rec["made"] and rec["surface"]["two_skins"]["route"] == surface_run.ROUTE_MIDS
+    assert not calls
+
+
 def _run(tmp_path: Path, shape, **kw) -> dict:
     src = Path(sx.write_iges(shape, tmp_path / "skins.igs"))
     ws = tmp_path / "ws"
@@ -142,6 +189,43 @@ def test_run_meshes_the_mid_faces_of_the_pairs(tmp_path):
     assert rec["coverage"]["of"] == "mid-surface" and rec["coverage"]["share"] > 0.9
     # the sheet's hole stays a hole: no more shell than the paired faces' half
     assert rec["coverage"]["share"] < 1.03
+
+
+def test_the_mesher_finds_the_surface_split_already(tmp_path, monkeypatch):
+    # SPLIT_ONCE: the mesher's own split (closed faces cut, offset faces re-made) done once before it; every whole mesh
+    # it makes then finds nothing to change, and the record names each face of the surface it reads
+    import json
+
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    changing: list[int] = []          # for each split, how many faces it changed
+    real = sa._rebuild
+
+    def watch(brep, owners, out, change):
+        n = [0]
+
+        def seen(k, f):
+            got = change(k, f)
+            n[0] += got is not None
+            return got
+        try:
+            return real(brep, owners, out, seen)
+        finally:
+            changing.append(n[0])
+
+    monkeypatch.setattr(sa, "_rebuild", watch)
+    rec = _run(tmp_path, loose_skins())
+    assert rec["made"] and rec["surface"]["two_skins"]["route"] == surface_run.ROUTE_MIDS
+    shell = tmp_path / "ws" / "_shell"
+    surface = TopoDS_Shape()
+    BRepTools.Read_s(surface, str(shell / ms.SURFACE_FILE), BRep_Builder())
+    assert len(ms._faces(surface)) == len(json.loads((shell / ms.RECORD_FILE).read_text())["surface_faces"])
+    # one split changes faces (made once, before the mesher); the mesher's own find nothing left to change
+    assert changing and not any(changing[1:]), changing
 
 
 def test_run_sews_a_solid_when_no_mid_face_is_made(tmp_path, monkeypatch):

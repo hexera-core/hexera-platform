@@ -97,7 +97,10 @@ class Skins:
     why: str = ""
     mids: list = field(default_factory=list)
     mid_t_mm: list[float] = field(default_factory=list)
+    mid_pair: list[int] = field(default_factory=list)          # the pair each mid-face is of
     no_mid: list[int] = field(default_factory=list)          # pairs (their index) that gave no mid-face
+    spare: list[int] = field(default_factory=list)           # ... of those, pairs whose faces are both met by others
+    holes_rounded: int = 0                                    # holes on a slope rounded out (ROUND_HOLES)
     seconds: float = 0.0
 
     def summary(self) -> dict:
@@ -109,7 +112,9 @@ class Skins:
                 "thickness_mm": round(self.thickness_mm, 4), "thickness_lo_mm": round(self.thickness_lo_mm, 4),
                 "thickness_hi_mm": round(self.thickness_hi_mm, 4), "paired_share": round(self.paired_share, 4),
                 "area_mm2": round(self.area_mm2, 1), "mid_faces": len(self.mids),
-                "pairs_without_mid": len(self.no_mid), "seconds": round(self.seconds, 1)}
+                "pairs_without_mid": len(self.no_mid), "spare_pairs": len(self.spare),
+                "holes_rounded": self.holes_rounded,
+                "seconds": round(self.seconds, 1)}
 
 
 def _normals(s) -> np.ndarray:
@@ -210,19 +215,6 @@ def _pairs(own: np.ndarray, other: np.ndarray, dist: np.ndarray, m: int) -> list
             if p.thickness_mm <= NEAREST_SLACK * min(nearest.get(p.a, math.inf), nearest.get(p.b, math.inf))]
 
 
-def _in_band(pairs: list[Pair], areas: np.ndarray) -> tuple[list[Pair], float]:
-    """The pairs whose thickness is within THICK_BAND of the sheet's (the area-weighted median), and that median."""
-    if not pairs:
-        return [], 0.0
-    w = np.array([min(areas[p.a], areas[p.b]) for p in pairs])
-    t = np.array([p.thickness_mm for p in pairs])
-    order = np.argsort(t)
-    cum = np.cumsum(w[order]) / max(float(w.sum()), 1e-30)
-    t_med = float(t[order][min(int(np.searchsorted(cum, 0.5)), len(t) - 1)])
-    lo, hi = THICK_BAND
-    return [p for p in pairs if lo * t_med <= p.thickness_mm <= hi * t_med], t_med
-
-
 def _rim_points(face, per_edge: int = 24) -> np.ndarray:
     """Points along a face's edges (its own units)."""
     from OCP.BRepAdaptor import BRepAdaptor_Curve
@@ -243,6 +235,19 @@ def _rim_points(face, per_edge: int = 24) -> np.ndarray:
             pass
         ex.Next()
     return np.array(pts) if pts else np.zeros((0, 3))
+
+
+def _in_band(pairs: list[Pair], areas: np.ndarray) -> tuple[list[Pair], float]:
+    """The pairs whose thickness is within THICK_BAND of the sheet's (the area-weighted median), and that median."""
+    if not pairs:
+        return [], 0.0
+    w = np.array([min(areas[p.a], areas[p.b]) for p in pairs])
+    t = np.array([p.thickness_mm for p in pairs])
+    order = np.argsort(t)
+    cum = np.cumsum(w[order]) / max(float(w.sum()), 1e-30)
+    t_med = float(t[order][min(int(np.searchsorted(cum, 0.5)), len(t) - 1)])
+    lo, hi = THICK_BAND
+    return [p for p in pairs if lo * t_med <= p.thickness_mm <= hi * t_med], t_med
 
 
 def _touch(fa, fb, reach: float, rims: dict | None = None) -> bool:
@@ -380,7 +385,7 @@ def _mid_of(fa, fb, t_u: float) -> list:
             got = []
     if not got:
         try:
-            got = ms.mid_faces(fa, fb, t_u, fuzzy)
+            got = ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u), fuzzy)
         except Exception as exc:  # noqa: BLE001
             logger.debug("two skins: half-offset mid-face failed (%s)", exc)
             got = []
@@ -393,6 +398,25 @@ def _mid_of(fa, fb, t_u: float) -> list:
     if not got:
         got = _half_offset_whole(small, big, t_u)
     return list(got or [])
+
+
+#: a half-offset whose middle lies within this share of half the wall from the other face is on the right side
+TOWARD_EVEN = 0.05
+
+
+def _toward(face, other, half: float):
+    """The face offset `half` toward `other` (cad/midsurface.toward, SHELL-1): both sides read first at the offset's
+    middle (a point to a face, milliseconds), the face-to-face reading only when neither middle lies half the wall
+    from `other`. midsurface.toward reads the second side face to face whenever the first side's middle is off: on a
+    stamped part's curved B-spline skins that is 5 to 19 s a pair (25 s on one), 90 of its 116 s of mid-faces."""
+    from meshpipeline.cad import midsurface as ms
+
+    for sign in (1.0, -1.0):
+        got = ms.half_offset(face, sign * half)
+        quick = ms._centre_gap(got, other)
+        if quick is not None and abs(quick - half) <= TOWARD_EVEN * half:
+            return got
+    return ms.toward(face, other, half)
 
 
 def _half_offset_whole(small, big, t_u: float) -> list:
@@ -477,15 +501,438 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
             continue
         got.mids += made
         got.mid_t_mm += [p.thickness_mm] * len(made)
+        got.mid_pair += [i] * len(made)
     if got.no_mid:
         with_mid = {k for i, p in enumerate(got.pairs) if i not in set(got.no_mid) for k in (p.a, p.b)}
+        # a pair both of whose faces have their mid-face by another pair is a SPARE: the rays of a small face at a
+        # bend's end also meet the big face beside its own partner (a stamped part: 4 of 90 pairs). Nothing of the
+        # sheet is missing for it, and it is not told
+        got.spare = [i for i in got.no_mid if got.pairs[i].a in with_mid and got.pairs[i].b in with_mid]
+        got.no_mid = [i for i in got.no_mid if i not in set(got.spare)]
         lost = sorted({k for i in got.no_mid for k in (got.pairs[i].a, got.pairs[i].b)} - with_mid)
         got.left = sorted(set(got.left) | set(lost))
         from meshpipeline.cad import midsurface as ms
 
         got.left_area_mm2 += sum(ms._area(faces[k]) for k in lost) * mm * mm
+    if ROUND_HOLES and got.mids:
+        try:
+            round_holes(faces, got, mm_per_unit=mm)
+        except Exception as exc:  # noqa: BLE001 - the holes as the pairs cut them
+            logger.warning("two skins: the holes on slopes were not rounded out (%s: %s)", type(exc).__name__,
+                           str(exc)[:200])
     got.seconds += time.time() - started
     return got
+
+
+# ------------------------------------------------------------------------------- holes on their bores ----
+#: SURF-20, A HOLE ON A SLOPE IS ROUNDED OUT. A pair's mid-face is where the two skins' half offsets overlap, so a
+#: hole punched square to the part through a sloped or curved stretch of sheet (a bolt hole on a boss's flank) is cut
+#: out as BOTH skins' holes laid over each other: two ellipses a wall's slope apart, with horns of metal where they
+#: cross and the offset surface folding at the hole's edge (a stamped part: 9 elements of no area and 20 past
+#: Nastran's limits there, and 10 minutes of the mesher's trials spent on them). Where the sheet's edge faces hold a
+#: round bore (faces that fit one cylinder within BORE_FIT of its radius, BORE_TURN degrees round) and the hole is
+#: cut wider than the bore by more than BORE_ROUND walls: when the hole is an inner wire of both faces of one pair,
+#: that pair's mid-faces are made again with the hole filled and the bore cut out - the hole exactly the bore
+#: (_on_bore_exact); else (the hole's rim spread over several faces) the mid-faces round it are cut back to a circle about the
+#: bore's axis BORE_CLEAR walls past the hole's widest point: the hole is round, as wide as the pairs already cut it
+#: at its widest, and its edge clean - only when no mid-face reaches BORE_INSIDE walls inside the bore (then the
+#: hole is not the bore's: a stamped part's are within a hundredth of a wall). Left as cut when that would open
+#: it into the outline or another hole.
+#: (Filling it back to the bore was tried - the mid-faces' own surfaces carried on, a thin plate through their
+#: points - and lay 0.15 to 0.8 walls off the sheet on the stamped part's flanks: not kept.)
+ROUND_HOLES = True
+BORE_FIT = 0.02
+BORE_TURN = 300.0
+BORE_ROUND = 0.1
+BORE_CLEAR = 0.05
+#: ... and only when no mid-face reaches more than this share of the wall inside the bore
+BORE_INSIDE = 0.02
+BORE_BINS = 36
+
+
+def _nodes(face, defl: float, step: float | None = None) -> np.ndarray:
+    """A face's tessellation nodes (its own units) and, with `step`, points inside it about `step` apart (a flat
+    face's tessellation has none inside)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+
+    BRepMesh_IncrementalMesh(face, defl, False, 0.3, False)
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is None:
+        return np.zeros((0, 3))
+    trsf = loc.Transformation()
+    pts = []
+    for i in range(1, tri.NbNodes() + 1):
+        p = tri.Node(i).Transformed(trsf)
+        pts.append((p.X(), p.Y(), p.Z()))
+    if step and len(pts) > 2:
+        pts += _inside_points(face, np.array(pts), step)
+    return np.array(pts)
+
+
+def _inside_points(face, rim: np.ndarray, step: float) -> list:
+    """Points on the face, inside its trim, about `step` apart (at most 120 a side)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+    from OCP.gp import gp_Pnt2d
+    from OCP.TopAbs import TopAbs_IN
+
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    n = int(min(120, max(4, float(np.ptp(rim, axis=0).max()) / step)))
+    srf = BRepAdaptor_Surface(face)
+    cls = BRepTopAdaptor_FClass2d(face, 1e-9)
+    out = []
+    for u in np.linspace(u0, u1, n + 2)[1:-1]:
+        for v in np.linspace(v0, v1, n + 2)[1:-1]:
+            if cls.Perform(gp_Pnt2d(float(u), float(v))) == TopAbs_IN:
+                q = srf.Value(float(u), float(v))
+                out.append((q.X(), q.Y(), q.Z()))
+    return out
+
+
+def _cylinder(points: np.ndarray, normals: np.ndarray):
+    """(a point on the axis, the axis, the radius, the turn in degrees) of the cylinder the points and normals lie on,
+    or None when they do not (BORE_FIT)."""
+    if len(points) < 12:
+        return None
+    w, v = np.linalg.eigh(normals.T @ normals)
+    if w[0] > 0.02 * w.sum():
+        return None                     # the normals are not all square to one axis
+    d = v[:, 0]
+    a = np.cross(d, [1.0, 0.0, 0.0] if abs(d[0]) < 0.9 else [0.0, 1.0, 0.0])
+    a /= np.linalg.norm(a)
+    b = np.cross(d, a)
+    xy = np.c_[points @ a, points @ b]
+    m = np.c_[xy, np.ones(len(xy))]
+    sol, *_ = np.linalg.lstsq(m, (xy ** 2).sum(axis=1), rcond=None)
+    cx, cy = 0.5 * sol[0], 0.5 * sol[1]
+    r = math.sqrt(max(sol[2] + cx * cx + cy * cy, 0.0))
+    if r <= 0:
+        return None
+    rho = np.hypot(xy[:, 0] - cx, xy[:, 1] - cy)
+    if float(np.abs(rho - r).max()) > BORE_FIT * r:
+        return None
+    ang = np.sort(np.degrees(np.arctan2(xy[:, 1] - cy, xy[:, 0] - cx)) % 360.0)
+    gaps = np.diff(np.r_[ang, ang[0] + 360.0])
+    turn = 360.0 - float(gaps.max())
+    centre = cx * a + cy * b + float(np.mean(points @ d)) * d
+    return centre, d, r, turn
+
+
+def _face_points_normals(face, defl: float) -> tuple[np.ndarray, np.ndarray]:
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+
+    BRepMesh_IncrementalMesh(face, defl, False, 0.3, False)
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is None:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    trsf = loc.Transformation()
+    xyz = np.array([[q.X(), q.Y(), q.Z()] for q in (tri.Node(i).Transformed(trsf) for i in range(1, tri.NbNodes() + 1))])
+    t = np.array([[tri.Triangle(i).Value(j) - 1 for j in (1, 2, 3)] for i in range(1, tri.NbTriangles() + 1)])
+    n = np.cross(xyz[t[:, 1]] - xyz[t[:, 0]], xyz[t[:, 2]] - xyz[t[:, 0]])
+    ln = np.linalg.norm(n, axis=1)
+    ok = ln > 0
+    return xyz[t[ok]].mean(axis=1), n[ok] / ln[ok][:, None]
+
+
+def bores(faces: list, got: Skins, *, mm_per_unit: float) -> list[tuple]:
+    """The sheet's round bores: (a point on the axis, the axis, the radius, its edge faces), own units - the edge
+    faces (and faces left) that fit one cylinder together all the way round (BORE_TURN)."""
+    t_u = got.thickness_mm / float(mm_per_unit)
+    fits = []
+    for k in sorted(set(got.edges) | set(got.left)):
+        p, n = _face_points_normals(faces[k], 0.02 * t_u)
+        c = _cylinder(p, n)
+        if c is not None and c[2] < 50.0 * t_u:
+            fits.append((k, c, p, n))
+    out: list[tuple] = []
+    used: set[int] = set()
+    for i, (k, (c0, d, r, _turn), p, n) in enumerate(fits):
+        if k in used:
+            continue
+        members, pts, nrm = [k], [p], [n]
+        for k2, (c2, d2, r2, _t2), p2, n2 in fits[i + 1:]:
+            if k2 in used or abs(r2 - r) > 3 * BORE_FIT * r or abs(abs(float(d @ d2)) - 1.0) > 1e-3:
+                continue
+            off = (c2 - c0) - float((c2 - c0) @ d) * d
+            if float(np.linalg.norm(off)) <= 3 * BORE_FIT * r:
+                members.append(k2)
+                pts.append(p2)
+                nrm.append(n2)
+        c = _cylinder(np.vstack(pts), np.vstack(nrm))
+        if c is not None and c[3] >= BORE_TURN:
+            used.update(members)
+            height = float(np.abs((np.vstack(pts) - c[0]) @ c[1]).max())
+            out.append((c[0], c[1], c[2], members, height))
+    return out
+
+
+def _cyl_solid(c0: np.ndarray, d: np.ndarray, r: float, half: float):
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    base = c0 - half * d
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*map(float, base)), gp_Dir(*map(float, d))), float(r),
+                                    float(2.0 * half)).Shape()
+
+
+def _boolean(kind: str, a, b, fuzzy: float) -> list:
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+    from OCP.TopTools import TopTools_ListOfShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    op = BRepAlgoAPI_Cut() if kind == "cut" else BRepAlgoAPI_Common()
+    la, lb = TopTools_ListOfShape(), TopTools_ListOfShape()
+    la.Append(a)
+    lb.Append(b)
+    op.SetArguments(la)
+    op.SetTools(lb)
+    op.SetFuzzyValue(fuzzy)
+    op.SetRunParallel(False)
+    op.Build()
+    if not op.IsDone():
+        raise ValueError(f"the {kind} failed")
+    return [f for f in ms._faces(op.Shape()) if ms._area(f) > 0]
+
+
+def _round_one(mids: list, ts_mm: list[float], bore: tuple, t_u: float, pairs: list[int] | None = None,
+               seen: dict | None = None) -> tuple | None:
+    """One bore's hole rounded out (ROUND_HOLES): the new mid-faces, their walls and pairs, or None to leave it."""
+    from meshpipeline.cad import midsurface as ms
+
+    c0, d, r, _members, height = bore
+    seen = {} if seen is None else seen
+    nodes = []
+    for f in mids:                      # (each face sampled once for all the bores: the faces are kept in got.mids)
+        if id(f) not in seen:
+            seen[id(f)] = (f, _nodes(f, 0.05 * t_u, 0.5 * t_u))
+        nodes.append(seen[id(f)][1])
+    reach = r + 6.0 * t_u
+    half = height + reach
+    # only the sheet round this bore (never another stretch of the part its axis passes near): the mid-surface's
+    # points near the bore set its plane there; a point counts when it lies near that plane (a sheet curving away
+    # over the ring is allowed 0.7 of its distance out)
+    close = []
+    for q in nodes:
+        if len(q):
+            rel = q - c0
+            h = rel @ d
+            rho = np.linalg.norm(rel - np.outer(h, d), axis=1)
+            close.append(q[(rho < r + 2.0 * t_u) & (np.abs(h) <= height + 2.0 * t_u)])
+    close_pts = np.vstack(close) if close else np.zeros((0, 3))
+    if len(close_pts) < 6:
+        return None
+    centre = close_pts.mean(axis=0)
+    _w, v = np.linalg.eigh((close_pts - centre).T @ (close_pts - centre))
+    plane_n = v[:, 0]
+    near, rows = [], []
+    for i, q in enumerate(nodes):
+        if not len(q):
+            continue
+        rel = q - c0
+        h = rel @ d
+        rho = np.linalg.norm(rel - np.outer(h, d), axis=1)
+        ang = (np.degrees(np.arctan2(rel @ _perp(d)[0], rel @ _perp(d)[1])) % 360.0)
+        off = np.abs((q - centre) @ plane_n)
+        keep = (rho < reach) & (np.abs(h) <= half) & (off <= t_u + 0.7 * rho)
+        if keep.any():
+            near.append(i)
+            rows.append(np.c_[rho[keep], ang[keep], h[keep]])
+    if not rows:
+        return None
+    pts = np.vstack(rows)
+    bins = (pts[:, 1] // (360.0 / BORE_BINS)).astype(int)
+    hole = np.full(BORE_BINS, np.inf)
+    for b in range(BORE_BINS):
+        sel = pts[bins == b, 0]
+        if len(sel):
+            hole[b] = float(sel.min())
+    if not np.isfinite(hole).all():
+        logger.info("two skins: hole r=%.3g: no sheet round it on every side (%d of %d directions)", r,
+                    int(np.isfinite(hole).sum()), BORE_BINS)
+        return None                     # open to the outline (or another hole) on some side: left as it is
+    over, under = float(hole.max() - r), float(r - hole.min())
+    logger.info("two skins: hole r=%.3g: cut %.3g wider and %.3g narrower than its bore", r, over, under)
+    if max(over, under) <= BORE_ROUND * t_u:
+        return None
+    if over <= BORE_ROUND * t_u or under > BORE_INSIDE * t_u:
+        return None                     # on its bore already, or not round its bore at all (metal inside it): as cut
+    R1 = r + over + BORE_CLEAR * t_u
+    for b in range(BORE_BINS):
+        sel = pts[bins == b, 0]
+        if not ((sel > R1 + 0.1 * t_u) & (sel < reach)).any():
+            logger.info("two skins: hole r=%.3g: no sheet all round past %.3g", r, R1)
+            return None                 # rounding it out would open it into the outline or another hole
+    cyl = _cyl_solid(c0, d, R1, half)
+    fuzzy = 1e-4 * t_u
+    pairs = pairs if pairs is not None and len(pairs) == len(mids) else [-1] * len(mids)
+    kept, kept_t, kept_p, before, after = [], [], [], 0.0, 0.0
+    for i, f in enumerate(mids):
+        q = nodes[i]
+        if i in near and len(q):
+            rel = q - c0
+            rho = np.linalg.norm(rel - np.outer(rel @ d, d), axis=1)
+            inside = (rho < R1) & (np.abs(rel @ d) <= half) & (np.abs((q - centre) @ plane_n) <= t_u + 0.7 * rho)
+            if inside.any():
+                cut = _boolean("cut", f, cyl, fuzzy)
+                before += ms._area(f)
+                after += sum(ms._area(g) for g in cut)
+                for g in cut:
+                    kept.append(g)
+                    kept_t.append(ts_mm[i])
+                    kept_p.append(pairs[i])
+                continue
+        kept.append(f)
+        kept_t.append(ts_mm[i])
+        kept_p.append(pairs[i])
+    taken = before - after
+    # what was taken lies between the hole as cut and the round one: never more than that ring's area
+    if taken < 0 or taken > math.pi * (R1 * R1 - r * r) * 1.05:
+        logger.info("two skins: hole r=%.3g: rounding it out took %.4g, more than its ring; left as cut", r, taken)
+        return None
+    logger.info("two skins: hole r=%.3g rounded out to %.3g (%.3g taken)", r, R1, taken)
+    return kept, kept_t, kept_p
+
+
+def _perp(d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    a = np.cross(d, [1.0, 0.0, 0.0] if abs(d[0]) < 0.9 else [0.0, 1.0, 0.0])
+    a /= np.linalg.norm(a)
+    return a, np.cross(d, a)
+
+
+def round_holes(faces: list, got: Skins, *, mm_per_unit: float) -> int:
+    """ROUND_HOLES on `got.mids` in place: how many holes were drawn on their bores or rounded out."""
+    t_u = got.thickness_mm / float(mm_per_unit)
+    done = 0
+    seen: dict = {}
+    for bore in bores(faces, got, mm_per_unit=mm_per_unit):
+        try:
+            if _on_bore_exact(faces, got, bore, t_u):
+                done += 1
+                continue
+            new = _round_one(list(got.mids), list(got.mid_t_mm), bore, t_u, list(got.mid_pair), seen)
+        except Exception as exc:  # noqa: BLE001 - this hole as the pairs cut it
+            logger.info("two skins: a hole was not rounded out (%s: %s)", type(exc).__name__, str(exc)[:120])
+            new = None
+        if new is not None:
+            got.mids, got.mid_t_mm = new[0], new[1]
+            got.mid_pair = new[2] if len(new) > 2 else [-1] * len(got.mids)
+            done += 1
+    got.holes_rounded = done
+    return done
+
+
+def _bore_wires(face, c0, d, r: float) -> list:
+    """The face's inner wires lying on the bore all round."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    outer = BRepTools.OuterWire_s(face)
+    out = []
+    ex = TopExp_Explorer(face, TopAbs_WIRE)
+    while ex.More():
+        w = TopoDS.Wire_s(ex.Current())
+        ex.Next()
+        if w.IsSame(outer):
+            continue
+        on = True
+        ee = TopExp_Explorer(w, TopAbs_EDGE)
+        while ee.More() and on:
+            c = BRepAdaptor_Curve(TopoDS.Edge_s(ee.Current()))
+            a, b = c.FirstParameter(), c.LastParameter()
+            q = np.array([[c.Value(a + (b - a) * i / 6).X(), c.Value(a + (b - a) * i / 6).Y(),
+                           c.Value(a + (b - a) * i / 6).Z()] for i in range(7)])
+            rel = q - c0
+            on = float(np.abs(np.linalg.norm(rel - np.outer(rel @ d, d), axis=1) - r).max()) <= BORE_FIT * r
+            ee.Next()
+        if on:
+            out.append(w)
+    return out
+
+
+def _without_wires(face, drop: list):
+    """The face with the inner wires `drop` filled (its own surface carried over them)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    outer = BRepTools.OuterWire_s(face)
+    mk = BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face), outer, True)
+    ex = TopExp_Explorer(face, TopAbs_WIRE)
+    while ex.More():
+        w = TopoDS.Wire_s(ex.Current())
+        ex.Next()
+        if not w.IsSame(outer) and not any(w.IsSame(x) for x in drop):
+            mk.Add(w)
+    if not mk.IsDone():
+        return None
+    f = mk.Face()
+    from OCP.ShapeFix import ShapeFix_Face
+
+    fix = ShapeFix_Face(f)
+    fix.Perform()
+    f = fix.Face()
+    if face.Orientation() != f.Orientation():
+        f.Orientation(face.Orientation())
+    return f
+
+
+def _on_bore_exact(faces: list, got: Skins, bore: tuple, t_u: float) -> bool:
+    """A bore whose hole is an inner wire of both faces of one pair: that pair's mid-faces made again with the hole
+    filled in both skins, and the bore cut out of them - the hole exactly where the bore crosses the mid-surface.
+    False (nothing changed) when no such pair, the bore is already met within BORE_ROUND walls, or the new mid-faces
+    are not one piece more than the bore takes."""
+    from meshpipeline.cad import midsurface as ms
+
+    c0, d, r, _members, height = bore
+    for i, p in enumerate(got.pairs):
+        wa, wb = _bore_wires(faces[p.a], c0, d, r), _bore_wires(faces[p.b], c0, d, r)
+        if not wa or not wb:
+            continue
+        idx = [k for k, j in enumerate(got.mid_pair) if j == i]
+        if not idx:
+            return False
+        old = [got.mids[k] for k in idx]
+        nodes = np.vstack([_nodes(f, 0.05 * t_u) for f in old])
+        rel = nodes - c0
+        rho = np.linalg.norm(rel - np.outer(rel @ d, d), axis=1)
+        near = rho < r + 2.0 * t_u
+        if not near.any() or float(np.abs(rho[near].min() - r)) <= BORE_ROUND * t_u and                 float(rho[near & (rho < r + BORE_ROUND * t_u * 4)].max(initial=r) - r) <= BORE_ROUND * t_u:
+            return False                 # the hole is on its bore already
+        fa, fb = _without_wires(faces[p.a], wa), _without_wires(faces[p.b], wb)
+        if fa is None or fb is None:
+            return False
+        filled = _mid_of(fa, fb, t_u)
+        if not filled:
+            return False
+        cyl = _cyl_solid(c0, d, r, height + 8.0 * t_u)
+        made = [g for f in filled for g in _boolean("cut", f, cyl, 1e-4 * t_u)]
+        a_old, a_new = sum(ms._area(f) for f in old), sum(ms._area(f) for f in made)
+        # the new mid-faces add at most the over-cut back: never less than before, never more than the bore's ring
+        if not made or a_new < a_old - 1e-3 * a_old or a_new - a_old > math.pi * ((r + 2.0 * t_u) ** 2 - r * r):
+            logger.info("two skins: hole r=%.3g: the pair made again measures %.4g against %.4g; left as cut", r,
+                        a_new, a_old)
+            return False
+        keep = [k for k in range(len(got.mids)) if k not in set(idx)]
+        got.mids = [got.mids[k] for k in keep] + made
+        got.mid_t_mm = [got.mid_t_mm[k] for k in keep] + [p.thickness_mm] * len(made)
+        got.mid_pair = [got.mid_pair[k] for k in keep] + [i] * len(made)
+        logger.info("two skins: hole r=%.3g drawn on its bore (%.4g of mid-face given back)", r, a_new - a_old)
+        return True
+    return False
 
 
 #: SURF-20a, SEWN HARDER INTO A SOLID FIRST: the two skins and their edges sewn at these shares of the measured
