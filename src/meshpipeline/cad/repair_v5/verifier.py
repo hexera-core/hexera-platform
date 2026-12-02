@@ -197,9 +197,28 @@ def _short_params(p: Any) -> dict[str, Any]:
 MAX_SITES = 6
 
 
-def sites_from(matches: Iterable[Any], history: Iterable[Mapping[str, Any]] = ()) -> tuple[Site, ...]:
-    """The repaired sites of the delivered part: every tournament candidate that WON (one per defect it repaired),
-    located by the latest diagnosis of its defect, at most `MAX_SITES`."""
+def _in_lineage(op: str, params: Sequence[Any], diffs: Sequence[Any] | None) -> bool:
+    """Whether the delivered lineage (`Workspace.history`) holds an edit by `op` with these parameters. None: no
+    lineage given (everything counts)."""
+    if diffs is None:
+        return True
+    want = [p for p in params if isinstance(p, Mapping)]
+    for d in diffs:
+        if str(getattr(d, "op", "")) != op:
+            continue
+        have = getattr(d, "params", None)
+        if not want or not isinstance(have, Mapping) or any(
+                all(have.get(k) == v for k, v in p.items() if k in have) for p in want):
+            return True
+    return False
+
+
+def sites_from(matches: Iterable[Any], history: Iterable[Mapping[str, Any]] = (),
+               diffs: Sequence[Any] | None = None) -> tuple[Site, ...]:
+    """The repaired sites of the delivered part: every tournament candidate that WON (one per defect it repaired)
+    AND whose edit is in the delivered lineage `diffs` (a broader repair may have won from an earlier start, leaving
+    a tournament's edit out of the delivered file), located by the latest diagnosis of its defect, at most
+    `MAX_SITES`."""
     where: dict[str, Any] = {}
     for entry in history:
         d = entry.get("defect") if isinstance(entry, Mapping) else None
@@ -208,7 +227,8 @@ def sites_from(matches: Iterable[Any], history: Iterable[Mapping[str, Any]] = ()
     out: list[Site] = []
     seen: set[str] = set()
     for m in matches:
-        if getattr(m, "result", None) != "won":
+        if getattr(m, "result", None) != "won" or not _in_lineage(
+                str(getattr(m, "op", "") or ""), list(getattr(m, "params", None) or ()), diffs):
             continue
         did = str(getattr(m, "defect_id", ""))
         key = f"{did}|{getattr(m, 'op', '')}"
@@ -260,8 +280,9 @@ def _opt(x: Any) -> float | None:
 
 
 def repaired_sites(sites: Sequence[Site], *, pad_mm: float = 1.0) -> list[Any]:
-    """PR D1's `site_renders.RepairedSite` for each site: framed on a box around its diagnosed points (padded by
-    `pad_mm`), else on its faces (a StableId `F<k>` is face k of the input)."""
+    """PR D1's `site_renders.RepairedSite` for each site, framed on a box around its diagnosed points (padded by
+    `pad_mm`). Never by face ids: a stable id minted after a split or merge is not an index into the input, so a site
+    with no point is left to the renderer's `skipped_sites` rather than framed on the wrong face."""
     from meshpipeline.cad.repair_v4.site_renders import RepairedSite
 
     out = []
@@ -271,9 +292,7 @@ def repaired_sites(sites: Sequence[Site], *, pad_mm: float = 1.0) -> list[Any]:
             xs, ys, zs = zip(*s.points, strict=True)
             bbox = (min(xs) - pad_mm, min(ys) - pad_mm, min(zs) - pad_mm,
                     max(xs) + pad_mm, max(ys) + pad_mm, max(zs) + pad_mm)
-        faces = tuple(int(e[1:]) for e in s.entities if re.fullmatch(r"F\d+", e))
-        out.append(RepairedSite(s.id, defect_class=s.defect_class, op=s.op, bbox=bbox,
-                                faces_before=() if bbox is not None else faces))
+        out.append(RepairedSite(s.id, defect_class=s.defect_class, op=s.op, bbox=bbox))
     return out
 
 
@@ -655,12 +674,13 @@ ModelCall = Callable[..., Any]
 
 
 def verify(inputs: VerifierInputs, *, call: ModelCall | None, route: str, cache: VerdictCache | None = None,
-           job_id: str = "") -> Judgment:
+           job_id: str = "", timeout_s: float | None = None) -> Judgment:
     """The verifier's judgment of one delivered output. NEVER RAISES.
 
     A cached verdict for the same output and verifier version is reused at no cost. Otherwise ONE call is made through
     `call` (`model_route.metered_call(ledger, file_id, budget, kind="v5_verifier", ...)`), with the site images - the
-    owner ruled out a text-only verdict, so with no image the call is not made and the metrics decide."""
+    owner ruled out a text-only verdict, so with no image the call is not made and the metrics decide. `timeout_s`
+    bounds the call (the file's remaining time): a call cut there is released unbilled and the metrics decide."""
     terms = [*(s.op for s in inputs.sites), *(e.get("op", "") for e in inputs.edits),
              *(s.defect_class for s in inputs.sites), *(m.name for m in inputs.metrics)]
     verdict: VerifierVerdict | None = None
@@ -680,8 +700,9 @@ def verify(inputs: VerifierInputs, *, call: ModelCall | None, route: str, cache:
             error = "no renders of the repaired sites (no text-only verdict)" + (f": {why}" if why else "")
         else:
             try:
-                priced = asyncio.run(call(messages_for(inputs), [VERDICT_TOOL], route=route, job_id=job_id,
-                                          images=images, tool_choice="required", cache_key="v5_verifier"))
+                sent = call(messages_for(inputs), [VERDICT_TOOL], route=route, job_id=job_id, images=images,
+                            tool_choice="required", cache_key="v5_verifier")
+                priced = asyncio.run(sent if timeout_s is None else asyncio.wait_for(sent, timeout=max(1.0, timeout_s)))
                 got = parse_reply(priced.reply)
                 if isinstance(got, str):
                     error = got
@@ -726,6 +747,10 @@ def same_part_check(faithful: Any, loss: Any, history: Any, *, part_diag_mm: flo
 
 #: the wall for drawing every site and whole view of one delivered file
 RENDER_BUDGET_S = 120.0
+#: the renders' share of the time the file has left for the verifier (the call gets the rest)
+RENDER_SHARE = 0.4
+#: with less than this left on the file's wall, the verifier draws nothing and calls nothing
+MIN_TIME_S = 30.0
 
 
 def render(input_path: str, output_path: str, sites: Sequence[Site], *,
@@ -765,14 +790,20 @@ def part_counts(ws: Any) -> tuple[int, int]:
 def judge_delivery(*, input_path: str, output_path: str, delivered: Any, out_v: Any, loss: Any,
                    matches: Iterable[Any], history: Iterable[Mapping[str, Any]], ledger: Any, file_id: str,
                    budget_usd: float, route: str | None, job_id: str = "", cache: VerdictCache | None = None,
-                   render_fn: Callable[..., Any] | None = None, call: ModelCall | None = None) -> Judgment | None:
+                   render_fn: Callable[..., Any] | None = None, call: ModelCall | None = None,
+                   time_left_s: float | None = None) -> Judgment | None:
     """The whole delivery step, shared by the product engine and the eval's v5 arm: the metric check on the delivered
     output, its repaired sites and their renders, then ONE metered verifier call on the file's ledger (at the full
     `budget_usd`, so it reaches the reserve the search left), logged as the `v5_verifier` event.
 
     `output_path` is the delivered STEP (the product) or BREP (the eval); its bytes key the cache. `render_fn` and
-    `call` are for tests. NEVER RAISES: anything unexpected is logged as `v5_verifier_failed` and returns None, and
-    the delivery goes ahead on the metrics."""
+    `call` are for tests. `time_left_s` is what the file's wall has left for this step: the renders get a share of it
+    and the call the rest, and with under `MIN_TIME_S` left nothing is drawn or sent (the metrics decide). A cached
+    verdict is looked up BEFORE anything is drawn. NEVER RAISES: anything unexpected is logged as
+    `v5_verifier_failed` and returns None, and the delivery goes ahead on the metrics."""
+    import time
+
+    t0 = time.monotonic()
     from meshpipeline.cad.repair_v5 import events as EV
 
     try:
@@ -782,10 +813,21 @@ def judge_delivery(*, input_path: str, output_path: str, delivered: Any, out_v: 
         diffs = list(getattr(delivered, "history", None) or ())
         sp = same_part_check(faithful, loss, diffs)
         metric_verdict, metrics = metric_rows(sp)
-        sites = sites_from(matches, history)
-        renders = (render_fn or render)(input_path, output_path, sites)
+        sites = sites_from(matches, history, diffs)
+        key = output_key(output_path)
+        cache = cache if cache is not None else default_cache()
+        hit = cache.get(key)
+        fresh = hit is None or hit.get("version") != VERIFIER_VERSION
+        renders: Any = None
+        if fresh and (time_left_s is None or time_left_s >= MIN_TIME_S):
+            budget_s = RENDER_BUDGET_S if time_left_s is None else min(RENDER_BUDGET_S, RENDER_SHARE * time_left_s)
+            renders = (render_fn or render)(input_path, output_path, sites, budget_s=budget_s)
+        elif fresh:
+            from meshpipeline.cad.repair_v4.site_renders import SiteRenders
+
+            renders = SiteRenders(ok=False, error=f"under {MIN_TIME_S:.0f} s of the file's wall left")
         inputs = VerifierInputs(
-            output_key=output_key(output_path), mesh_valid=bool(getattr(out_v, "clean", False)),
+            output_key=key, mesh_valid=bool(getattr(out_v, "clean", False)),
             metric_verdict=metric_verdict, metrics=metrics, sites=sites, edits=edits_from(diffs),
             global_metrics={**global_metrics(faithful, loss),
                             "removed_sites": list(same_part_row(sp).get("sites") or [])[:20]},
@@ -795,8 +837,10 @@ def judge_delivery(*, input_path: str, output_path: str, delivered: Any, out_v: 
 
             call = metered_call(ledger, file_id, budget_usd, kind="v5_verifier",
                                 max_output_tokens=VERIFIER_MAX_OUTPUT_TOKENS)
-        judgment = verify(inputs, call=call, route=route or "", cache=cache if cache is not None else default_cache(),
-                          job_id=job_id)
+        left = None if time_left_s is None else time_left_s - (time.monotonic() - t0)
+        if left is not None and left < 1.0 and fresh:
+            call = None      # no time for the call: the metrics decide, and the run log says so
+        judgment = verify(inputs, call=call, route=route or "", cache=cache, job_id=job_id, timeout_s=left)
         EV.emit("v5_verifier", severity="INFO" if judgment.same_part and judgment.error is None else "WARNING",
                 **judgment.row())
         return judgment

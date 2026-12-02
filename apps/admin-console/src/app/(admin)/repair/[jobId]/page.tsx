@@ -112,6 +112,23 @@ function DecisionHistory({ decisions }: { decisions: readonly RepairDecisionRow[
   );
 }
 
+// The verifier writes at the END of a repair, so a long run's verdict can sit past the first page of its log: read
+// every page (following `last_seq`), up to a bound, and keep only the verdicts.
+const MAX_LOG_PAGES = 25;
+
+async function readVerdicts(simulationJobId: string) {
+  const out = [];
+  let after = 0;
+  for (let page = 0; page < MAX_LOG_PAGES; page++) {
+    const read = await readJobRunLog(simulationJobId, after);
+    if (!read.data) break;
+    out.push(...verifierVerdicts(read.data.records));
+    if (!read.data.more || read.data.last_seq <= after) break;
+    after = read.data.last_seq;
+  }
+  return out;
+}
+
 export default async function RepairJobPage({
   params,
 }: {
@@ -133,8 +150,7 @@ export default async function RepairJobPage({
     detail.data;
   // THE VERIFIER'S VERDICT lives in the run's log (`v5_verifier`); a run with no log (expired, or before the
   // verifier) simply shows no panel
-  const runLog = job.simulation_job_id ? await readJobRunLog(job.simulation_job_id) : null;
-  const verdicts = runLog?.data ? verifierVerdicts(runLog.data.records) : [];
+  const verdicts = job.simulation_job_id ? await readVerdicts(job.simulation_job_id) : [];
 
   return (
     <>

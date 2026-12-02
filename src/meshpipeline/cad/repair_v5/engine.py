@@ -346,7 +346,8 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                 raise V5Unavailable(f"the repaired STEP could not be written ({written.status}: {written.error})")
             # THE VERIFIER, once, on the final output only (plan 2026-12-02 section 4): it wins over the metrics
             judgment = _verify(source, delivered, out_v, loss, staging, outcome=outcome, ledger=ledger,
-                               digest=digest, budget=budget, route=route, job_id=job_id)
+                               digest=digest, budget=budget, route=route, job_id=job_id,
+                               time_left_s=deadline_s - clock() - WRITE_RESERVE_S)
             shutil.move(staging, dest)
         else:
             shutil.copyfile(source, dest)
@@ -381,14 +382,14 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
 
 
 def _verify(source: str, delivered: Any, out_v: Any, loss: Any, step_path: str, *, outcome: Any, ledger: Any,
-            digest: str, budget: float, route: str, job_id: str) -> Any:
+            digest: str, budget: float, route: str, job_id: str, time_left_s: float) -> Any:
     """The verifier's `Judgment` of the delivered output written at `step_path` (`verifier.judge_delivery`, which
     logs it as the `v5_verifier` event the job's run log relays to the admin view). Never raises."""
     from meshpipeline.cad.repair_v5 import verifier as V
 
     return V.judge_delivery(input_path=source, output_path=step_path, delivered=delivered, out_v=out_v, loss=loss,
                             matches=outcome.matches.records, history=outcome.seq.counters.history, ledger=ledger,
-                            file_id=digest, budget_usd=budget, route=route, job_id=job_id)
+                            file_id=digest, budget_usd=budget, route=route, job_id=job_id, time_left_s=time_left_s)
 
 
 __all__ = ["V5Run", "V5Unavailable", "repair_file", "repair_in_process"]

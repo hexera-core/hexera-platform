@@ -254,7 +254,7 @@ def test_judge_delivery_logs_the_internal_verdict(tmp_path: Path) -> None:
                              out_v=SimpleNamespace(clean=True, faithful=None), loss=None, matches=[match],
                              history=[{"what": "fixed", "defect": defect, "why": None}], ledger=None, file_id="f",
                              budget_usd=2.0, route="r", cache=V.MemoryVerdictCache(),
-                             render_fn=lambda i, o, sites: _renders(), call=FakeModel(_answer(True)))
+                             render_fn=lambda i, o, sites, **kw: _renders(), call=FakeModel(_answer(True)))
     finally:
         EV.remove_listener(seen.append)
     assert j is not None and j.same_part and j.decided_by == "verifier"
@@ -263,9 +263,48 @@ def test_judge_delivery_logs_the_internal_verdict(tmp_path: Path) -> None:
         assert logged and logged[0]["same_part"] is True and logged[0]["verifier"]["model"] == "gpt-6-astra"
 
 
-def test_repaired_sites_frame_each_site_for_the_renderer() -> None:
+def test_repaired_sites_frame_each_site_on_its_points_never_on_a_face_id() -> None:
     sites = V.repaired_sites(SITES + (V.Site(id="S2", defect_class="x", op="y", entities=("F7", "E2")),))
-    assert sites[0].bbox == (0.0, 1.0, 2.0, 2.0, 3.0, 4.0) and sites[1].faces_before == (7,)
+    assert sites[0].bbox == (0.0, 1.0, 2.0, 2.0, 3.0, 4.0)
+    assert sites[1].bbox is None and sites[1].faces_before == ()      # F7 may not be face 7 of the input
+
+
+def test_only_edits_in_the_delivered_lineage_are_sites() -> None:
+    kept = SimpleNamespace(result="won", defect_id="D1", op="defeature", defect_class="c", params=[{"faces": ["F3"]}])
+    lost = SimpleNamespace(result="won", defect_id="D2", op="fuse", defect_class="c", params=[{"bodies": ["B1"]}])
+    diffs = [SimpleNamespace(op="defeature", params={"faces": ["F3"], "measured": {}})]
+    assert [s.op for s in V.sites_from([kept, lost], (), diffs)] == ["defeature"]
+    assert len(V.sites_from([kept, lost], (), None)) == 2
+
+
+def _delivery(tmp_path: Path, **kw: Any) -> tuple[Any, list]:
+    out = tmp_path / "out.step"
+    out.write_bytes(b"ISO-10303-21;\nHEADER;\nFILE_NAME('x','t');\nENDSEC;\nDATA;\nENDSEC;\n")
+    drawn: list = []
+
+    def render_fn(i: str, o: str, sites: Any, **k: Any) -> Any:
+        drawn.append(k.get("budget_s"))
+        return _renders()
+
+    j = V.judge_delivery(input_path="in.step", output_path=str(out), delivered=SimpleNamespace(history=[]),
+                         out_v=SimpleNamespace(clean=True, faithful=None), loss=None, matches=[], history=[],
+                         ledger=None, file_id="f", budget_usd=2.0, route="r", render_fn=render_fn, **kw)
+    return j, drawn
+
+
+def test_a_cached_verdict_is_found_before_anything_is_drawn(tmp_path: Path) -> None:
+    cache, model = V.MemoryVerdictCache(), FakeModel(_answer(True))
+    first, drawn1 = _delivery(tmp_path, cache=cache, call=model)
+    again, drawn2 = _delivery(tmp_path, cache=cache, call=model)
+    assert len(drawn1) == 1 and drawn2 == [] and again is not None and again.cached and len(model.calls) == 1
+
+
+def test_the_verifier_keeps_to_the_files_wall(tmp_path: Path) -> None:
+    model = FakeModel(_answer(True))
+    j, drawn = _delivery(tmp_path, cache=V.MemoryVerdictCache(), call=model, time_left_s=10.0)
+    assert drawn == [] and model.calls == [] and j is not None and j.decided_by == "metrics"
+    j, drawn = _delivery(tmp_path, cache=V.MemoryVerdictCache(), call=model, time_left_s=100.0)
+    assert drawn == [40.0] and j is not None and j.decided_by == "verifier"
 
 
 # --------------------------------------------------------------------------- the customer contract
