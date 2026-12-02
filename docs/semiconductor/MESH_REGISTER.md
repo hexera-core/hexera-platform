@@ -211,6 +211,36 @@ number called "the cell" for a body-fitted mesh needs its axis named. See
 Archive and logs: `gs://dev-rehaan-artifacts-224734058693/corintis/bodyfit-plate2/20261201-1917/`.
 `OUTCOME.txt` there reads `exit_code=0`, `wetted=95.50pct`, `fin_field_held=100pct`.
 
+### 7.1 The mesh was built by one process, so the solve's MPI fault never touched it
+
+On 2026-12-02 a plate solve was found to be spending every large MPI message on a syscall the
+container is forbidden to make: 68,548 copies of `Read -1, expected <N>, errno = 1`, which is EPERM,
+because Open MPI's vader component moves large messages with `process_vm_readv` and Docker's default
+seccomp profile gates that syscall behind `CAP_SYS_PTRACE`. The question that matters for this
+register is whether the MESH could have been affected, and it could not.
+
+`grep` finds neither `mpirun` nor `-parallel` anywhere in `src/meshpipeline/engines/bodyfit/` or in
+`devtools/semiconductor/bodyfit_engine_three.py`. All twenty stages, `blockMesh` through the three
+`checkMesh` runs, execute in one container in one process. That is also why the build peaks at
+95.1 GB at 1610 B/cell: one process holds the whole mesh. Only the solve is parallel, and the solve
+does not write the mesh.
+
+### 7.2 A reconstruction off the solve directory would not have been a measurement
+
+On the same day the run root held **30 `processor*` directories while 16 ranks were running**. The
+30 came from an earlier attempt that decomposed into 30 and then had its solver refuse the rank
+count; the next attempt decomposed into 16. `decomposePar -force` rewrites `processor0` through
+`processor15` and leaves `processor16` through `processor29` holding the previous decomposition's
+data, and nothing in the product removes them. The directories' own mtimes all read 03:34, the
+earlier attempt's time, because `decomposePar` rewrites their CONTENTS and not the directories.
+
+`reconstructPar` counts the processor directories it finds. Thirty present where sixteen were used
+is therefore either a refusal or a reconstruction across two different decompositions, and a cell
+count read off that is not a measurement of this mesh. Which of the two it does was not tested; the
+directories were removed instead. **A cell count for these runs comes from `checkMesh` on the
+regions as they sit in `constant/`, which is where the numbers in Table D come from, and not from a
+reconstruction.**
+
 **What neither run has yet** is a measured wall position and a measured cells-across at plate scale.
 The engine measures those after the mesh, and on the plate that measurement is
 O(patch faces x STL triangles): it ran 2 h 26 m on a 5.39 M face patch without finishing and had to
