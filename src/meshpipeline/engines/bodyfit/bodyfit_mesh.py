@@ -147,6 +147,10 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
         rec["wall_refit_words"] = (
             f"the small curved details of your part were meshed coarser (no wall cell under {hmin / MM * 1000:.3g} mm) "
             f"to keep the mesh near {P._cells(allowed)} cells")
+    # PLAN-cfd-11: a face whose triangles came out far over the size asked at their spot is meshed again
+    from meshpipeline.engines.bodyfit import wall_guard as WG
+    WG.guard_wall(gmsh, spec, rec, wall, generate, unit=MM)
+
 
 
 #: candidate pairs past this: the search gives up (the wall is not judged; the record says so)
