@@ -102,7 +102,7 @@ def test_plan_estimate_prices_the_edges():
     base = P.estimate_cells(**kw)
     more = P.estimate_cells(**kw, edge_m=2.0)
     assert more - base == pytest.approx(P.edge_triangles(2.0, 0.01) * 6, abs=2)
-    assert P.CURVATURE_POINTS == 24
+    assert P.CURVATURE_POINTS == 48
 
 
 def test_wall_count_does_not_count_the_planned_edges_twice():

@@ -102,7 +102,7 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     edge = ES.finest_edge(rec.get("edges"))
     top = min(h, edge) if edge else h
     hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
-    allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.SOFT_BUDGET))
+    allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.cell_aim()))
     crossed: int | None = None
     prev = hmin
 
