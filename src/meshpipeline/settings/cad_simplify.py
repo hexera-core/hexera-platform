@@ -37,6 +37,13 @@ CAD_SIMPLIFY_SCREEN_MARGIN: float = float(optional_env("CAD_SIMPLIFY_SCREEN_MARG
 #: deadline and killed with it.
 CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "600"))
 
+#: Seconds the SIMULATION CHECK itself may spend (the driver solve, the bound, the per-feature pieces and the
+#: package check), inside CAD_SIMPLIFY_TIMEOUT_S. The check is only worth its time when it costs less than the
+#: smaller mesh saves: live on 1 Dec, nist_ctc_05's 20 features took 6 min of checking against 42 s saved meshing,
+#: while SK08's took 18 s and made the whole run 31% faster. A feature not reached in time is not verified and stays
+#: in the part, so the clock bounds what the check costs and never what it accepts.
+CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "120"))
+
 #: The most features one attempt removes and verifies, the costliest first (the inspection's
 #: estimated surface cells). Each costs two small local solves.
 CAD_SIMPLIFY_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_MAX_FEATURES", "24"))

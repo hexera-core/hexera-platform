@@ -101,6 +101,11 @@ CHILD_MARGIN_S = 2.0
 #: solves of about the driver's size): pieces that ate the whole clock would leave every accepted feature unmeasured
 #: together, and an unmeasured package keeps nothing
 PACKAGE_RESERVE_DRIVERS = 2.5
+#: once the bound has solved the original, the package check is ONE solve of a part between the simplified one and the
+#: original in size, so it is reserved this many of the larger of the two solves: sized on the driver alone, a package
+#: of one accepted hole (nearly the original, 40 s) ran out of a reserve made for the driver (25 s) under the check's
+#: 120 s clock (nist_ctc_05, 1 Dec), and the features it had verified were all lost
+PACKAGE_RESERVE_LARGER = 1.5
 #: the mesher settings tried in turn when a mesh fails, as (high-order optimiser, gmsh Algorithm3D). The
 #: optimiser ABORTS the process on some curved parts (KFL08) -> straight-sided; gmsh's Delaunay rejects some
 #: surface meshes as self-intersecting ("PLC Error": nist_stc_06's trimmed original, at every size and 2D
@@ -1073,6 +1078,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                             budget=budget, margin=margin, driver=driver_info)
         tol = 1e-4 * diag
         known_original: tuple[float, int] | None = None
+        original_s = 0.0
         # a group the bound measured inside the budget on its own: kept without pieces, and the ledger starts
         # from what it spends (only when the other group is over: both inside is the whole bound)
         grouped: dict[str, FeatureVerdict] = {}
@@ -1089,9 +1095,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     tuple(FeatureEstimate(f.id, True, why="bounded with its group, not solved alone") for f in features),
                     budget, margin, spent=float(bound["bound"]), estimated_change=float(bound["change"]),
                     driver=driver_info, package=bound)
-            driver_info["bound"] = {k: v for k, v in bound.items() if k != "w_original_mode"}
+            driver_info["bound"] = {k: v for k, v in bound.items() if k not in ("w_original_mode", "original_s")}
             if bound.get("w_original"):
                 known_original = (float(bound["w_original"]), int(bound["w_original_mode"]))
+                original_s = float(bound.get("original_s") or 0.0)
             mixed = any(f.adds for f in features) and not all(f.adds for f in features)
             if mixed:
                 for adds, key in ((True, "adds"), (False, "removes")):
@@ -1155,8 +1162,13 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                             {**base, "brep": str(wd / "simp.brep"), "work": str(wd / "s")}))
 
         driver_s = float(drv.get("mesh_s") or 0.0) + float(drv.get("solve_s") or 0.0)
-        # the original's solve already made by the bound is not reserved again
-        reserve = (PACKAGE_RESERVE_DRIVERS - (1.0 if known_original else 0.0)) * driver_s if PACKAGE_CHECK else 0.0
+        # the original's solve already made by the bound is not reserved again: the package's one solve is
+        if not PACKAGE_CHECK:
+            reserve = 0.0
+        elif known_original:
+            reserve = PACKAGE_RESERVE_LARGER * max(driver_s, original_s)
+        else:
+            reserve = PACKAGE_RESERVE_DRIVERS * driver_s
 
         def _run(spec: dict) -> dict:
             budget_s = left() - reserve
@@ -1274,7 +1286,8 @@ def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all
     if not orig.get("ok") or not w_o:
         return {"ok": False, "why": f"the original did not solve: {orig.get('why', 'no energy')}"}
     w_o = float(w_o)
-    out: dict = {"w_original": w_o, "w_original_mode": m}
+    out: dict = {"w_original": w_o, "w_original_mode": m,
+                 "original_s": float(orig.get("mesh_s") or 0.0) + float(orig.get("solve_s") or 0.0)}
 
     def change_of(name: str) -> float | None:
         r = _solve_whole(runner, root, name, m, **kw)

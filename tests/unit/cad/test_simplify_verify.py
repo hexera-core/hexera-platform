@@ -540,6 +540,32 @@ def test_a_bound_over_the_budget_hands_the_original_s_solve_to_the_package_check
     assert runner.solved() == ["driver", "package_original", "package"]
 
 
+class _SlowOriginalRunner(_VolumeRunner):
+    """_VolumeRunner's answers, the driver solving in 10 s and the original in 40 s."""
+
+    def __call__(self, spec, budget_s):
+        out = super().__call__(spec, budget_s)
+        if spec["kind"] == V.DRIVER:
+            out.update(mesh_s=0.0, solve_s=40.0 if Path(spec["brep"]).stem == "package_original" else 10.0)
+        return out
+
+
+def test_once_the_original_is_solved_the_package_check_is_reserved_its_size():
+    # a package of a few accepted features is nearly the original: 50 s left would cover a reserve sized on the
+    # driver (1.5 x 10 s) but not one sized on the original (1.5 x 40 s), so no piece starts and nothing is lost
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    runner = _SlowOriginalRunner()
+    pv = V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 50,
+                          max_tets=10 ** 6, runner=runner, jobs=1)
+    assert runner.solved() == ["driver", "package_original"]
+    assert [s["kind"] for s in runner.specs].count(V.PIECE) == 0 and pv.accepted == ()
+    roomy = _SlowOriginalRunner()
+    pv = V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=roomy, jobs=1)
+    assert [s["kind"] for s in roomy.specs].count(V.PIECE) == 2 * len(feats) and len(pv.accepted) == 1
+
+
 def test_a_group_inside_the_budget_alone_is_kept_and_only_the_other_group_gets_pieces():
     # the two fillets cut away 0.16% of this part's W, the two holes filled add 0.70%: over a 0.3% budget the
     # fillets are kept on their group's own measurement, and only the holes are solved piece by piece

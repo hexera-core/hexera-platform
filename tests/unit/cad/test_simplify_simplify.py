@@ -321,3 +321,48 @@ def test_squaring_an_inside_fillet_makes_an_inside_corner_and_squaring_an_outsid
         squared, why = V.defeature(part, [index[i - 1][1] for i in c.faces])
         assert squared is not None, why
         assert corner_making(part, squared, [c]) == ([c.id] if makes else [])
+
+
+# THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S)
+
+
+def _timed_verifier(seen, *, finished):
+    """A check that records its deadline and verifies only the features whose radius is in `finished`; the clock
+    stopped the others' solves (cad/simplify/verify._run's "out of time")."""
+    import time
+
+    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None):
+        seen.append(deadline - time.monotonic())
+        done = {f.id: round(f.radius, 6) in finished for f in features}
+        est = tuple(V.FeatureEstimate(f.id, True, estimate=-1e-5, cut_mismatch=0.0) if done[f.id]
+                    else V.FeatureEstimate(f.id, False, why="out of time") for f in features)
+        verdicts = tuple(V.FeatureVerdict(f.id, True, "accepted", -1e-5) if done[f.id]
+                         else V.FeatureVerdict(f.id, False, "not_verified", None, "out of time") for f in features)
+        n = sum(done.values())
+        return V.PackageVerdict(verdicts, est, budget, margin, spent=1e-5 * n, estimated_change=-1e-5 * n)
+    return verify
+
+
+def test_the_check_gets_its_own_clock_inside_the_attempts(tmp_path, monkeypatch):
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CHECK_S", 7.0)
+    src = _write_plate(tmp_path / "part.step")
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier(seen, finished={4.0, 2.0}))
+    assert 0.0 < seen[0] <= 7.0
+    assert report.diagnostics["check_s"] == 7.0 and "check_out_of_time" not in report.diagnostics
+
+
+def test_a_feature_the_clock_did_not_reach_stays_in_the_part(tmp_path):
+    src = _write_plate(tmp_path / "part.step")
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished={2.0}))
+    assert _holes_in(tmp_path / "out.step") == [4.0]
+    assert report.diagnostics["check_out_of_time"] == 1
+
+
+def test_a_check_that_ran_out_before_any_verdict_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CHECK_S", 90.0)
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused, match="could not verify the removals within its 90 s limit") as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished=set()))
+    assert not (tmp_path / "out.step").exists()
+    assert caught.value.measurements["check_out_of_time"] == 2

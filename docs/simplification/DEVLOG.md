@@ -896,3 +896,23 @@ Live after the fix (run 32b64236, deploy 46789298097): the carried judgement's k
 unticked run's own (3d644dd2), against 6995934191b2d991 before; 120 faces matched, 4 of the 6 micro choices carried,
 M5 and M6 (on removed features) dropped. Built 549k cells as before; check 6:04, mesh 2:48. The run total (14:22)
 also holds ~4 min of fresh-fleet start after the redeploy, outside the stages.
+
+## 2026-12-02 - the check gets its own 120 s clock (CAD_SIMPLIFY_CHECK_S)
+
+Where nist_ctc_05's 6 min went (worker image, 4 CPUs, 16 GB): driver 29 s, the bound (1.36%, over budget) 43 s,
+20 features' pieces two at a time 250 s, the package 27 s. The pieces scale with the feature count, and the mesh the
+check saves does not: 42 s here. So the check now has its own clock, CAD_SIMPLIFY_CHECK_S = 120 s, started at the
+check, inside the attempt's 600 s. A feature not verified by then stays in the part; nothing unverified is removed.
+
+The first try under the clock lost everything on nist_ctc_05: one hole verified, then the package check (that hole
+removed - nearly the original, 40 s) ran out of a reserve sized on the driver (1.5 x 25 s). Once the bound has
+solved the original, the package is reserved 1.5 x the larger of the driver's and the original's solves
+(PACKAGE_RESERVE_LARGER); without the bound it is 2.5 drivers as before. A check the clock stopped now says so
+("could not verify the removals within its 120 s limit") rather than "accepted no removed feature".
+
+| part (local) | check before | under the clock | kept |
+|---|---|---|---|
+| nist_ctc_05 | 349 s, 15 removed | 69 s | nothing (no time for a piece after the reserve) |
+| tee_dn50_8b | 88 s | 88 s | the 8 holes, as before |
+| heat sink | 48 s | 48 s | every fillet, as before |
+| SK08 (live) | 18 s | - | unchanged |

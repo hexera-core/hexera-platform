@@ -350,6 +350,19 @@ def adds_material(c) -> bool | None:
     return None
 
 
+#: what the check says of a solve its clock stopped (cad/simplify/verify: _run, run_job_in_child, the driver loop)
+_OUT_OF_TIME = ("out of time", "timed out")
+
+
+def _ran_out(verdict) -> int:
+    """How many removed features the check's clock left unverified: all of them when it stopped the driver solve or
+    the package check (an unmeasured package keeps nothing), else those whose own solves it stopped."""
+    stopped = (str(verdict.abstained or ""), str((verdict.package or {}).get("why") or ""))
+    if any(w in text for w in _OUT_OF_TIME for text in stopped):
+        return len(verdict.verdicts)
+    return sum(1 for e in verdict.estimates if not e.ok and str(e.why or "").startswith(_OUT_OF_TIME))
+
+
 def _rows(chosen, skipped, failed, verdict) -> list[dict]:
     """One operation row per candidate the attempt considered: what happened to it, and why."""
     by_id = {v.id: v for v in (verdict.verdicts if verdict is not None else ())}
@@ -465,17 +478,26 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     to_verify = [V.FeatureToVerify(fid, by_id[fid].kind.value, by_id[fid].radius, by_id[fid].bbox, sigs[fid],
                                    adds=adds_material(by_id[fid])) for fid in removed]
     verify = verifier or V.verify_package
+    # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S), started here: a feature not verified by then stays in the part
+    check_s = float(scfg.CAD_SIMPLIFY_CHECK_S)
+    check_deadline = min(deadline, time.monotonic() + check_s)
+    measurements["check_s"] = check_s
     try:
         verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
-                         margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=deadline,
+                         margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=check_deadline,
                          max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), load=lc)
     except V.VerifyUnavailable as exc:
         raise SimplifyUnavailable(f"the simulation check cannot run here: {exc}") from exc
     measurements["verification"] = verdict.to_dict()
     measurements["operations"] = _rows(chosen, skipped, failed, verdict)
+    out_of_time = _ran_out(verdict)
+    if out_of_time:
+        measurements["check_out_of_time"] = out_of_time
     accepted = list(verdict.accepted)
     if not accepted:
-        why = verdict.abstained or "the simulation check accepted no removed feature within the budget"
+        why = (f"the simulation check could not verify the removals within its {check_s:.0f} s limit"
+               if out_of_time and (verdict.abstained or out_of_time == len(to_verify))
+               else verdict.abstained or "the simulation check accepted no removed feature within the budget")
         raise SimplifyRefused(why, measurements=measurements)
 
     if set(accepted) != set(removed):

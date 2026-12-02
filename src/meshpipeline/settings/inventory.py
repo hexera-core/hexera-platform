@@ -387,6 +387,8 @@ INVENTORY: list[Group] = [
                help="a feature is kept only when its one-driver local estimate reads within this fraction of the budget"),
         EnvVar("CAD_SIMPLIFY_TIMEOUT_S", "600", kind="float", exposure="internal",
                help="seconds the run waits for a simplification attempt (defeaturing and every verification solve) before going on with the geometry it had"),
+        EnvVar("CAD_SIMPLIFY_CHECK_S", "120", kind="float", exposure="internal",
+               help="seconds the simulation check itself may spend inside CAD_SIMPLIFY_TIMEOUT_S; a feature it has not verified by then stays in the part"),
         EnvVar("CAD_SIMPLIFY_MAX_FEATURES", "24", kind="int", exposure="internal",
                help="the most features one attempt removes and verifies, the costliest first"),
         EnvVar("CAD_SIMPLIFY_MAX_VOLUME_CHANGE", "0.05", kind="float", exposure="internal",
