@@ -1325,3 +1325,17 @@ sink 23.3 s, KFL08 45.8, elbow 46.9, SK08 6.6, holeplate_r2 63.5, tee 33.7, tee_
 1303 s. nist_ctc_05 is at its clock's edge locally with three containers on the machine. With the previous build it
 read -0.1021% over the budget, and with this one cluster2 missed the clock (119.4 s). Its pieces, and so its clusters,
 differ from run to run as the clock cuts them. Alone it finishes in 107-108 s.
+
+## 2026-12-03 (late night, later) - a piece read the impossible way leaves its feature not verified
+
+KFL08's fillet showed that one piece can be off by a whole budget: +0.099% where the part solved at h/2 and h/2.5 reads
++0.033% and -0.013%. The package's sign rule now applies to each feature's own estimate
+(`_piece_against_its_sign`). When removing the feature can only move W one way (a hole or a convex round adds
+material, a concave fillet takes it away) and its piece read the other way by more than `PACKAGE_SIGN_TOL` of the
+budget, the feature is NOT VERIFIED and never accepted. An impossible reading means the two pieces' meshes differ by
+more than the reading, so its size says nothing either. Before, a small one (inside the 0.05% screen) was accepted on
+its size. A piece that contradicts a feature's own label is refused the same way, because one of the two is wrong.
+
+Rescreen (47 parts): no part's verdicts changed apart from nist_ctc_05, whose pieces differ with the clock from run
+to run (this run read -0.1021% again, over the budget). The same seven parts are kept with the same features. The
+rule costs nothing on today's corpus and closes the hole KFL08 showed.

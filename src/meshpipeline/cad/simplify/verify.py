@@ -70,7 +70,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1515,6 +1515,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             return out
 
         results.update(solve_pieces([c for c in cuts if c[0].id not in grouped], reserve))
+        feature_of = {f.id: f for f in features}
+        for fid, e in list(results.items()):
+            results[fid] = _piece_against_its_sign(e, feature_of[fid].adds if fid in feature_of else None, budget)
 
         for fid in grouped:
             results[fid] = FeatureEstimate(fid, True, why="bounded with its group, not solved alone")
@@ -1713,6 +1716,19 @@ def _against_its_sign(package: dict, accepted: Sequence[FeatureToVerify], budget
     return {**package, "ok": False, "noise": True,
             "why": (f"together they measured {c:+.4%}, a change removing them cannot make: the whole-part meshes of "
                     f"this part differ by more than the reading")}
+
+
+def _piece_against_its_sign(e: FeatureEstimate, adds: bool | None, budget: float) -> FeatureEstimate:
+    """A feature's own estimate, or - when removing it can only move W one way (`adds`) and its piece read the other
+    way by more than PACKAGE_SIGN_TOL of the budget - the same estimate NOT VERIFIED: the two pieces' meshes differ by
+    more than the reading, so its size says nothing either (KFL08's fillet: its piece +0.099%, the part at h/2 and
+    h/2.5 +0.033% and -0.013%)."""
+    if not e.ok or e.estimate is None or adds is None:
+        return e
+    if (e.estimate if adds else -e.estimate) <= PACKAGE_SIGN_TOL * budget:
+        return e
+    return replace(e, ok=False, why=(f"its piece measured {e.estimate:+.4%}, a change removing it cannot "
+                                                 f"make: the two pieces' meshes differ by more than the reading"))
 
 
 def _with_clusters(whole: dict, local: dict) -> dict:

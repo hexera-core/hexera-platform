@@ -590,7 +590,8 @@ def test_a_group_that_is_not_one_signed_is_not_bounded_and_the_pieces_decide_its
     assert [Path(s["brep"]).parent.name for s in runner.specs if s["kind"] == V.PIECE] == ["hole1", "hole1"]
     by_id = {v.id: v for v in pv.verdicts}
     assert by_id["hole0"].accepted and "its group" in by_id["hole0"].detail
-    assert by_id["hole1"].accepted and by_id["hole1"].estimate is not None
+    # hole1's piece measured what filling a hole does, against its label: one of the two is wrong, so it is not kept
+    assert not by_id["hole1"].accepted and "cannot make" in by_id["hole1"].detail
     assert pv.package["ok"] and pv.package.get("method") != "bound"
 
 
@@ -1277,3 +1278,29 @@ def test_a_piece_holds_the_memory_of_its_curvature_refined_mesh(tmp_path):
         BRepTools.Read_s(piece, str(wd / "orig.brep"), BRep_Builder())
         by_volume = V.estimated_tets(V.volume(piece), h / V.REFINE)
         assert est == max(by_volume, V.mesh_tets(piece, h / V.REFINE)) > by_volume     # the holes' walls count
+
+
+def test_a_piece_read_the_impossible_way_leaves_its_feature_not_verified():
+    est = V.FeatureEstimate("blend4", True, estimate=+0.00099)     # KFL08's fillet: filled, its piece read W lower
+    out = V._piece_against_its_sign(est, True, 0.001)
+    assert out.ok is False and "cannot make" in out.why and out.estimate == est.estimate
+    assert V._piece_against_its_sign(est, None, 0.001) is est                          # direction unknown
+    assert V._piece_against_its_sign(V.FeatureEstimate("h", True, estimate=+0.00005), True, 0.001).ok  # inside tol
+    assert V._piece_against_its_sign(V.FeatureEstimate("f", True, estimate=-0.0005), False, 0.001).ok is False
+    assert V._piece_against_its_sign(V.FeatureEstimate("h", True, estimate=-0.0005), True, 0.001).ok
+
+
+def test_a_feature_whose_piece_reads_the_impossible_way_is_never_accepted():
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)                 # holes: filling them can only raise W
+
+    class Backwards(_VolumeRunner):
+        def __call__(self, spec, budget_s):
+            out = super().__call__(spec, budget_s)
+            if spec["kind"] == V.PIECE and Path(spec["brep"]).stem == "simp":
+                out = {**out, "energy": out["energy"] - 2 * 502.65}   # the filled piece reads LESS than the original
+            return out
+    # a bound over the budget sends the holes to their pieces
+    pv = _bound_verify(plate, simplified, feats, Backwards(), budget=0.00001, margin=1.0)
+    assert pv.accepted == ()
+    assert all(not e.ok and "cannot make" in e.why for e in pv.estimates)
