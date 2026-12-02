@@ -1,0 +1,294 @@
+"""SHMESH-120..128: the whole part's quad mesh made in the model (no copy), washers kept round its holes."""
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+from meshpipeline.engines.gmsh import shell_structured as ST
+
+
+@pytest.fixture
+def gm():
+    import gmsh
+
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.add("shell")
+    yield gmsh
+    gmsh.finalize()
+
+
+def _segments(gmsh, c: int) -> int:
+    _t, _tags, nodes = gmsh.model.mesh.getElements(1, c)
+    return int(sum(len(x) for x in nodes) // 2) if nodes else 0
+
+
+def _edges(gmsh) -> Counter:
+    cnt: Counter = Counter()
+    types, _tags, conns = gmsh.model.mesh.getElements(2)
+    for et, c in zip(types, conns, strict=True):
+        k = 4 if int(et) == 3 else 3
+        for e in np.asarray(c, dtype=np.int64).reshape(-1, k):
+            for i in range(k):
+                a, b = int(e[i]), int(e[(i + 1) % k])
+                cnt[(min(a, b), max(a, b))] += 1
+    return cnt
+
+
+def _plate_with_rings(gmsh, n: int = 12):
+    """A plate with two holes, each in an annulus face (a washer's ring drawn), the annuli's curves at n."""
+    occ = gmsh.model.occ
+    r = occ.addRectangle(0, 0, 0, 100, 60)
+    d2, d4 = occ.addDisk(30, 30, 0, 10, 10), occ.addDisk(70, 30, 0, 8, 8)
+    h1, h2 = occ.addDisk(30, 30, 0, 5, 5), occ.addDisk(70, 30, 0, 4, 4)
+    a1 = occ.cut([(2, d2)], [(2, h1)], removeTool=False)[0]
+    a2 = occ.cut([(2, d4)], [(2, h2)], removeTool=False)[0]
+    pl = occ.cut([(2, r)], [(2, h1), (2, h2)])[0]
+    occ.fragment(pl, a1 + a2)
+    occ.synchronize()
+    faces = [t for _d, t in gmsh.model.getEntities(2)]
+    rings = [t for t in faces if occ.getMass(2, t) < 300]
+    held = {}
+    for t in rings:
+        for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False):
+            gmsh.model.mesh.setTransfiniteCurve(abs(c), n + 1)
+            held[abs(c)] = n
+    gmsh.option.setNumber("Mesh.RecombineAll", 1)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", 3.0)
+    gmsh.model.mesh.generate(2)
+    return faces, rings, held
+
+
+def test_the_whole_part_is_meshed_in_the_model_with_held_counts_and_rings_after(gm):
+    faces, rings, held = _plate_with_rings(gm)
+    out = SQQ.whole_model(gm, faces, held, set(rings), budget_s=200.0)
+    assert out["kept"] == len(faces), out
+    # every held curve keeps its count (the quad mesher was given half of it), the rings are meshed from them
+    for c, n in held.items():
+        assert _segments(gm, c) == n
+    for t in rings:
+        _ty, et, _en = gm.model.mesh.getElements(2, t)
+        assert sum(len(x) for x in et) > 0
+    # conformal: every edge is held by one or two elements, and the one-element edges are the part's rims only
+    cnt = _edges(gm)
+    assert max(cnt.values()) == 2
+    rim = sum(_segments(gm, c) for _d, c in gm.model.getEntities(1) if len(gm.model.getAdjacencies(1, c)[0]) == 1)
+    assert sum(1 for v in cnt.values() if v == 1) == rim
+    # the count aimed at the first mesh's
+    lo, hi = SQQ.IN_MODEL_BAND
+    first = out["first"]["elements"]
+    assert out["tries"] and (lo * first <= out["tries"][-1][1] <= hi * first or len(out["tries"]) == SQQ.IN_MODEL_TRIES)
+
+
+def test_a_failed_quad_mesh_leaves_the_first_mesh_as_it_was(gm, monkeypatch):
+    faces, rings, held = _plate_with_rings(gm)
+    before = gm.model.mesh.getNodes()[0].tolist()
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(SQQ, "_in_model_child", broken)
+    out = SQQ.whole_model(gm, faces, held, set(rings), budget_s=60.0)
+    assert out["kept"] == 0 and out["why"]
+    assert gm.model.mesh.getNodes()[0].tolist() == before
+
+
+def test_the_face_gmsh_stopped_on_is_read_from_its_log(tmp_path):
+    log = tmp_path / "qqm.log"
+    log.write_text("Info    : Meshing surface 3 (BSpline surface, Frontal-Delaunay)\nInfo    : Meshing surface 17\n")
+    assert SQQ._culprit(str(log)) == 17
+    log.write_text("Info    : Meshing surface 47\nInfo    : - Face 27: optimize quad mesh topology\nError   : x\n")
+    assert SQQ._culprit(str(log)) == 27
+    log.write_text("Info    : nothing here\n")
+    assert SQQ._culprit(str(log)) is None
+
+
+def test_faces_small_against_their_size_are_told(gm):
+    occ = gm.model.occ
+    occ.addRectangle(0, 0, 0, 100, 60)       # roomy
+    occ.addRectangle(0, 100, 0, 100, 4)      # narrow strip
+    occ.addRectangle(0, 200, 0, 8, 8)        # small
+    occ.synchronize()
+    small = SQQ.small_faces(gm, [1, 2, 3], {1: 5.0, 2: 5.0, 3: 5.0})
+    assert small == {2, 3}
+
+
+def test_the_first_meshs_sizes_are_its_elements_mean_edges_held_under_the_ceiling(gm):
+    gm.model.occ.addRectangle(0, 0, 0, 40, 20)
+    gm.model.occ.synchronize()
+    gm.option.setNumber("Mesh.MeshSizeMax", 4.0)
+    gm.option.setNumber("Mesh.RecombineAll", 1)
+    gm.model.mesh.generate(2)
+    st = SQQ._first_sizes(gm, [1], None)
+    assert st is not None and st.shape[1] == 12
+    assert 2.0 < float(np.median(st[:, 9])) < 5.0
+    capped = SQQ._first_sizes(gm, [1], 3.0)
+    assert float(capped[:, 9:].max()) <= SQQ.IN_MODEL_CEIL * 3.0 + 1e-12
+    assert SQQ._first_sizes(gm, [], None) is None
+
+
+def test_a_rims_count_is_asked_not_held(gm, monkeypatch):
+    # SHMESH-125: a soft curve may come back with another count; a held one may not
+    faces, rings, held = _plate_with_rings(gm)
+    rim = next(abs(c) for _d, c in gm.model.getBoundary([(2, t) for t in faces if t not in rings], oriented=False)
+               if abs(c) not in held)
+    ask = dict(held)
+    ask[rim] = 2                     # (far too few: the quad mesher is given 1 segment for it)
+    out = SQQ.whole_model(gm, faces, ask, set(rings), budget_s=200.0, soft={rim})
+    assert out["kept"] == len(faces), out
+
+
+def test_washer_counts_are_even_on_every_piece_of_a_hole_when_asked(gm):
+    occ = gm.model.occ
+    # a hole drawn as three arcs of unequal length
+    c = occ.addPoint(0, 0, 0)
+    p = [occ.addPoint(5 * math.cos(a), 5 * math.sin(a), 0) for a in (0.0, 2.0, 3.6)]
+    arcs = [occ.addCircleArc(p[0], c, p[1]), occ.addCircleArc(p[1], c, p[2]), occ.addCircleArc(p[2], c, p[0])]
+    ring = occ.addCircle(0, 0, 0, 8)
+    occ.synchronize()
+    w = ST.Washer(face=0, owner=0, hole=arcs, centre=np.zeros(3), normal=np.array([0.0, 0, 1]),
+                  xaxis=np.array([1.0, 0, 0]), r=5.0, R=8.0, n=12, rows=1, out_mm=4.0)
+    w.hole_after, w.ring = arcs, ring
+    ST.set_counts(gm, [w], even=True)
+    gm.model.mesh.generate(1)
+    got = [_segments(gm, a) for a in arcs]
+    assert sum(got) == 12 and all(k % 2 == 0 for k in got), got
+
+
+def _drilled_cylinder(gmsh):
+    occ = gmsh.model.occ
+    cyl = occ.addCylinder(0, 0, -50, 0, 0, 100, 60)
+    box = occ.addBox(-100, -100, -60, 200, 100, 120)
+    occ.intersect([(3, cyl)], [(3, box)])
+    occ.synchronize()
+    side = max((t for _d, t in gmsh.model.getEntities(2) if gmsh.model.getType(2, t) == "Cylinder"),
+               key=lambda t: occ.getMass(2, t))
+    keep = occ.copy([(2, side)])
+    occ.remove(occ.getEntities(3), recursive=True)
+    occ.synchronize()
+    drill = occ.addCylinder(0, -100, 0, 0, 100, 0, 5)
+    out, _m = occ.cut(keep, [(3, drill)])
+    occ.synchronize()
+    return out[0][1]
+
+
+def test_a_round_hole_of_a_curved_face_is_found_and_its_ring_drawn_on_the_face(gm):
+    t = _drilled_cylinder(gm)
+    _l, loops = ST._curve_loops(gm, t)
+    hole = min(([abs(int(c)) for c in cl] for cl in loops), key=lambda cl: sum(gm.model.occ.getMass(1, c) for c in cl))
+    assert ST._circle_of(gm, hole) is None                 # (not a flat circle: it bends with the face)
+    got = ST._circle_curved(gm, hole)
+    assert got is not None and abs(got[1] - 5.0) < 0.05
+    tag_of = {t: 0}
+    ws, skipped, _lines = ST.plan_washers(gm, tag_of, {t: 4.0}, lambda r_mm, k: 3.0, 1.0, curved=True)
+    assert len(ws) == 1 and ws[0].curved, skipped
+    drawn = ST.imprint(gm, ws, tag_of)
+    assert drawn and drawn[0].annulus in tag_of
+    # the annulus lies on the cylinder: its nodes, once meshed, are on the radius 60
+    gm.option.setNumber("Mesh.MeshSizeMax", 2.0)
+    ST.set_counts(gm, drawn)
+    gm.model.mesh.generate(2)
+    _tags, xyz, _p = gm.model.mesh.getNodes(2, drawn[0].annulus, includeBoundary=True)
+    X = np.asarray(xyz, dtype=float).reshape(-1, 3)
+    assert np.allclose(np.hypot(X[:, 0], X[:, 1]), 60.0, atol=1e-3)
+
+
+def test_a_face_the_quad_mesher_stops_on_is_meshed_after_it_and_the_rest_kept(gm, monkeypatch):
+    # SHMESH-127: local trouble never costs the whole mesh - the face named in its log goes to Frontal-Delaunay
+    faces, rings, held = _plate_with_rings(gm)
+    plate = next(t for t in faces if t not in rings)
+    real = SQQ._in_model_child
+    seen: list[set] = []
+
+    def flaky(gmsh, hold, hidden, factor, log, small=frozenset(), sizes=None, topo=None):
+        seen.append(set(small))
+        if plate not in small:
+            with open(log, "a") as fh:
+                fh.write(f"Info    : - Face {plate}: optimize quad mesh topology\n")
+            raise RuntimeError("crash")
+        return real(gmsh, hold, hidden, factor, log, small, sizes, topo)
+
+    monkeypatch.setattr(SQQ, "_in_model_child", flaky)
+    monkeypatch.setattr(SQQ, "_forked", lambda fn, _t: _raise_no_answer(fn))
+    out = SQQ.whole_model(gm, faces, held, set(rings), budget_s=200.0)
+    assert out["kept"] == len(faces), out
+    assert out.get("crash_faces") == 1 and plate in seen[-1]
+    for t in faces:
+        _ty, et, _en = gm.model.mesh.getElements(2, t)
+        assert sum(len(x) for x in et) > 0
+
+
+def _raise_no_answer(fn):
+    try:
+        return fn()
+    except RuntimeError as exc:
+        raise SQQ._NoAnswer() from exc
+
+
+def test_a_held_count_the_quad_mesher_changed_is_told_not_refused(gm, monkeypatch):
+    faces, rings, held = _plate_with_rings(gm)
+    rim = next(abs(c) for _d, c in gm.model.getBoundary([(2, t) for t in faces if t not in rings], oriented=False)
+               if abs(c) not in held)
+    ask = dict(held)
+    ask[rim] = 2
+    out = SQQ.whole_model(gm, faces, ask, set(rings), budget_s=200.0)
+    assert out["kept"] == len(faces), out
+
+
+def test_a_seamed_face_is_known(gm):
+    gm.model.occ.addCylinder(0, 0, 0, 0, 0, 10, 3)
+    gm.model.occ.addRectangle(20, 0, 0, 5, 5)
+    gm.model.occ.synchronize()
+    side = next(t for _d, t in gm.model.getEntities(2) if gm.model.getType(2, t) == "Cylinder")
+    flat = next(t for _d, t in gm.model.getEntities(2) if gm.model.getType(2, t) == "Plane"
+                and gm.model.occ.getMass(2, t) == pytest.approx(25.0))
+    assert SQQ._seamed(gm, side) and not SQQ._seamed(gm, flat)
+
+
+def test_the_first_meshs_sizes_can_be_held_over_a_floor(gm):
+    gm.model.occ.addRectangle(0, 0, 0, 40, 20)
+    gm.model.occ.synchronize()
+    gm.option.setNumber("Mesh.MeshSizeMax", 1.0)
+    gm.option.setNumber("Mesh.RecombineAll", 1)
+    gm.model.mesh.generate(2)
+    st = SQQ._first_sizes(gm, [1], None, 2.5)
+    assert float(st[:, 9:].min()) >= 2.5 - 1e-12
+
+
+def test_quad_normals_from_node_parameters_match_the_projected_ones(gm):
+    # SHMESH-129: the cheap normals (inside nodes' own parameters) agree with each quad's centre projected
+    gm.model.occ.addCylinder(0, 0, 0, 0, 0, 20, 10)
+    gm.model.occ.synchronize()
+    side = next(t for _d, t in gm.model.getEntities(2) if gm.model.getType(2, t) == "Cylinder")
+    gm.option.setNumber("Mesh.MeshSizeMax", 2.0)
+    gm.option.setNumber("Mesh.RecombineAll", 1)
+    gm.model.mesh.generate(2)
+    tags, xyz, par = gm.model.mesh.getNodes(2, side, includeBoundary=True)
+    X = dict(zip(tags.tolist(), np.asarray(xyz).reshape(-1, 3), strict=True))
+    nt, _x, np_ = gm.model.mesh.getNodes(2, side)
+    uv = dict(zip(nt.tolist(), np.asarray(np_).reshape(-1, 2).tolist(), strict=True))
+    types, _et, conns = gm.model.mesh.getElements(2, side)
+    quads = [tuple(q) for ty, cc in zip(types, conns, strict=True) if ty == 3 for q in cc.reshape(-1, 4).tolist()]
+    got = SQQ._quad_normals(gm, side, quads, X, uv)
+    ref = SQQ._normals(gm, side, np.asarray([[X[v] for v in q] for q in quads]).mean(axis=1))
+    assert float(np.einsum("ij,ij->i", got, ref).min()) > 0.95
+
+
+def test_points_are_put_onto_a_curved_face_from_parameters_near_them(gm):
+    # SHMESH-129: Newton steps from a nearby parameter land on the face, as the from-scratch projection does
+    gm.model.occ.addCylinder(0, 0, 0, 0, 0, 20, 10)
+    gm.model.occ.synchronize()
+    side = next(t for _d, t in gm.model.getEntities(2) if gm.model.getType(2, t) == "Cylinder")
+    rng = np.random.default_rng(1)
+    a, z = rng.uniform(0.5, 2.5, 40), rng.uniform(2, 18, 40)
+    Y = np.column_stack([10.4 * np.cos(a), 10.4 * np.sin(a), z])        # (0.4 off the face)
+    _on, uv = gm.model.getClosestPoint(2, side, Y.ravel().tolist())
+    start = np.asarray(uv).reshape(-1, 2) + 0.05                          # (a guess near, not exact)
+    P, U = SQQ._project_near(gm, side, start, Y)
+    assert np.allclose(np.hypot(P[:, 0], P[:, 1]), 10.0, atol=1e-6)
+    ref = np.asarray(_on).reshape(-1, 3)
+    assert float(np.abs(P - ref).max()) < 1e-3

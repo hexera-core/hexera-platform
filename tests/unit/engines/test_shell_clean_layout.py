@@ -435,6 +435,7 @@ def test_a_whole_route_that_fails_meshes_the_part_as_before_with_the_refusal_rec
         raise KeyError(-16)
 
     monkeypatch.setattr(SQQ, "remesh_region", broken)
+    monkeypatch.setattr(SQQ, "whole_model", broken)        # (SHMESH-120: the in-model route's re-mesh)
     mesh, applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=_criteria())
     st = applied["quality"]["structure"]
     assert st["clean_free_whole"]["kept"] is False
@@ -444,8 +445,8 @@ def test_a_whole_route_that_fails_meshes_the_part_as_before_with_the_refusal_rec
 
 
 def test_a_perforated_sheet_keeps_its_rings_and_takes_no_whole_route(tmp_path, monkeypatch):
-    # SHMESH-116: past WHOLE_MAX_HOLES round holes the part is refused before anything is meshed (rings round each hole
-    # are a perforated sheet's pattern)
+    # SHMESH-116: past WHOLE_MAX_HOLES round holes the copy route's part is refused before anything is meshed (rings
+    # round each hole are a perforated sheet's pattern); SHMESH-127: the in-model route has no such stand-aside
     from tests.unit.engines.test_shell_structured import _criteria
 
     from meshpipeline.engines.gmsh import shell_adapter as SA
@@ -454,6 +455,7 @@ def test_a_perforated_sheet_keeps_its_rings_and_takes_no_whole_route(tmp_path, m
     brep, rec = _plate_with_holes(tmp_path, holes)
     monkeypatch.setattr(SQQ, "CLEAN_FREE", True)
     monkeypatch.setattr(SA, "WHOLE_MAX_HOLES", 6)
+    monkeypatch.setattr(SQQ, "IN_MODEL", False)
     _mesh, applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=_criteria())
     st = applied["quality"]["structure"]
     assert st["clean_free_whole"]["holes"] == 8
@@ -541,3 +543,19 @@ def test_the_short_edge_merge_never_takes_a_held_rim_node():
     *_r, merged = shell_mesh.collapse_short(xyz, Q, T, [0, 0], [0] * 4, limit)
     *_h, held = shell_mesh.collapse_short(xyz, Q, T, [0, 0], [0] * 4, limit, frozenset({7}))
     assert (merged, held) == (1, 0)
+
+
+def test_a_perforated_sheet_takes_the_in_model_route_with_its_rings(tmp_path, monkeypatch):
+    # SHMESH-127: many holes are no reason to refuse the whole part in the model
+    from tests.unit.engines.test_shell_structured import _criteria
+
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    holes = [(30.0 + 33.0 * i, 30.0 + 40.0 * j, 8.0) for i in range(4) for j in range(2)]
+    brep, rec = _plate_with_holes(tmp_path, holes)
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", True)
+    monkeypatch.setattr(SA, "WHOLE_MAX_HOLES", 6)
+    mesh, applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=_criteria())
+    st = applied["quality"]["structure"]
+    assert "holes" not in (st.get("clean_free_whole") or {})
+    assert st["washers"] == 8 and mesh.n_elements > 0
