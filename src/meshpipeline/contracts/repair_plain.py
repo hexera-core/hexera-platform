@@ -55,6 +55,8 @@ FLAG_WORDS: Final[dict[str, str]] = {
     "gap_closed": "A gap between two surfaces was closed",
     "gap_opened": "Two surfaces that almost touched were moved apart",
     "bodies_merged": "Two touching parts were joined into one",
+    "same_part_fail": "Changes may be significant",
+    "part_destroyed": "Changes may be significant: much of the part was removed",
 }
 
 #: A problem's three endings (spec "Contract": fixed | not_fixed | left_as_is).

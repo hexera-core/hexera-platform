@@ -494,8 +494,13 @@ def _fragment_drop_small_once(payload: dict) -> dict:
                 stages.append((fuse.History(), None))
                 kept = fused
     measured["solids_after"] = len(kept)
+    from meshpipeline.cad.repair_v4.ws_kernel import shape_size
+
+    # CRS rule 4 (`verdict.same_part`): each dropped piece's size, measured here because the pieces are not entities of
+    # the old shape (its history cannot name them)
     params = {"bodies": payload.get("body_ids", []), "max_fraction": float(payload["max_fraction"]),
-              "measured": measured}
+              "measured": measured,
+              "removed_sizes": [{"id": f"piece:{k}", "kind": "body", **shape_size([p])} for k, p in enumerate(small)]}
     return BK._finish(payload, old, stages, targets, kept, op="fragment_drop_small", params=params, start=start,
                       expected_solids=solids.Extent() - len(targets) + len(kept))
 

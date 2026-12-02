@@ -1,8 +1,16 @@
-# Responsibility: CATASTROPHIC LOSS - the one fidelity rule that REFUSES (owner ruling 2026-11-24, lane B22).
+# Responsibility: the DESTROYED-PART SIGNAL (lane B22's catastrophic-loss measurement; a signal since CRS rule 3).
 # Owns: LossReport, the thresholds, and `check_loss` (the parent side of the `v4_volume_loss` kernel call).
-# Boundaries: no OCCT here; the measurement is the kernel call (loss_kernel). The delivery gate and the
-#             search's ranking read `LossReport.catastrophic` and nothing else.
+# Boundaries: no OCCT here; the measurement is the kernel call (loss_kernel). `verdict.same_part` turns
+#             `LossReport.destroyed` into a strong FAIL signal; the search ranks a destroyed state below every intact
+#             one; NOTHING refuses on it alone any more.
 """Did the repair still deliver the customer's part, or a fragment of it?
+
+A SIGNAL, NOT A REFUSAL (owner, CRS rules 2026-12-01 / 2026-12-02, rule 3; plan 2026-12-02 section 3). Until then
+the rules below REFUSED a delivery on their own. Now `destroyed` (the same thresholds, unchanged) is metric 5 of
+`verdict.same_part`: a strong fail signal the verifier agent sees and may overrule. The search still prefers any
+intact state to a destroyed one (`search.py`, `tournament.py`), and a destroyed output that is delivered is flagged
+for review. The only hard floor left at delivery is a mesh-invalid output. Everything below that says "refuses"
+describes when the signal FIRES.
 
 Everything else layer 3 measures (deviation, area, volume and bbox ratios, the 25%/10% gaming limits) is
 REPORTED and gates nothing. This one refuses, because the states it describes are not repairs: v4's
@@ -107,6 +115,11 @@ AXIS_MIN_SHARE = 0.01
 #: the stand-alone surface call's wall (a parent whose volume call failed asks only for areas and boxes)
 #: raised 3x by owner rule 2026-12-02 (was 60.0)
 SURFACE_TIMEOUT_S = 180.0
+#: CRS rule 3: the union-volume call's wall (`check_loss(union=True)`, at delivery only). A per-call hang limit: a
+#: timeout leaves the union unmeasured and costs nothing else
+UNION_TIMEOUT_S = 180.0
+
+
 @dataclass(frozen=True)
 class LossReport:
     """What the output kept of the input. `measured` False means nothing here may refuse anything."""
@@ -144,9 +157,15 @@ class LossReport:
         return self.measured and not self.solidless
 
     @property
-    def catastrophic(self) -> bool:
-        """True only on MEASURED evidence that a rule was broken: 1 or 2 when the volume was measured, else 3 or 4."""
+    def destroyed(self) -> bool:
+        """The destroyed-part SIGNAL: True only on MEASURED evidence that a rule was broken (1 or 2 when the volume was
+        measured, else 3 or 4). A strong fail signal for `verdict.same_part`, never a refusal on its own."""
         return self.reason is not None
+
+    @property
+    def catastrophic(self) -> bool:
+        """The old name of `destroyed`, kept for rows and readers written before CRS rule 3. Refuses nothing."""
+        return self.destroyed
 
     @property
     def reason(self) -> str | None:
@@ -166,12 +185,16 @@ class LossReport:
 
     def row(self) -> dict[str, Any]:
         """The fields a row carries, so `report.py` can count refusals and show what was kept."""
-        return {"measured": self.measured, "catastrophic": self.catastrophic, "reason": self.reason,
+        # `catastrophic` stays in the row for older readers; since CRS rule 3 it means `destroyed` (a signal) and the
+        # delivery gate no longer refuses on it
+        return {"measured": self.measured, "destroyed": self.destroyed, "catastrophic": self.destroyed,
+                "reason": self.reason,
                 "part_kept": self.part_kept, "volume_ratio": self.volume_ratio,
                 "lost_bodies": list(self.lost_bodies), "kept_min": self.kept_min,
                 "bodies_total": self.bodies_total, "bodies_measured": self.bodies_measured,
                 "solidless": self.solidless, "unmeasured_why": self.unmeasured_why,
-                "area_kept": self.area_kept, "bbox_kept": self.bbox_kept, "axis_kept_min": self.axis_kept_min}
+                "area_kept": self.area_kept, "bbox_kept": self.bbox_kept, "axis_kept_min": self.axis_kept_min,
+                "union_volume_ratio": self.detail.get("union_volume_ratio")}
 
 
 UNMEASURED = LossReport(measured=False, unmeasured_why="not_measured")
@@ -182,9 +205,12 @@ def _unmeasured(why: str) -> LossReport:
 
 
 def check_loss(pool: Any, original_brep: str, repaired_brep: str, *,
-               timeout_s: float = CALL_TIMEOUT_S, keep_fraction: float = KEEP_FRACTION) -> LossReport:
+               timeout_s: float = CALL_TIMEOUT_S, keep_fraction: float = KEEP_FRACTION,
+               union: bool = False) -> LossReport:
     """How much of the input BREP the output BREP still keeps (`v4_volume_loss`). NEVER raises: every failure
-    comes back as an unmeasured report, which refuses nothing."""
+    comes back as an unmeasured report, which refuses nothing. `union` (at delivery, CRS rule 3) also measures both
+    sides' union volume, overlaps counted once (`v4_union_volume`), into `detail["union_volume_ratio"]` for
+    `verdict.same_part`; a failed union call leaves it out and changes nothing else."""
     import time
 
     from meshpipeline.cad.repair_v5 import events as EV
@@ -199,6 +225,9 @@ def check_loss(pool: Any, original_brep: str, repaired_brep: str, *,
         # phase's deadline"), and a second call would only spend more of a deadline already gone.
         report = with_surface(report, _surface_call(pool, original_brep, repaired_brep,
                                                     timeout_s=min(SURFACE_TIMEOUT_S, timeout_s)))
+    if union and not report.solidless:
+        report = with_union(report, _union_call(pool, original_brep, repaired_brep,
+                                                timeout_s=min(UNION_TIMEOUT_S, timeout_s)))
     EV.emit("loss_check", severity="WARNING" if report.catastrophic else "INFO", original=str(original_brep),
             repaired=str(repaired_brep), keep_fraction=keep_fraction, **report.row(),
             inverted=report.detail.get("inverted"), seconds=round(time.monotonic() - t0, 3),
@@ -218,6 +247,30 @@ def _surface_call(pool: Any, original_brep: str, repaired_brep: str, *, timeout_
     if not got.ok or got.value is None:
         return {"error": f"{got.status}: {got.error}"}
     return dict(got.value.get("surface") or {"error": "no surface in the reply"})
+
+
+def _union_call(pool: Any, original_brep: str, repaired_brep: str, *, timeout_s: float) -> dict:
+    """`v4_union_volume`: both sides' union volume, or `{"error": ...}`."""
+    try:
+        got = pool.call("v4_union_volume", {"original": str(original_brep), "repaired": str(repaired_brep)},
+                        timeout_s=timeout_s)
+    except Exception as exc:  # noqa: BLE001 - unmeasured
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    if not got.ok or got.value is None:
+        return {"error": f"{got.status}: {got.error}"}
+    return dict(got.value)
+
+
+def with_union(report: LossReport, union: dict) -> LossReport:
+    """`report` with the union measurement in `detail["union"]`, and its ratio in `detail["union_volume_ratio"]`
+    when both sides were measured."""
+    from dataclasses import replace
+
+    detail = {**report.detail, "union": union}
+    ratio = union.get("union_volume_ratio")
+    if isinstance(ratio, (int, float)) and ratio > 0.0:
+        detail["union_volume_ratio"] = float(ratio)
+    return replace(report, detail=detail)
 
 
 def surface_kept(surface: dict | None) -> dict[str, float | None]:
@@ -389,4 +442,5 @@ def _body_index(name: str) -> tuple[int, str]:
 
 
 __all__ = ["AREA_KEEP_FRACTION", "BBOX_KEEP_FRACTION", "CALL_TIMEOUT_S", "DEBRIS_AREA_FRACTION", "KEEP_FRACTION",
-           "MAX_BODIES", "LossReport", "check_loss", "from_kernel", "surface_kept", "with_surface"]
+           "MAX_BODIES", "UNION_TIMEOUT_S", "LossReport", "check_loss", "from_kernel", "surface_kept", "with_surface",
+           "with_union"]
