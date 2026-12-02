@@ -269,10 +269,10 @@ def test_a_run_with_no_geometry_attempts_nothing(repairs):
 def test_a_format_the_bounded_repair_cannot_rewrite_is_left_alone(tmp_path, repairs):
     state = _state(tmp_path, geometry=geometry_state(tmp_path, filename="part.stl"))
     out = _run(state)
-    # an IGES or STL path needs its own executor; half-handling it here would hand the builder a
-    # file with the wrong suffix
+    # a mesh upload has no B-rep to repair: it is meshed as uploaded (IGES and BREP:
+    # test_repair_attempt_formats.py)
     assert out["repair_attempt"]["attempted"] is False
-    assert ".stl" in out["repair_attempt"]["reason"]
+    assert out["repair_attempt"]["outcome"] == "mesh"
     assert repairs == []
 
 

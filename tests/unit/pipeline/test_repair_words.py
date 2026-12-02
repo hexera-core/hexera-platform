@@ -98,10 +98,29 @@ def test_defects_parked_for_review_ask_for_an_engineer(tmp_path):
         "1 defect needs an engineer's look; meshing your original file"
 
 
-def test_an_iges_file_is_not_repaired_yet(tmp_path):
+def test_a_format_the_repair_does_not_rewrite_is_not_repaired_yet(tmp_path):
     out = {"repair_attempt": {"attempted": False, "outcome": "format"}}
-    assert W.repair_check_words(_state(tmp_path, _GAP, filename="part.igs"), out) == \
-        "IGES files are not repaired yet; meshing your original file"
+    assert W.repair_check_words(_state(tmp_path, _GAP, filename="part.dat"), out) == \
+        "DAT files are not repaired yet; meshing your original file"
+
+
+def test_an_iges_file_is_repaired_and_says_what_it_is_delivered_as(tmp_path):
+    """An IGES upload is repaired as STEP: the line never says IGES is not repaired, and says the download's format."""
+    ops = [_op("fix_face_boundary", "wire_gap", "edge:1")]
+    copied = {"repair_attempt": {"attempted": True, "operations": ops, "original_format": "iges",
+                                 "native_copy": {"format": "iges", "label": "IGES", "path": "/w/part-repaired.igs"}}}
+    assert W.repair_check_words(_state(tmp_path, _GAP, filename="part.igs"), copied) == \
+        "Repaired 1 defect: closed 1 gap; delivered as IGES"
+    no_copy = {"repair_attempt": {"attempted": True, "operations": ops, "original_format": "iges",
+                                  "native_copy": {"format": "iges", "label": "IGES", "failed": "x"}}}
+    assert W.repair_check_words(_state(tmp_path, _GAP, filename="part.igs"), no_copy) == \
+        "Repaired 1 defect: closed 1 gap; delivered as STEP, as no IGES copy could be made"
+    failed = {"repair_attempt": {"attempted": False, "outcome": "iges_convert"}}
+    assert W.repair_check_words(_state(tmp_path, _GAP, filename="part.igs"), failed) == \
+        "Your IGES file could not be converted for repair; meshing your original file"
+    for out in (copied, no_copy, failed):
+        line = W.repair_check_words(_state(tmp_path, _GAP, filename="part.igs"), out)
+        assert "not repaired yet" not in line and not leaks(line) and len(line) <= 90, line
 
 
 def test_a_proof_that_ran_out_of_clock_does_not_say_the_file_failed(tmp_path):
@@ -157,11 +176,11 @@ def published(monkeypatch):
 def test_the_node_says_its_line_on_the_repair_lane(tmp_path, monkeypatch, published):
     monkeypatch.setattr(rcfg, "CAD_REPAIR_ENABLED", True)
     monkeypatch.setattr(rcfg, "CAD_REPAIR_AUTONOMOUS", True)
-    out = asyncio.run(node_repair_attempt(_state(tmp_path, _GAP, filename="part.iges")))
-    assert out["repair_attempt"]["outcome"] == "format"
+    out = asyncio.run(node_repair_attempt(_state(tmp_path, _GAP, filename="part.stl")))
+    assert out["repair_attempt"]["outcome"] == "mesh"
     calls = [c for p in published for c in p.calls]
     assert [(c["agent"], c["method"], c.get("text")) for c in calls] == [
-        ("repair", "anote", "IGES files are not repaired yet; meshing your original file")]
+        ("repair", "anote", "Mesh files aren't CAD-repaired; meshing as uploaded")]
 
 
 def test_the_inspection_opens_the_lane(tmp_path, monkeypatch, published):

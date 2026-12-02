@@ -208,9 +208,10 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
 
     if record.get("attempted"):
         total, parts = _did_words(record.get("operations"))
+        delivered = _format_delivery(record)
         if not total:
-            return _with_review("Repaired your part")
-        line = f"Repaired {_defects(total)}: {', '.join(parts)}"
+            return _with_review("Repaired your part" + delivered)
+        line = f"Repaired {_defects(total)}: {', '.join(parts)}" + delivered
         if review:
             line += f"; {review} more {'needs' if review == 1 else 'need'} an engineer's look"
         return line
@@ -218,6 +219,10 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
     outcome = str(record.get("outcome") or "")
     route = str(record.get("route") or "")
     failure = str(report.get("service_failure") or "")
+
+    if outcome == "mesh":
+        # a mesh upload (STL, OBJ, VTK, ...) has no B-rep to repair (pipeline/repair_attempt.py)
+        return "Mesh files aren't CAD-repaired; meshing as uploaded"
 
     if failure == "not_inspected_too_large":
         return f"Too large to check for repair; {_ORIGINAL}"
@@ -228,8 +233,9 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
     details_only = clean_with_details(state, report)
     if details_only and not review:
         return details_only
-    if suffix in (".igs", ".iges") and outcome in ("format", "off", "not_autonomous"):
-        return _with_review(f"IGES files are not repaired yet; {_ORIGINAL}")
+    if outcome == "iges_convert":
+        # an IGES upload is repaired as STEP (pipeline/repair_attempt.py); this one could not be converted
+        return _with_review(f"Your IGES file could not be converted for repair; {_ORIGINAL}")
     if outcome == "format":
         kind = suffix.lstrip(".").upper() or "These"
         return _with_review(f"{kind} files are not repaired yet; {_ORIGINAL}")
@@ -273,6 +279,21 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
     if review:
         return f"{_needs_look(review)}; {_ORIGINAL}"
     return f"Your part was checked; {_ORIGINAL}"
+
+
+def _format_delivery(record: Mapping) -> str:
+    """What the repaired download of an upload that was not a STEP is, in plain words: a copy in the upload's own
+    format, or the repaired STEP when there is no writer for it or the copy could not be made. "" for a STEP upload,
+    and for a repair still waiting for a person."""
+    copy = record.get("native_copy") or {}
+    if not record.get("original_format") or not copy:
+        return ""
+    label = str(copy.get("label") or str(record.get("original_format")).upper())
+    if copy.get("path"):
+        return f"; delivered as {label}"
+    if copy.get("no_writer"):
+        return f"; delivered as STEP, as {label} cannot be written back"
+    return f"; delivered as STEP, as no {label} copy could be made"
 
 
 def _tone(line: str) -> str:
