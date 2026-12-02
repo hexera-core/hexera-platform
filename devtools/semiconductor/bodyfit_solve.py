@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import time
@@ -89,6 +90,71 @@ def regions_on_disk(run: Path) -> dict[str, list[str]]:
         raise ports.PortError(
             f"nothing under {const} has a polyMesh/boundary, so the mesh has not been split into "
             "regions yet. Run splitMeshRegions -cellZonesOnly first.")
+    return out
+
+
+#: `checkMesh` writes the cell count under "Checking topology" and the meshed volume on the cell
+#: volumes line under "Checking geometry". Both are per region, because the engine runs it per
+#: region after the split.
+RE_CELLS = re.compile(r"^\s*cells:\s+(\d+)\s*$", re.M)
+#: checkMesh writes `Total volume = 1.1e-08.  Cell volumes OK.`, so the number is followed by a
+#: SENTENCE-ENDING FULL STOP. A character class that accepts a dot swallows it and float()
+#: raises - at the end of the solve, after the answer exists and before the report is written.
+RE_VOLUME = re.compile(r"Total volume\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
+
+
+def mesh_sizes(run: Path, regions: list[str]) -> dict:
+    """Each region's own cell count, meshed volume and representative cell size.
+
+    `h` is what `convergence.py` wants for a grid study: (volume / cells)^(1/3), the size the mesh
+    ACTUALLY came out at rather than the size that was asked for. This session is the reason that
+    distinction is written down twice: the plan priced a 7.7408 um cell and the mesh delivered
+    8.3858 um, and the plan's number is not the mesh's number.
+
+    Nothing here is guessed. A log that is missing, or that does not carry one of the two lines,
+    leaves that region's entry null and says why.
+    """
+    out: dict[str, dict] = {}
+    for r in regions:
+        log = run / f"log.checkMesh.{r}"
+        entry: dict = {"cells": None, "volume_m3": None, "h_m": None, "source": f"log.checkMesh.{r}"}
+        if not log.is_file():
+            entry["note"] = "no checkMesh log for this region, so its size is unknown"
+            out[r] = entry
+            continue
+        text = log.read_text(errors="replace")
+        mc = RE_CELLS.search(text)
+        mv = RE_VOLUME.search(text)
+        if mc:
+            entry["cells"] = int(mc.group(1))
+        if mv:
+            entry["volume_m3"] = float(mv.group(1))
+        if entry["cells"] and entry["volume_m3"]:
+            entry["h_m"] = (entry["volume_m3"] / entry["cells"]) ** (1.0 / 3.0)
+        else:
+            missing = []
+            if not mc:
+                missing.append("a cell count")
+            if not mv:
+                missing.append("a total volume")
+            entry["note"] = f"{log.name} carries no {' and no '.join(missing)}"
+        out[r] = entry
+
+    # THE PRE-SPLIT LOG. Measured in the body-fitted audit: checkMesh had been run before
+    # splitMeshRegions, so one log described the whole mesh and was read as if it described a
+    # region. Identical numbers across regions is that, and it is not a thing three real meshes do.
+    seen: dict[tuple, list[str]] = {}
+    for r, e in out.items():
+        if e["cells"] and e["volume_m3"]:
+            seen.setdefault((e["cells"], e["volume_m3"]), []).append(r)
+    for (cells, _vol), rs in seen.items():
+        if len(rs) > 1:
+            for r in rs:
+                out[r]["note"] = (
+                    f"{', '.join(rs)} all report {cells} cells and the same volume, which is one "
+                    "checkMesh run on the mesh BEFORE splitMeshRegions, not three regions of that "
+                    "size. Treat these sizes as unknown.")
+                out[r]["h_m"] = None
     return out
 
 
@@ -360,6 +426,9 @@ def main(argv: list[str]) -> int:
 
     (run / "solve-report.json").write_text(json.dumps({
         "regions": dict(found),
+        # Each region's OWN cell count and meshed volume, for a grid convergence study. Without
+        # these the x axis of that study has to be reconstructed from meshes that no longer exist.
+        "sizes": mesh_sizes(run, list(found)),
         "materials": {s.name: s.metal.name for s in spec.solid_regions},
         "inlet_axis": spec.inlet_axis, "velocity": spec.inlet_velocity,
         "flux": spec.heat_flux, "heated": f"{spec.heated_region}/{spec.heated_face}",
