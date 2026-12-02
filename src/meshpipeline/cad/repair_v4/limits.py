@@ -72,8 +72,8 @@ def coincidence_tolerance(diagonal_mm: float) -> float:
 #: work plus a second long call. The measurement is right-censored AT the old wall (a killed call reports ">300 s",
 #: never its true length), so what fraction this still excludes is a projection, not a measurement: ~0.9%
 #: pool-weighted on the lognormal tail, 0% if every victim was merely slow. The real wave measures it.
-CHECKER_CALL_TIMEOUT_S = 900.0
-
+#: raised by owner rule 2026-12-02 (was 900.0)
+CHECKER_CALL_TIMEOUT_S = 1800.0
 #: CRS v5 DELIVERY RESERVE (hard phase limits, 2026-11-30): the slice of the (size-scaled) FILE wall that no earlier
 #: phase may spend, kept for the delivered part's loss check and full panel. The class loop is fitted inside what is
 #: left (`repair_v5.loop.fit_loop_wall`), the fallback's window ends at it, and both phases are hard-bounded
@@ -84,9 +84,8 @@ CHECKER_CALL_TIMEOUT_S = 900.0
 #: input verdict took 3-168 s; 4ef8e443ffa2 lost its row with 48.7 s left (a full panel cannot even start under
 #: 3 x 20 s + 10 s, and its own layer-1 check took 76 s). Tune here, never in code.
 DELIVER_RESERVE_FACTOR = 1.25
-DELIVER_RESERVE_MIN_S = 240.0
-
-
+#: raised by owner rule 2026-12-02 (was 240.0)
+DELIVER_RESERVE_MIN_S = 600.0
 def deliver_reserve_s(input_verdict_s: float | None, scale: float = 1.0) -> float:
     """Seconds of the file wall kept for the delivery: max(factor x the input verdict's seconds, the floor x scale)."""
     return max(DELIVER_RESERVE_FACTOR * float(input_verdict_s or 0.0), DELIVER_RESERVE_MIN_S * max(1.0, scale))
@@ -119,9 +118,12 @@ DIAGNOSIS_SHARE = 0.25 + PER_BODY_SHARE
 #: fails by itself). One member on one body gets at most this long; at most this many bodies are meshed, the bodies
 #: the whole-part failure named first, then the smallest. Contact PAIRS (bodies within one element size) are meshed
 #: alone only when every body passes alone, at most this many, closest first.
-PER_BODY_MEMBER_TIMEOUT_S = 90.0
-PER_BODY_MAX_BODIES = 64
-PER_BODY_MAX_PAIRS = 12
+#: raised 3x by owner rule 2026-12-02 (was 90.0)
+PER_BODY_MEMBER_TIMEOUT_S = 270.0
+#: raised 3x by owner rule 2026-12-02 (was 64)
+PER_BODY_MAX_BODIES = 192
+#: raised 3x by owner rule 2026-12-02 (was 12)
+PER_BODY_MAX_PAIRS = 36
 #: no body or pair is started with less than this left of the per-body share
 PER_BODY_MIN_START_S = 5.0
 #: a member on one body gets at least this long, however many bodies are still to come (a fair slot of the share

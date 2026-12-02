@@ -206,9 +206,8 @@ def attach_shell_causes(defects: list[Defect], facts: dict | None, reverse: dict
 
 
 #: the shell measurement's share of one diagnosis
-FACTS_BUDGET_S = 60.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+FACTS_BUDGET_S = 180.0
 def measure_shells(pool: Any, ws: Any, faces: list[int] | None = None) -> dict | None:
     """One `v5_shell_facts` call on `ws` (wire gaps of `faces`, kernel indices); None when the kernel gave no answer."""
     from meshpipeline.cad.repair_v4.sites import _call

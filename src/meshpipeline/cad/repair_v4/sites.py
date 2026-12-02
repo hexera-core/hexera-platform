@@ -56,7 +56,8 @@ PROXIMITY_FETCH = 200  # pairs asked of the kernel; attachment, not this, limits
 MAX_DISTANCE_FACES = 4
 MAX_GRAPH_SEEDS = 12
 GRAPH_HOPS = 2
-CALL_TIMEOUT_S = 120.0
+#: raised 3x by owner rule 2026-12-02 (was 120.0)
+CALL_TIMEOUT_S = 360.0
 #: The observation goes to a model on a per-file dollar budget; this is a cost control. The hard
 #: limit the tests pin is 60 kB; the cap sits under it so the final framing cannot cross it.
 OBSERVATION_MAX_BYTES = 56_000

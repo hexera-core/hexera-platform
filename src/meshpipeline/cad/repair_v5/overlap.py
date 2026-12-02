@@ -24,9 +24,8 @@ from meshpipeline.cad.repair_v4.local_verify import Defect
 CLASS = "overlap_self_intersection"
 KIND_DUPLICATE = "duplicate_body"
 KIND_SELF_FACE = "self_intersecting_face"
-FACTS_TIMEOUT_S = 120.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 120.0)
+FACTS_TIMEOUT_S = 360.0
 def _pair_key(a: str, b: str) -> str:
     return f"{a}|{b}" if a <= b else f"{b}|{a}"
 

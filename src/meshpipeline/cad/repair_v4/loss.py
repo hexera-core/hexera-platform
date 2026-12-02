@@ -63,9 +63,8 @@ KEEP_FRACTION = 0.10
 MAX_BODIES = 64
 #: One measurement's wall. It is a bounded number of Booleans (one per body, plus the part), but on a big
 #: assembly each is seconds, and a timeout must never cost the search its state - it only stops the claim.
-CALL_TIMEOUT_S = 300.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+CALL_TIMEOUT_S = 900.0
 @dataclass(frozen=True)
 class LossReport:
     """What the output kept of the input. `measured` False means nothing here may refuse anything."""

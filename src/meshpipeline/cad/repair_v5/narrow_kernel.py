@@ -25,7 +25,8 @@ from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
 
-CALL_BUDGET_S = 30.0
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+CALL_BUDGET_S = 90.0
 #: at most this many faces / edges per point are kept, nearest first
 MAX_NEAR = 24
 #: at most this many near edges (faces) per point are paired for the narrow-pair test (n^2 distance queries)

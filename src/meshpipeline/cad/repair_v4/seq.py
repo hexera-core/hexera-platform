@@ -64,11 +64,11 @@ MESHER_ORDER: tuple[str, ...] = (
     "timeout",
 )
 #: how many repairs one defect may be given before it is skipped (the table's top entry, then at most two more)
-MAX_ALTERNATIVES = 3
+#: raised by owner rule 2026-12-02 (was 3)
+MAX_ALTERNATIVES = 6
 #: the design's ceiling: a round that keeps nothing also stops, so this bounds only the productive case
-MAX_ROUNDS = 3
-
-
+#: raised by owner rule 2026-12-02 (was 3)
+MAX_ROUNDS = 5
 # --- `local_verify`'s interface, and what this arm does when it cannot answer ---------------------------------
 
 #: `local_verify` measures; this arm decides. Its `Defect` is the one defect model (so a defect is never

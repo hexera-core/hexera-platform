@@ -55,9 +55,8 @@ KIND_ORDER = ("sliver", "small_face", "small_edge", NARROW)
 FAULT_KEYS = frozenset({"kind", "aim", "fault", "fault_why", "faces", "max_dev_mm", "feature_deg", "max_width_mm",
                         "refit_tol_mm", "neighbour", "neighbour_dihedral_deg", "protected", "max_length_mm",
                         "partner", "max_volume_fraction"})
-BUDGET_S = 20.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 20.0)
+BUDGET_S = 60.0
 def worst_points(site: Any, member: str | None) -> list[tuple[float, float, float]]:
     """The failing member's worst-element points on `site` (mm): `site.graph["points"]` entries this member located
     from mesh nodes. Pure."""

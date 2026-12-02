@@ -467,7 +467,8 @@ def classify_local(defect: Defect, cause: dict | None) -> Defect:
 # --- the drivers (pool calls; no OCCT in this module) -------------------------------------------------------------
 
 #: the predictor's share of one call (the pool's kernel call times out at 120 s)
-PREDICT_BUDGET_S = 90.0
+#: raised 3x by owner rule 2026-12-02 (was 90.0)
+PREDICT_BUDGET_S = 270.0
 #: a site naming more faces than this is measured on these many (its first), a whole-part scan on at most this many
 MAX_SITE_FACES = 24
 MAX_WHOLE_FACES = 1500
