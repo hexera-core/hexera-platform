@@ -1,0 +1,127 @@
+# Responsibility: Verify a shell run seen in a real browser: "Creating the mesh" starts when the mesher starts, its
+#                 steps read in plain words with their own numbers, a long run shows only its newest steps (the older
+#                 ones open with the row), a count of known things reads exact ("140 of 227 faces"), and a frame of
+#                 the mesh so far draws as a mesh being built.
+# Boundaries: the console's own modules in the page, fed through the one event dispatch; only the partial route is
+#             stood in for (engines/shell_progress publishes the events and frames this replays).
+from __future__ import annotations
+
+import base64
+import json
+import struct
+
+import pytest
+from conftest import assert_clean
+
+pytestmark = pytest.mark.ui
+
+JOB = "shell-job"
+KEY = "jobs/" + "a" * 64 + "/partial-shell-1.json"
+
+
+def _frame() -> dict:
+    """A frame as engines/shell_progress.frame_payload writes it: a flat 2 x 1 quad shell, in metres."""
+    pts = [(x * 0.1, y * 0.1, 0.0) for y in (0, 1) for x in (0, 1, 2)]
+    flat = [c for p in pts for c in p]
+    polys = [4, 0, 1, 4, 3, 4, 1, 2, 5, 4]
+    return {"kind": "polymesh", "mesh_units": "m", "cell_stats": None, "is_mesh": False, "partial": True,
+            "stage": "shell",
+            "patches": [{"name": "shell", "type": "wall", "face_count": 2,
+                         "points_b64": base64.b64encode(struct.pack(f"<{len(flat)}f", *flat)).decode(),
+                         "polys_b64": base64.b64encode(struct.pack(f"<{len(polys)}I", *polys)).decode()}]}
+
+
+SETUP = """
+  const { Stage } = await import('/static/js/render/stage.js');
+  const { dispatch } = await import('/static/js/core/events.js');
+  const { set: setState } = await import('/static/js/core/state.js');
+  Stage.mount(); Stage.ensureProc();
+  setState.jobId(__JOB__);
+  const FRAME = __FRAME__;
+  const real = window.fetch.bind(window);
+  window.fetch = (u, o) => String(u).includes('/mesh/partial')
+    ? Promise.resolve(new Response(JSON.stringify(FRAME), {status: 200, headers: {'Content-Type': 'application/json'}}))
+    : real(u, o);
+  let cur = null;
+  const ev = (e) => { cur = dispatch(e, Stage, cur); };
+  // what engines/shell_progress.watched publishes for one noted step: the mesher's stage and its line
+  const step = (key, kind, text, extra) => { ev({type:'mesh_stage', stage:'builder', key, label:key});
+    ev({type:'narrate', stage:'builder', kind, text, ...(extra || {})}); };
+  const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+  const shown = (li) => getComputedStyle(li).display !== 'none';
+  const view = () => { const l = [...document.querySelectorAll('.proc .rr-live')].find(e => !e.hidden);
+    const lis = [...document.querySelectorAll('[data-row=build] .rr-steps li')];
+    return { now: l ? l.querySelector('.rr-now').textContent : '', row: l ? l.closest('.tl-node').dataset.row : '',
+      design: document.querySelector('[data-row=design]').className,
+      shown: lis.filter(shown).map(li => (li.querySelector('.rs-t') || li).textContent),
+      all: lis.filter(li => li.querySelector('.rs-t')).length }; };
+"""
+
+
+def _script(body: str) -> str:
+    return ("(async () => {" + SETUP + body + "})()").replace("__JOB__", json.dumps(JOB)).replace(
+        "__FRAME__", json.dumps(_frame())).replace("__KEY__", json.dumps(KEY))
+
+
+def test_a_shell_run_says_its_steps_under_creating_the_mesh(live):
+    out = live.evaluate(_script("""
+      ev({type:'stage', stage:'builder'});
+      ev({type:'narrate', stage:'builder', kind:'say', text:'The holes get finer elements.'});
+      const designing = view();
+      ev({type:'narrate', stage:'builder', kind:'machine', text:'Meshing on this machine (8 cores)'});
+      ev({type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400});
+      step('midsurface', 'measure', 'Making the mid-surface');
+      step('sizing', 'refine', 'Setting the element sizes: about 9,400 elements planned');
+      step('shell_faces', 'refine', 'Meshing the faces', {n:140, of:227, unit:'faces'});
+      const faces = view();
+      step('shell_first', 'fill', 'First mesh done: 9,412 elements, 96% quads');
+      step('shell_more', 'check', 'Using the time left for more quality passes (stops by 40 min)');
+      step('shell_quality', 'check', 'Quality pass 1: worst warpage 18.2°, 99.6% of elements within 15°');
+      step('shell_quality', 'check', 'Quality pass 4: worst warpage 14.1°, 99.8% of elements within 15°');
+      const long = view();
+      document.querySelector('[data-row=build] .tl-name').click();
+      const opened = view();
+      return {designing, faces, long, opened};
+    """), timeout=60)
+    assert out["designing"]["row"] == "design"
+    f = out["faces"]
+    assert f["row"] == "build"
+    assert f["now"] == "140 of 227 faces", f
+    assert f["shown"][-1] == "Meshing the faces"
+    long = out["long"]
+    # a long run shows its newest four steps and how many are folded above them
+    assert long["all"] == 8
+    assert long["shown"] == ["4 earlier steps", "First mesh done: 9,412 elements, 96% quads",
+                             "Using the time left for more quality passes (stops by 40 min)",
+                             "Quality pass 1: worst warpage 18.2°, 99.6% of elements within 15°",
+                             "Quality pass 4: worst warpage 14.1°, 99.8% of elements within 15°"], long
+    # opened, every step is there in order, and the fold line is not
+    o = out["opened"]["shown"]
+    assert o[0] == "Meshing on this machine (8 cores)" and len(o) == 8 and "4 earlier steps" not in o, o
+    assert_clean(live, "a shell run's steps")
+
+
+def test_an_estimate_still_reads_about(live):
+    out = live.evaluate(_script("""
+      ev({type:'stage', stage:'builder'});
+      ev({type:'meshing', stage:'builder', engine:'snappy', budget_s:1800});
+      ev({type:'narrate', stage:'builder', kind:'fill', text:'Filling the volume', n:1230000, of:1900000, unit:'cells'});
+      return view();
+    """), timeout=60)
+    assert out["now"] == "1.2M of about 1.9M cells", out
+
+
+def test_a_shell_frame_draws_as_a_mesh_being_built(live):
+    out = live.evaluate(_script("""
+      ev({type:'stage', stage:'builder'});
+      ev({type:'narrate', stage:'builder', kind:'machine', text:'Meshing on this machine (8 cores)'});
+      ev({type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400});
+      ev({type:'mesh_partial', stage:'builder', phase:'shell', object_key:__KEY__});
+      await settle(2500);
+      const box = document.getElementById('mesh-partial-' + __JOB__);
+      return {panel: !!box, caption: box ? box.querySelector('.v-count').textContent : '',
+              downloads: box ? box.querySelectorAll('.v-dl,.v-dlbtn,.rp-dl').length : -1};
+    """.replace("__JOB__", json.dumps(JOB))), timeout=120)
+    assert out["panel"] and out["downloads"] == 0, out
+    assert out["caption"] == "Mesh being built · not the finished mesh", out
+    assert_clean(live, "a shell run's frame")

@@ -70,6 +70,9 @@ export function setMeshPartialHandler(fn) { onMeshPartial = fn || (() => {}); }
    marks themselves are drawn by css/theme.css; `Stage.markOf` decides which one a lane earns. */
 /* how many design decisions the design row shows folded: the rest open with the row */
 const DESIGN_SHOWN = 4;
+/* how many of the mesher's steps the build row shows folded: the NEWEST, the older ones open with the row (a shell
+   run says a line per quality pass, and a long run says many) */
+const BUILD_SHOWN = 4;
 
 const MARKS = {
   done: "finished", bad: "did not pass", back: "sent back for a rebuild",
@@ -1017,9 +1020,12 @@ export const Stage = {
         +(more>0?`<li class="rr-count">and ${more} more</li>`:'')+`</ul>`;
       row.hasMore=more>0;if(row.hasMore)row.chev.hidden=false;}
     else{
-      if(row.key==='build'&&row.steps&&row.steps.length)html+=`<ul class="rr-steps">${row.steps.map(s=>s.t1==null
-        ?`<li class="now"><span class="rs-t">${esc(s.text)}</span></li>`
-        :`<li class="done"><span class="rs-t">${esc(s.text)}</span><span class="rs-d">${fmtDur(s.t1-s.t0)}</span></li>`).join('')}</ul>`;
+      if(row.key==='build'&&row.steps&&row.steps.length){
+        const older=Math.max(0,row.steps.length-BUILD_SHOWN),fold=i=>i<older?' rr-more':'';
+        html+=`<ul class="rr-steps">${older?`<li class="rr-count">${older} earlier step${older===1?'':'s'}</li>`:''}${row.steps.map((s,i)=>s.t1==null
+          ?`<li class="now${fold(i)}"><span class="rs-t">${esc(s.text)}</span></li>`
+          :`<li class="done${fold(i)}"><span class="rs-t">${esc(s.text)}</span><span class="rs-d">${fmtDur(s.t1-s.t0)}</span></li>`).join('')}</ul>`;
+        if(older){row.hasMore=true;row.chev.hidden=false;}}
       html+=lines.map(t=>`<p class="rr-line">${esc(t)}</p>`).join('');}
     if(!html&&row.state==='done'&&(this._ended||row.skipped||row.key==='design')){
       const d=row.key==='repair'?{none:''}:rowDef(row.key),none=row.worked&&d.quiet?d.quiet:d.none;

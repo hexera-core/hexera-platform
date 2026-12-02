@@ -115,3 +115,28 @@ def test_the_route_reaches_the_exchange_only_through_the_port(monkeypatch):
     monkeypatch.setattr(mp, "_reader", None, raising=False)
     assert client.get(f"/api/v1/simulation/{JOB}/mesh/partial").status_code == 404
     assert "adapters" not in open(sim.__file__).read().split("def get_mesh_partial")[1][:2000]
+
+
+def test_a_shell_run_frame_is_served_without_the_snapshot_switch(monkeypatch):
+    # A shell run's frame is made from a mesh already in hand (engines/shell_progress): it is always served. The
+    # switch still governs the snappy phase frames.
+    from meshpipeline.artifact_keys import shell_frame_key
+    monkeypatch.setattr(mscfg, "MESH_PROGRESSIVE_SNAPSHOT_ENABLED", False)
+    client, _ = _client(monkeypatch)
+    shell_key = shell_frame_key("b" * 64, 3)
+    _stream(monkeypatch, [E.mesh_partial("builder", "shell", shell_key).wire()])
+    read = _exchange(monkeypatch, {shell_key: FRAME})
+
+    r = client.get(f"/api/v1/simulation/{JOB}/mesh/partial")
+
+    assert r.status_code == 200, r.text
+    assert read == [shell_key]
+
+
+def test_a_snappy_frame_still_needs_the_switch(monkeypatch):
+    monkeypatch.setattr(mscfg, "MESH_PROGRESSIVE_SNAPSHOT_ENABLED", False)
+    client, _ = _client(monkeypatch)
+    _stream(monkeypatch, [E.mesh_partial("builder", "castellated", KEY).wire()])
+    read = _exchange(monkeypatch, {KEY: FRAME})
+    assert client.get(f"/api/v1/simulation/{JOB}/mesh/partial").status_code == 404
+    assert read == []

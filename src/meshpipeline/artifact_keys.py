@@ -127,6 +127,33 @@ def partial_key_beside(output_object_key: str, stage: str) -> str:
     return f"{output_object_key.rsplit('/', 1)[0]}/partial-{stage}.json"
 
 
+#: The phase a shell or surface run's frames of its mesh-so-far are published under (engines/shell_progress): one
+#: frame per mesh worth showing - the first whole mesh, then a better one or a kept quality pass - each its own
+#: object, numbered, so a later frame never overwrites one a browser is still reading.
+SHELL_PARTIAL = "shell"
+#: the most frames one run may number (a run is told to publish at most one a minute)
+SHELL_FRAMES_MAX = 9999
+
+
+def shell_frame_key(run_id: str, frame: int) -> str:
+    """Where frame `frame` of a shell run's mesh-so-far lives: jobs/<run id>/partial-shell-<frame>.json. `run_id` is
+    a 64-hex digest the caller derives (never a user's string); the frame a whole number up to SHELL_FRAMES_MAX."""
+    import re
+    if not re.fullmatch(r"[0-9a-f]{64}", str(run_id or "")):
+        raise ValueError("a shell frame's run id is a 64-hex digest")
+    k = int(frame)
+    if not 1 <= k <= SHELL_FRAMES_MAX:
+        raise ValueError(f"a shell frame is numbered 1 to {SHELL_FRAMES_MAX}")
+    return f"{_PREFIX}/{run_id}/partial-{SHELL_PARTIAL}-{k}.json"
+
+
+def is_shell_frame_key(object_key: str) -> bool:
+    """Whether `object_key` is a key shell_frame_key could have derived."""
+    import re
+    return bool(re.fullmatch(rf"{_PREFIX}/[0-9a-f]{{64}}/partial-{SHELL_PARTIAL}-[1-9]\d{{0,3}}\.json",
+                             str(object_key or "")))
+
+
 def is_partial_key(object_key: str) -> bool:
     """Whether `object_key` is a key THIS module could have derived for a partial.
 
@@ -135,5 +162,6 @@ def is_partial_key(object_key: str) -> bool:
     as one place trusting it.
     """
     import re
-    return bool(re.fullmatch(rf"{_PREFIX}/[0-9a-f]{{64}}/partial-"
-                             rf"(?:{'|'.join(PARTIAL_STAGES)})\.json", str(object_key or "")))
+    return is_shell_frame_key(object_key) or bool(re.fullmatch(rf"{_PREFIX}/[0-9a-f]{{64}}/partial-"
+                                                             rf"(?:{'|'.join(PARTIAL_STAGES)})\.json",
+                                                             str(object_key or "")))

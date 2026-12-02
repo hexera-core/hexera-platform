@@ -40,4 +40,37 @@ def read_partial(object_key: str) -> bytes | None:
     return None if reader is None else reader(object_key)
 
 
-__all__ = ["Reader", "partial_reader", "read_partial", "set_partial_reader"]
+# A SHELL RUN'S FRAMES are made on the worker itself (engines/shell_progress), not inside a remote mesher, so the
+# worker publishes them: one write and one delete, of keys artifact_keys.shell_frame_key derives and nothing else.
+#: (key, bytes) -> whether the object was written
+Writer = Callable[[str, bytes], bool]
+#: key -> None (gone, or never there)
+Deleter = Callable[[str], None]
+
+_writer: Writer | None = None
+_deleter: Deleter | None = None
+
+
+def set_partial_writer(writer: Writer | None, deleter: Deleter | None = None) -> None:
+    global _writer, _deleter
+    _writer, _deleter = writer, deleter
+
+
+def write_frame(object_key: str, data: bytes) -> bool:
+    """Store one shell frame; False where no writer is configured (a local stack: nothing to publish) or the key is
+    not a shell frame's."""
+    from meshpipeline.artifact_keys import is_shell_frame_key
+    if _writer is None or not is_shell_frame_key(object_key):
+        return False
+    return bool(_writer(object_key, data))
+
+
+def drop_frame(object_key: str) -> None:
+    """Delete one shell frame this process wrote. Never a key of another kind."""
+    from meshpipeline.artifact_keys import is_shell_frame_key
+    if _deleter is not None and is_shell_frame_key(object_key):
+        _deleter(object_key)
+
+
+__all__ = ["Deleter", "Reader", "Writer", "drop_frame", "partial_reader", "read_partial", "set_partial_reader",
+           "set_partial_writer", "write_frame"]
