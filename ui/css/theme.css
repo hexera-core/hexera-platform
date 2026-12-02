@@ -1465,6 +1465,7 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 /* THE REPAIR RESULT (render/repair.js): the viewer's frame, side panel and canvas */
 .rr-eyebrow{margin:0;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.04em;text-transform:uppercase}
 .rr-flags{margin:0;padding-left:18px;color:var(--text-muted);font-size:var(--fs-sm);line-height:1.5}
+.rr-summary{margin:8px 0;color:var(--text);font-size:var(--fs-sm);line-height:1.55}
 .rr-dl .v-dl{display:flex;flex-direction:column;gap:6px}
 .rr-none{margin:0;color:var(--text-faint);font-size:var(--fs-sm)}
 .rr-types{list-style:none;margin:0;padding:0}

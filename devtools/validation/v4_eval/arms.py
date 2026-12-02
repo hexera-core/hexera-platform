@@ -712,14 +712,16 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
         "stopped_on_wall": bool(getattr(outcome, "stopped_on_wall", False) or spent.get("stopped_on_wall")),
         "_checker_failed": bool(spent.get("infrastructure_failed")),
         **({"ai_stop_reason": spent["ai_stop_reason"]} if outcome.fallback is not None else {}),
-        "verifier": judgment.row() if judgment is not None else None,
-        "v5_model_budget_usd": {"file": file_budget, "search": search_cap},
         "v5_model_usd": {"fallback": round(float(spent["usd"]) - (agent.spent_usd if agent else 0.0)
                                            - (describe.spent_usd if describe else 0.0) - verifier_usd, 5),
                          "verifier": round(verifier_usd, 5),
+                         "budget": file_budget, "search_cap": search_cap,
                          "agent": round(agent.spent_usd, 5) if agent else None,
                          "describe": round(describe.spent_usd, 5) if describe else None},
+        # the verifier's internal verdict (`verifier.Judgment.row()`: same_part, override rescue|veto, ...). In the
+        # triage until report.py's ArmRow declares a `verifier` field (PR C owns the report)
         "_triage": {"v5": {"lines": outcome.lines(), "fallback": outcome.fallback_why,
+                           "verifier": judgment.row() if judgment is not None else None,
                            "agent": agent.summary() if agent is not None else None,
                            "describe": describe.summary() if describe is not None else None,
                            "matches": outcome.matches.counts(),
