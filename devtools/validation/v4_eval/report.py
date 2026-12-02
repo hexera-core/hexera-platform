@@ -506,6 +506,7 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
     declined = frozenset(r.sha256 for r in split if r.kind_status == DECLINED_STATUS)
     if not split:
         raise ReportRefused("the split is empty")
+    wave_cap = wave.cap_for(len(split))   # a normal wave is priced by its files ($5 x files + 20%)
     if len({r.sha256 for r in split}) != len(split):
         raise ReportRefused("the split lists a file twice")
 
@@ -521,7 +522,7 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
     _same(shards, "wave_type", wave.wave_type, "the wave type")
     _same(shards, "split", wave.split, "the split")
     _same(shards, "arms", list(wave.arms), "the arms")
-    _same(shards, "wave_cap_usd", wave.cap_usd, "the spending cap")
+    _same(shards, "wave_cap_usd", wave_cap, "the spending cap")
     slot, slot_verified = None, False
     keys = ev.slot_keys(wave.wave_type)
     if keys:
@@ -538,7 +539,7 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
                                     f"this wave {next(iter(ids))!r}")
             slot_verified = True
 
-    shard_cap = wave.cap_usd / n_shards
+    shard_cap = wave_cap / n_shards
     if wave.has_model_arm:
         for s in shards:
             if s["prov"].get("ledger") != "shard":
@@ -551,16 +552,16 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
             # the wave type's cap over ITS group's shard count, and is checked against exactly that (lane C13: v4's
             # merged report refused a merged shard while every original AI shard stayed under its cap, max $1.16).
             for g, n_g, i, spent in original:
-                cap_g = wave.cap_usd / n_g
+                cap_g = wave_cap / n_g
                 if spent > cap_g + SPEND_EPS_USD:
                     raise ReportRefused(f"group {g} shard {i}/{n_g}: spent ${spent:.4f}, over its slice ${cap_g:.4f} "
-                                        f"of the ${wave.cap_usd:g} {wave.wave_type} cap: the ledger did not bind")
+                                        f"of the ${wave_cap:g} {wave.wave_type} cap: the ledger did not bind")
         else:
             for s in shards:
                 spent = sum(r.model_usd for r in s["rows"])
                 if spent > shard_cap + SPEND_EPS_USD:
                     raise ReportRefused(f"{s['dir'].name}: spent ${spent:.4f}, over its slice ${shard_cap:.4f} "
-                                        f"of the ${wave.cap_usd:g} {wave.wave_type} cap: the ledger did not bind")
+                                        f"of the ${wave_cap:g} {wave.wave_type} cap: the ledger did not bind")
 
     by_sha = {r.sha256: r for r in split}
     for s in shards:
@@ -628,8 +629,8 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
                             f"clean={first['input_clean']}); over {MAX_LABEL_DRIFT_FRACTION:.0%} that is a broken "
                             "checker, not stale labels")
     total = sum(r.model_usd for r in rows.values())
-    if total > wave.cap_usd + SPEND_EPS_USD:
-        raise ReportRefused(f"wave spend ${total:.2f} exceeds the ${wave.cap_usd:g} {wave.wave_type} cap")
+    if total > wave_cap + SPEND_EPS_USD:
+        raise ReportRefused(f"wave spend ${total:.2f} exceeds the ${wave_cap:g} {wave.wave_type} cap")
 
     first = shards[0]["prov"]
     return WaveResult(
@@ -1264,7 +1265,7 @@ def build_report(result: WaveResult, *, previous: Mapping[str, Any] | None = Non
                     for a in wave.arms},
         "spend": {"model_usd_total": sum(b["model_usd"]["total"] for b in blocks.values() if b["spend_metered"]),
                   "unmetered_arms": [a for a, b in blocks.items() if not b["spend_metered"]],
-                  "cap_usd": wave.cap_usd},
+                  "cap_usd": wave.cap_or_none(result.n_files)},
         "wall": {"shards": len(shard_wall), "slowest_shard_s": max(shard_wall, default=0.0),
                  "shard_seconds_total": sum(shard_wall)},
         "throttle": dict(result.backoff or {"status": "unrecorded"}),

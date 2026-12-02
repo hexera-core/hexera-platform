@@ -268,9 +268,10 @@ def test_a_local_pass_the_whole_part_panel_does_not_confirm_keeps_the_BETTER_sta
     assert out.best.brep_path == "/fake/w0.brep"
 
 
-def test_the_arm_stops_at_three_rounds_however_well_it_is_going() -> None:
-    with _patched(_bump(1)):
-        _judge, out = _run(verify=lambda *a, **k: _local())
+def test_the_arm_stops_at_its_round_cap_however_well_it_is_going() -> None:
+    assert seq.MAX_ROUNDS == 5                     # raised from 3 by owner rule 2026-12-02
+    with _patched(_bump(1)):                       # clean at q 4, so a cap of 3 shows the stop before it
+        _judge, out = _run(verify=lambda *a, **k: _local(), max_rounds=3)
     assert out.counters.rounds == 3 and out.counters.full_checks == 3
     assert out.best.labels["q"] == 3 and not out.verdict.clean
 

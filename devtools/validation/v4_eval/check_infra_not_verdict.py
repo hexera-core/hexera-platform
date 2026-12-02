@@ -189,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---- 2. the wave: shard 1 as is, shard 2 with gmsh unimportable
     wave = ev.WaveDef("infra_check", "normal", "dev", ("input_only",))
-    plan = ev.plan_wave(wave, wave_id="infra-check-1", n_shards=2, markers=FileMarkerStore(work / "markers"))
+    plan = ev.plan_wave(wave, wave_id="infra-check-1", n_shards=2, markers=FileMarkerStore(work / "markers"),
+                        n_files=len(rows))
     shim = work / "no-gmsh"
     shim.mkdir()
     (shim / "gmsh.py").write_text(SHIM)
