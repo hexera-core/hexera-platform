@@ -487,12 +487,40 @@ def residual_target(field: str) -> float:
     return RESIDUAL_TARGETS[max(hits, key=len)] if hits else RESIDUAL_DEFAULT
 
 
+#: GAMG's coarsest level. Unset it defaults to 10, which on the plate's 12,865,748 cell fluid
+#: region is about twenty levels whose coarsest grids hold fewer cells than there are ranks.
+#: MEASURED there: 1000 cycles for a factor of 17.8, an asymptotic rate of 0.997 per cycle against
+#: the 0.1 to 0.3 a healthy multigrid gives. The same settings reach 3.37e-10 in 0 to 11 cycles on
+#: the window case, so it is the parallel coarse grid and not the 13:1 cell.
+GAMG_COARSEST_CELLS = 20_000
+
+#: A CAP, not a tolerance. A steady SIMPLE run converges the pressure-velocity coupling in its OUTER
+#: loop, so the inner pressure solve has to make progress rather than converge. Unbounded, one hard
+#: iteration burns the default 1000 cycles chasing a relTol it will not reach - measured at forty
+#: minutes for a single iteration on the plate.
+GAMG_MAX_CYCLES = 200
+
+
 def fv_solution(region: str) -> str:
     if region == FLUID:
         body = ("solvers\n{\n"
                 "    p_rgh\n    {\n        solver          GAMG;\n"
                 "        tolerance       1e-9;\n        relTol          0.01;\n"
-                "        smoother        GaussSeidel;\n    }\n\n"
+                # DICGaussSeidel rather than GaussSeidel: in parallel OpenFOAM's GaussSeidel is
+                # block-Jacobi across processor boundaries, which is where the smoothing is lost
+                # on a coarse grid spread over 16 ranks.
+                "        smoother        DICGaussSeidel;\n"
+                f"        nCellsInCoarsestLevel {GAMG_COARSEST_CELLS};\n"
+                # Built once and reused across solves rather than rebuilt per solve.
+                "        cacheAgglomeration true;\n"
+                # faceAreaPair pairs cells across their LARGEST face, and on this cell the x-normal
+                # faces are 10,774 um2 against 779 and 829, so it coarsens along x - which is the
+                # strongly coupled direction (A/d is about 170x larger there) and therefore the
+                # right direction to coarsen. Named rather than defaulted so that stays on record.
+                "        agglomerator    faceAreaPair;\n"
+                "        mergeLevels     1;\n"
+                "        nPreSweeps      1;\n        nPostSweeps     2;\n"
+                f"        maxIter         {GAMG_MAX_CYCLES};\n    }}\n\n"
                 '    "(U|h|e)"\n    {\n        solver          PBiCGStab;\n'
                 "        preconditioner  DILU;\n        tolerance       1e-10;\n"
                 "        relTol          0.01;\n    }\n}\n\n"
@@ -789,6 +817,13 @@ def solve_commands(spec: SolveSpec) -> list[tuple[str, str]]:
 
 def chunks(total: int, size: int) -> list[tuple[int, int]]:
     """(start, end) iteration ranges for a chunked run.
+
+    A CHUNK COSTS A SOLVER START, AND ON THIS CASE A SOLVER START IS EXPENSIVE. The interface
+    between the coolant and the metal is a `mappedWall` of 4,434,103 faces, and its map is built
+    once per solver process: measured at about forty minutes on the plate before the first energy
+    equation. So a small chunk pays that over and over. On the plate the chunk wants to be in the
+    hundreds; the saving chunking exists for is iterations after convergence, and those are cheap
+    by comparison.
 
     Chunking is how the run gets stopped when it is finished, given that neither of the solver's
     own mechanisms will do it. Each chunk runs to its end, writes its fields, and the caller reads
