@@ -1,8 +1,16 @@
-# Responsibility: CATASTROPHIC LOSS - the one fidelity rule that REFUSES (owner ruling 2026-11-24, lane B22).
+# Responsibility: the DESTROYED-PART SIGNAL (lane B22's catastrophic-loss measurement; a signal since CRS rule 3).
 # Owns: LossReport, the thresholds, and `check_loss` (the parent side of the `v4_volume_loss` kernel call).
-# Boundaries: no OCCT here; the measurement is the kernel call (loss_kernel). The delivery gate and the
-#             search's ranking read `LossReport.catastrophic` and nothing else.
+# Boundaries: no OCCT here; the measurement is the kernel call (loss_kernel). `verdict.same_part` turns
+#             `LossReport.destroyed` into a strong FAIL signal; the search ranks a destroyed state below every intact
+#             one; NOTHING refuses on it alone any more.
 """Did the repair still deliver the customer's part, or a fragment of it?
+
+A SIGNAL, NOT A REFUSAL (owner, CRS rules 2026-12-01 / 2026-12-02, rule 3; plan 2026-12-02 section 3). Until then
+the rules below REFUSED a delivery on their own. Now `destroyed` (the same thresholds, unchanged) is metric 5 of
+`verdict.same_part`: a strong fail signal the verifier agent sees and may overrule. The search still prefers any
+intact state to a destroyed one (`search.py`, `tournament.py`), and a destroyed output that is delivered is flagged
+for review. The only hard floor left at delivery is a mesh-invalid output. Everything below that says "refuses"
+describes when the signal FIRES.
 
 Everything else layer 3 measures (deviation, area, volume and bbox ratios, the 25%/10% gaming limits) is
 REPORTED and gates nothing. This one refuses, because the states it describes are not repairs: v4's
@@ -144,9 +152,15 @@ class LossReport:
         return self.measured and not self.solidless
 
     @property
-    def catastrophic(self) -> bool:
-        """True only on MEASURED evidence that a rule was broken: 1 or 2 when the volume was measured, else 3 or 4."""
+    def destroyed(self) -> bool:
+        """The destroyed-part SIGNAL: True only on MEASURED evidence that a rule was broken (1 or 2 when the volume was
+        measured, else 3 or 4). A strong fail signal for `verdict.same_part`, never a refusal on its own."""
         return self.reason is not None
+
+    @property
+    def catastrophic(self) -> bool:
+        """The old name of `destroyed`, kept for rows and readers written before CRS rule 3. Refuses nothing."""
+        return self.destroyed
 
     @property
     def reason(self) -> str | None:
@@ -166,7 +180,10 @@ class LossReport:
 
     def row(self) -> dict[str, Any]:
         """The fields a row carries, so `report.py` can count refusals and show what was kept."""
-        return {"measured": self.measured, "catastrophic": self.catastrophic, "reason": self.reason,
+        # `catastrophic` stays in the row for older readers; since CRS rule 3 it means `destroyed` (a signal) and the
+        # delivery gate no longer refuses on it
+        return {"measured": self.measured, "destroyed": self.destroyed, "catastrophic": self.destroyed,
+                "reason": self.reason,
                 "part_kept": self.part_kept, "volume_ratio": self.volume_ratio,
                 "lost_bodies": list(self.lost_bodies), "kept_min": self.kept_min,
                 "bodies_total": self.bodies_total, "bodies_measured": self.bodies_measured,

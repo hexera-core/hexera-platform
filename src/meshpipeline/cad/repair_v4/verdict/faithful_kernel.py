@@ -30,7 +30,7 @@ from meshpipeline.cad.repair_v4.verdict.shape_digest import WorkerMemo, file_dig
 #: Every quantity `faithful_check` reports. Layer 3 gates nothing (owner decision 2026-11-24); it MEASURES, and
 #: report.py flags a clean output that moved the part (`gaming_flags`) from these numbers.
 REPORTED = ("ok", "reasons", "max_dev_mm", "bound_mm", "diag_mm", "diag_after_mm", "bbox_ratio", "fill_span_mm",
-            "area_ratio", "volume_ratio", "bodies_before", "bodies_after")
+            "area_ratio", "volume_ratio", "bodies_before", "bodies_after", "extent_before_mm", "extent_after_mm")
 
 # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): no deviation is a reason. `bound_mm` reports the review line
 # (`limits.AUTO_ACCEPT_MM`) for reference; the twin tests and the sampling reach are the slip size
@@ -106,6 +106,13 @@ def _diag(box) -> float:
     if box is None:
         return 0.0
     return math.dist(box[:3], box[3:])
+
+
+def _extent(box) -> list[float] | None:
+    """The box's extent along x, y, z (mm), or None for no box."""
+    if box is None:
+        return None
+    return [float(box[k + 3] - box[k]) for k in range(3)]
 
 
 def _area(shape) -> float:
@@ -455,7 +462,8 @@ def _faithful_check(payload: dict) -> dict:
         reasons.append("body_count_changed")
 
     # the reported extent, optimal against optimal (lane C13): once per confirmed state, memoised per file like `box`
-    o_opt_diag = _diag(o_facts.get("box_optimal", lambda: _optimal_box(original)))
+    o_opt = o_facts.get("box_optimal", lambda: _optimal_box(original))
+    o_opt_diag = _diag(o_opt)
     r_opt = None if r_box is None else r_facts.get("box_optimal", lambda: _optimal_box(repaired))
     return {
         "ok": not reasons,
@@ -474,4 +482,7 @@ def _faithful_check(payload: dict) -> dict:
         "bodies_after": after,
         # declared-removed ids measured instead of exempted (their face has a twin in the repaired shape)
         "declared_measured": declared_measured,
+        # CRS rule 3 (same_part.bbox_metric): the optimal box's extent per axis, so each real axis is judged
+        "extent_before_mm": _extent(o_opt),
+        "extent_after_mm": _extent(r_opt),
     }

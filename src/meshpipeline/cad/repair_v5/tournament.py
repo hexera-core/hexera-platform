@@ -214,28 +214,32 @@ class Guarded:
     refused: str | None
     #: |1 - output volume / input volume| against the ORIGINAL input (None when not measured)
     volume_change: float | None = None
+    #: CRS rule 3: the destroyed-part SIGNAL (`loss.LossReport.reason`), never a refusal. A destroyed candidate ranks
+    #: below every intact one in its heat (`_rank`); None = intact or not measured
+    destroyed: str | None = None
 
 
 Guard = Callable[[Any, Workspace, Workspace], Guarded]
 
 
 def loss_guard(pool: Any, before: Workspace, after: Workspace) -> Guarded:
-    """`loss.check_loss` against the lineage's ORIGINAL input: refuses a catastrophic loss (B22: <10% of the part
-    or of any body) and an output with more inside-out (or unorientable) solids than the input had. A degenerate
-    Boolean is the op's own refusal (`cut_degenerate`) and arrives as not-applied. Unmeasured refuses nothing."""
+    """`loss.check_loss` against the lineage's ORIGINAL input: refuses an output with more inside-out (or
+    unorientable) solids than the input had. A destroyed part (B22's thresholds: <10% of the part or of any body) is a
+    SIGNAL since CRS rule 3 (`Guarded.destroyed`): the candidate plays on and ranks below every intact one. A
+    degenerate Boolean is the op's own refusal (`cut_degenerate`) and arrives as not-applied. Unmeasured refuses
+    nothing."""
     from meshpipeline.cad.repair_v4.loss import check_loss
 
     report = check_loss(pool, after.original, after.brep_path)
     change = abs(1.0 - float(report.volume_ratio)) if report.volume_ratio is not None else None
-    if report.catastrophic:
-        return Guarded(f"catastrophic_loss: {report.reason} (part kept {report.part_kept}, lost bodies "
-                       f"{list(report.lost_bodies)})", change)
+    destroyed = (f"{report.reason} (part kept {report.part_kept}, lost bodies {list(report.lost_bodies)})"
+                 if report.destroyed else None)
     inv = report.detail.get("inverted") or {}
     worse = int(inv.get("output") or 0) > int(inv.get("input") or 0) or int(inv.get("unorientable_output") or 0) > len(
         inv.get("unorientable_input") or ())
     if worse:
-        return Guarded(f"inside_out: the output has more inverted solids than the input ({inv})", change)
-    return Guarded(None, change)
+        return Guarded(f"inside_out: the output has more inverted solids than the input ({inv})", change, destroyed)
+    return Guarded(None, change, destroyed)
 
 
 #: keys under `Diff.params["measured"]` that are a geometric deviation in mm (faces.py `_two_way`, rebuild_face's
@@ -280,6 +284,8 @@ class Match:
     pair: str | None = None
     deviation_mm: float | None = None
     volume_change: float | None = None
+    #: CRS rule 3: the destroyed-part signal the guard read (`Guarded.destroyed`), None = intact or not measured
+    destroyed: str | None = None
     wall_s: float = 0.0
     #: close_faces (step 7): predicted crossings per member before and after this candidate, and the local mesh's
     #: answer (`member: status/kind`) - the face-by-face instrument
@@ -294,6 +300,8 @@ class Match:
         extra = "" if self.result in NOT_TRIED else (
             f" (dev {_num(self.deviation_mm)}, vol {_num(self.volume_change)}, {self.wall_s:.1f} s)")
         why = f": {self.reason}" if self.reason else ""
+        if self.destroyed:
+            why += f" [destroyed-part signal: {self.destroyed}]"
         return f"  match [{self.tier}] {self.op}{{{params}}} -> {self.result} at {self.heat}{why}{extra}"
 
     def row(self) -> dict[str, Any]:
@@ -1131,6 +1139,7 @@ class Tournament:
         m.deviation_mm = deviation_of(applied.diffs)
         guarded = self.guard(pool, ws, applied.ws)
         m.volume_change = guarded.volume_change
+        m.destroyed = getattr(guarded, "destroyed", None)
         if guarded.refused:
             self._set(run, applied=True, key=guarded.refused.split(":", 1)[0], reason=guarded.refused,
                       heat="guard", result="guard_refused")
@@ -1195,5 +1204,8 @@ class Tournament:
         """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then least change."""
         m = run.match
         sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
-        return (not run.gone, run.new_hard, sicn, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
+        # CRS rule 3: a destroyed part (`Guarded.destroyed`) is a strong fail signal - it wins a heat only when no
+        # intact candidate is left (it used to be refused outright)
+        destroyed = getattr(m, "destroyed", None) is not None
+        return (destroyed, not run.gone, run.new_hard, sicn, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
                 round((m.volume_change or 0.0) / VOLUME_TIE), not run.entrant.seed, len(run.entrant.repair), index)

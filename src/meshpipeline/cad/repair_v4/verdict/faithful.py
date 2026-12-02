@@ -53,6 +53,11 @@ class FaithfulReport:
     #: declared-removed ids MEASURED, not exempted: their face has an identical twin in the repaired shape (one of
     #: two coincident faces merged away, CRS v5 r2 fix I). Never refused: measuring a face can hide nothing.
     declared_measured: list[str] = field(default_factory=list)
+    #: CRS rule 3 (`same_part`): the original's box diagonal (mm) and both optimal boxes' extents per axis (x, y, z).
+    #: None = not measured (an older row, or no extent).
+    diag_mm: float | None = None
+    extent_before_mm: tuple[float, float, float] | None = None
+    extent_after_mm: tuple[float, float, float] | None = None
 
     @property
     def reason(self) -> str | None:
@@ -108,7 +113,16 @@ def check_faithful(
         declared_removed=list(declared_removed),
         reasons=list(v["reasons"]),
         declared_measured=list(v.get("declared_measured") or []),
+        diag_mm=None if v.get("diag_mm") is None else float(v["diag_mm"]),
+        extent_before_mm=_extent(v.get("extent_before_mm")),
+        extent_after_mm=_extent(v.get("extent_after_mm")),
     )
+
+
+def _extent(raw: object) -> tuple[float, float, float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    return (float(raw[0]), float(raw[1]), float(raw[2]))
 
 
 def _to_brep(pool: WorkerPool, step: str, key: tuple[str, str] | None, out: Path) -> str:

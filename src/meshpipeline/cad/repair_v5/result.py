@@ -249,6 +249,10 @@ GAP_CLOSED = "gap_closed"
 #: than its input (a fuse: the body count changed) are reviewed too
 GAP_OPENED = "gap_opened"
 BODIES_MERGED = "bodies_merged"
+#: CRS rule 3: the delivered part's metric check (`verdict.same_part`) failed - reviewed, never refused ...
+SAME_PART_FAIL = "same_part_fail"
+#: ... and, as its own flag, the destroyed-part signal (the old catastrophic-loss thresholds) fired
+PART_DESTROYED = "part_destroyed"
 
 
 def flags_of(volume_ratio: float | None, size_ratio: float | None) -> tuple[str, ...]:
@@ -289,12 +293,14 @@ def _opt(x: Any) -> float | None:
 def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: bool, history: Iterable[dict],
             matches: Iterable[Any], seconds: float, spend_usd: float,
             auto_accept_mm: float | None = None, gap_closed: bool = False,
-            gap_opened: bool = False) -> RepairResultV5:
+            gap_opened: bool = False, same_part: Any = None) -> RepairResultV5:
     """The contract for a v5 run. `final_verdict` is the delivered part's full verdict (the input's when nothing was
     delivered). `gap_closed`: the delivered part's history closes a gap (`gap_close.closed_any`) - CLOSE AIR GAPS
     (owner 2026-11-30): every closure goes to review, whatever the deviation layer 3 measures for it. `gap_opened`:
     it opens a contact (`gap_close.opened_any`); a delivered part with fewer bodies than the input (layer 3's
-    counts) is flagged `bodies_merged` - both reviewed (contact repair, 2026-11-30)."""
+    counts) is flagged `bodies_merged` - both reviewed (contact repair, 2026-11-30). `same_part`: the delivered part's
+    `verdict.same_part.SamePartResult`; a fail is flagged `same_part_fail` (and `part_destroyed` when the destroyed-part
+    signal fired) and goes to review (CRS rule 3)."""
     clean = bool(getattr(final_verdict, "clean", False))
     problems = problems_from(history, matches=matches, delivered=delivered, clean=clean)
     panel = list(getattr(final_verdict, "panel", None) or ())
@@ -305,7 +311,9 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
     before, after = getattr(faithful, "bodies_before", None), getattr(faithful, "bodies_after", None)
     merged = isinstance(before, int) and isinstance(after, int) and after < before
     flags = (flags_of(volume_ratio, size_ratio) + ((GAP_CLOSED,) if delivered and gap_closed else ())
-             + ((GAP_OPENED,) if delivered and gap_opened else ()) + ((BODIES_MERGED,) if delivered and merged else ()))
+             + ((GAP_OPENED,) if delivered and gap_opened else ()) + ((BODIES_MERGED,) if delivered and merged else ())
+             + ((SAME_PART_FAIL,) if delivered and getattr(same_part, "verdict", None) == "fail" else ())
+             + ((PART_DESTROYED,) if delivered and bool(getattr(same_part, "destroyed", False)) else ()))
     # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): the only line is the review one - the run's declared threshold, else
     # the product's default (`limits.AUTO_ACCEPT_MM`). It used to fall back to layer 3's bound.
     threshold = auto_accept_mm if auto_accept_mm is not None else AUTO_ACCEPT_MM
