@@ -190,8 +190,16 @@ def test_the_ball_query_is_chunked_rather_than_run_over_every_point_at_once(monk
     tri = soup(60, rng)
     pts = rng.random((1000, 3)) * 1.0e-3
     M.distance_to_surface(pts, tri, tree_chunk=100)
-    assert len(calls) == 10, f"1000 points at 100 a chunk should be 10 queries, got {len(calls)}"
-    assert max(calls) == 100, f"a chunk held {max(calls)} points, not 100"
+    # THE INVARIANT IS THE WIDTH, NOT THE COUNT. Triangles are bucketed by radius and each bucket
+    # is queried separately, so the number of calls is chunks x buckets and depends on how wide the
+    # radius range of this soup happens to be. What has to hold, and what the 15 GB machine died on,
+    # is that no single call is handed more than a chunk's worth of points.
+    assert calls, "no ball query was made at all, so the tree path did not run"
+    assert max(calls) <= 100, f"a query was handed {max(calls)} points, over the chunk of 100"
+    assert len(calls) % 10 == 0, (
+        f"1000 points at 100 a chunk is 10 chunks, so the call count should be a multiple of 10 "
+        f"(10 x the bucket count); got {len(calls)}")
+    assert len(calls) >= 10
 
 
 def test_chunking_does_not_change_the_answer():
@@ -202,3 +210,64 @@ def test_chunking_does_not_change_the_answer():
     many = M.distance_to_surface(pts, tri, tree_chunk=7)
     assert np.allclose(one, many, rtol=0.0, atol=0.0), "chunk size changed the answer"
     assert np.allclose(one, M.distance_to_surface(pts, tri, dense=True), rtol=1e-12, atol=0.0)
+
+
+# #
+# the bound has to be tight per bucket, or the query returns most of the surface
+# #
+def test_triangles_are_bucketed_by_radius_rather_than_sharing_one_global_bound():
+    # MEASURED on the real coolant surface: median radius 1.0006 mm, max 38.7959 mm, because 3.4%
+    # of the triangles the engine keeps are plenum faces. With one global bound the query returned
+    # 23,852 candidates a point against the dense path's 403, and the tree path came out 4.0x
+    # SLOWER than the dense one it replaced.
+    from scipy.spatial import cKDTree
+
+    tc = np.array([[0.0, 0.0, 0.0], [1e-3, 0, 0], [2e-3, 0, 0], [3e-3, 0, 0]])
+    rad = np.array([1e-6, 2e-6, 1e-3, 40e-3])
+    buckets = M._radius_buckets(tc, rad, cKDTree)
+    assert len(buckets) > 1, "one bucket means one global bound, which is the defect"
+    # every triangle appears exactly once
+    seen = np.concatenate([idx for idx, _t, _r in buckets])
+    assert sorted(seen.tolist()) == [0, 1, 2, 3]
+    # and the 40 mm triangle does not set the bound for the 1 um ones
+    for idx, _tree, r_max in buckets:
+        assert r_max == pytest.approx(rad[idx].max())
+        assert r_max <= rad.max()
+    smallest = min(buckets, key=lambda b: b[2])
+    assert smallest[2] < 1e-5, "the finest bucket inherited a coarse bound"
+
+
+def test_one_radius_everywhere_collapses_to_a_single_bucket():
+    # A uniformly tessellated surface should not pay for several trees it does not need.
+    from scipy.spatial import cKDTree
+
+    tc = np.random.default_rng(1).random((50, 3)) * 1e-3
+    rad = np.full(50, 1e-3)
+    assert len(M._radius_buckets(tc, rad, cKDTree)) == 1
+
+
+def test_bucketing_does_not_change_the_answer_on_a_wide_radius_range():
+    # The case that motivated it: mostly small triangles with a few enormous ones over the top.
+    rng = np.random.default_rng(4)
+    small = soup(300, rng, scale=1.0e-3)
+    big = np.array([[[-4e-2, -4e-2, 1e-3], [4e-2, -4e-2, 1e-3], [0.0, 4e-2, 1e-3]],
+                    [[-4e-2, -4e-2, -2e-3], [4e-2, -4e-2, -2e-3], [0.0, 4e-2, -2e-3]]])
+    tri = np.concatenate([small, big])
+    pts = rng.random((200, 3)) * 1.0e-3
+    fast = M.distance_to_surface(pts, tri)
+    slow = M.distance_to_surface(pts, tri, dense=True)
+    assert np.allclose(fast, slow, rtol=1e-12, atol=0.0)
+
+
+def test_a_point_far_outside_everything_still_gets_the_true_nearest():
+    # near_d is taken across buckets. Taking it from one bucket would leave a point whose nearest
+    # centroid is in another bucket with a bound that is too small, and an empty candidate list
+    # falls back to that bucket's nearest rather than the real one.
+    rng = np.random.default_rng(8)
+    small = soup(120, rng, scale=1.0e-3)
+    big = np.array([[[1.0, 1.0, 1.0], [1.001, 1.0, 1.0], [1.0, 1.001, 1.0]]])
+    tri = np.concatenate([small, big])
+    pts = np.array([[5.0, 5.0, 5.0], [0.0005, 0.0005, 0.0005]])
+    fast = M.distance_to_surface(pts, tri)
+    slow = M.distance_to_surface(pts, tri, dense=True)
+    assert np.allclose(fast, slow, rtol=1e-12, atol=0.0)

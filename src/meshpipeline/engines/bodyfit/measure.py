@@ -674,6 +674,49 @@ def cell_pitch(polymesh: Path, axis: int, *, passage_m: float,
     return out
 
 
+#: Radius buckets grow by this factor, so the bucket count is logarithmic in the radius range and
+#: every bucket's bound is within the factor of each member's own radius. 7.4 um to 54 mm, the real
+#: coolant surface's range, is seven buckets.
+BUCKET_FACTOR = 4.0
+
+
+def _radius_buckets(tc, rad, cKDTree):  # noqa: N803
+    """Triangles grouped by radius, each group with its own tree and its own radius bound.
+
+    WHY THIS EXISTS, MEASURED. The bound a ball query needs is `best + rad[j]`, which is per
+    triangle, and a ball query takes one radius per point. Using the global `rad.max()` is valid but
+    on the real coolant surface it is 38.7959 mm against a median of 1.0006 mm, because 3.4% of the
+    triangles the engine keeps are plenum faces. That took the candidate count from 403 a point to
+    23,852 and made the tree path 4.0x SLOWER than the dense one it replaced.
+
+    Grouped by radius, each group is queried at its own maximum, so the 1 mm walls are queried at
+    about 1 mm. The plenum lands in a group of its own: a wide radius over very few triangles, which
+    is cheap because there are few of them.
+
+    Returns [(global indices, tree over their centroids, that group's max radius)].
+    """
+    import numpy as np
+
+    order = np.argsort(rad, kind="stable")
+    rs = rad[order]
+    lo = float(rs[0])
+    hi = float(rs[-1])
+    if hi <= 0.0 or lo <= 0.0 or hi / max(lo, 1e-30) < BUCKET_FACTOR:
+        # One size, or degenerate: one bucket is already tight and avoids building many trees.
+        return [(order, cKDTree(tc[order]), hi)]
+    edges = [lo]
+    while edges[-1] < hi:
+        edges.append(edges[-1] * BUCKET_FACTOR)
+    cuts = np.searchsorted(rs, edges[1:-1], side="right")
+    out = []
+    for a0, b0 in zip([0, *cuts.tolist()], [*cuts.tolist(), len(order)]):
+        if b0 <= a0:
+            continue
+        idx = order[a0:b0]
+        out.append((idx, cKDTree(tc[idx]), float(rad[idx].max())))
+    return out
+
+
 def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
                         tree_chunk: int = 20_000):
     """Exact distance from each point to the nearest triangle of a surface.
@@ -704,22 +747,35 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
     dense path killed the plate run, which is a poor way to replace it. `tree_chunk` points are
     done at a time and the answer is unchanged, since each point's minimum is independent.
 
-    MEASURED, on a synthetic fin field of walls 100 um apart cut into 1.5 mm triangles, both paths
-    agreeing to 1e-12 on every case:
+    MEASURED ON THE CUSTOMER SURFACE, which is the only benchmark worth quoting here. An earlier
+    version of this docstring carried a table taken from a SYNTHETIC fin field of uniformly 1.5 mm
+    triangles, and that table is what hid the defect above: with one triangle size, rad_max sits
+    near the median and a global bound looks tight. The real surface is 1 mm walls with 3.4% plenum
+    faces up to 38.8 mm.
 
-        2,000 pts x   2,000 tri    tree 0.65 s   dense   0.31 s    0.5x
-        6,000 pts x   6,000 tri    tree 0.60 s   dense   1.47 s    2.5x
-       15,000 pts x  15,000 tri    tree 1.74 s   dense   9.77 s    5.6x
-       60,000 pts x  60,000 tri    tree 8.9 s    6,725 points/s
-      150,000 pts x 150,000 tri    tree 29.2 s   5,129 points/s, peak RSS 0.3 GB
+    /home/rehaan/corintis_fitted/fluid.stl, the engine's own cull applied (39,787 of 52,334
+    triangles kept), probe points sampled at random from the fin band, both paths agreeing to
+    0.000e+00 at every size. Triangle count varied by tiling the real surface so the radius
+    distribution is preserved:
 
-    The dense path is quadratic: 2.5x the points cost it 6.6x the time. The tree path is linear, so
-    the gap grows without bound - and the plate's fluid region has about 5.39 M boundary faces,
-    which is 18 minutes at the measured rate and was still on its first pass after 2 h 26 m.
+      triangles   buckets   cand dense   cand tree   tree pts/s   dense pts/s
+         39,787         6          782       1,748        333.3          92.3
+         79,574         6          945       1,965        292.0          42.8
+        159,148         6          940       1,957        204.2          28.5
+        318,296         6        1,062       2,183        123.0           8.8
+        636,592         6          831       1,870         65.7           4.5
 
-    It IS slower on the smallest cases, by about a third of a second, because the tree has to be
-    built. That is left alone rather than threshold-switched: a case that small finishes under a
-    second either way, and a second code path chosen by a magic number is worth more than it saves.
+    The dense path's cost is O(points x triangles) and shows it: 16x the triangles cost it 20x the
+    time. The bucketed tree holds about 2.2x the dense path's candidate count, which is the price of
+    a per-bucket bound rather than a per-triangle one, and wins anyway because it never builds the
+    (points x triangles) distance matrix. At 333 points/s the plate's 5,387,302 boundary faces are
+    about 4.5 hours, against 16 hours for the dense path.
+
+    One honest caveat on the margin at the smallest size. A probe of the FIRST 150 triangle
+    centroids, which are spatially clustered, measured dense at 268.8 points/s and the tree at
+    214.5. A random sample over the band, which is what a real patch's face centres look like,
+    measures 92.3 and 333.3. The win at the real triangle count therefore depends on the points
+    being spread out, and it grows with the triangle count either way.
     """
     import numpy as np
     points = np.asarray(points, dtype=float)
@@ -734,21 +790,31 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
         except ImportError:
             cKDTree = None
         if cKDTree is not None:
-            tree = cKDTree(tc)
-            rad_max = float(rad.max())
+            buckets = _radius_buckets(tc, rad, cKDTree)
             step = max(1, int(tree_chunk))
             for s0 in range(0, len(points), step):
                 Q = points[s0:s0 + step]
-                # `best` is a genuine upper bound on the answer: the centroid is IN its triangle.
-                best, nearest = tree.query(Q, k=1)
-                for i, cand in enumerate(tree.query_ball_point(Q, best + rad_max)):
-                    idx = np.asarray(cand, dtype=int)
-                    if not idx.size:
-                        # Cannot happen while rad_max >= 0, since the nearest centroid is within
-                        # `best`. Kept because an empty min() raises, and the nearest centroid's
-                        # own triangle is always a correct candidate.
-                        idx = np.array([int(nearest[i])])
-                    out[s0 + i] = _point_triangle(Q[i], A[idx], B[idx], C[idx]).min()
+                # `best` is a genuine upper bound on the answer, because a triangle's centroid lies
+                # INSIDE it, so the distance to the nearest centroid is at least the distance to
+                # its triangle. Taken across buckets, since the nearest centroid may be in any.
+                near_d = np.full(len(Q), np.inf)
+                near_j = np.zeros(len(Q), dtype=np.int64)
+                for idx, tree, _r in buckets:
+                    d, k = tree.query(Q, k=1)
+                    closer = d < near_d
+                    near_d[closer] = d[closer]
+                    near_j[closer] = idx[np.asarray(k)[closer]]
+                cands: list[list] = [[] for _ in range(len(Q))]
+                for idx, tree, r_max in buckets:
+                    # Per bucket, so the walls are queried at the walls' own radius. A global max
+                    # puts every point's ball around the largest triangle anywhere in the set.
+                    for i, hit in enumerate(tree.query_ball_point(Q, near_d + r_max)):
+                        if hit:
+                            cands[i].append(idx[np.asarray(hit, dtype=np.int64)])
+                for i in range(len(Q)):
+                    pick = (np.concatenate(cands[i]) if cands[i]
+                            else np.array([near_j[i]], dtype=np.int64))
+                    out[s0 + i] = _point_triangle(Q[i], A[pick], B[pick], C[pick]).min()
             return out
 
     for s in range(0, len(points), chunk):
