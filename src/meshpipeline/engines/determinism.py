@@ -16,11 +16,15 @@ A mesher's result may depend on more than its input and its plan:
   * the wall clock - a pass skipped "because too little time is left" depends on how loaded the
     machine was during the passes before it.
 
-This module fixes the first three by default (MESH_DETERMINISTIC). One gmsh step is the exception, by the
-founder's decision (13 Nov: speed wins over the same mesh twice): an FEA solid's volume is filled by HXT on
-every core the job has (MESH-25), so that fill may differ slightly from one run to the next - still valid, still
-held to every limit. MESH_GMSH_THREADS=1 fills it on one thread, the same mesh to the byte: OUR tests and sweep
-tools ("the same file twice"), never production. Every other gmsh step stays on one thread. The fourth is gone
+This module fixes the first three by default (MESH_DETERMINISTIC). Two gmsh steps are the exception, by the
+founder's decisions (13 Nov for FEA, 1 Dec for CFD: speed wins over the same mesh twice): an FEA solid's volume is
+filled by HXT on every core the job has (MESH-25), and so are the CFD-fitted (hex core) volume fills - the band,
+route P's and route A's tetrahedra, the internal routes' fills (`fill_threads`). Those fills may differ slightly
+from one run to the next - the cell count within a fraction of a percent, still valid, still held to every limit.
+MESH_GMSH_THREADS=1 fills them on one thread, the same mesh to the byte: OUR tests and sweep tools ("the same file
+twice"), never production. Every other gmsh step (the walls, staging, the surface files) stays on one thread. The
+hex core's cube castellation and route B's layers run on snappy's ranks (`snappy_ranks`; MESH_SNAPPY_RANKS=1 for
+one). The fourth is gone
 from the mesh path (D3, contracts/work_limits): planned work decides, and a clock is only a GUARD. A guard that
 trips is recorded by `note_guard_trip` - in the stamp's `guard_trips`, and in GUARD_TRIPS_FILE in
 the attempt's workspace, which the executor reads - and the attempt ends as an infrastructure
@@ -70,7 +74,8 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 
 #: The decomposition snappy's ranks are cut by (decomposeParDict `method`).
 SNAPPY_DECOMPOSITION = "scotch"
-#: gmsh: one thread and a fixed seed (engines/gmsh/driver pins them; recorded here) - but for MESH_GMSH_THREADS.
+#: gmsh: one thread and a fixed seed (engines/gmsh/driver pins them; recorded here) - but for the volume fills
+#: (gmsh_threads for FEA, fill_threads for CFD), which take MESH_GMSH_THREADS or the job's cores.
 GMSH_THREADS = 1
 #: MESH-25: the threads of an FEA solid's gmsh run (the HXT fill, the optimiser, the curving; the plan may name its
 #: own). Blank = every core the job has (its CPU quota, `job_cpus`): production, where the fill may differ slightly
@@ -148,6 +153,13 @@ def gmsh_threads() -> int:
     (1 = repeatable, for our tests), else every core the job has - never the host's (Cloud Run's os.cpu_count() is
     the host's)."""
     return _GMSH_THREADS or job_cpus()
+
+
+def fill_threads() -> int:
+    """The threads of a CFD-fitted (hex core) volume fill - HXT and gmsh's optimisers (the founder, 1 Dec: no need for
+    the same mesh twice, use the cores): MESH_GMSH_THREADS when set (1 = the same mesh to the byte, for our tests),
+    else every core the job has (job_cpus), at most MAX_GMSH_THREADS. The walls stay on GMSH_THREADS."""
+    return max(1, min(int(_GMSH_THREADS or job_cpus()), MAX_GMSH_THREADS))
 
 
 def native_environment(engine: str) -> dict[str, str]:

@@ -279,27 +279,27 @@ def _threads() -> int:
 
 
 def _start(gmsh, *, volume: bool = False) -> None:
-    """REPEATABLE (same part, same settings -> the same mesh; engines/determinism.py), as the external engine runs
-    (bodyfit_mesh._start, _mesh_wall): every pass from the fixed seed (_generate), the wall's curves and surfaces on one
-    thread, the volume stages on determinism.GMSH_THREADS (one). On the board two runs of the same tree gave 125115
-    181,295 / 181,123 cells and 140633 1,708,073 / 1,706,994 with gmsh on every core. The wall's stage keeps to
-    GMSH_THREADS too: with the curves and surfaces on one thread but gmsh's other loops on every core, 147264's gate
-    re-mesh raised "Impossible to mesh periodic surface 1" in one run and meshed in the next, the wall before it the
-    same to the node."""
+    """As the external engine runs (bodyfit_mesh._start, _mesh_wall): every pass from the fixed seed (_generate), the
+    wall's curves and surfaces on one thread, the volume stages on every core the job has (determinism.fill_threads;
+    the founder, 1 Dec: speed over the same mesh twice - two runs may differ a little, 125115 181,295 / 181,123 cells
+    and 140633 1,708,073 / 1,706,994 on the board). The wall's stage keeps to GMSH_THREADS (one): with gmsh's loops on
+    every core, 147264's gate re-mesh raised "Impossible to mesh periodic surface 1" in one run and meshed in the next,
+    the wall before it the same to the node."""
     from meshpipeline.engines import determinism as det
+    n = det.fill_threads() if volume else int(det.GMSH_THREADS)
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 2)
-    gmsh.option.setNumber("General.NumThreads", int(det.GMSH_THREADS))
+    gmsh.option.setNumber("General.NumThreads", n)
     gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
     gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     if volume:
-        gmsh.option.setNumber("Mesh.MaxNumThreads3D", int(det.GMSH_THREADS))
+        gmsh.option.setNumber("Mesh.MaxNumThreads3D", n)
     gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
 
 
 def _generate(gmsh, dim: int) -> None:
-    """A mesh pass from the fixed seed, the first and every re-mesh alike (repeatable, _start)."""
+    """A mesh pass from the fixed seed, the first and every re-mesh alike (_start)."""
     from meshpipeline.engines import determinism as det
     gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
     gmsh.model.mesh.generate(dim)

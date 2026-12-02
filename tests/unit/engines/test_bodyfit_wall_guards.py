@@ -230,9 +230,9 @@ def test_faces_lying_on_each_other_are_a_fold_whichever_way_they_face():
 
 
 def test_the_wall_stage_starts_gmsh_on_the_determinism_thread_count(tmp_path, monkeypatch):
-    # REPEATABLE: the runner hands the stage its cores ("8"), but gmsh runs on determinism.GMSH_THREADS whatever the
+    # the runner hands the stage its cores ("8"), but the WALL's gmsh runs on determinism.GMSH_THREADS whatever the
     # cores - with gmsh's other loops on every core a wall re-mesh failed in one run and meshed in the next (internal
-    # path, 147264)
+    # path, 147264); only the volume stages take the cores (determinism.fill_threads)
     from meshpipeline.engines import determinism as det
     _case(tmp_path, lambda occ: occ.addBox(0, 0, 0, 0.1, 0.1, 0.1))
     seen: list = []

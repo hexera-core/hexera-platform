@@ -132,3 +132,33 @@ def export_volume_vtk(workspace, *, bashrc: str = _DEFAULT_BASHRC, timeout: int 
         return None
     hits = sorted(ws.glob("VTK/**/internal.vtu"))
     return str(hits[0].relative_to(ws)) if hits else None
+
+
+_DECOMPOSE_DICT = ("FoamFile {{ version 2.0; format ascii; class dictionary; object decomposeParDict; }}\n"
+                   "numberOfSubdomains {n}; method scotch;\n")
+
+
+def snappy_on_ranks(case: Path, foam, *, bashrc: str, deadline: float, ranks: int) -> int:
+    """snappyHexMesh -overwrite in `case` on `ranks` MPI ranks - decomposePar (scotch), mpirun, reconstructParMesh
+    -constant, as the snappy engine runs it (engines/snappy/native) - its polyMesh replaced by the joined one; serial on
+    fewer than two ranks. `foam(case, cmd, log, bashrc=, timeout=)` runs one command. Returns the exit code of the step
+    that stopped, 0 when all ran. The processor folders are removed either way."""
+    import shutil
+    import time
+    if ranks < 2:
+        return int(foam(case, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc,
+                        timeout=deadline - time.monotonic()))
+    (case / "system" / "decomposeParDict").write_text(_DECOMPOSE_DICT.format(n=int(ranks)))
+    for pd in case.glob("processor*"):
+        shutil.rmtree(pd, ignore_errors=True)
+    rc = foam(case, "decomposePar -force", "log.decomposePar", bashrc=bashrc, timeout=deadline - time.monotonic())
+    if rc == 0:
+        rc = foam(case, f"mpirun --allow-run-as-root --oversubscribe -np {int(ranks)} snappyHexMesh -overwrite -parallel",
+                  "log.snappyHexMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
+    if rc == 0:
+        shutil.rmtree(case / "constant" / "polyMesh", ignore_errors=True)
+        rc = foam(case, "reconstructParMesh -constant -mergeTol 1e-6", "log.reconstructParMesh", bashrc=bashrc,
+                  timeout=deadline - time.monotonic())
+    for pd in case.glob("processor*"):
+        shutil.rmtree(pd, ignore_errors=True)
+    return int(rc)

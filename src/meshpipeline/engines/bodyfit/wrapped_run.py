@@ -16,7 +16,8 @@ board bodies). Route P - the product's own prism columns, stepped where there is
 broken cell on any wrap wall. What it leaves is a few skewed faces at the wall; checkMesh names them in its sets. Each
 round takes the layers off the wall columns under those places (within two stacks of the wall) and a ring of
 BARE_RING edges round them, and builds route P again - at most BARE_ROUNDS rounds, the best round kept (a clean one
-first, else the better by the product's route pick). The rounds are repeatable: one thread for the fill, a fixed seed.
+first, else the better by the product's route pick). The fill runs on the job's cores (determinism.fill_threads), so
+two runs may differ a little.
 """
 from __future__ import annotations
 

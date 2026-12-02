@@ -536,9 +536,30 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
     _write_stl(core_dir / "constant" / "triSurface" / f"{HX.BODY_PATCH}.stl", tris_m, HX.BODY_PATCH)
 
 
-def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float) -> dict:
+def _castellate(cdir: Path, rec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int) -> str:
+    """blockMesh, then snappyHexMesh's castellation on `ranks` MPI ranks (foam_exec.snappy_on_ranks; the founder, 1 Dec:
+    use the job's cores). A parallel run that stops is run again serial from a fresh block, and the record says so.
+    Returns why it stopped ('' when the cubes are there)."""
+    from meshpipeline.engines.bodyfit.foam_exec import snappy_on_ranks
+    t = time.monotonic()
+    for attempt in ((int(ranks),) if int(ranks) < 2 else (int(ranks), 1)):
+        rc = foam(cdir, "blockMesh", "log.blockMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
+        if rc != 0:
+            return f"blockMesh rc {rc}"
+        rc = snappy_on_ranks(cdir, foam, bashrc=bashrc, deadline=deadline, ranks=attempt)
+        rec.update(castellate_ranks=attempt, castellate_s=round(time.monotonic() - t, 1))
+        if rc == 0:
+            return ""
+        if attempt > 1:
+            rec["castellate_parallel_failed"] = f"snappyHexMesh on {attempt} ranks rc {rc}"
+            logger.warning("bodyfit: the cubes' castellation on %d ranks stopped (rc %s); serial", attempt, rc)
+    return f"snappyHexMesh rc {rc}"
+
+
+def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1) -> dict:
     """LAD-cfd-23: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
-    (JOIN_FILE). Returns the record: {ok, why, words, levels, cubes, seven_face_cubes, seconds, ...}."""
+    (JOIN_FILE). The castellation runs on `ranks` MPI ranks (_castellate). Returns the record: {ok, why, words, levels,
+    cubes, seven_face_cubes, seconds, castellate_ranks, castellate_s, ...}."""
     t0 = time.monotonic()
     from meshpipeline.engines import cfd_cell_measures as CM
     tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
@@ -555,10 +576,9 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         rec.update(ok=False, why=why, words=words or "the cube fill could not be built for this part",
                    seconds=round(time.monotonic() - t0, 1))
         return rec
-    for cmd, log in (("blockMesh", "log.blockMesh"), ("snappyHexMesh -overwrite", "log.snappyHexMesh")):
-        rc = foam(cdir, cmd, log, bashrc=bashrc, timeout=deadline - time.monotonic())
-        if rc != 0:
-            return stop(f"{cmd.split()[0]} rc {rc}")
+    why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks)
+    if why_cast:
+        return stop(why_cast)
     pm = cdir / "constant" / "polyMesh"
     for x in _SNAPPY_EXTRA:
         for ext in ("", ".gz"):
@@ -640,7 +660,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     return rec
 
 
-def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float) -> None:
+def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1) -> None:
     """LAD-cfd-24 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
     record) only when the core is built; record["hexcore"] says what happened either way."""
     use, words = HX.choose(spec)
@@ -648,7 +668,7 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
         record["hexcore"] = {"ok": False, "why": HX.WHY_RULE, "words": words}
         return
     try:
-        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline)
+        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks)
     except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
         logger.warning("bodyfit: hex core stopped", exc_info=True)
         rec = {"ok": False, "why": f"stopped: {type(exc).__name__}: {str(exc)[:200]}",
