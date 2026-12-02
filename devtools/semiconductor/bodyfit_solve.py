@@ -113,6 +113,18 @@ def mesh_sizes(run: Path, regions: list[str]) -> dict:
 
     Nothing here is guessed. A log that is missing, or that does not carry one of the two lines,
     leaves that region's entry null and says why.
+
+    USE THE FLUID'S, NOT AN AVERAGE OVER THE BLOCK. `semi.py:_cell_size_m` settled this for the
+    cfMesh route and the reason is route-independent: every quantity worth a convergence band here
+    is a fluid quantity, and a size taken over the whole block averages in metal cells of a
+    different size, so the refinement ratios come out as two interleaved sequences rather than one.
+    That is why this is a dict per region and not a single number.
+
+    AND h IS AN ISOTROPIC EQUIVALENT, which on this mesh is not the resolution of anything. The
+    plate's fluid cells are about 8.4 um across the channel and about 100 um along the fin, because
+    the refinement is in x alone; volume over cells gives 43.7 um, which is neither of those. It is
+    the right quantity for a GCI study, where the method asks for a representative length, and the
+    wrong one to quote as "the cell". See `MESH_REGISTER.md` Table D.
     """
     out: dict[str, dict] = {}
     for r in regions:
