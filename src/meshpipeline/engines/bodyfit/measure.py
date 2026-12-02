@@ -427,9 +427,12 @@ def cell_from_patch_areas(p: Patch, *, rel_tol: float = AREA_SAME_REL,
     """
     import numpy as np
 
+    # `getattr`, because this is a measurement and it must not fall over for want of a label: a
+    # Patch-shaped object without a name is still something whose areas can be read.
+    name = getattr(p, "name", "the patch")
     out: dict = {"cell_m": None, "axes": [], "faces": int(len(p.area)), "why": ""}
     if not len(p.area):
-        out["why"] = f"patch {p.name!r} has no faces, so it has no areas to read a cell from"
+        out["why"] = f"patch {name!r} has no faces, so it has no areas to read a cell from"
         return out
 
     cos_lim = np.cos(np.radians(angle_deg))
@@ -461,7 +464,7 @@ def cell_from_patch_areas(p: Patch, *, rel_tol: float = AREA_SAME_REL,
     missing = [r["axis"] for r in out["axes"] if r["faces"] == 0]
     if missing:
         out["why"] = (
-            f"patch {p.name!r} has no faces normal to axis/axes {missing} within {angle_deg:g} "
+            f"patch {name!r} has no faces normal to axis/axes {missing} within {angle_deg:g} "
             f"degrees, so the area of a face on that axis is unknown and the cell cannot be "
             f"solved. Face counts by axis: "
             f"{[(r['axis'], r['faces']) for r in out['axes']]}")
@@ -469,7 +472,7 @@ def cell_from_patch_areas(p: Patch, *, rel_tol: float = AREA_SAME_REL,
     weak = [(r["axis"], round(r["share"], 4)) for r in out["axes"] if r["share"] < pop_floor]
     if weak:
         out["why"] = (
-            f"patch {p.name!r} is not one area per axis, so its cells are not one size and this "
+            f"patch {name!r} is not one area per axis, so its cells are not one size and this "
             f"arithmetic would return a number belonging to neither: axis/share at the modal area "
             f"{weak}, against a floor of {pop_floor:g} at a relative tolerance of {rel_tol:g}. "
             f"Spreads by axis: "

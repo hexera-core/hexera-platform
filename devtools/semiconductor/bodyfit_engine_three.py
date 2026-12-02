@@ -310,7 +310,37 @@ def main(argv) -> int:
         # stop at every wall and its plane count mixes the channels with the fins.
         pitch = M.cell_pitch(case / "constant" / "polyMesh", 0, passage_m=CHANNEL,
                              band=(BAND_LO, BAND_HI))
-        if pitch["pitch_m"] is None:
+        # TWO INSTRUMENTS FOR ONE NUMBER, because at plate scale the first one has no answer
+        # available: the root mesh costs about 99 GB to read and a region mesh's planes stop at
+        # every wall, where span/(planes+1) answered 14.843635 um against a truth of 7.738989 -
+        # 6.78 cells across a channel whose true count is 13. The second reads the patch `p` that
+        # is already loaded above for the wall position, and for an axis-aligned cell the three
+        # face areas give the three edges exactly.
+        areas = M.cell_from_patch_areas(p)
+        if pitch["pitch_m"] is not None:
+            cell = pitch["pitch_m"]
+            print("cell       %.4f um MEASURED: %d internal face planes over %.4f um is %d cells "
+                  "(asked for %.4f um, flat over %d of %d tolerances)"
+                  % (cell * 1e6, pitch["planes"], pitch["span_m"] * 1e6, pitch["cells"],
+                     min(plan.target_m) * 1e6, pitch["plateau"], len(pitch["scan"])))
+            if areas["cell_m"] is not None:
+                # TWO INDEPENDENT READINGS AGREEING is the strongest thing we can say about this
+                # number, and a disagreement is something to know before quoting either of them.
+                ax = areas["cell_m"][0]
+                off = (ax - cell) / cell * 100.0 if cell else float("inf")
+                print(f"           cross-check: the interface patch's own face areas give "
+                      f"{ax * 1e6:.4f} um, {off:+.3f}% from the plane count")
+            else:
+                print(f"           cross-check unavailable: {areas['why'][:150]}")
+        elif areas["cell_m"] is not None:
+            cell = areas["cell_m"][0]
+            shares = ", ".join(f"axis {a['axis']} {a['faces']:,} faces at {a['share'] * 100:.2f}%"
+                               for a in areas["axes"])
+            print(f"cell       {cell * 1e6:.4f} um MEASURED from the interface patch's own face "
+                  f"areas: dx = sqrt(A_y*A_z/A_x) over {areas['faces']:,} faces ({shares}), "
+                  f"{areas['axis_aligned_share'] * 100:.2f}% of them axis-aligned")
+            print(f"           the plane count could not answer: {pitch['why'][:140]}")
+        else:
             # AND THE PLAN'S NUMBER IS NOT A FALLBACK, which is what this branch used to do. It
             # assigned the plan's own smallest target - 7.7408 um, the cell that was ASKED for -
             # and handed it to `gate_across`, which printed `PASS  cells across: 13.0000 cells
@@ -321,16 +351,12 @@ def main(argv) -> int:
             # mesh's own points, and `gates._unreadable` exists to refuse exactly this input, so
             # the None goes through and the gate refuses itself rather than being skipped.
             cell = None
-            print("cell       could not be measured: " + pitch["why"][:120])
+            print("cell       could not be measured by either instrument")
+            print(f"           planes: {pitch['why'][:130]}")
+            print(f"           areas:  {areas['why'][:130]}")
             print("           the across gate is REFUSED and not judged: the only other cell to "
                   "divide a measured width by is the one the plan asked for, and that is a "
                   "request and not a measurement")
-        else:
-            cell = pitch["pitch_m"]
-            print("cell       %.4f um MEASURED: %d internal face planes over %.4f um is %d cells "
-                  "(asked for %.4f um, flat over %d of %d tolerances)"
-                  % (cell * 1e6, pitch["planes"], pitch["span_m"] * 1e6, pitch["cells"],
-                     min(plan.target_m) * 1e6, pitch["plateau"], len(pitch["scan"])))
         vs = [G.gate_position(err), G.gate_across(across, cell)]
         for a, b in (("fluid", "solid"), ("chip", "solid")):
             if (case / "constant" / a).exists() and (case / "constant" / b).exists():

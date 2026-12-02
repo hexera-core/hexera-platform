@@ -63,9 +63,17 @@ def engine():
 
 
 class _Patch:
-    """Only what the engine itself touches on a patch: `.centre`."""
+    """Only what the engine itself touches on a patch: `.name`, `.centre`, `.normal`, `.area`.
+
+    x-normal faces ONLY, deliberately: `cell_from_patch_areas` needs a face on all three axes to
+    solve the cell, so the real second instrument refuses on this fixture. That is what lets every
+    test written before it existed keep the meaning it had.
+    """
 
     def __init__(self, band_mid: float):
+        # `name` as well, because the real `measure.Patch` has one and a double that is missing a
+        # field of the type it stands in for fails for reasons that belong to the double.
+        self.name = "fluid_to_solid"
         c = np.zeros((4, 3))
         c[:, 0] = [0.019960, 0.020100, 0.020300, 0.020750]
         c[:, 1] = band_mid
@@ -88,11 +96,17 @@ def _case(tmp_path: Path, *, fluid: bool) -> Path:
     return case
 
 
-def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None, position_m: float) -> int:
+def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None,
+           position_m: float, areas_cell: float | None = -1.0) -> int:
     """Run `main` over `case` with every mesh and STL read replaced.
 
     `pitch_m` None is `cell_pitch` saying it could not measure the mesh's own cell; `position_m` is
     the wall's area-weighted error, which is the one lever for making a gate FAIL.
+
+    `areas_cell` is the SECOND instrument, `cell_from_patch_areas`. The default -1.0 leaves the
+    real function in place, which on this fixture's x-only patch refuses - so every test written
+    before the second instrument existed keeps the meaning it had. A float stands in for a
+    reading, and None stands in for a refusal.
     """
     M = mod.M
     band_mid = 0.5 * (mod.BAND_LO + mod.BAND_HI)
@@ -139,6 +153,24 @@ def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None, position_m: f
     monkeypatch.setattr(M, "conformality", conformality)
     monkeypatch.setattr(M, "patch_geometry", lambda *a, **k: _Patch(band_mid), raising=False)
     monkeypatch.setattr(M, "_read_stl", read_stl, raising=False)
+    if areas_cell != -1.0:
+        def cell_from_patch_areas(p, **kw):
+            if areas_cell is None:
+                return {"cell_m": None, "axes": [], "faces": 4,
+                        "axis_aligned_share": 1.0,
+                        "why": "FORCED BY THE TEST: the patch is not one area per "
+                               "axis, so its cells are not one size"}
+            return {"cell_m": (areas_cell, 107.1357e-6, 100.6036e-6),
+                    "faces": 5_387_302, "axis_aligned_share": 1.0,
+                    "axes": [{"axis": 0, "faces": 2_100_000, "share": 1.0,
+                              "spread_rel": 0.0},
+                             {"axis": 1, "faces": 1_800_000, "share": 1.0,
+                              "spread_rel": 0.0},
+                             {"axis": 2, "faces": 1_487_302, "share": 1.0,
+                              "spread_rel": 0.0}],
+                    "why": ""}
+        monkeypatch.setattr(M, "cell_from_patch_areas", cell_from_patch_areas,
+                            raising=False)
     return mod.main(["bodyfit_engine_three.py", str(case), "--measure-only"])
 
 
@@ -215,3 +247,105 @@ def test_a_case_with_no_fluid_region_fails_loudly(engine, monkeypatch, tmp_path,
         f"nothing about whether the mesh had been judged:\n{out}")
     assert "ROSTER     PASS" not in out
     assert "fluid" in out.split("ROSTER", 1)[1], "the verdict must say what was missing"
+
+
+# ----------------------------------------------- THREE: the second instrument
+#: The plate's own delivered x cell, which the interface patch's face areas recover exactly.
+AREAS_CELL_M = 7.738989e-6
+
+
+def test_the_face_areas_answer_when_the_plane_count_cannot(engine, monkeypatch, tmp_path, capsys):
+    """This is the measurement the delivery is waiting on.
+
+    `cell_pitch` has no answer available at plate scale: the root mesh costs about 99 GB to read,
+    and on a region its planes stop at every wall, where span/(planes+1) gave 14.843635 um against
+    a truth of 7.738989 - 6.78 cells across a channel whose true count is 13. The face areas of the
+    patch the engine has already loaded give the cell exactly.
+    """
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=None,
+                position_m=1.0e-9, areas_cell=AREAS_CELL_M)
+    out = capsys.readouterr().out
+    assert "MEASURED from the interface patch's own face areas" in out, out
+    assert "7.7390 um MEASURED" in out, out
+    assert "the plane count could not answer" in out, (
+        "the run used the second instrument without saying the first one had failed")
+    across = [ln for ln in out.splitlines() if "cells across" in ln and ln.startswith("PASS")]
+    assert across, f"the across gate did not reach a PASS on a measured cell:\n{out}"
+    assert "13.0" in across[0], across[0]
+    assert "ROSTER     PASS" in out
+    assert rc == 0
+
+
+def test_the_areas_answer_is_the_mesh_and_not_the_plan(engine, monkeypatch, tmp_path, capsys):
+    # The defect this whole area replaces was the plan's 7.7408 um wearing the word measured. Feed
+    # the areas a cell that is nothing like the plan's and the verdict must follow the areas.
+    _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=None,
+           position_m=1.0e-9, areas_cell=9.1234e-6)
+    out = capsys.readouterr().out
+    assert "9.1234 um MEASURED" in out, out
+    verdicts = [ln for ln in out.splitlines() if "cells across" in ln
+                and ln.startswith(("PASS", "FAIL", "N/A"))]
+    assert verdicts
+    for line in verdicts:
+        assert PLAN_ASKED_UM not in line, f"the plan's own cell is in the across verdict: {line}"
+
+
+def test_both_instruments_are_cross_checked_when_both_answer(engine, monkeypatch, tmp_path,
+                                                             capsys):
+    # Two independent readings agreeing is the strongest thing that can be said about this number.
+    _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=8.3858e-6,
+           position_m=1.0e-9, areas_cell=8.3858e-6)
+    out = capsys.readouterr().out
+    assert "8.3858 um MEASURED" in out
+    assert "cross-check" in out, "both instruments answered and neither was compared to the other"
+    assert "8.3858 um, +0.000%" in out, out
+
+
+def test_a_disagreement_between_the_instruments_is_printed_not_hidden(engine, monkeypatch,
+                                                                      tmp_path, capsys):
+    # If the two disagree we want to know before quoting either, and the plane count stays the
+    # answer because it is the one with a validated history.
+    _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=8.0e-6,
+           position_m=1.0e-9, areas_cell=9.0e-6)
+    out = capsys.readouterr().out
+    assert "8.0000 um MEASURED" in out, "the plane count must still be the answer it reports"
+    assert "9.0000 um, +12.500%" in out, out
+
+
+def test_neither_instrument_still_refuses_and_says_both_reasons(engine, monkeypatch, tmp_path,
+                                                                capsys):
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=None,
+                position_m=1.0e-9, areas_cell=None)
+    out = capsys.readouterr().out
+    assert "could not be measured by either instrument" in out, out
+    assert "planes:" in out and "areas:" in out, (
+        "a refusal that does not say why each instrument failed cannot be acted on")
+    assert "FORCED BY THE TEST" in out, "the areas' own reason was not printed"
+    assert "um MEASURED" not in out
+    assert "ROSTER     PASS" not in out
+    assert rc != 0
+
+
+def test_the_cross_check_says_so_when_only_the_planes_answered(engine, monkeypatch, tmp_path,
+                                                               capsys):
+    _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=8.3858e-6,
+           position_m=1.0e-9, areas_cell=None)
+    out = capsys.readouterr().out
+    assert "8.3858 um MEASURED" in out
+    assert "cross-check unavailable" in out, out
+    assert "FORCED BY THE TEST" in out
+
+
+def test_the_default_fixture_leaves_the_real_second_instrument_in_place(engine, monkeypatch,
+                                                                       tmp_path, capsys):
+    # The tests written before the second instrument existed must keep their meaning: this
+    # fixture's patch has x-normal faces only, so the real function refuses and the engine falls
+    # through to the same refusal those tests assert.
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=None, position_m=1.0e-9)
+    out = capsys.readouterr().out
+    assert "could not be measured" in out
+    assert "um MEASURED" not in out
+    assert "no faces normal to axis" in out, (
+        "the real cell_from_patch_areas was not reached, so the default fixture is not exercising "
+        f"the path the older tests rely on:\n{out}")
+    assert rc != 0
