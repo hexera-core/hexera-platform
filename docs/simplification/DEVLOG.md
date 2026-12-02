@@ -1135,17 +1135,16 @@ So the honest refusal costs nist_ctc_05 its simplification locally: the 47-part 
 the last one in that one part only.
 
 **Given 240 s instead**, the re-measurement read **+0.0882%** at 1.02 x the size, against its sign again, and stopped.
-This is not the random disagreement the two-hole package showed (-0.0041 / +0.1076 / -0.0070%). Fifteen filled holes
-read about +0.08% at every size near h. That is the whole-part mesh's own discretisation error around the holes: a
-coarse mesh is too stiff where a hole concentrates stress, and filling the holes removes that excess stiffness, which
-outweighs the true change. A re-measurement at nearby sizes cannot remove a bias, and the rule correctly refused to
-decide on it.
+I first read this as a bias of the whole-part mesh around the holes. **That was wrong** (see the next entry): moving
+the end trim by about 0.1 mm made the same fifteen features read **-0.0202%**. The whole-part readings of this part
+move by about 0.1% with any small change of its meshes, and the two nearby sizes happened to move the same way. The
+rule still did what it should: it did not decide on readings that contradicted the physics.
 
 | run | package | 1.00 h | 1.02 h | 0.98 h | outcome |
 |---|---|---|---|---|---|
 | live cc04979e5 | hole2 + hole3 | +0.1076% | (-0.0070%, bench) | (-0.0041%, bench) | would rescue if time allowed |
 | local, 120 s | 15 features | +0.0694% | not started (37 s left of 50) | - | refused |
-| local, 240 s | 15 features | +0.0694% | +0.0882% | not solved | refused: bias |
+| local, 240 s | 15 features | +0.0694% | +0.0882% | not solved | refused |
 
 **Rescreen (47 parts, three pinned containers):** identical to the last rescreen except nist_ctc_05 (above). The total
 was 1432 s against 1313 s, spread a few seconds per part with no part's outcome or check path changed. The machine was
@@ -1177,3 +1176,44 @@ their screens cannot change):
 | KFL08 housing | trim moved 0.23% | kept blend4 | kept blend4 |
 | Hirth joint | axis changes | no candidate | no candidate |
 | nist_ctc_03, nist_ftc_07 | no end face under either box | refused (too large; removal clock) | the same |
+
+## 2026-12-03 - the mesh's size includes what curvature refines; nist_ctc_04 refused in 9 s, the tee's pair side by side
+
+**The estimate was off up to 8x.** `estimated_tets` counts the part's volume at h (half the thinnest wall). The
+check's mesher also refines every curved face to 12 elements a turn (`Mesh.MeshSizeFromCurvature`), which the volume
+does not see. Meshed originals against the estimate, 23 corpus parts: from 0.63x (SHF08) to 8.2x (impeller_12swept);
+nist_ctc_01 8.0x, DN15_Stamped_Flange 6.5x, holeplate_r2 6.1x, KFL08 6.1x, nist_ctc_05 3.1x. The estimate decides
+whether the original solves beside the driver (the pair must fit the 500k-tet solve limit), so DN15's 409k + 440k
+tets ran side by side as "68k each", while the tee's 199k + 203k were kept apart as "263k each".
+
+**`mesh_tets`** = 0.75 x the volume estimate + 19 x the surface triangles curvature adds (`refined_triangles`: on
+each curved face, size 2 pi r / 12 at its median curvature radius over a 3 x 3 sample, where that is under h). Fitted
+on the same 23 parts: log error 0.38 rms (x1.47) against 1.00 (x2.7). Worst now 0.31x (holeplate_r2, whose many close
+holes keep the whole plate fine) and 2.2x (KFL08). It costs 0.01-0.04 s a part. It is used for:
+- the side-by-side decision and the re-measurement's pairs: the driver's and the original's mesh_tets must fit
+  together;
+- a new early refusal when the simplified part's or the ORIGINAL's mesh_tets is over 1.5x the limit (every kept
+  removal solves the original). The 1.5 leaves room for the fit's 2.2x worst over-estimate. The old volume-only gate
+  stays as it was. The pieces' memory budget still uses the volume estimate, because changing it changes how many
+  pieces run at once, which needs its own timing.
+
+**Rescreen (47 parts, three pinned containers)** against the last screen, with the load-case fix as the baseline for
+its six parts:
+
+| part | before | after |
+|---|---|---|
+| tee_dn50_8b | kept 8 holes, 54.9 s (pair one after the other) | the same, **33.9 s** (side by side) |
+| tee_reducing | kept 4 holes, 65.0 s | the same, **42.5 s** |
+| PVC_90d_Elbow | kept blend6, 51.6 s | the same, 41.9 s |
+| nist_ctc_04 | out of time at 120 s (135.7 s total; its original meshes to 1.33M tets) | **refused in 8.7 s**: "needs about 844106 tets ... finer on its curved faces" (after the original gate, rerun alone) |
+| nist_ctc_05 | refused (package +0.0694%, against its sign) | **kept 15 features**, package -0.0202% |
+| Schenkel, impeller_12swept, KFL08 | refused / kept as before | the same, 11-19 s slower (pairs now one after the other: Schenkel's is 532k tets) |
+
+Total 1465 s -> 1404 s before the original gate (nist_ctc_04 alone then saves another 127 s). No other outcome changed.
+
+**nist_ctc_05 is the noise again.** Its tight box moved the end trim by under 1e-4 of the part's length (about 0.1 mm).
+The original then meshed to 173,543 tets instead of 167,458, and the same fifteen features read -0.0202% (possible
+sign, inside the budget) where they had read +0.0694% and +0.0882%. The per-feature ledger (pieces at h/2) sums to
+about -0.08%. So the accept now agrees with the ledger, but on this part the whole-part package check is about as
+precise as the budget itself. Whether it accepts depends on sub-millimetre geometry. The cluster-local check (DEVLOG
+2 Dec, late night) is the way to make it not depend on that.

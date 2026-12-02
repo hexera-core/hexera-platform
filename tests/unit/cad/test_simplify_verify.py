@@ -527,6 +527,7 @@ def test_side_by_side_the_driver_and_the_original_each_get_half_the_solver_threa
     assert pv.driver["original"]["side_by_side"] is True and pv.driver["original"]["threads"] == V.WHOLE_THREADS // 2
     # one after the other, each has them all (the spec carries none: the child's default, WHOLE_THREADS)
     monkeypatch.setattr(V, "estimated_tets", lambda volume, h: 600)
+    monkeypatch.setattr(V, "mesh_tets", lambda shape, h: 600)
     alone = _VolumeRunner()
     pv = V.verify_package(plate, simplified, feats, budget=0.02, margin=0.5, deadline=time.monotonic() + 120,
                           max_tets=1000, runner=alone, jobs=1)
@@ -541,6 +542,7 @@ def test_the_original_waits_for_the_driver_when_the_two_would_not_fit_the_memory
     runner = _MeetingRunner()
     # each one fits the cap, the two together do not
     monkeypatch.setattr(V, "estimated_tets", lambda volume, h: 600)
+    monkeypatch.setattr(V, "mesh_tets", lambda shape, h: 600)
     pv = V.verify_package(plate, simplified, feats, budget=0.02, margin=0.5, deadline=time.monotonic() + 120,
                           max_tets=1000, runner=runner, jobs=1)
     assert est > 0 and runner.met is False
@@ -639,6 +641,7 @@ def test_an_original_solved_beside_the_driver_is_reserved_its_time_alone(monkeyp
                      max_tets=10 ** 6, runner=beside, jobs=1)
     assert [s["kind"] for s in beside.specs].count(V.PIECE) == 2 * len(feats)
     monkeypatch.setattr(V, "estimated_tets", lambda volume, h: 600)       # the two do not fit side by side
+    monkeypatch.setattr(V, "mesh_tets", lambda shape, h: 600)
     alone = _SlowOriginalRunner()
     V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 56,
                      max_tets=1000, runner=alone, jobs=1)
@@ -1029,3 +1032,54 @@ def test_a_part_with_no_faces_at_its_trimmed_ends_abstains_before_any_mesh():
 def test_a_driver_with_no_trimmed_end_faces_is_not_retried_in_other_mesher_modes():
     assert not V._retry_mesh({"ok": False, "why": "no trimmed end faces to load"})
     assert V._retry_mesh({"ok": False, "why": "worker died"})
+
+
+# THE MESH'S SIZE INCLUDES WHAT CURVATURE REFINES
+
+
+def test_a_flat_part_is_estimated_by_its_volume_and_a_curved_one_by_its_curvature_too():
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    h = 5.0
+    assert V.refined_triangles(box, h) == 0.0
+    assert V.mesh_tets(box, h) == int(V.TETS_PER_VOLUME_TET * V.estimated_tets(V.volume(box), h))
+    plate = _plate_with_holes()                    # two 4 mm holes: 12 a turn is 2.1 mm, under h
+    extra = V.refined_triangles(plate, h)
+    hole_wall = 2 * (2 * np.pi * 4.0 * 10.0)
+    size = 2 * np.pi * 4.0 / V.CURVATURE_ELEMENTS
+    assert extra == pytest.approx(hole_wall / (np.sqrt(3) / 4) * (1 / size ** 2 - 1 / h ** 2), rel=1e-6)
+    assert V.mesh_tets(plate, h) > V.TETS_PER_VOLUME_TET * V.estimated_tets(V.volume(plate), h) + 1000
+    assert V.refined_triangles(plate, 1.0) == 0.0  # holes coarser than h are not refined
+
+
+def test_a_part_whose_curvature_would_make_too_large_a_mesh_abstains_before_meshing():
+    pytest.importorskip("OCP")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    for x in range(40, 170, 10):                   # thirteen 1 mm holes: 0.52 mm a side on their walls
+        hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(float(x), 30, -1), gp_Dir(0, 0, 1)), 1.0, 12.0).Shape()
+        plate = BRepAlgoAPI_Cut(plate, hole).Shape()
+    lc = V.load_case(V.tight_bbox_of(plate))
+    bb = V.bbox_of(plate)
+    diag = math.dist(bb[:3], bb[3:])
+    t = V.trim(plate, lc, diag)
+    h = V.mesh_size(diag, V.wall_thickness(t, diag))
+    by_volume, by_mesh = V.estimated_tets(V.volume(t), h), V.mesh_tets(t, h)
+    limit = int(by_mesh / V.MESH_TETS_LIMIT_FACTOR) - 1      # the volume fits, the curvature-refined mesh does not
+    assert by_volume <= limit
+    runner = _Runner()
+    pv = V.verify_package(plate, plate, [], budget=0.001, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=limit, runner=runner)
+    assert runner.specs == [] and "finer on its curved faces" in pv.abstained
+    assert pv.driver["mesh_tets"] == by_mesh
+    # the holes filled, the simplified part is a box that fits: the original, which every kept removal solves, does not
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    pv = V.verify_package(plate, box, [], budget=0.001, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=limit, runner=runner, load=lc)
+    assert runner.specs == [] and pv.driver["mesh_tets"] <= limit < pv.driver["original_mesh_tets"]
+    assert "finer on its curved faces" in pv.abstained

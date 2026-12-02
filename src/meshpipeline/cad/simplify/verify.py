@@ -348,6 +348,67 @@ def estimated_tets(volume: float, h: float) -> int:
     return int(abs(volume) / (_TET_VOLUME * h ** 3)) if h > 0 else 0
 
 
+#: the mesher's elements per full turn of a curved face (mesh_brep: Mesh.MeshSizeFromCurvature)
+CURVATURE_ELEMENTS = 12
+#: mesh_tets = this x estimated_tets + TETS_PER_REFINED_TRIANGLE x the surface triangles curvature adds. Fitted on 23
+#: corpus parts' meshed originals (2 Dec, DEVLOG): log error 0.38 rms (x1.47) against 1.00 (x2.7) for the volume alone,
+#: whose worst were 0.12x (impeller_12swept), 0.13x (nist_ctc_01) and 0.15x (DN15_Stamped_Flange)
+TETS_PER_VOLUME_TET = 0.75
+TETS_PER_REFINED_TRIANGLE = 19.0
+#: a part whose mesh_tets is over this many times the solve limit is not meshed: the fit's largest over-estimate in
+#: sample was 2.2x (KFL08), so this refuses at worst a part a little over two thirds of the limit; nist_ctc_04, 84k by
+#: the volume and 848k by mesh_tets, meshed to 1.33M tets before it was refused
+MESH_TETS_LIMIT_FACTOR = 1.5
+
+
+def refined_triangles(shape, h: float) -> float:
+    """The surface triangles the mesher adds for curvature: on each curved face, size 2 pi r / CURVATURE_ELEMENTS at
+    its median curvature radius over a 3 x 3 sample, where that is under h; the triangles at that size less those at
+    h."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.BRepTools import BRepTools
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    if h <= 0:
+        return 0.0
+    extra = 0.0
+    tri = math.sqrt(3.0) / 4.0
+    ex = TopExp_Explorer(shape, TopAbs_FACE)
+    while ex.More():
+        face = TopoDS.Face_s(ex.Current())
+        ex.Next()
+        surf = BRepAdaptor_Surface(face)
+        if surf.GetType() == GeomAbs_Plane:
+            continue
+        u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+        ks = []
+        for a in (0.2, 0.5, 0.8):
+            for b in (0.2, 0.5, 0.8):
+                pr = BRepLProp_SLProps(surf, u0 + a * (u1 - u0), v0 + b * (v1 - v0), 2, 1e-9)
+                if pr.IsCurvatureDefined():
+                    ks.append(max(abs(pr.MaxCurvature()), abs(pr.MinCurvature())))
+        k = float(np.median(ks)) if ks else 0.0
+        if k <= 0:
+            continue
+        size = min(h, max(h / 200.0, 2.0 * math.pi / k / CURVATURE_ELEMENTS))
+        if size < h:
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, g)
+            extra += g.Mass() / tri * (1.0 / size ** 2 - 1.0 / h ** 2)
+    return extra
+
+
+def mesh_tets(shape, h: float) -> int:
+    """The tets the check's mesher makes of `shape` at `h`, curvature refinement included (TETS_PER_VOLUME_TET)."""
+    return int(TETS_PER_VOLUME_TET * estimated_tets(volume(shape), h)
+               + TETS_PER_REFINED_TRIANGLE * refined_triangles(shape, h))
+
+
 # ------------------------------------------------------------------------------------------------
 # geometry (parent process, OpenCASCADE)
 
@@ -623,7 +684,7 @@ def mesh_brep(brep: str, h: float, pick: Callable[[Sequence[float]], str | None]
         gmsh.model.occ.synchronize()
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.MeshSizeMin", h / 200)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_ELEMENTS)
         gmsh.option.setNumber("Mesh.ElementOrder", 2)
         gmsh.option.setNumber("Mesh.HighOrderOptimize", ho)
         # without the optimiser curved 10-node tets fold (CalculiX "nonpositive jacobian");
@@ -1278,6 +1339,14 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         return _abstain(features, f"the part needs about {est} tets at {h:.3g} (half its thinnest "
                         f"wall), more than this check solves ({max_tets})", budget=budget,
                         margin=margin, driver=driver_info)
+    est_mesh, orig_mesh = mesh_tets(t_simp, h), mesh_tets(t_orig, h)
+    driver_info.update(mesh_tets=est_mesh, original_mesh_tets=orig_mesh)
+    # the original as well as the simplified part: every way a removal is kept solves it (the bound, the package
+    # check). nist_ctc_04's simplified part is under the limit, its original 844k, and its solves ran out the clock
+    if max(est_mesh, orig_mesh) > MESH_TETS_LIMIT_FACTOR * max_tets:
+        return _abstain(features, f"the part needs about {max(est_mesh, orig_mesh)} tets at {h:.3g} (half its "
+                        f"thinnest wall, finer on its curved faces), more than this check solves ({max_tets})",
+                        budget=budget, margin=margin, driver=driver_info)
     if isinstance(lc, LoadCase) and not _has_end_faces(t_orig, lc):
         # known before any mesh: the driver could only fail, in every mesher mode (DN15_Stamped_Flange, 82 s)
         return _abstain(features, "the standard test load could not be placed: the part has no faces at its trimmed "
@@ -1299,7 +1368,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         # driver meshed another way solves the original again in its own (_bound_package).
         early_original = None
         half: int | None = None
-        if bounding and est + estimated_tets(volume(t_orig), h) <= max_tets:
+        # the pair's memory by mesh_tets: the volume alone put DN15_Stamped_Flange's 409k + 440k tets side by side as
+        # 68k each, and kept the tee's 199k + 203k apart as 263k each
+        if bounding and est_mesh + orig_mesh <= max_tets:
             # each on half the solver threads: two four-thread solves on the worker's four vCPUs each ran 2.06x
             # slower than alone (live nist_ctc_05, 2 Dec: the driver's solve 30.5 s against 14.8; its single-thread
             # meshing 10.0 against 10.2), where two threads lose nothing on two physical cores (10.8 s against 10.4)
@@ -1446,7 +1517,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         if package.get("noise") and PACKAGE_REMEASURE:
             # the pair is timed as the solves already made were, alone; side by side when both fit the memory
             alone = max(driver_s, original_s) / (SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0)
-            est_o = estimated_tets(volume(t_orig), h * min(PACKAGE_REMEASURE))
+            est_o = mesh_tets(t_orig, h * min(PACKAGE_REMEASURE))
             beside = 2 * est_o <= max_tets
             pair_s = REMEASURE_SLOWER * alone * (SIDE_BY_SIDE_SLOWDOWN if beside else 2.0)
             package = _remeasure(package, kept, t_orig=t_orig, budget=budget, runner=runner, root=root, h=h, lc=lc,
