@@ -316,7 +316,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--timeout", type=int, default=7200, help="seconds, per stage")
     p.add_argument("--skip-ports", action="store_true",
                    help="the mesh already has inlet and outlet patches")
-    p.add_argument("--dry", action="store_true", help="write the case and stop")
+    p.add_argument("--dry", action="store_true",
+                   help="write the case and stop: no previous run is cleared and nothing is "
+                        "solved, so a finished run keeps its readings")
     a = p.parse_args(argv[1:])
     run = Path(a.run_dir)
     # PHYSICAL CORES, not os.cpu_count(). Open MPI maps a slot to a core, so on this box
@@ -399,21 +401,6 @@ def main(argv: list[str]) -> int:
     print(f"solving       {cht.SOLVER} on {spec.cores} core(s), at most {spec.iterations} "
           f"iterations in chunks of {a.chunk}")
 
-    # CLEAR THE PREVIOUS RUN FIRST, and this is not housekeeping.
-    #
-    # `controlDict` uses `startFrom latestTime`, because the run is chunked, because none of this
-    # solver's own stopping mechanisms work. So a workspace with time directories in it CONTINUES
-    # them, and `decomposePar -force` decomposes that latest time rather than time 0. Measured: a
-    # run that had its inlet corrected from (1 0 0) to (0 0 1) solved 1500 more iterations against
-    # the old (1 0 0), drove the coolant into the fin sidewalls, reported sum(phi) as exactly zero
-    # and heated the metal to 562 K. Everything about it looked like a mesh problem.
-    readings, times = cht.clear_previous_run(run)
-    posts = cht.clear_post(run)
-    if times or readings or posts:
-        print(f"\ncleared an earlier run from this workspace: {times} time director(y/ies), "
-              f"{readings} reading(s), {posts} postProcessing director(y/ies). Without this the "
-              "solver would continue that run instead of reading what is about to be written.")
-
     fluid_patches = found[cht.FLUID]
     solid_patches = {r: ps for r, ps in found.items() if r != cht.FLUID}  # noqa: C416
     try:
@@ -428,7 +415,38 @@ def main(argv: list[str]) -> int:
         print(f"removed {len(gone)} field(s) in 0/ written before the ports were cut, whose "
               f"boundaryField does not name them: {', '.join(gone)}")
     if a.dry:
+        # WRITE THE CASE AND STOP, AND THE GUARD GOES HERE: above every line that deletes
+        # anything, not just above the solve. `cht.clear_previous_run` and `cht.clear_post` used
+        # to run twenty lines ABOVE this return, so `--dry` deleted every time directory, every
+        # `processor*/<time>` and the whole `postProcessing` tree - which is where a finished
+        # solve's acceptance readings live and is the only record of what the mesh did. Measured
+        # on a throwaway three-region run: `--dry` returned 0 having removed 13 files belonging
+        # to the run before it, the whole postProcessing tree included. The sibling engine made
+        # the identical mistake with `--measure-only`, twenty lines above a `shutil.rmtree`, and
+        # it cost a 59,058,510 cell mesh (601d563aa). A mode that does not solve has to be
+        # guarded against what DESTROYS, not against what is slow.
         return 0
+
+    # CLEAR THE PREVIOUS RUN NOW: after the `--dry` return, before anything is decomposed or
+    # solved. This is not housekeeping.
+    #
+    # `controlDict` uses `startFrom latestTime`, because the run is chunked, because none of this
+    # solver's own stopping mechanisms work. So a workspace with time directories in it CONTINUES
+    # them, and `decomposePar -force` decomposes that latest time rather than time 0. Measured: a
+    # run that had its inlet corrected from (1 0 0) to (0 0 1) solved 1500 more iterations against
+    # the old (1 0 0), drove the coolant into the fin sidewalls, reported sum(phi) as exactly zero
+    # and heated the metal to 562 K. Everything about it looked like a mesh problem.
+    #
+    # AND IT IS STILL CORRECT HERE, which is what let it move below the case write rather than the
+    # guard move above it: `cht._KEEP` holds "0", "constant", "system" and "triSurface", so the
+    # case `write_case` just wrote is not among what gets cleared. Only the previous run's own
+    # time directories and `processor*/<time>` go, and they still go before decomposePar.
+    readings, times = cht.clear_previous_run(run)
+    posts = cht.clear_post(run)
+    if times or readings or posts:
+        print(f"\ncleared an earlier run from this workspace: {times} time director(y/ies), "
+              f"{readings} reading(s), {posts} postProcessing director(y/ies). Without this the "
+              "solver would continue that run instead of reading what is about to be written.")
 
     stages: dict[str, float] = {}
 
