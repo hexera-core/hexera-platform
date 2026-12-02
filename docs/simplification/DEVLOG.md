@@ -1339,3 +1339,36 @@ its size. A piece that contradicts a feature's own label is refused the same way
 Rescreen (47 parts): no part's verdicts changed apart from nist_ctc_05, whose pieces differ with the clock from run
 to run (this run read -0.1021% again, over the budget). The same seven parts are kept with the same features. The
 rule costs nothing on today's corpus and closes the hole KFL08 showed.
+
+## Where the check stands (3 Dec)
+
+**How a removal is kept, end to end**
+1. Inspection ranks candidates. Features near the load case's ends are never removed (the fixed and loaded faces).
+2. Size gates, before any mesh. The volume estimate and `mesh_tets` (the original as well as the simplified part)
+   must fit the 500k-tet solve limit. The load case is placed on the part's real extent (`tight_bbox_of`), and the
+   trimmed part must have faces at both cuts.
+3. The bound: the driver and the original solve side by side when their `mesh_tets` fit together. When every subset
+   of the removals is provably within the budget, everything is kept on those two (or four) solves.
+4. Otherwise each feature gets a piece pair (memory by `mesh_tets`). Estimates read against the feature's own sign
+   are not verified. The screen (0.5 x budget) and the ledger (sum <= budget) follow.
+5. The package: the whole-part solve, and beside it the clusters of overlapping features in one piece each. Both must
+   be inside the budget, at the larger reading. The clusters alone decide when the whole part read against its sign;
+   the whole part alone when no cluster can be cut. The clock (120 s) stops anything unfinished, which then keeps
+   nothing.
+
+**Verified, and how**
+- Unit: tests/unit/cad/test_simplify_verify.py (74) and test_simplify_result.py, every path above with a fake runner.
+  Native: 4 tests with the real gmsh and solver in the worker image, one of them a real cluster. Full sharded suite on
+  4ced06446: 26,445 passed (one artefact of running from a worktree).
+- Corpus: 47 parts screened locally on the worker pin after every change. The same seven parts simplify with the same
+  features: heat sink, KFL08, PVC elbow, SK08, holeplate_r2, tee_dn50_8b, tee_reducing. nist_ctc_05 is at its clock's
+  edge and, when it finishes, measures -0.102%: refused.
+- Live (raymond): tee 64 s and heat sink 29 s checks, both simplified; holeplate_r2 simplified on clusters and whole
+  part (96 s); PVC elbow simplified on its corrected axis; nist_ctc_05 refused at 66 s with no time for pieces.
+
+**Open**
+- The live worker solves about 2.2x slower than the local pin and varies by about half from run to run. Its logs
+  need `gcloud auth login`.
+- A payoff gate: the check is worth running only when the cells it can save outweigh its time. That needs the
+  product's own size plan (the AI's), not the check's h.
+- The 0.9 in `CLUSTER_READS` and the 0.5 screen margin are fitted in sample (bench median 0.94; 82 removals).
