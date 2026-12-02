@@ -209,7 +209,20 @@ def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None,
                 "parallel_fallback": None,
                 "area_share_over": {mod.G.POSITION_TAIL_BAR_M:
                                     0.0 if position_m < mod.G.POSITION_TAIL_BAR_M else 0.019},
-                "area_share": (0.5, 0.3, 0.2), "depth_axis": 1, "why": ""}
+                "area_share": (0.5, 0.3, 0.2), "depth_axis": 1,
+                # `per_axis` AS THE REAL ONE RETURNS IT. Without it `gate_position`'s per-axis arm
+                # has nothing to compare and refuses the whole gate, which is correct of the gate
+                # and was stale of this double: the arm reads each axis's error against THAT
+                # axis's own cell, so a report with no per-axis block cannot be cleared. Both
+                # means, because the real record carries both and the gate prefers the
+                # area-weighted one; here every face of an axis carries the same error so they are
+                # the same number, as they are on the delivered plate, where every x-normal face is
+                # 10,777.6804 um2 and every z-normal face 829.0790 um2.
+                "per_axis": {
+                    ax: {"faces": n, "area_share": sh, "mean_m": position_m,
+                         "mean_area_weighted_m": position_m, "max_m": position_m}
+                    for ax, n, sh in (("x", 771, 0.5), ("y", 463, 0.3), ("z", 308, 0.2))},
+                "why": ""}
 
     def cells_across(p, axis, passage_m, *, band=None, **kw):
         return {"walls": 619, "median_m": mod.CHANNEL, "cv": 0.004,
@@ -302,8 +315,11 @@ def test_a_measured_cell_still_reaches_its_verdict(engine, monkeypatch, tmp_path
     Without this, "refuse when the cell is None" could be implemented as "refuse always" and every
     test above would still pass.
     """
+    # `areas_cell` matches the pitch so the two instruments agree and the cross-check line is
+    # not what this test is reading; it is here because the per-axis position arm needs a cell on
+    # all three axes and only this instrument reads three.
     rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=8.3858e-6,
-                position_m=1.0e-9)
+                position_m=1.0e-9, areas_cell=8.3858e-6)
     out = capsys.readouterr().out
     assert "8.3858 um MEASURED" in out
     assert "PASS  cells across: 12.0000 cells across" in out, (
@@ -443,8 +459,16 @@ def test_the_default_fixture_leaves_the_real_second_instrument_in_place(engine, 
 # measurement arms reached the roster.
 
 def _good(engine, monkeypatch, case, capsys):
-    """Drive a complete clean case, and assert the fixture itself passes."""
-    rc = _drive(engine, monkeypatch, case, pitch_m=8.3858e-6, position_m=1.0e-9)
+    """Drive a complete clean case, and assert the fixture itself passes.
+
+    `areas_cell` IS SUPPLIED, and that is not padding. `gate_position`'s per-axis arm needs a cell
+    on every axis, and the only instrument that reads three axes is `cell_from_patch_areas`, which
+    refuses on this fixture's deliberately x-normal-only patch. A real complete run has the cell:
+    the plate's own patch answered 7.7390 um. A fixture standing for a complete run and carrying no
+    three-axis cell is standing for a run that could not judge its own wall position.
+    """
+    rc = _drive(engine, monkeypatch, case, pitch_m=8.3858e-6, position_m=1.0e-9,
+                areas_cell=8.3858e-6)
     out = capsys.readouterr().out
     return rc, out
 

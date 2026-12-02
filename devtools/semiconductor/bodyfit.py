@@ -150,7 +150,8 @@ def main(argv) -> int:
           % {"faces": err["faces"], "awm": err["area_weighted_mean_m"] * 1e6,
              "med": err["median_m"] * 1e6, "p95": err["p95_m"] * 1e6,
              "p99": err["p99_m"] * 1e6, "max": err["max_m"] * 1e6})
-    verdicts.append(G.gate_position(err))
+    # The per-axis arm needs this axis's own cell; see `gates.gate_position`.
+    verdicts.append(G.gate_position(err, M.cell_from_patch_areas(p).get("cell_m")))
 
     across = M.cells_across(p, 0, channel, band=band)
     if across["median_m"] is not None:

@@ -230,7 +230,16 @@ def main(argv):
         p = M_patch(case)
         print()
         print("the number this was all for:")
-        print("  " + G.gate_position(p).line())
+        # `gate_position` takes `measure.wall_position_error`'s REPORT and a cell, not a
+        # patch. Handing it the patch raised inside the gate and the except below printed
+        # "could not measure the wall", so this devtool has never shown the number it says
+        # it is all for.
+        err = M.wall_position_error(p, M_tri(case)) if "M_tri" in dir() else None
+        if err is None:
+            print("  (this devtool has no CAD surface to measure against; "
+                  "use bodyfit_engine_three.py --measure-only)")
+        else:
+            print("  " + G.gate_position(err, M.cell_from_patch_areas(p).get("cell_m")).line())
     except Exception as e:                                        # noqa: BLE001
         print(f"(could not measure the wall: {e})")
     return 0

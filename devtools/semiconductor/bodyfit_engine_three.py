@@ -794,7 +794,13 @@ def main(argv) -> int:
             print("           the across gate is REFUSED and not judged: the only other cell to "
                   "divide a measured width by is the one the plan asked for, and that is a "
                   "request and not a measurement")
-        vs = [G.gate_position(err), G.gate_across(across, cell)]
+        # THE CELL REACHES THE POSITION GATE. Its per-axis arm compares each axis's wall error
+        # against THAT axis's own cell, and with no cell it appended "the caller handed over
+        # no cell" to every verdict and the roster came back FAIL for a reason that was not
+        # about the mesh. `areas["cell_m"]` is the three delivered edges read off the
+        # interface patch's own face areas; when it is None the gate refuses itself and says
+        # so, which is the behaviour that was wanted and not the one that was happening.
+        vs = [G.gate_position(err, areas.get("cell_m")), G.gate_across(across, cell)]
         for a, b in (("fluid", "solid"), ("chip", "solid")):
             if (case / "constant" / a).exists() and (case / "constant" / b).exists():
                 # BOTH REGION MESHES ARE READ HERE, which on the plate is two 20 million face

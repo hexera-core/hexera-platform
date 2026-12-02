@@ -179,6 +179,12 @@ def _clean(engine, monkeypatch, tmp_path, *, root: bool = False, **kw):
                       boundary=ROOT_BOUNDARY_FACES)
     kw.setdefault("pitch_m", 8.3858e-6)
     kw.setdefault("position_m", 1.0e-9)
+    # A THREE-AXIS CELL, because `gate_position`'s per-axis arm compares each axis's wall error
+    # against that axis's own cell and refuses when it has none. The shared fake leaves
+    # `cell_from_patch_areas` real, and the real one refuses on this fixture's x-normal-only patch,
+    # so without this every "clean" case failed the wall-position gate and the driver exited 1 -
+    # which made this helper's promise that every gate passes untrue.
+    kw.setdefault("areas_cell", 8.3858e-6)
     return _drive(engine, monkeypatch, case, **kw)
 
 
@@ -404,8 +410,11 @@ def test_a_stage_that_raises_still_reports_that_it_ended(engine, monkeypatch, tm
         raise RuntimeError("FORCED BY THE TEST: the patch areas could not be solved")
 
     monkeypatch.setattr(engine.M, "cell_from_patch_areas", boom, raising=False)
+    # `areas_cell=-1.0` leaves the real function in place so the `boom` above survives: `_clean`
+    # otherwise replaces it with a fake that answers, and this test would then be driving a
+    # measurement that cannot raise.
     with pytest.raises(RuntimeError):
-        _clean(engine, monkeypatch, tmp_path)
+        _clean(engine, monkeypatch, tmp_path, areas_cell=-1.0)
     out = capsys.readouterr().out
     areas = _stage_lines(out).get("areas", [])
     assert len(areas) == 2, (
@@ -635,7 +644,10 @@ def test_a_pitch_stage_whose_reader_refused_prints_no_rate(engine, monkeypatch, 
     """
     tick = itertools.count()
     monkeypatch.setattr(engine, "_now", lambda: 7.5 * next(tick))
-    _clean(engine, monkeypatch, tmp_path, root=True, pitch_m=None)
+    # `areas_cell=-1.0` keeps the REAL second instrument, which refuses on this fixture's
+    # x-normal-only patch. That refusal is the point: with both instruments silent the stage has
+    # no reading, and what is being tested is that it then prints no rate.
+    _clean(engine, monkeypatch, tmp_path, root=True, pitch_m=None, areas_cell=-1.0)
     out = capsys.readouterr().out
     assert "could not be measured by either instrument" in out, (
         f"the fixture no longer refuses the cell, so this test is vacuous:\n{out}")

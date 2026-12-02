@@ -73,6 +73,15 @@ DEPTH_CELLS = 14
 
 #: Cells along a channel. One per channel width keeps the cell from being needlessly long without
 #: paying for resolution the flow does not need.
+#:
+#: IT IS A DEFAULT AND NOT A LAW. `plan_for_passages(along_pitch_m=...)` overrides it, because the
+#: channel's WIDTH is not the part's own feature pitch on the along axis and on the delivered plate
+#: they are different numbers. Measured 2026-12-02 on `/home/rehaan/corintis_fitted/fluid.stl`: the
+#: CAD's z-normal coolant walls in the fin band sit on an exact 100.000 um grid, phase 9.5987 um,
+#: spread 4.065 nm, while the channel is 100.6300 um wide. Sizing the along cell from the width put
+#: the mesh's z lattice 0.603622 um per 100 um off the part's, which walks half a cell in 8.33 mm
+#: of z, and the worst wall face came out 49.698342 um against a 1.0 um bar - the beat alone
+#: predicts 49.6992 um, so the two agree to 0.9 nanometres.
 ALONG_CELLS_PER_WIDTH = 1.0
 
 #: How far the cell blockMesh delivers may sit from the cell the plan asked for before the plan is
@@ -340,6 +349,47 @@ class Plan:
                         "thin": (b - a) < bg / 2})
         return out
 
+    def lattice(self) -> tuple[dict, ...]:
+        """Per axis: the integer count blockMesh is given, and the pitch that count delivers.
+
+        THE 497-VERSUS-500 FACT, visible before anything is meshed. Nothing in `target_m`,
+        `background_m` or `grid_fit` shows an integer, so a plan that asks for a 100.6300 um
+        background and gets 100.603622 um reads as -0.03% and looks like rounding noise. It is not
+        noise, it is which integer `round(extent / background)` landed on, and the only way to see
+        that is to print the integer.
+
+        MEASURED on the delivered plate, 2026-12-02, through this module on the driver's own
+        arguments: the z axis is 50.000000 mm of domain, the background asked is 100.630000 um,
+        `round` takes 496.869 to **497**, and the delivered pitch is 100.603622 um. The CAD's
+        z-normal coolant walls in that band are on an exact 100.000 um grid, so that +0.603622 um
+        per 100 um beat walks half a cell in 8.33 mm of z and the worst wall face measured
+        49.698342 um against a 1.0 um bar. The same domain at **500** divisions delivers exactly
+        100.000000 um. One integer is the whole defect and it was never printed.
+
+        `divisions` is the STACK's count - the same `stack_divisions()` that `describe` and
+        `stack_cells` read - so this is not a second source of truth. AND ON THE DEPTH AXIS OF A
+        PLAN WITH DEPTH PLANES THERE IS NO SINGLE DELIVERED PITCH, so `pitch_m` is None there and
+        `bands()` is the answer. Measured on the same plate: the depth axis takes 33 rows where
+        `divisions()` says 32, and the three bands come out 107.130, 100.000 and 107.130 um, none
+        of which is the 107.1357 um `delivered_background_m` divides to.
+        """
+        d, ext = self.stack_divisions(), self.domain.extent()
+        out = []
+        for i in range(3):
+            banded = bool(self.depth_planes) and i == self.depth_axis
+            asked = self.axes[i].background_m
+            pitch = None if banded else ext[i] / d[i]
+            out.append({
+                "name": self.axes[i].name,
+                "divisions": d[i],
+                "asked_m": asked,
+                "pitch_m": pitch,
+                "error": None if pitch is None else pitch / asked - 1.0,
+                "cell_m": None if pitch is None else pitch / (2 ** self.axes[i].halvings),
+                "banded": banded,
+            })
+        return tuple(out)
+
     def grid_fit(self) -> tuple[tuple[str, float, float, float], ...]:
         """Per axis: (name, target, delivered, signed relative error)."""
         got = self.delivered_m
@@ -538,6 +588,24 @@ class Plan:
             % (got[0] * 1e6, got[1] * 1e6, got[2] * 1e6, *[a.halvings for a in self.axes]),
             "            asked for %.4f x %.4f x %.4f um, off by %+.2f%% / %+.2f%% / %+.2f%%"
             % (*tuple(v * 1e6 for v in self.target_m), *tuple(100 * g[3] for g in self.grid_fit())),
+        ]
+        # THE INTEGER DIVISION COUNT BESIDE THE PITCH IT DELIVERS - see `lattice`. Everything
+        # above this prints a length, and the defect this reports is which integer `round` chose.
+        for ax in self.lattice():
+            if ax["banded"]:
+                out.append(
+                    "lattice     {} {:4d} row(s) over {} band(s), {:10.6f} um asked - a band "
+                    "takes a whole number of rows, so the pitch is per band in the table "
+                    "below".format(ax["name"], ax["divisions"], len(self.bands()),
+                                   ax["asked_m"] * 1e6))
+            else:
+                out.append(
+                    "lattice     {} {:4d} x {:10.6f} um DELIVERED = {:10.6f} mm  ({:10.6f} um "
+                    "asked, {:+.4f}%)  fine cell {:10.6f} um".format(
+                        ax["name"], ax["divisions"], ax["pitch_m"] * 1e6,
+                        ax["divisions"] * ax["pitch_m"] * 1e3, ax["asked_m"] * 1e6,
+                        100 * ax["error"], ax["cell_m"] * 1e6))
+        out += [
             "fine box    %-12s %.2f x %.2f x %.2f mm  (%d x %d x %d coarse -> %s cells)"
             % (self.fine.name, *[v * 1e3 for v in self.fine.extent()], *fd,
                f"{math.prod(fd) * 2 ** sum(a.halvings for a in self.axes):,}"),
@@ -612,19 +680,103 @@ def commensurate_domain(domain: Box, axes: tuple[Axis, Axis, Axis], *,
 #: conducts heat over millimetres, so this is a conduction scale and not a geometry scale.
 METAL_CELL_M = 400e-6
 
+#: How much finer than `metal_cell_m` an axis's background may be without buying a halving.
+#:
+#: WHY A BAND AND NOT A BARE `ceil`. The halvings exist to keep the background no FINER than the
+#: scale the surrounding metal needs, so the count is `ceil(log2(metal_cell_m / target))` - and
+#: `ceil` on its own puts a CLIFF at an arbitrary place. Measured on the delivered plate,
+#: 2026-12-02, priced through this module on the driver's own `--plate` arguments, where
+#: `metal_cell_m` is the channel at 100.6300 um and the along-axis pitch the part's own z-normal
+#: walls sit on is 100.0000 um, 0.63% finer:
+#:
+#:     along target   halvings    background z    z divisions   delivered z         cells
+#:     100.6300 um    4 / 0 / 0   100.6300 um         497       100.603622 um   59,058,510
+#:     100.0000 um    4 / 0 / 1   200.0000 um         250       200.000000 um   55,803,500
+#:     100.0000 um    4 / 0 / 0   100.0000 um         500       100.000000 um   59,415,000
+#:
+#: The middle row is the cliff, and 0.63% bought it. The fine box is 52,192,000 cells in BOTH of
+#: the last two rows, so every one of the 3,611,500 cells the middle row is lighter is the solid
+#: outside the fine box being given a 200.0000 um z cell instead of a 100.0000 um one, and the fine
+#: box takes a fifth refineMesh pass on top (4 + 0 + 1, where today it is 4 + 0 + 0). That is a
+#: coarsening dressed as a saving.
+#:
+#: SO THE RULE IS: as many halvings as it takes to put the background at or above
+#: `metal_cell_m * (1 - BACKGROUND_TOLERANCE)`, and `ceil` everywhere else. It can only ever
+#: REMOVE a halving relative to a bare `ceil`, and only the one that would have left the background
+#: inside the band, so no plan whose target is further than 5% from the metal's scale changes at
+#: all - which is every plan on this route today: the plate's x target is 13x finer than the
+#: channel and its y target is coarser than it.
+#:
+#: 5% RATHER THAN 1%: the part's own pitch varies, measured at 99.53 to 101.52 um against a
+#: 100.63 um nominal, about +-1%, so a target read off the part can legitimately sit about 1% from
+#: a `metal_cell_m` set from the nominal and the band has to clear that with room. 5% RATHER THAN
+#: 40%: a halving is a factor of two, so a band near 50% would start suppressing halvings that are
+#: really needed. The cost of the band being wrong is bounded at 5% of one axis's cells; the cost
+#: of the cliff is the factor of two on that axis's background measured above.
+#:
+#: ROUNDING THE HALVING COUNT TO NEAREST IN LOG SPACE was considered and rejected. It removes the
+#: cliff too - it moves it to sqrt(2), 41.4% finer - and it changes no halving on any plan in this
+#: tree, but it admits a background up to 41% finer than the metal's scale, which is unmeasured and
+#: in the expensive direction. `floor` is already known to be worse than either: see
+#: `halvings_for_target`.
+BACKGROUND_TOLERANCE = 0.05
+
+
+def halvings_for_target(target_m: float, metal_cell_m: float, *,
+                        tolerance: float = BACKGROUND_TOLERANCE) -> int:
+    """How many times refineMesh must double this axis for the fine box to reach `target_m`.
+
+    One halving per factor of two between the target and the cell the surrounding metal needs.
+    The metal's own scale is the COARSE end: a plate conducts heat over millimetres, so anything
+    finer than a few hundred microns out there is paid for and unused.
+
+    ROUNDED UP, and the direction is worth nearly a factor of two in the total. Rounding down puts
+    the background BELOW the metal's scale, which buys nothing and costs cells everywhere: on this
+    plate `floor` takes the halvings to (5, 1, 1) and the stack to 122,484,111 cells against
+    67,845,128, for the same fine box and the same count across. Both measured 30 Nov. The 95.1M
+    against 53.0M this comment used to carry is reproducible from nothing in this module on any
+    rounding rule, so it was re-measured rather than relabelled.
+    Rounded up, the broad serpentine then gets 4.26 cells across at the background, which two
+    isotropic snappy levels on its surface carry to 17.1 - and that is paid for only near the
+    surface rather than through the whole slab.
+
+    AND THE LAST HALVING IS DROPPED when the background it would replace is only a hair finer than
+    the metal's scale. See `BACKGROUND_TOLERANCE` for the cliff that removes and what it cost.
+    """
+    for label, v in (("target_m", target_m), ("metal_cell_m", metal_cell_m)):
+        if not math.isfinite(v) or v <= 0:
+            raise ValueError(f"{label} must be a positive finite length, got {v}")
+    if not math.isfinite(tolerance) or not 0.0 <= tolerance < 0.5:
+        raise ValueError(
+            f"tolerance must be in 0.0 .. 0.5, got {tolerance}. A halving is a factor of two, so a "
+            f"band at or above 0.5 suppresses halvings that are really needed")
+    h = max(0, math.ceil(math.log2(metal_cell_m / target_m)))
+    # ONE `if` AND NOT A LOOP, which is arithmetic and not luck: `ceil` leaves
+    # `target_m * 2 ** (h - 1) < metal_cell_m`, so dropping a SECOND halving would leave the
+    # background under half the metal's scale, and the band is narrower than that for every
+    # tolerance this function accepts.
+    if h > 0 and target_m * 2 ** (h - 1) >= metal_cell_m * (1.0 - tolerance):
+        h -= 1
+    return h
+
 
 def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: float,
                       *, across_axis: int = 0, depth_axis: int = 1,
                       cells_across: int = TARGET_CELLS_ACROSS,
                       depth_cells: int = DEPTH_CELLS,
                       metal_cell_m: float = METAL_CELL_M,
+                      along_pitch_m: float | None = None,
+                      background_tolerance: float = BACKGROUND_TOLERANCE,
                       surface_levels: int = 0,
                       extra: tuple[Refined, ...] = (),
                       depth_planes: tuple[float, ...] = ()) -> Plan:
     """Size a plan from the passage the customer cares about, not from a background cell.
 
     `across_axis` is the axis a passage is narrow along, and `depth_axis` the one it is swept along.
-    The third axis runs along the passage and gets one cell per passage width.
+    The third axis runs along the passage and gets one cell per passage width, unless
+    `along_pitch_m` gives it the part's OWN measured feature pitch on that axis instead - see
+    `ALONG_CELLS_PER_WIDTH` for the 49.698342 um wall face the difference cost on the real plate,
+    and `Plan.lattice` for the integer division count that makes such a target land or miss.
 
     The halvings per axis are chosen so the background is a power of two above the target: that way
     the fine box reaches the target to within the domain's own integer division count, which
@@ -644,8 +796,11 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
     # inputs first: a zero passage raised ZeroDivisionError and a negative one "math domain error"
     # out of log2, so `Axis`'s own positive-target guard was unreachable through this function and
     # the caller got a traceback from inside a library instead of a sentence.
-    for label, v in (("across_passage_m", across_passage_m), ("depth_m", depth_m),
-                     ("metal_cell_m", metal_cell_m)):
+    checks = [("across_passage_m", across_passage_m), ("depth_m", depth_m),
+              ("metal_cell_m", metal_cell_m)]
+    if along_pitch_m is not None:
+        checks.append(("along_pitch_m", along_pitch_m))
+    for label, v in checks:
         if not math.isfinite(v) or v <= 0:
             raise ValueError(f"{label} must be a positive finite length, got {v}")
     if depth_cells < 1:
@@ -654,26 +809,19 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
     target = [0.0, 0.0, 0.0]
     target[across_axis] = across_passage_m / cells_across
     target[depth_axis] = depth_m / depth_cells
-    target[along_axis] = across_passage_m * ALONG_CELLS_PER_WIDTH
+    # THE CHANNEL WIDTH IS THE DEFAULT AND NOT THE ONLY ANSWER. `along_pitch_m` is the part's own
+    # measured feature pitch on this axis, which on the real plate is 100.000 um against a
+    # 100.6300 um width - see `ALONG_CELLS_PER_WIDTH`.
+    target[along_axis] = (across_passage_m * ALONG_CELLS_PER_WIDTH if along_pitch_m is None
+                          else along_pitch_m)
 
-    # One halving per factor of two between the target and the cell the surrounding metal needs.
-    # The metal's own scale is the COARSE end: a plate conducts heat over millimetres, so anything
-    # finer than a few hundred microns out there is paid for and unused.
-    #
-    # ROUNDED UP, and the direction is worth nearly a factor of two in the total. Rounding down
-    # puts the background BELOW the metal's scale, which buys nothing and costs cells everywhere:
-    # on this plate `floor` takes the halvings to (5, 1, 1) and the stack to 122,484,111 cells
-    # against 67,845,128, for the same fine box and the same count across. Both measured 30 Nov.
-    # The 95.1M against 53.0M this comment used to carry is reproducible from nothing in this
-    # module on any rounding rule, so it was re-measured rather than relabelled.
-    # Rounded up, the broad serpentine then gets 4.26 cells across at the background, which two
-    # isotropic snappy levels on its surface carry to 17.1 - and that is paid for only near the
-    # surface rather than through the whole slab.
+    # The rule, its rounding and the measured cost of each direction are in `halvings_for_target`
+    # and `BACKGROUND_TOLERANCE`. It lives in a named function because the pricing of the cliff it
+    # removes has to be reproducible from outside this call.
     names = ("x", "y", "z")
-    axes = []
-    for i in range(3):
-        halvings = max(0, math.ceil(math.log2(metal_cell_m / target[i])))
-        axes.append(Axis(names[i], target[i], halvings))
+    axes = [Axis(names[i], target[i],
+                 halvings_for_target(target[i], metal_cell_m, tolerance=background_tolerance))
+            for i in range(3)]
 
     notes = (
         "the across axis is %s at %.4f um asked, %d cells across a %.2f um passage"
@@ -684,6 +832,13 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
         "than keeping it on the misaligned axis. Name the planes and let block_mesh write one "
         "block per band",
     )
+    if along_pitch_m is not None:
+        notes += (
+            f"the along axis is {names[along_axis]} at {along_pitch_m * 1e6:.4f} um asked, which "
+            f"is the part's own measured feature pitch and not the "
+            f"{across_passage_m * ALONG_CELLS_PER_WIDTH * 1e6:.4f} um passage width. The mesh's "
+            f"lattice lands on the part's own planes only when the domain also divides onto it - "
+            f"see `Plan.lattice` for the integer",)
     return Plan(domain=domain, axes=tuple(axes), fine=fine,          # type: ignore[arg-type]
                 depth_planes=tuple(float(p) for p in depth_planes),
                 surface_levels=surface_levels, across_axis=across_axis, depth_axis=depth_axis,

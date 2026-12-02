@@ -271,25 +271,11 @@ def surface_bounds(path: str | Path, *, band: tuple[float, float] | None = None,
     spans the band's full height has its vertices at the top and bottom and neither is strictly
     inside.
 
-    Handles both ASCII and binary STL, because the parts arrive as both.
+    Handles both ASCII and binary STL, because the parts arrive as both: see `_stl_triangles`,
+    which `surface_lattice` reads the same surface through.
     """
-    import numpy as np
-
     p = Path(path)
-    raw = p.read_bytes()
-    if raw[:5] == b"solid" and b"facet" in raw[:512]:
-        text = raw.decode("ascii", "replace")
-        vals = [float(t) for line in text.splitlines() if line.strip().startswith("vertex")
-                for t in line.split()[1:4]]
-        tris = np.asarray(vals, dtype=float).reshape(-1, 3, 3)
-    else:
-        n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
-        body = np.frombuffer(raw[84:], dtype=np.uint8)
-        n = min(n, body.size // 50)
-        if n <= 0:
-            raise ValueError(f"{p} carries no triangles")
-        rec = body[:n * 50].reshape(n, 50)
-        tris = rec[:, 12:48].copy().view("<f4").reshape(n, 3, 3).astype(float)
+    tris = _stl_triangles(p)
     if band is not None:
         lo_t, hi_t = tris.min(axis=1), tris.max(axis=1)
         keep = (hi_t[:, axis] >= band[0] - 1e-9) & (lo_t[:, axis] <= band[1] + 1e-9)
@@ -302,6 +288,534 @@ def surface_bounds(path: str | Path, *, band: tuple[float, float] | None = None,
     lo = tuple(float(v) for v in pts.min(axis=0))
     hi = tuple(float(v) for v in pts.max(axis=0))
     return lo, hi    # type: ignore[return-value]
+
+
+#: How far apart two axis-normal triangles may sit along that axis and still be on ONE plane of
+#: the part. Shares `CLUSTER_TOL_M`'s reasoning and its value, and the choice is MEASURED rather
+#: than argued on this part: the z-normal plane count in the fin band is 12 at every tolerance from
+#: 0.0200 um to 5.0000 um, and the fitted pitch, phase and residual are identical to every digit
+#: printed across that whole range. The x-normal count is not: 2,475 planes at 0.0200 um, 2,200 at
+#: 0.1000, 1,558 at 0.5000, 1,184 at 2.0000 and 1,036 at 5.0000. That is not a tolerance to be
+#: tuned away - it is what a surface whose features are NOT on a lattice looks like, and
+#: `surface_lattice` refuses it at all five counts rather than picking the tolerance that flatters
+#: it. Every number this
+#: function returns carries the tolerance it was measured at, and `plane_scan` carries the others.
+LATTICE_CLUSTER_TOL_M = CLUSTER_TOL_M
+
+#: The tolerances `plane_scan` re-measures at, as multiples of the one the answer was fitted at.
+#: 0.01 to 2.5 of the 2 um default is 0.02 to 5 um, which is the range quoted above.
+LATTICE_TOL_SCAN = (0.01, 0.05, 0.25, 1.0, 2.5)
+
+#: Candidate pitches come from the gaps between consecutive planes, each divided by 1..this. A
+#: lattice shows up in the gaps directly only when two neighbouring planes are one lattice line
+#: apart; the fin band's 12 z planes sit on lines 169, 171, 172, 293, 295, 418, 420, 543, 545, 666,
+#: 667 and 669, so the 100 um pitch IS a gap there (171 to 172) and 8 is far more head-room than
+#: this part needs. It is the one thing this search cannot do without: a part whose every observed
+#: gap is more than 8 pitches wide has a lattice this function will not find, and it says
+#: `pitch_m = None` rather than inventing one.
+LATTICE_DIV_MAX = 8
+
+#: How close a plane has to sit to a lattice line to be ON it, as a fraction of the candidate
+#: pitch. Relative and not absolute, because a 1 mm lattice judged at a fixed micron is judged at a
+#: thousandth of itself while a 10 um one is judged at a fifth.
+LATTICE_RESID_FRAC = 0.01
+
+#: And capped in absolute terms, at the same 2 um that decides whether two triangles are on ONE
+#: plane. The two have to agree: with a tolerance wider than the clustering's, two planes the
+#: clustering deliberately kept apart could both be counted as sitting on the same lattice line,
+#: and then the plane set and the lattice fitted to it would be measuring at two different
+#: resolutions. On a 1 mm pitch 1% is 10 um, which is five of those planes.
+#:
+#: AND ON THIS PART IT NEVER BINDS, measured single-variable: removing the cap entirely
+#: (`tol_cap_m=1.0`) changes no answer on any of the four rows in `surface_lattice`'s table,
+#: because the winning candidate's own 1% is 1.0070 um on x and 1.0000 um on z, both already under
+#: it. So it is not what refuses x: the area floor is.
+LATTICE_TOL_CAP_M = 2.0e-6
+
+#: What share of an axis's normal AREA a lattice has to explain before it is that axis's lattice.
+#:
+#: MEASURED on the customer part, /home/rehaan/corintis_fitted/fluid.stl, at a 2 um clustering
+#: tolerance and 1 degree:
+#:
+#:      z, fin band        12 planes    100.000001 um    100.000% of the normal area
+#:      z, whole part      64 planes     99.999730 um     92.985%
+#:      y, whole part       9 planes    662.500039 um     78.788%
+#:      x, fin band     1,184 planes    100.703075 um     65.495%
+#:
+#: So any floor between 0.79 and 0.93 answers the two axes that are on a lattice and refuses the
+#: two that are not, and 0.90 sits in that gap. The 65.495% is the number that matters: x DOES have
+#: a periodic component at the channel pitch, it is strong enough to score a phase concentration of
+#: 0.9539, and two thirds of an axis is not a lattice. Area and not plane count, because the plenum
+#: faces outnumber nothing and carry almost no area while a channel wall carries most of it.
+#:
+#: The y row misses both bars and the sharper one fires first: its 78.788% rests on TWO of its
+#: nine planes, at 28.146178 and 33.446178 mm, whose gap is 5.300000 mm and whose "pitch" is that
+#: over 8, so `LATTICE_MIN_PLANES` refuses it on the inlier count before this floor is reached.
+LATTICE_AREA_FLOOR = 0.90
+
+#: Fewer planes than this and there is no lattice to measure. THREE, and the two-plane case is
+#: refused deliberately and not for want of arithmetic: a uniform lattice through two planes fits
+#: them EXACTLY at their own gap whatever that gap is, so it would come back with a zero residual
+#: and a 100% area share on any input at all. Three planes is the first count at which the fit can
+#: be wrong.
+#:
+#: AND IT IS CHECKED ON THE INLIER SET, NOT ONLY ON THE PLANE SET, because the degeneracy walks
+#: straight back in through the area share otherwise. Measured on this part's whole-part y axis:
+#: nine planes, of which the winning lattice explains TWO - and those two carry 78.788% of the
+#: y-normal area, so the fit came back with an inlier residual of exactly 0.0000 nm. A lattice
+#: resting on two planes is an exact fit to one gap however the rest of the part is arranged.
+LATTICE_MIN_PLANES = 3
+
+#: How many times the least-squares refit reassigns its integer indices before it stops. The real
+#: part converges on the first pass; the loop exists for a candidate that starts one line out.
+LATTICE_FIT_ITERS = 5
+
+
+def _stl_triangles(path: str | Path):
+    """The (n, 3, 3) vertex array of an STL in metres, ASCII or binary, because parts arrive as both.
+
+    Extracted from `surface_bounds` so that `surface_lattice` reads a surface the same way rather
+    than keeping a second copy of the parser. Binary vertices are float32 in the file, and that is
+    the floor on any distance measured off one: 1.19e-7 of a 67 mm coordinate is 4 nm.
+    """
+    import numpy as np
+
+    p = Path(path)
+    raw = p.read_bytes()
+    if raw[:5] == b"solid" and b"facet" in raw[:512]:
+        text = raw.decode("ascii", "replace")
+        vals = [float(t) for line in text.splitlines() if line.strip().startswith("vertex")
+                for t in line.split()[1:4]]
+        return np.asarray(vals, dtype=float).reshape(-1, 3, 3)
+    n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+    body = np.frombuffer(raw[84:], dtype=np.uint8)
+    n = min(n, body.size // 50)
+    if n <= 0:
+        raise ValueError(f"{p} carries no triangles")
+    rec = body[:n * 50].reshape(n, 50)
+    return rec[:, 12:48].copy().view("<f4").reshape(n, 3, 3).astype(float)
+
+
+def _plane_clusters(v, w, tol: float):
+    """Sorted coordinates `v` with weights `w` grouped into planes no wider than `tol`.
+
+    Returns (position, weight, members) arrays, the position being the WEIGHTED mean of the
+    cluster's members. Bounded clustering, for the reason `wall_clusters` gives: single linkage
+    chains one plane into the next through a single intermediate value, and on a surface whose
+    planes are 100 um apart with triangles a micron either side of each, that would merge the lot.
+    """
+    import numpy as np
+
+    order = np.argsort(v, kind="stable")
+    v, w = np.asarray(v)[order], np.asarray(w)[order]
+    pos, wt, cnt = [], [], []
+    i0 = 0
+    for i in range(1, len(v) + 1):
+        if i == len(v) or v[i] - v[i - 1] > tol or v[i] - v[i0] > tol:
+            seg_v, seg_w = v[i0:i], w[i0:i]
+            s = float(seg_w.sum())
+            pos.append(float((seg_v * seg_w).sum() / s) if s > 0 else float(seg_v.mean()))
+            wt.append(s)
+            cnt.append(int(i - i0))
+            i0 = i
+    return np.asarray(pos), np.asarray(wt), np.asarray(cnt, dtype=int)
+
+
+def _circular_phase(pos, w, pitch: float):
+    """The weighted circular mean of `pos` modulo `pitch`, in [0, pitch), and its resultant.
+
+    The resultant - the length of the mean unit vector, 1 when every plane sits at the same phase
+    and about 0.886/sqrt(n) when the phases are uniform - is the only statistic here that answers
+    "is there a lattice at this pitch" without first having to pick a tolerance, which is why the
+    search scores candidates with it before any inlier is defined. It is NOT what decides: a
+    concentration of 0.9539 is what this part's x axis scores, and x is refused.
+    """
+    import numpy as np
+
+    th = 2.0 * np.pi * np.asarray(pos) / pitch
+    tot = float(np.sum(w))
+    s = float(np.sum(w * np.sin(th)))
+    c = float(np.sum(w * np.cos(th)))
+    r = float(np.hypot(s, c) / tot) if tot > 0 else 0.0
+    return float((np.arctan2(s, c) / (2.0 * np.pi) * pitch) % pitch), r
+
+
+def _nearest_line(pos, pitch: float, phase: float):
+    """Each plane's signed distance to the nearest line of the lattice (pitch, phase)."""
+    import numpy as np
+
+    return ((np.asarray(pos) - phase + 0.5 * pitch) % pitch) - 0.5 * pitch
+
+
+def _lattice_candidates(pos, div_max: int):
+    """The pitches worth trying: every gap between consecutive planes, over 1..div_max.
+
+    Deduplicated at 1e-6 relative, which is `PITCH_REL_TOL`: two candidates that close together
+    cannot be told apart by any plane set this function will see.
+    """
+    import numpy as np
+
+    g = np.diff(np.asarray(pos))
+    g = g[g > 0]
+    if not len(g):
+        return np.asarray([])
+    c = np.sort(np.concatenate([g / d for d in range(1, div_max + 1)]))
+    keep = [float(c[0])]
+    for q in c[1:]:
+        if q - keep[-1] > PITCH_REL_TOL * keep[-1]:
+            keep.append(float(q))
+    return np.asarray(keep)
+
+
+def _lattice_fit(pos, w, *, div_max: int = LATTICE_DIV_MAX,
+                 resid_frac: float = LATTICE_RESID_FRAC,
+                 tol_cap_m: float = LATTICE_TOL_CAP_M,
+                 iters: int = LATTICE_FIT_ITERS) -> dict | None:
+    """The best uniform lattice through a weighted plane set, searched then refitted.
+
+    TWO STAGES, and the second is where the resolution comes from.
+
+    SEARCH. Every candidate pitch from `_lattice_candidates` gets a phase from the weighted
+    circular mean, a tolerance of `min(resid_frac * pitch, tol_cap_m)`, and a score: the share of
+    WEIGHT within that tolerance of a lattice line. The winner is the highest share, and the
+    LARGEST pitch among equals - a lattice at pitch p is also a lattice at p/2, p/3 and p/4, all
+    with the identical share, and the coarsest of those is the one the part has.
+
+    REFIT. The winner's planes get integer line indices, and `pitch` and `phase` come back out of a
+    weighted least-squares fit of position against index over the planes the lattice explains, with
+    the indices reassigned and the fit repeated until they stop moving. This is what reads
+    nanometres off a 100 um quantity: the residual bounds the pitch error at about
+    `residual / span` of itself, so 12 planes over 50 mm at a 2.9 nm residual pin the pitch to
+    6e-8 of itself. A histogram of the gaps cannot do that at any bin width.
+
+    AND THE REFIT IS OVER THE INLIERS ONLY, which is what keeps one off-lattice plane from
+    dragging the answer. It shows up in `residual_all` and in the share instead.
+
+    Returns None when there is nothing to search, and otherwise the fit WITHOUT judging it:
+    whether a share of 0.655 is a lattice is `surface_lattice`'s decision and not this helper's.
+    """
+    import numpy as np
+
+    pos = np.asarray(pos, dtype=float)
+    w = np.asarray(w, dtype=float)
+    tot = float(w.sum())
+    if len(pos) < 2 or tot <= 0:
+        return None
+    span = float(pos[-1] - pos[0])
+    mean_gap = span / (len(pos) - 1) if len(pos) > 1 and span > 0 else float("inf")
+    best = None
+    for p in _lattice_candidates(pos, div_max):
+        phase, r = _circular_phase(pos, w, p)
+        tol = min(resid_frac * p, tol_cap_m)
+        inl = np.abs(_nearest_line(pos, p, phase)) <= tol
+        share = float(w[inl].sum() / tot)
+        # rounded, so that p/2 and p score EQUAL on share and the tie goes to the larger pitch
+        key = (round(share, 12), float(p))
+        if best is None or key > best[0]:
+            best = (key, float(p), phase, r)
+    if best is None:
+        return None
+    _, pitch, phase, _ = best
+    inl = np.abs(_nearest_line(pos, pitch, phase)) <= min(resid_frac * pitch, tol_cap_m)
+    for _ in range(iters):
+        k = np.round((pos - phase) / pitch)
+        if int(inl.sum()) < 2 or np.ptp(k[inl]) == 0:
+            break
+        kk, xx, ww = k[inl], pos[inl], w[inl]
+        kbar = float((ww * kk).sum() / ww.sum())
+        xbar = float((ww * xx).sum() / ww.sum())
+        var = float((ww * (kk - kbar) ** 2).sum())
+        if var <= 0:
+            break
+        pitch = float((ww * (kk - kbar) * (xx - xbar)).sum() / var)
+        if pitch <= 0:
+            return None
+        # The intercept, and NOT reduced here. `_nearest_line` is modular and does not care, and
+        # one place owning the [0, pitch) contract is better than two: the second reduction was a
+        # no-op whenever this loop ran, because the indices are assigned against
+        # `_circular_phase`'s already-reduced phase and the intercept tracks it.
+        phase = float(xbar - pitch * kbar)
+        nxt = np.abs(_nearest_line(pos, pitch, phase)) <= min(resid_frac * pitch, tol_cap_m)
+        done = bool((nxt == inl).all())
+        inl = nxt
+        if done:
+            break
+    tol = min(resid_frac * pitch, tol_cap_m)
+    # The second of the two reductions, and EITHER ONE ALONE DOES THE JOB, measured: removing
+    # this one fails none of the 15 pitch tests because `_circular_phase` already reduced the
+    # phase the indices were assigned against, and removing THAT one fails none of them because
+    # this line reduces the intercept that tracks it. Removing both fails 2 of 15. Both stay, each
+    # function keeping its own [0, pitch) contract, and
+    # `test_a_part_at_negative_coordinates_still_reports_a_phase_inside_its_pitch` is what holds
+    # the pair: a part whose planes are negative and whose phase is past half a pitch.
+    phase = float(phase % pitch)
+    d = _nearest_line(pos, pitch, phase)
+    inl = np.abs(d) <= tol
+    _, concentration = _circular_phase(pos, w, pitch)
+    k = np.round((pos - phase) / pitch)
+    lines = int(np.ptp(k)) + 1
+    return {
+        "pitch_m": pitch,
+        "phase_m": phase,
+        "tol_m": tol,
+        "residual_m": float(np.abs(d[inl]).max()) if inl.any() else None,
+        "residual_all_m": float(np.abs(d).max()),
+        "area_share": float(w[inl].sum() / tot),
+        # REPORTED, NEVER GATED, and the denominator is the PITCH. The share a plane set at a
+        # random phase explains is the share of the axis the tolerance windows cover, `2 * tol /
+        # pitch`, and the planes' own spacing does not enter it: a denser set puts more planes
+        # near every line and more planes everywhere else in the same proportion. Written against
+        # the mean GAP instead, this read 4.13% on this part and 1.0 on any dense set, and a gate
+        # on that wrong number is what used to stand here. With `tol` at most 1% of the pitch the
+        # null is at most 2%, so a gate on it could never fire under a 90% area floor, and a check
+        # that cannot fire is not a check.
+        "null_share": float(min(1.0, 2.0 * tol / pitch)) if pitch > 0 else 1.0,
+        "mean_gap_m": float(mean_gap) if np.isfinite(mean_gap) else None,
+        "phase_concentration": concentration,
+        "span_m": span,
+        "lines": lines,
+        "occupancy": float(len(pos) / lines) if lines else None,
+        "offsets": d,
+        "inlier": inl,
+    }
+
+
+def surface_lattice(stl_path_or_triangles, axis: int, *, band: tuple[float, float] | None = None,
+                    depth_axis: int = 1, angle_deg: float = 1.0,
+                    cull_box: tuple | None = None,
+                    cluster_tol_m: float = LATTICE_CLUSTER_TOL_M,
+                    div_max: int = LATTICE_DIV_MAX,
+                    resid_frac: float = LATTICE_RESID_FRAC,
+                    tol_cap_m: float = LATTICE_TOL_CAP_M,
+                    area_floor: float = LATTICE_AREA_FLOOR,
+                    min_planes: int = LATTICE_MIN_PLANES,
+                    scan: bool = True) -> dict:
+    """The PART's own feature pitch along an axis, read off the CAD, or a refusal with a reason.
+
+    WHAT THIS IS FOR. `plan.py` sets the along-channel cell from the channel WIDTH
+    (`ALONG_CELLS_PER_WIDTH`), with nothing tying it to the part's own features, and on the plate
+    that cost a beat: the mesh's z pitch came out 100.603622 um against the CAD's 100.000 um
+    z-normal walls, +0.603622 um per 100 um, which walks half a cell in 8.33 mm of z and puts a
+    worst face 49.698342 um off the wall it is meant to be. The division count was wrong by three,
+    497 where the part wants 500. This function is how the engine can find that 100.000 um for
+    itself instead of being told it, and the hardcoded alternative is exactly the kind of number
+    this branch keeps having to retract.
+
+    HOW IT FITS, and what that buys. Triangles whose normal is within `angle_deg` of `axis` are
+    clustered along that axis into planes no wider than `cluster_tol_m`, each plane weighted by its
+    triangles' area. `_lattice_fit` then searches the pitches the consecutive gaps suggest, scoring
+    each by the share of area it puts within `min(resid_frac * pitch, tol_cap_m)` of a lattice
+    line, and refits the winner by weighted least squares over the planes it explains. Fitting and
+    not histogramming is what resolves nanometres on a 100 um quantity: see `_lattice_fit`.
+
+    WHAT IT CANNOT DO.
+
+      - It will not find a pitch whose every observed gap is more than `div_max` lattice lines
+        wide, because every candidate it tries is a gap over 1..`div_max`.
+      - It reads ONE axis at a time and only the triangles that face it. A wall at 23 degrees to
+        the axis - which is 51.430% of the delivered plate's z-normal face error - belongs to no
+        axis's plane set and is in none of these numbers.
+      - It cannot tell a feature pitch from a modelling grid. 100.000 um here is both.
+      - It says nothing about whether a mesh SHOULD use the pitch it finds. That is `plan.py`.
+      - A refusal is "not a uniform lattice on this axis", never "not periodic": this part's x axis
+        has a real 100.703 um periodic component and is refused anyway, because two thirds of an
+        axis's area is not a lattice.
+      - Precision is bounded by the file. A binary STL's vertices are float32, so 4 nm on a 67 mm
+        coordinate, and the 2.9036 nm residual below IS that floor rather than the part's.
+
+    MEASURED, 2026-12-02, on /home/rehaan/corintis_fitted/fluid.stl (52,334 triangles) in WSL on
+    the laptop, at `angle_deg=1.0` and `cluster_tol_m=2.0e-6`, and every count below moves with the
+    band and the tolerance so both are quoted with it. "Band" is the engine's own fin band,
+    `depth_axis=1` 21.610178 to 23.110000 mm, a triangle counting as in it if it REACHES it
+    (26,514 triangles), with the engine's own cull to the domain box grown 3 mm on top
+    (39,787 of 52,334 kept, which is the figure `distance_to_surface` quotes, and 26,514 in the
+    band and the cull together). The whole-part rows are the same file with no band and no cull.
+
+        axis  where        planes  on it  pitch_m um    phase_m um  residual_m   area_share
+        x     band+cull     1,184      -  REFUSED                                    65.495%
+        y     band+cull         1      -  REFUSED
+        z     band+cull        12     12   100.000001      9.598671    2.9036 nm   100.000%
+        x     whole part    1,225      -  REFUSED                                    55.965%
+        y     whole part        9      2  REFUSED                                    78.788%
+        z     whole part       64     33    99.999730      9.621114  617.9256 nm    92.985%
+
+    "on it" is `inlier_planes`, the planes the lattice explains, and the percentages in the
+    REFUSED rows are the share the refused fit reached - they come back under `rejected` and never
+    as `area_share`, which is None whenever `pitch_m` is. The cost, in WSL on the laptop with
+    `scan=True`, over two runs: 0.02 to 0.03 s for z in the band, 0.06 to 0.09 s for z whole-part,
+    3.1 to 3.6 s for x in the band and 3.3 to 3.9 s for x whole-part. The x rows are 1,184 and
+    1,225 planes offering about 9,500 candidate pitches each, re-measured at five clustering
+    tolerances; `scan=False` is a fifth of that.
+
+    THE z ANSWER IS THE FINDING, and it is stable: 12 planes, and the same pitch, phase and
+    residual to every digit printed, at clustering tolerances 0.02, 0.1, 0.5, 2.0 and 5.0 um and
+    at `angle_deg` 0.01, 0.1, 1.0 and 5.0. Its 12 planes sit on lines 169, 171, 172, 293, 295, 418,
+    420, 543, 545, 666, 667 and 669 of a 100.000001 um lattice whose phase is 9.598671 um, they
+    carry 707.0259 mm2 which is 3.460% of the band's area, and the worst of them is 2.9036 nm off
+    its line. The cull changes nothing on this axis in this band: band-only reads the same 12
+    planes and the same fit.
+
+    THE x REFUSAL IS THE ACCEPTANCE TEST. Its best uniform pitch is 100.703075 um, it scores a
+    phase concentration of 0.9539 - higher than the whole-part z lattice's 0.9460, which IS
+    answered - and it is refused at 65.495% of 17,070.3984 mm2, with a worst plane 49.0297 um off
+    the lattice and plane phases spread from -0.4864 to +0.4869 of a pitch, mean absolute offset
+    7.5398 um. It is refused at every tolerance in the scan, so the refusal is not an artifact of
+    one clustering tolerance: in the band, 2,475 planes at 0.02 um (best 1.250054 um, 55.624%),
+    2,200 at 0.1 um (1.250054, 55.529%), 1,558 at 0.5 um (100.703280, 65.637%), 1,184 at 2 um
+    (100.703075, 65.495%) and 1,036 at 5 um (100.702296, 65.528%). Whole-part x is the same story
+    one step worse, 55.965% at 1,225 planes, and its 0.02 um row is the shape of the degenerate
+    end of the search: 2,529 planes, best pitch 0.003725 um, 46.698%.
+
+    y IN THE BAND IS ONE PLANE, and that is the band's own doing: the coolant floor at
+    21.610178 mm is in it and the fin tops at 23.110177 mm are 177 nm ABOVE `BAND_HI`
+    (23.110000 mm), so they are cut. Whole-part y has 9 planes at 21.610178, 23.110177, 24.110178,
+    28.146178, 33.446178, 33.946179, 40.446177, 50.686151 and 52.183316 mm, and the best lattice
+    over them rests on exactly TWO - 28.146178 and 33.446178, 5.300000 mm apart, hence a pitch of
+    that over 8 - at a 0.0000 nm residual which is arithmetic and not a measurement. Those two
+    carry 78.788% of the y-normal area, so this axis misses both bars and the inlier count is the
+    one that fires. The worst of the seven planes it does not explain is 287.501 um off it.
+
+    EARLIER PASSES ON THIS PART DISAGREE WITH THE PLANE COUNTS and the provenance is why: one read
+    22 z planes in the band and another 99 whole-part. This instrument reads 12 and 64 at 2 um, 12
+    and 96 at 0.02 um, and the 12 does not move for any tolerance, any angle, the cull, splitting
+    the walls by which way they face (6 planes face +z and 6 face -z, and they are the same 12
+    coordinates) or using the triangles' vertices instead of their centroids (6,996 coordinates,
+    still 12 planes). I cannot reproduce the 22 from this file and I am not going to guess what
+    produced it.
+
+    Returns a dict. `pitch_m` is None on every refusal and `why` then says what was measured and
+    which bar it missed; `why` is "" when there is an answer.
+    """
+    import numpy as np
+
+    src = (stl_path_or_triangles if isinstance(stl_path_or_triangles, (str, Path))
+           else f"{len(stl_path_or_triangles)} triangles")
+    tris = (_stl_triangles(stl_path_or_triangles)
+            if isinstance(stl_path_or_triangles, (str, Path))
+            else np.asarray(stl_path_or_triangles, dtype=float))
+    if tris.ndim != 3 or tris.shape[1:] != (3, 3):
+        raise ValueError(f"expected an (n, 3, 3) triangle array or an STL path, got shape "
+                         f"{tris.shape} from {src}")
+    out: dict = {"axis": int(axis), "angle_deg": float(angle_deg), "band": band,
+                 "depth_axis": int(depth_axis), "cluster_tol_m": float(cluster_tol_m),
+                 "triangles": int(len(tris)), "planes": [], "n_planes": 0,
+                 "pitch_m": None, "phase_m": None, "residual_m": None, "residual_all_m": None,
+                 "area_share": None, "source": str(src), "why": ""}
+    lo_t, hi_t = tris.min(axis=1), tris.max(axis=1)
+    keep = np.ones(len(tris), dtype=bool)
+    if band is not None:
+        keep &= ((hi_t[:, depth_axis] >= band[0] - 1e-9)
+                 & (lo_t[:, depth_axis] <= band[1] + 1e-9))
+    if cull_box is not None:
+        clo, chi = cull_box
+        for i in range(3):
+            keep &= (hi_t[:, i] >= clo[i]) & (lo_t[:, i] <= chi[i])
+    out["kept_triangles"] = int(keep.sum())
+    if not keep.any():
+        out["why"] = (f"{src} has no triangle left after the band "
+                      + (f"{band[0] * 1e3:.6f} to {band[1] * 1e3:.6f} mm on axis {depth_axis}"
+                         if band is not None else "(none asked for)")
+                      + (" and the cull box" if cull_box is not None else "")
+                      + ", so there is no surface here to find a lattice on")
+        return out
+    t = tris[keep]
+    nvec = 0.5 * np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    unit, area = _unit_and_area(nvec)
+    cent = t.mean(axis=1)
+    out["area_m2"] = float(area.sum())
+    sel = (area > 0) & (np.abs(unit[:, axis]) > np.cos(np.radians(angle_deg)))
+    out["axis_triangles"] = int(sel.sum())
+    out["axis_area_m2"] = float(area[sel].sum())
+    out["axis_area_share"] = (float(area[sel].sum() / area.sum()) if area.sum() > 0 else 0.0)
+    if not sel.any():
+        out["why"] = (f"no triangle of {src} has a non-zero area and a normal within "
+                      f"{angle_deg:g} degrees of axis {axis}, out of {int(keep.sum()):,} kept, so "
+                      f"this axis has no plane set to fit. An axis a part has no walls normal to "
+                      f"has no pitch, and that is not the same as a pitch it failed to find")
+        return out
+    pos, wt, cnt = _plane_clusters(cent[sel, axis], area[sel], cluster_tol_m)
+    out["planes"] = [(float(p), float(w)) for p, w in zip(pos, wt)]
+    out["plane_members"] = [int(c) for c in cnt]
+    out["n_planes"] = int(len(pos))
+    if scan:
+        rows = []
+        for f in LATTICE_TOL_SCAN:
+            tol = f * cluster_tol_m
+            p2, w2, _ = _plane_clusters(cent[sel, axis], area[sel], tol)
+            fit2 = _lattice_fit(p2, w2, div_max=div_max, resid_frac=resid_frac,
+                                tol_cap_m=tol_cap_m) if len(p2) >= min_planes else None
+            rows.append((float(tol), int(len(p2)),
+                         None if fit2 is None else float(fit2["pitch_m"]),
+                         None if fit2 is None else float(fit2["area_share"])))
+        out["plane_scan"] = rows
+    if len(pos) < min_planes:
+        extra = ""
+        if len(pos) == 2:
+            extra = (f" Their one gap is {(pos[1] - pos[0]) * 1e6:.6f} um and that is the whole of "
+                     f"what can be said: a uniform lattice through two planes fits them EXACTLY at "
+                     f"their own gap whatever that gap is, so it would be a zero residual on any "
+                     f"input and not a measurement.")
+        out["why"] = (f"axis {axis} of {src} has {len(pos)} plane(s) normal to it, measured at a "
+                      f"{cluster_tol_m * 1e6:.4f} um clustering tolerance and within "
+                      f"{angle_deg:g} degrees of the axis, and a pitch needs {min_planes}."
+                      + extra)
+        return out
+    fit = _lattice_fit(pos, wt, div_max=div_max, resid_frac=resid_frac, tol_cap_m=tol_cap_m)
+    if fit is None:
+        out["why"] = (f"the {len(pos)} planes normal to axis {axis} of {src} produced no fit: "
+                      f"no positive gap between consecutive planes, so there was no candidate "
+                      f"pitch to try. Clustering at {cluster_tol_m * 1e6:.4f} um should make that "
+                      f"impossible, and it is reported here rather than raised")
+        return out
+    d = fit.pop("offsets")
+    inl = fit.pop("inlier")
+    out.update(fit)
+    out["inlier_planes"] = int(inl.sum())
+    out["outlier_planes"] = int(len(pos) - inl.sum())
+    # The twenty worst, because the list is for reading and a part can put hundreds of planes off
+    # a lattice; `outlier_planes` is the count and this is a sample of it.
+    out["outliers"] = sorted(((float(pos[i]), float(wt[i]), float(d[i]))
+                              for i in range(len(pos)) if not inl[i]),
+                             key=lambda r: -abs(r[2]))[:20]
+    if int(inl.sum()) < min_planes:
+        for k in ("pitch_m", "phase_m", "residual_m", "residual_all_m", "area_share"):
+            out[k] = None
+        out["rejected"] = dict(fit)
+        out["why"] = (
+            f"the best lattice over the {len(pos)} planes normal to axis {axis} of {src} rests on "
+            f"{int(inl.sum())} of them, and {min_planes} is the fewest that can disagree with a "
+            f"uniform pitch. Its {fit['pitch_m'] * 1e6:.6f} um accounts for "
+            f"{fit['area_share']:.3%} of the axis-normal area at a "
+            f"{fit['residual_m'] * 1e9 if fit['residual_m'] is not None else float('nan'):.4f} nm "
+            f"residual, and that residual is arithmetic rather than a measurement: a uniform "
+            f"lattice through {int(inl.sum())} plane(s) fits them exactly whatever their spacing")
+        return out
+    if fit["area_share"] < area_floor:
+        miss = (f"below the {area_floor:.0%} floor, against the {fit['null_share']:.3%} a plane "
+                f"set at a random phase would land inside that tolerance by accident")
+        # EVERY TOP-LEVEL NUMBER GOES BACK TO None, and the fit moves to `rejected`. A caller that
+        # reads `area_share` without reading `pitch_m` would otherwise be handed 0.655 as though
+        # something had been measured about a lattice, and there is no lattice.
+        for k in ("pitch_m", "phase_m", "residual_m", "residual_all_m", "area_share"):
+            out[k] = None
+        out["rejected"] = {k: fit[k] for k in ("pitch_m", "phase_m", "tol_m", "residual_m",
+                                               "residual_all_m", "area_share", "null_share",
+                                               "phase_concentration", "span_m", "lines",
+                                               "occupancy")}
+        out["why"] = (
+            f"the {len(pos)} planes normal to axis {axis} of {src} are not on a uniform lattice. "
+            f"The best pitch the {len(pos) - 1} gaps offer is {fit['pitch_m'] * 1e6:.6f} um, and "
+            f"it accounts for {fit['area_share']:.3%} of the {out['axis_area_m2'] * 1e6:.4f} mm2 "
+            f"of axis-normal area within {fit['tol_m'] * 1e6:.4f} um of a lattice line, which is "
+            f"{miss}. The worst plane is {fit['residual_all_m'] * 1e6:.4f} um off it and the plane "
+            f"phases run {np.min(d) / fit['pitch_m']:+.4f} to {np.max(d) / fit['pitch_m']:+.4f} of "
+            f"a pitch, mean absolute offset {float(np.abs(d).mean()) * 1e6:.4f} um. Measured at a "
+            f"{cluster_tol_m * 1e6:.4f} um clustering tolerance and {angle_deg:g} degrees; "
+            f"`plane_scan` carries the other tolerances. A best fit on a part whose features are "
+            f"not on a lattice is a number belonging to nothing, so there is none")
+        return out
+    out["why"] = ""
+    return out
 
 
 def open_face_areas(polymesh: str | Path, patch: str) -> dict:
@@ -1449,9 +1963,18 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     for i, name in enumerate("xyz"):
         m = np.abs(u[:, i]) > np.cos(np.radians(1.0))
         if m.sum():
+            # BOTH MEANS, because the gate needs the area-weighted one and the plain one is
+            # what every earlier reading of this field quoted. `gates.POSITION_MEAN_CELL_FRAC` is
+            # justified by an area integral - what a conjugate case feels is the wetted area and
+            # the hydraulic diameter - so gating `mean_m`, a plain mean over the faces within a
+            # degree of the axis, gated a different number from the one the bar was set against.
+            # They coincide only when the axis's faces all carry the same area, which on this
+            # part's x is nearly true (every x face is 10,777.6804 um2) and on a mixed patch is
+            # not.
             per_axis[name] = {"faces": int(m.sum()),
                               "area_share": float(a[m].sum() / a.sum()),
                               "mean_m": float(d[m].mean()),
+                              "mean_area_weighted_m": float((d[m] * a[m]).sum() / a[m].sum()),
                               "max_m": float(d[m].max())}
     return {
         "faces": int(len(d)),

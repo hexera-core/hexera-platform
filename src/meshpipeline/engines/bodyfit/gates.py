@@ -13,11 +13,18 @@ So a perfect body-fitted mesh scores about 90 and a pure staircase scores 100. T
 PASS the mesh it exists to reject, and it has 9.8 points of range on a 100-point scale. The
 published 92.84% figure reproduces on no sidecar and nothing in the repo computes it.
 
-WHAT WORKS IS POSITION. A cut-cell mesh can only put a wall on a lattice line, so it quantises the
-wall and splits one channel population into several. On the delivered mesh, measured over 619 gaps
-in the fin field: 92.57% at 100.6 um, 5.17% at 125.8 and 2.26% at 75.4, which is one 25.16 um cell
-either side of nominal, where the CAD is unimodal at CV 0.89%. Slot flow goes as width cubed, so
-two channels the CAD made identical came out 4.64x apart in conductance.
+WHAT WORKS IS THE WIDTH DISTRIBUTION, and this used to be headed "position", which credited the
+wrong gate. A cut-cell mesh can only put a wall on a lattice line, so it quantises the wall and
+splits one channel population into several. On the delivered mesh, measured over 619 gaps in the fin
+field: 92.57% at 100.6 um, 5.17% at 125.8 and 2.26% at 75.4, which is one 25.16 um cell either side
+of nominal, where the CAD is unimodal at CV 0.89%. Slot flow goes as width cubed, so two channels
+the CAD made identical came out 4.64x apart in conductance.
+
+AND THE POSITION GATE DOES NOT REFUSE THAT MESH. Measured with the same instrument in the same
+window, the delivered cut-cell wall sits 0.323 um from the CAD, which is 0.0128 of its own
+25.1578 um cell, because its lattice is commensurate - 100.63 / 25.1578 = 4.0000 exactly - so its
+walls land ON the CAD planes. It is `gate_across` that refuses it, on three populations and on
+3.9988 cells across against the customer's twelve.
 
 (The 88.014 / 110.017 / 132.021 um triple this file used to quote is the BEFORE column of a fix the
 repo already recorded: that mesh was built at 22.0035 um and the delivered one is 25.1578 um. It is
@@ -48,7 +55,32 @@ is stable across every tolerance from half a degree to fifteen. The tolerance is
 effect; the first-order error was the window. Both shares now come from `measure.offaxis_share`
 with the tolerance recorded in the verdict, and the ratio is bounded above as well as below.
 
-THE THREE WAYS A GATE HERE LIED, all measured, all now closed:
+AND THE ABSOLUTE POSITION BAR COULD NOT EXPRESS WHAT IT WAS FOR. `POSITION_BAR_M = 1.0e-6` was one
+number for all three axes. Three measurements retire it:
+
+  - NOTHING IN THIS TREE SETS IT. The commit that introduced it (f089b0e6f) justifies the
+    area-weighting and the refusal to gate the raw max, and carries no number setting 1.0 um.
+    `PHASE_1_1_SNAPPY.md:111` only USES it, to say that nothing passes it on every face.
+  - IT IS UNMEETABLE ON x BY CONSTRUCTION. On the delivered plate x carries 0.896718 x 1.9141 =
+    1.7164 um of the 2.6813 um area-weighted mean, which is 64% of it and 1.72x this bar, and the
+    best possible uniform 7.7390 um x lattice over this CAD leaves 1.8530 um. So the bar cannot be
+    met together with the customer's 12 to 15 cells across, on this route, by construction.
+  - IT REFUSES THIS ROUTE'S OWN RECORDED TARGET. `COMMENSURABILITY.md:122-129` records "this
+    route, commensurate, at scale" as 1.80 um area-weighted and 3.87 um max = half a fine cell, and
+    the k=8 window that produced it is commensurate on both axes to -0.0002%, Mesh OK in all three
+    regions, both interfaces conformal, 13.0000 cells across. Its 1.8017 um fails a 1.0 um bar.
+
+So the bar is per axis and a fraction of THAT axis's own cell, which separates an x wall sitting at
+its construction floor from a z wall sitting at half a coarse cell - a distinction one absolute
+number provably cannot make, because 0.25 of a 7.7390 um cell is 1.93 um and 0.25 of a 100.6036 um
+cell is 25.15 um. WHAT THAT FRACTION DOES NOT REFUSE is a coarse axis whose lattice missed a plane
+the part has: that error is bounded by half that axis's cell too, so it clears the fraction. Both
+recorded instances are refused by the absolute TAIL arm instead, which keeps its own measurement:
+the plate's z beat at 49.698342 um on a 100.6036 um cell, and the pre-fix channel floor at 50.09 um
+on a 115 um y cell, eight faces at y = 21.668 mm with a normal of (0, -1, 0), left one cell above
+the CAD because the snap would not pull a face 58 um.
+
+THE FIVE WAYS A GATE HERE LIED, all measured, all now closed:
 
   1. IT PASSED ON A NUMBER THAT WAS NOT A NUMBER. `awm > BAR` is False for NaN, so one non-finite
      distance anywhere in the array turned a mesh that fails by 16.8 um into a PASS. A gate that
@@ -59,17 +91,62 @@ THE THREE WAYS A GATE HERE LIED, all measured, all now closed:
   3. IT REPORTED N/A AND WAS READ AS A PASS. `judge` returned True for a roster of nothing but
      N/A, and for an empty roster, and the CLI printed ROSTER PASS and exited 0. A mesh so wrong
      that every gate declined to judge it scored the same as a good one.
+  4. IT PRINTED ANOTHER ENGINE'S NUMBERS AS THIS MESH'S. The across arm's quantisation message
+     interpolated only the population COUNT and then quoted "92.57% at 100.6 um with 5.17% at
+     125.8 and 2.26% at 75.4, one 25.16 um cell either side" as literals, on any mesh with more
+     than one population. That is the delivered cfMesh plate's distribution, and 25.1578 um is 4,
+     5 and 3 cells of ITS cell; on this route's 7.7390 um lattice the same spacing is 3.25 cells,
+     which no grid can produce. It was read up the chain as this mesh's measurement. The arm now
+     prints the populations `measure.cells_across` returned, in microns AND in cells of the cell
+     the gate was handed, so a share that cannot be a whole number of cells is visible on its face.
+  5. ITS POSITION BAR WAS ONE ABSOLUTE NUMBER FOR THREE AXES, which is the section above.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 
-#: The wall must sit within this of the CAD, AREA-WEIGHTED, and at the 99th percentile. Area, not
-#: the raw maximum: what a conjugate case feels is the wetted area and the hydraulic diameter and
-#: both are area integrals, and gating on the max would have failed a mesh whose wall sits on the
-#: CAD to a few nanometres over a handful of slivers.
-POSITION_BAR_M = 1.0e-6
+#: THE WALL'S POSITION IS A FRACTION OF THE CELL IT WAS QUANTISED ONTO, PER AXIS. This replaces a
+#: single absolute `POSITION_BAR_M = 1.0e-6`; the module docstring carries why that number had to
+#: go. Area-weighted, never the raw maximum: what a conjugate case feels is the wetted area and the
+#: hydraulic diameter and both are area integrals, and gating on the max would have failed a mesh
+#: whose wall sits on the CAD to a few nanometres over a handful of slivers.
+#:
+#: 0.25 IS A MEASUREMENT AND NOT A ROUND NUMBER. A wall quantised onto a lattice whose phase
+#: against the part is uniform has mean |offset| = cell/4 and max = cell/2, and the delivered plate
+#: reads it per axis: x 1.9141 um on a 7.7390 um cell is 0.2473, and the best possible uniform
+#: 7.7390 um lattice over this CAD leaves 1.8530 um, which is 0.2394. So a quarter of the cell IS
+#: the construction floor on an axis whose features are not on a grid - measured, this CAD's 2,114
+#: x-normal planes have phase uniform from -0.4996 to +0.4999 of a cell and gaps from 0.1031 to
+#: 649.2948 um - and nothing tighter is reachable there. `COMMENSURABILITY.md:122-129` records this
+#: route's own target as 1.80 um area-weighted at a 7.7408 um fine cell, which is 0.2326 of it.
+#: 0.25 AND IT STAYS AT 0.25, which is worth writing down because it was moved to 0.30 and put
+#: back. THE ARGUMENT FOR MOVING IT: a wall quantised onto a lattice whose phase is uniform
+#: against it reads a mean offset of cell/4 by construction, and this CAD's x-normal planes
+#: have phase uniform from -0.4996 to +0.4999 of a cell, so the plate's x IS that null and at
+#: 0.25 it cleared the bar by 1.07% (1.9141 um against 1.934750 um). A bar at the expected
+#: value of its own null decides a correct wall on noise.
+#:
+#: WHY THAT IS WRONG ANYWAY: cell/4 is not a floor, and this module's own fixtures measure the
+#: alternative. A COMMENSURATE x reads 0.7497 um on a 7.740750 um cell, which is **0.0969** -
+#: a tenth of its cell, not a quarter (k=4, both axes commensurate to -0.0002%). And k=5, the
+#: single-variable run whose z cell is exact and whose x cell is +1.5622% out, reads x at
+#: 0.2574. So 0.25 is the only number in this gate that separates "this axis landed on the
+#: part" at about 0.10 from "this axis is on an unrelated lattice" at about 0.25, and 0.30
+#: passes k=5 and loses that.
+#:
+#: BOTH READINGS HOLD BECAUSE THEY ARE DIFFERENT SCALES. k=4 is a 0.805 mm window whose few x
+#: planes can sit on one lattice. At PLATE scale the part carries 2,114 x-normal planes with
+#: uniform phase and gaps from 0.1031 to 649.2948 um: they are on no grid, so no x pitch can
+#: land on them and the plate's x is pinned at the null. The plate failing this arm by 1.07% is
+#: this gate reporting something true about the part, not a bar set too tight.
+POSITION_MEAN_CELL_FRAC = 0.25
+
+#: Half a cell is the most a snap can move a face off a fixed grid, so this is the scale the worst
+#: face is REPORTED against and it is not gated, for the reason above.
+#: `COMMENSURABILITY.md:129` records max 3.87 um = half a fine cell, and the measured wall maximum
+#: in every slipping run is 3.84 to 3.87 um against a 7.7408 um cell.
+POSITION_MAX_CELL_FRAC = 0.5
 
 #: AND THE TAIL IS GATED TOO, which the area-weighted mean and the p99 between them do not do.
 #: Measured: a mesh with 1.9% of its wall area sitting 50 um off the CAD passed both, because 1.9%
@@ -155,10 +232,49 @@ def _unreadable(name: str, **values) -> Verdict | None:
                    f"module is a comparison that a non-finite value clears silently")
 
 
-def gate_position(error: dict) -> Verdict:
-    """Is the wall where the CAD says it is.
+def _axis_cells(cell) -> tuple[tuple[float, ...] | None, str]:
+    """The three delivered cell edges, or None and why they are not readable.
 
-    `error` is `measure.wall_position_error`'s report.
+    THE SHAPE IS `measure.cell_from_patch_areas`'s `cell_m` FIELD: three lengths in metres in axis
+    order, each solved from one patch's own face areas. Nothing planned or requested may enter
+    here; the bar is a fraction of the cell the mesh HAS.
+    """
+    if cell is None:
+        return None, ("no per-axis cell reached this gate, so there is no bar to judge the "
+                      "per-axis wall error against and the per-axis arm cannot be cleared. Pass "
+                      "`measure.cell_from_patch_areas(p)['cell_m']` as `cell_m`, or carry it on "
+                      "the report under the same key")
+    try:
+        trip = tuple(float(c) for c in cell)
+    except (TypeError, ValueError):
+        return None, f"the per-axis cell {cell!r} is not three lengths"
+    if len(trip) != 3:
+        return None, f"the per-axis cell {cell!r} is {len(trip)} length(s) and not three"
+    unusable = [f"{'xyz'[i]}={c!r}" for i, c in enumerate(trip)
+                if not math.isfinite(c) or c <= 0.0]
+    if unusable:
+        return None, (f"the per-axis cell is not a length on {', '.join(unusable)}, and a bar "
+                      f"that is a fraction of it would be a comparison against nothing")
+    return trip, ""
+
+
+def gate_position(error: dict, cell_m=None) -> Verdict:
+    """Is the wall where the CAD says it is, PER AXIS, against that axis's own cell.
+
+    `error` is `measure.wall_position_error`'s report. `cell_m` is the delivered cell along each
+    axis, three lengths in metres in axis order, which is `measure.cell_from_patch_areas`'s
+    `cell_m` field; it is read off `error["cell_m"]` when the caller passes nothing.
+
+    WHY PER AXIS. A wall quantised onto a lattice can only sit on a lattice plane, so its error
+    scales with the cell of the axis it was quantised along and with nothing else. Measured on the
+    delivered plate: x 1.9141 um on a 7.7390 um cell, z 13.9174 um on a 100.6036 um cell, y exact.
+    Those are 0.2473 and 0.1383 of their own cells - the x arm at its construction floor and the z
+    arm at an eighth of a coarse cell - and one absolute number calls the first worse than the
+    second. The module docstring carries the three measurements that retired that number.
+
+    AND THE PER-AXIS ARM IS NOT THE WHOLE GATE. It cannot refuse a coarse axis whose lattice missed
+    a plane the part has, because that error is bounded by half that axis's cell as well; the
+    absolute tail arm is what refuses those, and it keeps its own measurement.
     """
     if not error.get("faces"):
         return Verdict("wall position", None, error.get("why") or "no faces to measure")
@@ -171,10 +287,6 @@ def gate_position(error: dict) -> Verdict:
 
     tail = (error.get("area_share_over") or {}).get(POSITION_TAIL_BAR_M)
     bad = []
-    if awm > POSITION_BAR_M:
-        bad.append(f"area-weighted {awm * 1e6:.4f} um is over the {POSITION_BAR_M * 1e6:.1f} um bar")
-    if p99 > POSITION_BAR_M:
-        bad.append(f"p99 {p99 * 1e6:.4f} um is over the {POSITION_BAR_M * 1e6:.1f} um bar")
     if tail is None:
         bad.append(f"the report carries no area share beyond {POSITION_TAIL_BAR_M * 1e6:.1f} um, "
                    f"so the tail is unmeasured and cannot be cleared")
@@ -183,11 +295,78 @@ def gate_position(error: dict) -> Verdict:
                    f"{POSITION_TAIL_BAR_M * 1e6:.1f} um, over the "
                    f"{POSITION_TAIL_SHARE * 100:.3f}% tail allowance")
 
-    why = (f"area-weighted {awm * 1e6:.4f} um and p99 {p99 * 1e6:.4f} um against a "
-           f"{POSITION_BAR_M * 1e6:.1f} um bar, over {error['faces']:,} faces; worst single face "
-           f"{mx * 1e6:.4f} um, which is reported and not gated"
+    # THE PER-AXIS ARM, and every way it can fail to be judged is a FAIL and not a silent pass -
+    # the same decision as the tail arm one block up, for the same reason. A report with no
+    # `per_axis`, a patch with no axis-aligned face, and a caller that handed over no cell all
+    # leave the arm with no reading to compare, and an arm that switches itself off on a report
+    # missing a key is the silent pass the across gate's quantisation arm was already fixed for.
+    per_axis = error.get("per_axis")
+    cells, why_cell = _axis_cells(cell_m if cell_m is not None else error.get("cell_m"))
+    lines: list[str] = []
+    #: Axes judged on the plain per-axis mean because the report carried no area-weighted one.
+    #: Named once in the verdict rather than inside each axis's clause, so the clause keeps the
+    #: format eight tests read it by.
+    unweighted_axes: list[str] = []
+    judged = 0.0
+    if per_axis is None:
+        bad.append("the report carries no per-axis wall error, so the per-axis arm has nothing to "
+                   "judge and cannot be cleared")
+    elif not per_axis:
+        bad.append("no face in this patch lies within a degree of an axis, so there is no "
+                   "per-axis reading and the per-axis arm cannot be cleared")
+    elif cells is None:
+        bad.append(why_cell)
+    else:
+        for i, ax in enumerate("xyz"):
+            rec = per_axis.get(ax)
+            if not rec:
+                continue
+            # THE AREA-WEIGHTED MEAN, which is what this bar is justified against. `mean_m`
+            # is a plain mean over the axis's faces and is kept for continuity with every earlier
+            # reading; a report that carries only the plain one is judged on it and says so,
+            # because refusing a whole mesh over a field name is worse than judging the number
+            # that is there and naming it.
+            mean_i = rec.get("mean_area_weighted_m")
+            weighted = mean_i is not None
+            if not weighted:
+                mean_i = rec.get("mean_m")
+            max_i = rec.get("max_m")
+            share_i = rec.get("area_share")
+            r = _unreadable("wall position", **{f"{ax}_mean_m": mean_i, f"{ax}_max_m": max_i,
+                                                f"{ax}_area_share": share_i})
+            if r is not None:
+                return r
+            cell_i = cells[i]
+            judged += share_i
+            if not weighted:
+                unweighted_axes.append(ax)
+            lines.append(f"{ax} {mean_i * 1e6:.4f} um = {mean_i / cell_i:.4f} of its "
+                         f"{cell_i * 1e6:.4f} um cell over {share_i * 100:.2f}% of the area, "
+                         f"worst face {max_i * 1e6:.4f} um = {max_i / cell_i:.3f} of it")
+            if mean_i > POSITION_MEAN_CELL_FRAC * cell_i:
+                bad.append(f"{ax} sits {mean_i * 1e6:.4f} um off the CAD, which is "
+                           f"{mean_i / cell_i:.4f} of its own {cell_i * 1e6:.4f} um cell and over "
+                           f"the {POSITION_MEAN_CELL_FRAC:.2f} that a lattice with uniform phase "
+                           f"reads, so this axis is not quantised onto the CAD: it is off it")
+        if not lines:
+            bad.append("the report's per-axis block names no axis, so the per-axis arm has "
+                       "nothing to judge and cannot be cleared")
+
+    why = (f"area-weighted {awm * 1e6:.4f} um over {error['faces']:,} faces, p99 "
+           f"{p99 * 1e6:.4f} um; worst single face {mx * 1e6:.4f} um, which is reported and not "
+           f"gated"
            + ("" if tail is None else
               f"; {tail * 100:.3f}% of the area beyond {POSITION_TAIL_BAR_M * 1e6:.1f} um"))
+    if lines:
+        why += (f"; per axis against {POSITION_MEAN_CELL_FRAC:.2f} of that axis's own cell: "
+                + ", ".join(lines)
+                + f" (half a cell is {POSITION_MAX_CELL_FRAC:.2f} and is the most a snap can move "
+                  f"a face off a grid); the per-axis arm judged {judged * 100:.2f}% of the area "
+                  f"and the tail arm judges all of it"
+                + ("" if not unweighted_axes else
+                   f"; {'/'.join(unweighted_axes)} judged on the plain per-axis mean because the "
+                   f"report carries no area-weighted one, and this bar is justified against an "
+                   f"area integral"))
 
     # WHICH WALLS WERE MEASURED, in words. A patch whose depth-axis share is zero does not contain
     # the channel floor or ceiling, because a block running exactly from floor to ceiling puts both
@@ -203,6 +382,32 @@ def gate_position(error: dict) -> Verdict:
         why += (f"; {100 * share[axis]:.2f}% of the area is normal to {'xyz'[axis]}, so the floor "
                 f"and ceiling ARE in this measurement")
     return Verdict("wall position", not bad, why + ("; " + "; ".join(bad) if bad else ""))
+
+
+def _populations(modes, cell_m: float) -> tuple[list[str] | None, str]:
+    """Each width population as THIS mesh measured it, in microns and in cells of THIS mesh's cell.
+
+    IN CELLS, BECAUSE THAT IS WHAT MAKES A FOREIGN NUMBER VISIBLE ON ITS FACE. This arm used to
+    quote the delivered cfMesh plate's "92.57% at 100.6 um with 5.17% at 125.8 and 2.26% at 75.4,
+    one 25.16 um cell either side" as literals, interpolating only the population count, on any
+    mesh with more than one population. Those three are 4, 5 and 3 cells of that mesh's 25.1578 um
+    cell; on this route's 7.7390 um lattice the same 25.16 um step is 3.25 cells, which a
+    `castellate false` grid cannot build. `measure.cells_across` already returns the populations as
+    (width, share) pairs, so there was never anything to compute.
+    """
+    out = []
+    for k, m in enumerate(modes):
+        try:
+            width, share = m
+            width, share = float(width), float(share)
+        except (TypeError, ValueError):
+            return None, (f"width population {k} is {m!r} and not a (width, share) pair, so the "
+                          f"quantisation arm cannot be cleared")
+        if not (math.isfinite(width) and math.isfinite(share)):
+            return None, (f"width population {k} is {m!r}, which is not a finite measurement, and "
+                          f"every bar in this module is a comparison a non-finite value clears")
+        out.append(f"{share * 100:.2f}% at {width * 1e6:.4f} um ({width / cell_m:.4f} cells)")
+    return out, ""
 
 
 def gate_across(across: dict, across_cell_m: float) -> Verdict:
@@ -254,19 +459,29 @@ def gate_across(across: dict, across_cell_m: float) -> Verdict:
     # A MISSING `modes` KEY USED TO BE A SILENT PASS: `len(across.get("modes") or [])` is 0, which
     # is never over the ceiling, so the quantisation arm switched itself off on any report that did
     # not carry the key - including every report built by hand or by an older measure.
+    shares = ""
     if "modes" not in across or across["modes"] is None:
         bad.append("the report carries no width populations, so the quantisation arm has nothing "
                    "to judge and cannot be cleared")
     else:
-        modes = len(across["modes"])
-        if modes > MAX_WIDTH_MODES:
-            bad.append(f"{modes} width populations, so the wall is quantised; the delivered "
-                       f"cut-cell mesh was 92.57% at 100.6 um with 5.17% at 125.8 and 2.26% at "
-                       f"75.4, one 25.16 um cell either side")
+        pops, why_pops = _populations(across["modes"], across_cell_m)
+        if pops is None:
+            bad.append(why_pops)
+        else:
+            shares = ", ".join(pops)
+            modes = len(across["modes"])
+            if modes > MAX_WIDTH_MODES:
+                # THIS MESH'S OWN POPULATIONS, which is defect 4 in the module docstring: this
+                # message used to quote the delivered cfMesh plate's distribution as literals on
+                # any mesh with more than one population, and it was read up the chain as the
+                # measurement of whatever mesh was being gated.
+                bad.append(f"{modes} width populations, so the wall is quantised: {shares}, "
+                           f"measured on THIS mesh at its own {across_cell_m * 1e6:.4f} um cell")
 
     modes_n = len(across["modes"]) if across.get("modes") else 0
     why = (f"{n:.4f} cells across a median {med * 1e6:.4f} um passage at a measured "
-           f"{across_cell_m * 1e6:.4f} um cell, CV {cv * 100:.2f}%, {modes_n} population(s)")
+           f"{across_cell_m * 1e6:.4f} um cell, CV {cv * 100:.2f}%, {modes_n} population(s)"
+           + (f" - {shares}" if shares else ""))
     # A GRID-QUANTISED MESH HAS AN INTEGER ANSWER. `castellate false` makes every channel a whole
     # number of cells, so when the widths are one population the honest reading is that integer,
     # and the fractional part is the instrument. Said out loud so nobody reads 11.9984 as a mesh

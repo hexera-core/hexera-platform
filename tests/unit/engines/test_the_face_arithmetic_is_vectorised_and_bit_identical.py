@@ -512,8 +512,11 @@ def test_both_readers_go_through_the_one_helper():
     assert src.count("N[:, 0] += (A[:, 1] - B[:, 1]) * (A[:, 2] + B[:, 2])") == 1, (
         "the Newell sum appears more than once, so the two readers can drift")
     assert src.count("def _unit_and_area(") == 1
-    assert src.count("_unit_and_area(nvec)") == 3, (
-        "both readers must take the unit normal and area from the same guarded helper")
+    # The definition plus every caller. THREE callers now: `patch_geometry`, `internal_faces` and
+    # `surface_lattice`, which reads a CAD surface rather than a polyMesh and takes its triangle
+    # normals and areas through the same guarded helper for the same reason.
+    assert src.count("_unit_and_area(nvec)") == 4, (
+        "every reader must take the unit normal and area from the same guarded helper")
 
 
 def _code_of(name: str) -> str:
