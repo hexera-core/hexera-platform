@@ -175,11 +175,14 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     wmin, wmax = P.wake_box(bmin, bmax, ax, sign, ruler, dmin, dmax)
 
     span = max(float(b) - float(a) for a, b in zip(dmin, dmax, strict=True))
+    # PLAN-cfd-10: the body's sharp edges (metres), measured on the staged triangles - their finer bands are priced
+    from meshpipeline.engines.bodyfit.edge_sizing import sharp_length
+    edge_m = sharp_length(tris)
 
     def estimate(hh: float, n: int = n_guess) -> int:
         return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
-                                wake_m=P.wake_size(ruler, hh))
+                                wake_m=P.wake_size(ruler, hh), edge_m=edge_m)
     coarse_words = ""
     if ask is None or ask.wall_m is None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate)
@@ -204,6 +207,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
             "estimated_cells": estimate(h, int(lay["layers"])),
+            # PLAN-cfd-10: the sharp edges' length and the wall triangles their bands add (in the estimate above)
+            "rule_edges": P.RULE_EDGES, "edge_m": edge_m, "edge_triangles": P.edge_triangles(edge_m, h),
             "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
             # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
             "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),

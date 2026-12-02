@@ -16,6 +16,11 @@ PLAN-cfd-9  THE WALL CELL FROM THE BODY, ITS THIN PARTS AND ITS CURVES. The wall
             body's cross-section, WAKE_RULERS long behind it) keeps cells of the ruler over
             WAKE_CELLS_PER_RULER. Over the cell budget the wall cell is made coarser until the
             estimate fits, and the plan says so.
+PLAN-cfd-10 THE WALL IS FINER AT THE BODY'S SHARP EDGES AND TIGHT CURVES (engines/bodyfit/edge_sizing).
+            A CAD curve between two wall faces turning by more than 30 degrees gets a quarter of the
+            wall cell (half the local thickness when thinner, never under an eighth), growing back at
+            GROWTH_RATE; faces bending tighter than the wall cell can follow get CURVATURE_POINTS (48)
+            per turn. The estimate counts the edge bands (edge_triangles).
 CFDREQ-55   THE LAYER STACK IS THE PRODUCT'S. The first layer is the one the user's notes or the flow
             conditions ask for (cfd_requirements.Ask.first_layer on the body's ruler, with the laminar
             and too-thick fallbacks every engine uses); the count and growth are theirs when they
@@ -47,6 +52,7 @@ from pathlib import Path
 
 SPEC_FILE = "bodyfit_spec.json"
 RULE_SIZE = "PLAN-cfd-9"
+RULE_EDGES = "PLAN-cfd-10"
 RULE_LAYERS = "CFDREQ-55"
 RULE_ROUTES = "LAD-cfd-17"
 RULE_A2 = "LAD-cfd-18"
@@ -58,7 +64,11 @@ WALL_DIVISIONS = 64.0
 MIN_WALL_DIVISIONS = 400.0
 WIDTH_CELLS = 0.5
 MIN_SIZE_DIVISIONS = 4000.0
-CURVATURE_POINTS = 24
+#: PLAN-cfd-10: triangles round a full circle on curved faces. The wall cell caps every triangle, so this binds only
+#: where a face bends tighter than CURVATURE_POINTS / 2pi wall cells of radius (leading edges, fillets: 0.13 x the
+#: radius at 48), the plan's smallest cell under it; big panels are untouched (24 gave 0.26 x the radius, coarser than
+#: the wall cell on any leading edge over about 0.8 wall cells of radius)
+CURVATURE_POINTS = 48
 GROWTH_RATE = 0.15
 FAR_RULERS = 0.5
 FAR_SPAN_DIVISIONS = 15.0
@@ -141,10 +151,11 @@ def wake_box(body_min, body_max, axis: int, sign: int, ruler_m: float, dmin, dma
 
 
 def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: float, domain_min, domain_max,
-                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE) -> int:
+                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE, edge_m: float = 0.0) -> int:
     """The planned cells: the prisms on the wall triangles; the tetrahedra of the graded fill, counted shell by
     shell round a sphere of the body's wetted area (cell h + rate x distance) out to the far cells, then the rest
-    of the box at the far cell; and the near wake's box at its own cell."""
+    of the box at the far cell; and the near wake's box at its own cell. PLAN-cfd-10: `edge_m` metres of sharp edge
+    add their finer bands' triangles (edge_triangles), each with its prisms and the tetrahedron on its top."""
     h, g, far = float(wall_m), float(growth_rate), max(float(far_m), float(wall_m))
     area = float(wall_area_m2)
     tris = area / (TRI_AREA_PER_H2 * h ** 2)
@@ -165,7 +176,15 @@ def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: fl
     for a, b in zip(wake_min, wake_max, strict=True):
         wake_vol *= max(0.0, float(b) - float(a))
     wake = wake_vol / (TET_VOLUME_PER_S3 * float(wake_m) ** 3)
-    return int(tris * max(0, int(layers)) + TETS_PER_VOLUME * (near + rest + wake))
+    edge = edge_triangles(edge_m, h, g) * (max(0, int(layers)) + 1)
+    return int(tris * max(0, int(layers)) + TETS_PER_VOLUME * (near + rest + wake) + edge)
+
+
+def edge_triangles(edge_m: float, wall_m: float, growth_rate: float = GROWTH_RATE) -> float:
+    """PLAN-cfd-10: the wall triangles `edge_m` metres of sharp edge add over a wall of `wall_m` (its edge cells a
+    quarter of the wall cell, growing back at the plan's rate)."""
+    from meshpipeline.engines.bodyfit.edge_sizing import extra_triangles
+    return extra_triangles(float(edge_m or 0.0), float(wall_m), float(growth_rate))
 
 
 def default_stack(wall_m: float) -> tuple[int, float, float]:

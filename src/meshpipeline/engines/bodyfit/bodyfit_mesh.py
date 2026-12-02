@@ -84,7 +84,8 @@ def wall_cells(spec: dict, triangles: int) -> int:
     h, area = float(spec.get("wall_m") or 0.0), float(spec.get("wall_area_m2") or 0.0)
     if h <= 0 or area <= 0:
         return est
-    planned = area / (P.TRI_AREA_PER_H2 * h * h)
+    # PLAN-cfd-10: the sharp edges' finer bands are in the plan's count (and its estimate) already
+    planned = area / (P.TRI_AREA_PER_H2 * h * h) + float(spec.get("edge_triangles") or 0.0)
     return int(est + max(0.0, triangles - planned) * (int(spec.get("layers") or 0) + 1))
 
 
@@ -423,7 +424,15 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
         gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
         gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
+        # PLAN-cfd-10: finer at the body's sharp edges (trailing edges, tips, corners), growing back to the wall cell
+        from meshpipeline.engines.bodyfit import edge_sizing as ES
+        edge_rows = ES.sharp_curves(gmsh, None)
+        from meshpipeline.engines.bodyfit import plan as P
+        e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=h, floor=hmin,
+                                             rate=float(spec.get("growth_rate") or P.GROWTH_RATE))
+        ES.set_background(gmsh, e_ids)
         _mesh_wall(gmsh, spec, rec, None)
+        rec["edges"].update(ES.edge_cells_on(gmsh, edge_rows))
         ntag, ncoord, _ = gmsh.model.mesh.getNodes()
         X = np.zeros((int(ntag.max()) + 1, 3))
         X[ntag] = ncoord.reshape(-1, 3)
@@ -559,6 +568,11 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     f2 = field.add("MathEval")
     field.setString(f2, "F", f"min({hfar:.9g}, {h:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
     fields = [f2]
+    # PLAN-cfd-10: finer at the body's sharp edges (wall-to-wall curves only: not the contact with the floor)
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    edge_rows = ES.sharp_curves(gmsh, set(wall))
+    e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=h, floor=hmin, rate=float(spec["growth_rate"]))
+    fields += e_ids
     if spec.get("wake_min") and spec.get("wake_max"):
         wl = [v * MM for v in spec["wake_min"]]
         wh = [v * MM for v in spec["wake_max"]]
@@ -584,6 +598,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
     gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
     _mesh_wall(gmsh, spec, rec, wall)
+    rec["edges"].update(ES.edge_cells_on(gmsh, edge_rows))
     ntag, ncoord, _ = gmsh.model.mesh.getNodes()
     X = np.zeros((int(ntag.max()) + 1, 3))
     X[ntag] = ncoord.reshape(-1, 3)
