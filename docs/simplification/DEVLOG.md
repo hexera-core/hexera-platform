@@ -932,3 +932,7 @@ stages sum to 6:50, so a ticked run that removes nothing costs ~1:40 over an unt
 records `check_out_of_time` (features whose own solves it stopped) and `check_stopped` ("driver" or "package"), and
 pipeline/simplify_result says "The simplification check could not finish within its 120 s limit" for those, and
 counts the unreached features apart when some others were measured.
+
+Live after the wording fix (run 9f4756a8, deploy 46822771853): the page says "The simplification check could not
+finish within its 120 s limit, so the part was meshed as uploaded."; the API section carries out_of_time 20,
+checked_count 0. Check 1:42, 719k cells; the 9:09 total again holds 2:14 queued for the fresh fleet.
