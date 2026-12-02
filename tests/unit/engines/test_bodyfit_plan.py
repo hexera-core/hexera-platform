@@ -18,9 +18,11 @@ def test_the_wall_cell_follows_the_body_size_not_its_length_along_the_flow():
 
 
 def test_a_thin_part_makes_the_wall_cell_finer_but_never_under_the_floor():
-    h, why = P.wall_size(0.064, 0.0004)          # a 0.4 mm fin on a 64 mm body: 0.8 mm cells, not 1 mm
+    h, why = P.wall_size(0.064, 0.0002)          # a 0.2 mm fin on a 64 mm body: 0.8 mm cells (4 x 0.2), not 1 mm
     assert h == pytest.approx(0.0008)
-    assert "narrowest width" in why
+    assert "four times the body's narrowest width" in why
+    h, _ = P.wall_size(0.064, 0.0004)            # PLAN-cfd-9 amended: a 0.4 mm fin no longer sets it (1.6 mm > 1 mm)
+    assert h == pytest.approx(0.001)             # - its own edges get half its thickness (PLAN-cfd-10)
     h, why = P.wall_size(0.064, 1e-6)            # a sliver reading: held at D / 400
     assert h == pytest.approx(0.064 / P.MIN_WALL_DIVISIONS)
     h, _ = P.wall_size(0.064, 0.05)              # a thick body: the size rule alone
@@ -503,3 +505,67 @@ def test_a_plan_of_the_parts_own_size_is_routed_to_a_machine_that_carries_it(tmp
     big.mkdir()
     moved = D._route_machine(big, 16_000_000, "")
     assert moved is not None and moved.get("where") == "gce" and MM.read(big) == moved
+
+
+def test_a_route_past_the_cells_built_without_asking_is_never_delivered(monkeypatch):
+    # LAD-cfd-17 amended (RUN-18): the lab marine propeller's route came out at 54 M cells on a 0.68 M plan and was
+    # delivered; a mesh past the ceiling ranks after every one within it, and when every mesh is past it the best is
+    # named for the runner to build again coarser (never a refusal)
+    monkeypatch.setattr(P, "cell_aim", lambda: 20_000_000)
+    assert P.cell_ceiling({"budget": 4_000_000}) == 20_000_000          # a smaller typed count does not lower it
+    assert P.cell_ceiling({"budget": 30_000_000}) == 30_000_000         # a larger one raises it
+    big = {**_sound(0, 95.0), "cells": 54_000_000, "over_cell_ceiling": True}
+    small = {**_sound(40, 80.0, failed=1), "cells": 3_000_000, "over_cell_ceiling": False}
+    assert not P.clean(big)
+    assert P.pick(big, small)[0] == "B"                                  # the clean one past the ceiling loses
+    k, why = P.pick(big, None)                                          # never a refusal: the best is named
+    assert k == "A" and "built without asking" in why and "54 million" in why
+    assert P.better(small, big) and not P.better(big, small)
+
+
+def test_a_mesh_past_the_ceiling_is_built_again_coarser_and_never_lost(tmp_path, monkeypatch):
+    # LAD-cfd-17 amended: past the cells built without asking the wall is made coarser and the run built again; the
+    # smaller mesh is delivered, and when the second build gives none the first is put back (never a refusal)
+    from meshpipeline.engines.bodyfit import runner as R
+    monkeypatch.setattr(P, "cell_aim", lambda: 20_000_000)
+    P.write_spec(tmp_path, {"wall_m": 0.001, "far_m": 0.05, "estimated_cells": 1_000_000, "budget": 20_000_000})
+    calls: list[float] = []
+
+    def once(ws, *, timeout, bashrc):
+        calls.append(P.read_spec(ws)["wall_m"])
+        (ws / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+        (ws / "constant" / "polyMesh" / "owner").write_text(str(len(calls)))
+        cells = 54_000_000 if len(calls) == 1 else plan_cells[0]
+        return {"rc": 0 if cells else 1, "quality": {"cells": cells}, "bodyfit": {}}
+    monkeypatch.setattr(R, "_run_bodyfit_once", once)
+    plan_cells = [12_000_000]
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert out["quality"]["cells"] == 12_000_000 and out["bodyfit"]["ceiling_retry"]["cells_after"] == 12_000_000
+    assert calls[1] == pytest.approx(0.001 * 1.1 * (54 / 20) ** 0.5)
+    assert "built again (12 million cells)" in out["bodyfit"]["ceiling_retry"]["words"]
+    # the second build gives nothing: the first mesh is back where it was, said
+    calls.clear()
+    P.write_spec(tmp_path, {"wall_m": 0.001, "far_m": 0.05, "estimated_cells": 1_000_000, "budget": 20_000_000})
+    plan_cells[0] = 0
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert out["quality"]["cells"] == 54_000_000 and out["bodyfit"]["ceiling_retry"]["kept_first"]
+    assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "1"
+    assert P.read_spec(tmp_path)["wall_m"] == pytest.approx(0.001)
+
+
+def test_a_high_aspect_ratio_flag_alone_is_not_a_missed_check():
+    # LAD-cfd-17 amended (rulebook 146): the lab NACA 0020 wing - route P missed only checkMesh's aspect-ratio flag (its
+    # layer cells are long by design) and lost to A2's 6,590 faces past 70; the flag alone is no missed check
+    p = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "failed_check_names": ["High aspect ratio cells found"],
+         "severe_non_ortho_faces": 286, "faces": 3_000_000, "layer_area_full_pct": 98.55, "cells": 1_057_408}
+    a2 = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "severe_non_ortho_faces": 6590, "faces": 5_000_000,
+          "layer_area_full_pct": 89.93, "cells": 1_839_342}
+    assert P.missed_checks(p) == 0 and P.checks_pass(p)
+    k, _why = P.pick(None, None, a2, p)
+    assert k == "P"
+    # a real missed check still loses to none; without names every failed check counts
+    worse = {**p, "failed_check_names": ["High aspect ratio cells found", "Max skewness = 9.2"], "failed_checks": 2}
+    assert P.missed_checks(worse) == 1 and P.pick(None, None, a2, worse)[0] == "A2"
+    assert P.missed_checks({**p, "failed_check_names": None}) == 1
+    # with no face past 70 it is clean
+    assert P.clean({**p, "severe_non_ortho_faces": 0})

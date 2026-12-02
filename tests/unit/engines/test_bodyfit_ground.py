@@ -317,7 +317,7 @@ def test_the_plan_carries_the_wrapped_attempts_cap_and_who_lifted_it(tmp_path):
 
 def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(tmp_path, monkeypatch):
     # LAD-cfd-19 (bodyfit_mesh.kept_fill): each optimiser judged on flat tetrahedra, faces past 85, past 70 and the
-    # worst - kept only when worse in nothing and better in something; the fill's boundary never moves
+    # worst - kept only when no count is worse and something is better (fill_better); the fill's boundary never moves
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     ws, _spec = _case(tmp_path, "block")
     assert BM.main([str(ws), "surface"]) == 0
@@ -332,7 +332,7 @@ def test_route_p_keeps_a_quality_pass_on_its_tetrahedra_only_when_it_is_better(t
             # Netgen only on a small fill with a face past 70 left (NETGEN_MAX_TETS)
             assert p["method"] == "Netgen" and best[2] == 0
             continue
-        assert p["kept"] == (all(a <= b for a, b in zip(p["score"], best, strict=True)) and p["score"] != best)
+        assert p["kept"] == BM.fill_better(p["score"], best)
         if p["kept"]:
             best = p["score"]
     # no optimiser: the fill as gmsh made it, judged once
@@ -349,3 +349,15 @@ def test_netgen_is_not_run_on_a_big_fill_or_one_with_nothing_past_70_left(tmp_pa
     assert BM.main([str(ws), "P"]) == 0
     passes = json.loads((ws / "bodyfit_P.json").read_text())["fill_quality_pass"]
     assert passes[-1]["method"] == "Netgen" and "over 10" in passes[-1]["skipped"]
+
+
+def test_the_fill_judge_lets_the_worst_face_rise_under_85_when_a_count_falls():
+    # LAD-cfd-19 amended (kp505, 2 Dec): counts not worse and one better is kept even when the worst face rises,
+    # while it stays under FILL_WORST_OK; a worse count, or a worst face rising to 85 or past it, is never kept
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    assert BM.fill_better((0, 0, 68, 77.7), (0, 0, 89, 76.9))
+    assert not BM.fill_better((0, 0, 68, 85.2), (0, 0, 89, 76.9))
+    assert not BM.fill_better((0, 1, 10, 70.0), (0, 0, 89, 76.9))
+    assert BM.fill_better((0, 0, 89, 75.0), (0, 0, 89, 76.9))
+    assert not BM.fill_better((0, 0, 89, 76.9), (0, 0, 89, 76.9))
+    assert not BM.fill_better((0, 0, 89, 77.0), (0, 0, 89, 76.9))

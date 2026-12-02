@@ -76,6 +76,13 @@ def _wall_mesh(gmsh, wall: list[int] | None) -> tuple[np.ndarray, np.ndarray]:
     return X, (np.vstack(tris) if tris else np.zeros((0, 3), np.int64))
 
 
+#: PLAN-cfd-9 amended: the wall as meshed is refitted once its cells pass the plan's estimate and this many (the
+#: old fixed aim) - or the plan's budget when that is smaller (a typed count). The 20 M cell aim sizes the PLAN;
+#: a wall that overshoots a small plan is held near it, its sharp-edge bands kept (the refit stops at the finest
+#: edge cell)
+REFIT_AT = 4_000_000
+
+
 def wall_cells(spec: dict, triangles: int) -> int:
     """The plan's cell estimate with the wall as meshed: each wall triangle over the plan's count adds at least its
     prisms and the tetrahedron standing on its top (a lower bound - the finer fill round it is left out)."""
@@ -102,7 +109,10 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     edge = ES.finest_edge(rec.get("edges"))
     top = min(h, edge) if edge else h
     hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
-    allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.cell_aim()))
+    # PLAN-cfd-9 amended: held to the plan - its estimate, or REFIT_AT when the plan is smaller - never to the 20 M
+    # aim itself (a marine propeller planned at 0.68 M cells meshed a wall of 0.2 mm curvature cells unrefitted
+    # and came out at 54 M)
+    allowed = max(int(spec.get("estimated_cells") or 0), min(int(spec.get("budget") or P.cell_aim()), REFIT_AT))
     crossed: int | None = None
     prev = hmin
 
@@ -1197,6 +1207,25 @@ FILL_PASS_MAX_TETS = 4_000_000
 NETGEN_MAX_TETS = 300_000
 
 
+#: LAD-cfd-19 amended (2 Dec): the worst face of a kept fill may rise while it stays under this (degrees) - the faces
+#: past it are counted on their own. A step with fewer faces past 70 was thrown away when its worst face rose at all:
+#: kp505 (lab, 2 Dec) came out with 68 faces past 70 instead of 89 once that rise was allowed, none past 85 either way
+FILL_WORST_OK = 85.0
+
+
+def fill_better(cand: tuple, score: tuple) -> bool:
+    """LAD-cfd-19's judge of one optimiser's fill against the best so far, each scored (flat tetrahedra, faces past
+    85, faces past 70, the worst face): kept when no count is worse and the fill is better in something - a count, or
+    the worst face. The worst face may rise as long as it stays under FILL_WORST_OK."""
+    counts, best = tuple(cand[:3]), tuple(score[:3])
+    if any(a > b for a, b in zip(counts, best, strict=True)):
+        return False
+    worst, was = float(cand[3]), float(score[3])
+    if worst > was and worst >= FILL_WORST_OK:
+        return False
+    return counts != best or worst < was
+
+
 def kept_fill(gmsh, stack, rec: dict, size: float) -> tuple[np.ndarray, np.ndarray, int]:
     """fill_from_gmsh after FILL_OPTIMISERS, each kept only when better (the judge above) and only when the fill's
     boundary is the same surface as before; `size` the fill's cell on the layer top (a tetrahedron under
@@ -1231,7 +1260,7 @@ def kept_fill(gmsh, stack, rec: dict, size: float) -> tuple[np.ndarray, np.ndarr
         # the fill's boundary must be the same surface, every surface node the stack's own as before
         same = cand[2] == best[2] and boundary_faces_count(cand[1]) == bnd
         sc = judge(cand) if same else None
-        keep = sc is not None and all(a <= b for a, b in zip(sc, score, strict=True)) and sc != score
+        keep = sc is not None and fill_better(sc, score)
         out.append({"method": method or "gmsh", "score": list(sc) if sc else "boundary moved", "kept": keep,
                     "s": round(time.monotonic() - t, 1)})
         if keep:

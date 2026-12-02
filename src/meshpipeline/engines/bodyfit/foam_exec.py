@@ -89,6 +89,16 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") ->
     # how many of checkMesh's checks failed (route A is delivered only with none, LAD-cfd-17)
     mf = re.search(r"Failed\s+(\d+)\s+mesh\s+checks", out)
     q["failed_checks"] = int(mf.group(1)) if mf else 0
+    # ...and which, in checkMesh's own words (its "***" lines, the number stripped off)
+    names = []
+    for line in out.splitlines():
+        t = line.strip()
+        if t.startswith("***"):
+            w = re.split(r"[,:=]", t.lstrip("*").strip(), maxsplit=1)[0].strip()
+            if w and w not in names:
+                names.append(w[:80])
+    if names:
+        q["failed_check_names"] = names[:8]
     # faces past checkMesh's 70-degree line: a warning to checkMesh, a corrector to the solver (LAD-cfd-17 weighs it)
     ms = re.search(r"Number of severely non-orthogonal \(> 70 degrees\) faces:\s*(\d+)", out)
     q["severe_non_ortho_faces"] = int(ms.group(1)) if ms else 0

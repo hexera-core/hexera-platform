@@ -19,9 +19,12 @@ t, so it gets two cells across). Never under max(the plan's smallest cell, h / E
 ask for absurd cells - never over h.
 
 THE FIELD: the curves of one size share a Distance field (sampled every half edge cell) and a Threshold on it: h_e out
-to one h_e from the edge, then growing by the plan's growth rate per unit distance back to h ((h - h_e) / rate away:
-5 wall cells for h / 4 at 0.15). The smallest of the fields is the background mesh size; gmsh's curvature sizing and
-the plan's caps stand beside it.
+to one h_e from the edge, then growing by EDGE_RATE (or the plan's growth rate when steeper) per unit distance back to
+h ((h - h_e) / rate away: 2.5 wall cells for h / 4 at 0.3) - the wrapped wall's own grading (alpha_wrap.remesh.HGRAD,
+1.3 a cell), so both walls grade the band alike. Rulebook 146: at the plan's 0.15 the band was 5 wall cells each side
+and on small parts it was the whole wall (the flying car's panel cells 1.19 -> 0.35 mm beside 0.31 mm edge cells, 6x
+the wall triangles, its faces past 70 90 -> 414 at the same 0.7-0.9% of the triangles). The smallest of the fields is
+the background mesh size; gmsh's curvature sizing and the plan's caps stand beside it.
 
 THE COST, for the estimate: each metre of sharp edge adds 2 (h - h_e)^2 / (TRI_AREA h^2 h_e rate) wall triangles over
 a wall of h (both sides' graded bands, against the same bands at h). The edge length is measured on the staged
@@ -48,6 +51,8 @@ SAMPLES = 5
 SAMPLING_MAX = 4000
 #: a wall triangle of size h covers this times h^2 (plan.TRI_AREA_PER_H2)
 TRI_AREA = 0.433
+#: the band's growth per unit distance from the edge cell back to the wall cell, at least (alpha_wrap.remesh.HGRAD - 1)
+EDGE_RATE = 0.3
 
 
 def edge_size(h: float, width: float | None, floor: float) -> float:
@@ -66,7 +71,8 @@ def extra_triangles(edge_len: float, h: float, rate: float, *, h_e: float | None
     h_e at `rate` per unit distance back to h, against the same bands at h). Same length unit as h."""
     h = float(h)
     he = float(h_e) if h_e is not None else h / EDGE_DIV
-    if edge_len <= 0.0 or h <= 0.0 or he >= h or rate <= 0.0:
+    rate = max(float(rate), EDGE_RATE)
+    if edge_len <= 0.0 or h <= 0.0 or he >= h:
         return 0.0
     return float(2.0 * edge_len * (h - he) ** 2 / (TRI_AREA * float(rate) * h * h * he))
 
@@ -230,6 +236,7 @@ def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
     Distance field and a Threshold (the size out to one edge cell, then growing by `rate` per unit distance to the
     wall cell). `local(curve) -> h` gives the wall cell at a curve (the internal size law), else `h` everywhere.
     Returns (the Threshold fields, the record)."""
+    rate = max(float(rate), EDGE_RATE)
     groups: dict[tuple[float, float], list[dict]] = {}
     for r in rows:
         hc = float(local(r["curve"])) if local is not None else float(h)
@@ -240,7 +247,7 @@ def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
         key = (float(f"{he:.4g}"), float(f"{hc:.4g}"))
         groups.setdefault(key, []).append(r)
     ids: list[int] = []
-    rec: dict = {"rule": RULE, "sharp_deg": SHARP_DEG, "curves": len(rows),
+    rec: dict = {"rule": RULE, "sharp_deg": SHARP_DEG, "curves": len(rows), "band_rate": rate,
                  "sized_curves": sum(len(v) for v in groups.values()),
                  "length": round(sum(float(r["length"]) for v in groups.values() for r in v), 6), "groups": []}
     field = gmsh.model.mesh.field
@@ -289,5 +296,5 @@ def finest_edge(rec: dict | None) -> float | None:
     return min(g) if g else None
 
 
-__all__ = ["finest_edge", "short_curve_rows", "short_fields", "EDGE_DIV", "EDGE_FLOOR_DIV", "RULE", "SHARP_DEG", "edge_cells_on", "edge_fields", "edge_size",
+__all__ = ["finest_edge", "short_curve_rows", "short_fields", "EDGE_DIV", "EDGE_RATE", "EDGE_FLOOR_DIV", "RULE", "SHARP_DEG", "edge_cells_on", "edge_fields", "edge_size",
            "extra_triangles", "set_background", "sharp_curves", "sharp_length", "skin_edges"]

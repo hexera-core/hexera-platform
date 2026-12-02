@@ -7,9 +7,10 @@
 PLAN-cfd-9  THE WALL CELL FROM THE BODY, ITS THIN PARTS AND ITS CURVES. The wall triangles are
             D / WALL_DIVISIONS on a body whose largest extent is D (its size, never its length along
             the flow: a rotor is thin along the flow and wide across it, and sizing it on its 19 mm
-            length gave 10.5 M cells in the lab), no wider than WIDTH_CELLS across the body's
+            length gave 10.5 M cells in the lab), no wider than 1 / WIDTH_CELLS (4) times the body's
             narrowest width (the 5th percentile by area of the solid's thickness or a gap between
-            its parts, measured on the staged surface), and never under D / MIN_WALL_DIVISIONS.
+            its parts, measured on the staged surface; the thin parts' edges are finer by
+            PLAN-cfd-10), and never under D / MIN_WALL_DIVISIONS.
             Curved faces get CURVATURE_POINTS triangles round a full circle; short CAD edges carry
             their own small size inward. Into the air the cells grow by GROWTH_RATE of the distance
             from the wall, to FAR_RULERS of the body's ruler at the far field; the near wake (the
@@ -67,7 +68,12 @@ RULE_CLOCK = "LAD-cfd-21"
 #: PLAN-cfd-9
 WALL_DIVISIONS = 64.0
 MIN_WALL_DIVISIONS = 400.0
-WIDTH_CELLS = 0.5
+#: the wall cell against the body's narrowest width: at most 4 times it (0.25 cells across). The thin parts' own
+#: edges are finer still: PLAN-cfd-10's edge cell there is half the local thickness (edge_sizing.edge_size, floored
+#: at the wall cell / 8 = width / 2), so the whole wall need not be that fine. At 0.5 (twice the width) a
+#: 7-blade propeller's 0.054 mm blade edges made every wall cell 0.108 mm (about 13 M cells), and the edge test's
+#: finer bands came on top (the wide test of 2 Dec: external parts x2.5 cells, heat sinks x4, rotors x3.9)
+WIDTH_CELLS = 0.25
 MIN_SIZE_DIVISIONS = 4000.0
 #: PLAN-cfd-10: triangles round a full circle on curved faces (0.13 x the radius where that is under the wall cell:
 #: leading edges, fillets). The wall cell caps every triangle, so big panels are untouched. Under the old 4 M aim the
@@ -112,7 +118,7 @@ def wall_size(extent_m: float, width_p5_m: float | None) -> tuple[float, str]:
     why = f"the body's size ({_mm(d)}) over {WALL_DIVISIONS:g}"
     if width_p5_m and width_p5_m > 0.0 and width_p5_m / WIDTH_CELLS < h:
         h = float(width_p5_m) / WIDTH_CELLS
-        why = f"twice the body's narrowest width ({_mm(width_p5_m)})"
+        why = f"four times the body's narrowest width ({_mm(width_p5_m)}), its thin edges finer"
     floor = d / MIN_WALL_DIVISIONS
     if h < floor:
         h, why = floor, f"the body's size over {MIN_WALL_DIVISIONS:g} (its narrowest width asked for finer)"
@@ -335,11 +341,43 @@ def long_plan_words(cells: float) -> str:
             "size if that is too long.")
 
 
+def cell_ceiling(spec: Mapping | None = None) -> int:
+    """LAD-cfd-17 amended (RUN-18): the most cells a delivered route's mesh may have - the cells built without asking
+    (cell_aim), or the user's own count (the plan's budget) when that is larger."""
+    return max(cell_aim(), int((spec or {}).get("budget") or 0))
+
+
+def over_ceiling(r: Mapping | None) -> bool:
+    """Whether a route's mesh came out past cell_ceiling (its record's `over_cell_ceiling`, set where it was checked)."""
+    return bool(r and r.get("over_cell_ceiling"))
+
+
+#: LAD-cfd-17 amended (rulebook 146): checkMesh flags that are no fault of a layered mesh - its layer cells are long by
+#: design, and no CFD verdict limit reads aspect ratio (engines/checkmesh_validity). The lab NACA 0020 wing's route P
+#: (286 faces past 70, full stack on 98.6% of the wall) missed only this flag and lost to a route with 6,590 faces past 70
+NOT_A_MISS = ("aspect ratio",)
+
+
+def missed_checks(r: Mapping | None) -> int:
+    """The checkMesh checks a route's mesh missed, not counting the flags in NOT_A_MISS (by name, when the names are
+    known; without names every failed check counts)."""
+    n = int((r or {}).get("failed_checks") or 0)
+    names = (r or {}).get("failed_check_names") or []
+    if not n or not names:
+        return n
+    return max(0, n - sum(1 for x in names if any(w in str(x).lower() for w in NOT_A_MISS)))
+
+
+def checks_pass(r: Mapping | None) -> bool:
+    """checkMesh passed it, or it missed only flags in NOT_A_MISS."""
+    return bool(r and (r.get("mesh_ok") or (int(r.get("failed_checks") or 0) and not missed_checks(r))))
+
+
 def clean(r: Mapping | None) -> bool:
     """A route's mesh that passes every checkMesh check with no face past 70 degrees of non-orthogonality and kept
-    its full layer stack on at least STACK_KEPT_PCT of the wall."""
-    return bool(r and r.get("mesh_ok") and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0)
-                and keeps_stack(r))
+    its full layer stack on at least STACK_KEPT_PCT of the wall - and is within the cells built without asking."""
+    return bool(r and checks_pass(r) and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0)
+                and keeps_stack(r) and not over_ceiling(r))
 
 
 def keeps_stack(r: Mapping) -> bool:
@@ -381,7 +419,7 @@ def severe_share(r: Mapping) -> float | None:
 def _leads(r: Mapping) -> bool:
     """A mesh that may win on its layer cover: no missed check and few enough faces past 70 degrees."""
     sh = severe_share(r)
-    return (not int(r.get("failed_checks") or 0) and r.get("layer_area_full_pct") is not None
+    return (not missed_checks(r) and r.get("layer_area_full_pct") is not None
             and sh is not None and sh <= SEVERE_SHARE_MAX)
 
 
@@ -395,7 +433,8 @@ def _ordered(cands: list[tuple[str, Mapping]]) -> list[tuple[str, Mapping]]:
         return ROUTE_ORDER.index(k) if k in ROUTE_ORDER else len(ROUTE_ORDER)
 
     def tier(r: Mapping) -> tuple:
-        return (bool(r.get("fatal")), not keeps_stack(r), int(r.get("failed_checks") or 0))
+        # a mesh past the cells built without asking ranks after every one within them (never delivered: pick)
+        return (bool(r.get("fatal")), over_ceiling(r), not keeps_stack(r), missed_checks(r))
 
     def tail(kr: tuple[str, Mapping]) -> tuple:
         k, r = kr
@@ -408,7 +447,7 @@ def _ordered(cands: list[tuple[str, Mapping]]) -> list[tuple[str, Mapping]]:
         return out
     best = [kr for kr in out if tier(kr[1]) == tier(out[0][1])]
     rest = out[len(best):]
-    if not tier(best[0][1])[0] and not tier(best[0][1])[2]:
+    if not tier(best[0][1])[0] and not tier(best[0][1])[3]:
         tops = [float(r["layer_area_full_pct"]) for _, r in best if _leads(r)]
         if tops:
             line = max(tops) - COVER_LEAD_POINTS
@@ -440,6 +479,12 @@ def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
     ranked = _ordered(cands)
     if not ranked or ranked[0][1].get("fatal"):
         return None, "no method gave a mesh without broken cells"
+    if over_ceiling(ranked[0][1]):
+        # LAD-cfd-17 amended (RUN-18): every sound mesh came out past the cells built without asking - the best of
+        # them is named (never a refusal); the runner coarsens the wall and builds again (runner.CEILING_RETRIES)
+        k, r = ranked[0]
+        return k, (f"{_plain(k)} came out at {_cells(int(r.get('cells') or 0))} cells, more than the cells built "
+                   "without asking")
     k, r = ranked[0]
     if clean(r):
         if k == "A":
@@ -467,7 +512,7 @@ def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
                    f"{float(rr.get('layer_area_full_pct') or 0.0):.0f}% for {_plain(kk)}, which passed every check; "
                    f"it passed every check too, with {s} face{'s' if s != 1 else ''} past 70 degrees of "
                    "non-orthogonality (fewer than 1 in 10,000), so the mesh with more layers was delivered")
-    n = int(r.get("failed_checks") or 0)
+    n = missed_checks(r)
     bits = [f"{n} check{'s' if n != 1 else ''} missed"] if n else []
     if s:
         bits.append(f"{s} face{'s' if s != 1 else ''} past 70 degrees of non-orthogonality")
@@ -532,7 +577,7 @@ def _cells(n: float) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["LONG_PLAN_MIN", "RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE",
-           "cell_aim", "estimate_cells", "far_size", "fit_budget", "long_plan_words", "plan_minutes",
+__all__ = ["NOT_A_MISS", "checks_pass", "missed_checks", "LONG_PLAN_MIN", "RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE",
+           "cell_aim", "cell_ceiling", "over_ceiling", "estimate_cells", "far_size", "fit_budget", "long_plan_words", "plan_minutes",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]

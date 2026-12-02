@@ -188,6 +188,19 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
             break
         relaxed = min(relaxed * 1.25, CELLS_ACROSS)
         sv = np.where(vthin < hmax, np.minimum(np.maximum(sv, vthin * relaxed), np.maximum(vthin * CELLS_ACROSS, hmin)), sv)
+    # PLAN-cfd-10 amended (rulebook 146): the edges are paid for from the same budget - coarsened last, after the
+    # panels and the thin parts, by the same steps (up to the wall cell): the lab 7-blade propeller's field read 1.11 M
+    # against 0.8 M with its edges kept, mmgs made 1.25 M (past WALL_TARGET) and the run stepped aside to snappy
+    edge_steps = 0
+    for _ in range(40):
+        if est(sv) <= budget:
+            break
+        grown = np.where(vedge & (vthin >= hmax), np.minimum(sv * 1.25, hmax), sv)
+        if not np.any(grown > sv * 1.0001):
+            break
+        sv = grown
+        edge_steps += 1
+    rec["edge_steps"] = edge_steps
     rec["estimate_after_budget"] = int(est(sv))
     rec["thin_relaxed"] = round(relaxed, 3)
     fin = np.isfinite(lim)

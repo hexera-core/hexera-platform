@@ -341,6 +341,11 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
     entry["failed_checks"] = int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1))
     entry["severe_non_ortho_faces"] = int(q.get("severe_non_ortho_faces") or 0)
     entry["cells"] = q.get("cells") or entry.get("cells")
+    # LAD-cfd-17 amended: a mesh past the cells built without asking is never delivered (plan.pick)
+    entry["over_cell_ceiling"] = int(entry.get("cells") or 0) > P.cell_ceiling(spec)
+    # which of checkMesh's checks it missed, in its own words (LAD-cfd-17 weighs the count)
+    if q.get("failed_check_names"):
+        entry["failed_check_names"] = list(q["failed_check_names"])
     entry["faces"] = q.get("faces")     # LAD-cfd-17's cover lead weighs the faces past 70 as a share of these
     entry["max_non_ortho"] = q.get("max_non_ortho")
     entry["max_skewness"] = q.get("max_skewness")
@@ -477,7 +482,97 @@ def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, th
     return best
 
 
+#: LAD-cfd-17 amended (RUN-18): when the delivered mesh came out past the cells built without asking (plan.cell_ceiling),
+#: the wall cell is made coarser by the overshoot's square root (and CEILING_MARGIN) and the run is built again, at
+#: most this many times, while CEILING_MIN_SHARE of the job's time is left; the smaller mesh is delivered, or - never a
+#: refusal - the first one when the second gave none
+CEILING_RETRIES = 1
+CEILING_MARGIN = 1.1
+CEILING_MIN_SHARE = 0.4
+_CEILING_FILES = (REPORT_FILE, QUALITY_FILE, TIMING_FILE)
+
+
+def _over_ceiling_cells(ws: Path, out: dict) -> int:
+    """The delivered mesh's cells when they are past plan.cell_ceiling on an external CAD run, else 0."""
+    spec = P.read_spec(ws)
+    if spec.get("flow") == "internal" or (out.get("quality") or {}).get("wrap"):
+        return 0
+    cells = int((out.get("quality") or {}).get("cells") or 0)
+    return cells if out.get("rc") == 0 and cells > P.cell_ceiling(spec) else 0
+
+
+def _say_ceiling(ws: Path, out: dict, said: dict) -> None:
+    """The ceiling retry's record and words onto the delivered mesh's report and quality files (and the result)."""
+    c, f, after = _cells(said["cells"]), said["coarser"], said.get("cells_after")
+    said["words"] = (f"the first mesh came out at {c} cells, more than the {_cells(said['ceiling'])} built without "
+                     f"asking; the wall cell was made {f:.2f} times coarser and the mesh built again"
+                     + (f" ({_cells(after)} cells)" if after and not said.get("kept_first") else
+                        " - it gave no smaller mesh, so the first is delivered"))
+    out.setdefault("bodyfit", {})["ceiling_retry"] = said
+    if isinstance(out.get("quality"), dict):
+        out["quality"].setdefault("bodyfit", {})["ceiling_retry"] = said
+    for name in (REPORT_FILE, QUALITY_FILE):
+        try:
+            d = json.loads((ws / name).read_text())
+            (d.setdefault("bodyfit", {}) if name == QUALITY_FILE else d)["ceiling_retry"] = said
+            (ws / name).write_text(json.dumps(d, indent=1 if name == REPORT_FILE else None, default=str))
+        except (OSError, ValueError):
+            pass
+
+
+def _cells(n) -> str:
+    return P._cells(int(n or 0))
+
+
 def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_BASHRC, **_ignored) -> dict:
+    """One hex core run (_run_bodyfit_once); past the cell ceiling, built again on a coarser wall (CEILING_RETRIES)."""
+    ws = Path(workspace)
+    t0 = time.monotonic()
+    out = _run_bodyfit_once(ws, timeout=timeout, bashrc=bashrc)
+    for k in range(CEILING_RETRIES):
+        cells = _over_ceiling_cells(ws, out)
+        left = float(timeout) - (time.monotonic() - t0)
+        if not cells or left < CEILING_MIN_SHARE * float(timeout):
+            break
+        spec = P.read_spec(ws)
+        ceiling = P.cell_ceiling(spec)
+        f = min(float(P.MAX_COARSEN), max(1.2, CEILING_MARGIN * (cells / ceiling) ** 0.5))
+        h0 = float(spec["wall_m"])
+        stash = ws / "_bodyfit_ceiling"
+        shutil.rmtree(stash, ignore_errors=True)
+        stash.mkdir()
+        shutil.move(str(ws / "constant" / "polyMesh"), str(stash / "polyMesh"))
+        for name in _CEILING_FILES:
+            if (ws / name).exists():
+                shutil.copy2(ws / name, stash / name)
+        spec.update(wall_m=h0 * f, far_m=max(float(spec.get("far_m") or 0.0), h0 * f),
+                    estimated_cells=int(float(spec.get("estimated_cells") or 0) / (f * f)),
+                    edge_triangles=P.edge_triangles(float(spec.get("edge_m") or 0.0), h0 * f),
+                    ceiling_retry={"round": k + 1, "cells": cells, "ceiling": ceiling, "coarser": round(f, 3),
+                                   "wall_m_before": h0, "rule": P.RULE_ROUTES})
+        P.write_spec(ws, spec)
+        again = _run_bodyfit_once(ws, timeout=int(left), bashrc=bashrc)
+        new = int((again.get("quality") or {}).get("cells") or 0)
+        if again.get("rc") == 0 and new and new < cells:
+            out = again
+            shutil.rmtree(stash, ignore_errors=True)
+            _say_ceiling(ws, out, spec["ceiling_retry"] | {"cells_after": new})
+            continue
+        # the second build gave no smaller mesh: the first is put back and delivered, said
+        shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+        shutil.move(str(stash / "polyMesh"), str(ws / "constant" / "polyMesh"))
+        for name in _CEILING_FILES:
+            if (stash / name).exists():
+                shutil.copy2(stash / name, ws / name)
+        shutil.rmtree(stash, ignore_errors=True)
+        spec.update(wall_m=h0)
+        P.write_spec(ws, spec)
+        _say_ceiling(ws, out, spec["ceiling_retry"] | {"kept_first": True})
+        break
+    return out
+
+
+def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_BASHRC, **_ignored) -> dict:
     import os
 
     from meshpipeline.sandbox.safe_exec import NativeOutcome, describe_native_result

@@ -26,8 +26,8 @@ def test_extra_triangles_both_bands_and_nothing_without_edges():
     h, g = 1.0, 0.15
     assert ES.extra_triangles(0.0, h, g) == 0.0
     one = ES.extra_triangles(1.0, h, g)
-    # 2 (h - h/4)^2 / (0.433 g h^2 h/4)
-    assert one == pytest.approx(2 * 0.75 ** 2 / (0.433 * 0.15 * 0.25))
+    # 2 (h - h/4)^2 / (0.433 g h^2 h/4), the band graded at EDGE_RATE when the plan's rate is gentler (rulebook 146)
+    assert one == pytest.approx(2 * 0.75 ** 2 / (0.433 * ES.EDGE_RATE * 0.25))
     assert ES.extra_triangles(2.0, h, g) == pytest.approx(2 * one)
     # half the wall cell, twice the triangles per metre
     assert ES.extra_triangles(1.0, 0.5, g) == pytest.approx(2 * one)
@@ -80,20 +80,24 @@ def test_sharp_length_leaves_a_smooth_cylinder_side_out():
     assert got == pytest.approx(2 * n * 2 * r * math.sin(math.pi / n), rel=1e-6)
 
 
-def test_skin_edges_and_the_wrap_keeps_its_edges_finer_through_the_budget():
+def test_skin_edges_and_the_wrap_keeps_its_edges_finer_until_the_budget_needs_them():
     from meshpipeline.cad.alpha_wrap.mesh_ops import weld
     from meshpipeline.cad.alpha_wrap.remesh import size_field
     t = _cube(n=12, side=12.0)
     V, F = weld(t, tol=1e-9)
     E, _pairs, ang = ES.skin_edges(V, F)
     assert len(E) == 12 * 12 and np.allclose(ang, 90.0)
-    # a budget the panels alone cannot meet: the panels coarsen to hmax, the edges keep at most hmax / 4 (a crisp
-    # skin edge's own curvature size asks finer still - the edge size never makes it coarser)
-    sv, _lim, rec = size_field(V, F, hmax=4.0, hmin=0.1, thin_floor=0.0, budget=10)
+    # within its budget the edges keep at most hmax / 4 (a crisp skin edge's own curvature size asks finer still -
+    # the edge size never makes it coarser)
     on_edge = np.isin(np.arange(len(V)), np.unique(E))
-    assert rec["sharp_edges"] == 12 * 12
+    sv, _lim, rec = size_field(V, F, hmax=4.0, hmin=0.1, thin_floor=0.0, budget=10**9)
+    assert rec["sharp_edges"] == 12 * 12 and rec["edge_steps"] == 0
     assert sv[on_edge].max() <= 1.0 + 1e-9
-    assert sv[~on_edge].max() > 1.0
+    # rulebook 146: a budget the panels alone cannot meet - the panels coarsen to hmax first, then the edges (the edges
+    # are paid for from the same budget, last; never a step aside)
+    sv, _lim, rec = size_field(V, F, hmax=4.0, hmin=0.1, thin_floor=0.0, budget=10)
+    assert rec["edge_steps"] > 0 and sv[on_edge].max() > 1.0
+    assert sv[~on_edge].max() == pytest.approx(4.0)
 
 
 def test_plan_estimate_prices_the_edges():
@@ -150,7 +154,11 @@ def test_edge_fields_one_threshold_per_size_growing_back_at_the_rate(model):
     assert len(ids) == 1 and rec["sized_curves"] == 12 and rec["length"] == pytest.approx(48.0)
     th = ids[0]
     assert model.model.mesh.field.getNumber(th, "SizeMin") == pytest.approx(0.25)
-    assert model.model.mesh.field.getNumber(th, "DistMax") == pytest.approx(0.25 + 0.75 / 0.15)
+    # rulebook 146: the band grows at EDGE_RATE (0.3, the wrapped wall's 1.3 a cell) when the plan's rate is gentler
+    assert model.model.mesh.field.getNumber(th, "DistMax") == pytest.approx(0.25 + 0.75 / ES.EDGE_RATE)
+    assert rec["band_rate"] == ES.EDGE_RATE
+    ids, _rec = ES.edge_fields(model, rows, h=1.0, floor=0.0, rate=0.5)       # a steeper plan rate stands
+    assert model.model.mesh.field.getNumber(ids[0], "DistMax") == pytest.approx(0.25 + 0.75 / 0.5)
 
 
 def test_a_box_wall_is_finer_along_its_edges(model):

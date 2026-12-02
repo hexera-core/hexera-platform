@@ -156,7 +156,11 @@ def test_the_edge_sizing_leaves_the_chamfer_nothing_to_mend(tmp_path):
     assert "wall_clean" not in rec or not rec["wall_clean"].get("wall_thin_collapsed")
 
 
-def test_a_wall_with_nothing_to_mend_is_written_as_gmsh_meshed_it(tmp_path):
+def test_a_wall_with_nothing_to_mend_is_written_as_gmsh_meshed_it(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    # the plain box at the plan's gentle band grading (0.15) has nothing to mend; at edge_sizing.EDGE_RATE (0.3) gmsh
+    # leaves 4 edges the cleaner flips (nothing collapsed, no pair past 70) - so this test holds the gentle grading
+    monkeypatch.setattr(ES, "EDGE_RATE", 0.15)
     rec, (_V, T) = _stage(tmp_path, None)
     assert "wall_clean" not in rec and rec["triangles"] == len(T)
 
