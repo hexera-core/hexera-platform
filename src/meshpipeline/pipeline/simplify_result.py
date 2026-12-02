@@ -50,6 +50,18 @@ def _pct(x: Any) -> float | None:
         return None
 
 
+def _seconds(seconds: Any, verification: Any) -> dict:
+    """Where the attempt's time went - removal, check, the whole simplification, the staging proof - and the check's
+    whole-part solve (its tets, meshing and solving seconds). {} when nothing was timed."""
+    out: dict[str, Any] = {k: v for k, v in (seconds.items() if isinstance(seconds, Mapping) else ())
+                           if isinstance(v, (int, float))}
+    driver = verification.get("driver") if isinstance(verification, Mapping) else None
+    if isinstance(driver, Mapping) and driver.get("solve_s") is not None:
+        out["driver"] = {"tets": driver.get("elements"), "mesh": round(float(driver.get("mesh_s") or 0.0), 1),
+                         "solve": round(float(driver.get("solve_s") or 0.0), 1)}
+    return out
+
+
 def section(state: Mapping) -> dict:
     """The `simplification` section for a finished run. NEVER RAISES."""
     try:
@@ -73,6 +85,10 @@ def _section(state: Mapping) -> dict:
         if outcome == "refused":
             checked = _checked(attempt)
             out.update(checked)
+            detail = attempt.get("detail")
+            m = detail.get("measurements") if isinstance(detail, Mapping) else None
+            if isinstance(m, Mapping) and (timed := _seconds(m.get("seconds"), m.get("verification"))):
+                out["seconds"] = timed
             if checked["remove_late"] and not checked["checked_count"]:
                 limit = f"its {checked['remove_s']:.0f} s limit" if checked.get("remove_s") else "its time limit"
                 out["said"] = f"The features could not be removed within {limit}, so the part was meshed as uploaded."
@@ -101,6 +117,8 @@ def _section(state: Mapping) -> dict:
                volume_change_pct=(None if t0.get("volume_change") is None
                                   else round(float(t0["volume_change"]) * 100.0, 4)),
                said=_said(len(removed), count, verification, load, bool(attempt.get("load_note"))))
+    if timed := _seconds(attempt.get("seconds"), verification):
+        out["seconds"] = timed
     return out
 
 

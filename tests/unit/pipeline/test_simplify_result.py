@@ -174,3 +174,19 @@ def test_a_removal_its_clock_stopped_says_so():
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                  "detail": {"measurements": m}}})
     assert s["said"] == "The features could not be removed within its 60 s limit, so the part was meshed as uploaded."
+
+
+def test_the_section_says_where_the_attempts_time_went():
+    attempt = {"attempted": True, "outcome": "simplified", "operations": [],
+               "verification": {"budget": 0.001, "estimated_change": -1e-5,
+                                "driver": {"elements": 118336, "mesh_s": 3.61, "solve_s": 21.64}},
+               "seconds": {"remove": 1.2, "check": 44.6, "simplify": 47.0, "promote": 9.3}}
+    s = section({"simplify_requested": True, "simplify_attempt": attempt})
+    assert s["seconds"] == {"remove": 1.2, "check": 44.6, "simplify": 47.0, "promote": 9.3,
+                            "driver": {"tets": 118336, "mesh": 3.6, "solve": 21.6}}
+    refused = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
+        "budget": 0.001, "operations": [], "seconds": {"remove": 80.1, "simplify": 80.6}}}}
+    assert section({"simplify_requested": True, "simplify_attempt": refused})["seconds"] == {
+        "remove": 80.1, "simplify": 80.6}
+    assert "seconds" not in section({"simplify_requested": True,
+                                     "simplify_attempt": {"attempted": False, "outcome": "refused"}})

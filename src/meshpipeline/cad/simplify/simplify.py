@@ -457,9 +457,12 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     tol = 1e-5 * diag
 
     # THE REMOVAL'S OWN CLOCK (CAD_SIMPLIFY_REMOVE_S): kernel calls cannot be stopped, but no new one starts after it
-    removal_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
+    t_remove = time.monotonic()
+    removal_deadline = min(deadline, t_remove + float(scfg.CAD_SIMPLIFY_REMOVE_S))
     simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol,
                                                   deadline=removal_deadline)
+    # where the attempt's time went, for the run's record (pipeline/simplify_result: `seconds`)
+    measurements["seconds"] = {"remove": round(time.monotonic() - t_remove, 1)}
     if removed:
         # NO NEW INSIDE CORNER: a removal that leaves one is put back, and the rest removed again from the original
         by_cid = {c.id: c for c in chosen}
@@ -503,7 +506,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     verify = verifier or V.verify_package
     # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S), started here: a feature not verified by then stays in the part
     check_s = float(scfg.CAD_SIMPLIFY_CHECK_S)
-    check_deadline = min(deadline, time.monotonic() + check_s)
+    t_check = time.monotonic()
+    check_deadline = min(deadline, t_check + check_s)
     measurements["check_s"] = check_s
     try:
         verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
@@ -513,6 +517,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         raise SimplifyUnavailable(f"the simulation check cannot run here: {exc}") from exc
     measurements["verification"] = verdict.to_dict()
     measurements["operations"] = _rows(chosen, skipped, failed, verdict)
+    measurements.setdefault("seconds", {})["check"] = round(time.monotonic() - t_check, 1)
     unsolved, stopped = _ran_out(verdict)
     if unsolved:
         measurements["check_out_of_time"] = unsolved

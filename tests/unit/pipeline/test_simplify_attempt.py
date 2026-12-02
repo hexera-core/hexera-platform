@@ -94,6 +94,8 @@ def test_an_accepted_simplification_is_what_gets_meshed(tmp_path, simplifies, lo
     assert out["simplify_attempt"]["status"] == "simplified"
     assert out["simplify_attempt"]["features_kept"] == ["hole0"]
     assert out["simplify_attempt"]["verification"]["estimated_change"] == -1e-5
+    seconds = out["simplify_attempt"]["seconds"]
+    assert set(seconds) >= {"simplify", "promote"} and all(v >= 0 for v in seconds.values())
     assert out["geometry"]["ref"]["sha256"] != before
     assert out["simplify_lineage"]["original"]["sha256"] == before
     assert out["simplify_lineage"]["features"] == ["hole0"]

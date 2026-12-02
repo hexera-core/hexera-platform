@@ -129,11 +129,14 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     # beside the geometry it replaces, in the job's own workspace, so it survives for the builder
     destination = source.with_name(f"{source.stem}-simplified{source.suffix}")
 
+    import time
+
     from meshpipeline.cad.simplify.simplify import (
         SimplifyRefused,
         SimplifyUnavailable,
         simplify_step_file,
     )
+    t_simplify = time.monotonic()
     try:
         # OFF THE EVENT LOOP AND ON A CLOCK, as the repair is: defeaturing and the verification
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
@@ -160,6 +163,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         logger.info("node_simplify_attempt: simplification refused (%s) - continuing on the "
                     "geometry it had - job_id=%s", exc, job_id)
         # A DECLINE IS STILL A TRAINING ROW: every feature's estimate and verdict travels in it.
+        exc.measurements.setdefault("seconds", {})["simplify"] = round(time.monotonic() - t_simplify, 1)
         _log(job_id, {"outcome": "refused", "refused_because": str(exc),
                       "operations": [dict(op) for op in exc.measurements.get("operations", [])],
                       "measurements": dict(exc.measurements)})
@@ -172,11 +176,13 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
                          status="inconclusive")
 
     measured = dict(simplified_report.diagnostics)
+    seconds = {**dict(measured.get("seconds") or {}), "simplify": round(time.monotonic() - t_simplify, 1)}
     verification = dict(measured.get("verification") or {})
     kept = tuple(str(c.id) for c in simplified_report.candidates)
     from meshpipeline.pipeline.simplify_promote import PromotionRefused, promote
     try:
         simplified = _derived_source(original, destination)
+        t_promote = time.monotonic()
         try:
             update = await asyncio.wait_for(
                 asyncio.to_thread(promote, state, simplified=simplified, engine=engine,
@@ -207,6 +213,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         return _declined(f"the simplified file could not be adopted: {type(exc).__name__}",
                          outcome="not_promoted", status="inconclusive")
 
+    seconds["promote"] = round(time.monotonic() - t_promote, 1)
     operations = [dict(op) for op in simplified_report.operations]
     logger.info("node_simplify_attempt: simplified and promoted for engine=%s - kept=%d - "
                 "estimated change=%s - job_id=%s", engine, len(kept),
@@ -233,5 +240,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             "load_source": str(measured.get("load_source") or "standard"),
             "load_note": str(measured.get("load_note") or ""),
             "summary": simplified_report.summary,
+            # where the attempt's time went: removal, check, the whole simplification and the staging proof
+            "seconds": seconds,
         },
     }
