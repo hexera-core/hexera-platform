@@ -2,6 +2,7 @@
 # Boundaries: no gmsh and no CalculiX - the mesher, solver and job runner are fakes; OpenCASCADE builds the geometry. tests/native/test_native_simplify_verify.py runs the real tools.
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
@@ -464,7 +465,26 @@ class _VolumeRunner(_Runner):
         return {**out, "energy": self.volumes[name]}
 
     def solved(self):
-        return [Path(s["brep"]).stem for s in self.specs if s["kind"] == V.DRIVER]
+        names = [Path(s["brep"]).stem for s in self.specs if s["kind"] == V.DRIVER]
+        # the driver and the original solve side by side: which of the two reaches the runner first is not fixed
+        return sorted(names[:2], key=lambda n: n != "driver") + names[2:]
+
+
+class _MeetingRunner(_VolumeRunner):
+    """The driver's solve waits (up to 10 s) for the original's to start: it sees it only if the two run at once."""
+
+    def __init__(self):
+        super().__init__()
+        self.original_started = threading.Event()
+        self.met: bool | None = None
+
+    def __call__(self, spec, budget_s):
+        name = Path(spec["brep"]).stem
+        if spec["kind"] == V.DRIVER and name == "package_original":
+            self.original_started.set()
+        elif spec["kind"] == V.DRIVER and name == "driver":
+            self.met = self.original_started.wait(timeout=10)
+        return super().__call__(spec, budget_s)
 
 
 def _bound_verify(part, simplified, feats, runner, *, budget, margin=0.5):
@@ -484,6 +504,30 @@ def test_removals_that_all_add_material_are_bounded_by_the_package_itself_and_ne
     assert pv.package["method"] == "bound" and pv.estimated_change == pytest.approx(-(v_s - v_o) / v_o)
     assert pv.spent == pytest.approx(abs(pv.estimated_change))
     assert all("bound" in v.detail and v.estimate is None for v in pv.verdicts)
+
+
+def test_the_original_solves_beside_the_driver_and_the_bound_reuses_it():
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    runner = _MeetingRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    assert runner.met is True                                          # both were solving at once
+    assert runner.solved() == ["driver", "package_original"]          # and the bound solved nothing again
+    assert pv.package["method"] == "bound" and pv.package["reused_driver"] is True
+
+
+def test_the_original_waits_for_the_driver_when_the_two_would_not_fit_the_memory_together(monkeypatch):
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    est = V.estimated_tets(V.volume(V.trim(simplified, V.load_case(V.bbox_of(plate)), 1.0)), 1.0)
+    runner = _MeetingRunner()
+    # each one fits the cap, the two together do not
+    monkeypatch.setattr(V, "estimated_tets", lambda volume, h: 600)
+    pv = V.verify_package(plate, simplified, feats, budget=0.02, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=1000, runner=runner, jobs=1)
+    assert est > 0 and runner.met is False
+    assert [Path(s["brep"]).stem for s in runner.specs if s["kind"] == V.DRIVER] == ["driver", "package_original"]
+    assert pv.package["method"] == "bound"
 
 
 def test_removals_that_both_add_and_take_material_are_bounded_by_each_group_alone():
@@ -551,12 +595,13 @@ class _SlowOriginalRunner(_VolumeRunner):
 
 
 def test_once_the_original_is_solved_the_package_check_is_reserved_its_size():
-    # a package of a few accepted features is nearly the original: 50 s left would cover a reserve sized on the
-    # driver (1.5 x 10 s) but not one sized on the original (1.5 x 40 s), so no piece starts and nothing is lost
+    # a package of a few accepted features is nearly the original: 45 s left would cover a reserve sized on the
+    # driver (1.5 x 10 s) but not one sized on the original (1.5 x 40 s, solved beside the driver: / 1.25 = 48 s),
+    # so no piece starts and nothing is lost
     plate = _plate_with_holes()
     simplified, feats = _features(plate)
     runner = _SlowOriginalRunner()
-    pv = V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 50,
+    pv = V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 45,
                           max_tets=10 ** 6, runner=runner, jobs=1)
     assert runner.solved() == ["driver", "package_original"]
     assert [s["kind"] for s in runner.specs].count(V.PIECE) == 0 and pv.accepted == ()
@@ -564,6 +609,22 @@ def test_once_the_original_is_solved_the_package_check_is_reserved_its_size():
     pv = V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 120,
                           max_tets=10 ** 6, runner=roomy, jobs=1)
     assert [s["kind"] for s in roomy.specs].count(V.PIECE) == 2 * len(feats) and len(pv.accepted) == 1
+
+
+def test_an_original_solved_beside_the_driver_is_reserved_its_time_alone(monkeypatch):
+    # 56 s: an original that took 40 s beside the driver takes ~32 s alone, so the reserve is 1.5 x 32 = 48 s and the
+    # pieces start; the same 40 s solved alone is reserved 60 s, and they do not
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    beside = _SlowOriginalRunner()
+    V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 56,
+                     max_tets=10 ** 6, runner=beside, jobs=1)
+    assert [s["kind"] for s in beside.specs].count(V.PIECE) == 2 * len(feats)
+    monkeypatch.setattr(V, "estimated_tets", lambda volume, h: 600)       # the two do not fit side by side
+    alone = _SlowOriginalRunner()
+    V.verify_package(plate, simplified, feats, budget=0.006, margin=1.0, deadline=time.monotonic() + 56,
+                     max_tets=1000, runner=alone, jobs=1)
+    assert [s["kind"] for s in alone.specs].count(V.PIECE) == 0
 
 
 def test_a_group_inside_the_budget_alone_is_kept_and_only_the_other_group_gets_pieces():
@@ -714,8 +775,6 @@ def test_a_piece_child_solves_on_one_thread_and_a_whole_part_child_on_several(tm
 
 
 def test_the_pieces_at_once_never_hold_more_than_one_whole_part_solve_of_tets():
-    import threading
-
     budget = V.TetBudget(500)
     held, peak, lock = [0], [0], threading.Lock()
 
@@ -753,3 +812,45 @@ def test_each_piece_says_how_large_it_is_expected_to_be():
                      max_tets=10 ** 6, runner=runner, jobs=4)
     pieces = [s for s in runner.specs if s["kind"] == V.PIECE]
     assert pieces and all(int(s["est_tets"]) > 0 for s in pieces)
+
+
+def _bad_piece(tmp_path, name: str) -> dict:
+    """A piece whose BREP does not exist: the child fails it at once, which is all the pool needs to be watched."""
+    lc = V.load_case((0, 0, 0, 100, 20, 10)).to_dict()
+    return {"kind": V.PIECE, "brep": str(tmp_path / "missing.brep"), "h": 1.0, "lc": lc, "region": [0] * 6,
+            "tol": 1e-6, "drive": str(tmp_path / "missing.npz"), "work": str(tmp_path / name)}
+
+
+def test_a_pooled_child_answers_one_piece_after_another_in_the_same_process(tmp_path):
+    pool = V.ChildPool()
+    try:
+        first = pool.run(_bad_piece(tmp_path, "a"), 60.0)
+        (child,) = pool._idle
+        second = pool.run(_bad_piece(tmp_path, "b"), 60.0)
+        assert pool._idle == [child]                      # the same child, put back after each clean answer
+    finally:
+        pool.close()
+    for answer in (first, second):
+        assert answer["ok"] is False and "died" not in answer["why"] and "timed out" not in answer["why"]
+    assert child.poll() is not None and not pool._idle    # closed: nothing left running
+
+
+def test_a_pooled_child_out_of_time_is_killed_and_never_reused(tmp_path):
+    pool = V.ChildPool()
+    try:
+        answer = pool.run(_bad_piece(tmp_path, "a"), 0.0)
+        assert answer == {"ok": False, "why": "timed out", "timed_out": True}
+        assert not pool._idle and not pool._all
+    finally:
+        pool.close()
+
+
+def test_a_whole_part_solve_never_goes_to_a_pooled_child(tmp_path, monkeypatch):
+    fresh: list = []
+    monkeypatch.setattr(V, "run_job_in_child", lambda spec, budget_s: fresh.append(spec["kind"]) or {"ok": True})
+    pool = V.ChildPool()
+    try:
+        assert pool.run({"kind": V.DRIVER, "work": str(tmp_path / "d")}, 10.0) == {"ok": True}
+        assert fresh == [V.DRIVER] and not pool._all
+    finally:
+        pool.close()

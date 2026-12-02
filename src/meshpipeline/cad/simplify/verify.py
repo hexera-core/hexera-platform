@@ -45,6 +45,7 @@ import json
 import logging
 import math
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -140,6 +141,10 @@ PACKAGE_RESERVE_DRIVERS = 2.5
 #: of one accepted hole (nearly the original, 40 s) ran out of a reserve made for the driver (25 s) under the check's
 #: 120 s clock (nist_ctc_05, 1 Dec), and the features it had verified were all lost
 PACKAGE_RESERVE_LARGER = 1.5
+#: how much slower each of the driver and the original solves when the two run side by side (verify_package) than
+#: alone - measured at the worker's two cores on 2 Dec: nist_ctc_05 1.31 and 1.23, heat sink 1.46 and 1.26. The reserve
+#: is for ONE package solve, made alone, so it is sized on their times divided by this
+SIDE_BY_SIDE_SLOWDOWN = 1.25
 #: the mesher settings tried in turn when a mesh fails, as (high-order optimiser, gmsh Algorithm3D). The
 #: optimiser ABORTS the process on some curved parts (KFL08) -> straight-sided; gmsh's Delaunay rejects some
 #: surface meshes as self-intersecting ("PLC Error": nist_stc_06's trimmed original, at every size and 2D
@@ -889,19 +894,35 @@ def _kill_group(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def run_job_in_child(spec: Mapping, budget_s: float) -> dict:
-    """Run one job in a fresh interpreter, bounded by `budget_s` (cad/repair/mesh_probe._run_child).
-    NEVER raises: a timeout, a crash or an unreadable answer is a failed job."""
+def _child_cmd(*args: str) -> list[str]:
+    # through `env`, as solve_ccx pins CalculiX: the child inherits the environment with these set on top
+    return ["env", *(f"{k}={v}" for k, v in CHILD_ENV.items()),
+            sys.executable, "-W", "ignore", "-m", "meshpipeline.cad.simplify.verify", *args]
+
+
+def _write_spec(spec: Mapping, budget_s: float) -> tuple[Path, Path]:
     work = Path(spec["work"])
     work.mkdir(parents=True, exist_ok=True)
     spec_path, answer = work / "spec.json", work / "answer.json"
     threads = int(spec.get("threads") or (PIECE_THREADS if spec.get("kind") == PIECE else WHOLE_THREADS))
     spec_path.write_text(json.dumps({**spec, "budget_s": budget_s, "answer": str(answer), "threads": threads}))
-    # through `env`, as solve_ccx pins CalculiX: the child inherits the environment with these set on top
-    cmd = ["env", *(f"{k}={v}" for k, v in CHILD_ENV.items()),
-           sys.executable, "-W", "ignore", "-m", "meshpipeline.cad.simplify.verify", str(spec_path)]
+    return spec_path, answer
+
+
+def _read_answer(answer: Path, err: str, code: int | None) -> dict:
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        return dict(json.loads(answer.read_text()))
+    except (OSError, ValueError):
+        tail = (err or "").strip().splitlines()[-1:] or [f"exit {code}"]
+        return {"ok": False, "why": f"the solver process died: {tail[0][:200]}"}
+
+
+def run_job_in_child(spec: Mapping, budget_s: float) -> dict:
+    """Run one job in a fresh interpreter, bounded by `budget_s` (cad/repair/mesh_probe._run_child).
+    NEVER raises: a timeout, a crash or an unreadable answer is a failed job."""
+    spec_path, answer = _write_spec(spec, budget_s)
+    try:
+        proc = subprocess.Popen(_child_cmd(str(spec_path)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, start_new_session=True, text=True)
     except OSError as exc:
         return {"ok": False, "why": f"the solver process did not start: {type(exc).__name__}"}
@@ -917,16 +938,97 @@ def run_job_in_child(spec: Mapping, budget_s: float) -> dict:
     finally:
         if proc.poll() is None:
             _kill_group(proc)
-    try:
-        return dict(json.loads(answer.read_text()))
-    except (OSError, ValueError):
-        tail = (err or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-        return {"ok": False, "why": f"the solver process died: {tail[0][:200]}"}
+    return _read_answer(answer, err, proc.returncode)
+
+
+class ChildPool:
+    """THE PIECES' SOLVERS, KEPT: a piece's child spent a second of its three or four starting - the interpreter,
+    OpenCASCADE, scipy, gmsh - before meshing (nist_ctc_05, 2 Dec: 1.0-1.5 s of 2-4 s a piece). A pooled child
+    (`python -m ... --serve`) runs one job after another, each exactly as a fresh child would (run_job, its answer
+    written beside its spec), so the pieces pay the start once per child. Whole-part solves keep a fresh child:
+    one holds gigabytes, and a pooled process would keep them.
+
+    THE SAME BOUNDS: a job not answered within its budget kills its child's process group, as run_job_in_child's
+    timeout does; a child that dies, or answers anything but its own job, is dropped and the job fails. Nothing is
+    reused after a failure: a child is put back only after a clean answer. `close()` kills every child left."""
+
+    def __init__(self) -> None:
+        self._idle: list[subprocess.Popen] = []
+        self._all: set[subprocess.Popen] = set()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def run(self, spec: Mapping, budget_s: float) -> dict:
+        """The runner: a piece in a pooled child, anything else in a fresh one. NEVER raises."""
+        if spec.get("kind") != PIECE:
+            return run_job_in_child(spec, budget_s)
+        spec_path, answer = _write_spec(spec, budget_s)
+        proc = self._take()
+        if proc is None:
+            return run_job_in_child(spec, budget_s)
+        ok = False
+        try:
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(f"{spec_path}\n".encode())
+            proc.stdin.flush()
+            ready, _, _ = select.select([proc.stdout], [], [], max(budget_s, 0.0))
+            if not ready:
+                return {"ok": False, "why": "timed out", "timed_out": True}
+            line = proc.stdout.readline().decode(errors="replace").strip()
+            if line != str(spec_path):
+                return _read_answer(answer, "", proc.poll())
+            ok = True
+            return _read_answer(answer, "", None)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "why": f"the solver process died: {type(exc).__name__}"}
+        finally:
+            self._give_back(proc, ok)
+
+    def _take(self) -> subprocess.Popen | None:
+        with self._lock:
+            if self._closed:
+                return None
+            if self._idle:
+                return self._idle.pop()
+        try:
+            proc = subprocess.Popen(_child_cmd("--serve"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return None
+        with self._lock:
+            self._all.add(proc)
+        return proc
+
+    def _give_back(self, proc: subprocess.Popen, ok: bool) -> None:
+        with self._lock:
+            if ok and not self._closed and proc.poll() is None:
+                self._idle.append(proc)
+                return
+            self._all.discard(proc)
+        _kill_group(proc)
+        proc.wait()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            procs, self._all, self._idle = list(self._all), set(), []
+        for proc in procs:
+            _kill_group(proc)
+            proc.wait()
 
 
 def _child_main(argv: Sequence[str]) -> int:
-    """`python -m meshpipeline.cad.simplify.verify SPEC`: one job, its answer written beside it."""
-    spec = json.loads(Path(argv[0]).read_text())
+    """`python -m meshpipeline.cad.simplify.verify SPEC`: one job, its answer written beside it. With `--serve`:
+    a job per line of stdin (a spec's path), each answered by writing that path back once its answer is written
+    (ChildPool)."""
+    if argv and argv[0] == "--serve":
+        return _serve()
+    _run_spec(Path(argv[0]))
+    return 0
+
+
+def _run_spec(spec_path: Path) -> None:
+    spec = json.loads(spec_path.read_text())
     deadline = time.monotonic() + float(spec.get("budget_s", 3600)) - 1.0
     if spec.get("threads"):
         from meshpipeline.cad.simplify import fe_solve
@@ -936,6 +1038,29 @@ def _child_main(argv: Sequence[str]) -> int:
     except Exception as exc:  # noqa: BLE001 - one bad job is a failed row, not a dead parent
         res = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:300]}
     Path(spec["answer"]).write_text(json.dumps(res, default=float))
+
+
+def _serve() -> int:
+    """ChildPool's child. Its stdout is the parent's channel alone: anything a library prints goes to /dev/null."""
+    import ctypes
+    import gc
+    channel = os.fdopen(os.dup(1), "w")
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    try:
+        trim = ctypes.CDLL("libc.so.6").malloc_trim
+    except (OSError, AttributeError):
+        trim = None
+    for line in sys.stdin:
+        spec_path = line.strip()
+        if not spec_path:
+            continue
+        _run_spec(Path(spec_path))
+        gc.collect()
+        if trim is not None:
+            trim(0)           # the freed mesh and matrices go back to the system before the next job
+        channel.write(spec_path + "\n")
+        channel.flush()
     return 0
 
 
@@ -1068,14 +1193,20 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     """Every removed feature's estimate from ONE driver solve of `simplified`, and the verdicts.
 
     `original` and `simplified` are whole, untrimmed shapes; the trim is made here. `runner(spec,
-    budget_s) -> dict` runs one job (default: a fresh child interpreter). Raises VerifyUnavailable
+    budget_s) -> dict` runs one job (default: ChildPool - a fresh child interpreter for a whole-part solve, a
+    pooled one for a piece). Raises VerifyUnavailable
     only when the default runner cannot run on this host; everything else that goes wrong is a
     feature, or the whole package, NOT VERIFIED - never accepted."""
     if runner is None:
         missing = tools_available()
         if missing:
             raise VerifyUnavailable(missing)
-        runner = run_job_in_child
+        pool = ChildPool()
+        try:
+            return verify_package(original, simplified, features, budget=budget, margin=margin, deadline=deadline,
+                                  max_tets=max_tets, runner=pool.run, jobs=jobs, load=load)
+        finally:
+            pool.close()
     features = list(features)
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
@@ -1094,21 +1225,27 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     def left() -> float:
         return deadline - time.monotonic() - CHILD_MARGIN_S
 
-    with tempfile.TemporaryDirectory(prefix="simplify-verify-") as td:
+    tol = 1e-4 * diag
+    # the bound is tried when every feature says which way it moves material (module docstring)
+    bounding = BOUND_FIRST and PACKAGE_CHECK and bool(features) and all(f.adds is not None for f in features)
+    # leaving the block waits for both whole-part solves before their directory goes: a job is never abandoned
+    with tempfile.TemporaryDirectory(prefix="simplify-verify-") as td, ThreadPoolExecutor(max_workers=2) as whole:
         root = Path(td)
         write_brep(t_simp, root / "driver.brep")
-        drv: dict = {}
-        mode = 0
-        # the mesher's modes in turn (MESH_MODES); every piece then uses the driver's mode
-        for mode, (ho, alg3d) in enumerate(MESH_MODES):
-            if left() <= 0:
-                drv = {"ok": False, "why": "out of time before the driver solve"}
-                break
-            drv = runner({"kind": DRIVER, "brep": str(root / "driver.brep"), "h": h, "ho": ho, "alg3d": alg3d,
-                          "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"driver{mode}"),
-                          "field": str(root / f"driver{mode}" / "field.npz")}, left())
-            if not _retry_mesh(drv):
-                break
+        # THE ORIGINAL SOLVES BESIDE THE DRIVER: the bound needs it whatever the driver says, and the two are
+        # independent. On the worker's two cores the pair takes 21 s where one after the other took 28 (nist_ctc_05,
+        # 2 Dec). Only when both fit the one-solve memory (max_tets), and only in the driver's usual mesher mode: a
+        # driver meshed another way solves the original again in its own (_bound_package).
+        early_original = None
+        if bounding and est + estimated_tets(volume(t_orig), h) <= max_tets:
+            write_brep(t_orig, root / "package_original.brep")
+            early_original = whole.submit(_solve_whole, runner, root, "package_original", 0, h=h, lc=lc,
+                                          max_tets=max_tets, left=left)
+        driving = whole.submit(_drive, runner, root, h=h, lc=lc, max_tets=max_tets, left=left)
+        # THE PIECES' GEOMETRY IS CUT WHILE THOSE SOLVE, in this thread: OpenCASCADE Booleans on one shared shape are
+        # not something to run from several threads, and the solves are children the pool's threads only wait on
+        cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root)
+        drv, mode = driving.result()
         ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
                            ho=ho, alg3d=alg3d)
@@ -1116,17 +1253,20 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         if not drv.get("ok") or not w_global:
             return _abstain(features, f"the driver solve failed: {drv.get('why', 'no energy')}",
                             budget=budget, margin=margin, driver=driver_info)
-        tol = 1e-4 * diag
         known_original: tuple[float, int] | None = None
         original_s = 0.0
+        side_by_side = False
         # a group the bound measured inside the budget on its own: kept without pieces, and the ledger starts
         # from what it spends (only when the other group is over: both inside is the whole bound)
         grouped: dict[str, FeatureVerdict] = {}
         group_change = 0.0
         group_package: dict = {}
-        if BOUND_FIRST and PACKAGE_CHECK and features and all(f.adds is not None for f in features):
+        if bounding:
+            solved = early_original.result() if early_original is not None else None
+            original = (solved, 0) if solved and mode == 0 and solved.get("ok") and solved.get("energy") else None
+            side_by_side = original is not None
             bound = _bound_package(t_orig, t_simp, features, w_all=float(w_global), runner=runner, root=root, h=h,
-                                   mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left)
+                                   mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left, original=original)
             if bound.get("ok") and bound["bound"] <= budget:
                 detail = (f"inside the bound of every subset of the removed features: "
                           f"{bound['bound']:.4%} against {budget:.2%}")
@@ -1157,39 +1297,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
         h_loc = h / REFINE
         pending: list[tuple[FeatureToVerify, dict, dict]] = []
-        results: dict[str, FeatureEstimate] = {}
-        # THE GEOMETRY IS PREPARED HERE, ONE FEATURE AT A TIME: OpenCASCADE Booleans on one shared
-        # shape are not something to run from several threads. Only the solves run in parallel.
-        for f in features:
+        for f, region, wd, est_p in cuts:
             if f.id in grouped:
                 continue
-            zpad = zone_pad(f.radius, diag)
-            pad = max(REGION_K * f.radius, zpad + 4 * h_loc)
-            region = (f.bbox[0] - pad, f.bbox[1] - pad, f.bbox[2] - pad,
-                      f.bbox[3] + pad, f.bbox[4] + pad, f.bbox[5] + pad)
-            if all(region[i] <= bb[i] and region[i + 3] >= bb[i + 3] for i in range(3)):
-                results[f.id] = FeatureEstimate(f.id, False, why="its region covers the whole part")
-                continue
-            piece = common(t_orig, _box(region[:3], region[3:]))
-            if piece is None:
-                results[f.id] = FeatureEstimate(f.id, False, why="the region cut failed")
-                continue
-            faces = find_faces(piece, f.faces, tol)
-            if faces is None:
-                results[f.id] = FeatureEstimate(f.id, False, why="the feature is not whole inside its region")
-                continue
-            piece_s, why = defeature(piece, faces)
-            if piece_s is None:
-                results[f.id] = FeatureEstimate(f.id, False, why=f"in its region: {why}")
-                continue
-            est_p = estimated_tets(volume(piece), h_loc)
-            if est_p > max_tets:
-                results[f.id] = FeatureEstimate(f.id, False, why=f"its region needs about {est_p} tets")
-                continue
-            wd = root / f.id
-            wd.mkdir()
-            write_brep(piece, wd / "orig.brep")
-            write_brep(piece_s, wd / "simp.brep")
             lo, hi = np.array(region[:3]) - 2 * h, np.array(region[3:]) + 2 * h
             near = np.all((gxyz >= lo) & (gxyz <= hi), axis=1)
             if int(near.sum()) < 4:
@@ -1206,7 +1316,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         if not PACKAGE_CHECK:
             reserve = 0.0
         elif known_original:
-            reserve = PACKAGE_RESERVE_LARGER * max(driver_s, original_s)
+            alone = SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0
+            reserve = PACKAGE_RESERVE_LARGER * max(driver_s, original_s) / alone
         else:
             reserve = PACKAGE_RESERVE_DRIVERS * driver_s
 
@@ -1268,6 +1379,65 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                           estimated_change=float(package["change"]), driver=driver_info, package=package)
 
 
+def _drive(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int,
+           left: Callable[[], float]) -> tuple[dict, int]:
+    """The driver solve of root/driver.brep in the mesher's modes in turn (MESH_MODES): (answer, mode). Every piece
+    then uses the driver's mode."""
+    drv: dict = {}
+    mode = 0
+    for mode, (ho, alg3d) in enumerate(MESH_MODES):
+        if left() <= 0:
+            drv = {"ok": False, "why": "out of time before the driver solve"}
+            break
+        drv = runner({"kind": DRIVER, "brep": str(root / "driver.brep"), "h": h, "ho": ho, "alg3d": alg3d,
+                      "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"driver{mode}"),
+                      "field": str(root / f"driver{mode}" / "field.npz")}, left())
+        if not _retry_mesh(drv):
+            break
+    return drv, mode
+
+
+def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[float], diag: float, h: float,
+                max_tets: int, tol: float, root: Path) -> tuple[list[tuple[FeatureToVerify, tuple, Path, int]],
+                                                                dict[str, FeatureEstimate]]:
+    """Each feature's local region cut from the trimmed original, the feature found again inside it and removed
+    THERE, both written as BREPs: [(feature, region, its directory, estimated tets)], and the features that could not
+    be cut, with why. Geometry only - nothing here needs the driver - so it runs while the whole-part solves do."""
+    h_loc = h / REFINE
+    cuts: list[tuple[FeatureToVerify, tuple, Path, int]] = []
+    failed: dict[str, FeatureEstimate] = {}
+    for f in features:
+        zpad = zone_pad(f.radius, diag)
+        pad = max(REGION_K * f.radius, zpad + 4 * h_loc)
+        region = (f.bbox[0] - pad, f.bbox[1] - pad, f.bbox[2] - pad,
+                  f.bbox[3] + pad, f.bbox[4] + pad, f.bbox[5] + pad)
+        if all(region[i] <= bb[i] and region[i + 3] >= bb[i + 3] for i in range(3)):
+            failed[f.id] = FeatureEstimate(f.id, False, why="its region covers the whole part")
+            continue
+        piece = common(t_orig, _box(region[:3], region[3:]))
+        if piece is None:
+            failed[f.id] = FeatureEstimate(f.id, False, why="the region cut failed")
+            continue
+        faces = find_faces(piece, f.faces, tol)
+        if faces is None:
+            failed[f.id] = FeatureEstimate(f.id, False, why="the feature is not whole inside its region")
+            continue
+        piece_s, why = defeature(piece, faces)
+        if piece_s is None:
+            failed[f.id] = FeatureEstimate(f.id, False, why=f"in its region: {why}")
+            continue
+        est_p = estimated_tets(volume(piece), h_loc)
+        if est_p > max_tets:
+            failed[f.id] = FeatureEstimate(f.id, False, why=f"its region needs about {est_p} tets")
+            continue
+        wd = root / f.id
+        wd.mkdir()
+        write_brep(piece, wd / "orig.brep")
+        write_brep(piece_s, wd / "simp.brep")
+        cuts.append((f, region, wd, est_p))
+    return cuts, failed
+
+
 def _retry_mesh(r: Mapping) -> bool:
     """A failed job that another mesher mode might answer: not one that ran out of time, and not a mesh too large
     to solve (it is as large meshed any other way)."""
@@ -1317,14 +1487,16 @@ def _contained(t_orig, shape, adds: bool) -> str:
 
 
 def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all: float, runner, root: Path, h: float,
-                   mode: int, lc: AnyLoadCase, max_tets: int, tol: float, left: Callable[[], float]) -> dict:
+                   mode: int, lc: AnyLoadCase, max_tets: int, tol: float, left: Callable[[], float],
+                   original: tuple[dict, int] | None = None) -> dict:
     """The monotone bound (module docstring): W of the trimmed original, of the whole package (the driver's), and,
     when the removals both add and take away material, of the original with only the adding ones removed and with
     only the removing ones. Returns {ok, change, bound, w_original, w_package, adds, removes, reused_driver, ho,
     alg3d, method: "bound"} or {ok: False, why}; either carries w_original and w_original_mode once the original
-    has solved, for the package check to reuse."""
+    has solved, for the package check to reuse. `original` is (answer, mode) of the trimmed original already solved
+    beside the driver (verify_package)."""
     kw: dict[str, Any] = {"h": h, "lc": lc, "max_tets": max_tets, "left": left}
-    orig, m = _solve_original(t_orig, runner, root, mode, **kw)
+    orig, m = original if original is not None else _solve_original(t_orig, runner, root, mode, **kw)
     w_o = orig.get("energy")
     if not orig.get("ok") or not w_o:
         return {"ok": False, "why": f"the original did not solve: {orig.get('why', 'no energy')}"}

@@ -1005,3 +1005,47 @@ of them changing nothing). CAD_SIMPLIFY_REMOVE_S = 60 s: no kernel call starts a
 feature not tried stays in the part, and a part that lost every feature to it says so ("could not be removed within
 its 60 s limit"). nist_ftc_07: 289 s -> 81 s, refused either way. The 8 that simplify are unchanged (same features,
 48-68 s each).
+
+## 2026-12-02 (evening) - the live worker's times, and a check that wastes less of them
+
+**Live, with the new `seconds`** (8e20ccf3c on dev-raymond, ticked, the same words as before):
+
+| part | outcome | remove | check | driver mesh | driver solve | driver tets |
+|---|---|---|---|---|---|---|
+| tee_dn50_8b | 8 holes removed, 0.004% | 3.9 s | 96.1 s | 17.3 s | 28.3 s | 203k |
+| nist_ctc_05 | refused: the 120 s clock | 2.5 s | 88.5 s | 10.2 s | 14.8 s | 118k |
+
+The same jobs at the local e2-standard-4 pin: nist's driver 4.6 + 6.8 s, the tee's check 44 s. **The live worker is
+2.2x slower per solve** - as its cores would make it (older server parts at 2-3 GHz against this Ryzen's 5.2 GHz); contention from the geometry_checks container on the same VM is not ruled out.
+Local timings must be doubled to predict live ones. nist refused with 32 s of its clock still unspent and
+`out_of_time: 20`, `checked: 0`: the driver and the original took ~65 s one after the other, and what was left was
+less than the 1.5 x 35 s reserved for the package check, so no piece started.
+
+**Where a check's time goes** (nist_ctc_05, local pin, one job at a time): a piece's child spends 1.0-1.5 s of its
+2-4 s before meshing - interpreter, OpenCASCADE (0.36 s, for the CAD volume), scipy, gmsh - and the 40 pieces pay it
+40 times. The driver and the original are independent solves made one after the other (10.4 + 17.4 s; side by side
+21 s). The pieces' geometry (OpenCASCADE, the parent) waited for both.
+
+**Two changes, no answer changed:**
+- **The original solves beside the driver**, and the pieces' regions are cut in the parent while both solve
+  (`_drive`, `_cut_pieces`); the bound reuses that original. Only when the two estimates fit one solve's memory
+  (`max_tets`) together - the tee's (268k + 263k estimated) do not, and stay one after the other - and only in the
+  driver's usual mesher mode.
+- **Pooled piece children** (`ChildPool`): a piece runs in a kept child (`--serve`, one spec per line, its answer
+  written as a fresh child's is), so the start is paid once per child. Same bounds: a job past its budget kills the
+  child's group; a child that dies or answers anything else is dropped, and only a clean answer puts a child back.
+  Whole-part solves keep a fresh child (one holds gigabytes). `malloc_trim` after each job.
+
+| check, local e2 pin, 120 s clock | before | overlap | + pool |
+|---|---|---|---|
+| nist_ctc_05 (15 kept) | 93.2 s | 85.8 s | 74.0 s |
+| tee_dn50_8b (8 kept) | 43.9 s | 43.6 s | no pieces |
+| heat sink (24 kept) | 17.4 s | 13.0 s | no pieces |
+
+The same features kept and the same estimates to 1e-11 in every column. At the live 2.2x, nist's check needs ~160 s,
+still over its 120 s; this narrows the gap, it does not close it.
+
+**The reserve, re-sized.** The package check's reserve was 1.5 x the original's solve time. Side by side, each solve
+runs 1.23-1.46x slower than alone (four readings, nist and heat sink), and the package solves alone, so a reserve on
+the side-by-side time would have taken back what the overlap saved - live, enough again to start no piece on nist.
+It is now sized on the time alone (`SIDE_BY_SIDE_SLOWDOWN = 1.25`).

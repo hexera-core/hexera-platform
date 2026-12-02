@@ -79,7 +79,8 @@ def test_the_label_matches_its_revision_and_is_not_required():
               if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
               and isinstance(n.value, ast.Constant)}
     assert values["_SIMPLIFIED_LABEL"] == ArtifactType.simplified_cad.value
-    assert values["down_revision"] == "0025_repair_bypass_reconcile"
+    # behind main's 0026, which runs first; 0027_review_origin_reconcile covers a database that ran this one first
+    assert values["down_revision"] == "0026_review_item_change_origin"
     assert not ap.is_required_class("gmsh", ArtifactType.simplified_cad.value)
 
 
