@@ -6,8 +6,17 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 
 import meshpipeline.engines.cfmesh.cfmesh_runner as R
+
+
+@pytest.fixture(autouse=True)
+def _job_limit_at_the_standard_machine(monkeypatch):
+    # RUN-18: these scenarios are written for one job's limit at the standard machine's 8 M - the size built without
+    # asking is set to it, so they test a plan held at the job limit, whatever that limit is
+    import meshpipeline.settings.policy as _p
+    monkeypatch.setattr(_p, "CELL_BUILD_WITHOUT_ASKING", _p.CELL_HARD_LIMIT)
 
 #: the CFD board's coronary tree (vmr 0257) as the port fallback read it: banded at its smallest outlet
 PORTS = {"min": 0.000164, "p05": 0.000164, "median": 0.000164, "max": 0.00155, "points": 8, "source": "ports"}

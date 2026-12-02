@@ -36,7 +36,8 @@ def _output_mark(ws: str) -> tuple:
     from pathlib import Path
     root = Path(ws)
     out = []
-    for p in sorted([*root.glob("*.log"), *root.glob("*/*.log"), *root.glob("fea_stage.json")]):
+    for p in sorted([*root.glob("*.log"), *root.glob("*/*.log"), *root.glob("fea_stage.json"),
+                     *root.glob("mesh_stage.json")]):
         try:
             st = p.stat()
             out.append((p.name, st.st_size, st.st_mtime_ns))

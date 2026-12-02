@@ -76,6 +76,35 @@ def launch_failure(log_text: str) -> str | None:
     return f"the parallel mesher could not start: OpenMPI stopped before any rank ran ({m.group('orte')})"
 
 
+#: RUN-14: snappyHexMesh's LEAK-PATH WRITER fault. With sealed-space points (locationsOutsideMesh) and a leak to one
+#: of them, OpenFOAM v2412 writes the leak path (meshRefinement::writeLeakPath) and looks up the patch GROUP "wall"
+#: (`groupPatchIDs()["wall"]`). A patch NAMED like a group erases that group from the table (polyBoundaryMesh
+#: calcGroupIDs: "Removed group 'wall' which clashes with patch ... of the same name"), so a body patch named `wall`
+#: kills the run on every rank: "FOAM FATAL ERROR: wall not found in table. Valid entries: 1(processor)" (job
+#: 531a257b, three identical passes). Its only two callers sit inside `if (locationsOutsideMesh.size())`, so a run
+#: written without the sealed-space points cannot reach it.
+LEAK_WRITER_RULE = "RUN-14"
+_LEAK_WRITER_FAULT = re.compile(r"(?P<key>[A-Za-z_][\w.:-]*) not found in table\.?\s+Valid entries:\s*(?P<toc>\d*\s*\([^)]*\))")
+#: the sealed-space points and the leak closure as render_snappy_case writes them (engines/sealed_cavities)
+_OUTSIDE_POINTS = re.compile(r"\s*locationsOutsideMesh\s*\([^;]*\);(\s*useLeakClosure\s+\w+;)?")
+
+
+def leak_writer_fault(log_text: str, dict_text: str) -> str | None:
+    """The plain reason when snappyHexMesh stopped in its leak-path writer (RUN-14): its log names a key not found
+    in a table AND its dict carries sealed-space points - else None. Any other missing key is not this fault."""
+    m = _LEAK_WRITER_FAULT.search(log_text or "")
+    if not m or not _OUTSIDE_POINTS.search(dict_text or ""):
+        return None
+    return (f"snappyHexMesh stopped while tracing a leak into a closed space of the model: its leak-path step looks "
+            f"up the patch group '{m.group('key')}', which a boundary of the same name hides (OpenFOAM's table held "
+            f"only {m.group('toc').strip()})")
+
+
+def without_outside_points(dict_text: str) -> str:
+    """The snappyHexMeshDict with no sealed-space points and no leak closure (RUN-14's recovery run)."""
+    return _OUTSIDE_POINTS.sub("", dict_text or "")
+
+
 def polymesh_complete(ws: Path, *, since: float | None = None) -> tuple[bool, list[str]]:
     poly = Path(ws) / "constant" / "polyMesh"
     problems: list[str] = []

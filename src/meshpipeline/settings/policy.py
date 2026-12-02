@@ -10,10 +10,17 @@ from meshpipeline.settings.env import (
     optional_env,
 )
 
-# Compute-feasibility cap on mesh size - the SINGLE source of truth (the only cell-count gate,
-# enforced by each engine's declared gate; the builder prompt aims under it). Cross-product
-# policy: it is the Cloud Run feasibility limit (8 vCPU / 32 GiB / ~50 min), not a per-engine knob.
+# What the STANDARD mesh machine is sized for (the Cloud Run job: 8 vCPU / 32 GiB): a flow plan past it runs on a
+# bigger machine (RUN-9). It is also the base plan's sizing budget, and still the cell cap of the flow engines not yet
+# on RUN-18 (snapgrid, snappy_multiregion, netgen, vmtk, gmsh) - snappyHexMesh and cfMesh grow to what the part
+# needs up to CELL_BUILD_WITHOUT_ASKING below.
 CELL_HARD_LIMIT: int = int(optional_env("CELL_HARD_LIMIT", "8000000"))
+# RUN-18: THE SIZE A FLOW MESH IS BUILT TO WITHOUT ASKING (snappyHexMesh, cfMesh). The plan works out the cells this
+# part needs (its wall, thin parts, gaps and layers) and builds up to this many without a question, routed by size
+# to a machine that holds them (RUN-9); past it the mesh is built to it and the run says what the part needs, the
+# rough time and what to type. A count the user typed wins over both. CELL_HARD_LIMIT stays what the STANDARD
+# machine is sized for (routing only).
+CELL_BUILD_WITHOUT_ASKING: int = int(optional_env("CELL_BUILD_WITHOUT_ASKING", "20000000"))
 
 # deployment identity + request auth
 ENV: str = optional_env("ENV", "dev").lower()
@@ -182,6 +189,9 @@ ENGINE_FALLBACK_ENABLED: bool = optional_env("ENGINE_FALLBACK_ENABLED", "true").
 # on the surface as drawn meshes a wrapped copy of it once
 CFD_WRAP_ENABLED: bool = optional_env("CFD_WRAP_ENABLED", "true").lower() == "true"
 CFD_WRAP_TIME_S: int = int(optional_env("CFD_WRAP_TIME_S", "7200"))
+# the hex core's WRAPPED attempt (engines/bodyfit/wrapped_run.py, LAD-cfd-30): at most this long of a user's time, on
+# top of its 60% share of the job, unless the user asked for the detail or said to wait
+BODYFIT_WRAPPED_ATTEMPT_MAX_S: int = int(optional_env("BODYFIT_WRAPPED_ATTEMPT_MAX_S", "3600"))
 # THE VERDICT BY MEASURED LIMITS (docs/RULES.md VER-1..4, engines/verdict_limits.py). Off = SHADOW:
 # the review-led verdict still decides, and the limits verdict is worked out beside it, logged and
 # written into the run's why record so the two can be compared. On = the measured limits decide

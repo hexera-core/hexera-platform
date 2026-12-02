@@ -198,6 +198,9 @@ def test_snappy_takes_the_wall_size_layers_growth_and_limits(tmp_path):
     assert "relativeSizes false;" in text and "firstLayerThickness 2e-05;" in text and "expansionRatio 1.2;" in text
     assert "finalLayerThickness" not in text.split("addLayersControls")[1].split("meshQualityControls")[0]
     assert re_num(text, "maxNonOrtho") == 65 and re_num(text, "maxInternalSkewness") == 4
+    # CFDREQ-54: the typed skewness holds the wall faces too (checkMesh reads every face), though the bar inside was
+    # already at it
+    assert re_num(text, "maxBoundarySkewness") == 4
     assert "nCellsBetweenLevels" in text
     plan = json.loads((tmp_path / "c" / CR.PLAN_FILE).read_text())["rows"]
     asked = {r["field"]: r["id"] for r in req["rows"]}

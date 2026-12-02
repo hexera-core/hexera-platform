@@ -223,3 +223,51 @@ def test_a_re_review_says_it_started(live):
       } finally { window.fetch = real; }
     })()""")
     assert any("the same mesh" in t for t in out), out
+
+
+def test_a_delivered_mesh_whose_checks_all_passed_never_wears_a_cross_on_its_review(live):
+    # owner, 2026-12-01: "Reviewing the mesh" showed a red X over "All 11 checks passed" - the reviewer had asked for
+    # one more pass that was never run, and the mesh was delivered. That request is a quiet note under a tick.
+    out = run(live, f"""
+      play([{START}{attempt(1, built=True, verdict='FAIL')}]);
+      Stage.final({{pass:true, reviewOutcome:'passed', attempts:1, text:''}});
+      const orb = document.querySelector('.proc .proc-orb');
+      return {{...read(), orb: orb.innerHTML}};""")
+    assert marks(out) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "done")], marks(out)
+    assert "It passed every check, so it was delivered as it is." in out["lanes"][3]["said"]
+    assert out["title"] == "Mesh ready" and "r-pass" in out["head"]
+    # a finished run wears a finished mark - the tick - never the turning ring standing still
+    assert "end-ring" in out["orb"] and "sp-arm" not in out["orb"], out["orb"]
+
+
+def test_a_failed_runs_header_wears_a_cross(live):
+    out = run(live, f"""
+      play([{START}{attempt(1, built=True, verdict='FAIL')}]);
+      Stage.final({{pass:false, attempts:1, text:''}});
+      return document.querySelector('.proc .proc-orb').innerHTML;""")
+    assert "end-ring" in out and "M8.6 8.6" in out, out
+
+
+def test_creating_the_mesh_lists_the_meshers_steps_each_with_its_own_time(live):
+    # owner, 2026-12-01: "Creating the mesh" said only "Meshing on the cloud mesher..." for the whole build
+    out = run(live, f"""
+      const t0 = Date.now() - 3600 * 1000, at = (s) => new Date(t0 + s * 1000).toISOString();
+      const step = (text, s, kind) => ({{type:'narrate', stage:'builder', kind: kind || 'fill', text, ts: at(s)}});
+      play([{START}{{type:'attempt', stage:'builder', n:1, of:3, ts: at(0)}},
+            {{type:'meshing', stage:'builder', engine:'hex core', budget_s:2400, ts: at(10)}},
+            step('Meshing the wall', 10, 'refine'), step('Mending the wall', 40, 'check'),
+            {{type:'narrate', stage:'builder', kind:'fill', text:'Still mending the wall · 1 min', ts: at(70)}},
+            step('Filling the core with cubes', 100),
+            {{...step('Filling the core with cubes', 130), n: 1200000, of: 3900000, unit: 'cells'}}]);
+      const steps = () => [...document.querySelectorAll('#tl .tl-node[data-row=build] .rr-steps li')].map(
+        li => [li.className, li.querySelector('.rs-t').textContent, (li.querySelector('.rs-d') || {{}}).textContent || '']);
+      const running = steps();
+      const line = document.querySelector('#tl .tl-node[data-row=build] .rr-live').textContent;
+      play([{{type:'meshed', stage:'builder', cells: 3488033, ts: at(250)}}]);
+      return {{running, line, built: steps()}};""")
+    # each step once (a heartbeat or a moving count is no new step), the one running marked, the rest timed
+    assert out["running"] == [["done", "Meshing the wall", "0:30"], ["done", "Mending the wall", "1:00"],
+                              ["now", "Filling the core with cubes", ""]], out["running"]
+    # the line under them says only what they do not: the count
+    assert "1.2M of about 3.9M cells" in out["line"] and "Filling" not in out["line"], out["line"]
+    assert out["built"][-1] == ["done", "Filling the core with cubes", "2:30"], out["built"]

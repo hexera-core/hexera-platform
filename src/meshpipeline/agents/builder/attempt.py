@@ -509,6 +509,9 @@ def prepare(state, *, job_id: str, mode: str) -> BuilderAttempt:
             # the leak size the user confirmed (INS-8), beside the surface before any staging reads it
             from meshpipeline.agents.builder.workspace import write_leak_closing
             write_leak_closing(workspace, state.get("leak_closing") or None)
+            # the holes the user marked not an opening (INS-54), for the inside wrap
+            from meshpipeline.agents.builder.workspace import write_closed_holes
+            write_closed_holes(workspace, state.get("closed_holes") or None)
             _stage_wrap(workspace, state, engine)
             _stage_declared(workspace, geometry, state, engine)
         messages = _opening(workspace, state, engine=engine, source_path=source_path)

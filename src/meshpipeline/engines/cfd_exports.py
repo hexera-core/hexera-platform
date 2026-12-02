@@ -59,7 +59,7 @@ EXPORTS_FILE = "cfd_exports.json"
 SCRATCH = "_exports"
 _SCRATCH_CASE = "mesh"
 #: The engines whose finished mesh is an OpenFOAM polyMesh (VMTK's under openfoam_case/).
-ENGINES = frozenset({"snappy", "cfmesh", "netgen", "vmtk", "snapgrid", "snappy_multiregion"})
+ENGINES = frozenset({"snappy", "cfmesh", "netgen", "vmtk", "snapgrid", "snappy_multiregion", "bodyfit"})
 #: The guard all the exports run under, converters and zips together, for a mesh whose own need
 #: (export_need_s) is less. A 3 M-cell mesh exports in well under a minute; one still running at
 #: this is stuck, and what is not finished is left out.

@@ -298,3 +298,59 @@ def test_a_staging_stop_from_the_file_stays_the_final_word_when_the_wrap_leaves_
     assert cw.judged_refusal(_failed(purpose="internal_flow", executor_failed_gate=STAGING_GATE,
                                      executor_failure_cause="not_built",
                                      executor_failure_facts={**stop, "reason": " "})) is None
+
+
+# LAD-cfd-29: the rung's time cap after a user-named engine that meshes no wrapped surface failed
+
+def _named(engine="bodyfit", source="user_direct", **kw) -> dict:
+    return _failed(engine=engine, engine_source=source,
+                   engine_ladder={"approved": engine, "source": source,
+                                  "attempts": [{"attempt": 1, "engine": engine, "kind": "engine"}]}, **kw)
+
+
+def test_the_rung_is_capped_only_after_a_named_engine_that_meshes_no_wrap():
+    assert cw.capped(_named())                                   # the CAD-fitted mesher, named, stepped aside
+    assert cw.capped(_named("gmsh"))
+    assert not cw.capped(_named(source="suggested_confirmed"))   # the system's own pick: full time
+    assert not cw.capped(_named("snappy"))                       # a named wrap engine meshes the wrap itself
+    assert not cw.capped(_named("cfmesh"))
+
+
+def test_the_capped_rung_ends_by_its_cap_on_every_step(monkeypatch):
+    import meshpipeline.pipeline.engine_select as es
+    import meshpipeline.settings.policy as pol
+
+    said = []
+
+    async def _quiet(job_id, note, *a, **k):
+        said.append(note)
+    monkeypatch.setattr(es, "_publish", _quiet)
+    st = _named(builder_deadline_epoch=time.time() + 10 * 3600)
+    t0 = time.time()
+    st.update(asyncio.run(cw.node_cfd_wrap(st)))
+    rec = st[cw.STATE_KEY]
+    assert rec["cap_rule"] == cw.RULE_CAP == "LAD-cfd-29"
+    assert t0 + cw.CAP_AFTER_NAMED_S - 5 <= rec["cap_until"] <= time.time() + cw.CAP_AFTER_NAMED_S
+    assert st["pipeline_deadline_epoch"] <= rec["cap_until"] and st["builder_deadline_epoch"] <= rec["cap_until"]
+    assert "45 minutes" in said[0]
+    # the next step keeps the same cap: it is the whole rung's, not each step's
+    st.update({"executor_success": False, "executor_failure_cause": "mesh_quality",
+               "executor_failure_facts": {"fatal": ["negative-volume cells"], "meshers_started": 1}})
+    st.update(asyncio.run(cw.node_cfd_wrap(st)))
+    assert st[cw.STATE_KEY]["cap_until"] == rec["cap_until"] and st["pipeline_deadline_epoch"] <= rec["cap_until"]
+    # a rung after the system's own pick keeps its full time
+    free = _failed()
+    out = asyncio.run(cw.node_cfd_wrap(free))
+    assert "cap_until" not in out[cw.STATE_KEY]
+    assert out["pipeline_deadline_epoch"] >= time.time() + pol.CFD_WRAP_TIME_S - 60
+
+
+def test_the_builder_guard_keeps_to_the_cap():
+    from types import SimpleNamespace
+
+    from meshpipeline.agents.builder.agent import attempt_guard_s
+    budget = SimpleNamespace(attempt_timeout_s=3600, remaining_s=7200)
+    capped = {cw.STATE_KEY: {"tried": True, "cap_until": time.time() + 600}}
+    assert 590 <= attempt_guard_s(budget, capped) <= 600
+    assert attempt_guard_s(budget, {cw.STATE_KEY: {"tried": True}}) >= 3600
+    assert attempt_guard_s(budget, {}) == 3600

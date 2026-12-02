@@ -1298,6 +1298,12 @@ async def _measured_recommendation(state, state_messages):
     purpose = declared[0] if declared else str(state.get("purpose") or "")
     kind = declared[1] if declared else str(state.get("input_kind") or "")
     if not purpose:
+        # NO STAGE WAS CONFIRMED (the part check did not finish, and the user carried on without it): the engine
+        # is still RANKED on what is known - the flow the user's words name and the file itself - never left to
+        # the model's guess (dev-areen 2026-12-01: a clean closed tail plane, "external flow around", got the
+        # model's cfMesh instead of the ENG-12 pick)
+        purpose, kind = _case_from_words(state_messages)
+    if not purpose:
         return None
     if purpose == "structural" and kind in ("solid-body", ""):
         # AN FEA PART'S ENGINE IS SETTLED ON THE FEA PATH (agents/intake/executor.fea_path), so
@@ -1320,6 +1326,20 @@ async def _measured_recommendation(state, state_messages):
         path=staged, purpose=purpose, input_kind=kind, form=form, engines=_IMPLEMENTED_ENGINES,
         patches=list(state.get("intake_patches") or []),
         said="\n".join(turn.user_texts(state_messages)))
+
+
+def _case_from_words(state_messages) -> tuple[str, str]:
+    """(purpose, input kind) a flow's words settle on their own - "external flow around this tail plane" is
+    external CFD on the part's surface - else ("", "")."""
+    from meshpipeline.application import purpose_map as pm
+
+    try:
+        reading = pm.reading_for([m for m in state_messages or [] if isinstance(m, Mapping)])
+    except Exception:  # noqa: BLE001 - words that cannot be read rank nothing
+        return "", ""
+    if reading.route == pm.ROUTE_FLOW and reading.topology in ("external", "internal"):
+        return f"{reading.topology}_cfd", "body-surface"
+    return "", ""
 
 
 def _declared_case(state_messages) -> tuple | None:

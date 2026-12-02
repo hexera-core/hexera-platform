@@ -32,7 +32,6 @@ def stage_declared(workspace, *, geometry_path, prepared, intake_patches: list,
     if not ports:
         return None
     from meshpipeline.cad.internal_surface import is_cad, stage_internal_surface
-    from meshpipeline.engines.port_binding import bind_intake
     fluid_solid = str(input_kind or "").strip() == "fluid-domain"
     t = None
     if fluid_solid or not is_cad(geometry_path):
@@ -51,7 +50,8 @@ def stage_declared(workspace, *, geometry_path, prepared, intake_patches: list,
     # B-rep path stages engine-canonical keys (inlet, outlet_1, ...), the surface path the declared
     # ones - one binding re-keys both, and folds a blind opening into the wall
     bore = str(input_kind or "").strip() != "fluid-domain"
-    t, wall_name, note = bind_intake(t, intake_patches or [], bore=bore)
+    from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
+    t, wall_name, note = bind_or_wrap(t, intake_patches or [], bore=bore)       # INS-54 at the binding
     write_fluid_boundary(ws / FLUID_BOUNDARY, t, wall_name)
     record_port_openings(ws, t["openings"], bore=bore, intake_patches=intake_patches)
     keep = {k: t.get(k) for k in ("openings", "interior_point", "bbox_min", "bbox_max",

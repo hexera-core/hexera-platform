@@ -87,17 +87,18 @@ CRITERIA_ROWS: tuple[Criterion, ...] = (
 REVIEW_AXES: tuple[ReviewAxis, ...] = (
     ReviewAxis(
         name="surface_capture", validation_axis="quality",
-        guidance=("Judge this primarily from the MEASURED surface-capture deviation in the "
-                  "mesh info - the distance from the snapped wall to the input CAD, as a "
-                  "fraction of the cell. That number is ground truth for snap quality; a "
-                  "render CANNOT show it reliably (the body is small and faceting is "
-                  "sub-pixel, so do not call staircasing from a blurry view, and do not call a "
-                  "snap clean just because the face count is high). A near-zero mean and p95 "
-                  "mean the wall sits on the CAD (a clean snap); a large deviation, or much of "
-                  "the wall lying well off the CAD, means staircasing or lost features. Use "
-                  "the render only to corroborate the SHAPE - that the mesh is of the RIGHT "
-                  "geometry with no gross holes or missing parts - and report the mismatch if "
-                  "what you see is not that geometry."),
+        guidance=("Judge this from the MEASURED numbers in the mesh info and the CAD-beside-mesh "
+                  "pictures (VER-21). The CAD FIDELITY AGAINST THE BODY line - the wall's gap from "
+                  "the CAD in millimetres against the part's own thickness there - decides whether "
+                  "the mesh follows the part. The surface-capture deviation is measured in the "
+                  "mesh's own cells: ground truth for snap quality, but a coarse mesh reads small "
+                  "on it, so it is no proof that thin parts are followed. Of the mesh alone a "
+                  "render CANNOT show snap quality reliably (do not call staircasing from a blurry "
+                  "view, nor a snap clean because the face count is high); the pictures of your "
+                  "CAD beside the mesh, one camera, can show stair-stepped edges and thin parts the "
+                  "mesh does not follow - grounds to ask for finer cells there. Use the render of "
+                  "the mesh to corroborate the SHAPE - the RIGHT geometry, no gross holes or "
+                  "missing parts - and report the mismatch if what you see is not that geometry."),
         concern="The mesh does not follow your geometry's surface",
         failure_signals=("the measured surface-capture deviation is large - the wall strays "
                          "well off the input CAD over much of its area",

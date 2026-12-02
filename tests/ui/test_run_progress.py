@@ -21,6 +21,8 @@ SETUP = """
   const line = () => { const l = [...document.querySelectorAll('.proc .rr-live')].find(e => !e.hidden);
     return { live: !!l, row: l ? l.closest('.tl-node').dataset.row : '',
       now: l ? l.querySelector('.rr-now').textContent : '', note: l?.querySelector('.rr-note')?.textContent || '',
+      // the mesher's step running now, listed above the line (owner, 2026-12-01)
+      step: (document.querySelector('.proc [data-row=build] .rr-steps li.now .rs-t') || {}).textContent || '',
       rows: [...document.querySelectorAll('.proc .tl-node')].map(n =>
         MARKS.filter(m => n.querySelector('.tl-dot').classList.contains(m)).join(' ') + ':'
         + n.dataset.row + ':' + n.querySelector('.rr-said').textContent),
@@ -120,7 +122,7 @@ def test_a_count_with_an_estimate_draws_a_bar_under_the_words_and_a_count_alone_
       ev({type:'stage', stage:'builder'});
       ev({type:'meshing', stage:'builder', engine:'cfmesh', budget_s:1800});
       ev({type:'narrate', stage:'builder', kind:'fill', text:'Filling the volume', n:1220000, unit:'cells'});
-      const countOnly = {now: line().now, bar: bar()};
+      const countOnly = {now: line().now, step: line().step, bar: bar()};
       ev({type:'narrate', stage:'builder', kind:'fill', text:'Filling the volume', n:1220000, of:1900000, unit:'cells'});
       const both = {now: line().now, bar: bar()};
       // a heartbeat says no numbers of its own: the bar holds where it was
@@ -129,9 +131,10 @@ def test_a_count_with_an_estimate_draws_a_bar_under_the_words_and_a_count_alone_
       ev({type:'meshed', stage:'builder', cells:1900000});
       return {countOnly, both, beating, afterMesh: bar()};
     })()""", timeout=60)
-    assert out["countOnly"]["now"] == "Filling the volume · 1.2M cells so far…"
+    # the step is listed above the line (render/stage.js _buildStep); the line under it says the count
+    assert out["countOnly"]["step"] == "Filling the volume" and out["countOnly"]["now"] == "1.2M cells so far"
     assert out["countOnly"]["bar"] is None                      # an estimate nobody sent is not 0%
-    assert out["both"]["now"] == "Filling the volume · 1.2M of about 1.9M cells…"
+    assert out["both"]["now"] == "1.2M of about 1.9M cells"
     assert out["both"]["bar"] == {"width": "64.2%", "hidden": "true"}
     assert out["beating"]["bar"]["width"] == "64.2%"            # a heartbeat moves nothing
     assert out["afterMesh"] is None                             # the mesh is done; no bar on a done line
@@ -179,7 +182,7 @@ def test_passing_the_estimate_holds_the_bar_at_full_and_the_next_mesh_starts_wit
       const past = {now: line().now, bar: bar()};
       // a stage that counts nothing at all moves it no further and does not take it away
       ev({type:'narrate', stage:'builder', kind:'check', text:'Finishing up'});
-      const quiet = {now: line().now, bar: bar()};
+      const quiet = {now: line().now, step: line().step, bar: bar()};
       // the rebuild after that overshoot starts empty: it has had no estimate of its own yet
       ev({type:'meshed', stage:'builder', cells:2900000});
       ev({type:'attempt', n:2});
@@ -189,11 +192,11 @@ def test_passing_the_estimate_holds_the_bar_at_full_and_the_next_mesh_starts_wit
       say(300000, undefined);
       return {nearly, past, quiet, rebuilt, countOnlyRebuild: bar()};
     })()""", timeout=60)
-    assert out["nearly"]["now"] == "Filling the volume · 1.8M of about 1.9M cells…"
+    assert out["nearly"]["now"] == "1.8M of about 1.9M cells"
     assert out["nearly"]["bar"] == "94.7%"
-    assert out["past"]["now"] == "Filling the volume · 2.9M cells so far…"
+    assert out["past"]["now"] == "2.9M cells so far"
     assert out["past"]["bar"] == "100%"                   # held at full, not taken away
-    assert out["quiet"]["now"] == "Finishing up…" and out["quiet"]["bar"] == "100%"
+    assert out["quiet"]["step"] == "Finishing up" and out["quiet"]["now"] == "" and out["quiet"]["bar"] == "100%"
     assert out["rebuilt"]["now"] == "Attempt 2: Meshing on the cloud mesher…"
     assert out["rebuilt"]["bar"] is None                  # a new mesh inherits no fraction
     assert out["countOnlyRebuild"] is None                # and a count alone still draws nothing

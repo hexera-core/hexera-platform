@@ -320,12 +320,17 @@ def build_review_prompt(
             f"Surface-capture deviation (snapped wall vs input CAD, as a fraction of the local "
             f"cell): mean={_sd.get('mean_ratio')}, p95={_sd.get('p95_ratio')}, "
             f"max={_sd.get('max_ratio')}, {(_sd.get('frac_beyond_one_cell') or 0)*100:.2f}% of "
-            f"the wall lies more than one cell off the CAD. This is the AUTHORITATIVE measure of "
-            f"surface capture / snap quality (a render cannot show it - the body is small and "
-            f"faceting is sub-pixel). Guide: mean & p95 near 0 (<~0.1) = clean snap on the CAD; "
-            f"p95 ~0.3-1 = noticeable faceting; p95 >1 or a large beyond-one-cell fraction = "
-            f"staircasing / lost features. Judge surface_capture from THIS, and use the render "
-            f"only to corroborate the SHAPE (right geometry, no gross holes).")
+            f"the wall lies more than one cell off the CAD. This measures SNAP quality in units of "
+            f"the mesh's own cells: the coarser the cells, the larger a miss it calls small, so it "
+            f"cannot tell you whether a coarse mesh follows the part (VER-21). Guide: mean & p95 near "
+            f"0 (<~0.1) = clean snap; p95 ~0.3-1 = noticeable faceting; p95 >1 = staircasing / lost "
+            f"features. Whether the mesh FOLLOWS THE PART is judged from the CAD FIDELITY AGAINST "
+            f"THE BODY line below (when given) and the CAD-beside-mesh pictures.")
+    # VER-21: the CAD check's body-relative facts - the gap in millimetres against the part's own thickness
+    from meshpipeline.agents.reviewer.cad_views import facts_line as _cad_facts
+    _cf = _cad_facts(manifest)
+    if _cf:
+        _meta.append(_cf)
     _pca = _q.get("passage_cells_across")
     if _pca is not None:
         _meta.append(
@@ -337,7 +342,27 @@ def build_review_prompt(
             f"reason to call the mesh the wrong problem - the delivery already carries the note "
             f"(docs/RULES.md LAD-cfd-3).")
     _lcov = _q.get("layer_coverage_pct")
-    if _lcov is not None:
+    if _lcov is not None and _q.get("layer_coverage_basis") == "first_cell":
+        # CFDREQ-52: a wall-function ask is judged on the first cell, not the layer count
+        from meshpipeline.engines.cfd_requirements import treated_words
+        _meta.append(
+            f"Near-wall treatment (wall functions): the wall is treated on {_lcov}% - MEASURED from the mesh: "
+            f"{treated_words(_q)}. Wall functions need the FIRST CELL at the height asked, not a layer count: a face "
+            f"whose own cell is already smaller than the asked first cell (a thin part) needs no layer and is not a "
+            f"meshing miss; only a first cell thicker than asked, or thinner on a face wider than the ask, is. Two "
+            f"shares matter: the wall AT the height asked (where the asked y+ holds) and the wall smaller than the "
+            f"ask because the part is thin (a lower y+ there). Do NOT call this a layer failure, and do NOT call it a "
+            f"clean wall-function mesh when the share at the height asked is under 80% - say both shares. This is the "
+            f"AUTHORITATIVE figure for the near-wall axis - the layer band is far too thin to judge in a render.")
+    elif _q.get("layer_coverage_basis") == "first_cell_unmeasured":
+        # RUN-19: a wall-function wall whose first cells were not measured is not judged on the layer count
+        from meshpipeline.engines.cfd_requirements import unmeasured_words
+        _meta.append(
+            f"Near-wall treatment (wall functions): {unmeasured_words(_q)}. Wall functions need the FIRST CELL at "
+            f"the height asked, not a layer count, and a thin part's own cell under the ask needs no layer - so the "
+            f"prism-layer share is NOT the figure for this axis. Say the near-wall axis was not measured; do NOT call "
+            f"it a layer failure, and do NOT judge it from a render (the layer band is far too thin to see).")
+    elif _lcov is not None:
         _per = _q.get("per_patch_layers", {}) or {}
         _pp = "; ".join(f"{n}: {v.get('coverage_pct')}% ({v.get('layers')}/{v.get('target')} layers)"
                         for n, v in _per.items()) or "n/a"

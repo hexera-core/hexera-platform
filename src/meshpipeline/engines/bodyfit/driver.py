@@ -1,0 +1,397 @@
+# Responsibility: Build a body-fitted mesh for one Builder attempt with no model in the loop: measure the staged body, plan it (far field, wall cells, layers, budget), run the native route A-then-B, report the outcome - or step aside in plain words when the CAD is not a closed solid.
+# Boundaries: deterministic; the rules are engines/bodyfit/plan.py's, the mesh the runner's. It publishes nothing itself but its plain lines - what the user reads of the mesh comes through finalize and the manifest.
+# Collaborates with: agents/builder/invoke.py (calls drive through EngineSpec.build_driver), engines/far_field.py (the box every external engine builds), engines/cfd_requirements.py (the user's asks), engines/bodyfit/runner.py.
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from meshpipeline.agents.builder.driver_run import BuilderDriverRun
+    from meshpipeline.contracts.event_stream import ExecutionEventPublisher
+
+logger = logging.getLogger(__name__)
+
+#: Failure markers this driver ends an attempt with (the run record carries them).
+NOT_STAGED = "bodyfit_not_staged"
+NOT_EXTERNAL = "bodyfit_not_external"
+NOT_CLOSED = "bodyfit_not_closed"
+BUILD_FAILED = "bodyfit_build_failed"
+GROUND_UNUSABLE = "bodyfit_ground_unusable"
+#: LAD-cfd-31: the wrap could not make a clean wall of the file - the ladder's next engine meshes it as drawn
+WRAP_REFUSED = "bodyfit_wrap_refused"
+RULE_FALLBACK = "LAD-cfd-31"
+#: what the remote mesher receives
+PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_input.step", "bodyfit_input.stp",
+           "bodyfit_input.iges", "bodyfit_input.igs", "bodyfit_input.brep", "system", "request.txt",
+           "patches_contract.txt", "engine_params.json", "flow_topology", "input_kind", "purpose",
+           "far_field_request.json", "geom_box.json", "bodyfit_review.stl", "input.stl")
+
+
+def _names(patches) -> dict:
+    """The patch names the intake approved: the body's wall, the far field, and an inlet and outlet when the
+    box is split into them."""
+    from meshpipeline.engines.ground_plane import is_ground
+    walls = [str(p["name"]) for p in patches or () if isinstance(p, dict) and p.get("name")
+             and str(p.get("type") or "") == "wall" and not is_ground(str(p["name"]), "wall")]
+    def first(kind: str) -> str:
+        return next((str(p["name"]) for p in patches or () if isinstance(p, dict) and p.get("name")
+                     and str(p.get("type") or "") == kind), "")
+    out = {"wall_name": walls[0] if walls else "body", "far_name": first("farfield") or "farfield"}
+    if first("inlet") and first("outlet"):
+        out.update(inlet_name=first("inlet"), outlet_name=first("outlet"))
+    return out
+
+
+def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax, ground: dict | None = None) -> None:
+    """The reviewer's surface: the body under its wall name and the box under the far field's, its floor under the
+    ground's when the body stands on one (metres)."""
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit.runner import REVIEW_STL
+
+    def solid(name, T) -> str:
+        rows = [f"solid {name}"]
+        for a, b, c in T:
+            n = np.cross(np.asarray(b) - a, np.asarray(c) - a)
+            ln = float(np.linalg.norm(n)) or 1.0
+            rows.append(" facet normal {:.6e} {:.6e} {:.6e}\n  outer loop".format(*(n / ln)))
+            rows += ["   vertex {:.9e} {:.9e} {:.9e}".format(*v) for v in (a, b, c)]
+            rows.append("  endloop\n endfacet")
+        rows.append(f"endsolid {name}")
+        return "\n".join(rows) + "\n"
+    lo, hi = np.asarray(dmin, float), np.asarray(dmax, float)
+
+    def C(i, j, k):
+        return np.array([(lo, hi)[i][0], (lo, hi)[j][1], (lo, hi)[k][2]])
+    quads = [(C(0, 0, 0), C(0, 0, 1), C(0, 1, 1), C(0, 1, 0)), (C(1, 0, 0), C(1, 1, 0), C(1, 1, 1), C(1, 0, 1)),
+             (C(0, 0, 0), C(1, 0, 0), C(1, 0, 1), C(0, 0, 1)), (C(0, 1, 0), C(0, 1, 1), C(1, 1, 1), C(1, 1, 0)),
+             (C(0, 0, 0), C(0, 1, 0), C(1, 1, 0), C(1, 0, 0)), (C(0, 0, 1), C(1, 0, 1), C(1, 1, 1), C(0, 1, 1))]
+    floor = 2 * int(ground["axis"]) + (0 if ground["side"] == "min" else 1) if ground else -1
+    box = [t for i, q in enumerate(quads) if i != floor for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))]
+    text = solid(wall, tris) + solid(far, box)
+    if ground:
+        q = quads[floor]
+        text += solid(str(ground["name"]), [(q[0], q[1], q[2]), (q[0], q[2], q[3])])
+    (ws / REVIEW_STL).write_text(text)
+
+
+class GroundUnusable(ValueError):
+    """The declared ground cannot be laid with the flow as declared (the flow runs into it)."""
+
+
+def ground_of(tris, state, flow_ax: int) -> dict | None:
+    """LAD-cfd-20: THE GROUND THE INTAKE DECLARED, laid as the product lays it (engines/ground_plane, engines/ground_contact): the
+    wall named ground (its name as the user wrote it), the box face under the up axis the user confirmed (INS-9), at
+    the height the contact measure gives in that up frame - the lowest point of a body whose sides rise steeply from
+    the floor, a little into one that curls down onto it (MIN_/MAX_PENETRATION_SHARE of its height, to
+    MIN_CONTACT_ANGLE_DEG). None when no ground was declared."""
+    from meshpipeline.engines.ground_contact import measure_contact
+    from meshpipeline.engines.ground_plane import floor_of, ground_patch_name, to_up_frame, up_word
+    name = ground_patch_name((state or {}).get("intake_patches") or [])
+    if not name:
+        return None
+    floor = floor_of((state or {}).get("up_axis"))
+    axis, side = int(floor[0]), str(floor[1])
+    if int(flow_ax) == axis:
+        letter = "xyz"[axis]
+        raise GroundUnusable(
+            f"The ground '{name}' lies under the body, across {letter} (up is {up_word(floor)}), but the flow was "
+            f"declared along {letter} - into the ground. Say which way along the ground the flow travels, or say "
+            f"which way is up in the file, or drop '{name}' if the body is free in the flow.")
+    c = measure_contact(to_up_frame(tris, floor))
+    return {"name": name, "axis": axis, "side": side,
+            "at_m": float(c.floor_z) if side == "min" else -float(c.floor_z),
+            "contact": c.kind, "penetration_m": float(c.penetration_m),
+            "contact_angle_deg": float(c.contact_angle_deg), "capped": bool(c.capped)}
+
+
+def may_wrap(state) -> bool:
+    """LAD-cfd-30: the run allows the wrapped path - external flow, the CFD wrap switched on (the switch the wrap rung
+    reads, pipeline/cfd_wrap). Whether the file needs it is measured where the mesh is built (engines/bodyfit/runner)."""
+    import meshpipeline.settings.policy as polcfg
+    flow = str((state or {}).get("flow_topology") or "")
+    return bool(polcfg.CFD_WRAP_ENABLED) and flow in ("", "external")
+
+
+def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
+    """Measure the staged body and write the plan; None when there is no body to plan. `wrap_reason`: the file will be
+    wrapped (LAD-cfd-30) - its narrowest width is not measured on the file's own triangles (overlapping shells read
+    as widths near zero there), the wrap's size field follows its thin parts instead."""
+    import meshpipeline.settings.policy as polcfg
+    from meshpipeline.engines import far_field as FF
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit import staging as S
+    from meshpipeline.engines.workspace_facts import read_far_field_request, read_request_txt
+    ws = Path(ws)
+    workspace = ws
+    tris = S.body_triangles(ws)
+    if not len(tris):
+        return None
+    facts = S.surface_facts(tris)
+    bmin, bmax = facts["bbox_min"], facts["bbox_max"]
+    ff = read_far_field_request(ws)
+    flow_axis = ff.get("flow_axis")
+    ax, sign = FF.flow_axis_of(flow_axis)
+    margins = FF.margins_from(None, ff.get("requested_extents"), read_request_txt(ws))
+    ruler = FF.ruler_of(bmin, bmax, flow_axis, ff.get("reference_length_m"))
+    ruler_from = "your reference length" if ff.get("reference_length_m") else "the body's length along the flow"
+    dmin, dmax = FF.far_field_box(bmin, bmax, margins, flow_axis=flow_axis,
+                                  reference_length_m=ff.get("reference_length_m"))
+    dmin, dmax = list(dmin), list(dmax)
+    ground = ground_of(tris, state, ax)
+    fixed: set = set()
+    if ground:
+        # INS-9 and the snappy route's floor (snappy_runner._lay_floor): the box's floor under the confirmed up axis,
+        # at the height the contact measure gives (a seated body's lowest point, a little into a grazing one); the
+        # blockage growth never moves it
+        (dmin if ground["side"] == "min" else dmax)[ground["axis"]] = ground["at_m"]
+        fixed.add((ground["axis"], ground["side"]))
+    blockage = FF.grow_for_blockage(dmin, dmax, ax, FF.projected_areas(tris)[ax], fixed=fixed, ruler_m=ruler)
+    width = None if wrap_reason else S.narrowest_width(tris)
+    h, why = P.wall_size(facts["extent"], width)
+    ask = None
+    if (ws / MR.FILE).exists():
+        from meshpipeline.engines import cfd_requirements as CR
+        ask = CR.Ask.of(workspace, "bodyfit")
+    if ask is not None and ask.wall_m is not None:
+        h, why = float(ask.wall_m), "your size at the walls"
+        ask.done("near_wall", f"wall cells of {P._mm(h)} on the body")
+    elif ask is not None and ask.global_m is not None:
+        h, why = float(ask.global_m), "your mesh size"
+        ask.done("global", f"wall cells of {P._mm(h)} on the body, growing into the air")
+    h_min = max(facts["extent"] / P.MIN_SIZE_DIVISIONS, 0.0)
+    if ask is not None and ask.min_m is not None:
+        h_min = float(ask.min_m)
+        ask.done("min_edge", f"no cell edge aimed under {P._mm(h_min)}")
+    budget = P.SOFT_BUDGET
+    if ask is not None:
+        budget = ask.budget(P.SOFT_BUDGET, hard=int(polcfg.CELL_HARD_LIMIT))
+    n_guess = int(ask.n_layers) if ask is not None and ask.n_layers is not None else 10
+    wmin, wmax = P.wake_box(bmin, bmax, ax, sign, ruler, dmin, dmax)
+
+    span = max(float(b) - float(a) for a, b in zip(dmin, dmax, strict=True))
+
+    def estimate(hh: float, n: int = n_guess) -> int:
+        return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
+                                domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
+                                wake_m=P.wake_size(ruler, hh))
+    coarse_words = ""
+    if ask is None or ask.wall_m is None:
+        h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate)
+    lay = P.layer_plan(ask, h, ruler, ruler_from)
+    far = P.far_size(ruler, h, span)
+    if ask is not None and ask.max_m is not None:
+        far = max(h, min(far, float(ask.max_m)))
+        ask.done("max_edge", f"no cell edge aimed over {P._mm(far)}")
+    names = _names(state.get("intake_patches") or [])
+    # WRAP-4 + LAD-cfd-30: the user asked for the detail (a typed wall or mesh size, a finer detail preference)
+    detail_asked = ((ask is not None and (ask.wall_m is not None or ask.global_m is not None))
+                    or str((state or {}).get("effective_mesh_fidelity") or "").lower()
+                    not in ("", "standard", "coarse", "draft", "auto"))
+    from meshpipeline.engines.bodyfit.wrapped_run import says_to_wait
+    waits = says_to_wait(" ".join(str((state or {}).get(k) or "") for k in ("request_txt", "user_notes", "notes")))
+    plan = {"rule_size": P.RULE_SIZE, "rule_layers": P.RULE_LAYERS, "rule_routes": P.RULE_ROUTES,
+            **names, "flow_axis": ax, "flow_sign": sign, "ruler_m": ruler, "margins": margins,
+            "domain_min": list(dmin), "domain_max": list(dmax), "body_min": bmin, "body_max": bmax,
+            "extent_m": facts["extent"], "wall_area_m2": facts["area"], "width_p5_m": width,
+            "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": P.GROWTH_RATE,
+            "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
+            "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
+            "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
+            "estimated_cells": estimate(h, int(lay["layers"])),
+            "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
+            # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
+            "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
+                     # WRAP-4: the user asked for the detail (a typed wall or mesh size, a finer detail preference):
+                     # the wall is not held to the time target
+                     "budget_lifted": bool(detail_asked),
+                     # LAD-cfd-30: the attempt keeps to the setting's cap (BODYFIT_WRAPPED_ATTEMPT_MAX_S) unless the
+                     # user asked for the detail or said to wait - then the share of the job alone holds
+                     "attempt_max_s": int(polcfg.BODYFIT_WRAPPED_ATTEMPT_MAX_S),
+                     # a bare round past the cells a job builds without asking never replaces a sound round
+                     "cell_ceiling": int(polcfg.CELL_BUILD_WITHOUT_ASKING),
+                     "attempt_lifted": ("your finer mesh request" if detail_asked else
+                                        (f'your words "{waits}"' if waits else ""))}}
+    (ws / "geom_box.json").write_text(json.dumps({"domain_min": list(dmin), "domain_max": list(dmax)}))
+    _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
+    if ask is not None:
+        from meshpipeline.engines import cfd_requirements as CR
+        for e in ask.local:
+            ask.not_here(e["id"], "this mesher sizes the whole body from its size and its thin parts; it has no "
+                                  "setting for one named place")
+        ask.write(ws)
+        CR.say_sync(ws, ask.lines())
+    return P.write_spec(ws, plan)
+
+
+def _time_budget(state) -> float | None:
+    """LAD-cfd-21: the seconds the job has left (the pipeline's own clock), or None when it has none."""
+    import math
+    import time
+    try:
+        from meshpipeline.pipeline.engine_fallback import remaining_seconds
+        left = float(remaining_seconds(state or {}, now=time.time()))
+    except Exception:  # noqa: BLE001 - no clock read: the run's own cap stands
+        logger.debug("bodyfit: the job's time left was not read", exc_info=True)
+        return None
+    return left if math.isfinite(left) and left > 0 else None
+
+
+async def _tell(publish, text: str, op: str) -> None:
+    try:
+        from meshpipeline.contracts import narration as _N
+        await _N.asay(publish, text, op_id=op)
+    except Exception:  # noqa: BLE001 - a line said is a courtesy; the outcome stands without it
+        logger.debug("bodyfit: line not said", exc_info=True)
+
+
+async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublisher,
+                run: BuilderDriverRun, source_path: str = ""):
+    from meshpipeline.contracts.mesh_execution import note_native_pass, note_native_payload
+    from meshpipeline.contracts.native_time import run_off_the_wall
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit.staging import CAD_RECORD
+    from meshpipeline.engines.runtime import get_engine
+    from meshpipeline.engines.workspace_facts import read_flow_topology
+
+    ws = Path(workspace)
+
+    async def stop(marker: str):
+        await run.fence("deliver builder outcome")
+        outcome = run.outcome(produced_deliverable=False, failure_marker=marker)
+        return False, marker, outcome
+    # INTERNAL (bodyfit-internal): a flow through the part is engines/bodyfit/internal.py's (INS-50, LAD-cfd-25)
+    if read_flow_topology(ws) == "internal" or str((state or {}).get("flow_topology") or "") == "internal":
+        from meshpipeline.engines.bodyfit.internal import drive as drive_internal
+        return await drive_internal(ws, state, job_id=job_id, publish=publish, run=run, source_path=source_path)
+    if read_flow_topology(ws) not in ("", "external"):
+        return await stop(NOT_EXTERNAL)
+    wrap_reason = ""
+    if not (ws / CAD_RECORD).exists():
+        from meshpipeline.engines.bodyfit.wrapped_run import REASON_STL
+        if not ((ws / "input.stl").exists() and may_wrap(state)):
+            logger.warning("bodyfit: no staged CAD in %s - job_id=%s", ws, job_id)
+            return await stop(NOT_STAGED)
+        # LAD-cfd-30: a triangle file in external flow is wrapped into one clean wall where the mesh is built
+        wrap_reason = REASON_STL
+    try:
+        plan = await asyncio.to_thread(plan_case, ws, state or {}, wrap_reason=wrap_reason)
+    except GroundUnusable as exc:
+        await _tell(publish, str(exc), "bodyfit:ground-unusable")
+        (ws / "bodyfit_outcome.json").write_text(json.dumps({"ground_unusable": str(exc)}))
+        return await stop(GROUND_UNUSABLE)
+    if plan is None:
+        return await stop(NOT_STAGED)
+    budget = _time_budget(state)
+    if budget is not None:
+        # LAD-cfd-21: the job's time left, which the routes' share is taken of
+        plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
+    words = P.plan_words(plan)
+    logger.info("%s job_id=%s", words, job_id)
+    try:
+        from meshpipeline.contracts import decision_record as dr
+        dr.cite(job_id, stage="builder", decided="the hex core plan", value=words, rule=P.RULE_SIZE,
+                inputs={k: plan.get(k) for k in ("extent_m", "width_p5_m", "wall_m", "far_m", "layers", "first_m",
+                                                 "estimated_cells", "budget")},
+                alternatives=["route A", "route B"], words=words)
+    except Exception:  # noqa: BLE001 - a record never changes the build
+        logger.debug("bodyfit: decision record not kept", exc_info=True)
+    run.note_authoring()
+    note_native_pass(ws, 1)
+    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+    await run.fence("start native mesh")
+    from meshpipeline.contracts import mesh_design
+    await mesh_design.apublish(publish, job_id=job_id, workspace=ws,
+                               planned=(int(plan.get("estimated_cells") or 0), "cells"), attempt=1)
+    meshing = getattr(publish, "ameshing", None)
+    if meshing is not None:
+        await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
+    engine = get_engine("bodyfit")
+    result = await asyncio.to_thread(
+        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+        engine="bodyfit", job_id=job_id)
+    await run.fence("accept native mesh output")
+    rec = result.get("bodyfit") or {}
+    wrap: dict = rec["wrap"] if isinstance(rec.get("wrap"), dict) else {}
+    if wrap.get("refused"):
+        # WRAP-6 + LAD-cfd-31: the refusal in plain words; the ladder's next engine meshes the file as drawn
+        from meshpipeline.engines.bodyfit.wrapped_run import refused_output
+        said = refused_output(rec)
+        await _tell(publish, said, "bodyfit:wrap-refused")
+        (ws / "bodyfit_outcome.json").write_text(json.dumps({"wrap_refused": wrap.get("refused"), "words": said,
+                                                             "rule": RULE_FALLBACK}, default=str))
+        try:
+            from meshpipeline.contracts import decision_record as dr
+            dr.cite(job_id, stage="builder", decided="the wrap", value="refused", rule=RULE_FALLBACK,
+                    inputs={"why": str(wrap.get("refused"))[:300]}, words=said)
+        except Exception:  # noqa: BLE001 - a record never changes the build
+            logger.debug("bodyfit: decision record not kept", exc_info=True)
+        # ...and recorded as a STEP ASIDE with its reason, so the ladder and the logs read the engine's own words, not
+        # "engine_crashed" (lab10: a told refusal logged as a crash). The cause stays the no-mesh one: the ladder moves
+        # on exactly as before
+        try:
+            from meshpipeline.contracts.failure_cause import FailureCause
+            from meshpipeline.engines.preflight import PreflightRefusal
+            PreflightRefusal(gate="finalize", cause=FailureCause.ENGINE_CRASHED.value,
+                             builder_text=f"[BODYFIT_WRAP_REFUSED] {said}",
+                             facts={"engine": "hex core", "stepped_aside": True,
+                                    "reason": str(wrap.get("refused") or "")[:300],
+                                    "by_clock": bool(wrap.get("by_clock")), "meshers_started": 1}).write(ws)
+        except Exception:  # noqa: BLE001 - the record is a courtesy to the reader; the ladder moves on without it
+            logger.debug("bodyfit: step-aside record not written", exc_info=True)
+        run.note_native_run(produced_usable_mesh=False)
+        return await stop(WRAP_REFUSED)
+    if rec.get("not_closed"):
+        from meshpipeline.pipeline.engine_fallback import SOURCE_USER, engine_source
+        nc = rec["not_closed"]
+        said = P.not_closed_words(int(nc.get("loose_faces") or 0), int(nc.get("open_edges") or 0),
+                                  user_named=engine_source(state or {}) == SOURCE_USER)
+        if rec.get("wrap_not_run"):
+            # LAD-cfd-30: why the file was not wrapped here (a body on the ground, the wrap switched off)
+            said += f" It was not wrapped here: {str(rec['wrap_not_run']).rstrip('.')}."
+        await _tell(publish, said, "bodyfit:not-closed")
+        (ws / "bodyfit_outcome.json").write_text(json.dumps({"not_closed": nc, "words": said}))
+        run.note_native_run(produced_usable_mesh=False)
+        return await stop(NOT_CLOSED)
+    ok = result.get("rc") == 0
+    run.note_native_run(produced_usable_mesh=ok)
+    if ok:
+        pick = rec.get("pick") or {}
+        (ws / "bodyfit_outcome.json").write_text(json.dumps(pick, default=str))
+        lines: list[str] = [f"The hex core mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
+        if pick.get("no_layer_words"):
+            lines.append(str(pick["no_layer_words"]))
+        refit = (rec.get("surface") or {}).get("wall_refit_words")
+        if refit:
+            lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
+        # LAD-cfd-28: air the body and the floor close off, left out of the fluid
+        pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
+        if pocket:
+            lines.append(str(pocket)[0].upper() + str(pocket)[1:] + ".")
+        if lines:
+            await _tell(publish, " ".join(lines), "bodyfit:route")
+        said = str((rec.get("filler") or {}).get("sentence") or "")
+        if said:
+            # LAD-cfd-24: how the air was filled, in one line (cubes, or plain tetrahedra and why)
+            await _tell(publish, said, "bodyfit:filler")
+        wq = (result.get("quality") or {}).get("wrap") if isinstance(result.get("quality"), dict) else None
+        if isinstance(wq, dict) and wq.get("words"):
+            # WRAP-6: never silent about wrapping - the part's own numbers, and the first cells against the ask
+            await _tell(publish, " ".join(x for x in (str(wq["words"]), str(wq.get("first_cell_words") or "")) if x),
+                        "bodyfit:wrapped")
+    else:
+        tail = str(result.get("log_tail") or "").strip().splitlines()
+        logger.warning("bodyfit: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),
+                       tail[-1] if tail else "")
+    await run.fence("deliver builder outcome")
+    outcome = run.outcome(produced_deliverable=ok, exhausted=not ok, failure_marker="" if ok else BUILD_FAILED)
+    return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+
+
+__all__ = ["BUILD_FAILED", "GROUND_UNUSABLE", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "WRAP_REFUSED",
+           "GroundUnusable", "drive", "ground_of", "may_wrap", "plan_case"]

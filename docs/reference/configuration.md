@@ -642,7 +642,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (342 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (344 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -844,7 +844,9 @@ Every supported setting (342 entries). `template` settings are the ones `.env.ex
 | `WORKER_IDLE_RETIRE_MINUTES` | template | app |  |
 | `WORKER_LEASE_SECONDS` | template | app |  |
 | `WORKER_WAKE_MINUTES` | template | app |  |
+| `BODYFIT_WRAPPED_ATTEMPT_MAX_S` | template | app |  |
 | `CAD_FIDELITY_RETRY_ENABLED` | template | app |  |
+| `CELL_BUILD_WITHOUT_ASKING` | template | app |  |
 | `CELL_HARD_LIMIT` | template | app |  |
 | `CFD_WRAP_ENABLED` | template | app |  |
 | `CFD_WRAP_TIME_S` | template | app |  |

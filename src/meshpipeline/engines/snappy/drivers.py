@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import meshpipeline.engines.snappy.settings as scfg
 import meshpipeline.settings.policy as polcfg
+from meshpipeline.engines.cell_need import job_limit as _job_limit
 from meshpipeline.engines.cfd_requirements import guarded as _guarded
 from meshpipeline.engines.gap_sizing import LIMITED, OVER_LIMIT, accepted_fewer
 from meshpipeline.engines.ground_contact import describe as describe_contact
@@ -229,6 +230,25 @@ async def _stop_on_launch_failure(workspace: Path, result, publish: ExecutionEve
     return True
 
 
+#: RUN-14: what the user is told when snappyHexMesh's leak-path step failed and the pass was meshed again without
+#: the sealed-space points (engines/snappy/native._leak_recovery)
+LEAK_WRITER_WORDS = ("Your model has an opening into a closed space inside it. The mesher could not seal that "
+                     "opening in this run, so the mesh also fills that inside space.")
+LEAK_WRITER_FAILED_WORDS = ("The mesher stopped while it traced an opening into a closed space inside your model, "
+                            "and the run made again without that step did not finish either.")
+
+
+async def _tell_leak_writer_fault(result, publish: ExecutionEventPublisher, *, attempt: int, job_id) -> None:
+    """RUN-14: the pass's leak-path writer fault, said once in plain words (never "a setup issue")."""
+    fault = (result or {}).get("leak_writer_fault") if isinstance(result, dict) else None
+    if not fault:
+        return
+    logger.warning("snappy pass %d: %s; made again without the sealed-space points: %s (job_id=%s)", attempt,
+                   fault.get("words"), "meshed" if fault.get("recovered") else "still failed", job_id)
+    await publish.awarn(LEAK_WRITER_WORDS if fault.get("recovered") else LEAK_WRITER_FAILED_WORDS,
+                        op_id=f"snappy:leak-writer:{attempt}")
+
+
 def _inherit_durable_plan_fields(strategy: dict, workspace: Path) -> dict:
     """Fields that are FACTS about the request - not per-attempt choices - must survive
     re-planning. A revised plan that omits reference_length_m silently changes the RULER the
@@ -433,11 +453,11 @@ def _ask_budget(ask, budget: int, prev) -> int:
 
 def _plan_limit(ask) -> int | None:
     """CFDREQ-3: the most cells this pass's plan may grow to when the user set a count (their own count - our gap
-    boxes never raise it past theirs), else None (the standard machine's, CELL_HARD_LIMIT, as always)."""
+    boxes never raise it past theirs), else None (RUN-18: the size built without asking, cell_need.job_limit)."""
     if ask is None or not (ask.user_budget() or ask.floor is not None):
         return None
     from meshpipeline.contracts import mesh_machine as MM
-    return min(int(ask.cell_limit(int(polcfg.CELL_HARD_LIMIT))), MM.ceiling_cells())
+    return min(int(ask.cell_limit(_job_limit())), MM.ceiling_cells())
 
 
 def _route_big(workspace: Path, budget: int, *, job_id: str = "", attempt: int = 0) -> dict | None:
@@ -847,7 +867,10 @@ def _native_payload_members(workspace) -> list[str]:
 #: Each must travel in the submission payload, or the remote reads a workspace without it.
 #: port_declaration.json and request.txt: the confirmed boundaries and the flow conditions, which the Fluent export
 #: types its zones from (engines/cfd_exports.fluent_types)
-REMOTE_WORKSPACE_FACTS: tuple[str, ...] = ("flow_topology", "port_declaration.json", "request.txt")
+#: RUN-19: the requirements plan, the patch list and the thin-body plan - what the first-cell census beside the mesh
+#: reads (cfd_requirements.measure_first_cells: the wall-function row, the body's walls, the plain wall cell)
+REMOTE_WORKSPACE_FACTS: tuple[str, ...] = ("flow_topology", "port_declaration.json", "request.txt",
+                                           "cfd_requirements_plan.json", "patches_contract.txt", "thin_regions.json")
 
 
 def plan_refinements(*, surface_level=None, wake: bool = False, boxes: int = 0,
@@ -1654,6 +1677,9 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 strategy = {**strategy, "max_cells": int(summary["max_cells"]),
                             _PLAN_MAX_CELLS: int(strategy.get(_PLAN_MAX_CELLS) or strategy.get("max_cells") or 0)}
                 _write_plan_memory(workspace, strategy)
+                # RUN-18 x RUN-9: the plan grew to what the part needs (its thin parts, gaps, the body at its floor) -
+                # the machine is picked again on the cells it now plans, before it meshes
+                _route_big(workspace, int(summary["max_cells"]), job_id=job_id, attempt=attempt)
             # the honest record travels with the case: the manifest reports the per-region
             # layer decisions this pass actually authored (stale records are removed)
             LP.write_layer_policy(workspace, _policy)
@@ -1685,7 +1711,8 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                             + _sealed_note(_cavities)
                             + (f"; {summary['wake_note']}" if summary.get("wake_note") else "")
                             + (f"; {summary['gap_note']}" if summary.get("gap_note") else "")
-                            + (f"; {summary['size_note']}" if summary.get("size_note") else ""),
+                            + (f"; {summary['size_note']}" if summary.get("size_note") else "")
+                            + (f"; {summary['thin_note']}" if summary.get("thin_note") else ""),
                     op_id=f"snappy:carving:{attempt}")
             # THE PLAN, as the run's live line shows it: how big, how many wall layers, where finer
             await publish.aplan(cells=strategy.get("max_cells"), layers=summary.get("n_layers"),
@@ -1729,6 +1756,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 return False
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
+            await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             _meshed_any = True
             if result.get("timed_out"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
@@ -1807,8 +1835,9 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
             production, reason, q, wall_faces = False, f"attempt errored: {type(exc).__name__}", {}, 0
             last_valid = False
 
-        logger.info("snappy attempt %d - cells=%s wall_faces=%s skew_faces=%s -> %s (job_id=%s)",
-                    attempt, q.get("cells"), wall_faces, q.get("skew_faces"),
+        from meshpipeline.engines.gates import rss_words as _rss
+        logger.info("snappy attempt %d - cells=%s wall_faces=%s skew_faces=%s, %s -> %s (job_id=%s)",
+                    attempt, q.get("cells"), wall_faces, q.get("skew_faces"), _rss(),
                     "PRODUCTION-GRADE" if production else
                     ("stopped by the size brake (no mesh kept)" if _braked_now else reason[:50]),
                     job_id)
@@ -1902,8 +1931,9 @@ def _bind_declared_ports(t: dict, intake_patches: list, *, bore: bool = True
                          ) -> tuple[dict, str, str]:
     """Engine-shared binding seam - see port_binding.bind_intake (one implementation, so a
     combiner binds identically whichever engine meshes it)."""
-    from meshpipeline.engines.port_binding import bind_intake
-    return bind_intake(t, intake_patches, bore=bore)
+    # INS-54: openings measured elsewhere than the confirmed ones -> the inside wrap from the confirmed ones
+    from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
+    return bind_or_wrap(t, intake_patches, bore=bore)
 
 
 def _lid_hydraulic_diameters(srcs: dict, wall_key: str) -> dict:
@@ -1938,25 +1968,14 @@ def _bore_port_name(t: dict) -> str:
     return "inlet"
 
 
-def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: list):
-    """(points, radius, wall area per point) of the staged cavity wall, held near each declared
-    port to its half flow-width (engines/passage.staged_passage_field); None when unreadable,
-    or when the ports do not vouch for the reading (a hollow part's outer skin read instead of
-    its bore: the boxes would be placed by a passage that is not there)."""
+def _reading_vouched(t: dict, raw, ports: dict, what: str) -> bool:
+    """Whether the ports vouch for a passage reading `raw` (points, faces, radius) of the wall `t` describes."""
     from meshpipeline.engines.passage import (
         FLUID_BOUNDARY_LOW,
         field_radius_stats,
-        point_areas,
-        port_radius_stats,
-        staged_passage_field,
         typical_passage_vouched,
         vouched_by_ports,
     )
-    raw = staged_passage_field(t, srcs, wall_key, intake_patches, corrected=False)
-    if raw is None:
-        return None
-    ports = port_radius_stats(t.get("openings"),
-                              _port_hydraulic_diameters(srcs, wall_key, intake_patches))
     # every port's size vouches (#156); a fluid domain's whole wall may read down to
     # FLUID_BOUNDARY_LOW of the smallest port (#166)
     _chord = field_radius_stats(*raw)
@@ -1965,10 +1984,48 @@ def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: li
     # plan's to refine, not a reason to refuse the whole reading)
     if ports and not vouched_by_ports(_chord, ports, low=_low) and (
             t.get("wall_bounds_fluid") or not typical_passage_vouched(_chord, ports)):
-        logger.info("narrow passages: the staged wall's reading is not the passage the ports "
-                    "describe - no local refinement (read p05 %s m, median %s m; ports %s-%s m; band %.2f-1.5; "
-                    "fluid boundary %s)", _chord.get("p05"), _chord.get("median"), ports.get("min"),
-                    ports.get("max"), _low, bool(t.get("wall_bounds_fluid")))
+        logger.info("narrow passages: %s is not the passage the ports describe - no local refinement (read p05 %s "
+                    "m, median %s m; ports %s-%s m; band %.2f-1.5; fluid boundary %s)", what, _chord.get("p05"),
+                    _chord.get("median"), ports.get("min"), ports.get("max"), _low,
+                    bool(t.get("wall_bounds_fluid")))
+        return False
+    return True
+
+
+def _staged_passage_field(t: dict, srcs: dict, wall_key: str, intake_patches: list, named: list | None = None):
+    """(points, radius, wall area per point) of the staged cavity wall, held near each declared
+    port to its half flow-width (engines/passage.staged_passage_field); None when unreadable,
+    or when the ports do not vouch for the reading (a hollow part's outer skin read instead of
+    its bore: the boxes would be placed by a passage that is not there).
+
+    CFDREQ-58: the reading the plan uses is the FLUID's - read from the staging's proven seed, so faces no fluid
+    touches (a sealed bolt hole, the outer skin) are not read and every chord runs into the fluid; on the wrap rung, on
+    the part's own faces as drawn (cad/surface_wrap.DRAWN_KEY), never on the wrap's terraced skin. It only ever
+    REMOVES readings: the ports judge the reading as it always was, and a reading they refuse stays refused - then a
+    fluid reading they would accept is handed to `named` (the gap plan names it, not resolved)."""
+    from meshpipeline.engines.passage import point_areas, port_radius_stats, staged_passage_field
+    seed = t.get("interior_point")
+    _t_read, _srcs_read = t, srcs
+    _drawn = t.get("drawn_stls") if isinstance(t.get("drawn_stls"), dict) else None
+    if _drawn and wall_key in _drawn and all(Path(str(p)).exists() for p in _drawn.values()):
+        # the wrap rung: both readings are the part's as drawn - the ports judge it as they judged the drawn surface
+        _t_read = {**t, "wall_bounds_fluid": bool(t.get("drawn_wall_bounds_fluid"))}
+        _srcs_read = {k: Path(str(v)) for k, v in _drawn.items()}
+        logger.info("narrow passages (CFDREQ-58): a wrapped wall - its passages are read on the part's own faces")
+    plain = staged_passage_field(_t_read, _srcs_read, wall_key, intake_patches, corrected=False)
+    raw = (staged_passage_field(_t_read, _srcs_read, wall_key, intake_patches, corrected=False, fluid_seed=seed)
+           if seed is not None else plain)
+    if raw is None:
+        return None
+    ports = port_radius_stats(t.get("openings"),
+                              _port_hydraulic_diameters(_srcs_read, wall_key, intake_patches))
+    plain_ok = plain is not None and _reading_vouched(_t_read, plain, ports, "the staged wall's reading")
+    fluid_ok = raw is plain and plain_ok or raw is not plain and _reading_vouched(
+        _t_read, raw, ports, "the fluid's reading (CFDREQ-58)")
+    if not (plain_ok and fluid_ok):
+        if fluid_ok and named is not None:
+            pts, faces, r = staged_passage_field(t, srcs, wall_key, intake_patches, field=raw)
+            named.append((pts, r, point_areas(pts, faces), faces))
         return None
     pts, faces, r = staged_passage_field(t, srcs, wall_key, intake_patches, field=raw)
     # the faces travel too: a narrow spot's own wall is what its refinement is measured from
@@ -2071,7 +2128,7 @@ def _gap_plan(field, *, wall_cell: float, target: float, budget: int, band_m: fl
               n_layers: int = 0, limit: int | None = None):
     """The pass's gap plan (engines/gap_sizing.plan_gaps): the narrow spots of the staged wall
     (`field`), boxed at `target` cells across from `wall_cell` (the cell at the wall), costed and
-    checked against the pass's `budget` and the compute limit (`limit`, CELL_HARD_LIMIT unless
+    checked against the pass's `budget` and the compute limit (`limit`, RUN-18's job_limit unless
     the pass is held lower) BEFORE meshing. The mesh without the boxes is costed on the same field
     - the fluid at the background cell (`base_cell`), the wall's own cell (`surface_cell`) a few
     cells deep, the near-wall band (`band_m` deep, at `near_cell`) - and never under the plan's own
@@ -2081,7 +2138,7 @@ def _gap_plan(field, *, wall_cell: float, target: float, budget: int, band_m: fl
     the measured wall (the shell-side heat exchanger: 715 k priced, 684 k made), and a narrow
     spot's finer wall carries its own (_layer_cells). A failed reading plans nothing."""
     from meshpipeline.engines import gap_sizing as GS
-    limit = int(polcfg.CELL_HARD_LIMIT if limit is None else limit)
+    limit = int(_job_limit() if limit is None else limit)
     empty = GS.GapPlan(GS.NO_NARROW, budget_in=int(budget), budget=int(budget), limit=limit)
     if field is None:
         return empty
@@ -2163,7 +2220,7 @@ def _near_band(gated: dict | None, R, *, wall_cell: float, budget_cells: float, 
         return default, "", False
     depth, note = R.plan_near_band(wall_cell=wall_cell, default_depth=default,
                                    budget_cells=budget_cells, areas=inputs[0], radius=inputs[1],
-                                   n_layers=n_layers, hard_cells=polcfg.CELL_HARD_LIMIT)
+                                   n_layers=n_layers, hard_cells=_job_limit())
     return (depth, note, True) if note else (default, "", False)
 
 
@@ -2417,7 +2474,7 @@ def _bore_area_m2(t: dict) -> float:
     return float(t["openings"]["inlet"]["area"])
 
 
-async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id: str) -> dict:
+async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id: str, publish=None) -> dict:
     """The fluid's closed boundary, named patch by patch, and a point inside it - the one
     internal-flow staging every engine reads (cad/internal_surface). A CAD solid is separated on
     its B-rep (tessellate_internal); any other upload is the staged metre surface (input.stl) with
@@ -2447,11 +2504,25 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
     # path gets the same state from _plan_surface, so take it from there rather than
     # reconstructing a second opinion about the scale.
     _prepared = _plan_surface(state, workspace).consumed
-    try:
+    from meshpipeline.engines import cad_fluid_check as _check
+
+    async def _cross_check(t: dict) -> dict:
+        # VER-25 before meshing (INS-54): the fluid from the part's own faces holds the staged wall to them; a staged
+        # wall that is not the part's fluid is replaced by the inside wrap's. Said while it runs (up to its cap).
+        if t.get("source") == "inside_wrap":
+            return t
+        if publish is not None:
+            from meshpipeline.contracts import narration as _N
+            await _N.asay(publish, _check.CHECKING_WORDS, op_id="internal:cad-fluid-check")
         return await _asyncio.to_thread(
+            _check.hold, workspace, t, cad_path=source_path, to_metres=getattr(_prepared, "to_metres", None),
+            fluid_domain=kind == "fluid-domain", intake_patches=patches, input_kind=kind,
+            out_dir=Path(workspace) / "_internal_stls")
+    try:
+        return await _cross_check(await _asyncio.to_thread(
             R.tessellate_internal, source_path, Path(workspace) / "_internal_stls",
             fluid_solid=fluid_solid_of(kind), prepared=_prepared,
-            declared_ports=declaration_targets(patches))
+            declared_ports=declaration_targets(patches)))
     except (_fence.StaleWorkerFenced, StaleExecutionPublish, _PortBindError):
         raise
     except Exception as exc:  # noqa: BLE001 - the surface way is tried, else this is raised
@@ -2462,7 +2533,7 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
                        type(exc).__name__, exc, job_id)
         t = await _asyncio.to_thread(_surface_way)
         t.setdefault("facts", {})["cad_path_failed"] = f"{type(exc).__name__}: {exc}"[:300]
-        return t
+        return await _cross_check(t)
 
 
 def _meshes_them(n: int) -> str:
@@ -2528,7 +2599,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
         if not is_cad(source_path) and not (workspace / "input.stl").exists():
             raise InternalSurfaceError("the uploaded surface was not staged for meshing (input.stl is "
                                        "missing), so nothing was meshed")
-        t = await _separate_fluid(R, workspace, state, source_path, job_id=job_id)
+        t = await _separate_fluid(R, workspace, state, source_path, job_id=job_id, publish=publish)
         # the fluid is the solid itself only for a fluid domain (tessellate_internal's
         # fluid_solid, above); anything else is a body whose fluid is the bore it closes
         _bore = str(state.get("input_kind") or "").strip() != "fluid-domain"
@@ -2626,9 +2697,10 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
     # radius field is read once here (the geometry is fixed across passes); each pass refines
     # locally where it is narrow (_narrow_passage_boxes). A failed reading refines nothing.
     from asyncio import to_thread as _to_thread
+    _named_fields: list = []          # CFDREQ-58: a fluid reading the ports' check refused - named, not planned
     try:
         _passage_field = await _to_thread(_staged_passage_field, t, _srcs, _wall_key,
-                                          _sizing_decl)
+                                          _sizing_decl, _named_fields)
     except Exception:  # noqa: BLE001 - a measurement is an optimisation, never fatal
         logger.exception("internal build: passage field failed - continuing without local "
                          "narrow-passage refinement - job_id=%s", job_id)
@@ -2833,6 +2905,17 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                          accept_fewer=accepted_fewer(state.get("engine_params")),
                          n_layers=n_layers, limit=_hold_gaps if _hold_gaps is not None else _user_limit)
         _gap.write(workspace)
+        # CFDREQ-58: a real gap of the fluid the ports' check leaves unplanned is NAMED, not resolved - priced by the same
+        # plan, said once on the pass and carried to the delivery (engines/gap_sizing.write_named)
+        from meshpipeline.engines import gap_sizing as _GSn
+        _named_words = _GSn.write_named(workspace, _gap_plan(
+            _named_fields[0], wall_cell=_near_cell, target=_narrow_target, budget=_budget, band_m=_band_m,
+            near_cell=_near_cell, surface_cell=_wall_cell, base_cell=base_cell, accept_fewer=False,
+            n_layers=n_layers, limit=_hold_gaps if _hold_gaps is not None else _user_limit)
+            if _named_fields and _passage_field is None else None)
+        if _named_words:
+            logger.info("internal pass %d: %s (CFDREQ-58) - job_id=%s", attempt, _named_words, job_id)
+            await publish.anote(_named_words, op_id=f"internal:fluid-gap-named:{attempt}")
         _narrow_regions = _over_band(list(_gap.regions), _near_offset)
         _narrow_surfaces_, _narrow_regions = _narrow_surfaces(workspace, _narrow_regions,
                                                               _passage_field)
@@ -2944,6 +3027,9 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                               *(strategy.get("local_boxes") or [])],
                 near_band_depth=_band_m if _band_set else None,
                 distance_regions=_narrow_surfaces_, requirements=_ask)
+            if int(summary.get("max_cells") or 0) > int(_budget or 0):
+                # RUN-18 x RUN-9: the plan grew to what the part needs - the machine is picked on what it now plans
+                _route_big(workspace, int(summary["max_cells"]), job_id=job_id, attempt=attempt)
             if _ask is not None and attempt == 1:
                 await _say_requirements(publish, _ask.lines(), job_id=str(job_id or ""))
             _stop_on_repeated_case(workspace, _reviewed_ws, job_id=job_id,
@@ -2985,6 +3071,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                 return False
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
+            await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             if result.get("timed_out"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
                 # the attempt is replayed as an infrastructure failure

@@ -666,9 +666,16 @@ INVENTORY: list[Group] = [
         EnvVar("CFD_WRAP_TIME_S", "7200", kind="int",
                help="the wrap rung's own time: each of its steps starts with at least this many "
                     "seconds ahead of it, whatever the earlier attempts spent (LAD-cfd-5)"),
+        EnvVar("BODYFIT_WRAPPED_ATTEMPT_MAX_S", "3600", kind="int",
+               help="the most a hex core attempt on a WRAPPED surface may plan to take, on top of its 60% share of "
+                    "the job (LAD-cfd-30): a wall whose predicted minutes do not fit steps aside to the other "
+                    "meshers; a typed size, a finer detail preference or words asking to wait lift it"),
         EnvVar("MESH_SCRIPT_SCAN_ENABLED", "true", kind="bool"),
         EnvVar("RUN_PYTHON_REQUIRE_SANDBOX", "true", kind="bool", help="refuse to run generated Python outside the seccomp/Landlock jail"),
-        EnvVar("CELL_HARD_LIMIT", "8000000", kind="int", help="compute-feasibility cap on mesh size: the only cell-count gate"),
+        EnvVar("CELL_HARD_LIMIT", "8000000", kind="int", help="the cells the STANDARD mesh machine is sized for: a flow plan past it runs on a bigger machine (RUN-9); still the cap for the flow engines not yet on RUN-18"),
+        EnvVar("CELL_BUILD_WITHOUT_ASKING", "20000000", kind="int",
+               help="snappyHexMesh / cfMesh: the cells a flow mesh is built to without asking (RUN-18) - the part's "
+                    "own need up to this; past it the mesh is built to it and the run says the need and what to type"),
         EnvVar("LAYER_CAVEAT_FLOOR_PCT_EXTERNAL", "40", kind="int",
                help="areal prism-layer coverage floor for caveated delivery of external-aero "
                     "snappy meshes; below it a layers-only review FAIL stays a failure"),

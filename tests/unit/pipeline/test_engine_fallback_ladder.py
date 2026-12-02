@@ -283,11 +283,13 @@ def test_a_switch_changes_the_engine_and_nothing_the_user_approved(quiet):
 
 
 def test_an_engine_that_cannot_build_the_declared_boundaries_is_not_a_rung():
-    # a ground plane is built by snappy's box only; cfMesh refuses it at admission
+    # a ground plane is built by snappy's box and by the CAD-fitted mesher's box floor (LAD-cfd-20: the body stands
+    # on the box's floor, a wall under the ground's declared name); cfMesh and gmsh refuse it at admission
     grounded = _external(engine="snappy", intake_patches=[
         {"name": "car", "type": "wall"}, {"name": "ground", "type": "wall"},
         {"name": "farfield", "type": "farfield"}])
-    assert [r.engine for r in lad.ladder(grounded)] == ["snappy"]
+    assert [r.engine for r in lad.ladder(grounded)] == ["snappy", "bodyfit"]
+    assert not {"cfmesh", "gmsh"} & {r.engine for r in lad.ladder(grounded)}
 
 
 def test_cfmesh_and_snappy_are_the_same_contract_both_ways_inside_a_passage():
@@ -835,3 +837,19 @@ def test_the_builder_is_told_before_the_attempt_where_a_broken_mesh_moves_the_ru
     # the last regular attempt has nowhere to move to inside this run
     last = _external(retry_count=bcfg.MAX_BUILDER_RETRIES + 1)
     assert lad.moves_on_from_broken_mesh(last) == ""
+
+
+def test_a_told_step_aside_is_said_as_one_and_the_ladder_moves_on_as_before(quiet):
+    # LAD-cfd-31: the hex core's wrap refused in its own words - logged and said as a step aside, never as a crash
+    facts = {"stepped_aside": True, "reason": "the wrap could not be made (the wrap did not finish within 30 minutes)",
+             "meshers_started": 1}
+    told = _external(executor_failed_gate="finalize", executor_failure_cause="engine_crashed",
+                     executor_failure_facts=facts)
+    plain = _external(executor_failed_gate="finalize", executor_failure_cause="engine_crashed",
+                      executor_failure_facts={"meshers_started": 1})
+    f = lad.classify(told)
+    assert f.stepped_aside and f.reason.startswith("it stepped aside: the wrap could not be made")
+    assert f.kind == lad.classify(plain).kind
+    a, b = _node(told), _node(plain)
+    assert a.get("engine") == b.get("engine")
+    assert a["engine_ladder"]["switches"][0]["kind"] == b["engine_ladder"]["switches"][0]["kind"]

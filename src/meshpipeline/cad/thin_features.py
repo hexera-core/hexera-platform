@@ -69,7 +69,8 @@ def _unmeasured(n: int, area: np.ndarray | None = None) -> ThinFeatureField:
 
 def measure_from_triangles(tris, *, neighbours: int = 32, opposing_dot: float = -0.2,
                            sharp_span: float = 0.75, chunk: int = 65536,
-                           wet_sides: np.ndarray | None = None) -> ThinFeatureField:
+                           wet_sides: np.ndarray | None = None,
+                           rows: np.ndarray | None = None) -> ThinFeatureField:
     """The probe itself, on raw triangles (N,3,3). Unit-agnostic: thickness comes back in the
     triangles' own unit, so callers that need metres must hand in metre triangles.
 
@@ -82,7 +83,10 @@ def measure_from_triangles(tris, *, neighbours: int = 32, opposing_dot: float = 
       space, however close its other skin lies;
     - `fluid_gap_m` is read too: the gap to the nearest opposing face ON THE FLUID SIDE (both
       sides for a face wetted on both).
-    A trailing edge, a fin or a slot keep their readings - the fluid touches both their faces."""
+    A trailing edge, a fin or a slot keep their readings - the fluid touches both their faces.
+
+    `rows`, when given, measures only those triangles (every other one reads +inf, never sharp) against the whole
+    surface: a sampled reading of a large surface (engines/cad_fidelity, VER-20)."""
     T = np.asarray(tris, dtype=float)
     n = int(len(T))
     if n == 0 or T.ndim != 3:
@@ -117,8 +121,9 @@ def measure_from_triangles(tris, *, neighbours: int = 32, opposing_dot: float = 
     fluid_gap = np.full(n, np.inf) if side is not None else None
     partner = np.full(n, -1, dtype=np.int64)
     sharp = np.zeros(n, dtype=bool)
-    for s in range(0, len(idx_ok), max(1, int(chunk))):
-        rows = idx_ok[s:s + chunk]
+    todo = idx_ok if rows is None else np.intersect1d(idx_ok, np.asarray(rows, dtype=np.int64))
+    for s in range(0, len(todo), max(1, int(chunk))):
+        rows = todo[s:s + chunk]
         _, j = tree.query(c[rows], k=k)
         if k == 1:
             j = j[:, None]
@@ -432,6 +437,24 @@ def thin_refinement_boxes(tris, *, cell_m: float, cells_across: int = 2,
     field = measure_from_triangles(T)
     if not field.measured:
         return ThinRegions()
+    thickness, coincident = real_thickness(T, field, zero_rel=zero_rel)
+    finite = np.isfinite(thickness)
+    if bool(coincident.any()):
+        logger.info("thin_refinement_boxes: %d triangle(s) read no wider than their faces' own "
+                    "tessellation error - faces lying on each other (coincident sheets, a contact, a "
+                    "zero-thickness baffle), not a thickness; they drive no refinement", int(coincident.sum()))
+    # "too thin" = the planned cell cannot fit cells_across of itself across the feature
+    too_thin = finite & ~coincident & (thickness < cell_m * float(cells_across))
+    return _boxes_from(T, thickness, too_thin, coincident, cell_m=cell_m, cells_across=cells_across,
+                       pad_frac=pad_frac, max_level_bump=max_level_bump, budget_cells=budget_cells,
+                       keep_cell_m=keep_cell_m)
+
+
+def real_thickness(T: np.ndarray, field: ThinFeatureField, *,
+                   zero_rel: float = ZERO_THICKNESS_REL) -> tuple[np.ndarray, np.ndarray]:
+    """(the probe's thickness made a REAL one, the triangles whose reading is no thickness at all): a gap read the
+    same from both faces (the larger of the two projections), and faces lying on each other - within their own
+    tessellation error or the zero floor - marked coincident. +inf where nothing opposes the face."""
     thickness = np.asarray(field.thickness_m, dtype=float)
     finite = np.isfinite(thickness)
     # A GAP READS THE SAME FROM BOTH FACES. The probe projects the step to an opposing neighbour
@@ -459,18 +482,44 @@ def thin_refinement_boxes(tris, *, cell_m: float, cells_across: int = 2,
     zero_floor = float(zero_rel) * _surface_diagonal(T)
     noise = np.full(len(thickness), zero_floor)
     if field.partner is not None and bool(finite.any()):
-        sag = _tessellation_sag(T)
         pj = np.asarray(field.partner)
         has = finite & (pj >= 0)
+        sag = _sag_where_needed(T, np.unique(np.concatenate([np.flatnonzero(has), pj[has]])))
         noise[has] += sag[has] + sag[pj[has]]
     coincident = finite & (thickness <= noise)
-    if bool(coincident.any()):
-        logger.info("thin_refinement_boxes: %d triangle(s) read no wider than their faces' own "
-                    "tessellation error (up to %.3g m) - faces lying on each other (coincident "
-                    "sheets, a contact, a zero-thickness baffle), not a thickness; they drive no "
-                    "refinement", int(coincident.sum()), float(noise[coincident].max()))
-    # "too thin" = the planned cell cannot fit cells_across of itself across the feature
-    too_thin = finite & ~coincident & (thickness < cell_m * float(cells_across))
+    return thickness, coincident
+
+
+#: a sampled reading (cad_fidelity's VER-20/22 rows) needs the sag of a few faces only: past this share of the surface
+#: the whole surface is read as before
+SAG_LOCAL_SHARE = 0.5
+#: the faces round each needed one whose facets may share an edge with it (by centroid)
+SAG_NEIGHBOURS = 12
+
+
+def _sag_where_needed(T: np.ndarray, need: np.ndarray) -> np.ndarray:
+    """_tessellation_sag at the faces `need` (and 0 elsewhere): on the whole surface when they are most of it, else on
+    the faces round them only - the facets sharing an edge with a face are among its nearest by centroid. Bounds the
+    memory of a sampled reading of a large CAD (VER-20/22): the global edge match costs about 0.5 kB a triangle."""
+    n = int(len(T))
+    need = np.asarray(need, dtype=np.int64)
+    if not len(need) or len(need) >= SAG_LOCAL_SHARE * n:
+        return _tessellation_sag(T)
+    from scipy.spatial import cKDTree
+    c = T.mean(axis=1)
+    k = min(SAG_NEIGHBOURS, n)
+    _, j = cKDTree(c).query(c[need], k=k)
+    sub = np.unique(np.concatenate([need, np.asarray(j, dtype=np.int64).reshape(-1)]))
+    sag = np.zeros(n)
+    sag[sub] = _tessellation_sag(T[sub])
+    return sag
+
+
+def _boxes_from(T: np.ndarray, thickness: np.ndarray, too_thin: np.ndarray, coincident: np.ndarray, *,
+                cell_m: float, cells_across: int, pad_frac: float, max_level_bump: int,
+                budget_cells: int | None, keep_cell_m: float | None) -> ThinRegions:
+    """thin_refinement_boxes' boxes and levels for the triangles `too_thin` marks (see there)."""
+    import math as _math
     if not bool(too_thin.any()):
         return ThinRegions(coincident_triangles=int(coincident.sum()))
     thinnest = float(thickness[too_thin].min())
@@ -551,9 +600,12 @@ def thin_refinement_boxes(tris, *, cell_m: float, cells_across: int = 2,
         lost = [b for b in boxes if reached > float(b["thinnest_m"]) * (1 + 1e-9)]
         if lost:
             boxes = [b for b in boxes if b not in lost]
-            if not boxes:
-                layer_note = ""          # what CFDREQ-24 said the layer meets there is no longer built
             t_lost = min(float(b["thinnest_m"]) for b in lost)
+            if not boxes or t_lost <= thinnest * (1 + 1e-9):
+                # what CFDREQ-24 said the layer meets there is no longer built: the feature it names was left
+                # unrefined (00250810: "refined to 0.0432 mm cells, one across the 0.0757 mm feature" stood over the
+                # two 0.0757 mm spots this very step dropped)
+                layer_note = ""
             held_note = (f"{len(lost)} thin spot(s) down to {_mm_s(t_lost)} across were not refined: the "
                          f"{_mm_s(reached)} cells this mesh could give them are still wider than they are, so they "
                          f"would not capture them, and they would put the wall-function first layer on cells under "

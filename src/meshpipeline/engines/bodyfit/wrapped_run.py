@@ -1,0 +1,540 @@
+# Responsibility: LAD-cfd-30 - the CAD-fitted run on a WRAPPED wall: when the file is not one clean closed solid (or its
+# wall guards refuse it) in external flow, wrap it, grow route P's layers on the wrap with the cube fill, and give up the
+# layers only at the spots under checkMesh's bad cells, at most BARE_ROUNDS times.
+# Owns: when the wrapped path runs, its rounds and their bare spots, the pick among them, and the record and words the
+# delivery carries (WRAP-6).
+# Boundaries: runs inside the mesh image through the runner's own stage and route functions (handed in); the wrap is
+# cad/alpha_wrap's, the layers prism_layers', the cubes hexcore_block's. Decides nothing about other engines: a refused
+# wrap or an unsound mesh ends this engine's attempt and the ladder goes on (LAD-cfd-31).
+# Collaborates with: engines/bodyfit/runner.py (calls wanted / run / result_words), engines/bodyfit/bodyfit_mesh.py
+# (the wrap stage, BARE_FILE), engines/bodyfit/bad_cells.py (where checkMesh flagged).
+"""THE WRAPPED RUN (docs/RULES.md LAD-cfd-30).
+
+Route A (gmsh's own layers) and route B (snappyHexMesh's layers on the tetrahedra) were measured on wrap walls and fail
+there: A's layers collide in narrow gaps, B leaves inverted cells in its layers (lab, 30 Nov: Camaro, broken car, 25
+board bodies). Route P - the product's own prism columns, stepped where there is no room - with the cube fill gave no
+broken cell on any wrap wall. What it leaves is a few skewed faces at the wall; checkMesh names them in its sets. Each
+round takes the layers off the wall columns under those places (within two stacks of the wall) and a ring of
+BARE_RING edges round them, and builds route P again - at most BARE_ROUNDS rounds, the best round kept (a clean one
+first, else the better by the product's route pick). The rounds are repeatable: one thread for the fill, a fixed seed.
+"""
+from __future__ import annotations
+
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+RULE = "LAD-cfd-30"
+BARE_ROUNDS = 3
+BARE_RING = 2
+#: bad places this many stack heights from the wall or nearer are the layers' (farther ones the fill's)
+NEAR_STACKS = 2.0
+#: the wrap stage's own time, at most this share of the job's (its escalation and remesh included)
+WRAP_TIME_SHARE = 0.45
+WRAP_MAX_SECONDS = 3600.0
+#: LAD-cfd-30's CLOCK: the whole wrapped attempt (wrap, hex core, route P and its rounds, the run's own tail) keeps to
+#: this share of the job's time, so the meshers after it on the ladder keep the rest (as LAD-cfd-21's route share);
+#: the Camaro and a propeller ran past a 90-minute job and it ended with NO mesh at all
+WRAP_ATTEMPT_SHARE = 0.6
+#: ...and never more than the setting BODYFIT_WRAPPED_ATTEMPT_MAX_S (60 minutes; settings/policy.py) of a user's time,
+#: unless the user asked for the detail or said to wait (the plan's "attempt_lifted"): then the share alone holds
+ATTEMPT_MAX_DEFAULT_S = 3600.0
+#: a bare round whose mesh comes out past the cells a job builds without asking (CELL_BUILD_WITHOUT_ASKING, handed on
+#: in the plan) never replaces a sound round within it: on the glider the cube fill of round 1 stopped and the
+#: tetrahedra filled from the 0.1 mm wall - 46 M cells against round 0's 3 M, 23 minutes
+CELL_CEILING_DEFAULT = 20_000_000
+#: THE MEASURED RATES, per million wall triangles (M), on the proof rows (8 cores each, 4 jobs to an e2-standard-32;
+#: the slow steps run on one thread, so more cores do not change them):
+#: the wrap stage (caps, the wrap, projection, mmgs, the gate, the measures): aircraft 0.45 M 6-7 min, glider 0.65 M
+#: 15, Camaro 1.55 M 39 (two mmgs passes, busy machine) ~ WRAP_STAGE_MIN + WRAP_STAGE_MIN_M x M;
+#: the hex core build ~ HEXCORE_MIN x M + 1; one route P round ~ ROUND_MIN x M + ROUND_MIN2 x M^2 (0.56 M: 3.7 min,
+#: 0.83 M: 4.8, 2.2 M: 25-30); the run's tail (census, export, checks) ~ TAIL_MIN + TAIL_MIN_M x M. End to end:
+#: aircraft 0.45 M 28 min (3 rounds), glider faces 0.83 M 38 min (round 1), glider open 0.83 M 44 min (round 2)
+WRAP_STAGE_MIN = 2.0
+WRAP_STAGE_MIN_M = 24.0
+#: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
+#: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
+JOB_STEP_MIN = 30.0
+#: the hex core build per M. Measured with the pinch repair that gives way locally (fix/cfd-hexcore-fill 326a875e9,
+#: testlab-1, 3 wrapped jobs at once on 4 cores each): aircraft 0.56 M 2.64 min (4.7 min/M), glider 0.65 M 2.42 (3.7),
+#: prop12 0.86 M 2.24 (2.6; its cut pinched and was mended in 2 rounds) - priced at about the slowest x 1.6. (Site job
+#: 0828d46c took 13.0 min on its 1.2 M wall before "the cut stayed pinched": the old repair's 30 rounds, on the site's
+#: machine; on the lab prop12's core with those 30 rounds took 2.0 min in all)
+HEXCORE_MIN = 7.5
+ROUND_MIN = 5.5
+ROUND_MIN2 = 3.2
+TAIL_MIN = 3.0
+TAIL_MIN_M = 3.0
+#: WHEN THE CUBE FILL IS NOT BUILT the fill falls to route P's plain tetrahedra, graded from the layer top's own size
+#: at the plan's growth (bodyfit_mesh.fill_sizes, 200dade48). Measured: glider 0.65 M wall 6,296,895 cells (9.7 per
+#: wall triangle), 7.0 min a round (10.8 min/M); prop12 0.85 M 8,356,373 (9.8), 10.6 min (12.5 min/M) - priced at
+#: the largest x 1.5. (Before the grading the glider's were 46,270,773 cells, 71 per triangle, 27.8 min.)
+TETS_CELLS_PER_WALL_TRIANGLE = 15.0
+TETS_ROUND_MIN = 19.0
+#: words a user may write that say to wait for the wrapped hex core mesh (lift the 60-minute cap)
+PATIENCE = ("take longer", "takes longer", "taking longer", "however long", "no matter how long", "don't mind waiting",
+            "do not mind waiting", "happy to wait", "willing to wait", "can wait", "even if it is slow",
+            "even if slow", "no time limit", "take as long", "takes as long")
+#: the reasons a file is wrapped (bodyfit_spec.json "wrap": {"reason": ...})
+REASON_STL = "stl"
+REASON_NOT_CLOSED = "not_closed"
+REASON_FOLDED = "folded"
+
+
+def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
+    """(whether the wrapped path runs, why not when it does not). It runs in external flow when the plan allows it
+    (spec["wrap"]) and the file needs it: a triangle file (no surface stage), or the surface stage refused the CAD -
+    not closed (exit NOT_CLOSED) or folded / crossing (exit FOLDED). A body on the ground is left out (follow-up: the
+    floor cut on a wrapped body)."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    info = spec.get("wrap")
+    if not isinstance(info, dict) or not info.get("allowed"):
+        return False, "the plan does not allow a wrap"
+    if spec.get("flow") == "internal":
+        return False, "internal flow is not wrapped here"
+    if spec.get("ground"):
+        return False, "a body standing on the ground is not wrapped yet (its floor would have to be cut on the wrap)"
+    if info.get("reason") == REASON_STL:
+        return True, ""
+    if surface_rc in (BM.NOT_CLOSED, BM.FOLDED):
+        return True, ""
+    return False, "the file's own surface is sound"
+
+
+#: CFDREQ-56: the layer count keeps the asked first cell (all its layers at the asked height) on this share of the wall
+AT_ASK_AREA_SHARE = 0.9
+AT_ASK_AREA_SHARE_MISS = 1.0 - AT_ASK_AREA_SHARE
+
+
+def predict_minutes(wall_triangles: int, bare_rounds: int) -> float:
+    """LAD-cfd-30: the minutes the attempt needs after the wall exists - the hex core, round 0 and `bare_rounds` more
+    route P rounds, the run's tail - from the wall's size (the measured rates above)."""
+    m = max(0.0, float(wall_triangles)) / 1e6
+    round_min = ROUND_MIN * m + ROUND_MIN2 * m * m
+    return HEXCORE_MIN * m + 1.0 + (1 + int(bare_rounds)) * round_min + TAIL_MIN + TAIL_MIN_M * m
+
+
+def says_to_wait(text: str) -> str:
+    """The words in the user's request that say to wait for the mesh however long it takes ('' when none)."""
+    low = " ".join(str(text or "").lower().replace("\u2019", "'").split())
+    return next((p for p in PATIENCE if p in low), "")
+
+
+def attempt_minutes(budget_s: float, info: dict | None = None) -> tuple[float, float | None]:
+    """LAD-cfd-30: (the wrapped attempt's minutes, the cap that bound it or None): the share of the job's stated time,
+    and at most the setting's cap unless the plan lifted it (the user asked for the detail, or said to wait)."""
+    info = info or {}
+    share = WRAP_ATTEMPT_SHARE * job_minutes(budget_s)
+    if info.get("attempt_lifted"):
+        return share, None
+    cap = float(info.get("attempt_max_s") or ATTEMPT_MAX_DEFAULT_S) / 60.0
+    return (cap, cap) if cap < share else (share, None)
+
+
+def job_minutes(budget_s: float) -> float:
+    """LAD-cfd-30: the job's stated minutes - the time left at the attempt's start to the nearest JOB_STEP_MIN, at least
+    one step."""
+    return max(JOB_STEP_MIN, JOB_STEP_MIN * round(max(0.0, float(budget_s)) / 60.0 / JOB_STEP_MIN))
+
+
+def wrap_stage_minutes(wall_triangles: int) -> float:
+    """LAD-cfd-30: the wrap stage's predicted minutes from the wall it made (never its measured minutes)."""
+    return WRAP_STAGE_MIN + WRAP_STAGE_MIN_M * max(0.0, float(wall_triangles)) / 1e6
+
+
+def layer_minutes(wall_triangles: int, budget_s: float, info: dict | None = None) -> float:
+    """LAD-cfd-30: the minutes the layers, the fill and the tail may take - the attempt's minutes (attempt_minutes) less
+    the wrap stage's predicted minutes. A function of the wall's size, the job's stated time and the plan only, so the
+    same file in the same job plans the same rounds on any machine."""
+    return attempt_minutes(budget_s, info)[0] - wrap_stage_minutes(wall_triangles)
+
+
+def early_check(info: dict) -> Callable[[int, int], str]:
+    """LAD-cfd-30 AFTER mmgs's FIRST PASS (cad/alpha_wrap/remesh): given the second pass's predicted wall and the first
+    pass's, '' when the attempt can still layer and fill it in its minutes (info["attempt_min"], set by run), else the
+    words it steps aside with. Sizes only, the same prediction as the plan after the wrap."""
+    att = float(info.get("attempt_min") or 0.0)
+    cap = info.get("cap_min")
+
+    def check(n_pred: int, first_n: int) -> str:
+        if att <= 0:
+            return ""
+        left = att - wrap_stage_minutes(n_pred)
+        if plan_rounds(n_pred, left) is not None:
+            return ""
+        said = (f"the wrapped wall would come out at about {int(n_pred):,} triangles (its first pass made "
+                f"{int(first_n):,}), and its layers and fill would take about {predict_minutes(n_pred, 0):.0f} minutes, "
+                f"more than the {max(0.0, left):.0f} minutes left for them")
+        if cap is not None:
+            said += (f" (the wrapped hex core mesh keeps to {float(cap):.0f} minutes so the other meshers have their "
+                     "time; to get it anyway, ask for the hex core mesh even if it takes longer, or type a wall size)")
+        return said + "; the other meshers take the file as drawn instead"
+    return check
+
+
+def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
+    """LAD-cfd-30: the most bare rounds (0..BARE_ROUNDS) whose predicted minutes fit `minutes_left`; None when not even
+    round 0 fits - the attempt then steps aside before the layers start."""
+    for k in range(BARE_ROUNDS, -1, -1):
+        if predict_minutes(wall_triangles, k) <= minutes_left:
+            return k
+    return None
+
+
+def wall_layer_count(V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int) -> int:
+    """CFDREQ-56: the most layers (at most `n`) whose TOP layer, grown from the asked first height at the asked growth
+    (first x growth^(n-1)), stays within the room the builder's flat-top rule leaves it - prism_layers.LOCAL_PLAN_MARGIN
+    x FLAT_TOP x the node's smallest face width (the square root of its area), the same bound local_plan_scale puts on
+    every node - over AT_ASK_AREA_SHARE of the wall's AREA (area-weighted: a count-median read the many small triangles
+    of the edges and thin parts and gave the aircraft 2 layers; an area MEDIAN gave it 7 with the first cell at the ask
+    on only 40% of the wall, which a wall-function ask is judged on, CFDREQ-52). Where the wall is finer than that,
+    local_plan_scale scales the stack down there. At least 1."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    if n <= 1 or first <= 0 or not len(T):
+        return int(n)
+    V = np.asarray(V, float)
+    T = np.asarray(T, np.int64)
+    _nrm, area = PL._face_normals(V, T)
+    root = np.full(len(V), np.inf)
+    np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(np.maximum(area, 0.0)), 3))
+    node_area = np.zeros(len(V))
+    np.add.at(node_area, T.ravel(), np.repeat(area / 3.0, 3))
+    ok = np.isfinite(root) & (node_area > 0)
+    if not ok.any():
+        return int(n)
+    o = np.argsort(root[ok])
+    c = np.cumsum(node_area[ok][o]) / float(node_area[ok].sum())
+    width = float(root[ok][o][min(int(np.searchsorted(c, AT_ASK_AREA_SHARE_MISS)), len(o) - 1)])
+    room = PL.LOCAL_PLAN_MARGIN * PL.FLAT_TOP * width
+    k = 1
+    while k < n and first * growth ** k <= room:
+        k += 1
+    return int(k)
+
+
+def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    if (spec.get("wrap") or {}).get("reason") == REASON_STL:
+        return REASON_STL
+    if surface_rc == BM.FOLDED:
+        return "crossing" if int(surf.get("crossing_triangles") or 0) else REASON_FOLDED
+    return REASON_NOT_CLOSED
+
+
+def bare_points(ws: Path, spec: dict, *, ring: int = BARE_RING) -> tuple[np.ndarray, dict]:
+    """(wall points in mm to take the layers off, record): the wall nodes nearest every place checkMesh flagged within
+    NEAR_STACKS stack heights of the wall, and `ring` edges round them."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit.bad_cells import bad_places
+    places, counts = bad_places(ws)
+    rec: dict = {"sets": counts, "places": int(len(places))}
+    if not len(places):
+        return np.zeros((0, 3)), rec
+    V, T = BM._read_wall(ws)
+    band = P.stack_height(float(spec.get("first_m") or 0.0), float(spec.get("layer_growth") or 1.2),
+                          int(spec.get("layers") or 0)) * BM.MM
+    d, vi = cKDTree(V).query(np.asarray(places, float) * BM.MM)
+    near = d <= NEAR_STACKS * max(band, 1e-9)
+    rec["near_wall"] = int(near.sum())
+    mask = np.zeros(len(V), bool)
+    mask[vi[near]] = True
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    for _ in range(int(ring)):
+        hit = mask[E[:, 0]] | mask[E[:, 1]]
+        mask[E[hit].ravel()] = True
+    rec["nodes"] = int(mask.sum())
+    return V[mask], rec
+
+
+def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
+    """(connected spots, share of the wall's area) of the wall nodes at `pts`."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    if not len(pts):
+        return 0, 0.0
+    d, _i = cKDTree(pts).query(V)
+    m = d <= 1e-6 * float(np.ptp(V, axis=0).max())
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    ins = m[E[:, 0]] & m[E[:, 1]]
+    g = coo_matrix((np.ones(int(ins.sum())), (E[ins, 0], E[ins, 1])), shape=(len(V), len(V)))
+    _n, lab = connected_components(g, directed=False)
+    a = 0.5 * np.linalg.norm(np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]), axis=1)
+    touched = m[T].any(axis=1)
+    return int(len(np.unique(lab[m]))), float(a[touched].sum() / max(float(a.sum()), 1e-300))
+
+
+def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
+        prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
+        log_lines: list) -> dict | None:
+    """THE WRAPPED RUN: the wrap stage, the hex core, route P and its bare rounds. Returns the chosen route P entry (its
+    mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh)."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import plan as P
+    t0 = time.monotonic()
+    budget = float(spec.get("time_budget_s") or 0.0) or (deadline - t0)
+    # LAD-cfd-30's clock: the attempt ends by its share of the job, the ladder's next meshers keep the rest
+    info = dict(spec.get("wrap") or {})
+    att_min, cap_min = attempt_minutes(budget, info)
+    attempt_end = min(deadline, t0 + 60.0 * att_min)
+    info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, attempt_end - time.monotonic()))
+    # for the check after mmgs's first pass, inside the wrap stage (early_check)
+    info["attempt_min"], info["cap_min"] = round(att_min, 3), cap_min
+    spec["wrap"] = info
+    P.write_spec(ws, spec)
+    import subprocess
+    try:
+        rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
+        memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
+        rc, rec = -1, {"why": ("the wrap stage ran out of memory" if memory else
+                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"),
+                       "by_clock": not memory}
+    w = dict(rec.get("wrap") or {})
+    record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
+    if rc != 0:
+        why = w.get("refused") or rec.get("why") or f"the wrap stage stopped (exit {rc})"
+        record["wrap"]["refused"] = why
+        if rec.get("by_clock") and not w.get("words"):
+            from meshpipeline.cad.alpha_wrap.words import refused_words
+            record["wrap"].update(by_clock=True, words=refused_words(why, by_clock=True))
+        log_lines.append(f"[bodyfit] wrap refused: {why}")
+        return None
+    log_lines.append(f"[bodyfit] wrapped wall: {w.get('wall_triangles')} triangles, alpha {w.get('alpha_mm'):.4g} mm")
+    spec["wrapped"] = True
+    # CFDREQ-56: the layer count the wrapped wall's cells hold at the asked first height (the stack is then scaled
+    # down only where the wall is finer than that)
+    try:
+        Vw, Tw = BM._read_wall(ws)
+        n_asked = int(spec.get("layers") or 0)
+        n_used = wall_layer_count(Vw, Tw, first=float(spec.get("first_m") or 0.0) * BM.MM,
+                                  growth=float(spec.get("layer_growth") or 1.2), n=n_asked)
+        if n_used != n_asked:
+            spec["layers_asked"] = n_asked
+            spec["layers"] = n_used
+            record["wrap"]["layers"] = {"asked": n_asked, "used": n_used, "rule": "CFDREQ-56"}
+            log_lines.append(f"[bodyfit] wrapped wall: {n_used} layers of the {n_asked} asked fit its cells")
+    except (OSError, ValueError) as exc:
+        log_lines.append(f"[bodyfit] layer count kept ({exc})")
+    # LAD-cfd-30: the layers start only with a plan that fits the attempt's share of the job: fewer bare rounds, or none,
+    # or the attempt steps aside now - in time for the meshers after it to mesh the file as drawn
+    tris = int(w.get("wall_triangles") or 0)
+    left_min = layer_minutes(tris, budget, info)
+    rounds_allowed = plan_rounds(tris, left_min)
+    cuts: list[str] = [str(c) for c in (w.get("clock_cuts") or [])]
+    record["wrap"]["clock"] = {"rule": RULE, "share": WRAP_ATTEMPT_SHARE, "job_minutes": job_minutes(budget),
+                               "wrap_stage_predicted_min": round(wrap_stage_minutes(tris), 1),
+                               "minutes_for_layers": round(left_min, 1),
+                               "predicted_min": round(predict_minutes(tris, rounds_allowed or 0), 1),
+                               "bare_rounds_allowed": rounds_allowed,
+                               "attempt_min": round(att_min, 1), "cap_min": cap_min,
+                               "attempt_lifted": str(info.get("attempt_lifted") or ""),
+                               "lifted": bool(info.get("budget_lifted"))}
+    if rounds_allowed is None:
+        why = (f"the wrapped wall is ready ({tris:,} triangles), but its layers and fill would take about "
+               f"{predict_minutes(tris, 0):.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left for them")
+        if cap_min is not None:
+            why += (f" (the wrapped hex core mesh keeps to {cap_min:.0f} minutes so the other meshers have their time; "
+                    "to get it anyway, ask for the hex core mesh even if it takes longer, or type a wall size)")
+        why += "; the other meshers take the file as drawn instead"
+        record["wrap"]["refused"] = why
+        log_lines.append(f"[bodyfit] wrap stepped aside: {why}")
+        return None
+    P.write_spec(ws, spec)
+    prepare()
+    hx = record.get("hexcore") or {}
+    if not hx.get("ok") and any(t in str(hx.get("why") or "") for t in ("Timeout", "Stalled")):
+        cuts.append("the cube fill (tetrahedra filled instead)")
+    ceiling = int(info.get("cell_ceiling") or CELL_CEILING_DEFAULT)
+    if hx and not hx.get("ok"):
+        # LAD-cfd-30: NO CUBE FILL - the plan priced cubes; the tetrahedra fill from the wall's own cells is far bigger
+        # and slower (site job 0828d46c: cut at 60 minutes in its first round, nothing kept). Re-planned from sizes now
+        m = tris / 1e6
+        cells = int(TETS_CELLS_PER_WALL_TRIANGLE * tris)
+        need = HEXCORE_MIN * m + 1.0 + TETS_ROUND_MIN * m + TAIL_MIN + TAIL_MIN_M * m
+        record["wrap"]["clock"].update(tets_cells_predicted=cells, tets_predicted_min=round(need, 1))
+        if cells > ceiling or need > left_min:
+            said = (f"the cube fill could not be built on the wrapped wall ({str(hx.get('why') or 'it stopped')}); "
+                    f"filling with tetrahedra from the wall's cells would make about {cells:,} cells")
+            said += (f", past the {ceiling:,} built without asking" if cells > ceiling else
+                     f" and take about {need:.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left")
+            said += "; the other meshers take the file as drawn instead"
+            record["wrap"]["refused"] = said
+            log_lines.append(f"[bodyfit] wrap stepped aside after the cube fill: {said}")
+            return None
+        rounds_allowed = 0
+    best: dict | None = None
+    best_round = -1
+    bare = np.zeros((0, 3))
+    rounds: list[dict] = []
+    (ws / BM.BARE_FILE).unlink(missing_ok=True)
+    name = "P"
+    # the rounds were planned above from sizes; the clock below is only the backstop (the attempt's share of the job,
+    # so the meshers after it keep theirs) - and when it fires, the result says so
+    for k in range(rounds_allowed + 1):
+        if k and time.monotonic() >= min(attempt_end, deadline - 120.0):
+            cuts.append(f"bare round {k} of {rounds_allowed}")
+            log_lines.append(f"[bodyfit] wrapped run: round {k} not run: the attempt's time limit (backstop)")
+            break
+        r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
+        if r.get("stopped") in ("time", "stall"):
+            cuts.append(f"route {name} round {k}")
+        if k == 0 and "mesh_ok" not in r and not r.get("stopped"):
+            # LAD-cfd-19's P1: the same stack with gmsh's Delaunay filler when HXT gave no mesh
+            record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
+            log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
+            name = "P1"
+            r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
+            if r.get("stopped") in ("time", "stall"):
+                cuts.append(f"route {name} round {k}")
+        r["bare_round"] = k
+        r["bare_nodes"] = int(len(bare))
+        record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
+        said = "clean" if P.clean(r) else (r.get("why") or r.get("fatal") or "checks missed")
+        log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {said}")
+        if "mesh_ok" not in r:
+            break
+        if int(r.get("cells") or 0) > ceiling:
+            # past the cells a job builds without asking: never replaces a sound round, and never delivered as round 0
+            over = {"round": k, "cells": int(r.get("cells") or 0), "ceiling": ceiling, "filler": r.get("filler"),
+                    "kept_round": best_round, "kept_cells": int(best.get("cells") or 0) if best else 0}
+            rounds.append({"round": k, "over_ceiling": True, **over})
+            record["wrap"]["over_ceiling"] = over
+            log_lines.append(f"[bodyfit] wrapped route {name} round {k}: {over['cells']:,} cells, past the "
+                             f"{ceiling:,} a job builds without asking - round {best_round} stands")
+            break
+        better = best is None or P.clean(r) and not P.clean(best) or (not P.clean(best) and P.better(r, best))
+        # a round checkMesh passes in full is the last: the bare rounds take layers off only where a check failed (a
+        # face past 70 degrees with every check passed is not what baring mends - lab rocket: 3 more rounds, the same
+        # 83 degrees, 12 minutes)
+        passes = not r.get("fatal") and int(r.get("failed_checks") or 0) == 0
+        new, why = (np.zeros((0, 3)), {}) if (P.clean(r) or passes) else _next_bare(ws, spec)
+        rounds.append({"round": k, "clean": P.clean(r), "failed_checks": r.get("failed_checks"),
+                       "fatal": bool(r.get("fatal")), "cells": r.get("cells"), "bare_nodes": int(len(bare)), **why})
+        if better:
+            best, best_round = r, k
+            keep(ws, "P")
+            np.save(ws / "_bare_best.npy", bare)
+        if P.clean(r) or passes or not len(new):
+            break
+        bare = np.unique(np.vstack([bare, new]).round(9), axis=0)
+        np.save(ws / BM.BARE_FILE, bare)
+    record["wrap"]["rounds"] = rounds
+    if cuts:
+        record["wrap"]["clock_cuts"] = list(dict.fromkeys(cuts))
+    if best is None:
+        # NO SOUND ROUND: a told step aside, never a silent failure (site job 0828d46c read "engine_crashed")
+        from meshpipeline.cad.alpha_wrap.words import refused_words
+        last: dict = next((x for x in reversed(record.get("routes") or []) if x.get("bare_round") is not None), {})
+        over = record["wrap"].get("over_ceiling")
+        by_clock = bool(cuts)
+        if by_clock:
+            said = f"stopped by the time limit at {', '.join(dict.fromkeys(cuts))} before any round was sound"
+        elif over:
+            said = (f"its mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} built "
+                    "without asking")
+        else:
+            said = f"no round of its layers and fill came out sound ({last.get('why') or 'no mesh'})"
+        said += "; the other meshers take the file as drawn instead"
+        record["wrap"].update(refused=said, by_clock=by_clock, words=refused_words(said, by_clock=by_clock))
+        log_lines.append(f"[bodyfit] wrap stepped aside: {said}")
+        return None
+    restore(ws, "P")
+    src = ws / "_bare_best.npy"
+    if src.exists():
+        shutil.move(str(src), str(ws / BM.BARE_FILE))
+    V, T = BM._read_wall(ws)
+    pts = np.load(ws / BM.BARE_FILE) if (ws / BM.BARE_FILE).exists() else np.zeros((0, 3))
+    n_spots, share = _spots(V, T, pts)
+    record["wrap"].update(chosen_round=best_round, bare_spots=n_spots, bare_area_share=round(share, 6),
+                          first_cells=best.get("first_cells"))
+    return best
+
+
+def _next_bare(ws: Path, spec: dict) -> tuple[np.ndarray, dict]:
+    try:
+        pts, rec = bare_points(ws, spec)
+    except (OSError, ValueError) as exc:
+        return np.zeros((0, 3)), {"bare_why": f"the bad places could not be read ({exc})"}
+    return pts, {"bad_places": rec.get("places"), "bad_near_wall": rec.get("near_wall"), "new_bare_nodes": rec.get("nodes")}
+
+
+def delivered(record: dict) -> dict:
+    """The wrap's part of the quality record a delivered wrapped mesh carries (and the job record reads): the numbers
+    and the sentence (WRAP-6), the first cells against the ask (CFDREQ-56)."""
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    w = record.get("wrap") or {}
+    d = w.get("distances") or {}
+    out = {"rule": RULE, "wrapped": True, "reason": w.get("reason"), "alpha_mm": w.get("alpha_mm"),
+           "sealed_gap_mm": w.get("sealed_gap_mm"), "wall_triangles": w.get("wall_triangles"),
+           "bare_spots": w.get("bare_spots"), "bare_area_share": w.get("bare_area_share"),
+           "rounds": len(w.get("rounds") or []), "chosen_round": w.get("chosen_round"),
+           "behind_sealed_share": (w.get("wetted") or {}).get("behind_sealed_share"),
+           "steps_s": w.get("steps_s"), "stage_seconds": w.get("stage_seconds"),
+           **{k: d.get(k) for k in ("wall_to_file_p95_mm", "wall_to_file_max_mm", "file_to_wall_p95_mm",
+                                    "file_to_wall_max_mm", "sharp_edges_p95_mm", "sharp_edges_max_mm", "spot_count")
+              if d.get(k) is not None}}
+    fc = w.get("first_cells")
+    if isinstance(fc, dict):
+        out["first_cells"] = fc
+    if isinstance(w.get("layers"), dict):
+        out["layers"] = w["layers"]
+    words = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    clock: dict = w["clock"] if isinstance(w.get("clock"), dict) else {}
+    lim = (w.get("remesh") or {}).get("budget_limited")
+    total = round(float(clock.get("wrap_stage_predicted_min") or 0.0) + float(clock.get("predicted_min") or 0.0))
+    if clock.get("lifted") and int(w.get("wall_triangles") or 0) > 0 and not lim:
+        # a finer surface the user asked for: its wall is not held to the target - the time it costs is said
+        words += (f" The finer surface you asked for ({int(w['wall_triangles']):,} wall triangles) makes the "
+                  f"layers and the fill take about {clock.get('predicted_min')} minutes.")
+    if clock.get("attempt_lifted") and clock.get("cap_min") is None and total:
+        # the user said to wait (or asked for the detail): the attempt was not held to the usual cap
+        words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
+                  f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
+    over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
+    if over and over.get("kept_cells"):
+        words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "
+                  f"built without asking, so the round before it ({int(over['kept_cells']):,} cells) was kept.")
+    out["words"] = words
+    out["clock"] = clock
+    fw = first_cell_words(fc, w.get("layers"))
+    if fw:
+        out["first_cell_words"] = fw
+    return out
+
+
+def first_cell_words(fc, layers=None) -> str:
+    """CFDREQ-56: the first-cell height reached against the one asked (and the layers the wrapped wall held against the
+    count asked), in plain words."""
+    if not isinstance(fc, dict) or not fc.get("asked_mm"):
+        return ""
+    from meshpipeline.cad.alpha_wrap.words import _mm
+    count = ""
+    if isinstance(layers, dict) and layers.get("asked") and layers.get("used") != layers.get("asked"):
+        count = (f"{layers['asked']} wall layers were asked; the wrapped wall's cells hold {layers['used']} at the "
+                 "asked first height, so that many were built. ")
+    at = 100.0 * float(fc.get("area_at_ask_share") or 0.0)
+    half = 100.0 * float(fc.get("area_half_ask_share") or 0.0)
+    if at >= 99.0:
+        return count + f"The first wall cell is {_mm(fc['asked_mm'])} tall everywhere, as asked."
+    med = fc.get("first_p50_mm")
+    return count + (f"The first wall cell was asked at {_mm(fc['asked_mm'])}; on the wrapped wall it reaches that on {at:.0f}% "
+            f"of the wall and at least half of it on {half:.0f}%" + (f" (median {_mm(med)})" if med else "")
+            + ": the layers are made thinner where the wall's cells are small, so each cell keeps a sound shape.")
+
+
+def refused_output(record: dict) -> str:
+    from meshpipeline.cad.alpha_wrap.words import refused_words
+    w = record.get("wrap") or {}
+    return str(w.get("words") or refused_words(str(w.get("refused") or "the wrap stage stopped")))
+
+
+__all__ = ["BARE_RING", "BARE_ROUNDS", "REASON_FOLDED", "REASON_NOT_CLOSED", "REASON_STL", "RULE", "bare_points",
+           "delivered", "first_cell_words", "reason_of", "refused_output", "run", "wanted"]

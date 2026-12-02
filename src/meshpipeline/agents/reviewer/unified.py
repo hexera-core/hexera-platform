@@ -412,6 +412,11 @@ async def run_unified_review(
          "image_url": {"url": f"data:image/png;base64,{opening.initial_screenshot_b64}"}},
         {"type": "text", "text": opening_context_text},
     ] if opening.initial_screenshot_b64 else opening_context_text
+    # VER-21: THE CAD BESIDE THE MESH - the close-ups the renderer chose from measurement, each its own evidence
+    cad_parts = cad_view_parts(opening, ledger)
+    if cad_parts:
+        user_content = ([*user_content, *cad_parts] if isinstance(user_content, list)
+                        else [{"type": "text", "text": user_content}, *cad_parts])
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_content},
@@ -456,6 +461,26 @@ async def run_unified_review(
     return await _outcome_from(result, policy, messages, publish=publish,
                                job_id=job_id, brief_text=brief_text, levers=tuple(levers),
                                measured=measured)
+
+
+#: VER-21: the evidence artifact the CAD comparison views are recorded against
+CAD_ARTIFACT = "cad_reference"
+
+
+def cad_view_parts(opening, ledger: EvidenceLedger) -> list[dict]:
+    """The opening message's comparison pictures (agents/reviewer/cad_views): a line naming the first picture when it
+    is the body-scale comparison, then each close-up with its caption and its evidence id. [] when there are none."""
+    parts: list[dict] = []
+    if getattr(opening, "cad_opening", False):
+        parts.append({"type": "text", "text": (
+            "The FIRST picture above is your CAD (left) beside the mesh's wall (right), the whole body, one camera "
+            "(it is the opening view).")})
+    for v in tuple(getattr(opening, "cad_views", ()) or ()):
+        eid = ledger.add_render_view(v.view_id, CAD_ARTIFACT, "open", image_ok=True)
+        parts.append({"type": "text", "text": f"CAD (left) beside the mesh wall (right), one camera - {v.caption}:"})
+        parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{v.image_b64}"}})
+        parts.append({"type": "text", "text": f"[evidence: {eid}]"})
+    return parts
 
 
 def _marker_for_exit(exit_reason: LoopExit) -> str:

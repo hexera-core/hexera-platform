@@ -283,8 +283,45 @@ def retry_step(reported: dict | None) -> str | None:
     return None
 
 
+#: A STEP WHOSE WORKER WENT AWAY - its VM deleted under it, its container killed - is a passing failure, not the
+#: part's: it runs again by itself, ONCE, and the stage says "still checking" meanwhile (dev-areen 2026-12-01: a
+#: tail plane's naming died with a retiring VM and the user was handed a failed check). A second stop is told,
+#: with Check again (application/geometry_hold.CHECK_FAILED_LINE).
+LOST_WORKER_REASONS = (SCOUT_STOPPED, NAMING_STOPPED)
+
+
+def rerun_due(reported: dict | None, stored: dict | None) -> str | None:
+    """The step to run again by itself for a check as reported (`time_boxed`), or None: only a step whose worker
+    went away, and only once per check (`auto_rerun` on the stored record)."""
+    if not reported or reported.get("status") != STATUS_FAILED:
+        return None
+    if reported.get("reason") not in LOST_WORKER_REASONS or (stored or {}).get("auto_rerun"):
+        return None
+    return retry_step(reported)
+
+
+def run_again(session_id: str, owner_id: str, step: str, *, source: dict | None, interpretation: dict | None,
+              purpose_text: str, auto: bool = False) -> bool:
+    """Run `step` of the check again ("scout" or "naming"). `auto`: the one rerun after a lost worker, marked on
+    the record so it is never repeated. False when it could not be queued."""
+    if step == RETRY_SCOUT:
+        if source is None:
+            return False
+        clear_naming_request(session_id)
+        return start_scout(session_id, owner_id, source=source, interpretation=interpretation,
+                           where="automatic rerun" if auto else "retry",
+                           carry={"auto_rerun": time.time()} if auto else None)
+    if auto:
+        stored = read_check(session_id)
+        if stored is not None:
+            # marked BEFORE the naming is queued, so a second reader never runs it twice
+            write_status(session_id, str(stored.get("status") or STATUS_SCOUTED),
+                         **{k: v for k, v in stored.items() if k not in _STAMPED_KEYS}, auto_rerun=time.time())
+    return restart_naming(session_id, owner_id, purpose_text=purpose_text, interpretation=interpretation)
+
+
 def start_scout(session_id: str, owner_id: str, *, source: dict, interpretation: dict | None,
-                where: str = "upload") -> bool:
+                where: str = "upload", carry: dict | None = None) -> bool:
     """Queue the scout and leave the `pending` marker - the marker BEFORE the task is published,
     so a worker that finishes first is never overwritten by a "pending" nothing would replace.
     A scout nobody will run is marked failed, never left pending. True when it was queued;
@@ -312,7 +349,7 @@ def start_scout(session_id: str, owner_id: str, *, source: dict, interpretation:
         size = (source or {}).get("size_bytes")
         soft, hard = step_limits(RETRY_SCOUT, size)
         write_status(session_id, STATUS_PENDING, soft_limit_s=soft, hard_limit_s=hard,
-                     size_bytes=size)
+                     size_bytes=size, **(carry or {}))
         marked = True
         if not enqueue_scout(session_id=session_id, owner_id=owner_id, source=source,
                              interpretation=interpretation):

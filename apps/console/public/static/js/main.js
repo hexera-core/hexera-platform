@@ -430,6 +430,8 @@ async function openRun(runId) {
     else if (item.run) await showPastRun(item.run);
     else Stage.chat(item.role, item.text, undefined, withSid(item, job.session_id));
   }
+  // THE PLAN CARD THIS RUN WAS APPROVED WITH stays in the conversation, under its plan line, as it was live
+  Stage.approvedCard(history?.brief, runId);
 }
 
 /* THIS RUN, read back from the server rather than this page's memory: the file it meshes, how long it has been

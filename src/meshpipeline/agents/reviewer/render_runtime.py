@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.agents.reviewer.cad_views import VIEW_BODY
 from meshpipeline.agents.reviewer.scene_text import (
     go_to_coordinates_text,
     move_camera_text,
@@ -123,8 +124,11 @@ def _image_part(image_ref: str) -> dict:
 
 class ReviewerRenderRuntime:
 
-    def __init__(self, session: Any, mesh_units: str, lane: RendererExecutionLane) -> None:
+    def __init__(self, session: Any, mesh_units: str, lane: RendererExecutionLane,
+                 context: RenderContext | None = None) -> None:
         self._session = session
+        #: VER-21: the workspace and manifest the CAD comparison views are drawn from (None: no comparison)
+        self._context = context
         self._mesh_units = mesh_units
         self._lane = lane
         self._closed = False
@@ -159,12 +163,18 @@ class ReviewerRenderRuntime:
         scene = await self.scene()
         opening = await self._lane.run(self._session.opening_evidence)
         image = opening[0].image_ref if opening else ""
+        # VER-21: THE CAD BESIDE THE MESH. The body-scale comparison takes the opening view's place (the same mesh,
+        # now with the CAD it was built from beside it); the close-ups ride with it. Drawn on the renderer's own lane.
+        cad = await self._cad_views()
+        shot = (cad[0].image_b64 if cad and cad[0].view_id == VIEW_BODY else
+                base64.b64encode(Path(image).read_bytes()).decode() if image else None)
         return OpeningContext(
             nav_context=navigation_context(scene),
             patch_views=tuple(scene.patch_views),
             patch_colour_legend=patch_colour_legend(scene),
-            initial_screenshot_b64=(
-                base64.b64encode(Path(image).read_bytes()).decode() if image else None),
+            initial_screenshot_b64=shot,
+            cad_views=tuple(v for v in cad if v.view_id != VIEW_BODY or shot != v.image_b64),
+            cad_opening=bool(cad and shot == cad[0].image_b64),
             has_geometry=scene.has_geometry,
             # THE FIFTH OPENING FACT. The reviewer filters its coverage floor down to patches that
             # actually loaded - a manifest names far-field and 2D front/back patches no review
@@ -178,6 +188,21 @@ class ReviewerRenderRuntime:
             patch_names=[t.label for t in (await self.capabilities()).targets
                          if t.kind is TargetKind.PATCH],
         )
+
+    async def _cad_views(self) -> tuple:
+        """VER-21's comparison views, or () - never a reason the review cannot run."""
+        ctx = self._context
+        if ctx is None or not getattr(ctx, "workspace", ""):
+            return ()
+        from functools import partial
+
+        from meshpipeline.agents.reviewer.cad_views import build
+        save = Path(ctx.save_dir or ctx.workspace) / "cad_compare"
+        try:
+            return tuple(await self._lane.run(partial(build, ctx.workspace, ctx.manifest, save)))
+        except Exception:  # noqa: BLE001
+            logger.warning("reviewer: the CAD comparison views were not drawn", exc_info=True)
+            return ()
 
  # tool execution
     async def execute_viewer_tool(self, fn: str, args: dict) -> Any:
@@ -395,7 +420,7 @@ async def open_runtime(spec: Any, context: RenderContext):
                 # THE reader. A manifest that cannot state its unit stops the runtime here
                 # rather than letting the reviewer narrate a metre mesh in millimetres.
                 mesh_units=completed_mesh_unit(context.manifest).value,
-                lane=lane)
+                lane=lane, context=context)
             try:
                 yield runtime
             finally:

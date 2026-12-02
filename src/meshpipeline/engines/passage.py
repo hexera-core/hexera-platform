@@ -739,8 +739,34 @@ def coarse_copy(surf, max_points: int):
     return cpts, cf
 
 
+def wind_like(cpts, cfaces, points, faces) -> np.ndarray:
+    """The coarse copy's triangles wound as the real triangles nearest them are (a decimated or clustered copy
+    of a wound boundary keeps the real winding, face by face)."""
+    from scipy.spatial import cKDTree
+    P, F = np.asarray(points, dtype=float), np.asarray(faces, dtype=np.int64)
+    C, G = np.asarray(cpts, dtype=float), np.asarray(cfaces, dtype=np.int64).copy()
+    if not len(G) or not len(F):
+        return G
+    fn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
+    gn = np.cross(C[G[:, 1]] - C[G[:, 0]], C[G[:, 2]] - C[G[:, 0]])
+    near = cKDTree(P[F].mean(axis=1)).query(C[G].mean(axis=1))[1]
+    back = np.einsum("ij,ij->i", gn, fn[near]) < 0
+    G[back] = G[back][:, [0, 2, 1]]
+    return G
+
+
+#: A polyMesh's boundary faces point out of the domain (OpenFOAM's own rule; checkMesh holds every mesh to it), so
+#: the chords cast from its wall need no vote on which way is in. The vote (a point count against an interior
+#: point) turned the CAD-fitted mesh of 131564 the wrong way (lab bfg6, 2026-11-30): 95% of its wall points lie in
+#: a finely meshed band whose normals lean toward the point found inside, so every chord ran out of the fluid,
+#: nothing was read and the field fell to its floor (2.8 microns) - the resolution gate read 0.0 cells across.
+#: Wound as meshed, the same wall reads a 7.5 mm narrowest passage (cfMesh's mesh of it: 7.4 mm), 21 mm at the 5th
+#: percentile, 39 cells across there.
+POLYMESH_ORIENTED = True
+
+
 def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
-                       wall=None, edges=None) -> dict:
+                       wall=None, edges=None, oriented: bool = False, part_wall: str | None = None) -> dict:
     """Local radius (half the inward chord to the opposite wall, engines/vmtk/lumen_staging)
     at every point of a closed triangulated boundary, and the cells-across it implies.
 
@@ -759,7 +785,13 @@ def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
     and each real point takes the radius of its nearest decimated point. The cells-across
     figure is always measured on the real boundary, against the real boundary edges: `edges`
     (in the numbering of the points measured - the wall's when `wall` is given) when the
-    triangles are a fan of polygons, which measure_passage explains."""
+    triangles are a fan of polygons, which measure_passage explains.
+
+    `oriented`: the triangles are wound with their normals OUT of the fluid (a polyMesh boundary,
+    POLYMESH_ORIENTED): the chords take that winding, with no vote against the interior point.
+
+    `part_wall` (CFDREQ-57): the part's own inside faces under a wall the inside wrap built - each wall point then
+    takes the passage read there (wrapped_wall_radius), never the wrap's rounded corners."""
     import pyvista as pv
 
     from meshpipeline.engines.vmtk.lumen_staging import local_radius
@@ -778,16 +810,24 @@ def passage_of_surface(points, faces, *, max_points: int = MAX_MEASURE_POINTS,
         if len(f) < 4:
             return {}
         surf = pv.PolyData(pts, np.hstack([np.full((len(f), 1), 3, dtype=np.int64), f]).ravel())
-    if max_points and len(pts) > max_points:
+    part = part_passage_field(part_wall) if part_wall else None
+    if part is not None and len(part[0]):
+        from scipy.spatial import cKDTree
+        r = np.asarray(part[1], float)[cKDTree(part[0]).query(pts)[1]]
+        logger.info("passage measure (%s): read on the part's own inside faces (an inside-wrapped wall)",
+                    PART_FIELD_RULE)
+    elif max_points and len(pts) > max_points:
         from scipy.spatial import cKDTree
         cpts, cf = coarse_copy(surf, max_points)
         if len(cf) < 4:
             return {}
-        r = local_radius(cpts, cf, interior, diag * 1e-5, diag / 2.0)
+        if oriented:
+            cf = wind_like(cpts, cf, pts, f)
+        r = local_radius(cpts, cf, interior, diag * 1e-5, diag / 2.0, oriented=oriented)
         r = r[cKDTree(cpts).query(pts)[1]]
         logger.info("passage measure: %d boundary points, chords cast on %d", len(pts), len(cpts))
     else:
-        r = local_radius(pts, f, interior, diag * 1e-5, diag / 2.0)
+        r = local_radius(pts, f, interior, diag * 1e-5, diag / 2.0, oriented=oriented)
     t1 = time.monotonic()
     out = {"passage_radius": radius_stats(r),
            "passage_cells_across_local": measure_passage(pts, f, r, edges=edges)}
@@ -918,7 +958,10 @@ def boundary_of_polymesh(polymesh, *, wall_only: bool = False
 
 
 def _measure_polymesh(pm: Path) -> dict:
-    """The passage measure of the polyMesh `pm`, unbounded (passage_of_polymesh bounds it)."""
+    """The passage measure of the polyMesh `pm`, unbounded (passage_of_polymesh bounds it). On a wall the inside wrap
+    built (its part's own inside faces beside the case: PART_WALL_FILE) the passages are read there (CFDREQ-57)."""
+    pw = pm.parent.parent / PART_WALL_FILE
+    part_wall = str(pw) if pw.exists() else None
     t0 = time.monotonic()
     pts, faces, edges = boundary_of_polymesh(pm)
     if len(faces) < 4:
@@ -927,8 +970,9 @@ def _measure_polymesh(pm: Path) -> dict:
     logger.info("passage measure: boundary read in %.1f s (%d triangles, %d wall points)", time.monotonic() - t0,
                 len(faces), len(wpts))
     if len(wfaces) >= 4:
-        return passage_of_surface(pts, faces, wall=(wpts, wfaces), edges=wedges)
-    return passage_of_surface(pts, faces, edges=edges)
+        return passage_of_surface(pts, faces, wall=(wpts, wfaces), edges=wedges, oriented=POLYMESH_ORIENTED,
+                                  part_wall=part_wall)
+    return passage_of_surface(pts, faces, edges=edges, oriented=POLYMESH_ORIENTED, part_wall=part_wall)
 
 
 #: TIME-16: the passage measure runs in a forked child the parent stops at its guard. The SIGALRM guard
@@ -1097,9 +1141,159 @@ def weighted_percentile(values, weights, q: float) -> float:
     return float(v[order][min(len(v) - 1, int(np.searchsorted(c, q / 100.0 * c[-1])))])
 
 
+#: CFDREQ-58: a narrow passage counts only where its gap is the fluid the mesh fills
+FLUID_GAP_RULE = "CFDREQ-58"
+#: the cubes of the fluid map (cad/inside_space.Grid): about 1 mm on a 200 mm part
+FLUID_MAP_CELLS = 3_000_000
+#: how far round a wall point (in cubes) its fluid is looked for: the raster marks a wall one to two cubes thick
+FLUID_MAP_REACH = 2
+
+
+class FluidMap:
+    """CFDREQ-58: the space round a staged internal wall, in cubes (cad/inside_space's grid and raster): the wall and
+    the port caps are the cubes they pass through, the rest is split into connected spaces - the FLUID the mesh fills
+    (the one holding the staging's proven seed), the METAL of a hollow part (inside the part's own skin by ray parity,
+    `hollow`), and every other space (the open air round the part, a bolt hole the staging sealed into the wall).
+    `ok` is False when the seed cannot be placed or its space reaches the grid's edge (a leak: the map then tells
+    nothing, and nothing is dropped)."""
+
+    def __init__(self, wall_tris: np.ndarray, cap_tris: np.ndarray | None, seed, *, hollow: bool,
+                 cells: int = FLUID_MAP_CELLS):
+        from scipy import ndimage
+
+        from meshpipeline.cad.inside_space import Grid, raster
+        W = np.asarray(wall_tris, dtype=float).reshape(-1, 3, 3)
+        T = W if cap_tris is None or not len(cap_tris) else np.concatenate(
+            [W, np.asarray(cap_tris, dtype=float).reshape(-1, 3, 3)])
+        V = T.reshape(-1, 3)
+        self.grid = g = Grid.around(V.min(axis=0), V.max(axis=0), cells=cells)
+        wall = np.zeros(g.n, dtype=bool)
+        wall[raster(T, g)] = True
+        self.labels, _n = ndimage.label(~wall.reshape(g.shape))
+        self.fluid = 0
+        self.ok = False
+        self._hollow = bool(hollow)
+        self._metal: dict[int, bool] = {}
+        self._wall_rays: _RayCaster | None = None
+        self._wall_tris = W
+        if seed is None:
+            return
+        q = np.asarray(g.index(np.asarray(seed, dtype=float)))
+        lab = int(self.labels[tuple(q)])
+        if lab == 0:
+            # the seed's cube is a wall cube: the nearest free cube round it
+            lab = next((int(v) for v in self._around(q[None, :], 2)[0] if v), 0)
+        border = set(np.unique(np.concatenate([self.labels[[0, -1], :, :].ravel(), self.labels[:, [0, -1], :].ravel(),
+                                               self.labels[:, :, [0, -1]].ravel()])).tolist())
+        self.fluid = lab
+        self.ok = lab != 0 and lab not in border
+
+    def _around(self, q: np.ndarray, reach: int) -> np.ndarray:
+        """The labels of the cubes within `reach` (Chebyshev) of each cube q (n, 3): (n, (2 reach + 1)^3)."""
+        r = np.arange(-reach, reach + 1)
+        off = np.stack(np.meshgrid(r, r, r, indexing="ij"), axis=-1).reshape(-1, 3)
+        shape = np.asarray(self.labels.shape)
+        c = np.clip(q[:, None, :] + off[None, :, :], 0, shape - 1)
+        return self.labels[c[..., 0], c[..., 1], c[..., 2]]
+
+    def cubes(self, p: np.ndarray) -> np.ndarray:
+        return np.clip(np.floor((np.asarray(p, dtype=float) - self.grid.origin) / self.grid.h).astype(np.int64), 0,
+                       np.asarray(self.labels.shape) - 1)
+
+    def metal(self, lab: int) -> bool:
+        """Whether the space `lab` is the part's metal (hollow wall only): one cube of it, by ray parity."""
+        lab = int(lab)
+        if not self._hollow or lab in (0, self.fluid):
+            return False
+        if lab not in self._metal:
+            idx = np.argwhere(self.labels == lab)
+            p = self.grid.centre(idx[len(idx) // 2])
+            if self._wall_rays is None:
+                span = float(np.linalg.norm(np.ptp(self._wall_tris.reshape(-1, 3), axis=0))) or 1.0
+                self._wall_rays = _RayCaster(self._wall_tris, 4.0 * span)
+            self._metal[lab] = bool(self._wall_rays.inside(p))
+        return self._metal[lab]
+
+    def wetted(self, p: np.ndarray) -> np.ndarray:
+        """Per point: False where the space round it holds no fluid but some space that is neither the fluid nor the
+        metal (the open air, a sealed bolt hole) - a face the mesh's fluid never touches. A point with only wall and
+        metal round it (a slot thinner than the cubes) is kept: the map cannot see into it."""
+        L = self._around(self.cubes(p), FLUID_MAP_REACH)
+        has_fluid = (L == self.fluid).any(axis=1)
+        foreign = np.zeros(len(L), dtype=bool)
+        for lab in np.unique(L):
+            if lab in (0, self.fluid) or self.metal(int(lab)):
+                continue
+            foreign |= (L == lab).any(axis=1)
+        return has_fluid | ~foreign
+
+    def fluid_side(self, p: np.ndarray) -> np.ndarray:
+        """Per point, the mean offset (in cubes) towards the fluid cubes round it; zero where there are none."""
+        reach = FLUID_MAP_REACH
+        r = np.arange(-reach, reach + 1)
+        off = np.stack(np.meshgrid(r, r, r, indexing="ij"), axis=-1).reshape(-1, 3).astype(float)
+        L = self._around(self.cubes(p), reach)
+        m = (L == self.fluid).astype(float)
+        return (m @ off) / np.maximum(m.sum(axis=1, keepdims=True), 1.0)
+
+    def orient(self, pts: np.ndarray, faces: np.ndarray) -> np.ndarray:
+        """CFDREQ-58: the faces wound with their normals OUT of the fluid, piece by piece (pieces = faces joined by a
+        shared point), each piece by where the fluid cubes round its faces lie (area-weighted) - so every chord the
+        radius field casts runs INTO the fluid and reads the passage, never the metal's thickness (a 0.24 mm cup wall
+        read as a 0.24 mm passage, 00305605). A piece with no fluid round it is turned so its normals point into the
+        metal (ray parity), else left as it is."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        pts = np.asarray(pts, dtype=float)
+        f = np.asarray(faces, dtype=np.int64).copy()
+        nf = len(f)
+        if not nf:
+            return f
+        rows = np.repeat(np.arange(nf), 3)
+        g = coo_matrix((np.ones(3 * nf), (rows, f.ravel())), shape=(nf, len(pts))).tocsr()
+        _n, piece = connected_components(g @ g.T, directed=False)
+        tri = pts[f]
+        cr = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        lean = np.einsum("ij,ij->i", cr, self.fluid_side(tri.mean(axis=1)))     # area-weighted
+        flip = np.zeros(nf, dtype=bool)
+        for k in np.unique(piece):
+            idx = piece == k
+            s = float(lean[idx].sum())
+            if s > 0.0:
+                flip |= idx
+            elif s == 0.0 and self._hollow:
+                i = np.flatnonzero(idx)[int(np.argmax(np.linalg.norm(cr[idx], axis=1)))]
+                n = cr[i] / (np.linalg.norm(cr[i]) or 1.0)
+                c = tri[i].mean(axis=0)
+                e = 1e-3 * float(np.sqrt(0.5 * np.linalg.norm(cr[i])))
+                if self._wall_rays is None:
+                    span = float(np.linalg.norm(np.ptp(self._wall_tris.reshape(-1, 3), axis=0))) or 1.0
+                    self._wall_rays = _RayCaster(self._wall_tris, 4.0 * span)
+                if not self._wall_rays.inside(c + e * n):
+                    flip |= idx
+        f[flip] = f[flip][:, [0, 2, 1]]
+        return f
+
+
+def _point_normals(pts: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    fn = np.cross(pts[faces[:, 1]] - pts[faces[:, 0]], pts[faces[:, 2]] - pts[faces[:, 0]])
+    pn = np.zeros_like(pts)
+    for k in range(3):
+        np.add.at(pn, faces[:, k], fn)
+    return pn / np.maximum(np.linalg.norm(pn, axis=1, keepdims=True), 1e-300)
+
+
+def _compact(pts: np.ndarray, faces: np.ndarray, keep_faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    f = faces[keep_faces]
+    used = np.unique(f)
+    new = np.full(len(pts), -1, dtype=np.int64)
+    new[used] = np.arange(len(used))
+    return pts[used], new[f]
+
+
 def passage_field_of_stls(paths, *, interior_point=None, cap_paths=(), port_centroids=(),
                           max_points: int = FIELD_MAX_POINTS, hollow_wall: bool = True,
-                          read_sharp_edges: bool = False):
+                          read_sharp_edges: bool = False, fluid_seed=None):
     """(points, faces, radius at each point) of the staged WALL (open at the ports) BEFORE
     meshing, read the way VMTK's staging reads them (a ray leaving through a port borrows its
     neighbour). The chords are oriented from a point deep in the cavity found from the port
@@ -1139,8 +1333,28 @@ def passage_field_of_stls(paths, *, interior_point=None, cap_paths=(), port_cent
         cap_pts = (np.concatenate([np.asarray(c.points, dtype=float) for c in caps])
                    if caps else np.zeros((0, 3)))
         oriented = False
+        fmap = None
+        if fluid_seed is not None:
+            # CFDREQ-58: the space round the wall, to read only the faces the mesh's fluid touches (below)
+            try:
+                cap_tris = [cp[cf_] for cp, cf_ in (_triangles(c) for c in caps)]
+                fmap = FluidMap(pts[faces], np.concatenate(cap_tris) if cap_tris else None, fluid_seed,
+                                hollow=hollow_wall)
+                if not fmap.ok:
+                    logger.info("passage (%s): the fluid could not be mapped round the wall (no seed, or it "
+                                "leaks) - read as before", FLUID_GAP_RULE)
+                    fmap = None
+            except Exception:  # noqa: BLE001 - the reading as before
+                logger.warning("passage (%s): fluid map failed - read as before", FLUID_GAP_RULE, exc_info=True)
+                fmap = None
         if caps and hollow_wall:
             pts, faces = cavity_skin(pts, faces, caps)
+        if fmap is not None and len(faces):
+            wet = fmap.wetted(pts[faces].mean(axis=1))
+            if 4 <= int(wet.sum()) < len(faces):
+                logger.info("passage (%s): %d of %d wall faces border no fluid the mesh fills (a sealed bolt hole, "
+                            "the outer skin) - not read as passages", FLUID_GAP_RULE, int((~wet).sum()), len(faces))
+                pts, faces = _compact(pts, faces, wet)
         deep = interior_from_ports(pts, cap_pts, list(port_centroids)) if len(port_centroids) else None
         if deep is None and interior_point is not None:
             deep = np.asarray(interior_point, dtype=float)
@@ -1152,9 +1366,9 @@ def passage_field_of_stls(paths, *, interior_point=None, cap_paths=(), port_cent
             deep = inside_point(surf)
             if deep is None:
                 return None
-        elif not hollow_wall and caps:
-            # the fluid's own boundary, closed by its caps: turned by where the fluid is, once the
-            # wall has its final points (below)
+        elif fmap is not None or (not hollow_wall and caps):
+            # the fluid's own boundary, closed by its caps - or (CFDREQ-58) any wall the fluid map reads: turned by
+            # where the fluid is, once the wall has its final points (below)
             oriented = True
         elif len(port_centroids):
             pts, faces = orient_wall_faces(pts, faces, list(port_centroids))
@@ -1178,13 +1392,17 @@ def passage_field_of_stls(paths, *, interior_point=None, cap_paths=(), port_cent
                 if len(pts) <= max_points:
                     break
                 h *= 1.5
-        if oriented:
+        if fmap is not None:
+            # CFDREQ-58: every chord runs into the fluid the mesh fills - after the edge halving (see below)
+            faces = fmap.orient(pts, faces)
+        elif oriented:
             # each piece by where the fluid is, not by the nearest port axis (an obstacle in the
             # flow faces away from it) - after the edge halving, which does not keep the winding
             pts, faces = orient_fluid_boundary(pts, faces, caps)
         r = local_radius(pts, faces, deep, diag * 1e-5, diag / 2.0, oriented=oriented,
                          read_sharp_edges=read_sharp_edges)
-        return pts, faces, np.asarray(r, dtype=float)
+        r = np.asarray(r, dtype=float)
+        return pts, faces, r
     except Exception:  # noqa: BLE001 - sizing aid, not a verdict
         logger.warning("passage radius of the staged surface failed", exc_info=True)
         return None
@@ -1324,8 +1542,24 @@ def lid_hydraulic_diameters(srcs: dict, wall_key: str) -> dict:
     return out
 
 
+def at_field_spacing(points, faces, diag: float, max_points: int = FIELD_MAX_POINTS):
+    """(points, faces) with no edge longer than the field spacing (FIELD_EDGE_FRACTION of `diag`), the spacing widened
+    until the count fits `max_points` - the staged field's own spacing, for any other wall read the same way."""
+    from meshpipeline.engines.vmtk.rims import _halve_long_edges
+    p0, f0 = np.asarray(points, dtype=float), np.asarray(faces, dtype=np.int64)
+    h = max(float(diag) * FIELD_EDGE_FRACTION, float(np.sqrt(point_areas(p0, f0).sum() / (0.6 * max_points))))
+    pts, fs = p0, f0
+    for _ in range(24):
+        pts, fs = _halve_long_edges(p0, f0, h)
+        if len(pts) <= max_points:
+            break
+        h *= 1.5
+    return np.asarray(pts, dtype=float), np.asarray(fs, dtype=np.int64)
+
+
 def staged_passage_field(t: dict, srcs: dict, wall_key: str, declaration, *,
-                         corrected: bool = True, field=None, read_sharp_edges: bool = False):
+                         corrected: bool = True, field=None, read_sharp_edges: bool = False,
+                         fluid_seed=None):
     """(points, faces, radius) of an internal-flow staging's cavity wall - the record
     tessellate_internal returns (`openings` with their centroids) and its surfaces by patch
     (`srcs`: the wall under `wall_key`, the port caps the rest) - with the radius held near each
@@ -1343,13 +1577,69 @@ def staged_passage_field(t: dict, srcs: dict, wall_key: str, declaration, *,
         # a record that does not say is read as a hollow wall, as before
         field = passage_field_of_stls(wall_paths, cap_paths=cap_paths, port_centroids=centroids,
                                       hollow_wall=not t.get("wall_bounds_fluid"),
-                                      read_sharp_edges=read_sharp_edges)
+                                      read_sharp_edges=read_sharp_edges, fluid_seed=fluid_seed)
     if field is None:
         return None
     pts, faces, r = field
+    if t.get("passage_wall"):
+        # CFDREQ-57: a wall the inside wrap built (INS-54) reads its passages on the PART's own faces
+        r = wrapped_wall_radius(pts, r, str(t["passage_wall"]))
     if not corrected:
         return pts, faces, r
     return pts, faces, port_corrected_radius(pts, r, declared_port_widths(declaration, openings))
+
+
+#: CFDREQ-57: the passages of a wrapped fluid wall, read once per part (by its passage wall's path and size)
+_PART_FIELDS: dict[tuple[str, int], tuple[np.ndarray, np.ndarray] | None] = {}
+PART_FIELD_RULE = "CFDREQ-57"
+#: the part's own inside faces under an inside-wrapped wall, beside the case (cad/alpha_wrap/inside_stage)
+PART_WALL_FILE = "passage_wall.stl"
+
+
+def part_passage_field(path: str) -> tuple[np.ndarray, np.ndarray] | None:
+    """CFDREQ-57: (points, radius) of the passages read on the part's own inside faces (the inside wrap's
+    passage_wall.stl: the faces its skin lies along, wound out of the fluid, no lids) - read as the fluid solid's
+    field is (bodyfit internal.solid_passage_field): edges halved to the field's spacing, chords along each face's
+    own winding, the sharp edges read along both faces. None when it cannot be read."""
+    p = Path(path)
+    try:
+        key = (str(p), p.stat().st_size)
+    except OSError:
+        return None
+    if key in _PART_FIELDS:
+        return _PART_FIELDS[key]
+    out = None
+    try:
+        from meshpipeline.cad.alpha_wrap.mesh_ops import read_wall
+        from meshpipeline.engines.radius_field import local_radius
+        V, F = read_wall(p)
+        if len(F) >= 4:
+            diag = float(np.linalg.norm(np.ptp(V, axis=0)))
+            pts, fs = at_field_spacing(V, F, diag)
+            r = local_radius(pts, fs, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
+            out = (np.asarray(pts, float), np.asarray(r, float))
+    except Exception:  # noqa: BLE001 - the wall's own reading stands
+        logger.debug("passage: the part's own field was not read", exc_info=True)
+        out = None
+    if len(_PART_FIELDS) >= 4:
+        _PART_FIELDS.pop(next(iter(_PART_FIELDS)))
+    _PART_FIELDS[key] = out
+    return out
+
+
+def wrapped_wall_radius(pts, r, path: str) -> np.ndarray:
+    """CFDREQ-57: the radius at each point of a wrapped fluid wall - the part's own reading at the nearest of its
+    points. The wrap rounds every inside corner by about its size, and read on the skin those rounds look like
+    passages a millimetre wide (lab: a 30 mm chamber read 0.5 mm on 65% of its wall; the plans asked millions of
+    cells); read on the part, a corner is a corner, as on the fluid built from the CAD. The wall's own reading when
+    the part's cannot be read."""
+    field = part_passage_field(path)
+    if field is None or not len(field[0]) or not len(pts):
+        return np.asarray(r, float)
+    from scipy.spatial import cKDTree
+    _d, j = cKDTree(field[0]).query(np.asarray(pts, float))
+    logger.info("passage (%s): the wrapped wall's passages read on the part's own faces", PART_FIELD_RULE)
+    return np.asarray(field[1], float)[j]
 
 
 class NarrowRegions(list):

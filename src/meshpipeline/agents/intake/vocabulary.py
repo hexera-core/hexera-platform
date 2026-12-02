@@ -78,6 +78,10 @@ def to_key(vocabulary: str, value) -> str:
     folded.update({_fold(name): key for name, key in table.items()})
     if vocabulary == PURPOSE:
         folded.update(_PURPOSE_ALIASES)
+    if vocabulary == ENGINE:                      # an engine's older names ("CAD-fitted" for hex core)
+        from meshpipeline.contracts.display_names import MESH_ENGINE_ALIASES
+        folded.update({_fold(a): key for key, names in MESH_ENGINE_ALIASES.items() for a in names
+                       if key in table.values()})
     return folded.get(_fold(raw), raw)            # already a key, or unknown - validation decides
 
 
@@ -147,18 +151,43 @@ def engines_named_in(text: str, selected: str = "") -> list[str]:
     # mention of multi-region while snappyHexMesh is selected as nothing at all. They are separate
     # engines - one meshes external CFD from a body surface and the other cannot, and only the
     # other does conjugate heat transfer - so confusing them is not a naming quibble.
+    import re
+
     from meshpipeline.engines.registry import engine_names
 
     scan = str(text or "").lower()
     spellings: list[tuple[str, str]] = []
     for key in engine_names():
-        spellings.extend((s.lower(), key) for s in {key, to_display(ENGINE, key)})
+        spellings.extend((s.lower(), key) for s in engine_spellings(key))
     found: set[str] = set()
     for spelling, key in sorted(spellings, key=lambda sk: len(sk[0]), reverse=True):
-        if spelling and spelling in scan:
+        if not spelling:
+            continue
+        if spelling in _DESCRIPTIVE:
+            # "body-fitted" names hex core only as a name: before "mesher"/"engine"/"route"/"one", or ending
+            # the clause ("use body-fitted", "the body-fitted mesher") - never describing something ("a
+            # body-fitted mesh", "a body-fitted internal fluid mesh", "body-fitted layers")
+            pattern = (rf"(?<![\w-]){re.escape(spelling)}"
+                       rf"(?=\s+(?:mesher|engine|route|one)\b|\s*(?:[.,;:!?)]|$))")
+            if re.search(pattern, scan):
+                found.add(key)
+                scan = re.sub(pattern, " ", scan)
+            continue
+        if spelling in scan:
             found.add(key)
             scan = scan.replace(spelling, " ")
     return sorted(found - {selected})
+
+
+#: An alias that is also a plain description (display_names.MESH_ENGINE_ALIASES): read with care.
+_DESCRIPTIVE: Final = frozenset({"body-fitted", "body fitted"})
+
+
+def engine_spellings(key: str) -> tuple[str, ...]:
+    """Every way a user may write engine `key`: the key, the name they read, and its older names
+    (contracts/display_names.MESH_ENGINE_ALIASES) - "hex core", "hexcore", "CAD-fitted", "bodyfit"..."""
+    from meshpipeline.contracts.display_names import MESH_ENGINE_ALIASES
+    return tuple(dict.fromkeys((key, to_display(ENGINE, key), *MESH_ENGINE_ALIASES.get(key, ()))))
 
 
 def normalize_tool_args(args: dict) -> dict:

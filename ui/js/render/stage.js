@@ -77,6 +77,16 @@ const MARKS = {
   skip: "nothing to do here",
 };
 
+/* THE RUN HEADER'S MARK ONCE IT ENDED, by how it ended (the header's `r-` class): drawn in the ring's place */
+const TICK = '<path class="end-glyph" d="M7.5 12.4l3 3 6-6.6"/>';
+const END_GLYPH = {
+  pass: TICK, notes: TICK,
+  concerns: '<path class="end-glyph" d="M12 7.2v6"/><path class="end-glyph" d="M12 16.6v.2"/>',
+  "repair-warn": '<path class="end-glyph" d="M12 7.2v6"/><path class="end-glyph" d="M12 16.6v.2"/>',
+  fail: '<path class="end-glyph" d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8"/>',
+  cancelled: '<path class="end-glyph" d="M8 12h8"/>', "repair-info": TICK,
+};
+
 /** A tool call in words: the backend's public label, else its name with the underscores gone
  *  ("zoom_to_region" -> "Zoom to region"). */
 export function toolWords(ev){
@@ -248,9 +258,10 @@ export const Stage = {
     else{this.clearEmpty();
       const g=document.createElement('div');g.className='im assistant';g.innerHTML=html;
       // ONE CARD, WHERE IT WAS: live it follows the plan line; a reload draws the conversation first, so the card
-      // goes back under that line, not under the last reply
-      const line=b.proceed_ask&&[...this.col().querySelectorAll(':scope > .im.assistant .txt')].reverse()
-        .find(t=>t.textContent.trim()===String(b.proceed_ask).trim());
+      // goes back under that line, not under the last reply - and so does a run's approved card (`plan_line`)
+      const ask=b.proceed_ask||b.plan_line;
+      const line=ask&&[...this.col().querySelectorAll(':scope > .im.assistant .txt')].reverse()
+        .find(t=>t.textContent.trim()===String(ask).trim());
       const at=line&&line.closest('.im');
       if(at)at.after(g);else this.col().appendChild(g);
       this._briefEl=g;}
@@ -259,6 +270,16 @@ export const Stage = {
     this._planBar(live,b.proceed_ask&&go?go:null);
     this._partMatches(b.part_matches,parts,'');
     this.scrollBottom();},
+
+  /* A RUN'S APPROVED PLAN CARD, on a reopened run (the history serves it naming its run): drawn under its plan line, as
+     it stood when Proceed was pressed - no plan bar, no Proceed. A card for another run of the conversation is not drawn
+     (the history keeps the last run's only). */
+  approvedCard(b,runId){
+    if(!b||!b.plan_line||(b.job_id&&runId&&String(b.job_id)!==String(runId)))return;
+    this._briefEl=null;this._briefSig='';
+    const{proceed_ask:_a,...card}=b;
+    this.brief(card,null,null,null);
+    this._briefEl=null;this._briefSig='';},
 
   /* THE PLAN BAR (NOTE-18): "3 requirements ▾ ........ Proceed", pinned above the chat box while the plan stands. The
      count opens the list in place (each row: the words, the size, its face or part chips with their x); with no
@@ -995,7 +1016,11 @@ export const Stage = {
       if(items.length)html+=`<ul class="rr-dec">${items.map((h,i)=>i<DESIGN_SHOWN?h:h.replace('<li','<li class="rr-more"')).join('')}`
         +(more>0?`<li class="rr-count">and ${more} more</li>`:'')+`</ul>`;
       row.hasMore=more>0;if(row.hasMore)row.chev.hidden=false;}
-    else html+=lines.map(t=>`<p class="rr-line">${esc(t)}</p>`).join('');
+    else{
+      if(row.key==='build'&&row.steps&&row.steps.length)html+=`<ul class="rr-steps">${row.steps.map(s=>s.t1==null
+        ?`<li class="now"><span class="rs-t">${esc(s.text)}</span></li>`
+        :`<li class="done"><span class="rs-t">${esc(s.text)}</span><span class="rs-d">${fmtDur(s.t1-s.t0)}</span></li>`).join('')}</ul>`;
+      html+=lines.map(t=>`<p class="rr-line">${esc(t)}</p>`).join('');}
     if(!html&&row.state==='done'&&(this._ended||row.skipped||row.key==='design')){
       const d=row.key==='repair'?{none:''}:rowDef(row.key),none=row.worked&&d.quiet?d.quiet:d.none;
       if(none)html=`<p class="rr-line none">${esc(none)}</p>`;}
@@ -1024,10 +1049,14 @@ export const Stage = {
     ROW_KEYS.forEach(k=>{const r=this.rows[k],el=r.liveEl;
       if(k!==key){if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}return;}
       const w=barWidth(v.progress);
-      const sig=JSON.stringify([v.current,v.note,!!w]);
+      // the build's steps are listed above it (`_buildStep`): the line then says only what they do not - the count
+      const listed=k==='build'&&!!r.steps&&r.steps.some(s=>s.t1==null);
+      const now=listed?(v.detail||''):(v.current||'');
+      if(listed&&!now&&!v.note&&!w){if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}return;}
+      const sig=JSON.stringify([now,v.note,!!w]);
       el.hidden=false;
       if(el.dataset.sig!==sig){el.dataset.sig=sig;
-        el.innerHTML=`<span class="rr-now" role="status">${esc(v.current||'')}</span>`
+        el.innerHTML=`<span class="rr-now" role="status">${esc(now)}</span>`
           +(v.note?`<span class="rr-note">${esc(v.note)}</span>`:'')
           +(w?`<span class="rr-bar" aria-hidden="true"><i style="width:${w}"></i></span>`:'');}
       else if(w){const f=el.querySelector('.rr-bar > i');if(f)f.style.width=w;}});},
@@ -1053,8 +1082,23 @@ export const Stage = {
       this._line(row,row.key==='build'?'say':'say:'+t,t);
       if(agent==='reviewer')row.reviewSaid=true;}
     else if(!/^Still /.test(t)&&row.lastStep!==t){row.lastStep=t;
-      this._step(row,`<div class="e-info">${esc(t)}</div>`);}
+      this._step(row,`<div class="e-info">${esc(t)}</div>`);
+      if(row.key==='build')this._buildStep(row,t);}
     Run.narrate(ev,this.now());this.drawLive();},
+  /* WHAT THE MESHER IS DOING, AS STEPS (owner, 2026-12-01: "Creating the mesh" said only "Meshing on the cloud
+     mesher…" for the whole build): each new step the mesher reports (contracts/narration's words) is a line under the
+     row, like the design's bullets - a step that ended ticked with its own time, the one running now marked. A count
+     moving inside a step stays on the live line under them. */
+  _buildStep(row,text){
+    const s=row.steps||(row.steps=[]),last=s[s.length-1];
+    if(last&&last.text===text&&last.t1==null)return;
+    const now=this.now();
+    if(last&&last.t1==null)last.t1=now;
+    s.push({text,t0:now,t1:null});
+    this._drawSaid(row);},
+  _endBuildSteps(row){
+    const last=row&&row.steps&&row.steps[row.steps.length-1];
+    if(last&&last.t1==null){last.t1=this.now();this._drawSaid(row);}},
   // A FRAME OF THE MESH-SO-FAR was published: a pointer, never geometry - handed on to whoever draws it.
   meshPartial(phase,key){onMeshPartial(phase,key);},
   // THE RECEIPT a phase published: deterministic rows. The design's is the row's decisions (in view);
@@ -1075,6 +1119,7 @@ export const Stage = {
   endMesh(cells){this.ensureProc();
     const n=Number(cells);
     const words=Number.isFinite(n)&&n>0?`${countWords(n)} ${this._unit||'cells'}`:'';
+    this._endBuildSteps(this.rows.build);
     if(words)this._line(this.rows.build,'built',`Mesh built: ${words}.`);
     this.meshBar=null;
     // the count said again once the checks have started (the measured one) moves the line, not the run
@@ -1124,7 +1169,7 @@ export const Stage = {
       ['design','build','review'].forEach(k=>{const r=this.rows[k];this._close(r);
         Object.assign(r,{state:'todo',worst:0,verdict:null,mark:null,lastStep:null});
         if(k==='review'){r.checks={n:0,bad:[]};r.lines.clear();r.reviewSaid=false;}
-        if(k==='build'){r.lines.delete('built');r.lines.delete('say');r.built=false;}
+        if(k==='build'){r.lines.delete('built');r.lines.delete('say');r.built=false;r.steps=[];}
         const sep=document.createElement('div');sep.className='tl-att';sep.textContent=`Attempt ${n}`;
         r.body.appendChild(sep);});
       last.mark='back';
@@ -1315,11 +1360,18 @@ export const Stage = {
     const repairSaid=data.repair?this._repairEnded(data.repair,!!data.pass&&data.repair.choice!=='standalone'):null;
     if(cancelled)open.forEach(n=>{n.mark='ended';});
     else if(failed&&!rows.some(n=>n.state!=='todo'&&this.markOf(n)==='bad'))open.forEach(n=>{n.mark='bad';});
-    if(concerns&&this.rows&&this.rows.review.verdict==='FAIL')this.rows.review.mark='warn';
+    // A DELIVERED MESH'S REVIEW NEVER WEARS A CROSS when every check on it passed: a request for one more pass that was
+    // not acted on is a quiet note under a tick (owner, 2026-12-01: an X over "All 11 checks passed"); with concerns,
+    // the warning it always was
+    const rv=this.rows&&this.rows.review;
+    if(concerns&&rv&&rv.verdict==='FAIL')rv.mark='warn';
+    else if(rv&&data.pass&&rv.verdict==='FAIL'&&!rv.checks.bad.length){rv.mark='done';
+      if(rv.checks.n)this._line(rv,'kept','It passed every check, so it was delivered as it is.');}
     // a mesh still running when the run ended stops where it is
     this.meshBar=null;
     // the open rows close when the job ended, and the run's clock stops there
     this.at(data.endedAt);
+    if(this.rows)this._endBuildSteps(this.rows.build);
     {const t0=Date.parse(data.createdAt||''),t1=Date.parse(data.endedAt||'');
      Run.final({...data,concerns,notes,totalMs:t0>0&&t1>0?t1-t0:(this.t0?this.now()-this.t0:null)},this.now());}
     open.forEach(n=>this._close(n));
@@ -1347,6 +1399,9 @@ export const Stage = {
     const repairTitle=!repairTone||repairTone==='repair-info'?'Repair finished'
       :repairSaid.head==='CAD repaired.'?'CAD repaired, but it may not mesh':repairSaid.head.replace(/\.$/,'');
     if(this.proc){this.proc.classList.add('done','r-'+(repairTone||outcome));   // the header's mark takes the verdict's colour
+      // A FINISHED RUN WEARS A FINISHED MARK - a tick, a cross, a "!" or a dash - never the running ring standing still
+      const orb=this.proc.querySelector('.proc-orb'),end=repairTone||outcome;
+      if(orb)orb.innerHTML='<circle class="end-ring" cx="12" cy="12" r="10"/>'+(END_GLYPH[end]||END_GLYPH.pass);
       // ONE STATEMENT OF THE ENDING: the title says it; the clock beside it is the run's one total time
       this.proc.querySelector('.proc-title').textContent=this._repairOnly?(data.pass?repairTitle:cancelled?'Run cancelled':'Repair failed')
         :concerns?'Mesh ready, with concerns':notes?'Mesh ready, with notes':data.pass?'Mesh ready':cancelled?'Run cancelled':'Run failed';

@@ -117,6 +117,7 @@ class _Tap:
         self.events, self.held, self.consuming = events, holding, True
         self.on_stop = None     # a job that lands while the drain is under way
         self.neighbour = None   # the geometry worker on the same VM: None = nobody answered
+        self.on_neighbour_stop = None   # a check it takes in the moment before it stops taking
 
     def holding(self):
         return self.held
@@ -137,6 +138,14 @@ class _Tap:
     def resume_taking(self):
         self.events.append("resume_taking")
         self.consuming = True
+
+    def neighbour_stop_taking(self):
+        self.events.append("neighbour_stop")
+        if self.on_neighbour_stop:
+            self.on_neighbour_stop(self)
+
+    def neighbour_resume_taking(self):
+        self.events.append("neighbour_resume")
 
 
 class _Group:
@@ -185,8 +194,8 @@ def test_a_clean_drain_comes_before_the_removal():
     # lock, stop taking, (confirm, settle), ask the geometry worker, look again under the lock,
     # THEN remove - and the lock is held past the removal so the next worker reads a group that
     # already counts it
-    assert events == ["state", f"lock:{ir.RETIRE_LOCK_SECONDS}", "stop_taking", "ask_neighbour",
-                      "state", "remove_self"]
+    assert events == ["state", f"lock:{ir.RETIRE_LOCK_SECONDS}", "stop_taking", "neighbour_stop",
+                      "ask_neighbour", "state", "remove_self"]
 
 
 def test_a_geometry_check_running_on_the_same_vm_keeps_it():
@@ -196,7 +205,34 @@ def test_a_geometry_check_running_on_the_same_vm_keeps_it():
     tap.neighbour = 1
     clock.t += 10 * MIN
     assert r.tick() is Action.STAY
-    assert "remove_self" not in events and events[-2:] == ["resume_taking", "unlock"]
+    assert "remove_self" not in events and events[-3:] == ["resume_taking", "neighbour_resume", "unlock"]
+
+
+
+
+def test_a_check_the_geometry_worker_takes_while_the_vm_drains_keeps_the_vm():
+    # dev-areen 2026-12-01 05:51: the naming of a tail plane was taken by the geometry worker of a VM whose
+    # deletion had begun, and lost with it. Both workers stop taking work FIRST; a check taken in the moment
+    # before the geometry worker stopped is in its answer, so the VM stays and both take work again.
+    events: list[str] = []
+    r, clock, tap = _retirer(events, group_states=[_group()])
+
+    def _took_one_just_before_stopping(t):
+        t.neighbour = 1
+    tap.on_neighbour_stop = _took_one_just_before_stopping
+    clock.t += 10 * MIN
+    assert r.tick() is Action.STAY
+    assert "remove_self" not in events
+    assert events.index("neighbour_stop") < events.index("ask_neighbour")
+    assert events[-3:] == ["resume_taking", "neighbour_resume", "unlock"]
+
+
+def test_the_geometry_worker_takes_no_new_check_once_the_vm_is_removed():
+    events: list[str] = []
+    r, clock, _tap = _retirer(events, group_states=[_group()])
+    clock.t += 10 * MIN
+    assert r.tick() is Action.RETIRE
+    assert "neighbour_resume" not in events and events.index("neighbour_stop") < events.index("remove_self")
 
 
 def test_a_geometry_worker_that_does_not_answer_does_not_hold_the_vm():
@@ -238,7 +274,7 @@ def test_a_job_that_arrives_during_the_drain_is_kept_and_nothing_is_removed():
     clock.t += 10 * MIN
     assert r.tick() is Action.STAY
     assert "remove_self" not in events
-    assert events[-2:] == ["resume_taking", "unlock"]
+    assert events[-3:] == ["resume_taking", "neighbour_resume", "unlock"]
     assert r.idle_seconds < 60       # the idle clock starts again
 
 
@@ -249,7 +285,7 @@ def test_a_group_that_reached_its_floor_while_draining_is_left_alone():
                                                     _group(target_size=1)])
     clock.t += 10 * MIN
     assert r.tick() is Action.STAY
-    assert "remove_self" not in events and events[-2:] == ["resume_taking", "unlock"]
+    assert "remove_self" not in events and events[-3:] == ["resume_taking", "neighbour_resume", "unlock"]
 
 
 def test_while_another_worker_is_retiring_nobody_else_drains():
@@ -266,7 +302,7 @@ def test_a_refused_removal_resumes_work_and_names_the_grant(caplog):
     clock.t += 10 * MIN
     with caplog.at_level("ERROR"):
         assert r.tick() is Action.STAY
-    assert events[-2:] == ["resume_taking", "unlock"]
+    assert events[-3:] == ["resume_taking", "neighbour_resume", "unlock"]
     assert "gcloud ... once" in caplog.text
     # and it does not hammer the API: nothing again until the back-off has passed
     n = len(events)
@@ -281,7 +317,7 @@ def test_a_consumer_that_will_not_stop_means_no_removal():
     tap.stop_taking = lambda: events.append("stop_taking")   # never confirms
     clock.t += 10 * MIN
     assert r.tick() is Action.STAY
-    assert "remove_self" not in events and events[-2:] == ["resume_taking", "unlock"]
+    assert "remove_self" not in events and events[-3:] == ["resume_taking", "neighbour_resume", "unlock"]
 
 
 def test_an_outdated_worker_recycles_under_the_longer_lock():
@@ -527,7 +563,10 @@ def test_the_celery_tap_asks_the_geometry_worker_on_its_own_vm(monkeypatch):
                 if boom:
                     raise ConnectionError("broker away")
                 return replies
-            return types.SimpleNamespace(active=active)
+
+            def reserved():
+                return {}
+            return types.SimpleNamespace(active=active, reserved=reserved)
         return types.SimpleNamespace(control=types.SimpleNamespace(inspect=inspect))
 
     monkeypatch.setattr(socket, "gethostname", lambda: "dev-workers-w95h")
@@ -556,3 +595,45 @@ def test_the_worker_starts_it_when_ready():
     src = open(celery_worker.__file__, encoding="utf-8").read()
     ready = src[src.index("@worker_ready.connect"):]
     assert "start_idle_retire(CeleryTap(sender" in ready[: ready.index("\n\n\n")]
+
+
+def test_the_celery_tap_stops_and_resumes_the_geometry_worker_on_its_own_vm(monkeypatch):
+    import socket
+    import types
+
+    from meshpipeline.runtime import celery_worker
+    calls: list = []
+
+    def _control(boom=False):
+        def call(name):
+            def _f(queue, destination, reply, timeout):
+                calls.append((name, queue, destination))
+                if boom:
+                    raise ConnectionError("broker away")
+            return _f
+        return types.SimpleNamespace(control=types.SimpleNamespace(cancel_consumer=call("cancel"),
+                                                                   add_consumer=call("add")))
+
+    monkeypatch.setattr(socket, "gethostname", lambda: "dev-workers-w95h")
+    tap = _tap({"simulation_jobs"})
+    monkeypatch.setattr(celery_worker, "celery_app", _control())
+    tap.neighbour_stop_taking()
+    tap.neighbour_resume_taking()
+    assert calls == [("cancel", "geometry_checks", ["geometry@dev-workers-w95h"]),
+                     ("add", "geometry_checks", ["geometry@dev-workers-w95h"])]
+    monkeypatch.setattr(celery_worker, "celery_app", _control(boom=True))
+    tap.neighbour_stop_taking()          # never raises: staying is always safe
+    tap.neighbour_resume_taking()
+
+
+def test_a_check_received_but_not_started_counts_as_held(monkeypatch):
+    import socket
+    import types
+
+    from meshpipeline.runtime import celery_worker
+    node = "geometry@dev-workers-w95h"
+    app = types.SimpleNamespace(control=types.SimpleNamespace(inspect=lambda destination, timeout: types.SimpleNamespace(
+        active=lambda: {node: []}, reserved=lambda: {node: [{}]})))
+    monkeypatch.setattr(socket, "gethostname", lambda: "dev-workers-w95h")
+    monkeypatch.setattr(celery_worker, "celery_app", app)
+    assert _tap({"simulation_jobs"}).neighbour_holding() == 1

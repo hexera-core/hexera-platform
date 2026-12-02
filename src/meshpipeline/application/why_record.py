@@ -43,6 +43,9 @@ def _own_format(candidates: list[str], fmt: str) -> list[str]:
 _PICK_WORDS = {
     "ENG-2": "it is the home engine for {shape}, so it goes first{reason}.",
     "ENG-3": "its lab record for {shape} clearly beats the home engine's{reason}.",
+    "ENG-12": "it is the first pick for a closed CAD solid in this flow{reason}.",
+    "ENG-13": "it is the first pick for a file that is not one clean closed solid, wrapped into one first{reason}.",
+    "ENG-16": "it is the first pick for flow through a CAD part with its openings confirmed{reason}.",
     "ENG-4": "it ranked first on its lab record for {shape}{reason}.",
     "ENG-4-thin": "it ranked first for {shape}, on little lab evidence{reason}.",
     "ENG-6": "the user named it, so it is never switched on its own.",

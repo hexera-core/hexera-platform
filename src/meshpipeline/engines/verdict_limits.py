@@ -22,17 +22,32 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from meshpipeline.engines.size_smoothness import WALL_FRONT_LIMIT as _SIZE_FRONT_LIMIT
+
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
 _OPENFOAM_HEX = ("snappy", "cfmesh", "snappy_multiregion")
 #: the engines that build one connected fluid region (a second region is a disconnected one)
-_ONE_REGION = ("snappy", "cfmesh", "gmsh", "vmtk")
+_ONE_REGION = ("snappy", "cfmesh", "gmsh", "vmtk", "bodyfit")
 #: the engines whose internal meshes the resolution floor measures (engines/passage_flow)
 _PASSAGE_MEASURED = ("snappy", "cfmesh", "gmsh", "vmtk", "netgen")
 #: every flow engine
-_ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "netgen")
+_ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "netgen", "bodyfit")
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"
+#: VER-2's one non-orthogonality bar for every flow mesh (degrees) and its row's label
+NON_ORTHO_LIMIT = 70.0
+NON_ORTHO_LABEL = "Worst face non-orthogonality"
+#: past this a solver's non-orthogonal correction no longer holds the solution (the row's words say so)
+NON_ORTHO_SOLVER_CEILING = 85.0
+#: every flow engine whose mesh is a finite-volume mesh judged by checkMesh's measure, gmsh aside (it also builds FEA
+#: meshes, so its row names the flows)
+_FLOW_FV = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid")
+#: VER-26's flow meshers: every finite-volume flow engine but the snap-grid engine, whose electronics grids step their
+#: cells at thin layers by design (its limit is stated once, in engines/size_smoothness)
+_FLOW_SMOOTH = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit")
+#: the keys the engines record their count of faces past 70 degrees under (checkMesh's "severely non-orthogonal")
+_OVER_70_KEYS = ("severe_non_ortho_faces", "non_ortho_faces_over_70", "nonortho_over_70")
 
 
 @dataclass(frozen=True)
@@ -59,21 +74,14 @@ class Limit:
 
 #: THE PRODUCTION LIMITS (VER-2), per engine and purpose.
 PRODUCTION_LIMITS: tuple[Limit, ...] = (
-    Limit("max_non_ortho", "Worst face non-orthogonality", "<=", 70.0, _OPENFOAM_HEX,
-          source=_CHECKMESH),
-    # Netgen's tetrahedra + prisms as an OpenFOAM polyMesh: the same checkMesh bar as the hex meshers
-    # (a Netgen mesh is several separate regions where the staged boundary is - a left and a right
-    # carotid - so it is not held to one region)
-    Limit("max_non_ortho", "Worst face non-orthogonality", "<=", 70.0, ("netgen",),
-          source=_CHECKMESH),
-    # VMTK's tetrahedra + prisms: the same bar as the other flow meshers (VER-2), read off VMTK's own quality
-    # record, which measures non-orthogonality as checkMesh does (engines/vmtk/vmtk_runner.check_mesh)
-    Limit("max_non_ortho", "Worst face non-orthogonality", "<=", 70.0, ("vmtk",),
-          source="engines/vmtk/vmtk_runner.check_mesh (tet_non_orthogonality, checkMesh's measure)"),
-    Limit("max_non_ortho", "Worst face non-orthogonality a CFD solver can correct", "<=", 85.0,
-          ("gmsh",), topologies=_CFD,
-          source="engines/gmsh/criteria.py (also gmsh's gating bar, so a mesh past it never "
-                 "validates)"),
+    # ONE BAR FOR EVERY FLOW MESH (VER-2): the worst face non-orthogonality at most 70 degrees, whoever built it - the
+    # hex meshers, Netgen's and VMTK's tetrahedra with prisms (VMTK reads it off its own record, measured as checkMesh
+    # measures it: engines/vmtk/vmtk_runner.check_mesh), the CAD-fitted mesher, the snap-grid engine, and gmsh on a
+    # flow (its FEA meshes are judged by the FEA rows). The CAD-fitted mesher had no row: a grounded part delivered at
+    # 86.6 degrees (462 faces past 70) read as a measured pass (combined-branch smoke, 1 Dec); gmsh's was 85.
+    Limit("max_non_ortho", NON_ORTHO_LABEL, "<=", NON_ORTHO_LIMIT, _FLOW_FV, source=_CHECKMESH),
+    Limit("max_non_ortho", NON_ORTHO_LABEL, "<=", NON_ORTHO_LIMIT, ("gmsh",), topologies=_CFD,
+          source=_CHECKMESH + "; gmsh on a flow (its own gating bar stays 85: engines/gmsh/criteria.py)"),
     Limit("skew_fraction", "Share of skewed faces", "<=", 5e-4, ("snappy", "cfmesh"),
           source="checkMesh's skewness bars (maxInternalSkewness 4, maxBoundarySkewness 20) as a "
                  "share of all faces (engines/snappy/criteria.py): a production limit on a sound "
@@ -95,6 +103,18 @@ PRODUCTION_LIMITS: tuple[Limit, ...] = (
           source="the executor's measured requirement checks (requirement_caveats)"),
     Limit("size_concerns", "A believable size for what it is", "<=", 0, _ALL,
           source="contracts/unit_plausibility (the delivered body's size against what it is)"),
+    # VER-26: HOW EVENLY THE CELL SIZE CHANGES, for every flow mesher (engines/size_smoothness): the share of the wall's
+    # area by a size jump across flat wall that no feature of the part calls for. Angle and skewness never see it: a
+    # cfMesh elbow whose wall was a patchwork of fine and coarse slabs, borders stair-stepped across flat faces, read
+    # "passed" (dev-areen, 1 Dec)
+    Limit("size_smoothness", "Wall where the cell size jumps in patches, with no feature of the part to call for it (share of its area)", "<=",
+          _SIZE_FRONT_LIMIT, _FLOW_SMOOTH,
+          source="docs/RULES.md VER-26 (engines/size_smoothness.py: wall faces 1.6x apart in size on flat wall, no "
+                 "face turned 30 degrees nor the rim within 8 cells; board meshes 0-1.4%, a box-refined patchwork "
+                 "13.4%)"),
+    Limit("size_smoothness", "Wall where the cell size jumps in patches, with no feature of the part to call for it (share of its area)", "<=",
+          _SIZE_FRONT_LIMIT, ("gmsh",), topologies=_CFD,
+          source="docs/RULES.md VER-26 (engines/size_smoothness.py); gmsh on a flow"),
     Limit("cad_fidelity_concerns", "Follows the CAD it was built from (measures missed)", "<=", 0,
           ("snappy", "cfmesh", "gmsh"), topologies=_CFD,
           source="engines/cad_fidelity.py (wall within a cell of the CAD, the CAD reached, the "
@@ -130,6 +150,27 @@ def _passage(quality: Mapping) -> tuple[float | None, float | None]:
     return v.cells_across, v.floor
 
 
+def non_ortho_words(quality: Mapping, measured: Any, limit: Any) -> str:
+    """VER-2's non-orthogonality row, said in the row's own form with what the number alone leaves out: how many
+    faces are past the limit and, past NON_ORTHO_SOLVER_CEILING, that a solver's correction no longer holds there.
+    "" when the worst face meets the limit, was not measured, or there is nothing to add (no count, under the
+    ceiling: the generic row says it)."""
+    worst, lim = _num(measured), _num(limit)
+    if worst is None or lim is None or worst <= lim:
+        return ""
+    count = next((int(v) for v in (_num(quality.get(k)) for k in _OVER_70_KEYS) if v is not None), None)
+    past = worst > NON_ORTHO_SOLVER_CEILING
+    if not count and not past:
+        return ""
+    said = f"{NON_ORTHO_LABEL}: measured {worst:.1f}, limit at most {lim:.0f}"
+    if count:
+        said += f" ({count:,} face{'s' if count != 1 else ''} past it)"
+    if past:
+        said += (f" - past {NON_ORTHO_SOLVER_CEILING:.0f} degrees a solver's non-orthogonal correction no longer holds "
+                 "the solution there")
+    return said
+
+
 def wall_treatment(quality: Mapping) -> str:
     """The wall treatment the delivered mesh was built for ("resolved", "functions", or ""), read off
     the y+ row of its requirements record (CFDREQ-13's wording: "a resolved wall: ...", "wall
@@ -152,10 +193,22 @@ def coverage_words(quality: Mapping, measured: Any, limit: Any) -> str:
     line names the treatment the wall was built for, how much of the wall it reached, and what the first
     cell is where the layers did not grow - the wall's own cell. "" when coverage meets the limit or the
     treatment is not known (the generic row stands)."""
+    if quality.get("layer_coverage_basis") == "first_cell_unmeasured":
+        # RUN-19: a wall-function wall whose first cells were not measured - said, never judged on the layer count
+        from meshpipeline.engines.cfd_requirements import unmeasured_words
+        said = unmeasured_words(quality)
+        return said[0].upper() + said[1:] if said else ""
     try:
         got, lim = float(measured), float(limit)
     except (TypeError, ValueError):
         return ""
+    if quality.get("layer_coverage_basis") == "first_cell":
+        # CFDREQ-52: a wall-function ask is judged on the first cell - said met or not, with the thin parts apart
+        from meshpipeline.engines.cfd_requirements import treated_words
+        said = treated_words(quality)
+        if said:
+            return (f"Wall functions need the first cell at the height asked: the wall is treated on {got:.0f}% "
+                    f"(we aim for at least {lim:.0f}%) - " + said)
     if got >= lim:
         return ""
     tall = _by_height(quality, got, lim)
@@ -229,6 +282,59 @@ def _cut_stacks(quality: Mapping, cells_pct: float) -> str:
 
 #: VER-13: separate passages side by side are held to their own count of regions; openings left unmeshed are told
 SIDE_BY_SIDE_RULE = "VER-13"
+#: VER-24: every opening the user confirmed is a boundary of the delivered mesh (a patch with faces), else no pass
+OPENINGS_MESHED_RULE = "VER-24"
+#: VER-25: a mesh built on a staged wall that does not match the part's own faces is no pass
+WALL_MATCHES_PART_RULE = "VER-25"
+#: VER-25: the staged inside and the fluid built from the part's own faces are the same space within this share
+STAGED_FLUID_BAND = 0.05
+#: VER-25: the engines whose internal mesh is built on the fluid from the part's own faces, not on the staged wall
+CAD_FLUID_ENGINES = ("bodyfit",)
+
+
+def staged_fluid_off(quality: Mapping) -> float | None:
+    """VER-25: how far the staged inside's volume is off the fluid built from the part's own faces, as a share of the
+    latter (+ larger, - smaller); None unless both were measured."""
+    c, s = _num(quality.get("cad_fluid_volume_m3")), _num(quality.get("staged_fluid_volume_m3"))
+    if c is None or s is None or c <= 0.0 or s <= 0.0:
+        return None
+    return (s - c) / c
+
+
+def wall_matches_row(quality: Mapping, engine: str) -> dict | None:
+    """VER-25: the row holding the mesh's wall to the part's own faces, on an internal flow with both volumes; a mesh
+    built on the staged wall more than STAGED_FLUID_BAND off the CAD's fluid misses it (139975 on the CFD board: a
+    tube's 0.5 mm metal staged as fluid, 757 mm3 against 588, and today's product passed it)."""
+    off = staged_fluid_off(quality)
+    if off is None:
+        return None
+    on_cad = str(engine or "") in CAD_FLUID_ENGINES
+    c, s = float(quality["cad_fluid_volume_m3"]), float(quality["staged_fluid_volume_m3"])
+    row = {"key": "wall_matches_part", "op": "<=", "limit": round(STAGED_FLUID_BAND * 100.0, 1),
+           "measured": 0.0 if on_cad else round(abs(off) * 100.0, 1),
+           "label": "The mesh's wall is the part's own faces (staged inside against the CAD's fluid, %)",
+           "source": "docs/RULES.md VER-25", "rule": WALL_MATCHES_PART_RULE}
+    if abs(off) > STAGED_FLUID_BAND:
+        if on_cad:
+            row["said"] = (f"The staged inside differs from the fluid built from your part's own faces by about "
+                           f"{abs(off) * 100.0:.0f}%; this mesh was built on the part's own faces")
+        elif s > c:
+            row["said"] = ("The wall this mesh was built on does not match the part's own faces: about "
+                           f"{(s - c) / s * 100.0:.0f}% of its volume is the part's material")
+        else:
+            row["said"] = ("The wall this mesh was built on does not match the part's own faces: about "
+                           f"{(c - s) / c * 100.0:.0f}% of the part's fluid is missing from it")
+    return row
+
+
+def openings_not_reached(quality: Mapping, patch_face_counts: Mapping | None, told: Sequence[str] = ()) -> list[str]:
+    """VER-24: the confirmed openings (the staging's measured openings, quality "port_openings_m2") with no face in the
+    delivered mesh, those already told as unmeshed (VER-13, INS-40) aside. [] when either record is missing."""
+    ports = quality.get("port_openings_m2")
+    if not isinstance(ports, Mapping) or not isinstance(patch_face_counts, Mapping):
+        return []
+    skip = {str(n) for n in told or ()}
+    return sorted(str(n) for n in ports if str(n) not in skip and int(patch_face_counts.get(n) or 0) <= 0)
 
 
 def _side_by_side(quality: Mapping) -> int:
@@ -258,6 +364,9 @@ def _measured(key: str, quality: Mapping, facts: Mapping) -> Any:
         return _cad_fidelity_concerns(quality)
     if key in ("requirement_near_misses", "size_concerns"):
         return facts.get(key)
+    if key == "size_smoothness":
+        from meshpipeline.engines.size_smoothness import front_share
+        return front_share(quality)
     return quality.get(key)
 
 
@@ -347,7 +456,18 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
         rule = {"rule": SIDE_BY_SIDE_RULE} if side > 1 else {}
         row = {"key": lim.key, "label": label, "op": lim.op, "limit": limit,
                "measured": _plain(measured), "source": lim.source, **rule}
+        if lim.key == "max_non_ortho":
+            said = non_ortho_words(quality, measured, limit)
+            if said:
+                row["said"] = said
+        _got, _lim = _num(measured), _num(limit)
+        if lim.key == "size_smoothness" and _got is not None and _lim is not None and _got > _lim:
+            from meshpipeline.engines.size_smoothness import words as _smooth_words
+            row["said"] = _smooth_words(_got, _lim)
+            row["rule"] = "VER-26"
         if lim.key == "layer_coverage_pct":
+            if quality.get("layer_coverage_basis") in ("first_cell", "first_cell_unmeasured"):
+                row["label"] = "Wall with its first cell at the height asked, or smaller where the part is thin (percent)"
             said = coverage_words(quality, measured, limit)
             if said:
                 row["said"] = said
@@ -366,6 +486,23 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
                        "source": "docs/RULES.md INS-40 (cad/fluid_passages.plan_passages)",
                        "rule": SIDE_BY_SIDE_RULE,
                        **({"said": said} if said else {})})
+    if topology == "internal" and isinstance(quality.get("port_openings_m2"), Mapping):
+        # VER-24: an opening the user confirmed that the delivered mesh has no face on is a wrong mesh, never a pass
+        # (on the CFD board today's product passed 157703, 178387, 178388, 184526 and 186986 with one gone)
+        missing = openings_not_reached(quality, mf.get("patch_face_counts"),
+                                       told if isinstance(told, (list, tuple)) else ())
+        row = {"key": "openings_reached", "op": "empty", "limit": [], "measured": missing,
+               "label": "Every opening you confirmed is a boundary of the mesh",
+               "source": "docs/RULES.md VER-24", "rule": OPENINGS_MESHED_RULE}
+        if missing:
+            names = " and ".join(missing)
+            row["said"] = (f"The fluid does not reach {names}: the mesh has no face there, so no flow can enter or "
+                           f"leave through {'them' if len(missing) > 1 else 'it'}")
+        limits.append(row)
+    if topology == "internal":
+        wall_row = wall_matches_row(quality, engine)
+        if wall_row is not None:
+            limits.append(wall_row)
     for row in _declared_advisory(engine):
         limits.append({**row, "measured": _plain(quality.get(row["key"]))})
     limits.extend(fea_limits(quality))
@@ -544,5 +681,7 @@ def words(row: Mapping) -> str:
     return f"{row.get('label')}: measured {measured}, limit {op}{limit_text}"
 
 
-__all__ = ["FEA_RULES_ROW", "PRODUCTION_LIMITS", "Limit", "coverage_words", "fea_limits", "gating_rows", "production_limit",
-           "inputs_for", "limits_for", "wall_treatment", "words"]
+__all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "STAGED_FLUID_BAND",
+           "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows", "inputs_for",
+           "limits_for", "openings_not_reached", "production_limit", "staged_fluid_off", "wall_matches_row",
+           "wall_treatment", "words"]

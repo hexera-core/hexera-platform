@@ -32,8 +32,10 @@ def test_a_cfd_mesh_with_steep_cells_says_the_solver_needs_care():
     line = N.quality_line(CFD_STEEP)
     assert line == ("The mesh is built, with a few steep cells the solver needs care with: 2.7M cells, "
                     "worst non-orthogonality 68°, worst skewness 19.")
-    good = N.quality_line({"cells": 2081224, "max_non_ortho": 44.5, "max_skewness": 1.9})
-    assert good == "Quality looks good: 2.1M cells, worst non-orthogonality 44°, worst skewness 1.9."
+    # VER-26: good only when the verdict's whole table is met (past_limits empty), never from angle and skew alone
+    q = {"cells": 2081224, "max_non_ortho": 44.5, "max_skewness": 1.9}
+    assert N.quality_line(q, past_limits=[]) ==         "Quality looks good: 2.1M cells, worst non-orthogonality 44°, worst skewness 1.9."
+    assert N.quality_line(q) == "The mesh is built: 2.1M cells, worst non-orthogonality 44°, worst skewness 1.9."
 
 
 def test_nothing_measured_says_nothing():

@@ -83,12 +83,37 @@ def _last_of(text: str, patterns) -> tuple[str, str] | None:
     return best
 
 
+#: THE STEP A MESHER NOTES ITSELF, when its logs say nothing this module can read (hex core: its stages are Python
+#: steps whose output is its own): {"key", "label"}, written at each step's start (`note`). When it is newer than every
+#: log it is the stage now.
+STAGE_FILE = "mesh_stage.json"
+
+
+def note(workspace, key: str, label: str = "") -> None:
+    """The mesher starts step `key` (a key of contracts/narration.STAGES, so the user reads its plain words). One small
+    write; never raises - a step nobody hears of is a line with only its clock."""
+    import json
+    import time
+    try:
+        (Path(workspace) / STAGE_FILE).write_text(json.dumps({"key": str(key), "label": str(label or key),
+                                                              "at": round(time.time(), 1)}))
+    except OSError:
+        pass
+
+
 def read_stage(workspace) -> dict | None:
     """The stage the mesher in `workspace` is at now: {"key", "label", "tool"}, from the log
-    written most recently; None when there is no log yet, or none this knows."""
+    written most recently (or the step file a mesher notes itself, `note`, when that is newer);
+    None when there is no log yet, or none this knows."""
     try:
         ws = Path(workspace)
         logs = [p for p in [*ws.glob("*.log"), *ws.glob("*/*.log")] if p.is_file()]
+        noted = ws / STAGE_FILE
+        if noted.is_file() and (not logs or noted.stat().st_mtime >= max(p.stat().st_mtime for p in logs)):
+            import json
+            step = json.loads(noted.read_text())
+            if step.get("key"):
+                return {"key": str(step["key"]), "label": str(step.get("label") or step["key"]), "tool": "noted"}
         if not logs:
             return None
         newest = max(logs, key=lambda p: p.stat().st_mtime)
@@ -123,4 +148,4 @@ def read_stage(workspace) -> dict | None:
         return None
 
 
-__all__ = ["read_stage"]
+__all__ = ["STAGE_FILE", "note", "read_stage"]

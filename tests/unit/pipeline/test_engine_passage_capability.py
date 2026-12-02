@@ -85,7 +85,7 @@ def test_every_internal_engine_declares_how_many_passages_one_job_meshes():
     # Netgen fills every closed piece of the staged boundary in one volume; snappy fills the one
     # its seed point is in; VMTK and gmsh fill one lumen / one volume
     assert declared == {"cfmesh": MAX_PASSAGES, "netgen": MAX_PASSAGES, "snappy": 1, "vmtk": 1,
-                        "gmsh": 1}
+                        "gmsh": 1, "bodyfit": 1}
 
 
 def test_the_snappy_refusal_names_the_engines_the_declarations_name():
@@ -96,12 +96,12 @@ def test_the_snappy_refusal_names_the_engines_the_declarations_name():
 
 
 @pytest.mark.parametrize("n, flow, expect", [
-    (None, "internal", {"cfmesh", "snappy", "vmtk", "gmsh", "netgen"}),   # not counted: nothing ruled out
-    (1, "internal", {"cfmesh", "snappy", "vmtk", "gmsh", "netgen"}),
+    (None, "internal", {"cfmesh", "snappy", "vmtk", "gmsh", "netgen", "bodyfit"}),   # not counted: nothing ruled out
+    (1, "internal", {"cfmesh", "snappy", "vmtk", "gmsh", "netgen", "bodyfit"}),
     (2, "internal", {"cfmesh", "netgen"}),
     (MAX_PASSAGES, "internal", {"cfmesh", "netgen"}),
     (MAX_PASSAGES + 1, "internal", set()),
-    (5, "external", {"cfmesh", "snappy", "gmsh"}),                # passages are an internal fact
+    (5, "external", {"cfmesh", "snappy", "gmsh", "bodyfit"}),                # passages are an internal fact
 ])
 def test_the_capability_filter(n, flow, expect):
     order = ladder_order(flow)

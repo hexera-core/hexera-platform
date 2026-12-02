@@ -26,7 +26,7 @@ ones that did not fit were dropped with a one-line note; the mesh then ran for u
 gate refused it for the very spots that were dropped (19 of 59 dev-side failures of the round-4
 lab sweep). Now the cost of meeting the rule everywhere is worked out BEFORE meshing:
   * it fits the plan's budget - meshed as planned;
-  * it fits the compute limit (CELL_HARD_LIMIT, the only cell-count gate) - the run's budget is
+  * it fits the compute limit (RUN-18's job_limit: the size built without asking, or the user's count) - the run's budget is
     raised to what the rule needs, and the run says so;
   * it does not fit even the limit - the narrow spots are refined to as many cells across as
     the limit holds, and the run says so with the user's choices (GapPlan.options): accept fewer
@@ -368,6 +368,49 @@ def quality_plan(workspace) -> dict:
     return {QUALITY_KEY: {k: rec.get(k) for k in _QUALITY_FIELDS if k in rec}}
 
 
+#: CFDREQ-58: a real gap of the fluid the ports' check leaves unplanned (engines/snappy/drivers._staged_passage_field),
+#: named beside the case and carried to the delivery
+NAMED_GAP_FILE = "fluid_gap_named.json"
+NAMED_KEY = "fluid_gap_named"
+
+
+def _million(n: float) -> str:
+    n = float(n)
+    return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{n / 1e3:.0f} thousand"
+
+
+def write_named(workspace, plan: GapPlan | None) -> str:
+    """CFDREQ-58: the one plain line naming a real fluid gap left unresolved - how wide, what resolving it would
+    need, what to do - written beside the case (NAMED_GAP_FILE) and returned; '' (and no file) when `plan` found no
+    narrow spot. A record left by an earlier pass never speaks for this one."""
+    p = Path(workspace) / NAMED_GAP_FILE
+    p.unlink(missing_ok=True)
+    if plan is None or not plan.spots or not plan.narrowest_m:
+        return ""
+    lo = float(plan.narrowest_m)
+    hi = max([lo, *(2.0 * float(b.get("radius_m") or 0.0) for b in plan.regions or ())])
+    width = f"about {_mm(lo)}" if hi < 1.5 * lo else f"about {_mm(lo).replace(' mm', '')} mm to {_mm(hi)}"
+    need = float(plan.needed) * BUDGET_HEADROOM
+    words = (f"A narrow gap in the fluid, {width} wide, is not refined to the {plan.rule:.0f} cells across we aim "
+             f"for (it would need about {_million(need)} cells); ask for it if the flow through it matters")
+    try:
+        p.write_text(json.dumps({"rule": "CFDREQ-58", "words": words, "narrowest_m": lo, "widest_m": hi,
+                                 "spots": int(plan.spots), "where_m": list(plan.where_m or ()),
+                                 "needed": int(need)}), encoding="utf-8")
+    except OSError:
+        logger.warning("gap sizing: the named gap could not be written", exc_info=True)
+    return words
+
+
+def named_quality(workspace) -> dict:
+    """{NAMED_KEY: the named gap's record} for the delivered mesh's quality record, or {}."""
+    try:
+        d = json.loads((Path(workspace) / NAMED_GAP_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {NAMED_KEY: d} if isinstance(d, dict) and d.get("words") else {}
+
+
 def accepted_floor(workspace, engine_params) -> float | None:
     """The floor a resolution gate holds this mesh to when the approved run accepted fewer cells
     across its narrowest spots - read from the run's own gap record - or None (the rule's floor)."""
@@ -521,8 +564,8 @@ def estimate_from_traits(traits, *, limit: int | None = None) -> GapEstimate | N
     if not isinstance(cells, (int, float)) or isinstance(cells, bool) or cells <= 0:
         return None
     if limit is None:
-        import meshpipeline.settings.policy as polcfg
-        limit = int(polcfg.CELL_HARD_LIMIT)
+        from meshpipeline.engines.cell_need import job_limit
+        limit = int(job_limit())
     return GapEstimate(cells=float(cells), limit=int(limit), narrowest_m=get("narrowest_gap"),
                        narrowest_rel=get("narrowest_gap_rel"))
 

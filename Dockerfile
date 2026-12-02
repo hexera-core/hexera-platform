@@ -273,6 +273,43 @@ RUN mkdir -p /src/mmg && cd /src/mmg \
     && rm -rf /src/mmg
 
 
+FROM base AS alphawrap-build
+# CGAL 3D ALPHA WRAPPING, THE CFD WRAPS SKINS (WRAP-2 round a body, cad/alpha_wrap/wrap.py; WRAP-7 the inside of an
+# internal flow from seeds at its openings, cad/alpha_wrap/inside.py): a file that is not one clean closed
+# solid (loose faces, open edges, overlapping shells, a broken STL) is wrapped into one closed, outward skin before the
+# CAD-fitted mesher meshes it. Our own small program (deploy/docker/alphawrap.cpp) built against CGAL's header-only
+# library; only the program, its source, CGAL's licence texts and a VERSION line reach the mesh image.
+# LICENCE: CGAL's Alpha_wrap_3 (and Triangulation_3, AABB_tree, Polygon_mesh_processing, Surface_mesh it uses) are
+# GPL-3.0-or-later, so the built program is GPL-3.0-or-later. It runs as a separate program, never linked into our
+# code; docs/reference/third-party.md says what a distribution of the image would owe.
+# PINNED BY CONTENT: the CGAL 5.6.3 release archive, verified against a reviewed SHA-256 before it is unpacked. GMP
+# and MPFR (LGPL-3.0, Ubuntu's own packages) are linked statically, so the program needs only libc, libm and
+# libstdc++ at run time. Single-threaded and deterministic: the same soup gives the same skin.
+ARG CGAL_VERSION=5.6.3
+ARG CGAL_SHA256=b42c1109e4cdd72e2b0636022b5527710a23fc00c6e16e7a8f72cbfdc3eeae29
+RUN apt-get update && apt-get install -y --no-install-recommends libboost-dev libgmp-dev libmpfr-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/docker/alphawrap.cpp /src/alphawrap/alphawrap.cpp
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/CGAL/cgal/releases/download/v${CGAL_VERSION}/CGAL-${CGAL_VERSION}-library.tar.xz" \
+      -o /tmp/cgal.tar.xz \
+    && echo "${CGAL_SHA256}  /tmp/cgal.tar.xz" | sha256sum -c - \
+    && tar -xJ -C /src/alphawrap --no-same-owner -f /tmp/cgal.tar.xz \
+    && rm -f /tmp/cgal.tar.xz \
+    && cd /src/alphawrap \
+    && g++ -std=c++17 -O2 -DNDEBUG -DCGAL_HEADER_ONLY -frounding-math -I "CGAL-${CGAL_VERSION}/include" \
+         alphawrap.cpp -o hexera-alphawrap \
+         -Wl,-Bstatic -lmpfr -lgmp -Wl,-Bdynamic \
+    && install -D -m 0755 hexera-alphawrap /opt/alphawrap/bin/hexera-alphawrap \
+    && install -D -m 0644 alphawrap.cpp /opt/alphawrap/src/alphawrap.cpp \
+    && for f in LICENSE LICENSE.GPL LICENSE.LGPL; do install -D -m 0644 "CGAL-${CGAL_VERSION}/$f" "/opt/alphawrap/$f"; done \
+    && printf '%s\n' "hexera-alphawrap 2 (outside and --seeds inside wraps), CGAL ${CGAL_VERSION} Alpha_wrap_3 (GPL-3.0-or-later); GMP + MPFR static (LGPL-3.0)" \
+         > /opt/alphawrap/VERSION \
+    && ! ldd /opt/alphawrap/bin/hexera-alphawrap | grep -E 'libgmp|libmpfr' \
+    && /opt/alphawrap/bin/hexera-alphawrap --version \
+    && rm -rf /src/alphawrap
+
+
 FROM base AS mesh-toolchain
 # THE STABLE NATIVE FLOOR. Everything here is slow to build, large, and changes only when a
 # toolchain version does - so it sits below the application layers and nothing above it may be
@@ -449,6 +486,13 @@ COPY --from=mmg-build /opt/mmg /opt/mmg
 RUN ln -s /opt/mmg/bin/mmg3d_O3 /usr/local/bin/mmg3d_O3 \
     && ln -s /opt/mmg/bin/mmgs_O3 /usr/local/bin/mmgs_O3 \
     && test -x /usr/local/bin/mmg3d_O3
+
+# CGAL ALPHA WRAP (built in `alphawrap-build` above): the CFD wrap's skin (WRAP-2), on PATH as `hexera-alphawrap`
+# where cad/alpha_wrap/wrap.binary() finds it; it links only libc, libm and libstdc++. mmgs (above) remeshes the skin
+# (WRAP-4). The capability smoke wraps a box with a hole (tests/native).
+COPY --from=alphawrap-build /opt/alphawrap /opt/alphawrap
+RUN ln -s /opt/alphawrap/bin/hexera-alphawrap /usr/local/bin/hexera-alphawrap \
+    && hexera-alphawrap --version
 
 # NETGEN (ISOLATED), the internal-flow tetrahedra + prism-layer CFD engine (engines/netgen/).
 # netgen-mesher (LGPL-2.1) ships its own OpenCASCADE (netgen-occt) and numpy 2, which cannot share

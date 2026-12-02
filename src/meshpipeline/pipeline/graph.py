@@ -402,10 +402,10 @@ def route_after_executor(
                            state.get("job_id"))
             return "node_deliver_sound"
         if caveats and _rp.better_earlier_sound(state) is not None:
-            # THE BEST SOUND MESH IS DELIVERED (LAD-cfd-3): this attempt's rung came out with
-            # fewer cells across the narrowest gap than an earlier sound mesh of the run
+            # THE BEST SOUND MESH IS DELIVERED (LAD-cfd-3, amended in rulebook 139): an earlier sound mesh of the
+            # run stands better by the measured verdict (or, reading alike, resolves the narrowest gap better)
             logger.warning("route_after_executor: ladder spent, and an earlier sound mesh "
-                           "resolves the narrowest gap better → node_deliver_sound (LAD-cfd-3) "
+                           "measures better → node_deliver_sound (LAD-cfd-3) "
                            "- job_id=%s", state.get("job_id"))
             return "node_deliver_sound"
         if caveats:
@@ -414,6 +414,15 @@ def route_after_executor(
                 "ladder spent → reviewer (caveated delivery candidate) - job_id=%s",
                 len(caveats), state.get("job_id"))
         return "node_reviewer"
+
+    # THE PART IS CLOSED BETWEEN ITS OPENINGS (INS-54): the inside wrap found no way from the inlet to an outlet, or
+    # separate spaces - a fact about the part, not a mesher's failure: no other engine and no wrap rung can change
+    # it, and a one-sided mesh would be a wrong mesh. The run ends on the wrap's own words.
+    _facts = state.get("executor_failure_facts")
+    if isinstance(_facts, dict) and _facts.get("part_closed"):
+        logger.warning("route_after_executor: the inside wrap found the part closed between its openings (%s) → END "
+                       "on its words - job_id=%s", _facts.get("part_closed_rule"), state.get("job_id"))
+        return "__end__"
 
     # A GUARD CLOCK STOPPED THE ATTEMPT (docs/RULES.md TIME-3): an infrastructure stop, never a
     # result about the shape. It never reaches the classifier or the fallback ladder - no lever, no
@@ -566,6 +575,10 @@ async def node_deliver_sound(state: PipelineState) -> dict:
                 (f"attempt {state.get('retry_count')} did not pass the automatic checks, and "
                  f"attempt {best.get('attempt')} built a sound mesh")),
         "short_of": [str(c.get("kind")) for c in best.get("requirement_caveats") or []]}
+    _same = _rp.attempt_choice(state) if _last_sound else None
+    if _same is not None:
+        # LAD-cfd-3 amended (rulebook 139): one engine's earlier mesh delivered over the last - why, in one plain line
+        ladder["delivered_from"].update(why=_same["line"], choice_rule=_same["rule"])
     _choice = _rp.engine_choice(state)
     if _choice is not None:
         # CFDREQ-28: the mesh of the other engine that was not chosen, and why, in one plain line

@@ -44,14 +44,29 @@ PARALLEL_COS = 0.8
 #: a layer cell is at most this many times as tall as the layer cell below it: prism stacks grow
 #: by their expansion ratio (1.1-1.5); the jump to the background cell is far larger
 GROWTH_MAX = 2.0
-#: meshes above this are not walked (time and memory where the mesh was built: a 6.7M-cell cfMesh
-#: tee took 43 s and peaked at 5.5 GB, so 12M cells is about 10 GB of the mesh job's 32)
-CENSUS_MAX_CELLS = 12_000_000
+#: meshes above this are not walked. RUN-18: a flow mesh is built to 20 M without asking, so the census reaches past
+#: it - the memory guard below (CENSUS_BYTES_PER_CELL against CENSUS_MEMORY_SHARE of this process's memory) is what
+#: stops a walk the machine cannot hold, and says so: about 10 GB at 20 M cells, inside the 32 GB mesh job's share
+#: (12.8 GB) and a big machine's, not the 16 GB worker's (6.4 GB: there a 20 M mesh reads "not walked", RUN-17)
+CENSUS_MAX_CELLS = 24_000_000
+#: RUN-17: the census's working set per cell, read lean and walked a block at a time (1.93 GB at its peak on a
+#: 4.36 M-cell cfMesh mesh, a read and one walk - 4.88 GB before; with margin)
+CENSUS_BYTES_PER_CELL = 500
+#: ...and the share of this process's memory it may hold (the 16 GB worker: about 12.8 M cells, past the 8 M limit)
+CENSUS_MEMORY_SHARE = 0.4
 #: the deepest stack walked, whatever was asked
 MAX_STACK = 30
 #: CFDREQ-14: a wall face has the layer asked when its first cell is at most this many times the first layer the
 #: mesher was given (the same 1.5 the resolved-wall target reads the first cell by)
 PLAN_FIRST_TOL = 1.5
+#: CFDREQ-48 amended: a first cell within this band of the height ASKED is at the ask (the wall share the
+#: first-layer and y+ rows judge a stack sized on each face by)
+ASK_BAND = (0.7, 1.3)
+#: CFDREQ-52: a wall face narrower than this share of the plain wall cell is a thin part's (or a curve's, an edge's)
+FINER_THAN = 0.7
+#: ...and a cell holds a first layer at most this share of its width (snappyHexMesh's cap, cfd_requirements
+#: FIRST_CAP_REL): a face whose share is under the ask cannot hold the layer asked
+LAYER_FIT_SHARE = 0.6
 
 _ASCII = re.compile(rb"format\s+ascii\s*;")
 _PARENS = bytes.maketrans(b"()", b"  ")
@@ -82,22 +97,39 @@ def _numbers(t: bytes, dtype) -> np.ndarray:
     return np.fromstring(t.translate(_PARENS), dtype=dtype, sep=" ")
 
 
+def _lean(path: Path, dtype) -> np.ndarray:
+    """RUN-17: an ascii list read in blocks of the file (engines/cfd_cell_measures._ascii_array): never the whole file
+    and its copies in memory, never a Python object per number - the census read 3.76 GB on a 4.36 M-cell mesh."""
+    from meshpipeline.engines.cfd_cell_measures import _ascii_array
+    a = _ascii_array(path, dtype)
+    if a is None:
+        raise NotMeasurable(f"{path.name} is not written in ascii")
+    return a
+
+
 def _labels(path: Path) -> np.ndarray:
-    t = _body(path)
-    n, i = _list_start(t)
-    return _numbers(t[i + 1:t.rfind(b")")], np.int64)[:n]
+    return _lean(path, np.int32)
 
 
 def _points(path: Path) -> np.ndarray:
-    t = _body(path)
-    n, i = _list_start(t)
-    return _numbers(t[i + 1:t.rfind(b")")], float)[: 3 * n].reshape(n, 3)
+    return _lean(path, np.float64).reshape(-1, 3)
 
 
 def _faces(path: Path) -> tuple[np.ndarray, np.ndarray]:
     """(offsets, vertex labels) of every face: face f is dat[offs[f]:offs[f+1]]."""
+    with open(path, "rb") as fh:
+        head = fh.read(4096)
+    if b"faceCompactList" not in head:
+        # RUN-17: the tokens read lean (int32) and walked without a Python list (cfd_cell_measures._faces_of_tokens)
+        from meshpipeline.engines.cfd_cell_measures import _faces_of_tokens, _list_count
+        n = _list_count(path)
+        if n is None:
+            raise NotMeasurable(f"{path.name} has no list")
+        tok = _lean(path, np.int32)
+        dat, _first, size = _faces_of_tokens(tok, int(n))
+        del tok
+        return np.concatenate([[0], np.cumsum(size.astype(np.int64))]), dat
     t = _body(path)
-    head = path.read_bytes()[:4096]
     if b"faceCompactList" in head:
         n_off, i = _list_start(t)
         j = t.find(b")", i)
@@ -105,19 +137,7 @@ def _faces(path: Path) -> tuple[np.ndarray, np.ndarray]:
         rest = t[j + 1:]
         n_dat, k = _list_start(rest)
         return offs, _numbers(rest[k + 1:rest.rfind(b")")], np.int64)[:n_dat]
-    n, i = _list_start(t)
-    nums = _numbers(t[i + 1:t.rfind(b")")], np.int64)
-    # "k(v1 .. vk)" read as numbers is k v1 .. vk: walk the headers once
-    heads = np.empty(n, dtype=np.int64)
-    p, flat = 0, nums.tolist()
-    for f in range(n):
-        heads[f] = p
-        p += flat[p] + 1
-    del flat
-    sizes = nums[heads]
-    keep = np.ones(len(nums), dtype=bool)
-    keep[heads] = False
-    return np.concatenate([[0], np.cumsum(sizes)]), nums[keep]
+    raise NotMeasurable(f"{path.name} could not be read")
 
 
 def _boundary(path: Path) -> dict[str, tuple[int, int]]:
@@ -168,9 +188,22 @@ def _quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float | None
     return float(values[order][min(len(values) - 1, int(np.searchsorted(c, q * c[-1])))])
 
 
+#: RUN-17: cells stepped through at a time (a step's temporaries are about 2 kB a cell: ~130 MB a block)
+WALK_BLOCK = 1 << 16
+
+
 def _far_face(owner, cstart, cf_face, geo, cells, centres, n0):
     """One step out from the wall: for each cell (entered through the face centred at `centres`, the wall's outward
-    normal `n0`), its face farthest in from that face - (face, height, how parallel it is to the wall, its centre)."""
+    normal `n0`), its face farthest in from that face - (face, height, how parallel it is to the wall, its centre).
+    RUN-17: WALK_BLOCK cells at a time (one step over 651 k wall faces held 2.2 GB of temporaries)."""
+    if len(cells) <= WALK_BLOCK:
+        return _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0)
+    parts = [_far_face_block(owner, cstart, cf_face, geo, cells[i:i + WALK_BLOCK], centres[i:i + WALK_BLOCK],
+                             n0[i:i + WALK_BLOCK]) for i in range(0, len(cells), WALK_BLOCK)]
+    return tuple(np.concatenate([p[k] for p in parts]) for k in range(4))
+
+
+def _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0):
     cnt = cstart[cells + 1] - cstart[cells]
     kmax = int(cnt.max())
     slot = cstart[cells][:, None] + np.arange(kmax)[None, :]
@@ -190,7 +223,7 @@ def _far_face(owner, cstart, cf_face, geo, cells, centres, n0):
 
 
 def census(polymesh, n_layers: int, patches, planned_first_m: float | None = None, *,
-           plain_cell_m: float | None = None) -> tuple[dict, str]:
+           plain_cell_m: float | None = None, wall_cell_m: float | None = None) -> tuple[dict, str]:
     """(per-patch figures, "") - or ({}, why) when the mesh cannot be measured. Figures per named
     wall patch: faces, area_m2, area_with_any_layer, area_with_full_layers, mean_layers (each face
     capped at `n_layers`), mean_layers_found (uncapped), coverage_pct, layers_by_area {count: area
@@ -313,15 +346,56 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 beyond = np.where(o == owner[wall][look], nb, o)
                 _f, h2, _p, _c = _far_face(owner, cstart, cf_face, geo, beyond, first_far_c[look], n0[look])
                 ratio[look] = np.maximum(h2, 0.0) / np.maximum(first_cell[look], 1e-300)
-            jump = (at_height | at_plan) & np.isfinite(ratio) & (ratio < 1.0 / GROWTH_MAX)
+            # CFDREQ-52: A CELL SMALLER THAN THE ASK BECAUSE THE PART IS THIN THERE - a face too narrow to hold the
+            # first layer asked (LAYER_FIT_SHARE of it under the ask), finer than the plain wall cell, its first cell
+            # under the ask: no layer is possible or needed there, and
+            # where such a cell sits on the wall with no layer the next cell out is its like (1:1), never a jump
+            # (`wall_cell_m`, the plain wall cell the plan sized: a face finer than FINER_THAN of it is a thin part's,
+            # curve's or edge's; a plain face whose own cell is under the ask is the plan's miss, said apart)
+            ask = float(planned_first_m)
+            under = (first_cell > 0) & (first_cell < ASK_BAND[0] * ask) & (width * LAYER_FIT_SHARE <= ask)
+            wcell = float(wall_cell_m or plain_cell_m or 0.0)
+            finer_face = width < FINER_THAN * wcell if wcell > 0.0 else np.ones(nf, dtype=bool)
+            small = under & finer_face
+            plain_small = under & ~finer_face
+            jump = (at_height | at_plan) & np.isfinite(ratio) & (ratio < 1.0 / GROWTH_MAX) & ~small
             # the share: CFDREQ-21's layers at plan, and a first cell at the planned height taller than its faces are
             # wide - each only where no jump sits above it. CFDREQ-24: a layer at plan under a cell more than
             # GROWTH_MAX times thinner is not the wall-function cell, whatever its shape (yplab_wf_0e83ed87: a part
             # read the y+ met with 71% of its wall under a 3.3x jump); the jump is said, never counted as the layer
             y_share = (at_height | at_plan) & ~jump
             seen = np.isfinite(ratio) & (at_height | at_plan)
+            # CFDREQ-48 amended: THE SHARE OF THE WALL AT THE FIRST LAYER ASKED - each face's first cell against the height
+            # asked itself (ASK_BAND), never against a face's own thinner plan; and, on a stack sized on each face, the
+            # plain faces and the finer ones (curves, edges, thin parts) apart, with their first cell over the ask
+            at_ask = (first_cell >= ASK_BAND[0] * ask) & (first_cell <= ASK_BAND[1] * ask)
+            res[name]["area_at_ask"] = round(float(A[at_ask].sum() / total), 4)
+            # CFDREQ-52: the wall TREATED for a first-cell ask - at the height asked (a layer or a plain cell of that
+            # height) or smaller than the ask because the part is thin there; the real misses are a first cell
+            # thicker than the ask, and one thinner than it on a face wider than the ask (a collapsed stack, a cut cell)
+            big = first_cell > ASK_BAND[1] * ask
+            squashed = (first_cell > 0) & (first_cell < ASK_BAND[0] * ask) & ~under
+            res[name]["area_treated"] = round(float(A[at_ask | small].sum() / total), 4)
+            res[name]["small_cells_area"] = round(float(A[small].sum() / total), 4)
+            res[name]["small_first_vs_ask"] = (round(float(_median(first_cell[small], A[small]) or 0.0) / ask, 3)
+                                               if small.any() else None)
+            res[name]["miss_thick_area"] = round(float(A[big].sum() / total), 4)
+            res[name]["miss_thin_area"] = round(float(A[squashed].sum() / total), 4)
+            res[name]["miss_plain_small_area"] = round(float(A[plain_small].sum() / total), 4)
+            # CFDREQ-50: THE REST OF THE WALL, BY ITS OWN FIRST CELL - the share whose first cell is thinner than the ask
+            # band and the share thicker, each with its median over the ask (the y+ row says what y+ they see)
+            for tag, msk in (("under", (first_cell > 0) & (first_cell < ASK_BAND[0] * ask)),
+                             ("over", first_cell > ASK_BAND[1] * ask)):
+                res[name][f"{tag}_ask_area"] = round(float(A[msk].sum() / total), 4)
+                res[name][f"{tag}_first_vs_ask"] = (round(float(_median(first_cell[msk], A[msk]) or 0.0) / ask, 3)
+                                                    if msk.any() else None)
             if plain_cell_m:
                 res[name]["planned_plain_cell_m"] = float(plain_cell_m)
+                fin = finer >= 1
+                for tag, msk in (("plain", ~fin), ("finer", fin)):
+                    res[name][f"{tag}_area"] = round(float(A[msk].sum() / total), 4)
+                    res[name][f"{tag}_first_vs_ask"] = (round(float(_median(first_cell[msk], A[msk]) or 0.0) / ask, 3)
+                                                        if msk.any() else None)
             res[name].update({
                 "planned_first_m": float(planned_first_m),
                 "area_at_plan": round(float(A[at_plan].sum() / total), 4),
@@ -344,6 +418,13 @@ def _read_mesh(polymesh) -> tuple[tuple | None, str]:
         n_cells = int(owner.max()) + 1 if len(owner) else 0
         if n_cells > CENSUS_MAX_CELLS:
             return None, f"{n_cells:,} cells, above the census limit of {CENSUS_MAX_CELLS:,}"
+        # RUN-17: the walk's working set against this process's memory - on the 16 GB worker the census of a big mesh
+        # must not be what kills it (measured: 1.93 GB at its peak on a 4.36 M-cell cfMesh mesh, a read and one walk)
+        from meshpipeline.engines.cfd_cell_measures import _limit_bytes
+        need, have = CENSUS_BYTES_PER_CELL * n_cells, _limit_bytes()
+        if need > CENSUS_MEMORY_SHARE * have:
+            return None, (f"not walked: a mesh of {n_cells:,} cells needs about {need / 2**30:.1f} GB to walk, more "
+                          f"than {CENSUS_MEMORY_SHARE:.0%} of the {have / 2**30:.0f} GB here (RUN-17)")
         neigh = _labels(pm / "neighbour")
         P = _points(pm / "points")
         offs, dat = _faces(pm / "faces")
@@ -361,7 +442,7 @@ def _read_mesh(polymesh) -> tuple[tuple | None, str]:
     nF, nI = len(offs) - 1, len(neigh)
     n_cells = max(n_cells, int(neigh.max()) + 1 if nI else 0)
     cf_cell = np.concatenate([owner, neigh])
-    cf_face = np.concatenate([np.arange(nF), np.arange(nI)])
+    cf_face = np.concatenate([np.arange(nF, dtype=np.int32), np.arange(nI, dtype=np.int32)])
     order = np.argsort(cf_cell, kind="stable")
     cf_cell, cf_face = cf_cell[order], cf_face[order]
     del order
@@ -404,20 +485,8 @@ def bl_cells(polymesh, patches, delta_m: float, *, met_at: float) -> tuple[dict,
             if not alive.any():
                 break
             idx = np.flatnonzero(alive)
-            cells = cur_cell[idx]
-            cnt = cstart[cells + 1] - cstart[cells]
-            kmax = int(cnt.max())
-            slot = cstart[cells][:, None] + np.arange(kmax)[None, :]
-            valid = np.arange(kmax)[None, :] < cnt[:, None]
-            faces = cf_face[np.minimum(slot, len(cf_face) - 1)]
-            uniq, inv = np.unique(faces, return_inverse=True)
-            inv = inv.reshape(faces.shape)
-            ufc, _ufa = geo.of(uniq)
-            d = np.einsum("ijk,ik->ij", ufc[inv] - cur_c[idx][:, None, :], -n0[idx])
-            d = np.where(valid, d, -np.inf)
-            j = np.argmax(d, axis=1)
-            rows = np.arange(len(idx))
-            best_f, h = faces[rows, j], d[rows, j]
+            # RUN-17: the same step as the census's own (_far_face), a block of cells at a time
+            best_f, h, _par, far_c = _far_face(owner, cstart, cf_face, geo, cur_cell[idx], cur_c[idx], n0[idx])
             step = h > 0
             reach = step & (z[idx] + h >= delta)
             k[idx] += np.where(reach, (delta - z[idx]) / np.maximum(h, 1e-300), np.where(step, 1.0, 0.0))
@@ -427,7 +496,7 @@ def bl_cells(polymesh, patches, delta_m: float, *, met_at: float) -> tuple[dict,
             nxt, bf = idx[go], best_f[go]
             o, nb = owner[bf], neigh[bf]
             cur_cell[nxt] = np.where(o == cur_cell[nxt], nb, o)
-            cur_c[nxt] = ufc[inv[rows[go], j[go]]]
+            cur_c[nxt] = far_c[go]
         ks.append(k)
         As.append(A)
     if not ks:
@@ -459,6 +528,32 @@ def planned_plain_cell_of(workspace) -> float | None:
     if not re.search(r"relativeSizes\s+(true|on|yes)\s*;", text):
         return None
     m = re.search(rf"\b{PLAIN_CELL_KEY}\s+([-+\d.eE]+)\s*;", text)
+    try:
+        v = float(m.group(1)) if m else 0.0
+    except ValueError:
+        return None
+    return v if v > 0.0 else None
+
+
+def plain_wall_cell_of(workspace) -> float | None:
+    """CFDREQ-52: the plain wall cell (metres) the plan sized the wall on - a relative stack's (planned_plain_cell_of),
+    else the thin-body plan's record (both engines), else snappyHexMesh's relativeOnRetry note; None unknown."""
+    got = planned_plain_cell_of(workspace)
+    if got:
+        return got
+    import json as _json
+    try:
+        rec = _json.loads((Path(workspace) / "thin_regions.json").read_text())
+        v = float(rec.get("wall_cell_m") or 0.0) if isinstance(rec, dict) else 0.0
+        if v > 0.0:
+            return v
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        text = (Path(workspace) / "system" / "snappyHexMeshDict").read_text(errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"relativeOnRetry\s+([-+\d.eE]+)\s*;", text)
     try:
         v = float(m.group(1)) if m else 0.0
     except ValueError:
@@ -504,7 +599,11 @@ def height_quality(per: dict) -> dict:
     if s.get("first_cell_m") is not None:
         out["layer_first_cell_m"] = s["first_cell_m"]
         out["layer_first_vs_plan"] = s.get("first_vs_plan")
-    for k in ("area_first_at_plan_pct", "area_under_jump_pct", "next_over_first"):
+    for k in ("area_first_at_plan_pct", "area_under_jump_pct", "next_over_first", "area_at_ask_pct",
+              "plain_area_pct", "plain_first_vs_ask", "finer_area_pct", "finer_first_vs_ask", "under_ask_area_pct",
+              "under_first_vs_ask", "over_ask_area_pct", "over_first_vs_ask", "area_treated_pct",
+              "small_cells_area_pct", "small_first_vs_ask", "miss_thick_area_pct", "miss_thin_area_pct",
+              "miss_plain_small_area_pct"):
         if s.get(k) is not None:
             out[f"layer_{k}"] = s[k]
     return out
@@ -541,6 +640,23 @@ def wall_summary(per: dict) -> dict:
             out["first_vs_plan"] = round(out["first_cell_m"] / p, 2)
         # CFDREQ-24: the wall share at the planned height with no jump to the cell above, the share under one, and
         # the cell above over the first cell (the largest patch's median)
+        if all("area_at_ask" in v for v in planned):
+            out["area_at_ask_pct"] = round(100.0 * sum(float(v["area_at_ask"]) * float(v["area_m2"])
+                                                       for v in planned) / area, 2)
+        if all("area_treated" in v for v in planned):
+            out["area_treated_pct"] = round(100.0 * sum(float(v["area_treated"]) * float(v["area_m2"])
+                                                        for v in planned) / area, 2)
+            for k in ("miss_thick_area", "miss_thin_area", "miss_plain_small_area"):
+                out[f"{k}_pct"] = round(100.0 * sum(float(v.get(k) or 0.0) * float(v["area_m2"]) for v in planned)
+                                        / area, 2)
+        for tag, key in (("plain", "plain_area"), ("finer", "finer_area"), ("under", "under_ask_area"),
+                         ("over", "over_ask_area"), ("small", "small_cells_area")):
+            have = [v for v in planned if v.get(key) is not None]
+            if have:
+                a = sum(float(v[key]) * float(v["area_m2"]) for v in have)
+                out[f"{key}_pct"] = round(100.0 * a / area, 2)
+                big = max(have, key=lambda v: float(v[key]) * float(v["area_m2"]))
+                out[f"{tag}_first_vs_ask"] = big.get(f"{tag}_first_vs_ask")
         if all("area_first_at_plan" in v for v in planned):
             for k in ("area_first_at_plan", "area_under_jump"):
                 out[f"{k}_pct"] = round(100.0 * sum(float(v.get(k) or 0.0) * float(v["area_m2"])
@@ -615,6 +731,6 @@ def requested_layers_for(workspace) -> tuple[int, int, int]:
     return (stated or in_dict), stated, in_dict
 
 
-__all__ = ["CENSUS_MAX_CELLS", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "census",
+__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "census",
            "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
            "wall_summary"]

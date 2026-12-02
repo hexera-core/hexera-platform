@@ -73,9 +73,15 @@ def spec_or_default(name: str) -> EngineSpec:
         return ENGINE_CATALOG[DEFAULT_ENGINE]
 
 
-def engine_label(name: str) -> str:
+def engine_label(name: str, *, start: bool = False) -> str:
+    """`start`: the name opens a sentence. A name in plain lower-case words ("hex core") takes a capital there
+    ("Hex core"); a product's own spelling ("snappyHexMesh", "cfMesh") is never changed."""
     from meshpipeline.contracts.display_names import display_name
-    return display_name("mesh_engine", name)
+    label = display_name("mesh_engine", name)
+    first = label.split(" ", 1)[0]
+    if start and first.isalpha() and first.islower():
+        return label[:1].upper() + label[1:]
+    return label
 
 
 def catalog_menu() -> str:

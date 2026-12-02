@@ -181,6 +181,8 @@ class WorkerTap(Protocol):
     def stop_taking(self) -> None: ...
     def resume_taking(self) -> None: ...
     def neighbour_holding(self) -> int | None: ...  # checks the geometry worker on this VM is running
+    def neighbour_stop_taking(self) -> None: ...    # the geometry worker on this VM takes no new check
+    def neighbour_resume_taking(self) -> None: ...
 
 
 class Group(Protocol):
@@ -462,8 +464,14 @@ class IdleRetirer:
             return Action.STAY
         stopped = acted = False
         try:
+            # BOTH WORKERS STOP TAKING WORK FIRST, then both are asked what they hold, then the VM goes. The
+            # geometry worker beside this one used to go on taking checks for the ~50 s the VM took to die:
+            # dev-areen 2026-12-01 05:51, a tail plane's naming taken at 05:51:27 on a VM whose deletion began at
+            # 05:51:08 - lost with it, reported failed five minutes later (BEAT_STALE_S). Stopped before it is
+            # asked, a check it took a moment earlier is in its answer, and the VM stays for it.
             self._tap.stop_taking()
             stopped = True
+            self._tap.neighbour_stop_taking()
             deadline = self._clock() + DRAIN_CONFIRM_SECONDS
             while self._tap.taking() and self._clock() < deadline:
                 self._sleep(0.5)
@@ -522,6 +530,7 @@ class IdleRetirer:
         finally:
             if stopped and not acted:
                 self._tap.resume_taking()
+                self._tap.neighbour_resume_taking()
             if not acted:
                 self._lock.release()
 

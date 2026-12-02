@@ -267,6 +267,8 @@ _REASON_GENERIC = "it did not produce a mesh that passed its checks"
 
 #: The rule (docs/RULES.md, rulebook 75).
 LAD_RETRY_BEARS = "LAD-cfd-8"
+#: the failure fact the executor writes when a refused-but-kept mesh's thin parts can be given more (CFDREQ-46)
+THIN_RETRY_FACT = "thin_retry"
 
 #: WHAT THE NEXT ATTEMPT ON THE SAME ENGINE CHANGES, per blocking gate, for the engines whose plan is
 #: rules-made (the snappy driver, the cfMesh writer): {gate: {engine: the lever, in words}}. An engine
@@ -310,7 +312,7 @@ _REASON_BY_GATE: dict[str, str] = {
     "layer_stack": "its boundary-layer stack was kept on too little of the wall",
 }
 #: The engines whose next attempt is planned by rules alone (GATE_LEVERS speaks for them).
-RULES_PLANNED = frozenset({"snappy", "cfmesh"})
+RULES_PLANNED = frozenset({"snappy", "cfmesh", "bodyfit"})
 #: THE REFUSALS A SOUND MESH MAY STILL BE DELIVERED ON, as a concern, when no retry can change them:
 #: the mesh is valid and solves, and misses a bar of ours - how closely it follows the CAD, an
 #: opening's built area, its cells' shape inside the solver's hard limits, a short trial solve.
@@ -403,6 +405,10 @@ def refusal_without_lever(state: Mapping) -> bool:
         return False
     gate = str(state.get("executor_failed_gate") or "")
     facts = state.get("executor_failure_facts")
+    if isinstance(facts, Mapping) and facts.get(THIN_RETRY_FACT):
+        # CFDREQ-46 on a refused-but-kept mesh (LAD-cfd-8 amended): its wall missed the thin parts while their plan
+        # was held back, and the full rule (or the room the limit leaves) is the next attempt's lever
+        return False
     return bool(gate) and not lever_bears(gate, str(state.get("engine") or ""),
                                           facts if isinstance(facts, Mapping) else None)
 
@@ -637,10 +643,10 @@ class Rung:
                 "changes": list(self.changes), "kind_only": self.kind_only}
 
 
-def engine_label(name: str) -> str:
+def engine_label(name: str, *, start: bool = False) -> str:
     try:
         from meshpipeline.engines.registry import engine_label as _label
-        return _label(name) or name
+        return _label(name, start=start) or name
     except Exception:  # noqa: BLE001 - a label must never break a decision
         return name
 
@@ -955,12 +961,26 @@ class Failure:
     reason: str     # the plain half-sentence
     #: WHY THE ENGINE STOPPED, in the six classes (contracts/failure_cause.StopClass)
     stop: str = ""
+    #: the engine stepped aside with its own reason (a told refusal, not a crash)
+    stepped_aside: bool = False
 
     def as_dict(self) -> dict:
         d = {"kind": self.kind, "cause": self.cause, "reason": self.reason}
         if self.stop:
             d["stop"] = self.stop
         return d
+
+
+def near_miss_words(caveats) -> str:
+    """The half-sentence for a sound mesh sent on by a requirement near miss: the first caveat's own words."""
+    for c in caveats or ():
+        if isinstance(c, Mapping) and str(c.get("gate") or "") == "domain_extent":
+            return _REASON_BY_CAUSE[FailureCause.DOMAIN_EXTENT]
+        if isinstance(c, Mapping):
+            w = str(c.get("words") or c.get("message") or c.get("said") or "").strip()
+            if w:
+                return w
+    return "a requirement you set came out near but not at what you asked"
 
 
 def classify(state: Mapping) -> Failure | None:
@@ -977,11 +997,12 @@ def classify(state: Mapping) -> Failure | None:
                            "than our floor", StopClass.CHECK_FAILED.value)
         if _rp.note_caveats(state.get("requirement_caveats")):
             return Failure(NEVER, "over_cell_limit",
-                           "the mesh is sound and bigger than one standard job is sized for",
+                           "the mesh is sound and bigger than one job is built to",
                            StopClass.CHECK_FAILED.value)
         if state.get("requirement_caveats"):
-            return Failure(NEVER, "requirements_near_miss",
-                           "the far-field domain came out short of the size you asked for",
+            # said by the caveat itself: every near miss read "the far-field domain came out short of the size you
+            # asked for" - the aircraft of 30 Nov (run eight) ended attempt 1 on CFDREQ-46's thin-parts caveat so
+            return Failure(NEVER, "requirements_near_miss", near_miss_words(state.get("requirement_caveats")),
                            StopClass.CHECK_FAILED.value)
         if str(state.get("reviewer_verdict", "") or "").upper() == "FAIL":
             # a validated mesh the review did not pass: never the engine's own failing. With no
@@ -1038,6 +1059,11 @@ def classify(state: Mapping) -> Failure | None:
         # made 7 of 8 DrivAer cars that way while snappyHexMesh meshed the same cars (e2e sweep,
         # 2026-10-17). The run moves to the next engine at once - never the same engine again.
         return Failure(ENGINE, cause.value, _broken_reason(broken), stopped)
+    if facts.get("stepped_aside") and str(facts.get("reason") or "").strip():
+        # A TOLD STEP ASIDE: the engine refused in its own words (the hex core's wrap, LAD-cfd-31) - said and logged as
+        # that, never as a crash; the ladder moves on exactly as for the no-mesh cause it carries
+        return Failure(kind, cause.value, f"it stepped aside: {str(facts['reason']).strip().rstrip('.')}", stopped,
+                       stepped_aside=True)
     if refused_by_design(state):
         # the engine's DECLARED limit, said as that limit - not "it cannot take this geometry as it
         # is", which sends a user to repair a file that is fine
@@ -1387,10 +1413,10 @@ def with_switch(record: Mapping, *, attempt: int, frm: str, to: str, failure: Fa
 def switch_note(frm: str, to: str, failure: Failure, changes: tuple[str, ...] = ()) -> str:
     if changes:
         # SW-16: another kind of mesh - said plainly, before it is built
-        return (f"{engine_label(frm)} could not mesh this shape: {failure.reason}. Trying "
+        return (f"{engine_label(frm, start=True)} could not mesh this shape: {failure.reason}. Trying "
                 f"{engine_label(to)} next - same boundaries, same units and the same settings you "
                 f"approved, but {'; '.join(_unyou(c) for c in changes)}.")
-    return (f"{engine_label(frm)} could not mesh this shape: {failure.reason}. Trying "
+    return (f"{engine_label(frm, start=True)} could not mesh this shape: {failure.reason}. Trying "
             f"{engine_label(to)} next - same boundaries, same units, same settings you approved.")
 
 
@@ -1498,11 +1524,11 @@ def _fewer_layers(state: Mapping, engine: str, failure: Failure) -> dict | None:
     # NAME THE CAUSE THAT HAPPENED. A review failure is a mesh that was built and passed every
     # automatic check; telling that user the mesher "could not finish" it with their layers sent
     # them to approve a change for a failure that never occurred.
-    why = (f"{engine_label(engine)} built the mesh and it passed every automatic check, but the "
+    why = (f"{engine_label(engine, start=True)} built the mesh and it passed every automatic check, but the "
            f"review found its {lr.count} near-wall layers missing from the wall. Fewer layers "
            "usually grow where a full stack cannot."
            if failure.cause == "review" else
-           f"{engine_label(engine)} could not finish this mesh with the {lr.count} near-wall "
+           f"{engine_label(engine, start=True)} could not finish this mesh with the {lr.count} near-wall "
            f"layers you asked for: {failure.reason}. Fewer layers usually fixes this.")
     return {"kind": "fewer_layers", "engine": engine, "same_contract": False,
             "layers_from": lr.count, "layers_to": fewer,
@@ -1745,9 +1771,13 @@ async def node_engine_fallback(state: PipelineState) -> dict:
     frm, to = str(state.get("engine") or ""), decision.switch_to
     record = with_switch(record, attempt=attempt, frm=frm, to=to,
                          failure=decision.failure, why=decision.why, changes=decision.changes)
-    logger.warning("node_engine_fallback: %s could not mesh this shape (%s: %s) - attempt %d "
-                   "moves to %s, which delivers the same approved mesh - job_id=%s",
-                   frm, decision.failure.kind, decision.failure.cause, attempt, to, job_id)
+    if decision.failure.stepped_aside:
+        logger.warning("node_engine_fallback: %s stepped aside (%s) - attempt %d moves to %s, which delivers the same "
+                       "approved mesh - job_id=%s", frm, decision.failure.reason, attempt, to, job_id)
+    else:
+        logger.warning("node_engine_fallback: %s could not mesh this shape (%s: %s) - attempt %d "
+                       "moves to %s, which delivers the same approved mesh - job_id=%s",
+                       frm, decision.failure.kind, decision.failure.cause, attempt, to, job_id)
     await _publish(job_id, switch_note(frm, to, decision.failure, decision.changes),
                    f"fallback:{attempt}")
     _log_selection(job_id, {

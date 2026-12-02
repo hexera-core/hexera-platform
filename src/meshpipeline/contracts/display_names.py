@@ -7,6 +7,7 @@ from typing import Final
 
 #: Mesh engines. Keys are the registry names (the folder under `engines/`).
 MESH_ENGINES: Final[dict[str, str]] = {
+    "bodyfit":            "hex core",
     "cfmesh":             "cfMesh",
     "gmsh":               "Gmsh",
     "netgen":             "Netgen",
@@ -14,6 +15,14 @@ MESH_ENGINES: Final[dict[str, str]] = {
     "snappy_multiregion": "snappyHexMesh multi-region",
     "snapgrid":           "Snap-grid multi-region (ECXML)",
     "vmtk":               "VMTK",
+}
+
+#: Other names a user may type for a mesh engine (never shown): its older names, so a typed request still finds
+#: it. "body-fitted" alone also describes most meshers' walls, so the text scan
+#: (agents/intake/vocabulary.engines_named_in) reads it as this engine only when it is not describing a mesh, a
+#: wall or layers ("use body-fitted" yes, "a body-fitted mesh" no).
+MESH_ENGINE_ALIASES: Final[dict[str, tuple[str, ...]]] = {
+    "bodyfit": ("hexcore", "hex-core", "CAD-fitted", "cad fitted", "cadfitted", "body-fitted", "body fitted"),
 }
 
 #: Simulation purposes - what the user is trying to find out.

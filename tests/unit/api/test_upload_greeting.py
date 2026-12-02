@@ -247,3 +247,21 @@ async def test_the_replayed_greeting_leaks_nothing(tmp_path):
                  "cloud run", "container", "worker", "/tmp", "traceback", "owner-1"):
         assert leak not in low
     assert str(_SESSION_ID) not in text
+
+
+@pytest.mark.asyncio
+async def test_a_run_s_history_serves_the_plan_card_it_was_approved_with():
+    # owner, 2026-12-01: the plan card vanished from the chat once the mesh was made. Once a run started the session
+    # cannot build its card (request_txt is cleared at dispatch): the dispatched approval's copy is served, naming the run.
+    import uuid
+
+    from meshpipeline.agents.intake import approval as ap
+    store = _SessionStore()
+    card = {"purpose_label": "Internal CFD", "plan_line": ap.PROCEED_ASK, "checks": []}
+    run = uuid.uuid4()
+    store.row.job_id = run
+    store.row.intake_gate = {"approval": {"status": ap.DISPATCHED, "job_id": str(run), ap.APPROVED_CARD: card}}
+    history = await _history(store)
+    assert history["brief"] == {**card, "job_id": str(run)} and history["job_id"] == str(run)
+    store.row.intake_gate = {}
+    assert (await _history(store))["brief"] is None

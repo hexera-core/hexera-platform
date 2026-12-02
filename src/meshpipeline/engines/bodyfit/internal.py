@@ -1,0 +1,660 @@
+# Responsibility: Run the CAD-fitted route on an INTERNAL flow for one Builder attempt, with no model in the loop: stage the fluid the product's way, build it as one closed CAD solid, plan its cells and layers from the measured passages, run the native mesh - or step aside in plain words so the standard meshers run.
+# Owns: the internal attempt's order (staging, fluid solid, plan, mesh), its step-aside sentence and marker, bodyfit_staging.json and the internal bodyfit_spec.json.
+# Boundaries: deterministic; the openings are the shared staging's (cad/internal_surface, engines/port_binding), the solid fluid_solid.py's, the sizing internal_plan.py's, the stack plan.py's, the mesh internal_run.py's (in the mesh image). Engine-local copies of what Netgen's staging does (no cross-bundle import).
+# Collaborates with: engines/bodyfit/driver.py (hands an internal flow here), engines/bodyfit/fluid_solid.py, engines/bodyfit/internal_plan.py, engines/bodyfit/internal_run.py, engines/region_check.record_port_openings (the port-area gate's record).
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import subprocess
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from meshpipeline.agents.builder.driver_run import BuilderDriverRun
+    from meshpipeline.contracts.event_stream import ExecutionEventPublisher
+
+logger = logging.getLogger(__name__)
+
+#: failure markers an internal attempt ends with
+STEPPED_ASIDE = "bodyfit_stepped_aside"
+STAGING_REFUSED = "bodyfit_staging_refused"
+BUILD_FAILED = "bodyfit_build_failed"
+STAGED_DIR = "_internal_stls"
+FLUID_BOUNDARY = "fluid_boundary.stl"
+STAGING_FACT = "bodyfit_staging.json"
+OUTCOME_FILE = "bodyfit_outcome.json"
+#: INS-50's planned-work bound: a part with more B-rep faces than this is not closed (threaded parts in the lab took
+#: up to 30 minutes in MakerVolume); and the guard clock on its process (TIME-3: it only guards)
+MAX_FACES = 6000
+FLUID_GUARD_S = 1800
+#: what the remote mesher receives on an internal flow
+PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_fluid.json", "bodyfit_fluid.brep", "bodyfit_size.txt",
+           "fluid_boundary.stl", "bodyfit_staging.json", "port_openings.json", "system", "request.txt",
+           "patches_contract.txt", "engine_params.json", "flow_topology", "input_kind", "purpose", "input.stl",
+           # INS-54 / CFDREQ-57: an inside-wrapped wall's part faces and its report
+           "passage_wall.stl", "inside_wrap_report.json")
+
+
+def _prepared(state, ws: Path):
+    """The source's coordinate state, as the builder's staging read it (None when it cannot be read)."""
+    try:
+        from meshpipeline.cad.staging import staged_surface
+        from meshpipeline.pipeline.geometry_state import materialized
+        geometry = materialized(state)
+        return staged_surface(geometry, ws / "input.stl").consumed if geometry is not None else None
+    except Exception:  # noqa: BLE001 - the surface staging needs none
+        logger.debug("bodyfit internal: no coordinate state", exc_info=True)
+        return None
+
+
+def stage(ws: Path, state, geometry_path: str) -> dict:
+    """The shared internal staging, as snappyHexMesh and cfMesh read a CAD part (cad/internal_surface.stage_internal:
+    the B-rep path - its declared ports' mouth caps, every other opening sealed - and, where the B-rep cannot separate
+    the fluid, the solid's own surface with the confirmed openings): every patch under its declared name, the openings
+    for the port gate, a point inside the fluid. Raises what the staging raises (a BindError or InternalSurfaceError is
+    the user's to settle). (Netgen's copy goes straight to the surface way for a part; on the lab's parts that refused
+    openings the B-rep path closes - 140625.)"""
+    from meshpipeline.cad.internal_surface import stage_internal
+    from meshpipeline.engines.port_binding import declaration_targets
+    patches = [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)]
+    input_kind = str(state.get("input_kind") or "").strip()
+    t = stage_internal(geometry_path, ws, prepared=_prepared(state, ws), intake_patches=patches,
+                       input_kind=input_kind, out_name=STAGED_DIR, declared_ports=declaration_targets(patches))
+    return finish_staging(ws, state, t)
+
+
+def finish_staging(ws: Path, state, t: dict) -> dict:
+    """The staged record bound to the declaration, written as the hex core reads it (fluid_boundary.stl, the port
+    gate's openings, bodyfit_staging.json) - for the shared staging's record or the inside wrap's (INS-54)."""
+    from meshpipeline.engines.region_check import record_port_openings
+    patches = [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)]
+    input_kind = str(state.get("input_kind") or "").strip()
+    fluid_domain = input_kind == "fluid-domain"
+    bore = not fluid_domain
+    from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
+    t, wall_name, note = bind_or_wrap(t, patches, bore=bore)       # INS-54 at the binding
+    _write_boundary(ws / FLUID_BOUNDARY, t, wall_name)
+    record_port_openings(ws, t["openings"], bore=bore, intake_patches=patches)
+    roles = {str(p.get("name")): str(p.get("type") or "") for p in patches}
+    keep = {k: t.get(k) for k in ("openings", "interior_point", "bbox_min", "bbox_max", "wall_bounds_fluid",
+                                  "sealed", "source", "passage_wall", "inside_wrap")}
+    keep.update(wall_name=wall_name, binding_note=note, fluid_domain=fluid_domain,
+                roles={k: roles.get(k, "outlet") for k in (t.get("openings") or {})},
+                stls={("wall" if k == wall_name else k): _relative(Path(v), ws)
+                      for k, v in (t.get("stls") or {}).items()})
+    (ws / STAGING_FACT).write_text(json.dumps(keep, indent=1, default=str))
+    return keep
+
+
+def _relative(p: Path, ws: Path) -> str:
+    try:
+        return p.resolve().relative_to(ws.resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+def _write_boundary(path: Path, t: dict, wall_name: str) -> None:
+    """ONE ASCII STL, every patch a named solid (the wall with any folded opening, then each opening)."""
+    from meshpipeline.cad.stl_io import _write_solid, read_stl_triangles
+    stls = dict(t.get("stls") or {})
+    wall = list(read_stl_triangles(Path(stls.pop(wall_name))))
+    for p in (t.get("folded_stls") or {}).values():
+        wall += list(read_stl_triangles(Path(p)))
+    with open(path, "w", encoding="utf-8") as fh:
+        _write_solid(fh, wall_name, wall)
+        for name in sorted(stls):
+            tris = list(read_stl_triangles(Path(stls[name])))
+            if tris:
+                _write_solid(fh, name, tris)
+
+
+def _abs(ws: Path, p: str) -> Path:
+    q = Path(p)
+    return q if q.is_absolute() else ws / q
+
+
+def fluid_job(ws: Path, rec: dict) -> dict:
+    """INS-50's job: the staged CAD, its metre factor, each declared opening's lid (rim, centre, outward normal)."""
+    from meshpipeline.cad.stl_io import read_stl_triangles
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit.staging import read_cad_record
+    cad = read_cad_record(ws)
+    ports = []
+    for name, o in (rec.get("openings") or {}).items():
+        lid = np.asarray(read_stl_triangles(_abs(ws, rec["stls"][name])), float).reshape(-1, 3, 3) \
+            if name in (rec.get("stls") or {}) else np.zeros((0, 3, 3))
+        c, n, a = lid_frame(lid, rec.get("interior_point"))
+        if o.get("normal"):
+            n = [float(v) for v in o["normal"]]           # the surface staging's own: out of the fluid
+        ports.append({"name": name, "role": (rec.get("roles") or {}).get(name, "outlet"),
+                      "centroid": c if c is not None else [float(v) for v in o["centroid"]], "normal": n,
+                      "area": a or float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist()})
+    tris = _boundary_triangles(ws)
+    # the staged boundary bounds the fluid only when it was staged from the fluid's side (the B-rep path stages a hollow
+    # part's metal skin, whose volume is the metal's)
+    vol = closed_volume(tris) if len(tris) and rec.get("wall_bounds_fluid") else None
+    from meshpipeline.engines.workspace_facts import read_leak_closing
+    return {"cad": str(ws / cad["file"]), "scale": float(cad.get("to_metres") or 1.0), "ports": ports,
+            "fluid_domain": bool(rec.get("fluid_domain")), "interior_point": rec.get("interior_point"),
+            "staged_volume_m3": vol, "max_faces": MAX_FACES, "parallel": True,
+            # INS-53: the leak size the user confirmed (INS-8), so a leak's offer reads against it
+            "close_leaks_m": read_leak_closing(ws)}
+
+
+def _lid(ws: Path, rec: dict, name: str) -> np.ndarray:
+    from meshpipeline.cad.stl_io import read_stl_triangles
+    p = (rec.get("stls") or {}).get(name)
+    return np.asarray(read_stl_triangles(_abs(ws, p)), float).reshape(-1, 3, 3) if p else np.zeros((0, 3, 3))
+
+
+def lid_frame(lid: np.ndarray, interior) -> tuple[list | None, list, float]:
+    """A staged lid's (centroid, unit normal out of the fluid, area): area-weighted over its triangles, the normal
+    turned away from the staging's interior point (the B-rep staging records no normal)."""
+    t = np.asarray(lid, float).reshape(-1, 3, 3)
+    if not len(t):
+        return None, [0.0, 0.0, 1.0], 0.0
+    cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    area = 0.5 * np.linalg.norm(cr, axis=1)
+    A = float(area.sum()) or 1.0
+    c = (t.mean(axis=1) * area[:, None]).sum(axis=0) / A
+    # the lid's normal by its triangles' own windings may be mixed: the plane's normal from the rim points instead
+    P = t.reshape(-1, 3)
+    _u, _s, vt = np.linalg.svd(P - P.mean(axis=0), full_matrices=False)
+    n = vt[2] / (np.linalg.norm(vt[2]) or 1.0)
+    if float(np.dot(cr.sum(axis=0), n)) < 0 and interior is None:
+        n = -n
+    if interior is not None and float(np.dot(c - np.asarray(interior, float), n)) < 0:
+        n = -n
+    return c.tolist(), n.tolist(), float(area.sum())
+
+
+def _boundary_triangles(ws: Path) -> np.ndarray:
+    from meshpipeline.cad.stl_io import read_stl_solids
+    solids = read_stl_solids(ws / FLUID_BOUNDARY)
+    arrs = [np.asarray(v, float).reshape(-1, 3, 3) for v in solids.values() if len(v)]
+    return np.concatenate(arrs) if arrs else np.zeros((0, 3, 3))
+
+
+#: CFDREQ-61: the fluid solid is tessellated for its passage field at this share of its diagonal
+SOLID_FIELD_DEFLECTION = 1.5e-4
+
+
+def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """CFDREQ-61: the passage field read on the FLUID SOLID's own tessellation (bodyfit_fluid.brep): every face wound
+    out of the fluid as the B-rep orients it (no vote), the caps at the openings left out (a chord through an opening
+    reads no passage), edges halved to the staged field's spacing. (points, radius); None when it cannot be read."""
+    try:
+        import pyvista as pv
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepTools import BRepTools
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+        from meshpipeline.engines import passage as PA
+        from meshpipeline.engines.radius_field import local_radius
+        fl = json.loads((ws / "bodyfit_fluid.json").read_text())
+        capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
+                          float).reshape(-1, 3)
+        bb = np.asarray(fl.get("bbox_m") or [], float)
+        shape = TopoDS_Shape()
+        if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
+            return None
+        diag = float(np.linalg.norm(bb[3:] - bb[:3]))
+        from meshpipeline.cad.occ_box import incremental_mesh
+        incremental_mesh(shape, SOLID_FIELD_DEFLECTION * diag, 0.3)
+        P: list = []
+        F: list = []
+        ex = TopExp_Explorer(shape, TopAbs_FACE)
+        while ex.More():
+            face = TopoDS.Face_s(ex.Current())
+            ex.Next()
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, g)
+            cm = g.CentreOfMass()
+            c = np.array([cm.X(), cm.Y(), cm.Z()])
+            if len(capc) and float(np.min(np.linalg.norm(capc - c, axis=1))) < 1e-4 * diag + 1e-6:
+                continue
+            loc = TopLoc_Location()
+            tri = BRep_Tool.Triangulation_s(face, loc)
+            if tri is None:
+                continue
+            tr = loc.Transformation()
+            base = len(P)
+            for k in range(1, tri.NbNodes() + 1):
+                q = tri.Node(k).Transformed(tr)
+                P.append((q.X(), q.Y(), q.Z()))
+            rev = face.Orientation() == TopAbs_REVERSED
+            for k in range(1, tri.NbTriangles() + 1):
+                a, b, cc = tri.Triangle(k).Get()
+                F.append([base + a - 1, base + cc - 1, base + b - 1] if rev
+                         else [base + a - 1, base + b - 1, base + cc - 1])
+        if len(F) < 4:
+            return None
+        m = pv.PolyData(np.asarray(P, float), np.hstack([np.full((len(F), 1), 3), np.asarray(F)]).ravel()).clean()
+        p0 = np.asarray(m.points, float)
+        f0 = np.asarray(m.faces).reshape(-1, 4)[:, 1:]
+        pts, faces = PA.at_field_spacing(p0, f0, diag)
+        r = local_radius(pts, faces, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
+        return pts, np.asarray(r, float)
+    except Exception:  # noqa: BLE001 - the staged field alone, as before
+        logger.debug("bodyfit internal: the fluid solid's passage field was not read", exc_info=True)
+        return None
+
+
+def plan_field(pts, radius, solid) -> tuple[np.ndarray, str]:
+    """CFDREQ-61: the passage radius each wall point is sized from - the FLUID SOLID's reading at the nearest of its
+    points when it was read (the geometry the mesh is built from and the resolution gate measures), else the staged
+    wall's. Against the reading on delivered meshes (wound as meshed) the staged wall agreed within a factor 1.5 on
+    1% (136432) and 29% (123852) of the wall area - it read 123852's 12.2 mm side tubes as its 70 mm outlet and put
+    3.8 mm 'passages' where the mesh has none - and the fluid solid's on 95% and 91%. (radius, which field)."""
+    r = np.asarray(radius, float)
+    if solid is None or not len(solid[0]) or not len(r):
+        return r, "staged wall"
+    from scipy.spatial import cKDTree
+    rs = np.asarray(solid[1], float)[cKDTree(np.asarray(solid[0], float)).query(np.asarray(pts, float))[1]]
+    return rs, "fluid solid"
+
+
+def closed_volume(tris: np.ndarray) -> float:
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    return float(abs(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) / 6.0)
+
+
+def build_fluid(ws: Path, job: dict, *, guard_s: float = FLUID_GUARD_S) -> dict:
+    """INS-50 in its own process under the guard clock; the record (bodyfit_fluid.json)."""
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
+    (ws / FS.JOB_FILE).write_text(json.dumps(job, default=float))
+    (ws / FS.RECORD_FILE).unlink(missing_ok=True)
+    try:
+        with (ws / "log.bodyfit_fluid").open("w") as fh:
+            run_guarded([sys.executable, "-u", "-m", "meshpipeline.engines.bodyfit.fluid_solid", str(ws)],
+                        cwd=str(ws), env=scrubbed_subprocess_env({}), stdout=fh, stderr=subprocess.STDOUT,
+                        timeout=int(guard_s))
+    except subprocess.TimeoutExpired:
+        rec = {"ok": False, "code": "timed_out", "words": FS.aside_words("timed_out", minutes=guard_s / 60.0),
+               "rule_aside": FS.RULE_ASIDE}
+        (ws / FS.RECORD_FILE).write_text(json.dumps(rec))
+        return rec
+    try:
+        return json.loads((ws / FS.RECORD_FILE).read_text())
+    except (OSError, ValueError):
+        rec = {"ok": False, "code": "occ_failed", "words": FS.aside_words("occ_failed"), "rule_aside": FS.RULE_ASIDE}
+        (ws / FS.RECORD_FILE).write_text(json.dumps(rec))
+        return rec
+
+
+#: CFDREQ-61: a wall point is wetted when it lies within this share of the fluid's diagonal of the fluid solid's
+#: faces (the tessellation is made half of it fine): the B-rep staging's wall is a hollow part's whole metal skin, its
+#: outside too, and counted in the plan it made 131564's estimate 6 times the mesh (3.9 M planned, 0.61 M made) so the
+#: budget hold coarsened every passage under the rule
+WET_TOL = 4e-4
+
+
+def wetted(ws: Path, pts: np.ndarray) -> np.ndarray | None:
+    """CFDREQ-61: which staged wall points lie on the fluid solid's faces (bodyfit_fluid.brep) - None when it cannot
+    be read (every point is then counted)."""
+    try:
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepTools import BRepTools
+        from OCP.TopoDS import TopoDS_Shape
+        from scipy.spatial import cKDTree
+
+        from meshpipeline.cad.cad_tessellate import _triangles_of
+        from meshpipeline.cad.inside_space import _surface_distance
+        shape = TopoDS_Shape()
+        if not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
+            return None
+        bb = Bnd_Box()
+        BRepBndLib.Add_s(shape, bb)
+        diag = float(np.linalg.norm(np.array(bb.CornerMax().Coord()) - np.array(bb.CornerMin().Coord())))
+        from meshpipeline.cad.occ_box import incremental_mesh
+        incremental_mesh(shape, 0.5 * WET_TOL * diag, 0.3)
+        T = np.asarray(_triangles_of(shape), float).reshape(-1, 3, 3)
+        if not len(T):
+            return None
+        d = _surface_distance(np.asarray(pts, float), T, cKDTree(T.mean(axis=1)), k=8)
+        wet = d <= WET_TOL * diag
+        return wet if wet.any() else None
+    except Exception:  # noqa: BLE001 - every point counted, as before
+        logger.debug("bodyfit internal: wetted wall not read", exc_info=True)
+        return None
+
+
+def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
+    """CFDREQ-60/61: the internal plan from the staged passage field; bodyfit_spec.json (flow "internal"). On a wall
+    the inside wrap built (INS-54) there is no fluid solid: every wall point is planned, its passages read on the part's
+    own faces (CFDREQ-57, in staged_passage_field)."""
+    wrapped = rec.get("source") == "inside_wrap"
+    import meshpipeline.settings.policy as polcfg
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.passage import staged_passage_field
+    srcs = {k: str(_abs(ws, v)) for k, v in (rec.get("stls") or {}).items()}
+    field = staged_passage_field(rec, srcs, "wall", state.get("intake_patches") or [], read_sharp_edges=True)
+    if field is None:
+        return None
+    pts, faces, radius = field
+    # CFDREQ-61: only the wetted wall is planned (the staged wall of a hollow part is its whole metal skin)
+    wet = None if wrapped else wetted(ws, pts)
+    if wet is not None:
+        keep = wet[np.asarray(faces)].all(axis=1)
+        if keep.any():
+            logger.info("bodyfit internal plan: %d of %d wall points on the fluid", int(wet.sum()), len(wet))
+            faces = np.asarray(faces)[keep]
+            used = np.unique(faces)
+            remap = np.full(len(pts), -1, dtype=np.int64)
+            remap[used] = np.arange(len(used))
+            pts, radius, faces = np.asarray(pts)[used], np.asarray(radius)[used], remap[faces]
+    # CFDREQ-61: the passage field read on the fluid solid itself (plan_field)
+    r_staged = np.asarray(radius, float)
+    radius, field_of = plan_field(pts, r_staged, None if wrapped else solid_passage_field(ws))
+    if wrapped:
+        field_of = "part's own inside faces (the wall the inside wrap built)"
+    logger.info("bodyfit internal plan: passage field from the %s (radius median %.3g mm, 5th %.3g; the staged wall "
+                "read %.3g, %.3g)", field_of, 1e3 * float(np.median(radius)), 1e3 * float(np.percentile(radius, 5)),
+                1e3 * float(np.median(r_staged)), 1e3 * float(np.percentile(r_staged, 5)))
+    tris = _boundary_triangles(ws)
+    openings = rec.get("openings") or {}
+    # each opening's area is its staged LID's (the mouth the flow crosses): the B-rep record's own area is the port
+    # face's, a metal end ring on a bored part (the 40.9 mm bend read 18.6 mm from its ring)
+    lid_area = {n: lid_frame(_lid(ws, rec, n), None)[2] for n in openings}
+    area_of = {n: (lid_area.get(n) or float(o.get("flow_area") or o.get("area") or 0.0)) for n, o in openings.items()}
+    diam = [IP.hydraulic_diameter(a) for a in area_of.values() if a > 0.0]
+    wall_area = float(0.5 * np.linalg.norm(np.cross(pts[faces[:, 1]] - pts[faces[:, 0]],
+                                                    pts[faces[:, 2]] - pts[faces[:, 0]]), axis=1).sum())
+    ask = None
+    if (ws / MR.FILE).exists():
+        from meshpipeline.engines import cfd_requirements as CR
+        ask = CR.Ask.of(ws, "bodyfit")
+    n_guess = int(ask.n_layers) if ask is not None and ask.n_layers is not None else P.DEFAULT_LAYERS
+    wall_m = None
+    if ask is not None and ask.wall_m is not None:
+        wall_m = float(ask.wall_m)
+        ask.done("near_wall", f"wall cells of {P._mm(wall_m)} on every wall")
+    elif ask is not None and ask.global_m is not None:
+        wall_m = float(ask.global_m)
+        ask.done("global", f"cells of {P._mm(wall_m)} on every wall")
+    min_m = float(ask.min_m) if ask is not None and ask.min_m is not None else None
+    max_m = float(ask.max_m) if ask is not None and ask.max_m is not None else None
+    budget = IP.SOFT_BUDGET if ask is None else ask.budget(IP.SOFT_BUDGET, hard=int(polcfg.CELL_HARD_LIMIT))
+    vol = float(fluid.get("volume_m3") or closed_volume(tris))
+    roles = rec.get("roles") or {}
+    inlet = next((n for n, r in roles.items() if r == "inlet"), None)
+    d_in = IP.hydraulic_diameter(float(area_of.get(inlet) or 0.0)) if inlet else 0.0
+    across = IP.CELLS_ACROSS
+    if ask is not None and d_in > 0.0:
+        # CFDREQ-18: with wall functions the cells across the bore come down so the first layer fits under the wall
+        # triangles (never under 13 across) - the same rule as snappyHexMesh's and cfMesh's, on this route's cap
+        from meshpipeline.engines import cfd_requirements as CR
+        across = float(CR.wall_function_bore_cells(ask, bore_D=d_in, cells_across=int(IP.CELLS_ACROSS),
+                                                   cap_rel=IP.TET_FIRST_CAP_REL))
+    logger.info("bodyfit internal plan: inlet %s, bore %.4g m, cells across aimed %s (asked: %s, treatment %s, y+ %s)",
+                inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
+    def sized(layers: int) -> dict:
+        return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
+                             wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
+                             soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
+    s = sized(n_guess)
+    if ask is not None and min_m is not None:
+        ask.done("min_edge", f"no cell edge aimed under {P._mm(min_m)}")
+    if ask is not None and max_m is not None:
+        ask.done("max_edge", f"no cell edge aimed over {P._mm(max_m)}")
+    ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
+    lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
+                       cap_rel=IP.TET_FIRST_CAP_REL)
+    if int(lay["layers"]) != n_guess:
+        # CFDREQ-61's budget holds the cells the stack really makes (a resolved wall carries 10-15 layers, not the 5
+        # guessed): sized again with the planned count, the stack planned again on the new wall cell
+        s = sized(int(lay["layers"]))
+        lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
+                           cap_rel=IP.TET_FIRST_CAP_REL)
+    if ask is not None and ask.wall_level_note:
+        s["notes"].append(str(ask.wall_level_note))
+    n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
+    est = int(s["estimated_cells"])
+    logger.info("bodyfit internal plan numbers: %s", json.dumps({
+        "estimated_cells": est, "volume_cells": int(s.get("volume_cells") or 0),
+        "wall_triangles": int(s.get("wall_triangles") or 0), "layers": int(lay["layers"]),
+        "floor_mm": round(float(s["floor_m"]) * 1e3, 4), "cells_across": s["cells_across"]}))
+    plan = {"flow": "internal", "rule_size": IP.RULE_SIZE, "rule_layers": IP.RULE_LAYERS, "rule_routes": "LAD-cfd-25",
+            "wall_name": rec.get("wall_name") or "wall", "ports": [{"name": n, "role": roles.get(n, "outlet")}
+                                                                  for n in openings],
+            "interior_point": rec.get("interior_point"), "size_file": IP.SIZE_FILE, "size_points": n_files,
+            "cells_across": s["cells_across"], "wall_m": float(s["h_typ_m"]), "h_narrow_m": float(s["h_narrow_m"]),
+            "h_max_m": float(s["h_max_m"]), "min_m": float(s["floor_m"]), "max_m": float(s["ceiling_m"]),
+            "ruler_m": ruler, "volume_m3": vol, "wall_area_m2": wall_area, "layers": int(lay["layers"]),
+            "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
+            "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
+            "budget": int(budget), "cell_limit": int(polcfg.CELL_HARD_LIMIT), "size_notes": s["notes"],
+            "min_typed": min_m is not None,
+            "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
+            # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
+            "size_growth": float(s.get("size_growth") or IP.SIZE_GROWTH), "volume_cells": int(s.get("volume_cells") or 0),
+            "asked": ask is not None,
+            # INS-54: the wall is the inside wrap's (internal_mesh.surface_from_wrap reads fluid_boundary.stl)
+            **({"inside_wrap": {"rule": "INS-54", **(rec.get("inside_wrap") or {})}} if wrapped else {}),
+            # the external plan's keys the shared runner's record reads
+            "far_m": float(s["ceiling_m"])}
+    if ask is not None:
+        from meshpipeline.engines import cfd_requirements as CR
+        for e in ask.local:
+            ask.not_here(e["id"], "this mesher sizes every wall from its own passage; it has no setting for one "
+                                  "named place")
+        ask.write(ws)
+        CR.say_sync(ws, ask.lines())
+    return P.write_spec(ws, plan)
+
+
+def _wrapped_fluid(ws: Path) -> dict:
+    """INS-54: the fluid record of a wall the inside wrap built (its volume, from the wrap's report)."""
+    from meshpipeline.cad.alpha_wrap.inside_stage import read_report
+    rep_ = read_report(ws) or {}
+    vol = float(rep_.get("volume_mm3") or 0.0) * 1e-9
+    return {"ok": bool(rep_.get("built")), "volume_m3": vol or None, "inside_wrap": True}
+
+
+def _inside_wrap_staging(ws: Path, state, why: str) -> dict | None:
+    """INS-54 when the CAD fluid fails after the staging closed: the inside wrap's record, bound and written as the
+    hex core reads it (finish_staging); None when it does not apply or failed for reasons of ours. Raises the wrap's
+    InternalSurfaceError when it refused for a reason the user has to settle."""
+    from meshpipeline.cad.alpha_wrap.inside_stage import stage_by_inside_wrap
+    patches = [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)]
+    t = stage_by_inside_wrap(ws, ws / STAGED_DIR, intake_patches=patches,
+                             input_kind=str(state.get("input_kind") or "").strip(), why=why)
+    return None if t is None else finish_staging(ws, state, t)
+
+
+async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublisher,
+                run: BuilderDriverRun, source_path: str = ""):
+    from meshpipeline.contracts.mesh_execution import note_native_pass, note_native_payload
+    from meshpipeline.contracts.native_time import run_off_the_wall
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    from meshpipeline.engines.bodyfit.driver import _tell
+    from meshpipeline.engines.bodyfit.staging import CAD_RECORD
+    from meshpipeline.engines.runtime import get_engine
+    ws = Path(workspace)
+    state = state or {}
+
+    async def stop(marker: str):
+        await run.fence("deliver builder outcome")
+        outcome = run.outcome(produced_deliverable=False, failure_marker=marker)
+        return False, marker, outcome
+
+    async def aside(code: str, words: str, facts: dict | None = None):
+        # INS-51: said once, plainly; no staging refusal is recorded, so the next engine runs (SW-2)
+        logger.warning("bodyfit internal: stepped aside (%s) - job_id=%s: %s", code, job_id, words)
+        if (facts or {}).get("problem"):
+            # INS-53: the problem the stage shows, on the run's log too (the record of why, kept with every run)
+            logger.warning("bodyfit internal: problem %s", json.dumps((facts or {})["problem"], default=str))
+        await _tell(publish, words, "bodyfit:aside")
+        (ws / OUTCOME_FILE).write_text(json.dumps({"stepped_aside": code, "words": words, **(facts or {})},
+                                                  default=str))
+        try:
+            from meshpipeline.contracts import decision_record as dr
+            dr.cite(job_id, stage="builder", decided="hex core steps aside", value=code,
+                    rule=FS.RULE_ASIDE, inputs=facts or {}, alternatives=["the standard meshers"], words=words)
+        except Exception:  # noqa: BLE001 - a record never changes the build
+            logger.debug("bodyfit internal: decision record not kept", exc_info=True)
+        run.note_native_run(produced_usable_mesh=False)
+        return await stop(STEPPED_ASIDE)
+
+    geometry_path = source_path or ""
+    if not (ws / CAD_RECORD).exists():
+        return await aside("not_cad", FS.aside_words("not_cad"))
+    try:
+        rec = await asyncio.to_thread(stage, ws, state, geometry_path or str(ws / "input.stl"))
+    except Exception as exc:  # noqa: BLE001 - sorted below
+        from meshpipeline.cad.internal_surface import InternalSurfaceError, record_staging_stop
+        from meshpipeline.engines.port_binding import BindError
+        if isinstance(exc, (BindError, InternalSurfaceError)):
+            record_staging_stop(ws, "hex core", str(exc))       # INS-44, as every internal engine
+            return await stop(STAGING_REFUSED)
+        logger.warning("bodyfit internal: staging failed (%s: %s) - job_id=%s", type(exc).__name__, exc, job_id)
+        return await aside("staging_failed", FS.aside_words("occ_failed"), {"error": f"{type(exc).__name__}: {exc}"[:300]})
+    if sum(1 for r in (rec.get("roles") or {}).values() if r in ("inlet", "outlet")) < 2:
+        why = FS.why_words("too_few_ports")
+        return await aside("too_few_ports", FS.aside_words("too_few_ports"),
+                           {"problem": FS.problem_of("too_few_ports", why[:1].upper() + why[1:] + ".")})
+    if rec.get("source") == "inside_wrap":
+        # INS-54: the staging could not close the fluid and the inside wrap built its wall: no CAD fluid solid
+        fluid = _wrapped_fluid(ws)
+    else:
+        job = await asyncio.to_thread(fluid_job, ws, rec)
+        fluid = await asyncio.to_thread(build_fluid, ws, job)
+    _prob = fluid.get("problem") or {}
+    if not fluid.get("ok") and _prob.get("users_to_settle") and str(fluid.get("code")) in ("two_fluids",):
+        # the CAD kernel read the part's spaces apart (INS-53, the user's to settle): the wrap would read the same, so
+        # the hex core steps aside as before and the meshers' own rules (INS-39/40) take the part
+        return await aside(str(fluid.get("code")), str(fluid.get("words") or FS.aside_words("occ_failed")),
+                           {k: fluid.get(k) for k in ("faces", "volumes", "seconds", "notes", "problem")})
+    if not fluid.get("ok"):
+        # INS-54: the CAD kernel could not build the fluid from the part's faces - the inside wrap builds its wall
+        # from the part's own surface and the confirmed openings, and the hex core meshes that
+        words = str(fluid.get("words") or FS.aside_words("occ_failed"))
+        # the CAD kernel's own reason, with its part's numbers (its problem's words; the bare template never)
+        why = str((fluid.get("problem") or {}).get("words") or "").strip().rstrip(".")
+        if not why:
+            why = words.removeprefix("Hex core stepped aside: ").split(". The standard mesher")[0]
+        try:
+            got = await asyncio.to_thread(_inside_wrap_staging, ws, state, f"the CAD kernel could not build it ({why})")
+        except Exception as exc:  # noqa: BLE001 - the wrap's own refusal (the user's to settle) is said instead
+            from meshpipeline.cad.internal_surface import InternalSurfaceError
+            if isinstance(exc, InternalSurfaceError):
+                from meshpipeline.cad.alpha_wrap.inside_stage import part_closed
+                if part_closed(ws):
+                    # INS-54: no way from the inlet to an outlet - a fact about the part: the run ends on it, said
+                    from meshpipeline.cad.internal_surface import record_staging_stop
+                    record_staging_stop(ws, "hex core", str(exc))
+                    await _tell(publish, str(exc), "bodyfit:part-closed")
+                    return await stop(STAGING_REFUSED)
+                return await aside("inside_wrap_refused", f"Hex core stepped aside: {exc} The standard mesher tries "
+                                   "the part as it was staged.", {"problem": fluid.get("problem")})
+            got = None
+        if got is None:
+            # INS-53: the problem the stage shows (where it leaks, which inlet does not reach which outlet, which
+            # opening could not be capped, which bodies overlap) goes with the step-aside sentence
+            return await aside(str(fluid.get("code") or "occ_failed"), words,
+                               {k: fluid.get(k) for k in ("faces", "volumes", "seconds", "notes", "problem")})
+        rec = got
+        fluid = _wrapped_fluid(ws)
+    plan = await asyncio.to_thread(plan_case, ws, state, rec, fluid)
+    if plan is None:
+        return await aside("no_field", FS.aside_words("seed_outside"))
+    from meshpipeline.engines.bodyfit import driver as D
+    from meshpipeline.engines.bodyfit import plan as P
+    budget = D._time_budget(state)
+    if budget is not None:
+        # LAD-cfd-21: the job's time left, which the internal routes' share is taken of (internal_run.run)
+        plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
+    words = IP.plan_words(plan)
+    logger.info("%s job_id=%s", words, job_id)
+    try:
+        from meshpipeline.contracts import decision_record as dr
+        dr.cite(job_id, stage="builder", decided="the hex core plan (inside)", value=words, rule=IP.RULE_SIZE,
+                inputs={k: plan.get(k) for k in ("cells_across", "h_narrow_m", "h_max_m", "layers", "first_m",
+                                                 "estimated_cells", "budget")},
+                alternatives=["route A", "route B"], words=words)
+    except Exception:  # noqa: BLE001 - a record never changes the build
+        logger.debug("bodyfit internal: decision record not kept", exc_info=True)
+    run.note_authoring()
+    note_native_pass(ws, 1)
+    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+    await run.fence("start native mesh")
+    from meshpipeline.contracts import mesh_design
+    await mesh_design.apublish(publish, job_id=job_id, workspace=ws,
+                               planned=(int(plan.get("estimated_cells") or 0), "cells"), attempt=1)
+    meshing = getattr(publish, "ameshing", None)
+    if meshing is not None:
+        await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
+    engine = get_engine("bodyfit")
+    result = await asyncio.to_thread(
+        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+        engine="bodyfit", job_id=job_id)
+    await run.fence("accept native mesh output")
+    ok = result.get("rc") == 0
+    surf = (result.get("bodyfit") or {}).get("surface") or {}
+    if not ok and rec.get("source") != "inside_wrap" and surf and not surf.get("ok"):
+        # INS-54, ONE TRY: the CAD fluid was built but its faces could not be meshed (gmsh "Impossible to mesh periodic
+        # surface" on closed faces: 145189, 147264's finer wall) - the inside wrap's wall is triangles remeshed by mmgs,
+        # so gmsh never meshes those CAD faces; the hex core meshes that before it steps aside
+        why_s = " ".join(str(surf.get("why") or "the surface step stopped").split())[:200]
+        logger.warning("bodyfit internal: the fluid's CAD faces could not be meshed (%s) - trying the inside wrap's "
+                       "wall (INS-54) - job_id=%s", why_s, job_id)
+        try:
+            got = await asyncio.to_thread(_inside_wrap_staging, ws, state,
+                                          "the faces of the fluid built from your CAD could not be meshed")
+        except Exception:  # noqa: BLE001 - no wrap: the failure below stands as it was
+            logger.info("bodyfit internal: the inside wrap did not build the wall", exc_info=True)
+            got = None
+        plan2 = await asyncio.to_thread(plan_case, ws, state, got, _wrapped_fluid(ws)) if got else None
+        if plan2 is not None:
+            if budget is not None:
+                plan2 = P.write_spec(ws, {**plan2, "time_budget_s": budget})
+            note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+            await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
+                                 "wrapping your part's inside instead.", "bodyfit:inside-wrap")
+            result = await asyncio.to_thread(
+                run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+                engine="bodyfit", job_id=job_id)
+            await run.fence("accept native mesh output")
+            ok = result.get("rc") == 0
+            logger.info("bodyfit internal: the inside wrap's wall (after the CAD faces failed): %s",
+                        "delivered" if ok else "no mesh either")
+    run.note_native_run(produced_usable_mesh=ok)
+    if ok:
+        pick = (result.get("bodyfit") or {}).get("pick") or {}
+        (ws / OUTCOME_FILE).write_text(json.dumps(pick, default=str))
+        logger.info("bodyfit internal: delivered route %s - %s", pick.get("route"), pick.get("why"))
+        if pick.get("route") == "iB":
+            await _tell(publish, "The hex core mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
+    else:
+        tail = str(result.get("log_tail") or "").strip().splitlines()
+        logger.warning("bodyfit internal: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),
+                       tail[-1] if tail else "")
+        for r in ((result.get("bodyfit") or {}).get("routes") or []):
+            # each route's own end, for the record (which route stopped where)
+            logger.warning("bodyfit internal: route %s - %s", r.get("route"), {k: r.get(k) for k in (
+                "why", "mesh_ok", "fatal", "failed_checks", "severe_non_ortho_faces", "layer_area_full_pct", "cells",
+                "snappy_rc", "seconds") if r.get(k) not in (None, [], "")})
+    await run.fence("deliver builder outcome")
+    outcome = run.outcome(produced_deliverable=ok, exhausted=not ok, failure_marker="" if ok else BUILD_FAILED)
+    return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+
+
+__all__ = ["BUILD_FAILED", "FLUID_GUARD_S", "MAX_FACES", "PAYLOAD", "STAGING_REFUSED", "STEPPED_ASIDE",
+           "build_fluid", "closed_volume", "drive", "fluid_job", "plan_case", "plan_field",
+           "solid_passage_field", "stage"]

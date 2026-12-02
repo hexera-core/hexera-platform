@@ -160,6 +160,13 @@ def write_manifest(workspace, *, patch_types: dict, patch_entities: dict,
     side = passages_side_by_side(ws)
     if side > 1:
         quality = {**quality, "passages_side_by_side": side}
+    # VER-25: the fluid built from the part's own faces against the staged inside, when the run has both
+    from meshpipeline.engines.workspace_facts import fluid_volumes
+    quality = {**quality, **fluid_volumes(ws)}
+    if not isinstance(quality.get("wrap"), dict):
+        # WRAP-8 (INS-54): a mesh built on the inside wrap's fluid wall says so, with the part's own numbers
+        from meshpipeline.cad.alpha_wrap.inside_stage import delivered_quality
+        quality = {**quality, **delivered_quality(ws)}
     types = set(roles.values())
     # "the mesh physically exists" - asked of THE ARTIFACT THIS ENGINE DELIVERS, which each spec
     # already declares as its Deliverable marker. This used to be a hardcoded
@@ -212,6 +219,15 @@ def write_manifest(workspace, *, patch_types: dict, patch_entities: dict,
     if not (isinstance(quality.get("fea"), dict) and quality["fea"].get("plan")):
         from meshpipeline.engines.cfd_requirements import attach as _asked
         quality = _asked(ws, quality, mesh_mode)
+        # VER-26: how evenly the cell size changes, measured on the delivered polyMesh for every flow mesher (a ground
+        # plane left out: a floor graded away from the body is not the part's wall); none for a mesh with no polyMesh
+        from meshpipeline.engines import size_smoothness as _SS
+        if _SS.QUALITY_KEY not in quality:
+            from meshpipeline.engines.ground_plane import ground_patch_name
+            _ground = ground_patch_name([{"name": n, "type": r} for n, r in roles.items()])
+            _smooth = _SS.measure(ws, skip=(_ground,) if _ground else ())
+            if _smooth:
+                quality = {**quality, _SS.QUALITY_KEY: _smooth}
     # The engine's WHOLE quality dict feeds the criteria (each engine's rows pick their own keys;
     # absent keys read as not-evaluated) + wall_faces, which is manifest-derived rather than
     # engine-reported. The mapping lives in quality_criteria so the pre-review quality gate judges

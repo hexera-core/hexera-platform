@@ -342,9 +342,13 @@ def test_the_repair_result_shows_numbers_trace_files_and_the_part(live):
       const focused = v.focus('p3');
       return {
         head: box.querySelector('.rp-verdict').textContent,
-        keys: [...box.querySelectorAll('.rp-keys div')].map(d => [d.querySelector('dt').textContent, d.querySelector('dd').textContent]),
+        top: [...box.querySelectorAll('.rp-keys div')].map(d => [d.querySelector('dt').textContent, d.querySelector('dd').textContent]),
+        keys: [...box.querySelectorAll('.rp-keys div, .rr-facts div')].map(d => [d.querySelector('dt').textContent, d.querySelector('dd').textContent]),
+        foot: (box.querySelector('.rr-foot') || {}).textContent || '',
+        primary: [...box.querySelectorAll('.v-dlbtn.primary b')].map(b => b.textContent),
+        folds: [...box.querySelectorAll('details')].map(d => [d.querySelector('summary').textContent.trim(), d.open]),
+        probs: [...box.querySelectorAll('.rr-plist li')].map(l => [l.className, l.querySelector('.rr-t').textContent, l.querySelector('.rr-s').textContent]),
         files: [...box.querySelectorAll('.v-dl a')].map(a => [a.querySelector('b').textContent, a.getAttribute('href')]),
-        types: [...box.querySelectorAll('.rr-types li')].map(l => l.textContent),
         trace: [...box.querySelectorAll('.rr-trace li')].map(l => [l.className, l.querySelector('.rr-t').textContent]),
         pins: [...box.querySelectorAll('.rp-pin')].map(p => [p.className, p.getAttribute('aria-label')]),
         legend: [...box.querySelectorAll('.rpv-legend span')].map(s => s.textContent),
@@ -354,17 +358,27 @@ def test_the_repair_result_shows_numbers_trace_files_and_the_part(live):
     })()""".replace("__JOB__", JOB))
     assert out["head"].startswith("CAD partly repaired.") and "2 of 4 problems fixed" in out["head"]
     keys = dict(out["keys"])
+    # two figures at the top (owner, 1 Dec: "don't overcomplicate the right side"); the rest wait in "What we did"
+    assert [k for k, _ in out["top"]] == ["Problems fixed", "Largest change"], out["top"]
     assert keys["Problems fixed"] == "2 of 4" and keys["Meshers passing"].startswith("3 of 4")
-    # the threshold is the review's, never a cap the repair may not pass (owner, 29 Nov)
-    assert keys["Largest change"].startswith("0.04 mm")
-    assert "changes over 0.1 mm need your review" in keys["Largest change"]
-    assert "allowed" not in keys["Largest change"]
+    # the threshold is the review's, never a cap the repair may not pass (owner, 29 Nov); at 0.04 mm under 0.1 mm
+    # nothing needs the customer's review, so the figure stands alone and the threshold is said quietly in the fold
+    assert dict(out["top"])["Largest change"] == "0.04 mm"
+    assert out["foot"] == "Changes over 0.1 mm need your review."
+    assert "allowed" not in keys["Largest change"] + out["foot"]
     assert keys["Volume change"] == "+0.04%" and keys["Size change"] == "no change"
     assert keys["Time"] == "4 min 10 s"
-    # the repaired STEP leads; the customer's own file, the reports and the mesh hints follow; no mesh file here
+    # the repaired STEP is the one filled button; the customer's own file, the reports and the mesh hints follow in
+    # a fold; no mesh file here
+    assert out["primary"] == ["Repaired STEP"]
     assert [f[0] for f in out["files"]] == ["Repaired STEP", "Your STEP, unchanged", "Repair report (HTML)",
                                             "Repair report (JSON)", "Mesh hints"], out["files"]
-    assert out["types"][0].startswith("2 thin gaps") and "all fixed" in out["types"][0]
+    # one level of folds: Problems open (two were left), the rest closed
+    assert out["folds"] == [["Problems 4", True], ["What we did", False], ["Other files 4", False]], out["folds"]
+    assert out["probs"][0] == ["fixed", "Thin gap", "Fixed"]
+    assert out["probs"][2][0] == "not_fixed" and out["probs"][2][2] == "Not fixed"
+    assert "too large to close" in out["probs"][2][1]
+    assert out["probs"][3] == ["left_as_is", "Seam problemIt does not stop meshing", "Left as is"]
     assert out["trace"][0] == ["fixed", "Thin gap → Repaired it (faces moved up to 0.04 mm) → Fixed"]
     assert out["trace"][2][0] == "not_fixed" and "too large to close" in out["trace"][2][1]
     assert out["trace"][3] == ["left_as_is", "Seam problem → left as is: It does not stop meshing"]
@@ -379,6 +393,33 @@ def test_the_repair_result_shows_numbers_trace_files_and_the_part(live):
     for got, want in zip(out["focal"], [0.3, 0.25, 0.5], strict=True):
         assert abs(got - want) < 1e-3, f"the camera is not on problem 3: {out['focal']}"
     assert_clean(live, "the repair result")
+
+
+def test_the_panel_says_only_what_matters_nothing_found_and_a_change_to_review(live):
+    clean = _repair(outcome="unchanged", problems=[], max_change_mm=None, meshers_passing=4, meshers_total=4)
+    big = _repair(outcome="repaired", max_change_mm=0.3, problems=[_problem(1, "close_faces", "fixed", change=0.3)])
+    files = [f for f in FILES if f["type"] != "repaired_cad"]
+    out = live.evaluate("""(async () => {
+      const { repairResultHtml } = await import('/static/js/render/repair.js');
+      const read = (data) => { const h = document.createElement('div'); h.innerHTML = repairResultHtml('j', data);
+        return {head: h.querySelector('.rp-verdict').textContent, keys: h.querySelectorAll('.rp-keys div').length,
+                folds: h.querySelectorAll('details').length, primary: h.querySelectorAll('.v-dlbtn.primary').length,
+                files: [...h.querySelectorAll('.v-dl a b')].map(b => b.textContent),
+                change: [...h.querySelectorAll('.rp-keys div')].map(d => d.textContent).find(t => t.startsWith('Largest')) || '',
+                probsOpen: (h.querySelector('.rr-probs') || {}).open}; };
+      return {clean: read({pass: true, repair: __CLEAN__, files: __FILES__}),
+              big: read({pass: true, repair: __BIG__, files: __ALL__})};
+    })()""".replace("__CLEAN__", json.dumps(clean)).replace("__BIG__", json.dumps(big))
+        .replace("__FILES__", json.dumps(files)).replace("__ALL__", json.dumps(FILES)))
+    c = out["clean"]
+    # nothing found: the line and the files, nothing else
+    assert c["head"].startswith("No problems found.") and "meshed as it is" in c["head"]
+    assert c["keys"] == 0 and c["folds"] == 0 and c["primary"] == 0, c
+    assert c["files"][0] == "Your STEP, unchanged", c["files"]
+    b = out["big"]
+    # a change past the review threshold is called out beside the figure; all fixed keeps the problems folded
+    assert "changes over 0.1 mm need your review" in b["change"], b
+    assert b["primary"] == 1 and b["probsOpen"] is False
 
 
 def test_repair_only_takes_the_stage_and_a_failed_mesh_still_shows_the_repair(live):

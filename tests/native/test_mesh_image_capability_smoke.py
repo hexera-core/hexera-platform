@@ -148,3 +148,78 @@ def test_mmg3d_is_installed_and_improves_a_box_the_same_way_twice(tmp_path):
         assert fig["invalid"] == 0
         digests.append(hashlib.sha256(out["xyz"].tobytes() + out["tets"].tobytes()).hexdigest())
     assert digests[0] == digests[1]
+
+
+def test_alphawrap_is_installed_and_wraps_a_box_with_a_hole_the_same_way_twice(tmp_path):
+    """The CFD wrap's skin (WRAP-2): the pinned CGAL alpha-wrap program is on PATH, links its libraries, closes a box
+    with a hole into one outward skin within the offset of it, and gives the same skin twice (cad/alpha_wrap/wrap.py)."""
+    import hashlib
+
+    import numpy as np
+
+    from meshpipeline.cad.alpha_wrap import mesh_ops as O
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+
+    exe = WR.binary()
+    assert exe, "hexera-alphawrap is not on PATH in the mesh image"
+    g = np.linspace(0.0, 10.0, 7)
+    T = []
+    for ax in range(3):
+        u, v = [a for a in range(3) if a != ax]
+        for side in (0.0, 10.0):
+            for i in range(6):
+                for j in range(6):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = np.zeros(3)
+                        p[ax], p[u], p[v] = side, g[i + di], g[j + dj]
+                        q.append(p)
+                    T += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+    T = np.array(T)[1:]                    # one triangle out: a hole
+    V, F = O.weld(T, tol=1e-9)
+    soup = tmp_path / "soup.stl"
+    O.write_stl(soup, V, F)
+    digests = []
+    for k in range(2):
+        out = tmp_path / f"skin{k}.stl"
+        r = WR.run_alphawrap(soup, out, 0.5, 0.05, timeout=120, exe=exe)
+        assert r["ok"], r.get("why")
+        digests.append(hashlib.sha256(out.read_bytes()).hexdigest())
+        W, G = O.read_wall(out)
+        assert O.open_and_shared(G) == (0, 0)
+        assert O.volumes(W, G).sum() > 0.0
+        lo, hi = W.min(axis=0), W.max(axis=0)
+        assert np.all(lo < 0.0) and np.all(lo > -0.2) and np.all(hi > 10.0) and np.all(hi < 10.2)
+    assert digests[0] == digests[1]
+
+
+def test_alphawrap_seeds_wraps_the_inside_of_a_tube_from_its_openings(tmp_path):
+    """The inside wrap (WRAP-7): the same program's --seeds mode, started from points just inside a tube's two lidded
+    openings, gives one closed skin bounding the bore (inside it by the offset), and the whole inside wrap patches its
+    two openings over nearly all of their mouth (cad/alpha_wrap/inside.py)."""
+    import numpy as np
+
+    from meshpipeline.cad.alpha_wrap import inside as IW
+    from meshpipeline.cad.alpha_wrap import mesh_ops as O
+
+    a = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+
+    def ring(r, z):
+        return np.column_stack([r * np.cos(a), r * np.sin(a), np.full(48, z)])
+
+    T = []
+    for (ra, za), (rb, zb) in (((5.0, 0.0), (5.0, 100.0)), ((7.0, 0.0), (7.0, 100.0)), ((5.0, 0.0), (7.0, 0.0)),
+                               ((5.0, 100.0), (7.0, 100.0))):
+        A, B = ring(ra, za), ring(rb, zb)
+        for i in range(48):
+            j = (i + 1) % 48
+            T += [[A[i], A[j], B[j]], [A[i], B[j], B[i]]]
+    T = np.asarray(T)
+    ports = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, 0], "diameter_mm": 10.0},
+             {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0}]
+    w = IW.wrap_inside(T, IW.openings_of(ports), tmp_path, timeout_s=600, log=lambda s: None)
+    assert O.open_and_shared(w.F) == (0, 0)
+    vol = float(O.volumes(w.V, w.F).sum())
+    assert 0.9 * np.pi * 25.0 * 100.0 < vol < 1.02 * np.pi * 25.0 * 100.0
+    for name in ("inlet", "outlet"):
+        assert w.record["patches"][name]["area_mm2"] > 0.9 * np.pi * 25.0

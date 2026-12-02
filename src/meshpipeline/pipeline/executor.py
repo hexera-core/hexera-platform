@@ -57,6 +57,32 @@ def _fea_past_limits(q) -> list[str] | None:
             if limit_met(r.get("measured"), str(r.get("op")), r.get("limit")) is False]
 
 
+def _cfd_past_limits(manifest, state=None) -> list[str] | None:
+    """VER-26: the VER-2 rows a delivered FLOW mesh misses, read from its manifest exactly as the verdict reads them
+    (engines/verdict_limits.inputs_for, contracts/decision_record.missed_limits), so the live line says "Quality
+    looks good" only when the verdict's whole table is met - never from the worst angle and skewness alone. None
+    when the manifest cannot be read (the line then says the mesh is built, and no more)."""
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("quality"), dict):
+        return None
+    fea = manifest["quality"].get("fea")
+    if isinstance(fea, dict) and fea.get("plan"):
+        return None
+    try:
+        from meshpipeline.contracts.decision_record import missed_limits
+        from meshpipeline.engines.verdict_limits import inputs_for
+        try:
+            from meshpipeline.pipeline.engine_fallback import REQ_PRISM_LAYERS, plan_requirements
+            layers = REQ_PRISM_LAYERS in plan_requirements(state or {})
+        except Exception:  # noqa: BLE001 - an unreadable plan holds the mesh to no layer limit, as the verdict does
+            layers = False
+        inputs = inputs_for(engine=str(manifest.get("mesh_mode") or ""),
+                            topology=str(manifest.get("flow_topology") or ""), manifest=manifest, valid=True,
+                            layers_planned=layers)
+        return [str(r.get("label") or r.get("key")) for r in missed_limits(inputs)]
+    except Exception:  # noqa: BLE001 - the line says less, never a run failed
+        return None
+
+
 def _case_contract_refusal(workspace, job_id: str):
     """The patch-contract launch check's recorded refusal (engines/case_contract.py), as the one
     pre-flight record the executor reports - gate patch_contract, cause contract_mismatch, its
@@ -363,7 +389,10 @@ async def node_executor(state: PipelineState) -> dict:
         if (_refusal.facts or {}).get("ladder_exhausted"):
             _driver_verdict = _refusal
         _refusal = None
-    if _refusal is not None:
+    if _refusal is not None and (_refusal.facts or {}).get("stepped_aside"):
+        logger.warning("Executor: the engine stepped aside with its reason recorded (%s) - job_id=%s",
+                       str((_refusal.facts or {}).get("reason") or "")[:200], job_id)
+    elif _refusal is not None:
         logger.warning("Executor: pre-flight refused the case before meshing - gate=%s cause=%s "
                        "- job_id=%s", _refusal.gate, _refusal.cause, job_id)
 
@@ -536,6 +565,18 @@ async def node_executor(state: PipelineState) -> dict:
                 _rest_ok, _rest_key, _rest_why = await asyncio.to_thread(lambda: run_gates(_rest, _ctx))
                 if _rest_ok:
                     _refused_deliverable = _concern
+                    # CFDREQ-46 on a refused-but-kept mesh: its wall missed the thin parts while their plan was held
+                    # back - another attempt has that to change (engine_fallback.refusal_without_lever), whatever the
+                    # refusing gate's own lever; the later gates (cad_fidelity among them) have just written their record
+                    from meshpipeline.engines import thin_body as _TBr
+                    _thin_retry = _TBr.retry_caveat(workspace, None, engine=str(state.get("engine") or ""))
+                    if _thin_retry is not None:
+                        failure_facts = {**(failure_facts or {}), "thin_retry": dict(_thin_retry)}
+                        executor_output += (f"\n{_thin_retry['words'][0].upper()}{_thin_retry['words'][1:]} "
+                                            f"({_TBr.RULE_FULL}).")
+                        logger.warning("Executor: %s refused a sound mesh whose wall missed held-back thin parts - "
+                                       "another attempt gives them %s cells (%s) - job_id=%s", _gate_key,
+                                       _thin_retry["total_cells"], _TBr.RULE_FULL, job_id)
                 else:
                     # A SOUND MESH NEVER VANISHES UNSAID (LAD-cfd-8): the later gate that also refused it is
                     # named - 63643's production-grade 8.57 M wrap mesh, refused at its port areas, was
@@ -588,7 +629,11 @@ async def node_executor(state: PipelineState) -> dict:
                     raise
                 except Exception:  # noqa: BLE001 - a count not said, never a run failed
                     logger.debug("executor: built count not said", exc_info=True)
-            _line = _N.quality_line(_q, past_limits=_fea_past_limits(_q))
+            _past = _fea_past_limits(_q)
+            if _past is None:
+                # VER-26: a flow mesh is "good" only when the verdict's whole table is met
+                _past = _cfd_past_limits(mesh_manifest, state)
+            _line = _N.quality_line(_q, past_limits=_past)
             if _line:
                 await _N.asay(_pub, _line, op_id=f"quality:{_manifest_stamp(workspace)}")
             _domain_check_failed = False
@@ -773,6 +818,17 @@ async def node_executor(state: PipelineState) -> dict:
             executor_output += f"\n{_fb}"
         logger.warning("Executor: sound mesh with note(s) %s - job_id=%s",
                        [k for k, _ in _noted], job_id)
+    if executor_success and workspace:
+        # CFDREQ-46: a sound mesh whose wall missed the thin parts while their plan was held back, the full rule within
+        # one job: another attempt on this engine gives them their full rule (resolution_policy.retry_can_change)
+        from meshpipeline.engines import thin_body as _TB
+        _thin_short = _TB.retry_caveat(workspace, mesh_manifest, engine=str(state.get("engine") or ""))
+        if _thin_short is not None:
+            requirement_caveats.append(_thin_short)
+            executor_output += f"\n{_thin_short['words'][0].upper()}{_thin_short['words'][1:]} ({_TB.RULE_FULL})."
+            logger.warning("Executor: the wall missed the thin parts while their plan was held back (%s cells of a %s "
+                           "full rule) - another attempt gets the full rule if one is left (%s) - job_id=%s",
+                           _thin_short["cells"], _thin_short["full_cells"], _TB.RULE_FULL, job_id)
     if executor_success:
         # every sound mesh of the run is kept on the list a later attempt cannot take from it: a
         # retry that comes out broken never throws an earlier sound mesh away (LAD-cfd-3)

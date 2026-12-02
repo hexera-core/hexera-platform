@@ -47,6 +47,18 @@ ENG-4  EVERYONE ELSE ranks by the 95% LOWER bound of their pass rate on this sha
        share of runs whose mesh came out INVALID (broken cells), the share of delivered meshes
        past the 70-degree non-orthogonality limit (in fifths), the declared turf, measured layer
        coverage, and last the declared ladder_rank. Time never breaks a tie.
+ENG-12 THE DECLARED FIRST PICK. An engine whose spec declares first-pick conditions for this
+       flow (EngineSpec.first_pick: TurfRow conditions, every one measured and holding) goes
+       first, ahead of ENG-2..4, unless its own turf marks the case weak or outside. The
+       CAD-fitted mesher declares it for a closed CAD solid in external flow (on the ground too):
+       on the board it delivered 16 of 19 grounded parts in 5.5 min against 25, and it steps
+       aside in seconds where it cannot, so the hex-dominant meshers follow on the CAD as drawn.
+       An engine read in its own format still goes first, and the user's own engine always wins
+       (ENG-6).
+ENG-16 THE FIRST PICK FOR FLOW THROUGH A CAD PART. The same declaration, for internal flow: hex core
+       declares it for a CAD upload of the part's body with its openings confirmed. It goes first;
+       today's meshers follow in their measured order where it steps aside. A fluid-domain upload
+       is not in it.
 ENG-5  THE FALLBACK LADDER is this same ranked list (pipeline/engine_fallback.fallback_order),
        minus engines tried and engines that would refuse the case.
 
@@ -622,7 +634,16 @@ RULE_WORDS = {
     "ENG-2": "the home engine for this shape",
     "ENG-3": "its record here clearly beats the home engine's",
     "ENG-4": "ranked by its measured record on shapes like this",
+    "ENG-12": "the first pick its own declaration sets for this case",
+    "ENG-13": "the first pick for a file that is not one clean closed solid, wrapped first",
+    "ENG-16": "the first pick for flow through a CAD part",
 }
+#: ENG-12: an engine's declared first-pick conditions (EngineSpec.first_pick) put it first
+RULE_FIRST_PICK = "ENG-12"
+#: ENG-13: ...or one of its further groups (EngineSpec.first_pick_also): a messy external file, wrapped first
+RULE_FIRST_PICK_WRAP = "ENG-13"
+#: ENG-16: ...the declared first pick in INTERNAL flow (a CAD part with its openings confirmed)
+RULE_FIRST_PICK_INTERNAL = "ENG-16"
 
 
 @dataclass(frozen=True)
@@ -816,7 +837,7 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
     The order follows the rules in the module doc (ENG-1..4); each fit names the rule that placed
     it."""
     from meshpipeline.engines.capability import engines_covering
-    from meshpipeline.engines.home_turf import rows_for, verdict
+    from meshpipeline.engines.home_turf import first_pick_group, rows_for, verdict
 
     engines = engines_covering(dict.fromkeys(engines), traits.flow, traits.passages) or list(engines)
     tab = committed_table() if table is None else table
@@ -841,7 +862,12 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
         # ENG-2: a declared home class, unless the engine's own turf marks this case weak or outside
         home = bool(cls) and cls in tuple(getattr(spec, "home_classes", ()) or ()) \
             and turf not in ("weak", "outside")
-        scored.append(_Scored(name, ev, turf, words, layers, score, ladder, home))
+        # ENG-12: the engine's declared first-pick conditions all hold, measured, and its turf allows it
+        group = first_pick_group(spec, traits.flow, facts) if spec is not None else -1
+        first = turf not in ("weak", "outside") and group >= 0
+        # ENG-13: the first pick for a messy external file (a further group), wrapped first
+        scored.append(_Scored(name, ev, turf, words, layers, score, ladder, home, first=first,
+                              first_wrap=first and group > 0))
 
     # ENG-3: a home engine keeps first place unless the measured record clearly says otherwise
     overrides: dict[str, str] = {}
@@ -866,6 +892,10 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
     def rule(s: _Scored) -> str:
         if s.turf == "outside":
             return "ENG-1"
+        if s.first:
+            if traits.flow == "internal":
+                return RULE_FIRST_PICK_INTERNAL
+            return RULE_FIRST_PICK_WRAP if s.first_wrap else RULE_FIRST_PICK
         if s.keeps_home:
             return "ENG-2"
         return "ENG-3" if s.name in beaters else "ENG-4"
@@ -880,7 +910,21 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
     reason = top.reason if top is not None else ""
     if top is not None:
         notes = []
-        if top.home:
+        if top.rule == RULE_FIRST_PICK_WRAP:
+            # ENG-13: a messy external file - the wrap first, said
+            notes.append("first as the pick for a file that is not one clean closed solid in this flow: it is wrapped "
+                         "into one clean wall and meshed on it; the other meshers follow on the file as drawn if the "
+                         "wrap is refused")
+        elif top.rule == RULE_FIRST_PICK_INTERNAL:
+            # ENG-16: flow through a CAD part - the fluid built from the part, the other meshers next
+            notes.append("first as the pick for flow through a CAD part with its openings confirmed: it builds the "
+                         "fluid from the part and grows its layers on the fluid's wall; the other meshers follow if "
+                         "it steps aside")
+        elif top.rule == RULE_FIRST_PICK:
+            # SAY WHY it leads engines with a longer record: the declared first pick for this case (ENG-12)
+            notes.append("first as the pick for a closed CAD solid in this flow; the other meshers follow on "
+                         "the CAD as drawn if it steps aside")
+        elif top.home:
             # SAY WHY the home engine leads engines whose records read higher: it is home, and
             # their records do not clearly beat its own (ENG-3)
             notes += [f"first as the home engine for {_CLASS_WORDS.get(cls, cls)}"
@@ -921,6 +965,10 @@ class _Scored:
     keeps_home: bool = False
     #: ENG-2/3 place: 0 keeps home, 1 clearly beat a home engine, 2 a home engine so beaten, 3 rest
     tier: int = 3
+    #: ENG-12: its declared first-pick conditions hold here
+    first: bool = False
+    #: ENG-13: ...through a further group (a messy external file, wrapped first)
+    first_wrap: bool = False
 
 
 def _sound(s: _Scored) -> bool:
@@ -959,7 +1007,7 @@ def _eng4_key(source_format: str, *, faulted: bool = True):
         # the declared ladder order. Measured before declared: cfMesh declares thick bodies home
         # and made broken meshes on 7 of 8 DrivAer cars. Time never breaks a tie.
         ev = s.ev
-        return (s.turf == "outside", not reads_own_format(s.name, source_format), s.tier,
+        return (s.turf == "outside", not reads_own_format(s.name, source_format), not s.first, s.tier,
                 faulted and not _sound(s), -math.floor(s.score / TIE_STEP + 1e-9), validity_step(ev),
                 quality_step(ev), _TURF_ORDER.get(s.turf, 1),
                 -(ev.layers_pct if ev.layers_pct is not None else -1.0), s.ladder, s.name)
@@ -988,7 +1036,7 @@ def flow_ranking(flow: str) -> tuple[str, ...]:
 
 __all__ = ["BLUNT", "BRANCHED", "CHAMBER", "DEFAULT_CELL_BUDGET", "DETAILED", "MIN_OVERRIDE_SHAPES",
            "MIN_RUNS", "MIN_SHAPES", "MULTI_REGION", "NON_ORTHO_LIMIT", "NO_LAYERS_VALUE", "OBSTACLES",
-           "PLAIN", "QUALITY_STEP", "RULE_WORDS", "SLENDER", "TABLE_PATH", "THIN_GAP", "TUBE",
+           "PLAIN", "QUALITY_STEP", "RULE_FIRST_PICK", "RULE_FIRST_PICK_INTERNAL", "RULE_FIRST_PICK_WRAP", "RULE_WORDS", "SLENDER", "TABLE_PATH", "THIN_GAP", "TUBE",
            "EngineFit", "Evidence", "Recommendation", "Run", "Table", "bound_words", "brief_facts",
            "class_levels", "committed_table", "detail_of", "evidence_for", "evidence_words", "facts_of",
            "fit_words", "flow_ranking", "handles_through_fluid", "is_detailed", "quality_fault",
