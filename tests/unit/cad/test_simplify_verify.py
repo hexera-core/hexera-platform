@@ -890,3 +890,17 @@ def test_the_regions_stop_being_cut_once_told_and_the_rest_are_out_of_time(tmp_p
     assert set(failed) == {f.id for f in feats[1:]}
     assert all(e.why == "out of time before its region was cut" for e in failed.values())
     assert all(any(w in e.why for w in ("out of time", "timed out")) for e in failed.values())   # counted as the clock
+
+
+def test_a_one_signed_package_measured_the_impossible_way_is_not_measured():
+    def feats(*adds):
+        return [V.FeatureToVerify(f"f{i}", "hole", 1.0, (0, 0, 0, 1, 1, 1), (), adds=a) for i, a in enumerate(adds)]
+    pkg = {"ok": True, "change": +0.001076}            # nist_ctc_05's two holes: filled, W fell
+    out = V._against_its_sign(pkg, feats(True, True), 0.001)
+    assert out["ok"] is False and out["noise"] is True and "cannot make" in out["why"]
+    assert out["change"] == pkg["change"]
+    assert V._against_its_sign({"ok": True, "change": -0.0005}, feats(True, True), 0.001)["ok"] is True
+    assert V._against_its_sign({"ok": True, "change": +0.00005}, feats(True), 0.001)["ok"] is True   # inside the tol
+    assert V._against_its_sign({"ok": True, "change": -0.0011}, feats(False, False), 0.001)["noise"] is True
+    assert V._against_its_sign({"ok": True, "change": +0.0011}, feats(True, False), 0.001)["ok"] is True  # mixed
+    assert V._against_its_sign({"ok": True, "change": +0.0011}, feats(None), 0.001)["ok"] is True       # unknown

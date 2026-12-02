@@ -145,6 +145,11 @@ PACKAGE_RESERVE_LARGER = 1.5
 #: solver threads each) than alone on four - measured at the worker's two cores on 2 Dec: nist_ctc_05 1.21 and 1.18.
 #: The reserve is for ONE package solve, made alone, so it is sized on their times divided by this
 SIDE_BY_SIDE_SLOWDOWN = 1.2
+#: a package whose removals all add material (or all take it away) can only move W one way; a reading the other way by
+#: more than this fraction of the budget is the two whole-part meshes disagreeing, not the features. nist_ctc_05 (2 Dec):
+#: two holes of +0.0027% and -0.0032% measured +0.1076% together at the driver's size, -0.0041% and -0.0070% at 2%
+#: smaller and larger sizes. Such a package is NOT MEASURED - never accepted - and says why
+PACKAGE_SIGN_TOL = 0.1
 #: the mesher settings tried in turn when a mesh fails, as (high-order optimiser, gmsh Algorithm3D). The
 #: optimiser ABORTS the process on some curved parts (KFL08) -> straight-sided; gmsh's Delaunay rejects some
 #: surface meshes as self-intersecting ("PLC Error": nist_stc_06's trimmed original, at every size and 2D
@@ -1379,6 +1384,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                      every=accepted == {f.id for f in features}, w_all=float(w_global),
                                      runner=runner, root=root, h=h, mode=mode, lc=lc, max_tets=max_tets,
                                      tol=tol, left=left, known_original=known_original)
+    package = _against_its_sign(package, [f for f in features if f.id in accepted], budget)
     if not package.get("ok") or abs(float(package.get("change") or 0.0)) > budget:
         # THE PACKAGE DECIDES. The sum of the members is not a bound (KP08 measured 1.16x it, the
         # devlog), so a package that measures over the budget - or that could not be measured - keeps
@@ -1458,6 +1464,21 @@ def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[flo
         write_brep(piece_s, wd / "simp.brep")
         cuts.append((f, region, wd, est_p))
     return cuts, failed
+
+
+def _against_its_sign(package: dict, accepted: Sequence[FeatureToVerify], budget: float) -> dict:
+    """The package, or - when its removals are one-signed and it measured the impossible way by more than
+    PACKAGE_SIGN_TOL of the budget - the same package marked not measured, `noise` set (module docstring: W only grows
+    when material is added). Adding material lowers the compliance: `change` <= 0; taking it away raises it."""
+    adds = {f.adds for f in accepted}
+    if not package.get("ok") or len(adds) != 1 or None in adds:
+        return package
+    c = float(package.get("change") or 0.0)
+    if (c if True in adds else -c) <= PACKAGE_SIGN_TOL * budget:
+        return package
+    return {**package, "ok": False, "noise": True,
+            "why": (f"together they measured {c:+.4%}, a change removing them cannot make: the whole-part meshes of "
+                    f"this part differ by more than the reading")}
 
 
 def _retry_mesh(r: Mapping) -> bool:

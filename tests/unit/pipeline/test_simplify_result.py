@@ -202,3 +202,24 @@ def test_the_section_times_the_original_and_says_whether_it_solved_beside_the_dr
     alone = {**driver, "original": {"seconds": 31.0, "side_by_side": False}}
     attempt = {**attempt, "verification": {**attempt["verification"], "driver": alone}}
     assert "original" not in section({"simplify_requested": True, "simplify_attempt": attempt})["seconds"]
+
+
+def _refused_together(reason, package):
+    rows = [{"feature": f"hole{i}", "kind": "hole", "status": "rejected", "reason": reason, "estimate": e}
+            for i, e in ((2, 2.65e-05), (3, -3.18e-05))]
+    m = {"budget": 0.001, "operations": rows, "check_s": 120, "check_out_of_time": 18,
+         "verification": {"budget": 0.001, "package": package}}
+    return section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                    "detail": {"measurements": m}}})
+
+
+def test_features_that_passed_alone_but_not_together_say_which_way_the_package_failed():
+    s = _refused_together("package_not_verified", {"ok": False, "noise": True, "change": 0.001076})
+    assert s["said"].startswith("Checked 2 holes with a local simulation. Each changes stiffness by less than 0.10% "
+                                "on its own (largest 0.0032%), but the whole-part check of them removed together is "
+                                "not precise enough on this part to confirm it.")
+    assert "18 other features could not be checked within its 120 s limit" in s["said"]
+    s = _refused_together("package_over_budget", {"ok": True, "change": 0.0012})
+    assert "removed together measured +0.1200% (limit 0.10%)." in s["said"]
+    s = _refused_together("package_not_verified", {"ok": False, "why": "the package did not solve"})
+    assert "removed together they could not be measured." in s["said"]

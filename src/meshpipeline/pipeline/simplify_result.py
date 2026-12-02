@@ -167,7 +167,15 @@ def _checked(attempt: Mapping) -> dict:
                 "estimated_change_pct": _pct(r.get("estimate"))}
                for r in rows if r.get("estimate") is not None and _pct(r.get("estimate")) is not None]
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
+    reasons = {r.get("reason") for r in rows}
+    package_raw = verification.get("package")
+    package: Mapping[str, Any] = package_raw if isinstance(package_raw, Mapping) else {}
+    # what the whole-part check of the passing features, removed together, made of them
+    together = ("over" if "package_over_budget" in reasons
+                else ("noise" if package.get("noise") else "unmeasured") if "package_not_verified" in reasons
+                else "")
     return {"checked": checked, "checked_count": len(checked), "held_count": held,
+            "together": together, "together_pct": _pct(package.get("change")) if together else None,
             "budget_pct": _pct(verification.get("budget", measurements.get("budget"))),
             "abstained": bool(verification.get("abstained")),
             "out_of_time": int(measurements.get("check_out_of_time") or 0),
@@ -184,7 +192,19 @@ def _refused_said(c: dict) -> str:
     count = {k: sum(1 for r in rows if r["kind"] == k) for k in ("hole", "fillet")}
     smallest = min(r["estimated_change_pct"] for r in rows)
     limit = f" (limit {budget:.2f}%)" if budget is not None else ""
-    if budget is not None and smallest > budget:
+    if c.get("together") and budget is not None and max(abs(r["estimated_change_pct"]) for r in rows) <= budget:
+        largest = max(abs(r["estimated_change_pct"]) for r in rows)
+        each = "It changes" if n == 1 else "Each changes"
+        said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% on "
+                f"its own (largest {largest:.4f}%), but ")
+        if c["together"] == "over" and c.get("together_pct") is not None:
+            said += f"the whole-part check of them removed together measured {c['together_pct']:+.4f}%{limit}."
+        elif c["together"] == "noise":
+            said += ("the whole-part check of them removed together is not precise enough on this part to confirm "
+                     "it.")
+        else:
+            said += "removed together they could not be measured."
+    elif budget is not None and smallest > budget:
         which = "it" if n == 1 else "any of them"
         at_least = "" if n == 1 else "at least "
         said = (f"Checked {_what(n, count)} with a local simulation: removing {which} would change stiffness by "

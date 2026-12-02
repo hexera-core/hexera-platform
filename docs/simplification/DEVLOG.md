@@ -1098,3 +1098,10 @@ first reading has the impossible sign for a one-signed package or lies near the 
 readings agree; or check interactions only within clusters of features whose regions overlap, in a local piece (finer,
 far less noisy) - features apart do not interact to first order. Either is a change to the rule that the package
 decides, and both cost solves the live clock does not have on nist_ctc_05.
+
+**Built, the honest half of it.** A one-signed package that measures the impossible way by more than a tenth of the
+budget (`PACKAGE_SIGN_TOL`) is now NOT MEASURED (`noise` set) rather than over the budget - the outcome is the same, a
+refusal, and the customer is told why: "Checked 2 holes with a local simulation. Each changes stiffness by less than
+0.10% on its own (largest 0.0032%), but the whole-part check of them removed together is not precise enough on this
+part to confirm it." A package truly over the budget still reads "measured +x% (limit 0.10%)". The re-measurement that
+could rescue such parts is the open item above.
