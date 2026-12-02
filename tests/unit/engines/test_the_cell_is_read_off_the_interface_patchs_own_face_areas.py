@@ -121,8 +121,11 @@ def test_two_cell_sizes_on_one_axis_are_refused_not_averaged():
     # the sentence, because a sentence is prose and this is the measurement.
     x = next(a for a in r["axes"] if a["axis"] == 0)
     assert x["share"] < 0.95, x["share"]
-    assert x["spread_rel"] == pytest.approx(3.0, rel=1e-6), x["spread_rel"]
-    assert f"{x['share']:.4g}" in r["why"] or str(round(x["share"], 4)) in r["why"], r["why"]
+    # 200 faces at 4a and 200 at a put the median at 2.5a, so the spread relative to it is
+    # (4a - a) / 2.5a = 1.2, and nothing at all sits at the modal area: share 0.
+    assert x["share"] == pytest.approx(0.0), x["share"]
+    assert x["spread_rel"] == pytest.approx(1.2, rel=1e-9), x["spread_rel"]
+    assert str(round(x["share"], 4)) in r["why"], r["why"]
 
 
 def test_the_refusal_reports_the_share_so_it_is_itself_a_measurement():
