@@ -36,6 +36,50 @@ WIN = 5.0e-3          # 5 mm of x per window: about 25 channels
 Z_SLAB = 1.0e-3       # a 1 mm slab in z, so one scan line per window
 
 
+def window_geometry(ix, pts, sizes, conn, off):
+    """Unit normal and area of the indexed faces `ix`, by `measure.face_geometry`.
+
+    THE NEWELL SUM IS NOT WRITTEN HERE. It is `measure.face_geometry`, the same arithmetic
+    `patch_geometry` and `internal_faces` read the engine's own meshes with, because a second copy
+    of a Newell sum is a thing that drifts, and a drift here would separate the three possibilities
+    this scan exists to separate by instrument rather than by geometry.
+
+    THE GATHER IS WHY THERE IS ANY CODE AT ALL. `face_geometry` takes a CONTIGUOUS face range, and
+    a window out of a boundary index is a scattered set, so the selected faces' vertices are packed
+    into one array first and the helper is handed that with an identity connectivity. `off[k] + q`
+    is exactly the slice `conn[off[k]:off[k + 1]]` the per-face loop here used to read, so no
+    arithmetic happens in the gather. The packing is per window, so the peak is one window's
+    vertices and not the index's 66,529,042 connectivity entries.
+
+    MEASURED against that loop, 2026-12-02 in WSL on the delivered fluid boundary index,
+    16,622,416 faces: over all 44 windows this scan covers, 814,461 faces, the area vector, the
+    unit normal and the area are identical by `np.array_equal`. Two runs, because the spread is
+    wide: 8.3938 to 8.5213 s at 95,580 to 97,031 faces/s for the loop against 0.2415 to 0.2640 s
+    at 3.08 M to 3.37 M faces/s here, 32.3x to 34.8x. This is the scan that paid for it: the whole
+    scan goes 13.22 to 14.44 s to 5.06 to 5.22 s, three runs each, back to back on one
+    `measure.py`.
+
+    THE ONE PLACE IT IS NOT BIT-IDENTICAL, measured on the same index. `_unit_and_area` takes the
+    norm as `np.linalg.norm(nvec, axis=1)`, an `add.reduce(x * x)`, where the loop here took
+    `np.linalg.norm(nrm[k])` on a 1-D 3-vector, which numpy sends to a BLAS dot. On a scattered
+    1,315-face selection spanning vertex counts 4, 5, 6, 7 and 8 the AREA VECTORS were identical at
+    a max difference of 0.0, and 30 of the 1,315 areas differed by exactly 1 ulp. All 30 have all
+    THREE normal components nonzero; every face with one or two nonzero components agreed exactly,
+    which is why a window of axis-aligned staircase wall agrees exactly. The ulp belongs to the
+    reduction and not to this gather, and it is the reduction `patch_geometry` and `internal_faces`
+    already measure every other mesh in this chain with.
+    """
+    ix = np.asarray(ix, dtype=np.int64)
+    nv = np.asarray(sizes[ix], dtype=np.int64)
+    off2 = np.zeros(len(ix) + 1, dtype=np.int64)
+    np.cumsum(nv, out=off2[1:])
+    total = int(off2[-1])
+    gather = np.repeat(off[ix] - off2[:-1], nv) + np.arange(total, dtype=np.int64)
+    P = np.asarray(pts[np.asarray(conn[gather], dtype=np.int64)], dtype=float)
+    _, nvec = M.face_geometry(P, np.arange(total, dtype=np.int64), off2, 0, len(ix))
+    return M._unit_and_area(nvec)
+
+
 def main():
     meta = json.load(open(IDX / "meta.json"))
     nf = int(meta["n_faces"])
@@ -67,20 +111,7 @@ def main():
             ix = np.nonzero(sel)[0]
             if len(ix) < 200:
                 continue
-            nrm = np.zeros((len(ix), 3))
-            area = np.zeros(len(ix))
-            for k, f in enumerate(ix):
-                v = np.asarray(pts[np.asarray(conn[off[f]:off[f + 1]], dtype=np.int64)],
-                               dtype=float)
-                n = np.zeros(3)
-                for q in range(len(v)):
-                    a, b = v[q], v[(q + 1) % len(v)]
-                    n[0] += (a[1] - b[1]) * (a[2] + b[2])
-                    n[1] += (a[2] - b[2]) * (a[0] + b[0])
-                    n[2] += (a[0] - b[0]) * (a[1] + b[1])
-                nrm[k] = 0.5 * n
-                area[k] = np.linalg.norm(nrm[k])
-            u = nrm / np.where(area[:, None] > 0, area[:, None], 1.0)
+            u, area = window_geometry(ix, pts, sizes, conn, off)
             p = M.Patch("d", cent[ix], u, area)
             r = M.cells_across(p, 0, CHANNEL, band=BAND, tol_frac=0.45)
             if r["median_m"] is None:

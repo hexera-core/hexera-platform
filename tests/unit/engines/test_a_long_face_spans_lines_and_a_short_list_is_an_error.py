@@ -1,17 +1,22 @@
-# Responsibility: A polyMesh faces file is read whole, including the long faces refineMesh's transition cells make, and a short read raises rather than answering.
+# Responsibility: A polyMesh faces file is read whole, in EITHER of the two layouts OpenFOAM writes a face in, and a short read raises rather than answering.
 # Owns: engines/bodyfit/measure.read_faces.
 # Boundaries: parsing only. What the faces are then measured for is the chord-scan tests' business.
-"""A 67-vertex face appeared in the first mesh this route built with a refined sub-box.
+"""A face written one vertex per line is a face, and a list one short of its count is not a result.
 
 OpenFOAM writes a short face as `4(a b c d)` on one line, and a LONG one as a count, then `(`, then
-ONE VERTEX PER LINE. `refineMesh` makes long faces where the refined set meets the coarse mesh - the
-polyhedral transition cells - so the long form is not an exotic case here, it is the signature of the
-very lever this route depends on.
+ONE VERTEX PER LINE. A reader matched line by line reads the first layout and silently drops every
+face in the second, leaving the list short of what `boundary` declares, so the reader is a tokeniser
+and does not care which layout it is handed.
 
-The first reader matched line by line and silently dropped that face, leaving the list one short of
-what `boundary` declares. It surfaced as an IndexError in the caller, which was LUCK: a reader that
-quietly returns a short list gives a wrong answer to every question asked of it afterwards. So the
-declared count is now checked, and a mismatch raises.
+HOW LONG THE FACES HERE ACTUALLY ARE, MEASURED 2026-12-02 across all 28 ASCII polyMeshes under
+`runs/`, 2.7 MB to 594.1 MB of `faces`: the maximum per-face vertex count anywhere is EIGHT, and
+every face in all 28 is written inline. An earlier version of this file said a 67-vertex face from
+`refineMesh`'s transition cells was what forced the tokeniser; no mesh on this box has one. The
+multi-line cases below are therefore SYNTHETIC, and they stay, because the layout is OpenFOAM's
+choice and not ours.
+
+A short list is not a result either: a reader that quietly returns one gives a wrong answer to every
+question asked of it afterwards. So the declared count is checked, and a mismatch raises.
 """
 from __future__ import annotations
 
@@ -43,8 +48,9 @@ def test_short_faces_on_one_line_each(tmp_path):
 
 
 def test_a_long_face_written_one_vertex_per_line(tmp_path):
-    """The form the first reader dropped. Seven vertices is enough to prove the shape; the real
-    one had 67."""
+    """The layout a line-anchored reader drops. Seven vertices is enough to prove the shape, and
+    it is SYNTHETIC: every face in the 28 meshes under `runs/` is written inline, and the longest
+    anywhere is eight vertices."""
     body = "2\n(\n4(0 1 2 3)\n7\n(\n10\n11\n12\n13\n14\n15\n16\n)\n)\n"
     conn, sizes = _mesh = read_faces(_write(tmp_path, body))
     assert list(sizes) == [4, 7], (

@@ -30,6 +30,50 @@ WIN_X = (0.0195, 0.0245)
 WIN_Z = (0.0404, 0.0414)
 
 
+def window_geometry(ix, pts, sizes, conn, off):
+    """Unit normal and area of the indexed faces `ix`, by `measure.face_geometry`.
+
+    THE NEWELL SUM IS NOT WRITTEN HERE. It is `measure.face_geometry`, the same arithmetic
+    `patch_geometry` and `internal_faces` read the engine's own meshes with, which matters most in
+    this script: the delivered side is measured off the boundary index and the new side by
+    `M.patch_geometry`, and the whole point of the comparison below is that both sides go through
+    ONE instrument. A second copy of the Newell sum here would make it two again.
+
+    THE GATHER IS WHY THERE IS ANY CODE AT ALL. `face_geometry` takes a CONTIGUOUS face range, and
+    a window out of a boundary index is a scattered set, so the selected faces' vertices are packed
+    into one array first and the helper is handed that with an identity connectivity. `off[k] + q`
+    is exactly the slice `conn[off[k]:off[k + 1]]` the per-face loop here used to read, so no
+    arithmetic happens in the gather.
+
+    MEASURED against that loop, 2026-12-02 in WSL on the delivered fluid boundary index,
+    16,622,416 faces, over this script's 40,000-face window and the two other scripts' windows: the
+    area vector, the unit normal and the area are identical by `np.array_equal` in every case. Two
+    runs, because the spread is wide: on this window 0.3696 to 0.4219 s at 94,806 to 108,226
+    faces/s for the loop against 0.0098 to 0.0121 s at 3.30 M to 4.10 M faces/s here, 30.5x to
+    43.3x. The whole script goes 0.90 to 0.98 s to 0.51 to 0.54 s, three runs each, back to back
+    on one `measure.py`.
+
+    THE ONE PLACE IT IS NOT BIT-IDENTICAL, measured on the same index. `_unit_and_area` takes the
+    norm as `np.linalg.norm(nvec, axis=1)`, an `add.reduce(x * x)`, where the loop here took
+    `np.linalg.norm(nrm[k])` on a 1-D 3-vector, which numpy sends to a BLAS dot. On a scattered
+    1,315-face selection spanning vertex counts 4, 5, 6, 7 and 8 the AREA VECTORS were identical at
+    a max difference of 0.0, and 30 of the 1,315 areas differed by exactly 1 ulp. All 30 have all
+    THREE normal components nonzero; every face with one or two nonzero components agreed exactly,
+    which is why a window of axis-aligned staircase wall agrees exactly. The ulp belongs to the
+    reduction and not to this gather, and it is the reduction `patch_geometry` and `internal_faces`
+    already measure every other mesh in this chain with.
+    """
+    ix = np.asarray(ix, dtype=np.int64)
+    nv = np.asarray(sizes[ix], dtype=np.int64)
+    off2 = np.zeros(len(ix) + 1, dtype=np.int64)
+    np.cumsum(nv, out=off2[1:])
+    total = int(off2[-1])
+    gather = np.repeat(off[ix] - off2[:-1], nv) + np.arange(total, dtype=np.int64)
+    P = np.asarray(pts[np.asarray(conn[gather], dtype=np.int64)], dtype=float)
+    _, nvec = M.face_geometry(P, np.arange(total, dtype=np.int64), off2, 0, len(ix))
+    return M._unit_and_area(nvec)
+
+
 def main():
     meta = json.load(open(IDX / "meta.json"))
     nf = int(meta["n_faces"])
@@ -48,19 +92,7 @@ def main():
 
     off = np.zeros(len(sizes) + 1, dtype=np.int64)
     np.cumsum(np.asarray(sizes, dtype=np.int64), out=off[1:])
-    nrm = np.zeros((len(ix), 3))
-    area = np.zeros(len(ix))
-    for k, f in enumerate(ix):
-        v = np.asarray(pts[np.asarray(conn[off[f]:off[f + 1]], dtype=np.int64)], dtype=float)
-        n = np.zeros(3)
-        for i in range(len(v)):
-            a, b = v[i], v[(i + 1) % len(v)]
-            n[0] += (a[1] - b[1]) * (a[2] + b[2])
-            n[1] += (a[2] - b[2]) * (a[0] + b[0])
-            n[2] += (a[0] - b[0]) * (a[1] + b[1])
-        nrm[k] = 0.5 * n
-        area[k] = np.linalg.norm(nrm[k])
-    unit = nrm / np.where(area[:, None] > 0, area[:, None], 1.0)
+    unit, area = window_geometry(ix, pts, sizes, conn, off)
 
     p = M.Patch("delivered", cent[ix], unit, area)
     r = M.cells_across(p, 0, CHANNEL, band=BAND)

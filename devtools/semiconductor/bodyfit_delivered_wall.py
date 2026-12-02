@@ -30,6 +30,52 @@ WIN_X = (0.01995333, 0.020758368)
 WIN_Z = (0.040400, 0.041205038)
 
 
+def window_geometry(ix, pts, sizes, conn, off):
+    """Unit normal and area of the indexed faces `ix`, by `measure.face_geometry`.
+
+    THE NEWELL SUM IS NOT WRITTEN HERE. It is `measure.face_geometry`, the same arithmetic
+    `patch_geometry` and `internal_faces` read the engine's own meshes with, because a second copy
+    of a Newell sum is a thing that drifts, and a drift here is a wrong wall position with nothing
+    to compare it against.
+
+    THE GATHER IS WHY THERE IS ANY CODE AT ALL. `face_geometry` takes a CONTIGUOUS face range, and
+    a window out of a boundary index is a scattered set, so the selected faces' vertices are packed
+    into one array first and the helper is handed that with an identity connectivity. `off[k] + q`
+    is exactly the slice `conn[off[k]:off[k + 1]]` the per-face loop here used to read, so no
+    arithmetic happens in the gather.
+
+    MEASURED against that loop, 2026-12-02 in WSL on the delivered fluid boundary index,
+    16,622,416 faces, over this script's 5,120-face window and the two other scripts' windows: the
+    area vector, the unit normal and the area are identical by `np.array_equal` in every case. Two
+    runs, because the spread is wide: 94,806 to 109,138 faces/s for the loop against 3.30 M to
+    4.10 M here, 30.5x to 43.3x. On this window, 0.0469 to 0.0500 s against 0.0014 s.
+
+    THE SCRIPT DOES NOT GET FASTER, and that is the honest number for it. The window is 5,120
+    faces, so the loop was 0.05 s of the 2.52 to 2.84 s the script took, and `distance_to_surface`
+    against the CAD is the rest: 2.60 to 2.75 s after, three runs each, back to back on one
+    `measure.py`.
+
+    THE ONE PLACE IT IS NOT BIT-IDENTICAL, measured on the same index. `_unit_and_area` takes the
+    norm as `np.linalg.norm(nvec, axis=1)`, an `add.reduce(x * x)`, where the loop here took
+    `np.linalg.norm(nrm[k])` on a 1-D 3-vector, which numpy sends to a BLAS dot. On a scattered
+    1,315-face selection spanning vertex counts 4, 5, 6, 7 and 8 the AREA VECTORS were identical at
+    a max difference of 0.0, and 30 of the 1,315 areas differed by exactly 1 ulp. All 30 have all
+    THREE normal components nonzero; every face with one or two nonzero components agreed exactly,
+    which is why a window of axis-aligned staircase wall agrees exactly. The ulp belongs to the
+    reduction and not to this gather, and it is the reduction `patch_geometry` and `internal_faces`
+    already measure every other mesh in this chain with.
+    """
+    ix = np.asarray(ix, dtype=np.int64)
+    nv = np.asarray(sizes[ix], dtype=np.int64)
+    off2 = np.zeros(len(ix) + 1, dtype=np.int64)
+    np.cumsum(nv, out=off2[1:])
+    total = int(off2[-1])
+    gather = np.repeat(off[ix] - off2[:-1], nv) + np.arange(total, dtype=np.int64)
+    P = np.asarray(pts[np.asarray(conn[gather], dtype=np.int64)], dtype=float)
+    _, nvec = M.face_geometry(P, np.arange(total, dtype=np.int64), off2, 0, len(ix))
+    return M._unit_and_area(nvec)
+
+
 def read_index(d: Path):
     meta = json.load(open(d / "meta.json"))
     nf = int(meta["n_faces"])
@@ -57,22 +103,10 @@ if not len(ix):
     print("no faces there; the delivered index may use a different frame")
     sys.exit(1)
 
-# Per-face area and normal, by Newell, from the packed connectivity.
+# Per-face area and normal, by the engine's own Newell sum, from the packed connectivity.
 off = np.zeros(len(sizes) + 1, dtype=np.int64)
 np.cumsum(np.asarray(sizes, dtype=np.int64), out=off[1:])
-area = np.zeros(len(ix))
-nrm = np.zeros((len(ix), 3))
-for k, f in enumerate(ix):
-    v = np.asarray(pts[np.asarray(conn[off[f]:off[f + 1]], dtype=np.int64)], dtype=float)
-    n = np.zeros(3)
-    for i in range(len(v)):
-        a, b = v[i], v[(i + 1) % len(v)]
-        n[0] += (a[1] - b[1]) * (a[2] + b[2])
-        n[1] += (a[2] - b[2]) * (a[0] + b[0])
-        n[2] += (a[0] - b[0]) * (a[1] + b[1])
-    nrm[k] = 0.5 * n
-    area[k] = np.linalg.norm(nrm[k])
-unit = nrm / np.where(area[:, None] > 0, area[:, None], 1.0)
+unit, area = window_geometry(ix, pts, sizes, conn, off)
 cc = c[ix]
 
 with open(FLUID, "rb") as f:

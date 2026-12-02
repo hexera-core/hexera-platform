@@ -1,5 +1,5 @@
 # Responsibility: Measure what a body-fitted mesh actually delivered - cells across a passage, wall position against the CAD, and interface conformality.
-# Owns: the chord scan, the exact point-to-surface distance, and the conformality proof. The ONE implementation; devtools is a CLI over this.
+# Owns: the chord scan, the exact point-to-surface distance, the conformality proof, and the per-face Newell/centroid arithmetic - ONE copy of it in this module, called by both of this module's own face readers, `patch_geometry` and `internal_faces`.
 # Boundaries: measurement only. It renders no dict, runs no mesher and decides no gate (engines/bodyfit/gates.py does that).
 """What the mesh HAS, read off the mesh, because what it was asked for is a different number.
 
@@ -147,15 +147,40 @@ def read_points(polymesh: Path):
 def read_faces(polymesh: Path):
     """Face connectivity as (flat vertex list, per-face size).
 
-    TOKENISED, not matched line by line, because a long face spans lines. OpenFOAM writes a short
-    face as `4(a b c d)` on one line and a long one as a count, then `(`, then ONE VERTEX PER LINE.
-    `refineMesh`'s transition cells make long faces: a **67-vertex** face appeared in the first mesh
-    this route built with a refined sub-box, and a line-anchored regex dropped it, leaving the list
-    one face short of what `boundary` declares.
+    TOKENISED, not matched line by line, because the layout is not fixed. OpenFOAM writes a short
+    face as `4(a b c d)` on one line and a long one as a count, then `(`, then ONE VERTEX PER LINE,
+    and a line-anchored regex drops every face written the second way, leaving the list short of
+    what `boundary` declares. A token stream does not care which layout it is handed.
 
-    AND A SHORT LIST IS AN ERROR, not a result. The dropped face surfaced as an IndexError in the
-    caller, which was luck; a reader that quietly returns a short list gives a wrong answer to every
-    question asked of it afterwards. So the declared count is checked against what was parsed.
+    HOW LONG A FACE ACTUALLY GETS HERE, MEASURED 2026-12-02 over all 28 ASCII polyMeshes under
+    `runs/`, 2.7 MB to 594.1 MB of `faces`: the maximum per-face vertex count anywhere is EIGHT,
+    and every face in all 28 is written inline. An earlier version of this note said a 67-vertex
+    face from `refineMesh`'s transition cells was what forced the tokeniser; no mesh on this box
+    has one, so the layout-independence is a robustness choice and not a defect this box can
+    evidence.
+
+    AND A SHORT LIST IS AN ERROR, not a result. A reader that quietly returns a short list gives a
+    wrong answer to every question asked of it afterwards. So the declared count is checked against
+    what was parsed.
+
+    THIS IS THE BOTTLENECK NOW, AND IT IS THE PARSE. Stage split MEASURED 2026-12-02 in WSL
+    (32 logical cores, 15 GB) on `runs/corintis_straight_baseline_100um-2across`, whose `faces` is
+    594,126,062 bytes and 17,355,956 faces, 16,792,444 of them internal:
+
+        read_faces     23.761 s   80.0%
+        face_geometry   3.330 s   11.2%     (at the shipped FACE_BLOCK of 10,000)
+        read_points     2.621 s    8.8%
+        TOTAL          29.711 s             peak RSS 8,271 MiB for the whole measurement
+
+    The same run at the previous 100,000-face block split 24.927 / 3.640 / 2.719 s, so changing the
+    block moved the geometry stage and left the parse exactly where it was, which is the point.
+
+    So a whole-mesh measurement is now four fifths string tokenising in Python, and the next person
+    to make this module faster should start HERE and not in `face_geometry`, which was the previous
+    bottleneck and is no longer. It is left alone deliberately rather than for want of a reason to
+    change it: this function also carries the count and layout hardening above, and the peak RSS a
+    caller's memory estimate is built on, so replacing it is its own piece of work with its own
+    proof that both survived.
     """
     import numpy as np
     t = _body((Path(polymesh) / "faces").read_text())
@@ -356,11 +381,181 @@ def flow_axis(areas: dict) -> tuple[str, float, float]:
     return best
 
 
-def patch_geometry(polymesh: Path, patch: str) -> Patch:
-    """One patch's per-face centroid, unit normal and area, by Newell's method.
+#: How many faces one vectorised block gathers at a time.
+#:
+#: SWEPT, NOT GUESSED, and swept DOWN as well as up. The sweep that first chose 100,000 started at
+#: 50,000, so its floor was the chosen value's own neighbourhood and the real optimum was below
+#: the range it looked at. Re-swept 2026-12-02 in WSL (32 logical cores, 15 GB) on
+#: `runs/unit_cell_100um-4across/constant/polyMesh`, 1,915,210 internal faces, best of three
+#: repeats, peak RSS from `ru_maxrss` in a FRESH PROCESS PER SIZE because that mark cannot be
+#: reset. `ru_maxrss` is in KiB, so the peak column below is MiB; the arrays were pre-loaded from
+#: .npy, so 130 MiB of every peak is the mesh itself and not the block:
+#:
+#:     block       1,000   0.462 s   4,143,660 faces/s   peak  232 MiB
+#:     block       2,500   0.384 s   4,993,178 faces/s   peak  233 MiB
+#:     block       5,000   0.383 s   5,000,228 faces/s   peak  234 MiB
+#:     block      10,000   0.343 s   5,581,206 faces/s   peak  235 MiB   <- shipped
+#:     block      25,000   0.418 s   4,579,619 faces/s   peak  240 MiB
+#:     block      50,000   0.415 s   4,613,042 faces/s   peak  249 MiB
+#:     block     100,000   0.438 s   4,371,338 faces/s   peak  250 MiB
+#:     block     200,000   0.444 s   4,309,094 faces/s   peak  268 MiB
+#:     block     500,000   0.607 s   3,155,080 faces/s   peak  305 MiB
+#:     block   1,000,000   0.600 s   3,194,450 faces/s   peak  393 MiB
+#:     whole mesh          0.662 s   2,895,196 faces/s   peak  554 MiB
+#:
+#: THE OPTIMUM IS AN INTERIOR ONE AND IT IS A PLATEAU. 1,000 is slower than 2,500, so this is a
+#: minimum and not another edge. A second pass at best of five put 5,000 to 20,000 inside the
+#: repeat-to-repeat spread of each other - 0.350, 0.337, 0.370, 0.354, 0.378 s at 5,000, 7,500,
+#: 10,000, 15,000 and 20,000 - while 30,000 and 100,000 came out at 0.398 and 0.407 s. 10,000 sits
+#: in the middle of that band and was the fastest size in both passes, by 10% to 28% over 100,000
+#: depending on the repeat count.
+#:
+#: CONFIRMED ON A SECOND, 6x LARGER MESH, `runs/unit_cell_100um-8across`, 11,446,106 internal
+#: faces, best of three: 2,500 -> 2.593 s, 5,000 -> 2.293 s, 10,000 -> 2.165 s, 20,000 -> 2.470 s,
+#: 50,000 -> 2.749 s, 100,000 -> 2.580 s, 500,000 -> 3.557 s, whole mesh -> 3.590 s. Same winner,
+#: so 10,000 is not an artefact of one mesh's size.
+#:
+#: A BIGGER BLOCK IS SLOWER, not faster. The gathered (block, nverts, 3) coordinate array is
+#: 960 kB of quads at 10,000 and 9.6 MB at 100,000, so the small block stays in cache and the
+#: large one streams from memory on every one of the four vertex passes.
+#:
+#: AND THE WHOLE MESH AT ONCE IS NOT AN OPTION. A gathered quad is 4 verts x 3 coords x 8 B = 96 B.
+#: The plate's root mesh has 59,058,510 cells and about 177 M internal faces, so the coordinate
+#: array alone is 177e6 x 96 B = 17.0 GB, and the gather also holds TWO int64 (m, 4) index arrays
+#: at once - the `off[k] + arange(nv)` index and the `conn[...]` it feeds - at 177e6 x 4 x 8 B =
+#: 5.7 GB each, for a peak of 17.0 + 5.7 + 5.7 = 28.3 GB on a 15 GB box. That is memory the
+#: per-face loop never needed, so a reader with no block would have traded 2.5 hours for an OOM.
+#: THAT ARITHMETIC IS CHECKED AGAINST A MEASUREMENT, not only projected: on the 11,446,106-face
+#: mesh above, which is 99.5% quads, gathering the whole mesh at once peaked at 3,031 MiB against
+#: 1,199 MiB at block 10,000, a delta of 1,832 MiB = 1.92 GB, where the same formula predicts
+#: 1.099 + 0.366 + 0.366 = 1.83 GB. Within 5%, and the 5% is the non-quad groups and the
+#: `nonzero`/fancy-index temporaries the gather allocates beside the three arrays counted here.
+#:
+#: AND BLOCKING COSTS NOTHING IN THE ANSWER. Every size in both sweeps above produced the same
+#: sha256 over the raw float64 bytes of both output arrays - bit for bit, 11 sizes on one mesh and
+#: 8 on the other - because every face's arithmetic reads only its own vertices.
+FACE_BLOCK = 10_000
+
+
+def face_geometry(points, conn, off, first: int, count: int, *, block: int = FACE_BLOCK):
+    """Per-face centroid and area vector for faces `[first, first + count)`, by Newell's method.
+
+    THE ONE PIECE OF THIS ARITHMETIC. `patch_geometry` and `internal_faces` both call it, because
+    two hand-written copies of a Newell sum are two things that drift, and a drift here is a wrong
+    cell size and a wrong wall position with nothing to compare them against.
 
     Newell and not a triangle cross product: a snapped wall face can have more than three vertices
     and need not be planar, and Newell's normal is the exact area vector of the polygon either way.
+
+    WHY IT IS VECTORISED. py-spy caught the live plate measurement inside
+    `_mean (numpy/core/_methods.py:181)` <- `internal_faces` <- `cell_pitch`. The old reader walked
+    faces ONE AT A TIME in Python - two numpy calls and an `nverts`-iteration inner loop per face -
+    and ran at about 20,000 faces/s on the plate box. At 177 M internal faces that is about 2.5 h
+    for ONE number, and the interface patch alone, 4,434,103 faces, was 220 s.
+    MEASURED 2026-12-02 against the old loop on IDENTICAL faces of a real mesh,
+    `runs/unit_cell_100um-4across/constant/polyMesh`, in WSL, four runs because the spread is wide:
+    300,000 internal faces 3.54 to 4.87 s -> 0.070 to 0.096 s, which is 62k to 85k faces/s against
+    3.1 M to 4.0 M, a 43.6x to 59.8x speedup; the 67,604 face `xmin` patch 0.76 to 0.96 s ->
+    0.012 to 0.017 s, 46.7x to 62.6x. All of it bit-identical, centroid, unit normal and area.
+
+    GROUPED BY VERTEX COUNT, because a real mesh is not all quads. The same mesh carries 68
+    triangles, 2,059,878 quads, 7,136 pentagons and 1,300 hexagons, so the grouping is not a
+    hypothetical. MEASURED 2026-12-02 over all 28 ASCII polyMeshes under `runs/`, 2.7 MB to
+    594.1 MB of `faces`: the HIGHEST per-face vertex count anywhere on this box is EIGHT. Nine of
+    the 28 carry an octagon at all, between 2 and 280 of them, and the 280 is
+    `manifold_two_level-5across` and `p_manifold_two_level_5`, which have the same 5,433,386-face
+    distribution. An earlier version of this note said `refineMesh`'s transition
+    cells make faces of 67 vertices; no mesh here has one, so that number is withdrawn rather than
+    restated. One `(m, nverts, 3)` array per vertex count keeps every count exact whatever the
+    maximum turns out to be, which is the point of grouping rather than padding: there is no fill
+    value anywhere, so there is nothing for a short face to be polluted by.
+
+    BIT-IDENTICAL TO THE OLD LOOP, and two choices here are the whole reason it holds. Both were
+    MEASURED on random float64 coordinates at this part's 0.03 m scale, not assumed:
+
+    1. The Newell sum accumulates over the VERTEX INDEX with `+=` across faces, in source order,
+       which is the order the old `n[0] += ...` loop used. `np.sum` over the vertex axis instead
+       DIFFERED in 774 of 12,000 floats by up to 2.6e-18, because numpy's pairwise summation
+       reorders the addition. That is the trap this loop exists to avoid.
+    2. `V.mean(axis=1)` on an `(m, nverts, 3)` array IS bit-identical to the old per-face
+       `v.mean(axis=0)` on `(nverts, 3)`: checked for nverts 3, 4, 5, 6 and 8, which are the counts
+       the meshes here actually carry, and at a SYNTHETIC 67 as a robustness case, at m from 10 to
+       2,000,000, identical in every case. Neither reduction runs along the contiguous axis, so
+       neither takes numpy's pairwise path.
+
+    AND THIS IS NO LONGER WHERE THE TIME GOES. The parse is: see the stage split in `read_faces`,
+    which is 80.0% of a whole-mesh measurement against this helper's 11.2%.
+    """
+    import numpy as np
+    cent = np.zeros((count, 3))
+    nvec = np.zeros((count, 3))
+    if count <= 0:
+        return cent, nvec
+    if first < 0:
+        # A NEGATIVE FIRST IS A WRAPPED RANGE, NOT A SHORT ONE, and it is the one case the old
+        # per-face loop was SILENT about. MEASURED 2026-12-02 against a retyped copy of that loop
+        # on 10 mixed faces, numpy 1.26.4 in WSL: `first=-1, count=3` raised nothing. `off[-1]` is
+        # the LAST offset, so `conn[off[-1]:off[0]]` is an empty slice, and the face came back with
+        # an all-NaN centroid and a zero area vector behind two RuntimeWarnings nobody reads
+        # ("Mean of empty slice.", "invalid value encountered in divide"). NaN clears every bar in
+        # `gates.py`, so this is refused here rather than wrapped.
+        raise ValueError(f"face index {first} is negative, so it would read the offsets from the "
+                         f"END of the list and come back as an empty vertex slice with a NaN "
+                         f"centroid. A wrapped range is not a result")
+    if first + count + 1 > len(off):
+        # A RANGE THE OFFSETS DO NOT COVER IS AN ERROR, not a result. Here the per-face loop raised
+        # IndexError, which was at least loud; a numpy slice silently comes back SHORT, and a short
+        # slice would leave the tail of `cent` and `nvec` at the zeros they were initialised to -
+        # faces at the origin with no area, which `offaxis_share` and `cell_from_patch_areas` would
+        # then average in without a word.
+        raise ValueError(f"faces [{first}, {first + count}) need {first + count + 1} offsets and "
+                         f"{len(off)} were given. A short offset list is not a result: the faces "
+                         f"past its end would read as zero-area faces at the origin")
+    # The vertex count per face, off the offsets rather than off `sizes`, so the only connectivity
+    # this helper needs is what it was handed.
+    nverts = off[first + 1:first + count + 1] - off[first:first + count]
+    step = max(1, int(block))
+    for s0 in range(0, count, step):
+        grp = nverts[s0:s0 + step]
+        for nv in np.unique(grp):
+            nv = int(nv)
+            rows = np.nonzero(grp == nv)[0]
+            # A pure gather: `off[k] + arange(nv)` is exactly `conn[off[k]:off[k + 1]]` for a face
+            # of nv vertices, so no arithmetic happens before the Newell sum does.
+            starts = off[first + s0 + rows]
+            V = points[conn[starts[:, None] + np.arange(nv, dtype=np.int64)[None, :]]]
+            cent[s0 + rows] = V.mean(axis=1)
+            N = np.zeros((len(rows), 3))
+            for q in range(nv):
+                A = V[:, q, :]
+                B = V[:, (q + 1) % nv, :]
+                N[:, 0] += (A[:, 1] - B[:, 1]) * (A[:, 2] + B[:, 2])
+                N[:, 1] += (A[:, 2] - B[:, 2]) * (A[:, 0] + B[:, 0])
+                N[:, 2] += (A[:, 0] - B[:, 0]) * (A[:, 1] + B[:, 1])
+            nvec[s0 + rows] = 0.5 * N
+    return cent, nvec
+
+
+def _unit_and_area(nvec):
+    """A face's unit normal and scalar area from its area vector, guarding the zero-area face.
+
+    THE GUARD IS NOT COSMETIC. A degenerate face - a repeated vertex, a collapsed sliver - has a
+    zero area vector, and `nvec / 0` is NaN in every component. NaN clears every bar in `gates.py`
+    because a comparison against NaN is False in both directions, which is the exact failure class
+    `read_points` refuses non-finite coordinates for. A zero-area face gets a zero unit normal,
+    which is the honest answer: it has no direction.
+    """
+    import numpy as np
+    area = np.linalg.norm(nvec, axis=1)
+    unit = nvec / np.where(area[:, None] > 0, area[:, None], 1.0)
+    return unit, area
+
+
+def patch_geometry(polymesh: Path, patch: str) -> Patch:
+    """One patch's per-face centroid, unit normal and area, by Newell's method.
+
+    The arithmetic is `face_geometry`, shared with `internal_faces`. This function's own job is
+    only to find where in `faces` the patch starts and how many faces it owns.
     """
     import numpy as np
     polymesh = Path(polymesh)
@@ -372,20 +567,8 @@ def patch_geometry(polymesh: Path, patch: str) -> Patch:
     nf, sf = bnd[patch]
     off = np.zeros(len(sizes) + 1, dtype=np.int64)
     np.cumsum(sizes, out=off[1:])
-    cent = np.zeros((nf, 3))
-    nvec = np.zeros((nf, 3))
-    for k in range(sf, sf + nf):
-        v = P[conn[off[k]:off[k + 1]]]
-        cent[k - sf] = v.mean(axis=0)
-        n = np.zeros(3)
-        for i in range(len(v)):
-            a, b = v[i], v[(i + 1) % len(v)]
-            n[0] += (a[1] - b[1]) * (a[2] + b[2])
-            n[1] += (a[2] - b[2]) * (a[0] + b[0])
-            n[2] += (a[0] - b[0]) * (a[1] + b[1])
-        nvec[k - sf] = 0.5 * n
-    area = np.linalg.norm(nvec, axis=1)
-    unit = nvec / np.where(area[:, None] > 0, area[:, None], 1.0)
+    cent, nvec = face_geometry(P, conn, off, sf, nf)
+    unit, area = _unit_and_area(nvec)
     return Patch(patch, cent, unit, area)
 
 
@@ -643,6 +826,9 @@ def internal_faces(polymesh: Path):
     OpenFOAM writes the internal faces FIRST in `faces`, so their count is the total minus what
     `boundary` declares. Nothing else is needed - no `owner`, no `neighbour` - and the declared
     counts in both files are checked by their own readers.
+
+    The arithmetic is `face_geometry`, shared with `patch_geometry`. This is the call py-spy caught
+    the plate run inside, and the reason that helper is vectorised rather than a per-face loop.
     """
     import numpy as np
     polymesh = Path(polymesh)
@@ -654,20 +840,8 @@ def internal_faces(polymesh: Path):
         return (np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0))
     off = np.zeros(len(sizes) + 1, dtype=np.int64)
     np.cumsum(sizes, out=off[1:])
-    cent = np.zeros((n_int, 3))
-    nvec = np.zeros((n_int, 3))
-    for k in range(n_int):
-        v = P[conn[off[k]:off[k + 1]]]
-        cent[k] = v.mean(axis=0)
-        n = np.zeros(3)
-        for q in range(len(v)):
-            a, b = v[q], v[(q + 1) % len(v)]
-            n[0] += (a[1] - b[1]) * (a[2] + b[2])
-            n[1] += (a[2] - b[2]) * (a[0] + b[0])
-            n[2] += (a[0] - b[0]) * (a[1] + b[1])
-        nvec[k] = 0.5 * n
-    area = np.linalg.norm(nvec, axis=1)
-    unit = nvec / np.where(area[:, None] > 0, area[:, None], 1.0)
+    cent, nvec = face_geometry(P, conn, off, 0, n_int)
+    unit, area = _unit_and_area(nvec)
     return cent, unit, area
 
 
@@ -939,31 +1113,120 @@ def default_workers() -> int:
     return len(pairs) if pairs else max(1, os.cpu_count() or 1)
 
 
+#: Why the LAST parallel attempt fell back to one core, or None if the last one did not fall back.
+#:
+#: THE DEFECT THIS EXISTS TO MAKE IMPOSSIBLE, 2026-12-02. `_parallel_chunks` ended in
+#: `except Exception: return None`, and `distance_to_surface` fell through to its serial loop with
+#: no word anywhere. A pool that never started was then INDISTINGUISHABLE from a stage that is
+#: serial by design, and that cost 45 minutes of diagnosis on a run that was being watched for
+#: exactly this: the run was one thread of sixteen and nothing said whether that was the pool
+#: failing or the next stage simply not being parallel. At the 333 points/s this measurement runs
+#: at on one core, the plate's 5,387,302 boundary faces are about 4.5 hours, against about 17
+#: minutes on sixteen - so WHICH of the two it is, is the question being asked.
+#:
+#: FALLING BACK IS STILL THE BEHAVIOUR. Every reason a pool fails here - no fork, a daemonic
+#: parent, no /dev/shm in the container - is a reason to be slower and not a reason to have no
+#: answer. What changed is that it is no longer silent.
+#:
+#: AND THE FIRST FIX DID NOT COVER THE SERIAL ROUTES. The record was written only inside
+#: `_parallel_chunks`, which is reached only on the cKDTree branch, so `workers=16` with
+#: `dense=True`, or with scipy not importable, or with no triangles, or with no points, answered on
+#: one core and left None behind it - exactly the reading this record exists to rule out. Every
+#: route through `distance_to_surface` that answers without entering the pool now records why; see
+#: `_note_serial_answer`.
+_PARALLEL_FALLBACK: dict | None = None
+
+
+def last_parallel_fallback() -> dict | None:
+    """Why the last `distance_to_surface` call answered on one core, or None if it did not.
+
+    `distance_to_surface` CLEARS this on entry, so what is read after a call always belongs to that
+    call and never to an earlier one. `None` therefore means one of exactly two things, and the
+    caller knows which it asked for: the pool ran, or no pool was asked for (`workers <= 1`).
+
+    THAT CLAIM COVERS THE ROUTES THAT NEVER REACH A POOL, which is what it did not do when it was
+    first written. `dense=True`, scipy not importable, a surface with no triangles and a call with
+    no points all answer serially, and each records its own reason whenever `workers > 1`.
+
+    The dict carries `reason` (plain words), `error` and `message` (the exception's type name and
+    its text, or None where there was no exception), and `workers` and `chunks` as they were asked
+    for, because "the pool was asked for 16 workers and had 1 chunk" is a different problem from
+    "the pool raised".
+    """
+    return _PARALLEL_FALLBACK
+
+
+def _note_parallel_fallback(reason: str | None, *, exc: BaseException | None = None,
+                            workers: int | None = None, chunks: int | None = None) -> None:
+    """Record why the parallel path was not used. `reason=None` clears the record."""
+    global _PARALLEL_FALLBACK
+    if reason is None:
+        _PARALLEL_FALLBACK = None
+        return
+    _PARALLEL_FALLBACK = {
+        "reason": reason,
+        "error": None if exc is None else type(exc).__name__,
+        "message": None if exc is None else str(exc),
+        "workers": None if workers is None else int(workers),
+        "chunks": None if chunks is None else int(chunks),
+    }
+
+
+def _note_serial_answer(workers, reason: str, *, chunks: int | None = None) -> None:
+    """Record `reason` when more than one worker was asked for and the answer is taken serially.
+
+    THE ROUTES THAT NEVER REACH THE POOL AT ALL. `_parallel_chunks` records its own four reasons,
+    but it is only called on the cKDTree branch, and `distance_to_surface` has four other ways to
+    answer: `dense=True`, scipy not importable, a surface with no triangles, and no points. All
+    four used to leave None behind a `workers=16` call, which is the one reading
+    `last_parallel_fallback()` promises cannot happen.
+
+    `workers <= 1` writes nothing, because "no pool was asked for" is the other thing None means
+    and it is not a fallback. The record is never cleared here: clearing is `distance_to_surface`'s
+    own first statement, so one call writes at most one reason.
+    """
+    if int(workers) > 1:
+        _note_parallel_fallback(reason, workers=int(workers), chunks=chunks)
+
+
 def _parallel_chunks(points, tri, workers: int, step: int):
     """The same chunks, solved in parallel, concatenated in order. None if a pool cannot start.
 
     Returns None rather than raising, so a measurement that cannot be parallelised is still a
-    measurement. Every reason a pool fails here - no fork, a daemonic parent, no /dev/shm in the
-    container - is a reason to be slower and not a reason to have no answer.
+    measurement - and records WHY in `_PARALLEL_FALLBACK`, readable through
+    `last_parallel_fallback()`, so that a serial answer is never silent about being serial.
     """
     import numpy as np
 
     try:
         from concurrent.futures import ProcessPoolExecutor
-    except ImportError:
+    except ImportError as e:
+        _note_parallel_fallback("concurrent.futures could not be imported", exc=e,
+                                workers=workers)
         return None
     chunks = [points[s0:s0 + step] for s0 in range(0, len(points), step)]
     if len(chunks) < 2:
+        # Not a failure: one chunk cannot be split, so a pool for it is pure cost. Recorded all the
+        # same, because "serial" with no reason is the thing being fixed.
+        _note_parallel_fallback(f"{len(points)} points make {len(chunks)} chunk(s) at "
+                                f"{step} per chunk, which a pool cannot split",
+                                workers=workers, chunks=len(chunks))
         return None
     try:
         with ProcessPoolExecutor(max_workers=min(workers, len(chunks)),
                                  initializer=_worker_init, initargs=(tri,)) as pool:
             # `map` preserves input order, which is what keeps this bit-identical to serial.
             parts = list(pool.map(_worker_chunk, chunks))
-    except Exception:  # noqa: BLE001 - any failure to parallelise falls back to answering slowly
+    except Exception as e:  # noqa: BLE001 - any failure to parallelise falls back to answering slowly
+        _note_parallel_fallback("the process pool raised", exc=e, workers=workers,
+                                chunks=len(chunks))
         return None
     if len(parts) != len(chunks) or any(p is None for p in parts):
+        _note_parallel_fallback(f"the pool returned {len(parts)} part(s) for {len(chunks)} "
+                                f"chunk(s), {sum(p is None for p in parts)} of them empty",
+                                workers=workers, chunks=len(chunks))
         return None
+    _note_parallel_fallback(None)
     return np.concatenate(parts)
 
 
@@ -1026,8 +1289,20 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
     214.5. A random sample over the band, which is what a real patch's face centres look like,
     measures 92.3 and 333.3. The win at the real triangle count therefore depends on the points
     being spread out, and it grows with the triangle count either way.
+
+    AND IF IT ANSWERED SERIALLY IT SAYS WHY, ON EVERY ROUTE AND NOT ONLY THE POOL'S.
+    `workers > 1` and a pool that will not start is a 4.5 hour answer where a 17 minute one was
+    asked for, and the old code fell back without a word, so a run being watched for exactly that
+    could not be told from a stage that is serial by design. EIGHT routes here answer on one core
+    and each records its reason: four inside `_parallel_chunks` (no `concurrent.futures`, fewer
+    than two chunks, the pool raised, the pool lost parts), and four that never reach it at all -
+    `dense=True`, `scipy.spatial.cKDTree` not importable, a surface with no triangles, and a call
+    with no points. The record is cleared on entry and read with `last_parallel_fallback()`, so
+    `None` after this returns means the pool ran, or none was asked for. See `_PARALLEL_FALLBACK`
+    and `_note_serial_answer`.
     """
     import numpy as np
+    _note_parallel_fallback(None)
     points = np.asarray(points, dtype=float)
     A, B, C = tri[:, 0], tri[:, 1], tri[:, 2]
     tc = tri.mean(axis=1)
@@ -1041,6 +1316,9 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
         # STL to the patch's bounding box grown by 3 mm, and a patch that misses the surface culls
         # every triangle. `inf` is the honest distance to nothing, and `gates._unreadable` already
         # turns a non-finite measurement into a refused gate that says so.
+        _note_serial_answer(workers, f"the surface carries 0 triangles, so all {len(points)} "
+                                     f"distances are inf by inspection and there is no per-point "
+                                     f"work for a pool to split", chunks=0)
         return np.full(len(points), np.inf)
     if not dense and len(tri) and len(points):
         try:
@@ -1055,10 +1333,22 @@ def distance_to_surface(points, tri, *, chunk: int = 200, dense: bool = False,
                 got = _parallel_chunks(points, tri, int(workers), step)
                 if got is not None:
                     return got
-                # fall through and answer serially rather than not answering
+                # Fall through and answer serially rather than not answering. `_parallel_chunks`
+                # has already recorded WHY in `_PARALLEL_FALLBACK`; this path is slow, not silent.
             for s0 in range(0, len(points), step):
                 out[s0:s0 + step] = _tree_chunk(points[s0:s0 + step], buckets, A, B, C)
             return out
+        # Only reachable with cKDTree None: the branch above always returns.
+        _note_serial_answer(workers, "scipy.spatial.cKDTree is not importable, so the answer comes "
+                                     "off the dense reference path, which has no pool")
+    elif not len(points):
+        _note_serial_answer(workers, "there are 0 points to measure, so there is nothing for a "
+                                     "pool to split", chunks=0)
+    else:
+        # `dense` is the only remaining way to be here: zero triangles returned above and zero
+        # points is the branch before this one.
+        _note_serial_answer(workers, "dense=True was asked for, so the answer comes off the dense "
+                                     "reference path, which has no pool")
 
     for s in range(0, len(points), chunk):
         Q = points[s:s + chunk]
@@ -1127,6 +1417,10 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     So `area_share` carries the share of patch area normal to each axis, and a share of zero on an
     axis means that axis's walls are NOT IN THIS MEASUREMENT. Any mesh a customer receives contains
     the floor.
+
+    AND IT REPORTS WHETHER IT GOT THE BOX IT ASKED FOR. `parallel_fallback` is None when the pool
+    ran or when none was asked for, and otherwise carries why this number was measured on one core
+    - which is a 4.5 hour answer against a 17 minute one, and used to be invisible.
     """
     import numpy as np
     keep = np.ones(len(p), dtype=bool)
@@ -1136,6 +1430,10 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     if not len(c):
         return {"faces": 0, "area_share": (0.0, 0.0, 0.0), "why": "no faces in the band"}
     d = distance_to_surface(c, tri, workers=workers)
+    # Read it HERE, immediately after the call, because the record describes the last call and
+    # nothing else in this function is allowed to run first. `None` means the pool ran, or none
+    # was asked for; a dict means this number took one core and says why.
+    fallback = last_parallel_fallback()
     w = a / a.sum()
     # Share of area whose normal lies along each axis, within a degree. The three need not sum to
     # one: a snapped wall at 23 degrees belongs to none of them, and that is itself informative.
@@ -1166,6 +1464,8 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
         "area_share_over": over,
         "per_axis": per_axis,
         "depth_axis": depth_axis,
+        "workers": int(workers),
+        "parallel_fallback": fallback,
         "why": "",
     }
 

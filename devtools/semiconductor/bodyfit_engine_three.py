@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, "/home/rehaan/hexera-platform-semi/src")
@@ -50,6 +51,358 @@ CHANNEL = 100.63e-6
 #: missing gates fail - it has had them silently not run, which scored ROSTER PASS.
 EXPECTED_REGIONS = ("chip", "fluid", "solid")
 
+#: The label column every line in this file is printed in: ten characters, then one space.
+_COL = 10
+
+#: THE RATE THE ROOT-MESH WALK RUNS AT, off this tree's own record of it.
+#:
+#: THE CHAIN IS `cell_pitch` -> `internal_faces` -> `face_geometry`, and `face_geometry` is
+#: VECTORISED: one `(m, nverts, 3)` array per vertex count, gathered in blocks of
+#: `measure.FACE_BLOCK`. The rate below is the row `measure.FACE_BLOCK`'s own sweep marks
+#: `<- shipped`, measured 2026-12-02 in WSL (32 logical cores, 15 GB) on
+#: `runs/unit_cell_100um-4across/constant/polyMesh`, 1,915,210 internal faces, best of three
+#: repeats. That sweep is re-run when the block size moves - it has moved once already, from
+#: 100,000 to 10,000 - so this constant is pinned to that marked row by a test instead of being
+#: retyped from memory. The 20,000 faces/s in the same module is THE OLD per-face Python loop,
+#: which is not in this tree any more, and about 2.5 h was ITS price for one number off the plate.
+#:
+#: THE STAGE IS STILL SINGLE-THREADED, which is why its start line still says so. Vectorised is
+#: not parallel: nothing on this path forks, so the walk is one core whatever
+#: `measure.default_workers()` reports, and a load average of 1.00 under this stage is the reading
+#: to expect rather than a pool that failed.
+#:
+#: THIS IS THE WHOLE CHAIN'S RATE AND NOT THE ARITHMETIC'S, which is a correction. An earlier
+#: value here, 5,581,206 faces/s, was `face_geometry` ALONE off a sweep whose own note says the
+#: arrays were pre-loaded from .npy, so it priced the walk at a stage that is 11% of it.
+#: `measure.internal_faces` measures the chain this stage actually runs, on
+#: `runs/corintis_straight_baseline_100um-2across` (594,126,062-byte `faces`, 16,792,444
+#: internal faces, WSL): read_faces 23.761 s + face_geometry 3.330 s + read_points 2.621 s =
+#: 29.711 s, which is 565,193 internal faces/s. Four fifths of that is string tokenising in
+#: Python, so the rate moves with the PARSE and not with the block size.
+#:
+#: AND TIME IS NO LONGER WHAT BINDS IT. See `PARSE_PEAK_PER_FACES_BYTE`: the constraint is memory.
+#:
+#: The estimate is printed on the START line and not in a post-mortem, because the whole cost of
+#: 2026-12-02 was that this stage printed no line of its own at all. The lead watched load sit at
+#: 1.00 for 35 minutes after the wall stage's start line, read the 16-worker pool as having
+#: silently failed, and spent 45 minutes on a pool that had already finished. What was
+#: single-threaded was this stage.
+ROOT_FACES_PER_S = 565_193.0
+
+#: PEAK RESIDENT MEMORY FOR ONE OF THESE WALKS, PER BYTE OF `faces`.
+#:
+#: MEASURED 2026-12-02 in WSL on the 594,126,062-byte `faces` of
+#: `runs/corintis_straight_baseline_100um-2across`. `measure.internal_faces` records the peak for
+#: the whole measurement as 8,271 MiB, which is 14.598x the file; an independent re-measure of
+#: `ru_maxrss` in a fresh process read 14.54x. An earlier 14.30 here came from a 7.913 GiB figure
+#: that the tree's own measurement does not support, so this is the tree's number and not a
+#: second one beside it.
+#:
+#: The plate's root mesh carries a roughly 6.9 GB `faces` file, so its walk peaks at about 101 GB
+#: on a box with 15 GB, against about 5.2 minutes at the rate above. So what this stage can
+#: actually fail on is an OOM and not a deadline, and that is the reason the start line leads with
+#: the memory and not the clock.
+PARSE_PEAK_PER_FACES_BYTE = 14.60
+
+#: Below this, a stage says nothing about whether a worker pool ran: the CPU-time evidence in
+#: `_pool_finding` needs a stage long enough for a worker to have been scheduled at all.
+POOL_EVIDENCE_MIN_S = 2.0
+
+#: Below this, a rate is the clock's resolution and not a rate. Measured on the engine's own
+#: 4-face fixture patch: dividing 21,708,529 interface faces by a 32 microsecond stage printed
+#: `668,983,950,555 faces/s`, which is not a number anybody can use. The count still prints.
+RATE_MIN_S = 0.1
+
+#: Below this share of the wall time, the child CPU behind a stage is not a pool's.
+#:
+#: MEASURED, and the `workers x wall` this used to claim was not. On a real 16-worker run of the
+#: wall measurement the stage left 13.87 s of child CPU over 4.68 s of wall, which is 2.97x and not
+#: 16x: child CPU scales with min(workers, chunk count) and with how much of each child's life is
+#: spent working, never with the worker count that was asked for. A fallback to the serial loop
+#: forks nothing and leaves exactly ZERO, so a quarter of the wall time sits a factor of twelve
+#: below that measured 2.97x and above zero by the whole bar, and neither a slow stage nor a busy
+#: box can move the verdict across it.
+POOL_CHILD_CPU_MIN_FRAC = 0.25
+
+#: How `measure` says it fell back from its pool to one core: a module-level reader that returns
+#: the reason for the LAST parallel attempt, or None. It clears on entry to each measurement, so a
+#: reading always belongs to the call just made.
+#:
+#: SECOND CHOICE, NOT FIRST. `measure.wall_position_error` returns that same record as
+#: `err["parallel_fallback"]`, read inside that function immediately after the call it describes,
+#: and the per-call value is what `_pool_finding` prefers. This global is for a `measure` whose
+#: return does not carry the key, which is also why it is read through `getattr`.
+#:
+#: AND IT IS PINNED BY A TEST. It is the only wire between this file and `measure`'s pool, and a
+#: one-character typo in it reads exactly like "this `measure` has no reader": the finding quietly
+#: drops to the weaker instrument and no test that monkeypatches through this constant can notice.
+#: `test_a_stage_that_starts_reports_that_it_ended` asserts it names a real attribute of the real
+#: module.
+FALLBACK_READER = "last_parallel_fallback"
+
+
+def _now() -> float:
+    """CLOCK_MONOTONIC, never the time of day.
+
+    `time.time()` steps when ntp corrects the clock, so an elapsed figure taken off it comes out
+    negative or an hour long. The one honest caveat on CLOCK_MONOTONIC is that it STOPS while the
+    host is suspended, and this repo has met a suspend already: a laptop slept and took a 13 h run
+    with it. A stage that spans a suspend therefore under-reports by however long the host slept,
+    which is the right direction for a progress line to be wrong in.
+    """
+    return time.monotonic()
+
+
+def _cpu() -> tuple[float, float]:
+    """(this process, its reaped children) CPU seconds.
+
+    `os.times()` counts a child's CPU only once it has been WAITED FOR, and a process pool joins
+    its workers as it closes, so by the time a measurement returns, its pool's CPU is in this
+    total. That is what makes "no pool ran" a measurement here and not an inference from how slow
+    the stage felt.
+    """
+    t = os.times()
+    return t.user + t.system, t.children_user + t.children_system
+
+
+def _secs(dt: float) -> str:
+    """`220.4 s`, with a readable form beside it once the number stops being one.
+
+    The seconds are always printed first, so one shape reads the elapsed figure out of every line
+    this file ends a stage with.
+    """
+    if dt < 120.0:
+        return f"{dt:.1f} s"
+    m, s = divmod(int(dt + 0.5), 60)
+    h, m = divmod(m, 60)
+    return f"{dt:.1f} s ({h} h {m} m)" if h else f"{dt:.1f} s ({m} m {s} s)"
+
+
+class _Stage:
+    """One stage's START and END line, in the two-column format the rest of this file prints in.
+
+    A STAGE THAT STARTS MUST REPORT THAT IT ENDED. A long stage that announces its start and not
+    its end is indistinguishable from a stalled one, and on 2026-12-02 that ambiguity cost 45
+    minutes of experiments on a worker pool that was working perfectly.
+
+    So the end line is printed on the way out whatever happened. If the body raised, the line says
+    the stage FAILED and how long it took, and the exception then goes through unchanged: a
+    traceback under a dangling start line reads like a stall too.
+
+    Nothing here buffers. The driver runs under `python3 -u`, and a start line sitting in a buffer
+    is exactly as unreadable as one that was never printed, so every line is flushed as it goes.
+    """
+
+    def __init__(self, label: str, what: str):
+        self.label, self.what = label, what
+        #: the rate basis - work this stage DID - usually only known once it has done it
+        self.units, self.unit, self.source = 0, "", ""
+        #: a count this stage only READ, printed with its provenance and never divided
+        self.shown, self.shown_unit, self.shown_source = 0, "", ""
+        self.elapsed = 0.0
+        self.cpu_self = self.cpu_children = 0.0
+        self._t0 = 0.0
+        self._c0 = (0.0, 0.0)
+
+    def count(self, units: int, unit: str, *, source: str = "") -> None:
+        """WORK THIS STAGE DID: `units` of `unit`, which the end line may divide by the elapsed.
+
+        A RATE IS A CLAIM ABOUT WORK DONE, so only a count of what was actually processed belongs
+        here. Measured 2026-12-02: the pitch stage called this with the face count off the FoamFile
+        HEADER before its reader had run, and a run whose reader then refused still printed
+        `pitch      done in 7.5 s, 177,175,530 faces at 23,623,404 faces/s` with
+        `cell       could not be measured by either instrument` two lines under it. A count like
+        that one goes to `declared`.
+
+        `source` says where the count came from when it is not the stage's own tally.
+        """
+        self.units, self.unit, self.source = int(units), unit, source
+
+    def declared(self, units: int, unit: str, *, source: str = "declared in the header") -> None:
+        """A count this stage has READ BUT NOT DONE: printed with where it came from, never divided.
+
+        It is what the start line prices the stage with, and the end line repeats it when there is
+        no measured throughput to report - a refusal has still read a header, and whoever reads the
+        refusal still wants to know how big the thing refused was.
+        """
+        self.shown, self.shown_unit, self.shown_source = int(units), unit, source
+
+    def say(self, text: str) -> None:
+        """A continuation line under this stage, in the same column as the rest of the file."""
+        print(f"{'':<{_COL}} {text}", flush=True)
+
+    def __enter__(self) -> "_Stage":
+        self._t0 = _now()
+        self._c0 = _cpu()
+        print(f"{self.label:<{_COL}} {self.what}", flush=True)
+        return self
+
+    def __exit__(self, exc_type, exc, _tb) -> bool:
+        self.elapsed = _now() - self._t0
+        now = _cpu()
+        self.cpu_self = now[0] - self._c0[0]
+        self.cpu_children = now[1] - self._c0[1]
+        if exc_type is None:
+            tail = f"done in {_secs(self.elapsed)}"
+            src = f" {self.source}" if self.source else ""
+            if self.units and self.elapsed >= RATE_MIN_S:
+                tail += (f", {self.units:,} {self.unit}{src} at "
+                         f"{self.units / self.elapsed:,.0f} {self.unit}/s")
+            elif self.units:
+                tail += f", {self.units:,} {self.unit}{src}"
+            elif self.shown:
+                # READ, NOT DONE, so it is printed as a count and never as a rate.
+                tail += f", {self.shown:,} {self.shown_unit} {self.shown_source}"
+        else:
+            tail = (f"FAILED after {_secs(self.elapsed)}: "
+                    f"{exc_type.__name__}: {str(exc).splitlines()[0][:110] if str(exc) else ''}")
+        print(f"{self.label:<{_COL}} {tail}", flush=True)
+        return False
+
+
+def _pool_finding(stage: _Stage, asked: int, err: dict | None = None) -> str:
+    """Whether the wall stage ran on the pool it asked for, FROM EVIDENCE.
+
+    Not from how slow it felt, which is what was read off the load average on 2026-12-02 and read
+    wrong: the pool had finished and the 1.00 belonged to the stage after it.
+
+    TWO INSTRUMENTS, and the measurement's own report wins when it has one, because only it can
+    tell "no fork" from "no /dev/shm in the container" from "one chunk".
+
+    THAT REPORT IS READ OFF THE RETURN, NOT OFF A GLOBAL. The wall position measurement carries it
+    back as `err["parallel_fallback"]`, read inside that function immediately after the call it
+    describes and with a comment saying why it has to be read there; the module global
+    `measure.<FALLBACK_READER>()` is the same record a few calls later, which is the weaker of two
+    sources of truth. So the returned value is preferred and the global is read only when the
+    return does not carry the key at all.
+
+    THE SECOND INSTRUMENT IS CHILD CPU TIME, and it is what answers when there is no report to
+    read. `os.times()` counts a reaped child's CPU, and the parallel path solves its chunks in
+    child processes and joins them, so a pool that ran leaves child CPU well above the wall time
+    and a fallback leaves exactly none. HOW FAR above is not the worker count: measured on a real
+    16-worker run, 13.87 s of child CPU over 4.68 s of wall, 2.97x. `POOL_CHILD_CPU_MIN_FRAC` is a
+    quarter of the wall, which that measurement clears by a factor of twelve. No reading from the
+    first instrument is NOT evidence that a pool ran: it also reads empty when no measurement was
+    taken at all, so it is never used to make that claim.
+    """
+    fell = None
+    # THE PER-CALL TRUTH FIRST. `in`, not `.get()`: a key that is present and None is the
+    # measurement saying this call did NOT fall back, which is an answer, where a missing key is a
+    # `measure` that cannot answer and is the only reason to go to the global.
+    if isinstance(err, dict) and "parallel_fallback" in err:
+        fell = err["parallel_fallback"]
+    else:
+        reader = getattr(M, FALLBACK_READER, None)
+        if callable(reader):
+            try:
+                fell = reader()
+            except Exception:  # noqa: BLE001 - a progress line may not fail the measurement
+                fell = None
+    if isinstance(fell, dict):
+        why = fell.get("reason") or "no reason was recorded"
+        err, msg = fell.get("error"), fell.get("message")
+        if err:
+            why += f" ({err}: {str(msg)[:80]})" if msg else f" ({err})"
+        return (f"SERIAL: {asked} worker(s) were asked for and the measurement fell back to one "
+                f"core: {why}")
+    if asked <= 1:
+        return f"{asked} worker(s) asked for, so one core is the request here and not a fallback"
+    if stage.elapsed < POOL_EVIDENCE_MIN_S:
+        return (f"{asked} worker(s) asked for; {_secs(stage.elapsed)} is too short to tell a pool "
+                f"from one core, so nothing is claimed about which one ran")
+    if stage.cpu_children <= POOL_CHILD_CPU_MIN_FRAC * stage.elapsed:
+        return (f"SERIAL: {asked} worker(s) were asked for and {stage.cpu_children:,.1f} s of "
+                f"child CPU was spent over {_secs(stage.elapsed)} of wall, so no pool ran and "
+                f"this answer came off one core")
+    return (f"{asked} worker(s) asked for and {stage.cpu_children:,.1f} s of child CPU spent over "
+            f"{_secs(stage.elapsed)} of wall, "
+            f"{(stage.cpu_children + stage.cpu_self) / stage.elapsed:.2f}x, so the pool ran")
+
+
+def _read_binary_stl(path):
+    """The triangles of a BINARY STL, as an (n, 3, 3) float64 array.
+
+    THE DRIVER'S OWN READER, because `measure` has none:
+    `grep -c "_read_stl" src/meshpipeline/engines/bodyfit/measure.py` returns 0. This arithmetic
+    used to sit under `tri = M._read_stl(FLUID) if hasattr(M, "_read_stl") else None`, which reads
+    as a preference for a shared reader and was a branch nothing could take - except a test
+    monkeypatching that name onto `measure`, which is how the tests came to exercise a reader no
+    run of this file has ever used. One reader, and the tests drive the one that runs.
+
+    80-byte header, uint32 triangle count, then 50 bytes per triangle: a 12-byte normal, three
+    12-byte vertices, a 2-byte attribute word. The stored normal is dropped - every consumer here
+    recomputes it by Newell's method off the vertices, which is exact for a non-planar polygon
+    where a stored normal need not even be unit.
+    """
+    import numpy as np
+    with open(path, "rb") as fh:
+        fh.read(80)
+        n = int(np.frombuffer(fh.read(4), dtype="<u4")[0])
+        raw = np.frombuffer(fh.read(50 * n), dtype=np.uint8).reshape(n, 50)
+    return raw[:, :48].copy().view("<f4").reshape(n, 4, 3)[:, 1:, :].astype(float)
+
+
+def _bytes(n: float) -> str:
+    """A size in decimal GB/MB/KB, which is the unit this tree quotes mesh files in."""
+    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
+        if n >= scale:
+            return f"{n / scale:.3g} {unit}"
+    return f"{n:.0f} B"
+
+
+def _internal_face_count(polymesh: Path) -> tuple[int | None, int, str]:
+    """How many internal faces the next stage will walk, and how big `faces` is, from HEADERS only.
+
+    The point is to print the cost BEFORE paying it, so this may not read the mesh: parsing that
+    file peaks at about `PARSE_PEAK_PER_FACES_BYTE` times its own size, which on the plate is about
+    99 GB. The declared count is the first integer after the FoamFile header, `boundary` is small
+    and declares each patch's own face count, and OpenFOAM writes the internal faces FIRST, so the
+    difference is exactly what the walk iterates over. The file's SIZE is returned beside the count
+    because it, and not the count, is what the memory estimate is measured against.
+
+    (None, size, why) rather than an exception, because a progress line is not worth failing a
+    measurement for.
+    """
+    polymesh = Path(polymesh)
+    faces = polymesh / "faces"
+    try:
+        size = faces.stat().st_size
+        with open(faces, "rb") as fh:
+            head = fh.read(8192).decode("utf-8", errors="replace")
+    except OSError as exc:
+        return None, 0, f"{faces}: {exc.strerror or exc}"
+    # MATCH THE HEADER'S BRACE, do not cut at the first one. Every polyMesh file this chain writes
+    # carries a `note` or `arch` sub-block, and cutting at the first `}` lands INSIDE the header,
+    # where `location "constant/polyMesh"` is then read as data. measure._body learned this the
+    # same way.
+    depth, cut = 0, -1
+    for i, ch in enumerate(head):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                cut = i + 1
+                break
+    if cut < 0:
+        return None, size, f"no FoamFile header closed inside the first 8 KiB of {faces}"
+    total = None
+    for tok in head[cut:].replace("(", " ").replace(")", " ").split():
+        if tok.isdigit():
+            total = int(tok)
+            break
+    if total is None:
+        return None, size, f"no declared face count follows the header in {faces}"
+    try:
+        bnd = M.read_boundary(polymesh)
+    except Exception as exc:  # noqa: BLE001 - a progress line may not fail the measurement
+        return None, size, f"{polymesh / 'boundary'}: {exc}"
+    internal = total - sum(nf for nf, _ in bnd.values())
+    if internal <= 0:
+        return None, size, (f"{total:,} faces are declared and {total - internal:,} of them are on "
+                            f"the boundary, so the internal count is not readable")
+    return internal, size, ""
+
 
 def main(argv) -> int:
     case = Path(argv[1] if len(argv) > 1 else "/home/rehaan/af/eng3")
@@ -73,10 +426,11 @@ def main(argv) -> int:
         # 21.61 to 58.68 mm whose whole bounding box spans x -59.58 to 110.63; the fin field is the
         # bottom 1.5 mm of it and spans -5.93 to 51.77. Measured against the whole surface, this
         # would be wrong in the other direction.
-        lo, hi = M.surface_bounds(FLUID, band=(BAND_LO, BAND_HI), axis=1)
-        raw = "%.6f,%.6f,%.6f,%.6f" % (lo[0] * 1e3, hi[0] * 1e3, lo[2] * 1e3, hi[2] * 1e3)
-        print(f"--plate    the fin field, measured off {FLUID} in the band "
-              f"{BAND_LO * 1e3:.4f} to {BAND_HI * 1e3:.4f} mm: {raw} mm")
+        with _Stage("--plate", f"measuring the fin field off {FLUID} in the band "
+                               f"{BAND_LO * 1e3:.4f} to {BAND_HI * 1e3:.4f} mm") as stg:
+            lo, hi = M.surface_bounds(FLUID, band=(BAND_LO, BAND_HI), axis=1)
+            raw = "%.6f,%.6f,%.6f,%.6f" % (lo[0] * 1e3, hi[0] * 1e3, lo[2] * 1e3, hi[2] * 1e3)
+            stg.say(f"the fin field is {raw} mm")
     if raw:
         v = [float(t) * 1e-3 for t in raw.split(",")]
         if len(v) != 4 or v[1] <= v[0] or v[3] <= v[2]:
@@ -135,8 +489,13 @@ def main(argv) -> int:
     # 110.63 mm where the fin field spans -5.93 to 51.77.
     held = {}
     try:
-        held["coolant"] = M.surface_bounds(FLUID, band=(BAND_LO, BAND_HI), axis=1)
-        held["chip"] = M.surface_bounds(CHIP)
+        # THE STAGE IS INSIDE THE `try`, not around it, so a surface that cannot be read still
+        # gets its end line before the refusal prints. A start line with nothing under it is the
+        # defect this file is being fixed for.
+        with _Stage("surfaces", f"reading {Path(FLUID).name} in the fin band and "
+                                f"{Path(CHIP).name} whole"):
+            held["coolant"] = M.surface_bounds(FLUID, band=(BAND_LO, BAND_HI), axis=1)
+            held["chip"] = M.surface_bounds(CHIP)
     except (OSError, ValueError) as exc:
         print(f"coverage   could not read a surface: {exc}")
         return 1
@@ -306,19 +665,27 @@ def main(argv) -> int:
     print()
     if (case / "constant" / "fluid" / "polyMesh").exists():
         import numpy as np
-        p = M.patch_geometry(case / "constant" / "fluid" / "polyMesh", "fluid_to_solid")
-        tri = M._read_stl(FLUID) if hasattr(M, "_read_stl") else None
-        if tri is None:
-            with open(FLUID, "rb") as f:
-                f.read(80)
-                n = int(np.frombuffer(f.read(4), dtype="<u4")[0])
-                raw = np.frombuffer(f.read(50 * n), dtype=np.uint8).reshape(n, 50)
-            tri = raw[:, :48].copy().view("<f4").reshape(n, 4, 3)[:, 1:, :].astype(float)
-        tlo, thi = tri.min(axis=1), tri.max(axis=1)
-        keep = np.ones(len(tri), dtype=bool)
-        c = p.centre
-        for i in range(3):
-            keep &= (thi[:, i] >= c[:, i].min() - 3e-3) & (tlo[:, i] <= c[:, i].max() + 3e-3)
+        # EVERY STAGE FROM HERE DOWN SAYS WHEN IT ENDED, and that is not decoration. On
+        # 2026-12-02 the wall stage printed its start line and nothing else was printed until
+        # every measurement below had finished. Load sat at 1.00 for 35 minutes after that line,
+        # which was read as the 16-worker pool having silently failed, and 45 minutes went into a
+        # pool that had already finished: what was single-threaded was the root-mesh pitch, which
+        # printed no line of its own at all. A stage that announces its start and not its end is
+        # indistinguishable from a stalled one.
+        fluid_mesh = case / "constant" / "fluid" / "polyMesh"
+        with _Stage("patch", f"reading the fluid_to_solid faces off {fluid_mesh}") as stg:
+            p = M.patch_geometry(fluid_mesh, "fluid_to_solid")
+            stg.count(len(p.centre), "faces")
+        with _Stage("cad", f"reading {FLUID} and culling it to the patch's box grown 3 mm") as stg:
+            tri = _read_binary_stl(FLUID)
+            tlo, thi = tri.min(axis=1), tri.max(axis=1)
+            keep = np.ones(len(tri), dtype=bool)
+            c = p.centre
+            for i in range(3):
+                keep &= (thi[:, i] >= c[:, i].min() - 3e-3) & (tlo[:, i] <= c[:, i].max() + 3e-3)
+            stg.count(len(tri), "triangles")
+            stg.say(f"{int(keep.sum()):,} of {len(tri):,} triangles are within 3 mm of the patch "
+                    f"and go to the measurement")
         # ONE CORE WAS 4.5 HOURS ON THIS PATCH, which is why this measurement had never
         # been run at plate scale: 5,387,302 faces at the measured 333 points/s, each
         # needing the exact distance to the nearest of about 1,748 candidate triangles.
@@ -326,24 +693,67 @@ def main(argv) -> int:
         # question in about a sixteenth of the time, and the answer is bit-identical
         # because the chunks and their order are unchanged.
         nw = M.default_workers()
-        print(f"wall       measuring {len(p.centre):,} faces against the CAD on {nw} "
-              f"physical core(s)")
-        err = M.wall_position_error(p, tri[keep], band=(BAND_LO, BAND_HI), workers=nw)
-        across = M.cells_across(p, 0, CHANNEL, band=(BAND_LO, BAND_HI))
+        with _Stage("wall", f"measuring {len(p.centre):,} faces against the CAD on {nw} "
+                            f"physical core(s)") as wall_stage:
+            wall_stage.count(len(p.centre), "faces")
+            err = M.wall_position_error(p, tri[keep], band=(BAND_LO, BAND_HI), workers=nw)
+        # AND WHETHER THE POOL RAN IS REPORTED, rather than left to be read off the load average.
+        # Reading it off the load average is what was done on 2026-12-02 and it was wrong: the
+        # pool had finished and the 1.00 belonged to the next stage.
+        #
+        # `err` IS PASSED, because the measurement's own record of the fallback comes back on it as
+        # `parallel_fallback`, read there immediately after the call it describes. The module global
+        # says the same thing one call later and is the weaker source.
+        wall_stage.say(_pool_finding(wall_stage, nw, err))
+        with _Stage("across", f"counting the passages across x over {len(p.centre):,} patch "
+                              f"faces") as stg:
+            stg.count(len(p.centre), "faces")
+            across = M.cells_across(p, 0, CHANNEL, band=(BAND_LO, BAND_HI))
         # THE CELL COMES OFF THE MESH, not off the plan. `min(plan.target_m)` is the cell that was
         # ASKED for, and feeding it here made the across arm a channel-width check wearing a
         # cell-count name: it printed 13.0000 on this very case, whose own internal face planes
         # say 8.3858 um and therefore 12. The root mesh, because a region mesh's internal faces
         # stop at every wall and its plane count mixes the channels with the fins.
-        pitch = M.cell_pitch(case / "constant" / "polyMesh", 0, passage_m=CHANNEL,
-                             band=(BAND_LO, BAND_HI))
+        # AND THIS IS THE STAGE WHOSE SILENCE COST THE TIME, so its start line carries what makes
+        # it expensive: how many faces it is about to walk, that it walks them on one core, and
+        # what parsing that file PEAKS AT - which is the constraint that actually binds it now
+        # that `face_geometry` is vectorised. Both figures come off this tree's own measurements;
+        # see `ROOT_FACES_PER_S` and `PARSE_PEAK_PER_FACES_BYTE`.
+        root = case / "constant" / "polyMesh"
+        n_int, faces_bytes, why_int = _internal_face_count(root)
+        if n_int:
+            cost = n_int / ROOT_FACES_PER_S
+            peak = faces_bytes * PARSE_PEAK_PER_FACES_BYTE
+            expensive = (f"{n_int:,} internal faces declared, about {_secs(cost)} at the "
+                         f"{ROOT_FACES_PER_S:,.0f} faces/s measured in WSL on the engine's own "
+                         f"1,915,210-face case; MEMORY is the constraint, not time: parsing this "
+                         f"{_bytes(faces_bytes)} faces file peaks at about {_bytes(peak)}, "
+                         f"{PARSE_PEAK_PER_FACES_BYTE:.2f}x measured")
+        else:
+            expensive = f"its internal face count could not be read ({why_int})"
+        with _Stage("pitch", f"walking the ROOT mesh at {root} SINGLE-THREADED: "
+                             f"{expensive}") as stg:
+            if n_int:
+                # THE HEADER'S COUNT IS NOT WORK DONE. It prints as a count on the way out and
+                # never as a rate; see `_Stage.count` for the line that made this distinction.
+                stg.declared(n_int, "faces")
+            pitch = M.cell_pitch(root, 0, passage_m=CHANNEL, band=(BAND_LO, BAND_HI))
+            # AND A RATE ONLY IF THE WALK ACTUALLY HAPPENED. `cell_pitch` reports `faces` - the
+            # internal faces it kept - only once `internal_faces` has read the mesh; a refusal that
+            # never got that far carries no count at all, and the two refusals that return early
+            # carry no `faces` key either.
+            if n_int and pitch.get("faces"):
+                stg.count(n_int, "faces", source="declared in the header")
         # TWO INSTRUMENTS FOR ONE NUMBER, because at plate scale the first one has no answer
         # available: the root mesh costs about 99 GB to read and a region mesh's planes stop at
         # every wall, where span/(planes+1) answered 14.843635 um against a truth of 7.738989 -
         # 6.78 cells across a channel whose true count is 13. The second reads the patch `p` that
         # is already loaded above for the wall position, and for an axis-aligned cell the three
         # face areas give the three edges exactly.
-        areas = M.cell_from_patch_areas(p)
+        with _Stage("areas", f"solving the cell from the interface patch's {len(p.centre):,} "
+                             f"face areas") as stg:
+            stg.count(len(p.centre), "faces")
+            areas = M.cell_from_patch_areas(p)
         if pitch["pitch_m"] is not None:
             cell = pitch["pitch_m"]
             print("cell       %.4f um MEASURED: %d internal face planes over %.4f um is %d cells "
@@ -387,7 +797,15 @@ def main(argv) -> int:
         vs = [G.gate_position(err), G.gate_across(across, cell)]
         for a, b in (("fluid", "solid"), ("chip", "solid")):
             if (case / "constant" / a).exists() and (case / "constant" / b).exists():
-                vs.append(G.gate_conformal(M.conformality(case, a, b)))
+                # BOTH REGION MESHES ARE READ HERE, which on the plate is two 20 million face
+                # boundaries, so this stage is timed like the rest and not treated as a lookup.
+                with _Stage("conformal", f"comparing the {a}/{b} interface faces off both "
+                                         f"region meshes") as stg:
+                    con = M.conformality(case, a, b)
+                    faces = con.get("faces") if isinstance(con, dict) else None
+                    if isinstance(faces, tuple) and faces:
+                        stg.count(max(faces), "faces")
+                vs.append(G.gate_conformal(con))
             else:
                 # A MISSING REGION USED TO REMOVE ITS OWN GATE. Measured: a case with
                 # `regions 1: fluid` ran ZERO conformal gates and the two arms that did run

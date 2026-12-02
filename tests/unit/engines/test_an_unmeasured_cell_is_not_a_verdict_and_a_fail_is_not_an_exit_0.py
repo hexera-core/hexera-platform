@@ -200,8 +200,13 @@ def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None,
                 "faces": 1542, "plateau": 7, "scan": [(96, 96)], "why": ""}
 
     def wall_position_error(p, tri, *, band=None, **kw):
+        # `parallel_fallback` as the real one returns it: None when the pool ran or when none was
+        # asked for, a dict with the reason otherwise. It is on the RETURN because that is where
+        # the real function reads it, immediately after the call it describes, and the driver
+        # prefers it over the module global for the same reason.
         return {"faces": 1542, "area_weighted_mean_m": position_m, "median_m": position_m,
                 "p95_m": position_m, "p99_m": position_m, "max_m": position_m,
+                "parallel_fallback": None,
                 "area_share_over": {mod.G.POSITION_TAIL_BAR_M:
                                     0.0 if position_m < mod.G.POSITION_TAIL_BAR_M else 0.019},
                 "area_share": (0.5, 0.3, 0.2), "depth_axis": 1, "why": ""}
@@ -228,7 +233,12 @@ def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None,
     monkeypatch.setattr(M, "cells_across", cells_across)
     monkeypatch.setattr(M, "conformality", conformality)
     monkeypatch.setattr(M, "patch_geometry", lambda *a, **k: _Patch(band_mid), raising=False)
-    monkeypatch.setattr(M, "_read_stl", read_stl, raising=False)
+    # THE DRIVER'S OWN READER, not a name on `measure`. `measure` has no `_read_stl` -
+    # `grep -c "_read_stl" src/meshpipeline/engines/bodyfit/measure.py` returns 0 - so patching one
+    # there turned on a branch that no run of the driver can reach, and the reader the run DOES use
+    # went untested while this fixture believed it had replaced it. No `raising=False` either: if
+    # that reader is renamed, this says so instead of quietly reading a 2.6 MB STL off a mesh box.
+    monkeypatch.setattr(mod, "_read_binary_stl", read_stl)
     if areas_cell != -1.0:
         def cell_from_patch_areas(p, **kw):
             if areas_cell is None:
