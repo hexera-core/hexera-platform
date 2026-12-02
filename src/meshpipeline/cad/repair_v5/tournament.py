@@ -63,7 +63,7 @@ from meshpipeline.cad.repair_v5 import events as EV
 Repair = Q.Repair
 Pair = tuple[StableId, StableId]
 
-#: the owner's cap: at most six entrants in one tournament
+#: the owner's cap: at most this many entrants in one tournament
 #: raised by owner rule 2026-12-02 (was 6)
 MAX_ENTRANTS = 12
 # --- PART-SIZE BUDGET. PROVISIONAL: placeholders pending step 1's paired-baseline data (wall and memory vs face
