@@ -233,6 +233,9 @@ class _InputSide:
     shapes: dict[int, tuple] = field(default_factory=dict)
     #: lazily filled (in the worker only): the original's `_area_box` (total face area, box corners)
     area_box: tuple | None = None
+    #: lazily filled (in the worker only): the original's union volume (`_union_volume`), and whether it was tried
+    union_in: float | None = None
+    union_tried: bool = False
 
 
 #: the worker's input sides (a handful of files at most: one per file the worker serves at a time)
@@ -615,3 +618,62 @@ def _kept_tessellated_cached(side: _InputSide, i: int, out_tris: list) -> dict:
     except Exception as exc:  # noqa: BLE001 - unmeasured, never a zero
         return {"kept": None, "error": f"{type(exc).__name__}: {exc}"[:200]}
     return {k: (round(v, 9) if isinstance(v, float) else v) for k, v in got.items()}
+
+
+# --- CRS rule 3: the UNION volume (overlaps counted once), for `verdict.same_part` ---------------------------------
+
+#: more solids than this are not fused for the union measurement: it is reported unmeasured instead
+UNION_MAX_SOLIDS = 64
+
+
+def _union_volume(solids: list) -> float | None:
+    """The volume the solids occupy together, each overlap counted ONCE (`BRepAlgoAPI_Fuse` of all of them). One
+    solid is its own volume. None when it cannot be measured (too many solids, a failed fuse)."""
+    if not solids:
+        return 0.0
+    if len(solids) == 1:
+        return abs(_volume(solids[0]))
+    if len(solids) > UNION_MAX_SOLIDS:
+        return None
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.TopTools import TopTools_ListOfShape
+
+    def listed(shapes: list) -> TopTools_ListOfShape:
+        out = TopTools_ListOfShape()
+        for s in shapes:
+            out.Append(s)
+        return out
+
+    op = BRepAlgoAPI_Fuse()
+    op.SetArguments(listed(solids[:1]))
+    op.SetTools(listed(solids[1:]))
+    op.SetNonDestructive(True)
+    op.Build()
+    if not op.IsDone():
+        return None
+    return abs(_volume(op.Shape()))
+
+
+@register("v4_union_volume")
+def _union_volume_call(payload: dict) -> dict:
+    """`{"union_in": .., "union_out": .., "union_volume_ratio": ..}`: the input's and the output's union volume, on
+    positively oriented solids (`_positive`). The input's is computed once per file. Any part it cannot measure is
+    None (`verdict.same_part` then reads the union-volume metric as unreliable or bounded)."""
+    start = time.perf_counter()
+    side = _input_side(payload["original"])
+    if side.union_in is None and not side.union_tried:
+        side.union_tried = True
+        try:
+            side.union_in = _union_volume([s for s, _v in side.fixed if s is not None]) if not side.unorientable else None
+        except Exception:  # noqa: BLE001 - unmeasured, never a number
+            side.union_in = None
+    union_out: float | None
+    try:
+        fixed_out = [_positive(s) for s in _solids(read_brep(payload["repaired"]))]
+        union_out = None if any(s is None for s, _v in fixed_out) else _union_volume([s for s, _v in fixed_out])
+    except Exception:  # noqa: BLE001 - unmeasured, never a number
+        union_out = None
+    union_in = side.union_in
+    ratio = None if union_in is None or union_out is None or union_in <= 0.0 else union_out / union_in
+    return {"union_in": union_in, "union_out": union_out, "union_volume_ratio": ratio,
+            "seconds": time.perf_counter() - start}

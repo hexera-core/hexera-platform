@@ -562,7 +562,7 @@ def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, so
     # arm's own start, so a healer-only gain is still delivered (the same rule `_search_arm` applies)
     stand_in: Any = SimpleNamespace(changed=outcome.best.brep_path != ws.brep_path, best=outcome.best,
                                     best_verdict=outcome.verdict)
-    loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path)
+    loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True)
             if outcome.best.brep_path != ws.brep_path else None)
     delivered = deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
@@ -681,7 +681,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     changed = outcome.best.brep_path != ws.brep_path
     _events().enter("deliver", changed=changed, **_events().NO_DEFECT)
     stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
-    loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+    loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
     delivered = S.deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
     if workdir is not None:

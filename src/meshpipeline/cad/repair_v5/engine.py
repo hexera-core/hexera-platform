@@ -325,7 +325,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                             ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
-        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
         stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
         delivered = S.deliverable(stand_in, v_in, loss=loss)
         out_v = v_in if delivered is None else judge.full(pool, delivered, source)
