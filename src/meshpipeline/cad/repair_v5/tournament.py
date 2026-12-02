@@ -64,8 +64,8 @@ Repair = Q.Repair
 Pair = tuple[StableId, StableId]
 
 #: the owner's cap: at most six entrants in one tournament
-MAX_ENTRANTS = 6
-
+#: raised by owner rule 2026-12-02 (was 6)
+MAX_ENTRANTS = 12
 # --- PART-SIZE BUDGET. PROVISIONAL: placeholders pending step 1's paired-baseline data (wall and memory vs face
 # count). They exist because v4's VMs were OOM-killed: every parallel copy holds its own shape in a worker. ---------
 #: up to this many faces: all entrants, in parallel copies
@@ -381,7 +381,8 @@ MIN_START_S = 10.0
 SLICE = Q.SLICE
 #: CRS v5 r2 fix I: an overlap cluster plays at most this many pair tournaments per round (the most any cluster of
 #: the round-2 wave played with an entrant actually run was 9), and none with under `MIN_PAIR_S` of the loop left
-MAX_CLUSTER_PAIRS = 16
+#: raised 3x by owner rule 2026-12-02 (was 16)
+MAX_CLUSTER_PAIRS = 48
 MIN_PAIR_S = 1.0
 #: why a cluster's pair was not played: the cluster's per-round cap (`MAX_CLUSTER_PAIRS`)
 CLUSTER_CAP = "cluster_cap"

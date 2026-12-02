@@ -1,0 +1,1107 @@
+{
+ "derived_from": {
+  "commit": "7c00602ed0cf00d3f36b591d3f908fa43bdd9e70",
+  "doc": "docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md",
+  "wave": "snap-nrm-202611290944"
+ },
+ "description": "STANDING SET for day-to-day CRS iteration (plan 2026-12-02, section 6): 19 of unrepaired_74, stratified so every blocker group has a file (shaft in bore, crossing slivers, slivers, overlap, thin wall, contacts, periodic, open shell, crossings, small bodies, the verifier case 782680a42964 and one regression watch); its clean control is smoke_clean_5 (24 files in all). The set rotates: swap a few files partway through and note each swap in the results table. Run blockers_109 + clean_control_10 once before merge.",
+ "files": [
+  {
+   "family": "timeout_crash",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0052_00526588_ae911af3880ea83f28728e58_step_000.step",
+   "sha256": "0522f1987786e2dc4753f128ac41e2a93978ee1f9ce9bb47ebea503ec3a3f3eb",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "gmsh_crash",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "crashed"
+     },
+     {
+      "error_kind": "timeout",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "timeout"
+     },
+     {
+      "error_kind": "timeout",
+      "min_sicn": null,
+      "name": "gmsh_alt",
+      "status": "timeout"
+     },
+     {
+      "error_kind": "netgen_timeout",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "timeout"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0051_00510567_589a00b4d2bc860f82f79a88_step_004.step",
+   "sha256": "3e7c2a1197c3ea8dd86412fc29ec99bdca15740fd8898aae1bc87d8595710051",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 4.648738667062473e-05,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.25480654313968215,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "self_intersection",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0056_00569919_58b4bffcdbdd800f7e6d3ddc_step_004.step",
+   "sha256": "448333aaadf65eb33acc078b7cb1a4bc5889f116b2a15d8f17a4a4b30a620a55",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "self_intersection"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.315962523831402,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0056_00569762_58b4bbec8115250f775a5752_step_009.step",
+   "sha256": "4be89ef716e4372f7daa8dc1e8ffbc4204a95841dc3ebec4bc76ad0fe0879088",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "gmsh_crash",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "crashed"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "no_volume",
+      "min_sicn": null,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.22567325066497868,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "open_shell",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0051_00510565_589a00b4d2bc860f82f79a88_step_002.step",
+   "sha256": "5e9f31e673fdfafd9e3f3328685312e9b46d630b461014ca084f379cb1598586",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "open_shell",
+     "open_shell",
+     "self_intersection",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "periodic_surface",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "periodic_surface",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "periodic_surface",
+      "min_sicn": null,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.21451264584306778,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "edge_through_face",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0061_00619937_58c915a03045b20fe8b6b4a3_step_001.step",
+   "sha256": "6892359075ba058f3aa373e2ef879222872bba45b7bebff04269402c331a257c",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.001606929868239739,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0052_00527796_945276583aeb7d4221f130f8_step_006.step",
+   "sha256": "695d74ca7fa66509d84905c33bbb6747a1fd1c36ebe1252dfea990fb66e3b96b",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0024602356129433066,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.008962574684086568,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "netgen_timeout",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "timeout"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "brep_invalid",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0057_00570021_58b4c0978115250f775aa494_step_002.step",
+   "sha256": "782680a42964a4c7829083deb8ff34c5d94d0be0ac0c1021f2b5ac7c9d8fab12",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "brep_invalid",
+     "open_shell",
+     "open_shell",
+     "open_shell",
+     "open_shell",
+     "open_shell",
+     "open_shell",
+     "open_shell",
+     "open_shell",
+     "self_intersection"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "gmsh_crash",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "crashed"
+     },
+     {
+      "error_kind": "gmsh_crash",
+      "min_sicn": null,
+      "name": "gmsh_alt",
+      "status": "crashed"
+     },
+     {
+      "error_kind": "step_unreadable",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [
+     "small_edge",
+     "large_tolerance"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "hxt_3d_failed",
+   "first_failing_layer": "panel",
+   "group": "nist-ftc-10",
+   "kind": null,
+   "kind_status": null,
+   "name": "NIST-FTC-CTC-PMI-CAD-models/FTC Definitions/nist_ftc_10_asme1_rb.stp",
+   "sha256": "7ab61ea7d6412b2df3b9b75123544d15810fe6792bf5adf7c820e6fe9e136424",
+   "source": "nist",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.002796394484111248,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0005412029571526348,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.31911438798709346,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "low_quality",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00597851/00597851_54911a92f479626781c654b3_step_000.step",
+   "sha256": "7f07861fcd0f3f3476576657eebfac2def3ad441e8e911defcaecd8eb1e6e47c",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.001953652904570045,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.001398994333424813,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.015162571512978599,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.023740803869481495,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "plc_intersection",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0055_00555903_19170ca5f7030848f6985b79_step_001.step",
+   "sha256": "80c009cb74568efaef2c8f36e58a6a2b087c47beb06f7ebf45b6a737e9f9c868",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.002315627279698645,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.19710185246849,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0052_00520702_589e0c6497e5700f6ce179d1_step_000.step",
+   "sha256": "9d0d49a626e9047c2a5c7639abe5138932a83682570557ca697866e25ee0e5c2",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 9.531914402859271e-05,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.1855802151379518,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "self_intersection",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0056_00562266_a20a56b200869b8723d9c310_step_018.step",
+   "sha256": "b25999e0f8be0dca3fbefd227c114873a3a8570ee3e25a442926fff6431d0059",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "self_intersection"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "periodic_surface",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "periodic_surface",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "open_loop",
+      "min_sicn": null,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "netgen_crash",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "crashed"
+     }
+    ],
+    "soft": [
+     "small_edge",
+     "small_face"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "edge_through_face",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "occt/trj4_s1-ug-214.stp",
+   "sha256": "cfe077313b04ba9527be5aa113df78cd36c1542dbafad1cdb5670a2b68b9e229",
+   "source": "occt",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.06137117356951643,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00612282/00612282_58c5f88703a00a0f86ffa3f9_step_083.step",
+   "sha256": "d45c510969028dd65a8211a468dc2518efdd6998a64b6dc1caa53b9334d91b84",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0004385693553514993,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0004691032012820096,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.001706219289146928,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.15627942326741626,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "brep_invalid",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0056_00566256_f7a9c09734b048d4f4637d6a_step_009.step",
+   "sha256": "e8ed99fcd877e9f6c7a8f127d770eb324813699e470dc5c5ba0849c5f9fa0f2b",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "brep_invalid",
+     "self_intersection",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "edge_through_face",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "timeout",
+      "min_sicn": null,
+      "name": "gmsh_alt",
+      "status": "timeout"
+     },
+     {
+      "error_kind": "netgen_meshing_failed",
+      "min_sicn": null,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [
+     "small_edge",
+     "small_face"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0053_00531271_5063549c98bdbe89669a4f49_step_000.step",
+   "sha256": "f3819472cf820e488483e73ce6fa614e7be6db852f2e43d2ed7a8e73bb408278",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.013474143745896401,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.02245467998225262,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.21563919800694495,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00542809/00542809_58a894c022115e0f6fe41de9_step_008.step",
+   "sha256": "f62ed385ec02a640a4441ba26d681164886d5e79ebea7fde32045c0508f02355",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.12559797214200255,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.3732773133405659,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0055_00555512_58adf189df48ba0f834d4e71_step_000.step",
+   "sha256": "f9501251fb30161cdcde0e0ebc51396e1d438af032c6e5f1ea9f7e00c43b36f9",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012514823191292352,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28382621059951957,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  }
+ ],
+ "notes": {
+  "0522f1987786e2dc4753f128ac41e2a93978ee1f9ce9bb47ebea503ec3a3f3eb": {
+   "bucket": "standing",
+   "group": "thin_wall",
+   "prior_wall_s": {
+    "v5": 2196.5
+   }
+  },
+  "3e7c2a1197c3ea8dd86412fc29ec99bdca15740fd8898aae1bc87d8595710051": {
+   "bucket": "standing",
+   "group": "overlap",
+   "prior_wall_s": {
+    "v5": 2792.1
+   }
+  },
+  "448333aaadf65eb33acc078b7cb1a4bc5889f116b2a15d8f17a4a4b30a620a55": {
+   "bucket": "standing",
+   "group": "small_two_body",
+   "prior_wall_s": {
+    "v5": 1116.8
+   }
+  },
+  "4be89ef716e4372f7daa8dc1e8ffbc4204a95841dc3ebec4bc76ad0fe0879088": {
+   "bucket": "standing",
+   "group": "overlap",
+   "prior_wall_s": {
+    "v5": 1496.5
+   }
+  },
+  "5e9f31e673fdfafd9e3f3328685312e9b46d630b461014ca084f379cb1598586": {
+   "bucket": "standing",
+   "group": "open_shell",
+   "prior_wall_s": {
+    "v5": 1186.2
+   }
+  },
+  "6892359075ba058f3aa373e2ef879222872bba45b7bebff04269402c331a257c": {
+   "bucket": "standing",
+   "group": "surface_crossing",
+   "prior_wall_s": {
+    "v5": 1180.1
+   }
+  },
+  "695d74ca7fa66509d84905c33bbb6747a1fd1c36ebe1252dfea990fb66e3b96b": {
+   "bucket": "standing",
+   "group": "crossing_sliver",
+   "prior_wall_s": {
+    "v5": 654.1
+   }
+  },
+  "782680a42964a4c7829083deb8ff34c5d94d0be0ac0c1021f2b5ac7c9d8fab12": {
+   "bucket": "standing",
+   "group": "verifier_case",
+   "prior_wall_s": {
+    "v5": 4129.3
+   }
+  },
+  "7ab61ea7d6412b2df3b9b75123544d15810fe6792bf5adf7c820e6fe9e136424": {
+   "bucket": "standing",
+   "group": "sliver_low_quality",
+   "prior_wall_s": {
+    "v5": 749.2
+   }
+  },
+  "7f07861fcd0f3f3476576657eebfac2def3ad441e8e911defcaecd8eb1e6e47c": {
+   "bucket": "standing",
+   "group": "sliver_low_quality",
+   "prior_wall_s": {
+    "v5": 992.2
+   }
+  },
+  "80c009cb74568efaef2c8f36e58a6a2b087c47beb06f7ebf45b6a737e9f9c868": {
+   "bucket": "standing",
+   "group": "touching_contact",
+   "prior_wall_s": {
+    "v5": 977.0
+   }
+  },
+  "9d0d49a626e9047c2a5c7639abe5138932a83682570557ca697866e25ee0e5c2": {
+   "bucket": "standing",
+   "group": "overlap",
+   "prior_wall_s": {
+    "v5": 3490.2
+   }
+  },
+  "b25999e0f8be0dca3fbefd227c114873a3a8570ee3e25a442926fff6431d0059": {
+   "bucket": "standing",
+   "group": "periodic",
+   "prior_wall_s": {
+    "v5": 1130.4
+   }
+  },
+  "cfe077313b04ba9527be5aa113df78cd36c1542dbafad1cdb5670a2b68b9e229": {
+   "bucket": "standing",
+   "group": "surface_crossing",
+   "prior_wall_s": {
+    "v5": 1064.3
+   }
+  },
+  "d45c510969028dd65a8211a468dc2518efdd6998a64b6dc1caa53b9334d91b84": {
+   "bucket": "standing",
+   "group": "overlap",
+   "prior_wall_s": {
+    "v5": 2457.3
+   }
+  },
+  "e8ed99fcd877e9f6c7a8f127d770eb324813699e470dc5c5ba0849c5f9fa0f2b": {
+   "bucket": "standing",
+   "group": "thin_wall",
+   "prior_wall_s": {
+    "v5": 3336.7
+   }
+  },
+  "f3819472cf820e488483e73ce6fa614e7be6db852f2e43d2ed7a8e73bb408278": {
+   "bucket": "standing",
+   "group": "facet_crossing",
+   "prior_wall_s": {
+    "v5": 526.6
+   }
+  },
+  "f62ed385ec02a640a4441ba26d681164886d5e79ebea7fde32045c0508f02355": {
+   "bucket": "standing",
+   "group": "regression_watch",
+   "prior_wall_s": {
+    "v5": 1049.7
+   }
+  },
+  "f9501251fb30161cdcde0e0ebc51396e1d438af032c6e5f1ea9f7e00c43b36f9": {
+   "bucket": "standing",
+   "group": "shaft_in_bore",
+   "prior_wall_s": {
+    "v5": 1396.5
+   }
+  }
+ },
+ "split": "dev",
+ "subset": "standing",
+ "subset_of": "unrepaired_74"
+}

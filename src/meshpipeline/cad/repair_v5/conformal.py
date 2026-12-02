@@ -61,7 +61,8 @@ MAX_TWEAKS = 8
 MAX_IMPRINT_BODIES = 32
 MAX_BOOLEANS = 64
 CONTACT_MM = 1e-7
-MEASURE_TIMEOUT_S = 120.0
+#: raised 3x by owner rule 2026-12-02 (was 120.0)
+MEASURE_TIMEOUT_S = 360.0
 #: a body-gap measurement is not started with less than this of the pass's share left (CRS v5 r2)
 MIN_MEASURE_S = 10.0
 #: mesher kinds the pass targets: an edge through a face, and two faces' facets crossing (non-conformal contact)
