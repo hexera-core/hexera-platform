@@ -19,8 +19,9 @@ PLAN-cfd-9  THE WALL CELL FROM THE BODY, ITS THIN PARTS AND ITS CURVES. The wall
 PLAN-cfd-10 THE WALL IS FINER AT THE BODY'S SHARP EDGES AND TIGHT CURVES (engines/bodyfit/edge_sizing).
             A CAD curve between two wall faces turning by more than 30 degrees gets a quarter of the
             wall cell (half the local thickness when thinner, never under an eighth), growing back at
-            GROWTH_RATE; faces bending tighter than the wall cell can follow get CURVATURE_POINTS (48)
-            per turn. The estimate counts the edge bands (edge_triangles).
+            GROWTH_RATE and nothing past that reach (no spreading across faces). The wall refit never
+            coarsens below the finest edge cell, so leading edges keep their curvature cells (24 per
+            turn) down to there. The estimate counts the edge bands (edge_triangles).
 CFDREQ-55   THE LAYER STACK IS THE PRODUCT'S. The first layer is the one the user's notes or the flow
             conditions ask for (cfd_requirements.Ask.first_layer on the body's ruler, with the laminar
             and too-thick fallbacks every engine uses); the count and growth are theirs when they
@@ -64,11 +65,10 @@ WALL_DIVISIONS = 64.0
 MIN_WALL_DIVISIONS = 400.0
 WIDTH_CELLS = 0.5
 MIN_SIZE_DIVISIONS = 4000.0
-#: PLAN-cfd-10: triangles round a full circle on curved faces. The wall cell caps every triangle, so this binds only
-#: where a face bends tighter than CURVATURE_POINTS / 2pi wall cells of radius (leading edges, fillets: 0.13 x the
-#: radius at 48), the plan's smallest cell under it; big panels are untouched (24 gave 0.26 x the radius, coarser than
-#: the wall cell on any leading edge over about 0.8 wall cells of radius)
-CURVATURE_POINTS = 48
+#: triangles round a full circle on curved faces (0.26 x the radius where that is under the wall cell: leading edges,
+#: fillets). PLAN-cfd-10 tried 48: the lab wing's wall then passed its budget and the refit coarsened every curved detail
+#: (its leading edge 0.06 -> 0.47 mm); what left leading edges coarse was the refit, which now stops at the edge cell
+CURVATURE_POINTS = 24
 GROWTH_RATE = 0.15
 FAR_RULERS = 0.5
 FAR_SPAN_DIVISIONS = 15.0

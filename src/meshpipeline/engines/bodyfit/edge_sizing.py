@@ -173,6 +173,57 @@ def sharp_curves(gmsh, wall: set[int] | None = None, *, deg: float = SHARP_DEG) 
     return out
 
 
+def short_curve_rows(gmsh, *, h: float, floor: float, wall: set[int] | None = None) -> list[dict]:
+    """The curves shorter than the wall cell `h` (touching the wall when `wall` is given), each with the size it
+    holds: half its length, never under `floor` - [{curve, size, length}]. With MeshSizeExtendFromBoundary off (the
+    edge cells stay at the edges), these fields keep what that extension did for small details."""
+    out: list[dict] = []
+    for _d, c in gmsh.model.getEntities(1):
+        if wall is not None and not {int(s) for s in gmsh.model.getAdjacencies(1, c)[0]} & wall:
+            continue
+        try:
+            length = float(gmsh.model.occ.getMass(1, c))
+        except Exception:  # noqa: BLE001 - a curve the kernel cannot measure is not sized
+            logger.debug("edge_sizing: short curve %s not measured", c, exc_info=True)
+            continue
+        if 0.0 < length < float(h):
+            out.append({"curve": int(c), "size": max(float(floor), 0.5 * length), "length": length})
+    return out
+
+
+def short_fields(gmsh, rows: list[dict], *, h: float, rate: float) -> tuple[list[int], dict]:
+    """The short curves' fields: one Distance + Threshold per half-octave of size (rounded down to 2^(k/2)), the
+    size out to one size, growing at `rate` to `h`, nothing past it."""
+    groups: dict[float, list[int]] = {}
+    for r in rows:
+        k = math.floor(2.0 * math.log2(float(r["size"])))
+        groups.setdefault(2.0 ** (k / 2.0), []).append(int(r["curve"]))
+    ids: list[int] = []
+    field = gmsh.model.mesh.field
+    for s, cs in sorted(groups.items()):
+        if s >= float(h) * 0.999:
+            continue
+        dist = field.add("Distance")
+        field.setNumbers(dist, "CurvesList", sorted(cs))
+        field.setNumber(dist, "Sampling", 20)
+        ids.append(_threshold(gmsh, dist, s, float(h), rate))
+    return ids, {"short_curves": len(rows), "short_groups": len(ids)}
+
+
+def _threshold(gmsh, dist: int, size: float, h: float, rate: float) -> int:
+    """`size` out to one size from the Distance field `dist`, growing by `rate` per unit distance to `h`, and no
+    value at all past that (StopAtDistMax: a far-field box or floor keeps its own sizes)."""
+    field = gmsh.model.mesh.field
+    th = field.add("Threshold")
+    field.setNumber(th, "InField", dist)
+    field.setNumber(th, "SizeMin", float(size))
+    field.setNumber(th, "SizeMax", float(h))
+    field.setNumber(th, "DistMin", float(size))
+    field.setNumber(th, "DistMax", float(size) + (float(h) - float(size)) / max(float(rate), 1e-6))
+    field.setNumber(th, "StopAtDistMax", 1)
+    return th
+
+
 def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
                 local=None) -> tuple[list[int], dict]:
     """PLAN-cfd-10: the gmsh fields for the sharp curves `rows` (sharp_curves): curves of one edge size share a
@@ -199,13 +250,7 @@ def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
         dist = field.add("Distance")
         field.setNumbers(dist, "CurvesList", sorted(int(r["curve"]) for r in rs))
         field.setNumber(dist, "Sampling", n)
-        th = field.add("Threshold")
-        field.setNumber(th, "InField", dist)
-        field.setNumber(th, "SizeMin", he)
-        field.setNumber(th, "SizeMax", hc)
-        field.setNumber(th, "DistMin", he)
-        field.setNumber(th, "DistMax", he + (hc - he) / max(float(rate), 1e-6))
-        ids.append(th)
+        ids.append(_threshold(gmsh, dist, he, hc, rate))
         rec["groups"].append({"edge_cell": he, "wall_cell": hc, "curves": len(rs), "sampling": n,
                               "length": round(sum(float(r["length"]) for r in rs), 6)})
     return ids, rec
@@ -238,5 +283,11 @@ def edge_cells_on(gmsh, rows: list[dict], *, probe: int = 64) -> dict:
             "edge_segment_max": round(max(seg), 6)}
 
 
-__all__ = ["EDGE_DIV", "EDGE_FLOOR_DIV", "RULE", "SHARP_DEG", "edge_cells_on", "edge_fields", "edge_size",
+def finest_edge(rec: dict | None) -> float | None:
+    """The smallest edge cell the record's fields ask (None when no edge was sized)."""
+    g = [float(x["edge_cell"]) for x in ((rec or {}).get("groups") or [])]
+    return min(g) if g else None
+
+
+__all__ = ["finest_edge", "short_curve_rows", "short_fields", "EDGE_DIV", "EDGE_FLOOR_DIV", "RULE", "SHARP_DEG", "edge_cells_on", "edge_fields", "edge_size",
            "extra_triangles", "set_background", "sharp_curves", "sharp_length", "skin_edges"]

@@ -87,11 +87,12 @@ def test_skin_edges_and_the_wrap_keeps_its_edges_finer_through_the_budget():
     V, F = weld(t, tol=1e-9)
     E, _pairs, ang = ES.skin_edges(V, F)
     assert len(E) == 12 * 12 and np.allclose(ang, 90.0)
-    # a budget the panels alone cannot meet: the panels coarsen to hmax, the edges keep hmax / 4
+    # a budget the panels alone cannot meet: the panels coarsen to hmax, the edges keep at most hmax / 4 (a crisp
+    # skin edge's own curvature size asks finer still - the edge size never makes it coarser)
     sv, _lim, rec = size_field(V, F, hmax=4.0, hmin=0.1, thin_floor=0.0, budget=10)
     on_edge = np.isin(np.arange(len(V)), np.unique(E))
     assert rec["sharp_edges"] == 12 * 12
-    assert sv[on_edge].max() == pytest.approx(1.0)
+    assert sv[on_edge].max() <= 1.0 + 1e-9
     assert sv[~on_edge].max() > 1.0
 
 
@@ -101,7 +102,7 @@ def test_plan_estimate_prices_the_edges():
     base = P.estimate_cells(**kw)
     more = P.estimate_cells(**kw, edge_m=2.0)
     assert more - base == pytest.approx(P.edge_triangles(2.0, 0.01) * 6, abs=2)
-    assert P.CURVATURE_POINTS == 48
+    assert P.CURVATURE_POINTS == 24
 
 
 def test_wall_count_does_not_count_the_planned_edges_twice():
@@ -163,3 +164,34 @@ def test_a_box_wall_is_finer_along_its_edges(model):
     model.model.mesh.generate(2)
     got = ES.edge_cells_on(model, rows)
     assert got["edge_segment_max"] < 0.3
+    assert model.model.mesh.field.getNumber(ids[0], "StopAtDistMax") == 1
+
+
+def test_the_edge_cells_stay_at_the_edges_and_the_panels_keep_the_wall_cell(model):
+    # a 30 mm plate with all-sharp borders: with gmsh's spreading of curve sizes across faces (a1) its top took the
+    # edge cell all over; with the fields alone the middle keeps the wall cell, the edges a quarter of it
+    import numpy as np
+    model.model.occ.addBox(0, 0, 0, 30, 30, 3)
+    model.model.occ.synchronize()
+    rows = ES.sharp_curves(model)
+    ids, _rec = ES.edge_fields(model, rows, h=1.0, floor=0.01, rate=0.15)
+    s_ids, _s = ES.short_fields(model, ES.short_curve_rows(model, h=1.0, floor=0.01), h=1.0, rate=0.15)
+    ES.set_background(model, ids + s_ids)
+    model.option.setNumber("Mesh.MeshSizeMax", 1.0)
+    model.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    model.model.mesh.generate(2)
+    assert ES.edge_cells_on(model, rows)["edge_segment_max"] < 0.3
+    tag, xyz, _ = model.model.mesh.getNodes()
+    X = np.asarray(xyz).reshape(-1, 3)
+    ix = {int(t): i for i, t in enumerate(tag)}
+    _t, en = model.model.mesh.getElementsByType(2)
+    T = np.array([ix[int(n)] for n in en]).reshape(-1, 3)
+    C = X[T].mean(axis=1)
+    mid = (np.abs(C[:, 0] - 15) < 3) & (np.abs(C[:, 1] - 15) < 3) & (C[:, 2] > 2.9)
+    side = np.linalg.norm(X[T[:, 1]] - X[T[:, 0]], axis=1)
+    assert mid.sum() > 10 and np.median(side[mid]) > 0.8
+
+
+def test_the_refit_never_coarsens_past_the_finest_edge_cell():
+    assert ES.finest_edge({"groups": [{"edge_cell": 0.3}, {"edge_cell": 0.2}]}) == 0.2
+    assert ES.finest_edge({"groups": []}) is None and ES.finest_edge(None) is None

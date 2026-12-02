@@ -95,8 +95,12 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     ask (MeshSizeMin) is made coarser - from that ask or the wall's small edges as meshed (small_edge), whichever is
     larger, by the overshoot's square root, between 2 and plan.MAX_COARSEN times, never past the wall cell - and the
     wall meshed again, at most WALL_REFITS times. The record says so."""
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
     from meshpipeline.engines.bodyfit import plan as P
     h = float(spec["wall_m"]) * MM
+    # PLAN-cfd-10: a refit coarsens the small curved details no further than the finest edge cell (never the edges)
+    edge = ES.finest_edge(rec.get("edges"))
+    top = min(h, edge) if edge else h
     hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
     allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.SOFT_BUDGET))
     crossed: int | None = None
@@ -131,14 +135,14 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
                 break
         est = wall_cells(spec, n)
         rec.update(wall_estimated_cells=est, wall_refits=k)
-        if est <= allowed or k == WALL_REFITS or hmin >= h * 0.999:
+        if est <= allowed or k == WALL_REFITS or hmin >= top * 0.999:
             break
         Xw, Tw = _wall_mesh(gmsh, wall)
         if crossed is None:
             crossed = len(wall_crossings(Xw, Tw))
         q = small_edge(Xw, Tw)
         rec.setdefault("wall_small_edges_mm", []).append(round(q, 6))
-        new = min(h, max(hmin, q) * min(float(P.MAX_COARSEN), max(2.0, (est / allowed) ** 0.5)))
+        new = min(top, max(hmin, q) * min(float(P.MAX_COARSEN), max(2.0, (est / allowed) ** 0.5)))
         rec.setdefault("wall_min_steps_mm", []).append([round(hmin, 6), round(new, 6), int(n)])
         prev, hmin = hmin, new
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
@@ -428,8 +432,16 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         from meshpipeline.engines.bodyfit import edge_sizing as ES
         edge_rows = ES.sharp_curves(gmsh, None)
         from meshpipeline.engines.bodyfit import plan as P
-        e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=h, floor=hmin,
-                                             rate=float(spec.get("growth_rate") or P.GROWTH_RATE))
+        rate = float(spec.get("growth_rate") or P.GROWTH_RATE)
+        e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=h, floor=hmin, rate=rate)
+        if e_ids:
+            # PLAN-cfd-10: the edge cells stay at the edges - gmsh's spreading of curve sizes across each face is off
+            # (a car panel bordered by sharp edges took the edge cell all over it: 0.96 -> 0.26 mm, 4x the cells), and
+            # the short curves keep the size that spreading gave them by fields of their own
+            s_ids, s_rec = ES.short_fields(gmsh, ES.short_curve_rows(gmsh, h=h, floor=hmin), h=h, rate=rate)
+            rec["edges"].update(s_rec)
+            e_ids += s_ids
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         ES.set_background(gmsh, e_ids)
         _mesh_wall(gmsh, spec, rec, None)
         rec["edges"].update(ES.edge_cells_on(gmsh, edge_rows))

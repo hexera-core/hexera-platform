@@ -131,7 +131,10 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     sharp = ang > np.radians(SHARP_DEG)
     t_ad = np.minimum(lim[adj[:, 0]], lim[adj[:, 1]])
     s_edge = np.clip(np.minimum(hmax / EDGE_DIV, 0.5 * t_ad), max(hmin, hmax / EDGE_FLOOR_DIV), hmax)
-    s_ad = np.where(sharp, s_edge, 2.0 * np.sin(np.pi / CURV_N) * rad)
+    # never coarser than the skin's own curvature size there: a crisp edge's dihedral already asks a fine cell (a1: an
+    # edge-only size made the lab aircraft's and kp505's edges coarser than before), the edge size caps the blunt ones
+    s_curv = 2.0 * np.sin(np.pi / CURV_N) * rad
+    s_ad = np.where(sharp, np.minimum(s_edge, s_curv), s_curv)
     sf_thin = sf.copy()
     np.minimum.at(sf, adj[:, 0], s_ad)
     np.minimum.at(sf, adj[:, 1], s_ad)
