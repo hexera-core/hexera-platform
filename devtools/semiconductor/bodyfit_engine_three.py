@@ -202,11 +202,21 @@ def main(argv) -> int:
             out_path.write_text(s.dict_text)
     print("case written from the engine's own modules, no hand-written dicts")
 
-    uid = os.getuid()
-    script = "; ".join(f"{' '.join(s.argv)} > {s.log_name()} 2>&1" for s in st) + "; true"
-    subprocess.run(f"docker run --rm -u {uid}:{uid} -v {case.resolve()}:/case -w /case "
-                   f"--entrypoint bash {IMAGE} -lc \"source {N.BASHRC}; {script}\"",
-                   shell=True, check=False)
+    # --measure-only RUNS NOTHING AND MEASURES WHAT IS THERE. Everything below this point reads
+    # the case off disk - the checkMesh logs, the boundary files, the polyMesh - so the gates and
+    # the measurement work unchanged over a mesh that already exists. Added because the plate mesh
+    # was finished and good and its measurement had to be killed for taking longer than the mesh;
+    # the alternative was re-meshing for 7 h, or keeping a second copy of the call sequence that
+    # decides which band, which patch, which axis and which cell, and a second copy of THAT is a
+    # second source of truth for the delivered resolution.
+    if "--measure-only" in argv:
+        print("--measure-only  nothing is run; the case on disk is measured as it stands")
+    else:
+        uid = os.getuid()
+        script = "; ".join(f"{' '.join(s.argv)} > {s.log_name()} 2>&1" for s in st) + "; true"
+        subprocess.run(f"docker run --rm -u {uid}:{uid} -v {case.resolve()}:/case -w /case "
+                       f"--entrypoint bash {IMAGE} -lc \"source {N.BASHRC}; {script}\"",
+                       shell=True, check=False)
 
     bm = (case / "log.blockMesh")
     if bm.exists():
