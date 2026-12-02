@@ -3898,6 +3898,9 @@ SEWN_TEST_S = 240.0
 #: (r5 sweep, switch on, on a loaded lab machine: four parts ran past their 15 minutes - the re-mesh and the plain
 #: mesh after its refusal did not fit together); the sewn probe takes at most WHOLE_PROBE_SHARE of what is left
 WHOLE_FALLBACK_X = 3.0
+#: (and never over this share of what is left: the re-mesh's last judging can run past its budget by a smoothing
+#: round, and the plain mesh after a refusal is not yet measured - a one-face crowned panel ended at 735 s of 900)
+WHOLE_SHARE = 0.35
 WHOLE_MIN_S = 60.0
 WHOLE_PROBE_SHARE = 0.15
 
@@ -3908,7 +3911,7 @@ def _whole_left(spent_s: float) -> float:
     if _CLOCK.get("t0") is None or _CLOCK.get("allowed") is None:
         return SQQ.REGION_BUDGET_S
     left = float(_CLOCK["t0"]) + float(_CLOCK["allowed"]) - TIME_MARGIN_S - time.monotonic()
-    return left - WHOLE_FALLBACK_X * spent_s
+    return min(WHOLE_SHARE * left, left - WHOLE_FALLBACK_X * spent_s)
 
 
 def _not_sewn(gmsh) -> bool:

@@ -253,7 +253,8 @@ def _unfolded(gmsh, t: int, X: np.ndarray, lq: list, lt: list) -> bool:
     return True
 
 
-def _smooth(gmsh, t: int, X: np.ndarray, lq: list, nb_: int, rounds: int, hold: set | None = None) -> None:
+def _smooth(gmsh, t: int, X: np.ndarray, lq: list, nb_: int, rounds: int, hold: set | None = None,
+            until: float | None = None) -> None:
     """The inside nodes (X[nb_:]) evened in place: each moved to the middle of the nodes it shares an edge with, back
     onto the face, only where the worst of its quads is no worse after (a plain average folds quads in a concave
     corner)."""
@@ -271,6 +272,8 @@ def _smooth(gmsh, t: int, X: np.ndarray, lq: list, nb_: int, rounds: int, hold: 
     lists = [np.asarray(sorted(nbr[i]), dtype=np.int64) for i in ins]
     ks = [np.asarray(quads_of[i], dtype=np.int64) for i in ins]
     for _r in range(rounds):
+        if until is not None and time.monotonic() > until:
+            break
         Y = np.array([X[ls].mean(axis=0) for ls in lists])
         on, _uv = gmsh.model.getClosestPoint(2, t, Y.ravel().tolist())
         Y = np.asarray(on, dtype=float).reshape(-1, 3)
@@ -902,6 +905,10 @@ LONG_TRIES = 2
 #: one copy's mesh at most, and all the regions' meshes of one shell mesh in all (seconds)
 REGION_COPY_S = 150.0
 REGION_BUDGET_S = 300.0
+#: a region judged later than this past the budget keeps its first mesh (a big curved face's nodes put back on the
+#: CAD surface and evened took over ten minutes on a loaded machine: the part ran past its limit)
+JUDGE_GRACE_S = 30.0
+JUDGE_LATE = "no time left to judge it"
 
 
 #: a region whose copy crashes gmsh is halved to find the faces that crash it: each test at most this many seconds,
@@ -1518,6 +1525,10 @@ def remesh_region(gmsh, faces: list[int], size: dict[int, float], *, pinned: set
         whose copy came out the other way round). Measures only; `note` puts the counts in the record."""
         res = done[r]
         fs_ = regions[r]
+        if time.monotonic() > t_end + JUDGE_GRACE_S:
+            # (placing a big curved face's nodes on the CAD surface can take minutes: past the budget the region
+            # keeps its first mesh)
+            return JUDGE_LATE, {}, {}
         n_new, n_first = count_of(r)
         if not (REGION_BAND[0] * n_first <= n_new <= REGION_BAND[1] * n_first):
             return "its new mesh's element count is too far from the first", {}, {}
@@ -1564,7 +1575,8 @@ def remesh_region(gmsh, faces: list[int], size: dict[int, float], *, pinned: set
                 on_, _uv = gmsh.model.getClosestPoint(2, t, X[nb_:].ravel().tolist())
                 X[nb_:] = np.asarray(on_, dtype=float).reshape(-1, 3)
             if inside and SMOOTH_ROUNDS and lq:
-                _smooth(gmsh, t, X, lq, nb_, SMOOTH_ROUNDS, hold={v for tr in lt for v in tr})
+                _smooth(gmsh, t, X, lq, nb_, SMOOTH_ROUNDS, hold={v for tr in lt for v in tr},
+                        until=t_end + JUDGE_GRACE_S)
             for v in inside:
                 placed[v] = X[loc[v]].tolist()
             w, _irr, side2, poor = _face_measures(gmsh, t, X, lq, lt, set(range(nb_)))
