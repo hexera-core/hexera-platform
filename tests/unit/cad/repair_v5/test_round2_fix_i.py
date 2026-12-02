@@ -131,6 +131,7 @@ def test_a_cluster_plays_at_most_its_cap_of_pair_tournaments_per_round() -> None
                      guard=_volume({}))
     counters, lines = seq.SeqCounters(), []
     with _patched(_apply([])):
-        t(None, _WS(), _cluster(40), counters=counters, step=lines.append)
+        t(None, _WS(), _cluster(60), counters=counters, step=lines.append)
+    assert T.MAX_CLUSTER_PAIRS == 48                       # raised 3x by owner rule 2026-12-02 (was 16)
     assert t._games == T.MAX_CLUSTER_PAIRS
-    assert counters.skipped_why[T.CLUSTER_CAP] == 40 - T.MAX_CLUSTER_PAIRS
+    assert counters.skipped_why[T.CLUSTER_CAP] == 60 - T.MAX_CLUSTER_PAIRS

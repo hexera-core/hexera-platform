@@ -29,7 +29,8 @@ from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
 
-CALL_BUDGET_S = 30.0
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+CALL_BUDGET_S = 90.0
 MAX_ITEMS = 64
 #: at most this many of the smallest solids are tested for touching another (one distance query per pair)
 MAX_TOUCH_SOLIDS = 8

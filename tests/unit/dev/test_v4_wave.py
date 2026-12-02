@@ -67,15 +67,18 @@ def test_heldout_needs_its_frozen_commit_and_runs_exactly_it(tmp_path: Path) -> 
                 if "frozen" in r or "commit" in r]
 
 
-def test_a_model_wave_needs_the_cap_its_ledger_enforces(tmp_path: Path) -> None:
+def test_a_model_wave_needs_the_cap_its_ledger_enforces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     split = tmp_path / "dev.json"
     split.write_text(json.dumps({"split": "dev", "files": []}))
     kw = {"kind": "dev", "wave": "dev_search", "wave_id": "dev-search-1", "split": split, "model_secret": "s", "shards": 8}
+    # an empty split cannot price a normal wave ($5 x files + 20%, owner 2026-12-02)
+    assert any("no files" in r for r in wave.own_refusals(_args(model_usd_cap=60.0, **kw), commit_exists=_ok))
+    monkeypatch.setattr(wave, "wave_files", lambda w: [None] * 10)      # 10 files: a $60 cap
     assert any("--model-usd-cap is required" in r for r in wave.own_refusals(_args(**kw), commit_exists=_ok))
-    assert any("not enforced" in r for r in wave.own_refusals(_args(model_usd_cap=20.0, **kw), commit_exists=_ok))
-    assert not [r for r in wave.own_refusals(_args(model_usd_cap=50.0, **kw), commit_exists=_ok) if "cap" in r]
+    assert any("not enforced" in r for r in wave.own_refusals(_args(model_usd_cap=50.0, **kw), commit_exists=_ok))
+    assert not [r for r in wave.own_refusals(_args(model_usd_cap=60.0, **kw), commit_exists=_ok) if "cap" in r]
     no_key = dict(kw, model_secret=None)
-    assert any("--model-secret" in r for r in wave.own_refusals(_args(model_usd_cap=50.0, **no_key), commit_exists=_ok))
+    assert any("--model-secret" in r for r in wave.own_refusals(_args(model_usd_cap=60.0, **no_key), commit_exists=_ok))
 
 
 def test_the_launch_carries_the_shard_plan_and_the_wave() -> None:
@@ -144,7 +147,8 @@ def test_the_whole_chain_runs_on_three_files_and_relaunches_a_failed_shard(tmp_p
     w = wave.WaveArgs(kind="dev", wave="dev_deterministic", wave_id="dev-e2e-1", commit=HEAD, image=IMAGE,
                       image_commit=HEAD, shards=2, max_run_hours=3.0, zone="us-central1-b", prefix=PREFIX,
                       pool=pool, split=split)
-    plan = evalspec.plan_wave(w.wave_def, wave_id=w.wave_id, n_shards=2, markers=FileMarkerStore(markers))
+    plan = evalspec.plan_wave(w.wave_def, wave_id=w.wave_id, n_shards=2, markers=FileMarkerStore(markers),
+                              n_files=len(rows))
 
     def shard_cmd(wa: wave.WaveArgs, unit: str, out: Path) -> list[str]:  # the argv vm_startup.sh builds
         backend_path = backend.path

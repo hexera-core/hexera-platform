@@ -54,6 +54,16 @@ QUOTA_POLL_S = 120
 FAMILIES_ENV = os.environ.get("CRS_SUBSET_FAMILIES", "")
 
 
+def wave_cap_usd_of(n_files: int) -> float:
+    """A normal wave's model cap for `n_files` files ($5 x files + 20%), read from the one place it is defined
+    (`model_ledger.wave_cap_usd`) in this checkout."""
+    if str(REPO / "src") not in sys.path:
+        sys.path.insert(0, str(REPO / "src"))
+    from meshpipeline.cad.repair_v4 import model_ledger
+
+    return float(model_ledger.wave_cap_usd("normal", n_files))
+
+
 def profile_value(key: str) -> str:
     for line in PROFILE.read_text().splitlines():
         if line.startswith(f"{key}="):
@@ -483,7 +493,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
         print(f"free vCPU per family and region: {free_quotas().summary()}")
         alloc_ref, alloc_base = allocate_pair_waiting(units, slots_of, fams=fams)
         spec_ref, spec_base = regions_spec(alloc_ref), regions_spec(alloc_base)
-    total_usd = n_dev * float(profile_value("FILE_USD_CAP")) + 2.5
+    # $5 x the files + 20% (model_ledger.wave_cap_usd, owner 2026-12-02): ~$144 for the 24-file standing set
+    total_usd = wave_cap_usd_of(n_dev + n_clean)
     slowest = max((walls.get(f["sha256"], 1800.0) for f in json.loads(dev.read_text())["files"]), default=0.0)
     meta = {"subset": a.subset, "ref_arg": a.ref, "base_arg": a.base, "ref": ref, "base": base, "ts": ts, "tag": tag,
             "dev_split": str(dev), "clean_split": str(clean), "dev_files": n_dev, "clean_files": n_clean,

@@ -182,13 +182,50 @@ def _verify_round_trip(new: Any, new_path: str, quantum: float) -> list[dict]:
     re-read shape's indexed maps must equal the in-memory one. Fingerprints, which identity does
     not rest on, are exactly the cheap per-index check of that assumption."""
     in_memory = entities_of(new, quantum)
-    reread = entities_of(read_brep(new_path), quantum)
-    if in_memory != reread:
-        raise IndexInstabilityError(
-            f"{new_path!r} does not read back with the in-memory entity order "
-            f"({len(in_memory)} entities in memory, {len(reread)} on disk); refusing to hand out "
-            "indices that would bind ids to the wrong geometry")
-    return in_memory
+    on_disk = read_brep(new_path)
+    reread = entities_of(on_disk, quantum)
+    if in_memory == reread:
+        return in_memory
+    from meshpipeline.cad.repair.localize import _centroid_and_box
+
+    memory_maps, disk_maps = _maps(new), _maps(on_disk)
+
+    def boxes(kind: str, index: int) -> tuple[dict, dict]:
+        return (_centroid_and_box(memory_maps[kind].FindKey(index)),
+                _centroid_and_box(disk_maps[kind].FindKey(index)))
+
+    return reconcile_round_trip(in_memory, reread, boxes, part_diag_mm=diagonal_of(new), path=new_path)
+
+
+def reconcile_round_trip(in_memory: list[dict], reread: list[dict], boxes: Any, *, part_diag_mm: float,
+                         path: str) -> list[dict]:
+    """The entities the NEXT op will name (`reread`, the file's own), when `reread` is `in_memory` read back.
+
+    Same count, and at every position the same (kind, index); an entity whose fingerprint differs must have a box
+    within `identity.same_after_round_trip` of its in-memory box (`boxes(kind, index)` -> (memory box, disk box)).
+    That is BREP round-trip float noise (3e7c2a1197c3: a `Geom_RectangularTrimmedSurface` face's box re-read a hair
+    off, flipping its grid-rounded name), not a different entity. Anything else - a different count, order or kind,
+    or a box moved beyond the noise - raises IndexInstabilityError as before. The FILE's names are returned because
+    the next op reads the file, and `workspace._check_record` compares the names it holds with that op's rows."""
+    from meshpipeline.cad.repair.identity import round_trip_deviation, same_after_round_trip
+
+    def refuse(why: str) -> IndexInstabilityError:
+        return IndexInstabilityError(
+            f"{path!r} does not read back with the in-memory entity order ({len(in_memory)} entities in memory, "
+            f"{len(reread)} on disk; {why}); refusing to hand out indices that would bind ids to the wrong geometry")
+
+    if len(in_memory) != len(reread):
+        raise refuse("the counts differ")
+    for mem, disk in zip(in_memory, reread, strict=True):
+        if mem == disk:
+            continue
+        if (mem["type"], int(mem["index"])) != (disk["type"], int(disk["index"])):
+            raise refuse(f"{mem['type']} {mem['index']} is {disk['type']} {disk['index']} on disk")
+        before, after = boxes(mem["type"], int(mem["index"]))
+        if not same_after_round_trip(before, after, part_diag_mm=part_diag_mm):
+            moved = round_trip_deviation(before, after)
+            raise refuse(f"{mem['type']} {mem['index']} moved {moved if moved is None else f'{moved:.3g} mm'}")
+    return reread
 
 
 def history_record(old: Any, new: Any, history: Any, *, op: str, params: dict, old_path: str,

@@ -296,6 +296,9 @@ class V4Profile(Profile):
         cap = wave_limits.WAVE_CAPS_USD[args.wave_type]
         key = (f"model key from secret {args.model_secret}" if getattr(args, "model_secret", None)
                else "the checker needs no model key")
+        if cap is None:   # a normal wave: $5 x the wave's files + 20% (model_ledger.wave_cap_usd, owner 2026-12-02)
+            return (f"sources {','.join(args.sources)}; {key}; {args.wave_type} wave {args.wave_id}: model cap "
+                    f"$5 x the wave's files + 20% over {args.shards_total} shards")
         return (f"sources {','.join(args.sources)}; {key}; {args.wave_type} wave "
                 f"{args.wave_id}: model cap ${cap:,.2f} over {args.shards_total} shards = "
                 f"${cap / args.shards_total:,.4f} each")

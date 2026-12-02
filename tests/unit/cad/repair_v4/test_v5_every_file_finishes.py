@@ -101,7 +101,7 @@ def _assemble(monkeypatch, *, left: float | None, scale: float = 1.0, statuses=(
 def test_a_full_panel_is_parallel_by_default_and_takes_the_part_s_scale(monkeypatch) -> None:
     v, seen = _assemble(monkeypatch, left=None, scale=2.0)
     assert seen["panel_threads"] == 4                   # parallel members, with no env var set
-    assert seen["timeout_s"] == pytest.approx(600.0)    # 300 s x the part's budget scale
+    assert seen["timeout_s"] == pytest.approx(1800.0)   # 900 s (3x, owner rule 2026-12-02) x the part's budget scale
     assert v.clean is True
 
 
@@ -167,7 +167,7 @@ def test_the_file_budget_scales_from_the_indexed_part_and_clears_after_the_file(
     assert fb.fields() == {"part_faces": 5000, "part_solids": 2, "budget_scale": scale,
                            "file_wall_s": round(1800.0 * scale, 1)}
     budget = arms.scaled_budget(_run_arm().evalspec.Budget(), scale)
-    assert budget.wall_s == pytest.approx(600.0 * scale)
+    assert budget.wall_s == pytest.approx(1800.0 * scale)          # 3x by owner rule 2026-12-02 (was 600)
     fb.close()
     assert wall.file_deadline() is None and wall.member_scale() == 1.0
 

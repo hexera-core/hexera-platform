@@ -36,23 +36,24 @@ chmod -R a+rX $T/inputs
 echo "staged=$n bad=$bad" > $T/out/$VM_NAME.STAGE_DONE
 if [ "$bad" != 0 ]; then echo "input staging failed: $bad of $n" > $T/out/$VM_NAME.ABORTED; date -u +%FT%TZ > $T/out/$VM_NAME.VMDONE; exit 1; fi
 
-prov() { # wave wave_id n
+prov() { # wave wave_id n split  (the split's file count prices a normal wave: $5 x files + 20%)
   # NOTE (lane C14): this store is FRESH, so plan_wave's slot claim here is local - it only shapes the provenance.
   # For the held-out wave the DURABLE, once-only claim of model-ledger/slot/held_out/1 is made by launch.sh against
   # the bucket before any VM exists, and the report verifies it (--markers-dir); the content written here is the same.
-  sudo docker run --rm -v $T/code:/w:ro -w /w -e PYTHONPATH=/w/src $IMG python -c "
+  sudo docker run --rm -v $T/code:/w:ro -v $T/splits:/eval/splits:ro -w /w -e PYTHONPATH=/w/src $IMG python -c "
 import sys,tempfile; sys.path.insert(0,'/w/devtools/validation/v4_eval')
 import evalspec as e, json
 from meshpipeline.cad.repair_v4.model_ledger import FileMarkerStore
 m=FileMarkerStore(tempfile.mkdtemp())
-print(json.dumps(e.plan_wave(e.wave('$1'),wave_id='$2',n_shards=$3,markers=m).provenance(),sort_keys=True))" 2>/dev/null
+nf=len(json.load(open('/eval/splits/$4.json'))['files'])
+print(json.dumps(e.plan_wave(e.wave('$1'),wave_id='$2',n_shards=$3,markers=m,n_files=nf).provenance(),sort_keys=True))" 2>/dev/null
 }
 
 run_unit() { # group shard n split wave arms cap wave_type split_name
   local group=$1 shard=$2 n=$3 split=$4 wave=$5 arms=$6 cap=$7 wtype=${8:-normal} sname=${9:-$4}
   local wid="snap-$LABEL-$group-$TS"
   local name="$VM_NAME.$group-$shard"
-  local P; P=$(prov $wave $wid $n)
+  local P; P=$(prov $wave $wid $n $split)
   local out=$T/out/$wid/shard-${shard}-of-${n}; mkdir -p $out; chmod 777 $out
   date -u +%FT%TZ > $T/out/$name.start
   # CRS v5 EVENT LOG: every unit streams repair_v5/events.py lines to <shard out>/events.jsonl (synced to the bucket

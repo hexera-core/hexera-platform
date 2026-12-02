@@ -49,13 +49,13 @@ def _recording(by: int, tried: list) -> Any:
     return apply
 
 
-def _run(kind: str = "overlapping_facets", *, verify: Any, fallback: Any = None) -> Any:
+def _run(kind: str = "overlapping_facets", *, verify: Any, fallback: Any = None, **kw: Any) -> Any:
     judge, start = _Judge(), _WSI(0)
     site = _site("S@F1", kind="self_overlap", entities=["F1"],
                  failures=[{"mesher": "gmsh_default", "error_kind": kind}], graph={"mesher_faces": ["F1"]})
     return loop.repair_v5(None, start, "o.step", judge=judge, sites_of=lambda pool, ws, v: [site], h_mm=2.0,
                           start_verdict=judge.full(None, start, "o.step"), wall_s=1000.0, fallback=fallback,
-                          run_stage=lambda *a, **k: None, verify=verify, guard=lambda *a: Guarded(None, 0.0))
+                          run_stage=lambda *a, **k: None, verify=verify, guard=lambda *a: Guarded(None, 0.0), **kw)
 
 
 def test_the_diagnosed_CLASS_sets_the_menu_the_seed_wins_the_tie_and_the_trace_names_it() -> None:
@@ -63,12 +63,13 @@ def test_the_diagnosed_CLASS_sets_the_menu_the_seed_wins_the_tie_and_the_trace_n
     with _patched(_recording(4, tried)):
         out = _run(verify=lambda *a, **k: _local())
     # a near-coaxial pair: the shared-angle split of BOTH faces is the seed (segments from the measured cause: 16),
-    # then the class menu (step 7), then the variants - six entered
+    # then the class menu (step 7), then the variants - all seven entered (the cap, MAX_ENTRANTS, is 12 since the
+    # owner rule of 2026-12-02; it was 6)
     # CLOSE AIR GAPS: a two-body air gap the facets can bridge - the splits lead (no surface moves), then the fill
     row = list(loop.CLASS_REPAIRS["close_faces:gap_two_coaxial_sag"])
     assert row[0] == ("split_aligned",) and ("fill_gap",) in row
     assert [r for r, _ in tried][:len(row)] == row
-    assert len(tried) == 6
+    assert len(tried) == 7
     assert [m.result for m in out.matches.records if m.tier == "rule_seed"] == ["won"]
     assert out.matches.records[0].params == [{"segments": 16, "scope": "targets"}]
     assert out.clean and out.fallback is None and "class repairs made the part clean" in out.fallback_why
@@ -136,7 +137,8 @@ def test_the_fallback_runs_from_search_ais_start_when_not_clean_and_its_gain_is_
         return _Result(_WSI(4, name="fb"))
 
     with _patched(_recording(1, [])):
-        out = _run(verify=lambda *a, **k: _local(), fallback=fallback)
+        # three rounds of +1 leave the part unclean (clean at q 4), so the fallback runs
+        out = _run(verify=lambda *a, **k: _local(), fallback=fallback, max_rounds=3)
     # CRS v5 r2 fix I: the class state is no more VALID than the start, so search_ai's own start goes first
     assert seen["start_q"] == 0 and seen["left"] > loop.MIN_FALLBACK_S
     # CRS v5 r2: the fallback gets the search wall whole (1000 s here): the class loop's time is extra, never its

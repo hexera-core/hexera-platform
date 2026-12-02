@@ -54,6 +54,11 @@
    "clean": "clean_control_10.json",
    "dev": "blockers_109.json",
    "files": 109
+  },
+  "standing": {
+   "clean": "smoke_clean_5.json",
+   "dev": "standing.json",
+   "files": 19
   }
  },
  "wave": "snap-nrm-202611290944"
