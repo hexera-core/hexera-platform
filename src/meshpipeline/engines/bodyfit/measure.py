@@ -596,6 +596,19 @@ def internal_faces(polymesh: Path):
 PLANE_TOL_DIVISORS = (10, 12, 15, 20, 25, 30, 40, 50)
 PLANE_PLATEAU_MIN = 3
 
+#: How far the widest gap between consecutive planes may exceed the pitch they imply, before the
+#: planes are judged not to tile the span and `span / (planes + 1)` is refused as a pitch.
+#:
+#: MEASURED. On the root mesh the planes run the full width and the ratio is about 1: the probe
+#: case's modal plane spacing is 8.4724 um against a pitch of 8.3869, 1% out, because the snap moves
+#: the planes without removing any. On a five-channel fluid REGION the internal faces stop at every
+#: wall, so one gap spans a whole fin, and `span / (planes + 1)` returned 14.843635 um where the
+#: truth was 7.738989 - 6.7778 cells across a channel instead of 13.0000, with an empty `why`.
+#:
+#: 2.0 rather than something tighter because a real snapped mesh's gaps do vary, and the failure
+#: this catches is not marginal: it is a gap the width of a fin against a pitch the width of a cell.
+PLANE_TILE_MAX = 2.0
+
 
 def cell_pitch(polymesh: Path, axis: int, *, passage_m: float,
                band: tuple[float, float] | None = None, depth_axis: int = 1,
@@ -666,8 +679,37 @@ def cell_pitch(polymesh: Path, axis: int, *, passage_m: float,
                       f"{PLANE_PLATEAU_MIN} tolerances have to agree. A count that depends on the "
                       f"tolerance is not a measurement of the mesh")
         return out
-    d = np.diff(np.asarray(next(p for _, n, p in scan if n == best)))
-    out["pitch_m"] = span / (best + 1)
+    planes = np.asarray(next(p for _, n, p in scan if n == best), dtype=float)
+    d = np.diff(planes)
+    pitch = span / (best + 1)
+
+    # THE PLANES HAVE TO TILE THE SPAN, or this division is not a pitch. `span` is the full extent
+    # of the POINTS along this axis and `best` counts only the planes the internal faces reveal. In
+    # a region mesh those faces stop at every wall, so the count belongs to the channels and the
+    # span belongs to the whole part. Measured on a five-channel fluid region: 60 planes over a
+    # 905.4617 um span gave 14.843635 um and 6.7778 cells across a channel whose true count is 13,
+    # with `why` empty and the tolerance plateau satisfied 6 of 8. Every gap between consecutive
+    # planes, and the two margins at the span's ends, is one cell wide when the arithmetic holds.
+    lo = float(pts[:, axis].min())
+    hi = float(pts[:, axis].max())
+    gaps = np.concatenate([d, [planes[0] - lo, hi - planes[-1]]]) if len(planes) else np.array([])
+    widest = float(np.max(gaps)) if len(gaps) else float("inf")
+    ratio = widest / pitch if pitch > 0 else float("inf")
+    out["widest_gap_m"] = widest
+    out["gap_over_pitch"] = ratio
+    if not np.isfinite(ratio) or ratio > PLANE_TILE_MAX:
+        out["pitch_m"] = None
+        out["why"] = (
+            f"the {best} plane(s) do not tile the {span:.6g} m span: the widest gap between "
+            f"consecutive planes (or at the span's ends) is {widest:.6g} m, which is {ratio:.4g}x "
+            f"the {pitch:.6g} m pitch they would imply, and the limit is {PLANE_TILE_MAX:g}x. "
+            f"That is what a region mesh looks like, where the internal faces stop at every wall "
+            f"so the count belongs to the channels while the span belongs to the whole part. "
+            f"span/(planes+1) would have answered {pitch:.6g} m. Measure the cell from the "
+            f"interface patch's own face areas instead")
+        return out
+
+    out["pitch_m"] = pitch
     # reported, never used: the snap moves the planes, so this is about 1% out on a real mesh
     out["modal_spacing_m"] = float(np.median(d)) if len(d) else None
     out["why"] = ""
