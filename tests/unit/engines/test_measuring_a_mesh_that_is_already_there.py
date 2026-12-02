@@ -122,8 +122,10 @@ def test_the_measurement_still_follows_the_guard():
 
 
 def test_the_stage_list_is_still_built_before_the_guard():
-    # The plan and the stage list are read-only and are needed either way: the measurement uses
-    # `min(plan.target_m)` as its fallback cell. Only the WRITING moved inside the branch.
+    # The plan and the stage list are read-only and are needed either way. The measurement no
+    # longer has a fallback cell at all: `min(plan.target_m)` was it, and quoting the plan's own
+    # request as a measured cell is what made an unreadable mesh print ROSTER PASS. An
+    # unmeasurable cell now refuses the across gate. Only the WRITING moved inside the branch.
     s = source()
     guard = s.index(GUARD)
     assert s.index("stages     ") < guard, "the stage list is no longer built in measure-only mode"

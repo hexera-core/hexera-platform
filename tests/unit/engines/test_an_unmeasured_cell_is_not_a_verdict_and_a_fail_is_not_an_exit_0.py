@@ -1,0 +1,217 @@
+"""Two ways `devtools/semiconductor/bodyfit_engine_three.py` reported a verdict it had not earned.
+
+ONE: IT REPORTED THE PLAN'S OWN REQUEST AS A MEASUREMENT. When `measure.cell_pitch` cannot read the
+mesh's own cell size it returns `pitch_m None` with a reason. The engine printed that reason and
+then assigned the plan's smallest target cell - 7.7408 um, the number the plan ASKED for - and
+handed it to `gates.gate_across`. Driven with nothing else changed, the output was:
+
+    cell       could not be measured: ...
+    PASS  cells across: 13.0000 cells across a median 100.6300 um passage at a measured 7.7408 um
+          cell, CV 0.40%, 1 population(s); ... so the mesh has 13 cells across every channel
+    ROSTER     PASS
+
+and the process exited 0. "12 to 15 cells across the channel" is the customer's hard acceptance
+requirement, so that is our own request handed back to us as the evidence that we had met it, with
+the word `measured` on it. `gates.gate_across`'s own docstring says the opposite in words: the cell
+"MUST be the pitch measured off the mesh's own points", because dividing by the cell the plan chose
+makes the arm "a channel-WIDTH check wearing a cell-count name".
+
+TWO: THE EXIT CODE DID NOT CARRY THE VERDICT. `return 0` sat at the function's own indent, outside
+the fluid-region block and not conditioned on `ok`, so:
+
+  - a ROSTER FAIL exited 0 (measured: a position gate at 16.8 um area-weighted against a 1.0 um
+    bar, printed `ROSTER     FAIL`, `echo $?` gave 0);
+  - a case with no fluid region exited 0 having printed no ROSTER line at all, which is the
+    quietest possible way to report that nothing was judged.
+
+`gates.judge` already refuses to call an unjudged roster a pass - "An unjudged mesh is not a cleared
+one" - and the exit code threw that away.
+
+HOW THESE TESTS WORK. `main` is driven for real; only what it reads off a mesh and off two STLs on
+a mesh box is replaced, because none of that exists in a clean clone. `--measure-only` means the
+run writes nothing and starts no container. The fakes are deliberately GOOD - a wall on the CAD to
+a nanometre, one population of passages, a conformal interface - so that the only thing standing
+between this mesh and a ROSTER PASS is the unmeasurable cell. A test built on failing fakes would
+pass on the broken engine.
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ENGINE = (Path(__file__).resolve().parents[3] / "devtools" / "semiconductor"
+          / "bodyfit_engine_three.py")
+
+#: The plan's own smallest target cell for this window, which is what the broken branch substituted.
+PLAN_ASKED_UM = "7.7408"
+
+
+@pytest.fixture
+def engine():
+    """The devtool, loaded from the tree this test file lives in."""
+    assert ENGINE.is_file(), f"no {ENGINE}"
+    spec = importlib.util.spec_from_file_location("bodyfit_engine_three_under_test", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    yield mod
+    sys.modules.pop(spec.name, None)
+
+
+class _Patch:
+    """Only what the engine itself touches on a patch: `.centre`."""
+
+    def __init__(self, band_mid: float):
+        c = np.zeros((4, 3))
+        c[:, 0] = [0.019960, 0.020100, 0.020300, 0.020750]
+        c[:, 1] = band_mid
+        c[:, 2] = 0.0405
+        self.centre = c
+        self.area = np.full(4, 1e-10)
+        self.normal = np.tile([1.0, 0.0, 0.0], (4, 1))
+
+    def __len__(self) -> int:
+        return 4
+
+
+def _case(tmp_path: Path, *, fluid: bool) -> Path:
+    case = tmp_path / "case"
+    subs = ["constant/solid/polyMesh", "constant/polyMesh", "constant/triSurface"]
+    if fluid:
+        subs.append("constant/fluid/polyMesh")
+    for sub in subs:
+        (case / sub).mkdir(parents=True, exist_ok=True)
+    return case
+
+
+def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None, position_m: float) -> int:
+    """Run `main` over `case` with every mesh and STL read replaced.
+
+    `pitch_m` None is `cell_pitch` saying it could not measure the mesh's own cell; `position_m` is
+    the wall's area-weighted error, which is the one lever for making a gate FAIL.
+    """
+    M = mod.M
+    band_mid = 0.5 * (mod.BAND_LO + mod.BAND_HI)
+
+    def surface_bounds(path, band=None, axis=1, **kw):
+        # a surface that contains the window whole, so the coverage refusal is not what is tested
+        return (np.array([-0.05, 0.019, -0.05]), np.array([0.09, 0.024, 0.09]))
+
+    def cell_pitch(polymesh, axis, *, passage_m, band=None, **kw):
+        if pitch_m is None:
+            return {"pitch_m": None, "planes": 0, "cells": 0, "span_m": 0.0, "faces": 0,
+                    "plateau": 1, "scan": [(96, 12), (48, 13)],
+                    "why": "the plane count never settled, so the mesh's own cell is unknown"}
+        return {"pitch_m": pitch_m, "planes": 96, "cells": 97, "span_m": 805.1473e-6,
+                "faces": 1542, "plateau": 7, "scan": [(96, 96)], "why": ""}
+
+    def wall_position_error(p, tri, *, band=None, **kw):
+        return {"faces": 1542, "area_weighted_mean_m": position_m, "median_m": position_m,
+                "p95_m": position_m, "p99_m": position_m, "max_m": position_m,
+                "area_share_over": {mod.G.POSITION_TAIL_BAR_M:
+                                    0.0 if position_m < mod.G.POSITION_TAIL_BAR_M else 0.019},
+                "area_share": (0.5, 0.3, 0.2), "depth_axis": 1, "why": ""}
+
+    def cells_across(p, axis, passage_m, *, band=None, **kw):
+        return {"walls": 619, "median_m": mod.CHANNEL, "cv": 0.004,
+                "modes": [(mod.CHANNEL, 1.0)], "all_gaps_off": False, "why": ""}
+
+    def conformality(case_dir, a, b, **kw):
+        return {"why": "", "faces": (21708529, 21708529), "count_match": True,
+                "area_rel_diff": 1.2e-15, "position_match": True,
+                "worst_centre_distance_m": 1e-14, "tol_m": 1e-9}
+
+    def read_stl(path):
+        tri = np.zeros((2, 3, 3))
+        tri[:, :, 0] = 0.0201
+        tri[:, :, 1] = band_mid
+        tri[:, :, 2] = 0.0405
+        return tri
+
+    monkeypatch.setattr(M, "surface_bounds", surface_bounds)
+    monkeypatch.setattr(M, "cell_pitch", cell_pitch)
+    monkeypatch.setattr(M, "wall_position_error", wall_position_error)
+    monkeypatch.setattr(M, "cells_across", cells_across)
+    monkeypatch.setattr(M, "conformality", conformality)
+    monkeypatch.setattr(M, "patch_geometry", lambda *a, **k: _Patch(band_mid), raising=False)
+    monkeypatch.setattr(M, "_read_stl", read_stl, raising=False)
+    return mod.main(["bodyfit_engine_three.py", str(case), "--measure-only"])
+
+
+# ----------------------------------------------- ONE: an unmeasurable cell is not a cell
+def test_an_unmeasurable_cell_never_reaches_a_pass(engine, monkeypatch, tmp_path, capsys):
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=None, position_m=1.0e-9)
+    out = capsys.readouterr().out
+    assert "could not be measured" in out, "the engine must say the cell was not measured"
+    assert "ROSTER     PASS" not in out, (
+        "a mesh whose own cell size could not be read was reported as PASSING its acceptance "
+        f"gates:\n{out}")
+    assert "ROSTER     FAIL" in out
+    assert not any(ln.startswith("PASS  cells across") for ln in out.splitlines()), (
+        "the across gate reached a PASS without a measured cell to divide by")
+    assert rc != 0, "an unjudged mesh exited 0"
+
+
+def test_the_plan_number_is_never_printed_as_the_measured_cell(engine, monkeypatch, tmp_path,
+                                                               capsys):
+    """The exact lie, pinned on the exact string the broken engine printed.
+
+    Not "7.7408 is absent from the output" - the plan's own `describe()` prints `asked for 7.7408`
+    and `the across axis is x at 7.7408 um asked, 13 cells across a 100.63 um passage` several
+    lines up, and both are labelled as the request they are. What may never appear is the plan's
+    number inside a GATE VERDICT, or a cell line claiming MEASURED when nothing was.
+    """
+    _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=None, position_m=1.0e-9)
+    out = capsys.readouterr().out
+    assert f"at a measured {PLAN_ASKED_UM}" not in out, (
+        "the across verdict divided by the cell the PLAN asked for and called it measured")
+    assert "um MEASURED" not in out, (
+        "a cell line claims MEASURED on a run where `cell_pitch` returned None")
+    verdicts = [ln for ln in out.splitlines()
+                if ln.startswith(("PASS", "FAIL", "N/A")) and "cells across" in ln]
+    for line in verdicts:
+        assert PLAN_ASKED_UM not in line, f"the plan's own cell is in the across verdict: {line}"
+    assert verdicts, "the across gate printed no verdict line at all, so this test is vacuous"
+
+
+def test_a_measured_cell_still_reaches_its_verdict(engine, monkeypatch, tmp_path, capsys):
+    """The other side of the refusal: a measurable cell is still judged, and 8.3858 um is it.
+
+    Without this, "refuse when the cell is None" could be implemented as "refuse always" and every
+    test above would still pass.
+    """
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=8.3858e-6,
+                position_m=1.0e-9)
+    out = capsys.readouterr().out
+    assert "8.3858 um MEASURED" in out
+    assert "PASS  cells across: 12.0000 cells across" in out, (
+        f"a measured 8.3858 um cell over a 100.63 um passage is 12.00 across:\n{out}")
+    assert "ROSTER     PASS" in out
+    assert rc == 0, "a roster that passed must exit 0"
+
+
+# ----------------------------------------------- TWO: the exit code is the verdict
+def test_a_roster_fail_exits_non_zero(engine, monkeypatch, tmp_path, capsys):
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=True), pitch_m=8.3858e-6,
+                position_m=16.8e-6)
+    out = capsys.readouterr().out
+    assert "ROSTER     FAIL" in out, f"the fixture no longer fails a gate:\n{out}"
+    assert rc != 0, (
+        "the engine printed ROSTER FAIL and exited 0, so every shell script that drives it by its "
+        "status was told the mesh had passed")
+
+
+def test_a_case_with_no_fluid_region_fails_loudly(engine, monkeypatch, tmp_path, capsys):
+    rc = _drive(engine, monkeypatch, _case(tmp_path, fluid=False), pitch_m=8.3858e-6,
+                position_m=1.0e-9)
+    out = capsys.readouterr().out
+    assert rc != 0, "a case with no fluid region, and therefore no gate run at all, exited 0"
+    assert "ROSTER" in out, (
+        "no verdict line was printed at all: the run ended after the checkMesh summary and said "
+        f"nothing about whether the mesh had been judged:\n{out}")
+    assert "ROSTER     PASS" not in out
+    assert "fluid" in out.split("ROSTER", 1)[1], "the verdict must say what was missing"

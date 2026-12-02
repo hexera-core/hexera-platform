@@ -311,8 +311,20 @@ def main(argv) -> int:
         pitch = M.cell_pitch(case / "constant" / "polyMesh", 0, passage_m=CHANNEL,
                              band=(BAND_LO, BAND_HI))
         if pitch["pitch_m"] is None:
+            # AND THE PLAN'S NUMBER IS NOT A FALLBACK, which is what this branch used to do. It
+            # assigned the plan's own smallest target - 7.7408 um, the cell that was ASKED for -
+            # and handed it to `gate_across`, which printed `PASS  cells across: 13.0000 cells
+            # across a median 100.6300 um passage at a measured 7.7408 um cell` and exited 0.
+            # "12 to 15 cells across the channel" is the customer's hard acceptance requirement,
+            # so that line reported our own request back to us as the evidence that we had met it.
+            # `gates.gate_across` says in words that the cell MUST be the pitch measured off the
+            # mesh's own points, and `gates._unreadable` exists to refuse exactly this input, so
+            # the None goes through and the gate refuses itself rather than being skipped.
+            cell = None
             print("cell       could not be measured: " + pitch["why"][:120])
-            cell = min(plan.target_m)
+            print("           the across gate is REFUSED and not judged: the only other cell to "
+                  "divide a measured width by is the one the plan asked for, and that is a "
+                  "request and not a measurement")
         else:
             cell = pitch["pitch_m"]
             print("cell       %.4f um MEASURED: %d internal face planes over %.4f um is %d cells "
@@ -328,7 +340,18 @@ def main(argv) -> int:
             print(line[:200])
         print()
         print(f"ROSTER     {'PASS' if ok else 'FAIL'}")
-    return 0
+        # THE EXIT CODE IS THE VERDICT. `return 0` used to sit at the function's own indent,
+        # outside this block and not conditioned on `ok`, so a ROSTER FAIL exited 0 - and a case
+        # with no fluid region at all exited 0 having printed no ROSTER line whatsoever.
+        # Nothing in this repo drives this devtool by its status today, which is exactly why a
+        # silent 0 had not bitten yet: grep finds six documentation lines and two test files and
+        # no shell script, no Makefile target and no `&&` chain. A verdict that lives only in
+        # stdout is one nothing can be driven by, which is the thing being fixed.
+        return 0 if ok else 1
+    print("ROSTER     FAIL: there is no fluid region at "
+          f"{case / 'constant' / 'fluid' / 'polyMesh'}, so not one gate was run and nothing about "
+          f"this mesh has been judged. An unjudged mesh is not a cleared one")
+    return 1
 
 
 if __name__ == "__main__":
