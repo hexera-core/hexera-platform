@@ -14,8 +14,12 @@ PLAN-cfd-9  THE WALL CELL FROM THE BODY, ITS THIN PARTS AND ITS CURVES. The wall
             their own small size inward. Into the air the cells grow by GROWTH_RATE of the distance
             from the wall, to FAR_RULERS of the body's ruler at the far field; the near wake (the
             body's cross-section, WAKE_RULERS long behind it) keeps cells of the ruler over
-            WAKE_CELLS_PER_RULER. Over the cell budget the wall cell is made coarser until the
-            estimate fits, and the plan says so.
+            WAKE_CELLS_PER_RULER. THE PART DECIDES THE CELLS (founder, 30 Nov; RUN-18): no fixed aim of
+            hex core's own - the plan is built to what the part needs up to the cells built without asking
+            (settings CELL_BUILD_WITHOUT_ASKING, 20 M, held to the largest machine: cell_aim); a cell count the
+            user typed wins. Only past that is the wall cell made coarser until the estimate fits, and the plan
+            says so with the number the part needs. A plan over LONG_PLAN_MIN minutes of meshing (plan_minutes)
+            says so in plain words before the run.
 PLAN-cfd-10 THE WALL IS FINER AT THE BODY'S SHARP EDGES AND TIGHT CURVES (engines/bodyfit/edge_sizing).
             A CAD curve between two wall faces turning by more than 30 degrees gets a quarter of the
             wall cell (half the local thickness when thinner, never under an eighth), growing back at
@@ -74,9 +78,7 @@ FAR_RULERS = 0.5
 FAR_SPAN_DIVISIONS = 15.0
 WAKE_RULERS = 2.0
 WAKE_CELLS_PER_RULER = 32.0
-#: the most the plan aims at (half the standard machine: a tetrahedral fill's memory grows with its
-#: cells), and how much coarser the wall cell may be made for it
-SOFT_BUDGET = 4_000_000
+#: how much coarser the wall cell may be made to keep the plan to its cells (cell_aim, or the user's count)
 MAX_COARSEN = 4.0
 #: CFDREQ-55, with nothing asked
 DEFAULT_LAYERS = 5
@@ -275,19 +277,61 @@ def reach_core(first_m: float, wall_m: float, n: int, growth: float, *, growth_f
     return n, g
 
 
-def fit_budget(*, wall_m: float, budget: int, estimate) -> tuple[float, int, str]:
-    """PLAN-cfd-9 over the budget: (wall cell, estimate, words) - the wall cell made coarser (at most
-    MAX_COARSEN times) until `estimate(wall_m)` fits `budget`."""
+def cell_aim() -> int:
+    """PLAN-cfd-9 + RUN-18: the cells a hex core plan grows to with no question - the cells built without asking
+    (settings CELL_BUILD_WITHOUT_ASKING, 20 M), held to what the largest machine carries. Hex core had its own fixed
+    aim of 4 M (half the standard machine): on the 6-blade impeller of 1 Dec it made the wall cells 3.1 times
+    coarser (1.74 to 5.47 mm) for a plan of 4.5 M."""
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines import cell_need as CN
+    return int(min(CN.build_without_asking(), MM.ceiling_cells()))
+
+
+def fit_budget(*, wall_m: float, budget: int, estimate, typed: bool = False) -> tuple[float, int, str]:
+    """PLAN-cfd-9 over the cells: (wall cell, estimate, words) - the wall cell made coarser (at most MAX_COARSEN
+    times) until `estimate(wall_m)` fits `budget` (cell_aim, or the user's count when `typed`). The words say what the
+    part needs at the wall cell it asked for and what to type to have it."""
     h0 = float(wall_m)
-    h, est = h0, int(estimate(h0))
+    need = int(estimate(h0))
+    h, est = h0, need
     while est > budget and h < MAX_COARSEN * h0:
         h *= 1.1
         est = int(estimate(h))
     words = ""
     if h > h0 * 1.0001:
-        words = (f"the wall cells were made {h / h0:.2g} times coarser ({_mm(h0)} to {_mm(h)}) to keep the "
-                 f"mesh near {_cells(budget)} cells")
+        if typed:
+            words = (f"the wall cells were made {h / h0:.2g} times coarser ({_mm(h0)} to {_mm(h)}) to keep the "
+                     f"mesh near the {_cells(budget)} cells you asked for (at {_mm(h0)} it would be about "
+                     f"{_cells(need)})")
+        else:
+            words = (f"the wall cells were made {h / h0:.2g} times coarser ({_mm(h0)} to {_mm(h)}): at {_mm(h0)} "
+                     f"this part needs about {_cells(need)} cells, more than the {_cells(budget)} built without "
+                     "asking; type a cell count or a wall size to have it finer")
     return h, est, words
+
+
+#: the minutes a plan's cells take to mesh on this route, roughly (cells per second end to end, every route and the
+#: checks): the lab's 8-core runs of 2 Dec gave 5,600-6,200 (a car, 1.2 M cells in 198 s; a finned rocket, 2.1 M in
+#: 381 s) - taken at half that for the standard machine and a big part's slower fill. The plan past which the user is
+#: told before the run
+PLAN_CELLS_PER_S = 3000.0
+LONG_PLAN_MIN = 60.0
+
+
+def plan_minutes(cells: float) -> float:
+    """PLAN-cfd-9: roughly how many minutes meshing `cells` cells takes on this route."""
+    return max(0.0, float(cells)) / PLAN_CELLS_PER_S / 60.0
+
+
+def long_plan_words(cells: float) -> str:
+    """The plain line before the run when the plan is over LONG_PLAN_MIN minutes of meshing, else ""."""
+    m = plan_minutes(cells)
+    if m <= LONG_PLAN_MIN:
+        return ""
+    from meshpipeline.engines import cell_need as CN
+    return (f"This part needs about {_cells(cells)} cells for its size, thin parts and curves; meshing them takes "
+            f"{CN.time_words(cells * CN.ROUGH_CELLS_PER_S / PLAN_CELLS_PER_S)}. Type a cell count or a coarser wall "
+            "size if that is too long.")
 
 
 def clean(r: Mapping | None) -> bool:
@@ -487,6 +531,7 @@ def _cells(n: float) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE", "estimate_cells", "far_size", "fit_budget",
+__all__ = ["LONG_PLAN_MIN", "RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE",
+           "cell_aim", "estimate_cells", "far_size", "fit_budget", "long_plan_words", "plan_minutes",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]

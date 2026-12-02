@@ -460,3 +460,46 @@ def test_with_a_sound_mesh_built_the_share_does_not_stop_the_better_routes(tmp_p
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
     assert started[:2] == ["A", "P"] and out["bodyfit"]["pick"]["route"] == "P"
     assert not out["bodyfit"]["clock"].get("stepped_aside")
+
+
+def test_the_plan_aims_at_the_cells_built_without_asking(monkeypatch):
+    import meshpipeline.settings.policy as polcfg
+    monkeypatch.setattr(polcfg, "CELL_BUILD_WITHOUT_ASKING", 20_000_000)
+    from meshpipeline.contracts import mesh_machine as MM
+    assert P.cell_aim() == min(20_000_000, MM.ceiling_cells())          # never past the largest machine
+    assert P.cell_aim() > 4_000_000
+    # the impeller of 1 Dec: 4.5 M at its 1.74 mm wall cell - built as the part asks, nothing coarsened
+    est = lambda hh: int(4_514_352 * (0.00174 / hh) ** 2)          # noqa: E731
+    h, n, words = P.fit_budget(wall_m=0.00174, budget=P.cell_aim(), estimate=est)
+    assert h == pytest.approx(0.00174) and n == est(0.00174) and words == ""
+
+
+def test_past_the_aim_the_words_say_what_the_part_needs():
+    est = lambda hh: int(30_000_000 * (0.001 / hh) ** 2)            # noqa: E731
+    h, n, words = P.fit_budget(wall_m=0.001, budget=20_000_000, estimate=est)
+    assert h > 0.001 and n <= 20_000_000
+    assert "30 million" in words and "20 million" in words and "type a cell count" in words
+    h, n, words = P.fit_budget(wall_m=0.001, budget=5_000_000, estimate=est, typed=True)
+    assert "you asked for" in words and "30 million" in words
+
+
+def test_a_plan_over_an_hour_says_so_before_the_run():
+    assert P.long_plan_words(2_000_000) == ""
+    cells = (P.LONG_PLAN_MIN + 30) * 60 * P.PLAN_CELLS_PER_S
+    said = P.long_plan_words(cells)
+    assert "million cells" in said and "type a cell count" in said.lower()
+    assert P.plan_minutes(cells) > P.LONG_PLAN_MIN
+
+
+def test_a_plan_of_the_parts_own_size_is_routed_to_a_machine_that_carries_it(tmp_path):
+    """RUN-9 / RUN-13 on hex core: the plan is no longer held to 4 M, so a big plan goes to a machine for it before the
+    run; a small one runs where it always did."""
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit import driver as D
+    small = tmp_path / "small"
+    small.mkdir()
+    assert D._route_machine(small, int(MM.SPEED_CELLS) - 1, "") is None and MM.read(small) is None
+    big = tmp_path / "big"
+    big.mkdir()
+    moved = D._route_machine(big, 16_000_000, "")
+    assert moved is not None and moved.get("where") == "gce" and MM.read(big) == moved

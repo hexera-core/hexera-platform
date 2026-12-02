@@ -98,7 +98,7 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     from meshpipeline.engines.bodyfit import plan as P
     h = float(spec["wall_m"]) * MM
     hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin"))
-    allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.SOFT_BUDGET))
+    allowed = max(int(spec.get("estimated_cells") or 0), int(spec.get("budget") or P.cell_aim()))
     crossed: int | None = None
     prev = hmin
 
