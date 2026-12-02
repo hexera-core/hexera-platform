@@ -694,7 +694,9 @@ def test_a_piece_child_solves_on_one_thread_and_a_whole_part_child_on_several(tm
 
         def __init__(self, cmd, **kw):
             spec = json.loads(Path(cmd[-1]).read_text())
-            seen.append((spec["kind"], spec["threads"], {k: kw["env"].get(k) for k in V.CHILD_ENV}))
+            assert cmd[0] == "env" and "env" not in kw
+            pins = dict(a.split("=", 1) for a in cmd[1:] if "=" in a and not a.startswith("/"))
+            seen.append((spec["kind"], spec["threads"], {k: pins.get(k) for k in V.CHILD_ENV}))
             Path(spec["answer"]).write_text(json.dumps({"ok": True}))
 
         def communicate(self, timeout=None):

@@ -897,11 +897,12 @@ def run_job_in_child(spec: Mapping, budget_s: float) -> dict:
     spec_path, answer = work / "spec.json", work / "answer.json"
     threads = int(spec.get("threads") or (PIECE_THREADS if spec.get("kind") == PIECE else WHOLE_THREADS))
     spec_path.write_text(json.dumps({**spec, "budget_s": budget_s, "answer": str(answer), "threads": threads}))
-    cmd = [sys.executable, "-W", "ignore", "-m", "meshpipeline.cad.simplify.verify", str(spec_path)]
+    # through `env`, as solve_ccx pins CalculiX: the child inherits the environment with these set on top
+    cmd = ["env", *(f"{k}={v}" for k, v in CHILD_ENV.items()),
+           sys.executable, "-W", "ignore", "-m", "meshpipeline.cad.simplify.verify", str(spec_path)]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, start_new_session=True, text=True,
-                                env={**os.environ, **CHILD_ENV})
+                                stderr=subprocess.PIPE, start_new_session=True, text=True)
     except OSError as exc:
         return {"ok": False, "why": f"the solver process did not start: {type(exc).__name__}"}
     try:
