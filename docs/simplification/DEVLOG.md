@@ -916,3 +916,19 @@ solved the original, the package is reserved 1.5 x the larger of the driver's an
 | tee_dn50_8b | 88 s | 88 s | the 8 holes, as before |
 | heat sink | 48 s | 48 s | every fillet, as before |
 | SK08 (live) | 18 s | - | unchanged |
+
+Live under the clock (deploy 46811107548, same words as before):
+
+| run | check+engine | design | mesh | review | total | result |
+|---|---|---|---|---|---|---|
+| nist_ctc_05 ticked, before the clock (aefb3649) | 5:59 | 0:28 | 2:46 | 1:32 | 10:46 | 15 removed, 549k cells |
+| nist_ctc_05 ticked, under the clock (07cbbb12) | 1:42 | 0:22 | 3:27 | 1:19 | 8:54 | nothing removed, 720k cells |
+| nist_ctc_05 unticked (3d644dd2) | 0:07 | 0:46 | 3:28 | 1:20 | 5:43 | 721k cells |
+| heat sink ticked, under the clock (b4f57395) | 1:20 | 0:04 | 2:23 | 1:14 | 5:02 | 24 fillets removed, 120k cells |
+
+nist_ctc_05's total includes 2:03 queued for the freshly deployed fleet (created 04:59:26, started 05:01:29); its
+stages sum to 6:50, so a ticked run that removes nothing costs ~1:40 over an unticked one, not 5 min. The page said
+"Removing the features would change the result too much" - wrong for a check its clock stopped. The check now
+records `check_out_of_time` (features whose own solves it stopped) and `check_stopped` ("driver" or "package"), and
+pipeline/simplify_result says "The simplification check could not finish within its 120 s limit" for those, and
+counts the unreached features apart when some others were measured.

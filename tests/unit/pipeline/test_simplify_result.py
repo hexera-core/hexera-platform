@@ -89,6 +89,33 @@ def test_a_check_that_abstained_never_says_the_features_matter():
     assert "too much" not in s["said"] and "tets" not in s["said"]
 
 
+def test_a_check_its_clock_stopped_says_so_and_claims_nothing_about_the_features():
+    # what the deployed worker gave nist_ctc_05 under the 120 s clock (2 Dec): no time for a piece after the reserve
+    stopped = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
+        "budget": 0.001, "check_s": 120.0, "check_out_of_time": 2,
+        "operations": [{"feature": "hole2", "kind": "hole", "status": "rejected", "reason": "not_verified"},
+                       {"feature": "hole3", "kind": "hole", "status": "rejected", "reason": "not_verified"}],
+        "verification": {"accepted": [], "budget": 0.001, "abstained": ""}}}}
+    s = section({"simplify_requested": True, "simplify_attempt": stopped})
+    assert s["said"] == ("The simplification check could not finish within its 120 s limit, so the part was meshed as "
+                         "uploaded.")
+    # stopped in the driver solve, it is not "too large" either
+    driver = {**stopped, "detail": {"measurements": {**stopped["detail"]["measurements"], "check_stopped": "driver",
+                                                     "verification": {
+        "accepted": [], "budget": 0.001, "abstained": "the driver solve failed: out of time before the driver solve"}}}}
+    assert section({"simplify_requested": True, "simplify_attempt": driver})["said"] == s["said"]
+
+
+def test_a_refusal_with_features_the_clock_did_not_reach_counts_them_apart():
+    m = {"budget": 0.001, "check_s": 120.0, "check_out_of_time": 2, "operations": [
+        {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.02}]}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"] == ("Checked 1 hole with a local simulation: removing it would change stiffness by 2.00% (limit "
+                         "0.10%). 2 other features could not be checked within its 120 s limit, so they were left "
+                         "alone. The part was meshed as uploaded.")
+
+
 def test_a_simplified_run_lists_what_was_removed_against_the_budget():
     s = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
     assert s["ran"] is True and s["outcome"] == "simplified"
@@ -130,3 +157,12 @@ def test_a_run_checked_under_the_customers_marked_loads_says_so_without_the_stan
     assert lost["load_source"] == "standard" and "could not all be found" in lost["said"]
     plain = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
     assert plain["load_source"] == "standard" and "could not all be found" not in plain["said"]
+
+
+def test_a_package_check_the_clock_stopped_claims_nothing_about_the_features_it_had_judged():
+    m = {"budget": 0.001, "check_s": 120.0, "check_stopped": "package", "operations": [
+        {"feature": "hole2", "kind": "hole", "status": "rejected", "reason": "package_not_verified", "estimate": -1e-5}]}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"] == ("The simplification check could not finish within its 120 s limit, so the part was meshed as "
+                         "uploaded.")

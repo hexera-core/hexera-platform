@@ -354,13 +354,14 @@ def adds_material(c) -> bool | None:
 _OUT_OF_TIME = ("out of time", "timed out")
 
 
-def _ran_out(verdict) -> int:
-    """How many removed features the check's clock left unverified: all of them when it stopped the driver solve or
-    the package check (an unmeasured package keeps nothing), else those whose own solves it stopped."""
-    stopped = (str(verdict.abstained or ""), str((verdict.package or {}).get("why") or ""))
-    if any(w in text for w in _OUT_OF_TIME for text in stopped):
-        return len(verdict.verdicts)
-    return sum(1 for e in verdict.estimates if not e.ok and str(e.why or "").startswith(_OUT_OF_TIME))
+def _ran_out(verdict) -> tuple[int, str]:
+    """(how many removed features the check's clock left unsolved, which whole-part solve it stopped: "driver" -
+    every feature unsolved - "package" - an unmeasured package keeps nothing - or "")."""
+    if any(w in str(verdict.abstained or "") for w in _OUT_OF_TIME):
+        return len(verdict.verdicts), "driver"
+    unsolved = sum(1 for e in verdict.estimates if not e.ok and str(e.why or "").startswith(_OUT_OF_TIME))
+    package = str((verdict.package or {}).get("why") or "")
+    return unsolved, ("package" if any(w in package for w in _OUT_OF_TIME) else "")
 
 
 def _rows(chosen, skipped, failed, verdict) -> list[dict]:
@@ -490,13 +491,15 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         raise SimplifyUnavailable(f"the simulation check cannot run here: {exc}") from exc
     measurements["verification"] = verdict.to_dict()
     measurements["operations"] = _rows(chosen, skipped, failed, verdict)
-    out_of_time = _ran_out(verdict)
-    if out_of_time:
-        measurements["check_out_of_time"] = out_of_time
+    unsolved, stopped = _ran_out(verdict)
+    if unsolved:
+        measurements["check_out_of_time"] = unsolved
+    if stopped:
+        measurements["check_stopped"] = stopped
     accepted = list(verdict.accepted)
     if not accepted:
         why = (f"the simulation check could not verify the removals within its {check_s:.0f} s limit"
-               if out_of_time and (verdict.abstained or out_of_time == len(to_verify))
+               if stopped or unsolved == len(to_verify)
                else verdict.abstained or "the simulation check accepted no removed feature within the budget")
         raise SimplifyRefused(why, measurements=measurements)
 

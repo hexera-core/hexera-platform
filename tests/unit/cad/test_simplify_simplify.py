@@ -365,4 +365,4 @@ def test_a_check_that_ran_out_before_any_verdict_says_so(tmp_path, monkeypatch):
     with pytest.raises(SimplifyRefused, match="could not verify the removals within its 90 s limit") as caught:
         simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished=set()))
     assert not (tmp_path / "out.step").exists()
-    assert caught.value.measurements["check_out_of_time"] == 2
+    assert caught.value.measurements["check_out_of_time"] == 2 and "check_stopped" not in caught.value.measurements

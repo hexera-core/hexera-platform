@@ -37,6 +37,12 @@ ABSTAINED_WORDS = ("The part is too large for the simplification check to measur
                    "meshed as uploaded.")
 
 
+def _out_of_time_said(c: dict) -> str:
+    """The check's own clock (CAD_SIMPLIFY_CHECK_S) stopped it: it says nothing about the features it did not reach."""
+    limit = f"its {c['check_s']:.0f} s limit" if c.get("check_s") else "its time limit"
+    return f"The simplification check could not finish within {limit}, so the part was meshed as uploaded."
+
+
 def _pct(x: Any) -> float | None:
     try:
         return round(abs(float(x)) * 100.0, 4)
@@ -67,7 +73,9 @@ def _section(state: Mapping) -> dict:
         if outcome == "refused":
             checked = _checked(attempt)
             out.update(checked)
-            if checked["abstained"]:
+            if checked["stopped"] or (checked["out_of_time"] and not checked["checked_count"]):
+                out["said"] = _out_of_time_said(checked)
+            elif checked["abstained"]:
                 out["said"] = ABSTAINED_WORDS
             elif checked["checked_count"]:
                 out["said"] = _refused_said(checked)
@@ -134,7 +142,11 @@ def _checked(attempt: Mapping) -> dict:
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
     return {"checked": checked, "checked_count": len(checked), "held_count": held,
             "budget_pct": _pct(verification.get("budget", measurements.get("budget"))),
-            "abstained": bool(verification.get("abstained"))}
+            "abstained": bool(verification.get("abstained")),
+            "out_of_time": int(measurements.get("check_out_of_time") or 0),
+            # the clock stopped a whole-part solve (the driver, or the package that every judged feature rode on)
+            "stopped": str(measurements.get("check_stopped") or ""),
+            "check_s": measurements.get("check_s")}
 
 
 def _refused_said(c: dict) -> str:
@@ -151,6 +163,11 @@ def _refused_said(c: dict) -> str:
         under = f"{budget:.2f}%" if budget is not None else "the limit"
         said = (f"Checked {_what(n, count)} with a local simulation; none could be shown to change stiffness by "
                 f"less than {under}.")
+    late = int(c.get("out_of_time") or 0)
+    if late:
+        limit = f"its {c['check_s']:.0f} s limit" if c.get("check_s") else "its time limit"
+        said += (f" {late} other feature{'s' if late != 1 else ''} could not be checked within {limit}, so "
+                 f"{'they were' if late != 1 else 'it was'} left alone.")
     held = c["held_count"]
     if held:
         said += (f" {held} other feature{'s' if held != 1 else ''} {'sit' if held != 1 else 'sits'} where the check "
