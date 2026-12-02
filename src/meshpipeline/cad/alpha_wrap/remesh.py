@@ -35,6 +35,8 @@ CELLS_ACROSS = 2.0
 CURV_N = 24.0
 #: PLAN-cfd-10 (engines/bodyfit/edge_sizing.SHARP_DEG): the hex core's CAD walls use the same edge test
 SHARP_DEG = 30.0
+#: WRAP-4's own edge test before PLAN-cfd-10: past this turn a skin edge took hmax / 4; under it, its curvature size
+CRISP_DEG = 40.0
 HGRAD = 1.3
 RIDGE_DEG = 40.0
 HAUSD_WALL_SHARE = 1.0 / 20.0
@@ -131,10 +133,10 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     sharp = ang > np.radians(SHARP_DEG)
     t_ad = np.minimum(lim[adj[:, 0]], lim[adj[:, 1]])
     s_edge = np.clip(np.minimum(hmax / EDGE_DIV, 0.5 * t_ad), max(hmin, hmax / EDGE_FLOOR_DIV), hmax)
-    # never coarser than the skin's own curvature size there: a crisp edge's dihedral already asks a fine cell (a1: an
-    # edge-only size made the lab aircraft's and kp505's edges coarser than before), the edge size caps the blunt ones
+    # between 30 and 40 degrees a skin edge kept its curvature size before (finer than the edge size there): the edge
+    # size only caps it (a1 replaced it, and the lab aircraft and kp505 walls lost 10-15% of their fine triangles)
     s_curv = 2.0 * np.sin(np.pi / CURV_N) * rad
-    s_ad = np.where(sharp, np.minimum(s_edge, s_curv), s_curv)
+    s_ad = np.where(ang > np.radians(CRISP_DEG), s_edge, np.where(sharp, np.minimum(s_edge, s_curv), s_curv))
     sf_thin = sf.copy()
     np.minimum.at(sf, adj[:, 0], s_ad)
     np.minimum.at(sf, adj[:, 1], s_ad)
