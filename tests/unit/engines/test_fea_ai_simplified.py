@@ -79,6 +79,32 @@ def test_no_original_on_this_worker_is_none(tmp_path):
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
 
 
+def test_an_inch_original_is_staged_at_the_runs_own_factor(tmp_path, monkeypatch):
+    """The reader applies the file's inches, so the original is staged at 0.001 as the run stages it, not 0.0254."""
+    from tests._geometry_support import materialized
+
+    from meshpipeline.contracts.geometry_units import LengthUnit
+    from meshpipeline.engines import fea_plan_options as PO
+
+    orig = materialized(tmp_path, unit=LengthUnit.inch, filename="part.step")
+    monkeypatch.setattr("meshpipeline.cad.unit_evidence.parser_applied_unit", lambda p: LengthUnit.inch)
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def _stage(src, ws, *, to_metres):
+        seen.append(to_metres)
+        raise Stop
+
+    monkeypatch.setattr(PO, "stage_file", _stage)
+    try:
+        FAS._measure_original({"simplify_lineage": {"replaced_geometry": orig.to_state()}})
+    except Stop:
+        pass
+    assert seen == [0.001]
+
+
 def test_the_carried_answer_holds_on_the_simplified_brief():
     """engines/fea_ai checks the carried answer on the simplified part's own brief, as it checks the plan step's."""
     from meshpipeline.engines import fea_ai as FA

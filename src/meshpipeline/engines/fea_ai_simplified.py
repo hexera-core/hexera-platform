@@ -150,6 +150,7 @@ def _measure_original(state: Mapping) -> tuple[dict, Any, float] | None:
     """The geometry the simplification replaced, staged and measured as the run stages and measures its own (the
     measure cache keyed on the staged file: the stage card measured this same file). None when it is not on this
     worker or is an assembly."""
+    from meshpipeline.cad.staging import staged_surface
     from meshpipeline.contracts.geometry_source import MaterializedGeometry
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines import fea_plan_options as PO
@@ -160,7 +161,11 @@ def _measure_original(state: Mapping) -> tuple[dict, Any, float] | None:
         return None
     with tempfile.TemporaryDirectory(prefix="fea_ai_original_") as tmp:
         ws = Path(tmp)
-        PO.stage_file(Path(orig.path), ws, to_metres=float(orig.interpretation.scale_to_metres))
+        # the factor the run stages at (cad/staging): the reader has already applied the file's own unit, so an
+        # inch file is read in millimetres and takes 0.001 - its interpretation's 0.0254 would stage it 25.4x too
+        # large, a different brief and no face to match (nist_ctc_05 live, 1 Dec)
+        to_metres = staged_surface(orig, ws / "unused.stl").consumed.to_metres
+        PO.stage_file(Path(orig.path), ws, to_metres=float(to_metres))
         FD.solids_from_shells(ws)
         try:
             record, surface, diag_m = FD.measure_staged(ws, suspects=False)

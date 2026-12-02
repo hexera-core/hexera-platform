@@ -869,3 +869,25 @@ One hole removed (0.001% of a 0.10% limit). -34% built cells, and the run itself
 The AI step's judgement was the upload's (key 44a7d8874af4eb0b, AI-fea-10): it refined 7 zones there; 5 carried, the
 removed hole (H7) and a corner whose faces the removal changed (C2) dropped - that corner keeps the rules' own cap
 (PLAN-fea-5).
+
+## 2026-12-01 (night) - live: nist_ctc_05 and the heat sink build smaller but run slower; inch originals now carry
+
+Same words both runs, unticked first:
+
+| part | built | check+engine | design | mesh | review | total |
+|---|---|---|---|---|---|---|
+| nist_ctc_05 unticked (3d644dd2) | 721k cells | 0:07 | 0:46 | 3:28 | 1:20 | 5:43 |
+| nist_ctc_05 ticked (aefb3649), 13 holes + 2 fillets, 0.069% | 549k cells | 5:59 | 0:28 | 2:46 | 1:32 | 10:46 |
+| heat sink unticked (f3109d43) | 142k cells | 0:06 | 0:01 | 2:03 | 1:15 | 3:26 |
+| heat sink ticked (054b2bcb), 24 fillets | 119k cells | 1:00 | 0:04 | 1:53 | 1:12 | 4:08 |
+
+-24% and -16% built cells, but the run is slower: the check (one solve pair per removed feature) costs ~6 min on
+nist_ctc_05 against 42 s saved meshing. The cells saved are the user's own solve, which these totals do not include.
+A cap on what the check costs (or a payoff gate) is the open decision.
+
+**Inch originals did not carry (fixed).** nist_ctc_05's carry matched 0 faces and dropped all 6 micro choices. The
+original was staged at its interpretation's scale_to_metres (0.0254), but the reader has already applied the file's
+inches, so the run stages at 0.001 (cad/staging: from_occ_transfer). Staged 25.4x too large, it had a different
+brief (so not the unticked run's decision) and no face could match. engines/fea_ai_simplified now takes the run's own
+staging factor; offline on the same two files 120 faces match. Millimetre parts (tee, SK08, heat sink: 155 matched)
+were unaffected.
