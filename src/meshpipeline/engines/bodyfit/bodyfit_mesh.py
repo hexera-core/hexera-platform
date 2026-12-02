@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from meshpipeline.engines.mesher_stage import note as note_stage
+
 SURFACE_STL = "bodyfit_surface.stl"
 NOT_CLOSED = 3
 FAILED = 4
@@ -449,6 +451,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             return FOLDED
         _closed_cavities_left_out(gmsh, X, rec)
         Xw, Tw = _wall_mesh(gmsh, None)
+        note_stage(ws, "wall_mend", "mending the wall")
         Tc = _clean_wall(Xw, Tw, spec, rec)
         if Tc is not None:
             # the wall with its needles and caps mended (engines/bodyfit/wall_clean), single precision as gmsh writes
@@ -1428,7 +1431,12 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
     if stack is None:
         if route in P_ROUTES and not _p_fits(ws, spec, rec):
             return FAILED
+        if route in P_ROUTES:
+            note_stage(ws, "layers", "adding wall layers")
         stack = layered_wall(ws, spec, rec) if route in P_ROUTES else None
+    # THE FILL, for the live line (engines/mesher_stage): by cubes when the hex core fills it; a fill again when the
+    # layers were lowered where gmsh stopped
+    note_stage(ws, "fill_again" if tries else ("cubes" if HEXCORE[0] else "cells"), route)
     _give_back_memory()
     _start(gmsh, _volume_threads())
     try:

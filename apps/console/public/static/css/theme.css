@@ -43,14 +43,17 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
 #app>header:not(:has(.brand)):not(:has(#wb-toggle:not([hidden]))):not(:has(.chip-status[data-state="down"],.chip-status[data-state="unknown"])){display:none}
 
 /* the file bar names the file once there is one; before that the drop zone holds the button */
-#upload-bar{min-height:44px;padding:6px 16px;gap:12px;background:var(--background);
+/* ONE QUIET LINE, the height of the result's tab bar beside it, so the two read as one top edge: the file's name takes
+   the room there is and gives way with an ellipsis; the upload sits at the end and never wraps */
+#upload-bar{min-height:44px;padding:0 12px 0 16px;gap:12px;background:var(--background);
   border-bottom:1px solid var(--border)}
 #upload-bar:not(:has(#upload-btn)):not(:has(#file-label.ready)){display:none}
 #file-label{font:var(--fs-md)/1.4 var(--sans);color:var(--text-faint);letter-spacing:0}
 #file-label:not(.ready){display:none}
-#file-label.ready{display:inline-flex;align-items:center;gap:8px;min-width:0;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap;font:var(--fs-sm)/1.4 var(--mono);color:var(--text)}
-#file-label.ready::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:var(--ok)}
+#file-label.ready{display:block;position:relative;flex:1 1 auto;min-width:0;padding-left:14px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;font:var(--fs-sm)/20px var(--mono);color:var(--text-muted)}
+#file-label.ready::before{content:'';position:absolute;left:0;top:50%;width:6px;height:6px;margin-top:-3px;
+  border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 
 /* THE PRIMARY ACTION, wherever it is: one look, the site's solid stone button, no lift and no glow */
 #upload-btn,#send-btn,.gc-proceed,.v-btn.primary{height:32px;padding:0 14px;
@@ -62,9 +65,15 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
   transform:none;box-shadow:none;opacity:1}
 #upload-btn.done{background:var(--surface-2);border-color:var(--border);color:var(--text);font-weight:500}
 #upload-btn.done:hover{background:var(--surface-raised);border-color:var(--border-strong)}
-/* in the file bar (a reopened run) the upload is a quiet secondary action, not the page's lead */
-#upload-bar #upload-btn{background:var(--surface-2);border-color:var(--border);color:var(--text);font-weight:500}
-#upload-bar #upload-btn:hover:not(:disabled){background:var(--surface-raised);border-color:var(--border-strong)}
+/* in the file bar (a reopened run) the upload is a quiet secondary action, not the page's lead: a small outlined pill
+   with the drop zone's upload mark, one line always */
+#upload-bar #upload-btn{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;margin-left:auto;
+  padding:0 12px 0 10px;border-color:var(--border);border-radius:999px;background:transparent;color:var(--text-muted);
+  font:500 var(--fs-sm)/1 var(--sans);white-space:nowrap;transition:color .12s,border-color .12s,background .12s}
+#upload-bar #upload-btn::before{content:'';flex:none;width:12px;height:12px;background:currentColor;
+  -webkit-mask:var(--upload-mark) center/contain no-repeat;mask:var(--upload-mark) center/contain no-repeat}
+#upload-bar #upload-btn:hover:not(:disabled){background:var(--hover);border-color:var(--border-strong);color:var(--text)}
+#upload-bar #upload-btn:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
 #upload-btn:disabled{opacity:.7;cursor:progress}
 
 /* THE SECONDARY ACTION: a quiet filled button; .v-quiet drops even that until hovered */
@@ -326,6 +335,14 @@ th,td{border-color:var(--border)}
 .proc.done.r-cancelled .sp-arm{stroke:var(--text-faint)}
 .proc.done.r-cancelled .sp-hd{fill:var(--text-faint)}
 .proc-orb{width:15px;height:15px;border:0;border-radius:0;background:none}
+/* ENDED: the ring gives way to a finished mark (render/stage.js END_GLYPH) - a soft disc in the verdict's colour with
+   its tick, cross, "!" or dash - so a finished run never reads as still turning */
+.proc.done .proc-orb{width:16px;height:16px;color:var(--ok)}
+.proc.done.r-fail .proc-orb{color:var(--danger)}
+.proc.done.r-concerns .proc-orb,.proc.done.r-repair-warn .proc-orb{color:var(--warn)}
+.proc.done.r-cancelled .proc-orb,.proc.done.r-repair-info .proc-orb{color:var(--text-faint)}
+.proc-orb .end-ring{fill:currentColor;fill-opacity:.16;stroke:currentColor;stroke-opacity:.55;stroke-width:1.4}
+.proc-orb .end-glyph{fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .proc-title{font:600 var(--fs-base)/1.3 var(--sans);letter-spacing:-.005em;text-transform:none;color:var(--text)}
 .proc-sub{font:var(--fs-sm)/1 var(--sans);color:var(--text-faint)}
 .proc-clock{font:500 var(--fs-sm)/1 var(--sans);font-variant-numeric:tabular-nums;color:var(--text-muted)}
@@ -1425,6 +1442,20 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-dec{list-style:none;margin:2px 0 4px;padding:0;display:grid;gap:2px}
 .rr-dec li{position:relative;padding-left:12px;font:var(--fs-sm)/1.55 var(--sans);color:var(--text-muted)}
 .rr-dec li::before{content:'';position:absolute;left:2px;top:.68em;width:4px;height:4px;border-radius:50%;background:var(--border-strong)}
+/* THE MESHER'S STEPS under "Creating the mesh" (render/stage.js _buildStep): the design's bullet measure, a small
+   green tick and its own time on a step that ended, a softly pulsing stone dot on the one running now */
+.rr-steps{list-style:none;margin:2px 0 4px;padding:0;display:grid;gap:2px}
+.rr-steps li{position:relative;display:flex;align-items:baseline;gap:10px;padding-left:14px;
+  font:var(--fs-sm)/1.55 var(--sans);color:var(--text-muted)}
+.rr-steps li::before{content:'';position:absolute}
+.rr-steps li.done::before{left:2px;top:.42em;width:3px;height:6px;border:solid var(--ok);border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg)}
+.rr-steps li.now{color:var(--text)}
+.rr-steps li.now::before{left:1px;top:.58em;width:6px;height:6px;border-radius:50%;background:var(--live);
+  animation:dot-wait 1.6s ease-in-out infinite}
+.rr-steps .rs-t{flex:1 1 auto;min-width:0}
+.rr-steps .rs-d{flex:none;color:var(--text-faint);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){.rr-steps li.now::before{animation:none}}
 .rr-k{margin-right:6px;font-weight:500;color:var(--text)}
 .rr-live{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:2px 0 4px;font:var(--fs-sm)/1.5 var(--sans);color:var(--text)}
 .rr-live[hidden]{display:none}
@@ -1491,19 +1522,25 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rp-pin.sel{outline:2px solid #fff;outline-offset:2px}
 .rp-pin:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .rp-pin[hidden]{display:none!important}
-.rpv-ctl{position:absolute;left:12px;top:12px;z-index:9;display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px;
-  max-width:calc(100% - 24px)}
+.rpv-ctl{position:absolute;left:14px;top:14px;z-index:9;display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;
+  max-width:calc(100% - 28px)}
 /* THE REPAIR VIEW'S SWITCHES: the console's segmented choice (.vo-seg), sized and inked for a dark canvas - the chosen
    side is the solid stone of the site's primary button, the other side washes under the pointer, a side that cannot
    be chosen is faded with its reason said beneath (.rpv-why), and a keyboard focus is ringed */
-.rpv-sw{display:flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:280px}
-.vo-seg.rpv-switch{padding:3px;border:1px solid var(--border-strong);background:var(--overlay-bg);box-shadow:0 1px 3px rgba(0,0,0,.45)}
-.vo-seg.rpv-switch button{height:28px;padding:0 12px;color:var(--text-muted);font-size:var(--fs-sm)}
+/* (2026-12-01, owner: "cleaner and sleeker"): one dark glass pill per switch, the chosen side a raised stone chip in
+   bright ink - clear without being the brightest thing on the screen; a side's reason in small quiet type under it */
+.rpv-sw{display:flex;flex-direction:column;align-items:flex-start;gap:5px;max-width:260px}
+.vo-seg.rpv-switch{gap:2px;padding:3px;border:1px solid var(--border);border-radius:9px;background:rgba(12,12,12,.78);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);box-shadow:none}
+.vo-seg.rpv-switch button{height:26px;padding:0 11px;border-radius:6px;color:var(--text-faint);font:500 var(--fs-sm)/1 var(--sans);
+  transition:color .12s,background .12s}
 .vo-seg.rpv-switch button:not(:disabled):not([aria-pressed="true"]):hover{background:var(--stone-soft);color:var(--text)}
-.vo-seg.rpv-switch button[aria-pressed="true"]{background:var(--primary);color:var(--primary-ink);font-weight:600;cursor:default}
+.vo-seg.rpv-switch button[aria-pressed="true"]{background:var(--surface-raised);color:var(--text-bright);
+  box-shadow:inset 0 0 0 1px var(--border-strong);cursor:default}
+.vo-seg.rpv-switch button:disabled{opacity:.4}
 .vo-seg.rpv-switch button:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
-.rpv-why{margin:0;padding:4px 8px;border-radius:var(--r-md);background:var(--overlay-bg);color:var(--text-muted);
-  font-size:var(--fs-xs);line-height:1.35}
+.rpv-why{margin:0;padding:0 4px;background:none;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4;
+  text-shadow:0 1px 3px #000}
 .v-legend .rpv-review{display:flex;align-items:baseline;gap:6px;color:var(--text);line-height:1.35}
 .v-legend .rpv-review i{flex:none;width:10px;height:10px;border-radius:2px;background:var(--warn);transform:translateY(1px)}
 .v-legend .rpv-review span{display:inline-block}
@@ -1515,8 +1552,10 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rpv-opt.on{background:var(--surface-2);color:var(--text)}
 .rpv-opt:disabled{opacity:.45;cursor:default}
 .rpv-opt:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:-2px}
-.rpv-legend{position:absolute;left:12px;bottom:12px;z-index:9;display:flex;gap:12px;padding:6px 10px;
-  border:1px solid var(--border);border-radius:8px;background:var(--background);color:var(--text-muted);font-size:var(--fs-sm)}
+.rpv-legend{position:absolute;left:14px;bottom:14px;z-index:9;display:flex;gap:14px;padding:6px 12px;
+  border:1px solid var(--border);border-radius:999px;background:rgba(12,12,12,.78);-webkit-backdrop-filter:blur(8px);
+  backdrop-filter:blur(8px);color:var(--text-muted);font-size:var(--fs-xs)}
+.rpv-legend .rpv-dot{width:8px;height:8px;transform:none}
 .rpv-legend[hidden]{display:none}
 .rpv-legend span{display:inline-flex;align-items:center;gap:6px}
 .rpv-dev[hidden]{display:none}
@@ -1525,15 +1564,18 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-result .v-dlbtn.primary b{color:var(--primary-ink)}
 /* the lane's bar is progress, not trouble: the neutral ink, never the accent's red */
 .rr-repair .rr-bar>i{background:var(--primary)}
-/* MESH | REPAIR: the two results' tab list, in the segmented look of the viewer's own switches */
-.rr-tabs{display:flex;gap:0;margin:14px 0 -6px;padding:0}
-#workbench>.rr-tabs{flex:none;margin:0;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--background)}
-.rr-tab{padding:7px 16px;border:1px solid var(--border);border-left-width:0;background:var(--background);color:var(--text-muted);
-  font:inherit;font-size:var(--fs-md);cursor:pointer}
-.rr-tab:first-child{border-left-width:1px;border-radius:8px 0 0 8px}
-.rr-tab:last-child{border-radius:0 8px 8px 0}
-.rr-tab.on{background:var(--surface-2);color:var(--text)}
-.rr-tab:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:2px}
+/* MESH | REPAIR: the two results' tab list - plain words on the top edge, the chosen one in bright ink over the
+   accent's short stripe (the selection mark), the other quiet until the pointer is on it. On the workbench it is the
+   file bar's height, so the two make one top line */
+.rr-tabs{display:flex;align-items:stretch;gap:2px;height:36px;margin:14px 0 -6px;padding:0;border-bottom:1px solid var(--border)}
+#workbench>.rr-tabs{flex:none;height:44px;margin:0;padding:0 10px;background:var(--background)}
+.rr-tab{position:relative;padding:0 12px;border:0;border-radius:0;background:none;color:var(--text-faint);
+  font:500 var(--fs-md)/1 var(--sans);letter-spacing:0;cursor:pointer;transition:color .12s}
+.rr-tab:hover{color:var(--text)}
+.rr-tab.on{color:var(--text-bright);cursor:default}
+.rr-tab.on::after{content:'';position:absolute;left:12px;right:12px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;
+  background:var(--accent)}
+.rr-tab:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:-6px;border-radius:8px}
 /* a later run's result took the workbench over: this run's tab list goes with its two results */
 #workbench>.rr-tabs:has(+ .viewer[hidden] + .viewer[hidden]){display:none}
 /* a narrow canvas keeps its switches and legends; the mouse hint gives way */

@@ -35,8 +35,47 @@ _ENTITY = re.compile(r"#(\d+)\s*=\s*(PRODUCT|PRODUCT_DEFINITION_FORMATION(?:_WIT
 _REFS = re.compile(r"#(\d+)")
 
 
+#: ISO 10303-21's escapes inside a string: \X2\hhhh..\X0\ (UTF-16), \X4\hhhhhhhh..\X0\ (UCS-4), \X\hh (one byte),
+#: \S\c (c + 128 on the current page), \Px\ (that page: ISO 8859-1..9), \\ (a backslash)
+_STEP_ESCAPE = re.compile(r"\\X2\\((?:[0-9A-Fa-f]{4})*)\\X0\\|\\X4\\((?:[0-9A-Fa-f]{8})*)\\X0\\|\\X\\([0-9A-Fa-f]{2})|"
+                          r"\\S\\(.)|\\P([A-I])\\|\\\\", re.S)
+
+
+def decode_step_string(text: str) -> str:
+    """A STEP string as its author typed it: "Par\\X2\\00e7\\X0\\a" reads "Parça". The file is read as latin-1, so a
+    file that wrote raw UTF-8 (many exporters do) is read back as UTF-8 too. An escape it cannot read stays as it is."""
+    page = "latin-1"
+
+    def one(m: re.Match) -> str:
+        nonlocal page
+        x2, x4, byte, shifted, pg = m.groups()
+        try:
+            if x2 is not None:
+                return bytes.fromhex(x2).decode("utf-16-be")
+            if x4 is not None:
+                return bytes.fromhex(x4).decode("utf-32-be")
+            if byte is not None:
+                return chr(int(byte, 16))
+            if shifted is not None:
+                return bytes([(ord(shifted) + 128) & 0xFF]).decode(page)
+            if pg is not None:
+                page = f"iso8859-{ord(pg) - ord('A') + 1}"
+                return ""
+        except (UnicodeDecodeError, ValueError):
+            return m.group(0)
+        return "\\"
+
+    out = _STEP_ESCAPE.sub(one, str(text or ""))
+    if any("\x80" <= c <= "\xff" for c in out):
+        try:
+            out = out.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return out
+
+
 def _quoted(args: str) -> list[str]:
-    return [s.replace("''", "'") for s in re.findall(r"'((?:[^']|'')*)'", args)]
+    return [decode_step_string(s.replace("''", "'")) for s in re.findall(r"'((?:[^']|'')*)'", args)]
 
 
 def assembly_root_name(text: str) -> str | None:
@@ -90,7 +129,7 @@ def step_product_name(path: Path | str) -> str:
         return root
     head = whole[:HEAD_BYTES]
     for m in _PRODUCT.finditer(head):
-        name = _tidy(m.group(1).replace("''", "'"))
+        name = _tidy(decode_step_string(m.group(1).replace("''", "'")))
         if name and not is_generic(name):
             return name
     return ""
@@ -118,4 +157,4 @@ def _tidy(text: str) -> str:
     return " ".join(str(text).split())[:MAX_CHARS].strip()
 
 
-__all__ = ["file_stem_name", "is_generic", "part_name", "step_product_name"]
+__all__ = ["decode_step_string", "file_stem_name", "is_generic", "part_name", "step_product_name"]

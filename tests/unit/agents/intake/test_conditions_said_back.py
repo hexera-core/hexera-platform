@@ -13,6 +13,7 @@ from tests.unit.agents.intake.test_standard_questionnaire import EXTERNAL_DECL, 
 import meshpipeline.agents.intake.approval as ap
 from meshpipeline.agents.intake import conditions_reply as CR
 from meshpipeline.agents.intake import flow
+from meshpipeline.agents.intake import plan_talk as PT
 from meshpipeline.contracts import flow_conditions as FC
 
 CAR = [("say", "external aero over this car"), ("stage", EXTERNAL_DECL)]
@@ -65,9 +66,14 @@ async def test_a_wrong_model_sentence_is_refused_and_the_plain_one_said(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["OK", "ok", "sounds good"])
-async def test_an_ok_stays_the_plan_line_alone(monkeypatch, answer):
+async def test_an_ok_is_one_short_line_never_the_plan_line_again(monkeypatch, answer):
+    # owner, 2026-12-01: "Here's the plan ..." said before the question and again after OK "reads badly"
     world = await _run(monkeypatch, CAR + [("say", answer)])
-    assert _last(world) == ap.PROCEED_ASK and world.model.reply_calls == 0
+    assert _last(world) == PT.KEPT_LINE and world.model.reply_calls == 0
+    said = [m["content"] for m in world.session.messages if m.get("role") == "assistant"]
+    assert sum(str(t).endswith(ap.PROCEED_ASK) for t in said) == 1, said
+    # still the plan step, one turn further on
+    assert flow.steps(world.session.messages)[-1] == flow.PLAN
 
 
 @pytest.mark.asyncio

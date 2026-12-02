@@ -16,6 +16,8 @@ SETUP = """
   const line = () => { const l = [...document.querySelectorAll('.proc .rr-live')].find(e => !e.hidden);
     return { now: l ? l.querySelector('.rr-now').textContent : '', note: l?.querySelector('.rr-note')?.textContent || '',
     row: l ? l.closest('.tl-node').dataset.row : '', live: !!l,
+    // the mesher's steps, listed under "Creating the mesh" (owner, 2026-12-01)
+    steps: [...document.querySelectorAll('[data-row=build] .rr-steps li')].map(li => li.className + ':' + li.querySelector('.rs-t').textContent),
     said: [...document.querySelectorAll('[data-row=design] .rr-dec li')].map(p => p.textContent),
     text: document.querySelector('.proc').textContent }; };
 """
@@ -42,9 +44,11 @@ def test_the_run_says_what_it_decided_and_what_it_is_doing(live):
     })()""", timeout=60)
     assert out["planning"]["said"] == ["The 26 fillets and 3 holes carry the stress, so they get the finest cells."]
     assert out["planning"]["row"] == "design"
-    assert out["machine"]["now"] == "Meshing on a large machine (256 GB)…"
+    # each stage is a step under the row, the running one marked; the line under them carries the count
+    assert out["machine"]["steps"] == ["now:Meshing on a large machine (256 GB)"]
     f = out["filling"]
-    assert f["now"] == "Filling the volume · 1.2M of about 1.9M cells…" and f["row"] == "build"
+    assert f["steps"] == ["done:Meshing on a large machine (256 GB)", "now:Filling the volume"], f["steps"]
+    assert f["now"] == "1.2M of about 1.9M cells" and f["row"] == "build"
     assert "snappy" not in f["text"].lower()
     b = out["beat"]
     assert b["now"] == f["now"] and b["note"].startswith("Still filling the volume · 34 min")

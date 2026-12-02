@@ -373,10 +373,44 @@ def _already_running(job_id) -> ConfirmOutcome:
         job_id=job_id)
 
 
+#: the dispatched approval's key for the plan card as approved
+APPROVED_CARD = "card"
+#: what the approved plan card keeps of the brief: what it draws, never the requirements' prose or the notes' reading
+_CARD_DROPS =("requirements_text", "review_brief_text", "part_matches", "user_notes", "proceed_ask")
+
+
+def approved_card(session) -> dict | None:
+    """THE PLAN CARD AS IT WAS APPROVED, kept with the dispatched approval: the session's own card cannot be built once
+    the run starts (request_txt is cleared below), and a reopened run still shows it in the conversation, under the plan
+    line, where it stood (owner, 2026-12-01: "everything that was in the chat must stay in the chat"). None when no card
+    can be built; never fails an approval."""
+    try:
+        from meshpipeline.application.intake_brief import build_brief
+        brief = build_brief(session)
+    except Exception:  # noqa: BLE001 - a card is a picture of the plan; the run never waits on it
+        return None
+    if not brief:
+        return None
+    card = {k: v for k, v in brief.items() if k not in _CARD_DROPS}
+    from meshpipeline.agents.intake import flow as _flow
+    card["plan_line"] = _flow.plan_line(getattr(session, "messages", None) or (),
+                                        {"repair_goal": card.get("repair_goal") or ""})
+    return card
+
+
+def dispatched_card(gate) -> dict | None:
+    """The plan card the session's last run was approved with, naming that run (`job_id`); None when there is none."""
+    approval = gate.get("approval") if isinstance(gate, dict) else None
+    if not isinstance(approval, dict) or approval.get("status") != DISPATCHED:
+        return None
+    card = approval.get(APPROVED_CARD)
+    return {**card, "job_id": str(approval.get("job_id") or "")} if isinstance(card, dict) and card else None
+
+
 async def _open_transaction(db, *, session, session_repo, owner_id: str, session_id,
                             source_ref_for_session, interpretation_ref_for_session,
                             source_repo, job_service, job_repo, logger,
-                            organization_id: str = ""):
+                            organization_id: str = "", card: dict | None = None):
     # Lock the session row for the whole create+link transaction. A concurrent consent
     # blocks here until we commit (with job_id set), then sees the link and returns the
     # no-re-dispatch outcome - so two rapid "yes" messages cannot both create a paid job.
@@ -474,7 +508,8 @@ async def _open_transaction(db, *, session, session_repo, owner_id: str, session
     # awaiting_confirmation -> dispatched, in the SAME transaction as the job link, so the two can
     # never disagree and no second confirmation can re-enter this path.
     gate["approval"] = {**snapshot, "status": DISPATCHED,
-                        "job_id": str(job.id), "dispatched_at": time.time()}
+                        "job_id": str(job.id), "dispatched_at": time.time(),
+                        **({APPROVED_CARD: card} if card else {})}
     await session_repo.set_intake_gate(db, session_id, gate)
     # Disarm consent: clear request_txt so a later affirmative message is not re-classified as
     # consent for an already-started job.
@@ -719,6 +754,8 @@ async def confirm_pending_approval(session, session_repo, owner_id: str, session
         return ConfirmOutcome(ConfirmStatus.no_geometry,
                               "No geometry is associated with this session. Upload a file first.")
 
+    # the card as the user sees it now, read before the row is locked (it may read the stored check)
+    card = approved_card(session)
     try:
         async with sessions() as db:
             job_id, snapshot, source_ref, interp_ref = await _open_transaction(
@@ -727,7 +764,7 @@ async def confirm_pending_approval(session, session_repo, owner_id: str, session
                 source_ref_for_session=source_ref_for_session,
                 interpretation_ref_for_session=interpretation_ref_for_session,
                 source_repo=source_repo, job_service=job_service, job_repo=job_repo, logger=logger,
-                organization_id=organization_id)
+                organization_id=organization_id, card=card)
     except ApprovalTransactionError:
         raise
     except Exception as exc:

@@ -49,7 +49,10 @@ ROUTES_SHARE_ALL = 0.6
 def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
     from meshpipeline.engines.bodyfit.runner import LOG_FILE
+    from meshpipeline.engines.mesher_stage import note as note_stage
     from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
+    # THE STEP IT STARTS WITH, for the run's live line: the wall, the layers (route iP fills after them), else the fill
+    note_stage(ws, "wall" if stage == "isurface" else "layers" if stage in ("iP", "iP1") else "cells", stage)
     with (ws / LOG_FILE).open("a") as fh:
         proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads))], cwd=str(ws),
                            env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}),

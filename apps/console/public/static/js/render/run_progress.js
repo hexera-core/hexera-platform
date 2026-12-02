@@ -204,7 +204,7 @@ export function createRunProgress(now = () => Date.now()) {
       }
       const elapsed = Math.max(0, (t - active.t0) / 1000);
       let current = prefix + active.doing, note = "", limit = "";
-      let kind = "", progress = null;
+      let kind = "", progress = null, detail = "";
       if (active.key !== "build" && pre && pre.at >= active.t0) {
         kind = pre.kind; current = `${prefix}${pre.stage}…`;
       }
@@ -213,6 +213,8 @@ export function createRunProgress(now = () => Date.now()) {
         const count = meshInfo.n != null && meshInfo.of ? ` · ${countWords(meshInfo.n)} of about ${countWords(meshInfo.of)}${meshInfo.unit ? " " + meshInfo.unit : ""}`
           : meshInfo.n != null ? ` · ${countWords(meshInfo.n)}${meshInfo.unit ? " " + meshInfo.unit : ""} so far` : "";
         current = `${prefix}${meshInfo.stage || "Meshing your part"}${count}…`;
+        // the count alone, for a box that lists the mesher's steps above the line (render/stage.js)
+        detail = count.replace(/^ · /, "");
         // once this mesh has had an estimate, it keeps its bar for the rest of the mesh (advance):
         // a heartbeat holds it, a stage with no count holds it, and the estimate being passed
         // pins it at full. It starts again at nothing with the next mesh.
@@ -235,7 +237,7 @@ export function createRunProgress(now = () => Date.now()) {
         note = `No news for ${durationWords(QUIET_NOTE_MS / 1000)}. Still running; this updates when it moves.`;
       }
       return { state: "running", live: true, steps: shown, current, note: note || limit, elapsed_s: elapsed,
-               slow: note ? "yes" : undefined, kind, progress };
+               slow: note ? "yes" : undefined, kind, progress, detail };
     },
   };
 }

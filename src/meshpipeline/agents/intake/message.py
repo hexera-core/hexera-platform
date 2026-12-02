@@ -371,14 +371,15 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
         from meshpipeline.agents.intake import flow as _flow
         if not (inbound.attachments or inbound.faces) and _flow.conditions_kept_at_plan(inbound.content, messages):
             # CFDREQ-37 (rulebook 122): "OK" TO THE CONDITIONS THE PLAN ASSUMED keeps them and starts nothing - the
-            # plan stands, one turn further on, and its own line is the answer (Proceed or a go starts it)
+            # plan stands, one turn further on (Proceed or a go starts it). The plan line already stands above the
+            # question, so the answer is one short line of its own, never that line again
             gate["approval"] = {**(ap.defer(approval) or {}), "expires_at": time.time() + ap.APPROVAL_TTL_S}
             await session_repo.set_intake_gate(db, inbound.session_id, gate)
-            await session_repo.append_message(db, inbound.session_id, "assistant", ap.PROCEED_ASK)
+            await session_repo.append_message(db, inbound.session_id, "assistant", PT.KEPT_LINE)
             logger.info("intake message: OK to the assumed flow conditions - kept (CFDREQ-37) - session=%s",
                         inbound.session_id)
             return MessageOutcome(
-                status=MessageStatus.approval_deferred, reply=ap.PROCEED_ASK, awaiting_confirmation=True,
+                status=MessageStatus.approval_deferred, reply=PT.KEPT_LINE, awaiting_confirmation=True,
                 transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                           approval_status=ap.AWAITING))
         if not (inbound.attachments or inbound.faces) and _flow.conditions_changed_at_plan(inbound.content, messages):

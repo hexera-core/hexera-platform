@@ -74,3 +74,23 @@ def test_an_unnamed_assembly_root_takes_the_file_name_never_a_part(tmp_path):
     f = tmp_path / "upload.step"
     f.write_text(ASSEMBLY.format(root="Assembly1"))
     assert pn.part_name(f, "gearbox_rev2.step") == "gearbox rev2"
+
+
+def test_a_step_names_escapes_are_read_as_the_author_typed_them(tmp_path):
+    # owner, 2026-12-01: the chat said "Confirmed: Par\X2\00e7\X0\a 221 - \X2\00c7\X0\ama..." for a Turkish part name
+    f = tmp_path / "upload.step"
+    raw = r"Par\X2\00e7\X0\a 221 - \X2\00c7\X0\ama\X2\015f0131\X0\rl\X2\0131\X0\k Ayaklar\X2\0131\X0\\"
+    f.write_text(STEP.format(name=raw[:-1]), encoding="latin-1")
+    assert pn.part_name(f, "x.step") == "Parça 221 - Çamaşırlık Ayakları"
+
+
+def test_every_step_string_escape_is_decoded():
+    d = pn.decode_step_string
+    assert d(r"Caf\X\E9") == "Café"                         # one byte, ISO 8859-1
+    assert d(r"\S\a") == "á"                                # c + 128 on the default page
+    assert d("\\PB\\\\S\\1") == "ą"                         # page B (ISO 8859-2) for the \S\ after it
+    assert d(r"\X4\0001F600\X0\ ok") == "\U0001F600 ok"     # UCS-4
+    assert d("a\\\\b") == "a\\b"                            # an escaped backslash
+    assert d("Parça".encode().decode("latin-1")) == "Parça"  # raw UTF-8 an exporter wrote, read as latin-1
+    assert d("Façade") == "Façade"                          # a real latin-1 name stays as it is
+    assert d(r"half \X2\00e") == r"half \X2\00e"            # a cut-off escape is left alone

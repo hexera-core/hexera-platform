@@ -34,6 +34,7 @@ from meshpipeline.engines.domain_extent_gate import (  # noqa: F401  (engine-ada
     extent_gate_for_request as check_domain_extents,
 )
 from meshpipeline.engines.manifest import write_manifest  # noqa: F401
+from meshpipeline.engines.mesher_stage import note as note_stage
 from meshpipeline.render.review_artifacts import build_review_msh  # noqa: F401
 from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
 
@@ -128,8 +129,15 @@ def _foam(ws: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
     return int(proc.returncode)
 
 
+#: THE STEP A NATIVE STAGE STARTS WITH, for the run's live line (engines/mesher_stage.note; the user reads the step's
+#: words from contracts/narration.STAGES). A fill notes its own steps (bodyfit_mesh.volume: the layers, then the fill)
+_STAGE_STEP = {"surface": "wall", "isurface": "wall", "wrap": "wrap"}
+
+
 def _stage(ws: Path, stage: str, *, timeout: float, threads: int, extra: tuple[str, ...] = ()) -> tuple[int, dict]:
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
+    if stage in _STAGE_STEP:
+        note_stage(ws, _STAGE_STEP[stage], stage)
     with (ws / LOG_FILE).open("a") as fh:
         proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads)), *extra],
                            cwd=str(ws),
@@ -182,6 +190,7 @@ def _snappy_layers(ws: Path, *, bashrc: str, timeout: float, ranks: int) -> int:
     """snappyHexMesh layers-only on the tetrahedra: on `ranks` cores (decomposePar, mpirun, reconstructParMesh, as the
     snappy engine runs it), serial on one. Returns the exit code of the step that stopped, 0 when all ran."""
     deadline = time.monotonic() + float(timeout)
+    note_stage(ws, "layers", "adding wall layers")
     if ranks < 2:
         return _foam(ws, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc, timeout=timeout)
     (ws / "system" / "decomposeParDict").write_text(
@@ -202,6 +211,7 @@ def _snappy_layers(ws: Path, *, bashrc: str, timeout: float, ranks: int) -> int:
 
 
 def _check(ws: Path, *, bashrc: str) -> dict:
+    note_stage(ws, "checking", "checking the cells")
     (ws / QUALITY_FILE).unlink(missing_ok=True)
     return check_mesh(ws, bashrc=bashrc)
 

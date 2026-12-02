@@ -181,8 +181,9 @@ def step_of(text: Any) -> tuple[str, ...]:
     if t == msg.READING_FIRST_REPLY:
         return (READING,)
     from meshpipeline.agents.intake import plan_talk as PT
-    if t in (PT.ASK_LINE, PT.HOLD_LINE):
-        # NOTE-18: the one go question is the plan step asking again, in fewer words; "not starting yet" is too
+    if t in (PT.ASK_LINE, PT.HOLD_LINE, PT.KEPT_LINE):
+        # NOTE-18: the one go question is the plan step asking again, in fewer words; "not starting yet" is too, and
+        # so is "I'll keep those" (the OK to the conditions the plan assumed, CFDREQ-37)
         return (PLAN,)
     if is_conditions_question(t):
         return (FLOW_QUESTION,) if any(t.startswith(lead) for lead in _LEADS) \

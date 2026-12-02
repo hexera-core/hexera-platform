@@ -49,6 +49,15 @@ STAGES: dict[str, tuple[str, str]] = {
     "ftetwild_improving": ("check",  "Improving the elements, round by round"),
     "ftetwild_sizing":    ("refine", "Refining the elements to the sizes asked for"),
     "ftetwild_faces":     ("export", "Naming the faces after your CAD"),
+    # the hex core's own steps, which it notes itself (engines/mesher_stage.note; engines/bodyfit/runner)
+    "wall":         ("refine",  "Meshing the wall"),
+    "wall_mend":    ("check",   "Mending the wall"),
+    "wrap":         ("refine",  "Wrapping the part in a clean wall"),
+    "cubes":        ("fill",    "Filling the core with cubes"),
+    "fill_again":   ("fill",    "Filling again, with the layers eased where they stopped"),
+    # the FEA mesher's last two steps (engines/gmsh/fea_adapter)
+    "settling":     ("check",   "Checking the curved elements"),
+    "writing":      ("export",  "Writing the solver files"),
 }
 #: A stage key this table does not know still narrates - as plain meshing, never as its raw label.
 UNKNOWN_STAGE = ("fill", "Meshing your part")

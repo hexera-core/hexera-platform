@@ -146,3 +146,19 @@ def test_each_attempt_has_its_own_stage_identity(tmp_path):
     a = mesh_progress.stage_op_prefix(tmp_path / "generation_0" / "attempt_1", 1)
     b = mesh_progress.stage_op_prefix(tmp_path / "generation_0" / "attempt_2", 1)
     assert a == "mesh_stage:generation_0/attempt_1:1" and a != b
+
+
+def test_a_step_a_mesher_notes_itself_is_the_stage_when_it_is_newest(tmp_path):
+    # hex core's steps are Python steps whose logs this module cannot read: it notes each step itself
+    import os
+
+    from meshpipeline.engines import mesher_stage as MS
+    MS.note(tmp_path, "cubes", "A")
+    assert MS.read_stage(tmp_path) == {"key": "cubes", "label": "A", "tool": "noted"}
+    # a log written after it (a later mesher in the same workspace) is the stage again
+    log = tmp_path / "checkMesh.log"
+    log.write_text("Checking geometry...\n")
+    later = (tmp_path / MS.STAGE_FILE).stat().st_mtime + 5
+    os.utime(log, (later, later))
+    assert MS.read_stage(tmp_path)["key"] == "checking"
+    MS.note(tmp_path / "missing", "wall")      # never raises

@@ -1318,6 +1318,9 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
     g, h1 = float(spec["layer_growth"]), float(spec["first_m"]) * MM
     stack, Pall0, Fall, cap_keys, capof = _stack_and_caps(X, allT, grp, len(ports), V, T, remap, h1, g, n, rec)
     used = np.unique(Fall)
+    # the layers are grown: the fill is the step now, for the live line (engines/mesher_stage)
+    from meshpipeline.engines.mesher_stage import note as note_stage
+    note_stage(ws, "cells", "filling the volume")
     _start(gmsh, volume=True)
     try:
         gmsh.model.add("iP")
