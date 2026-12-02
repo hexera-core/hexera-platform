@@ -50,7 +50,10 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from meshpipeline.cad.repair_v4.model_route import ImageDetail
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +118,7 @@ class Camera:
 
     @classmethod
     def from_json(cls, d: dict) -> Camera:
-        return cls(tuple(d["position"]), tuple(d["focal_point"]), tuple(d["up"]),  # type: ignore[arg-type]
+        return cls(tuple(d["position"]), tuple(d["focal_point"]), tuple(d["up"]),
                    float(d.get("view_angle_deg", VIEW_ANGLE_DEG)))
 
 
@@ -149,7 +152,7 @@ class SiteRenders:
     diagonal_mm: float = 0.0
     extra: dict = field(default_factory=dict)
 
-    def model_images(self, *, whole: bool = True, detail: str = "high") -> list:
+    def model_images(self, *, whole: bool = True, detail: ImageDetail = "high") -> list:
         """Every drawn picture as a labelled `model_route.ModelImage`, sites first (before then after per site),
         then the whole views. A side that failed to draw is left out."""
         from meshpipeline.cad.repair_v4.model_route import ModelImage
@@ -197,7 +200,7 @@ def render_sites(input_path: str | Path, output_path: str | Path, sites: Sequenc
                            error=str(raw["error"]))
     by_id = {s.site_id: s for s in chosen}
     pairs = tuple(SitePair(by_id[r["site_id"]], _png(r.get("before")), _png(r.get("after")),
-                           Camera.from_json(r["camera"]), tuple(r["frame_bbox"]))  # type: ignore[arg-type]
+                           Camera.from_json(r["camera"]), tuple(r["frame_bbox"]))
                   for r in raw.get("sites", []))
     whole = tuple(WholeView(r["name"], _png(r.get("before")), _png(r.get("after")), Camera.from_json(r["camera"]))
                   for r in raw.get("whole", []))
@@ -398,7 +401,7 @@ def _site_render_kernel(input_path: str, output_path: str, sites: list[dict], vi
     out_sites, skipped = [], []
     for s in sites:
         bbox = tuple(s["bbox"]) if s.get("bbox") else None
-        frame = union_box([bbox, *face_boxes(s["faces_before"], before_faces),  # type: ignore[list-item]
+        frame = union_box([bbox, *face_boxes(s["faces_before"], before_faces),
                            *face_boxes(s["faces_after"], after_faces)])
         if frame is None:
             skipped.append(s["site_id"])

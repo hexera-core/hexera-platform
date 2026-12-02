@@ -9,6 +9,7 @@ import base64
 import io
 
 import pytest
+from tests.unit.cad.repair_v4.test_model_route import ASTRA, wire  # noqa: F401 - the fixture
 
 from meshpipeline.adapters.model_inference.messages import to_provider_messages
 from meshpipeline.cad.repair_v4 import model_route
@@ -22,7 +23,6 @@ from meshpipeline.cad.repair_v4.model_route import (
     user_turn,
     with_images,
 )
-from tests.unit.cad.repair_v4.test_model_route import ASTRA, wire  # noqa: F401 - the fixture
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
