@@ -965,3 +965,16 @@ Every feature's estimate identical to the 7th digit in all four; the package's m
 The corpus under the clock (unpinned run before this change): SK08 20 s, KFL08 72 s, PVC elbow 93 s, holeplate_r2
 101 s, tee_reducing 89 s, tee_dn50_8b 88 s, heat sink 48 s all still simplify; with nist_ctc_05 back that is 8 of
 the 9 (Schenkel the one lost to the clock).
+
+**What the user's own solve gains.** The two decks delivered for nist_ctc_05 (mesh.inp), solved by the check's
+iterative solver (cad/simplify/fe_solve) under one clamp-and-bend load on the whole part (1% end bands of the
+longest axis, the far end moved 0.1% of the length along the second), on e2-standard-4-like cores:
+
+| delivered deck | C3D10 | nodes | solve | CG its | strain energy |
+|---|---|---|---|---|---|
+| unticked (3d644dd2) | 721k | 1.10M | 75.5 s | 42 | 1.068933e-05 |
+| ticked, 15 removed (aefb3649) | 549k | 0.85M | 57.3 s | 37 | 1.066771e-05 |
+
+-24% on the solve itself. The energies differ by 0.20% - not a check of the 0.069% estimate: the two are different
+meshes (different sizes; that ticked run predates the inch fix, so its micro refinement differed too) and the end
+bands catch different nodes (549 against 561 clamped), so mesh-to-mesh differences of this order are expected.
