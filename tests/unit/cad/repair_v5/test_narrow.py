@@ -89,14 +89,17 @@ def test_moved_needs_a_better_sicn_and_the_worst_elements_elsewhere():
     assert N.moved(d, _detail(member_error_kind="overlapping_facets")) is None
 
 
-def test_moving_turns_a_moved_defect_gone_and_says_so():
+def test_moving_says_moved_but_never_gone():
+    # CRS v5 fix #2: a low_quality defect is resolved only when the member passes; the worst element moving away is
+    # progress, said in the detail (the tournament keeps it as `moved`), never a pass
     d = _defect(worst_points=[[0, 0, 0]], fault={"e_mm": 1.0})
 
     def base(pool, before, after, defect, touched=None, **kw):
         return LocalResult(False, [], _detail(), 1.0)
 
     local = L.moving(base)(None, None, None, d)
-    assert local.gone and "moved" in local.detail["moved"] and "moved" in local.line()
+    assert not local.gone and "moved" in local.detail["moved"] and "moved" in local.line()
+    assert local.outcome == "still_there"
     other = Defect(id="S@F1", kind="mesher", code="overlapping_facets", entities=("F1",), member="gmsh_default",
                    cls="close_faces")
     assert not L.moving(base)(None, None, None, other).gone

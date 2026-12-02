@@ -1,0 +1,537 @@
+{
+ "derived_from": {
+  "commit": "7c00602ed0cf00d3f36b591d3f908fa43bdd9e70",
+  "doc": "docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md",
+  "wave": "snap-nrm-202611290944"
+ },
+ "description": "a fixed sample of 10 clean-control files (seed 20261129)",
+ "files": [
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00531333/00531333_0e19ae56e9012a817ddde919_step_000.step",
+   "sha256": "0b20e9cd191daeef5d776fa65ddd419207eef092c6e15550a0f660c2e7b15e3e",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.39986265107717617,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.39986265107718116,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.22592436144889685,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.5582019821017107,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00533633/00533633_5adbdd147a695984d76da473_step_005.step",
+   "sha256": "1352537ef98eea825447bad9c83224bf49438879e5ccf1c3820f7fadc4514a17",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.3933835456493611,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28153092496349613,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.2390457543933387,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.5061293920648957,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00512712/00512712_7449604f33eeb1d44e68f20a_step_000.step",
+   "sha256": "5111e67e2347c358ccb541ef5d3a927bb2cea6ec810e4c2a28bd3bd9e11c38b7",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.015101196827680357,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.0339591059444994,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.041629220150397744,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.11946697837931557,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00524506/00524506_58a077024cd9630fcbd7e5de_step_001.step",
+   "sha256": "597c9420a5a4ca7a64514b2c13b372cf74a1faa106f26e9c4efdd834d3621f6c",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.12934814255105298,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.16921547241553786,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.09280346972655389,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.17864539743945282,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00617507/00617507_e6da0421b021c4b8a4175c11_step_001.step",
+   "sha256": "8235bc6f6a3a0922c03b307040d967ec07dce2ded2abc6b98215b1e401a2aef4",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.3850907002627561,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.3320699897136873,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.27336056113941803,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.5133515291681597,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00619337/00619337_58c89b7d37e1351054364cae_step_005.step",
+   "sha256": "8dbb7ea338a208fce485428ccaada54917c6b2a188d41dadbbc5f9482efad9ea",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.26534064059216594,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.3029996840552052,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.1366636668139449,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.02022502996093499,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00600147/00600147_a100614698e973a4f1f07a25_step_003.step",
+   "sha256": "95a5de8cedc7a72a50a4cf826607e200b0bab6890131d2fe45eb609119e399c6",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.4812467984750329,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.45395922607802897,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.3152594383635732,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.5107763805371749,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00608707/00608707_22984814332d01e2abd5d392_step_002.step",
+   "sha256": "b821239a159943cf28456cae51c6ed0dc08873670686a2a46a6b45e90671d1d1",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.1417077606542338,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.11223516557963657,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.13029748862917848,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.4331720498693896,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00579684/00579684_fda9bee71f8ae92e51b809be_step_003.step",
+   "sha256": "cb1203802350c3c3038aaffe977a0980f11049c100a71f7b0ae04e3667662582",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.16512203472570902,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.10287769635865898,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.05366429108530274,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.27885365183672806,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "",
+   "first_failing_layer": null,
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00562480/00562480_58b0f3d7b8d61e0f97572aa8_step_032.step",
+   "sha256": "f35e5f333f6dfce4d28d3c31a12f1bab299cdbfb72f6411b5e9bd07be9550a3d",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": true,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.32071538479194356,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.3042273248730559,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.21938906478529013,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.35181920073656336,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  }
+ ],
+ "notes": {
+  "0b20e9cd191daeef5d776fa65ddd419207eef092c6e15550a0f660c2e7b15e3e": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 1.9
+   }
+  },
+  "1352537ef98eea825447bad9c83224bf49438879e5ccf1c3820f7fadc4514a17": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 2.3
+   }
+  },
+  "5111e67e2347c358ccb541ef5d3a927bb2cea6ec810e4c2a28bd3bd9e11c38b7": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 14.5
+   }
+  },
+  "597c9420a5a4ca7a64514b2c13b372cf74a1faa106f26e9c4efdd834d3621f6c": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 5.6
+   }
+  },
+  "8235bc6f6a3a0922c03b307040d967ec07dce2ded2abc6b98215b1e401a2aef4": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 2.8
+   }
+  },
+  "8dbb7ea338a208fce485428ccaada54917c6b2a188d41dadbbc5f9482efad9ea": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 4.5
+   }
+  },
+  "95a5de8cedc7a72a50a4cf826607e200b0bab6890131d2fe45eb609119e399c6": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 2.3
+   }
+  },
+  "b821239a159943cf28456cae51c6ed0dc08873670686a2a46a6b45e90671d1d1": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 6.1
+   }
+  },
+  "cb1203802350c3c3038aaffe977a0980f11049c100a71f7b0ae04e3667662582": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 8.7
+   }
+  },
+  "f35e5f333f6dfce4d28d3c31a12f1bab299cdbfb72f6411b5e9bd07be9550a3d": {
+   "bucket": "clean_control",
+   "prior_wall_s": {
+    "v5": 5.1
+   }
+  }
+ },
+ "split": "clean",
+ "subset": "clean_control_10",
+ "subset_of": "PROVISIONAL_clean_v2.json"
+}

@@ -1,5 +1,7 @@
 # Responsibility: The one kernel measurement v5 diagnosis adds: the geometry of each face pair near a failure site.
-# Owns: `v5_pair_facts` (registered kernel fn) and the pure `pair_facts_of` it is built from.
+# Owns: `v5_pair_facts` (registered kernel fn), the pure `pair_facts_of` it is built from, and `between` (air or
+#       material between two faces of one body); `v5_body_parts` / `v5_region_part`, which write a body, a contact
+#       pair or a face's neighbourhood ALONE for per-body diagnosis (`per_body.py`).
 # Boundaries: measures, never decides. The class rule lives in diagnose.py; the thresholds that say "coaxial" for
 #             `split_aligned` are that op's own (ops/imprint.py), read here, not copied.
 """Face-pair geometry for defect diagnosis.
@@ -24,6 +26,36 @@ CALL_BUDGET_S = 60.0
 MAX_NAMED_FACES = 12
 MAX_PARTNERS_PER_FACE = 6
 _CURVED = ("cylinder", "cone")
+#: = sites_kernel.CONTACT_MM
+CONTACT_MM = 1e-7
+#: closest-point solutions whose midpoint is classified, solutions inside both faces first
+BETWEEN_SOLUTIONS = 6
+
+
+def between(fa: Any, fb: Any, solid: Any) -> str | None:
+    """What lies between two faces of one `solid`: "material" (a closest-point midpoint inside it - a wall),
+    "air" (midpoints outside it - a slot, a groove, a clearance), or None (every midpoint on its boundary: unknown).
+    Solutions interior to both faces are read first: a coaxial tube's first solutions sit on the faces' edges, where
+    the midpoint is on the solid and says nothing (the same order verdict.thin_sizing reads walls in)."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_OUT
+
+    m = BRepExtrema_DistShapeShape(fa, fb)
+    if not m.IsDone() or m.NbSolution() < 1:
+        return None
+    order = sorted(range(1, m.NbSolution() + 1), key=lambda k: (
+        not (m.SupportTypeShape1(k) == BRepExtrema_IsInFace and m.SupportTypeShape2(k) == BRepExtrema_IsInFace), k))
+    air = False
+    for k in order[:BETWEEN_SOLUTIONS]:
+        pa, pb = m.PointOnShape1(k), m.PointOnShape2(k)
+        mid = gp_Pnt((pa.X() + pb.X()) / 2, (pa.Y() + pb.Y()) / 2, (pa.Z() + pb.Z()) / 2)
+        state = BRepClass3d_SolidClassifier(solid, mid, 1e-7).State()
+        if state == TopAbs_IN:
+            return "material"
+        air = air or state == TopAbs_OUT
+    return "air" if air else None
 
 
 def _kind(face: Any) -> str:
@@ -189,7 +221,146 @@ def v5_pair_facts(payload: dict) -> dict:
             if facts["gap_mm"] is None or facts["gap_mm"] > limit:
                 continue
             seen.add((min(a, b), max(a, b)))
-            found.append({"a": a, "b": b, "solid_a": solid.get(a), "solid_b": solid.get(b), **facts})
+            row = {"a": a, "b": b, "solid_a": solid.get(a), "solid_b": solid.get(b), **facts}
+            if solid.get(a) is not None and solid.get(a) == solid.get(b) and facts["gap_mm"] > CONTACT_MM:
+                # CLOSE AIR GAPS (owner 2026-11-30): a pair of ONE body is an air gap (closed) or a material wall
+                # (valid; the check sizes it) - `repair_v5.gap_close`
+                row["between"] = between(fa, fb, maps["solid"].FindKey(solid[a]))
+            found.append(row)
         found.sort(key=lambda p: (p["gap_mm"], p["b"]))
         out += found[:MAX_PARTNERS_PER_FACE]
     return {"pairs": out, "truncated": truncated, "diagonal_mm": round(diag, 6)}
+
+
+# --- per-body diagnosis (owner 2026-11-30): a body, a contact pair or a face's neighbourhood written ALONE ----------
+
+def _write(shapes: list, path: str) -> None:
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Compound
+
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    for s in shapes:
+        builder.Add(compound, s)
+    BRepTools.Write_s(compound, path)
+
+
+def _box_of(shape: Any) -> list[float]:
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    box = Bnd_Box()
+    BRepBndLib.Add_s(shape, box, False)
+    return [round(v, 6) for v in box.Get()]
+
+
+@register("v5_body_parts")
+def v5_body_parts(payload: dict) -> dict:
+    """Each solid of `brep_path` written ALONE to `out_dir` (`solids`: 1-based indices, default all), with the
+    whole-part face indices it holds; with `reach_mm`, the solid pairs within it (closest first, at most `max_pairs`),
+    each written alone too when `export_pairs`; with `pairs` ([[i, j], ...]) those pairs written alone. `solids: []`
+    writes no body. Measures and writes, never decides."""
+    import os
+
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    deadline = time.monotonic() + float(payload.get("budget_s") or CALL_BUDGET_S)
+    shape = read_brep(payload["brep_path"])
+    maps = _maps(shape)
+    solids = maps["solid"]
+    n = solids.Extent()
+    out_dir = payload["out_dir"]
+    os.makedirs(out_dir, exist_ok=True)
+    asked = payload.get("solids")
+    want = [int(i) for i in (range(1, n + 1) if asked is None else asked) if 1 <= int(i) <= n]
+    bodies = []
+    for i in want:
+        solid = solids.FindKey(i)
+        faces = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+        idx = [maps["face"].FindIndex(faces.FindKey(k)) for k in range(1, faces.Extent() + 1)]
+        path = os.path.join(out_dir, f"body_{i}.brep")
+        _write([solid], path)
+        bodies.append({"solid": i, "faces": [k for k in idx if k], "brep": path, "box": _box_of(solid)})
+    pairs: list[dict] = []
+    truncated = False
+    reach = payload.get("reach_mm")
+    if reach is not None:
+        boxes = []
+        for i in range(1, n + 1):
+            box = Bnd_Box()
+            BRepBndLib.Add_s(solids.FindKey(i), box, False)
+            box.Enlarge(float(reach))
+            boxes.append(box)
+        for i in range(1, n + 1):
+            for j in range(i + 1, n + 1):
+                if boxes[i - 1].IsOut(boxes[j - 1]):
+                    continue
+                if time.monotonic() > deadline:
+                    truncated = True
+                    break
+                m = BRepExtrema_DistShapeShape(solids.FindKey(i), solids.FindKey(j))
+                if m.IsDone() and m.Value() <= float(reach):
+                    pairs.append({"a": i, "b": j, "gap_mm": round(float(m.Value()), 6)})
+        pairs.sort(key=lambda p: (p["gap_mm"], p["a"], p["b"]))
+        pairs = pairs[:int(payload.get("max_pairs") or 16)]
+    written = []
+    wanted = [[p["a"], p["b"]] for p in pairs] if payload.get("export_pairs") else (payload.get("pairs") or [])
+    for a, b in wanted:
+        if 1 <= int(a) <= n and 1 <= int(b) <= n:
+            path = os.path.join(out_dir, f"pair_{int(a)}_{int(b)}.brep")
+            _write([solids.FindKey(int(a)), solids.FindKey(int(b))], path)
+            written.append({"a": int(a), "b": int(b), "brep": path})
+    return {"n_solids": n, "bodies": bodies, "pairs": pairs, "pair_breps": written, "truncated": truncated}
+
+
+@register("v5_region_part")
+def v5_region_part(payload: dict) -> dict:
+    """The part of solid `solid` of `brep_path` inside `box` ([x0, y0, z0, x1, y1, z1], mm), written alone to `out`
+    (a Boolean common with the box: a closed volume a mesher can run on), with the whole-part face indices of that
+    solid whose boxes meet the box. `{"empty": True, "why": ...}` when nothing of the solid is inside."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    shape = read_brep(payload["brep_path"])
+    maps = _maps(shape)
+    i = int(payload["solid"])
+    if not 1 <= i <= maps["solid"].Extent():
+        return {"empty": True, "why": "no such solid"}
+    solid = maps["solid"].FindKey(i)
+    x0, y0, z0, x1, y1, z1 = (float(v) for v in payload["box"])
+    cutter = BRepPrimAPI_MakeBox(gp_Pnt(x0, y0, z0), gp_Pnt(x1, y1, z1)).Shape()
+    common = BRepAlgoAPI_Common(solid, cutter)
+    if not common.IsDone():
+        return {"empty": True, "why": "the common with the box did not complete"}
+    pieces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(common.Shape(), TopAbs_SOLID, pieces)
+    if pieces.Extent() == 0:
+        return {"empty": True, "why": "nothing of the solid is inside the box"}
+    _write([pieces.FindKey(k) for k in range(1, pieces.Extent() + 1)], payload["out"])
+    region = Bnd_Box()
+    region.Update(x0, y0, z0, x1, y1, z1)
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+    inside = []
+    for k in range(1, faces.Extent() + 1):
+        box = Bnd_Box()
+        BRepBndLib.Add_s(faces.FindKey(k), box, False)
+        if not box.IsOut(region):
+            idx = maps["face"].FindIndex(faces.FindKey(k))
+            if idx:
+                inside.append(idx)
+    return {"empty": False, "brep": payload["out"], "faces": inside, "pieces": pieces.Extent()}

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5.result import ProgressMapper, RepairResultV5, from_v5
 
 #: the AI proposer's model rounds per file in the broader repair (as measured: run_arm.py `--max-turns` default)
@@ -138,9 +139,11 @@ def _repair_in_child(source: str | Path, dest: str | Path, *, deadline_s: float,
             offset += cut
             for line in chunk[:cut].splitlines():
                 try:
-                    got = mapper(json.loads(line))
+                    rec = json.loads(line)
+                    got = mapper(rec)
                 except ValueError:
                     continue
+                EV.forward(rec)
                 if got is not None and on_progress is not None:
                     try:
                         on_progress(got)
@@ -242,7 +245,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
     from meshpipeline.cad.repair_v5 import tournament as T
     from meshpipeline.cad.repair_v5.agent_entrants import AgentSource
     from meshpipeline.cad.repair_v5.describe_ai import FileDescriber
-    from meshpipeline.cad.repair_v5.loop import DELIVER_RESERVE_FACTOR, HEAL_SHARE, repair_v5
+    from meshpipeline.cad.repair_v5.loop import HEAL_SHARE, deliver_reserve_s, repair_v5
 
     EV.emit("v5_start")
     EV.enter("read")
@@ -318,7 +321,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                             wall_s=float(rcfg.CRS_V5_SEARCH_WALL_S) * scale,
                             fallback=fallback if rcfg.CRS_V5_FALLBACK else None, clock=clock, trace=trace,
                             sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())),
-                            ai_describe=describe, reserve_s=DELIVER_RESERVE_FACTOR * took_in)
+                            ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
         loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
@@ -340,7 +343,9 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         spend = float(ledger.file_spent_usd(digest))
         result = from_v5(choice=choice, input_verdict=v_in, final_verdict=out_v, delivered=delivered is not None,
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
-                         seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm)
+                         seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
+                         gap_closed=delivered is not None and GC.closed_any(delivered.history),
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history))
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),

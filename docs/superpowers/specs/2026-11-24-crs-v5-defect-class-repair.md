@@ -102,6 +102,12 @@ Full design, post-mortem, prior art and predictions: Claude Doc "CRS v5 - Defect
   fidelity bound (snap/glue the faces so they touch or share topology). Moved distance reported as deviation; loss
   guard and gaming flags still apply. Supersedes the conformal pass's "fuzzy capped below the smallest real gap".
   Evidence: 44 of 93 unclean round-3 files have a face pair at a median 1.1% of the element size; splits cannot fix it.
+- TIME SPLIT B (owner, 2026-11-30): class loop 1.0x the search window, fallback unchanged. The split is data in
+  `limits.py` (`CLASS_LOOP_SHARE` 1.0, was 0.5; `MIN_FALLBACK_S` 60). The fallback still gets the whole search wall;
+  where the file wall cannot fit both, the class loop is shortened so the fallback keeps at least `MIN_FALLBACK_S`.
+  Evidence (snap-nrm-202611290944): on the 74 unrepaired files the fallback took 53% of the time and cleaned 0, 126
+  defects were never attempted and a median 871 s of file wall went unused; B fits the file wall on 60 of 74
+  unrepaired and 35 of 35 repaired files and costs none of the fallback's 13 rescues.
 - DEFERRED: local re-surfacing (approximating patch) of unrepairable regions; revisit only after the full paired wave.
 - NO RIGID MOVEMENT LIMIT (owner, 2026-11-29: "we might need to readjust a wall by a meter"). Supersedes the fidelity
   bound min(0.1 mm, 0.1% of the diagonal) as a delivery/acceptance rule, and the same day's interim "lenient bound"
@@ -151,6 +157,35 @@ Full design, post-mortem, prior art and predictions: Claude Doc "CRS v5 - Defect
     search_ai only 1). Clean-control regressions 0 of 49 for both arms. Gaming-flagged: v5 1, search_ai 0. Would need
     review (>0.1 mm): v5 10, search_ai 7. Largest deviation of a repaired file: v5 8.8 mm, search_ai 3.6 mm. The
     owner's 0057_00578564 is now clean at 0.042 mm (it was 0.854 mm in m2a-2323): the least change won.
+- CLOSE AIR GAPS (owner, 2026-11-30). v5 closes AIR GAPS between bodies and between faces of any size when that makes
+  the part meshable, and each closure goes to the review screen. Supersedes GAP CLOSING's "smaller than the fidelity
+  bound" (2026-11-26) for the close_faces class; the least change still wins.
+  - An air gap is two bodies apart, or two faces of one body with air between them (a slot, a groove, a clearance). A
+    MATERIAL WALL (two faces of one body with its material between, e.g. a tube wall) is valid geometry and is not a
+    gap: the check's thin-wall sizing (fix M) resolves it, and the repair never closes or moves it.
+  - The close_faces cause carries the kind (`repair_v5/gap_close.py`): `wall[_coaxial]`, `unsure[_coaxial]` (one
+    body, nothing measured between: fill_gap first - it declines a wall itself - then the wall's row), or
+    `gap_one|gap_two[_coaxial][_slip][_sag]`, measured by `v5_pair_facts` (the closest points' midpoint against the
+    pair's solid). An air gap's row holds the closures: the glue (the registry's `conformalise`, fragment mode, at a
+    fuzzy value of 1.1 x the gap - two bodies a slip apart, the coincidence tolerance; a fuzzy value of millimetres
+    would snap every feature within it), `fill_gap` (any size, one body or two, its new boundary held to 1.6 x the
+    gap), `tweak` (two bodies a slip apart, parallel faces, never coaxial). A material wall's row is the splits and
+    defeature; one body is never handed to `tweak` (it read "1 bodies" 25 times in snap-nrm-202611290944; a
+    re-located defect now takes the measured pair's two bodies).
+  - ONE ENGINE (owner, 2026-11-30): `fill_gap` is ONE op, registered once (`repair_v4/ops/gap_close.py`);
+    `repair_v5/gap_close.py` is the class's menu rows and aim (kind, rows, move limit, glue parameters), not an op.
+    The glue is `conformalise`, not a copy of it. The rows plug into `loop.CLASS_REPAIRS` as `close_faces:<kind>`
+    and the tournament, verdict and ranking are the single path.
+  - The splits enter an air gap's row only where the facet sag at h can bridge the gap: a split subdivides faces, it
+    cannot close a gap (they left close_faces "still there" 106 times in snap-nrm-202611290944). Where they can, they
+    lead the row (a split moves no surface: the least change, and on a large part the first survivor wins).
+  - Review: a delivered part whose history used `fill_gap` carries the `gap_closed` flag ("A gap between two surfaces
+    was closed"), so it goes to review whatever deviation layer 3 measures (a 0.05 mm fill moves less than 0.1 mm). The
+    slip glue moves at most the slip size (<= 0.1 mm) and follows the 0.1 mm review line, as the conformal pass's
+    imprint always has.
+  - The shared Boolean check that held "fix K" back is the fuzzy union allowance every fuzzy Boolean now gets
+    (`body_kernel._degenerate(fuzzy_mm=...)`, #547); the glue uses it unchanged, and no exact Boolean is judged
+    differently.
 
 ## Build
 - One chat builds v5 end to end, one class at a time, in small reviewable commits. No lanes, no lead/merger, no agent hand-offs (owner, 2026-11-24: the multi-lane loop produced bloat and duplicate machinery).

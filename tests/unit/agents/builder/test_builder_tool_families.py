@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 from tests._geometry_support import materialized
@@ -150,12 +151,26 @@ def test_submit_mesh_reaches_the_meshing_family(tmp_path, monkeypatch):
 
 # research family
 
+# run_python runs model code only inside its seccomp jail, and refuses (fails closed) where the jail cannot be built -
+# every host that is not Linux. Executing code is therefore Linux's to test; elsewhere the refusal itself is tested.
+_JAIL_HOST = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="run_python executes model code only inside the seccomp jail (Linux)")
+
+
+@pytest.mark.skipif(sys.platform.startswith("linux"), reason="Linux builds the jail; the refusal is for other hosts")
+def test_run_python_refuses_to_run_without_its_jail(tmp_path):
+    out = _call(_ctx(tmp_path), "run_python", code="print(1)")
+    assert "exit_code" not in out and "sandbox unavailable" in out.get("error", ""), out
+
+
+@_JAIL_HOST
 def test_run_python_computes_and_returns_stdout(tmp_path):
     out = _call(_ctx(tmp_path), "run_python", code="print(round(2.0 ** 0.5, 4))")
     assert out.get("exit_code") == 0, out
     assert "1.4142" in out["stdout"]
 
 
+@_JAIL_HOST
 def test_run_python_reverts_a_write_to_approved_context(tmp_path):
     ctx = _ctx(tmp_path)
     (ctx.workspace / "request.txt").write_text("the approved brief")

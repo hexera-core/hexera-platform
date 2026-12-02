@@ -29,15 +29,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
+from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
 from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import conformal as C
 from meshpipeline.cad.repair_v5 import diagnose as D
 from meshpipeline.cad.repair_v5 import events as EV
 from meshpipeline.cad.repair_v5 import facet_local as FL
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import narrow as N
 from meshpipeline.cad.repair_v5 import open_shell as S
 from meshpipeline.cad.repair_v5 import quality as QL
@@ -91,14 +94,19 @@ CLASS_REPAIRS.update({
                             ("defeature",)),
     # v5 step 10: low_quality by the detectors' measured KIND (`quality.faults_of`): the merge is a real topology
     # edit with the deviation measured; a sliver above the feature angle is protected (merge_sliver declines)
-    "low_quality:sliver": (("merge_sliver",), ("refit_cluster",), ("remove_small",), ("split_by_proximity",)),
-    "low_quality:small_face": (("merge_sliver",), ("remove_small",), ("split_by_proximity",)),
+    # sliver fix: ONE ladder for every sliver cause (`quality.SLIVER_LADDER`; facet_crossing_local's sliver row too)
+    "low_quality:sliver": QL.SLIVER_LADDER,
+    "low_quality:small_face": QL.SLIVER_LADDER,
     "low_quality:small_edge": (("collapse_edge",), ("remove_small",), ("split_by_proximity",)),
     "low_quality:tiny_solid": (("fuse",), ("drop_solid",)),
     "low_quality:floating_solid": (("drop_solid",),),
     # round 2 fix E (`narrow.py`): a NARROW REGION at the mesher's worst elements (two non-adjacent edges or faces
     # closer than e): merge the strip into its neighbour (deviation <= e), defeature it, collapse its short edges
     "low_quality:narrow_region": (("merge_sliver",), ("defeature",), ("collapse_edge",), ("remove_small",)),
+    # nothing small at the worst elements, but a CURVED STRIP there (`quality.strip_of`: a fillet turning ~90 deg across
+    # less than an element): split it (a pure split, nothing moves; 84148b671b4f 3/4 -> 4/4 in the lab), then the
+    # general row
+    f"low_quality:{QL.CURVED_STRIP}": (("split_angle",), ("split_by_proximity",), ("remove_small",)),
     # v5 step 9: surface_crossing by the detectors' crossing KIND (`crossing.crossing_kind`)
     "surface_crossing:duplicate_faces": (("remove_duplicate_faces",), ("conformalise",), ("imprint_crossing",),
                                          ("defeature",)),
@@ -108,6 +116,9 @@ CLASS_REPAIRS.update({
     # v5 step 8 (overlap.py's detectors): a cluster holding a DUPLICATE body drops the copy first
     "overlap_self_intersection:duplicate_body": (("drop_duplicate_body",), ("boolean_by_volume",),
                                                  ("fragment_drop_small",)),
+    # a cluster of two or more pairs, played WHOLE first (`tournament.Tournament._whole`): one General Fuse, every
+    # piece kept by volume and body identity; the pair tournaments run only when it does not survive
+    f"overlap_self_intersection:{T.WHOLE_CLUSTER}": (("resolve_cluster",),),
     # a self-intersecting SOLID (layer 1 names the body; the detector aims at its interference faces): rebuild it
     # from its own faces and drop the slivers, then the face ops at the located faces
     "overlap_self_intersection:self_intersection": (("fragment_drop_small",), ("rebuild_face",), ("defeature",)),
@@ -121,6 +132,11 @@ CLASS_REPAIRS.update({
     # split_closed on a closed one, split_continuity at a C1 break, reapproximate a bad parameterisation, to_canonical
     # a spline that is really analytic, unify_same_domain across a near-tangent edge, imprint touching faces
     **{f"{FL.CLASS}:{kind}": row for kind, row in FL.KIND_REPAIRS.items()},
+    # CLOSE AIR GAPS (owner 2026-11-30, `gap_close`): close_faces by the measured cause KIND. An air gap (two bodies,
+    # or one body with air between) is CLOSED, any size: glue (conformalise, a slip apart), fill_gap, tweak (two bodies, not coaxial);
+    # the splits only where the facet sag can bridge the gap (they left it "still there" 106 times in
+    # snap-nrm-202611290944). A material wall of one body keeps the splits and defeature - never tweak (one body)
+    **{f"close_faces:{kind}": row for kind, row in GC.ROWS.items()},
 })
 
 #: the prefix an `unknown` defect's table key carries: `unknown:<code>`. A class name and a code can be the same
@@ -210,6 +226,13 @@ def predicting(base: Callable[..., Any]) -> Callable[..., Any]:
             return base(pool, ws_before, ws_after, defect, touched, **kw)
         import dataclasses
 
+        last = (getattr(ws_after, "history", None) or [None])[-1]
+        if not local and getattr(last, "op", None) in GC.JOINING_OPS:
+            # a gap closure makes the pair TOUCH (a shared face, or a fill between them): the predictor's 2D meshes of
+            # what the faces became would count the shared face against itself. The local mesh decides
+            got = base(pool, ws_before, ws_after, defect, touched, **kw)
+            return dataclasses.replace(got, detail={**got.detail, "fast_check": "skipped: the gap was closed"})
+
         from meshpipeline.cad.repair_v4.local_verify import LocalResult
 
         t0 = time.monotonic()
@@ -230,9 +253,10 @@ def predicting(base: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def moving(base: Callable[..., Any]) -> Callable[..., Any]:
-    """`base` (the local check), and for a low_quality MESHER defect that the member still fails on: gone when the
-    worst elements left the defect's region with a better min SICN (`narrow.moved`, round 2 fix E) - the defect at
-    this place is fixed, the failure left is another defect. Said as `moved` in the detail, never as a pass."""
+    """`base` (the local check), and for a low_quality MESHER defect that the member still fails on: `moved` in the
+    detail when the worst elements left the defect's region with a better min SICN (`narrow.moved`, round 2 fix E).
+    CRS v5 fix #2: that is NOT gone - the defect is resolved only when the member passes. The tournament keeps such a
+    candidate as `moved` progress, never as a repair, and the next round re-diagnoses the element where it went."""
     def verify(pool: Any, ws_before: Workspace, ws_after: Workspace, defect: Defect, touched: Any = None,
                **kw: Any) -> Any:
         local = base(pool, ws_before, ws_after, defect, touched, **kw)
@@ -243,7 +267,7 @@ def moving(base: Callable[..., Any]) -> Callable[..., Any]:
             return local
         import dataclasses
 
-        return dataclasses.replace(local, gone=True, detail={**local.detail, "moved": why, "remeasured": why})
+        return dataclasses.replace(local, detail={**local.detail, "moved": why, "remeasured": why})
     return verify
 
 
@@ -300,18 +324,23 @@ def _quality_remeasured(pool: Any, ws_before: Workspace, ws_after: Workspace, de
 
 
 #: the class loop's wall as a share of the search wall, ON TOP of it (CRS v5 r2: the fallback keeps the whole search
-#: wall, so v5 never gives search_ai less time than its own arm has)
-SEQ_SHARE = 0.5
+#: wall, so v5 never gives search_ai less time than its own arm has). Data in `limits.py` (the owner's split)
+SEQ_SHARE = LIM.CLASS_LOOP_SHARE
 # --- CRS v5 r2: PHASE SHARES of the class loop's wall (`wall_s * seq_share`), per round, so every class gets a turn.
 # Measured on the step-13 wave (4a263b160, 95 dev rows; 45 files left 222 defects never tried): of those 45 files'
 # wall, the conformal pass took 13%, diagnosis (sites + detectors) 13%, tournaments 16%; on 14 files the pass alone
 # and on 3 the diagnosis alone (9ceb64b12b9c: 1219 s) used the loop's whole share before any defect was tried.
-#: the conformal pass's measurements and steps (its own full check, the keep rule, runs after)
-CONFORMAL_SHARE = 0.25
+#: the conformal pass's measurements and steps (its own full check, the keep rule, runs after); with the share past
+#: which no guard or full check of it is started - both data in `limits.py` (the pre-round budget)
+CONFORMAL_SHARE = LIM.PRE_ROUND_STEPS_SHARE
+CONFORMAL_CHECK_BY_SHARE = LIM.PRE_ROUND_CHECK_BY_SHARE
+CONFORMAL_END_SHARE = LIM.PRE_ROUND_END_SHARE
 #: locating and diagnosing the round's defects: past this share the remaining kernel measurements are not started
 #: (each degrades its cause, as a failed measurement always did) so the defects still get their tournaments. r2h: a
 #: defect whose measurement was cut keeps its code's class (`diagnose.by_code_when_cut`), never `unknown`
-DIAGNOSIS_SHARE = 0.25
+DIAGNOSIS_SHARE = LIM.DIAGNOSIS_SHARE
+#: per-body diagnosis (`per_body`, owner 2026-11-30): its share of the class loop's wall, inside the diagnosis window
+PER_BODY_SHARE = LIM.PER_BODY_SHARE
 # --- CRS v5 r2h: every phase in its own bounded share (owner decision 2026-11-26). Step-14 wave (df39e5e29, 145 v5
 # files, 160,823 s): fallback 50.0%, staged healer 14.6%, tournaments 11.8%, diagnosis 5.0%, conformal 4.9%, input
 # verdict 4.6%, final gates 3.6%, heal confirm 2.6%, round panels 1.8%; the loss guard alone 17% (26,646 s).
@@ -321,30 +350,34 @@ DIAGNOSIS_SHARE = 0.25
 PANEL_SHARE = 0.25
 #: the staged healer's share of the (size-scaled) FILE wall; stages past it are skipped and recorded (`stages`)
 HEAL_SHARE = 0.15
-#: the delivery's reserve: this times the input verdict's own seconds (the same full panel on a similar part) is kept
-#: on the file wall after the class loop (and the fallback) for the delivered part's full panel
-DELIVER_RESERVE_FACTOR = 1.25
+#: the delivery's reserve on the file wall, kept after the class loop and the fallback: data in `limits.py`
+#: (`deliver_reserve_s`: the input verdict's seconds x a factor, never under a measured floor)
+deliver_reserve_s = LIM.deliver_reserve_s
 
 
 #: one phase's pool: calls clipped to the phase's end, none started after it (moved to `seq` in CRS v5 r2h, where
 #: `apply_repair` bounds a whole repair with it too)
 DeadlinePool = Q.DeadlinePool
-def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None) -> tuple[float, str]:
+def fit_loop_wall(loop_wall: float, file_left: float | None, reserve_s: float | None,
+                  fallback_s: float = 0.0) -> tuple[float, str]:
     """(the class loop's wall, why it was shortened or ""). r2h: the delivery (its full panel) keeps `reserve_s` of
     the FILE wall: the loop plus its full checks' share (`PANEL_SHARE`) must end in time for it. On the r2h VM run
     af9fc48e7581 reached `deliver` with 110 s of its 900 s left and lost the file to a panel that could not start.
-    Pure."""
-    if not reserve_s or file_left is None:
+    TIME SPLIT B (owner, 2026-11-30): the fallback keeps `fallback_s` (`MIN_FALLBACK_S` when one is configured) of
+    the file wall too, so a longer class loop never leaves it too little to start. Pure."""
+    kept = (reserve_s or 0.0) + fallback_s
+    if not kept or file_left is None:
         return loop_wall, ""
-    room = max(0.0, (file_left - reserve_s) / (1.0 + PANEL_SHARE))
+    room = max(0.0, (file_left - kept) / (1.0 + PANEL_SHARE))
     if room >= loop_wall:
         return loop_wall, ""
-    return room, (f"class loop: {room:.0f} s, not {loop_wall:.0f} s - the file wall keeps {reserve_s:.0f} s for the "
-                  f"delivery's full panel")
+    return room, (f"class loop: {room:.0f} s, not {loop_wall:.0f} s - the file wall keeps {reserve_s or 0.0:.0f} s for "
+                  f"the delivery's full panel" + (f" and {fallback_s:.0f} s for the fallback" if fallback_s else ""))
 
 
-#: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing)
-MIN_FALLBACK_S = 60.0
+#: a fallback with less than this left is not started (a search that cannot finish one expansion measures nothing).
+#: Data in `limits.py`; the class loop is shortened to leave it this much of the file wall (`fit_loop_wall`)
+MIN_FALLBACK_S = LIM.MIN_FALLBACK_S
 
 #: (start state, its full verdict, wall seconds left) -> a `search.SearchResult`-shaped result
 Fallback = Callable[[Workspace, Any, float], Any]
@@ -418,7 +451,8 @@ def repair_v5(
     t0 = clock()
     loop_wall = wall_s * seq_share
     notes: list[str] = []
-    loop_wall, why = fit_loop_wall(loop_wall, wall.remaining_s(), reserve_s)
+    loop_wall, why = fit_loop_wall(loop_wall, wall.remaining_s(), reserve_s,
+                                   MIN_FALLBACK_S if fallback is not None else 0.0)
     if why:
         notes.append(why)
     panel_s = PANEL_SHARE * loop_wall          # the full checks' own share, on top of the loop's wall (r2h)
@@ -448,6 +482,8 @@ def repair_v5(
                     + ("" if facts.get("facts_measured", True) else " [facts unmeasured]"))
             if not notes or notes[-1] != line:
                 notes.append(line)
+            if (facts.get("per_body") or {}).get("line"):
+                notes.append(facts["per_body"]["line"])
             if trace is not None:
                 trace.record("v5_brep_facts", **facts)
 
@@ -455,7 +491,7 @@ def repair_v5(
         timed = DeadlinePool(pool, until, clock, diag_window["spent"])
         out = (diagnose(pool, ws, verdict, sites, defects) if diagnose is not None
                else D.diagnose(timed, ws, verdict, sites, defects, h_mm=h_mm, source_step=original, report=report,
-                            pair_cache=pair_cache))
+                            pair_cache=pair_cache, per_body_s=PER_BODY_SHARE * loop_wall, clock=clock))
         spent = {k: round(v, 1) for k, v in sorted(diag_window["spent"].items(), key=lambda kv: -kv[1])}
         skipped = {k: v for k, v in spent.items() if k.startswith("skipped:")}
         if skipped:
@@ -473,14 +509,22 @@ def repair_v5(
         judged_start = True
     else:
         judged_start = False
+    # CRS v5 HARD PHASE LIMITS: the class loop, its full checks included, ENDS at its wall plus the full checks' share
+    # (`wall.phase`: panels clip to it or are not started, kernel calls still running at it are cut). Before, only
+    # starting work was stopped there, and a round-end panel could run into the time kept for the fallback and the
+    # delivery (Greptile P1 on #575)
+    loop_end = t0 + loop_wall + panel_s
     pre_round = (C.ConformalPass(judge=judge, original=original, log=matches, guard=guard, clock=clock,
                                  deadline=t0 + loop_wall, trace=trace, budget_s=CONFORMAL_SHARE * loop_wall,
+                                 check_by_s=CONFORMAL_CHECK_BY_SHARE * loop_wall,
+                                 end_s=CONFORMAL_END_SHARE * loop_wall,
                                  **{k: seq_kwargs[k] for k in ("op_timeout_s",) if k in seq_kwargs})
                  if conformal else None)
-    outcome = Q.repair_sequentially(
-        pool, start, original, judge=judge, sites_of=timed_sites, run_stage=stage, verify=local_check,
-        start_verdict=start_verdict, wall_s=loop_wall, clock=clock, trace=trace,
-        diagnose=diagnosed, repair_defect=runner, pre_round=pre_round, panel_credit_s=panel_s, **seq_kwargs)
+    with wall.phase(_monotonic_at(loop_end, clock)):
+        outcome = Q.repair_sequentially(
+            pool, start, original, judge=judge, sites_of=timed_sites, run_stage=stage, verify=local_check,
+            start_verdict=start_verdict, wall_s=loop_wall, clock=clock, trace=trace,
+            diagnose=diagnosed, repair_defect=runner, pre_round=pre_round, panel_credit_s=panel_s, **seq_kwargs)
     best, verdict = outcome.best, outcome.verdict
     if judged_start:
         outcome.counters.full_checks += 1
@@ -504,13 +548,21 @@ def repair_v5(
         why, result = f"not run: {left:.0f} s of wall left (< {MIN_FALLBACK_S:g} s)", None
     else:
         EV.enter("fallback", wall_left_s=round(left, 1), **EV.NO_DEFECT)
-        result, best, verdict, improved, why = _run_fallback(fallback, judge, start, start_verdict, best, verdict,
-                                                             left, clock)
+        # HARD: the fallback (both starts, every in-flight check, the search's own final verdict) ends within `left`,
+        # so the delivery keeps its reserve (`wall.phase`; before, the search's last checks ran 50-400 s past it)
+        with wall.phase(time.monotonic() + left):
+            result, best, verdict, improved, why = _run_fallback(fallback, judge, start, start_verdict, best,
+                                                                 verdict, left, clock)
     EV.emit("fallback_end", ran=result is not None, reason=why)
     if trace is not None:
         trace.record("v5_fallback", line=why)
     return V5Outcome(seq=outcome, fallback=result, fallback_why=why, best=best, verdict=verdict, matches=matches,
                      notes=notes, fallback_improved=improved)
+
+
+def _monotonic_at(at: float, clock: Callable[[], float]) -> float:
+    """`at` on `clock` as a `time.monotonic` instant (the phase deadline is monotonic; tests hand in their own clock)."""
+    return time.monotonic() + (at - clock())
 
 
 def fallback_starts(judge: Any, start: Workspace, start_verdict: Any, best: Workspace,
@@ -566,7 +618,16 @@ def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdic
             if budget < MIN_FALLBACK_S:
                 break
         t = clock()
-        runs.append((name, budget, fallback(ws0, v0, budget)))
+        try:
+            got = fallback(ws0, v0, budget)
+        except PanelWallExhausted as cut_by:
+            # a check the search could not do without (its start's verdict) was cut at the fallback's hard end: the
+            # search measured nothing, the class loop's state stands
+            cut = f"search_ai from the {name} state cut at its phase's end ({cut_by})"
+            if not runs:
+                return None, best, verdict, False, cut + "; no better than the class loop"
+            break
+        runs.append((name, budget, got))
         budget -= clock() - t
         if bool(getattr(runs[-1][2], "clean", False)):
             break

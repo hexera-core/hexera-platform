@@ -73,6 +73,7 @@ jobs:
       run_python: ${{ steps.scope.outputs.run_python }}
       run_images: ${{ steps.scope.outputs.run_images }}
       run_web: ${{ steps.scope.outputs.run_web }}
+      run_repair_native: ${{ steps.scope.outputs.run_repair_native }}
     steps:
       - name: Resolve checkout ref
         id: checkout-ref
@@ -153,6 +154,8 @@ jobs:
           ref: ${{ needs.preflight.outputs.checkout_ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup-hexera
+        with:
+          native-libs: "false"     # ruff reads the code; nothing is imported
       - run: make lint
 
   typecheck:
@@ -167,6 +170,8 @@ jobs:
           ref: ${{ needs.preflight.outputs.checkout_ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup-hexera
+        with:
+          native-libs: "false"     # mypy reads the code; nothing is imported
       # A ratchet, not a clean bill: it fails on any NEW error against the checked-in baseline.
       - run: python devtools/quality/mypy_ratchet.py
 
@@ -205,10 +210,16 @@ jobs:
   # construction, and tests/unit/hygiene/test_test_sharding_is_total.py asserts that against THIS
   # matrix's shard count - so raising the count below without the partition still being total is
   # itself a test failure.
+  #
+  # ON PULL REQUESTS TOO (owner decision, 2026-11-30). Reserving it for main (#348) meant a regression was
+  # first seen AFTER the merge: about 30 red runs on main between 27 Oct and 29 Nov were unit, integration or UI
+  # failures no pull request ever ran, each followed by a "Fix main after #NNN". The unit tier is the cheap one
+  # (about 100 runner-minutes, ~20-25 min wall, on 6 shards) and runs only when Python changed; integration, UI,
+  # images, FEA accuracy and CodeQL stay reserved for full CI.
   unit:
     name: Unit suite (${{ matrix.shard }}/6)
     needs: [preflight]
-    if: needs.preflight.outputs.run_python == 'true' && needs.preflight.outputs.full_ci == 'true'
+    if: needs.preflight.outputs.run_python == 'true'
     strategy:
       # A cancelled sibling is not an answer to "does this shard pass", and with the suite split
       # four ways the whole point is to see ALL of the failures in one run rather than the first.
@@ -335,10 +346,19 @@ jobs:
       - name: Both backends of every declared seam
         run: python -m pytest -q -p no:cacheprovider -rs tests/unit/platform
 
+  # BLOCKING ON A PULL REQUEST, A WARNING ON MAIN (owner decision, 2026-11-30). A pull request is where a
+  # change can bring an advisory in, so there the lane still fails. On main (push, the weekly schedule, a
+  # manual run) an advisory is usually published against a pin nobody touched that day: it used to fail the
+  # gate and so every deploy until the pin moved (15 runs, Nov 14-19 the longest). There it is a warning,
+  # and one tracking issue lists what was found (devtools/quality/audit_issue.py), closed again once clean.
   dependency-scan:
     name: Dependency audit
     needs: [preflight]
-    if: needs.preflight.outputs.run_python == 'true' && needs.preflight.outputs.full_ci == 'true'
+    if: needs.preflight.outputs.run_python == 'true'
+    permissions:
+      contents: read
+      # Write: the tracking issue, from main only (the step is skipped on pull requests).
+      issues: write
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -350,6 +370,8 @@ jobs:
       # Audits the RESOLVED environment rather than the pin file, so a vulnerable transitive
       # dependency nobody pinned is still reported.
       - name: pip-audit the installed environment
+        id: audit
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         run: |
           set -euo pipefail
           # The runner's own pip and setuptools are part of the audited environment. They are
@@ -362,7 +384,44 @@ jobs:
           # No --strict: it fails on any distribution that could not be audited, which
           # includes the editable meshpipeline that --skip-editable deliberately skips.
           # A real advisory still fails this lane on its own exit code.
-          pip-audit --skip-editable --progress-spinner off
+          rc=0
+          pip-audit --skip-editable --progress-spinner off -f json -o "${RUNNER_TEMP}/pip-audit.json" || rc=$?
+          # the findings in this log too, as the table the issue carries
+          python devtools/quality/audit_issue.py "${RUNNER_TEMP}/pip-audit.json" "${GITHUB_SHA}" "-" || true
+          exit "${rc}"
+      - name: Report the audit on main (tracking issue)
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.audit.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOME: ${{ steps.audit.outcome }}
+        run: |
+          set -euo pipefail
+          title="$(python devtools/quality/audit_issue.py --title)"
+          open="$(gh issue list --repo "${REPO}" --state open --search "in:title \"${title}\"" --json number,title \
+                    --jq "map(select(.title == \"${title}\")) | .[0].number // empty")"
+          if [ "${OUTCOME}" = "success" ]; then
+            if [ -n "${open}" ]; then
+              gh issue close "${open}" --repo "${REPO}" --comment "The audit of \`${SHA:0:12}\` is clean (${RUN_URL})."
+            fi
+            exit 0
+          fi
+          if ! body="$(python devtools/quality/audit_issue.py "${RUNNER_TEMP}/pip-audit.json" "${SHA}" "${RUN_URL}")"; then
+            echo "::warning title=Dependency audit did not run::pip-audit failed without a report; see the step above"
+            exit 0
+          fi
+          echo "::warning title=Known vulnerabilities on main::the dependency audit found advisories; this does not block the deploy. See the tracking issue."
+          if [ -z "${open}" ]; then
+            gh issue create --repo "${REPO}" --title "${title}" --body "${body}"
+          else
+            before="$(gh issue view "${open}" --repo "${REPO}" --json body --jq .body | grep '^| `' || true)"
+            gh issue edit "${open}" --repo "${REPO}" --body "${body}"
+            if [ "${before}" != "$(printf '%s\n' "${body}" | grep '^| `' || true)" ]; then
+              gh issue comment "${open}" --repo "${REPO}" --body "The advisories changed at \`${SHA:0:12}\` (${RUN_URL}); the table above is current."
+            fi
+          fi
 
   codeql:
     name: CodeQL
@@ -639,6 +698,46 @@ jobs:
           python3 tests/integration/assert_integration_coverage.py \
             --shard-artifacts integration-reports --shards 3
 
+  # THE CAD-REPAIR NATIVE TESTS, ON THE PULL REQUEST THAT TOUCHES THE REPAIR CODE. The full native tier runs inside
+  # the mesh image only at release (`make release-validate`), and v0.2.8 found 33 repair tests that had been failing
+  # there for several merges with nobody looking. This lane runs that slice (tests/native/*repair*, `run_tier.sh
+  # repair`) whenever a change touches src/meshpipeline/cad/, a tests/native/*repair* module or the tier's own runner
+  # (devtools/quality/ci_scope.py `run_repair_native`), on pull requests too - unlike the image lanes above, which
+  # run only on main.
+  #
+  # THE SAME MESH IMAGE THE IMAGES LANE BUILDS: the same Dockerfile target through the same Actions layer cache
+  # (scope image-mesh, read here, written by that lane), so only the layers this commit changed are rebuilt -
+  # minutes, not the cold OpenFOAM build. The build also stamps MESH_SOURCE_TREE, which the tier runner checks before
+  # it trusts an image to be this checkout's.
+  repair-native:
+    name: Native CAD-repair tests (mesh image)
+    needs: [preflight]
+    if: needs.preflight.outputs.run_repair_native == 'true'
+    # THE HEAVY LANE, as the image targets: the mesh image plus a native test session (see `images` for why the
+    # variable is unset today and falls back to the standard runner)
+    runs-on: ${{ vars.HEXERA_RUNNER_HEAVY || 'ubuntu-24.04' }}
+    # a cold mesh build can take 36 minutes (see `images`), and the tier itself runs for tens of minutes
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+          persist-credentials: false
+      - name: Resolve the authoritative product version and the source tree
+        run: |
+          echo "APP_VERSION=$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' src/meshpipeline/__init__.py | head -1)" >> "$GITHUB_ENV"
+          echo "MESH_SOURCE_TREE=$(bash tests/integration/source_digest.sh)" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487  # v4.0.0
+      # ONE LINE with the tag spelled out, for the reproducibility scan (see `images`). Cache READ only: the images
+      # lane owns the image-mesh scope, and this build differs from its by the MESH_SOURCE_TREE stamp alone.
+      - name: Build the mesh image
+        run: docker buildx build --load --cache-from "type=gha,scope=image-mesh" --target mesh --build-arg APP_VERSION="$APP_VERSION" --build-arg MESH_SOURCE_TREE="$MESH_SOURCE_TREE" -t meshpipeline-mesh:ci .
+      - name: CAD-repair native tests inside the mesh image
+        env:
+          MESH_IMAGE: meshpipeline-mesh:ci
+        run: bash tests/native/run_tier.sh repair
+
   ui:
     name: UI in a real browser
     needs: [preflight]
@@ -700,6 +799,7 @@ jobs:
       - images
       - integration
       - integration-tier
+      - repair-native
       - ui
       - web
     # `always()` would also fire for a run the concurrency group cancelled, posting a red required
@@ -708,6 +808,10 @@ jobs:
     if: ${{ !cancelled() && needs.preflight.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Write: re-running a deploy this gate held back (the last step). Nothing else here uses the token.
+      actions: write
     steps:
       - name: Verify every selected lane
         env:
@@ -733,6 +837,7 @@ jobs:
             images=${{ needs.images.result }}
             integration=${{ needs.integration.result }}
             integration-tier=${{ needs.integration-tier.result }}
+            repair-native=${{ needs.repair-native.result }}
             ui=${{ needs.ui.result }}
             web=${{ needs.web.result }}
         run: |
@@ -760,3 +865,33 @@ jobs:
             esac
           done <<< "$SELECTED_RESULTS"
           exit "$failures"
+      # A VERDICT THAT CAME LATE STILL RELEASES ITS DEPLOY. deploy.yml's await-ci fails the moment this gate fails,
+      # and gives up after 68 minutes - so a lane that flaked and was re-run green, or a CI run slower than that
+      # (runners queued), left main's deploy red with nothing to re-run it: nine deploys on main stayed red after
+      # their CI went green on a re-run (e.g. 46269681661, 45930085944), six more hit the deadline (39927546173).
+      # So when this gate passes for main's head, a deploy of the same commit that stopped AT THE GATE is re-run
+      # from its failed jobs. Nothing else is: a deploy that failed later, or one for a commit main has moved past,
+      # is left alone. Best effort - it never changes this gate's verdict.
+      - name: Release the deploy this gate held back
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/${REPO}/commits/main" --jq '.sha')"
+          if [ "${head}" != "${SHA}" ]; then
+            echo "main has moved on (${head:0:7}); its own deploy covers it"; exit 0
+          fi
+          run="$(gh api "repos/${REPO}/actions/workflows/deploy.yml/runs?head_sha=${SHA}&event=push&per_page=1" \
+                   --jq '.workflow_runs[0] | select(.status == "completed" and .conclusion == "failure") | .id')"
+          [ -n "${run}" ] || { echo "no failed deploy of ${SHA:0:7} to release"; exit 0; }
+          held="$(gh api "repos/${REPO}/actions/runs/${run}/jobs?per_page=100" \
+                    --jq '[.jobs[] | select(.name == "Wait for CI on this commit" and .conclusion == "failure")] | length')"
+          if [ "${held}" -eq 0 ]; then
+            echo "deploy run ${run} failed after the gate, not at it - left for a person"; exit 0
+          fi
+          echo "deploy run ${run} stopped at the gate before this verdict; re-running its failed jobs"
+          gh run rerun "${run}" --failed --repo "${REPO}"

@@ -165,3 +165,87 @@ def test_the_new_ops_are_v5_class_only_and_bounded() -> None:
     # below split_angle's 30 deg floor, never unbounded
     assert REGISTRY["split_turn"].params_schema["properties"]["max_deg"]["minimum"] < 30
     assert REGISTRY["cut_knife"].params_schema["properties"]["width_mm"]["maximum"] == 0.1
+
+
+def test_reapproximate_is_aimed_at_the_measured_spline_faces_only() -> None:
+    """Fast loop: on the wave it declined "no_valid_face" 27 of 27 times, every one reproduced on a plane or cylinder;
+    the cause names the spline faces per op (`op_targets`, data), and none makes the op unaimable (no slot spent)."""
+    rows = [{"a": "F1", "b": "F4", "relation": "adjacent", "edge_angle_deg": 20.0, "by_member": {"gmsh_prod": 2}}]
+    faces = {"F1": {"type": "Cylinder", "width_mm": 9.0},
+             "F4": {"type": "BSplineSurface", "c1_breaks": 2, "c0_breaks": 0, "degree": 2, "width_mm": 9.0}}
+    cause = FL.local_cause(rows, faces, h_mm=10.0, member="gmsh_prod", diag_mm=100.0)
+    assert cause is not None and cause["op_targets"]["reapproximate"] == [f for f in cause["aim"] if f == "F4"]
+    d = _mesher(FL.CLASS, aim=["F1", "F4"], op_targets={"reapproximate": ["F4"]})
+    assert seq.params_for("reapproximate", d)[0] == ["F4"]
+    assert seq.params_for("defeature", d)[0] == ["F1", "F4"]          # every other op keeps the whole aim
+    analytic = _mesher(FL.CLASS, aim=["F1"], op_targets={"reapproximate": []})
+    assert seq.aim_reason("reapproximate", analytic) is not None
+    assert seq.aim_reason("split_angle", analytic) is None
+
+
+def test_a_touching_pair_of_curved_faces_gets_split_turn_and_a_planar_one_does_not_spend_a_slot_on_it() -> None:
+    """Fast loop: most "touching" pairs on the wave were a sub-slip GAP between curved faces whose facets sag across
+    it (6d1c4eab6f18: r 4.0 / 4.1 mm cylinders, 0.1 mm apart, h 21 mm), where imprint has no section to cut; the row
+    offers split_turn second. A pair with no curved face names no split_turn target, so it is unaimable."""
+    assert FL.KIND_REPAIRS["touching"][:2] == (("imprint_crossing",), ("split_turn",))
+    rows = [{"a": "F169", "b": "F178", "relation": "touching", "gap_mm": 0.1, "by_member": {"gmsh_prod": 44}}]
+    curved = {"F169": {"type": "Cylinder", "min_radius_mm": 4.0, "deg_per_h": 303.0, "span_deg": 360.0,
+                       "width_mm": 1.94},
+              "F178": {"type": "Cylinder", "min_radius_mm": 4.1, "deg_per_h": 296.0, "span_deg": 360.0,
+                       "width_mm": 8.86}}
+    cause = FL.local_cause(rows, curved, h_mm=21.0, member="gmsh_prod", diag_mm=211.0)
+    assert cause is not None and cause["kind"] == "touching"
+    assert sorted(cause["op_targets"]["split_turn"]) == ["F169", "F178"] == sorted(cause["turn_faces"])
+    faces, params = seq.params_for("split_turn", _mesher(FL.CLASS, **cause))
+    assert sorted(faces) == ["F169", "F178"] and params["max_deg"] < 30
+    flat = FL.local_cause([{**rows[0], "relation": "adjacent", "edge_angle_deg": 170.0}],
+                          {"F169": {"type": "Plane", "width_mm": 9.0}, "F178": {"type": "Plane", "width_mm": 9.0}},
+                          h_mm=21.0, member="gmsh_prod", diag_mm=211.0)
+    assert flat is not None and flat["kind"] == "knife_edge" and flat["op_targets"]["split_turn"] == []
+    assert seq.aim_reason("split_turn", _mesher(FL.CLASS, **flat)) is not None
+    assert seq.aim_reason("cut_knife", _mesher(FL.CLASS, **flat)) is None
+
+
+def test_a_closed_face_is_split_around_at_a_quarter_and_its_whole_closed_chain_with_it() -> None:
+    """f62ed385ec02 (a 6.35 mm rod bent into a loop, 4 closed B-spline faces, h 31 mm): only F1/F2/F4 crossed, so the
+    straight tube F3 was left whole and gmsh_default overlapped on it; split around at 90 deg and along at the sag
+    angle, all four faces, the part passed all four members (around at 22.5-45 deg gmsh_alt failed on the strips)."""
+    tube = {"type": "BSplineSurface", "closed": True, "min_radius_mm": 3.175, "deg_per_h": 560.0, "width_mm": 6.0}
+    rows = [{"a": "F1", "b": "F1", "relation": "same_face", "by_member": {"gmsh_default": 20}},
+            {"a": "F2", "b": "F4", "relation": "apart", "by_member": {"gmsh_default": 3}},
+            {"a": "F4", "b": "F4", "relation": "same_face", "by_member": {"gmsh_default": 5}}]
+    faces = {"F1": tube, "F4": tube, "F3": {**tube, "chained": True}, "F9": {"type": "Plane", "chained": True}}
+    cause = FL.local_cause(rows, faces, h_mm=31.0, member="gmsh_default", diag_mm=210.0)
+    assert cause is not None and cause["kind"] == "closed_face"
+    assert cause["turn_faces"] == ["F1", "F4", "F3"]                    # the chained tube, never the plane
+    assert cause["op_params"]["split_turn"] == {"max_deg": 22.5, "closed_deg": FL.CLOSED_TURN_DEG}
+    assert seq.params_for("split_turn", _mesher(FL.CLASS, **cause)) == (
+        ["F1", "F4", "F3"], {"max_deg": 22.5, "closed_deg": 90.0})
+    # a sliver cause on a closed micro fillet ring takes no chain (e357818b22f8: every bead of the part)
+    ring = {"type": "Torus", "closed": True, "min_radius_mm": 0.01, "width_mm": 0.06, "aspect": 150.0}
+    sliver = FL.local_cause([{"a": "F9", "b": "F9", "relation": "same_face", "by_member": {"gmsh_prod": 4}}],
+                            {"F9": ring, "F10": {**tube, "chained": True}}, h_mm=3.4, member="gmsh_prod",
+                            diag_mm=34.0)
+    assert sliver is not None and sliver["kind"] == "sliver" and sliver["turn_faces"] == ["F9"]
+    # a cause on open faces keeps the one angle (no chained faces ride without a closed crossed face)
+    pipe = {**tube, "closed": False, "span_deg": 180.0}
+    open_cause = FL.local_cause([{"a": "F1", "b": "F1", "relation": "same_face", "by_member": {"gmsh_default": 2}}],
+                                {"F1": pipe, "F3": {**tube, "chained": True}}, h_mm=31.0, member="gmsh_default",
+                                diag_mm=210.0)
+    assert open_cause is not None and open_cause["turn_faces"] == ["F1"]
+    assert "closed_deg" not in open_cause["op_params"]["split_turn"]
+
+
+def test_the_closed_chain_walks_shared_edges_through_closed_faces_only() -> None:
+    adj = {1: [2, 5], 2: [1, 3], 3: [2, 4], 4: [3], 5: [1, 6], 6: [5]}
+    closed = {1, 2, 3, 4, 6}
+    assert FL.closed_chain([1], adj.__getitem__, closed.__contains__) == [1, 2, 3, 4]   # 5 is open: 6 not reached
+    assert FL.closed_chain([1], adj.__getitem__, closed.__contains__, limit=2) == [1, 2]
+
+
+def test_split_turn_takes_a_closed_turn_angle() -> None:
+    from meshpipeline.cad.repair_v4.ops import REGISTRY
+
+    props = REGISTRY["split_turn"].params_schema["properties"]
+    assert props["closed_deg"]["minimum"] >= 2 and props["closed_deg"]["maximum"] >= FL.CLOSED_TURN_DEG
+    assert "closed_deg" not in REGISTRY["split_turn"].params_schema["required"]

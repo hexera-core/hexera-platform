@@ -444,7 +444,7 @@ INVENTORY: list[Group] = [
         EnvVar("CRS_V5_FILE_WALL_S", "1800", kind="float", exposure="internal",
                help="CRS v5: seconds the whole file may take (read, heal, class repairs, broader repair, delivery); the repair node waits this plus CAD_REPAIR_TIMEOUT_S so the v3 fallback keeps its own clock"),
         EnvVar("CRS_V5_SEARCH_WALL_S", "600", kind="float", exposure="internal",
-               help="CRS v5: seconds of the broader repair's search (the class loop gets half of it on top), inside CRS_V5_FILE_WALL_S"),
+               help="CRS v5: seconds of the broader repair's search (the class loop gets limits.CLASS_LOOP_SHARE of it on top), inside CRS_V5_FILE_WALL_S"),
         EnvVar("CRS_V5_FORCE_FAIL", "false", kind="bool", exposure="internal",
                help="verification hook only: the v5 engine raises before reading the file, so the automatic v3 fallback can be proved on a deployed environment; never set in production"),
         EnvVar("CRS_V5_EVENT_LOG", "", exposure="internal",

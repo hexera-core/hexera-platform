@@ -24,6 +24,10 @@ HEATS, per candidate, on its own copy (ops never mutate the state they are given
   (b) local validity on the touched bodies: dropped when the defect's code remains or a new hard code appears;
   (c) local mesh with the failing member on the touched bodies (mesher defects; `verify_local` does b and c).
 RANK: defect gone > no new failures > least geometric deviation > least volume change > rule seed > cheapest.
+MOVED (CRS v5 fix #2): a candidate whose local check says the failure only MOVED (`loop.moving`: the worst element
+left with a better min SICN, the member still failing) is kept as progress only when nothing repaired the defect
+(best SICN first): the round's full check keeps or reverts it, the next round re-diagnoses the element where it went,
+and the defect is never `fixed` for it.
 Every entrant runs (no early stop on a surviving seed, owner 2026-11-29: the least change wins), except on the largest
 parts (`budget_for`: sequential, first survivor) where the budget forbids it.
 
@@ -356,6 +360,9 @@ MIN_SLICE_S = 30.0
 #: an applied candidate whose local check would get less than this before the loop's deadline is not checked (a
 #: SLICE stop: the check cannot finish, and the loop's wall is a hard cap)
 MIN_LOCAL_S = 5.0
+#: no entrant (nor the paid tier) is started with less than this left of its tournament's slice: an op given 1-3 s is
+#: killed before it can apply anything (fix 5, measured on fa37bbd5673b: conformalise took ~8 s where it applied)
+MIN_START_S = 10.0
 #: why an entrant was stopped by its tournament's slice (`Match.reason_key`); the defect may get a second turn
 SLICE = Q.SLICE
 #: CRS v5 r2 fix I: an overlap cluster plays at most this many pair tournaments per round (the most any cluster of
@@ -364,23 +371,35 @@ MAX_CLUSTER_PAIRS = 16
 MIN_PAIR_S = 1.0
 #: why a cluster's pair was not played: the cluster's per-round cap (`MAX_CLUSTER_PAIRS`)
 CLUSTER_CAP = "cluster_cap"
+#: CRS v5 overlap throughput (wave snap-nrm-202611290944: 17 of the 23 invalid files with overlaps never got to play
+#: their pairs): a cluster of this many pairs or more is first played WHOLE, under this cause kind (its menu row)
+MIN_WHOLE_PAIRS = 2
+WHOLE_CLUSTER = "whole_cluster"
+
+
+#: CRS v5 fix #2: a low_quality candidate that moved the worst element away (better min SICN) while the member still
+#: fails. Kept as PROGRESS when nothing repaired the defect - the round's full check keeps or reverts it and the next
+#: round re-diagnoses the element where it went - but never counted as a repair (`Match.result`, `skipped_why`)
+MOVED = "moved"
 
 
 @dataclass
 class _Run:
     entrant: Entrant
     match: Match
-    ws: Workspace | None = None          # the candidate's state when it survived
+    ws: Workspace | None = None          # the candidate's state when it survived (or moved: `partial`)
     gone: bool = False
     new_hard: bool = False
     checked: bool = False                # a local check was had (for the counters)
     local_s: float = 0.0
+    partial: bool = False                # fix #2: moved, not repaired
+    sicn: float | None = None            # the member's min SICN on the region after it (a moved candidate's rank)
 
 
 def _take(run: _Run, done: _Run) -> None:
     """Copy a finished heat (run on a private copy) back onto the run the tournament logs."""
     run.match, run.ws, run.gone, run.new_hard = done.match, done.ws, done.gone, done.new_hard
-    run.checked, run.local_s = done.checked, done.local_s
+    run.checked, run.local_s, run.partial, run.sicn = done.checked, done.local_s, done.partial, done.sicn
 
 
 def pairs_by_volume(defect: Defect) -> list[Pair]:
@@ -437,6 +456,12 @@ class Tournament:
             counters.skipped_why[why] += 1
             counters.sliced = why == SLICE      # the loop may give it a second turn (and then un-counts this skip)
             return ws
+        if why == MOVED:
+            # fix #2: progress, not a repair - the state is kept for the round's full check, the defect stays unrepaired
+            counters.tally("skipped", defect)
+            counters.skipped_why[MOVED] += 1
+            counters.kept_in_round += 1
+            return won
         counters.tally("fixed", defect)
         counters.kept_in_round += 1
         return won
@@ -446,6 +471,12 @@ class Tournament:
         """A body_overlap cluster, one tournament PER PAIR (owner note 1): one bad pair never blocks the rest. At most
         `MAX_CLUSTER_PAIRS` pair tournaments per round, and none started without wall to run an entrant in: the
         pairs not played are counted and said in ONE line (the next round re-diagnoses what is left)."""
+        whole = self._whole(pool, ws, defect, counters=counters, step=step)
+        if whole is not None:
+            counters.pairs_fixed += len(defect.pairs)
+            counters.kept_in_round += 1
+            counters.tally("fixed", defect)
+            return whole
         current, gone, played = ws, 0, 0
         pairs = pairs_by_volume(defect)
         for k, pair in enumerate(pairs):
@@ -460,7 +491,7 @@ class Tournament:
             games = self._games
             won, why = self.play(pool, current, defect, pair=pair, counters=counters, step=step)
             played += self._games - games
-            if won is None:
+            if won is None or why == MOVED:
                 counters.pairs_skipped += 1
                 counters.skipped_why[why] += 1
                 continue
@@ -473,6 +504,19 @@ class Tournament:
             counters.tally("skipped", defect)
             step(f"{Q.defect_line(defect)} -> cluster partly repaired: {gone} of {len(defect.pairs)} pairs")
         return current
+
+    def _whole(self, pool: Any, ws: Workspace, defect: Defect, *, counters: Q.SeqCounters,
+               step: Callable[[str], None]) -> Workspace | None:
+        """CRS v5 overlap throughput: a cluster of `MIN_WHOLE_PAIRS` or more pairs first gets ONE tournament over the
+        WHOLE cluster (its row `overlap_self_intersection:whole_cluster`: one General Fuse, one guard, one local
+        check). Its winner's state, or None - and then the pairs are played one by one, as before."""
+        if len(defect.pairs) < MIN_WHOLE_PAIRS or self._cluster_stop(0) is not None:
+            return None
+        whole = dataclasses.replace(defect, cause={**(defect.cause or {}), "kind": WHOLE_CLUSTER})
+        won, why = self.play(pool, ws, whole, counters=counters, step=step)
+        if won is None:
+            step(f"{Q.defect_line(defect)} -> the whole cluster at once: {why}; pair by pair")
+        return won
 
     def _cluster_stop(self, played: int) -> tuple[str, str] | None:
         """(reason key, why) the cluster's NEXT pair is not played, or None. Measured on the round-2 wave (df39e5e29):
@@ -518,7 +562,7 @@ class Tournament:
         if paid and self._in_slice() and not any(r.match.reason_key == WALL for r in entered):
             # the PAID tier (the agent), after the free heats and told what they did; it decides whether to enter.
             # Its own cap (<= 3) is the source's; the part-size budget still bounds how many run and how.
-            solved = any(r.ws is not None for r in entered)
+            solved = any(r.ws is not None and not r.partial for r in entered)
             extra = self._entrants(dataclasses.replace(brief, tried=tuple(r.match for r in runs), solved=solved),
                                    paid, seen)
             if extra:
@@ -533,11 +577,14 @@ class Tournament:
         survivors = [r for r in entered if r.ws is not None]
         winner = min(survivors, key=lambda r: self._rank(r, entrants.index(r.entrant)), default=None)
         for r in survivors:
-            r.match.result = "won" if r is winner else "survived"
+            # fix #2: a moved candidate is `moved` whether it ranks first or not - only a pass is ever "won"
+            r.match.result = MOVED if r.partial else "won" if r is winner else "survived"
             if r is not winner:
-                r.match.reason = "ranked below the winner"
-        verdict = (f"won by [{winner.entrant.tier}] {winner.match.op}" if winner is not None
-                   else "unrepaired: no candidate survived the heats")
+                r.match.reason = f"ranked below the winner; {r.match.reason}" if r.partial else "ranked below the winner"
+        verdict = ("unrepaired: no candidate survived the heats" if winner is None
+                   else f"not repaired, improved: [{winner.entrant.tier}] {winner.match.op} moved the worst element "
+                        f"(the member still fails; the round's full check keeps or reverts it)" if winner.partial
+                   else f"won by [{winner.entrant.tier}] {winner.match.op}")
         step(f"{head} -> tournament of {len(entered)} ({budget.why}): {verdict}")
         for run in runs:
             run.match.tournament = self._games
@@ -551,7 +598,7 @@ class Tournament:
         if winner is None:
             sliced = any(r.match.reason_key == SLICE for r in entered)
             return None, WALL if walled else SLICE if sliced else "no_survivor" if aimable else "unaimable"
-        return winner.ws, ""
+        return winner.ws, MOVED if winner.partial else ""
 
     # -- CRS v5 r2: the tournament's slice of the class loop's wall --
 
@@ -568,7 +615,11 @@ class Tournament:
         return now + min(left, max(MIN_SLICE_S, share))
 
     def _in_slice(self) -> bool:
-        return self._slice_end is None or self.clock() < self._slice_end
+        """Is there slice left to START something in? At least `MIN_START_S` (CRS v5 fast loop, fix 5: the paid tier's
+        entrants started with 1 s of slice left, so each op ran under a 1-3 s timeout and was killed - conformalise
+        "exceeded 1.0s" three times on fa37bbd5673b; such an entrant is now `not_run` on the slice, and the defect
+        keeps its second turn)."""
+        return self._slice_end is None or self.clock() < self._slice_end - MIN_START_S
 
     @staticmethod
     def _entrants(brief: Brief, sources: Sequence[EntrantSource], seen: set[tuple]) -> list[Entrant]:
@@ -696,7 +747,7 @@ class Tournament:
                 continue
             if run.match.reason_key == WALL:
                 stop = "the file's wall"
-            elif budget.early_stop and run.ws is not None:
+            elif budget.early_stop and run.ws is not None and not run.partial:
                 # the LARGEST parts only (> LARGE_PART_MAX_FACES): one entrant at a time is a memory/wall budget, and
                 # here the first survivor wins. Everywhere else every entrant runs and the least change wins.
                 stop = "an earlier entrant survived every heat (sequential early stop)"
@@ -785,6 +836,12 @@ class Tournament:
         mesh = defect.kind == Q.MESHER and bool(defect.member)
         if local.new_hard:
             self._set(run, applied=True, key="new_defect", reason=local.line(), heat="validity", result="new_defect")
+        elif not local.gone and detail.get("moved"):
+            # fix #2: the worst element moved away and the member still fails: progress, never a repair
+            self._set(run, applied=True, key=MOVED, reason=local.line(), heat="mesh", result=MOVED)
+            run.ws, run.partial = applied.ws, True
+            sicn = detail.get("member_min_sicn")
+            run.sicn = float(sicn) if sicn is not None else None
         elif not local.gone:
             self._set(run, applied=True, key="still_there", reason=local.line(), heat="mesh" if mesh else "validity",
                       result="still_there")
@@ -797,6 +854,8 @@ class Tournament:
 
     @staticmethod
     def _rank(run: _Run, index: int) -> tuple:
+        """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then least change."""
         m = run.match
-        return (not run.gone, run.new_hard, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
+        sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
+        return (not run.gone, run.new_hard, sicn, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
                 round((m.volume_change or 0.0) / VOLUME_TIE), not run.entrant.seed, len(run.entrant.repair), index)

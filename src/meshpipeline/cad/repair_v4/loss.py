@@ -239,7 +239,8 @@ def from_kernel(value: dict, *, keep_fraction: float = KEEP_FRACTION) -> LossRep
                 "self_intersecting": list(value.get("self_intersecting") or []),
                 "tessellated": dict(value.get("tessellated") or {}),
                 # CRS v5 r2h: the bodies the exact screen kept unchanged, with no Boolean
-                "screened": list(value.get("screened") or [])},
+                "screened": list(value.get("screened") or []),
+                "shape_screened": list(value.get("shape_screened") or [])},
     )
 
 

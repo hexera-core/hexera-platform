@@ -1,6 +1,6 @@
 # Responsibility: the parent side of CRS v5's overlap_self_intersection ops (build step 8): `boolean_by_volume`,
-#                 `fragment_drop_small`, `drop_duplicate_body` - schemas, validation, the worker call.
-# Owns: the three Op classes and `OPS`.
+#                 `fragment_drop_small`, `drop_duplicate_body`, `resolve_cluster` - schemas, validation, the worker call.
+# Owns: the four Op classes and `OPS`.
 # Boundaries: no OCCT here; the kernels are `repair_v5.overlap_kernel`. Applying a record (and a decline) is
 #             bodies.py's `_run`/`_apply`, shared by every body op. Never proposed by v4's sweeps (`applies_to` is
 #             False): only v5's class menu names them.
@@ -98,4 +98,32 @@ class DropDuplicateBody:
         return _apply(ws, self.name, {"bodies": list(targets)}, value)
 
 
-OPS: tuple[Any, ...] = (BooleanByVolume(), FragmentDropSmall(), DropDuplicateBody())
+class ResolveCluster:
+    """A WHOLE overlap cluster in one General Fuse: every piece given to one body by volume and identity (duplicate
+    dropped, mostly-inside body fused, else the smaller cut by the larger), each body's pieces glued back into one
+    solid that shares its faces with its neighbours. No piece is thrown away."""
+
+    name = "resolve_cluster"
+    params_schema: dict = {
+        "type": "object",
+        "properties": {"fuse_share": {"type": "number", "minimum": 0.05, "maximum": 1.0}},
+        "required": [],
+        "additionalProperties": False,
+        "x-targets": {"kind": "solid", "min": 2, "max": None},
+    }
+
+    def applies_to(self, site: Site) -> bool:
+        return False
+
+    def apply(self, pool: WorkerPool, ws: Workspace, targets: list[StableId], params: dict,
+              *, timeout_s: float) -> tuple[Workspace, Diff]:
+        ws.resolve(targets)
+        if len(set(targets)) < 2:
+            raise ValueError("resolve_cluster needs the cluster's bodies, at least two")
+        payload = {"bodies": [_index(ws, t, "B") for t in targets], "body_ids": list(targets),
+                   "fuse_share": float(params.get("fuse_share", FUSE_SHARE))}
+        value = _run(pool, ws, "v5_resolve_cluster", payload, timeout_s)
+        return _apply(ws, self.name, {"bodies": list(targets), "fuse_share": payload["fuse_share"]}, value)
+
+
+OPS: tuple[Any, ...] = (BooleanByVolume(), FragmentDropSmall(), DropDuplicateBody(), ResolveCluster())

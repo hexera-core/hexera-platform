@@ -64,8 +64,10 @@ from meshpipeline.cad.repair_v4.types import Site
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import crossing as X
 from meshpipeline.cad.repair_v5 import facet_local as FL
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import narrow as N
 from meshpipeline.cad.repair_v5 import open_shell as S
+from meshpipeline.cad.repair_v5 import per_body as PB
 from meshpipeline.cad.repair_v5 import quality as QL
 
 DefectClass = Literal[
@@ -220,19 +222,19 @@ def _close_cause(p: dict, h_mm: float) -> dict:
     need = (math.ceil(math.pi / math.acos(max(-1.0, 1.0 - gap / (2 * radius)))) if radius and gap > 0 else None)
     keys = ("a", "b", "solid_a", "solid_b", "body_a", "body_b", "surface_a", "surface_b", "gap_mm", "axis_angle_deg", "axis_offset_mm",
             "radius_a_mm", "radius_b_mm", "radius_mm", "plane_axis_tilt_deg", "plane_axis_gap_mm",
-            "split_aligned_coaxial", "point_a", "point_b", "cross")
+            "split_aligned_coaxial", "point_a", "point_b", "cross", "between")
     return {**{k: p[k] for k in keys if k in p}, "h_mm": h_mm, "segments_at_h": n, "sag_at_h_mm": round(sag, 6),
             "gap_over_sag": round(gap / sag, 4) if sag > 0 else None, "segments_needed": need,
             "same_body": _same_body(p)}
 
 
-def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict], min_sicn: dict[str, float | None]
-                  ) -> tuple[str, str, dict]:
+def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict], min_sicn: dict[str, float | None],
+                  diagonal_mm: float | None = None) -> tuple[str, str, dict]:
     """(class or `CHECKER_FAILED`, rule in words, cause) for one site. Pure.
 
     `pairs` are `v5_pair_facts` rows translated to stable ids (`a`/`b` face ids, `body_a`/`body_b`); `hard` the
     layer-1 hard findings on this site's entities as `{code, entities (stable), detail}`; `min_sicn` per failing
-    mesher."""
+    mesher; `diagonal_mm` the part's (the slip size a glue may close: `gap_close.kind_of`)."""
     failures = site.graph.get("failures") or []
     codes = {f["error_kind"] for f in failures if f.get("mesher") == "valid"} | set(site.graph.get("hard_codes") or [])
     codes |= {h["code"] for h in hard}
@@ -270,10 +272,14 @@ def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict
         if close:
             best = min(close, key=lambda p: (not _crossing_members(p), not p.get("split_aligned_coaxial"),
                                              p["gap_mm"]))
+            # CLOSE AIR GAPS (owner 2026-11-30, `gap_close`): the cause kind says air gap (closed, any size) or
+            # material wall (left to the check's thin-wall sizing), and picks the row
+            kind = GC.kind_of(best, h_mm=h_mm, diagonal_mm=diagonal_mm, coaxial=_near_coaxial(best))
             return ("close_faces",
                     f"{kinds} at {_close_reason(best, h_mm)}: faces {best['a']}-{best['b']} "
                     f"{best['gap_mm']:.4g} mm apart (h {h_mm:.4g} mm)",
-                    {**_close_cause(best, h_mm), **_repair_aim(close, best), "close_pairs": len(close)})
+                    {**_close_cause(best, h_mm), **_repair_aim(close, best), "close_pairs": len(close),
+                     **({"kind": kind} if kind else {})})
     if crossing:
         contacts = [p for p in near if p["gap_mm"] <= CONTACT_MM]
         printed = [pt for pt in site.graph.get("points") or [] if "point" in str(pt.get("tag", ""))]
@@ -283,7 +289,10 @@ def classify_site(site: Site, *, pairs: list[dict], h_mm: float, hard: list[dict
             return ("surface_crossing", f"{kinds}: {why}",
                     {"pairs": [{k: p.get(k) for k in ("a", "b", "gap_mm", "normal_angle_deg", "point_a", "surface_a",
                                                          "surface_b", "body_a", "body_b")} for p in contacts[:3]],
-                     "contacts": len(contacts), "printed_points": printed[:4]})
+                     "contacts": len(contacts), "printed_points": printed[:4],
+                     # fix 5: every point a mesher located here (HXT's crossing triangles too), for `crossing` to
+                     # map onto the face pair nearest it
+                     "located_points": [pt for pt in site.graph.get("points") or [] if pt.get("xyz")][:4]})
     if mesh_kinds & QUALITY_KINDS or site.kind == "sliver":
         soft = site.graph.get("soft") or []
         return ("low_quality", f"{'/'.join(sorted(mesh_kinds)) or 'sliver'} at site {site.id}",
@@ -345,16 +354,34 @@ def by_code_when_cut(defects: list[Defect], why: str) -> list[Defect]:
     return order(out)
 
 
+#: the mesh classes a CROSSING (overlapping facets, HXT `other`, a crash: the mesher made no mesh) is diagnosed into
+CROSSING_CLASSES: tuple[str, ...] = ("close_faces", "facet_crossing_local", "surface_crossing")
+
+
 def order(defects: list[Defect]) -> list[Defect]:
     """Validity first, by class priority; then the mesh tier cheapest class first (`COST_ORDER`), a
     `CHECKER_FAILED` last; stable within a class. A low_quality defect made from a layer-1 SOFT finding (step 10) is
-    not a validity failure: it goes with the mesh classes."""
+    not a validity failure: it goes with the mesh classes.
+
+    SAME SITE, CROSSING FIRST (shaft group, 2026-12-01): a mesher low_quality defect at the SAME site (defect id) as a
+    crossing defect goes right after the crossing classes. Where one place makes one mesher cross its facets and
+    another makes bad tets, the low quality is the same coarse surface seen by a mesher that got further; the crossing's
+    row (a split of the face) is the repair, and the loop re-checks the low_quality defect after it (`seq`: resolved by
+    the earlier repair). Measured on f9501251fb30 (shaft-in-bore, 7 dev copies): the shaft body B2 alone fails
+    gmsh_default (overlapping facets) and gmsh_prod (HXT) on its long cylinder F9 and gmsh_alt (low quality) there;
+    the low_quality tournament went first, its cause the torus seams nearby (collapse_edge: "seam", remove_small 376 s)
+    and spent the class loop's wall, so the crossing's split was never played - split_angle 90 on F9 alone takes B2
+    from 1/4 to 4/4."""
     rank = {c: i for i, c in enumerate(PRIORITY)}
     cost = {c: i for i, c in enumerate(COST_ORDER)}
+    crossing_sites = {d.id for d in defects if d.kind == "mesher" and d.cls in CROSSING_CLASSES}
+    after_crossings = max(cost[c] for c in CROSSING_CLASSES) + 0.5
 
-    def key(d: Defect) -> tuple[bool, int]:
+    def key(d: Defect) -> tuple[bool, float]:
         mesh_tier = d.kind != "validity" or d.code in QL.SOFT_CODES
         table = cost if mesh_tier else rank
+        if mesh_tier and d.kind == "mesher" and d.cls == QL.LOW_QUALITY and d.id in crossing_sites:
+            return mesh_tier, after_crossings
         return mesh_tier, table.get(d.cls or "unknown", len(table))  # type: ignore[call-overload]
     return sorted(defects, key=key)
 
@@ -649,15 +676,50 @@ def predicted_after(pool: Any, ws_before: Any, ws_after: Any, defect: Defect) ->
     return {m: sum(int(r["by_member"].get(m) or 0) for r in rows) for m in members}
 
 
+def _attach_local(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str, list[str]], *,
+                  h_mm: float) -> list[Defect]:
+    """`facet_local.attach_local` with each defect measured at ITS element size (`per_body.h_for`: an alone defect's
+    body is meshed at its own size). One call per distinct size; the list keeps its order."""
+    sizes = [PB.h_for(d, h_mm) for d in defects]
+    out = list(defects)
+    for h in dict.fromkeys(sizes):
+        at = [i for i, s in enumerate(sizes) if s == h]
+        for i, d in zip(at, FL.attach_local(pool, ws, [defects[i] for i in at], site_faces, h_mm=h), strict=True):
+            out[i] = d
+    return out
+
+
 def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[Defect], *, h_mm: float,
-             source_step: str | None = None, report: Any = None, pair_cache: PairCache | None = None) -> list[Defect]:
+             source_step: str | None = None, report: Any = None, pair_cache: PairCache | None = None,
+             per_body_s: float = 0.0, clock: Any = None) -> list[Defect]:
     """`defects` (the loop's, on `ws`, from `verdict` and its `sites`) with `cls`, `cause`, `rule` and `evidence`
     filled, in repair order. One `v5_pair_facts` call per site, shared by its defects. A site's extra measurement
     failing degrades its cause (pairs = []), never loses the defect. Then ONE `v5_brep_facts` call puts the
     invalid_brep_tolerance detectors' faults on the defects (`attach_faults`); the units verdict is handed to
-    `report(units=...)` whatever it is (the owner: report it either way)."""
+    `report(units=...)` whatever it is (the owner: report it either way).
+
+    FIRST, PER-BODY DIAGNOSIS (`per_body`, owner 2026-11-30), inside `per_body_s` seconds: each body (a contact pair,
+    a single body's region) meshed alone by the members the whole part fails; the members' failures there become the
+    defects of those members, located on the body that fails, and are classified below like every other defect."""
+    import time
+
     from meshpipeline.cad.repair_v4.sites import _call, _reverse
 
+    clock = clock or time.monotonic
+    per_body: dict | None = None
+    if per_body_s > 0:
+        start = clock()
+        bounded = Q.DeadlinePool(pool, start + per_body_s, clock, {},
+                                 why="not started: the per-body share of the wall is spent")
+        defects, alone_sites, done = PB.diagnose_alone(bounded, ws, verdict, defects, h_mm=h_mm, budget_s=per_body_s,
+                                                       clock=clock, locate_pool=pool)
+        sites = [*sites, *alone_sites]
+        if done.mode != "off":
+            per_body = done.fields()
+            from meshpipeline.cad.repair_v5 import events as EV
+
+            EV.emit(PB.EVENT, **per_body)
+            per_body["line"] = done.line()
     by_id = {s.id: s for s in sites}
     reverse = _reverse(ws)
     min_sicn = {m.name: getattr(m, "min_sicn", None) for m in getattr(verdict, "panel", []) or []
@@ -669,6 +731,10 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
     scanned: dict | None = None
     site_faces: dict[str, list[str]] = {}
     out: list[Defect] = []
+    # cheap first: the local crossing check (a fraction of a second per site) before the pair facts (up to their
+    # whole budget per site), so a spent diagnosis share never decides the class (`facet_local.measure_first`)
+    FL.measure_first(pool, ws, defects, {d.id: [e for e in s.entities if e[:1] == "F" and e in ws.indices]
+                                         for d in defects if (s := _site_of(d, by_id)) is not None}, h_mm=h_mm)
     for d in defects:
         site = _site_of(d, by_id)
         if site is None:
@@ -676,37 +742,41 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
             continue
         faces = [e for e in site.entities if e[:1] == "F" and e in ws.indices]
         site_faces[d.id] = faces
+        # per-body (owner 2026-11-30): a defect found on a body meshed ALONE is diagnosed at the size it was meshed at
+        h_d = PB.h_for(d, h_mm)
         if site.id not in pairs_of:
             lineage = str(getattr(ws, "original", "") or "")
-            ckey = (lineage, tuple(sorted(faces)), round(GAP_REACH_H * h_mm, 9))
+            ckey = (lineage, tuple(sorted(faces)), round(GAP_REACH_H * h_d, 9))
             cacheable = pair_cache is not None and bool(faces and lineage)
             hit = cached_pairs(pair_cache, ws, ckey, faces) if cacheable else None  # type: ignore[arg-type]
             if hit is not None:
                 pairs_of[site.id] = hit
             else:
-                answer = _call(pool, "v5_pair_facts", {"brep_path": ws.brep_path, "max_gap_mm": GAP_REACH_H * h_mm,
+                answer = _call(pool, "v5_pair_facts", {"brep_path": ws.brep_path, "max_gap_mm": GAP_REACH_H * h_d,
                                                         "faces": [ws.indices[f] for f in faces]}) if faces else None
                 pairs_of[site.id] = _translate_pairs((answer or {}).get("pairs", []), reverse)
                 if answer is not None and cacheable:
                     store_pairs(pair_cache, ws, ckey, pairs_of[site.id])  # type: ignore[arg-type]
-        pairs = pairs_of[site.id]
+        # ... and a body that fails alone is not failing at a partner: its close pairs are its own
+        pairs = PB.within(pairs_of[site.id], d)
         if d.kind == "mesher" and d.code in CLOSE_KINDS and not faces:
             # step 7: a failure that names no face is given the whole part's close pairs (one scan per file)
             pairs, scanned = whole_part_pairs(pool, ws, h_mm=h_mm, file_key=source_step)
         if d.kind == "mesher" and d.code in CLOSE_KINDS and pairs:
-            pairs = predicted(pool, ws, pairs, h_mm=h_mm)
+            pairs = predicted(pool, ws, pairs, h_mm=h_d)
         mine = set(site.entities) | set(d.entities)
         hard = [h for h in hard_all if d.kind == "validity" and h["code"] == d.code
                 and (mine & set(h["entities"]) or not h["entities"])]
         view = _own_view(site, d)
-        cls, rule, cause = classify_site(view, pairs=pairs, h_mm=h_mm, hard=hard, min_sicn=min_sicn)
+        cls, rule, cause = classify_site(view, pairs=pairs, h_mm=h_d, hard=hard, min_sicn=min_sicn,
+                                         diagonal_mm=getattr(ws, "part_diag_mm", None))
         if cls == "close_faces" and not faces:
             cause = {**cause, "located_by": "whole_part_scan"}
         out.append(dataclasses.replace(d, cls=cls, cause=cause, rule=rule,
                                        evidence=tuple(dict(f) for f in view.graph["failures"])))
     # round 2: a crossing close_faces did not confirm, measured where it is - within a face, across a shared edge, at
     # touching faces (`facet_local`: each gmsh member's own 2D mesh of the site's faces, the whole part if none)
-    out = FL.attach_local(pool, ws, out, site_faces, h_mm=h_mm)
+    out = _attach_local(pool, ws, out, site_faces, h_mm=h_mm)
     shells = [d for d in out if d.cls == S.CLASS]
     if shells:
         # v5 step 11: ONE shell measurement puts the open_shell_volume cause kind (gap / hole / sheet / ...) on them
@@ -738,15 +808,24 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
             regions[d.id] = (points, N.region_of(N.measure(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm))
     if regions:
         out = N.attach_regions(out, regions)
+        # ... and one where nothing small or narrow is near them is aimed at the CURVED STRIPS there (`quality.py`):
+        # the member's worst points over every site, one `v5_strip_facts` call per defect
+        strips: dict[str, Any] = {}
+        for d in [d for d in out if QL.wants_strips(d)]:
+            points = QL.strip_points(list(by_id.values()), d.member, list(d.cause.get("worst_points") or []),
+                                     getattr(verdict, "panel", ()) or ())
+            strips[d.id] = QL.strip_of(QL.measure_strips(pool, ws, points, h_mm=h_mm), reverse, h_mm=h_mm)
+        out = QL.attach_strips(out, strips)
     if report is not None:
         report(units=F.units_verdict(unit, (facts or {}).get("diag_mm"), (facts or {}).get("max_tolerance")),
                faults=[{"kind": f.kind, "entities": list(f.entities)[:8], "why": f.why} for f in faults],
                facts_truncated=bool((facts or {}).get("truncated")), facts_measured=facts is not None,
-               **({"close_scan": scanned} if scanned is not None else {}), quality=quality)
+               **({"close_scan": scanned} if scanned is not None else {}), quality=quality,
+               **({"per_body": per_body} if per_body is not None else {}))
     # v5 step 8: the overlap_self_intersection detectors (duplicate body, the self-intersection's faces)
     from meshpipeline.cad.repair_v5 import overlap as O
 
     out = O.attach_overlap_facts(out, O.measure_overlap(pool, ws, out), reverse)
     # v5 step 9: a surface_crossing defect's KIND (duplicate faces, true crossing, near-coincident) from one
     # measurement of the faces at it (`crossing.measure_crossings`); the kind picks the rule seed and aims the menu
-    return order(X.measure_crossings(pool, ws, out))
+    return order(PB.annotate(X.measure_crossings(pool, ws, out, h_mm=h_mm)))

@@ -297,11 +297,18 @@ def _composed_history(old: Any, new: Any, stages: list[tuple[Any, Any]], targets
     def in_scope(scope_maps: Any, kind: str, sub: Any) -> bool:
         return scope_maps is None or bool(scope_maps[kind].Contains(sub))
 
+    seen: dict[tuple[str, int], list[Any]] = {}
+
     def finals(kind: str, index: int) -> list[Any]:
+        # memoised: each entity is asked twice below (grouping, then recording), and every ask walks every stage
+        got = seen.get((kind, index))
+        if got is not None:
+            return got
         imgs = [old_maps[kind].FindKey(index)]
         for (stage, _), scope_maps in zip(stages, scopes, strict=True):
             imgs = [m for x in imgs
                     for m in (_after(stage, x) if in_scope(scope_maps, kind, x) else [x])]
+        seen[(kind, index)] = imgs
         return imgs
 
     hist = BRepTools_History()
@@ -770,7 +777,19 @@ def _fuse(payload: dict) -> dict:
     params = {"bodies": payload.get("body_ids", []), "fuzzy_mm": fuzzy,
               "measured": {"pairs": measured, "solids_before": len(targets), "solids_after": len(new_solids)},
               **({"healed_targets": heal["healed"]} if heal["healed"] else {})}
-    return _finish(payload, old, [*heal["stages"], (op.History(), None)], targets, new_solids, op="fuse",
+    # THE SOLIDS' OWN LINEAGE, FIRST (as fill_gap's): a Fuse's history speaks about faces, edges and vertices and
+    # reports its argument solids REMOVED, so the fused body read as born from nothing and a mesher defect's local
+    # check found no body before the repair to compare with ("cannot write region_before as STEP", contact repair
+    # 2026-11-30: every ("fill_gap", "fuse") entrant on the shaft-in-bore copies). Each target is MODIFIED into the
+    # result solid that holds most of it.
+    from OCP.BRepTools import BRepTools_History
+
+    lineage = BRepTools_History()
+    for t in targets:
+        into = new_solids[0] if len(new_solids) == 1 else max(new_solids, key=lambda s: _common_volume(t, s, 0.0))
+        lineage.AddModified(t, into)
+    return _finish(payload, old, [(lineage, None), *heal["stages"], (op.History(), None)], targets, new_solids,
+                   op="fuse",
                    params=params, start=start,
                    expected_solids=_solid_count(old) - len(targets) + len(new_solids))
 

@@ -321,6 +321,15 @@ def _unbounded_verdict(ws: Workspace, finding: dict, tier: Literal["cheap", "ful
 
 def _judged(fn: Callable[..., Verdict], pool: Any, ws: Workspace, original: str,
             cache: VerdictCache | None = None, **kw: Any) -> Verdict:
+    """`_judged_state`, with a checker call cut at its PHASE's end - the STEP export included - raised as the wall
+    (`assemble._phase_cut`, CRS v5 hard phase limits) rather than as a dead checker."""
+    from meshpipeline.cad.repair_v4.verdict.assemble import _phase_cut
+
+    return _phase_cut(lambda: _judged_state(fn, pool, ws, original, cache, **kw))
+
+
+def _judged_state(fn: Callable[..., Verdict], pool: Any, ws: Workspace, original: str,
+                  cache: VerdictCache | None = None, **kw: Any) -> Verdict:
     """`fn` (`cheap_verdict` / `verdict`) on workspace `ws`, judged as Task 16's `stages._judge` judges it.
 
     The checker reads STEP files, a workspace is a BREP, so the BREP is exported first (`step_for`). Declared
@@ -571,6 +580,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "resolve_cluster": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
     "rebuild_boundary_edge": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
@@ -616,6 +629,14 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
     "cut_knife": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
+    "fill_gap": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
+    "open_gap": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
@@ -1503,8 +1524,11 @@ _OP_FAMILY: dict[str, str] = {
     "drop_sheet": "remove",
     # round 2 fix G (v5_class_only, the facet_crossing_local class's)
     "split_turn": "face_split", "cut_knife": "remove",
+    # GAP CLOSING / CLOSE AIR GAPS (v5_class_only, the close_faces class's)
+    "fill_gap": "body", "open_gap": "body",
     # v5 class-menu ops (never swept here) and rescale (in no menu): filed so the family map stays total
     "boolean_by_volume": "body", "fragment_drop_small": "body", "drop_duplicate_body": "remove",
+    "resolve_cluster": "body",
     "rebuild_boundary_edge": "edge", "rebuild_seam": "edge", "sew_gap": "shell", "split_non_manifold": "shell",
     "rescale": "condition",
 }

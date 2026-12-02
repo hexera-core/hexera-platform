@@ -12,6 +12,7 @@ from tests.unit.cad.repair_v4.test_b24_seq_arm import _V, _Finding, _Judge, _loc
 from meshpipeline.cad.repair_v4 import seq
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.ops import OpDeclined
+from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5 import loop
 from meshpipeline.cad.repair_v5 import tournament as T
 
@@ -219,6 +220,10 @@ REPRESENTATIVE: dict[str, Defect] = {
     "overlap_self_intersection:duplicate_body": _defect("body_overlap", "overlap_self_intersection", "validity",
                                                         entities=("B1", "B2"), pairs=(("B1", "B2"),),
                                                         cause={"kind": "duplicate_body", "duplicates": ["B1|B2"]}),
+    # overlap throughput: a cluster of two or more pairs, played whole first (`Tournament._whole`)
+    "overlap_self_intersection:whole_cluster": _defect("body_overlap", "overlap_self_intersection", "validity",
+                                                       entities=("B1", "B2", "B3"), pairs=(("B1", "B2"), ("B2", "B3")),
+                                                       cause={"kind": "whole_cluster"}),
     "overlap_self_intersection:self_intersection": _defect("self_intersection", "overlap_self_intersection",
                                                            "validity", entities=("B1",),
                                                            cause={"aim": ["F3", "F4"]}),
@@ -236,9 +241,11 @@ REPRESENTATIVE: dict[str, Defect] = {
 # v5 step 10: one row per measured low_quality KIND; the cause carries the aim and the ops' parameters
 # (`repair_v5.quality._cause`), so every entrant is aimed and sized from it
 _MERGE = {"max_dev_mm": 0.5, "feature_deg": 30.0, "max_width_mm": 0.2, "refit_tol_mm": 0.5}
+_ENDS = {"ends": ["E3", "E4"], "max_length_mm": 0.1}
 _LQ_CAUSES = {
-    "sliver": {"kind": "sliver", "aim": ["F1"], "neighbour": "F2", **_MERGE},
-    "small_face": {"kind": "small_face", "aim": ["F1"], **_MERGE, "feature_deg": 180.0},
+    # the shared sliver ladder (`quality.SLIVER_LADDER`): the merge's neighbour, the face's short ends
+    "sliver": {"kind": "sliver", "aim": ["F1"], "neighbour": "F2", **_MERGE, **_ENDS},
+    "small_face": {"kind": "small_face", "aim": ["F1"], "neighbour": "F2", **_MERGE, "feature_deg": 180.0, **_ENDS},
     "small_edge": {"kind": "small_edge", "aim": ["E3"], "max_length_mm": 0.1, "max_width_mm": 0.1},
     "tiny_solid": {"kind": "tiny_solid", "aim": ["B2", "B1"], "max_volume_fraction": 1e-4, "partner": "B1"},
     "floating_solid": {"kind": "floating_solid", "aim": ["B2"], "max_volume_fraction": 1e-4},
@@ -249,6 +256,12 @@ _LQ_CAUSES = {
 for _kind, _cause in _LQ_CAUSES.items():
     REPRESENTATIVE[f"low_quality:{_kind}"] = dataclasses.replace(
         REPRESENTATIVE["low_quality"], kind="validity", code="small_face", member=None, cause=_cause)
+# a mesher low_quality defect with nothing small at its worst elements, aimed at the curved strips there
+# (`quality.strip_of`): split_angle sized by the measured turn, the general row's ops from the site's measurement
+REPRESENTATIVE["low_quality:curved_strip"] = dataclasses.replace(
+    REPRESENTATIVE["low_quality"], cause={"kind": "curved_strip", "aim": ["F1", "F2"], "faces": ["F1", "F2"],
+                                          "worst_points": [[0.0, 0.0, 0.0]],
+                                          "op_params": {"split_angle": {"max_deg": 60.0}}})
 # v5 step 9: one row per crossing KIND (repair_v5.crossing): the aim is the measured pair, the bodies its owners
 for _kind in ("duplicate_faces", "true_crossing", "near_coincident"):
     REPRESENTATIVE[f"surface_crossing:{_kind}"] = _defect(
@@ -296,6 +309,22 @@ for _kind in ("curved_face", "closed_face", "c1_break", "bad_param", "spline_ana
         "overlapping_facets", "facet_crossing_local", cause={"kind": _kind, "aim": ["F1", "F2"],
                                                             "op_params": _LOCAL_PARAMS, "pair": ["F1", "F2"],
                                                             "turn_faces": ["F1"]})
+# the sliver cause carries the shared ladder's sizes (`facet_local.sliver_sizes`), and its site the measured clashes
+REPRESENTATIVE["facet_crossing_local:sliver"] = _defect(
+    "overlapping_facets", "facet_crossing_local", measurement={**_DIAG, "clash_by_pair": {"F1|F2": 0.2}},
+    cause={"kind": "sliver", "aim": ["F1"], "op_params": _LOCAL_PARAMS, "pair": ["F1", "F2"], "turn_faces": ["F1"],
+           "neighbour": "F2", **_MERGE, **_ENDS})
+
+
+# CLOSE AIR GAPS (owner 2026-11-30): close_faces by the measured cause KIND (`gap_close.ROWS`); a two-body slip kind
+# is 0.02 mm apart on a 100 mm part (the glue's slip size is 0.1 mm), every other kind 2 mm
+for _kind in GC.ROWS:
+    _two = _kind.startswith("gap_two")
+    REPRESENTATIVE[f"close_faces:{_kind}"] = _defect(
+        cause={"kind": _kind, "a": "F1", "b": "F2", "gap_mm": 0.02 if "_slip" in _kind else 2.0,
+               "body_a": "B1", "body_b": "B2" if _two else "B1", "segments_needed": 12, "aim": ["F1", "F2"],
+               "face_pairs": [["F1", "F2"]], "aligned_faces": ["F1", "F2"], "coaxial": "_coaxial" in _kind},
+        measurement={"diagonal_mm": 100.0})
 
 
 def test_every_class_menu_row_has_a_representative_defect() -> None:
@@ -307,6 +336,11 @@ def test_every_class_menu_row_has_a_representative_defect() -> None:
 def test_every_repair_in_every_class_menu_is_aimable_and_parameterised(key: str, op: str) -> None:
     defect = REPRESENTATIVE[key]
     assert loop.table_key(defect) == key
+    if op in ("split_turn", "cut_knife") and key.split(":")[0] != "facet_crossing_local":
+        # the shared sliver ladder's split_turn is sized only by a crossing cause's measured curved faces: on a
+        # low_quality row it is unaimable (no entrant slot), never a NoParameters entrant
+        assert seq.aim_reason(op, defect) is not None
+        return
     assert seq.aim_reason(op, defect) is None
     targets, params = seq.params_for(op, defect)
     if op in seq.REGISTRY:

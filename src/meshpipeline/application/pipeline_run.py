@@ -1275,6 +1275,7 @@ async def _run_async(req: JobRequest) -> dict:
         _lineage_handed_back = ""      # ...and on a run that meshed a promoted repair
         _standalone: dict = {}
         _repaired = None
+        _held_ref = None               # the repair held for review, stored with the park
         if final_state.get("repair_report"):
             from meshpipeline.application.execution_fence import (
                 StaleWorkerFenced as _StaleFenced,
@@ -1381,6 +1382,13 @@ async def _run_async(req: JobRequest) -> dict:
                         section=_repair_section(final_state), owner_id=owner_id,
                         delivery_attempt=int(final_state.get("retry_count", 0) or 0),
                         execution_generation=_generation, fence_commit=_fence_report)
+                    # THE REPAIR WAITING FOR REVIEW, kept exactly as the person will review it
+                    # (application/repair_held.py): approving resumes the run with THIS repair,
+                    # never a second one. No row - it is not a deliverable until approved.
+                    if final_state.get("repair_review_wait"):
+                        from meshpipeline.application import repair_held as _held
+                        _held_ref = await _held.store(job_id=job_id, state=final_state,
+                                                      generation=_generation)
             except _StaleFenced:
                 jlog.warning("Worker FENCED at repair report registration (the job was cancelled "
                              "or taken over) - producing no terminal side effects. job_id=%s",
@@ -1534,6 +1542,8 @@ async def _run_async(req: JobRequest) -> dict:
         _review_plan = await _rrp.with_proposals(
             _review_plan, job_id,
             str((final_state.get("repair_attempt") or {}).get("stopped_because") or ""))
+        # ...and the park's waiting changes name the held repair their answer resumes with
+        _review_plan = _rrp.with_held(_review_plan, _held_ref)
         if _review_plan is not None and _review_plan.park:
             # `failed_reason` stays the decision's: terminal_finalize falls back to a plain failure
             # (with it) if the park cannot be written, and never stamps it on a parked row.

@@ -27,7 +27,7 @@ from typing import Any
 from meshpipeline.cad.repair_v4.kernel_calls import register
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 from meshpipeline.cad.repair_v5 import close_faces as CF
-from meshpipeline.cad.repair_v5.facet_local import relation_of
+from meshpipeline.cad.repair_v5.facet_local import closed_chain, face_kind, relation_of
 
 #: faces whose cause is measured per call (the most crossed first), pairs whose gap is measured
 MAX_FACT_FACES = 16
@@ -208,9 +208,10 @@ def v5_local_cross(payload: dict) -> dict:
     from OCP.BRep import BRep_Builder
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopoDS import TopoDS, TopoDS_Compound
 
-    from meshpipeline.cad.repair_v5.quality_kernel import dihedral_deg
+    from meshpipeline.cad.repair_v5.quality_kernel import _ancestors, dihedral_deg, sliver_facts
 
     started = time.monotonic()
     budget = float(payload.get("budget_s") or 90.0)
@@ -283,12 +284,39 @@ def v5_local_cross(payload: dict) -> dict:
         crossed[a] = crossed.get(a, 0) + total
         crossed[b] = crossed.get(b, 0) + total
     facts = {}
+    efmap = None
     for i in sorted(crossed, key=lambda k: -crossed[k])[:MAX_FACT_FACES]:
         try:
-            facts[str(i)] = face_facts(TopoDS.Face_s(faces.FindKey(i)), h_mm,
-                                       canonical_tol_mm=float(payload.get("fit_tol_mm") or 0.025))
+            face = TopoDS.Face_s(faces.FindKey(i))
+            facts[str(i)] = face_facts(face, h_mm, canonical_tol_mm=float(payload.get("fit_tol_mm") or 0.025))
+            if face_kind(facts[str(i)], h_mm) == "sliver":
+                # the shared sliver ladder's sizes (its neighbours, its short ends), measured as low_quality does
+                efmap = efmap if efmap is not None else _ancestors(shape, TopAbs_EDGE, TopAbs_FACE)
+                facts[str(i)].update(sliver_facts(face, faces, edges, efmap))
         except Exception as exc:  # noqa: BLE001 - one face's facts failing is that face's "not measured"
             facts[str(i)] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    # the CLOSED CHAIN (`facet_local.closed_chain`): the closed faces edge-connected to a crossed closed face, measured
+    # too (marked `chained`) so split_turn divides the whole tube, not only the faces that happened to cross
+    edge_faces: dict[int, set[int]] = {}
+    for i in range(1, n + 1):
+        for k in face_edges[i]:
+            edge_faces.setdefault(k, set()).add(i)
+
+    def closed_of(i: int) -> bool:
+        if str(i) not in facts:
+            try:
+                got = face_facts(TopoDS.Face_s(faces.FindKey(i)), h_mm,
+                                 canonical_tol_mm=float(payload.get("fit_tol_mm") or 0.025))
+            except Exception:  # noqa: BLE001 - an unmeasurable neighbour is not chained
+                return False
+            if not got.get("closed"):
+                return False
+            facts[str(i)] = {**got, "chained": True}
+        return bool(facts[str(i)].get("closed"))
+
+    # seeds: the crossed faces measured above (at most MAX_FACT_FACES), never a fresh measurement per crossed face
+    closed_chain([i for i in crossed if (facts.get(str(i)) or {}).get("closed")],
+                 lambda i: sorted({g for k in face_edges[i] for g in edge_faces.get(k, ())} - {i}), closed_of)
     return {"pairs": sorted(rows.values(), key=lambda r: -sum(r["by_member"].values())), "faces": facts,
             "members": sorted(answers), "triangles": {m: a.get("triangles") for m, a in answers.items()},
             "scope": scope, "truncated": len(answers) < len(members), "other_body_crossings": other_body,

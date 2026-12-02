@@ -232,7 +232,8 @@ OP_SUMMARIES: dict[str, str] = {
 
 #: registered ops the model is NOT offered by name: v5 class-menu ops whose rule decides them, and `rescale`, which
 #: the owner took out of every menu (decision A, 2026-11-25: units are report-only). Step 8.
-NOT_OFFERED = frozenset({"rescale", "boolean_by_volume", "fragment_drop_small", "drop_duplicate_body"})
+NOT_OFFERED = frozenset({"rescale", "boolean_by_volume", "fragment_drop_small", "drop_duplicate_body",
+                         "resolve_cluster"})
 
 
 def offered_ops() -> list[str]:
@@ -427,6 +428,15 @@ def _run_sync(coro: Coroutine[Any, Any, _T]) -> _T:
         return asyncio.run(coro)
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()
+
+
+def _phase_bounded(coro: Coroutine[Any, Any, _T]) -> Coroutine[Any, Any, _T]:
+    """`coro`, cancelled at the current phase's end (`verdict.wall.phase`; CRS v5 hard phase limits) - a model round
+    may not run past the phase that asked for it. Outside a phase, `coro` unchanged."""
+    from meshpipeline.cad.repair_v4.verdict import wall
+
+    left = wall.phase_left_s()
+    return coro if left is None else asyncio.wait_for(coro, timeout=left)
 
 
 def _png_data_url(png: bytes) -> str:
@@ -638,7 +648,10 @@ class AIProposer:
     # --- Generator -----------------------------------------------------------------------------------------------
 
     def propose(self, state: Any, k: int) -> list[ProposedCandidate]:
-        return _run_sync(self._propose(state, k))
+        try:
+            return _run_sync(_phase_bounded(self._propose(state, k)))
+        except TimeoutError:
+            return []      # the round was cancelled at its phase's end (its reservation released): nothing proposed
 
     async def _propose(self, state: Any, k: int) -> list[ProposedCandidate]:
         if self.stop_reason is not None or getattr(state.verdict, "clean", False):

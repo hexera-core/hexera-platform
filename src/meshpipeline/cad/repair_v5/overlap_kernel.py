@@ -501,5 +501,243 @@ def _fragment_drop_small_once(payload: dict) -> dict:
                       expected_solids=solids.Extent() - len(targets) + len(kept))
 
 
-__all__ = ["duplicate", "interference_faces", "v5_boolean_by_volume", "v5_drop_duplicate_body",
-           "v5_fragment_drop_small", "v5_overlap_facts", "wire_self_intersects"]
+# --- CRS v5 overlap throughput: a whole cluster in ONE General Fuse ------------------------------------------------
+
+
+def piece_groups(owners: list[list[int]], piece_volumes: list[float], body_volumes: list[float],
+                 duplicates: list[tuple[int, int]], fuse_share: float) -> tuple[list[int], dict]:
+    """Which body each General-Fuse piece of a cluster goes to, by VOLUME and BODY IDENTITY. Pure.
+
+    `owners[p]`: the cluster bodies (0-based) piece `p` lies in (one for a piece only that body holds, two or more
+    for an overlap piece). Bodies are first GROUPED: a duplicate pair is one body (the copy joins the first), and a
+    pair whose shared pieces are at least `fuse_share` of the smaller body is fused (the smaller is mostly inside the
+    larger: cutting it would gut it). A piece whose owners all fall in one group goes to that group; any other overlap
+    piece goes to its LARGEST owner's group - the smaller body is cut by the larger, the pass's own rule
+    (`conformal.boolean_for`), for every pair at once. Returns (group root per piece, {"fused": [[i, j]], "cut": n}).
+    """
+    n = len(body_volumes)
+    parent = list(range(n))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def join(keep: int, other: int) -> None:
+        a, b = root(keep), root(other)
+        if a != b:
+            parent[b] = a
+
+    for i, j in duplicates:
+        join(i, j)
+    shared: dict[tuple[int, int], float] = {}
+    for own, vol in zip(owners, piece_volumes, strict=True):
+        for x in own:
+            for y in own:
+                if x < y:
+                    shared[(x, y)] = shared.get((x, y), 0.0) + vol
+    fused = []
+    for (i, j), vol in sorted(shared.items()):
+        if vol >= fuse_share * max(min(body_volumes[i], body_volumes[j]), 1e-12):
+            big, small = (i, j) if body_volumes[i] >= body_volumes[j] else (j, i)
+            join(big, small)
+            fused.append([i, j])
+    out, cut = [], 0
+    for own in owners:
+        roots = {root(x) for x in own}
+        if len(roots) == 1:
+            out.append(roots.pop())
+            continue
+        cut += 1
+        out.append(root(max(own, key=lambda x: (body_volumes[x], -x))))
+    return out, {"fused": fused, "cut": cut}
+
+
+def _shells_of(pieces: list[Any]) -> list[list[Any]]:
+    """`pieces` (solids of one General Fuse) split into face-connected components."""
+    from meshpipeline.cad.repair_v4.ws_kernel import _maps
+
+    face_maps = [_maps(p)["face"] for p in pieces]
+    parent = list(range(len(pieces)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for a in range(len(pieces)):
+        for b in range(a + 1, len(pieces)):
+            if any(face_maps[b].Contains(face_maps[a].FindKey(k)) for k in range(1, face_maps[a].Extent() + 1)):
+                parent[root(b)] = root(a)
+    comps: dict[int, list[Any]] = {}
+    for i, p in enumerate(pieces):
+        comps.setdefault(root(i), []).append(p)
+    return list(comps.values())
+
+
+def _glue(pieces: list[Any]) -> tuple[Any | None, list[Any]]:
+    """ONE solid from face-connected General-Fuse pieces: their boundary faces (each with its piece's orientation)
+    without the faces two of them share, sewn into one closed shell. The faces are the General Fuse's own, so a face
+    shared with ANOTHER group's piece stays the same face - the result is conformal with its neighbours. (solid, the
+    internal faces dropped), or (None, []) when the shell is not one valid closed solid."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS, TopoDS_Shell, TopoDS_Solid
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    faces: list[Any] = []
+    for p in pieces:
+        exp = TopExp_Explorer(p, TopAbs_FACE)
+        while exp.More():
+            faces.append(exp.Current())
+            exp.Next()
+    # a face two pieces share is internal: counted through an indexed map (IsSame identity), not pairwise - the
+    # pairwise test was 15.6 of resolve_cluster's 50 s on 6109dea12cc5's 13 bodies (lab)
+    seen = TopTools_IndexedMapOfShape()
+    count: dict[int, int] = {}
+    keys = []
+    for f in faces:
+        k = seen.Add(f)
+        keys.append(k)
+        count[k] = count.get(k, 0) + 1
+    builder = BRep_Builder()
+    shell = TopoDS_Shell()
+    builder.MakeShell(shell)
+    for f, k in zip(faces, keys, strict=True):
+        if count[k] == 1:
+            builder.Add(shell, TopoDS.Face_s(f))
+    shell.Closed(True)
+    solid = TopoDS_Solid()
+    builder.MakeSolid(solid)
+    builder.Add(solid, shell)
+    try:
+        ok = BRepCheck_Analyzer(solid).IsValid()
+    except Exception:  # noqa: BLE001 - an unanalysable glue is not used
+        ok = False
+    from meshpipeline.cad.repair_v4.body_kernel import _volume
+
+    if not ok or _volume(solid) <= 0.0:
+        return None, []
+    unique: list[Any] = []
+    done: set[int] = set()
+    for f, k in zip(faces, keys, strict=True):
+        if count[k] > 1 and k not in done:
+            done.add(k)
+            unique.append(f)
+    return solid, unique
+
+
+def _owners_of(alg: Any, args: list[Any], pieces: list[Any]) -> list[list[int]]:
+    """The arguments each General-Fuse piece came from, by the Builder's own history (an argument left whole is its
+    own image)."""
+    images = []
+    for a in args:
+        mods = list(alg.Modified(a))
+        images.append(mods if mods else ([] if alg.IsDeleted(a) else [a]))
+    return [[k for k, imgs in enumerate(images) if any(p.IsSame(m) for m in imgs)] for p in pieces]
+
+
+@register("v5_resolve_cluster")
+def v5_resolve_cluster(payload: dict) -> dict:
+    """A WHOLE body_overlap cluster resolved in ONE General Fuse (CRS v5 overlap throughput): the cluster's bodies
+    are fragmented together, every piece is given to one body by volume and identity (`piece_groups`: duplicates
+    dropped, a mostly-inside body fused, else each smaller body cut by the larger), and each body's pieces are glued
+    back into one solid whose faces stay shared with its neighbours' (`_glue`). No piece is thrown away: the cluster's
+    union volume is kept exactly. One op, one guard, one check, for any number of pairs - where the pair tournaments
+    played one pair per heat (1b6481c3ecd0: 151 pairs, none played).
+
+    ROBUST: down `attempts` (exact, healed bodies, healed + fuzzy) until one is not an OCCT failure."""
+    from meshpipeline.cad.repair_v4.ws_kernel import diagonal_of, read_brep
+
+    diag = float(payload.get("part_diag_mm") or 0.0) or diagonal_of(read_brep(payload["brep_path"]))
+    got, tries = _with_retries(_resolve_cluster_once, payload, attempts(None, diag))
+    if len(tries) > 1:
+        if "record" in got:
+            got["record"]["params"] = {**(got["record"].get("params") or {}), "tries": tries}
+        else:
+            got = {**got, "detail": {**(got.get("detail") or {}), "tries": tries}}
+    return got
+
+
+def _resolve_cluster_once(payload: dict) -> dict:
+    """One attempt of `v5_resolve_cluster` at the payload's `fuzzy_mm` / `heal_targets`."""
+    from OCP.BRepTools import BRepTools_History
+
+    from meshpipeline.cad.repair_v4 import body_kernel as BK
+    from meshpipeline.cad.repair_v4.ws_kernel import _maps, part_diagonal, read_brep
+
+    start = time.perf_counter()
+    old = read_brep(payload["brep_path"])
+    solids = _maps(old)["solid"]
+    targets = [solids.FindKey(int(i)) for i in payload["bodies"]]
+    if len(targets) < 2:
+        return BK._declined("not_a_cluster", detail="a cluster needs at least two bodies")
+    fuzzy = float(payload.get("fuzzy_mm") or 0.0)
+    args, heal = BK.heal_targets(targets, bool(payload.get("heal_targets")))
+    diag = part_diagonal(payload, old)
+    zero = BK.zero_volume_mm3(diag)
+    props = [_props(t) for t in args]
+    dups = [(i, j) for i in range(len(args)) for j in range(i + 1, len(args)) if duplicate(props[i], props[j], diag)]
+    try:
+        frag = _general_fragment(args, fuzzy)
+    except RuntimeError as exc:
+        return BK._declined("fragment_failed", detail=str(exc))
+    pm = _maps(frag.Shape())["solid"]
+    pieces = [pm.FindKey(i) for i in range(1, pm.Extent() + 1)]
+    bad = BK._degenerate(args, pieces, zero, fuzzy_mm=fuzzy)
+    if bad is not None:
+        return BK._declined("fragment_degenerate", **bad)
+    owners = _owners_of(frag, args, pieces)
+    if any(not o for o in owners):
+        return BK._declined("fragment_failed", detail="a piece of the General Fuse came from no cluster body",
+                            unowned=sum(1 for o in owners if not o))
+    if not any(len(o) > 1 for o in owners):
+        return BK._declined("no_overlap", detail="no piece lies in two bodies: the cluster shares no volume")
+    pvols = [abs(BK._volume(p)) for p in pieces]
+    groups, how = piece_groups(owners, pvols, [p["volume"] for p in props], dups, float(payload.get("fuse_share", 0.5)))
+    stages: list[tuple[Any, Any]] = [*heal["stages"], (frag.History(), None)]
+    kept: list[Any] = []
+    glued = split = 0
+    # ONE history stage for every glue: the components are disjoint (a face bounds at most two pieces, and an
+    # internal face's two pieces are in one component), so one stage says what the glues said in turn. One stage per
+    # glue made `_composed_history` walk every entity through 16 stages: 60 of the op's 95 s on 3e7c2a1197c3 (lab)
+    glue_hist = BRepTools_History()
+    for g in sorted(set(groups)):
+        mine = [p for p, r in zip(pieces, groups, strict=True) if r == g]
+        for comp in _shells_of(mine):
+            if len(comp) == 1:
+                kept.append(comp[0])
+                continue
+            solid, internal = _glue(comp)
+            if solid is None:
+                kept.extend(comp)          # kept as conformal pieces: still no shared volume
+                split += 1
+                continue
+            for f in internal:
+                glue_hist.Remove(f)
+            for p in comp:
+                glue_hist.AddModified(p, solid)
+            kept.append(solid)
+            glued += 1
+    if glued:
+        stages.append((glue_hist, None))
+    bad = BK._degenerate(args, kept, zero, fuzzy_mm=fuzzy)
+    if bad is not None:
+        return BK._declined("fragment_degenerate", **bad)
+    names = payload.get("body_ids") or [f"B{i}" for i in payload["bodies"]]
+    measured = {"pieces": len(pieces), "overlap_pieces": sum(1 for o in owners if len(o) > 1),
+                "overlap_mm3": sum(v for v, o in zip(pvols, owners, strict=True) if len(o) > 1),
+                "duplicates": [[names[i], names[j]] for i, j in dups],
+                "fused": [[names[i], names[j]] for i, j in how["fused"]], "cut_pieces": how["cut"],
+                "solids_after": len(kept), "glued": glued, "left_in_pieces": split, "fuzzy_mm": fuzzy,
+                "healed_targets": heal["healed"]}
+    params = {"bodies": list(names), "fuse_share": float(payload.get("fuse_share", 0.5)), "measured": measured}
+    return BK._finish(payload, old, stages, targets, kept, op="resolve_cluster", params=params, start=start,
+                      expected_solids=solids.Extent() - len(targets) + len(kept))
+
+
+__all__ = ["duplicate", "interference_faces", "piece_groups", "v5_boolean_by_volume", "v5_drop_duplicate_body",
+           "v5_fragment_drop_small", "v5_overlap_facts", "v5_resolve_cluster", "wire_self_intersects"]

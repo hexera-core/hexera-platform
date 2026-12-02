@@ -112,6 +112,18 @@ def remove_listener(fn: Any) -> None:
             pass
 
 
+def forward(rec: dict) -> None:
+    """Hand a record ANOTHER process wrote (the product's v5 child, read back from its event log) to this process's
+    listeners, as if it had been emitted here, without writing it again. Never raises."""
+    with _lock:
+        listeners = list(_listeners)
+    for listener in listeners:
+        try:
+            listener(rec)
+        except Exception:  # noqa: BLE001 - a listener never breaks the run
+            pass
+
+
 def _active() -> bool:
     return bool(_listeners) or enabled()
 
@@ -451,7 +463,7 @@ def _heartbeat_loop(stop: threading.Event, every: float) -> None:
         try:
             from meshpipeline.cad.repair_v4.verdict import wall
 
-            left = wall.remaining_s()
+            left = wall.file_remaining_s()
         except Exception:  # noqa: BLE001
             pass
         emit("heartbeat", sync=True, file_wall_left_s=None if left is None else round(left, 1),
@@ -529,7 +541,7 @@ def _reset_for_tests() -> None:
                       ctx={}, started=False)
 
 
-__all__ = ["LIST_CAP", "adopt", "context", "defect_fields", "diagnosed", "emit", "enabled", "enter", "exception_fields", "failure",
+__all__ = ["LIST_CAP", "add_listener", "adopt", "forward", "remove_listener", "context", "defect_fields", "diagnosed", "emit", "enabled", "enter", "exception_fields", "failure",
            "file_end", "file_open", "file_start", "jsonable", "memory", "op", "problem_key", "set_context",
            "start_heartbeat",
            "startup", "stop_heartbeat"]

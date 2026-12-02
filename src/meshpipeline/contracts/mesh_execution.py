@@ -419,17 +419,23 @@ def run_mesh(workspace: Any, *, engine: str, timeout: int) -> dict:
             return refusal
     # numbered before the executor composes the run's identity from the workspace
     note_native_run(workspace)
+    from meshpipeline.contracts import run_log
+    run_log.mesh_launched(engine=engine, timeout=timeout, run_no=read_native_run(workspace))
+    import time as _time
+    t0 = _time.monotonic()
     try:
         # NATIVE TIME, not model time: the builder loops' budgets stand still while this runs
         from meshpipeline.contracts import progress_clock
         with progress_clock.native_run():
             result = _executor.run(workspace, engine=engine, timeout=timeout)
-    except BaseException:
+    except BaseException as exc:
         # the run did not come back with a verdict: told as the infrastructure it is, never a
         # mesher that crashed
         _note_native_run(workspace, {"rc": RC_INFRASTRUCTURE, "timed_out": False}, raised=True)
+        run_log.mesh_ended(None, engine=engine, wall_s=_time.monotonic() - t0, error=exc)
         raise
     _note_native_run(workspace, result)
+    run_log.mesh_ended(result, engine=engine, wall_s=_time.monotonic() - t0)
     keep_native_logs(workspace, read_native_run(workspace))
     try:
         # RUN-10 / RUN-13: a VM that could not be started fell back (the next fast VM, or the Cloud Run job) - the workspace

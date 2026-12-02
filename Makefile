@@ -32,6 +32,16 @@ SHELL := /bin/bash
 DOCKER_DEFAULT_PLATFORM ?= linux/amd64
 export DOCKER_DEFAULT_PLATFORM
 
+# macOS only (Linux ignores it): the CAD and mesh code forks without exec (midsurface, shell_adapter, passage,
+# shell_run, fea_parallel2d), and macOS's Objective-C runtime kills such a child outright when another thread of the
+# parent was inside a class's +initialize at the moment of the fork ("may have been in progress in another thread when
+# fork() was called ... Crashing instead"). Whether a thread was is timing, so the unit tier failed on a loaded Mac and
+# passed on a quiet one: the child died, its pipe read EOFError, and a shell mesh, an assembly join or a guarded name
+# read was reported as failed. The runtime reads this once, at process start - setting it from Python is too late.
+ifeq ($(shell uname -s),Darwin)
+export OBJC_DISABLE_INITIALIZE_FORK_SAFETY := YES
+endif
+
 VENV := .venv
 PY   := $(if $(wildcard $(VENV)/bin/python),$(VENV)/bin/python,python3)
 RUFF := $(if $(wildcard $(VENV)/bin/ruff),$(VENV)/bin/ruff,ruff)
@@ -397,6 +407,12 @@ logs-worker: ##! Tail simulation worker logs only
 logs-all: ##! Tail api + worker + worker-geometry + worker-utility
 	docker compose logs -f --tail=100 api worker worker-geometry worker-utility
 
+crs-subset: ##! CRS v5 fast loop: paired REF vs BASE (both v5) on one bucket subset, ~1 h on VMs (make crs-subset SUBSET=low_quality REF=HEAD BASE=origin/main)
+	@test -n "$(SUBSET)" || { python3 devtools/validation/v4_eval/crs_subset.py --list; echo "set SUBSET=<name>"; exit 2; }
+	python3 -u devtools/validation/v4_eval/crs_subset.py --subset "$(SUBSET)" --ref "$(or $(REF),HEAD)" --base "$(or $(BASE),origin/main)"
+crs-nightly-wave: ##! CRS v5 full paired wave (v5 at origin/main vs search_ai, ~7 h) with the honest report to GCS; not scheduled
+	bash devtools/validation/v4_eval/nightly_wave.sh
+
 migrate: ##! Run Alembic migrations manually (they auto-run on API start)
 	docker compose exec -w /srv api alembic upgrade head
 migrate-auto: ##! Auto-generate a migration from model changes (msg="…")
@@ -502,6 +518,8 @@ test-native-smoke: ##! Build the mesh image and run the BOUNDED packaging capabi
 	@bash tests/native/run_tier.sh smoke
 test-native-all: ##! Build the mesh image and run the FULL native tier inside it: packaging smoke + minimal five-engine native execution + controlled native failure cases (the longer multiregion/VMTK cases included - expect minutes). NOT collected by the hermetic run; part of the blocking pre-release plan. Excludes the service-backed native-terminal matrix (see test-native-terminal).
 	@bash tests/native/run_tier.sh all
+test-native-repair: ##! Run the CAD-repair slice of the native tier (tests/native/*repair*) inside the mesh image (build it first: make mesh-image). CI runs it on pull requests that touch src/meshpipeline/cad.
+	@bash tests/native/run_tier.sh repair
 benchmark-engines: ##! Run curated CAD-repair/downstream cases plus one real execution of every mesh engine; this produces evidence, not a publication claim.
 	@bash tests/native/run_tier.sh benchmark
 test-native-terminal: ##! Build the mesh image + provision real Postgres/Redis/MinIO, then drive each engine's GENUINE native mesh through the REAL production terminal chain (_run_async) and assert REST/Redis/WS/final_result agreement, restart/replay, and native-terminal failure containment. Deterministic Reviewer; no model calls. Local proof only - not hosted.

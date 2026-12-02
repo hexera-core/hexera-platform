@@ -23,7 +23,12 @@ def main(argv: list[str] | None = None) -> int:
     from meshpipeline.runtime.composition import install_adapters
     install_adapters()
     from meshpipeline.application.pipeline_run import run_from_job
-    result = run_from_job(args.job_id)
+    from meshpipeline.contracts import run_log
+    try:
+        result = run_from_job(args.job_id)
+    finally:
+        # the run log's last lines are written by a background thread: let them land before the process exits
+        run_log.flush(5.0)
     status = (result or {}).get("status", "unknown")
     logging.getLogger("meshpipeline.runtime.run_job").info("pipeline finished - job_id=%s status=%s",
                                              args.job_id, status)

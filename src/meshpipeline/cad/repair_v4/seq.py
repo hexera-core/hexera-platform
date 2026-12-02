@@ -531,8 +531,10 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         return [], {"stage": op.split(":", 1)[1], "params": {}}
     if op == "split_aligned":  # C23: part-wide, it finds the near-coaxial groups itself - no located face needed
         # v5 step 7: a diagnosed near-coaxial close pair names the faces to split at the SAME angles (both of them)
+        # per-body diagnosis (owner 2026-11-30): ONE face a body fails on alone is split in its own frame (PR #582:
+        # split_aligned on the shaft body's cylinder F9 cleared its HXT failure)
         group = [f for f in ((defect.cause or {}).get("aligned_faces") or []) if live is None or f in live]
-        if len(group) >= 2:
+        if group:
             return group, {**DEFAULT_PARAMS[op], **_aligned_segments(defect), "scope": "targets"}
         return [], {**DEFAULT_PARAMS[op], **_aligned_segments(defect)}
     if op == "sew":
@@ -614,6 +616,9 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         want = {k: cause[k] for k in _CAUSE_PARAMS[op] if cause.get(k) is not None}
         prefix = "B" if op == "drop_solid" else "E" if op == "collapse_edge" else "F"
         aimed = [e for e in aim if str(e)[:1] == prefix]
+        if op == "collapse_edge" and not aimed:
+            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS
+            aimed = [e for e in cause.get("ends") or [] if live is None or e in live]
         if op == "drop_solid":
             aimed = aimed[:1]             # the small solid only, never the partner a tiny_solid cause names
         if op == "refit_cluster":
@@ -651,12 +656,54 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         return [face["id"]], {"max_width_mm": width}
     if op == "tweak":
         # v5 step 6: the smaller-id body is moved onto the other; the bound is the conformal pass's near bound
-        # (the fidelity bound of the part's diagonal) - the op itself declines a gap over it or non-parallel faces
-        bodies = sorted(set(solids or [b for b in cause_bodies(defect) if live is None or b in live]))
+        # (the slip size of the part's diagonal) - the op itself declines a gap over it or non-parallel faces.
+        # CLOSE AIR GAPS (2026-11-30): the bodies are the measured close PAIR's when its cause names two - a mesher
+        # defect re-located onto one body named that body alone, and tweak read "1 bodies" 25 times in
+        # snap-nrm-202611290944. A pair of ONE body never reaches tweak (`repair_v5.gap_close` rows: fill_gap).
+        pair_bodies = [b for b in cause_bodies(defect) if live is None or b in live]
+        bodies = sorted(set(pair_bodies if len(set(pair_bodies)) == 2 else solids or pair_bodies))
         if len(bodies) != 2:
             raise NoParameters(f"tweak moves one body onto one partner, and the defect names {len(bodies)} bodies")
         diag = m.get("diagonal_mm")
         return bodies, {"max_mm": min(0.1, 1e-3 * float(diag)) if diag else 0.1}
+    if op in ("fill_gap", "open_gap"):
+        # GAP CLOSING (2026-11-26) / CLOSE AIR GAPS (2026-11-30): close the diagnosed pair's gap, any size; the move is
+        # held to the gap with a margin (`repair_v5.gap_close.move_limit_mm`). CONTACT REPAIR option b (2026-11-30):
+        # or open it to the clearance its facets cannot bridge (`repair_v5.gap_close.open_params`)
+        cause = defect.cause or {}
+        faces2 = [f for f in (cause.get("a"), cause.get("b")) if f and (live is None or f in live)]
+        gap = cause.get("gap_mm")
+        if len(faces2) != 2 or not gap or float(gap) <= 1e-7:
+            raise NoParameters(f"{op} acts on the diagnosed close pair, and the cause carries "
+                               + ("no live pair" if len(faces2) != 2 else "no measured gap"))
+        from meshpipeline.cad.repair_v5 import gap_close as GC
+
+        if op == "fill_gap":
+            return faces2, {"max_mm": GC.move_limit_mm(float(gap))}
+        opened = GC.open_params(cause, cause.get("h_mm"))
+        if opened is None:
+            raise NoParameters("open_gap's clearance is sized from the measured gap, and none was measured")
+        return faces2, opened
+    if op == "conformalise" and defect.cls == "close_faces":
+        # GAP CLOSING: the GLUE of a close pair's two bodies a SLIP apart is conformalise in fragment mode at a fuzzy
+        # value just over the measured gap (the conformal pass's imprint, aimed at one pair); a larger gap is filled
+        from meshpipeline.cad.repair_v5 import gap_close as GC
+
+        cause = defect.cause or {}
+        glue = GC.glue_params(cause, m.get("diagonal_mm"))
+        bodies = sorted(b for b in cause_bodies(defect)[:2] if live is None or b in live)
+        if glue is None or len(bodies) != 2:
+            raise NoParameters("conformalise glues a close pair's two bodies a slip apart "
+                               f"(up to {GC.glue_limit_mm(m.get('diagonal_mm')):.3g} mm), and this pair is "
+                               + ("not that" if glue is None else "no longer two live bodies"))
+        return bodies, glue
+    if op == "fuse" and defect.cls == "close_faces":
+        # CONTACT REPAIR option c (2026-11-30): the close pair's own two bodies, at the kernel's tolerance - it follows
+        # the fill (`repair_v5.gap_close` rows: ("fill_gap", "fuse")), so they touch over a shared face by then
+        bodies = sorted({b for b in cause_bodies(defect) if live is None or b in live})
+        if len(bodies) != 2:
+            raise NoParameters(f"fuse joins the close pair's two bodies, and the cause names {len(bodies)} live")
+        return bodies, {"fuzzy_mm": 0.0}
     if op in ("conformalise", "fuse"):
         clash = m.get("clash")
         bodies = solids or [b for b in (clash or {}).values() if isinstance(b, str) and b[:1] in ("S", "B")]
@@ -696,6 +743,13 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         if not pairs:
             raise NoParameters("split_by_proximity needs the diagnosed close pairs live, and none is")
         return [], {"face_pairs": pairs[:MAX_PROXIMITY_PAIRS], "target_ratio": CLOSE_FACES_SAG_SHARE}
+    if op == "resolve_cluster":
+        # CRS v5 overlap throughput: the WHOLE cluster's live bodies in one General Fuse (never one pair of it)
+        bodies = sorted({b for p in defect.pairs for b in p if live is None or b in live}
+                        or {e for e in defect.entities if str(e)[:1] == "B" and (live is None or e in live)})
+        if len(bodies) < 2:
+            raise NoParameters(f"resolve_cluster needs two or more of the cluster's bodies live, and has {len(bodies)}")
+        return bodies, {}
     if op in ("boolean_by_volume", "drop_duplicate_body", "fragment_drop_small"):
         # v5 step 8 (overlap_self_intersection): a cluster's PAIR, else the defect's bodies (a self-intersecting solid)
         own = [e for e in defect.entities if str(e)[:1] == "B" and (live is None or e in live)]
@@ -726,6 +780,14 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             # a mesher defect that re-located onto a BODY (its faces are gone) has no face to aim a face op at
             where = "re-located onto " + "+".join(solids) if solids else "none were located"
             raise NoParameters(f"{op} needs the faces the defect is on, and {where}")
+        named = ((defect.cause or {}).get("op_targets") or {}).get(op)
+        if named is not None:
+            # CRS v5 fast loop: a measured cause may name, per op, which of its faces that op can act on (data, not a
+            # branch: facet_local names the SPLINE faces for reapproximate; crossing names none for defeature at a
+            # crossing between two bodies)
+            faces = [f for f in faces if f in named]
+            if not faces:
+                raise NoParameters(f"{op}: none of the defect's live faces is one the measured cause names for it")
         if op == "unify_same_domain":
             return faces, {"scope": "targets", "keep": []}
         if op == "imprint_crossing":
@@ -809,6 +871,7 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     "boolean_by_volume": frozenset({"B"}),
     "drop_duplicate_body": frozenset({"B"}),
     "fragment_drop_small": frozenset({"B"}),
+    "resolve_cluster": frozenset({"B"}),
     # v5 step 11 (ops/manifold.py): whole-part, parameterised from the open_shell_volume cause
     "sew_gap": frozenset(),
     "split_non_manifold": frozenset(),
@@ -817,6 +880,10 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     # round 2 fix G (ops/local_facets.py): the curved faces of the local crossing pairs; the knife pair
     "split_turn": frozenset({"F"}),
     "cut_knife": frozenset({"F"}),
+    # GAP CLOSING / CLOSE AIR GAPS (ops/gap_close.py): the diagnosed close pair's two faces
+    "fill_gap": frozenset({"F"}),
+    # contact repair option b (2026-11-30): the same pair, opened to a clearance
+    "open_gap": frozenset({"F"}),
 }
 #: v5 step 10: ops whose parameters a low_quality CAUSE carries (`repair_v5.quality`), by name, for `params_for`
 _CAUSE_PARAMS: dict[str, tuple[str, ...]] = {
@@ -849,7 +916,17 @@ def aim_reason(op: str, defect: Defect) -> str | None:
     wants = _AIMS_AT.get(op)
     if wants is None:
         return f"{op} has no aim rule (seq._AIMS_AT)"
+    if ((defect.cause or {}).get("op_targets") or {}).get(op) == []:
+        # CRS v5 fast loop: the measured cause names nothing this op can act on (`op_targets`): unaimable, so it
+        # takes no entrant slot from a repair that can run
+        return f"{op}: the measured cause names nothing it can act on"
+    if op in ("split_turn", "cut_knife") and not ((defect.cause or {}).get("op_params") or {}).get(op):
+        # sized only by a measured facet_crossing_local cause (`params_for`): on any other cause (a low_quality
+        # sliver on the shared sliver ladder) it could only come back NoParameters, so it takes no entrant slot
+        return f"{op} is sized by a measured facet_crossing_local cause, and this cause carries no parameters for it"
     aim = list((defect.cause or {}).get("aim") or [])
+    if op == "collapse_edge":
+        aim += list((defect.cause or {}).get("ends") or [])   # the sliver ladder: a sliver face's short ends
     if not wants or any(str(e)[:1] in wants for e in (*aim, *defect.entities)):
         return None
     key = _MEASURED_AIM.get(op)
@@ -1404,6 +1481,10 @@ def repair_sequentially(
                                   step=into(this), timeout_s=local_timeout_s)
                     continue
                 defect = moved
+                if _touched_by_earlier_repair(listed, moved) and _resolved_before_play(
+                        pool, diagnosed_on, current, listed, verify=verify, counters=counters, step=into(this),
+                        timeout_s=local_timeout_s):
+                    continue
             EV.enter("tournament", problem_index=at, problem_total=len(queue), second_turn=second_turn,
                      **EV.defect_fields(defect))
             if repair_defect is not None:
@@ -1450,8 +1531,10 @@ def repair_sequentially(
             # the round's work cannot be judged: the better state stands and the row says the check was lost
             this.full_check = "inconclusive: a panel member failed for pool reasons"
             break
-        improved = new_score > best_score
+        regressed = sicn_regressed(verdict, new_verdict, best_score, new_score)
+        improved = new_score > best_score and regressed is None
         this.full_check = (f"{'clean' if getattr(new_verdict, 'clean', False) else 'not clean'}, "
+                           + (f"{regressed}; " if regressed else "") +
                            f"score {tuple(new_score)}, {'improved' if improved else 'no better'} "
                            f"({clock() - full_t:.1f} s)")
         if trace is not None:
@@ -1461,6 +1544,29 @@ def repair_sequentially(
         else:
             break                       # the round's work did not improve the part: keep the better state
     return SeqOutcome(best=best, verdict=verdict, counters=counters, rounds=rounds)
+
+
+def sicn_regressed(old: Any, new: Any, old_score: Any, new_score: Any) -> str | None:
+    """Why a round that ties on validity, passes and the score's min SICN is still WORSE, or None (pure).
+
+    The score's min SICN is over every member, and a member with no mesh - a doomed cap, no_volume - is
+    `UNMEASURED_SICN` (-1). When both states have one, key 2 ties at -1 and the DEVIATION decides, so a round that
+    took gmsh_prod from SICN 0.0077 to 9e-9 and gmsh_alt from a mesh to no_volume was kept for having moved the part
+    less (f1eef4cd072e, lab 2026-12-01, CRS v5 blocker fixes). On that tie the members BOTH verdicts measured decide:
+    the round is worse when their min SICN dropped, or a member that meshed before now makes none."""
+    if tuple(old_score)[:3] != tuple(new_score)[:3]:
+        return None
+    before = {m.name: m.min_sicn for m in getattr(old, "panel", ()) or ()}
+    after = {m.name: m.min_sicn for m in getattr(new, "panel", ()) or ()}
+    lost = sorted(n for n, v in before.items() if v is not None and n in after and after[n] is None
+                  and getattr(next(m for m in new.panel if m.name == n), "error_kind", None) != "capped_after_doom")
+    if lost:
+        return f"no better: {', '.join(lost)} made a mesh before and none now"
+    both = [n for n in before if before[n] is not None and after.get(n) is not None]
+    if both and min(after[n] for n in both) < min(before[n] for n in both):
+        return (f"no better: min SICN of the members measured both times fell "
+                f"{min(before[n] for n in both):.3g} -> {min(after[n] for n in both):.3g}")
+    return None
 
 
 @dataclass
@@ -1493,6 +1599,39 @@ def _wall_stop(counters: SeqCounters, defect: Defect, step: Callable[[str], None
     counters.tally("skipped", defect)
     counters.skipped_why["wall"] += 1
     step(f"{defect_line(defect, pair=pair)} -> not checked: the file's wall [{why}]")
+
+
+def _touched_by_earlier_repair(listed: Defect, moved: Defect) -> bool:
+    """A MESHER defect whose own entities an earlier repair of this round replaced (`relocate` carried them to other
+    ids). Pure."""
+    return listed.kind == "mesher" and bool(listed.entities) and set(moved.entities) != set(listed.entities)
+
+
+def _resolved_before_play(pool: Any, diagnosed_on: Workspace, current: Workspace, defect: Defect, *,
+                          verify: Callable[..., LocalResult], counters: SeqCounters, step: Callable[[str], None],
+                          timeout_s: float) -> bool:
+    """A mesher defect an earlier repair of this round touched, checked locally BEFORE its own repair (one mesh of the
+    touched bodies by the member that failed): gone -> `resolved_by_earlier_repair` and True (nothing to play);
+    still there, or no answer -> False, and it is repaired as usual. Measured on f9501251fb30: the split of the
+    shaft's cylinder F9 for its crossing also clears gmsh_alt's low quality on the same faces, and without this check
+    the low_quality defect's own tournament (seams for collapse_edge, remove_small for 376 s) would still be played."""
+    try:
+        local = verify(pool, diagnosed_on, current, defect, timeout_s=timeout_s)
+    except PanelWallExhausted as why:
+        _wall_stop(counters, defect, step, why)
+        return True
+    except UNAVAILABLE:
+        return False
+    counters.local_checks += 1
+    counters.local_s += float(local.seconds or 0.0)
+    if not (local.gone and not local.new_hard):
+        return False
+    counters.resolved_by_earlier_repair += 1
+    counters.history.append({"what": "resolved", "defect": defect, "why": None})
+    EV.emit("defect_result", what="resolved", **EV.defect_fields(defect))
+    step(f"{defect_line(defect)} -> resolved_by_earlier_repair [an earlier repair changed its faces; re-checked: "
+         f"{local.line()}]")
+    return True
 
 
 def _recheck_lost(pool: Any, diagnosed_on: Workspace, current: Workspace, defect: Defect, *,

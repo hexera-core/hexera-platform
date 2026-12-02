@@ -94,6 +94,23 @@ def test_order_puts_validity_first_then_the_mesh_tier_cheapest_class_first():
     assert [d.id for d in v] == ["y", "x"]
 
 
+def test_order_plays_a_crossing_before_the_low_quality_defect_at_the_same_site():
+    # f9501251fb30's shaft B2 alone: gmsh_alt low_quality and gmsh_default/gmsh_prod crossings, one site. The split of
+    # the crossing's row clears all three; the low_quality tournament (seams, remove_small) had burnt the wall first
+    site = "S@F9@alone:B2"
+    got = order([_defect(site, "low_quality"), _defect("S@F298@alone:B7", "low_quality"),
+                 _defect(site, "facet_crossing_local", code="overlapping_facets"),
+                 _defect("S@F298@alone:B7", "facet_crossing_local", code="overlapping_facets"),
+                 _defect("u", "unknown"), _defect("v", "unknown", "validity")])
+    assert [(d.id, d.cls) for d in got] == [
+        ("v", "unknown"), (site, "facet_crossing_local"), ("S@F298@alone:B7", "facet_crossing_local"),
+        (site, "low_quality"), ("S@F298@alone:B7", "low_quality"), ("u", "unknown")]
+    # a low_quality defect at a site with no crossing keeps its cheap place; a soft (validity) one too
+    alone = order([_defect("a", "close_faces"), _defect("b", "low_quality"),
+                   Defect("b", "validity", "small_edge", (), cls="low_quality")])
+    assert [(d.id, d.kind) for d in alone] == [("b", "mesher"), ("b", "validity"), ("a", "mesher")]
+
+
 def test_table_key_picks_the_code_row_inside_a_class_and_the_closed_shell_row():
     assert table_key(_defect("a", "open_shell_volume", "validity", "non_positive_volume")) == \
         "open_shell_volume:non_positive_volume"

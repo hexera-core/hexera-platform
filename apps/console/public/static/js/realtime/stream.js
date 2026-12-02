@@ -155,10 +155,12 @@ export function replay(jobId, since = 0) {
       if (getState.jobId() !== jobId) { finish(); return; }
       let ev;
       try { ev = JSON.parse(e.data); } catch (err) { console.error("bad event", err); return; }
+      // THE LAST CLOSING IS THE RUN'S. A run that parked for review and was re-run has two in its log; the server
+      // sends history through the last one and then closes the socket, which is what ends the replay here (onclose).
+      // Stopping at the first closing showed the park's "waiting for your review" over a delivered repair.
       if (ev.type === "closing") {
         setState.outcomeMessage(ev.text || getState.outcomeMessage());
         complete = true;
-        finish();
         return;
       }
       sinks.onEvent(ev);

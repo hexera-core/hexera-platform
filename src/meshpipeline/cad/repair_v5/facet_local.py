@@ -40,6 +40,7 @@ from typing import Any
 from meshpipeline.cad.repair_v4.limits import COINCIDENCE_ABS_MM, coincidence_tolerance
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v5 import close_faces as CF
+from meshpipeline.cad.repair_v5 import quality as Q
 
 CLASS = "facet_crossing_local"
 RELATIONS = ("same_face", "adjacent", "touching", "apart")
@@ -77,18 +78,31 @@ MAX_TURN_FACES = 24
 #: curvature row and `cut_knife` the knife row; on fix B's targets the old seeds' ops could not do it (split_angle
 #: floors at 30 deg and divides only surfaces of revolution; unify/defeature found nothing to change).
 KIND_REPAIRS: dict[str, tuple[tuple[str, ...], ...]] = {
-    "curved_face": (("split_turn",), ("split_angle",), ("split_closed",), ("reapproximate",), ("defeature",)),
-    "closed_face": (("split_turn",), ("split_closed",), ("split_angle",), ("reapproximate",), ("defeature",)),
+    # per-body diagnosis (owner 2026-11-30): split_aligned splits a cylinder/cone a body fails on ALONE in its own
+    # frame (PR #582: the shaft body's duplicated facets on its long cylinder; declines anything not revolved)
+    "curved_face": (("split_turn",), ("split_angle",), ("split_aligned",), ("split_closed",), ("reapproximate",),
+                    ("defeature",)),
+    "closed_face": (("split_turn",), ("split_closed",), ("split_aligned",), ("split_angle",), ("reapproximate",),
+                    ("defeature",)),
     "c1_break": (("split_continuity",), ("split_turn",), ("split_angle",), ("reapproximate",), ("defeature",)),
     "bad_param": (("reapproximate",), ("to_canonical",), ("split_turn",), ("split_angle",), ("defeature",)),
     "spline_analytic": (("to_canonical",), ("reapproximate",), ("split_turn",), ("split_angle",), ("defeature",)),
     "near_tangent_edge": (("split_turn",), ("unify_same_domain",), ("split_angle",), ("reapproximate",),
                           ("defeature",)),
     "knife_edge": (("cut_knife",), ("split_turn",), ("defeature",), ("unify_same_domain",), ("reapproximate",)),
-    "sliver": (("defeature",), ("unify_same_domain",), ("split_angle",)),
-    "touching": (("imprint_crossing",), ("defeature",), ("unify_same_domain",), ("split_angle",),
+    # the SHARED sliver ladder (`quality.SLIVER_LADDER`, low_quality's sliver row too). The old row (defeature,
+    # unify_same_domain, split_angle) fixed 0 of 17 sliver defects on snap-nrm-202611290944 and never tried the merge
+    "sliver": Q.SLIVER_LADDER,
+    # fast loop: split_turn second. On the wave most "touching" pairs are not in contact but a sub-slip gap (0.05 -
+    # 0.1 mm) between curved faces whose facets sag across it (6d1c4eab6f18: r 4.0/4.1 mm cylinders at h 21 mm, ~300
+    # deg per element); imprint has no section to cut there. split_turn cut the predictor's crossings 1385 -> 265
+    "touching": (("imprint_crossing",), ("split_turn",), ("defeature",), ("unify_same_domain",), ("split_angle",),
                  ("reapproximate",)),
 }
+#: the surface types `reapproximate` can refit (on a plane or cylinder it is a no-op or declines)
+SPLINE_TYPES = ("BSplineSurface", "BezierSurface")
+#: the surface types `split_aligned` splits (it declines anything else: `ops/imprint._split_aligned`)
+REVOLVED_TYPES = ("Cylinder", "Cone")
 #: the general row (a crossing no measured property explains)
 GENERAL_ROW: tuple[tuple[str, ...], ...] = (("split_turn",), ("split_angle",), ("reapproximate",),
                                             ("unify_same_domain",), ("defeature",))
@@ -276,14 +290,44 @@ def snap_turn(deg: float) -> float:
     return round(90.0 / math.ceil(90.0 / float(deg) - 1e-9), 3)
 
 
-def turn_faces(rows: list[dict], faces: dict[Any, dict]) -> list:
-    """The curved faces (a measured radius) among the local crossing `rows`, the most crossed first."""
+def turn_faces(rows: list[dict], faces: dict[Any, dict], *, chain: bool = False) -> list:
+    """The curved faces (a measured radius) among the local crossing `rows`, the most crossed first; then, with
+    `chain` (a `closed_face` cause) and one of them closed, the closed faces chained to it (`closed_chain`, measured by
+    the kernel as `chained`). Only there: a micro fillet ring between spheres (e357818b22f8's 0.01 mm tori, a sliver
+    cause) is closed too, and its chain is every bead of the part."""
     crossed: dict[Any, int] = {}
     for r in rows:
         for f in dict.fromkeys((r["a"], r["b"])):
             crossed[f] = crossed.get(f, 0) + _member_count(r, None)
-    return [f for f in sorted(crossed, key=lambda f: -crossed[f]) if turn_deg(faces.get(f) or {}) is not None
-            ][:MAX_TURN_FACES]
+    out = [f for f in sorted(crossed, key=lambda f: -crossed[f]) if turn_deg(faces.get(f) or {}) is not None]
+    if chain and any((faces.get(f) or {}).get("closed") for f in out):
+        out += [f for f, v in faces.items() if (v or {}).get("chained") and f not in out
+                and turn_deg(v) is not None]
+    return out[:MAX_TURN_FACES]
+
+
+#: CLOSED CHAIN: at most this many closed faces are chained to the crossed ones (one tube of a few dozen faces)
+MAX_CHAIN_FACES = 24
+#: split_turn on a CLOSED face (`closed_face` cause): the turn per piece AROUND it. Measured on f62ed385ec02 (a 6.35 mm
+#: rod bent into a loop, 4 closed B-spline faces, h 31 mm): around at the sag angle (22.5 / 30 / 45 deg) every gmsh
+#: member but gmsh_alt passed (strips 1-2.5 mm wide under its 10.5 mm element: minSICN 6e-4 - 5e-3); around at 180 deg
+#: gmsh_default still overlapped; around at 90 (and along at 22.5 or 45) all four passed
+CLOSED_TURN_DEG = 90.0
+
+
+def closed_chain(seeds: list, neighbours: Any, is_closed: Any, *, limit: int = MAX_CHAIN_FACES) -> list:
+    """The closed faces reachable from the closed `seeds` across shared edges through closed faces only (breadth
+    first, seeds first, at most `limit`). Why: split_turn cuts a closed face's rims; a closed face across such a rim
+    left whole is bounded by a ring of short arcs and meshes no better (f62ed385ec02: its straight tube F3 never
+    crossed, was not split, and gmsh_default overlapped on it). Pure: `neighbours(f)` and `is_closed(f)` are given."""
+    out = list(dict.fromkeys(seeds))[:limit]
+    queue = list(out)
+    while queue and len(out) < limit:
+        for g in neighbours(queue.pop(0)):
+            if g not in out and len(out) < limit and is_closed(g):
+                out.append(g)
+                queue.append(g)
+    return out
 
 
 def fidelity_mm(diag_mm: float | None) -> float:
@@ -332,15 +376,22 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
     params = op_params(kind, [faces.get(f) or {} for f in aim], diag_mm=diag_mm)
     # fix G: split_turn on EVERY curved face of the local pairs (f3819472cf82: with only the pair's own two faces
     # split, the crossings moved to the next pipe joint), at the finest angle any of them needs
-    turning = turn_faces(local, faces)
+    turning = turn_faces(local, faces, chain=kind == "closed_face")
     if turning:
         params["split_turn"] = {"max_deg": min(float(turn_deg(faces[f]) or TURN_DEG_MAX) for f in turning)}
+        if kind == "closed_face":
+            # around a closed face at CLOSED_TURN_DEG, along it at the sag angle (f62ed385ec02)
+            params["split_turn"]["closed_deg"] = CLOSED_TURN_DEG
     if kind == "knife_edge":
         # fix G: cut the wedge where it reaches the fidelity bound in thickness, no farther than half an element
         params["cut_knife"] = {"width_mm": fidelity_mm(diag_mm), "max_reach_mm": round(0.5 * h_mm, 6) or 1.0}
+    revolved = [f for f in aim if (faces.get(f) or {}).get("type") in REVOLVED_TYPES][:1]
     members = sorted({m for r in local for m, n in (r.get("by_member") or {}).items() if n})
     by_member = {m: sum(int((r.get("by_member") or {}).get(m) or 0) for r in local) for m in members}
+    sized = sliver_sizes([(faces.get(f) or {}).get("sliver") or {} for f in aim]) if kind == "sliver" else {}
     return {
+        # the shared sliver ladder reads its sizes off the cause, as low_quality's do (`seq._CAUSE_PARAMS`)
+        **sized,
         "kind": kind or "unexplained", "relation": best["relation"], "aim": aim,
         "pair": [best["a"], best["b"]], "edge_angle_deg": best.get("edge_angle_deg"),
         "faces": {str(f): faces.get(f) for f in dict.fromkeys((best["a"], best["b"])) if faces.get(f)},
@@ -350,7 +401,39 @@ def local_cause(rows: list[dict], faces: dict[Any, dict], *, h_mm: float, member
                       if any(r["relation"] == rel for r in local)},
         "predicted_before": by_member, "watch": sorted({f for r in local for f in (r["a"], r["b"])})[:2 * MAX_AIM_FACES],
         "h_mm": h_mm, "op_params": params, "turn_faces": turning,
+        # reapproximate refits a SPLINE carrier: on an analytic face (plane, cylinder) it is a no-op or declines. On
+        # the wave snap-nrm-202611290944 it declined "no_valid_face" in 27 of its 27 tries here, every one reproduced
+        # on a plane or cylinder (and 75e9d59b46e2's cylinder F1 sank the call for its B-spline F4). Only the measured
+        # spline faces are its targets (`seq.params_for`); none makes it unaimable (`seq.aim_reason`): no slot spent
+        # split_turn acts on the curved faces of the local pairs (`turn_faces`): with none (planar pairs) it is
+        # unaimable rather than a NoParameters entrant (e91b70f1e37c, de9ad40118a4: knife rows on planes)
+        "op_targets": {"reapproximate": [f for f in aim if (faces.get(f) or {}).get("type") in SPLINE_TYPES],
+                       "split_turn": list(turning),
+                       # split_aligned only on a measured cylinder/cone of the aim (each in its own frame); none ->
+                       # unaimable, never its part-wide scope
+                       "split_aligned": revolved},
+        "aligned_faces": revolved,
     }
+
+
+def sliver_sizes(rows: list[dict]) -> dict:
+    """One cause's ladder sizes from its sliver faces' (`quality.sliver_params` each): the largest size of each kind,
+    every face's ends, the first neighbour found. Pure."""
+    rows = [r for r in rows if r]
+    if not rows:
+        return {}
+    out: dict[str, Any] = {k: max(float(r[k]) for r in rows if k in r)
+                           for k in ("max_dev_mm", "feature_deg", "max_width_mm", "refit_tol_mm", "max_length_mm")
+                           if any(k in r for r in rows)}
+    ends = [e for r in rows for e in r.get("ends") or []]
+    if ends:
+        out["ends"] = list(dict.fromkeys(ends))
+    first = next((r for r in rows if r.get("neighbour")), None)
+    if first is not None:
+        out["neighbour"], out["neighbour_dihedral_deg"] = first["neighbour"], first.get("neighbour_dihedral_deg")
+    else:
+        out["protected"] = [d for r in rows for d in r.get("protected") or []]
+    return out
 
 
 def takes(defect: Defect) -> bool:
@@ -411,14 +494,18 @@ def _call_local(pool: Any, ws: Any, faces: list[int], *, h_mm: float) -> dict | 
     return _CACHE[key]
 
 
-def translate(answer: dict | None, reverse: dict) -> tuple[list[dict], dict]:
-    """Kernel rows/faces -> stable ids; a pair whose face has no live id is dropped."""
+def translate(answer: dict | None, reverse: dict, *, h_mm: float = 0.0) -> tuple[list[dict], dict]:
+    """Kernel rows/faces -> stable ids; a pair whose face has no live id is dropped. A sliver face measured for the
+    shared ladder (its neighbours and ends) gets the ladder's sizes (`quality.sliver_params`) under `sliver`, with
+    this class's own sliver bound (SLIVER_OF_H x h) as the size under which it is one."""
     if not answer:
         return [], {}
     faces = {}
     for k, v in (answer.get("faces") or {}).items():
         sid = reverse.get(("F", int(k)))
         if sid is not None:
+            if "neighbours" in v and h_mm > 0:
+                v = {**v, "sliver": Q.sliver_params(v, reverse, SLIVER_OF_H * h_mm, protect=True)}
             faces[sid] = v
     rows = []
     for p in answer.get("pairs") or []:
@@ -445,12 +532,30 @@ def attach_local(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str
         reverse = reverse if reverse is not None else _reverse(ws)
         faces = [f for f in _faces_for(d, site_faces.get(d.id) or []) if f in ws.indices]
         answer = _call_local(pool, ws, [ws.indices[f] for f in faces], h_mm=h_mm)
-        rows, facts = translate(answer, reverse)
+        rows, facts = translate(answer, reverse, h_mm=h_mm)
         cause = local_cause(rows, facts, h_mm=h_mm, member=d.member, diag_mm=getattr(ws, "part_diag_mm", None))
         if cause is not None:
             cause["located_by"] = "site faces" if faces else "whole-part 2D mesh"
         out.append(classify_local(d, cause))
     return out
+
+
+def measure_first(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str, list[str]], *, h_mm: float) -> int:
+    """CHEAP FIRST (diagnosis order): measure `v5_local_cross` on the site faces of every defect this class could take
+    by its kind - a fraction of a second per site - BEFORE the per-site pair measurement, which may spend its whole
+    budget. `attach_local` then reads the cache. Without this, the 7 copies of one shaft-in-bore part on
+    snap-nrm-202611290944 were classified by how long `sites_proximity` happened to take: at 40 s the diagnosis share
+    was spent and the 0.6 s check skipped (close_faces), at 27-33 s it ran (facet_crossing_local). A defect with no
+    site face (a whole-part scan, up to `PREDICT_BUDGET_S`) is left to `attach_local`. Returns the calls made."""
+    calls = 0
+    for d in defects:
+        if d.kind != "mesher" or d.code not in KINDS_EXPLAINED:
+            continue
+        faces = [ws.indices[f] for f in _faces_for(d, site_faces.get(d.id) or []) if f in ws.indices]
+        if faces:
+            _call_local(pool, ws, faces, h_mm=h_mm)
+            calls += 1
+    return calls
 
 
 def predicted_after(pool: Any, ws_before: Any, ws_after: Any, defect: Defect) -> dict[str, int] | None:

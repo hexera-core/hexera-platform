@@ -487,3 +487,65 @@ def test_repair_trace_answers_with_only_a_handback_trace(monkeypatch):
                       headers=HEADERS).json()
     assert body["outcomes"] == []
     assert body["handback"]["outcomes"][0]["end"] == "runaway"
+
+
+# THE RUN LOG (contracts/run_log.py): the admin console's run log view reads it, live and after.
+
+
+class _RunLogStore:
+    def __init__(self, records):
+        self.records = records
+        self.reads = []
+
+    def append(self, job_id, records):
+        raise AssertionError("the admin read never writes")
+
+    def read(self, job_id, *, after=0, limit=1000):
+        self.reads.append((job_id, after, limit))
+        return [r for r in self.records if r["seq"] > after][:limit]
+
+
+def _run_log_client(monkeypatch, store, state):
+    from meshpipeline.contracts import run_log
+    orgs = _OrgRepo()
+
+    async def _state(db, job_id):
+        return state
+
+    monkeypatch.setattr(admin_ops, "_job_state", _state)
+    monkeypatch.setattr(run_log, "_store", store)
+    return _client(monkeypatch, orgs, _JobRepo(orgs.organization.id), _LedgerRepo())
+
+
+def test_run_log_pages_after_a_seq_and_says_the_run_is_live(monkeypatch):
+    records = [
+        {"seq": 1, "source": "job", "event": "worker_start", "severity": "INFO"},
+        {"seq": 2, "source": "crs", "event": "phase", "severity": "INFO", "file_sha256": "ab", "file_name": "p.step"},
+        {"seq": 3, "source": "crs", "event": "v5_failed", "severity": "ERROR", "traceback": "Traceback..."},
+    ]
+    store = _RunLogStore(records)
+    client = _run_log_client(monkeypatch, store, ("running", None))
+    job = uuid.uuid4()
+    body = client.get(f"/api/v1/admin/ops/jobs/{job}/run-log?after=1&limit=10", headers=HEADERS).json()
+    assert [r["seq"] for r in body["records"]] == [2, 3]
+    assert body["last_seq"] == 3
+    assert body["live"] is True
+    assert body["summary"]["errors"] == 1
+    assert body["summary"]["files"] == [{"sha256": "ab", "name": "p.step"}]
+    assert store.reads == [(str(job), 1, 10)]
+    # nothing new: the cursor stays where it was
+    again = client.get(f"/api/v1/admin/ops/jobs/{job}/run-log?after=3", headers=HEADERS).json()
+    assert again["records"] == [] and again["last_seq"] == 3
+
+
+def test_run_log_of_an_ended_job_is_not_live_and_an_unknown_job_is_a_404(monkeypatch):
+    client = _run_log_client(monkeypatch, _RunLogStore([]), ("completed", datetime(2026, 9, 26, tzinfo=UTC)))
+    body = client.get(f"/api/v1/admin/ops/jobs/{uuid.uuid4()}/run-log", headers=HEADERS).json()
+    assert body["live"] is False and body["records"] == [] and body["status"] == "completed"
+    missing = _run_log_client(monkeypatch, _RunLogStore([]), None)
+    assert missing.get(f"/api/v1/admin/ops/jobs/{uuid.uuid4()}/run-log", headers=HEADERS).status_code == 404
+
+
+def test_run_log_needs_the_admin_credential(monkeypatch):
+    client = _run_log_client(monkeypatch, _RunLogStore([]), ("running", None))
+    assert client.get(f"/api/v1/admin/ops/jobs/{uuid.uuid4()}/run-log").status_code in (401, 403, 404)

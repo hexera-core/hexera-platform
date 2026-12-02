@@ -12,15 +12,16 @@
   (`BRepAlgoAPI_Defeaturing`). A face is a FEATURE and is protected when every neighbour it could merge into meets it
   at more than `feature_deg` (a chamfer, a step): then the op declines. The deviation (`measured.old_to_new`: the
   farthest sample of the removed face from the result) is measured and the op declines over `max_dev_mm`.
-- `collapse_edge`: a short edge is removed and its two vertices merged into one (`ShapeFix_Wire::FixSmall` on every
-  wire that uses it, through one shared `ShapeBuild_ReShape`, so both faces see the same merged vertex). The edge's
-  own sample points' distance to the result is `measured.old_to_new`.
+- `collapse_edge`: a short edge is REMOVED: its two vertices become one new vertex, the edges that met it are bent to
+  end there and the faces round it keep or re-fit their surface (`edge_collapse`). The farthest shift of a moved
+  vertex, edge or face is `measured.old_to_new`; nothing is hidden inside a grown tolerance.
 - `drop_solid`: a solid under `max_volume_fraction` of the part is removed from the compound. The loss guard judges
   it like any other edit (it counts a lost body), so this op is only ever kept where that rule allows it.
 """
 
 from __future__ import annotations
 
+import collections
 import time
 from typing import Any
 
@@ -166,6 +167,123 @@ def _valid(shape: Any) -> bool:
     return bool(BRepCheck_Analyzer(shape).IsValid())
 
 
+def _own_fault(result: Any) -> bool:
+    """Does one BRepCheck result carry a status of its OWN - on the sub-shape itself, or on it within one of the shapes
+    it lies in (an edge's curve on one face, a wire's closure in one face)?"""
+    from OCP.BRepCheck import BRepCheck_NoError
+
+    if any(status != BRepCheck_NoError for status in result.Status()):
+        return True
+    result.InitContextIterator()
+    while result.MoreShapeInContext():
+        if any(status != BRepCheck_NoError for status in result.StatusOnShape()):
+            return True
+        result.NextShapeInContext()
+    return False
+
+
+def _faults(shape: Any) -> list[Any]:
+    """The vertices, edges, faces, shells and solids of `shape` that carry a BRepCheck status of their OWN ([] when it
+    is valid; the shape itself when BRepCheck names no sub-shape). A wire's fault is its face's.
+
+    `BRepCheck_Analyzer.IsValid(sub)` is False for every shell and solid that merely CONTAINS a bad face, and
+    defeaturing rebuilds those (new TShapes its history does not map). Counted that way, a part with one invalid face
+    of its own "gained" a fault on every merge: measured on the sliver set's inputs (dev 78cbab541afb F248/F251), the
+    merge added no BRepCheck status at all and was refused `invalid_result`. Own statuses only, so the identity test in
+    `_worse` sees exactly the faults that exist."""
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+    check = BRepCheck_Analyzer(shape)
+    if check.IsValid():
+        return []
+    bad = []
+    for kind in (TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID):
+        subs = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, kind, subs)
+        for i in range(1, subs.Extent() + 1):
+            result = check.Result(subs.FindKey(i))
+            if result is not None and _own_fault(result):
+                bad.append(subs.FindKey(i))
+    wire_faces = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_WIRE, TopAbs_FACE, wire_faces)
+    for i in range(1, wire_faces.Extent() + 1):
+        result = check.Result(wire_faces.FindKey(i))
+        if result is not None and _own_fault(result):
+            bad.extend(wire_faces.FindFromIndex(i))
+    return bad or [shape]
+
+
+#: layer 1's large-tolerance line as a share of the part's diagonal (`brep_faults.LARGE_TOLERANCE_FRACTION`)
+LARGE_TOLERANCE_FRACTION = 1e-3
+
+
+def _max_tolerance(shape: Any) -> float:
+    """The largest vertex or edge tolerance of `shape` (mm)."""
+    from OCP.ShapeAnalysis import ShapeAnalysis_ShapeTolerance
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
+
+    measure = ShapeAnalysis_ShapeTolerance()
+    return max(float(measure.Tolerance(shape, 1, TopAbs_VERTEX)), float(measure.Tolerance(shape, 1, TopAbs_EDGE)))
+
+
+def _hidden_in_tolerance(old: Any, new: Any, diag_mm: float) -> str | None:
+    """Why `new` only HID an entity inside a grown tolerance, or None. The low-quality agent's measurement (handed
+    over, snap-nrm wave 84148b671b4f: a 0.905 mm edge on a 99.5 mm part): ShapeFix_Wire::FixSmall "collapsed" it by
+    growing the merged vertex's tolerance to 0.45 mm (the input's largest 0.0005 mm); nothing moved, and the local
+    check read self_intersection where that sphere met the next face. Refused when a tolerance grows past layer 1's
+    large-tolerance line AND past the input's own largest; a growth under the line (a 0.002 mm edge on a large part)
+    passes."""
+    before, after = _max_tolerance(old), _max_tolerance(new)
+    line = LARGE_TOLERANCE_FRACTION * diag_mm if diag_mm and diag_mm > 0 else 0.0
+    if after > max(before, line):
+        return (f"tolerance_grown: a tolerance of {after:.4g} mm (the input's largest {before:.4g} mm, layer 1's line "
+                f"{line:.4g} mm): the edge was hidden inside a tolerance, not collapsed")
+    return None
+
+
+def _history_image(history: Any) -> Any:
+    """old sub-shape -> what `history` made of it (a BRepTools_History)."""
+    return lambda sub: list(history.Modified(sub))
+
+
+def _worse(old: Any, new: Any, image: Any = None) -> bool:
+    """Does `new` carry a BRepCheck fault that is not one `old` already had - the same sub-shape, or what the edit made
+    of it (`image`: old sub-shape -> its replacements)? An edit is refused for the faults it ADDS, never for the ones
+    the part already had: on the snap-nrm wave (202611290944) merge_sliver / collapse_edge declined "invalid_result"
+    on bcf201b55323, 78cbab541afb, e8ed99fcd877 and 782680a42964 with exactly the input's own invalid faces left
+    (2, 2, 1, 1) - measured on the VM: the merge and the collapse themselves added none. Faults are matched by
+    identity through the edit, so an old fault repaired cannot pay for a new one."""
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    added = _faults(new)
+    if not added:
+        return False
+    carried = TopTools_IndexedMapOfShape()
+    for sub in _faults(old):
+        carried.Add(sub)
+        for piece in (image(sub) if image is not None else ()):
+            carried.Add(piece)
+    return any(not carried.Contains(sub) for sub in added)
+
+
+def _settled(old: Any, new: Any, history: Any) -> tuple[Any, Any] | None:
+    """(`new`, `history`) when it adds no fault to `old`; else the same after `ShapeFix_Shape` (pcurve ends and
+    tolerances round a merge re-settled, as collapse_edge does), its replacements merged into `history`; None when
+    that does not help either."""
+    from OCP.ShapeFix import ShapeFix_Shape
+
+    if not _worse(old, new, _history_image(history)):
+        return new, history
+    settle = ShapeFix_Shape(new)
+    settle.Perform()
+    fixed = settle.Shape()
+    history.Merge(_history_from_lookup(new, settle.Context().Apply))
+    return None if _worse(old, fixed, _history_image(history)) else (fixed, history)
+
+
 def _decline(why: str) -> dict:
     return {"declined": why}
 
@@ -207,13 +325,146 @@ def _step_floor(sliver: Any, near: list[dict], fmap: Any, feature_deg: float) ->
     return sides[i]["face"], faces[i]
 
 
+def _defeatured(shape: Any, faces: list[Any]) -> tuple[Any, Any] | None:
+    """BRepAlgoAPI_Defeaturing of `faces` from `shape`, per solid where it can be (`defeature.defeaturing`: 0.94 s
+    against 85-175 s on f9501251fb30's 7-solid part): (result, history), or None when OCCT could not."""
+    from meshpipeline.cad.repair_v4.ops.defeature import defeaturing
+
+    new, history, _why = defeaturing(shape, faces)
+    return None if new is None else (new, history)
+
+
+def _now(history: Any, face: Any) -> Any | None:
+    """What `face` became under `history`: itself, its one same-kind replacement, or None (removed or split)."""
+    if history is None:
+        return face
+    if history.IsRemoved(face):
+        return None
+    pieces = [g for g in history.Modified(face) if g.ShapeType() == face.ShapeType()]
+    return face if not pieces else pieces[0] if len(pieces) == 1 else None
+
+
+def _left(shape: Any, faces: list[Any]) -> bool:
+    """Is any of `faces` still a face of `shape` (OCCT handed it back instead of merging it)? Defeaturing's history
+    names a merged sliver MODIFIED into the neighbour that grew over it, not removed, so presence is the test."""
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    present = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, present)
+    return any(present.Contains(f) for f in faces)
+
+
+#: a sliver's tangent chain: neighbours met at or under this dihedral (deg) continue it smoothly (a blend's flats,
+#: rounds and corner pieces meet at 0)
+CHAIN_TANGENT_DEG = 1.0
+#: at most this many faces in one sliver's chain (the sliver included). 16 cut the blend short on dev a0bc55165678
+#: (F62: 16 reached, the round handed back); a block rounded all round is 20
+CHAIN_MAX_FACES = 32
+
+
+def _tangent_chain(face: Any, fmap: Any, emap: Any, efmap: Any, width_mm: float) -> list[int]:
+    """The 1-based indices of the faces `face` continues tangentially that are no wider than `width_mm` (by the same
+    inertia width the detector flags a sliver with), and theirs, transitively, up to `CHAIN_MAX_FACES`; `face` itself
+    is not listed.
+
+    The probe on the sliver set's inputs (49 files, every sliver, small face and small edge on its own, 2026-11-30):
+    70 of 154 single-face merges were refused because `BRepAlgoAPI_Defeaturing` handed the face back unchanged - no
+    BRepCheck status, no layer-1 code, the face simply still there (the op called it `invalid_result`). Every one of
+    them meets its neighbours at 0 deg: a narrow flat between two rounds, a round between two planes ending in sphere
+    or torus corners, a torus band. Such a face is one piece of a BLEND, and a blend comes off whole or not at all:
+    the neighbours cannot be extended over one piece while the tangent pieces beside it stay."""
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad.repair_v5.quality_kernel import face_widths, neighbours
+
+    start = fmap.FindIndex(face)
+    chain, todo = [start], [start]
+    while todo and len(chain) < CHAIN_MAX_FACES:
+        here = TopoDS.Face_s(fmap.FindKey(todo.pop()))
+        for n in neighbours(here, fmap, emap, efmap):
+            j = n["face"]
+            if j in chain or n["dihedral_deg"] is None or n["dihedral_deg"] > CHAIN_TANGENT_DEG:
+                continue
+            if face_widths(TopoDS.Face_s(fmap.FindKey(j)))[1] <= width_mm:
+                chain.append(j)
+                todo.append(j)
+                if len(chain) >= CHAIN_MAX_FACES:
+                    break
+    return chain[1:]
+
+
+#: up to this many units are first removed in ONE defeaturing call. More go one at a time: on dev 7f07861fcd0f's
+#: ring of six 0.27 mm chamfer strips each one merged alone in 2-5 s, while one call with all six never returned
+#: (killed at 100 s; in the eval merge_sliver, remove_small and defeature all hit the 300 s op limit on the site's
+#: three). A single unit is still one call, as before.
+BATCH_MAX_UNITS = 1
+
+
+def _merge_units(old: Any, units: list[list[Any]], chains: list[list[Any]] | None = None
+                 ) -> tuple[Any, Any, list[int]] | str:
+    """Remove every unit (a sliver, or a step's wall and floor) from `old` at once; when that adds a BRepCheck fault
+    even after a settle (`_settled`), ONE UNIT AT A TIME, keeping each removal only while it adds none - one sliver
+    that cannot be merged no longer spoils the rest. OCCT may report success and leave a face in place (`defeature`
+    says so): a unit whose faces the history does not remove is retried on its own, then together with its tangent
+    chain (`chains[i]`, `_tangent_chain`: the rest of the blend it is a piece of), and reported when it stays. A unit
+    removed with its chain has the chain's faces APPENDED to it in `units`, so the caller measures them too.
+    (result, history, the units left) or why nothing could be."""
+    chains = chains or [[] for _ in units]
+    current, history = old, None
+    if len(units) <= BATCH_MAX_UNITS:
+        whole = _defeatured(old, [f for unit in units for f in unit])
+        kept = _settled(old, *whole) if whole is not None else None
+        current, history = (kept[0], kept[1]) if kept is not None else (old, None)
+    todo = [i for i, unit in enumerate(units) if history is None or _left(current, unit)]
+    if len(todo) == len(units):
+        current, history = old, None          # the batch removed nothing: one unit at a time from the part
+    left: list[int] = []
+    why: collections.Counter[str] = collections.Counter()
+    for i in todo:
+        now = [_now(history, f) for f in units[i]]
+        if any(f is None for f in now):
+            left.append(i)
+            why["replaced"] += 1
+            continue
+        step = _defeatured(current, now)
+        got = _settled(current, *step) if step is not None else None
+        if got is None or _left(got[0], now):
+            more = [_now(history, f) for f in chains[i]]
+            more = [f for f in more if f is not None and not any(f.IsSame(g) for g in now)]
+            if more:
+                step = _defeatured(current, [*now, *more])
+                grown = _settled(current, *step) if step is not None else None
+                if grown is not None and not _left(grown[0], [*now, *more]):
+                    got = grown
+                    units[i] = [*units[i], *(f for f in chains[i] if any(f.IsSame(g) for g in more))]
+        if got is None or _left(got[0], now):
+            left.append(i)
+            why["no_extension" if step is None else "left_in_place" if got is not None else "invalid"] += 1
+            continue
+        current = got[0]
+        if history is None:
+            history = got[1]
+        else:
+            history.Merge(got[1])
+    if history is None:
+        if why["no_extension"] == len(units):
+            return "defeaturing_failed: the neighbours could not be extended over the sliver"
+        if why["invalid"]:
+            return ("invalid_result: the merged shape fails BRepCheck where the part did not "
+                    f"({why['invalid']} of {len(units)} sliver(s); the others: {dict(why)})")
+        return ("left_in_place: defeaturing handed the sliver back, on its own and with its tangent chain "
+                f"({dict(why)})")
+    return current, history, left
+
+
 @register_kernel_fn("op_merge_sliver")
 def _merge_sliver(payload: dict) -> dict:
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp
     from OCP.TopoDS import TopoDS
-    from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
+    from OCP.TopTools import TopTools_IndexedMapOfShape
 
     from meshpipeline.cad.repair_v4 import ws_kernel
     from meshpipeline.cad.repair_v5.quality_kernel import _ancestors, neighbours
@@ -226,7 +477,7 @@ def _merge_sliver(payload: dict) -> dict:
     TopExp.MapShapes_s(old, TopAbs_FACE, fmap)
     TopExp.MapShapes_s(old, TopAbs_EDGE, emap)
     efmap = _ancestors(old, TopAbs_EDGE, TopAbs_FACE)
-    faces, into, partners, protected = [], {}, [], []  # type: ignore[var-annotated]
+    units, ids, into, partners, protected, chains = [], [], {}, [], [], []  # type: ignore[var-annotated]
     for target in payload["targets"]:
         if target["type"] != "face":
             raise ValueError(f"{target['id']}: merge_sliver takes faces, not {target['type']}s")
@@ -248,29 +499,32 @@ def _merge_sliver(payload: dict) -> dict:
             # part moves by the step's height - measured below and bounded by max_dev_mm like any merge.
             k, floor_face = floor
             into[target["id"]] = "step:" + payload["ids"].get(f"face:{k}", f"face:{k}")
-            faces.extend([face, floor_face])
+            units.append([face, floor_face])
+            chains.append([])
+            ids.append(target["id"])
             partners.extend(fmap.FindKey(n["face"]) for n in near)
             continue
         pick = max(ok, key=lambda n: n["shared_mm"])
         into[target["id"]] = payload["ids"].get(f"face:{pick['face']}", f"face:{pick['face']}")
-        faces.append(face)
+        units.append([face])
+        # the rest of the blend this face is a piece of, no wider than the merge may move the part
+        chain = _tangent_chain(face, fmap, emap, efmap, max_dev)
+        chains.append([TopoDS.Face_s(fmap.FindKey(j)) for j in chain])
+        ids.append(target["id"])
         partners.extend(fmap.FindKey(n["face"]) for n in near)
-    if not faces:
+        for j in chain:
+            partners.extend(fmap.FindKey(n["face"]) for n in neighbours(TopoDS.Face_s(fmap.FindKey(j)), fmap, emap,
+                                                                        efmap))
+    if not units:
         return _decline("protected: " + "; ".join(protected) + " - a feature, not a sliver")
     params["protected"] = protected
-    tools = TopTools_ListOfShape()
-    for face in faces:
-        tools.Append(face)
-    defeature = BRepAlgoAPI_Defeaturing()
-    defeature.SetShape(old)
-    defeature.AddFacesToRemove(tools)
-    defeature.SetToFillHistory(True)
-    defeature.Build()
-    if not defeature.IsDone():
-        return _decline("defeaturing_failed: the neighbours could not be extended over the sliver")
-    new, history = defeature.Shape(), defeature.History()
-    if not _valid(new):
-        return _decline("invalid_result: the merged shape fails BRepCheck")
+    merged = _merge_units(old, units, chains)
+    if isinstance(merged, str):
+        return _decline(merged)
+    new, history, left = merged
+    if left:
+        params["left_unmerged"] = [ids[i] for i in left]
+    faces = [f for i, unit in enumerate(units) if i not in left for f in unit]
     grown = [g for p in partners for g in [*history.Modified(p)] if g.ShapeType() == p.ShapeType()]
     grown += [p for p in partners if not history.IsRemoved(p) and not history.Modified(p).Size()]
     dev = _deviation([q for f in faces for q in _face_samples(f)], _compound(grown) if grown else new)
@@ -284,22 +538,23 @@ def _merge_sliver(payload: dict) -> dict:
 
 @register_kernel_fn("op_collapse_edge")
 def _collapse_edge(payload: dict) -> dict:
-    from OCP.ShapeBuild import ShapeBuild_ReShape
-    from OCP.ShapeFix import ShapeFix_Shape, ShapeFix_Wire
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE
+    """Each target edge REMOVED for real (`edge_collapse.collapse_one`): the edges that met it are bent to one new
+    vertex and the faces round it keep or re-fit their surface. Edges one at a time on the running shape; one that
+    cannot be collapsed is left and named (`left_uncollapsed`), the rest still go. The movement is measured and bounded
+    by `max_length_mm`."""
+    from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopoDS import TopoDS
 
     from meshpipeline.cad.repair_v4 import ws_kernel
-    from meshpipeline.cad.repair_v5.quality_kernel import _ancestors, _faces_of, _length
+    from meshpipeline.cad.repair_v4.ops.edge_collapse import collapse_one
+    from meshpipeline.cad.repair_v5.quality_kernel import _length
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
     params = dict(payload["params"])
     limit = float(params["max_length_mm"])
     edges = _entities(old, "edge")
-    efmap = _ancestors(old, TopAbs_EDGE, TopAbs_FACE)
-    context = ShapeBuild_ReShape()
-    targets, fixed = [], 0
+    targets = []
     for target in payload["targets"]:
         if target["type"] != "edge":
             raise ValueError(f"{target['id']}: collapse_edge takes edges, not {target['type']}s")
@@ -308,37 +563,46 @@ def _collapse_edge(payload: dict) -> dict:
         if length > limit:
             raise ValueError(f"{target['id']} is {length:.6g} mm long, over max_length_mm {limit}; "
                              "refusing to collapse an edge that is not short")
-        targets.append(edge)
-        for face in _faces_of(efmap, edge):
-            for wire in _sub(face, TopAbs_WIRE):
-                fix = ShapeFix_Wire(TopoDS.Wire_s(wire), face, limit)
-                fix.SetContext(context)
-                fix.ModifyTopologyMode = True
-                k = fix.WireData().Index(edge)
-                if k and fix.FixSmall(k, False, limit):
-                    fixed += 1
-    if not fixed:
-        return _decline(f"no_change: ShapeFix_Wire collapsed none of {[t['id'] for t in payload['targets']]}")
-    merged = context.Apply(old)
-    # the faces round the merged vertex keep their old pcurve ends: ShapeFix_Shape re-settles them (measured on the
-    # prototype sliver: invalid straight after FixSmall, valid after this); its own replacements are chained
-    settle = ShapeFix_Shape(merged)
-    settle.Perform()
-    new = settle.Shape()
-    if not _valid(new):
-        return _decline("invalid_result: the collapsed shape fails BRepCheck")
+        targets.append((target["id"], edge))
+    current, steps, left, why, moved = old, [], [], {}, []  # type: ignore[var-annotated]
 
     def lookup(sub: Any) -> Any:
-        mid = context.Apply(sub)
-        return mid if mid.IsNull() else settle.Context().Apply(mid)
+        for step in steps:
+            sub = step(sub)
+            if sub.IsNull():
+                return sub
+        return sub
 
+    for sid, edge in targets:
+        now = lookup(edge)
+        if now.IsNull() or now.ShapeType() != TopAbs_EDGE:
+            left.append(sid)
+            why[sid] = "gone: an earlier collapse removed or split it"
+            continue
+        got = collapse_one(current, TopoDS.Edge_s(now), limit)
+        if isinstance(got, str):
+            left.append(sid)
+            why[sid] = got
+            continue
+        new, step, measured = got
+        if _worse(current, new, lambda sub, step=step: [] if step(sub).IsNull() else [step(sub)]):
+            left.append(sid)
+            why[sid] = "invalid_result: the collapsed shape fails BRepCheck where the part did not"
+            continue
+        current = new
+        steps.append(step)
+        moved.append({"edge": sid, **measured})
+    if not steps:
+        return _decline("not_collapsed: " + "; ".join(f"{k}: {v}" for k, v in why.items()))
+    hidden = _hidden_in_tolerance(old, current, ws_kernel.part_diagonal(payload, old))
+    if hidden is not None:
+        return _decline(hidden)
     history = _history_from_lookup(old, lookup)
-    if not (history.HasRemoved() or history.HasModified()):
-        return _decline("no_change: the collapse changed no face, edge or solid")
-    dev = _deviation([q for e in targets for q in _edge_samples(e)], _compound(_sub(new, TopAbs_EDGE)))
-    params["measured"] = {"old_to_new": dev} if dev is not None else {}
-    params["wires_fixed"] = fixed
-    return _record(old, new, history, payload, "collapse_edge", params, start, declare_removed=True)
+    params["measured"] = {"old_to_new": max(m["old_to_new"] for m in moved), "collapsed": moved}
+    if left:
+        params["left_uncollapsed"] = left
+        params["why_left"] = why
+    return _record(old, current, history, payload, "collapse_edge", params, start, declare_removed=True)
 
 
 @register_kernel_fn("op_drop_solid")

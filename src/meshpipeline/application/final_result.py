@@ -736,9 +736,18 @@ def _render_parked(count: int) -> str:
 def render_message(fr: FinalResult) -> str:
     """The closing message: the account of the outcome, then the fallback ladder's line - on a
     success that another engine built, which one and why; on a mesh failure, the one offer."""
-    if fr.review_parked > 0 and fr.status == TerminalStatus.failed:
-        return _render_parked(fr.review_parked)
     repair = fr.repair if isinstance(fr.repair, Mapping) else {}
+    if repair.get("candidate_lost") and fr.status != TerminalStatus.cancelled:
+        # THE REPAIR THE PERSON APPROVED COULD NOT BE RESTORED: said plainly, with the re-run offered
+        # - the run did not repair again on its own (application/repair_held.py)
+        from meshpipeline.application.repair_held import LOST_TEXT, UNREACHABLE_TEXT
+        return UNREACHABLE_TEXT if repair.get("candidate_unreachable") else LOST_TEXT
+    if fr.review_parked > 0 and fr.status == TerminalStatus.failed:
+        # A REPAIR CHANGE WAITING FOR APPROVAL is not a defect the rules were unsure about: it says
+        # what approving and keeping the original each give the customer
+        if repair.get("waiting_for_review"):
+            return render_change_review(repair)
+        return _render_parked(fr.review_parked)
     if repair.get("choice") == "standalone" and fr.status != TerminalStatus.cancelled:
         # "REPAIR CAD ONLY" meshed nothing: its closing is the repair's, never a mesher's
         return render_standalone(repair)
@@ -777,6 +786,24 @@ def render_standalone(repair: Mapping) -> str:
     tally = (f": {fixed} of {found} problems fixed"
              if isinstance(found, int) and isinstance(fixed, int) and found else "")
     outcome = str(repair.get("outcome") or "")
+    changed = outcome in ("repaired", "partly_repaired")
+    # A CHANGE NOBODY APPLIED IS NO REPAIRED FILE (slug runs of 0057_00578564: "Download the
+    # repaired STEP" over a change parked for review, with no file kept)
+    # A SAVED park closes through render_message's parked branch; a waiting repair that reaches
+    # here is one whose review could not be saved (terminal_finalize's plain-failure fallback), so
+    # it must not ask the person to approve a review that does not exist
+    if changed and repair.get("waiting_for_review"):
+        return (f"We found fixes{tally} that need your approval, but we could not set up the "
+                "review, so nothing was applied. Your original STEP is unchanged; please run the "
+                "repair again.")
+    if repair.get("applied") is False and repair.get("declined_by_person"):
+        # whatever the held repair's record still says: the person's answer is the ending
+        return ("You kept your original CAD, so the repair's changes were not applied. Your "
+                "original STEP is unchanged; the repair report says what we found.")
+    if changed and repair.get("applied") is False:
+        return (f"We found fixes{tally}, but they change your part more than we apply without "
+                "your approval, so they were not applied. Your original STEP is unchanged; the "
+                "repair report says what we found.")
     if outcome == "repaired":
         return (f"Your CAD was repaired{tally}. Download the repaired STEP and the repair report "
                 "below.")
@@ -788,6 +815,29 @@ def render_standalone(repair: Mapping) -> str:
                 "handed back below.")
     return ("We couldn't repair your CAD automatically, so it is unchanged. Your original STEP "
             "is handed back below, and the repair report says what we found.")
+
+
+def render_change_review(repair: Mapping) -> str:
+    """The closing of a run whose repair WAITS FOR APPROVAL (CRS v5 beta, Decision 2, review row):
+    why it waits and what each answer gives - in plain words, with the size of the change when
+    the movement is the reason."""
+    def _mm(value: Any) -> float | None:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    biggest = _mm(repair.get("max_change_mm"))
+    threshold = _mm(repair.get("review_threshold_mm"))
+    if threshold is None:
+        threshold = _mm(repair.get("allowed_change_mm"))
+    why = (f" The largest change is {biggest:.3g} mm; changes over {threshold:.3g} mm need your "
+           "approval." if biggest is not None and threshold is not None and biggest > threshold
+           else "")
+    then = ("Approve them and we'll give you the repaired STEP, or keep your original file."
+            if repair.get("choice") == "standalone" else
+            "Approve them and we'll mesh the repaired part, or keep your original and we'll mesh "
+            "that.")
+    return ("Some fixes change your part more than we apply without your approval, so the repair "
+            f"is waiting for your review.{why} Your original file is unchanged until you decide. "
+            + then)
 
 
 def _render_outcome(fr: FinalResult) -> str:
