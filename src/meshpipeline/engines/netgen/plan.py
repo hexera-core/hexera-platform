@@ -19,7 +19,8 @@ NG-3  LAYERS. The layers the request states (else DEFAULT_LAYERS when wall layer
       branch. One stack for the whole wall - Netgen grows one thickness - so it is sized where the
       passage is narrowest.
 NG-4  THE BUDGET. The estimate (tetrahedra from the volume at the planned sizes, prisms from the wall
-      faces times the layers) is held under SOFT_BUDGET by coarsening the cells-across target - never
+      faces times the layers) is held under the budget - the cells built without asking (20 M, RUN-18:
+      the part decides; the driver passes it) or the user's count - by coarsening the cells-across target - never
       below the floor (CELLS_ACROSS_MIN) for it: the floor is the bar, the budget is not. Only past
       the cell limit is everything coarsened together, below the floor; the plan says what it gave
       up.
@@ -51,7 +52,8 @@ CELLS_ACROSS_MIN = 12.5
 #: NG-4: the size the plan aims under before it gives up cells across (never below the floor for
 #: it): a tetrahedral fill's memory and single-thread time grow with its cells (an 8M-cell plan
 #: ran a 20 GB lab slot out of memory), and the floor is the bar, not the budget
-SOFT_BUDGET = 4_000_000
+#: the budget when none is passed (the driver passes the cells built without asking, or the user's count)
+SOFT_BUDGET = 20_000_000
 #: NG-2
 CEILING_DIVISIONS = 8.0
 GRADING = 0.3

@@ -257,3 +257,22 @@ def test_the_netgen_driver_says_its_design_and_the_mesher_start(tmp_path: Path, 
     assert not ok
     assert calls[0][0] == "receipt" and "Size" in calls[0][2]
     assert ("meshing", "netgen") in calls and calls.index(("meshing", "netgen")) > 0
+
+
+def test_ng4_the_part_decides_up_to_the_cells_built_without_asking(tmp_path: Path):
+    """RUN-18 (founder, 30 Nov) on Netgen: a part that needs more than the old 4 M keeps its cells across under the
+    cells built without asking, and the plan goes to a machine that carries it before the run."""
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines import cell_need as CN
+    from meshpipeline.engines.netgen import driver as D
+    pts, faces, rad = _tube_field(0.001)
+    aim = int(min(CN.build_without_asking(), MM.ceiling_cells()))
+    kw = {"wall_points": pts, "wall_faces": faces, "radius": rad, "port_diameters": [0.002], "volume": 0.6e-6,
+          "wall_area": 2 * np.pi * 0.001 * 1.0, "walls": ["wall"], "layers": 5}
+    free = P.make_plan(cell_limit=10 ** 12, soft_budget=10 ** 12, **kw)
+    assert 4_000_000 < free["estimated_cells"] <= aim
+    plan = P.make_plan(cell_limit=aim, soft_budget=aim, **kw)
+    assert plan["cells_across"] == P.CELLS_ACROSS and not plan["notes"]
+    old = P.make_plan(cell_limit=8_000_000, soft_budget=4_000_000, **kw)
+    assert old["cells_across"] < P.CELLS_ACROSS
+    assert D._route_machine(tmp_path, plan["estimated_cells"], "")["where"] == "gce"

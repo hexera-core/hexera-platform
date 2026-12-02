@@ -29,7 +29,6 @@ PAYLOAD = ("fluid_boundary.stl", "netgen_spec.json", "netgen_size.txt", "system"
 
 def plan_case(ws: Path, state) -> dict | None:
     """Measure the staged boundary and write the plan; None when the boundary cannot be read."""
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.engines.netgen import plan as P
     from meshpipeline.engines.netgen.staging import read_staging, staged_patch_files, staged_triangles
     from meshpipeline.engines.passage import staged_passage_field
@@ -58,23 +57,52 @@ def plan_case(ws: Path, state) -> dict | None:
     layers = P.requested_layers(ws, state.get("engine_params") or {})
     # CFDREQ-1: THE USER'S REQUIREMENTS from their notes (engines/cfd_requirements) - the one seam. None: the plan is
     # exactly the rules' own
-    kw: dict = {"layers": layers}
+    # NG-4 + RUN-18 (founder, 30 Nov): the part decides, up to the cells built without asking (held to the largest
+    # machine); a count the user typed wins, up to the largest machine. The plan is routed to a machine for it before
+    # the run (drive: _route_machine)
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines import cell_need as CN
+    aim = int(min(CN.build_without_asking(), MM.ceiling_cells()))
+    kw: dict = {"layers": layers, "soft_budget": aim}
     ask = None
     from meshpipeline.engines import mesh_requirements as MR
     if (ws / MR.FILE).exists():
         from meshpipeline.engines import cfd_requirements as CR
         ask = CR.Ask.of(ws, "netgen")
         if ask is not None:
-            kw = CR.netgen_inputs(ask, layers=layers, port_diameters=diam, soft_budget=P.SOFT_BUDGET,
-                                  cell_limit=int(polcfg.CELL_HARD_LIMIT))
+            kw = CR.netgen_inputs(ask, layers=layers, port_diameters=diam, soft_budget=aim,
+                                  cell_limit=int(MM.ceiling_cells()))
+            kw.setdefault("soft_budget", aim)
+    limit = int(MM.ceiling_cells()) if kw.get("user_budget") else aim
     plan = P.make_plan(wall_points=pts, wall_faces=faces, radius=radius, port_diameters=diam,
                        volume=P.closed_volume(tris), wall_area=wall_area, walls=walls,
-                       cell_limit=int(polcfg.CELL_HARD_LIMIT), **kw)
+                       cell_limit=limit, **kw)
     if ask is not None:
         CR.netgen_planned(ask, plan)
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
     return P.write_plan(ws, plan, pts)
+
+
+def _route_machine(ws: Path, cells: int, job_id: str) -> dict | None:
+    """RUN-9 / RUN-13 before the run (contracts/mesh_machine.route_cells): the plan is the part's own size (NG-4), so
+    one past the standard machine runs on a VM that carries it, and one of at least SPEED_CELLS on the speed machine."""
+    from meshpipeline.contracts import mesh_machine as MM
+    try:
+        moved = MM.route_cells(ws, int(cells), why="the planned cells")
+    except Exception:  # noqa: BLE001 - a machine not routed runs where it always did; RUN-3/RUN-5 move it if they must
+        logger.debug("netgen: machine not routed", exc_info=True)
+        return None
+    if moved and moved.get("where") == "gce":
+        rule = "RUN-13" if moved.get("why") in MM.FAST_WHYS else "RUN-9"
+        try:
+            from meshpipeline.contracts import decision_record as dr
+            dr.cite(job_id, stage="netgen_machine", decided="faster machine" if rule == "RUN-13" else "big machine",
+                    value=moved.get("machine"), rule=rule, inputs={"cells": int(cells), "cpus": MM.cpus_of(moved)},
+                    words=str(moved.get("words") or ""))
+        except Exception:  # noqa: BLE001 - a record never changes the build
+            logger.debug("netgen: decision record not kept", exc_info=True)
+    return moved
 
 
 async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublisher,
@@ -107,6 +135,18 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 words=plan_words(plan))
     except Exception:  # noqa: BLE001 - a record never changes the build
         logger.debug("netgen: decision record not kept", exc_info=True)
+    est = int(plan.get("estimated_cells") or 0)
+    from meshpipeline.engines import cell_need as CN
+    if CN.hours(est) > 1.0:
+        # PLAN-cfd-9 / RUN-18: a plan over an hour of meshing is said before the run
+        try:
+            from meshpipeline.contracts import narration as _N
+            await _N.asay(publish, f"This part needs about {CN.millions(est)} cells; meshing them takes "
+                                 f"{CN.time_words(est)}. Type a cell count or a coarser size if that is too long.",
+                          op_id="netgen:long-plan")
+        except Exception:  # noqa: BLE001 - the words never stop the build
+            logger.debug("netgen: long plan not said", exc_info=True)
+    _route_machine(ws, est, job_id)
     run.note_authoring()
     note_native_pass(ws, 1)
     note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
