@@ -319,9 +319,18 @@ def main(argv: list[str]) -> int:
     p.add_argument("--dry", action="store_true", help="write the case and stop")
     a = p.parse_args(argv[1:])
     run = Path(a.run_dir)
-    import os
+    # PHYSICAL CORES, not os.cpu_count(). Open MPI maps a slot to a core, so on this box
+    # os.cpu_count() is 32, the slots are 16, and the old default of "all but two" asked for 30 and
+    # died after a 7.9 minute decomposePar. The margin that "all but two" was for now comes from
+    # the hyperthread siblings, which Open MPI does not allocate and the OS still can.
+    slots = cht.mpi_slots()
     if a.cores <= 0:
-        a.cores = max(1, (os.cpu_count() or 2) - 2)
+        a.cores = slots
+    why = cht.refuse_for_mpi_slots(a.cores, slots)
+    if why:
+        print(f"REFUSED: {why}", file=sys.stderr)
+        return 1
+    print(f"ranks         {a.cores} of {slots} MPI slot(s) (physical cores)")
 
     found = regions_on_disk(run)
     shape = ", ".join(f"{r} ({len(ps)} patches)" for r, ps in found.items())

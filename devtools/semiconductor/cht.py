@@ -683,6 +683,68 @@ def decompose_command() -> str:
     return "decomposePar -allRegions -force"
 
 
+def mpi_slots(cpuinfo: str = "") -> int:
+    """How many ranks Open MPI will offer, which is PHYSICAL CORES and not hardware threads.
+
+    MEASURED. A 59,058,510 cell case was decomposed into 30 subdomains in 7.9 minutes and the
+    solver died in 0.0 minutes, before its first equation:
+
+        There are not enough slots available in the system to satisfy the 30 slots that were
+        requested by the application: chtMultiRegionSimpleFoam
+
+    `nproc` on that box says 32. `lscpu` says 2 sockets x 8 cores per socket x 2 threads per core.
+    Open MPI 4.1.2 maps a slot to a core by default, so it offered 16. `os.cpu_count()` answers the
+    question nobody asked here.
+
+    Counted as Open MPI counts it: distinct (physical id, core id) pairs in /proc/cpuinfo. A kernel
+    or an architecture that does not publish those falls back to `os.cpu_count()`, which is wrong on
+    a hyperthreaded machine but is the only number available and is better than refusing to run.
+    """
+    import os
+
+    text = cpuinfo
+    if not text:
+        try:
+            text = Path("/proc/cpuinfo").read_text(errors="replace")
+        except OSError:
+            text = ""
+    pairs = set()
+    phys = core = None
+    for line in text.splitlines():
+        if ":" not in line:
+            # a blank line ends one processor's block
+            if phys is not None and core is not None:
+                pairs.add((phys, core))
+            phys = core = None
+            continue
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key == "physical id":
+            phys = value
+        elif key == "core id":
+            core = value
+    if phys is not None and core is not None:
+        pairs.add((phys, core))
+    if pairs:
+        return len(pairs)
+    return max(1, os.cpu_count() or 1)
+
+
+def refuse_for_mpi_slots(cores: int, slots: int) -> str:
+    """Why this many ranks cannot be run here, or "" if they can.
+
+    BEFORE decomposePar, not after. The failure is loud and immediate when the solver starts, so
+    nothing is corrupted by it, but the decomposition that precedes it costs 7.9 minutes on a plate
+    and has to be redone with the right number anyway.
+    """
+    if cores <= slots:
+        return ""
+    return (f"{cores} ranks were asked for and Open MPI will offer {slots}. A slot is a physical "
+            f"CORE, not a hardware thread, so a box whose nproc says {slots * 2} still runs only "
+            f"{slots} ranks. Pass --cores={slots} or fewer. Asking anyway costs a full "
+            "decomposePar and then dies before the first equation.")
+
+
 def solver_command(cores: int) -> str:
     if cores <= 1:
         return SOLVER
