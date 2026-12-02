@@ -1110,3 +1110,9 @@ could rescue such parts is the open item above.
 beside the driver (driver 6.6 + 14.7 s, original 8.4 + 22.3 s). The tee simplifies (8 holes, 0.004%) with a 102.9 s
 check: its pair is over the side-by-side memory limit, so its driver (18.0 + 30.6 s) and original still solve one after
 the other.
+
+**Live again (54ed3436f), nist_ctc_05:** the same two-thread side-by-side solves took 28.2 s (driver) and 33.4 s
+(original) where an hour earlier they took 18.6 and 28.4, and this time no piece started (check 55.6 s, `out_of_time:
+20`). The worker's times move by half from run to run - it shares its VM with the geometry_checks workers and the
+stage's background sizing, which the worker logs would show (gcloud reauth pending). On this worker nist_ctc_05 sits on
+the edge of its 120 s clock either way; the noise wording was proved locally and in unit tests, not live.
