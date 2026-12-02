@@ -97,7 +97,7 @@ def build(root: Path, wave, split, *, n_shards=2, rows_for=None, prov=None, excl
         rows = [rows_for(b, i, a) for i, b in mine if b.sha256 not in gone for a in wave.arms]
         p = {"commit": COMMIT, "image": IMAGE, "exit_code": 1 if s in fail else 0, "wall_seconds": 100.0 * s,
              "wave": wave.name, "wave_id": "wv1", "wave_type": wave.wave_type, "split": wave.split,
-             "arms": list(wave.arms), "wave_cap_usd": wave.cap_usd, "ledger": "shard",
+             "arms": list(wave.arms), "wave_cap_usd": wave.cap_or_none(len(split)), "ledger": "shard",
              # the walls the shard ran with, as run_arm records them
              "file_timeout_s": ev.DEFAULT_FILE_TIMEOUT_S, "check_valid_timeout_s": _call_wall(),
              "slot": (ev.slot_keys(wave.wave_type) or [None])[0]}
@@ -351,9 +351,17 @@ def test_a_model_arm_without_a_shard_ledger_is_refused(tmp_path) -> None:
         load(tmp_path, split)
 
 
-def test_spend_over_the_shard_slice_is_refused(tmp_path) -> None:
+def _normal_cap_of(monkeypatch, files: int, cap: float = 50.0) -> None:
+    """Price a normal wave of `files` files at `cap` (the per-file price lowered), so the slice arithmetic below keeps
+    its old round numbers: at the owner's $5 x files + 20% (2026-12-02) honest $1 rows can never reach a slice."""
+    from meshpipeline.cad.repair_v4 import model_ledger
+    monkeypatch.setattr(model_ledger, "WAVE_USD_PER_FILE", cap / files / (1.0 + model_ledger.WAVE_USD_MARGIN))
+
+
+def test_spend_over_the_shard_slice_is_refused(tmp_path, monkeypatch) -> None:
     """Each row is at the $1.00 per-file ceiling (so the per-file check passes); 100 files make ~$50 per shard
-    against a $25 slice of the $50 normal-wave cap."""
+    against a $25 slice of a $50 normal-wave cap."""
+    _normal_cap_of(monkeypatch, 100)
     wave, split = ev.WAVES["dev_search"], split_rows(100)
     build(tmp_path, wave, split, rows_for=lambda b, i, a: arm_row(b, i, a, model=1.0 if a == "search_ai" else None))
     with pytest.raises(report.ReportRefused, match="did not bind"):
@@ -1390,13 +1398,14 @@ def test_a_valid_unclean_output_inside_the_limits_is_not_flagged(tmp_path) -> No
 
 # ------------------------------------------------------------------ C13 (LEAD-3): spend bound per ORIGINAL shard
 
-NORMAL4 = ev.WAVES["snap_v2_dev"]   # the four arms, a NORMAL wave: $50 cap, so a merged slice of $25 over 2 shards
+NORMAL4 = ev.WAVES["snap_v2_dev"]   # the four arms, a NORMAL wave: priced at $50 here, a merged slice of $25 over 2
 
 
-def _pooled_wave(tmp_path, groups):
+def _pooled_wave(tmp_path, groups, monkeypatch):
     """v4's merged-dev case: merged shard 1 pools $1 AI rows from ~40 files (about $40, over the merged slice $25 of
     the $50 cap / 2), while the regroup's per-ORIGINAL-shard spends are in `groups`. Every file stays under the $1
     per-file ceiling."""
+    _normal_cap_of(monkeypatch, 80)
     split = split_rows(80)
 
     def rows(b, i, a):
@@ -1407,21 +1416,21 @@ def _pooled_wave(tmp_path, groups):
     return split
 
 
-def test_a_merged_shard_over_its_slice_passes_when_every_original_shard_stayed_under_its_own(tmp_path) -> None:
+def test_a_merged_shard_over_its_slice_passes_when_every_original_shard_stayed_under_its_own(tmp_path, monkeypatch) -> None:
     split = _pooled_wave(tmp_path, {"dev_ai": {"n_shards": 4, "shard_spend_usd": [10.0, 10.0, 10.0, 10.0]},
-                                    "dev_det": {"n_shards": 2, "shard_spend_usd": [0.0, 0.0]}})
+                                    "dev_det": {"n_shards": 2, "shard_spend_usd": [0.0, 0.0]}}, monkeypatch)
     rep = report.build_report(load(tmp_path, split, wave=NORMAL4))   # the per-merged-shard check refused this
     assert rep["status"] in ("OK", "UNRELIABLE")
 
 
-def test_an_original_shard_over_its_own_slice_is_refused_by_name(tmp_path) -> None:
-    split = _pooled_wave(tmp_path, {"dev_ai": {"n_shards": 4, "shard_spend_usd": [15.0, 10.0, 10.0, 5.0]}})
+def test_an_original_shard_over_its_own_slice_is_refused_by_name(tmp_path, monkeypatch) -> None:
+    split = _pooled_wave(tmp_path, {"dev_ai": {"n_shards": 4, "shard_spend_usd": [15.0, 10.0, 10.0, 5.0]}}, monkeypatch)
     with pytest.raises(report.ReportRefused, match=r"group dev_ai shard 1/4: spent \$15.0000, over its slice \$12.5000"):
         load(tmp_path, split, wave=NORMAL4)
 
 
-def test_without_the_original_numbers_the_merged_shard_check_still_binds(tmp_path) -> None:
-    split = _pooled_wave(tmp_path, {"dev_ai": {"n_shards": 4}})   # an older regroup: no shard_spend_usd
+def test_without_the_original_numbers_the_merged_shard_check_still_binds(tmp_path, monkeypatch) -> None:
+    split = _pooled_wave(tmp_path, {"dev_ai": {"n_shards": 4}}, monkeypatch)   # an older regroup: no shard_spend_usd
     with pytest.raises(report.ReportRefused, match="over its slice"):
         load(tmp_path, split, wave=NORMAL4)
 

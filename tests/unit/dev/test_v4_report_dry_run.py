@@ -216,7 +216,7 @@ def merge_v3_rows(wave_root: Path, sc: Scenario) -> None:
 def run_wave(tmp: Path, monkeypatch: pytest.MonkeyPatch, markers: Any, *, wave_name: str, wave_id: str,
              split_dir: Path, pool: Path, sc: Scenario) -> Path:
     wave = ev.WAVES[wave_name]
-    plan = ev.plan_wave(wave, wave_id=wave_id, n_shards=N_SHARDS, markers=markers)
+    plan = ev.plan_wave(wave, wave_id=wave_id, n_shards=N_SHARDS, markers=markers, n_files=len(sc.split))
     inputs = stage_inputs(tmp, sc.split)
     wave_root = tmp / f"wave-{wave_name}"
     monkeypatch.setattr(ra, "ARM_RUNNER", sc.runner)
@@ -376,7 +376,8 @@ def test_clean_control_dry_run_counts_both_regression_kinds(tmp_path, monkeypatc
     assert (staged["clean_to_unclean"], staged["fewer_panel_passes"]) == (1, 1)
     assert (det["clean_to_unclean"], det["fewer_panel_passes"]) == (1, 0)
     assert rep["arms"]["search_ai"]["regressions"]["either"] == 0
-    assert rep["spend"]["cap_usd"] == ev.wave_cap_usd("normal")  # amendment 4: the normal cap, reported
+    # amendment 4: the normal cap, reported ($5 x the wave's files + 20% since 2026-12-02)
+    assert rep["spend"]["cap_usd"] == ev.wave_cap_usd("normal", rep["arms"]["search_ai"]["files"])
     # FINDING (handed to the lead): on the clean control the BEST possible outcome - an arm that keeps every file
     # clean - trips the constant-outcome warning, so the clean-control report is UNRELIABLE exactly when it passes.
     assert rc == 2 and rep["status"] == "UNRELIABLE"

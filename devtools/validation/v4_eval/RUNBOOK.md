@@ -374,8 +374,9 @@ is offered in us-central1-a/b/c/f. us-central1-b is the zone a c2d VM is known t
 ## Arm waves and the report (Task 21)
 
 Arms and waves are data in `evalspec.py` (`ARMS`, `WAVES`); the cap of a wave is its TYPE's entry in
-`model_ledger.WAVE_CAPS_USD` (normal $50, checkpoint $300 at most three, held_out $250 once). A wave is
-launched only through `evalspec.plan_wave`, which claims the once/three-times slot and binds the cap; each
+`model_ledger.wave_cap_usd` (normal: $5 x the wave's files + 20%, since 2026-12-02, so about $144 for the 24-file
+standing set and $714 for blockers_109 + clean_control_10; checkpoint $300 at most three; held_out $250 once). A wave is
+launched only through `evalspec.plan_wave` (a normal wave with `n_files`), which claims the once/three-times slot and binds the cap; each
 shard opens its slice with `plan.open_ledger`. Fusion 360 is not in any split or report.
 
     report.py --from <dir/shard-I-of-N> --wave <name> --shards N --split corpora/v4/<split>.json \

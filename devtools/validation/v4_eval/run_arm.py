@@ -458,7 +458,7 @@ def plan_provenance_problems(args: argparse.Namespace, plan: dict) -> list[str]:
     if ran:
         problems.append(f"arms: this shard was started with {ran}, which are not arms of the plan {plan.get('arms')}")
     try:
-        expected = evalspec.wave_cap_usd(str(plan.get("wave_type")))
+        expected = evalspec.wave_cap_usd(str(plan.get("wave_type")), plan.get("n_files"))
     except ValueError as exc:
         problems.append(str(exc))
     else:
@@ -542,14 +542,30 @@ def check_marker_binding(markers: Any, backend: str, expected_bucket: str) -> st
 
 
 def build_ledger(args: argparse.Namespace, markers: Any) -> Any:
-    """This shard's ledger: the cap is WAVE_CAPS_USD[wave type] / N, the index is this shard's `I-1` (unique per
+    """This shard's ledger: the cap is wave_cap_usd(wave type, wave files) / N, the index is this shard's `I-1` (unique per
     wave because the plan's units are), the log is the durable path the launcher mounted. Raises LostShardLog /
     ShardArithmeticError when the shard cannot be started at a known spend."""
     from meshpipeline.cad.repair_v4.model_ledger import WaveLedger
 
     i, n = evalspec.parse_shard(args.shard)
     return WaveLedger.for_shard(args.wave_type, wave_id=args.wave_id, n_shards=n, shard_index=i - 1,
-                                path=args.ledger_path, markers=markers)
+                                path=args.ledger_path, markers=markers, n_files=wave_files(args))
+
+
+def wave_files(args: argparse.Namespace) -> int | None:
+    """The WAVE's file count, which prices a normal wave ($5 x files + 20%, model_ledger.wave_cap_usd): --wave-files,
+    else the plan provenance's `n_files`, else the files of --split-file (the wave's own split). None if none says."""
+    if getattr(args, "wave_files", None):
+        return int(args.wave_files)
+    plan = load_plan_provenance(getattr(args, "plan_provenance", None)) if getattr(args, "plan_provenance", None) else None
+    if plan and plan.get("n_files"):
+        return int(plan["n_files"])
+    split_file = getattr(args, "split_file", None)
+    if not split_file and getattr(args, "split", None):
+        split_file = str(reprobe_mod.SPLITS_DIR / f"{args.split}.json")   # the corpus's split, as split_entries reads
+    if split_file and Path(split_file).is_file():
+        return len(json.loads(Path(split_file).read_text()).get("files") or []) or None
+    return None
 
 
 def _h_mm(text: str) -> float:
@@ -637,6 +653,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--purpose", default="report", choices=("report", "tuning"),
                         help="what this run is FOR; `tuning` is refused for the held-out split")
     parser.add_argument("--n-shards", type=int, default=None, help="the wave's N; must equal the N in --shard")
+    parser.add_argument("--wave-files", type=int, default=None,
+                        help="the wave's file count, which prices a normal wave's cap (default: the plan's n_files, "
+                             "else the files of --split-file)")
     parser.add_argument("--ledger-path", default=None, help="the shard's durable ledger log")
     parser.add_argument("--allow-in-flight-floor", action="store_true",
                         help="allow a wave with more shards than in-flight model calls: each shard's slice is floored "
