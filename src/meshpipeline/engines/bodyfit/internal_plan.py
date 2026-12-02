@@ -14,8 +14,10 @@ CFDREQ-61  CELLS ACROSS THE LOCAL PASSAGE, PER CAD FACE. At every wall point of 
            The mesher sizes every point by the growth law (SizeLaw): the smallest, over the wall points near it, of
            that point's size grown by (SIZE_GROWTH - 1) of the distance to it, never over the ceiling - the wall
            point by point and the fill the same way, so a narrow passage's fine size reaches only as far as its
-           growth carries it (face_size, one size per CAD face, is kept for the record only). Over SOFT_BUDGET the cells across are lowered toward CELLS_ACROSS_MIN; only past the cell limit
-           is everything coarsened below it, and said. The user's sizes win: a wall or mesh size typed is every
+           growth carries it (face_size, one size per CAD face, is kept for the record only). The part decides the
+           cells (founder, 30 Nov; RUN-18): the plan's budget and limit are the cells built without asking (plan.cell_aim,
+           20 M) or the user's count. Over the budget the cells across are lowered toward CELLS_ACROSS_MIN; only past the
+           cell limit is everything coarsened below it, and said. The user's sizes win: a wall or mesh size typed is every
            face's size, a smallest and a largest cell clamp the sizes.
 CFDREQ-60  THE LAYERS ON AN INTERNAL WALL. The stack is the CAD-fitted route's (CFDREQ-55, plan.layer_plan) on the
            area-median wall size, its ruler the inlet's hydraulic diameter (the flow's own length in a passage,
@@ -42,7 +44,8 @@ FLOOR_DIVISIONS = 40.0
 GATE_PERCENTILE = 5.0
 FACE_PERCENTILE = 10.0
 FACE_MEDIAN_SHARE = 0.35
-SOFT_BUDGET = 4_000_000
+#: the budget when none is passed (the route passes plan.cell_aim or the user's count): the cells built without asking
+SOFT_BUDGET = 20_000_000
 #: the budget hold: the smallest share of the wall (%) whose cells are made coarser first, and the most every size
 #: is made coarser after the cells across reach their floor (the external plan's MAX_COARSEN)
 SMALL_SHARE = 10.0

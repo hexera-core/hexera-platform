@@ -671,3 +671,19 @@ def test_closed_faces_are_split_before_gmsh_and_a_part_without_any_is_left_as_it
     assert rec["closed_faces_split"][1] > rec["closed_faces_split"][0] == 3
     rec2: dict = {}
     assert IM.split_closed_faces(box, tmp_path / "b.brep", rec2) == box and not rec2
+
+
+def test_a_part_that_needs_ten_million_cells_is_planned_to_them():
+    """RUN-18 (founder, 30 Nov) on the internal route: the part decides up to the cells built without asking - a 1 m
+    pipe 2 mm across needs about 10 M cells at 13 across; under the old 4 M aim (8 M limit) it lost its cells across
+    and every size was made coarser."""
+    from meshpipeline.engines.bodyfit import plan as P
+    Pt, F, R = _field(r=0.001, length=1.0)
+    kw = {"points": Pt, "faces": F, "radius": R, "port_diameters": [0.002, 0.002], "volume_m3": 3e-6,
+          "wall_area_m2": 2 * math.pi * 0.001, "layers": 10}
+    aim = P.cell_aim()
+    s = IP.make_sizes(cell_limit=aim, soft_budget=aim, **kw)
+    assert 4_000_000 < s["estimated_cells"] <= aim
+    assert s["cells_across"] == IP.CELLS_ACROSS and not s["notes"]
+    old = IP.make_sizes(cell_limit=8_000_000, soft_budget=4_000_000, **kw)
+    assert old["cells_across"] < IP.CELLS_ACROSS_MIN and old["estimated_cells"] < s["estimated_cells"]

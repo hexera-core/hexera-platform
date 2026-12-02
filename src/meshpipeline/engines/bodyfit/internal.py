@@ -337,7 +337,6 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     the inside wrap built (INS-54) there is no fluid solid: every wall point is planned, its passages read on the part's
     own faces (CFDREQ-57, in staged_passage_field)."""
     wrapped = rec.get("source") == "inside_wrap"
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.engines import mesh_requirements as MR
     from meshpipeline.engines.bodyfit import internal_plan as IP
     from meshpipeline.engines.bodyfit import plan as P
@@ -389,7 +388,12 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         ask.done("global", f"cells of {P._mm(wall_m)} on every wall")
     min_m = float(ask.min_m) if ask is not None and ask.min_m is not None else None
     max_m = float(ask.max_m) if ask is not None and ask.max_m is not None else None
-    budget = IP.SOFT_BUDGET if ask is None else ask.budget(IP.SOFT_BUDGET, hard=int(polcfg.CELL_HARD_LIMIT))
+    # CFDREQ-61 + RUN-18 (founder, 30 Nov): the part decides, up to the cells built without asking (P.cell_aim, as the
+    # external plan); a count the user typed wins, held to the largest machine. That is also the limit: over it the
+    # passages give their cells across first, then every size together (make_sizes)
+    from meshpipeline.contracts import mesh_machine as MM
+    budget = P.cell_aim() if ask is None else ask.budget(P.cell_aim(), hard=int(MM.ceiling_cells()))
+    cell_limit = int(budget)
     vol = float(fluid.get("volume_m3") or closed_volume(tris))
     roles = rec.get("roles") or {}
     inlet = next((n for n, r in roles.items() if r == "inlet"), None)
@@ -405,7 +409,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
                 inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
     def sized(layers: int) -> dict:
         return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
-                             wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
+                             wall_area_m2=wall_area, layers=layers, cell_limit=cell_limit,
                              soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
     s = sized(n_guess)
     if ask is not None and min_m is not None:
@@ -438,7 +442,9 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "ruler_m": ruler, "volume_m3": vol, "wall_area_m2": wall_area, "layers": int(lay["layers"]),
             "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
-            "budget": int(budget), "cell_limit": int(polcfg.CELL_HARD_LIMIT), "size_notes": s["notes"],
+            "budget": int(budget), "cell_limit": cell_limit, "size_notes": s["notes"],
+            # PLAN-cfd-9 on this route too: roughly how long the plan meshes, and the line said before a long one
+            "planned_minutes": round(P.plan_minutes(est), 1), "long_plan_words": P.long_plan_words(est),
             "min_typed": min_m is not None,
             "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
             # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
@@ -590,6 +596,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 alternatives=["route A", "route B"], words=words)
     except Exception:  # noqa: BLE001 - a record never changes the build
         logger.debug("bodyfit internal: decision record not kept", exc_info=True)
+    if plan.get("long_plan_words"):
+        # PLAN-cfd-9: a plan over an hour of meshing is said before the run
+        await _tell(publish, str(plan["long_plan_words"]), "bodyfit:long-plan")
+    # RUN-9 / RUN-13: the plan is the part's own size now, so it goes to a machine that carries it before the run
+    D._route_machine(ws, int(plan.get("estimated_cells") or 0), job_id)
     run.note_authoring()
     note_native_pass(ws, 1)
     note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
