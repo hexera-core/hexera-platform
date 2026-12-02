@@ -252,6 +252,59 @@ def _timed(tree):
     return inside
 
 
+def _measure_names(tree):
+    """Every name this driver can reach `measure` through: (module aliases, functions imported bare).
+
+    THE HOLE THIS CLOSES. The net matched `ast.Attribute` calls whose value was the single literal
+    name `M`, so two perfectly ordinary spellings walked past it:
+
+        import meshpipeline.engines.bodyfit.measure as MM
+        MM.surface_lattice(...)                    # an Attribute, but not on `M`
+
+        from meshpipeline.engines.bodyfit.measure import surface_lattice
+        surface_lattice(...)                       # a Name, so not an Attribute at all
+
+    Either would have put an untimed read of a 6.9 GB faces file in this driver with every test in
+    this file green. A net that is stepped around by renaming an import is not a net.
+
+    `MEASURE_ALIAS` stays the seed so the net still has a subject if the imports are ever written
+    in a form this does not anticipate.
+    """
+    mods = {MEASURE_ALIAS}
+    bare: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[-1] == "measure":
+                    mods.add(a.asname or a.name.split(".")[-1])
+        elif isinstance(n, ast.ImportFrom):
+            if (n.module or "").split(".")[-1] == "measure":
+                # `from ...measure import surface_lattice` - the function is now a bare name
+                bare |= {a.asname or a.name for a in n.names}
+            else:
+                # `from ...bodyfit import measure as M` - the module is now a name
+                mods |= {a.asname or a.name for a in n.names if a.name == "measure"}
+    # `MM = M` carries the module one more hop, the same way `_stage_builds` follows its alias
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in mods:
+            mods |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+    return mods, bare
+
+
+def _measure_calls(tree):
+    """[(measured function name, the Call node)] for every call into `measure`, however spelled."""
+    mods, bare = _measure_names(tree)
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        if isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", None) in mods:
+            out.append((n.func.attr, n))
+        elif isinstance(n.func, ast.Name) and n.func.id in bare:
+            out.append((n.func.id, n))
+    return out
+
+
 def test_no_stage_is_opened_outside_a_with_block():
     """Every stage that IS built is entered with `with`, which is what guarantees its end line.
 
@@ -295,19 +348,17 @@ def test_every_expensive_measurement_the_driver_makes_is_inside_a_timed_stage():
     """
     tree = ast.parse(ENGINE.read_text(errors="replace"))
     timed = _timed(tree)
-    calls = [n for n in ast.walk(tree)
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-             and getattr(n.func.value, "id", None) == MEASURE_ALIAS]
+    calls = _measure_calls(tree)
     assert len(calls) >= len(STAGE_LABELS), (
-        f"{len(calls)} call(s) into `{MEASURE_ALIAS}` in {ENGINE.name}, fewer than the "
+        f"{len(calls)} call(s) into `measure` in {ENGINE.name}, fewer than the "
         f"{len(STAGE_LABELS)} stages this file watches, so this net has lost its subject")
-    loose = sorted({(n.func.attr, n.lineno) for n in calls
-                    if n.func.attr not in CHEAP and id(n) not in timed})
+    loose = sorted({(name, n.lineno) for name, n in calls
+                    if name not in CHEAP and id(n) not in timed})
     assert not loose, (
-        f"{loose} reads `{MEASURE_ALIAS}` outside every timed stage. Either put the call in a "
+        f"{loose} reads `measure` outside every timed stage. Either put the call in a "
         f"`_Stage`, or name it in this file's CHEAP with the reason it costs nothing - a "
         f"measurement with no stage around it is the 35 minutes of load 1.00 again")
-    stale = sorted(set(CHEAP) - {n.func.attr for n in calls})
+    stale = sorted(set(CHEAP) - {name for name, _n in calls})
     assert not stale, f"CHEAP still exempts {stale}, which this driver no longer calls"
 
 
@@ -908,3 +959,210 @@ def test_the_child_cpu_bar_admits_a_pool_that_really_ran(engine, monkeypatch):
     assert engine.POOL_CHILD_CPU_MIN_FRAC < 13.87 / 4.68, (
         f"the bar is {engine.POOL_CHILD_CPU_MIN_FRAC} of the wall, which a measured 2.97x pool "
         f"does not clear")
+
+
+# ------------------------------- NINE: the mesh chain is the longest stage and said nothing at all
+#
+# MEASURED 2026-12-02 on the 500-division plate build. The driver printed its plan and then nothing
+# for 6,812 s. Load sat at 1.00 the whole time. Telling that apart from a hang took an SSH session,
+# a process table and the newest log.* in the case directory:
+#
+#     ps:  142017  1783 s  99.9%  42,542,020 KB  snappyHexMesh
+#     log: log.snappyHexMesh written 15 s ago, "Smoothing displacement ... Iteration 20"
+#
+# Which is this file's own subject - a stage that announces its start and not its end - except the
+# chain announced NEITHER, and it is the longest part of the run by a wide margin.
+SUBPROCESS_CALL = "run"
+
+
+def _subprocess_runs(tree):
+    """Every `subprocess.run(...)`, by whichever name `subprocess` was imported under."""
+    mods = {"subprocess"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            mods |= {a.asname or a.name for a in n.names if a.name == "subprocess"}
+    return [n for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == SUBPROCESS_CALL
+            and getattr(n.func.value, "id", None) in mods]
+
+
+def test_every_subprocess_the_driver_runs_is_inside_a_timed_stage():
+    """The same property as the measurement net, for the calls that actually run the mesher.
+
+    The measurement net covers everything that reads a mesh. It said nothing about the call that
+    BUILDS one, which is the expensive one: a plate chain is hours and the measurements are
+    minutes.
+    """
+    tree = ast.parse(ENGINE.read_text(errors="replace"))
+    runs = _subprocess_runs(tree)
+    assert runs, (
+        f"no `subprocess.{SUBPROCESS_CALL}` in {ENGINE.name}, so this net has lost its subject - "
+        f"if the chain is now run some other way, this test has to follow it there")
+    timed = _timed(tree)
+    loose = sorted(n.lineno for n in runs if id(n) not in timed)
+    assert not loose, (
+        f"a subprocess is run outside every timed stage at line(s) {loose}. The chain used to be "
+        f"exactly this and it printed nothing for 6,812 s of a real build")
+
+
+def test_the_chain_runs_a_container_per_stage_and_not_one_for_the_whole_chain():
+    """One `docker run` per stage, which is what makes a line per stage possible at all.
+
+    THE SHAPE THIS REFUSES, verbatim from the version that was measured silent:
+
+        script = "; ".join(f"{' '.join(s.argv)} > {s.log_name()} 2>&1" for s in st) + "; true"
+        subprocess.run(f"docker run ... -lc \"source {N.BASHRC}; {script}\"", ...)
+
+    Twenty stages joined with `;` into one container, so Python blocked on one call for the whole
+    build. Putting that back would make every per-stage line disappear again, and a `with _Stage`
+    wrapped around it would still satisfy the net above while timing the entire chain as one stage.
+    So this asserts the loop: the run is inside a `for` over the stage list.
+    """
+    tree = ast.parse(ENGINE.read_text(errors="replace"))
+    runs = _subprocess_runs(tree)
+    # The stage list is whatever `native.stages(...)` was assigned to.
+    built = [t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
+             for t in n.targets if isinstance(t, ast.Name)
+             and isinstance(n.value, ast.Call)
+             and getattr(n.value.func, "attr", None) == "stages"]
+    assert len(built) == 1, (
+        f"the stage list is assigned {len(built)} time(s) ({built}), so this test cannot tell "
+        f"which name the loop should be over")
+    over = set(built)
+    looped: set[int] = set()
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.For):
+            continue
+        it = n.iter
+        # `for s in st` and `for i, s in enumerate(st, 1)` both count
+        names = {getattr(it, "id", None)} | {getattr(a, "id", None)
+                                            for a in getattr(it, "args", [])}
+        if names & over:
+            for stmt in n.body:
+                looped |= {id(sub) for sub in ast.walk(stmt)}
+    loose = sorted(n.lineno for n in runs if id(n) not in looped)
+    assert not loose, (
+        f"a subprocess at line(s) {loose} is not inside a loop over `{built[0]}`, so it is not one "
+        f"container per stage. One container for all twenty is the 6,812 s of silence again")
+
+
+def test_every_stage_the_chain_runs_has_its_exit_code_collected_and_judged():
+    """The exit codes exist, reach a gate, and the gate's verdict reaches the roster.
+
+    ALL THREE, because the old code failed at the first: `"; ".join(...) + "; true"` run under
+    `check=False` discarded every one of the twenty codes by construction, and a refineMesh pass
+    could die with the sixteen stages after it running over the wreckage and nothing recording it.
+    Collecting them and not judging them would be the same defect one step along - this project has
+    printed nine findings and judged three before.
+    """
+    tree = ast.parse(ENGINE.read_text(errors="replace"))
+    runs = _subprocess_runs(tree)
+    assert runs, "no subprocess to collect an exit code from"
+
+    # the `; true` that threw them away, and `check=False` without a returncode read
+    src = ENGINE.read_text(errors="replace")
+    assert '+ "; true"' not in src, (
+        "the chain still terminates its command string with `; true`, which discards every "
+        "stage's exit code before `check=False` even gets to")
+
+    # something reads `.returncode` off the run, inside the loop
+    reads = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+             and n.attr == "returncode"]
+    assert reads, (
+        "nothing reads `.returncode` in the driver, so the exit codes are still being thrown away")
+
+    # the gate is called, and its verdict is appended to the roster list the run is judged on
+    gate_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                  and getattr(n.func, "attr", None) == "gate_stage_exits"]
+    assert len(gate_calls) == 1, (
+        f"`gate_stage_exits` is called {len(gate_calls)} time(s); the exit codes are collected and "
+        f"nothing judges them")
+    appended = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                and getattr(n.func, "attr", None) == "append"
+                and getattr(n.func.value, "id", "") == "stage_vs"]
+    assert appended, "nothing is appended to `stage_vs`, so this test has lost its subject"
+
+
+def test_the_exit_gate_refuses_a_dead_building_stage_and_reports_a_failed_check():
+    """The gate itself: a FAIL for a stage nothing else can see, a report for one something can.
+
+    `checkMesh` exits non-zero exactly when it prints `Failed N mesh checks`, which
+    `gate_check_mesh` already reads and names, so gating the code as well would report one defect
+    twice and the exit code is the less informative of the two reports. Every other stage is gated,
+    because for 13 of the 20 the exit code is the only instrument in the tree.
+    """
+    from meshpipeline.engines.bodyfit import gates as G
+
+    assert G.gate_stage_exits([]).passed is None, (
+        "nothing ran, which is what --measure-only hands this gate, and that is not a pass")
+    assert G.gate_stage_exits(None).passed is None
+
+    clean = [("blockMesh", "blockMesh", 0), ("refineMesh.3", "refineMesh", 0),
+             ("checkMesh.fluid", "checkMesh", 0)]
+    assert G.gate_stage_exits(clean).passed is True
+
+    # checkMesh found failed checks: reported here, judged by gate_check_mesh
+    told = [("blockMesh", "blockMesh", 0), ("checkMesh.fluid", "checkMesh", 1)]
+    v = G.gate_stage_exits(told)
+    assert v.passed is True, f"a failed checkMesh is gated twice: {v.line()}"
+    assert "gate_check_mesh" in v.why, (
+        f"the gate does not say who judges the checkMesh exit it declined to judge: {v.why}")
+
+    # a refineMesh that died: nothing else in the tree can see this
+    dead = [("blockMesh", "blockMesh", 0), ("refineMesh.3", "refineMesh", 139)]
+    v = G.gate_stage_exits(dead)
+    assert v.passed is False, f"a refineMesh exit 139 passed: {v.line()}"
+    assert "refineMesh.3" in v.why and "139" in v.why
+
+    # and it says the exit code is the ONLY evidence for that one, which is not true of blockMesh
+    assert "refineMesh.3" in v.why.split("no instrument")[0]
+    v2 = G.gate_stage_exits([("blockMesh", "blockMesh", 1)])
+    assert v2.passed is False
+    assert "no instrument" not in v2.why, (
+        f"blockMesh's log IS read for FATAL, so claiming its exit code is the only instrument is "
+        f"false: {v2.why}")
+
+    # a shape it cannot read is a FAIL and not a quiet pass
+    assert G.gate_stage_exits([("blockMesh", 0)]).passed is False
+
+
+# ------------------------------- TEN: the rate floor is bounded at both ends
+def test_a_stage_of_one_second_still_quotes_its_rate(engine, monkeypatch, capsys):
+    """Closes the gap between the 32 us floor and the 10.0 s ceiling the other two tests pin.
+
+    THE HOLE. One test drives 32 us and requires no rate; another drives 10.0 s and requires one.
+    Everything between was free, so `RATE_MIN_S` could be moved from 0.1 to 5.0 with every test in
+    this file green - and the rate would silently vanish from stages that really take that long.
+    `measure`'s own measured stage split on a 17,355,956-face mesh is read_faces 23.761 s,
+    face_geometry 3.330 s, read_points 2.621 s, so a floor at 5.0 s would drop two of the three.
+    One second is below all of them.
+    """
+    ticks = iter([0.0, 1.0])
+    monkeypatch.setattr(engine, "_now", lambda: next(ticks))
+    with engine._Stage("wall", "measuring 21,708,529 faces against the CAD") as stg:
+        stg.count(21_708_529, "faces")
+    end = [ln for ln in capsys.readouterr().out.splitlines()
+           if ln[:COL].strip() == "wall" and ELAPSED.match(ln[COL + 1:])]
+    assert len(end) == 1, f"the stage printed {len(end)} end line(s), not one"
+    assert "21,708,529 faces/s" in end[0], (
+        f"21,708,529 faces over 1.0 s is 21,708,529 faces/s and the end line does not say so, so "
+        f"the rate floor has been raised above a duration real stages take: {end[0]!r}")
+
+
+def test_the_rate_floor_sits_between_the_two_measurements_that_bound_it(engine):
+    """Both ends, stated as the measurements rather than as the value.
+
+    ABOVE 32 us because that is the measured stage - the engine's own 4-face fixture patch - whose
+    rate came out `668,983,950,555 faces/s`, a number nobody can use.
+
+    AT OR BELOW 2.621 s because that is the SHORTEST stage in `measure`'s own measured split of a
+    real mesh walk (read_faces 23.761 s, face_geometry 3.330 s, read_points 2.621 s). A floor above
+    it drops the rate from a stage that genuinely did that much work in that much time.
+    """
+    assert engine.RATE_MIN_S > 32.0e-6, (
+        f"the floor is {engine.RATE_MIN_S} s, at or below the 32 us stage that printed "
+        f"668,983,950,555 faces/s, so that number can come back")
+    assert engine.RATE_MIN_S <= 2.621, (
+        f"the floor is {engine.RATE_MIN_S} s, above the 2.621 s read_points stage in `measure`'s "
+        f"own measured split, so a real stage's rate is being suppressed as clock noise")

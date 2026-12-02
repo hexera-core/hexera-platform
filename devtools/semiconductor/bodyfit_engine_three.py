@@ -583,6 +583,10 @@ def main(argv) -> int:
     # `shutil.rmtree(case)` below rebuilds the case from scratch on every run, so --measure-only
     # deleted the 59,058,510 cell mesh it had been asked to measure, and every log.* beside it. A
     # guard on a read-only mode has to cover everything that WRITES, not everything that is slow.
+    #: (stage name, argv[0], returncode) per stage actually run. Empty under --measure-only, which
+    #: `gates.gate_stage_exits` reads as N/A and not as a pass: nothing ran, so nothing passed.
+    exits: list[tuple[str, str, int]] = []
+
     if "--measure-only" in argv:
         print("--measure-only  nothing is written and nothing is run; "
               "the case on disk is measured as it stands")
@@ -605,16 +609,43 @@ def main(argv) -> int:
         print("case written from the engine's own modules, no hand-written dicts")
 
         uid = os.getuid()
-        script = "; ".join(f"{' '.join(s.argv)} > {s.log_name()} 2>&1" for s in st) + "; true"
-        subprocess.run(f"docker run --rm -u {uid}:{uid} -v {case.resolve()}:/case -w /case "
-                       f"--entrypoint bash {IMAGE} -lc \"source {N.BASHRC}; {script}\"",
-                       shell=True, check=False)
+        # ONE CONTAINER PER STAGE, AND A LINE PER STAGE. The twenty stages used to be joined into
+        # one shell string in one `docker run`, so this blocked on a single call for the whole
+        # build: measured 6,812 s of silence between the plan and the roster on the 500-division
+        # plate, which nothing in the output could tell from a hang.
+        #
+        # A container costs about a second to start, so twenty of them cost twenty seconds of a
+        # build measured in hours. NOTHING IS CARRIED IN SHELL STATE between stages: `source
+        # BASHRC` already ran per invocation, the case is a bind mount, and OpenFOAM stages talk to
+        # each other only through files in it. The stages see exactly what they saw before.
+        #
+        # The exit codes are collected and judged by `gates.gate_stage_exits`. The chain still runs
+        # every stage even after one fails, which the gate docstring explains and this file's own
+        # header comment gives the reason for.
+        for i, stage in enumerate(st, 1):
+            cmd = f"{' '.join(stage.argv)} > {stage.log_name()} 2>&1"
+            with _Stage(stage.name, f"{i} of {len(st)}: {cmd}") as stg:
+                r = subprocess.run(
+                    f"docker run --rm -u {uid}:{uid} -v {case.resolve()}:/case -w /case "
+                    f"--entrypoint bash {IMAGE} -lc \"source {N.BASHRC}; {cmd}\"",
+                    shell=True, check=False)
+                exits.append((stage.name, stage.argv[0], r.returncode))
+                # Printed only when it is non-zero. Twenty `exit 0` lines bury the one that
+                # matters, and the gate below reports the whole set either way.
+                if r.returncode != 0:
+                    stg.say(f"EXIT {r.returncode}")
 
     # EVERY FINDING BELOW IS JUDGED, which it was not. These were printed in full and then
     # scored ROSTER PASS with exit 0, because only the three measurement arms reached the roster:
     # `Failed 5 mesh checks.` on two regions, a snap with 7,431 illegal faces, a blockMesh FATAL, a
     # layers pass that added nothing, a split with no region count, and one region instead of three.
     stage_vs: list = []
+
+    # FIRST, because a stage that died explains every finding under it. This used to be unjudged
+    # and unprinted: see the comment on the stage loop above.
+    ev = G.gate_stage_exits(exits)
+    print(f"exits      {ev.line()}"[:400])
+    stage_vs.append(ev)
 
     bm = (case / "log.blockMesh")
     if bm.exists():

@@ -701,6 +701,95 @@ def gate_layers(zone: str, added: bool, why: str, *, requested: bool) -> Verdict
     return Verdict(name, True, why or "layers added")
 
 
+#: Stages whose non-zero exit is ALREADY judged from their log, with more information than an exit
+#: code carries. Judging the code as well would report the same defect twice and the second report
+#: would be the worse of the two.
+#:
+#: `checkMesh` exits non-zero exactly when it prints `Failed N mesh checks`, and `gate_check_mesh`
+#: reads that log and names WHICH checks failed. That is the whole set, and the reason the set is
+#: that small is counted, not guessed. The plate chain runs 20 stages and this is every one of
+#: them against whether anything in this tree reads its result:
+#:
+#:     blockMesh              log.blockMesh              READ, for FATAL
+#:     topoSet.1 .. 6         log.topoSet.<n>            nothing reads it
+#:     refineMesh.1 .. 6      log.refineMesh.<n>.<set>   nothing reads it
+#:     surfaceFeatureExtract  log.surfaceFeatureExtract  nothing reads it
+#:     snappyHexMesh          log.snappyHexMesh          READ, by snappy_verdict
+#:     zones                  log.topoSet.zones          log unread, but constant/polyMesh/
+#:                                                       cellZones is read, so it has an instrument
+#:     splitMeshRegions       log.split                  READ, by split_verdict
+#:     checkMesh.<region> x3  log.checkMesh.<region>     READ, by gate_check_mesh
+#:
+#: So 13 of the 20 have no instrument of any kind, and for those thirteen the exit code is the only
+#: evidence that exists. A refineMesh pass that failed left no trace anything looked at.
+#:
+#: The `log.topoSet` and `log.surfaceFeatureExtract` readers a grep turns up live in
+#: `engines/snappy_multiregion/native.py`, which is a different engine, and in devtools that build
+#: their own chains. None of them reads this one's logs.
+EXIT_REPORTED_NOT_GATED = ("checkMesh",)
+
+#: Stage NAMES whose result is read somewhere, so a failure of theirs would be caught by something
+#: other than the exit code. Keyed on the name and not on argv[0], because it has to separate the
+#: `zones` stage from the six `topoSet.<n>` stages and both run the same `topoSet` binary: the
+#: zones stage writes `constant/polyMesh/cellZones`, which the driver reads, and the other six
+#: write a cellSet nothing looks at.
+EXIT_INSTRUMENTED_STAGES = ("blockMesh", "snappyHexMesh", "zones", "splitMeshRegions")
+
+
+def gate_stage_exits(exits, *, reported: tuple[str, ...] = EXIT_REPORTED_NOT_GATED) -> Verdict:
+    """FAIL when any mesh-BUILDING stage exited non-zero.
+
+    `exits` is a sequence of (stage name, argv[0], returncode). An EMPTY sequence is N/A, which is
+    what `--measure-only` hands it: nothing was run, so there is nothing to judge, and that is not
+    a pass. `None` is the same answer for the same reason.
+
+    A MALFORMED ENTRY IS A FAIL AND NOT A RAISE, for the reason `_unreadable` exists: this module's
+    comparisons all read False for a value they cannot handle, so the quiet outcome of a bad input
+    is a gate that clears every bar it is tested against. A gate that cannot read its input says
+    so.
+    """
+    if not exits:
+        return Verdict("stage exits", None,
+                       "no stage was run, so there is no exit code to judge")
+    rows = []
+    for e in exits:
+        try:
+            name, argv0, rc = e
+            rows.append((str(name), str(argv0), int(rc)))
+        except (TypeError, ValueError):
+            return Verdict("stage exits", False,
+                           f"refused: {e!r} is not a (stage name, argv[0], returncode) triple, so "
+                           f"this gate cannot tell which stages exited how")
+    gated = [r for r in rows if r[1] not in reported]
+    told = [r for r in rows if r[1] in reported]
+    bad = [r for r in gated if r[2] != 0]
+    # The ones whose exit code is the ONLY evidence. Counting `bad` here instead would claim that
+    # of `blockMesh`, whose log IS read for FATAL.
+    blind = [r for r in bad if r[0] not in EXIT_INSTRUMENTED_STAGES]
+    # The reported arm is named in the `why` either way, so a reader can see what this gate chose
+    # not to judge rather than having to know.
+    aside = ""
+    if told:
+        nz = [f"{n} exit {rc}" for n, _a, rc in told if rc != 0]
+        aside = (f". {len(told)} {'/'.join(sorted({a for _n, a, _r in told}))} stage(s) are "
+                 f"reported and not gated here"
+                 + (f", and {len(nz)} of them exited non-zero ({', '.join(nz)}), which is the "
+                    f"`Failed N mesh checks` that gate_check_mesh reads and names"
+                    if nz else ", all of which exited 0"))
+    if bad:
+        return Verdict("stage exits", False,
+                       f"{len(bad)} of {len(gated)} mesh-building stage(s) exited non-zero: "
+                       + ", ".join(f"{n} exit {rc}" for n, _a, rc in bad)
+                       + (f". {len(blind)} of the failing stage(s) "
+                          f"({', '.join(n for n, _a, _r in blind)}) have no instrument in this "
+                          f"tree other than this exit code, so for those a non-zero code is the "
+                          f"whole of the evidence" if blind else
+                          ". Each of these stages also has a log something reads, so look there "
+                          "for what went wrong") + aside)
+    return Verdict("stage exits", True,
+                   f"all {len(gated)} mesh-building stage(s) exited 0" + aside)
+
+
 def judge(*verdicts: Verdict) -> tuple[bool, list[str]]:
     """The whole roster. An N/A does not fail, and IT DOES NOT PASS EITHER.
 
