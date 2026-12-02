@@ -454,8 +454,30 @@ def main(argv) -> int:
     # that does not carry its planes prices a mesh nobody builds, and `refuse_for_memory` below
     # reads that price. `dicts.block_mesh` now refuses the disagreement outright.
     planes = () if "--oneblock" in sys.argv else (CHIP_TOP, BAND_LO)
+    # THE ALONG AXIS LANDS ON THE PART, not on the channel width. The along axis is whichever one
+    # is neither across (0) nor depth (1), so 2 here. `surface_lattice` fits a uniform lattice
+    # through that axis's own plane set and returns None when the part has none to land on; the
+    # default then stands and the line below says which happened.
+    along_axis = 3 - 0 - 1
+    with _Stage("lattice", f"fitting a lattice through {Path(FLUID).name}'s "
+                           f"{'xyz'[along_axis]}-normal planes in the fin band") as stg:
+        lat = M.surface_lattice(FLUID, along_axis, band=(BAND_LO, BAND_HI), depth_axis=1)
+        stg.count(lat.get("n_planes") or 0, "plane(s)")
+    along_pitch = lat.get("pitch_m")
+    if along_pitch is not None:
+        print(f"lattice    the part's own {'xyz'[along_axis]} features sit on a "
+              f"{along_pitch * 1e6:.6f} um pitch, phase {lat['phase_m'] * 1e6:.6f} um, worst "
+              f"residual {lat['residual_m'] * 1e9:.4f} nm over {lat['inlier_planes']:,} of "
+              f"{lat['n_planes']:,} plane(s) carrying {lat['area_share'] * 100:.3f}% of that "
+              f"axis's area. Planning the along cell onto it instead of the "
+              f"{CHANNEL * P.ALONG_CELLS_PER_WIDTH * 1e6:.4f} um channel width")
+    else:
+        print(f"lattice    the part's {'xyz'[along_axis]} features are on no lattice, so the "
+              f"along cell stays at the channel width: {lat.get('why', '')[:180]}")
+
     plan = P.plan_for_passages(domain, fine, CHANNEL, BAND_HI - BAND_LO,
                                across_axis=0, depth_axis=1, metal_cell_m=CHANNEL,
+                               along_pitch_m=along_pitch,
                                depth_planes=planes,
                                extra=() if "--nochipfine" in sys.argv
                                else (P.Refined(chip_box, chip_halvings),))
