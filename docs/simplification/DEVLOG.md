@@ -891,3 +891,8 @@ inches, so the run stages at 0.001 (cad/staging: from_occ_transfer). Staged 25.4
 brief (so not the unticked run's decision) and no face could match. engines/fea_ai_simplified now takes the run's own
 staging factor; offline on the same two files 120 faces match. Millimetre parts (tee, SK08, heat sink: 155 matched)
 were unaffected.
+
+Live after the fix (run 32b64236, deploy 46789298097): the carried judgement's key is b61c69ec91341734, the
+unticked run's own (3d644dd2), against 6995934191b2d991 before; 120 faces matched, 4 of the 6 micro choices carried,
+M5 and M6 (on removed features) dropped. Built 549k cells as before; check 6:04, mesh 2:48. The run total (14:22)
+also holds ~4 min of fresh-fleet start after the redeploy, outside the stages.
