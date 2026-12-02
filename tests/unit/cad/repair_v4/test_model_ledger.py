@@ -9,12 +9,12 @@ import pytest
 
 from meshpipeline.cad.repair_v4.model_ledger import (
     WAVE_CAPS_USD,
-    wave_cap_usd,
     FileMarkerStore,
     LostShardLog,
     ObjectMarkerStore,
     ShardArithmeticError,
     WaveLedger,
+    wave_cap_usd,
 )
 
 
