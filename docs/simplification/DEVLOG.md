@@ -1116,3 +1116,42 @@ the other.
 20`). The worker's times move by half from run to run - it shares its VM with the geometry_checks workers and the
 stage's background sizing, which the worker logs would show (gcloud reauth pending). On this worker nist_ctc_05 sits on
 the edge of its 120 s clock either way; the noise wording was proved locally and in unit tests, not live.
+
+## 2026-12-02 (late night) - a package read against its sign is measured again; on nist_ctc_05 it is bias, not noise
+
+**Built (`verify._remeasure`).** A one-signed package that reads the impossible way (`_against_its_sign`) is measured
+again: the trimmed original and the package at 1.02 and then 0.98 x the driver's mesh size (`PACKAGE_REMEASURE`), each
+pair side by side on half the threads when both fit the solve memory. It is decided only when every new reading is
+possible for its sign and they agree to a quarter of the budget (`PACKAGE_AGREE_TOL`), and then on the larger of them.
+The first pair to read the impossible way again ends it. It is not started unless the clock holds both pairs, because
+one reading alone cannot show that the meshes agree. A part whose package reads its own way, even over the budget, is
+never measured again. The result section times each pair (`seconds.remeasure`), and a refusal after both pairs says
+"... not precise enough on this part to confirm it, even measured again at two other mesh sizes."
+
+**nist_ctc_05, locally (worker pin, 120 s check).** This run reached fifteen accepted features (the earlier live runs
+reached two). Together they read **+0.0694%**, the impossible way. The re-measurement needed 2 x 25 s and had 37 s
+left, so it did not start, and the part is refused. Before `45324399e` the same reading (0.069% < 0.1%) was accepted.
+So the honest refusal costs nist_ctc_05 its simplification locally: the 47-part rescreen of this build differs from
+the last one in that one part only.
+
+**Given 240 s instead**, the re-measurement read **+0.0882%** at 1.02 x the size, against its sign again, and stopped.
+This is not the random disagreement the two-hole package showed (-0.0041 / +0.1076 / -0.0070%). Fifteen filled holes
+read about +0.08% at every size near h. That is the whole-part mesh's own discretisation error around the holes: a
+coarse mesh is too stiff where a hole concentrates stress, and filling the holes removes that excess stiffness, which
+outweighs the true change. A re-measurement at nearby sizes cannot remove a bias, and the rule correctly refused to
+decide on it.
+
+| run | package | 1.00 h | 1.02 h | 0.98 h | outcome |
+|---|---|---|---|---|---|
+| live cc04979e5 | hole2 + hole3 | +0.1076% | (-0.0070%, bench) | (-0.0041%, bench) | would rescue if time allowed |
+| local, 120 s | 15 features | +0.0694% | not started (37 s left of 50) | - | refused |
+| local, 240 s | 15 features | +0.0694% | +0.0882% | not solved | refused: bias |
+
+**Rescreen (47 parts, three pinned containers):** identical to the last rescreen except nist_ctc_05 (above). The total
+was 1432 s against 1313 s, spread a few seconds per part with no part's outcome or check path changed. The machine was
+running other jobs meanwhile.
+
+**What would rescue nist_ctc_05:** a package check finer than the whole-part mesh, which the clock cannot afford, or
+the cluster-local check (features apart do not interact to first order, so measure interactions only where regions
+overlap, in a piece at h/2). KP08's 1.16x, the one case that made the package decide, was 0.138% against a sum of
+0.119% on a part whose own noise floor is 0.063% (DEVLOG 2026-11-21), so it is weak evidence of interaction.

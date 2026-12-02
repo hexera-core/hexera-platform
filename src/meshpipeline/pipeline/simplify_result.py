@@ -65,6 +65,12 @@ def _seconds(seconds: Any, verification: Any) -> dict:
             out["original"] = {"tets": original.get("elements"), "mesh": round(float(original.get("mesh_s") or 0.0), 1),
                                "solve": round(float(original.get("solve_s") or 0.0), 1),
                                "beside_driver": bool(original.get("side_by_side"))}
+    package = verification.get("package") if isinstance(verification, Mapping) else None
+    again = package.get("remeasured") if isinstance(package, Mapping) else None
+    if isinstance(again, list) and again:
+        # the package read against its sign and was measured again at other mesh sizes: each pair's seconds
+        out["remeasure"] = [{"scale": r.get("scale"), "seconds": r.get("seconds"), "change_pct": _pct(r.get("change"))}
+                            for r in again if isinstance(r, Mapping)]
     return out
 
 
@@ -176,6 +182,8 @@ def _checked(attempt: Mapping) -> dict:
                 else "")
     return {"checked": checked, "checked_count": len(checked), "held_count": held,
             "together": together, "together_pct": _pct(package.get("change")) if together else None,
+            # how many other mesh sizes a package read against its sign was measured again at (verify._remeasure)
+            "together_again": len(package.get("remeasured") or []) if together else 0,
             "budget_pct": _pct(verification.get("budget", measurements.get("budget"))),
             "abstained": bool(verification.get("abstained")),
             "out_of_time": int(measurements.get("check_out_of_time") or 0),
@@ -200,8 +208,9 @@ def _refused_said(c: dict) -> str:
         if c["together"] == "over" and c.get("together_pct") is not None:
             said += f"the whole-part check of them removed together measured {c['together_pct']:+.4f}%{limit}."
         elif c["together"] == "noise":
+            again = ", even measured again at two other mesh sizes" if c.get("together_again", 0) >= 2 else ""
             said += ("the whole-part check of them removed together is not precise enough on this part to confirm "
-                     "it.")
+                     f"it{again}.")
         else:
             said += "removed together they could not be measured."
     elif budget is not None and smallest > budget:

@@ -904,3 +904,85 @@ def test_a_one_signed_package_measured_the_impossible_way_is_not_measured():
     assert V._against_its_sign({"ok": True, "change": -0.0011}, feats(False, False), 0.001)["noise"] is True
     assert V._against_its_sign({"ok": True, "change": +0.0011}, feats(True, False), 0.001)["ok"] is True  # mixed
     assert V._against_its_sign({"ok": True, "change": +0.0011}, feats(None), 0.001)["ok"] is True       # unknown
+
+
+# A PACKAGE READ AGAINST ITS SIGN IS MEASURED AGAIN AT TWO OTHER MESH SIZES
+
+
+class _NoisyRunner(_Runner):
+    """The original answers 1e8 at every size; the fully simplified part (the driver's) answers the change
+    `changes[scale]` at each multiple of the driver's mesh size - a filled hole lowering W reads the impossible way.
+    Pieces answer as _Runner's do (their estimates, against 1e8, are tiny)."""
+
+    def __init__(self, changes, *, solve_s=0.0):
+        super().__init__()
+        self.changes = changes
+        self.solve_s = solve_s
+        self.h0: float | None = None
+        self.scales: list[tuple[str, float]] = []
+
+    def __call__(self, spec, budget_s):
+        out = super().__call__(spec, budget_s)
+        if spec["kind"] != V.DRIVER:
+            return out
+        self.h0 = self.h0 or spec["h"]
+        scale = round(spec["h"] / self.h0, 4)
+        name = Path(spec["brep"]).stem
+        self.scales.append((name, scale))
+        w = 1.0e8 if name == "package_original" else 1.0e8 * (1.0 - self.changes[scale])
+        return {**out, "energy": w, "mesh_s": 0.0, "solve_s": self.solve_s}
+
+
+def _noisy(runner, budget=0.001):
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    assert all(f.adds for f in feats)
+    return feats, _bound_verify(plate, simplified, feats, runner, budget=budget)
+
+
+def test_a_package_read_against_its_sign_is_decided_on_two_readings_at_other_sizes_that_agree():
+    runner = _NoisyRunner({1.0: +0.001076, 1.02: -0.000070, 0.98: -0.000041})     # nist_ctc_05's three readings
+    feats, pv = _noisy(runner)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["change"] == pytest.approx(-0.000070)                      # the larger of the two
+    assert pv.package["first_change"] == pytest.approx(+0.001076)
+    assert [r["scale"] for r in pv.package["remeasured"]] == [1.02, 0.98]
+    assert "noise" not in pv.package and pv.estimated_change == pytest.approx(-0.000070)
+    again = sorted(s for s in runner.scales if s[1] != 1.0)
+    assert again == [("driver", 0.98), ("driver", 1.02), ("package_original", 0.98), ("package_original", 1.02)]
+
+
+def test_readings_at_other_sizes_that_disagree_keep_the_package_not_measured():
+    _, pv = _noisy(_NoisyRunner({1.0: +0.001076, 1.02: -0.000010, 0.98: -0.000900}))
+    assert pv.accepted == () and pv.package["noise"] is True
+    assert "disagree" in pv.package["why"] and len(pv.package["remeasured"]) == 2
+    assert {v.reason for v in pv.verdicts} == {"package_not_verified"}
+
+
+def test_a_reading_against_its_sign_again_ends_the_re_measurement():
+    runner = _NoisyRunner({1.0: +0.001076, 1.02: +0.000500, 0.98: -0.000041})
+    _, pv = _noisy(runner)
+    assert pv.accepted == () and pv.package["noise"] is True and "against its sign again" in pv.package["why"]
+    assert not any(s == 0.98 for _, s in runner.scales)                          # the finer pair never solved
+
+
+def test_readings_that_agree_but_measure_over_the_budget_keep_nothing():
+    _, pv = _noisy(_NoisyRunner({1.0: +0.001076, 1.02: -0.001100, 0.98: -0.001050}))
+    assert pv.accepted == () and pv.package["ok"] is True and pv.package["change"] == pytest.approx(-0.0011)
+    assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
+
+
+def test_no_re_measurement_starts_when_the_clock_cannot_hold_both_pairs():
+    # the driver and the original took 60 s side by side: each pair ~66 s, 132 s for both, under 120 s left
+    runner = _NoisyRunner({1.0: +0.001076, 1.02: -0.000070, 0.98: -0.000041}, solve_s=60.0)
+    _, pv = _noisy(runner)
+    assert all(s == 1.0 for _, s in runner.scales)
+    assert pv.accepted == () and "out of time" in pv.package["why"] and pv.package["remeasured"] == []
+
+
+def test_a_package_read_its_own_way_is_not_measured_again_even_over_the_budget():
+    runner = _NoisyRunner({1.0: -0.001500, 1.02: -0.000070, 0.98: -0.000041})
+    _, pv = _noisy(runner)
+    assert all(s == 1.0 for _, s in runner.scales) and "remeasured" not in pv.package
+    assert {v.reason for v in pv.verdicts} == {"package_over_budget"}
+

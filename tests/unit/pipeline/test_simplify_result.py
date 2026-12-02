@@ -204,6 +204,18 @@ def test_the_section_times_the_original_and_says_whether_it_solved_beside_the_dr
     assert "original" not in section({"simplify_requested": True, "simplify_attempt": attempt})["seconds"]
 
 
+def test_the_section_times_each_re_measurement_of_a_package_read_against_its_sign():
+    package = {"ok": True, "change": -7e-07, "first_change": 0.001076,
+               "remeasured": [{"scale": 1.02, "seconds": 20.14, "ok": True, "change": -7e-07},
+                              {"scale": 0.98, "seconds": 22.0, "ok": True, "change": -4.1e-07}]}
+    attempt = {"attempted": True, "outcome": "simplified", "operations": [], "seconds": {"check": 97.0},
+               "verification": {"budget": 0.001, "estimated_change": -7e-07, "package": package,
+                                "driver": {"elements": 1, "mesh_s": 1.0, "solve_s": 2.0}}}
+    s = section({"simplify_requested": True, "simplify_attempt": attempt})
+    assert [r["scale"] for r in s["seconds"]["remeasure"]] == [1.02, 0.98]
+    assert s["seconds"]["remeasure"][0]["seconds"] == 20.14
+
+
 def _refused_together(reason, package):
     rows = [{"feature": f"hole{i}", "kind": "hole", "status": "rejected", "reason": reason, "estimate": e}
             for i, e in ((2, 2.65e-05), (3, -3.18e-05))]
@@ -219,6 +231,12 @@ def test_features_that_passed_alone_but_not_together_say_which_way_the_package_f
                                 "on its own (largest 0.0032%), but the whole-part check of them removed together is "
                                 "not precise enough on this part to confirm it.")
     assert "18 other features could not be checked within its 120 s limit" in s["said"]
+    assert s["together_again"] == 0
+    again = [{"scale": 1.02, "seconds": 20.1, "ok": True, "change": -1e-05},
+             {"scale": 0.98, "seconds": 21.3, "ok": True, "change": -9e-04}]
+    s = _refused_together("package_not_verified", {"ok": False, "noise": True, "change": 0.001076, "remeasured": again})
+    assert "not precise enough on this part to confirm it, even measured again at two other mesh sizes." in s["said"]
+    assert s["together_again"] == 2
     s = _refused_together("package_over_budget", {"ok": True, "change": 0.0012})
     assert "removed together measured +0.1200% (limit 0.10%)." in s["said"]
     s = _refused_together("package_not_verified", {"ok": False, "why": "the package did not solve"})

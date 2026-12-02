@@ -38,6 +38,13 @@ package included - is, and no feature needs a piece: two to four global solves i
 feature (impeller_6radial: each piece meshed larger than the whole driver, 62 s a feature). Containment
 is checked by Booleans before it is relied on; otherwise, or when the bound is over the budget, the
 per-feature pieces decide as above.
+
+A PACKAGE READ AGAINST ITS SIGN. By the same monotonicity a package whose removals all add material can only
+lower the compliance. A reading the other way (beyond PACKAGE_SIGN_TOL of the budget) is the two whole-part
+meshes disagreeing, and the package is measured again at two other mesh sizes (_remeasure), decided only when
+both readings are possible and agree. Readings that are impossible again are not noise but the whole-part
+mesh's own error around the removed features - nist_ctc_05's fifteen features read +0.069% and +0.088% at
+1.00 and 1.02 x the size - and the package stays not measured.
 """
 from __future__ import annotations
 
@@ -150,6 +157,17 @@ SIDE_BY_SIDE_SLOWDOWN = 1.2
 #: two holes of +0.0027% and -0.0032% measured +0.1076% together at the driver's size, -0.0041% and -0.0070% at 2%
 #: smaller and larger sizes. Such a package is NOT MEASURED - never accepted - and says why
 PACKAGE_SIGN_TOL = 0.1
+#: such a package is MEASURED AGAIN, the original and the package, at these multiples of the driver's mesh size (coarser
+#: first: the cheaper, and the first to fail ends it), and decided only when every reading is possible for its sign and
+#: they agree to PACKAGE_AGREE_TOL of the budget - on the largest of them. Two meshes of the same part a little apart
+#: in size share their surface meshes away from what changed, or do not: nist_ctc_05's pair read -0.0070% at 1.02 and
+#: -0.0041% at 0.98, where at 1.00 one surface meshed apart and read +0.1076% (2 Dec). Readings that disagree are that
+#: second kind again, and the package stays not measured
+PACKAGE_REMEASURE: tuple[float, ...] = (1.02, 0.98)
+PACKAGE_AGREE_TOL = 0.25
+#: a re-measurement's mesh holds up to (1 / 0.98)^3 = 1.06 times the driver-size one's tets: its solves are expected to
+#: take this much longer than those already timed
+REMEASURE_SLOWER = 1.1
 #: the mesher settings tried in turn when a mesh fails, as (high-order optimiser, gmsh Algorithm3D). The
 #: optimiser ABORTS the process on some curved parts (KFL08) -> straight-sided; gmsh's Delaunay rejects some
 #: surface meshes as self-intersecting ("PLC Error": nist_stc_06's trimmed original, at every size and 2D
@@ -1313,7 +1331,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                         w_o = float(bound["w_original"])
                         group_package = {"ok": True, "method": "bound_group", "change": group_change,
                                          "w_original": w_o, "w_package": w_o * (1.0 - group_change),
-                                         "reused_driver": False, "ho": bound["ho"], "alg3d": bound["alg3d"]}
+                                         "reused_driver": False, "ho": bound["ho"], "alg3d": bound["alg3d"],
+                                         "brep": f"bound_{key}"}
         field_npz = np.load(drv["field"])
         gxyz, gu = field_npz["xyz"], field_npz["u"]
 
@@ -1384,7 +1403,16 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                      every=accepted == {f.id for f in features}, w_all=float(w_global),
                                      runner=runner, root=root, h=h, mode=mode, lc=lc, max_tets=max_tets,
                                      tol=tol, left=left, known_original=known_original)
-    package = _against_its_sign(package, [f for f in features if f.id in accepted], budget)
+        kept = [f for f in features if f.id in accepted]
+        package = _against_its_sign(package, kept, budget)
+        if package.get("noise") and PACKAGE_REMEASURE:
+            # the pair is timed as the solves already made were, alone; side by side when both fit the memory
+            alone = max(driver_s, original_s) / (SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0)
+            est_o = estimated_tets(volume(t_orig), h * min(PACKAGE_REMEASURE))
+            beside = 2 * est_o <= max_tets
+            pair_s = REMEASURE_SLOWER * alone * (SIDE_BY_SIDE_SLOWDOWN if beside else 2.0)
+            package = _remeasure(package, kept, t_orig=t_orig, budget=budget, runner=runner, root=root, h=h, lc=lc,
+                                 max_tets=max_tets, left=left, beside=beside, pair_s=pair_s)
     if not package.get("ok") or abs(float(package.get("change") or 0.0)) > budget:
         # THE PACKAGE DECIDES. The sum of the members is not a bound (KP08 measured 1.16x it, the
         # devlog), so a package that measures over the budget - or that could not be measured - keeps
@@ -1481,6 +1509,62 @@ def _against_its_sign(package: dict, accepted: Sequence[FeatureToVerify], budget
                     f"this part differ by more than the reading")}
 
 
+def _remeasure(package: dict, accepted: Sequence[FeatureToVerify], *, t_orig, budget: float, runner, root: Path,
+               h: float, lc: AnyLoadCase, max_tets: int, left: Callable[[], float], beside: bool,
+               pair_s: float) -> dict:
+    """A package _against_its_sign marked noise, measured again at each size of PACKAGE_REMEASURE (the original and
+    root/<package["brep"]>.brep, in its mode; side by side on half the threads when `beside`). Returns the package
+    decided on the largest reading - ok, `remeasured` listing every reading, `first_change` the one set aside - when
+    every reading is possible for its sign and they agree to PACKAGE_AGREE_TOL of the budget; else the noise package
+    with the readings and why. Not started when the clock cannot hold every pair (`pair_s` each): one reading alone
+    cannot show the meshes agree."""
+    readings: list[dict] = []
+
+    def unmeasured(why: str) -> dict:
+        return {**package, "remeasured": readings, "why": f"{package['why']}; measured again: {why}"}
+
+    brep = package.get("brep")
+    if not brep or (package.get("ho"), package.get("alg3d")) not in MESH_MODES:
+        return unmeasured("its part is not known")
+    if left() < len(PACKAGE_REMEASURE) * pair_s:
+        return unmeasured(f"out of time ({len(PACKAGE_REMEASURE)} x {pair_s:.0f} s needed, {max(left(), 0.0):.0f} s "
+                          f"left)")
+    m = MESH_MODES.index((package["ho"], package["alg3d"]))
+    if not (root / "package_original.brep").exists():
+        write_brep(t_orig, root / "package_original.brep")
+    threads = max(1, WHOLE_THREADS // 2) if beside else None
+    for n, scale in enumerate(PACKAGE_REMEASURE):
+        kw: dict[str, Any] = {"h": h * scale, "lc": lc, "max_tets": max_tets, "left": left, "threads": threads,
+                              "tag": f"_r{n}"}
+        t0 = time.monotonic()
+        if beside:
+            with ThreadPoolExecutor(max_workers=2) as two:
+                fo = two.submit(_solve_whole, runner, root, "package_original", m, **kw)
+                fp = two.submit(_solve_whole, runner, root, str(brep), m, **kw)
+                o, p = fo.result(), fp.result()
+        else:
+            o = _solve_whole(runner, root, "package_original", m, **kw)
+            p = _solve_whole(runner, root, str(brep), m, **kw) if o.get("ok") else {}
+        reading: dict[str, Any] = {"scale": scale, "seconds": round(time.monotonic() - t0, 1)}
+        readings.append(reading)
+        w_o, w_p = o.get("energy"), p.get("energy")
+        if not (o.get("ok") and p.get("ok") and w_o and w_p):
+            reading["ok"] = False
+            return unmeasured(f"at {scale:g} x the size it did not solve: {o.get('why') or p.get('why') or 'no energy'}")
+        c = -(float(w_p) - float(w_o)) / float(w_o)
+        reading.update(ok=True, change=c, w_original=float(w_o), w_package=float(w_p))
+        if _against_its_sign({"ok": True, "change": c}, accepted, budget).get("noise"):
+            return unmeasured(f"at {scale:g} x the size it read {c:+.4%}, against its sign again")
+    changes = [float(r["change"]) for r in readings]
+    if max(changes) - min(changes) > PACKAGE_AGREE_TOL * budget:
+        return unmeasured("the readings " + ", ".join(f"{c:+.4%}" for c in changes) + " disagree")
+    worst = max(readings, key=lambda r: abs(float(r["change"])))
+    out = {k: v for k, v in package.items() if k not in ("noise", "why")}
+    return {**out, "ok": True, "change": float(worst["change"]), "first_change": package.get("change"),
+            "w_original": worst["w_original"], "w_package": worst["w_package"], "reused_driver": False,
+            "remeasured": readings}
+
+
 def _retry_mesh(r: Mapping) -> bool:
     """A failed job that another mesher mode might answer: not one that ran out of time, and not a mesh too large
     to solve (it is as large meshed any other way)."""
@@ -1489,17 +1573,17 @@ def _retry_mesh(r: Mapping) -> bool:
 
 
 def _solve_whole(runner, root: Path, name: str, m: int, *, h: float, lc: AnyLoadCase, max_tets: int,
-                 left: Callable[[], float], threads: int | None = None) -> dict:
+                 left: Callable[[], float], threads: int | None = None, tag: str = "") -> dict:
     """One global solve of root/<name>.brep, loaded as the driver is, in mesher mode `m`, on `threads` solver threads
-    (None: WHOLE_THREADS)."""
+    (None: WHOLE_THREADS). `tag` keeps the work of another solve of the same part (another size) apart."""
     budget_s = left()
     if budget_s <= 0:
         return {"ok": False, "why": "out of time"}
     ho, alg3d = MESH_MODES[m]
     try:
+        work = root / f"{name}{m}{tag}"
         spec = {"kind": DRIVER, "brep": str(root / f"{name}.brep"), "h": h, "ho": ho, "alg3d": alg3d,
-                "lc": lc.to_dict(), "max_tets": max_tets, "work": str(root / f"{name}{m}"),
-                "field": str(root / f"{name}{m}" / "field.npz")}
+                "lc": lc.to_dict(), "max_tets": max_tets, "work": str(work), "field": str(work / "field.npz")}
         return runner({**spec, "threads": threads} if threads else spec, budget_s)
     except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
         return {"ok": False, "why": type(exc).__name__}
@@ -1606,7 +1690,8 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
     When the original does not mesh in the driver's mode, both are solved again in the next modes - the
     driver's own answer is then not reused, as it was meshed the other way. `known_original` is (W, mode) of
     the original already solved (by _bound_package).
-    Returns {ok, change, w_original, w_package, reused_driver, alg3d, ho} or {ok: False, why}."""
+    Returns {ok, change, w_original, w_package, reused_driver, alg3d, ho, brep} (brep: the name of the package's
+    part in `root`) or {ok: False, why}."""
     package_shape = None
     if not every:
         faces = find_faces(t_orig, [s for f in accepted for s in f.faces], tol)
@@ -1643,7 +1728,8 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
             return {"ok": False, "why": f"the package did not solve: {pkg.get('why', 'no energy')}"}
     ho, alg3d = MESH_MODES[m]
     return {"ok": True, "change": -(float(w_p) - float(w_o)) / float(w_o), "w_original": float(w_o),
-            "w_package": float(w_p), "reused_driver": reused, "ho": ho, "alg3d": alg3d}
+            "w_package": float(w_p), "reused_driver": reused, "ho": ho, "alg3d": alg3d,
+            "brep": "driver" if reused else "package"}
 
 
 def _estimate(fid: str, po: Mapping, ps: Mapping, w_global: float) -> FeatureEstimate:
