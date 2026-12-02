@@ -156,6 +156,39 @@ def _samples(gmsh, curve: int, n: int = 24) -> np.ndarray:
     return np.asarray(gmsh.model.getValue(1, curve, ts.tolist()), dtype=float).reshape(-1, 3)
 
 
+#: SHMESH-118: a face of another kind (a B-spline, as a two-skin mid-surface writes every face) is flat when its
+#: surface lies within FLAT_TOL of its span from one plane (sampled FLAT_SAMPLES across each way)
+FLAT_TOL = 1e-6
+FLAT_SAMPLES = 9
+
+
+#: SHMESH-119: the round holes plan_washers left without a ring (face, centre, radius; model units), for the hole count
+#: rule on their rims
+SKIPPED_ROUND: list[tuple[int, np.ndarray, float]] = []
+
+
+def _flat(gmsh, t: int) -> bool:
+    """SHMESH-118: the face is a plane - gmsh's "Plane", or any surface whose points lie in one plane (so the washer
+    step sees the round holes of a flat face written as a B-spline)."""
+    kind = gmsh.model.getType(2, t)
+    if kind == "Plane":
+        return True
+    if "Spline" not in kind and "Bezier" not in kind:
+        return False
+    try:
+        lo, hi = gmsh.model.getParametrizationBounds(2, t)
+        u = np.linspace(lo[0], hi[0], FLAT_SAMPLES)
+        v = np.linspace(lo[1], hi[1], FLAT_SAMPLES)
+        P = np.asarray(gmsh.model.getValue(2, t, [x for a in u for b in v for x in (a, b)]),
+                       dtype=float).reshape(-1, 3)
+    except Exception:  # noqa: BLE001 - a face gmsh cannot sample is not taken as flat
+        return False
+    c = P.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(P - c, full_matrices=False)
+    span = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    return span > 0 and float(np.abs((P - c) @ vt[2]).max()) <= FLAT_TOL * span
+
+
 def _circle_of(gmsh, curves: list[int]) -> tuple[np.ndarray, float, np.ndarray, np.ndarray] | None:
     """(centre, radius, normal, first point) when the loop's curves together are one circle, else None."""
     if not curves:
@@ -363,7 +396,7 @@ def bolt_holes(gmsh, tag_of: dict[int, int], bodies: dict[int, str] | None = Non
     squares: list[dict] = []        # (SHMESH-51o7: the four-sided holes the square plan takes)
     faces_of: dict[int, set[int]] = {}
     for t in sorted(tag_of):
-        if gmsh.model.getType(2, t) != "Plane":
+        if not _flat(gmsh, t):
             continue
         _l, loops = _curve_loops(gmsh, t)
         loops = [[abs(int(c)) for c in cl] for cl in loops if len(cl)]
@@ -663,13 +696,18 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
     # SHMESH-51: the holes that carry load (bolt holes), and why
     bolts = bolt_holes(gmsh, tag_of, {k: b for k, (_m, b) in (names or {}).items()}) if BOLTS else {}
 
+    SKIPPED_ROUND.clear()
+    round_of: dict[int, tuple] = {}             # (SHMESH-119: a round hole's line -> its face, centre, radius)
+
     def no(info: dict, reason: str) -> None:
         skipped[reason] = skipped.get(reason, 0) + 1
         info["washer"] = False
         info["why"] = info.get("why") or reason
+        if id(info) in round_of:
+            SKIPPED_ROUND.append(round_of[id(info)])
 
     for t, k in sorted(tag_of.items()):
-        if gmsh.model.getType(2, t) != "Plane":
+        if not _flat(gmsh, t):                  # (SHMESH-118: a flat B-spline face too)
             continue
         _l, loops = _curve_loops(gmsh, t)
         # (an empty loop - gmsh gives one for some faces - is no hole: the record's sampling of it raised and cost
@@ -712,6 +750,10 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
             got = _circle_of(gmsh, cl)
             if got is None:
                 info["loop"] = _loop_kind(gmsh, cl)
+                P_r = np.vstack([_samples(gmsh, c, 8) for c in cl])
+                c_r, r_r = P_r.mean(axis=0), float(np.linalg.norm(P_r - P_r.mean(axis=0), axis=1).mean())
+                if float(np.abs(np.linalg.norm(P_r - c_r, axis=1) - r_r).max()) <= CIRCLE_TOL * r_r:
+                    round_of[id(info)] = (t, c_r, r_r)  # (SHMESH-119: a round hole of spline pieces - its count)
                 sq = _square_plan(gmsh, cl, size_mm[t], mm, hole_size, k, low_mm, high_mm,
                                   across if across is not None else WASHER_ACROSS)
                 if isinstance(sq, str):
@@ -733,6 +775,7 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 found.append(sq)
                 continue
             centre, r, n, first = got
+            round_of[id(info)] = (t, centre, r)
             limit = across if across is not None else WASHER_ACROSS
             if 2 * r * mm > limit * size_mm[t]:
                 no(info, f"larger than the washer limit ({limit:g} element sizes across)")

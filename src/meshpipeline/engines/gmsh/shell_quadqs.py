@@ -25,11 +25,12 @@ import select
 import signal
 import tempfile
 import time
+import traceback
 from collections import defaultdict
 
 import numpy as np
 
-#: SHMESH-110: free faces meshed again as quasi-structured quads. OFF until it is a net gain: on six public sheet
+#: SHMESH-110: free faces meshed again as quasi-structured quads (SHMESH-114: region by region when REGION). OFF until it is a net gain: on six public sheet
 #: parts (2 Dec) it took the irregular inside nodes 20.9 -> 18.9% on a flanged pan, 21.6 -> 21.2% on a hat rail,
 #: 19.3 -> 20.0% on a beaded panel and left three others as they were, for 5% to 60% more seconds; with gmsh's
 #: cavity remeshing (QQS_TOPO None, not the same mesh every time) a slotted bracket went 10.6 -> 2.2%
@@ -854,4 +855,953 @@ def remesh(gmsh, faces: list[int], size: dict[int, float], *, floor: float | Non
     return out
 
 
-__all__ = ["CLEAN_FREE", "even_curves", "remesh"]
+# ------------------------------------------------------------------------------------------------------ SHMESH-114
+#: SHMESH-114: the free faces are meshed again TOGETHER, region by region, in place of one face at a time with every
+#: curve pinned (SHMESH-110). A region is the free faces joined through the curves only free faces share; on those
+#: curves (and on a free face's own rims: holes, outer edges) the quad mesher chooses its own counts, as it does on a
+#: whole model, so its rows run through the CAD face boundaries; only the curves a structured step (or another step's
+#: count) holds are pinned to the first mesh. Measured on whole mid-surface models (2 Dec): gmsh's own quad mesher
+#: left 1.4% of the inside nodes irregular on a flanged pan (the product's mesh: 20.9%), 0.3% on a slotted bracket
+#: (10.6%), 0% on a dart panel (16.7%); gmsh's compounds of smoothly joined faces made it worse (10.5%) or stopped it
+REGION = True
+#: SHMESH-116: the WHOLE part is one region set: the structured steps (washers, mapped faces, strips, grids) stand
+#: aside and every face is meshed by the quad mesher, holes and bends held by SHMESH-115 - on the flanged pan the
+#: free faces alone, boxed in by the structured faces' pinned counts, came out 19.6% irregular, the whole part 1.4%
+WHOLE = True
+#: ... with the washers kept (SHMESH-39's rings round holes, their curves pinned; nothing else structured)
+WHOLE_WASHERS = False
+#: gmsh's Mesh.QuadqsTopologyOptimizationMethods for the regions: None, gmsh's own (its cavity remeshing on: the
+#: fewest irregular nodes; the same part can come out a little differently each time - not a product rule)
+REGION_TOPO: int | None = None
+#: the quad mesher's elements come out about this share of the local sizes it is given (the first mesh's own)
+REGION_SHRINK = 0.3
+#: a region keeps its new mesh only with its element count within this share of its first mesh's (else it is meshed
+#: again alone, its sizes scaled by the root of the counts' ratio, at most COUNT_TRIES times)
+REGION_BAND = (0.75, 1.5)
+#: ... and its irregular inside nodes at most this share of the first mesh's
+REGION_IRREGULAR_SHARE = 0.8
+#: the sizes the quad mesher is given are held under this share of the user's longest edge (over REGION_SHRINK): its
+#: elements vary round the size they are given, the longest well past it
+REGION_CEIL = 0.6
+#: SHMESH-114: a copy whose faces or curves are not found again in the main model is told by this word; its faces
+#: are found (smallest set first) and left with their first mesh, at most MISFIT_ROUNDS times
+MISFIT = "the copy does not match"
+MISFIT_ROUNDS = 4
+#: ... each check at most this long (a copy's import and fragment, nothing meshed: 40 s on a 90-face mid-surface)
+MISFIT_TEST_S = 180.0
+#: SHMESH-114: a region refused for a poor or turned-over element is meshed again with its sizes times REFUSE_STEP, at
+#: most REFUSE_TRIES times
+POOR_WHY = "its new mesh has more poor elements than the first"
+REFUSE_TRIES = 2
+REFUSE_STEP = 0.93
+#: SHMESH-117: a region with more than LONG_SHARE of its elements past the user's longest edge is meshed again with
+#: its sizes times LONG_STEP, at most LONG_TRIES times
+LONG_SHARE = 0.005
+LONG_STEP = 0.85
+LONG_TRIES = 2
+#: one copy's mesh at most, and all the regions' meshes of one shell mesh in all (seconds)
+REGION_COPY_S = 150.0
+REGION_BUDGET_S = 300.0
+
+
+#: a region whose copy crashes gmsh is halved to find the faces that crash it: each test at most this many seconds,
+#: at most this many halvings deep
+CRASH_TEST_S = 60.0
+CRASH_DEPTH = 9
+
+
+class _NoAnswer(ValueError):
+    """The forked mesher's process ended with no answer (gmsh crashed in it)."""
+
+
+def _forked(fn, left: float):
+    """fn() in a forked process stopped after `left` seconds (TimeoutError; gmsh's quad mesher can hang or crash on a
+    face with no way back to Python); without fork, here. Its answer comes back pickled."""
+    if left <= 0:
+        raise TimeoutError
+    if not hasattr(os, "fork"):
+        return fn()
+    r_fd, w_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:                                         # the copy's process: its answer down the pipe, then gone
+        code = 0
+        try:
+            os.close(r_fd)
+            try:
+                data = pickle.dumps(("ok", fn()))
+            except Exception as exc_:  # noqa: BLE001 - told to the parent
+                tb_ = traceback.extract_tb(exc_.__traceback__)
+                at_ = f" (line {tb_[-1].lineno} of {os.path.basename(tb_[-1].filename)})" if tb_ else ""
+                data = pickle.dumps(("err", f"{type(exc_).__name__}: {str(exc_)[:300]}{at_}"))
+            with os.fdopen(w_fd, "wb") as fh:
+                fh.write(data)
+        except BaseException:  # noqa: BLE001 - never back into the caller's code
+            code = 1
+        os._exit(code)
+    os.close(w_fd)
+    chunks = []
+    stop = time.monotonic() + left
+    try:
+        while True:
+            wait = stop - time.monotonic()
+            if wait <= 0:
+                raise TimeoutError
+            ready, _w, _x = select.select([r_fd], [], [], wait)
+            if not ready:
+                continue
+            b = os.read(r_fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+    except TimeoutError:
+        os.kill(pid, signal.SIGKILL)
+        raise
+    finally:
+        os.close(r_fd)
+        os.waitpid(pid, 0)
+    if not chunks:
+        raise _NoAnswer("the quad mesher's process stopped with no answer")
+    status, res = pickle.loads(b"".join(chunks))  # noqa: S301 - our own forked child's answer
+    if status != "ok":
+        raise ValueError(res)
+    return res
+
+
+#: SHMESH-115: a curved face's sizes capped so its bend keeps the bend rule's rows (2-3 across)
+BEND_CAP = False
+#: ... only on a face curved about one axis by at least this many degrees
+BEND_CAP_MIN_DEG = 15.0
+
+
+def _hole_rule(d: float, h: float) -> int:
+    from meshpipeline.engines.shell_clean import hole_rule
+
+    return int(hole_rule(d, h))
+
+
+def _bend_of(xyz_all: np.ndarray, index: np.ndarray, quads: list, trias: list
+             ) -> tuple[float, float, np.ndarray, np.ndarray] | None:
+    """A face curved about one axis, from its first mesh: (radius, the angle it turns in radians, its axis, the
+    axis' point nearest the nodes' middle); None for a face that is flat, doubly curved or turns under
+    BEND_CAP_MIN_DEG."""
+    els = [np.asarray(e, dtype=np.int64) for e in list(quads) + list(trias)]
+    if len(els) < 4:
+        return None
+    N = []
+    for e in els:
+        p = xyz_all[index[e]]
+        n = np.cross(p[2] - p[0], p[3] - p[1]) if len(p) == 4 else np.cross(p[1] - p[0], p[2] - p[0])
+        ln = float(np.linalg.norm(n))
+        if ln > 0:
+            N.append(n / ln)
+    if len(N) < 4:
+        return None
+    N_ = np.asarray(N)
+    N_ = N_ * np.sign(N_ @ N_[0] + 1e-12)[:, None]
+    _u, _s, vt = np.linalg.svd(N_, full_matrices=False)
+    ax = vt[2]
+    if float(np.percentile(np.abs(N_ @ ax), 95)) > 0.15:
+        return None
+    e1 = vt[0]
+    e2 = np.cross(ax, e1)
+    ang = np.unwrap(np.sort(np.arctan2(N_ @ e2, N_ @ e1)))
+    span = float(ang.max() - ang.min())
+    if span < math.radians(BEND_CAP_MIN_DEG):
+        return None
+    nodes = np.unique(np.concatenate(els))
+    P = xyz_all[index[nodes]]
+    Q = np.column_stack([P @ e1, P @ e2])
+    A = np.column_stack([2 * Q, np.ones(len(Q))])
+    sol, *_r = np.linalg.lstsq(A, (Q ** 2).sum(axis=1), rcond=None)
+    r = float(math.sqrt(max(sol[2] + sol[0] ** 2 + sol[1] ** 2, 0.0)))
+    if not r > 0:
+        return None
+    centre = sol[0] * e1 + sol[1] * e2 + float(np.mean(P @ ax)) * ax
+    return r, span, ax, centre
+
+
+def _bend_caps(bends: dict[int, tuple], touching: dict[int, set[int]], floor: float) -> dict[int, float]:
+    """SHMESH-115: each curved face's cap: the faces of one bend (curved faces that touch, about one axis at one
+    radius - a bend the CAD cut in pieces) turn through their angles' sum; the bend rule's rows for that sum, each
+    row at most the bend's arc over them, never under `floor` (the user's shortest edge)."""
+    from meshpipeline.engines.shell_clean import bend_rule
+
+    parent = {t: t for t in bends}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for t, (r, _sp, ax, cen) in bends.items():
+        for u in touching.get(t, set()):
+            if u not in bends or u <= t:
+                continue
+            r2, _sp2, ax2, cen2 = bends[u]
+            off = cen2 - cen
+            off = off - (off @ ax) * ax
+            if (abs(float(ax @ ax2)) > 0.995 and abs(r - r2) <= 0.05 * max(r, r2)
+                    and float(np.linalg.norm(off)) <= 0.05 * max(r, r2)):
+                parent[find(u)] = find(t)
+    total: dict[int, float] = defaultdict(float)
+    for t, (_r, sp, _a, _c) in bends.items():
+        total[find(t)] += sp
+    caps = {}
+    for t, (r, _sp, _a, _c) in bends.items():
+        a_ = min(total[find(t)], 2 * math.pi)
+        caps[t] = max(r * a_ / bend_rule(math.degrees(a_)), float(floor or 0.0))
+    return caps
+
+
+def _irregular(elems: list[tuple[int, ...]], boundary: set) -> int:
+    """Inside nodes (not in `boundary`) not on exactly four quads."""
+    count: dict[int, int] = defaultdict(int)
+    tri_at: set[int] = set()
+    for e in elems:
+        for v in e:
+            count[v] += 1
+            if len(e) == 3:
+                tri_at.add(v)
+    return sum(1 for v, k in count.items() if v not in boundary and (k != 4 or v in tri_at))
+
+
+def remesh_region(gmsh, faces: list[int], size: dict[int, float], *, pinned: set[int] | frozenset = frozenset(),
+                  floor: float | None = None, ceiling: float | None = None, budget_s: float | None = None) -> dict:
+    """SHMESH-114: mesh the free `faces` (main-model surface tags, already meshed) again by the quasi-structured quad
+    mesher, region by region (module notes): the curves in `pinned`, and every curve a face not in `faces` bounds,
+    keep the first mesh's nodes; every other curve of theirs is meshed afresh with them. A region keeps its new mesh
+    only where it is cleaner and no worse (REGION_BAND, MIN_JACOBIAN, POOR_*, REGION_IRREGULAR_SHARE); otherwise its
+    first mesh stands. Returns {"tried", "kept" (faces), "regions", "regions_kept", "free_curves", "pinned_curves",
+    "faces": [kept tags], "why": {reason: count}, "detail": per region [faces, elements, irregular, poor, worst] first
+    and new}."""
+    out: dict = {"tried": 0, "kept": 0, "regions": 0, "regions_kept": 0, "free_curves": 0, "pinned_curves": 0,
+                 "faces": [], "why": {}, "detail": []}
+
+    def no(why: str, k: int = 1) -> None:
+        out["why"][why] = out["why"].get(why, 0) + k
+
+    if not faces:
+        return out
+    main = gmsh.model.getCurrent()
+    fset = {int(t) for t in faces}
+    occur: dict[int, dict[int, int]] = {}
+    for t in fset:
+        o_: dict[int, int] = defaultdict(int)
+        for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False):
+            o_[abs(int(c))] += 1
+        occur[t] = dict(o_)
+    bound = {t: sorted(occur[t]) for t in fset}
+    curves = sorted({c for t in fset for c in bound[t]})
+    adj = {c: sorted({int(x) for x in gmsh.model.getAdjacencies(1, c)[0]}) for c in curves}
+    free_c = {c for c in curves if c not in pinned and all(f in fset for f in adj[c])}
+    # (a rim: a curve one face bounds once - a hole, an outer edge; a seam, bounded twice by its one face, is inside)
+    rim_c = {c for c in curves if len(adj[c]) == 1 and occur.get(adj[c][0], {}).get(c, 0) == 1}
+    # the first mesh: every node, each face's elements, each curve's chain
+    node_tags, coords, _p = gmsh.model.mesh.getNodes()
+    tags = np.asarray(node_tags, dtype=np.int64)
+    index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
+    index[tags] = np.arange(len(tags))
+    xyz_all = np.asarray(coords, dtype=float).reshape(-1, 3)
+    chains: dict[int, tuple[list[int], np.ndarray]] = {}
+    for c in curves:
+        ch_ = _chain(gmsh, c)
+        if ch_ is not None:
+            chains[c] = ch_
+    first: dict[int, dict] = {}
+    for t in sorted(fset):
+        types, _et, conns = gmsh.model.mesh.getElements(2, t)
+        quads = [tuple(int(v) for v in c) for et, cc in zip(types, conns, strict=True) if int(et) == 3
+                 for c in np.asarray(cc, dtype=np.int64).reshape(-1, 4)]
+        trias = [tuple(int(v) for v in c) for et, cc in zip(types, conns, strict=True) if int(et) == 2
+                 for c in np.asarray(cc, dtype=np.int64).reshape(-1, 3)]
+        if not quads and not trias:
+            continue
+        bnd = {v for c in bound[t] if c in chains for v in chains[c][0]}
+        loc = {v: i for i, v in enumerate(sorted({v for e in quads + trias for v in e}))}
+        X = xyz_all[index[np.asarray(sorted(loc), dtype=np.int64)]]
+        w, _irr, side, poor = _face_measures(gmsh, t, X, [tuple(loc[v] for v in q) for q in quads],
+                                             [tuple(loc[v] for v in tr) for tr in trias],
+                                             {loc[v] for v in bnd if v in loc})
+        lens: dict[int, list[float]] = {}
+        for e in quads + trias:
+            for i in range(len(e)):
+                a_, b_ = e[i], e[(i + 1) % len(e)]
+                d_ = float(np.linalg.norm(xyz_all[index[a_]] - xyz_all[index[b_]]))
+                lens.setdefault(a_, []).append(d_)
+                lens.setdefault(b_, []).append(d_)
+        h_at = {v: float(np.mean(ls)) for v, ls in lens.items()}
+        tri3 = [(q[0], q[1], q[2]) for q in quads] + [(q[0], q[2], q[3]) for q in quads] + list(trias)
+        P3 = xyz_all[index[np.asarray(tri3, dtype=np.int64)]]
+        H3 = np.asarray([[h_at[v] for v in tr] for tr in tri3], dtype=float)
+        first[t] = {"quads": quads, "trias": trias, "worst": w, "side": side, "poor": poor,
+                    "st": np.concatenate([P3[:, :, 0], P3[:, :, 1], P3[:, :, 2], H3], axis=1),
+                    "com": np.asarray(gmsh.model.occ.getCenterOfMass(2, t), dtype=float),
+                    "area": float(gmsh.model.occ.getMass(2, t))}
+    # regions: faces joined through the free curves they share; a face with a curve that is not one chain, or not
+    # meshed, is left out (its first mesh stands, and the curves it shares are pinned for the others)
+    broken = {t for t in fset if t not in first or any(c not in chains for c in bound[t])}
+    if broken:
+        no("a face's first mesh or a curve of it could not be read", len(broken))
+    free_all = set(free_c)
+    pin_c: set[int] = set()
+    regions: dict[tuple[int, ...], list[int]] = {}
+
+    def build() -> None:
+        """The free curves, the pinned ones and the regions, with the faces in `broken` left out (their curves
+        pinned for the faces beside them)."""
+        nonlocal free_c, pin_c, regions
+        free_c = {c for c in free_all if not (set(adj[c]) & broken)}
+        pin_c = set(curves) - free_c
+        parent = {t: t for t in first if t not in broken}
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for c in sorted(free_c):
+            fs_ = [f for f in adj[c] if f in parent]
+            for f in fs_[1:]:
+                ra, rb = find(fs_[0]), find(f)
+                if ra != rb:
+                    parent[max(ra, rb)] = min(ra, rb)
+        groups: dict[int, list[int]] = defaultdict(list)
+        for t in sorted(parent):
+            groups[find(t)].append(t)
+        regions = {tuple(g): g for g in groups.values()}
+
+    build()
+    if not regions:
+        return out
+    # SHMESH-115: the features keep their counts. A round hole's rim on a free face (a circle or arc no structured
+    # step took) is given at least the first mesh's count there - the plan's hole rule, SHMESH-112 - and never fewer
+    # than the rule (the quad mesher halves a curve's count and makes it odd: a rim of m in the copy comes out 2m);
+    # a curved face's elements are capped at its arc across over the bend rule's rows (2-3), so a bend or fillet keeps
+    # its rows whatever its neighbours' sizes
+    rim_count: dict[int, int] = {}
+    for c in sorted(rim_c & free_all):
+        if c not in chains or gmsh.model.getType(1, c) not in ("Circle", "Ellipse"):
+            continue
+        n = len(chains[c][0]) - 1
+        order_c, P_c = chains[c]
+        if order_c[0] == order_c[-1] and len(adj[c]) == 1:
+            d_ = float(np.sum(np.linalg.norm(np.diff(P_c, axis=0), axis=1))) / math.pi
+            n = max(n, _hole_rule(d_, float(size.get(adj[c][0], 0.0) or d_)))
+        m = max(3, math.ceil(n / 2))
+        rim_count[c] = m + (1 - m % 2)
+    cap_of: dict[int, float] = {}
+    if BEND_CAP:
+        bends_: dict[int, tuple] = {}
+        for t, f in first.items():
+            if gmsh.model.getType(2, t) == "Plane":
+                continue
+            bent = _bend_of(xyz_all, index, f["quads"], f["trias"])
+            if bent is not None:
+                bends_[t] = bent
+        touching = {t: {u for c in bound[t] for u in adj[c] if u != t} for t in bends_}
+        cap_of = _bend_caps(bends_, touching, float(floor or 0.0))
+    out["hole_rims"] = len(rim_count)
+    out["bend_faces"] = len(cap_of)
+    out["caps"] = sorted([int(t), round(float(v), 3), round(float(np.median(f_["st"][:, 9:])), 3)]
+                         for t, v in cap_of.items() for f_ in [first[t]])
+    # the main model's CAD corners' nodes (a free curve's ends: the copy's corner nodes are set onto them)
+    # (from the curves' chain ends: gmsh gives a closed curve no boundary point, though its chain starts at one)
+    pt_tags: list[int] = sorted({int(chains[c][0][k]) for c in chains for k in (0, -1)})
+    pt_xyz = xyz_all[index[np.asarray(pt_tags, dtype=np.int64)]] if pt_tags else np.zeros((0, 3))
+    diag = max(1e-9, float(np.linalg.norm(np.ptp(xyz_all, axis=0)))) if len(xyz_all) else 1.0
+    tol = 1e-6 * diag
+    opts = ("Mesh.Algorithm", "Mesh.RecombineAll", "Mesh.MeshSizeMax", "Mesh.MeshSizeMin",
+            "Mesh.MeshSizeFromCurvature", "Mesh.MeshSizeExtendFromBoundary", "Mesh.MeshSizeFromPoints",
+            "Mesh.MeshSizeFactor", "Mesh.Smoothing", "Mesh.RecombinationAlgorithm",
+            "Mesh.QuadqsTopologyOptimizationMethods", "Mesh.QuadqsSizemapMethod")
+    saved = {o: gmsh.option.getNumber(o) for o in opts}
+    fd, tmp = tempfile.mkstemp(prefix="shell_qqr_", suffix=".brep")
+    os.close(fd)
+    sub = f"{main}_qqr"
+    scale_of: dict[int, float] = {}
+
+    def run_copy(only: set[int], check: bool = False) -> dict:
+        """Mesh the faces `only` in a copy model: {"got": {face: (quads, trias)} as refs (a main node tag, or -1 - k
+        for the k-th new node), "new": [(dim, main entity, xyz)], "lines": {free curve: [(ref, ref)]}, "changed":
+        faces whose pinned counts the mesher changed, "lost": faces not found}. With `check`, only whether the copy's
+        faces and curves are found again in the main model ({} or a MISFIT error), nothing meshed."""
+        got: dict[int, tuple[list, list]] = {}
+        changed: set[int] = set()
+        lost: set[int] = set()
+        newn: list[tuple[int, int, list[float]]] = []
+        lines: dict[int, list[tuple[int, int]]] = {}
+        view = None
+        gmsh.model.add(sub)
+        try:
+            gmsh.model.occ.importShapes(tmp, highestDimOnly=False)
+            gmsh.model.occ.synchronize()
+            sub_of: dict[int, int] = {}
+            taken: set[int] = set()
+            cand = [(int(s), np.asarray(gmsh.model.occ.getCenterOfMass(2, s), dtype=float),
+                     float(gmsh.model.occ.getMass(2, s))) for _d, s in gmsh.model.getEntities(2)]
+            for t in sorted(only):
+                f = first[t]
+                hits = [s for s, c, a in cand if s not in taken and float(np.linalg.norm(c - f["com"])) <= 10 * tol
+                        and abs(a - f["area"]) <= 1e-6 * max(f["area"], 1e-300) + tol * tol]
+                if len(hits) == 1:
+                    sub_of[t] = hits[0]
+                    taken.add(hits[0])
+                else:
+                    lost.add(t)
+            drop = [(2, s) for s, _c, _a in cand if s not in taken]
+            if drop:
+                gmsh.model.occ.remove(drop)
+                gmsh.model.occ.synchronize()
+            # the pinned curves as SHMESH-110 hands them over (half their segments; a curve of 4k cut at a node)
+            ch: dict[int, tuple[list[int], np.ndarray]] = {}
+            extra: dict[int, int] = {}
+            cuts = []
+            cut_faces: set[int] = set()
+            for c in sorted({c for t in sub_of for c in bound[t]}):
+                order, P = chains[c]
+                n = len(order) - 1
+                if c in free_c or (n + n % 2) % 4 == 2 or n < 3:
+                    ch[c] = chains[c]
+                    extra[c] = 0 if c in free_c else n % 2
+                    continue
+                h = n // 2
+                k = {2: h, 0: h - 2, 1: h + 1, 3: h - 1}[h % 4]
+                cut_faces.update(sub_of[t] for t in sub_of if c in bound[t])
+                ch[-2 * c] = (order[:k + 1], P[:k + 1])
+                ch[-2 * c - 1] = (order[k:], P[k:])
+                extra[-2 * c] = 0
+                extra[-2 * c - 1] = n % 2
+                cuts.append(P[k])
+            if cuts:
+                pts = [gmsh.model.occ.addPoint(float(x), float(y), float(z)) for x, y, z in cuts]
+                # only the faces with a cut curve: fragment also cuts the faces it is given against each other, and
+                # faces that touch without sharing a curve (a mid-surface not sewn) would be cut or merged
+                gmsh.model.occ.fragment([(2, s) for s in sorted(cut_faces)], [(0, q) for q in pts])
+                gmsh.model.occ.synchronize()
+                cand = [(int(s), np.asarray(gmsh.model.occ.getCenterOfMass(2, s), dtype=float),
+                         float(gmsh.model.occ.getMass(2, s))) for _d, s in gmsh.model.getEntities(2)]
+                taken = set()
+                for t in sorted(sub_of):
+                    f = first[t]
+                    near_ = sorted((float(np.linalg.norm(c - f["com"])), s) for s, c, a in cand if s not in taken
+                                   and float(np.linalg.norm(c - f["com"])) <= 1e3 * tol
+                                   and abs(a - f["area"]) <= 1e-3 * max(f["area"], 1e-300) + tol * tol)
+                    if not near_:
+                        raise ValueError(f"{MISFIT}: a face was not found again after its curves were cut")
+                    sub_of[t] = near_[0][1]
+                    taken.add(near_[0][1])
+            # the copy's curves to the main model's: by their ends and middle
+            sub_curves = sorted({abs(int(c)) for s in sub_of.values()
+                                 for _d, c in gmsh.model.getBoundary([(2, s)], oriented=False)})
+            curve_of: dict[int, tuple[int, bool]] = {}
+            used_mc: set[int] = set()
+            for sc in sub_curves:
+                lo, hi = gmsh.model.getParametrizationBounds(1, sc)
+                p = np.asarray(gmsh.model.getValue(1, sc, [lo[0], 0.5 * (lo[0] + hi[0]), hi[0]]),
+                               dtype=float).reshape(3, 3)
+                best = None
+                for mc, (_o, P) in ch.items():
+                    if mc in used_mc:
+                        continue
+                    for rev in (False, True):
+                        a, b = (P[-1], P[0]) if rev else (P[0], P[-1])
+                        if float(np.linalg.norm(a - p[0])) <= 1e3 * tol and float(np.linalg.norm(b - p[2])) <= 1e3 * tol:
+                            dmid = float(np.min(np.linalg.norm(P - p[1], axis=1)))
+                            seglen = float(np.max(np.linalg.norm(np.diff(P, axis=0), axis=1))) if len(P) > 1 else 0.0
+                            if dmid <= 0.75 * seglen + 1e3 * tol and (best is None or dmid < best[2]):
+                                best = (mc, rev, dmid)
+                if best is None:
+                    raise ValueError(f"{MISFIT}: a curve of the copy was not found in the main model")
+                curve_of[sc] = (best[0], best[1])
+                used_mc.add(best[0])
+            if check:
+                if lost:
+                    raise ValueError(f"{MISFIT}: a face was not found again in the copy")
+                return {}
+            for sc, (mc, _rev) in curve_of.items():
+                if mc not in free_c:
+                    gmsh.model.mesh.setTransfiniteCurve(sc, (len(ch[mc][0]) - 1 + extra[mc]) // 2 + 1)
+                elif mc in rim_count:
+                    gmsh.model.mesh.setTransfiniteCurve(sc, rim_count[mc] + 1)   # (SHMESH-115: a hole's rim)
+            # sizes: the first mesh's own local sizes (the plan's: holes, bends, curvature, the user's sizes and
+            # places), over what the quad mesher makes of a size; a bend's cap (SHMESH-115) under them
+            st_all = np.vstack([np.column_stack([first[t]["st"][:, :9],
+                                                 first[t]["st"][:, 9:] / REGION_SHRINK * scale_of.get(t, 1.0)])
+                                for t in sub_of])
+            if ceiling:
+                # (the user's longest edge: the sizes given held under REGION_CEIL of it, over the shrink)
+                st_all[:, 9:] = np.minimum(st_all[:, 9:], REGION_CEIL * float(ceiling) / REGION_SHRINK)
+            view = gmsh.view.add("shell_qqr_size")
+            gmsh.view.addListData(view, "ST", len(st_all), st_all.ravel().tolist())
+            f_ = gmsh.model.mesh.field.add("PostView")
+            gmsh.model.mesh.field.setNumber(f_, "ViewTag", view)
+            gmsh.model.mesh.field.setNumber(f_, "UseClosest", 1)
+            caps_ = []
+            for t, s in sorted(sub_of.items()):
+                if t in cap_of:
+                    fc = gmsh.model.mesh.field.add("Constant")
+                    gmsh.model.mesh.field.setNumber(fc, "VIn", cap_of[t] / REGION_SHRINK * min(1.0, scale_of.get(t, 1.0)))
+                    gmsh.model.mesh.field.setNumbers(fc, "SurfacesList", [s])
+                    caps_.append(fc)
+            if caps_:
+                mn_ = gmsh.model.mesh.field.add("Min")
+                gmsh.model.mesh.field.setNumbers(mn_, "FieldsList", [f_] + caps_)
+                f_ = mn_
+            gmsh.model.mesh.field.setAsBackgroundMesh(f_)
+            gmsh.option.setNumber("Mesh.Algorithm", 11)
+            gmsh.option.setNumber("Mesh.RecombineAll", 1)
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", 1.0)
+            gmsh.option.setNumber("Mesh.Smoothing", 0)
+            if REGION_TOPO is not None:
+                gmsh.option.setNumber("Mesh.QuadqsTopologyOptimizationMethods", REGION_TOPO)
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 4.0 * max(float(size.get(t, 0.0)) for t in sub_of) / REGION_SHRINK
+                                  * max([scale_of.get(t, 1.0) for t in sub_of] + [1.0]))
+            gmsh.option.setNumber("Mesh.MeshSizeMin", (float(floor) if floor else 0.0))
+            gmsh.model.mesh.generate(2)
+            same: dict[int, int] = {}
+            dropped: set[int] = set()
+            bad_curves: set[int] = set()
+            for sc, (mc, rev) in curve_of.items():
+                if mc in free_c:
+                    continue
+                try:
+                    d_ = _map_curve(gmsh, sc, ch[mc], rev, same, extra[mc])
+                    if d_ is not None:
+                        dropped.add(d_)
+                except ValueError:
+                    bad_curves.add(sc)
+            # the copy's CAD corners onto the main model's corner nodes
+            if len(pt_xyz):
+                for _d, p in gmsh.model.getEntities(0):
+                    pn, px, _pp = gmsh.model.mesh.getNodes(0, p)
+                    for v, x in zip(pn, np.asarray(px, dtype=float).reshape(-1, 3), strict=True):
+                        dd = np.linalg.norm(pt_xyz - x, axis=1)
+                        j = int(np.argmin(dd))
+                        if float(dd[j]) <= 1e3 * tol and int(v) not in same:
+                            same[int(v)] = pt_tags[j]
+            new_at: dict[int, int] = {}
+            for sc, (mc, _rev) in curve_of.items():
+                if mc not in free_c:
+                    continue
+                inner, ix, _pp = gmsh.model.mesh.getNodes(1, sc, includeBoundary=False)
+                for v, x in zip(inner, np.asarray(ix, dtype=float).reshape(-1, 3), strict=True):
+                    if int(v) not in same and int(v) not in new_at:
+                        new_at[int(v)] = -1 - len(newn)
+                        newn.append((1, int(mc), x.tolist()))
+                _t, _tg, conns = gmsh.model.mesh.getElements(1, sc)
+                seg = (np.concatenate([np.asarray(x, dtype=np.int64) for x in conns]).reshape(-1, 2) if conns
+                       else np.zeros((0, 2), dtype=np.int64))
+                refs = []
+                for a, b in seg:
+                    ra = same.get(int(a), new_at.get(int(a)))
+                    rb = same.get(int(b), new_at.get(int(b)))
+                    if ra is None or rb is None:
+                        miss = int(a) if ra is None else int(b)
+                        _c, _pc, mdim, mtag = gmsh.model.mesh.getNode(miss)
+                        raise ValueError(f"a node of a free curve was not placed (on {mdim}/{mtag}, "
+                                         f"{gmsh.model.getType(1, sc)})")
+                    refs.append((ra, rb))
+                lines[int(mc)] = refs
+            for t, s in sub_of.items():
+                if {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, s)], oriented=False)} & bad_curves:
+                    changed.add(t)
+                    continue
+                types, _et, conns = gmsh.model.mesh.getElements(2, s)
+                quads = [tuple(int(v) for v in c) for et, cc in zip(types, conns, strict=True) if int(et) == 3
+                         for c in np.asarray(cc, dtype=np.int64).reshape(-1, 4)]
+                trias = [tuple(int(v) for v in c) for et, cc in zip(types, conns, strict=True) if int(et) == 2
+                         for c in np.asarray(cc, dtype=np.int64).reshape(-1, 3)]
+                if not quads and not trias:
+                    lost.add(t)
+                    continue
+                s_tags, s_xyz, _sp = gmsh.model.mesh.getNodes()
+                s_tags = np.asarray(s_tags, dtype=np.int64)
+                s_xyz = np.asarray(s_xyz, dtype=float).reshape(-1, 3)
+                s_at = {int(x): i for i, x in enumerate(s_tags)}
+                ok_ = True
+                for d_ in sorted(dropped & {v for q in quads for v in q}):
+                    m_ = _merge_at(d_, quads, s_xyz, s_at)
+                    if m_ is None:
+                        ok_ = False
+                        break
+                    quads, tri_ = m_
+                    trias.append(tri_)
+                if not ok_:
+                    changed.add(t)
+                    continue
+                inner, ix, _pp = gmsh.model.mesh.getNodes(2, s, includeBoundary=False)
+                for v, x in zip(inner, np.asarray(ix, dtype=float).reshape(-1, 3), strict=True):
+                    if int(v) not in same and int(v) not in new_at:
+                        new_at[int(v)] = -1 - len(newn)
+                        newn.append((2, int(t), x.tolist()))
+                try:
+                    got[t] = ([tuple(same[v] if v in same else new_at[v] for v in q) for q in quads],
+                              [tuple(same[v] if v in same else new_at[v] for v in q) for q in trias])
+                except KeyError:
+                    changed.add(t)
+        finally:
+            gmsh.model.remove()
+            gmsh.model.setCurrent(main)
+            if view is not None:
+                gmsh.view.remove(view)
+        return {"got": got, "new": newn, "lines": lines, "changed": changed, "lost": lost}
+
+    t_end = time.monotonic() + (REGION_BUDGET_S if budget_s is None else min(REGION_BUDGET_S, budget_s))
+    done: dict[tuple[int, ...], dict] = {}     # region -> the copy's answer holding all its faces
+    changed_seen: set[int] = set()             # faces whose pinned curves the mesher would not hold
+    crashed: list[tuple[int, ...]] = []        # regions whose copy stopped the mesher's process (a crash in gmsh)
+
+    copy_s = [0.0]                             # how long the last copy took (a retry starts only if one fits)
+
+    def room() -> bool:
+        return time.monotonic() + copy_s[0] < t_end
+
+    def attempt(roots: list[tuple[int, ...]]) -> None:
+        only = {t for r in roots for t in regions[r]}
+        t_copy = time.monotonic()
+        try:
+            res = _forked(lambda: run_copy(only), min(REGION_COPY_S, t_end - time.monotonic()))
+        except TimeoutError:
+            no("the quad mesher ran out of time", len(roots))
+            return
+        except _NoAnswer:
+            if len(roots) == 1:
+                crashed.append(roots[0])
+            return
+        except Exception as exc:  # noqa: BLE001 - these regions keep their first mesh
+            no(f"the quad mesher failed ({str(exc)[:300]})", len(roots))
+            return
+        finally:
+            copy_s[0] = time.monotonic() - t_copy
+        for r in roots:
+            fs_ = regions[r]
+            if any(t in res["changed"] for t in fs_):
+                no("the quad mesher changed a pinned curve's count")
+                changed_seen.update(t for t in fs_ if t in res["changed"])
+            elif any(t in res["lost"] or t not in res["got"] for t in fs_):
+                no("a face was not found again in the copy")
+            else:
+                done[r] = res
+
+    def misfits(fs_: list[int]) -> bool:
+        """The copy of faces `fs_` does not match the main model (checked in a forked process, nothing meshed)."""
+        try:
+            _forked(lambda: run_copy(set(fs_), check=True), min(MISFIT_TEST_S, t_end - time.monotonic()))
+        except _NoAnswer:
+            return False
+        except Exception as exc:  # noqa: BLE001 - a time-out or another failure is judged when meshed
+            return MISFIT in str(exc)
+        return False
+
+    def smallest(part: list[int], ctx: list[int], test) -> list[int]:
+        """A smallest piece of `part` that with `ctx` still fails `test` (halving; both halves kept when the failure
+        needs faces from each: two faces that touch without sharing a curve)."""
+        while len(part) > 1 and time.monotonic() < t_end:
+            h = len(part) // 2
+            a_, b_ = part[:h], part[h:]
+            if test(a_ + ctx):
+                part = a_
+            elif test(b_ + ctx):
+                part = b_
+            else:
+                a_min = smallest(a_, b_ + ctx, test)
+                return a_min + smallest(b_, a_min + ctx, test)
+        return part
+
+    def judge(r: tuple[int, ...], note: bool = True) -> tuple[str | None, dict[int, list[float]], dict[int, bool]]:
+        """Region r's copy against its first mesh: (why it is not kept, or None; its inside nodes placed; the faces
+        whose copy came out the other way round). Measures only; `note` puts the counts in the record."""
+        res = done[r]
+        fs_ = regions[r]
+        n_new, n_first = count_of(r)
+        if not (REGION_BAND[0] * n_first <= n_new <= REGION_BAND[1] * n_first):
+            return "its new mesh's element count is too far from the first", {}, {}
+        # every new node on the region's free curves is a corner of its elements (else the curve and the faces beside
+        # it would not share their nodes once put in)
+        on_lines = {v for c in {c for t in fs_ for c in bound[t] if c in free_c} for ab in res["lines"].get(c, [])
+                    for v in ab if v < 0}
+        if on_lines - {v for t in fs_ for e in res["got"][t][0] + res["got"][t][1] for v in e if v < 0}:
+            return "its new mesh has a node on a curve no element holds", {}, {}
+        newn = res["new"]
+        NX = np.asarray([x for _dm, _en, x in newn], dtype=float).reshape(-1, 3)
+
+        def xyz_of(v: int, NX: np.ndarray = NX) -> np.ndarray:
+            return xyz_all[index[v]] if v >= 0 else NX[-1 - v]
+
+        # the region's edges: its pinned curves and rims (main nodes, and new nodes on a rim)
+        edge_main = {v for t in fs_ for c in bound[t] if c in pin_c or c in rim_c for v in chains[c][0]}
+        edge_new = {-1 - k for k, (dm, en, _x) in enumerate(newn) if dm == 1 and en in rim_c}
+        irr_first = _irregular([e for t in fs_ for e in first[t]["quads"] + first[t]["trias"]], edge_main)
+        poor_first = sum(int(first[t]["poor"]) for t in fs_)
+        worst_new, poor_new = 1.0, 0
+        placed: dict[int, list[float]] = {}
+        flips: dict[int, bool] = {}
+        for t in fs_:
+            quads, trias = res["got"][t]
+            used = sorted({v for e in quads + trias for v in e})
+            on_curve = [v for v in used if v >= 0 or newn[-1 - v][0] == 1]
+            inside = [v for v in used if v < 0 and newn[-1 - v][0] == 2]
+            order_ = on_curve + inside
+            loc = {v: i for i, v in enumerate(order_)}
+            X = np.asarray([xyz_of(v) for v in order_], dtype=float).reshape(-1, 3)
+            lq = [tuple(loc[v] for v in q) for q in quads]
+            lt = [tuple(loc[v] for v in q) for q in trias]
+            nb_ = len(on_curve)
+            _w0, _i0, side, _p0 = _face_measures(gmsh, t, X, lq, [], set(range(nb_)))
+            flips[t] = bool(first[t]["side"] and side and side != first[t]["side"])
+            if inside and PLACE_FLAT and gmsh.model.getType(2, t) == "Plane":
+                Xh = _place(X, lq, lt, nb_)
+                if Xh is not None and _unfolded(gmsh, t, Xh, lq, lt):
+                    X = Xh
+            if inside and gmsh.model.getType(2, t) != "Plane":
+                # (the quad mesher lays its nodes on its own triangulation of a curved face, a sag off it - 0.014 mm on
+                # a radius of 30: each inside node set onto the CAD face)
+                on_, _uv = gmsh.model.getClosestPoint(2, t, X[nb_:].ravel().tolist())
+                X[nb_:] = np.asarray(on_, dtype=float).reshape(-1, 3)
+            if inside and SMOOTH_ROUNDS and lq:
+                _smooth(gmsh, t, X, lq, nb_, SMOOTH_ROUNDS, hold={v for tr in lt for v in tr})
+            for v in inside:
+                placed[v] = X[loc[v]].tolist()
+            w, _irr, side2, poor = _face_measures(gmsh, t, X, lq, lt, set(range(nb_)))
+            worst_new = min(worst_new, w if side2 == side or not side else w)
+            poor_new += poor
+        irr_new = _irregular([e for t in fs_ for e in res["got"][t][0] + res["got"][t][1]], edge_main | edge_new)
+        worst_first = min(float(first[t]["worst"]) for t in fs_)
+        if note:
+            out["detail"].append({"faces": len(fs_), "first": [n_first, irr_first, poor_first, round(worst_first, 3)],
+                                  "new": [n_new, irr_new, poor_new, round(worst_new, 3)]})
+        if worst_new < min(MIN_JACOBIAN, worst_first) or poor_new > poor_first + max(POOR_SPARE, POOR_SHARE * n_new):
+            return POOR_WHY, placed, flips
+        if irr_new > REGION_IRREGULAR_SHARE * irr_first:
+            return "its new mesh is not cleaner than the first", placed, flips
+        return None, placed, flips
+
+    def long_of(res: dict, fs_: list[int]) -> tuple[int, int]:
+        """The elements of a region's new mesh with an edge past `ceiling`, and those with one under `floor`."""
+        NX_ = np.asarray([x for _dm, _en, x in res["new"]], dtype=float).reshape(-1, 3)
+        n_long, n_short = 0, 0
+        for t in fs_:
+            for e in res["got"][t][0] + res["got"][t][1]:
+                P = np.asarray([xyz_all[index[v]] if v >= 0 else NX_[-1 - v] for v in e], dtype=float)
+                L = np.linalg.norm(P - np.roll(P, 1, axis=0), axis=1)
+                n_long += int(float(np.max(L)) > float(ceiling or math.inf))
+                n_short += int(float(np.min(L)) < float(floor or 0.0))
+        return n_long, n_short
+
+    def count_of(r: tuple[int, ...]) -> tuple[int, int]:
+        res = done[r]
+        n_new = sum(len(res["got"][t][0]) + len(res["got"][t][1]) for t in regions[r])
+        n_first = sum(len(first[t]["quads"]) + len(first[t]["trias"]) for t in regions[r])
+        return n_new, n_first
+
+    try:
+        gmsh.write(tmp)
+        roots = sorted(regions)
+        # the copy is checked first, nothing meshed: faces whose copy does not match the main model (faces that
+        # touch without sharing a curve, cut or merged by the copy's fragment) are found, smallest set first, and
+        # keep their first mesh, their curves pinned for the faces beside them
+        for _round in range(MISFIT_ROUNDS):
+            bad_: list[int] = []
+            for r in roots:
+                if time.monotonic() < t_end and misfits(list(regions[r])):
+                    bad_ += smallest(list(regions[r]), [], misfits)
+            if not bad_:
+                break
+            broken.update(bad_)
+            out["misfit_faces"] = out.get("misfit_faces", 0) + len(bad_)
+            build()
+            roots = sorted(regions)
+        out["tried"] = sum(len(regions[r]) for r in roots)
+        attempt(roots)
+        # a region not made in the copy of them all is tried once alone; one whose count came out off its first
+        # mesh's is meshed again alone with its sizes scaled
+        if len(roots) > 1:
+            for r in [r for r in roots if r not in done]:
+                if time.monotonic() >= t_end:
+                    break
+                attempt([r])
+        if crashed:
+            # gmsh's quad mesher crashes on some faces even alone (a trimmed face of 141 short curves on a two-skin
+            # mid-surface): the faces that crash it are found by halving the region, left with their first mesh
+            # (their curves pinned for the faces beside them), and the rest is meshed again
+            def crashes(fs_: list[int]) -> bool:
+                try:
+                    _forked(lambda: run_copy(set(fs_)) and None, min(CRASH_TEST_S, t_end - time.monotonic()))
+                except _NoAnswer:
+                    return True
+                except Exception:  # noqa: BLE001 - no crash: a time-out or another failure is judged later
+                    return False
+                return False
+
+            def culprits(fs_: list[int], depth: int) -> list[int]:
+                if time.monotonic() >= t_end or depth > CRASH_DEPTH:
+                    return []
+                if len(fs_) == 1:
+                    return list(fs_) if crashes(fs_) else []
+                half = len(fs_) // 2
+                a_, b_ = fs_[:half], fs_[half:]
+                got_ = []
+                for part in (a_, b_):
+                    if crashes(part):
+                        got_ += culprits(part, depth + 1)
+                return got_
+
+            for r in list(crashed):
+                bad_ = culprits(list(regions[r]), 0)
+                if not bad_:
+                    no("the quad mesher stopped (gmsh crashed)", 1)
+                    continue
+                broken.update(bad_)
+                out["crash_faces"] = out.get("crash_faces", 0) + len(bad_)
+            old = set(regions)
+            build()
+            again = [r for r in sorted(regions) if r not in old and r not in done]
+            for r in again:
+                if time.monotonic() >= t_end:
+                    break
+                attempt([r])
+        if changed_seen - broken and room():
+            # faces whose pinned counts the mesher changed keep their first mesh (their curves pinned for the faces
+            # beside them) and the rest is meshed again, once
+            out["changed_faces"] = len(changed_seen - broken)
+            broken.update(changed_seen)
+            old = set(regions)
+            build()
+            for r in [r for r in sorted(regions) if r not in old and r not in done]:
+                if not room():
+                    break
+                attempt([r])
+        roots = sorted(regions)
+        out["regions"] = len(roots)
+        out["free_curves"], out["pinned_curves"] = len(free_c), len(pin_c)
+        for r in roots:
+            for _try in range(COUNT_TRIES):
+                if r not in done or not room():
+                    break
+                n_new, n_first = count_of(r)
+                out.setdefault("counts", []).append([n_first, n_new])
+                if REGION_BAND[0] * n_first <= n_new <= REGION_BAND[1] * n_first:
+                    break
+                for t in regions[r]:
+                    scale_of[t] = scale_of.get(t, 1.0) * math.sqrt(n_new / max(n_first, 1))
+                keep_ = done.pop(r)
+                attempt([r])
+                if r not in done:
+                    done[r] = keep_
+                    break
+        if ceiling:
+            # SHMESH-117: a region with elements past the user's longest edge (the quad mesher's sizes spread round
+            # its irregular nodes: big quads, not stretched ones) is meshed again with its sizes scaled down, at most
+            # LONG_TRIES times; the mesh with the fewest such elements is kept, inside the count band
+            for r in roots:
+                for _try in range(LONG_TRIES):
+                    if r not in done or not room():
+                        break
+                    n_long, n_short = long_of(done[r], regions[r])
+                    n_new, n_first = count_of(r)
+                    out.setdefault("long", []).append([n_new, n_long, n_short])
+                    if n_long <= LONG_SHARE * n_new:
+                        break
+                    for t in regions[r]:
+                        scale_of[t] = scale_of.get(t, 1.0) * LONG_STEP
+                    keep_ = done.pop(r)
+                    attempt([r])
+                    if r not in done:
+                        done[r] = keep_
+                        break
+                    n2, _n1 = count_of(r)
+                    # (kept only when fewer elements are outside the user's edge sizes, the short ones counted too)
+                    if sum(long_of(done[r], regions[r])) >= n_long + n_short or n2 > REGION_BAND[1] * n_first:
+                        done[r] = keep_
+                        break
+        # a region refused for a poor or turned-over element is meshed again with its sizes a little smaller: the
+        # quad mesher's cavity remeshing comes out differently, and one bad element is mostly not there next time
+        for r in sorted(done):
+            for _try in range(REFUSE_TRIES):
+                if r not in regions or not room() or judge(r, note=False)[0] != POOR_WHY:
+                    break
+                keep_ = done.pop(r)
+                for t in regions[r]:
+                    scale_of[t] = scale_of.get(t, 1.0) * REFUSE_STEP
+                attempt([r])
+                if r not in done:
+                    done[r] = keep_
+                    break
+                out["refused_again"] = out.get("refused_again", 0) + 1
+    except Exception as exc:  # noqa: BLE001 - every face keeps its first mesh
+        no(f"the quad mesher failed ({type(exc).__name__})")
+        done = {}
+    finally:
+        gmsh.model.setCurrent(main)
+        for o, v in saved.items():
+            gmsh.option.setNumber(o, v)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    # judge each region against its first mesh; put the kept ones in the main model
+    max_node = int(gmsh.model.mesh.getMaxNodeTag())
+    for r in sorted(done):
+        if r not in regions:
+            continue
+        try:
+            why_, placed, flips = judge(r)
+        except Exception as exc:  # noqa: BLE001 - measures only: the region keeps its first mesh
+            why_, placed, flips = f"its new mesh could not be measured ({type(exc).__name__})", {}, {}
+        if why_:
+            no(why_)
+            continue
+        res = done[r]
+        fs_ = regions[r]
+        newn = res["new"]
+        # in: the region's faces and free curves cleared, the new nodes and elements put on them
+        tag_new: dict[int, int] = {}
+        for t in fs_:
+            for e in res["got"][t][0] + res["got"][t][1]:
+                for v in e:
+                    if v < 0 and v not in tag_new:
+                        max_node += 1
+                        tag_new[v] = max_node
+        my_free = sorted({c for t in fs_ for c in bound[t] if c in free_c})
+        try:
+            gmsh.model.mesh.clear([(2, t) for t in fs_])
+            if my_free:
+                gmsh.model.mesh.clear([(1, c) for c in my_free])
+            for c in my_free:
+                vs = [v for v in sorted(tag_new, reverse=True) if newn[-1 - v][0] == 1 and newn[-1 - v][1] == c]
+                if vs:
+                    cx = np.asarray([newn[-1 - v][2] for v in vs], dtype=float).ravel().tolist()
+                    par = gmsh.model.getParametrization(1, c, cx)
+                    gmsh.model.mesh.addNodes(1, c, [tag_new[v] for v in vs], cx, list(par))
+                conn_l = [(tag_new[v] if v < 0 else v) for ab in res["lines"].get(c, []) for v in ab]
+                if conn_l:
+                    gmsh.model.mesh.addElementsByType(c, 1, [], conn_l)
+            for t in fs_:
+                quads, trias = res["got"][t]
+                if flips[t]:
+                    quads = [q[::-1] for q in quads]
+                    trias = [q[::-1] for q in trias]
+                vs = sorted({v for e in quads + trias for v in e if v < 0 and newn[-1 - v][0] == 2}, reverse=True)
+                if vs:
+                    gmsh.model.mesh.addNodes(2, t, [tag_new[v] for v in vs],
+                                             np.asarray([placed.get(v, newn[-1 - v][2]) for v in vs],
+                                                        dtype=float).ravel().tolist())
+                if quads:
+                    gmsh.model.mesh.addElementsByType(t, 3, [], [(tag_new[v] if v < 0 else v) for q in quads for v in q])
+                if trias:
+                    gmsh.model.mesh.addElementsByType(t, 2, [], [(tag_new[v] if v < 0 else v) for q in trias for v in q])
+        except Exception as exc:  # noqa: BLE001 - should not happen; said (the first mesh cannot come back here)
+            no(f"its new mesh could not be put in ({type(exc).__name__})")
+            raise
+        out["regions_kept"] += 1
+        out["kept"] += len(fs_)
+        out["faces"] += [int(t) for t in fs_]
+    return out
+
+
+__all__ = ["CLEAN_FREE", "REGION", "even_curves", "remesh", "remesh_region"]
