@@ -14,6 +14,8 @@ type Words = {
   foundWords: (total: number, later?: number) => string;
   meshersLine: (r: unknown, o?: { meshed?: boolean }) => string;
   isPlain: (t: string) => boolean;
+  summaryParagraph: (r: unknown) => string;
+  flagLines: (r: unknown) => string[];
 };
 
 const STATIC = new URL("../../../public/static/", import.meta.url);
@@ -140,4 +142,14 @@ test("a repair step that is no problem's turn is said in its own plain words", a
   // a leaking text is never shown: the plain default is
   const leak = W.progressLine({ type: "repair_progress", step: "repairing", text: "tournament heat 3" });
   assert.equal(leak.text, "Repairing a problem");
+});
+
+test("the repair's one-paragraph summary is shown only when every sentence is plain", async () => {
+  const W = await load();
+  const said = "We removed two tiny rounded edges and joined two overlapping pieces so your part can be meshed. "
+    + "Its shape, size and design are unchanged.";
+  assert.equal(W.summaryParagraph({ summary: `  ${said.replace(". ", ".\n\n")} ` }), said);
+  assert.equal(W.summaryParagraph({ summary: "The union_volume metric failed." }), "");
+  assert.equal(W.summaryParagraph({}), "");
+  assert.ok(W.flagLines({ flags: ["changes_significant"] })[0].startsWith("Changes may be significant."));
 });

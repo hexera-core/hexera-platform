@@ -621,17 +621,27 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
 
     if h_mm is None or not h_mm > 0:
         raise ValueError("v5 diagnoses at the mesh size: it needs --h-mm > 0 (or auto)")
+    from meshpipeline.cad.repair_v4.proposer import FILE_USD_CEILING
+    from meshpipeline.cad.repair_v5 import verifier as V
+
     trace = Trace()
     trace.record("start", arm="v5")
+    # THE FILE'S MODEL BUDGET, as the product sizes it (owner, 2026-12-02: $2-5 by part complexity, in product and
+    # eval alike): the search spends all of it but the verifier's reserve. The arm's own `model_usd` only says that
+    # this is a model arm; a non-model arm (no route) spends nothing either way.
+    faces, bodies = V.part_counts(ws)
+    file_budget = V.file_budget_usd(bodies=bodies or None, faces=faces or None, defects=V.defect_count(v_in),
+                                    ceiling_usd=FILE_USD_CEILING)
+    search_cap = V.search_cap_usd(file_budget)
     spent: dict[str, Any] = {"usd": 0.0, "ai_unavailable": False, "unmeasured": False, "triage": None}
 
     def fallback(best: Any, _verdict: Any, left_s: float) -> Any:
         if not route:
             raise ValueError("v5's fallback is search_ai, which needs a route (provider:model)")
         generators, proposer = S.arm_generators(
-            "search_ai", route=route, ledger=ledger, max_turns=max_turns, usd_ceiling=arm.budget.model_usd,
+            "search_ai", route=route, ledger=ledger, max_turns=max_turns, usd_ceiling=search_cap,
             file_id=entry.sha256, job_id=job_id, throttle=throttle)
-        sbudget = S.Budget(wall_s=left_s, ops=budget.ops, model_calls=max_turns, model_usd=budget.model_usd)
+        sbudget = S.Budget(wall_s=left_s, ops=budget.ops, model_calls=max_turns, model_usd=search_cap)
         result = S.search(pool, best, source, generators, sbudget, workers=workers, judge=judge, h_mm=h_mm,
                           clock=clock)
         # CRS v5 r2 fix I: the fallback may search from TWO starts (`loop.fallback_starts`): spend and flags add up,
@@ -656,9 +666,9 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     from meshpipeline.cad.repair_v5.agent_entrants import AgentSource
 
     agent = (AgentSource(pool=pool, ledger=ledger, file_id=entry.sha256, route=route, job_id=job_id,
-                         file_cap_usd=arm.budget.model_usd, trace=trace)
+                         file_cap_usd=search_cap, trace=trace)
              if route and _switch(V5_AGENT_ENV) else None)
-    describe = _v5_describe_cls()(ledger, entry.sha256, route, arm.budget.model_usd) if route else None
+    describe = _v5_describe_cls()(ledger, entry.sha256, route, search_cap) if route else None
     outcome = repair_v5(pool, start, source, judge=judge, sites_of=judge.sites, h_mm=h_mm, wall_s=budget.wall_s,
                         fallback=fallback if route and _switch(V5_FALLBACK_ENV) else None, clock=clock, trace=trace,
                         sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())), ai_describe=describe,
@@ -672,6 +682,16 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
     delivered = S.deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
+    # THE VERIFIER, once, on the final delivered output (plan 2026-12-02 section 4); its verdict wins over the
+    # metrics and goes in the row (`verifier`) for the report's rescues and vetoes
+    judgment = (V.judge_delivery(input_path=source, output_path=delivered.brep_path, delivered=delivered, out_v=out_v,
+                                 loss=loss, matches=outcome.matches.records, history=outcome.seq.counters.history,
+                                 ledger=ledger, file_id=entry.sha256, budget_usd=file_budget, route=route,
+                                 job_id=job_id)
+                if delivered is not None else None)
+    verifier_usd = (judgment.verdict.cost_usd if judgment is not None and judgment.verdict is not None
+                    and not judgment.cached else 0.0)
+    spent["usd"] = float(spent["usd"]) + verifier_usd
     if workdir is not None:
         keep_delivered(ws.brep_path if delivered is None else delivered.brep_path, workdir,
                        is_input=delivered is None)
@@ -692,8 +712,11 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
         "stopped_on_wall": bool(getattr(outcome, "stopped_on_wall", False) or spent.get("stopped_on_wall")),
         "_checker_failed": bool(spent.get("infrastructure_failed")),
         **({"ai_stop_reason": spent["ai_stop_reason"]} if outcome.fallback is not None else {}),
+        "verifier": judgment.row() if judgment is not None else None,
+        "v5_model_budget_usd": {"file": file_budget, "search": search_cap},
         "v5_model_usd": {"fallback": round(float(spent["usd"]) - (agent.spent_usd if agent else 0.0)
-                                           - (describe.spent_usd if describe else 0.0), 5),
+                                           - (describe.spent_usd if describe else 0.0) - verifier_usd, 5),
+                         "verifier": round(verifier_usd, 5),
                          "agent": round(agent.spent_usd, 5) if agent else None,
                          "describe": round(describe.spent_usd, 5) if describe else None},
         "_triage": {"v5": {"lines": outcome.lines(), "fallback": outcome.fallback_why,

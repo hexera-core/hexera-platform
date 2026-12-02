@@ -1,10 +1,12 @@
 import Link from "next/link";
 
 import { Alert, EmptyState, Panel, StatRow } from "@/app/_components/panel";
+import { VerifierPanel } from "@/app/_components/verifier-panel";
 import {
   compactDate,
   describeDefectSize,
   formatPoint,
+  readJobRunLog,
   readRepairJob,
   repairDecisionLabel,
   repairRouteLabel,
@@ -13,6 +15,7 @@ import {
   type RepairAttemptRow,
   type RepairDecisionRow,
 } from "@/lib/admin/read";
+import { verifierVerdicts } from "@/lib/admin/run-log";
 
 import { RepairClaimForm, RepairDecisionForm } from "../forms";
 
@@ -128,6 +131,10 @@ export default async function RepairJobPage({
 
   const { attempts, available_decisions: available, decisions, job, recommendation } =
     detail.data;
+  // THE VERIFIER'S VERDICT lives in the run's log (`v5_verifier`); a run with no log (expired, or before the
+  // verifier) simply shows no panel
+  const runLog = job.simulation_job_id ? await readJobRunLog(job.simulation_job_id) : null;
+  const verdicts = runLog?.data ? verifierVerdicts(runLog.data.records) : [];
 
   return (
     <>
@@ -261,6 +268,8 @@ export default async function RepairJobPage({
           </div>
         )}
       </Panel>
+
+      <VerifierPanel verdicts={verdicts} />
 
       <Panel title="CAD Repair System evidence" heading={`${attempts.length} attempt(s)`}>
         {attempts.length === 0 ? (
