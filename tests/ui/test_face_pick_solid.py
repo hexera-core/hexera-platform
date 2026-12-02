@@ -128,11 +128,25 @@ def _look(live, sid: str, view: str) -> list:
                          .replace("__S__", sid), timeout=60)
 
 
-def _screen(live):
+def _uncovered(live, sid: str, samples: list) -> list:
+    """Which of `samples` the canvas still shows: no HTML is over it now (the same test `_look` made)."""
+    return live.evaluate("""((pts) => { const canvas = document.querySelector('#gstage-__S__ canvas');
+      return pts.map(([x, y]) => document.elementFromPoint(x, y) === canvas); })(__PTS__)"""
+                         .replace("__S__", sid).replace("__PTS__", json.dumps([[x, y] for x, y, _ in samples])))
+
+
+def _screen(live, sid: str, samples: list):
+    """The screenshot, and the samples it can be read at. The page's own chrome can change between `_look` and the
+    picture - the API readiness chip, over the stage's right edge, appears once /readyz answers, which with no
+    backing services (the app image in release validation) takes seconds - so a sample that an HTML element covers
+    just before or just after the picture is dropped: its pixel is that element, not the part."""
     from PIL import Image
+    before = _uncovered(live, sid, samples)
     shot = live._send("Page.captureScreenshot", {"format": "png"})
+    after = _uncovered(live, sid, samples)
     img = Image.open(io.BytesIO(base64.b64decode(shot["data"]))).convert("RGB")
-    return img, float(live.evaluate("window.devicePixelRatio || 1"))
+    kept = [s for s, a, b in zip(samples, before, after) if a and b]
+    return img, float(live.evaluate("window.devicePixelRatio || 1")), kept
 
 
 def _accent(live) -> tuple:
@@ -211,7 +225,7 @@ def test_a_picked_face_is_solid_from_every_angle_and_never_shows_through(live):
     # NOTHING PICKED: the bore is the part's grey from every angle (the check itself sees the grey)
     for view in ("into_bore", "grazing"):
         samples = _look(live, sid, view)
-        img, dpr = _screen(live)
+        img, dpr, samples = _screen(live, sid, samples)
         _keep(img, live, sid, f"facepick_{view}_nothing_picked")
         lit, other = _count(live, samples, img, dpr, accent, "bore")
         assert lit == 0 and other > 50, (view, lit, other)
@@ -223,7 +237,7 @@ def test_a_picked_face_is_solid_from_every_angle_and_never_shows_through(live):
     seen, off = {}, {}
     for view in ("into_bore", "grazing", "inside_bore", "side"):
         samples = _look(live, sid, view)
-        img, dpr = _screen(live)
+        img, dpr, samples = _screen(live, sid, samples)
         _keep(img, live, sid, f"facepick_{view}")
         seen[view] = {k: _count(live, samples, img, dpr, accent, k) for k in ("bore", "outer", "ring")}
         off[view] = _off_band(samples, img, dpr, accent, "bore") + _off_band(samples, img, dpr, accent, "outer")
@@ -242,21 +256,21 @@ def test_a_picked_face_is_solid_from_every_angle_and_never_shows_through(live):
     live.evaluate("""(() => { const chips = [...document.querySelectorAll('.box-chips[data-box="chat"] .box-chip-face')];
       chips.find(c => c.textContent.includes('Face 1')).querySelector('.box-chip-x').click(); })()""")
     samples = _look(live, sid, "into_bore")
-    img, dpr = _screen(live)
+    img, dpr, samples = _screen(live, sid, samples)
     lit, other = _count(live, samples, img, dpr, accent, "bore")
     assert lit > 50 and other == 0, (lit, other)
     assert not _off_band(samples, img, dpr, accent, "bore")
     assert _count(live, samples, img, dpr, accent, "outer")[0] == 0, "the outer wall stayed lit after its x"
     # FROM THE SIDE the lit bore is behind the grey outer wall: no accent shows through it anywhere
     samples = _look(live, sid, "side")
-    img, dpr = _screen(live)
+    img, dpr, samples = _screen(live, sid, samples)
     _keep(img, live, sid, "facepick_side_bore_behind_wall")
     assert all(_count(live, samples, img, dpr, accent, k)[0] == 0 for k in ("bore", "outer", "ring", "edge"))
     assert _count(live, samples, img, dpr, accent, "outer")[1] > 50
     # THE BORE'S x: nothing is lit
     live.evaluate("document.querySelector('.box-chips[data-box=\"chat\"] .box-chip-face .box-chip-x').click()")
     samples = _look(live, sid, "into_bore")
-    img, dpr = _screen(live)
+    img, dpr, samples = _screen(live, sid, samples)
     assert all(_count(live, samples, img, dpr, accent, k)[0] == 0 for k in ("bore", "outer", "ring"))
     assert live.evaluate("window._vdbg.facepick.lit()") == 0
     assert_clean(live, "a picked face seen from every angle")
