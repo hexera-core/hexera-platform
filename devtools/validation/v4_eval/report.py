@@ -226,8 +226,11 @@ class ArmRow:
     #: None = the input was shipped, or a row written before it existed (then `row_same_part` re-scores it from the
     #: row's own numbers, with the history unknown).
     same_part: dict | None = None
-    #: CRS rule 3: the verifier agent's verdict on the delivered state (PR D2). Read keys: `same_part` (bool), else
-    #: `verdict` ("same_part" | "not_same_part"). None = no verifier ran (the rows before D2): the metric verdict
+    #: CRS rule 3: the verifier agent's verdict on the delivered state (PR D2), optional and absent-safe:
+    #: {"verdict": "same_part" | "not_same_part" (also "same" / "not_same"), "same_part": bool (wins over verdict),
+    #:  "confidence": float, "rescued": bool, "vetoed": bool, "cost_usd": float, ...}. `rescued` / `vetoed`, when
+    #: present, are what the rescue and veto lists read; otherwise they are derived from the verdict against the
+    #: metric verdict. Rows that parked it in `triage["v5"]["verifier"]` are read too. None = no verifier ran: the metric verdict
     #: decides PROVISIONALLY - a `fail` is not the same part, an `unreliable` one is counted and listed under
     #: `awaiting_verifier` (the verifier exists to settle exactly those).
     verifier: dict | None = None
@@ -263,9 +266,33 @@ class ArmRow:
         return str(row_same_part(self)["verdict"])
 
     @property
+    def verifier_row(self) -> dict | None:
+        """The verifier's dict: `verifier`, else the older home `triage["v5"]["verifier"]`."""
+        if self.verifier:
+            return dict(self.verifier)
+        parked = ((self.triage or {}).get("v5") or {}).get("verifier") if isinstance(self.triage, dict) else None
+        return dict(parked) if isinstance(parked, dict) and parked else None
+
+    @property
     def verifier_same_part(self) -> bool | None:
         """The verifier agent's verdict, None when no verifier ran on this row."""
-        return verifier_says(self.verifier)
+        return verifier_says(self.verifier_row)
+
+    @property
+    def verifier_rescued(self) -> bool:
+        """The verifier said "same part" where the metrics did not pass (its own `rescued` flag when it gives one)."""
+        v = self.verifier_row or {}
+        if isinstance(v.get("rescued"), bool):
+            return bool(v["rescued"])
+        return self.verifier_same_part is True and self.same_part_metric != "pass"
+
+    @property
+    def verifier_vetoed(self) -> bool:
+        """The verifier said "not the same part" where the metrics passed (its own `vetoed` flag when it gives one)."""
+        v = self.verifier_row or {}
+        if isinstance(v.get("vetoed"), bool):
+            return bool(v["vetoed"])
+        return self.verifier_same_part is False and self.same_part_metric == "pass"
 
     @property
     def same_part_final(self) -> bool:
@@ -836,9 +863,11 @@ def verifier_says(v: Mapping[str, Any] | None) -> bool | None:
         return None
     if isinstance(v.get("same_part"), bool):
         return bool(v["same_part"])
-    verdict = v.get("verdict")
-    if verdict in ("same_part", "not_same_part"):
-        return verdict == "same_part"
+    verdict = str(v.get("verdict") or "").lower()
+    if verdict in ("same_part", "same"):
+        return True
+    if verdict in ("not_same_part", "not_same"):
+        return False
     return None
 
 
@@ -884,8 +913,12 @@ def rule_lists(rows: Sequence[ArmRow], baseline: Mapping[str, ArmRow] | None = N
         gains = [entry(r) for r in broken if r.repaired and r.sha256 not in flipped
                  and (b := baseline.get(r.sha256)) is not None and b.counts and not b.repaired]
     clean = [r for r in broken if r.clean]
-    rescues = [entry(r) for r in clean if r.verifier_same_part is True and r.same_part_metric != "pass"]
-    vetoes = [entry(r) for r in clean if r.verifier_same_part is False and r.same_part_metric == "pass"]
+    def verifier_facts(r: ArmRow) -> dict[str, Any]:
+        v = r.verifier_row or {}
+        return {k: v.get(k) for k in ("verdict", "confidence", "cost_usd") if v.get(k) is not None}
+
+    rescues = [entry(r, **verifier_facts(r)) for r in clean if r.verifier_rescued]
+    vetoes = [entry(r, **verifier_facts(r)) for r in clean if r.verifier_vetoed]
     awaiting = [entry(r) for r in clean if r.verifier_same_part is None and r.same_part_metric == "unreliable"]
     return {"repaired_new_rule": sum(r.repaired for r in broken), "repaired_old_rule": sum(r.repaired_v0 for r in broken),
             "broken": len(broken), "repair_gains": gains, "rule_flips": flips, "verifier_rescues": rescues,

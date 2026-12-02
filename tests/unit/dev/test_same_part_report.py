@@ -94,3 +94,19 @@ def test_rotation_swaps_are_listed() -> None:
 @pytest.mark.parametrize("v", [None, {}, {"verdict": "maybe"}])
 def test_an_absent_or_unreadable_verifier_is_none(v: dict | None) -> None:
     assert report.verifier_says(v) is None
+
+
+def test_the_verifier_field_carries_its_own_rescue_veto_confidence_and_cost() -> None:
+    v = {"verdict": "same", "confidence": 0.8, "rescued": True, "vetoed": False, "cost_usd": 0.4}
+    r = _row("g", same_part=_sp(boss_mm=5.0), verifier=v)
+    got = report.rule_lists([r])
+    assert [e["name"] for e in got["verifier_rescues"]] == ["fg"]
+    assert got["verifier_rescues"][0]["confidence"] == 0.8 and got["verifier_rescues"][0]["cost_usd"] == 0.4
+    assert r.repaired
+
+
+def test_a_verdict_parked_in_triage_is_still_read() -> None:
+    import dataclasses
+
+    r = dataclasses.replace(_row("h", same_part=_sp()), triage={"v5": {"verifier": {"verdict": "not_same_part"}}})
+    assert r.verifier_same_part is False and r.verifier_vetoed and not r.repaired
