@@ -118,3 +118,25 @@ def test_the_iterative_solver_gives_calculix_s_answer_on_a_real_mesh(tmp_path):
     r_ccx, r_cg = ccx["reactions"]["NLOAD"][lc.bend_dir], cg["reactions"]["NLOAD"][lc.bend_dir]
     assert r_cg == pytest.approx(r_ccx, rel=1e-5)
     assert np.abs(cg["u"] - ccx["u"]).max() < 1e-5 * np.abs(ccx["u"]).max()
+
+
+def test_two_close_holes_are_measured_together_and_agree_with_the_whole_part(tmp_path, monkeypatch):
+    """Two 1 mm holes 10 mm apart: their regions overlap, so the package is also read from one cluster piece with both
+    filled. On this plate the whole-part reading is precise, and the two must agree to a tenth of the budget."""
+    from meshpipeline.cad.simplify.simplify import adds_material
+    plate = _plate([(95.0, 30.0, 1.0), (105.0, 30.0, 1.0)])
+    cands, _ = recognise(plate)
+    index = V.face_sigs(plate)
+    feats = [V.FeatureToVerify(c.id, c.kind.value, c.radius, c.bbox, tuple(index[i - 1][0] for i in c.faces),
+                               adds=adds_material(c)) for c in cands if c.kind is FeatureKind.hole]
+    assert len(feats) == 2
+    simplified, why = V.defeature(plate, [index[i - 1][1] for c in cands if c.kind is FeatureKind.hole
+                                          for i in c.faces])
+    assert simplified is not None, why
+    monkeypatch.setattr(V, "BOUND_FIRST", False)      # the pieces, not the bound, so the package check runs
+    pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5, deadline=time.monotonic() + 600,
+                          max_tets=10 ** 6)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats), pv.verdicts
+    assert pv.package["method"] == "clusters+whole" and len(pv.package["clusters"]) == 1
+    whole, local = pv.package["whole"]["change"], pv.package["local_sum"]
+    assert abs(whole - local) <= 0.1 * 0.001, (whole, local)
