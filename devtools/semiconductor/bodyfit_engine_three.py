@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -408,6 +409,29 @@ def _internal_face_count(polymesh: Path) -> tuple[int | None, int, str]:
     return internal, size, ""
 
 
+#: How wide a wrapped line runs before it continues on the next one. Not a truncation: nothing is
+#: dropped at this width, it is where a continuation begins.
+WRAP_WIDTH = 118
+
+
+def _say(text: str, *, indent: int = _COL + 1) -> None:
+    """One line of this file's column format, WRAPPED rather than cut.
+
+    EVERY FIXED CUT IN THIS FILE WAS A FINDING LOSING ITS REASON, and the 500-division run is what
+    showed it. `print(line[:200])` on the roster ended the wall-position verdict at
+    `per axis against 0.2` - mid-number - and the per-axis table that is the whole reason that gate
+    is per-axis had been computed, formatted and then discarded by the print. A 5.5 hour run whose
+    finding was not in its output.
+
+    Writing the net for that found three more of the same shape: a refusal's reason cut to 150
+    with `return 1` underneath it, the stage-exit verdict cut to 400, and the snap verdict's reason
+    cut to 160. A larger constant fixes none of them, it only moves the cut, so there is no
+    constant here that can be wrong - only a width at which a line continues.
+    """
+    print(textwrap.fill(text, width=WRAP_WIDTH, subsequent_indent=" " * indent,
+                        break_long_words=False, break_on_hyphens=False))
+
+
 def _stage_ended(log: Path) -> bool | None:
     """Did this stage's log say it finished. None when there is no log to read.
 
@@ -565,7 +589,7 @@ def main(argv) -> int:
                      ("depth planes", lambda: P.refuse_for_depth_planes(plan)),
                      ("memory", lambda: P.refuse_for_memory(plan, _available()))):
         w = fn()
-        print(f"{name:<10} {w or 'fits'}"[:150])
+        _say(f"{name:<10} {w or 'fits'}")
         if w:
             return 1
 
@@ -683,7 +707,7 @@ def main(argv) -> int:
     # FIRST, because a stage that died explains every finding under it. This used to be unjudged
     # and unprinted: see the comment on the stage loop above.
     ev = G.gate_stage_exits(exits)
-    print(f"exits      {ev.line()}"[:400])
+    _say(f"exits      {ev.line()}")
     stage_vs.append(ev)
 
     bm = (case / "log.blockMesh")
@@ -696,8 +720,8 @@ def main(argv) -> int:
     if log.exists():
         t = log.read_text(errors="replace")
         v = N.snappy_verdict(t)
-        print(f"snap       finished={v['finished']} illegal={v['illegal']} "
-              f"cells={v['snapped_cells']} {v['why']}"[:160])
+        _say(f"snap       finished={v['finished']} illegal={v['illegal']} "
+             f"cells={v['snapped_cells']} {v['why']}")
         stage_vs.append(G.gate_snap(v))
         print(f"           nested-surface flood line x{t.count('already marked as being in zone')}")
         if layers:
@@ -918,7 +942,15 @@ def main(argv) -> int:
         vs += stage_vs
         ok, lines = G.judge(*vs)
         for line in lines:
-            print(line[:200])
+            # WRAPPED, NOT CUT. This was `print(line[:200])`, and on the 500-division run it
+            # ended the wall-position verdict at `per axis against 0.2` - mid-number, with the
+            # per-axis table that is the whole reason that gate is per-axis computed, formatted
+            # and discarded. A 5.5 hour run whose finding is not in its output.
+            #
+            # No bigger number instead of 200: that fixes this line and truncates the next longer
+            # one, which is the same bug with a larger constant. Continuation lines are indented
+            # to the verdict's own text so the roster still reads as a column.
+            _say(line, indent=6)
         print()
         print(f"ROSTER     {'PASS' if ok else 'FAIL'}")
         # THE EXIT CODE IS THE VERDICT. `return 0` used to sit at the function's own indent,

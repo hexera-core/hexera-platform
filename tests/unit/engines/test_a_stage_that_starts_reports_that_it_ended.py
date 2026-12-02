@@ -1249,3 +1249,94 @@ def test_a_stage_log_is_read_for_an_END_LINE_and_not_for_the_word(engine, tmp_pa
     assert engine._stage_ended(tmp_path / "log.not_there") is None, (
         "a log that does not exist must read None, not False: None is `nothing to read` and False "
         "is `it did not finish`, and the abort fires only on False")
+
+
+# ------------------------------- TWELVE: a verdict's reason reaches stdout whole
+def test_a_long_roster_verdict_is_wrapped_and_not_cut(engine, capsys):
+    """Every character of a gate's reason is printed, however long the reason is.
+
+    MEASURED on the 500-division run, which is where this was found. `print(line[:200])` ended the
+    wall-position verdict at `per axis against 0.2` - mid-number - and the per-axis table after it
+    had been computed and formatted by the gate and was simply discarded. 5.5 hours of meshing and
+    the finding the run existed to produce was not in its output.
+
+    THE ASSERTION IS ON THE CHARACTERS AND NOT ON THE WIDTH, so the wrapping may be re-styled
+    freely: what is pinned is that joining the printed lines back up recovers the whole reason.
+    """
+    import re as _re
+    long_why = ("area-weighted 2.0951 um over 4,446,004 faces, p99 19.5266 um; worst single face "
+                "48.7941 um, which is reported and not gated; 2.771% of the area beyond 5.0 um; "
+                "per axis against 0.25 of each axis's own cell: x 1.9141/7.7390 = 0.2473 over "
+                "89.67% of area, y 0.0001/107.1357 = 0.0000 over 3.40%, z 0.0044/100.0000 = "
+                "0.0000 over 6.93%; and the tail is what fails this, at 2.771% of area beyond "
+                "5.0 um against a 0.100% bar")
+    assert len(long_why) > 200, "the fixture has to be longer than the cut this test is about"
+
+    v = engine.G.Verdict("wall position", False, long_why)
+    line = v.line()
+    # THROUGH THE DRIVER'S OWN HELPER. An earlier version of this called
+    # `engine.textwrap.fill(...)` with the same arguments the driver uses, which tested textwrap
+    # and not the driver: `_say` could have been deleted or changed back to a cut and this would
+    # still have passed. A test that reimplements its subject is testing itself.
+    engine._say(line, indent=6)
+    out = capsys.readouterr().out
+
+    # join the wrapped lines back up: the reason has to survive the round trip intact
+    rejoined = " ".join(ln.strip() for ln in out.splitlines() if ln.strip())
+    collapsed = _re.sub(r"\s+", " ", long_why)
+    assert collapsed in rejoined, (
+        f"the verdict's reason does not survive printing. {len(out)} characters came out for a "
+        f"{len(line)} character line, and the tail that is missing is where the per-axis table "
+        f"lives:\n  printed: {rejoined[-120:]!r}\n  wanted ending: {collapsed[-120:]!r}")
+    assert "0.2473" in rejoined and "0.100% bar" in rejoined, (
+        "the per-axis numbers and the bar that actually failed are the point of the reason, and "
+        "they are the first thing a 200-character cut removes")
+
+
+def test_the_driver_does_not_cut_a_roster_line_to_a_fixed_width():
+    """No `[:N]` on the roster print, which is the shape of the defect rather than its value.
+
+    Raising 200 to 2000 would fix the measured line and truncate the next longer one, so what is
+    refused here is the slice itself.
+    """
+    tree = ast.parse(ENGINE.read_text(errors="replace"))
+    # ON THE AST AND NOT ON THE TEXT. A first version of this grepped the source and matched
+    # `print(line[:200])` inside the COMMENT that documents the defect, which is documentation and
+    # not the defect. The AST cannot see a comment, and it also catches the slice written any
+    # other way - `line[0:200]`, `line[:WIDTH]` - which a regex for one spelling does not.
+    cuts = [n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "print"
+            for a in n.args if isinstance(a, ast.Subscript) and isinstance(a.slice, ast.Slice)]
+    assert not cuts, (
+        f"a roster line is still cut to a fixed width, at line(s) {cuts}. A gate's reason IS the "
+        f"finding; a fixed cut drops whichever part of it happens to be last, and on the "
+        f"500-division run that was the entire per-axis table")
+    fills = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "fill"]
+    assert fills, (
+        "nothing calls textwrap.fill in the driver, so a long verdict either runs off the line or "
+        "gets cut again")
+    # AND THE ROSTER GOES THROUGH THE HELPER. Proving this pair found that a roster rewritten as a
+    # bare `print(line)` passes everything above - no slice to find, and `_say`'s own body still
+    # satisfies the fill check - while the behavioural test drives `_say` directly and never sees
+    # the roster at all. Nothing is lost in that state, so it is not the defect these nets are
+    # for, but it is a gap and it closes here rather than being written up as a known one.
+    # THE ROSTER LOOP SPECIFICALLY, and not just any loop. A first version asked whether SOME
+    # `for` in the driver calls `_say`, and the refusal loop does, so a roster rewritten as a bare
+    # `print(line)` satisfied it. The roster loop is the one iterating whatever `G.judge(...)` was
+    # unpacked into.
+    judged = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)                 and getattr(n.value.func, "attr", None) == "judge":
+            for t in n.targets:
+                judged |= {e.id for e in getattr(t, "elts", []) if isinstance(e, ast.Name)}
+    assert judged, (
+        "nothing in the driver unpacks a `judge(...)` call, so this test cannot find the roster "
+        "loop and has lost its subject")
+    roster = [n for n in ast.walk(tree) if isinstance(n, ast.For)
+              and getattr(n.iter, "id", None) in judged]
+    assert roster, f"no loop iterates the roster lines from judge() ({sorted(judged)})"
+    assert all(any(isinstance(c, ast.Call) and getattr(c.func, "id", None) == "_say"
+                   for stmt in n.body for c in ast.walk(stmt)) for n in roster), (
+        "the roster loop does not print through `_say`, so its lines are neither wrapped nor "
+        "bound by the behavioural test above, whatever else the driver does elsewhere")
