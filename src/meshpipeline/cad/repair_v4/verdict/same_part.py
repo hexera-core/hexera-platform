@@ -35,11 +35,12 @@ mesh-invalid output, which is not judged here (layer 1 / the delivery gate).
 
 THE INTERFACE (stable; the verifier, PR D2, and the search's cheap check, PR E, build against it):
 
-    same_part(faithful, loss, history, *, part_diag_mm=None) -> SamePartResult
+    same_part(faithful, loss, history, *, part_diag_mm=None, history_known=True) -> SamePartResult
         The full form, at delivery. `faithful`: a `FaithfulReport` (or anything with its attributes, or None);
         `loss`: a `LossReport` or None (None = not measured; an unchanged output passes `history=()`);
         `history`: `Workspace.history` (Diff objects or their dict form). `part_diag_mm` defaults to the faithful
-        report's input diagonal.
+        report's input diagonal. `history_known=False` (a report re-scoring an old row that kept no history): what
+        only the history can say is unreliable instead of read from an empty history.
 
     same_part_cheap(history, *, part_diag_mm, bodies_before=None, bodies_after=None, volume_ratio=None,
                     part_kept=None) -> SamePartResult
@@ -237,6 +238,16 @@ def body_count_of(ws: Any) -> int:
     return sum(1 for sid in (_get(ws, "ids", {}) or {}) if str(sid).startswith("B"))
 
 
+def _part_diag(faithful: Any) -> float | None:
+    """The input's diagonal: its optimal box (true extent) when layer 3 reported it, else layer 3's plain box."""
+    ext = _get(faithful, "extent_before_mm")
+    if ext is not None and len(ext) == 3:
+        d = math.sqrt(sum(float(e) ** 2 for e in ext))
+        if d > 0.0:
+            return d
+    return _num(_get(faithful, "diag_mm"))
+
+
 def _limit_mm(part_diag_mm: float | None) -> float | None:
     return None if part_diag_mm is None else max(FEATURE_ABS_MM, FEATURE_DIAG_SHARE * part_diag_mm)
 
@@ -311,10 +322,10 @@ def bbox_metric(faithful: Any, loss: Any = None) -> MetricResult:
     if ratio is None:
         return MetricResult("bbox", UNRELIABLE, ("bounding box not measured",))
     abs_ok = diag_in is not None and abs(ratio - 1.0) * diag_in <= BBOX_ABS_MM
-    value = {"diag_ratio": ratio, "source": source}
+    diag_value: dict[str, Any] = {"diag_ratio": ratio, "source": source}
     if abs(ratio - 1.0) <= BBOX_TOLERANCE or abs_ok:
-        return MetricResult("bbox", PASS, ("diagonal only (per-axis extents not measured)",), value)
-    return MetricResult("bbox", FAIL, (f"diagonal {ratio - 1.0:+.1%} ({source}), over +-{BBOX_TOLERANCE:.0%}",), value)
+        return MetricResult("bbox", PASS, ("diagonal only (per-axis extents not measured)",), diag_value)
+    return MetricResult("bbox", FAIL, (f"diagonal {ratio - 1.0:+.1%} ({source}), over +-{BBOX_TOLERANCE:.0%}",), diag_value)
 
 
 def union_volume_metric(faithful: Any, loss: Any, history: Sequence[Any]) -> MetricResult:
@@ -373,7 +384,8 @@ def removed_sites(history: Sequence[Any], part_diag_mm: float | None) -> tuple[l
         params = _params(diff)
         rows: list[Mapping[str, Any]] = [r for r in (params.get(REMOVED_SIZES) or ()) if isinstance(r, Mapping)]
         if not rows:
-            measured = params.get("measured") if isinstance(params.get("measured"), Mapping) else {}
+            raw = params.get("measured")
+            measured: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
             size = next((_num(measured.get(k)) for k in SIZE_KEYS if _num(measured.get(k)) is not None), None)
             if size is not None:
                 rows = [{"id": f"{op}#{step}", "diag_mm": size, "area_mm2": measured.get("area_mm2"), "kind": kind}]
@@ -382,7 +394,8 @@ def removed_sites(history: Sequence[Any], part_diag_mm: float | None) -> tuple[l
             continue
         for n, r in enumerate(rows):
             diag = _num(r.get("diag_mm"))
-            row_kind = r.get("kind") if r.get("kind") in ("feature", "body") else kind
+            row_kind: Literal["feature", "body"] = "body" if r.get("kind") == "body" else (
+                "feature" if r.get("kind") == "feature" else kind)
             if diag is None:
                 unsized.append(f"{op}#{step}")
                 continue
@@ -442,21 +455,30 @@ def _verdict(metrics: Iterable[MetricResult]) -> Status:
 
 
 def same_part(faithful: Any, loss: Any, history: Sequence[Any] | None, *,
-              part_diag_mm: float | None = None) -> SamePartResult:
+              part_diag_mm: float | None = None, history_known: bool = True) -> SamePartResult:
     """The full metric verdict at delivery (see the module docstring). Never raises on missing data: what it cannot
     read is `unreliable`."""
     history = list(history or ())
-    diag = part_diag_mm if part_diag_mm is not None else _num(_get(faithful, "diag_mm"))
+    diag = part_diag_mm if part_diag_mm is not None else _part_diag(faithful)
     sites, unsized = removed_sites(history, diag)
     removed, area = removed_features_metric(sites, unsized, diag)
     before, after = _get(faithful, "bodies_before"), _get(faithful, "bodies_after")
+    bodies = body_count_metric(history, before if isinstance(before, int) else None,
+                               after if isinstance(after, int) else None)
+    destroyed = destroyed_metric(loss, history)
+    if not history_known:
+        unknown = "the op history was not recorded"
+        if bodies.status == FAIL:
+            bodies = MetricResult("body_count", UNRELIABLE, (*bodies.reasons, unknown), bodies.value)
+        removed = MetricResult("removed_features", UNRELIABLE, (unknown,), removed.value)
+        if loss is None:
+            destroyed = MetricResult("destroyed_part", UNRELIABLE, ("loss not measured",))
     metrics = (
-        body_count_metric(history, before if isinstance(before, int) else None,
-                          after if isinstance(after, int) else None),
+        bodies,
         bbox_metric(faithful, loss),
         union_volume_metric(faithful, loss, history),
         removed,
-        destroyed_metric(loss, history),
+        destroyed,
     )
     return SamePartResult(verdict=_verdict(metrics), metrics=metrics, sites=tuple(sites), removed_area_mm2=area,
                           form="full")
