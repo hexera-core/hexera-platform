@@ -323,12 +323,15 @@ def _pool_finding(stage: _Stage, asked: int, err: dict | None = None) -> str:
 def _read_binary_stl(path):
     """The triangles of a BINARY STL, as an (n, 3, 3) float64 array.
 
-    THE DRIVER'S OWN READER, because `measure` has none:
-    `grep -c "_read_stl" src/meshpipeline/engines/bodyfit/measure.py` returns 0. This arithmetic
-    used to sit under `tri = M._read_stl(FLUID) if hasattr(M, "_read_stl") else None`, which reads
-    as a preference for a shared reader and was a branch nothing could take - except a test
-    monkeypatching that name onto `measure`, which is how the tests came to exercise a reader no
-    run of this file has ever used. One reader, and the tests drive the one that runs.
+    `measure` DOES HAVE AN STL READER, so this is not here because none exists.
+    `measure._stl_triangles` handles both ASCII and binary, and on this driver's own `fluid.stl`
+    it returns exactly what the arithmetic below returns: both are (52334, 3, 3) float64 and
+    `np.array_equal` is True, max absolute difference 0.0. The inline copy is kept only because a
+    devtool should not reach for a private name. What WAS dead is the probe this read used to sit
+    under, `tri = M._read_stl(FLUID) if hasattr(M, "_read_stl") else None`: `_read_stl` exists
+    nowhere in the tree, so that branch could not be taken - except by a test monkeypatching that
+    name onto `measure`, which is how the tests came to exercise a reader no run of this file has
+    ever used. One reader, and the tests drive the one that runs.
 
     80-byte header, uint32 triangle count, then 50 bytes per triangle: a 12-byte normal, three
     12-byte vertices, a 2-byte attribute word. The stored normal is dropped - every consumer here

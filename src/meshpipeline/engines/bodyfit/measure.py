@@ -920,9 +920,30 @@ def flow_axis(areas: dict) -> tuple[str, float, float]:
 #: THE OPTIMUM IS AN INTERIOR ONE AND IT IS A PLATEAU. 1,000 is slower than 2,500, so this is a
 #: minimum and not another edge. A second pass at best of five put 5,000 to 20,000 inside the
 #: repeat-to-repeat spread of each other - 0.350, 0.337, 0.370, 0.354, 0.378 s at 5,000, 7,500,
-#: 10,000, 15,000 and 20,000 - while 30,000 and 100,000 came out at 0.398 and 0.407 s. 10,000 sits
-#: in the middle of that band and was the fastest size in both passes, by 10% to 28% over 100,000
-#: depending on the repeat count.
+#: 10,000, 15,000 and 20,000 - while 30,000 and 100,000 came out at 0.398 and 0.407 s.
+#:
+#: 10,000 IS THE MIDDLE OF THAT PLATEAU, AND NOT THE FASTEST SIZE EVERYWHERE. An earlier version of
+#: this note said it was the fastest size in both passes. The second pass printed right above
+#: refutes that, so the claim is withdrawn rather than restated. What the two passes show:
+#:
+#:   - pass one, best of three: 10,000 WINS OUTRIGHT at 0.343 s, ahead of 5,000 at 0.383 s and
+#:     25,000 at 0.418 s, and ahead of every other size in the table.
+#:   - pass two, best of five: 10,000 comes FOURTH OF FIVE at 0.370 s. 7,500 at 0.337 s is 9.8%
+#:     faster, 5,000 at 0.350 s is 5.7% faster and 15,000 at 0.354 s is 4.5% faster. Of those
+#:     five, only 20,000, at 0.378 s, is slower than 10,000. The pass measured two sizes above
+#:     the band as well, 30,000 at 0.398 s and 100,000 at 0.407 s, and 10,000 beats both.
+#:
+#: THAT ORDERING IS NOT A RANKING. It comes from the same pass that found 5,000 to 20,000 inside
+#: each other's repeat-to-repeat spread, so inside the band it cannot separate the sizes it lists,
+#: and 7,500 beating 10,000 by 0.033 s is a difference that pass has already said it cannot
+#: resolve. So the reason to ship 10,000 is NOT that it is fastest everywhere. It is that it sits
+#: in the MIDDLE of the plateau rather than at an edge, so a faster or slower box moves it onto
+#: sizes the sweep measured instead of off the end of them, and it is the size that wins both
+#: best-of-three sweeps outright, on two meshes 6x apart in size.
+#:
+#: WHAT BOTH PASSES DO SEPARATE is the plateau from 100,000: 10,000 beats 100,000 by 27.7% in pass
+#: one, 0.343 against 0.438 s, and by 10.0% in pass two, 0.370 against 0.407 s. That is the 10% to
+#: 28% over 100,000, and it is a gap the whole band has, not one 10,000 owns alone.
 #:
 #: CONFIRMED ON A SECOND, 6x LARGER MESH, `runs/unit_cell_100um-8across`, 11,446,106 internal
 #: faces, best of three: 2,500 -> 2.593 s, 5,000 -> 2.293 s, 10,000 -> 2.165 s, 20,000 -> 2.470 s,
@@ -937,13 +958,56 @@ def flow_axis(areas: dict) -> tuple[str, float, float]:
 #: The plate's root mesh has 59,058,510 cells and about 177 M internal faces, so the coordinate
 #: array alone is 177e6 x 96 B = 17.0 GB, and the gather also holds TWO int64 (m, 4) index arrays
 #: at once - the `off[k] + arange(nv)` index and the `conn[...]` it feeds - at 177e6 x 4 x 8 B =
-#: 5.7 GB each, for a peak of 17.0 + 5.7 + 5.7 = 28.3 GB on a 15 GB box. That is memory the
-#: per-face loop never needed, so a reader with no block would have traded 2.5 hours for an OOM.
+#: 5.7 GB each, so an unblocked gather would ADD 17.0 + 5.7 + 5.7 = 28.3 GB on a 15 GB box. That is
+#: memory the per-face loop never needed, so a reader with no block would have traded 2.5 hours for
+#: an OOM.
 #: THAT ARITHMETIC IS CHECKED AGAINST A MEASUREMENT, not only projected: on the 11,446,106-face
 #: mesh above, which is 99.5% quads, gathering the whole mesh at once peaked at 3,031 MiB against
 #: 1,199 MiB at block 10,000, a delta of 1,832 MiB = 1.92 GB, where the same formula predicts
 #: 1.099 + 0.366 + 0.366 = 1.83 GB. Within 5%, and the 5% is the non-quad groups and the
 #: `nonzero`/fancy-index temporaries the gather allocates beside the three arrays counted here.
+#:
+#: BUT THAT 28.3 GB IS NOT THE PEAK, AND THE PEAK IS NOT THE ARRAYS AT ALL. An earlier version of
+#: this note read "for a peak of ... 28.3 GB" and had the whole-mesh gather as the reason a
+#: measurement peaks where it does. The gather arithmetic above survives as what an unblocked
+#: gather would COST; the mechanism does not, and is withdrawn rather than restated. WHAT WAS
+#: ACTUALLY MEASURED is the stage split `read_faces` RECORDS IN ITS OWN DOCSTRING. "Records" and
+#: not "prints": this module has no `print(`, no `logging` and no `perf_counter` in it at all.
+#: Which mesh, how big it was and what each stage cost are all stated THERE and deliberately not
+#: here, for the reason below.
+#:
+#: THAT TABLE IS DELIBERATELY NOT RESTATED HERE, and the reason is measured. A copy of it did sit
+#: here, 800 lines below the original, and `test_the_parse_peak_constant_is_the_measurement_it_
+#: cites` reads the figure with `re.search`, which takes the FIRST match. So the copy was unguarded:
+#: changing the peak figure, or the mesh size, IN THE COPY left the whole suite green, while the
+#: same two edits to the original fail it. A pasted
+#: measurement that nothing reads goes stale in silence the next time the real one is re-run, and a
+#: second source of truth for a measurement has cost this tree time twice already. What this
+#: paragraph actually reasons from is two figures out of that table, and both are stated below in
+#: the sentences that use them: `face_geometry` is 11.2% of the run, and the peak RSS is 14.598x
+#: the faces file.
+#:
+#: The peak is ONE number for the whole measurement: that run
+#: did not break the peak down per stage, so which objects are resident at the peak is not
+#: something it measured and nothing here names any. What it does separate is the stages, and
+#: `face_geometry` - the only one a block size touches - is 11.2% of a run whose peak is 14.598x an
+#: input it never reads. So the peak is not the block's to move, and the sweep table above says
+#: how little the block moves a peak even where it does act: 232 to 250 MiB across block 1,000 to
+#: 100,000, two decades of block size for 18 MiB, in a process the parse never ran in at all
+#: because those arrays came from .npy.
+#:
+#: CONSISTENT WITH THE OTHER MEMORY FIGURE IN THIS MODULE, by arithmetic and not by a second
+#: measurement: the plate root mesh's `faces` is 6.9e9 bytes as this tree states it, and 6.9 GB at
+#: 14.598x is 100.7 GB, against the "about 99 GB to read" that `cell_from_patch_areas` quotes for
+#: that same mesh. 1.7% apart, so one claim at the precision "about" carries. An earlier version
+#: of this line called the 99 GB "14.598x a 6.8 GB `faces`", and 6.8 GB was the 99 divided back by
+#: 14.598, so it could not have disagreed with the figure it was offered as a check on. The
+#: tree's own 6.9e9 can disagree, and does not. That 99 GB is a parse bill too.
+#:
+#: SO BLOCKING IS NOT WHAT KEEPS THE PLATE INSIDE MEMORY. The parse peak is past every box named in
+#: this module before the block is reached at all. What the block buys is 28.3 GB NOT stacked on
+#: top of that peak. Whoever wants the whole measurement to fit in less memory should go at the
+#: tokeniser, which is where `read_faces` already sends the next person for the time.
 #:
 #: AND BLOCKING COSTS NOTHING IN THE ANSWER. Every size in both sweeps above produced the same
 #: sha256 over the raw float64 bytes of both output arrays - bit for bit, 11 sizes on one mesh and

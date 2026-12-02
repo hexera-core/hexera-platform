@@ -30,13 +30,21 @@ def nbr(tri, c, pad=3.0e-3):
     return tri[keep]
 
 
-tri = M._read_stl(FLUID) if hasattr(M, "_read_stl") else None
-if tri is None:
-    with open(FLUID, "rb") as f:
-        f.read(80)
-        n = int(np.frombuffer(f.read(4), dtype="<u4")[0])
-        raw = np.frombuffer(f.read(50 * n), dtype=np.uint8).reshape(n, 50)
-    tri = raw[:, :48].copy().view("<f4").reshape(n, 4, 3)[:, 1:, :].astype(float)
+# `measure` DOES HAVE AN STL READER, so this is not here because none exists.
+# `measure._stl_triangles` handles both ASCII and binary, and on this devtool's own `fluid.stl` it
+# returns exactly what the read below returns: both are (52334, 3, 3) float64 and `np.array_equal`
+# is True, max absolute difference 0.0. The inline copy is kept only because a devtool should not
+# reach for a private name. What WAS dead is the probe this read used to sit under,
+# `tri = M._read_stl(FLUID) if hasattr(M, "_read_stl") else None`: `_read_stl` exists nowhere in
+# the tree, so that branch could not be taken. The same dead probe was deleted from
+# `devtools/semiconductor/bodyfit_engine_three.py`; this was the copy that was missed. 80-byte header, uint32 triangle count, then 50 bytes per triangle: a 12-byte normal,
+# three 12-byte vertices, a 2-byte attribute word. The stored normal is dropped, because every
+# consumer here recomputes it off the vertices.
+with open(FLUID, "rb") as f:
+    f.read(80)
+    n = int(np.frombuffer(f.read(4), dtype="<u4")[0])
+    raw = np.frombuffer(f.read(50 * n), dtype=np.uint8).reshape(n, 50)
+tri = raw[:, :48].copy().view("<f4").reshape(n, 4, 3)[:, 1:, :].astype(float)
 
 for case in ("/home/rehaan/bf/eng2", "/home/rehaan/af/tri3"):
     p = M.patch_geometry(Path(case) / "constant" / "fluid" / "polyMesh", "fluid_to_solid")

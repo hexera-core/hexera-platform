@@ -177,6 +177,8 @@ Three rules that come out of it:
 Two runs, a day apart, both from `devtools/semiconductor/bodyfit_engine_three.py`, and both
 **59,058,510 cells to the digit**. Same total, very different mesh, because the first window was in
 the wrong place. The spans were right to 2 um, so nothing about the SIZE of it looked wrong.
+`bodyfit-plate2`'s total rebuilds to the digit off its own `blockMeshDict`: the `(466 N 497)`
+background times the band stack gives 59,058,510, which is 497 x 118,830 exactly.
 
 | Run | window x, z in mm | wetted | fin field held | fluid | chip | solid |
 |---|---|---|---|---|---|---|
@@ -241,8 +243,85 @@ directories were removed instead. **A cell count for these runs comes from `chec
 regions as they sit in `constant/`, which is where the numbers in Table D come from, and not from a
 reconstruction.**
 
-**What neither run has yet** is a measured wall position and a measured cells-across at plate scale.
+### 7.3 The z lattice is 497 divisions where the part wants 500
+
+I measured the wall position on `bodyfit-plate2` on 2026-12-02. The mesh is right in size and
+wrong in phase: its along-channel lattice and the part's own z features have different pitches.
+
+| | measured |
+|---|---|
+| wall position, area-weighted | **2.6813 um** |
+| worst single face | **49.698342 um** |
+
+The two pitches, and the beat between them:
+
+| | |
+|---|---|
+| the mesh's z pitch | 50.000000 mm (exactly) over **497** divisions = **100.603622 um** |
+| the part's z-normal coolant walls in the fin band | an exact **100.000 um** grid: pitch **100.000001 um**, phase **9.598671 um**, worst residual **2.9036 nm**, over **12 of 12** planes carrying **100.000%** of that axis's area |
+| the beat | **+0.603622 um per 100 um** |
+| predicted worst face | **49.6992 um** |
+| **measured worst face** | **49.698342 um** |
+
+Prediction and measurement agree to about **one nanometre**, which is what makes the beat the
+cause of the worst wall error and not a candidate for it. The 2.9036 nm residual is the binary
+STL's float32 floor at a 67 mm coordinate rather than the part's own flatness, so it bounds what
+the file can resolve and is not a figure for the part.
+
+The divisions come off the delivered run's own `blockMeshDict`: z runs 0.0169096 to 0.0669096 m
+and all three blocks are `(466 N 497)`. That span is exactly 500 of the part's 100.000 um steps,
+so the domain was already phase-correct and only the division count is wrong.
+
+| z divisions | z cell | cells | status |
+|---|---|---|---|
+| 497 | 100.603622 um | **59,058,510** | delivered and measured, Table D above |
+| **500** | **100.000 um** | **59,415,000** | **PREDICTED, +356,490 cells. BUILDING as I write this, and NOT measured** |
+
+**59,415,000 is not a result.** It is the delivered dict's own block divisions re-priced at 500,
+and until a `checkMesh` on that run is read out it belongs in no table of delivered meshes. See
+`COMMENSURABILITY.md` for the derivation, for the diagonal-wall population the integer does not
+touch, and for what asking for 100.000 um directly costs.
+
+**What `bodyfit-plate2` now has** is that measured wall position. `bodyfit-plate` has none, and
+**neither run has a measured cells-across at plate scale.**
 The engine measures those after the mesh, and on the plate that measurement is
 O(patch faces x STL triangles): it ran 2 h 26 m on a 5.39 M face patch without finishing and had to
 be killed to get the mesh off the box inside its cap. That cost is fixed, and `--measure-only` runs
 the measurement over a case that is already meshed.
+
+### 7.4 Side by side: the 497 that was delivered and the 500 that is building
+
+Both lattices come off each case's own `system/blockMeshDict` and the part's planes off
+`measure.surface_lattice` on the customer STL, so neither column is a plan's arithmetic. **Every
+entry in the 500 column is a PREDICTION: that mesh is still building and nothing has been measured
+on it.** Lengths are um unless the row says otherwise.
+
+| | 497, delivered | 500, building (PREDICTED) |
+|---|---|---|
+| z span / divisions | 16.909600 to 66.909600 mm, 497 | 16.909599 to 66.909596 mm, 500 |
+| delivered pitch | **100.603622** | **99.999994** |
+| beat vs the part's 100.000001 pitch | **+0.603621** per step, half a cell in **8.333 mm** | **-0.000007** per step, half a cell in **732 m** |
+| worst of the 12 fin-band z planes | 49.698343 predicted, **49.698342 MEASURED** | **0.004377** |
+| mean over those 12 | 17.170069 | 0.001436 |
+| worst over all 25 in-domain z planes | 49.698343 | **42.012707**, at z 37.9676 mm |
+| in-domain z planes over 20 / 40 um | **15 / 4** of 25 | **3 / 1** of 25 |
+
+The beat is signed mesh pitch minus part pitch, so the 497 cell is the larger of the two, and its
+half a cell in 8.333 mm is 50.301811 / 0.603621 = 83.3 steps of 100 um. 7.3's +0.603622 is the same
+beat taken against an exact 100.000000. The 500 row's 732 m comes off the unrounded span; the
+millimetres as printed in the first row give 714 m, and either way the row says hundreds of metres
+against 8.333 mm.
+
+**Predicted 49.698343 against a measured 49.698342 is agreement to one picometre**, so the beat is
+the explanation of the worst wall face and not a story about it. 7.3's 49.6992 is the same quantity
+predicted off the pitch and phase alone; 49.698343 is it predicted off all 12 planes, and that is
+the one to quote. It also explains why the worst face is not the full half cell, 50.301811: only 12
+planes sample the phase, and the worst of them lands at 0.4940 of a cell.
+
+**The fix is partial and by a known amount.** The 12 fin-band planes sit exactly on the part's
+100.000 um grid, so at 500 divisions they go to 4 nm. 25 of the part's 64 z-normal planes lie
+inside the meshed domain and only the fins are on that grid: after the fix 3 of those 25 are still
+over 20 um and 1 is over 40 um, the worst 42.012707 um at z = 37.9676 mm, which is 0.4201 of a
+cell. **42.0 um is the predicted new worst, not 0.004 um.** The overall wall max barely moves on
+top of that, because 51.430% of the wall faces are the diagonal staircase that commensurability
+does not touch at all.

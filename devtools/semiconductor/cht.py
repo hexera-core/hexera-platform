@@ -514,7 +514,7 @@ def fv_solution(region: str) -> str:
                 # Built once and reused across solves rather than rebuilt per solve.
                 "        cacheAgglomeration true;\n"
                 # faceAreaPair pairs cells across their LARGEST face, and on this cell the x-normal
-                # faces are 10,774 um2 against 779 and 829, so it coarsens along x - which is the
+                # faces are 10,778 um2 against 779 and 829, so it coarsens along x - which is the
                 # strongly coupled direction (A/d is about 170x larger there) and therefore the
                 # right direction to coarsen. Named rather than defaulted so that stays on record.
                 "        agglomerator    faceAreaPair;\n"
@@ -535,7 +535,127 @@ def fv_solution(region: str) -> str:
                 # coolant had warmed up at all, which reads as a failed energy balance and is
                 # nothing of the kind.
                 "    equations { U 0.5; h 0.7; }\n}\n")
+    elif region == SOLID:
+        # THE PLATE SOLID'S ENERGY EQUATION, and why it is multigrid too.
+        #
+        # THIS BRANCH IS THE PLATE SOLID ALONE. It used to be `else:`, and this module writes
+        # `(f"system/{r}/fvSolution", fv_solution(r))` for EVERY solid region, so the block below
+        # also landed in `system/chip/fvSolution` - where every number in it is wrong (the chip is
+        # 3,180,800 cells, 100% hexahedra, max non-orthogonality 0 and ZERO polyhedra, per
+        # MESH_REGISTER.md) and where it quietly cost the experiment its single variable.
+        #
+        # THE DISCRIMINATOR IS IN THE CITED LOG. Two solid h solves go out per outer iteration, one
+        # at 348 iterations and one at 13. Multigrid is for the 348. A 13-iteration Krylov solve
+        # has nothing to gain from a V-cycle hierarchy and a regression to lose, so the chip keeps
+        # the block it already had and the arm changes ONE region.
+        #
+        # THE TWO CITED FACTS, FIRST. Both are read off the delivered case on the mesh box, under
+        # /mnt/work, which is NOT in this repo and not reachable from it. Quoted verbatim so the
+        # claim can be checked against the files.
+        #
+        # /mnt/work/run/log.solve-20, on the mesh box:
+        #
+        #     DILUPBiCGStab:  Solving for h, Initial residual = 0.040449442, Final residual = 0.00018052671, No Iterations 2
+        #     DICPCG:  Solving for h, Initial residual = 0.045763581, Final residual = 0.00042169041, No Iterations 13
+        #     DICPCG:  Solving for h, Initial residual = 0.045795543, Final residual = 0.00045780523, No Iterations 348
+        #
+        # /mnt/work/run/system/solid/fvSolution, on the same box:
+        #
+        #     "(h|e)" { solver PCG; preconditioner DIC; tolerance 1e-10; relTol 0.01; }
+        #
+        # So THREE h solves go out per outer iteration - the fluid's DILUPBiCGStab at 2, then the
+        # two solid regions at 13 and 348 - and the 348 buys only the factor of 100 that relTol
+        # 0.01 asks for. relTol is ALREADY 0.01 in that file, so "loosen the inner tolerance" is
+        # NOT an available lever here: it is the lever that is already pulled. I nearly proposed it
+        # before reading that file.
+        #
+        # REPORTED, NOT MEASURED IN THIS REPO. These came off the box with the pressure block above
+        # already fixed, and none of them is in any file here, so they are a report and labelled as
+        # one: a 20-outer-iteration run from residual 1 to 0.001725, p_rgh cycles 77 down to 34,
+        # 0 EPERM and 0 FOAM FATAL, chip peak 311.13 K, solid energy balance +577.34648 against
+        # -577.13698 which is 0.036%, about 144 s of wall clock per outer iteration, and a one-time
+        # 6,617 s interface map. At 250 outer iterations 144 s is 10.0 h, which is the part this
+        # block is trying to address.
+        #
+        # WHAT THE SOLID T MATRIX IS, WHICH IS WHY NO CONDITION NUMBER IS QUOTED. `solid_T` above
+        # writes `compressible::turbulentTemperatureRadCoupledMixed` on every interface patch,
+        # which is a MIXED condition, and every other solid T boundary this file writes is Neumann:
+        # `externalWallHeatFluxTemperature` in `mode flux` on the heated face, and `zeroGradient`
+        # on everything else. There is no `fixedValue` anywhere in `solid_T`, and `chip` goes
+        # through the same function. So the temperature LEVEL is pinned only by the Robin part of
+        # the interface condition, the system is nearly singular, and its smallest eigenvalue is
+        # set by that interface coefficient rather than by a Dirichlet mode pi^2*a_y/Ny^2. An
+        # earlier version of this comment priced kappa off that mode and read the 348 back out of
+        # it. That is deleted rather than patched, because nothing here measures the interface
+        # coefficient and a number I cannot source is not an explanation.
+        #
+        # WHAT DOES HOLD, AND IS THE CASE FOR GAMG: THE ANISOTROPY AND THE COARSENING DIRECTION.
+        # The delivered cell is 7.7390 x 107.1357 x 100.6036 um
+        # (docs/semiconductor/COMMENSURABILITY.md), so the face conductances A/d are x 1392.7170
+        # um, y 7.2672 um, z 8.2415 um: x is 191.6x y and 169.0x z. faceAreaPair pairs cells across
+        # their LARGEST face - the x-normal face at 10,778 um2 against 779 and 829 - so it coarsens
+        # along x, which is the strongly coupled direction and therefore the right one to coarsen
+        # for a 191.6:1 operator. It is the same agglomerator and the same smoother that took p_rgh
+        # off its 1000-cycle cap on the fluid region of this same mesh and the same 16 ranks.
+        #
+        # The solid's non-orthogonality is not the lever either (29.27 max, 2.73 avg,
+        # docs/semiconductor/MESH_REGISTER.md): with `corrected` snGrad and
+        # nNonOrthogonalCorrectors 0 the correction is EXPLICIT, so it sits in the source term and
+        # the matrix the solver sees is the orthogonal A/d part.
+        #
+        # THE EXPERIMENT, AND THE ONE THING IT MEASURES.
+        #
+        #     *** THE MEASUREMENT IS WALL CLOCK PER OUTER ITERATION, NOT ITERATION COUNT. ***
+        #
+        # A GAMG `No Iterations` is a V-CYCLE and costs far more than a PCG iteration, so 348 going
+        # to 30 would prove NOTHING on its own. Baseline: the 497 mesh at about 144 s per outer
+        # iteration. Arm: the SAME 497 mesh, the same rank count, the same number of outer
+        # iterations, changing ONLY the `solid` region's `(h|e)` block - the chip's stays
+        # DIC-PCG, which is what makes this one variable and not two. Read the seconds off the solver's own
+        # ExecutionTime lines - `read_log` below does not parse them, so that is a by-hand read.
+        #
+        # REFUTED if seconds per outer iteration does not fall. REFUTED ALSO if GAMG sits at its
+        # maxIter cap: a cap that fires is a timeout and not a measurement, and reading a result
+        # out of one is how the p_rgh pathology above went unnoticed for a run.
+        #
+        # NOBODY HAS RUN GAMG ON A SOLID ENERGY EQUATION ON THIS MESH. Order of magnitude only, and
+        # the 4x in it is an estimate rather than a measurement: if a GAMG cycle on 43,011,962
+        # cells costs about 4x a DIC-PCG iteration then it only wins below about 87 cycles. The
+        # early warning that it is NOT working is the per-cycle rate (Final/Initial)^(1/N) on the h
+        # line: a healthy V-cycle is 0.1 to 0.3 and the capped p_rgh pathology above was 0.997, so
+        # anything worse than 0.5 on the first outer iteration means the agglomeration is not
+        # working on the solid's 231,602 polyhedra (docs/semiconductor/MESH_REGISTER.md) - stop the
+        # run rather than let it finish.
+        #
+        # No maxIter here, deliberately. PCG ran under OpenFOAM's default 1000 and the cited log
+        # shows it finishing at 348, so leaving the cap at the default keeps the stopping behaviour
+        # IDENTICAL and makes the comparison single-variable; a capped arm is then visible as
+        # No Iterations 1000 with Final/Initial still above relTol, which is a non-measurement and
+        # not a win.
+        body = ("solvers\n{\n"
+                '    "(h|e)"\n    {\n        solver          GAMG;\n'
+                "        tolerance       1e-10;\n        relTol          0.01;\n"
+                # DICGaussSeidel for the same parallel reason as p_rgh: OpenFOAM's GaussSeidel is
+                # block-Jacobi across processor boundaries, which is where a coarse grid spread
+                # over 16 ranks loses its smoothing.
+                "        smoother        DICGaussSeidel;\n"
+                # The solid is 43,011,962 cells, 3.3x the fluid, so the default 10 would be WORSE
+                # here than the pathology it caused there. Same measured-good value, one constant.
+                f"        nCellsInCoarsestLevel {GAMG_COARSEST_CELLS};\n"
+                # The solid mesh never changes and this equation is solved once per outer iteration
+                # for 250+ iterations, so the hierarchy is built once and reused.
+                "        cacheAgglomeration true;\n"
+                "        agglomerator    faceAreaPair;\n"
+                "        mergeLevels     1;\n"
+                "        nPreSweeps      1;\n        nPostSweeps     2;\n"
+                "    }\n}\n\n"
+                "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n}\n\n"
+                "relaxationFactors { equations { h 1.0; } }\n")
     else:
+        # EVERY OTHER SOLID REGION, which on the plate case is `chip`, KEEPS DIC-PCG. Unchanged
+        # from before the solid block above became multigrid, deliberately: the cited log has this
+        # solve finishing in 13 iterations, so there is nothing here for a V-cycle to win and a
+        # second changed region would cost the experiment above its single variable.
         body = ("solvers\n{\n"
                 '    "(h|e)"\n    {\n        solver          PCG;\n'
                 "        preconditioner  DIC;\n        tolerance       1e-10;\n"

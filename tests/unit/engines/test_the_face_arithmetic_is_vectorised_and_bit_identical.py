@@ -519,6 +519,29 @@ def test_both_readers_go_through_the_one_helper():
         "every reader must take the unit normal and area from the same guarded helper")
 
 
+def _measure_src() -> str:
+    """`measure.py`'s text, read off the module that was IMPORTED. See `MEASURE_PY`."""
+    return MEASURE_PY.read_text(encoding="utf-8")
+
+
+def _function_node(src: str, name: str):
+    """The module-level `def name` in `measure.py`, as an AST node.
+
+    AN ASSERTIONERROR AND NOT `next()`'s STOPITERATION, which is what every scan here used to
+    raise. Two of them run at IMPORT, and a StopIteration from there is a COLLECTION error: it
+    takes the whole file down and says nothing about any one test, which is the opposite of what
+    the comment on `SERIAL_ROUTES` claims happens. Renaming, moving or nesting
+    `distance_to_surface` now fails the tests that name it, and only those.
+    """
+    import ast
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    raise AssertionError(
+        f"{MEASURE_PY} has no module-level `def {name}`, so the source-level scan that names it "
+        f"cannot read it: it was renamed, moved, or nested inside something else")
+
+
 def _code_of(name: str) -> str:
     """A module-level function's CODE, with its docstring removed.
 
@@ -528,9 +551,8 @@ def _code_of(name: str) -> str:
     the other direction.
     """
     import ast
-    src = MEASURE_PY.read_text(encoding="utf-8")
-    fn = next(n for n in ast.parse(src).body
-              if isinstance(n, ast.FunctionDef) and n.name == name)
+    src = _measure_src()
+    fn = _function_node(src, name)
     stmts = fn.body
     if stmts and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant):
         stmts = stmts[1:]
@@ -704,37 +726,552 @@ def test_the_fallback_is_recorded_rather_than_raised():
 # #
 # and the routes that never reach the pool at all, which is where the first fix stopped
 # #
-#: Every way `distance_to_surface` can answer WITHOUT entering `_parallel_chunks`, and a fragment
-#: the recorded reason has to carry.
+#: How to set up each way `distance_to_surface` can answer WITHOUT entering `_parallel_chunks`,
+#: and a fragment the recorded reason has to carry.
 #:
-#: THE DEFECT, MEASURED. The record was written only inside `_parallel_chunks`, and that is reached
-#: only on the cKDTree branch, so all four of these answered on one core with `workers=16` and left
-#: `last_parallel_fallback()` at None - which is the single reading that reader promises means "the
-#: pool ran, or none was asked for". It is the exact failure the record exists to prevent, one
-#: branch over.
-SERIAL_ROUTES = ("dense-forced", "no-scipy", "no-triangles", "no-points")
+#: THE NAMES ARE THIS FILE'S; THE LIST IS NOT. `SERIAL_ROUTES` is not written down here. It is read
+#: out of `distance_to_surface` by pairing each `_note_serial_answer(...)` call in the source
+#: against these fragments, one site to one route, and the pairing itself is asserted below.
+#:
+#: WHY, MEASURED. This used to be a hand-written tuple of four names, which restated what the
+#: source does instead of deriving it: a FIFTH serial route could be added to measure.py and all
+#: 47 tests stayed green, because the fixture did not know the route existed.
+#:
+#: AND THE FIRST CORRECTION THEN OVERCLAIMED, WHICH IS WHAT THE TABLE BELOW IS FOR. An earlier
+#: version of this comment said a fifth route "now fails
+#: `test_the_serial_routes_are_the_ones_the_source_records` if it records a reason, and
+#: `test_every_branch_of_distance_to_surface_either_pools_or_records` if it does not, so the only
+#: way back to green is to add it here deliberately". That sentence was false as written, and it was
+#: measured false. Each row is ONE edit to `distance_to_surface`, applied on its own to a frozen
+#: copy of this tree, with the imported module path asserted from inside the pytest process:
+#:
+#:   added to distance_to_surface                                   before     after
+#:   `and step >= 8` on the pool guard, no elif, nothing recorded   50 passed  2 failed
+#:   a silent route at top level in `for _once in range(1):`        50 passed  2 failed
+#:   a silent route in `try: ... except (ValueError, IndexError)`   50 passed  2 failed
+#:   `and len(tri) < 1_000_000` on the `cKDTree is not None` guard  50 passed  1 failed
+#:   a silent route nested in the cKDTree arm, off the pool path    50 passed  1 failed
+#:   a fifth route that RECORDS, the shape this fixture is for      1 failed   3 failed
+#:   a recorded reason REWORDED                                     3 failed   3 failed
+#:   the docstring's count changed to five                          1 failed   1 failed
+#:
+#: THE FIRST ROW IS THE ONE THAT MATTERS. With `workers=16, tree_chunk=4`, `_parallel_chunks` was
+#: entered ZERO times, the answer was taken on one core, and `last_parallel_fallback()` came back
+#: None - verbatim the reading that reader's own docstring promises cannot happen. It survived
+#: because the arm count was still four and the arm still CONTAINED the text `_parallel_chunks(`,
+#: on a path that no longer reached it. That is the substring-for-mechanism mistake
+#: `_serial_note_sites` used the AST to avoid, made one level up.
+#:
+#: FOUR TESTS CARRY THIS, and no one of them is enough:
+#:   `..._are_the_ones_the_source_records`      a route that RECORDS: added, dropped or reworded
+#:   `..._on_entering_the_pool_are_the_ones...` every BLOCK on the path to the pool
+#:   `..._is_never_rebound_between_the_signature...`  the DATAFLOW into the guard, which
+#:                                                    the block walk cannot see
+#:   `..._either_pools_or_records`              a SILENT route in a block at FUNCTION level
+#:   `..._enters_the_pool_or_records_why_not`   the same claim at runtime, over a kwargs grid
+#:
+#: WHAT IS STILL NOT CAUGHT. The block walk records BLOCKS, not conditions, and three
+#: one-edit mutations passed 56 tests on exactly that distinction before the two checks
+#: above existed: `workers = 1 if len(tri) >= 1_000_000 else workers` and
+#: `if len(points) > 1000: workers = 1` add no block at all, and
+#: `got = (_parallel_chunks(...) if len(tri) < 1_000_000 else None)` adds an `ast.IfExp`
+#: the walk skips in silence. Those three are now closed by the Assign-parent assertion
+#: and by `..._is_never_rebound_...`. What remains: a silent route nested inside an arm
+#: and off the path to the pool is
+#: caught only when the grid's inputs happen to reach it. The one in the table is reached because
+#: its guard is `len(points) == 1` and the grid runs a one-point call; one guarded on something the
+#: grid does not ask for would pass all four. The per-block check is satisfied by MERE TEXT as
+#: well, which is why the guard chain and not the block walk is the load-bearing assertion.
+#:
+#: THE DEFECT THESE ROUTES EXIST FOR, MEASURED. The record was written only inside
+#: `_parallel_chunks`, and that is reached only on the cKDTree branch, so all four of these
+#: answered on one core with `workers=16` and left `last_parallel_fallback()` at None - which is
+#: the single reading that reader promises means "the pool ran, or none was asked for". It is the
+#: exact failure the record exists to prevent, one branch over.
+_SERIAL_ROUTE_FRAGMENT = {
+    "dense-forced": "dense=True",
+    "no-scipy": "cKDTree",
+    "no-triangles": "0 triangles",
+    "no-points": "0 points",
+}
+
+
+def _literal_text(node) -> str:
+    """A string argument's literal text, with the `{...}` of an f-string left out.
+
+    Only what the SOURCE spells, because a fragment is matched against what a reader of measure.py
+    can see and may not depend on a value known at call time such as `{len(points)}`. Anything
+    that is not a string literal raises, so a reason assembled some new way fails loudly here
+    instead of quietly matching no fragment at all.
+    """
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value for v in node.values
+                       if isinstance(v, ast.Constant) and isinstance(v.value, str))
+    raise AssertionError(f"a serial reason that is not a string literal: {ast.dump(node)[:160]}")
+
+
+def _serial_note_sites():
+    """Every `_note_serial_answer(...)` in `distance_to_surface`, as sorted (line, reason).
+
+    The AST and not `src.count`: this module's prose quotes its own reasons at length, so a
+    substring search over the file reads the explanation as the mechanism - the mistake the
+    source-level tests above exist to catch in the other direction.
+    """
+    import ast
+    src = _measure_src()
+    fn = _function_node(src, "distance_to_surface")
+    sites = []
+    for node in ast.walk(fn):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "_note_serial_answer"):
+            assert len(node.args) >= 2, (
+                f"{MEASURE_PY}:{node.lineno} records a serial answer with no reason argument")
+            sites.append((node.lineno, _literal_text(node.args[1])))
+    return sorted(sites)
+
+
+def _routes_from_source():
+    """(the route names the source records, every pairing that is not one-to-one).
+
+    A site whose reason carries no known fragment, or more than one, is a route this file cannot
+    set up, so it is REPORTED rather than guessed at: the names are only useful here if each one
+    really is the route whose reason it was paired with.
+    """
+    sites = _serial_note_sites()
+    names, problems = [], []
+    for line, reason in sites:
+        hit = [n for n, frag in _SERIAL_ROUTE_FRAGMENT.items() if frag in reason]
+        if len(hit) == 1:
+            names.append(hit[0])
+        else:
+            problems.append(f"{MEASURE_PY.name}:{line} records a serial route this file cannot "
+                            f"set up: {reason[:60]!r}... matched {hit}")
+    for name, frag in _SERIAL_ROUTE_FRAGMENT.items():
+        if names.count(name) != 1:
+            problems.append(f"route {name!r} (fragment {frag!r}) matched {names.count(name)} of "
+                            f"the {len(sites)} recorded sites, not exactly one")
+    return tuple(names), problems
+
+
+#: Derived at import, so the parametrize list below is the source's list and never this file's idea
+#: of it. An empty or short list is not a quiet pass: every route that failed to pair up is in
+#: `_SERIAL_ROUTE_PROBLEMS`, which is asserted empty.
+#:
+#: A SCAN THAT CANNOT READ THE SOURCE FAILS ONE TEST, not the file, and the `except` has to be as
+#: wide as the ways it can fail. This runs at IMPORT, so anything raised here is a collection error
+#: that takes the rest of the file down with it and says nothing useful about any of it.
+#: `AssertionError` alone was not wide enough: the scan found `distance_to_surface` with
+#: `next(...)`, which raises StopIteration when the function is renamed or nested, and that went
+#: straight past this clause. The lookup raises AssertionError now (see `_function_node`), and an
+#: unreadable or unparseable measure.py is caught here too.
+try:
+    SERIAL_ROUTES, _SERIAL_ROUTE_PROBLEMS = _routes_from_source()
+except (AssertionError, OSError, SyntaxError, ValueError) as _e:
+    SERIAL_ROUTES, _SERIAL_ROUTE_PROBLEMS = (), [f"the serial routes could not be read: {_e!r}"]
+
+
+#: EVERY CONDITION THAT HAS TO HOLD FOR THE POOL TO BE ENTERED, outermost first, exactly as
+#: `measure.py` spells it. Read by walking UP from the one `_parallel_chunks(` call, so this is the
+#: whole chain and not a count of it, and anything added to it is a set of inputs that asks for
+#: workers and gets a one-core answer instead.
+
+def test_workers_is_never_rebound_between_the_signature_and_the_pool_guard():
+    """Nothing may change `workers` inside `distance_to_surface`, because the guard reads it.
+
+    THE TWO MUTATIONS THIS CLOSES, both measured passing at 56 before it existed, and both adding
+    NO block around the pool call, so `_pool_entry_blocks` came back byte-identical:
+
+        workers = 1 if len(tri) >= 1_000_000 else workers     one line, above the guard
+        if len(points) > 1000:                                a SIBLING of the guard
+            workers = 1
+
+    Runtime on the first, with a counting wrapper on `_parallel_chunks` and the imported module
+    path asserted inside the process: points=8, triangles=1,000,000, workers=16 ->
+    `_parallel_chunks` entered 0 time(s), `last_parallel_fallback()` -> None. Pristine, same call:
+    entered 1 time(s). That is the exact reading `last_parallel_fallback()`'s own docstring
+    promises cannot happen.
+
+    The guard is `int(workers) > 1`, so anything that can change `workers` on the way to it is a
+    condition on entering the pool. A route that wants fewer workers has to say so through the
+    record, which is what `_note_serial_answer` is for.
+    """
+    import ast
+    src = _measure_src()
+    fn = _function_node(src, "distance_to_surface")
+    rebinds = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id == "workers":
+                    rebinds.append((node.lineno, " ".join(
+                        (ast.get_source_segment(src, node) or "?").split())))
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            t = node.target
+            if isinstance(t, ast.Name) and t.id == "workers":
+                rebinds.append((node.lineno, " ".join(
+                    (ast.get_source_segment(src, node) or "?").split())))
+        elif isinstance(node, ast.NamedExpr) and getattr(node.target, "id", None) == "workers":
+            rebinds.append((node.lineno, " ".join(
+                (ast.get_source_segment(src, node) or "?").split())))
+        elif isinstance(node, (ast.For, ast.AsyncFor)) and \
+                getattr(node.target, "id", None) == "workers":
+            rebinds.append((node.lineno, "for workers in ..."))
+    assert not rebinds, (
+        f"`workers` is rebound inside distance_to_surface at {rebinds}. The pool guard reads "
+        f"`int(workers) > 1`, so that is a condition on entering the pool which adds no block "
+        f"around the call and is therefore invisible to `_pool_entry_blocks`. If a route really "
+        f"wants one core, it has to say so through `_note_serial_answer`")
+    assert "workers" in {a.arg for a in fn.args.args + fn.args.kwonlyargs}, (
+        "`workers` is no longer a parameter of distance_to_surface, so this test is watching a "
+        "name the function does not take and has lost its subject")
+
+_POOL_ENTRY_GUARDS = (
+    "if not dense and len(tri) and len(points)",
+    "if cKDTree is not None",
+    "if int(workers) > 1",
+)
+
+
+def _pool_entry_blocks():
+    """`_POOL_ENTRY_GUARDS` as the source has it: every block the pool call is nested inside.
+
+    Each entry names the kind of block and the condition on it, so a guard folded into an `if` that
+    was already there, an extra `if`, and a `for`/`while`/`with`/`try` wrapped around the call all
+    change this list rather than hiding inside it.
+    """
+    import ast
+    src = _measure_src()
+    fn = _function_node(src, "distance_to_surface")
+    try_types = (ast.Try, getattr(ast, "TryStar", ast.Try))
+    parent = {}
+    for node in ast.walk(fn):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+    calls = [n for n in ast.walk(fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "_parallel_chunks"]
+    assert len(calls) == 1, (
+        f"{MEASURE_PY} calls `_parallel_chunks` {len(calls)} time(s) from inside "
+        f"distance_to_surface, not once, so `the guard on the pool` is no longer one thing and "
+        f"this reading has to be rewritten against whatever shape replaced it")
+
+    def seg(node) -> str:
+        return " ".join((ast.get_source_segment(src, node) or "?").split())
+
+    # (a) THE CALL'S IMMEDIATE PARENT IS THE ASSIGN. Measured defect: wrapping the call in a
+    # ternary - `got = (_parallel_chunks(...) if len(tri) < 1_000_000 else None)` - put an
+    # `ast.IfExp` here, which is in none of the branches the walk below handles, so it was skipped
+    # in SILENCE and the chain came back byte-identical. Runtime on that mutation: 16 workers
+    # asked for, `_parallel_chunks` entered 0 times, `last_parallel_fallback()` None. A ternary, a
+    # `BoolOp`, a comprehension or a nested call all land here and all of them are a condition on
+    # whether the pool runs.
+    up0 = parent.get(calls[0])
+    assert isinstance(up0, ast.Assign), (
+        f"the `_parallel_chunks` call sits directly inside "
+        f"{type(up0).__name__ if up0 is not None else 'nothing'} and not an assignment: "
+        f"`{seg(up0) if up0 is not None else '?'}`. Anything between the call and its assignment "
+        f"is a condition on entering the pool that the block walk below cannot see, because that "
+        f"walk records enclosing BLOCKS and this is dataflow")
+
+    chain, node = [], calls[0]
+    while node in parent:
+        up = parent[node]
+        if isinstance(up, ast.If):
+            where = ("if" if any(s is node for s in up.body)
+                     else "else of" if any(s is node for s in up.orelse) else "test of")
+            chain.append(f"{where} {seg(up.test)}")
+        elif isinstance(up, (ast.For, ast.AsyncFor)):
+            chain.append(f"for {seg(up.target)} in {seg(up.iter)}")
+        elif isinstance(up, ast.While):
+            chain.append(f"while {seg(up.test)}")
+        elif isinstance(up, (ast.With, ast.AsyncWith)):
+            chain.append("with")
+        elif isinstance(up, try_types):
+            chain.append("try")
+        elif isinstance(up, ast.ExceptHandler):
+            chain.append(f"except {seg(up.type)}" if up.type else "except")
+        node = up
+    chain.reverse()
+    return chain
+
+
+def _function_level_blocks():
+    """Every branch arm, handler and loop body AT FUNCTION LEVEL in `distance_to_surface`.
+
+    (label, code, answers) per block. `answers` is True when the block holds a `return` or a
+    `yield` anywhere inside it, which is what makes a block a ROUTE and not a step on the way to
+    one.
+
+    `ast.If` IN `fn.body` WAS THE WHOLE OF THIS READING, AND THAT WAS THE HOLE. An `elif` chain is
+    still walked as sibling arms, which is what it is, but a `for`, `while`, `with` or `try` at
+    function level is a block that can answer too, and two silent fifth routes were measured
+    passing 50 by sitting in one: `for _once in range(1): ... return ...`, and
+    `try: ... return ... except (ValueError, IndexError): pass`.
+
+    FUNCTION LEVEL IS STILL THE EDGE, and it is a real one: a block nested inside an arm is not
+    here. `_POOL_ENTRY_GUARDS` is what covers the nested shapes that are on the way to the pool.
+    """
+    import ast
+    src = _measure_src()
+    fn = _function_node(src, "distance_to_surface")
+    try_types = (ast.Try, getattr(ast, "TryStar", ast.Try))
+    found = []
+
+    def seg(node) -> str:
+        return " ".join((ast.get_source_segment(src, node) or "?").split())
+
+    def add(label, body) -> None:
+        if body:
+            found.append((label, body))
+
+    for stmt in fn.body:
+        if isinstance(stmt, ast.If):
+            node = stmt
+            while True:
+                add(f"line {node.lineno} `if {seg(node.test)}`", node.body)
+                if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+                    node = node.orelse[0]
+                    continue
+                add(f"line {node.lineno} `else`", node.orelse)
+                break
+        elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+            add(f"line {stmt.lineno} `for {seg(stmt.target)} in {seg(stmt.iter)}`", stmt.body)
+            add(f"line {stmt.lineno} `for ... else`", stmt.orelse)
+        elif isinstance(stmt, ast.While):
+            add(f"line {stmt.lineno} `while {seg(stmt.test)}`", stmt.body)
+            add(f"line {stmt.lineno} `while ... else`", stmt.orelse)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            add(f"line {stmt.lineno} `with`", stmt.body)
+        elif isinstance(stmt, try_types):
+            add(f"line {stmt.lineno} `try`", stmt.body)
+            for h in stmt.handlers:
+                add(f"line {h.lineno} `except {seg(h.type) if h.type else ''}`", h.body)
+            add(f"line {stmt.lineno} `try ... else`", stmt.orelse)
+            add(f"line {stmt.lineno} `finally`", stmt.finalbody)
+
+    blocks = []
+    for label, body in found:
+        code = "\n".join(ast.get_source_segment(src, b) or "" for b in body)
+        answers = any(isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom))
+                      for b in body for n in ast.walk(b))
+        blocks.append((label, code, answers))
+    return blocks
+
+
+def test_the_serial_routes_are_the_ones_the_source_records():
+    """The list under test is derived, so a fifth serial route in measure.py fails HERE.
+
+    THE COMPLAINT THIS ANSWERS, in full. With the names hand-written, adding a fifth route that
+    answers on one core changed nothing: the two parametrized tests below walked four names that
+    restated the source as it used to be, and a net that cannot notice the defect arriving is not a
+    net. Both directions are asserted - every `_note_serial_answer` site in the source pairs with a
+    route this file can set up, and every route this file knows pairs with exactly one site - so a
+    route ADDED, REMOVED or RENAMED in measure.py is a failure here and not a silent pass there.
+
+    This is a source-level test on purpose. The routes are reached by what `distance_to_surface`
+    was ASKED for (`dense=True`, no scipy, no triangles, no points), so no runtime probe can
+    enumerate the ones nobody thought to ask for; the call sites can be counted exactly.
+    """
+    sites = _serial_note_sites()
+    assert not _SERIAL_ROUTE_PROBLEMS, (
+        "measure.py and this file disagree about which routes answer serially:\n  "
+        + "\n  ".join(_SERIAL_ROUTE_PROBLEMS)
+        + f"\n  sites found at lines {[line for line, _ in sites]} of {MEASURE_PY}"
+        + "\n  a route added to measure.py has to be added to _SERIAL_ROUTE_FRAGMENT with a way "
+          "to reach it, which is the deliberate step this test exists to force")
+    assert len(sites) == len(SERIAL_ROUTES) == len(_SERIAL_ROUTE_FRAGMENT), (
+        sites, SERIAL_ROUTES, sorted(_SERIAL_ROUTE_FRAGMENT))
+    assert sorted(SERIAL_ROUTES) == sorted(_SERIAL_ROUTE_FRAGMENT)
+
+
+def test_the_only_conditions_on_entering_the_pool_are_the_ones_the_source_spells():
+    """A GUARD ADDED TO THE POOL IS A ROUTE THAT DOES NOT POOL, whether or not it records.
+
+    THE MEASUREMENT THIS EXISTS FOR. `if int(workers) > 1:` was changed to
+    `if int(workers) > 1 and step >= 8:` - one token, no `elif`, nothing recorded - and a
+    `workers=16, tree_chunk=4` call entered `_parallel_chunks` ZERO times, answered on one core,
+    and left `last_parallel_fallback()` at None. That is verbatim the reading that reader's own
+    docstring promises cannot happen, and all 50 tests in this file passed on it: the other two
+    source scans count ARMS and `_note_serial_answer` CALLS, the arm count was still four, and the
+    arm still contained the literal text `_parallel_chunks(` on a path that no longer reached it.
+
+    SO THE CONDITIONS ARE PINNED AND NOT COUNTED. Every block between the function body and the one
+    `_parallel_chunks(` call is a condition under which the answer is taken on one core, so the
+    chain IS this function's serial routes; one added anywhere along it, or folded into one already
+    there, is a new route by construction. That is also what catches the other half of the pair,
+    `if cKDTree is not None:` widened to `if cKDTree is not None and len(tri) < 1_000_000:`, which
+    no runtime test can reach: its guard only trips at a million triangles.
+
+    Changing the chain on purpose means changing `_POOL_ENTRY_GUARDS` on purpose, which is the
+    deliberate step this exists to force.
+    """
+    got = _pool_entry_blocks()
+    assert got == list(_POOL_ENTRY_GUARDS), (
+        f"the pool in {MEASURE_PY} is entered under\n  "
+        + "\n  ".join(got)
+        + "\nand not under\n  " + "\n  ".join(_POOL_ENTRY_GUARDS)
+        + "\n  every difference is a set of inputs that asked for workers and takes the answer on "
+          "one core instead, so it is a serial route and it has to record a reason")
+
+
+@pytest.mark.parametrize("n_points,tree_chunk,pooled", [
+    pytest.param(400, 4, True, id="400-points-100-chunks"),
+    pytest.param(400, 50, True, id="400-points-8-chunks"),
+    pytest.param(400, 200, True, id="400-points-2-chunks"),
+    pytest.param(400, 20_000, False, id="400-points-1-chunk"),
+    pytest.param(1, 20_000, False, id="1-point-1-chunk"),
+])
+def test_a_call_that_asks_for_workers_enters_the_pool_or_records_why_not(
+        monkeypatch, n_points, tree_chunk, pooled):
+    """THE SAME CLAIM AT RUNTIME, over a grid, and the only test here that drives the pool THROUGH
+    `distance_to_surface`.
+
+    Every other pool test calls `_parallel_chunks` directly, so a guard that stopped
+    `distance_to_surface` from ever reaching it was invisible at runtime: the source scans were the
+    only thing in its way. This is the counter that measured the defect, kept - wrap the function,
+    count the entries - and the assertion is the whole claim in one line: a call that asked for
+    more than one worker either entered the pool or left a reason.
+
+    THE GRID IS OVER `tree_chunk`, because that is what the measured guard keyed on
+    (`and step >= 8`). `pooled` is chunk arithmetic and not a prediction: 400 points at 4, 50 and
+    200 per chunk are 100, 8 and 2 chunks, which a pool can split, and 400 or 1 point at 20,000 per
+    chunk is one chunk, which it cannot - so those two enter `_parallel_chunks` and come back with
+    "cannot split" rather than a pool.
+
+    WHAT IT CATCHES THAT THE SOURCE SCANS DO NOT, measured. On the 4-per-chunk case it agrees with
+    them. The one-point case is the only thing in this file that catches a silent route NESTED
+    inside an arm and OFF the path to the pool: that shape is not a function-level block and does
+    not change the guard chain, so both scans pass it and this fails it. That one case is why the
+    grid is here.
+
+    AND IT CANNOT CATCH A GUARD THAT ONLY TRIPS AT A MILLION TRIANGLES, which is one of the two
+    shapes `test_the_only_conditions_on_entering_the_pool_are_the_ones_the_source_spells` was added
+    for, nor a nested route guarded on anything this grid does not ask for. A grid only finds a
+    route it drives into.
+    """
+    hits = []
+    real = M._parallel_chunks
+
+    def counted(*a, **k):
+        hits.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(M, "_parallel_chunks", counted)
+    rng = np.random.default_rng(56)
+    tri = _soup(120, rng)
+    pts = rng.random((n_points, 3)) * 1e-3
+    got = M.distance_to_surface(pts, tri, tree_chunk=tree_chunk, workers=2)
+    note = M.last_parallel_fallback()
+    assert len(hits) or note is not None, (
+        f"{n_points} point(s) at {tree_chunk} per chunk asked for 2 workers, never entered "
+        f"`_parallel_chunks`, and left no reason, so the caller cannot tell this one-core answer "
+        f"from a pool that ran")
+    assert len(hits) == 1, (
+        f"`_parallel_chunks` was entered {len(hits)} time(s) for one call, not once")
+    assert len(got) == n_points
+    if pooled:
+        assert note is None, (
+            f"the pool was entered on {len(pts)} points at {tree_chunk} per chunk and a reason was "
+            f"left behind it anyway, so either this machine could not start a pool or a pool that "
+            f"ran is recording one: {note}")
+        assert np.array_equal(got, M.distance_to_surface(pts, tri, tree_chunk=tree_chunk)), (
+            "the pooled answer is not the serial one, and `map` preserving input order is what is "
+            "supposed to make them the same array")
+    else:
+        assert note is not None and "cannot split" in note["reason"], note
+
+
+def test_every_branch_of_distance_to_surface_either_pools_or_records():
+    """The SILENT fifth route, which the two source scans above cannot see.
+
+    `_serial_note_sites` reads the `_note_serial_answer` CALLS, so a route that records nothing is
+    invisible to it, and recording nothing is the original defect and not a hypothetical one. So
+    every branch arm, handler and loop body AT FUNCTION LEVEL that can return an answer has to do
+    one of two things: reach `_parallel_chunks`, or say why it did not.
+
+    FIVE BLOCKS, not four arms, and they are named because the count is asserted. The zero-triangle
+    early return; the cKDTree arm, which does both (it calls the pool, and records when scipy is
+    unimportable); the zero-point arm; the `dense=True` else; and the dense prefilter's own `for`
+    loop, which is the one block that cannot answer - it holds no `return`, it fills `out` for the
+    function's own last line, and whichever arm sent control there has already recorded. A sixth
+    block is a sixth route whether it records or not.
+
+    WALKING `ast.If` IN `fn.body` AND NOTHING ELSE WAS THE HOLE, measured: a silent route inside
+    `for _once in range(1):` and a silent route inside
+    `try: ... except (ValueError, IndexError): pass` both passed 50, because neither is an `ast.If`
+    and the arm count stayed four.
+
+    WHAT IS NOT COVERED HERE, plainly. A silent route NESTED inside an arm is not a function-level
+    block, so it is not this test's to catch. `_POOL_ENTRY_GUARDS` covers the nested shapes that
+    are ON the way to the pool, which is where both of the measured nested routes sat; one that is
+    OFF it, an extra `if` inside the cKDTree arm above the pool guard, is caught only by the
+    runtime grid, and only because the grid happens to run a call with the one point that route's
+    guard asks for. The per-block check here is satisfied by TEXT as well: a block passes because
+    the string `_parallel_chunks(` appears somewhere in it, which is why the guard chain and not
+    this is the load-bearing assertion.
+    """
+    blocks = _function_level_blocks()
+    assert len(blocks) == 5, (
+        f"distance_to_surface has {len(blocks)} blocks at function level, not the five this test "
+        f"names: {[label for label, _, _ in blocks]}")
+    quiet = []
+    for label, code, answers in blocks:
+        if "_parallel_chunks(" in code or "_note_serial_answer(" in code:
+            continue
+        quiet.append(label)
+        assert not answers, (
+            f"{label} can return an answer without entering the pool and without recording why, "
+            f"which is the exact reading `last_parallel_fallback()` promises cannot happen")
+    assert len(quiet) == 1, (
+        f"{len(quiet)} blocks neither pool nor record: {quiet}. One is expected, the dense "
+        f"prefilter's `for` loop, which holds no `return`; a second is a block whose only claim to "
+        f"not being a route is that it never answers, and that is one edit away from being one")
+
+
+def test_the_docstring_counts_the_serial_routes_the_code_has():
+    """A fifth route cannot land while the explanation still says four.
+
+    `distance_to_surface`'s docstring counts these routes in words. The prose is the only thing a
+    reader has, and prose that counts wrong is how a fixed defect reads as still fixed; the number
+    is derived from the code, so the two cannot drift apart unnoticed.
+    """
+    words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",
+             8: "eight", 9: "nine"}
+    want = f"{words.get(len(SERIAL_ROUTES), len(SERIAL_ROUTES))} that never reach it at all"
+    doc = M.distance_to_surface.__doc__
+    assert want in doc, (
+        f"the docstring does not say {want!r}, so it is counting a different number of pool-free "
+        f"routes than the {len(SERIAL_ROUTES)} this file read out of the code")
 
 
 def _serial_route(name, monkeypatch, rng):
     """Set up one of `SERIAL_ROUTES`. Returns (points, tri, kwargs, reason fragment).
 
+    The fragment comes from `_SERIAL_ROUTE_FRAGMENT`, which is also what the route was IDENTIFIED
+    by, so the reason a route is called `no-scipy` and the reason the assertion passes are the same
+    string in one place.
+
     No `_parallel_chunks` double anywhere: a test that patches the pool out cannot tell whether
     the real function reaches it, and reaching it is the whole question here.
     """
+    frag = _SERIAL_ROUTE_FRAGMENT[name]
     tri = _soup(120, rng)
     pts = rng.random((400, 3)) * 1e-3
     if name == "dense-forced":
-        return pts, tri, {"dense": True}, "dense=True"
+        return pts, tri, {"dense": True}, frag
     if name == "no-scipy":
         # The import is inside the function, so `None` in sys.modules is what an environment
         # without scipy looks like from in there: `from scipy.spatial import cKDTree` raises
         # ImportError and the function sets cKDTree to None.
         monkeypatch.setitem(sys.modules, "scipy.spatial", None)
-        return pts, tri, {"tree_chunk": 50}, "cKDTree"
+        return pts, tri, {"tree_chunk": 50}, frag
     if name == "no-triangles":
-        return pts, np.zeros((0, 3, 3)), {"tree_chunk": 50}, "0 triangles"
+        return pts, np.zeros((0, 3, 3)), {"tree_chunk": 50}, frag
     if name == "no-points":
-        return np.zeros((0, 3)), tri, {"tree_chunk": 50}, "0 points"
+        return np.zeros((0, 3)), tri, {"tree_chunk": 50}, frag
     raise AssertionError(f"unknown route {name!r}")
 
 
@@ -742,9 +1279,11 @@ def _serial_route(name, monkeypatch, rng):
 def test_every_route_that_answers_serially_records_why(route, monkeypatch):
     """`workers=16` and a one-core answer must leave a reason, on every route and not just the pool's.
 
-    This drives the real `distance_to_surface`. The three tests above it reach the pool and are
-    about what the pool did; these four never reach it, and each one used to come back with the
-    number and no word about how long it had taken to get it.
+    This drives the real `distance_to_surface`. The `_parallel_chunks` tests above reach the pool
+    and are about what the pool did; these never reach it, and each one used to come back with the
+    number and no word about how long it had taken to get it. The routes come from `SERIAL_ROUTES`,
+    which is read out of the source, so this runs over the routes measure.py HAS and not over a
+    list somebody kept up to date by hand.
     """
     rng = np.random.default_rng(51)
     pts, tri, kw, fragment = _serial_route(route, monkeypatch, rng)
