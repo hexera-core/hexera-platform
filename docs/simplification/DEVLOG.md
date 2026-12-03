@@ -1524,3 +1524,28 @@ you uploaded it." Unticking gives it back, and a form that opens as uploaded sta
 auto-accept box already behaved like this. Tests: two in tests/ui/test_fea_stage_simplify.py, and 101 repair/simplify
 UI tests pass. Live on raymond (console deploy of 85d503c4e): with simplify ticked, ticking the box read back
 {asis: true, simplify_checked: false, simplify_disabled: true, note shown}; unticking it read back simplify enabled.
+
+## 2026-12-04 (night) - a review of the branch: nine defects found and fixed
+
+A correctness review of the whole branch against main (code-review, high) found nine defects. All are fixed and tested
+(e22d06ce6, c8381112d, 4bdd981a7):
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a MESH-2 handback that repaired the simplified part made the run hand back the upload as "repaired geometry" | the order of the two promotions decides (`simplify_promote.repaired_cad_state`): the replaced file is the repaired one only when the repair came first |
+| 2 | ...and the simplified STEP as the part the mesh was built from, though the mesh came from the handback's bytes | handed back only while it is what was meshed (`simplified_cad_is_meshed`) |
+| 3 | picks matched on the quick box, which is 8% wide on round parts, failed every 2% area match | matched on `tight_bbox_of` |
+| 4 | one role marked (held only, or loaded only) was dropped silently, breaking "never removes a feature on a face you mark" | kept: its faces protect nearby features (`on_marked_face`) under the standard load; the declaration, form and card say so |
+| 5 | inspection ran on every meshing run (STEP read and recognition, up to 60 s) though only a ticked run uses it | runs only when enabled and requested |
+| 6 | the new-inside-corner check ran on the first removal only | repeats until clean, runs after the volume cap's re-removal, and refuses a part whose accepted-only rebuild leaves a corner |
+| 7 | a repaired, not-simplified part was "meshed as uploaded" | "the repaired part was meshed without simplification" |
+| 8 | an API client could tick simplify on a flow or thermal confirmation | carried in only where the stage offers it (FEA, switch on) |
+| 9 | the card said marked faces "could not be found" when they were found but made no load | reason codes `picks_lost`, `one_role`, `load_case_invalid`, each worded |
+
+Verified:
+- Sharded suite on 4bdd981a7: 26,616 passed. One failure is the worktree PYTHONPATH artefact. test_repair_bounded_child is a
+  timing test, untouched by this branch, that passes alone 3/3.
+- Simplify UI tests pass.
+- 47-part rescreen: the same seven parts are kept with the same features. nist_ctc_05 flips at its clock's edge, as before.
+- Live on raymond (4bdd981a7): the heat sink kept 24 fillets (0.003%, 28.0 s check) and the tee kept 8 holes (0.004%,
+  63.8 s check).
