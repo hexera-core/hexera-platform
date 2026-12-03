@@ -1517,3 +1517,10 @@ Verified: the sharded unit suite on 21a05d475 passed 26,603 tests (one PYTHONPAT
 - the heat sink simplified (24 fillets, 0.003%, 27.1 s check);
 - the heat sink with "mesh as uploaded" ticked (the console's .rc-asis-box) succeeded, and its section reads "Not
   simplified: you chose to mesh your file as uploaded."
+
+**The console follows (85d503c4e).** Ticking "Mesh my file as uploaded" now unticks the FEA stage's simplify box (its
+marked faces dropped), disables it, and shows why: "Not with 'Mesh my file as uploaded': your file is meshed exactly as
+you uploaded it." Unticking gives it back, and a form that opens as uploaded starts that way. The repair radios and the
+auto-accept box already behaved like this. Tests: two in tests/ui/test_fea_stage_simplify.py, and 101 repair/simplify
+UI tests pass. Live on raymond (console deploy of 85d503c4e): with simplify ticked, ticking the box read back
+{asis: true, simplify_checked: false, simplify_disabled: true, note shown}; unticking it read back simplify enabled.
