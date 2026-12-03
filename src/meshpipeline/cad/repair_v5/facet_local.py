@@ -467,7 +467,8 @@ def classify_local(defect: Defect, cause: dict | None) -> Defect:
 # --- the drivers (pool calls; no OCCT in this module) -------------------------------------------------------------
 
 #: the predictor's share of one call (the pool's kernel call times out at 120 s)
-PREDICT_BUDGET_S = 90.0
+#: raised 3x by owner rule 2026-12-02 (was 90.0)
+PREDICT_BUDGET_S = 270.0
 #: a site naming more faces than this is measured on these many (its first), a whole-part scan on at most this many
 MAX_SITE_FACES = 24
 MAX_WHOLE_FACES = 1500
@@ -484,14 +485,19 @@ def _call_local(pool: Any, ws: Any, faces: list[int], *, h_mm: float) -> dict | 
     from meshpipeline.cad.repair_v4.sites import _call
 
     key = (ws.brep_path, tuple(sorted(faces)))
-    if key not in _CACHE:
+    if key in _CACHE:
+        return _CACHE[key]
+    got = _call(pool, "v5_local_cross", {
+        "brep_path": ws.brep_path, "faces": faces, "h_mm": h_mm, "budget_s": PREDICT_BUDGET_S,
+        "max_faces": MAX_WHOLE_FACES, "tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None)),
+        "fit_tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None))})
+    if got is not None:
+        # only an ANSWER is cached: a call cut short by a caller's clipped pool (the sibling search's share of a slice,
+        # review of PR #589) or a failed one must not stand in for the state's real answer later
         if len(_CACHE) >= _CACHE_MAX:
             _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[key] = _call(pool, "v5_local_cross", {
-            "brep_path": ws.brep_path, "faces": faces, "h_mm": h_mm, "budget_s": PREDICT_BUDGET_S,
-            "max_faces": MAX_WHOLE_FACES, "tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None)),
-            "fit_tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None))})
-    return _CACHE[key]
+        _CACHE[key] = got
+    return got
 
 
 def translate(answer: dict | None, reverse: dict, *, h_mm: float = 0.0) -> tuple[list[dict], dict]:

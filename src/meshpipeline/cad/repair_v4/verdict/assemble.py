@@ -34,7 +34,8 @@ from meshpipeline.cad.repair_v4.verdict.wall import (  # noqa: F401
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 
 logger = logging.getLogger(__name__)
-MEMBER_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+MEMBER_TIMEOUT_S = 900.0
 #: lane C16: the doomed cap of BOTH tiers (`panel.run_panel`). Once a member fails the file cannot be clean, so the rest
 #: get this budget and no retry. The slowest PASS on any of v4's 150 all-pass (clean) panels was 68.5 s (netgen), and
 #: an all-pass panel is never doomed, so this changes no clean verdict; it bounds what a doomed panel can spend.

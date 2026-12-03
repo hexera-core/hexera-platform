@@ -20,9 +20,9 @@ whose first step alone looks worse than doing nothing. The rule table's two-step
 to that - most of lane D's oracle wins are 2-step chains whose first step alone changes nothing - and nothing
 here searches past them.
 
-THE GUARDS ARE NOT RELAXED. Every kept state goes through the same delivery gate as the other arms, B22's
-catastrophic-loss refusal included, and a repair that keeps under a tenth of the part is refused here exactly as
-it is there.
+THE GUARDS ARE THE SAME. Every kept state goes through the same delivery gate as the other arms. Since CRS rule 3
+(2026-12-02) B22's catastrophic loss is a destroyed-part SIGNAL there (`verdict.same_part`), not a refusal, and it is
+the same signal here.
 """
 
 from __future__ import annotations
@@ -64,11 +64,11 @@ MESHER_ORDER: tuple[str, ...] = (
     "timeout",
 )
 #: how many repairs one defect may be given before it is skipped (the table's top entry, then at most two more)
-MAX_ALTERNATIVES = 3
+#: raised by owner rule 2026-12-02 (was 3)
+MAX_ALTERNATIVES = 6
 #: the design's ceiling: a round that keeps nothing also stops, so this bounds only the productive case
-MAX_ROUNDS = 3
-
-
+#: raised by owner rule 2026-12-02 (was 3)
+MAX_ROUNDS = 5
 # --- `local_verify`'s interface, and what this arm does when it cannot answer ---------------------------------
 
 #: `local_verify` measures; this arm decides. Its `Defect` is the one defect model (so a defect is never
@@ -1069,6 +1069,9 @@ class SeqCounters:
     pairs_skipped: int = 0
     #: how many repairs this round kept (reset by the loop at the end of each round)
     kept_in_round: int = 0
+    #: verified crossing PROGRESS (CRS v5 r2, `tournament.crossing_cleared`): a crossing gone and its member now
+    #: failing on quality - not a fix, but a reason to carry the round on (review, PR #589). Not a row field.
+    crossings_cleared: int = 0
     #: defects that could no longer be located after an earlier repair in the same round, and were gone when
     #: re-checked: not a failure and not a repair of their own (seq-arm-design.md, "entity tracking")
     resolved_by_earlier_repair: int = 0
@@ -1404,32 +1407,44 @@ def repair_sequentially(
                 trace.record("seq_step", round=this.index, line=line)
         return step
 
+    # CARRY-ON (CRS v5 blocker round 2): the state the next round starts from when the last round FIXED defects (each
+    # verified by its local check), tied the best on validity, passes and min SICN, and the whole part now fails
+    # DIFFERENTLY (`failures_of`: the fixed defects were what it failed on). None: start from `best`
+    carry: tuple[Workspace, Any] | None = None
     for index in range(1, max_rounds + 1):
         if out_of_wall() or bool(getattr(verdict, "clean", False)):
             break
+        here, here_verdict = carry if carry is not None else (best, verdict)
+        carry = None
+        fixed_before = sum(counters.fixed.values()) + counters.crossings_cleared
         this = SeqRound(index=index)
         rounds.append(this)
         counters.rounds = index
         EV.enter("conformal" if pre_round is not None else "diagnose", round=index)
         if pre_round is not None:
             phase_t = clock()
-            got = pre_round(pool, best, verdict, counters=counters, step=into(this))
+            got = pre_round(pool, here, here_verdict, counters=counters, step=into(this))
             counters.add_phase("pre_round", clock() - phase_t)
             got_score = scored(got[1]) if got is not None else None
             if got is not None and got_score is not None:
-                best, verdict, best_score = got[0], got[1], got_score
-                if bool(getattr(verdict, "clean", False)):
+                # from the best state the kept pass is the new best (as before); from a carried state only when it
+                # beats the best
+                if here is best or got_score > best_score:
+                    best, verdict, best_score = got[0], got[1], got_score
+                here, here_verdict = got[0], got[1]
+                if bool(getattr(here_verdict, "clean", False)):
+                    best, verdict, best_score = got[0], got[1], got_score
                     this.full_check = "clean after the round's pre-pass"
                     break
         EV.enter("diagnose", round=index, **EV.NO_DEFECT)
         phase_t = clock()
-        sites = sites_of(pool, best, verdict)
-        defects = _with_diagonal(pool, best, defects_of(verdict, sites, best))
+        sites = sites_of(pool, here, here_verdict)
+        defects = _with_diagonal(pool, here, defects_of(here_verdict, sites, here))
         counters.add_phase("sites", clock() - phase_t)
         if diagnose is not None:
             # v5: every defect gets its CLASS and CAUSE before any repair (`repair_v5.diagnose.diagnose`)
             phase_t = clock()
-            defects = diagnose(pool, best, verdict, sites, defects)
+            defects = diagnose(pool, here, here_verdict, sites, defects)
             counters.add_phase("diagnose", clock() - phase_t)
             for d in [d for d in defects if d.cls == CHECKER_FAILED]:
                 counters.checker_failed += 1
@@ -1441,8 +1456,8 @@ def repair_sequentially(
         # the round's problems by name, then their count (`EV.diagnosed`): the progress lane counts what the result
         # will list (prod, 0057_00578564: the lane said "Found 1 problem to fix", the result listed 5)
         EV.diagnosed(index, defects, classes=dict(collections.Counter(str(d.cls or d.code) for d in defects)))
-        current = best
-        diagnosed_on = best      # every defect in this list was diagnosed on THIS state
+        current = here
+        diagnosed_on = here      # every defect in this list was diagnosed on THIS state
         phase_t = clock()
         # CRS v5 r2: a defect whose tournament its SLICE of the wall cut short (`counters.sliced`) gets ONE more turn
         # after every other defect of the round had its own, with whatever the round has left
@@ -1537,13 +1552,39 @@ def repair_sequentially(
                            + (f"{regressed}; " if regressed else "") +
                            f"score {tuple(new_score)}, {'improved' if improved else 'no better'} "
                            f"({clock() - full_t:.1f} s)")
-        if trace is not None:
-            trace.record("seq_round", index=index, kept=this.kept, full_check=this.full_check)
         if improved:
             best, verdict, best_score = current, new_verdict, new_score
-        else:
+        elif (regressed is None and sum(counters.fixed.values()) + counters.crossings_cleared > fixed_before
+              and carry_on_from(best_score, new_score)
+              and failures_of(new_verdict) != failures_of(here_verdict)):
+            # the round FIXED defects or cleared crossings (verified locally) and the whole part is no worse on validity, passes and min
+            # SICN - only the change keys moved: the next round starts from it (the best state stays the delivery
+            # floor). Without this a part whose blockers need two rounds (f9501251fb30: the shaft fixed in round 1,
+            # the housing left) stopped after round 1 on "no better", every time
+            carry = (current, new_verdict)
+            this.full_check += "; carried on: the round fixed defects, the next round starts from it"
+        if trace is not None:
+            trace.record("seq_round", index=index, kept=this.kept, full_check=this.full_check)
+        if not improved and carry is None:
             break                       # the round's work did not improve the part: keep the better state
     return SeqOutcome(best=best, verdict=verdict, counters=counters, rounds=rounds)
+
+
+def failures_of(verdict: Any) -> tuple:
+    """What the whole part fails on: layer 1's hard codes and each failing member's kind and message (the message
+    names where: gmsh's surfaces, the worst element). Two verdicts with the same failures say the round's repairs did
+    not touch what fails the part. Pure."""
+    hard = sorted(str(getattr(f, "code", "")) for f in getattr(getattr(verdict, "valid", None), "hard", None) or ())
+    members = sorted((str(getattr(m, "name", "")), str(getattr(m, "status", "")), str(getattr(m, "error_kind", "")),
+                      str(getattr(m, "message", "") or "")[:300])
+                     for m in getattr(verdict, "panel", None) or () if getattr(m, "status", "pass") != "pass")
+    return (tuple(hard), tuple(members))
+
+
+def carry_on_from(best_score: Any, new_score: Any) -> bool:
+    """Does a round's state tie the best on what a mesh says - validity, panel passes and min SICN (keys 0-2) -
+    differing only in how much it changed the part? Pure."""
+    return tuple(new_score)[:3] == tuple(best_score)[:3]
 
 
 def sicn_regressed(old: Any, new: Any, old_score: Any, new_score: Any) -> str | None:

@@ -48,6 +48,12 @@ CHOICE_OFF = "off"
 CHOICES = (CHOICE_MESHING, CHOICE_STANDALONE, CHOICE_OFF)
 DEFAULT_CHOICE = CHOICE_MESHING
 
+#: What a run whose customer skipped repair ("Mesh my file as uploaded") says - in the run's
+#: stream, its repair section and its repair report. One sentence, said the same everywhere.
+SKIPPED_TEXT = "Repair skipped at your request; meshing your file as uploaded"
+#: The closed word a skipped repair is recorded under (`repair_attempt.outcome`).
+SKIPPED_OUTCOME = "skipped_by_request"
+
 #: The key a request carries the per-run review bypass under ("auto-accept repairs, skip review").
 #: The ORGANISATION's permission is checked by the producers (the geometry-check confirm and the
 #: approval that builds the dispatch payload); a payload carries the bit only once it was allowed.

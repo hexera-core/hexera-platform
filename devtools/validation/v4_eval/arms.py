@@ -180,6 +180,17 @@ def finish_of(fields: dict) -> str:
     return FINISHED
 
 
+def _same_part_row(out_v: Any, loss: Any, delivered: Any) -> dict | None:
+    """CRS rule 3: the delivered state's `verdict.same_part` row (report.py scores the new rule from it), or None when
+    the input was shipped."""
+    if delivered is None:
+        return None
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
+
+    return same_part(getattr(out_v, "faithful", None), loss, getattr(delivered, "history", ()),
+                     part_diag_mm=getattr(delivered, "part_diag_mm", None)).row()
+
+
 def _layers(v: Any, prefix: str) -> dict:
     faithful_ok = bool(v.faithful is not None and v.faithful.ok)
     f = v.faithful
@@ -551,7 +562,7 @@ def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, so
     # arm's own start, so a healer-only gain is still delivered (the same rule `_search_arm` applies)
     stand_in: Any = SimpleNamespace(changed=outcome.best.brep_path != ws.brep_path, best=outcome.best,
                                     best_verdict=outcome.verdict)
-    loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path)
+    loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True)
             if outcome.best.brep_path != ws.brep_path else None)
     delivered = deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
@@ -561,6 +572,7 @@ def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, so
     fields: dict[str, Any] = {
         **outcome.counters.row(),
         "loss": (loss.row() if loss is not None else None),
+        "same_part": _same_part_row(out_v, loss, delivered),
         **({"ai_stop_reason": picker.stop_reason} if picker is not None and picker.stop_reason else {}),
         # the owner's readable trace, one line per step and one per round, on the row as it is written
         "_triage": {"seq": {"lines": outcome.rounds and outcome.lines() or [],
@@ -669,7 +681,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     changed = outcome.best.brep_path != ws.brep_path
     _events().enter("deliver", changed=changed, **_events().NO_DEFECT)
     stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
-    loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+    loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
     delivered = S.deliverable(stand_in, v_in, loss=loss)
     out_v = v_in if delivered is None else full(pool, delivered, source)
     if workdir is not None:
@@ -678,6 +690,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     fields: dict[str, Any] = {
         **outcome.seq.counters.row(),
         "loss": (loss.row() if loss is not None else None),
+        "same_part": _same_part_row(out_v, loss, delivered),
         "fallback_ran": outcome.fallback is not None,
         "fallback_improved": bool(outcome.fallback is not None and outcome.fallback_improved),
         "clean_before_fallback": bool(getattr(outcome.seq.verdict, "clean", False)),

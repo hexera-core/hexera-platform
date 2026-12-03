@@ -188,7 +188,7 @@ def test_no_arm_flag_keeps_the_reprobe_default() -> None:
 def test_every_waves_shard_argv_is_accepted_by_run_arms_own_parser(wave_name: str) -> None:
     """`evalspec.WavePlan.shard_argv` used to emit flags the parser rejected and had no caller."""
     markers = SimpleNamespace(get=lambda k: None, create=lambda k, v: True)
-    plan = ev.plan_wave(ev.WAVES[wave_name], wave_id="wave-1", n_shards=4, markers=markers)
+    plan = ev.plan_wave(ev.WAVES[wave_name], wave_id="wave-1", n_shards=4, markers=markers, n_files=40)
     argv = plan.shard_argv(2, ledger_path="/eval/ledger/log.jsonl", marker_bucket="b", h_mm=0.5)
     args = run_arm.parse_args(argv)
     assert args.arms_resolved == tuple(a for a in ev.WAVES[wave_name].arms if a in ev.DISPATCHABLE_ARMS)
@@ -197,7 +197,7 @@ def test_every_waves_shard_argv_is_accepted_by_run_arms_own_parser(wave_name: st
 
 def test_shard_argv_of_a_model_wave_cannot_be_written_without_its_ledger() -> None:
     markers = SimpleNamespace(get=lambda k: None, create=lambda k, v: True)
-    plan = ev.plan_wave(ev.WAVES["dev_search"], wave_id="wave-1", n_shards=4, markers=markers)
+    plan = ev.plan_wave(ev.WAVES["dev_search"], wave_id="wave-1", n_shards=4, markers=markers, n_files=40)
     with pytest.raises(ValueError, match="ledger_path"):
         plan.shard_argv(1)
 

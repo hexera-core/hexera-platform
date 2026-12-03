@@ -103,6 +103,15 @@ export const CHOICES = [
     help: "We mesh your CAD as it is, without repairing it." },
 ];
 
+/** The form's "skip repair" box: ticked, the run's `repair_goal` is "off" (no repair check, no repair). */
+export const AS_UPLOADED = {
+  label: "Mesh my file as uploaded (skip CAD repair)",
+  help: "We will not check or change your CAD. If it has defects, meshing may fail.",
+};
+
+/** What a run that skipped repair says, in the lane, the report and the job's repair section. */
+export const SKIPPED_LINE = "Repair skipped at your request; meshing your file as uploaded.";
+
 /** A goal the backend or the intake set, as one of the three keys; anything else is the default. */
 export function choiceKey(goal) {
   return CHOICES.some((c) => c.key === goal) ? goal : "meshing";
@@ -238,6 +247,8 @@ export function meshersLine(r, { meshed = false } = {}) {
  *  refuse is `warn`; nothing to repair is `info` (neutral, no tick); a repair that could not be done is `fail`. */
 export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const res = r || {}, probs = res.problems || [];
+  // THE CUSTOMER SKIPPED REPAIR ("mesh my file as uploaded"): nothing was checked or changed, and the words say so
+  if (res.choice === "off") return { cls: "info", head: "Repair skipped.", sub: SKIPPED_LINE };
   const total = probs.length, fixed = probs.filter((p) => statusOf(p) === "fixed").length;
   const only = res.choice === "standalone";
   // WHAT THE HEADLINE MAY CLAIM (slug crsv5ui, 26 Nov: a failed repair-only job said "Your repaired STEP file is

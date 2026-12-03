@@ -59,7 +59,7 @@ def test_the_subset_sizes_are_the_why_analysis_buckets():
     sizes = {k: v["files"] for k, v in _index().items()}
     assert sizes == {"crossing_sliver": 11, "low_quality": 32, "close_faces_thin_wall": 9, "close_faces_air_gap": 13,
                      "overlap_multibody": 22, "surface_crossing": 8, "timed_out": 14, "clean_control_10": 10,
-                     "smoke": 15, "unrepaired_74": 74, "blockers_109": 109}
+                     "smoke": 15, "unrepaired_74": 74, "blockers_109": 109, "standing": 19}
 
 
 def test_close_faces_splits_into_thin_walls_and_air_gaps_with_no_file_in_both():
@@ -73,8 +73,8 @@ def test_close_faces_splits_into_thin_walls_and_air_gaps_with_no_file_in_both():
 def test_smoke_takes_its_files_from_the_buckets_and_its_controls_from_the_ten():
     buckets = set()
     for name, v in _index().items():
-        # the measurement sets (unrepaired_74, blockers_109) are not why-analysis buckets
-        if v["dev"] and name not in ("smoke", "unrepaired_74", "blockers_109"):
+        # the measurement sets (unrepaired_74, blockers_109, standing) are not why-analysis buckets
+        if v["dev"] and name not in ("smoke", "unrepaired_74", "blockers_109", "standing"):
             buckets |= {f["sha256"] for f in json.loads((SUBSETS / v["dev"]).read_text())["files"]}
     smoke = json.loads((SUBSETS / "smoke.json").read_text())
     outside = [s for s in smoke["notes"] if s not in buckets]
@@ -340,3 +340,20 @@ def test_prior_walls_and_the_vm_prefix(tmp_path):
     p.write_text("{}")
     with pytest.raises(SystemExit, match="REFUSED"):
         prep.load_prior_walls(p)
+
+
+def test_the_standing_set_is_19_of_the_74_with_every_blocker_group_and_five_clean_controls():
+    """The day-to-day iteration set (plan 2026-12-02, section 6): 19 of unrepaired_74, every blocker group present,
+    the verifier case 782680a42964 included; its clean control is smoke_clean_5, 24 files in all."""
+    standing = json.loads((SUBSETS / "standing.json").read_text())
+    the_74 = {f["sha256"] for f in json.loads((SUBSETS / "unrepaired_74.json").read_text())["files"]}
+    shas = {f["sha256"] for f in standing["files"]}
+    assert len(shas) == 19 and shas <= the_74 and set(standing["notes"]) == shas
+    groups = {n["group"] for n in standing["notes"].values()}
+    assert {"shaft_in_bore", "crossing_sliver", "sliver_low_quality", "overlap", "thin_wall", "touching_contact",
+            "periodic", "open_shell", "surface_crossing", "facet_crossing", "small_two_body", "verifier_case",
+            "regression_watch"} <= groups
+    assert any(s.startswith("782680a42964") for s in shas)
+    clean = json.loads((SUBSETS / "smoke_clean_5.json").read_text())["files"]
+    assert len(clean) == 5 and _index()["standing"] == {"clean": "smoke_clean_5.json", "dev": "standing.json",
+                                                         "files": 19}

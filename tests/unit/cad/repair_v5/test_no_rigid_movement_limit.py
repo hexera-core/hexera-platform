@@ -127,7 +127,7 @@ def test_the_tournament_ranks_the_smaller_deviation_above_the_rule_seed() -> Non
 def test_the_search_picks_its_best_state_by_delivery_rank() -> None:
     text = (SRC / "cad/repair_v4/search.py").read_text()
     assert "child_rank = delivery_rank(child.verdict, child.score)" in text
-    assert "if child_rank > best_rank or best_bad:" in text
+    assert "if child_rank > best_rank or (best_bad and not loss.destroyed):" in text
 
 
 # --- the eval ------------------------------------------------------------------------------------------------------

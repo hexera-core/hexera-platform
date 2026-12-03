@@ -51,7 +51,7 @@ def _caps():
 
 def test_arms_share_budget_except_model() -> None:
     shared = {(a.budget.wall_s, a.budget.ops) for a in ev.ARMS.values()}
-    assert shared == {(600.0, 60)}
+    assert shared == {(1800.0, 180)}                    # 3x by owner rule 2026-12-02 (was 600 s, 60 ops)
     assert {n for n, a in ev.ARMS.items() if a.budget.model_usd} == {"search_ai", "search_seq_ai", "v5"}
     assert ev.ARMS["search_ai"].budget.model_usd == 1.00
     # B24 adds search_seq on the SHARED budget: the arms are compared on method, never on budget, and it is
@@ -84,10 +84,15 @@ def test_budget_refuses_inf_nan_negative_model_usd(bad) -> None:
 def test_every_wave_cap_is_the_ledgers_and_finite() -> None:
     caps = _caps()
     for w in ev.WAVES.values():
-        assert w.cap_usd == caps[w.wave_type] and math.isfinite(w.cap_usd) and w.cap_usd > 0
+        cap = w.cap_for(24)
+        assert cap == (caps[w.wave_type] if caps[w.wave_type] is not None else 144.0)
+        assert math.isfinite(cap) and cap > 0
     assert {w.wave_type for w in ev.WAVES.values()} == {"normal", "checkpoint", "held_out"}
     assert ev.WAVES["heldout"].cap_usd == 250.0 and ev.WAVES["dev_checkpoint"].cap_usd == 300.0
-    assert ev.WAVES["dev_search"].cap_usd == 50.0
+    # a normal wave: $5 x its files + 20% (owner, 2026-12-02; was a fixed $50), so it cannot be priced without them
+    assert ev.WAVES["dev_search"].cap_for(119) == 714.0
+    with pytest.raises(ValueError, match="file count"):
+        ev.WAVES["dev_search"].cap_usd
 
 
 def test_the_snapshot_waves_run_all_four_v4_arms_without_a_checkpoint_slot() -> None:
@@ -97,7 +102,7 @@ def test_the_snapshot_waves_run_all_four_v4_arms_without_a_checkpoint_slot() -> 
         w = ev.WAVES[name]
         assert (w.wave_type, w.split) == ("normal", split)
         assert w.arms == ("input_only", "staged", "search_det", "search_ai") and w.has_model_arm
-        assert ev.plan_wave(w, wave_id=f"s-{name}", n_shards=6, markers=m).slot is None
+        assert ev.plan_wave(w, wave_id=f"s-{name}", n_shards=6, markers=m, n_files=10).slot is None
 
 
 def test_a_wave_type_the_ledger_does_not_price_cannot_be_named() -> None:
@@ -147,7 +152,7 @@ def test_heldout_wave_runs_once_checkpoint_three_times() -> None:
         ev.plan_wave(cp, wave_id=f"c{i}", n_shards=4, markers=m)
     with pytest.raises(ev.WaveSlotSpent):
         ev.plan_wave(cp, wave_id="c3", n_shards=4, markers=m)
-    assert ev.plan_wave(ev.WAVES["dev_search"], wave_id="n", n_shards=4, markers=m).slot is None
+    assert ev.plan_wave(ev.WAVES["dev_search"], wave_id="n", n_shards=4, markers=m, n_files=10).slot is None
 
 
 def test_a_wave_plan_cannot_be_built_around_plan_wave() -> None:
@@ -168,7 +173,7 @@ def test_the_shard_ledger_carries_the_wave_types_cap(tmp_path) -> None:
 
 def test_a_shard_started_with_another_wave_type_is_refused(tmp_path) -> None:
     m = Markers()
-    ev.plan_wave(ev.WAVES["dev_search"], wave_id="w", n_shards=2, markers=m).open_ledger(0, tmp_path / "a", m)
+    ev.plan_wave(ev.WAVES["dev_search"], wave_id="w", n_shards=2, markers=m, n_files=10).open_ledger(0, tmp_path / "a", m)
     from meshpipeline.cad.repair_v4 import model_ledger
 
     with pytest.raises(model_ledger.ShardArithmeticError):
@@ -196,7 +201,7 @@ def test_plan_provenance_carries_the_slot_so_a_report_can_read_it_back() -> None
     m = Markers()
     held = ev.plan_wave(ev.WAVES["heldout"], wave_id="h1", n_shards=4, markers=m)
     assert held.provenance()["slot"] == "slot/held_out/1"
-    assert ev.plan_wave(ev.WAVES["dev_search"], wave_id="n", n_shards=4, markers=m).provenance()["slot"] is None
+    assert ev.plan_wave(ev.WAVES["dev_search"], wave_id="n", n_shards=4, markers=m, n_files=10).provenance()["slot"] is None
 
 
 class _RacingMarkers(Markers):

@@ -62,6 +62,28 @@ def _form_refusal(state, spec):
 
 
 async def node_geometry_admission(state: PipelineState) -> dict:
+    """The gate, and - on a run whose customer skipped repair - the run's one line saying so."""
+    skipped = await _repair_skipped(state)
+    out = await _admit(state)
+    return {**skipped, **out} if skipped else out
+
+
+async def _repair_skipped(state: PipelineState) -> dict:
+    """"Mesh my file as uploaded" (pipeline/repair_goal.py): the graph routed this run past the
+    repair check, so the run says - once, here, before the file it uploaded is judged - that the
+    repair was skipped at its request, and records it as the repair attempt's outcome."""
+    from meshpipeline.pipeline import repair_goal
+    if not repair_goal.repair_off(state) or state.get("repair_attempt"):
+        return {}
+    from meshpipeline.pipeline import repair_words
+    job_id = str(state.get("job_id", "unknown"))
+    await repair_words.aopen(job_id)
+    await repair_words.asay(job_id, repair_goal.SKIPPED_TEXT)
+    return {"repair_attempt": {"attempted": False, "reason": repair_goal.SKIPPED_TEXT,
+                               "outcome": repair_goal.SKIPPED_OUTCOME, "route": ""}}
+
+
+async def _admit(state: PipelineState) -> dict:
     import dataclasses
 
     from meshpipeline.cad.staging import prepare_surface

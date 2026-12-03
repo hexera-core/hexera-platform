@@ -25,7 +25,8 @@ from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
 
-CALL_BUDGET_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+CALL_BUDGET_S = 180.0
 MAX_PAIRS = 400
 #: two faces are near-coincident when their normals at the closest points are within this angle (degrees)
 PARALLEL_DEG = 1.0
