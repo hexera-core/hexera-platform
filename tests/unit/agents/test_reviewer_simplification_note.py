@@ -15,18 +15,20 @@ def test_no_promoted_simplification_says_nothing():
     assert simplification_note({"simplify_requested": True}) == ""      # asked is not done
 
 
-def test_a_promoted_simplification_names_what_was_removed_and_why_it_is_not_a_finding():
-    note = simplification_note({"simplify_lineage": {"features": ["hole0", "blend3"], "estimated_change": -0.00031}})
-    assert "removed 2 small feature(s) on purpose - hole0, blend3" in note
+def test_a_promoted_simplification_says_what_was_removed_and_why_it_is_not_a_finding():
+    note = simplification_note({"simplify_lineage": {"features": ["hole0", "blend3", "blend7"],
+                                                     "estimated_change": -0.00031}})
+    assert "removed 2 small fillets and 1 small hole on purpose" in note
+    assert "blend" not in note and "hole0" not in note          # the recogniser's ids mean nothing on a picture
     assert "0.031%" in note
     assert "is by design and is not a finding" in note
     assert "Every feature that remains must still be kept" in note
 
 
-def test_a_long_list_is_cut_and_a_bad_estimate_is_left_out():
-    note = simplification_note({"simplify_lineage": {"features": [f"hole{i}" for i in range(30)],
+def test_many_are_counted_and_a_bad_estimate_is_left_out():
+    note = simplification_note({"simplify_lineage": {"features": [f"hole{i}" for i in range(30)] + ["odd"],
                                                      "estimated_change": "junk"}})
-    assert "and 6 more" in note and "stiffness" not in note
+    assert "removed 30 small holes and 1 small feature on purpose" in note and "stiffness" not in note
 
 
 def test_the_note_rides_the_brief_never_the_quotable_text():
@@ -42,7 +44,7 @@ def test_a_disputes_re_review_is_told_what_the_disputed_job_removed():
     state = {"user_dispute": {"of_job_id": "p", "parent_simplify_lineage": {"features": ["hole1", "hole2"],
                                                                             "estimated_change": -2e-5}}}
     note = simplification_note(state)
-    assert "removed 2 small feature(s) on purpose - hole1, hole2" in note and "is not a finding" in note
+    assert "removed 2 small holes on purpose" in note and "is not a finding" in note
     assert simplification_note({"user_dispute": {"of_job_id": "p"}}) == ""
 
 
@@ -56,4 +58,4 @@ def test_a_rebuild_in_a_dispute_is_not_told_the_disputed_jobs_removals():
 
 def test_an_estimate_nobody_measured_is_never_told_as_zero():
     note = simplification_note({"simplify_lineage": {"features": ["hole0"], "estimated_change": None}})
-    assert "hole0" in note and "stiffness by" not in note and "0.000%" not in note
+    assert "1 small hole" in note and "stiffness by" not in note and "0.000%" not in note

@@ -263,7 +263,7 @@ def test_a_simplified_run_resumed_on_another_worker_says_its_mesh_is_of_the_uplo
     assert not simplified_part_in_use(state) and simplification_note(state) == ""
     state["simplify_lineage"]["features"] = ["hole0"]
     state["geometry"] = simplified.to_state()
-    assert simplified_part_in_use(state) and "hole0" in simplification_note(state)
+    assert simplified_part_in_use(state) and "1 small hole" in simplification_note(state)
 
 
 def test_after_a_resume_and_a_mesher_repair_the_repair_meshed_is_handed_back(tmp_path):

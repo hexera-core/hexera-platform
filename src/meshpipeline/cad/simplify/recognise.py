@@ -5,7 +5,8 @@
 
 A HOLE grows from a concave cylinder over the coaxial cylinders and cones touching it (a chamfer or
 countersink at its mouth belongs to the hole), and is a hole only when its same-radius cylinders turn
-a full circle. A BLEND is a torus or a cylinder spanning under a half turn, of radius under
+a full circle; a hole of radius HOLE_RATIO of the diagonal or more is reported and never removable
+(a pipe bore, a bearing seat or a fan housing defines the part, whatever a stiffness check says). A BLEND is a torus or a cylinder spanning under a half turn, of radius under
 BLEND_RATIO of the diagonal, grown over the blends of the same concavity touching it - one fillet run
 along an edge loop is one feature. A concave cylinder spanning a half turn or more but not a full one
 is a SLOT END, reported and never removable.
@@ -29,6 +30,10 @@ from meshpipeline.cad.simplify.contracts import FeatureCandidate, FeatureKind
 TWO_PI = 2.0 * math.pi
 #: a blend is a round of radius under this fraction of the part diagonal
 BLEND_RATIO = 0.03
+#: a hole is removable only under this fraction of the part diagonal in radius. On the 47-part rescreen
+#: (DEVLOG pass 32) the largest hole ever kept was 0.064 (an SK08 mounting hole); the bores that define a
+#: part (pipe fittings, bearing housings, fan shrouds) sat at 0.13 to 0.33
+HOLE_RATIO = 0.08
 #: PLAN-fea-4: a hot spot gets 6 elements per quarter-turn of its arc
 ELEMENTS_PER_QUARTER_TURN = 6
 
@@ -144,6 +149,13 @@ def surface_cells(area: float, h: float) -> int:
     return int(math.ceil(area / (math.sqrt(3.0) / 4.0 * h * h))) if h > 0 else 0
 
 
+def _removable(kind: FeatureKind, radius: float, diag: float) -> bool:
+    """Never a slot end (OCCT hands it back unchanged), never a hole of radius HOLE_RATIO of the diagonal or more."""
+    if kind is FeatureKind.slot_end:
+        return False
+    return not (kind is FeatureKind.hole and radius >= HOLE_RATIO * diag)
+
+
 def recognise(shape) -> tuple[list[FeatureCandidate], float]:
     """Candidates and the part diagonal they are scaled against."""
     faces, fmap = _faces(shape)
@@ -206,5 +218,5 @@ def recognise(shape) -> tuple[list[FeatureCandidate], float]:
             id=f"{kind.value}{n}", kind=kind, faces=tuple(j + 1 for j in ids), radius=float(radius),
             radius_ratio=float(radius / diag) if diag else 0.0, concave=bool(seed.concave), area=area,
             centroid=centroid, bbox=_bbox([faces[j] for j in ids]), feature_size=h,
-            est_surface_cells=surface_cells(area, h), removable=kind is not FeatureKind.slot_end))
+            est_surface_cells=surface_cells(area, h), removable=_removable(kind, radius, diag)))
     return out, diag

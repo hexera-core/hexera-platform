@@ -59,6 +59,18 @@ def test_a_confirmed_tick_is_shown_ticked_again(live):
     assert _box(live, sid)["checked"] is True
 
 
+def test_the_repair_choice_reads_only_its_own_fieldset(live):
+    # render/repair_choice.readRepairChoice reads the first ".rc-choice": the simplification box is not one of them
+    sid = "feasimpown"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True))
+    found = live.evaluate(f"""(() => {{
+      const root = document.getElementById('gstage-{sid}');
+      return {{repair: root.querySelectorAll('.rc-choice').length,
+               simplifyIsRepair: !!root.querySelector('.sc-choice.rc-choice')}};
+    }})()""")
+    assert found == {"repair": 1, "simplifyIsRepair": False}
+
+
 def test_not_offered_there_is_no_box_and_nothing_is_sent(live):
     sid = "feasimpnone"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check())

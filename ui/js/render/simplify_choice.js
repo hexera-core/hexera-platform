@@ -53,7 +53,7 @@ export function simplifyChoiceHtml(p) {
   if (!c.offered) return "";
   const marks = (p || {}).simplify_marks || {};
   // an attribute: esc() leaves double quotes, which would end it
-  return `<fieldset class="rc-choice sc-choice" data-marks="${esc(JSON.stringify(marks)).replace(/"/g, "&quot;")}">
+  return `<fieldset class="sc-choice" data-marks="${esc(JSON.stringify(marks)).replace(/"/g, "&quot;")}">
       <legend class="rc-k">Simplification</legend>
       <label class="rc-auto sc-opt">
         <input type="checkbox" class="sc-box" name="fea-simplify" aria-describedby="sc-help"${c.on ? " checked" : ""}>

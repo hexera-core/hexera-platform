@@ -55,6 +55,7 @@ def test_finds_the_hole_the_fillets_and_the_slot_ends():
     assert holes[0].radius == pytest.approx(5.0)
     assert holes[0].concave
     assert holes[0].centroid[0] == pytest.approx(25.0, abs=1e-6)
+    assert holes[0].removable                   # r 5 on a 114 diagonal: a small hole
 
     blends = by_kind.get(FeatureKind.blend, [])
     assert len(blends) == 4                     # the four vertical edge fillets, none touching another
@@ -66,6 +67,40 @@ def test_finds_the_hole_the_fillets_and_the_slot_ends():
     # while reporting success, so offering one for removal would offer a no-op as a saving
     assert not any(e.removable for e in ends)
     assert diag == pytest.approx((100**2 + 50**2 + 20**2) ** 0.5, rel=1e-3)
+
+
+def test_a_bore_that_defines_the_part_is_reported_and_never_removable():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.cad.simplify.contracts import FeatureKind, could_remove
+    from meshpipeline.cad.simplify.recognise import HOLE_RATIO, recognise
+
+    # 100 x 50 x 20 block (diagonal 114): a bore r 15 (0.13 of it, a bearing seat) and a hole r 3
+    shape = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(100, 50, 20)).Shape()
+    z = gp_Dir(0, 0, 1)
+    for x, r in ((30.0, 15.0), (80.0, 3.0)):
+        shape = BRepAlgoAPI_Cut(shape, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 25, -1), z), r, 22.0).Shape()).Shape()
+
+    found, diag = recognise(shape)
+    holes = sorted((c for c in found if c.kind is FeatureKind.hole), key=lambda c: c.radius)
+    assert [round(c.radius) for c in holes] == [3, 15], [c.to_dict() for c in found]
+    small, bore = holes
+    assert bore.radius_ratio >= HOLE_RATIO > small.radius_ratio
+    assert small.removable and could_remove(small)
+    assert not bore.removable and not could_remove(bore)
+
+
+@pytest.mark.parametrize(("kind", "ratio", "expected"), [
+    ("hole", 0.079, True), ("hole", 0.08, False), ("hole", 0.3, False),
+    ("blend", 0.029, True), ("slot_end", 0.01, False),
+])
+def test_removable_by_kind_and_size(kind, ratio, expected):
+    from meshpipeline.cad.simplify.contracts import FeatureKind
+    from meshpipeline.cad.simplify.recognise import _removable
+
+    assert _removable(FeatureKind(kind), ratio * 100.0, 100.0) is expected
 
 
 def test_a_smaller_feature_is_priced_finer():

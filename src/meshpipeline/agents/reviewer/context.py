@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections import Counter
 from pathlib import Path
 
 import meshpipeline.settings.policy as polcfg
@@ -211,13 +213,23 @@ def simplification_note(state) -> str:
         est = None if raw is None else abs(float(raw)) * 100.0   # never a 0.000% nobody measured
     except (TypeError, ValueError):
         est = None
-    named = ", ".join(features[:24]) + (f" and {len(features) - 24} more" if len(features) > 24 else "")
     return ("CAD simplification (the customer asked for it): before meshing, the run removed "
-            f"{len(features)} small feature(s) on purpose - {named or 'see the run record'} - each "
-            "checked by a local simulation"
+            f"{_removed_words(features)} on purpose, each checked by a local simulation"
             + (f", together estimated to change the part's stiffness by {est:.3f}%" if est is not None else "")
             + ". Their absence from the mesh is by design and is not a finding. Every feature that "
               "remains must still be kept as the brief says.")
+
+
+def _removed_words(features: list[str]) -> str:
+    """"3 small fillets and 1 small hole" from the recogniser's ids ("blend3", "hole0"), which mean nothing on a
+    picture; an id of no known kind counts as a feature."""
+    words = {"hole": "hole", "blend": "fillet"}
+    kinds = Counter(words.get(m.group(1) if (m := re.fullmatch(r"([a-z_]+?)\d+", f)) else "", "feature")
+                    for f in features)
+    if not kinds:
+        return "some small features (see the run record)"
+    parts = [f"{n} small {k}{'s' if n != 1 else ''}" for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 def build_review_prompt(

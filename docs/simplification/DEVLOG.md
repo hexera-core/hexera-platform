@@ -2111,3 +2111,25 @@ this review, each on its own cores with the test suite loading the rest, the two
 then both ran out of the check's clock: the part's outcome follows the time the machine gives it (on a quiet machine
 it keeps 14), not this change - which only stops kernel calls starting past the removal clock, and the removal here
 took under 3 s. A refusal meshes it as uploaded.
+
+## 2026-12-05 - a thirty-second review: one defect and two small ones fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a hole of any size was removable: only blends had a size limit (`BLEND_RATIO`), so a pipe fitting's bore, a bearing seat or a fan shroud (radius 0.13 to 0.33 of the diagonal on the rescreen set) was a candidate, kept out only by the stiffness check | `recognise.HOLE_RATIO` = 0.08: a hole of that radius over the diagonal or more is reported and never removable, like a slot end. On the 47-part rescreen the largest hole ever kept was 0.064 (an SK08 mounting hole); 13 of 540 holes sit between 0.05 and 0.1 |
+| 2 | small: the reviewer was told the recogniser's ids ("blend3, hole0"), which mean nothing on a picture | the kinds counted: "removed 24 small fillets and 2 small holes on purpose" |
+| 3 | small: the simplification box's fieldset carried the repair choice's class, which `readRepairChoice` reads the first of - right today only because the repair choice is drawn first | its own class (`sc-choice`), styled with the repair choice's rule |
+
+Kept, with reasons:
+- A run resumed after a repair that came before the simplification hands back the upload under the repair's name. It
+  is the same gap as the twenty-ninth review's: the derived files are not kept across workers, and the structural
+  fix (upload them at promotion, fetch them on resume) is shared with the repair and left for the owner.
+- The deploy guard's cost (the sixteenth review's answer) and the branch's size (the split, above).
+
+Live (the thirtieth review, ee9433909, deploy 47223498493), heat-sink-19x19x5mm: unticked run 989dfa94 not asked and
+nothing removed; ticked run a6af33d9 removed 24 fillets at 0.003% (limit 0.10%), the driver beside the original's
+check, no gaps.
+
+Rescreened (the thirty-second review, rs27): 46 of 47 identical to rs24. nist_ctc_05 again ran out of the check's
+clock with the test suite loading the other cores (a cluster timed out); rerun alone it keeps 14, as before. Its one
+hole over the new limit (hole6, 0.14 of the diagonal) was never kept.
