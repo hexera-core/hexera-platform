@@ -40,6 +40,7 @@ class Args:
     flux = 1.0e6
     iterations = 200
     cores = 8
+    write_every = 0
 
 
 def boundary(**patches):

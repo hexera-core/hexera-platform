@@ -764,7 +764,8 @@ def _heat_objects(spec: SolveSpec, interfaces: dict) -> list[str]:
     return out
 
 
-def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None) -> str:
+def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None,
+                 write_every: int = 0) -> str:
     fns = [
         # Mass in and mass out, and both patch areas. The areas are the point as much as the
         # flows: a staircased port has a smaller area than the CAD's and that shows up here.
@@ -793,14 +794,28 @@ def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None) -> 
     last = end if end is not None else spec.iterations
     begin = ("startFrom       startTime;\nstartTime       0;\n" if start <= 0
              else "startFrom       latestTime;\n")
+    # THE WRITE INTERVAL IS THE CHUNK LENGTH UNLESS ASKED OTHERWISE, and on a ONE-chunk run
+    # that means nothing reaches disk until the final iteration. Right for a short run and
+    # wrong for a long one, because of the cost recorded in `chunks` above: a solver start on
+    # this case builds the coolant-to-metal map, measured at 6351.8 s on the 500-division
+    # plate's own log before its first energy equation. A long run therefore wants ONE chunk,
+    # to pay that once - and one chunk with no intermediate write is an entire run lost to
+    # anything that interrupts it, which on this project has been a laptop suspending, a
+    # token expiring and a per-stage timeout firing at 7200 s with the map having taken 6352.
+    #
+    # `runTimeModifiable` FOLLOWS IT, so a run that is writing periodically can also be
+    # stopped cleanly by editing `stopAt` in the dict it is already re-reading. It stays false
+    # otherwise rather than becoming true everywhere, which would change every short run too.
+    interval = write_every if write_every > 0 else max(1, last - max(start, 0))
     return (_head("dictionary", "controlDict", "system")
             + "application     chtMultiRegionSimpleFoam;\n"
             + begin
             + f"stopAt          endTime;\nendTime         {last};\n"
             "deltaT          1;\nwriteControl    timeStep;\n"
-            f"writeInterval   {max(1, last - max(start, 0))};\npurgeWrite      2;\n"
+            f"writeInterval   {interval};\npurgeWrite      2;\n"
             "writeFormat     binary;\nwritePrecision  8;\nwriteCompression off;\n"
-            "timeFormat      general;\ntimePrecision   6;\nrunTimeModifiable false;\n\n"
+            "timeFormat      general;\ntimePrecision   6;\n"
+            f"runTimeModifiable {'true' if write_every > 0 else 'false'};\n\n"
             "functions\n{\n" + "\n".join(fns) + "}\n")
 
 

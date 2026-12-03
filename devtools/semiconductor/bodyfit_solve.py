@@ -314,6 +314,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--chunk", type=int, default=50)
     p.add_argument("--cores", type=int, default=0, help="0 means all but two")
     p.add_argument("--timeout", type=int, default=7200, help="seconds, per stage")
+    p.add_argument("--write-every", type=int, default=0,
+                   help="write the fields every N iterations instead of once per chunk, so a "
+                        "long single-chunk run stays restartable. 0 keeps the chunk length")
     p.add_argument("--skip-ports", action="store_true",
                    help="the mesh already has inlet and outlet patches")
     p.add_argument("--dry", action="store_true",
@@ -477,7 +480,8 @@ def main(argv: list[str]) -> int:
     # by nobody and runTimeControl ended a run at iteration 3 with every residual above 0.2.
     text = ""
     for start, end in cht.chunks(spec.iterations, a.chunk):
-        (run / "system" / "controlDict").write_text(cht.control_dict(spec, start=start, end=end))
+        (run / "system" / "controlDict").write_text(
+            cht.control_dict(spec, start=start, end=end, write_every=a.write_every))
         log = run / f"log.solve-{end}"
         rc, took = foam(run, cht.solver_command(spec.cores), log, a.timeout)
         stages[f"solve:{end}"] = round(took, 1)
