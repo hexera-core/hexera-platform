@@ -28,6 +28,11 @@ async def node_simplify_inspect(state: PipelineState) -> dict:
     from meshpipeline.pipeline.geometry_state import materialized as _materialized
 
     job_id = state.get("job_id", "unknown")
+    # ONLY FOR A RUN THAT WILL USE IT: its one reader is node_simplify_attempt, which declines a run whose deployment
+    # has simplification off or whose customer did not ask, so inspecting those (a STEP read and feature recognition,
+    # up to CAD_SIMPLIFY_INSPECT_TIMEOUT_S, its kernel thread left running on a timeout) bought every run nothing
+    if not scfg.CAD_SIMPLIFY_ENABLED or state.get("simplify_requested") is not True:
+        return {}
     geometry = _materialized(state)
     if geometry is None or not geometry.path or not Path(geometry.path).exists():
         return {}

@@ -435,3 +435,69 @@ def test_a_part_the_check_could_never_solve_is_refused_before_any_feature_is_rem
         simplify_step_file(src, tmp_path / "out.step")
     assert removals == [] and not (tmp_path / "out.step").exists()
     assert {op["status"] for op in caught.value.measurements["operations"]} >= {"not_verified"}
+
+
+# MARKED FACES: matched on the part's real extent, kept under any load, and the reason they fell back said
+
+
+def _cand(fid, bbox, radius=1.0):
+    return FeatureCandidate(id=fid, kind=FeatureKind.hole, faces=(1,), radius=radius, radius_ratio=0.01,
+                            concave=False, area=1.0, centroid=(0.0, 0.0, 0.0), bbox=bbox, feature_size=1.0,
+                            est_surface_cells=10, removable=True)
+
+
+def test_a_feature_on_or_next_to_a_marked_face_is_kept_under_the_standard_load():
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    near, far = _cand("near", (95, 28, 0, 99, 32, 10)), _cand("far", (40, 28, 0, 44, 32, 10))
+    face = (100, 0, 0, 100, 60, 10)                      # a marked face beside "near"
+    chosen, skipped = eligible([near, far], lc, 210.0, max_features=24, protect=[face])
+    assert [c.id for c in chosen] == ["far"]
+    assert skipped == [{"feature": "near", "reason": "on_marked_face"}]
+    assert {c.id for c in eligible([near, far], lc, 210.0, max_features=24)[0]} == {"near", "far"}
+
+
+def test_marks_that_cannot_make_a_load_say_why_and_are_kept_in_code():
+    from meshpipeline.cad.simplify import simplify as S
+    plate = _plate_shape()
+    lc, source, note, kind = S._load_case(plate, [1], [])
+    assert (source, kind) == ("standard", S.NOTE_ONE_ROLE) and "held" in note
+    lc, source, note, kind = S._load_case(plate, [], [2])
+    assert (source, kind) == ("standard", S.NOTE_ONE_ROLE) and "loaded" in note
+    lc, source, note, kind = S._load_case(plate, [1], [999])        # not a face of the part
+    assert (source, kind) == ("standard", S.NOTE_NO_LOAD)
+    assert S._load_case(plate, [], [])[1:] == ("standard", "", "")
+
+
+def _plate_shape():
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    return BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+
+
+def test_picks_are_matched_on_the_part_s_real_extent_not_its_quick_box():
+    pytest.importorskip("OCP")
+    import math
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.Geom import Geom_Circle
+    from OCP.GeomConvert import GeomConvert
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+
+    from meshpipeline.cad.simplify.simplify import resolve_picks
+    edge = BRepBuilderAPI_MakeEdge(GeomConvert.CurveToBSplineCurve_s(
+        Geom_Circle(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 47.5))).Edge()
+    disc = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire()).Face(),
+                                 gp_Vec(0, 11.5, 0)).Shape()
+    loose, tight = V.bbox_of(disc), V.tight_bbox_of(disc)
+    assert math.dist(loose[:3], loose[3:]) > 1.05 * math.dist(tight[:3], tight[3:])
+    # the stage measures the part in metres from its tessellation: the tight extent
+    s = 1e-3
+    diag_m = s * math.dist(tight[:3], tight[3:])
+    picks = {"diag_m": diag_m, "held": [], "loaded": []}
+    for k, (sig, _) in enumerate(V.face_sigs(disc), start=1):
+        picks["held" if k == 1 else "loaded"].append(
+            {"id": f"Face_{k}", "sig": {"area_m2": sig.area * s * s, "centroid_m": [v * s for v in sig.centroid]}})
+    held, loaded, note = resolve_picks(disc, picks)
+    assert note == "" and held == [1] and sorted(loaded) == list(range(2, len(V.face_sigs(disc)) + 1))

@@ -94,8 +94,11 @@ def test_the_run_reads_marked_supports_and_loads_only_beside_a_tick(monkeypatch)
     assert conf.confirmed_simplify_faces(SID) == MARKED
     _stored(monkeypatch, {"simplify": False, "simplify_faces": MARKED})
     assert conf.confirmed_simplify_faces(SID) == {}                 # not ticked: nothing to solve under
-    _stored(monkeypatch, {"simplify": True, "simplify_faces": {**MARKED, "loaded": []}})
-    assert conf.confirmed_simplify_faces(SID) == {}                 # held alone is no load case
+    held_only = {**MARKED, "loaded": []}
+    _stored(monkeypatch, {"simplify": True, "simplify_faces": held_only})
+    assert conf.confirmed_simplify_faces(SID) == held_only          # held alone: kept, under the standard load
+    _stored(monkeypatch, {"simplify": True, "simplify_faces": {**MARKED, "held": [], "loaded": []}})
+    assert conf.confirmed_simplify_faces(SID) == {}
     _stored(monkeypatch, {"simplify": True})
     assert conf.confirmed_simplify_faces(SID) == {} and conf.confirmed_simplify_faces("") == {}
 
@@ -128,10 +131,21 @@ def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map):
                                                 "part: 1 held face, 1 loaded face.")
 
 
-def test_marking_needs_the_tick_and_both_lists(face_map):
+def test_one_role_alone_is_kept_and_said_to_use_the_standard_load(face_map):
+    import asyncio
+    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}, {"id": "Face_2"}])))
+    assert [f["id"] for f in out["held"]] == ["Face_1", "Face_2"] and out["loaded"] == []
+    assert route.marked_faces_sentence(out) == (
+        "Simplification keeps every feature on or next to the 2 held faces marked on the part, and solves under the "
+        "standard test load (mark where it is loaded too to use your own).")
+    out = asyncio.run(route._marked_faces(SID, _body(simplify_loaded=[{"id": "Face_2"}])))
+    assert out["held"] == [] and "1 loaded face marked" in route.marked_faces_sentence(out)
+
+
+def test_marking_needs_the_tick(face_map):
     import asyncio
     held = [{"id": "Face_1"}]
-    assert asyncio.run(route._marked_faces(SID, _body(simplify_held=held))) == {}
+    assert asyncio.run(route._marked_faces(SID, _body())) == {}
     unticked = route.ConfirmIn(input_kind="solid-body", flow="external", simplify_held=held,
                                simplify_loaded=[{"id": "Face_2"}])
     assert asyncio.run(route._marked_faces(SID, unticked)) == {}

@@ -239,6 +239,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             # the customer's marked supports and loads ("user"), or the standard test load and why
             "load_source": str(measured.get("load_source") or "standard"),
             "load_note": str(measured.get("load_note") or ""),
+            "load_note_kind": str(measured.get("load_note_kind") or ""),
             "summary": simplified_report.summary,
             # where the attempt's time went: removal, check, the whole simplification and the staging proof
             "seconds": seconds,

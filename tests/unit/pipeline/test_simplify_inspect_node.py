@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from tests._geometry_support import geometry_state
 
 from meshpipeline.cad.simplify.contracts import (
@@ -17,8 +18,15 @@ from meshpipeline.cad.simplify.contracts import (
 from meshpipeline.pipeline.simplify_inspect import node_simplify_inspect
 
 
-def _run(state):
-    return asyncio.run(node_simplify_inspect(state))
+@pytest.fixture(autouse=True)
+def _opted_in(monkeypatch):
+    """A deployment with simplification on: inspection serves only a run that will use it."""
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+
+
+def _run(state, requested=True):
+    return asyncio.run(node_simplify_inspect({**state, "simplify_requested": requested}))
 
 
 def _result(status=SimplifyStatus.none):
@@ -96,3 +104,15 @@ def test_a_slow_inspection_is_abandoned_on_its_clock(tmp_path, monkeypatch):
 
 def test_no_geometry_on_disk_says_nothing(tmp_path):
     assert _run({"job_id": "t"}) == {}
+
+
+def test_a_run_that_did_not_ask_or_a_deployment_without_it_is_not_inspected(tmp_path, monkeypatch):
+    # its one reader, node_simplify_attempt, declines both: a STEP read and feature recognition bought nothing
+    calls = []
+    monkeypatch.setattr("meshpipeline.cad.simplify.inspect.inspect_features",
+                        lambda geometry, **kw: calls.append(1) or _result()(geometry, **kw))
+    state = {"job_id": "t", "engine": "gmsh", "geometry": geometry_state(tmp_path)}
+    assert _run(state, requested=False) == {} and calls == []
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
+    assert _run(state) == {} and calls == []

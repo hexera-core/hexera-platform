@@ -547,8 +547,8 @@ def confirmed_simplify(session_id: str) -> bool:
 
 def confirmed_simplify_faces(session_id: str) -> dict:
     """The supports and loads the user marked for simplification on the stage: {"held": [...], "loaded": [...],
-    "diag_m": float} as stored at confirmation, only when simplification was ticked too. {} for anything else -
-    the check then uses its standard test load."""
+    "diag_m": float} as stored at confirmation, only when simplification was ticked too. One role alone is kept: its
+    faces are protected and the check uses its standard test load (cad/simplify/simplify.py). {} for anything else."""
     import json
 
     if not session_id:
@@ -563,7 +563,7 @@ def confirmed_simplify_faces(session_id: str) -> dict:
     if not isinstance(record, dict) or record.get("simplify") is not True:
         return {}
     faces = record.get("simplify_faces")
-    return dict(faces) if isinstance(faces, dict) and faces.get("held") and faces.get("loaded") else {}
+    return dict(faces) if isinstance(faces, dict) and (faces.get("held") or faces.get("loaded")) else {}
 
 
 def confirmed_repair_goal(session_id: str) -> dict:

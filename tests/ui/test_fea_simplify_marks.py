@@ -110,7 +110,8 @@ def test_unticking_drops_the_marks_and_sends_none(live):
     assert body["simplify"] is False and "simplify_held" not in body and "simplify_loaded" not in body
 
 
-def test_held_alone_is_not_sent_as_a_load_case(live):
+def test_held_alone_is_sent_so_its_faces_are_kept(live):
+    # one role is no load case, but its faces are still kept: the server protects them under the standard load
     sid = "simpheldonly"
     _open(live, sid)
     _tick(live, sid, True)
@@ -118,5 +119,5 @@ def test_held_alone_is_not_sent_as_a_load_case(live):
     _click(live, sid)
     live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
     body = _confirm(live, sid)
-    assert body["simplify"] is True and "simplify_held" not in body
+    assert body["simplify"] is True and len(body["simplify_held"]) == 1 and body["simplify_loaded"] == []
 

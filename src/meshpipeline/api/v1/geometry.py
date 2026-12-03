@@ -76,22 +76,31 @@ class ConfirmedOpening(BaseModel):
 def marked_faces_sentence(faces: dict) -> str:
     """What the declaration says about the supports and loads marked for simplification."""
     h, n = len(faces.get("held") or []), len(faces.get("loaded") or [])
-    return (f"Simplification solves under the supports and loads marked on the part: {h} held "
-            f"face{'s' if h != 1 else ''}, {n} loaded face{'s' if n != 1 else ''}.")
+    if h and n:
+        return (f"Simplification solves under the supports and loads marked on the part: {h} held "
+                f"face{'s' if h != 1 else ''}, {n} loaded face{'s' if n != 1 else ''}.")
+    k, role = (h, "held") if h else (n, "loaded")
+    return (f"Simplification keeps every feature on or next to the {k} {role} face{'s' if k != 1 else ''} marked on "
+            f"the part, and solves under the standard test load (mark where it is "
+            f"{'loaded' if role == 'held' else 'held'} too to use your own).")
 
 
 async def _marked_faces(session_id: str, body) -> dict:
     """The supports and loads marked for simplification, re-read against the session's face map: {"held", "loaded",
-    "diag_m"}, or {} when simplification is not ticked or either list is empty. A face not on the map, or one marked
+    "diag_m"}, or {} when simplification is not ticked or nothing is marked. One role alone is kept: its faces are
+    protected and the check uses the standard load (cad/simplify/simplify.py). A face not on the map, or one marked
     both held and loaded, refuses the confirmation (422) in plain words."""
-    if not (body.simplify and body.simplify_held and body.simplify_loaded):
+    if not (body.simplify and (body.simplify_held or body.simplify_loaded)):
         return {}
     from meshpipeline.application import face_pick
     if {f.id for f in body.simplify_held} & {f.id for f in body.simplify_loaded}:
         raise HTTPException(422, "A face cannot be both where the part is held and where it is loaded.")
-    held, dropped = await asyncio.to_thread(face_pick.verify, session_id, [f.model_dump() for f in body.simplify_held])
-    loaded, dropped_l = await asyncio.to_thread(face_pick.verify, session_id,
-                                                [f.model_dump() for f in body.simplify_loaded])
+    held, dropped = ((await asyncio.to_thread(face_pick.verify, session_id,
+                                              [f.model_dump() for f in body.simplify_held]))
+                     if body.simplify_held else ([], []))
+    loaded, dropped_l = ((await asyncio.to_thread(face_pick.verify, session_id,
+                                                  [f.model_dump() for f in body.simplify_loaded]))
+                         if body.simplify_loaded else ([], []))
     if dropped or dropped_l:
         raise HTTPException(422, face_pick.refused(dropped + dropped_l))
     diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)

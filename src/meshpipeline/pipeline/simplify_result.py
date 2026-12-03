@@ -78,7 +78,10 @@ def _seconds(seconds: Any, verification: Any) -> dict:
 def section(state: Mapping) -> dict:
     """The `simplification` section for a finished run. NEVER RAISES."""
     try:
-        return _section(state)
+        out = _section(state)
+        if isinstance(out.get("said"), str):
+            out["said"] = _as_meshed(out["said"], state)
+        return out
     except Exception:  # noqa: BLE001 - the section is a view; a broken one is a smaller one
         logger.warning("simplify result: the section could not be built", exc_info=True)
         return {"asked": state.get("simplify_requested") is True, "ran": False}
@@ -87,6 +90,15 @@ def section(state: Mapping) -> dict:
 def _as_uploaded(state: Mapping) -> bool:
     from meshpipeline.pipeline import repair_goal
     return repair_goal.repair_off(state)        # never raises: an unreadable choice is no choice
+
+
+def _as_meshed(said: str, state: Mapping) -> str:
+    """Every reason a part was not simplified ends "meshed as uploaded"; on a run whose repair was promoted the part
+    meshed is the repaired one (simplification runs after repair), so the ending says that instead."""
+    if not state.get("repair_lineage"):
+        return said
+    return (said.replace("so the part was meshed as uploaded.", "so the repaired part was meshed without simplification.")
+                .replace("The part was meshed as uploaded.", "The repaired part was meshed without simplification."))
 
 
 def _section(state: Mapping) -> dict:
@@ -138,7 +150,8 @@ def _section(state: Mapping) -> dict:
                budget_pct=_pct(verification.get("budget")),
                volume_change_pct=(None if t0.get("volume_change") is None
                                   else round(float(t0["volume_change"]) * 100.0, 4)),
-               said=_said(len(removed), count, verification, load, bool(attempt.get("load_note"))))
+               said=_said(len(removed), count, verification, load,
+                          str(attempt.get("load_note_kind") or ("picks_lost" if attempt.get("load_note") else ""))))
     if timed := _seconds(attempt.get("seconds"), verification):
         out["seconds"] = timed
     return out
@@ -154,7 +167,17 @@ def _what(n: int, count: dict) -> str:
     return f"{n} feature{'s' if n != 1 else ''}"
 
 
-def _said(n: int, count: dict, verification: Mapping, load: str = "standard", lost: bool = False) -> str:
+#: why the customer's marked faces did not become the load case (cad/simplify/simplify.py NOTE_*)
+MARKS_FELL_BACK = {
+    "picks_lost": " The faces you marked could not all be found on the part, so the standard load was used.",
+    "one_role": (" You marked only where the part is held or only where it is loaded, so the standard load was used; "
+                 "no feature on or next to a face you marked was removed."),
+    "load_case_invalid": (" A load could not be made from the faces you marked, so the standard load was used; no "
+                          "feature on or next to a face you marked was removed."),
+}
+
+
+def _said(n: int, count: dict, verification: Mapping, load: str = "standard", why: str = "") -> str:
     est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
     if est is None or budget is None:
         moved = ""
@@ -164,8 +187,7 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", lo
     else:
         moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
                  f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more.")
-        if lost:
-            moved += " The faces you marked could not all be found on the part, so the standard load was used."
+        moved += MARKS_FELL_BACK.get(why, "")
     return f"Removed {_what(n, count)} to make the mesh smaller and the solve faster.{moved}"
 
 
@@ -183,6 +205,7 @@ def _checked(attempt: Mapping) -> dict:
                 "estimated_change_pct": _pct(r.get("estimate"))}
                for r in rows if r.get("estimate") is not None and _pct(r.get("estimate")) is not None]
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
+    marked = sum(1 for r in rows if r.get("reason") == "on_marked_face")
     reasons = {r.get("reason") for r in rows}
     package_raw = verification.get("package")
     package: Mapping[str, Any] = package_raw if isinstance(package_raw, Mapping) else {}
@@ -190,7 +213,7 @@ def _checked(attempt: Mapping) -> dict:
     together = ("over" if "package_over_budget" in reasons
                 else ("noise" if package.get("noise") else "unmeasured") if "package_not_verified" in reasons
                 else "")
-    return {"checked": checked, "checked_count": len(checked), "held_count": held,
+    return {"checked": checked, "checked_count": len(checked), "held_count": held, "marked_count": marked,
             "together": together, "together_pct": _pct(package.get("change")) if together else None,
             # how many other mesh sizes a package read against its sign was measured again at (verify._remeasure)
             "together_again": len(package.get("remeasured") or []) if together else 0,
@@ -241,6 +264,10 @@ def _refused_said(c: dict) -> str:
     if held:
         said += (f" {held} other feature{'s' if held != 1 else ''} {'sit' if held != 1 else 'sits'} where the check "
                  f"holds or loads the part, so {'they were' if held != 1 else 'it was'} left alone.")
+    marked = int(c.get("marked_count") or 0)
+    if marked:
+        said += (f" {marked} other feature{'s' if marked != 1 else ''} {'sit' if marked != 1 else 'sits'} on or next to "
+                 f"a face you marked, so {'they were' if marked != 1 else 'it was'} left alone.")
     return said + " The part was meshed as uploaded."
 
 

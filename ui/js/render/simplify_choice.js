@@ -23,7 +23,8 @@ export const SIMPLIFY_WORDS = {
 /** The optional supports and loads, marked on the part for the check (render below, read with the box). */
 export const MARK_WORDS = {
   intro: "Optional: mark where the part is held and where it is loaded. The check then uses your loads instead of the "
-    + "standard one, and never removes a feature on a face you mark.",
+    + "standard one, and never removes a feature on a face you mark. Marking only one of them keeps those faces and "
+    + "uses the standard load.",
   held: "Mark where it's held",
   loaded: "Mark where it's loaded",
   marking: "Click faces on the part. Click a face again to unmark it.",
@@ -102,13 +103,14 @@ export function bindSimplifyChoice(root) {
 }
 
 /** What the form says: `{simplify}` where the box is shown, with the marked faces (`simplify_held`,
- *  `simplify_loaded`, as {id, label}) when it is ticked and both were marked; {} where it is not shown. */
+ *  `simplify_loaded`, as {id, label}) when it is ticked and any were marked; {} where it is not shown. */
 export function readSimplifyChoice(root) {
   const box = root && root.querySelector ? root.querySelector('input[name="fea-simplify"]') : null;
   if (!box) return {};
   setMarking(null);
   const out = { simplify: !!box.checked && !box.disabled };
   const held = chips.payload(ROLE_BOX.held).faces, loaded = chips.payload(ROLE_BOX.loaded).faces;
-  if (out.simplify && held.length && loaded.length) Object.assign(out, { simplify_held: held, simplify_loaded: loaded });
+  // one role alone is sent too: its faces are kept, under the standard load (the server says so in the declaration)
+  if (out.simplify && (held.length || loaded.length)) Object.assign(out, { simplify_held: held, simplify_loaded: loaded });
   return out;
 }

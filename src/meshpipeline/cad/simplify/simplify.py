@@ -70,9 +70,11 @@ def _occ() -> None:
 
 
 def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
-             max_features: int) -> tuple[list[FeatureCandidate], list[dict]]:
-    """The candidates an attempt may remove, the costliest first, and why each other one is not."""
-    from meshpipeline.cad.simplify.verify import near_ends, zone_pad
+             max_features: int, protect: Sequence[Sequence[float]] = ()) -> tuple[list[FeatureCandidate], list[dict]]:
+    """The candidates an attempt may remove, the costliest first, and why each other one is not. `protect` are the
+    boxes of faces the customer marked: no feature within its own zone of one is removed, whatever load the check
+    solves under (a marked face is a promise, kept when the marks could not make a load case)."""
+    from meshpipeline.cad.simplify.verify import _boxes_touch, near_ends, zone_pad
 
     chosen: list[FeatureCandidate] = []
     skipped: list[dict] = []
@@ -83,6 +85,8 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
             skipped.append({"feature": c.id, "reason": "inside_corner"})
         elif near_ends(c.bbox, lc, zone_pad(c.radius, diag)):
             skipped.append({"feature": c.id, "reason": "near_boundary_condition"})
+        elif any(_boxes_touch(c.bbox, b, zone_pad(c.radius, diag)) for b in protect):
+            skipped.append({"feature": c.id, "reason": "on_marked_face"})
         else:
             chosen.append(c)
     chosen.sort(key=lambda c: (-c.est_surface_cells, c.id))
@@ -206,7 +210,9 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
     from meshpipeline.cad.simplify import verify as V
 
     sigs = [s for s, _ in V.face_sigs(shape)]
-    bb = V.bbox_of(shape)
+    # the part's real extent, as the face map measured it from its tessellation: the quick box reaches B-spline
+    # control points (DN15_Stamped_Flange: 8% wide), and a scale a few percent off fails every 2% area match
+    bb = V.tight_bbox_of(shape)
     diag, diag_m = math.dist(bb[:3], bb[3:]), float(picks.get("diag_m") or 0.0)
     if diag <= 0 or diag_m <= 0:
         return [], [], "the marked faces came without the part's size, so they could not be matched"
@@ -243,15 +249,22 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
     return out["held"], out["loaded"], note
 
 
+#: why the customer's marked faces did not become the load case (the result section words each)
+NOTE_PICKS_LOST, NOTE_ONE_ROLE, NOTE_NO_LOAD = "picks_lost", "one_role", "load_case_invalid"
+
+
 def _load_case(shape, held: Sequence[int], loaded: Sequence[int]):
-    """(load case, "user" | "standard", why the customer's faces were not used or "")."""
+    """(load case, "user" | "standard", why the customer's faces were not used or "", that reason's code or "")."""
     from meshpipeline.cad.simplify import verify as V
-    if held or loaded:
+    if held and loaded:
         try:
-            return V.user_load_case(shape, held, loaded), "user", ""
+            return V.user_load_case(shape, held, loaded), "user", "", ""
         except ValueError as exc:
-            return V.load_case(V.tight_bbox_of(shape)), "standard", str(exc)
-    return V.load_case(V.tight_bbox_of(shape)), "standard", ""
+            return V.load_case(V.tight_bbox_of(shape)), "standard", str(exc), NOTE_NO_LOAD
+    if held or loaded:
+        return (V.load_case(V.tight_bbox_of(shape)), "standard",
+                f"only where it is {'held' if held else 'loaded'} was marked", NOTE_ONE_ROLE)
+    return V.load_case(V.tight_bbox_of(shape)), "standard", "", ""
 
 
 #: why a feature left out to keep the removed material under CAD_SIMPLIFY_MAX_VOLUME_CHANGE is not removed
@@ -439,13 +452,21 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     pick_note = ""
     if picks and not (held_faces or loaded_faces):
         held_faces, loaded_faces, pick_note = resolve_picks(shape, picks)
-    lc, load_source, load_note = _load_case(shape, held_faces, loaded_faces)
-    load_note = load_note or pick_note
-    chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES)
+    lc, load_source, load_note, note_kind = _load_case(shape, held_faces, loaded_faces)
+    if pick_note and (load_source != "user" or not load_note):
+        # faces that were lost are the cause when the load fell back; under the customer's own load, a note
+        load_note, note_kind = pick_note, NOTE_PICKS_LOST
+    # THE MARKED FACES ARE KEPT under any load: under the customer's own, near_ends keeps them; when their marks fell
+    # back to the standard load (one role, or no load case could be made of them), they are protected here
+    marked = list(held_faces) + list(loaded_faces)
+    face_boxes = [V.bbox_of(f) for _, f in V.face_sigs(shape)] if marked and load_source != "user" else []
+    protect = [face_boxes[i - 1] for i in marked if 1 <= i <= len(face_boxes)]
+    chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
     if load_note:
         measurements["load_note"] = load_note
+        measurements["load_note_kind"] = note_kind
     if not chosen:
         measurements["operations"] = _rows([], skipped, {}, None)
         raise SimplifyRefused("no candidate feature may be removed from this part", measurements=measurements)

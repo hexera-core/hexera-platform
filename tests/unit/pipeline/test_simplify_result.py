@@ -250,3 +250,35 @@ def test_a_simplification_the_customer_skipped_by_meshing_as_uploaded_says_so():
     # not the choice: worded as before
     assert section({"simplify_requested": True})["said"] == "The part was meshed as uploaded."
     assert section({"simplify_requested": True, "repair_goal": {"goal": "meshing"}})["outcome"] == "not_run"
+
+
+def test_why_the_marked_faces_were_not_the_load_is_said_for_each_reason():
+    from meshpipeline.pipeline.simplify_result import MARKS_FELL_BACK
+    base = {"attempted": True, "outcome": "simplified", "operations": [
+        {"feature": "hole1", "kind": "hole", "status": "kept", "mutated": True}],
+        "verification": {"budget": 0.001, "estimated_change": -1e-5}, "load_source": "standard"}
+    for kind in ("picks_lost", "one_role", "load_case_invalid"):
+        s = section({"simplify_requested": True, "simplify_attempt": {**base, "load_note": "x", "load_note_kind": kind}})
+        assert s["said"].endswith(MARKS_FELL_BACK[kind].strip()), kind
+    old = section({"simplify_requested": True, "simplify_attempt": {**base, "load_note": "2 lost"}})
+    assert old["said"].endswith(MARKS_FELL_BACK["picks_lost"].strip())          # a run from before the codes
+    assert "marked" not in section({"simplify_requested": True, "simplify_attempt": base})["said"]
+
+
+def test_features_kept_beside_marked_faces_are_counted_in_a_refusal():
+    rows = [{"feature": "hole1", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": 0.004},
+            {"feature": "hole2", "kind": "hole", "status": "skipped", "reason": "on_marked_face"},
+            {"feature": "hole3", "kind": "hole", "status": "skipped", "reason": "on_marked_face"}]
+    m = {"budget": 0.001, "operations": rows, "verification": {"budget": 0.001}}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                    "detail": {"measurements": m}}})
+    assert s["marked_count"] == 2
+    assert "2 other features sit on or next to a face you marked, so they were left alone." in s["said"]
+
+
+def test_a_repaired_part_is_said_to_be_meshed_without_simplification_not_as_uploaded():
+    state = {"simplify_requested": True, "repair_lineage": {"original": {}},
+             "simplify_attempt": {"attempted": False, "outcome": "timeout"}}
+    s = section(state)
+    assert s["said"] == "The simplification check ran out of time, so the repaired part was meshed without simplification."
+    assert "as uploaded" in section({**state, "repair_lineage": None})["said"]
