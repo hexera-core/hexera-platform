@@ -188,7 +188,17 @@ class ConfirmIn(BaseModel):
     #: default), "standalone" (Repair CAD only: the run delivers a fixed STEP and meshes nothing) or
     #: "off" (Mesh only: no repair). Left out, the default. Read into the run's dispatch payload from
     #: the stored confirmation (application/geometry_confirmation.confirmed_repair_goal).
-    repair_goal: Literal["meshing", "standalone", "off"] | None = None
+    #: "off" is the form's "Mesh my file as uploaded (skip CAD repair)" box.
+    repair_goal: Literal["meshing", "standalone", "off"] | None = Field(
+        default=None,
+        description=(
+            "What this run does with your CAD. \"meshing\" (the default when omitted): check and "
+            "repair the CAD, then mesh the repaired part. \"standalone\": repair the CAD and return "
+            "the repaired STEP; no mesh. \"off\": mesh your file exactly as uploaded - the CAD "
+            "repair is skipped entirely (no repair check, no repair), and the run says \"Repair "
+            "skipped at your request; meshing your file as uploaded\". Any other value is refused "
+            "with 422."),
+        examples=["off"])
     #: "Auto-accept repairs (skip review)": only when the organisation allows it (its owner's
     #: setting, application/repair_settings) - refused with 403 otherwise. Default False: changes
     #: past the auto-accept threshold wait for the review screen.
@@ -828,7 +838,9 @@ async def get_check_shell_surface(session_id: uuid.UUID, owner_id: str = Depends
 async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = Depends(owner_dep),
                         organization_id: str = Depends(org_dep)) -> dict:
     """Record what the user confirmed: the session's declared input kind and patches, a message
-    in the conversation the intake treats as declared, and a copy in the check's folder."""
+    in the conversation the intake treats as declared, and a copy in the check's folder.
+
+    `repair_goal: "off"` meshes the file exactly as uploaded: the run skips CAD repair entirely."""
     if not gcfg.GEOMETRY_CHECK_ENABLED:
         raise HTTPException(404, "The geometry check is not enabled on this deployment")
     session = await _owned_session(session_id, owner_id, organization_id)

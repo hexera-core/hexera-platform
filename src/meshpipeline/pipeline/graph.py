@@ -249,10 +249,9 @@ def route_after_engine_select(
         return "node_reviewer"
     # "MESH ONLY" (the customer's three-way choice, pipeline/repair_goal.py): no repair check and
     # no repair - straight to the admission gate, which judges the file as it was uploaded.
-    from meshpipeline.pipeline.repair_goal import repair_off
+    from meshpipeline.pipeline.repair_goal import SKIPPED_TEXT, repair_off
     if repair_off(state):
-        logger.info("route_after_engine_select: mesh only → no repair check - job_id=%s",
-                    state.get("job_id"))
+        logger.info("route_after_engine_select: %s - job_id=%s", SKIPPED_TEXT, state.get("job_id"))
         return "node_geometry_admission"
     # A normal run inspects the input for CAD defects (evidence), then the admission gate judges
     # it (the decision). The dispute bypass above is untouched: a re-review of a mesh already

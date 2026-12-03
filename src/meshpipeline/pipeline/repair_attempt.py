@@ -596,6 +596,10 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
     # A RUN ANSWERING A CHANGE REVIEW (see below) acts on the repair the person reviewed, never on
     # this run's own inspection: an inspection that failed or abstained this time must not discard it
     answered = repair_result.review_answer(state.get("repair_directives") or ()) is not None
+    if goal_request.repair_off(state):
+        # THE CUSTOMER SKIPPED REPAIR ("Mesh my file as uploaded"): the graph routes such a run
+        # past this node; this is the backstop, so no path ever repairs a file they asked us not to
+        return _declined(goal_request.SKIPPED_TEXT, outcome=goal_request.SKIPPED_OUTCOME)
     if not report and not answered:
         return _declined("this run carries no inspection to act on", outcome="no_report")
     if not rcfg.CAD_REPAIR_ENABLED:

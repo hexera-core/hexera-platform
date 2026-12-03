@@ -190,6 +190,9 @@ def repair_check_words(state: Mapping, out: Mapping) -> str | None:
     out = out or {}
     report = dict(state.get("repair_report") or {})
     record = dict(out.get("repair_attempt") or {})
+    from meshpipeline.pipeline.repair_goal import SKIPPED_OUTCOME, SKIPPED_TEXT
+    if record.get("outcome") == SKIPPED_OUTCOME:
+        return SKIPPED_TEXT
     if not report or record.get("outcome") in ("no_report", "no_geometry"):
         return None
 

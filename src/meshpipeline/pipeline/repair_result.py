@@ -396,7 +396,9 @@ def _section(state: Mapping, *, choice: str) -> dict:
     base: dict[str, Any] = {"choice": choice, "ran": False, "needs_review": False,
                             "auto_accepted": False, "review_bypass": bypass_review(state)}
     if choice == "off":
-        return base
+        # THE CUSTOMER SKIPPED REPAIR: recorded on the run, in the words the run said it in
+        from meshpipeline.pipeline.repair_goal import SKIPPED_TEXT
+        return {**base, "skipped_by_request": True, "summary": SKIPPED_TEXT}
     attempt = _sub(state, "repair_attempt")
     if not attempt:
         return base
@@ -464,7 +466,10 @@ def summary_text(sec: Mapping) -> str:
     from meshpipeline.pipeline.repair_progress import done_line
     counts = _sub(sec, "counts")
     if not sec.get("ran"):
-        return "Repair was not run" if sec.get("choice") == "off" else "Repair finished"
+        if sec.get("choice") == "off":
+            from meshpipeline.pipeline.repair_goal import SKIPPED_TEXT
+            return SKIPPED_TEXT
+        return "Repair finished"
     return done_line(_count(counts.get("fixed")), _count(counts.get("found")))
 
 
