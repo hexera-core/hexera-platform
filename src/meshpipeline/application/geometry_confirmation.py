@@ -568,11 +568,6 @@ def choice_sentences(record: Mapping) -> str:
                     f"{'they were' if n != 1 else 'it was'} dropped"
                     + ("; simplification uses the standard test load." if not (faces.get("held") or faces.get("loaded"))
                        else "."))
-    unchecked = faces.get("unchecked") if asked else None
-    if unchecked:
-        # the store, not the marks: the faces are on the part, they just could not be looked at
-        said.append("The faces you marked could not be checked just now, so simplification uses the standard test "
-                    "load.")
     declined = SIMPLIFY_DECLINED.get(str(record.get("simplify_declined") or "")) if not asked else None
     if declined:
         # ticked, then dropped at confirmation (api/v1/geometry.py): never silent

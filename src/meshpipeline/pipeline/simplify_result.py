@@ -156,7 +156,8 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
                 # RESUMED ELSEWHERE: a run restarted from its checkpoint on another worker fetches its geometry again
                 # - the upload (application/fenced_checkpointer) - and the simplified file stayed on the first
                 # worker, so the mesh is of the part as uploaded
-                out["said"] = RESUMED_WORDS
+                # nothing of the removal is shown as this mesh's: no "simplified" heading, meter or removed list
+                out = {"asked": out.get("asked", True), "ran": False, "outcome": "resumed", "said": RESUMED_WORDS}
             elif delivered and out.get("ran") and _repaired_after(state):
                 # where the part went: a handback repaired it, and it is handed back as the repaired STEP
                 out["said"] = f"{out['said']} {REPAIRED_AFTER_WORDS}"
@@ -187,11 +188,8 @@ RESUMED_WORDS = ("The features were removed, but the run then restarted on anoth
 def _meshed_other(state: Mapping) -> bool:
     """Whether a run that promoted a simplification meshed other geometry (not the simplified file, nor a handback's
     repair of it): a resume fetched the upload again."""
-    from meshpipeline.pipeline.simplify_promote import repair_followed_simplification, simplified_cad_is_meshed
-    simp = state.get("simplify_lineage") or {}
-    if not simp.get("simplified") or not state.get("geometry"):
-        return False
-    return not simplified_cad_is_meshed(state) and not repair_followed_simplification(state)
+    from meshpipeline.pipeline.simplify_promote import simplified_part_in_use
+    return bool(state.get("simplify_lineage")) and not simplified_part_in_use(state)
 
 
 def _repaired_after(state: Mapping) -> bool:

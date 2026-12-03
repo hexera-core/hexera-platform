@@ -261,8 +261,11 @@ def test_the_driver_says_not_carried_for_a_refused_carry_and_never_with_the_ai_o
     from meshpipeline.engines import fea_driver as FD
     body = inspect.getsource(FD)
     at = body.index('ai["not_carried"] = True')
-    gate = body[body.rindex("if ((state or {}).get('simplify_lineage')".replace("'", '"'), 0, at):at]
+    gate = body[body.rindex("if (simplified_here", 0, at):at]
     assert 'ai.get("status") != "off"' in gate and 'not (carried and ai.get("source") == "plan step")' in gate
+    # and both the carry and this line are of the part being meshed: never after a resume fetched the upload again
+    assert "simplified_here = simplified_part_in_use(state or {})" in body
+    assert "    if simplified_here:\n        from meshpipeline.engines import fea_ai_simplified as FAS" in body
 
 
 def test_the_upload_is_measured_in_a_child_that_its_bound_stops():

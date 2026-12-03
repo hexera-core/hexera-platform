@@ -2082,3 +2082,11 @@ run that promoted a repair or a simplification on a worker that then died meshes
 repair's lineage has the same gap. Keeping the derived file (uploading it at promotion, fetching it on resume) is the
 structural fix, and it is shared with the repair, so it is left for the owner; the simplification now says what
 happened.
+
+## 2026-12-05 - a thirtieth review: one defect and two small ones fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | on a run resumed on another worker (it meshes the upload: the twenty-ninth review), the reviewer was still told the removed features were missing "by design and not a finding" - a feature the mesher really lost would pass - and the FEA plan still carried the upload's AI answer and said the part was simplified | one test of whether the run still meshes the simplified part (`simplify_promote.simplified_part_in_use`: its geometry is the simplified file, or a handback's repair of it), read by the reviewer's note, the AI-fea-10 carry and the plan's "not carried" words alike, and by the result section |
+| 2 | small: the resumed card replaced only its sentence, so it still drew the "simplified" heading, the stiffness meter and the removed list beside words saying the mesh still has them | outcome `resumed`, `ran` false, the sentence alone |
+| 3 | small: the declaration's "could not be checked just now" words for "unchecked" marks, which nothing has written since the twenty-third review | removed. They were kept for records stored before that review - but those exist only in this branch's personal environment: the branch never shipped |

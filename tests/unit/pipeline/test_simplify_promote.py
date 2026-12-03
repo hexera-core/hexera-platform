@@ -254,5 +254,13 @@ def test_a_simplified_run_resumed_on_another_worker_says_its_mesh_is_of_the_uplo
                                                   "estimated_change": -0.0001}}
     assert section(state)["said"].startswith("Removed")          # meshed simplified: as before
     state["geometry"] = upload.to_state()                        # the resume's refresh
-    assert section(state)["said"] == RESUMED_WORDS
+    resumed = section(state)
+    assert resumed == {"asked": True, "ran": False, "outcome": "resumed", "said": RESUMED_WORDS}
     assert simplify_lineage_record(state)["meshed"] is False
+    # and the reviewer is not told the features are missing by design: every one is in this mesh
+    from meshpipeline.agents.reviewer.context import simplification_note
+    from meshpipeline.pipeline.simplify_promote import simplified_part_in_use
+    assert not simplified_part_in_use(state) and simplification_note(state) == ""
+    state["simplify_lineage"]["features"] = ["hole0"]
+    state["geometry"] = simplified.to_state()
+    assert simplified_part_in_use(state) and "hole0" in simplification_note(state)

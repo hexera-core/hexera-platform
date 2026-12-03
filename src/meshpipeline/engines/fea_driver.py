@@ -3161,7 +3161,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # ONE AI CLOCK for the carry and the question it falls back to: a slow model is waited for once. It starts when a
     # model may first be asked (the carry starts it after measuring the upload); unstarted, the AI step has its whole wait
     ai_clock: dict = {}
-    if (state or {}).get("simplify_lineage"):
+    from meshpipeline.pipeline.simplify_promote import simplified_part_in_use
+    simplified_here = simplified_part_in_use(state or {})   # never after a resume fetched the upload again
+    if simplified_here:
         from meshpipeline.engines import fea_ai_simplified as FAS
 
         carried = await FAS.decision(state or {}, record, surface, diag_m=diag_m, asked=asked, job_id=job_id, run=run,
@@ -3174,7 +3176,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                          wait_s=ai_left, kept=kept_ai)
     # NOT CARRIED, said in the plan's words (fea_ai.words): no carried answer, or one this part's brief refused (decide
     # then asked again) - never with the AI step off, where there was no answer to carry
-    if ((state or {}).get("simplify_lineage") and ai.get("status") != "off"
+    if (simplified_here and ai.get("status") != "off"
             and not (carried and ai.get("source") == "plan step")):
         ai["not_carried"] = True
     if carried and ai.get("source") == "plan step":

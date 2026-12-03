@@ -97,6 +97,19 @@ def repair_followed_simplification(state) -> bool:
     return bool(simp) and bool(rep) and rep.get("original") == simp.get("simplified")
 
 
+def simplified_part_in_use(state) -> bool:
+    """Whether the run's geometry is still the simplified part (or a handback's repair of it), so what reads the
+    lineage - the reviewer's note, the AI-fea-10 carry, the plan's words - is about the part being meshed. False with
+    no promoted simplification, and when a resume fetched the upload again (application/fenced_checkpointer: the
+    simplified file stayed on the worker that made it). With no geometry or identity to compare, the lineage decides."""
+    simp = (state or {}).get("simplify_lineage") or {}
+    if not simp:
+        return False
+    if not simp.get("simplified") or not (state or {}).get("geometry"):
+        return True
+    return simplified_cad_is_meshed(state) or repair_followed_simplification(state)
+
+
 def repaired_cad_state(state) -> dict | None:
     """The geometry to hand back as the REPAIRED CAD (application/pipeline_run.py), as state: the file a simplification
     replaced when the repair came first (`geometry` names the simplified bytes then), else the run's geometry - the

@@ -193,6 +193,11 @@ def simplification_note(state) -> str:
     which ones do not, and why. Built only from the promoted lineage, never from what was asked - on a dispute's
     re-review, the disputed job's (application/job_service.parent_simplify_lineage)."""
     lineage = state.get("simplify_lineage") if hasattr(state, "get") else None
+    if lineage:
+        from meshpipeline.pipeline.simplify_promote import simplified_part_in_use
+        if not simplified_part_in_use(state):
+            # resumed on another worker, which meshed the upload: every feature is there to be judged
+            return ""
     if (not lineage and hasattr(state, "get") and isinstance(state.get("user_dispute"), dict)
             and int(state.get("retry_count", 0) or 0) == 0):
         # ONLY THE FIRST REVIEW is of the disputed job's mesh (pipeline/graph.route_after_reviewer); a rebuild meshes
