@@ -9,6 +9,7 @@ import logging
 import os
 import uuid
 from collections.abc import MutableMapping
+from pathlib import Path
 from typing import Any
 
 import meshpipeline.agents.builder.settings as bcfg
@@ -1316,11 +1317,18 @@ async def _run_async(req: JobRequest) -> dict:
                             materialized as _mat,
                         )
                         _repaired = _mat(final_state)
+                        # THE CUSTOMER'S OWN FORMAT when the upload was not a STEP: the repaired STEP
+                        # is what was meshed; the copy beside it, read back and checked, is handed back
+                        # (pipeline/repair_attempt.py). No copy: the repaired STEP, as the line says.
+                        _copy = str(((final_state.get("repair_attempt") or {}).get("native_copy")
+                                     or {}).get("path") or "")
+                        _copy = _copy if _copy and Path(_copy).is_file() else ""
                         if _repaired is not None:
                             _lineage_handed_back = await deliver_repaired_cad(
                                 AsyncSessionLocal, job_id=job_id,
-                                local_path=_repaired.path,
-                                suffix=_repaired.ref.suffix_hint or ".step",
+                                local_path=_copy or _repaired.path,
+                                suffix=(Path(_copy).suffix.lower() if _copy
+                                        else _repaired.ref.suffix_hint or ".step"),
                                 owner_id=owner_id,
                                 delivery_attempt=int(final_state.get("retry_count", 0) or 0),
                                 execution_generation=_generation,
