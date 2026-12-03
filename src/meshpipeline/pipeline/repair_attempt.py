@@ -47,10 +47,60 @@ if TYPE_CHECKING:
 # So the worst case is the behaviour of not having tried, and the original upload remains immutable
 # and retrievable throughout. That is what makes doing this without asking defensible.
 
-#: Formats the bounded repair can rewrite. An IGES file is read and written back as STEP, which
-#: changes the suffix the builder stages from, so it is left for a later slice rather than
-#: half-handled here.
-_REPAIRABLE_SUFFIXES = {".step", ".stp"}
+#: ANY UPLOAD WHOSE CANONICAL FORM IS AN EXACT CAD SOLID IS REPAIRED (cad/ingest/canonical): a STEP as it is; a BREP or
+#: an ECXML model as the STEP ingest already converted it to; an IGES read the product's one way (cad/iges_read) and
+#: written as STEP in the unit it declares (cad/repair_formats). The repaired STEP is what the mesher stages from - its
+#: topology meshes better - and the customer's repaired download is a copy in their upload's own format where
+#: OpenCascade writes it (IGES, BREP), read back and checked; the repaired STEP otherwise, said plainly. A mesh upload
+#: (STL, OBJ, VTK, ...) has no B-rep to repair, so it is meshed as uploaded.
+_IGES_SUFFIXES = {".igs", ".iges"}
+
+#: Seconds an IGES upload may spend being written as STEP before the repair, and the repaired STEP being written
+#: back in the upload's format after it. A per-call timeout that catches a hang, not a budget (AGENTS.md CRS rule 1).
+FORMAT_CONVERT_TIMEOUT_S = 600.0
+
+
+def _canonical_kind(path: Path) -> str:
+    """"cad" for a canonical exact-CAD file (STEP, IGES), "surface" for a canonical mesh (STL, VTP), "" otherwise."""
+    from meshpipeline.contracts.intake_formats import format_for_suffix
+    fmt = format_for_suffix(path.suffix)
+    return fmt.kind.value if fmt is not None else ""
+
+
+async def _iges_as_step(iges: Path, job_id) -> tuple[Path | None, str]:
+    """(the IGES upload written as STEP beside it, "") or (None, why not in plain words). Off the event loop and
+    on a clock; never raises."""
+    from meshpipeline.cad.repair_formats import iges_to_step
+    step = iges.with_name(f"{iges.stem}-as-step.step")
+    try:
+        await asyncio.wait_for(asyncio.to_thread(iges_to_step, iges, step), timeout=FORMAT_CONVERT_TIMEOUT_S)
+    except TimeoutError:
+        logger.warning("node_repair_attempt: the IGES file was not converted to STEP within %.0fs - job_id=%s",
+                       FORMAT_CONVERT_TIMEOUT_S, job_id)
+        return None, "the IGES file could not be converted to STEP for repair in time"
+    except Exception as exc:  # noqa: BLE001 - a conversion that fails leaves the run on the original
+        logger.warning("node_repair_attempt: the IGES file could not be converted to STEP (%s) - job_id=%s",
+                       exc, job_id)
+        return None, "the IGES file could not be converted to STEP for repair"
+    return step, ""
+
+
+async def _native_copy(repaired_step: Path, fmt: str, label: str, upload: Path, job_id) -> dict:
+    """The repaired STEP written back in the upload's own format `fmt` for the customer, read back and checked
+    (cad/repair_formats.write_back): its record, or {"failed": why} / {"no_writer": True}. Never raises."""
+    from meshpipeline.cad.repair_formats import WRITERS, write_back
+    if fmt not in WRITERS:
+        return {"format": fmt, "label": label, "no_writer": True}
+    copy = repaired_step.with_name(f"{repaired_step.stem}{WRITERS[fmt]}")
+    try:
+        record = await asyncio.wait_for(asyncio.to_thread(write_back, repaired_step, fmt, copy, unit_of=upload),
+                                        timeout=FORMAT_CONVERT_TIMEOUT_S)
+        return {**record, "label": label}
+    except Exception as exc:  # noqa: BLE001 - the repaired STEP is delivered instead
+        logger.warning("node_repair_attempt: no %s copy of the repaired file (%s: %s) - delivering the STEP "
+                       "- job_id=%s", fmt, type(exc).__name__, exc, job_id)
+        return {"format": fmt, "label": label, "failed": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
 
 #: Measurements the attempt record already states as fields of ITS OWN, so carrying them inside
 #: `measurements` as well would store one fact twice and let the two copies disagree.
@@ -148,7 +198,7 @@ def _declined(reason: str, *, outcome: str, route: str = "", detail: dict | None
     """Nothing was changed, and the run says why. Never an error: the gate judges the original.
 
     `outcome` is the same why as a closed word (no_report, off, not_autonomous, no_geometry,
-    format, triage, timeout, unavailable, refused, failed, not_promoted, not_proved): the run's
+    format, mesh, iges_convert, triage, timeout, unavailable, refused, failed, not_promoted, not_proved): the run's
     Repair check line (pipeline/repair_words.py) is read from it, never from the reason's prose."""
     record = {"attempted": False, "reason": reason, "outcome": outcome, "route": route}
     if detail:
@@ -559,9 +609,16 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
         return _declined("there is no materialised geometry to repair", outcome="no_geometry")
 
     source = Path(original.path)
-    if source.suffix.lower() not in _REPAIRABLE_SUFFIXES:
+    kind = _canonical_kind(source)
+    if kind == "surface":
+        return _declined("a mesh upload has no B-rep to repair; it is meshed as uploaded", outcome="mesh")
+    if kind != "cad":
         return _declined(f"the bounded repair does not rewrite {source.suffix.lower()} files",
                          outcome="format")
+    from meshpipeline.cad.repair_formats import upload_format
+    uploaded, uploaded_label = upload_format(source)
+    upload = source
+    iges = source if source.suffix.lower() in _IGES_SUFFIXES else None
 
     # THE REPAIR LANE OPENS HERE: repair is on, and there is a file it may rewrite
     if lane is not None:
@@ -579,13 +636,24 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
         return {**_declined(f"triage routed this to {advice.route}", outcome="triage", route=advice.route,
                             detail={"reasons": list(advice.reasons),
                                     "abstain_reason": advice.abstain_reason},
-                            returned=await _returned_untouched(source, job_id)),
+                            # an IGES upload has no STEP to hand back unchanged
+                            returned=None if iges else await _returned_untouched(source, job_id)),
                 **_not_reached(state, job_id, advice.route)}
+
+    if iges is not None:
+        # AN IGES UPLOAD IS REPAIRED AS STEP: written as STEP in the unit it declares, so the upload's approved
+        # interpretation stages it exactly as it stages the IGES. A conversion that fails meshes the original.
+        converted, why = await _iges_as_step(iges, job_id)
+        if converted is None:
+            return {**_declined(why, outcome="iges_convert", route=advice.route),
+                    **_not_reached(state, job_id, advice.route)}
+        source = converted
 
     # THE REPAIRED FILE LIVES IN THE JOB'S OWN WORKSPACE, beside the materialised original, so it
     # survives for the builder that stages it. A resumed run re-materialises the original into the
     # same place and re-derives the repair, which is why the derived identity is deterministic.
-    destination = source.with_name(f"{source.stem}-repaired{source.suffix}")
+    destination = (iges.with_name(f"{iges.stem}-repaired.step") if iges is not None
+                   else source.with_name(f"{source.stem}-repaired{source.suffix}"))
 
     # A RUN ANSWERING A CHANGE REVIEW NEVER REPAIRS AGAIN (application/repair_held.py). The repair is
     # not deterministic, so a second repair is not the one the person reviewed: approved, the held
@@ -916,10 +984,18 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
             # auto-accept tier stayed inert for this run - said plainly rather than implied by a
             # tier that never fired.
             goal_record["auto_accept_reached_session"] = False
+    if uploaded and uploaded != "step" and not waiting:
+        # THE CUSTOMER'S REPAIRED DOWNLOAD MATCHES THEIR UPLOAD: a copy of the repaired STEP in their format, read
+        # back and checked. The mesher stages the STEP either way; with no writer, or a copy that fails, the
+        # customer gets the repaired STEP, and the line says so.
+        goal_record["native_copy"] = await _native_copy(destination, uploaded, uploaded_label, upload, job_id)
+        goal_record["original_format"] = uploaded
     if standalone and not waiting:
         # THE DELIVERABLE. Nothing promoted it (see above), so the ending node is the only thing
         # that can name these bytes for the terminal path to hand back.
         goal_record["repaired_path"] = str(destination)
+        if (goal_record.get("native_copy") or {}).get("path"):
+            goal_record["repaired_path"] = str(goal_record["native_copy"]["path"])
     returned_step = {} if waiting else _returned(measured, destination)
     if returned_step:
         # THE RETURNED STEP AND ITS HINTS SIDECAR (pipeline/repair_return.py), so the terminal
