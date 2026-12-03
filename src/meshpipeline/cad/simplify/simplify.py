@@ -41,6 +41,10 @@ logger = logging.getLogger(__name__)
 #: Seconds of CAD_SIMPLIFY_TIMEOUT_S kept back from the verification for the rebuild, the T0
 #: checks and the STEP write - the margin CAD repair keeps (conservative.DEADLINE_MARGIN_S).
 DEADLINE_MARGIN_S = 5.0
+#: what the attempt's clock keeps back for the staging proof that follows (pipeline/simplify_promote): the proof gives
+#: each staging rung at least 60 s (repair_promote.stages_for), so a simplification that ran to the last second would
+#: leave the proof a wait its first rung outlasts - an accepted simplification thrown away as `not_proved`
+STAGING_RESERVE_S = 90.0
 
 
 class SimplifyRefused(RuntimeError):
@@ -492,7 +496,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             "CAD simplification is switched off in this deployment (CAD_SIMPLIFY_ENABLED)")
     # THE ONE ABSOLUTE DEADLINE, taken at entry: the attempt node's wait_for started its clock
     # before this call, and every solve below spends a slice of this.
-    deadline = time.monotonic() + float(scfg.CAD_SIMPLIFY_TIMEOUT_S) - DEADLINE_MARGIN_S
+    deadline = time.monotonic() + float(scfg.CAD_SIMPLIFY_TIMEOUT_S) - DEADLINE_MARGIN_S - STAGING_RESERVE_S
     _occ()
     src, dest = Path(source), Path(destination)
     if src.resolve() == dest.resolve():

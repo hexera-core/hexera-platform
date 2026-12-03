@@ -717,3 +717,24 @@ def test_a_rebuild_its_clock_stopped_is_refused_as_late(tmp_path, monkeypatch):
         simplify_step_file(src, tmp_path / "out.step", verifier=_verify)
     m = caught.value.measurements
     assert m["refusal"] == "late" and m["remove_out_of_time"] >= 1 and not (tmp_path / "out.step").exists()
+
+
+def test_the_attempts_clock_keeps_a_slice_back_for_the_staging_proof(tmp_path, monkeypatch):
+    # the proof that follows gives each staging rung at least 60 s: a check allowed to run to the attempt's last
+    # second would leave it a wait its first rung outlasts
+    import time
+
+    from meshpipeline.cad.simplify import simplify as S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 300.0)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CHECK_S", 10_000.0)      # so the attempt's own deadline is the check's
+    src = _write_plate(tmp_path / "part.step")
+    verifier, seen = _verifier({4.0}), []
+
+    def _verify(*a, **k):
+        seen.append(k["deadline"] - time.monotonic())
+        return verifier(*a, **k)
+    t0 = time.monotonic()
+    simplify_step_file(src, tmp_path / "out.step", verifier=_verify)
+    spent = time.monotonic() - t0
+    assert seen and seen[0] <= 300.0 - S.DEADLINE_MARGIN_S - S.STAGING_RESERVE_S
+    assert seen[0] >= 300.0 - S.DEADLINE_MARGIN_S - S.STAGING_RESERVE_S - spent - 1.0

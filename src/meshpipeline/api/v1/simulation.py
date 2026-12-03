@@ -441,7 +441,11 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
 
 def simplification_section_of(final_result: dict | None) -> dict | None:
     """The job's `simplification` section: the terminal record's (pipeline/simplify_result.section),
-    or None before the run ends or on a run that recorded none. Never raises."""
+    or None before the run ends or on a run that recorded none. Never raises.
+
+    Served whole, on purpose: `said` and the checked rows are what the console shows; the rest are stable codes a
+    client can act on (`outcome`, `refusal`, `together`, `stopped`) and where the attempt's time went (`seconds`) -
+    none of it a secret or a model's text, and the live checks of a deployment read it here."""
     stored = (final_result or {}).get("simplification") if isinstance(final_result, dict) else None
     return dict(stored) if isinstance(stored, dict) and stored else None
 

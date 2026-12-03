@@ -127,6 +127,34 @@ def test_a_picked_face_no_longer_on_the_model_is_told_and_nothing_is_guessed(tmp
     assert "no other face was guessed" in r["delivered"]
 
 
+def test_a_picked_face_renumbered_by_a_simplification_is_found_by_its_area_and_centre(tmp_path):
+    # removing features (or repairing) numbers the faces afresh: the bore keeps its area and centre, not its number
+    ws = _stage(_block(), tmp_path / "block")
+    bore = _bore(ws)
+    from meshpipeline.engines import fea_driver as FD
+
+    _record, surface, _diag = FD.measure_staged(ws)
+    fm = FM.from_surface(surface, scale_to_m=1.0)
+    other = next(n for n in fm.names if n != bore["id"])
+    req = {"local": [{"id": "r2", "where": "the face you picked (x)", "what": "size", "mm": 1.0, "quote": LOCAL,
+                      "faces": [other], "labels": [bore["label"]], "sigs": [bore["sig"]], "rule": "NOTE-17"}]}
+    ps = PW.with_picks(None, req, surface)
+    assert ps["features"] == {"Pick_1": [bore["id"]]} and ps["dropped"] == []      # on the bore, under its own number
+    assert FM.find_face(fm, other, bore["sig"]) == bore["id"]
+
+
+def test_a_pick_two_faces_fit_is_never_guessed(monkeypatch):
+    class _Map:
+        names = ["Face_1", "Face_2", "Face_3"]
+    fits = {"Face_2", "Face_3"}
+    monkeypatch.setattr(FM, "same_face", lambda fm, name, sig, scale=1.0: name in fits)
+    assert FM.find_face(_Map(), "Face_1", {}) is None                  # two fit: neither
+    fits.discard("Face_3")
+    assert FM.find_face(_Map(), "Face_1", {}) == "Face_2"              # one fits: that one
+    fits.add("Face_1")
+    assert FM.find_face(_Map(), "Face_1", {}) == "Face_1"              # its own number first
+
+
 def test_a_unit_typed_with_the_pick_is_read_back_in_its_own_unit():
     assert PW._unit_of(2.54, "0.1 in here") == pytest.approx((0.1, "in"))
     assert PW._unit_of(2.0, "2 mm here") == (2.0, "mm")

@@ -1681,3 +1681,25 @@ nist_ctc_05 back to 13 kept (hole13 verified at 115.5 s against the 120 s check 
 | 2 | every abstention of the check was told as "too large", including a standard load with no faces to sit on and a failed driver solve | each by its reason (`ABSTAINED_BY_WHY`); the load's tells the customer that marking where the part is held and loaded lets the check use theirs |
 | 3 | after a handback repaired the simplified part, an IGES upload's repaired CAD was the copy made of the repair before the simplification - the removed features back, the handback's fix missing | that copy is handed back only when the repaired CAD is the repair it was made of (`native_copy_path`) |
 | 4 | small: the features' change measured together was printed with a "+" on an unsigned value | "removed together they changed stiffness by 0.1200%" |
+
+Verified (the eighth review's fixes, c3a749fd8): lint, typecheck (0 new) and check-fast pass; the affected pipeline,
+application and API tests pass (1,027). Live on raymond, 961d1b8a0: the heat sink simplified (24 fillets, 0.003%;
+check 27.9 s, staging proof 2.2 s), its manifest built from simplified geometry, the source named, no gaps.
+
+## 2026-12-04 (late) - a ninth review: two defects and two small ones fixed, one kept on purpose
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a face picked in a note for a size (NOTE-17) was kept only under its own number, and removing features numbers the faces afresh, so an untouched picked face could be dropped as "no longer on the model" | a pick is its numbered face when that still has its area and centre, else the ONE face that does (`face_map.find_face`, the rule `resolve_picks` already used); two that fit are never guessed between |
+| 2 | the staging proof gives each rung at least 60 s, so a simplification that ran to its last second left the proof a wait its first rung outlasts: an accepted simplification lost as `not_proved` | the attempt's own deadline keeps 90 s back for the proof (`STAGING_RESERVE_S`) |
+| 3 | small: a run parked for a review of its repair said "the run stopped before simplification", though it resumes through it | parked, the section says nothing yet (`waiting_for_review`) |
+| 4 | small: the tick was carried onto a part meshed as a shell, which simplification (a closed solid's rewrite) can only refuse | dropped at confirmation, as for "Mesh as uploaded" and "Repair CAD only" |
+
+Kept on purpose: the review asked that the job API's `simplification` section serve only words and rows. Its codes
+(`outcome`, `refusal`, `together`, `stopped`) are stable values a client can act on, and `seconds` is where the
+attempt's time went - nothing secret, and what the live checks read; said so where the section is served.
+
+A known limit, told rather than silent: a face picked in a note that is itself on a feature simplification removes
+(a hole filled) is gone from the part, and the run says so ("the face you picked ... is no longer on the model as
+meshed"). Keeping such features would need the note's picks scaled onto the part before removal, as the stage's marks
+are; not done here.

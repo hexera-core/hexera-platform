@@ -773,8 +773,9 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
     .bind_picks: a `local` entry with `faces` and their `sigs`) as an area of its own, `Pick_n` (`feature`, its
     faces in `features`, `in_part`), and an entry tied to it with the user's quote and numbers, checked by the same
     rules as any other (`check`: quote in the words, numbers in the quote, size sane for the area). Each picked face
-    is kept only when it is still the face picked on THIS run's own surface (cad/face_map.same_face: its area and
-    centre); one that is not is told, never guessed. The user's pick wins over the reader on the same words: an entry
+    is kept only when it is still the face picked on THIS run's own surface (cad/face_map.find_face: its area and
+    centre, under its own number or the one face that has them - a repaired or simplified part numbers its faces
+    afresh); one that is not is told, never guessed. The user's pick wins over the reader on the same words: an entry
     the reader tied to a whole part for those words is dropped (a size typed with a pick is never the part's).
     Pure; never raises; `ps` unchanged when nothing was picked."""
     picks = [e for e in (req or {}).get("local") or [] if isinstance(e, Mapping) and e.get("faces")]
@@ -804,12 +805,17 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
         sigs = list(e.get("sigs") or [])
         labels = list(e.get("labels") or [])
         quote = " ".join(str(e.get("quote") or "").split())[:300]
-        kept: list[str] = []
+        kept: list[str] = []        # the faces on this run's surface
+        kept_from: list[str] = []   # ...as the user picked them, for their labels
         gone: list[str] = []
         for i, f in enumerate(ids):
             sig = sigs[i] if i < len(sigs) and isinstance(sigs[i], Mapping) else None
-            ok = fm is not None and sig is not None and FM.same_face(fm, f, dict(sig))
-            (kept if ok else gone).append(f)
+            now = FM.find_face(fm, f, dict(sig)) if fm is not None and sig is not None else None
+            if now is None:
+                gone.append(f)
+            elif now not in kept:
+                kept.append(now)
+                kept_from.append(f)
         for f in gone:
             label = labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else f
             dropped.append(f'"{quote}": the face you picked ({label}) {GONE_WORDS}')
@@ -819,7 +825,8 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
         sel = np.isin(fm.label, [fm.names.index(f) for f in kept])
         pts = fm.xyz[np.unique(fm.tris[sel])].astype(float) * 1000.0
         diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))) if len(pts) else 0.0
-        shown = [labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else f for f in kept]
+        shown = [labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else f
+                 for f in kept_from]
         where = (f"the face you picked ({shown[0]})" if len(kept) == 1 else
                  f"the {len(kept)} faces you picked ({'; '.join(shown[:3])}{'; ...' if len(shown) > 3 else ''})")
         if e.get("marked"):

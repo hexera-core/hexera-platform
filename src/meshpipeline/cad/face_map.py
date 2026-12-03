@@ -283,6 +283,16 @@ def same_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> bool:
     return float(np.linalg.norm(np.asarray(mine["centroid_m"]) - cen)) <= SAME_CENTRE_SHARE * fm.diag_m * scale
 
 
+def find_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> str | None:
+    """The face of this map that is the one picked as `name` with `sig`: `name` itself when it still has that area and
+    centre, else the ONE face that does (a repaired or simplified part numbers its faces afresh), else None - two
+    that fit are not told apart by guessing."""
+    if same_face(fm, name, sig, scale=scale):
+        return str(name)
+    hits = [n for n in fm.names if n != str(name) and same_face(fm, n, sig, scale=scale)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def highlight(fm: FaceMap, k: int, *, scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
     """Face k's own triangles for the viewer to tint: (points float32 (n, 3) in the skin's unit, tris uint32)."""
     sel = fm.tris[fm.label == k]

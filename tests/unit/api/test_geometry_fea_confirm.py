@@ -368,3 +368,17 @@ async def test_simplify_is_carried_in_only_where_the_stage_offers_it(stage, monk
     assert only["simplify"] is False and "Simplify: on" not in only["message"]
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert (await confirmed(["stress testing"]))["simplify"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_part_meshed_as_a_shell_drops_the_simplify_tick(stage, monkeypatch):
+    # simplification rewrites and checks a closed solid: a surface would be refused after its features were found
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["FEA, shell meshing"])
+    _cad(store, _SHELL_PART)
+    await route.get_check(SID, "alice", "org-1")
+    out = await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True), "alice", "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["fea_mesh_as"] == "shell" and record["simplify"] is False and record["simplify_faces"] == {}
+    assert "Simplify: on" not in out["message"]

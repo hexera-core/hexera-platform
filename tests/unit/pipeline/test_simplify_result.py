@@ -255,8 +255,9 @@ def test_a_simplification_the_customer_skipped_by_meshing_as_uploaded_says_so():
 
 
 def test_a_run_that_stopped_before_simplification_never_says_it_was_meshed():
-    # parked for a review, a standalone repair, a lost approved repair, a failure before the simplify nodes
-    for state in ({"repair_review_wait": True}, {"repair_attempt": {"outcome": "candidate_lost"}}, {}):
+    # a standalone repair, a lost approved repair, a failure before the simplify nodes (a run parked for a review is
+    # not stopped: test_a_run_parked_for_a_repair_review_claims_nothing_of_its_simplification_yet)
+    for state in ({"repair_attempt": {"outcome": "candidate_lost"}}, {}):
         s = section({"simplify_requested": True, **state})
         assert s["outcome"] == "not_reached" and "meshed" not in s["said"]
     # even after a repair was promoted (the repaired-part rewording finds nothing to change)
@@ -361,3 +362,9 @@ def test_a_refusal_after_the_check_passed_features_names_the_refusal_not_the_che
                                                                  "detail": {"measurements": m}}})
     assert s["said"].startswith("The simulation check passed 2 features, but ") and words in s["said"]
     assert "none could be shown" not in s["said"] and s["said"].endswith("meshed as uploaded.")
+
+
+def test_a_run_parked_for_a_repair_review_claims_nothing_of_its_simplification_yet():
+    # it resumes through simplification once the repair is reviewed: "stopped before simplification" would be wrong
+    s = section({"simplify_requested": True, "repair_review_wait": True})
+    assert s["outcome"] == "waiting_for_review" and s["said"] == "" and s["ran"] is False

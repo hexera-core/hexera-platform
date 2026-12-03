@@ -1028,6 +1028,10 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
                                        "fea_shell_elements_by": _elements["by"],
                                        "mesh_as_summary": " ".join(w for w in (shell_check.declaration_words(_settled),
                                                                                _elements["words"]) if w)})
+        # ...and never on a part meshed as a shell: simplification rewrites a closed solid and checks it as one, so a
+        # surface would be refused as "did not leave a valid solid" after the time spent finding its features
+        if body.simplify and body.fea_mesh_as == "shell":
+            body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
         proposed = _stored_check.get("proposal") or {}
         body = body.model_copy(update={
             "input_kind": "solid-body", "flow": None, "openings": [], "seed_point_mm": None,

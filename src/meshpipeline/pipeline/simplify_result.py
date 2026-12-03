@@ -170,6 +170,11 @@ def _section(state: Mapping) -> dict:
         # "Mesh my file as uploaded" routes the run past repair and simplification alike (pipeline/graph.py
         # route_after_engine_select): the run says that was the customer's choice, not a failure of the check
         outcome = "as_uploaded"
+    if not attempt and state.get("repair_review_wait"):
+        # PARKED for a person's review of the repair (pipeline/repair_attempt.py): the run has not stopped, it resumes
+        # through simplification once reviewed - so nothing is said of it yet
+        out.update(outcome="waiting_for_review", said="")
+        return out
     if not attempt and outcome != "as_uploaded":
         # every path to the mesher passes the simplify nodes (pipeline/graph.py), so no record means the run never got
         # there; a dispute re-reviews a mesh delivered before, and says nothing of it here
