@@ -1937,3 +1937,15 @@ Kept, with reasons:
   session, and only when a shell was asked for).
 - The download label "(.step)" on a `.stp` file: the same format, and the same label repaired and returned CAD carry.
 - The branch's size: the split into six PRs, above.
+
+## 2026-12-05 - a twenty-second review: one defect said, two kept with reasons
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a simplified run whose AI-fea-10 carry failed (the upload not measured in time, no answer that held on it, no faces matched) planned on its own, and the plan could differ from the one costed at the plan step, without a word | the plan's words say so: the AI's choices for the part as uploaded could not be carried over, so the mesh was planned on its own and can differ from the plan shown before the run. The plan step's answer cannot stand in uncarried (it names the upload's zones), and where the upload was not measured there is no map to carry it by; where it holds on the upload the carry already uses it without asking a model |
+
+Kept, with reasons:
+- That a pooled child's `readline()` could block past its budget after `select` saw a partial line. The child answers
+  with one short line (its spec path) in one flushed write, under PIPE_BUF, which a pipe delivers whole: readable
+  means the line is there.
+- The branch's size: the split into six PRs, above.

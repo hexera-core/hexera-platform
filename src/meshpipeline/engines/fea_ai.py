@@ -594,13 +594,22 @@ def section(decision: Mapping | None, applied: list[dict], *, status: str, note:
             "applied": list(applied), "dropped": list(problems or [])}
 
 
+#: a simplified part planned without the upload's AI answer (engines/fea_ai_simplified gave none)
+NOT_CARRIED_WORDS = ("This part was simplified, and the AI's choices made for the part as uploaded could not be "
+                     "carried over to it, so its mesh was planned on its own and can differ from the plan shown before "
+                     "the run.")
+
+
 def words(ai: Mapping | None, plan: Mapping | None = None) -> list[str]:
     """The AI's part of the plan's words (design 3.8), the rules' own numbers stay in the rules' lines.
     `plan`: the final plan, so the words say the limit it holds and whether it had to coarsen."""
     if not ai:
         return []
+    # AI-fea-10 could not carry the upload's answer to a simplified part: said, so a plan that differs from the one
+    # costed before the run (on the part as uploaded) is never a silent change
+    alone = [NOT_CARRIED_WORDS] if ai.get("not_carried") else []
     if ai.get("status") != "used":
-        return [str(ai.get("note") or "")] if ai.get("note") else []
+        return ([str(ai.get("note") or "")] if ai.get("note") else []) + alone
     d = ai.get("decision") or {}
     out = [f"What mattered for this {d.get('analysis', 'static')} analysis: {d.get('matters')}".strip()]
     out += [str(w) for w in d.get("words") or []]
@@ -628,7 +637,7 @@ def words(ai: Mapping | None, plan: Mapping | None = None) -> list[str]:
     # an element count the user named is said with the plan's own words (fea_plan.target_words, PLAN-fea-27)
     for j in d.get("joints") or []:
         out.append(f"Suggested for {j['pair']}: {j['suggest']} ({j['reason']}). Please confirm.")
-    return [w for w in out if w]
+    return [w for w in out + alone if w]
 
 
 def decisions(ai: Mapping | None) -> list[dict]:

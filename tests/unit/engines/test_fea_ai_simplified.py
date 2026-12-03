@@ -228,3 +228,11 @@ def test_the_carry_keeps_to_the_runs_one_ai_clock_which_starts_after_the_upload_
     monkeypatch.setattr(FA, "decide", _decide)
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j", clock=clock)) is None
     assert "until" in clock and waits and waits[0] > 599.0
+
+
+def test_a_simplified_plan_made_without_the_carry_says_so():
+    from meshpipeline.engines import fea_ai as FA
+    used = {"status": "used", "decision": {"matters": "the bore"}, "not_carried": True}
+    assert FA.NOT_CARRIED_WORDS in FA.words(used)
+    assert FA.words({"status": "no_time", "note": "no time", "not_carried": True}) == ["no time", FA.NOT_CARRIED_WORDS]
+    assert FA.NOT_CARRIED_WORDS not in FA.words({"status": "used", "decision": {"matters": "the bore"}})
