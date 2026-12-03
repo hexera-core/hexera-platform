@@ -964,6 +964,10 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     body = body.model_copy(update={
         "check_mode": THERMAL_CHECK if _stored_check.get("check_mode") == THERMAL_CHECK
         else fea_check.STAGE_FEA if _fea else ""})
+    # SIMPLIFICATION ONLY WHERE IT IS OFFERED (simplify_offer): its check is a structural stiffness check, so a flow or
+    # thermal run, or a deployment without it, never carries the tick in - whatever an API client sent
+    if body.simplify and not simplify_offer(fea_check.STAGE_FEA if _fea else "", {})["simplify_available"]:
+        body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
     if body.check_mode == fea_check.STAGE_FEA:
         facts = _stored_check.get("facts") or {}
         _live = fea_check.check_live(_stored_check)

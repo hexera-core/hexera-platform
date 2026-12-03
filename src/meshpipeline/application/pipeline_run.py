@@ -1339,9 +1339,12 @@ async def _run_async(req: JobRequest) -> dict:
                         from meshpipeline.pipeline.geometry_state import (
                             materialized as _mat,
                         )
-                        _simp = final_state.get("simplify_lineage") or {}
-                        _repaired = (_MG.from_state(_simp.get("replaced_geometry"))
-                                     if _simp else _mat(final_state))
+
+                        # the file a simplification replaced when the repair came first; the run's own
+                        # geometry when a handback repaired the simplified part (what was meshed)
+                        from meshpipeline.pipeline.simplify_promote import repaired_cad_state
+                        _rep_state = repaired_cad_state(final_state)
+                        _repaired = _MG.from_state(_rep_state) if _rep_state else _mat(final_state)
                         # THE CUSTOMER'S OWN FORMAT when the upload was not a STEP: the repaired STEP
                         # is what was meshed; the copy beside it, read back and checked, is handed back
                         # (pipeline/repair_attempt.py). No copy: the repaired STEP, as the line says.
@@ -1409,7 +1412,10 @@ async def _run_async(req: JobRequest) -> dict:
         # above: a run with repair off has no repair report and must still hand its part back.
         # Best-effort like every evidence delivery; only being FENCED stops this worker.
         _simp_lineage = final_state.get("simplify_lineage") or {}
-        if _simp_lineage.get("simplified_geometry"):
+        from meshpipeline.pipeline.simplify_promote import simplified_cad_is_meshed
+        # ONLY WHILE IT IS WHAT WAS MESHED: a handback that repaired the simplified part meshed other bytes, and those
+        # are handed back as the repaired CAD above
+        if _simp_lineage.get("simplified_geometry") and simplified_cad_is_meshed(final_state):
             from meshpipeline.application.execution_fence import (
                 StaleWorkerFenced as _SimpFenced,
             )

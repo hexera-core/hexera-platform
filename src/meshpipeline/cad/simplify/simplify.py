@@ -365,6 +365,27 @@ def corner_making(original, simplified, features) -> list[str]:
     return making
 
 
+#: why a feature whose removal leaves a new sharp inside corner stays in the part
+CORNER_WHY = "removing it leaves a sharp inside corner"
+
+
+def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, sigs: Mapping, tol: float,
+                         failed: dict) -> tuple[object, list[str]]:
+    """NO NEW INSIDE CORNER: the features whose removal leaves one are put back and the rest removed again from the
+    original, until no removal does (a smaller set extends its faces differently, so each round is checked again).
+    Each round puts back at least one feature, so it ends. (shape, removed ids); `failed` gains why."""
+    while removed:
+        making = corner_making(shape, simplified, [by_id[fid] for fid in removed])
+        if not making:
+            break
+        failed.update(dict.fromkeys(making, CORNER_WHY))
+        rest = [fid for fid in removed if fid not in making]
+        simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol)
+                                         if rest else (shape, [], {}))
+        failed.update(refailed)
+    return simplified, list(removed)
+
+
 def adds_material(c) -> bool | None:
     """Whether removing the candidate adds material: a hole is filled, a convex round is squared off (True); a
     concave fillet's corner is cut away (False). None for anything else. The check's bound rests on it and checks
@@ -490,19 +511,11 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
                                                   deadline=removal_deadline)
     # where the attempt's time went, for the run's record (pipeline/simplify_result: `seconds`)
     measurements["seconds"] = {"remove": round(time.monotonic() - t_remove, 1)}
-    if removed:
-        # NO NEW INSIDE CORNER: a removal that leaves one is put back, and the rest removed again from the original
-        by_cid = {c.id: c for c in chosen}
-        making = corner_making(shape, simplified, [by_cid[fid] for fid in removed])
-        if making:
-            failed.update(dict.fromkeys(making, "removing it leaves a sharp inside corner"))
-            rest = [fid for fid in removed if fid not in making]
-            simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol)
-                                             if rest else (shape, [], {}))
-            failed.update(refailed)
+    by_cid = {c.id: c for c in chosen}
+    simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed)
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
-        corner = "removing it leaves a sharp inside corner"
+        corner = CORNER_WHY
         late = sum(1 for w in failed.values() if w == REMOVE_LATE_WHY)
         if late:
             measurements["remove_out_of_time"] = late
@@ -521,6 +534,12 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             raise SimplifyRefused(str(exc), measurements=measurements) from None
         simplified, removed, too_much = trimmed
         failed.update(too_much)
+        # the cut-down set was removed again from the original: its own corners are checked
+        simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed)
+        if not removed:
+            measurements.update(operations=_rows(chosen, skipped, failed, None))
+            raise SimplifyRefused("every removal inside the volume cap would leave a sharp inside corner",
+                                  measurements=measurements)
         try:
             measurements["t0"] = t0_checks(shape, simplified)
         except SimplifyRefused as again:
@@ -564,6 +583,13 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         if set(rebuilt) != set(accepted):
             measurements["rebuild_failed"] = dict(refailed)
             raise SimplifyRefused("the accepted features could not be removed again on their own",
+                                  measurements=measurements)
+        # removed without the others, their faces can extend differently: a new inside corner refuses the part,
+        # since dropping more would leave a set the check did not measure
+        making = corner_making(shape, simplified, [by_cid[fid] for fid in accepted])
+        if making:
+            measurements["rebuild_corners"] = making
+            raise SimplifyRefused("removing only the accepted features would leave a sharp inside corner",
                                   measurements=measurements)
         try:
             measurements["t0"] = t0_checks(shape, simplified)

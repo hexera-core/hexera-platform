@@ -83,3 +83,34 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             "simplified_geometry": simplified.to_state(),
         },
     }
+
+
+def repair_followed_simplification(state) -> bool:
+    """Whether a repair was promoted AFTER the simplification (a mesher handback repaired the simplified part): its
+    lineage's original is then the simplified file. A repair before it is what the simplification replaced."""
+    simp, rep = state.get("simplify_lineage") or {}, state.get("repair_lineage") or {}
+    return bool(simp) and bool(rep) and rep.get("original") == simp.get("simplified")
+
+
+def repaired_cad_state(state) -> dict | None:
+    """The geometry to hand back as the REPAIRED CAD (application/pipeline_run.py), as state: the file a simplification
+    replaced when the repair came first (`geometry` names the simplified bytes then), else the run's geometry - the
+    repaired part, including a simplified one a handback repaired, which is what was meshed."""
+    simp = state.get("simplify_lineage") or {}
+    if simp and not repair_followed_simplification(state):
+        return simp.get("replaced_geometry")
+    return state.get("geometry")
+
+
+def simplified_cad_is_meshed(state) -> bool:
+    """Whether the simplified file is still the geometry the mesh is built from, so it may be handed back as "the part
+    the mesh was built from": not when a later step (a handback repair) replaced it."""
+    from meshpipeline.contracts.geometry_source import MaterializedGeometry
+    simp = state.get("simplify_lineage") or {}
+    if not simp.get("simplified_geometry") or repair_followed_simplification(state):
+        return False
+    try:
+        meshed = MaterializedGeometry.from_state(state.get("geometry"))
+    except Exception:  # noqa: BLE001 - a geometry that cannot be read is not shown to be the simplified one
+        return False
+    return meshed is not None and meshed.ref.identity() == simp.get("simplified")

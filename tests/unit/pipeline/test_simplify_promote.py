@@ -99,3 +99,57 @@ def test_it_refuses_what_repair_promotion_refuses(tmp_path, staging):
     staging[1]["ok"] = False
     with pytest.raises(PromotionRefused, match="does not stage for gmsh"):
         promote(state, simplified=_simplified(tmp_path, original), engine="gmsh")
+
+
+# WHICH FILES ARE HANDED BACK: the order of a repair and a simplification decides
+
+
+def _geo(tmp_path, name):
+    from tests._geometry_support import materialized
+    sub = tmp_path / name
+    sub.mkdir()
+    return materialized(sub, marker=name)
+
+
+def _lineages(upload, repaired, simplified, *, handback=None):
+    """A run's lineage: repaired (or not) before the simplification, and optionally a handback after it."""
+    from meshpipeline.pipeline.simplify_promote import (
+        repair_followed_simplification,
+        repaired_cad_state,
+        simplified_cad_is_meshed,
+    )
+    before = repaired or upload
+    state = {"geometry": (handback or simplified).to_state(),
+             "simplify_lineage": {"original": before.ref.identity(), "simplified": simplified.ref.identity(),
+                                  "replaced_geometry": before.to_state(),
+                                  "simplified_geometry": simplified.to_state()}}
+    if repaired is not None:
+        state["repair_lineage"] = {"original": upload.ref.identity(), "repaired": repaired.ref.identity()}
+    if handback is not None:
+        state["repair_lineage"] = {"original": simplified.ref.identity(), "repaired": handback.ref.identity()}
+    return state, repaired_cad_state, repair_followed_simplification, simplified_cad_is_meshed
+
+
+def test_a_repair_before_the_simplification_is_handed_back_as_the_repaired_file(tmp_path):
+    upload, repaired, simplified = (_geo(tmp_path, n) for n in ("upload", "repaired", "simplified"))
+    state, repaired_cad, after, meshed = _lineages(upload, repaired, simplified)
+    assert not after(state)
+    assert repaired_cad(state)["ref"]["sha256"] == repaired.ref.sha256     # not the simplified bytes it meshed
+    assert meshed(state)                                                   # and the simplified file is the mesh's
+
+
+def test_a_handback_repair_after_the_simplification_is_what_was_meshed_and_handed_back(tmp_path):
+    upload, simplified, handback = (_geo(tmp_path, n) for n in ("upload", "simplified", "handback"))
+    state, repaired_cad, after, meshed = _lineages(upload, None, simplified, handback=handback)
+    assert after(state)
+    # never the upload labelled repaired: the repaired file is the handback's, which the mesh was built from
+    assert repaired_cad(state)["ref"]["sha256"] == handback.ref.sha256
+    assert not meshed(state)                     # the simplified file is no longer what the mesh was built from
+
+
+def test_a_simplification_alone_hands_back_the_simplified_file(tmp_path):
+    upload, simplified = (_geo(tmp_path, n) for n in ("upload", "simplified"))
+    state, repaired_cad, after, meshed = _lineages(upload, None, simplified)
+    assert not after(state) and meshed(state)
+    state["geometry"] = upload.to_state()        # something else is meshed now: not shown as the mesh's part
+    assert not meshed(state)

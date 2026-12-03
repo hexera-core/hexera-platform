@@ -344,3 +344,21 @@ async def test_a_closed_skin_with_a_gap_is_refused_with_both_ways_on_until_a_she
     record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
     assert record["fea_mesh_as"] == "shell" and record["fea_shell_thickness_mm"] == 0.8
     assert "0.8 mm thick" in out["message"]
+
+
+@pytest.mark.asyncio
+async def test_simplify_is_carried_in_only_where_the_stage_offers_it(stage, monkeypatch):
+    # its check is a structural stiffness check: a flow run, or a deployment without it, never carries the tick
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    body = {"unit": "mm", "size_mm": [200.0, 100.0, 5.0], "scale_to_m": 0.001, "simplify": True}
+
+    async def confirmed(words, **extra):
+        _, store = stage(words)
+        await route.confirm_check(SID, route.ConfirmIn(**body, **extra), "alice", "org-1")
+        return json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert (await confirmed(["stress testing"]))["simplify"] is True
+    flow = await confirmed(["airflow over it"], input_kind="body-surface", flow="external")
+    assert flow["simplify"] is False and flow["simplify_faces"] == {}
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
+    assert (await confirmed(["stress testing"]))["simplify"] is False

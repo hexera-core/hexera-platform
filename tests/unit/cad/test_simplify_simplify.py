@@ -501,3 +501,35 @@ def test_picks_are_matched_on_the_part_s_real_extent_not_its_quick_box():
             {"id": f"Face_{k}", "sig": {"area_m2": sig.area * s * s, "centroid_m": [v * s for v in sig.centroid]}})
     held, loaded, note = resolve_picks(disc, picks)
     assert note == "" and held == [1] and sorted(loaded) == list(range(2, len(V.face_sigs(disc)) + 1))
+
+
+def test_new_corners_are_checked_again_after_every_put_back(monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    # removing a and b together leaves a corner at a; removing b alone then leaves one at b
+    corners = {frozenset("ab"): ["a"], frozenset("b"): ["b"], frozenset(): []}
+    monkeypatch.setattr(S, "corner_making", lambda original, shape, feats: corners[frozenset(shape)])
+    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol: (frozenset(f for f, _ in feats),
+                                                                         [f for f, _ in feats], {}))
+    failed: dict = {}
+    shape, removed = S._without_new_corners("orig", frozenset("ab"), ["a", "b"], {"a": "A", "b": "B"},
+                                            {"a": (), "b": ()}, 1e-6, failed)
+    assert removed == [] and shape == "orig" and failed == {"a": S.CORNER_WHY, "b": S.CORNER_WHY}
+    corners[frozenset("b")] = []
+    failed = {}
+    shape, removed = S._without_new_corners("orig", frozenset("ab"), ["a", "b"], {"a": "A", "b": "B"},
+                                            {"a": (), "b": ()}, 1e-6, failed)
+    assert removed == ["b"] and failed == {"a": S.CORNER_WHY}
+
+
+def test_a_corner_left_by_removing_only_the_accepted_features_refuses_the_part(tmp_path, monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    src = _write_plate(tmp_path / "part.step")
+    calls = []
+
+    def corners(original, shape, feats):
+        calls.append([f.id for f in feats])
+        return [feats[0].id] if len(calls) > 1 else []      # clean together, a corner once rebuilt alone
+    monkeypatch.setattr(S, "corner_making", corners)
+    with pytest.raises(SimplifyRefused, match="removing only the accepted features") as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0}))
+    assert not (tmp_path / "out.step").exists() and caught.value.measurements["rebuild_corners"]
