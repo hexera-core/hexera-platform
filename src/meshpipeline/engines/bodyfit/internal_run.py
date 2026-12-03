@@ -224,7 +224,173 @@ def _undo_gate_if_unfillable(ws: Path, spec: dict, surf: dict, record: dict, *, 
 
 
 def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
-    """The internal native run (LAD-cfd-25); the same result shape as runner._run_bodyfit_local."""
+    """The internal native run (LAD-cfd-25); the same result shape as runner._run_bodyfit_local. A fluid of several
+    separate spaces, each with its own inlet and outlet (the plan's "spaces", INS-53), is meshed space by space and the
+    meshes put side by side in one (run_spaces)."""
+    spaces = [sp for sp in spec.get("spaces") or [] if isinstance(sp, dict) and sp.get("openings")]
+    if len(spaces) > 1:
+        return run_spaces(ws, spec, spaces, timeout=timeout, bashrc=bashrc)
+    return _run_one(ws, spec, timeout=timeout, bashrc=bashrc)
+
+
+#: LAD-cfd-25, SEPARATE SPACES: each space's own case (its solid or wall, its caps, the plan's sizes), under the case
+SPACES_DIR = "_spaces"
+
+
+def space_spec(spec: dict, space: dict, weight: float) -> dict:
+    """One space's plan: the case's, with only that space's openings, its own point inside and volume, and its share
+    (`weight`, by volume) of the cell estimate."""
+    names = set(space.get("openings") or [])
+    sub = {k: v for k, v in spec.items() if k != "spaces"}
+    sub["ports"] = [p for p in spec.get("ports") or [] if p.get("name") in names]
+    if space.get("point"):
+        sub["interior_point"] = [float(v) for v in space["point"]]
+    if space.get("volume_m3"):
+        sub["volume_m3"] = float(space["volume_m3"])
+    for k in ("estimated_cells", "volume_cells"):
+        if spec.get(k):
+            sub[k] = max(1, int(float(spec[k]) * weight))
+    return sub
+
+
+def stage_space(ws: Path, sub: Path, spec: dict, space: dict, weight: float) -> dict:
+    """One space's case in `sub`: its solid (bodyfit_fluid.brep) or its wrapped wall (fluid_boundary.stl), the fluid
+    record with its caps alone, the plan's size file and its plan (space_spec). Returns the plan."""
+    from meshpipeline.engines.bodyfit import plan as P
+    shutil.rmtree(sub, ignore_errors=True)
+    sub.mkdir(parents=True)
+    names = set(space.get("openings") or [])
+    try:
+        fl = json.loads((ws / "bodyfit_fluid.json").read_text())
+    except (OSError, ValueError):
+        fl = {}
+    fl = {k: v for k, v in fl.items() if k != "spaces"}
+    fl["caps"] = [c for c in fl.get("caps") or [] if c.get("name") in names]
+    if space.get("volume_m3"):
+        fl["volume_m3"] = float(space["volume_m3"])
+    (sub / "bodyfit_fluid.json").write_text(json.dumps(fl, default=str))
+    if space.get("brep"):
+        shutil.copyfile(ws / str(space["brep"]), sub / "bodyfit_fluid.brep")
+    if space.get("stl"):
+        shutil.copyfile(ws / str(space["stl"]), sub / "fluid_boundary.stl")
+    if spec.get("size_file") and (ws / spec["size_file"]).exists():
+        shutil.copyfile(ws / spec["size_file"], sub / spec["size_file"])
+    return P.write_spec(sub, space_spec(spec, space, weight))
+
+
+def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bashrc: str) -> dict:
+    """LAD-cfd-25 ON SEPARATE SPACES (INS-53): each space is its own case under SPACES_DIR, run by the internal routes
+    in turn (its share of the time by its share of the volume), and the meshes are put side by side in the case's own
+    mesh (mergeMeshes: a patch of one name on several spaces is one patch - the wall). A space that gives no mesh ends
+    the run: its openings would come back with no faces. The merged mesh is measured as one (checkMesh, the passage
+    measure, the layer census) and the spaces are recorded (fluid_passages.PASSAGES_FILE, its "spaces") so its checks
+    hold each space on its own (one reference pressure per space)."""
+    from meshpipeline.cad.fluid_passages import PASSAGES_FILE
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit import runner as R
+    from meshpipeline.sandbox.safe_exec import describe_native_result
+    t0 = time.monotonic()
+    deadline = t0 + float(timeout)
+    budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
+    vol = [max(float(sp.get("volume_m3") or 0.0), 0.0) for sp in spaces]
+    weights = [v / sum(vol) for v in vol] if sum(vol) > 0 else [1.0 / len(spaces)] * len(spaces)
+    record: dict = {"flow": "internal", "spaces": [], "routes": [],
+                    "plan": {k: spec.get(k) for k in ("cells_across", "wall_m", "h_narrow_m", "h_max_m", "layers",
+                                                      "first_m", "layer_growth", "estimated_cells")}}
+    timing: dict = {}
+    log_lines: list[str] = [f"[bodyfit] {len(spaces)} separate spaces, each meshed on its own and put side by side"]
+    subs: list[Path] = []
+    failed = ""
+    left = 1.0
+    for k, (sp, w) in enumerate(zip(spaces, weights, strict=True), start=1):
+        sub = ws / SPACES_DIR / f"s{k}"
+        sub_spec = stage_space(ws, sub, spec, sp, w)
+        share = max(60.0, (deadline - time.monotonic()) * (w / left if left > 0 else 1.0))
+        left = max(left - w, 0.0)
+        # LAD-cfd-21's clock per space: its share of the job's time budget
+        sub_spec["time_budget_s"] = budget * w
+        P.write_spec(sub, sub_spec)
+        out = _run_one(sub, sub_spec, timeout=share, bashrc=bashrc, finish=False)
+        rec = out.get("bodyfit") or {}
+        pick = rec.get("pick") or {}
+        names = [str(n) for n in sp.get("openings") or []]
+        entry = {"space": k, "openings": names, "route": pick.get("route"),
+                 "why": pick.get("why"), "cells": (rec.get("built") or {}).get("cells"),
+                 "seconds": (rec.get("timing") or {}).get("total_s")}
+        record["spaces"].append(entry)
+        record["routes"] += [{**r, "space": k} for r in rec.get("routes") or [] if isinstance(r, dict)]
+        if out.get("returncode") not in (0, None) or not (sub / "constant" / "polyMesh" / "owner").exists():
+            failed = (f"space {k} ({', '.join(names)}) gave no mesh: "
+                      f"{(rec.get('surface') or {}).get('why') or 'no route built a sound mesh'}")
+            break
+        log_lines.append(f"[bodyfit] space {k} ({', '.join(names)}): route {entry['route']}, "
+                         f"{entry['cells']} cells")
+        subs.append(sub)
+    rc = 1
+    q: dict = {}
+    pm = ws / "constant" / "polyMesh"
+    if not failed:
+        R._write_system(ws)
+        shutil.rmtree(pm, ignore_errors=True)
+        (ws / "constant").mkdir(exist_ok=True)
+        shutil.copytree(subs[0] / "constant" / "polyMesh", pm)
+        t = time.monotonic()
+        for k, sub in enumerate(subs[1:], start=2):
+            R._write_system(sub)
+            rel = sub.relative_to(ws).as_posix()
+            mrc = R._foam(ws, f"mergeMeshes -overwrite . {rel}", f"log.mergeMeshes.s{k}", bashrc=bashrc,
+                          timeout=max(60.0, deadline - time.monotonic()))
+            if mrc != 0:
+                failed = f"space {k} could not be put beside the others (mergeMeshes rc {mrc})"
+                break
+        timing["merge_s"] = round(time.monotonic() - t, 1)
+    if not failed:
+        rc = 0
+        q = R._check(ws, bashrc=bashrc)
+        t = time.monotonic()
+        try:
+            from meshpipeline.engines.passage import passage_of_polymesh
+            q.update(passage_of_polymesh(ws, budget_s=PASSAGE_BUDGET_S))
+        except Exception:  # noqa: BLE001 - evidence, not a verdict
+            logger.warning("bodyfit internal: passage measure failed; omitted", exc_info=True)
+        timing["passage_measure_s"] = round(time.monotonic() - t, 1)
+        q.update(R._census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
+        routes = [str(e["route"]) for e in record["spaces"]]
+        route = max(dict.fromkeys(routes), key=routes.count)
+        why = f"{len(spaces)} separate spaces meshed one by one (routes {', '.join(routes)}) and put side by side"
+        record["pick"] = {"route": route, "why": why, "rule": RULE_ROUTES, "space_routes": routes}
+        q["bodyfit"] = {"route": route, "why": why, "flow": "internal", "spaces": record["spaces"]}
+        try:
+            t = time.monotonic()
+            R.export_volume_vtk(ws, bashrc=bashrc)
+            timing["foamToVTK_s"] = round(time.monotonic() - t, 1)
+        except Exception:  # noqa: BLE001 - an export never loses a mesh
+            logger.warning("bodyfit internal: foamToVTK failed", exc_info=True)
+        (ws / R.QUALITY_FILE).write_text(json.dumps(q, default=str))
+        # the case's passages record (cad/fluid_passages): no further surfaces ("runs"), its spaces side by side
+        (ws / PASSAGES_FILE).write_text(json.dumps({"runs": [], "spaces": len(spaces), "by": "bodyfit",
+                                                    "openings": [e["openings"] for e in record["spaces"]]}))
+        record["built"] = {"route": route, "cells": q.get("cells")}
+        for sub in subs:
+            shutil.rmtree(sub / "constant", ignore_errors=True)
+    else:
+        log_lines.append(f"[bodyfit] {failed}")
+        record["surface"] = {"ok": False, "why": failed}
+    timing["total_s"] = round(time.monotonic() - t0, 1)
+    record["timing"] = timing
+    (ws / R.REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    (ws / R.TIMING_FILE).write_text(json.dumps(timing))
+    out = describe_native_result(returncode=rc, args=[MODULE], stage="bodyfit", output="\n".join(log_lines))
+    if q:
+        out["quality"] = q
+    out["timing"] = timing
+    out["bodyfit"] = record
+    return out
+
+
+def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool = True) -> dict:
+    """One fluid's internal routes (LAD-cfd-25). `finish` False (a space of several): the chosen route's mesh and its
+    checks only - the passage measure, the census and the export are made once, on the merged mesh."""
     import os
 
     from meshpipeline.engines.bodyfit import plan as P
@@ -323,7 +489,11 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
     q: dict = {}
     rc = 1
-    if built is not None:
+    if built is not None and not finish:
+        rc = 0
+        chosen = {"iA": a, "iB": b, "iP": pr, "iP1": pr}.get(built["route"])
+        record["built"] = {"route": built["route"], "cells": ((chosen or {}).get("quality") or {}).get("cells")}
+    elif built is not None:
         rc = 0
         chosen = {"iA": a, "iB": b, "iP": pr, "iP1": pr}.get(built["route"])
         q = dict((chosen or {}).get("quality") or {})
@@ -368,4 +538,5 @@ def run(ws: Path, spec: dict, *, timeout: float, bashrc: str) -> dict:
     return out
 
 
-__all__ = ["HXT_ALGO", "RULE_ROUTES", "fill_probe", "run", "snappy_layers_dict"]
+__all__ = ["HXT_ALGO", "RULE_ROUTES", "SPACES_DIR", "fill_probe", "run", "run_spaces", "snappy_layers_dict",
+           "space_spec", "stage_space"]

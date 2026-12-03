@@ -31,10 +31,15 @@ import numpy as np
 RULE_SIZE = "CFDREQ-61"
 RULE_LAYERS = "CFDREQ-60"
 SIZE_FILE = "bodyfit_size.txt"
-#: CFDREQ-61: the product's own density (engines/passage.PASSAGE_CELLS_ACROSS, what gmsh and VMTK size to) - 16 overshot
-#: it; and the floor the budget hold keeps, just over the resolution gate's 12 (PASSAGE_FLOOR_CELLS)
-CELLS_ACROSS = 13.0
-CELLS_ACROSS_MIN = 12.5
+#: CFDREQ-61: the resolution gate's floor (engines/passage.PASSAGE_FLOOR_CELLS, LAD-cfd-3) and THE MARGIN the plan
+#: keeps above it. The plan aims FLOOR_CELLS + FLOOR_MARGIN across, and the floor the budget hold keeps (and the wall's
+#: gate pass re-meshes under, internal_mesh.GATE_FLOOR) is half a cell under that aim. With a margin of 1 the meshes
+#: came out ON the floor: the hard internal board (feat/cfd-all 99aa2a1fa, 41 parts) read 12.4-13.0 across at the 5th
+#: percentile on 20 of 32 hex core meshes, and 11 under 12 by the product's own rule.
+FLOOR_CELLS = 12.0
+FLOOR_MARGIN = 1.0
+CELLS_ACROSS = FLOOR_CELLS + FLOOR_MARGIN
+CELLS_ACROSS_MIN = CELLS_ACROSS - 0.5
 CEILING_DIVISIONS = 8.0
 FLOOR_DIVISIONS = 40.0
 #: the share of the wall (by area, %) under which the resolution gate does not judge (engines/passage: the 5th

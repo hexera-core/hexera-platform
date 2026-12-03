@@ -118,6 +118,11 @@ def _abs(ws: Path, p: str) -> Path:
     return q if q.is_absolute() else ws / q
 
 
+def space_files(plan: dict) -> list[str]:
+    """INS-53: the solid of each separate space the plan meshes one by one (internal_run.run_spaces)."""
+    return [str(sp["brep"]) for sp in plan.get("spaces") or [] if isinstance(sp, dict) and sp.get("brep")]
+
+
 def fluid_job(ws: Path, rec: dict) -> dict:
     """INS-50's job: the staged CAD, its metre factor, each declared opening's lid (rim, centre, outward normal)."""
     from meshpipeline.cad.stl_io import read_stl_triangles
@@ -580,6 +585,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if budget is not None:
         # LAD-cfd-21: the job's time left, which the internal routes' share is taken of (internal_run.run)
         plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
+    if fluid.get("spaces"):
+        # INS-53 / LAD-cfd-25: separate spaces, each with its own inlet and outlet - meshed one by one, side by side
+        plan = P.write_spec(ws, {**plan, "spaces": fluid["spaces"]})
     words = IP.plan_words(plan)
     logger.info("%s job_id=%s", words, job_id)
     try:
@@ -592,7 +600,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         logger.debug("bodyfit internal: decision record not kept", exc_info=True)
     run.note_authoring()
     note_native_pass(ws, 1)
-    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+    note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan)] if (ws / m).exists()])
     await run.fence("start native mesh")
     from meshpipeline.contracts import mesh_design
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws,

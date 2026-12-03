@@ -40,6 +40,9 @@ RULE = "WRAP-7"
 #: each lid's radius against the opening's half-size (circle: d/2; rectangle: half its diagonal), and against the rim
 LID_HALF = 1.5
 LID_RIM = 1.2
+#: an opening whose lid lies over several pieces of the skin takes the piece with most of the lid's faces within this
+#: share of its outline round its centre (lid_faces: one opening, one space)
+LID_CORE_SHARE = 0.5
 #: the wrap size against the narrowest passage, the offset against the wrap size
 ALPHA_PER_PASSAGE = 0.25
 OFFSET_SHARE = 0.1
@@ -493,16 +496,25 @@ def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: fl
 
 
 # ------------------------------------------------------------------------------------------- after the wrap ----
-def lid_faces(V: np.ndarray, F: np.ndarray, ops: list[Opening], offset: float) -> np.ndarray:
+def lid_faces(V: np.ndarray, F: np.ndarray, ops: list[Opening], offset: float, *, one_piece: bool = True) -> np.ndarray:
     """Per skin face: 0 the wall, k the k-th opening's patch (1-based) - a face on that lid's plane (within
-    max(3 offsets, 3% of its half-size)), inside its disc, facing along its normal within LID_FACE_DEG."""
+    max(3 offsets, 3% of its half-size)), inside its disc, facing along its normal within LID_FACE_DEG.
+
+    ONE OPENING, ONE SPACE (`one_piece`): an opening's patch lies on one piece of the skin - the piece holding most of
+    the lid's faces round its centre (within LID_CORE_SHARE of its outline; all of its faces when none lie there). Side
+    by side mouths in one plane, parted by thin walls (00272115's six inlet slots 0.7 mm apart), each fell inside the
+    first one's disc: that opening's name went onto every duct, the spaces read as holding each other's openings and
+    the mesher's passages repeated one name ("outlet_6 and outlet_6 came out with no faces"). A face of another piece
+    is left to that piece's own opening."""
     lab = np.zeros(len(F), np.int64)
     if not len(F):
         return lab
     C = V[F].mean(axis=1)
     N = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    area = 0.5 * np.linalg.norm(N, axis=1)
     N /= np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
     cosl = math.cos(math.radians(LID_FACE_DEG))
+    pl = None
     for k, o in enumerate(ops, 1):
         rel = C - o.centre
         ax = rel @ o.normal
@@ -510,8 +522,17 @@ def lid_faces(V: np.ndarray, F: np.ndarray, ops: list[Opening], offset: float) -
         tol = max(3.0 * offset, 0.03 * o.half)
         # inside the disc AND inside the mouth's own outline: lid faces over a recess, a gasket step or a flange face
         # beyond the bore's edge close that space as wall (the lab's valve had a saw-toothed star of a patch there)
-        on = (np.abs(ax) <= tol) & (rad <= np.minimum(o.lid_radius, rim + offset)) & (N @ o.normal >= cosl) & (lab == 0)
-        lab[on] = k
+        on = (np.abs(ax) <= tol) & (rad <= np.minimum(o.lid_radius, rim + offset)) & (N @ o.normal >= cosl)
+        if one_piece and on.any():
+            if pl is None:
+                from meshpipeline.cad.alpha_wrap.mesh_ops import pieces
+                pl = pieces(F, len(V))
+            if len(np.unique(pl[on])) > 1:
+                core = on & (rad <= LID_CORE_SHARE * np.minimum(np.minimum(rim, o.lid_radius), o.half))
+                pick = core if core.any() else on
+                share = np.bincount(pl[pick], weights=area[pick], minlength=int(pl.max()) + 1)
+                on &= pl == int(np.argmax(share))
+        lab[on & (lab == 0)] = k
     return lab
 
 
@@ -1277,7 +1298,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     # hole, they follow no face of the part)
     # ...nor any face lying on an opening's lid that its patch did not take (58 small outlets on a spray bar: the lid
     # round each read as wall 0.4 mm off the part, and the guard below refused a wall that follows the part)
-    on_sealed = lid_faces(W2, WF2, [*ops, *sealed], offset) > 0
+    on_sealed = lid_faces(W2, WF2, [*ops, *sealed], offset, one_piece=False) > 0
     wf = WF2[(L2 == 0) & ~on_sealed]
     used = np.unique(wf)
     remap = -np.ones(len(W2), np.int64)
@@ -1410,7 +1431,7 @@ def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path
             continue
         C = V[F].mean(axis=1)
         d, _ = sdp.query(C)
-        on_lid = lid_faces(V, F, ops, off) > 0
+        on_lid = lid_faces(V, F, ops, off, one_piece=False) > 0
         # ...and the rounds the coarser wrap lays in each lid's corner (within 2 wrap sizes of the lid's plane, inside
         # its disc and a little more) are not the bridge either
         near_lid = np.zeros(len(F), bool)

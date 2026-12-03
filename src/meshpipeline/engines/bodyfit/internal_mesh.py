@@ -23,6 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
+from meshpipeline.engines.bodyfit import internal_plan as _IP
+
 MM = 1000.0
 FAILED = 4
 SURFACE_MSH = "bodyfit_isurface.msh"
@@ -62,11 +64,12 @@ def wall_cells(spec: dict, triangles: int) -> int:
 
 #: CFDREQ-61, THE WALL AS MESHED IS READ BY THE RESOLUTION GATE'S OWN RULER before the volume is filled: passage width
 #: over the mean wall edge at every wall node (engines/passage, the reading beside the delivered mesh). The plan aims
-#: 13 across on the fluid solid's radius, but gmsh's edges come out longer than asked near narrow spots and the two
+#: internal_plan.CELLS_ACROSS across on the fluid solid's radius, but gmsh's edges come out longer than asked near narrow spots and the two
 #: radii differ there: 12 of the 107 board parts read 8.0-11.6 at the 5th percentile (184523: 2.96-3.65 mm asked,
 #: about 4.3 mm made against an 18.5 mm radius). Where the wall reads under GATE_FLOOR, the plan's size there is scaled
-#: by reading / CELLS_ACROSS and the wall meshed again, GATE_PASSES times at most - never past the cell limit.
-GATE_FLOOR = 12.5
+#: by reading / CELLS_ACROSS and the wall meshed again, GATE_PASSES times at most - never past the cell limit. The
+#: floor is the plan's own (internal_plan.CELLS_ACROSS_MIN: its margin over the gate's 12).
+GATE_FLOOR = _IP.CELLS_ACROSS_MIN
 GATE_PASSES = 1
 #: the plan's size file as planned, kept beside the gate pass's rewrite so the run can go back to it (internal_run)
 SIZE_PLAN_FILE = "bodyfit_size_plan.txt"

@@ -117,6 +117,19 @@ def read_passages(surfaces: dict, wall_name: str = "wall") -> PassageReading:
     tops = [k for k in order if parent[k] < 0]
     index = {k: i for i, k in enumerate(tops)}
     labels = np.array([index[top(int(k))] for k in piece])
+    names = np.asarray(patch_of, dtype=object)
+    # ONE OPENING, ONE PASSAGE: an opening whose triangles lie on several passages stays on the one holding most of its
+    # area; its triangles on the others are their wall (00272115: a lid laid over six side-by-side duct mouths put
+    # inlet and outlet_6 on several ducts, and the mesher's passages repeated them: "outlet_6 and outlet_6 came out
+    # with no faces"). Every opening's name is then unique across the passages.
+    tri_area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    for name in sorted(set(patch_of) - {wall_name}):
+        on = names == name
+        held = np.unique(labels[on])
+        if len(held) > 1:
+            share = np.bincount(labels[on], weights=tri_area[on], minlength=len(tops))
+            names[on & (labels != int(np.argmax(share)))] = wall_name
+    patch_of = [str(x) for x in names]
     names = np.asarray(patch_of)
     passages = []
     for k in tops:
@@ -398,7 +411,13 @@ def passage_count(tris, patches: list[dict], *, input_kind: str = "") -> int | N
                                  input_kind=input_kind, leak_check=False)
         with tempfile.TemporaryDirectory(prefix="passages_") as tmp:
             rec = write_staged(staged, Path(tmp))
-            plan = plan_passages(read_passages(rec["stls"], rec.get("wall_name") or "wall"))
+            # with the declared inlets, as the meshers' own staging plans it (plan_staged): a passage no inlet opens
+            # into is told and not meshed (INS-40), so it is no passage an engine has to mesh. Two bodies whose bores
+            # meet end to end (00190649: a valve housing and its cap, joined at the cap's face) stage on the raw
+            # tessellation as an inlet's passage and an outlet's, closed at the joint: counted without the inlets
+            # that read 2, the engines that mesh one passage were set aside, and the meshers' own staging read 1
+            inlets = tuple(str(p.get("name")) for p in ports if p.get("type") == "inlet")
+            plan = plan_passages(read_passages(rec["stls"], rec.get("wall_name") or "wall"), inlet_names=inlets)
     except InternalSurfaceError:
         return None
     except Exception:  # noqa: BLE001 - a count that cannot be made is no evidence
@@ -441,7 +460,8 @@ def openings_not_meshed(ws) -> dict[str, str]:
 
 def passages_side_by_side(ws) -> int:
     """VER-13: how many separate passages the case was meshed as, side by side (1 + the further passages its
-    PASSAGES_FILE lists; 1 for a case of one)."""
+    PASSAGES_FILE lists, or the separate spaces it records - the hex core's, meshed one by one and merged; 1 for a
+    case of one)."""
     import json
 
     try:
@@ -449,7 +469,9 @@ def passages_side_by_side(ws) -> int:
     except (OSError, TypeError, ValueError):
         return 1
     runs = rec.get("runs") if isinstance(rec, dict) else None
-    return 1 + len(runs) if isinstance(runs, list) else 1
+    spaces = rec.get("spaces") if isinstance(rec, dict) else None
+    n = 1 + len(runs) if isinstance(runs, list) else 1
+    return max(n, int(spaces)) if isinstance(spaces, int) and spaces > 1 else n
 
 
 def _piece_labels(F: np.ndarray, n_verts: int) -> np.ndarray:

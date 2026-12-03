@@ -25,7 +25,10 @@ INS-52  A cap on an opening whose rim is not flat (a saddle mouth, a slot throug
         check gives way to the disc just inside the whole rim, and the build is redone.
 INS-53  The fluid is the space FILLED FROM THE INLET: the volume behind the inlet's cap and every volume joined to it
         through a face (never through a cap or the part's material); an outlet whose cap is not on that space is not
-        reached. Where the fluid cannot be built, the record carries the PROBLEM the stage can show: where the fill
+        reached. SEPARATE SPACES that each hold an inlet and an outlet of their own (a cross-drilled block's separate
+        drillings, side-by-side ducts) are each a flow of their own: the fluid is all of them, side by side, each
+        written as its own solid too (SPACE_BREP) for the mesher to mesh one by one; spaces of which one lacks an inlet
+        or an outlet stay not reached. Where the fluid cannot be built, the record carries the PROBLEM the stage can show: where the fill
         escapes (the point and the gap's size, found by the product's own flood, INS-5, on the CAD faces and caps,
         with the leak size that would close it, INS-8), which inlet does not reach which outlet, which opening could
         not be capped, which bodies overlap (CAD repair's), or that the mesher itself failed.
@@ -64,6 +67,8 @@ PROBLEM_KIND = {"too_few_ports": "one_opening", "no_fluid": "leak", "leak": "lea
 JOB_FILE = "bodyfit_fluid_job.json"
 RECORD_FILE = "bodyfit_fluid.json"
 BREP_FILE = "bodyfit_fluid.brep"
+#: INS-53: each separate space of a fluid of several, as its own solid (k from 1)
+SPACE_BREP = "bodyfit_fluid_s{k}.brep"
 #: the staged boundary's volume against the solid's: outside this band the two are not the same space
 VOLUME_BAND = (0.5, 2.0)
 #: a cap loop must match the lid's rim: its extent within this band of the rim's, its centre within half of it
@@ -475,12 +480,14 @@ def _build(job: dict, out: Path, rec: dict) -> None:
 
     rec["wrong_seals_dropped"] = 0
     chosen: dict[int, list[str]] = {}
+    point_of: dict[str, list[float]] = {}
     vols: list = []
     images: list = []
     for _round in range(MAX_ROUNDS):
         vols, images = run_maker()
         rec["volumes"] = len(vols)
         chosen = {}
+        point_of.clear()
         for name, pts in _seed_points(ports, caps, images, seeds):
             for pt in pts:
                 if in_material(pt):
@@ -488,6 +495,7 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                 hit = [i for i, s in enumerate(vols) if state(s, pt)]
                 if hit:
                     chosen.setdefault(hit[0], []).append(name)
+                    point_of[name] = [float(v) for v in pt]
                     break
         bad = set()
         for k, c in enumerate(caps):
@@ -571,7 +579,16 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                 idx = sorted(chosen)
                 pairs = [(a, b) for ai, a in enumerate(idx) for b in idx[ai + 1:] if _share_face(vols[a], vols[b])]
                 groups = components(len(idx), [(idx.index(a), idx.index(b)) for a, b in pairs])
-    if len(groups) > 1:
+    role_of = {p["name"]: p["role"] for p in ports}
+    held = [{n for j in g for n in chosen[idx[j]] if n in role_of} for g in groups]
+    spaces = len(groups) > 1 and all({"inlet", "outlet"} <= {role_of[n] for n in h} for h in held)
+    if len(groups) > 1 and spaces:
+        # INS-53, SEPARATE SPACES: every space holds an inlet and an outlet of its own (a cross-drilled block's
+        # separate drillings, side-by-side ducts) - each is a flow of its own, so each is the fluid filled from its own
+        # inlet, kept side by side in the solid; the mesher meshes each and puts them in one mesh (LAD-cfd-25)
+        rec["notes"].append(f"the inside of the part is {len(groups)} separate spaces, each with its own inlet and "
+                            "outlet: each is meshed as a flow of its own")
+    if len(groups) > 1 and not spaces:
         names = []
         for g in groups:
             ns = sorted({n for j in g for n in chosen[idx[j]] if n not in ("__interior__", "__bridge__")})
@@ -605,6 +622,8 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     out.mkdir(parents=True, exist_ok=True)
     BRepTools.Write_s(comp, str(out / BREP_FILE))
     rec["fluid_volumes"] = len(idx)
+    if spaces:
+        rec["spaces"] = _write_spaces(out, [[vols[idx[j]] for j in g] for g in groups], held, ports, point_of)
     rec["caps"] = [{"name": n, "role": next(p["role"] for p in ports if p["name"] == n),
                     "how": next((c["how"] for c in caps if c.get("declared") and c["name"] == n), "face"),
                     "faces": len(fs), "face_centroids": [_centroid(f) for f in fs],
@@ -613,6 +632,33 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                                  and any(_share_any(vols[i], images[k]) for i in idx))
     rec["fluid_faces"] = sum(len(_explore(vols[i], "face")) for i in idx)
     rec["bbox_m"] = [*lo.tolist(), *hi.tolist()]
+
+
+def _write_spaces(out: Path, groups: list[list], held: list[set], ports: list[dict],
+                  point_of: dict[str, list[float]]) -> list[dict]:
+    """INS-53's separate spaces, each its own solid (SPACE_BREP, k from 1): [{"brep", "openings" (in the declared
+    order), "point" (a point inside it, metres: its first inlet's seed), "volume_m3"}]."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepTools import BRepTools
+    from OCP.GProp import GProp_GProps
+    from OCP.TopoDS import TopoDS_Compound
+    spaces = []
+    for k, (vs, names) in enumerate(zip(groups, held, strict=True), start=1):
+        comp = TopoDS_Compound()
+        bld = BRep_Builder()
+        bld.MakeCompound(comp)
+        for v in vs:
+            bld.Add(comp, v)
+        g = GProp_GProps()
+        BRepGProp.VolumeProperties_s(comp, g)
+        name = SPACE_BREP.format(k=k)
+        BRepTools.Write_s(comp, str(out / name))
+        order = [p["name"] for p in ports if p["name"] in names]
+        first = next((n for n in order if next(p["role"] for p in ports if p["name"] == n) == "inlet"), order[0])
+        spaces.append({"brep": name, "openings": order, "point": point_of.get(first),
+                       "volume_m3": abs(float(g.Mass()))})
+    return spaces
 
 
 def nice_up(x: float) -> float:

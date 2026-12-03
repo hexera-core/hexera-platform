@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import meshpipeline.settings.runtime as rtcfg
+from meshpipeline.cad.fluid_passages import MAX_PASSAGES
 from meshpipeline.contracts.review_evidence import TargetKind
 from meshpipeline.engines.base import (
     Deliverable,
@@ -194,9 +195,13 @@ SPEC = EngineSpec(
                              designed_for="closed CAD bodies in external flow, above all thin ones: wings, "
                                           "blades, fins, rotors; messy files (open edges, loose faces, overlapping "
                                           "shells, broken triangle files) are wrapped into one clean wall first"),
+                 # INS-53 / LAD-cfd-25: separate spaces that each hold an inlet and an outlet are each meshed and
+                 # put side by side in one mesh (internal_run.run_spaces) - up to the MAX_PASSAGES one mesh holds
                  FlowSupport("internal", ("cad",),
-                             designed_for="CAD parts whose inside is one passage between their openings: narrow "
-                                          "passages, valves, nozzles, manifolds")),
+                             designed_for="CAD parts whose inside is one passage between their openings, or several "
+                                          "separate ones each with its own inlet and outlet: narrow passages, valves, "
+                                          "nozzles, manifolds, drilled blocks",
+                             max_passages=MAX_PASSAGES)),
         # after the hex-dominant engines when the record ranks (ENG-4); first on a closed external CAD solid (ENG-12),
         # a messy external file (ENG-13) and flow through a CAD part with its openings confirmed (ENG-16)
         ladder_rank=25,
