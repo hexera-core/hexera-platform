@@ -1372,3 +1372,26 @@ rule costs nothing on today's corpus and closes the hole KFL08 showed.
 - A payoff gate: the check is worth running only when the cells it can save outweigh its time. That needs the
   product's own size plan (the AI's), not the check's h.
 - The 0.9 in `CLUSTER_READS` and the 0.5 screen margin are fitted in sample (bench median 0.94; 82 removals).
+
+## 2026-12-04 - a part the check could never solve is refused before any removal
+
+`verify.too_large_to_check`: the same size gates as the check (the volume estimate, and `mesh_tets` against 1.5x the
+limit), applied to the ORIGINAL before the removal starts. They need only the original. nist_ftc_07 spent its 60 s
+removal clock (112.5 s in all) and the check would then have refused its 1.6M-tet original anyway; now it is refused in
+2.9 s. KP08 12.1 s -> 2.2 s, nist_ctc_03 7.8 -> 0.5. The blower impeller, which failed in the driver's mesh ("no
+tetrahedra"), is refused up front on its 716k tets. The sizes quoted for the parts already refused on size change
+slightly, because they are now the original's, not the simplified part's.
+
+**On a copy.** The first version trimmed the uploaded shape itself. An OpenCASCADE Boolean may widen its argument's
+tolerances, and everything after (removal, the check, the delivered STEP) works on that shape. KFL08's driver and
+original then meshed a few dozen tets differently, its bound read -0.115% instead of -0.039%, its piece read
++0.099% (not verified, by the sign rule), and it was refused. The gate now works on a `BRepBuilderAPI_Copy`, and
+KFL08 is again identical (106,874 / 153,983 tets, -0.0387%, kept).
+
+**KFL08 is fragile**, open: a tolerance-level change moved its whole-part reading by 0.08%. That is the same mesh
+noise nist_ctc_05 has, here on the bound path, which the clusters do not cross-check. Its finer solves put the truth
+near zero (h/2 +0.033%, h/2.5 -0.013%), so today's keep is right, but on a measurement with that much noise.
+
+Rescreen (47 parts, gate on a copy): the seven parts kept before are kept with the same features. Total 1471 s ->
+1247 s. nist_ctc_05 kept 12 of its features this time, on the clusters alone (-0.0169%): its whole-part reading was
+against its sign, and the clock left out hole19, hole25 and hole9, its three largest.

@@ -423,3 +423,15 @@ def test_a_part_whose_removal_clock_ran_out_keeps_those_features_and_says_why(tm
     assert "removal limit" in str(caught.value) and caught.value.measurements["remove_out_of_time"] == 2
     assert {op["reason"] for op in caught.value.measurements["operations"] if op["status"] == "not_removed"} == {
         "not tried: the removal reached its time limit"}
+
+
+def test_a_part_the_check_could_never_solve_is_refused_before_any_feature_is_removed(tmp_path, monkeypatch):
+    import meshpipeline.cad.simplify.simplify as simplify_module
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_SOLVE_TETS", 10)     # nothing fits
+    removals: list = []
+    monkeypatch.setattr(simplify_module, "remove_features", lambda *a, **k: removals.append(a) or (None, [], {}))
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused, match="tets") as caught:
+        simplify_step_file(src, tmp_path / "out.step")
+    assert removals == [] and not (tmp_path / "out.step").exists()
+    assert {op["status"] for op in caught.value.measurements["operations"]} >= {"not_verified"}

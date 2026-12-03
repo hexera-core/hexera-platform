@@ -1323,6 +1323,31 @@ def _abstain(features, why: str, *, budget: float, margin: float, driver=None) -
                           driver=dict(driver or {}), abstained=why)
 
 
+def too_large_to_check(original, lc: AnyLoadCase, max_tets: int) -> str:
+    """Why the check would abstain on the ORIGINAL's size alone, or '' - known before any feature is removed, so a
+    part it can never solve is not first put through the removal (nist_ftc_07: 60 s of removal clock, then the check
+    refused a 1.6M-tet original). The same estimates and words as verify_package's own gates.
+
+    On a COPY: an OpenCASCADE Boolean may widen its argument's tolerances, and the part everything after this meshes
+    must be the one uploaded (trimming the original itself here moved KFL08's meshes by a few dozen tets and its bound
+    reading from -0.039% to -0.115%, 3 Dec)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    original = BRepBuilderAPI_Copy(original, True, False).Shape()
+    bb = bbox_of(original)
+    diag = math.dist(bb[:3], bb[3:])
+    t = trim(original, lc, diag)
+    h = mesh_size(diag, wall_thickness(t, diag))
+    est = estimated_tets(volume(t), h)
+    if est > max_tets:
+        return (f"the part needs about {est} tets at {h:.3g} (half its thinnest wall), more than this check solves "
+                f"({max_tets})")
+    est_mesh = mesh_tets(t, h)
+    if est_mesh > MESH_TETS_LIMIT_FACTOR * max_tets:
+        return (f"the part needs about {est_mesh} tets at {h:.3g} (half its thinnest wall, finer on its curved "
+                f"faces), more than this check solves ({max_tets})")
+    return ""
+
+
 def verify_package(original, simplified, features: Sequence[FeatureToVerify], *, budget: float,
                    margin: float, deadline: float, max_tets: int, runner=None,
                    jobs: int = PIECE_JOBS, load: AnyLoadCase | None = None) -> PackageVerdict:

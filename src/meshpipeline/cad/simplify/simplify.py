@@ -449,6 +449,12 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if not chosen:
         measurements["operations"] = _rows([], skipped, {}, None)
         raise SimplifyRefused("no candidate feature may be removed from this part", measurements=measurements)
+    # A PART THE CHECK CAN NEVER SOLVE IS REFUSED BEFORE ANY REMOVAL (verify.too_large_to_check): the removal's own
+    # clock would otherwise be spent first. Geometry only, so it holds whatever check is plugged in
+    too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS))
+    if too_large:
+        measurements["operations"] = _rows(chosen, skipped, {}, None)
+        raise SimplifyRefused(too_large, measurements=measurements)
 
     # each feature's faces by what they ARE (FeatureCandidate.faces are 1-based in TopExp order,
     # the order face_sigs walks), so they can be found again in a region or a rebuilt part
