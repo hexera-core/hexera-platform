@@ -178,3 +178,17 @@ def test_the_final_result_carries_the_simplify_lineage_through_a_round_trip():
         schema_version=max(fr._READABLE_SCHEMA_VERSIONS), job_id="j", owner_id="o",
         status=fr.TerminalStatus.succeeded, engine="gmsh"), rec)
     assert fr.FinalResult.from_dict(got.to_dict()).simplify_lineage == rec
+
+
+def test_the_customers_own_format_copy_is_handed_back_only_for_the_repair_it_was_made_of(tmp_path):
+    # an IGES upload: the repair before the simplification wrote a STEP and an IGES copy of it
+    from meshpipeline.pipeline.simplify_promote import native_copy_path
+    upload, repaired, simplified, handback = (_geo(tmp_path, n) for n in ("upload", "repaired", "simplified",
+                                                                         "handback"))
+    copy = {"repair_attempt": {"native_copy": {"path": "/w/repaired.igs"}}}
+    state, *_ = _lineages(upload, repaired, simplified)
+    assert native_copy_path({**state, **copy}) == "/w/repaired.igs"
+    # a handback then repaired the simplified part: the copy has the removed features and not the handback's fix
+    state, *_ = _lineages(upload, None, simplified, handback=handback)
+    assert native_copy_path({**state, **copy}) == ""
+    assert native_copy_path({}) == ""

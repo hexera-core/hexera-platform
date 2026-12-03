@@ -106,6 +106,15 @@ def repaired_cad_state(state) -> dict | None:
     return state.get("geometry")
 
 
+def native_copy_path(state) -> str:
+    """The repaired CAD in the customer's own format (pipeline/repair_attempt `native_copy`), handed back beside
+    `repaired_cad_state` when the upload was not a STEP; "" when there is none, and after a handback repaired the
+    simplified part - the copy is of the repair before the simplification, and would hand back what it removed."""
+    if repair_followed_simplification(state):
+        return ""
+    return str(((state.get("repair_attempt") or {}).get("native_copy") or {}).get("path") or "")
+
+
 def simplify_lineage_record(state) -> dict:
     """What the terminal record keeps of a promoted simplification (application/final_result `simplify_lineage`):
     which geometry it replaced, the simplified bytes, what left and its estimated change, and whether the mesh was

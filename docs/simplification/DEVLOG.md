@@ -1668,3 +1668,16 @@ Verified (the sixth review's fixes, dc827d725):
 
 The review's last point is the branch's size again. It is deliberate for now: the branch is not up for merge, and
 when it is, it goes as the six pull requests planned above, not as one.
+
+Verified (the seventh review's fixes, 961d1b8a0): lint, typecheck (0 new) and check-fast pass; the cad, pipeline,
+application and FEA engine tests pass (10,205). The 47-part rescreen: 46 of 47 identical to the last one, and
+nist_ctc_05 back to 13 kept (hole13 verified at 115.5 s against the 120 s check clock - the edge it flips on).
+
+## 2026-12-04 (late) - an eighth review: three defects and one small one fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a refusal made after the check passed features (the rebuild of only those: late, failed, an inside corner, volume, shape, write) was told as "none could be shown to change stiffness by less than the limit" | its own words: "The simulation check passed N features, but removing only those would leave a sharp inside corner, ..." (`AFTER_CHECK_WORDS`) |
+| 2 | every abstention of the check was told as "too large", including a standard load with no faces to sit on and a failed driver solve | each by its reason (`ABSTAINED_BY_WHY`); the load's tells the customer that marking where the part is held and loaded lets the check use theirs |
+| 3 | after a handback repaired the simplified part, an IGES upload's repaired CAD was the copy made of the repair before the simplification - the removed features back, the handback's fix missing | that copy is handed back only when the repaired CAD is the repair it was made of (`native_copy_path`) |
+| 4 | small: the features' change measured together was printed with a "+" on an unsigned value | "removed together they changed stiffness by 0.1200%" |

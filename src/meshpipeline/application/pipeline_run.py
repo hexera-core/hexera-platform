@@ -1357,14 +1357,13 @@ async def _run_async(req: JobRequest) -> dict:
 
                         # the file a simplification replaced when the repair came first; the run's own
                         # geometry when a handback repaired the simplified part (what was meshed)
-                        from meshpipeline.pipeline.simplify_promote import repaired_cad_state
+                        from meshpipeline.pipeline.simplify_promote import native_copy_path, repaired_cad_state
                         _rep_state = repaired_cad_state(final_state)
                         _repaired = _MG.from_state(_rep_state) if _rep_state else _mat(final_state)
                         # THE CUSTOMER'S OWN FORMAT when the upload was not a STEP: the repaired STEP
                         # is what was meshed; the copy beside it, read back and checked, is handed back
                         # (pipeline/repair_attempt.py). No copy: the repaired STEP, as the line says.
-                        _copy = str(((final_state.get("repair_attempt") or {}).get("native_copy")
-                                     or {}).get("path") or "")
+                        _copy = native_copy_path(final_state)
                         _copy = _copy if _copy and Path(_copy).is_file() else ""
                         if _repaired is not None:
                             _lineage_handed_back = await deliver_repaired_cad(

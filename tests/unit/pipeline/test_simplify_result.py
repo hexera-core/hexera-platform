@@ -4,6 +4,8 @@
 # Boundaries: pure functions over state dicts; nothing is simplified here.
 from __future__ import annotations
 
+import pytest
+
 from meshpipeline.api.v1.simulation import simplification_section_of
 from meshpipeline.application import final_result as fr_mod
 from meshpipeline.pipeline.simplify_result import section
@@ -238,7 +240,7 @@ def test_features_that_passed_alone_but_not_together_say_which_way_the_package_f
     assert "not precise enough on this part to confirm it, even measured again at two other mesh sizes." in s["said"]
     assert s["together_again"] == 2
     s = _refused_together("package_over_budget", {"ok": True, "change": 0.0012})
-    assert "but removed together they measured +0.1200% (limit 0.10%)." in s["said"]
+    assert "but removed together they changed stiffness by 0.1200% (limit 0.10%)." in s["said"]
     s = _refused_together("package_not_verified", {"ok": False, "why": "the package did not solve"})
     assert "removed together they could not be measured." in s["said"]
 
@@ -324,3 +326,38 @@ def test_an_inconclusive_inspection_is_said_as_such_in_the_section():
                    "simplify_attempt": {"attempted": False, "outcome": "inspection_inconclusive",
                                         "status": "inconclusive", "reason": "x"}})
     assert out["said"].startswith("The part could not be inspected") and "No small holes" not in out["said"]
+
+
+@pytest.mark.parametrize("why, words", [
+    ("the standard test load could not be placed: the part has no faces at its trimmed ends", "standard test load"),
+    ("the driver solve failed: gmsh: no elements", "own simulation of the part failed"),
+    ("the part needs about 927005 tets at 0.586, more than this check solves (200000)", "too large"),
+])
+def test_an_abstention_says_its_own_reason_never_size_for_all(why, words):
+    a = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
+        "budget": 0.001, "operations": [{"feature": "hole0", "kind": "hole", "status": "rejected",
+                                         "reason": "not_verified"}],
+        "verification": {"accepted": [], "budget": 0.001, "abstained": why}}}}
+    said = section({"simplify_requested": True, "simplify_attempt": a})["said"]
+    assert words in said and said.endswith(("meshed as uploaded.", "your load instead."))
+    if words != "too large":
+        assert "too large" not in said
+
+
+@pytest.mark.parametrize("refusal, words", [
+    ("inside_corner", "would leave a sharp inside corner"),
+    ("late", "could not be removed again within the 60 s removal limit"),
+    ("removal_failed", "could not be removed again on their own"),
+    ("volume", "volume"),
+])
+def test_a_refusal_after_the_check_passed_features_names_the_refusal_not_the_check(refusal, words):
+    # the rebuild of only the accepted features refused: the check's estimates are all there, but they are not why
+    m = {"budget": 0.001, "check_s": 120.0, "remove_s": 60.0, "refusal": refusal, "operations": [
+        {"feature": "hole0", "kind": "hole", "status": "accepted", "reason": "accepted", "estimate": -1e-5},
+        {"feature": "hole1", "kind": "hole", "status": "accepted", "reason": "accepted", "estimate": -2e-5},
+        {"feature": "hole2", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.02}],
+        "verification": {"accepted": ["hole0", "hole1"], "budget": 0.001, "abstained": ""}}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"].startswith("The simulation check passed 2 features, but ") and words in s["said"]
+    assert "none could be shown" not in s["said"] and s["said"].endswith("meshed as uploaded.")

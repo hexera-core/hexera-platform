@@ -60,6 +60,41 @@ REFUSAL_WORDS = {
 }
 
 
+#: the check abstained for a reason that is not the part's size (verify._abstain): read by its opening words
+ABSTAINED_BY_WHY = (
+    ("the standard test load could not be placed",
+     "The simplification check could not place its standard test load on this part, so it was meshed as uploaded. "
+     "Marking where the part is held and where it is loaded lets the check use your load instead."),
+    ("the driver solve failed",
+     "The simplification check's own simulation of the part failed, so it was meshed as uploaded."),
+)
+
+
+def _abstained_said(why: str) -> str:
+    """Why the check gave no answer, in the customer's words: its own size limit unless it said otherwise."""
+    return next((words for start, words in ABSTAINED_BY_WHY if why.startswith(start)), ABSTAINED_WORDS)
+
+
+#: a refusal made AFTER the check accepted features (cad/simplify/simplify.py, the rebuild of only those): the check's
+#: verdict is not the reason, so it is never reworded as one
+AFTER_CHECK_WORDS = {
+    "inside_corner": "removing only those would leave a sharp inside corner, which spoils stress results",
+    "late": "they could not be removed again within {limit}",
+    "removal_failed": "they could not be removed again on their own",
+    "volume": "removing only those would change the part's volume by more than simplification allows",
+    "shape": "removing only those did not leave a valid solid",
+    "write": "the simplified part could not be written",
+}
+
+
+def _after_check_said(c: dict) -> str:
+    n = int(c.get("accepted_count") or 0)
+    limit = f"the {c['remove_s']:.0f} s removal limit" if c.get("remove_s") else "the removal's time limit"
+    why = AFTER_CHECK_WORDS[c["refusal"]].format(limit=limit)
+    return (f"The simulation check passed {n} feature{'s' if n != 1 else ''}, but {why}, so the part was meshed as "
+            "uploaded.")
+
+
 def _out_of_time_said(c: dict) -> str:
     """The check's own clock (CAD_SIMPLIFY_CHECK_S) stopped it: it says nothing about the features it did not reach."""
     limit = f"its {c['check_s']:.0f} s limit" if c.get("check_s") else "its time limit"
@@ -150,13 +185,15 @@ def _section(state: Mapping) -> dict:
             m = detail.get("measurements") if isinstance(detail, Mapping) else None
             if isinstance(m, Mapping) and (timed := _seconds(m.get("seconds"), m.get("verification"))):
                 out["seconds"] = timed
-            if checked["remove_late"] and not checked["checked_count"]:
+            if checked["refusal"] in AFTER_CHECK_WORDS and checked["accepted_count"]:
+                out["said"] = _after_check_said(checked)
+            elif checked["remove_late"] and not checked["checked_count"]:
                 limit = f"its {checked['remove_s']:.0f} s limit" if checked.get("remove_s") else "its time limit"
                 out["said"] = f"The features could not be removed within {limit}, so the part was meshed as uploaded."
             elif checked["stopped"] or (checked["out_of_time"] and not checked["checked_count"]):
                 out["said"] = _out_of_time_said(checked)
             elif checked["abstained"]:
-                out["said"] = ABSTAINED_WORDS
+                out["said"] = _abstained_said(checked["abstained_why"])
             elif checked["checked_count"]:
                 out["said"] = _refused_said(checked)
             elif isinstance(m, Mapping) and str(m.get("refusal") or "") in REFUSAL_WORDS:
@@ -260,6 +297,10 @@ def _checked(attempt: Mapping) -> dict:
             "together_again": len(package.get("remeasured") or []) if together else 0,
             "budget_pct": _pct(verification.get("budget", measurements.get("budget"))),
             "abstained": bool(verification.get("abstained")),
+            "abstained_why": str(verification.get("abstained") or ""),
+            # what the check passed, and a refusal made after it (the rebuild of only those): _after_check_said
+            "accepted_count": len(verification.get("accepted") or []),
+            "refusal": str(measurements.get("refusal") or ""),
             "out_of_time": int(measurements.get("check_out_of_time") or 0),
             # the clock stopped a whole-part solve (the driver, or the package that every judged feature rode on)
             "stopped": str(measurements.get("check_stopped") or ""),
@@ -280,7 +321,8 @@ def _refused_said(c: dict) -> str:
         said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% on "
                 f"its own (largest {largest:.4f}%), but ")
         if c["together"] == "over" and c.get("together_pct") is not None:
-            said += f"removed together they measured {c['together_pct']:+.4f}%{limit}."
+            # unsigned, as every percentage here (_pct): the size of the change is what the limit is about
+            said += f"removed together they changed stiffness by {c['together_pct']:.4f}%{limit}."
         elif c["together"] == "noise":
             again = ", even measured again at two other mesh sizes" if c.get("together_again", 0) >= 2 else ""
             said += ("the whole-part check of them removed together is not precise enough on this part to confirm "
