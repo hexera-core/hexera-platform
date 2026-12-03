@@ -5,6 +5,7 @@
 # drives the box itself).
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -247,3 +248,11 @@ def test_the_run_reads_the_choice_once():
     body = inspect.getsource(pipeline_run)
     assert "confirmed_simplify_choice" in body
     assert "to_thread(confirmed_simplify," not in body and "to_thread(confirmed_simplify_faces," not in body
+
+
+def test_a_face_marked_held_and_loaded_on_a_kept_tick_is_refused_in_plain_words():
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                   simplify_loaded=[{"id": "Face_1"}])))
+    assert err.value.status_code == 422 and "both where the part is held and where it is loaded" in err.value.detail

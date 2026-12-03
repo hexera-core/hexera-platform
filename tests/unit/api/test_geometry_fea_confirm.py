@@ -389,25 +389,21 @@ async def test_a_part_meshed_as_a_shell_drops_the_simplify_tick(stage, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_face_marked_held_and_loaded_is_refused_before_the_shell_check_starts(stage, monkeypatch):
-    # the contradiction is the request's own: refused before anything with an effect, so a retry starts nothing twice
-    from fastapi import HTTPException
-
+async def test_marks_on_a_part_that_settles_as_a_shell_never_refuse_its_confirmation(stage, monkeypatch):
+    # the held-and-loaded refusal runs after every decline (_marked_faces): a shell part drops the tick and its marks,
+    # so a contradiction in them is not the customer's problem - the shell check it may start starts once per session
     import meshpipeline.settings.cad_simplify as scfg
-    from meshpipeline.application import shell_check
+    from meshpipeline.application.geometry_confirmation import SIMPLIFY_DECLINED_SHELL
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
-    started = []
-    monkeypatch.setattr(shell_check, "start_if_asked", lambda *a, **k: started.append(1))
     session, store = stage(["FEA, shell meshing"])
     _cad(store, _SHELL_PART)
     await route.get_check(SID, "alice", "org-1")
-    started.clear()                       # the check's own read may start it; the confirmation must not again
     body = route.ConfirmIn(unit="mm", simplify=True, simplify_held=[{"id": "Face_1"}],
                            simplify_loaded=[{"id": "Face_1"}])
-    with pytest.raises(HTTPException) as err:
-        await route.confirm_check(SID, body, "alice", "org-1")
-    assert err.value.status_code == 422 and "both where the part is held" in err.value.detail
-    assert started == [] and f"sessions/{SID}/geometry_check/confirmed.json" not in store.objects
+    out = await route.confirm_check(SID, body, "alice", "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["simplify"] is False and record["simplify_faces"] == {}
+    assert SIMPLIFY_DECLINED_SHELL in out["message"]
 
 
 @pytest.mark.asyncio

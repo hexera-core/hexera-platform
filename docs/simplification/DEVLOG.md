@@ -1836,3 +1836,14 @@ Dismissed, with reasons:
 - That the deploy guard asks for `fleet` with `cad_simplify` and `app` even when the fleet is current. It cannot tell
   a current fleet from an older one, and a warning would let back the defect it closes (older workers refusing the
   `simplify` key); the cost is a longer deploy of a personal environment, never shared dev or production.
+
+## 2026-12-05 - a seventeenth review: two defects fixed, two answered before
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the held-and-loaded refusal, moved early in the fifteenth and sixteenth reviews, still came before the shell decline: a shell part with such marks could not be confirmed, though its marks were about to be dropped | the early call is gone; the refusal runs only in `_marked_faces`, after every decline. The fifteenth review's reason for moving it was wrong: `shell_check.start_if_asked` starts the shell check once per session and only when a shell was asked for, so a refused confirmation that started it costs nothing and a retry starts nothing again |
+| 2 | one feature at a time (the joint call failed), a feature was counted removed whenever the kernel returned a shape - the joint call's test that its faces are gone was not made, so a feature still in the part could be reported removed | the same test: a feature whose faces are still there is "left in place", and that call's output is not taken |
+
+Answered before: the API's `simplify` key refused by workers on an older image during a rollout (kept with reasons
+in the thirteenth review; the deploy guard asks for `fleet` with it in a personal environment), and the branch's size
+(the split into six reviewable PRs, above).

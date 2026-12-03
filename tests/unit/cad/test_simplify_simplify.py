@@ -779,3 +779,26 @@ def test_a_feature_the_kernel_left_half_removed_never_rides_into_the_part(monkey
     assert removed == ["a"] and failed == {"b": "the kernel left it in place"}
     assert out == frozenset({"b1", "b2", "body"})                  # `b` whole, as it was
     assert calls == [["a1", "b1", "b2"], ["a1"]]
+
+
+def test_one_at_a_time_a_feature_the_kernel_left_in_place_is_not_counted_removed(monkeypatch):
+    # the joint call fails, so each feature goes alone: `b`'s call "succeeds" with b2 still there - never counted, and
+    # its output (b half removed) never taken; `a` after it still comes off the part as it was
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    original = frozenset({"a1", "b1", "b2", "body"})
+
+    def defeature(shape, faces):
+        if len(faces) > 2:
+            return None, "the joint call failed"
+        out = set(shape) - set(faces)
+        if "b1" in faces:
+            out.add("b2")
+        return frozenset(out), ""
+    monkeypatch.setattr(V, "defeature", defeature)
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    out, removed, failed = S.remove_features(original, [("b", ["b1", "b2"]), ("a", ["a1"])], 1e-6)
+    assert removed == ["a"] and failed == {"b": "the kernel left it in place"}
+    assert out == frozenset({"b1", "b2", "body"})

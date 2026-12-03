@@ -979,9 +979,6 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # and meshes nothing, route_after_repair_attempt) - the declaration must not promise it, as the console does
     if body.simplify and body.repair_goal in ("off", "standalone"):
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
-    # a contradiction in marks that are still in play is refused before anything with an effect starts (the shell
-    # check below): after the declines above, so marks this confirmation drops anyway never refuse it
-    _refuse_a_face_held_and_loaded(body)
     if body.check_mode == fea_check.STAGE_FEA:
         facts = _stored_check.get("facts") or {}
         _live = fea_check.check_live(_stored_check)

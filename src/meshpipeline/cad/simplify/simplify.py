@@ -159,6 +159,10 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
         nxt, why_one = defeature(cur, faces)
         if nxt is None:
             failed[fid] = why_one
+        elif any(find_faces(nxt, [s], tol) is not None for s in sigs):
+            # the same test as the one call's: success with the feature still there is not a removal, and its output
+            # (possibly reshaped around it) is not taken
+            failed[fid] = "the kernel left it in place"
         else:
             cur = nxt
             removed.append(fid)
