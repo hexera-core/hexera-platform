@@ -1497,3 +1497,9 @@ filled holes, carries 176k tets against 19k for the simplified part meshed alone
 boundary from that denser field. So the shared mesh stays off. The clusters plus the whole part already decide
 reliably at less cost. The PAIR/PIECES jobs and their tests are kept as a measured, working alternative. If nothing
 uses them, they are a candidate for removal.
+
+**Removed from the product (same night).** The shared mesh (`mesh_shared`, the PAIR and PIECES jobs, `_drive_shared`,
+`_shared_package`) came out of `cad/simplify/verify.py` again, with its tests. It was off, measured as not worth
+turning on, and about 400 lines of a check that has to stay reviewable. The code is now byte-identical to e63bff8d6,
+the build tested and deployed with it absent. The three entries above and commits aa6684594, a161917cc and 39422a2b4
+keep it, for a part where two meshes' noise is the only thing left between it and a decision.

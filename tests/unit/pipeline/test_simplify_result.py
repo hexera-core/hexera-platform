@@ -202,12 +202,6 @@ def test_the_section_times_the_original_and_says_whether_it_solved_beside_the_dr
     alone = {**driver, "original": {"seconds": 31.0, "side_by_side": False}}
     attempt = {**attempt, "verification": {**attempt["verification"], "driver": alone}}
     assert "original" not in section({"simplify_requested": True, "simplify_attempt": attempt})["seconds"]
-    shared = {**driver, "original": {"elements": 167458, "mesh_s": 0.0, "solve_s": 18.9, "side_by_side": False,
-                                     "shared": True}}
-    attempt = {**attempt, "verification": {**attempt["verification"], "driver": shared}}
-    s = section({"simplify_requested": True, "simplify_attempt": attempt})
-    assert s["seconds"]["original"] == {"tets": 167458, "mesh": 0.0, "solve": 18.9, "beside_driver": False,
-                                        "shared_mesh": True}
 
 
 def test_the_section_times_each_re_measurement_of_a_package_read_against_its_sign():
