@@ -16,6 +16,8 @@ export const SIMPLIFY_WORDS = {
     + "fillets always stay: a sharp inside corner would spoil your stresses). Each one is checked "
     + "with a local simulation under a standard test load and removed only if stiffness changes by under 0.1%. "
     + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",
+  // the run routes past simplification when the file is meshed as uploaded (pipeline/graph.py), so the box stands aside
+  asUploaded: "Not with “Mesh my file as uploaded”: your file is meshed exactly as you uploaded it.",
 };
 
 /** The optional supports and loads, marked on the part for the check (render below, read with the box). */
@@ -53,6 +55,7 @@ export function simplifyChoiceHtml(p) {
           <div class="sc-row" data-role="${r}"></div></div>`).join("")}
         <p class="rc-opt-h sc-hint" aria-live="polite"></p>
       </div>
+      <p class="rc-opt-h sc-asis" hidden>${esc(SIMPLIFY_WORDS.asUploaded)}</p>
     </fieldset>`;
 }
 
@@ -85,6 +88,17 @@ export function bindSimplifyChoice(root) {
     if (marks) marks.hidden = !box.checked;
     if (!box.checked) { press(null); for (const name of MARK_BOXES) chips.clear(name, { silent: false }); }
   });
+  // "MESH MY FILE AS UPLOADED" (render/repair_choice.js) changes nothing in the file, so nothing is simplified either:
+  // ticked, the box is unticked (its marks dropped) and disabled, with the line saying why; unticked, it is back
+  const asIs = root.querySelector(".rc-asis-box"), note = set.querySelector(".sc-asis");
+  const follow = () => {
+    const off = !!(asIs && asIs.checked);
+    if (box && off && box.checked) { box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true })); }
+    if (box) box.disabled = off;
+    if (note) note.hidden = !off;
+  };
+  if (asIs) asIs.addEventListener("change", follow);
+  follow();
 }
 
 /** What the form says: `{simplify}` where the box is shown, with the marked faces (`simplify_held`,
@@ -93,7 +107,7 @@ export function readSimplifyChoice(root) {
   const box = root && root.querySelector ? root.querySelector('input[name="fea-simplify"]') : null;
   if (!box) return {};
   setMarking(null);
-  const out = { simplify: !!box.checked };
+  const out = { simplify: !!box.checked && !box.disabled };
   const held = chips.payload(ROLE_BOX.held).faces, loaded = chips.payload(ROLE_BOX.loaded).faces;
   if (out.simplify && held.length && loaded.length) Object.assign(out, { simplify_held: held, simplify_loaded: loaded });
   return out;

@@ -64,3 +64,31 @@ def test_not_offered_there_is_no_box_and_nothing_is_sent(live):
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check())
     assert _box(live, sid)["shown"] is False
     assert "simplify" not in _confirm(live, sid)
+
+
+def test_meshing_as_uploaded_unticks_and_holds_the_box_and_says_why(live):
+    sid = "feasimpasis"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True))
+    root = f"document.getElementById('gstage-{sid}')"
+    live.evaluate(f"{root}.querySelector('input[name=\"fea-simplify\"]').click()")
+    assert _box(live, sid)["checked"] is True
+    live.evaluate(f"{root}.querySelector('.rc-asis-box').click()")
+    state = live.evaluate(f"""(() => {{ const r = {root}; const b = r.querySelector('input[name="fea-simplify"]');
+      return {{checked: b.checked, disabled: b.disabled, note: !r.querySelector('.sc-asis').hidden,
+               marks: r.querySelector('.sc-marks').hidden}}; }})()""")
+    assert state == {"checked": False, "disabled": True, "note": True, "marks": True}
+    assert "Mesh my file as uploaded" in _box(live, sid)["text"]
+    sent = _confirm(live, sid)
+    assert sent.get("simplify") is False and sent.get("repair_goal") == "off"
+    assert_clean(live, "the as-uploaded stage")
+
+
+def test_unticking_mesh_as_uploaded_gives_the_box_back(live):
+    sid = "feasimpback"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, repair_goal="off"))
+    root = f"document.getElementById('gstage-{sid}')"
+    disabled = f"{root}.querySelector('input[name=\"fea-simplify\"]').disabled"
+    assert live.evaluate(disabled) is True                 # a form that opens as uploaded starts held
+    live.evaluate(f"{root}.querySelector('.rc-asis-box').click()")
+    assert live.evaluate(disabled) is False
+    assert live.evaluate(f"{root}.querySelector('.sc-asis').hidden") is True
