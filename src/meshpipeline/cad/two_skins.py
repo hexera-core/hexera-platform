@@ -554,10 +554,11 @@ def _nodes(face, defl: float, step: float | None = None) -> np.ndarray:
     """A face's tessellation nodes (its own units) and, with `step`, points inside it about `step` apart (a flat
     face's tessellation has none inside)."""
     from OCP.BRep import BRep_Tool
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopLoc import TopLoc_Location
 
-    BRepMesh_IncrementalMesh(face, defl, False, 0.3, False)
+    from meshpipeline.cad.occ_box import incremental_mesh
+
+    incremental_mesh(face, defl, 0.3, relative=False, parallel=False)
     loc = TopLoc_Location()
     tri = BRep_Tool.Triangulation_s(face, loc)
     if tri is None:
@@ -624,10 +625,11 @@ def _cylinder(points: np.ndarray, normals: np.ndarray):
 
 def _face_points_normals(face, defl: float) -> tuple[np.ndarray, np.ndarray]:
     from OCP.BRep import BRep_Tool
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopLoc import TopLoc_Location
 
-    BRepMesh_IncrementalMesh(face, defl, False, 0.3, False)
+    from meshpipeline.cad.occ_box import incremental_mesh
+
+    incremental_mesh(face, defl, 0.3, relative=False, parallel=False)
     loc = TopLoc_Location()
     tri = BRep_Tool.Triangulation_s(face, loc)
     if tri is None:
