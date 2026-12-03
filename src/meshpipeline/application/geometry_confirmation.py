@@ -514,16 +514,27 @@ def repair_choice_sentence(choice: str | None, auto_accept: bool = False) -> str
 
 
 #: CAD simplification's per-run choice, in the words the intake reads (the FEA form's box).
-SIMPLIFY_SENTENCE = ("Simplify: on - small holes and fillets that barely change the result may be removed "
-                     "before meshing, each one checked by a local simulation under a standard test load (under "
-                     "0.1% change in stiffness; loads on or next to a removed feature can move the result more), "
-                     "and the simplified STEP is delivered with the mesh.")
+_SIMPLIFY_SENTENCE = ("Simplify: on - small holes and fillets that barely change the result may be removed "
+                      "before meshing, each one checked by a local simulation under a standard test load (under "
+                      "{budget} change in stiffness; loads on or next to a removed feature can move the result "
+                      "more), and the simplified STEP is delivered with the mesh.")
 #: ...when both where the part is held and where it is loaded were marked: the check solves under those, never the
 #: standard load (the marked-faces sentence that follows counts them)
-SIMPLIFY_SENTENCE_MARKED = ("Simplify: on - small holes and fillets that barely change the result may be removed "
-                            "before meshing, each one checked by a local simulation under the supports and loads "
-                            "you marked (under 0.1% change in stiffness), and the simplified STEP is delivered with "
-                            "the mesh.")
+_SIMPLIFY_SENTENCE_MARKED = ("Simplify: on - small holes and fillets that barely change the result may be removed "
+                             "before meshing, each one checked by a local simulation under the supports and loads "
+                             "you marked (under {budget} change in stiffness), and the simplified STEP is delivered "
+                             "with the mesh.")
+
+
+def simplify_budget_pct() -> float:
+    """The check's budget as a percentage (CAD_SIMPLIFY_BUDGET, 0.001 = 0.1), read now: the words promise the budget
+    the deployment runs, never a number written into them."""
+    import meshpipeline.settings.cad_simplify as scfg
+    return round(float(scfg.CAD_SIMPLIFY_BUDGET) * 100.0, 4)
+
+
+def _budget_words() -> str:
+    return f"{simplify_budget_pct():g}%"
 
 
 def simplify_sentence(asked: bool, *, own_load: bool = False) -> str:
@@ -532,7 +543,41 @@ def simplify_sentence(asked: bool, *, own_load: bool = False) -> str:
     `own_load`: both roles were marked, so the check names the customer's load, not the standard one."""
     if asked is not True:
         return ""
-    return SIMPLIFY_SENTENCE_MARKED if own_load else SIMPLIFY_SENTENCE
+    return (_SIMPLIFY_SENTENCE_MARKED if own_load else _SIMPLIFY_SENTENCE).format(budget=_budget_words())
+
+
+#: the sentence as the shipped budget says it (tests and the confirmed card's fixtures)
+SIMPLIFY_SENTENCE = simplify_sentence(True)
+SIMPLIFY_SENTENCE_MARKED = simplify_sentence(True, own_load=True)
+
+
+def _confirmed_record(session_id: str) -> dict:
+    """The stored confirmation, or {} when there is none or it cannot be read."""
+    import json
+
+    if not session_id:
+        return {}
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(
+            object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - unknown is "not asked", never a refusal
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _simplify_of(record: dict) -> tuple[bool, dict]:
+    if record.get("simplify") is not True:
+        return False, {}
+    faces = record.get("simplify_faces")
+    return True, (dict(faces) if isinstance(faces, dict) and (faces.get("held") or faces.get("loaded")) else {})
+
+
+def confirmed_simplify_choice(session_id: str) -> tuple[bool, dict]:
+    """(confirmed_simplify, confirmed_simplify_faces) from ONE read of the stored confirmation, so a
+    re-confirmation between two reads can never pair one confirmation's tick with another's marks."""
+    return _simplify_of(_confirmed_record(session_id))
 
 
 def confirmed_simplify(session_id: str) -> bool:
@@ -540,39 +585,14 @@ def confirmed_simplify(session_id: str) -> bool:
     for a stored `simplify: true`. Anything else - no session, no record, an unreadable store, any
     other value - is False, the run as it always was. The deployment switch is checked again on
     the worker (pipeline/simplify_attempt.py): this is the customer's half of the decision only."""
-    import json
-
-    if not session_id:
-        return False
-    from meshpipeline.application.geometry_check import check_object_key
-    from meshpipeline.contracts.object_storage import get_object_store
-    try:
-        record = json.loads(get_object_store().get_bytes(
-            object_key=check_object_key(session_id, "confirmed.json")))
-    except Exception:  # noqa: BLE001 - unknown is "not asked", never a refusal
-        return False
-    return isinstance(record, dict) and record.get("simplify") is True
+    return confirmed_simplify_choice(session_id)[0]
 
 
 def confirmed_simplify_faces(session_id: str) -> dict:
     """The supports and loads the user marked for simplification on the stage: {"held": [...], "loaded": [...],
     "diag_m": float} as stored at confirmation, only when simplification was ticked too. One role alone is kept: its
     faces are protected and the check uses its standard test load (cad/simplify/simplify.py). {} for anything else."""
-    import json
-
-    if not session_id:
-        return {}
-    from meshpipeline.application.geometry_check import check_object_key
-    from meshpipeline.contracts.object_storage import get_object_store
-    try:
-        record = json.loads(get_object_store().get_bytes(
-            object_key=check_object_key(session_id, "confirmed.json")))
-    except Exception:  # noqa: BLE001 - unknown is "none marked"
-        return {}
-    if not isinstance(record, dict) or record.get("simplify") is not True:
-        return {}
-    faces = record.get("simplify_faces")
-    return dict(faces) if isinstance(faces, dict) and (faces.get("held") or faces.get("loaded")) else {}
+    return confirmed_simplify_choice(session_id)[1]
 
 
 def confirmed_repair_goal(session_id: str) -> dict:
@@ -1000,5 +1020,5 @@ def sizeless_record(record: dict, *, scale_to_metres: float, unit: str) -> dict:
 __all__ = ["BUILT_IN_WALL", "CONFIRMED_MARK", "assembly_sentence", "body_of", "confirmation_message", "declared_case", "distinct_opening_names",
            "renamed_openings_sentence",
            "patches_from", "replace_declaration",
-           "confirmed_simplify", "confirmed_simplify_faces", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
+           "confirmed_simplify", "confirmed_simplify_choice", "confirmed_simplify_faces", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
            "unit_sentence", "with_declaration"]

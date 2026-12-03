@@ -65,7 +65,8 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
     repaired = bool(lineage)
     _raw_simp = fr.get("simplify_lineage")
     simp: dict = dict(_raw_simp) if isinstance(_raw_simp, Mapping) else {}
-    simplified = bool(simp.get("meshed"))
+    # built from simplified geometry: the simplified STEP itself, or that part as a handback repaired it
+    simplified = bool(simp.get("meshed") or simp.get("repaired_after"))
 
     parcel = {
         "manifest_version": DELIVERY_MANIFEST_VERSION,
@@ -91,7 +92,7 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
         # ...and "we meshed your part with small features removed" is a third
         "built_from_simplified_geometry": simplified,
         "simplify_lineage": dict(simp),
-        "source_identity": (_mapping(lineage.get("original")) if repaired
+        "source_identity": (_mapping(lineage.get("upload") or lineage.get("original")) if repaired
                             else _mapping(simp.get("original")) if simplified else {}),
     }
     # WHAT IS MISSING, SAID IN THE PARCEL ITSELF. `required_ready` answers "did the mesh arrive";
@@ -124,8 +125,10 @@ def evidence_gaps(parcel: Mapping) -> list[str]:
             gaps.append("geometry was repaired but no report explains what changed")
         if not parcel.get("source_identity"):
             gaps.append("the repaired delivery does not identify the original upload")
+    _simp = parcel.get("simplify_lineage") or {}
     if parcel.get("built_from_simplified_geometry"):
-        if "simplified_cad" not in classes:
+        # handed back as the repaired CAD when a handback repaired it (the repaired-file gap above covers that)
+        if "simplified_cad" not in classes and not _simp.get("repaired_after"):
             gaps.append("this mesh was built from simplified geometry the customer cannot download")
         if not parcel.get("source_identity"):
             gaps.append("the simplified delivery does not identify the geometry it replaced")

@@ -179,6 +179,13 @@ def test_a_triangle_file_is_not_rewritten(tmp_path, simplifies):
     assert out["simplify_attempt"]["outcome"] == "format" and simplifies == []
 
 
+def test_a_file_the_inspection_could_not_read_is_told_its_format(tmp_path, simplifies):
+    # the inspection of an STL or IGES upload is inconclusive: the customer hears that only STEP is simplified
+    out = _run(_state(tmp_path, geometry=geometry_state(tmp_path, filename="part.igs"),
+                      simplify_status="inconclusive"))
+    assert out["simplify_attempt"]["outcome"] == "format" and simplifies == []
+
+
 def test_a_slow_simplification_is_inconclusive_on_its_clock(tmp_path, monkeypatch):
     import time
 
@@ -239,3 +246,20 @@ def test_the_faces_the_customer_marked_reach_the_simplifier_and_the_record_says_
     out = _run({**_state(tmp_path), "simplify_faces": marked})
     assert simplifies[0][2]["picks"] == marked
     assert out["simplify_attempt"]["load_source"] in ("user", "standard")
+
+
+def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies, monkeypatch):
+    # CAD_SIMPLIFY_TIMEOUT_S is the most the run waits for both: a proof started late gets only what is left
+    import time
+
+    import meshpipeline.cad.simplify.simplify as S
+    real = S.simplify_step_file
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 1.6)
+    monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(0.6), real(*a, **k))[1])
+
+    def _slow_stage(geometry, engine="", budget_s=None):
+        time.sleep(1.2)
+        return True, ""
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _slow_stage)
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["outcome"] == "not_proved"       # 0.6 + 1.2 > 1.6: never a second full 1.6 s

@@ -13,8 +13,9 @@ CAD_SIMPLIFY_INSPECT_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_INSPECT
 CAD_SIMPLIFY_INSPECT_MAX_BYTES: int = int(optional_env("CAD_SIMPLIFY_INSPECT_MAX_BYTES", str(128 * 1024 * 1024)))
 
 #: OFF unless a deployment turns it on, and the ONE switch that separates looking from changing -
-#: the twin of CAD_REPAIR_ENABLED. Inspection runs regardless (pipeline/simplify_inspect.py); this
-#: says whether a simplification may write new geometry at all. A kill switch, not a tuning knob:
+#: the twin of CAD_REPAIR_ENABLED. Inspection runs only with this on AND the run's box ticked
+#: (pipeline/simplify_inspect.py: the only run that uses it); this says whether a simplification may
+#: write new geometry at all. A kill switch, not a tuning knob:
 #: with it off, an attempt is refused before any kernel call (cad/simplify/simplify.py) and again
 #: in the node (pipeline/simplify_attempt.py), so a deployment that has not opted in cannot
 #: defeature a customer's CAD by any path.
@@ -31,8 +32,9 @@ CAD_SIMPLIFY_BUDGET: float = float(optional_env("CAD_SIMPLIFY_BUDGET", "0.001"))
 #: accept where 0.8 made one; a borderline feature is rejected rather than given its own driver.
 CAD_SIMPLIFY_SCREEN_MARGIN: float = float(optional_env("CAD_SIMPLIFY_SCREEN_MARGIN", "0.5"))
 
-#: Seconds the run will WAIT for a simplification - defeaturing, the driver solve and every local
-#: check - before going on with the geometry it already had. As CAD_REPAIR_TIMEOUT_S: the kernel
+#: Seconds the run will WAIT for a simplification - defeaturing, the driver solve, every local
+#: check and the staging proof of the simplified file, all on one clock - before going on with the
+#: geometry it already had. As CAD_REPAIR_TIMEOUT_S: the kernel
 #: cannot be interrupted, so its thread is abandoned; the solver children are bounded by the same
 #: deadline and killed with it.
 CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "600"))

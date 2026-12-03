@@ -164,8 +164,10 @@ def test_the_terminal_record_keeps_identities_and_whether_it_was_meshed(tmp_path
     assert rec["meshed"] is True and rec["original"] == upload.ref.identity() and rec["features"] == ["hole1"]
     assert "replaced_geometry" not in rec and "simplified_geometry" not in rec     # never a local path
     assert str(upload.path) not in repr(rec)
+    assert rec["repaired_after"] is False
     state, *_ = _lineages(upload, None, simplified, handback=handback)
     assert simplify_lineage_record(state)["meshed"] is False
+    assert simplify_lineage_record(state)["repaired_after"] is True
     assert simplify_lineage_record({}) == {}
 
 

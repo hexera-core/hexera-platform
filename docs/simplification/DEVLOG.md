@@ -1601,3 +1601,16 @@ A fourth correctness review of the branch found three important defects and two 
 **The split, widened (the review's sixth point).** Beside the four product pull requests planned above, two more carry
 what is not product: (5) the bench and research harnesses under `devtools/simplify/` (about 4.4k lines), and (6) the
 design spec and this DEVLOG (about 2.3k lines). The product pull requests stay reviewable without them.
+
+## 2026-12-04 (late) - a fifth review: one defect and five small ones fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | when a mesher handback repaired the simplified part, the delivery stopped saying the mesh came from simplified geometry, and named the simplified intermediate - a file the customer never saw - as its source | a repair's lineage carries the customer's `upload` whatever it replaced (an earlier repair's, else the geometry a simplification replaced); the record says `repaired_after`, and the manifest keeps `built_from_simplified_geometry` and names the upload |
+| 2 | the staging proof had its own full CAD_SIMPLIFY_TIMEOUT_S after the simplification's, so a run could wait twice the setting | one clock for both: the proof gets what is left |
+| 3 | an IGES or STL upload with the box ticked was told "could not be inspected" | the file's format is checked before the inspection's answer: "Only STEP files can be simplified" |
+| 4 | the settings, .env.example and the inventory said inspection runs regardless | it runs only with the switch on and the box ticked; the three texts say so (.env.example regenerated) |
+| 5 | the declaration and the box's help promised "under 0.1%" whatever CAD_SIMPLIFY_BUDGET is | both are worded from the budget the deployment runs (the stage's proposal carries `simplify_budget_pct`) |
+| 6 | the run read the stored confirmation twice, so a re-confirmation in between could pair one tick with another's marks | one read (`confirmed_simplify_choice`) |
+
+The review's last point is the branch's size again: the split into six pull requests is planned above.

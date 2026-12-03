@@ -71,11 +71,14 @@ def test_with_both_roles_marked_the_declaration_never_names_the_standard_load():
 
 def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
-    assert route.simplify_offer(fea_check.STAGE_FEA, {}) == {"simplify_available": True, "simplify": False}
+    assert route.simplify_offer(fea_check.STAGE_FEA, {}) == {"simplify_available": True, "simplify": False,
+                                                             "simplify_budget_pct": 0.1}
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True}) == {"simplify_available": True,
-                                                                             "simplify": True}
+                                                                             "simplify": True,
+                                                                             "simplify_budget_pct": 0.1}
     assert route.simplify_offer("cfd", {})["simplify_available"] is False
-    assert route.simplify_offer(None, None) == {"simplify_available": False, "simplify": False}
+    assert route.simplify_offer(None, None) == {"simplify_available": False, "simplify": False,
+                                                "simplify_budget_pct": 0.1}
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True})["simplify_available"] is False
 
@@ -182,3 +185,34 @@ def test_the_confirmation_reads_the_marks_before_it_words_the_choice():
     at = body.index("simplify_sentence(body.simplify")
     assert body.rindex("await _marked_faces(", 0, at) > body.rindex("def ", 0, at)
     assert "own_load=" in body[at:at + 160]
+
+
+def test_the_words_promise_the_budget_the_deployment_runs(monkeypatch):
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_BUDGET", 0.005)
+    assert "under 0.5% change" in conf.simplify_sentence(True) and "0.1%" not in conf.simplify_sentence(True)
+    assert "under 0.5% change" in conf.simplify_sentence(True, own_load=True)
+    assert route.simplify_offer(fea_check.STAGE_FEA, {})["simplify_budget_pct"] == 0.5
+
+
+def test_the_tick_and_its_marks_come_from_one_read(monkeypatch):
+    reads = []
+
+    class _Counting(_Store):
+        def get_bytes(self, *, object_key):
+            reads.append(object_key)
+            return super().get_bytes(object_key=object_key)
+    from meshpipeline.application.geometry_check import check_object_key
+    faces = {"held": [{"id": "Face_1"}], "loaded": [], "diag_m": 0.2}
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: _Counting(
+        {check_object_key(SID, "confirmed.json"): json.dumps({"simplify": True, "simplify_faces": faces}).encode()}))
+    assert conf.confirmed_simplify_choice(SID) == (True, faces) and len(reads) == 1
+    assert conf.confirmed_simplify_choice("") == (False, {})
+
+
+def test_the_run_reads_the_choice_once():
+    import inspect
+
+    from meshpipeline.application import pipeline_run
+    body = inspect.getsource(pipeline_run)
+    assert "confirmed_simplify_choice" in body
+    assert "to_thread(confirmed_simplify," not in body and "to_thread(confirmed_simplify_faces," not in body

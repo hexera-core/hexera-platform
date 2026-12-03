@@ -174,3 +174,20 @@ def test_the_staging_proof_is_thrown_away(tmp_path, staging_ok):
 
     leaked = {p.name for p in tmp_path.iterdir()} - before - {"fixed.step"}
     assert leaked == set()
+
+
+def test_the_upload_is_named_whatever_the_repair_replaced(tmp_path, staging_ok):
+    state, original = _original(tmp_path)
+    # a repair of the upload: the upload is what it replaced
+    first = promote(state, repaired=_repaired(tmp_path, original), engine="snappy")["repair_lineage"]
+    assert first["upload"] == original.ref.identity()
+    # a handback that repairs a simplified part: what it replaced is the simplified intermediate, the upload is the
+    # geometry the simplification replaced
+    upload = {"source_id": "up", "sha256": "f" * 64, "size_bytes": 1, "suffix_hint": ".step"}
+    after_simp = promote({**state, "simplify_lineage": {"original": upload}},
+                         repaired=_repaired(tmp_path, original, marker="handback"), engine="snappy")["repair_lineage"]
+    assert after_simp["original"] == original.ref.identity() and after_simp["upload"] == upload
+    # ...and after an earlier repair, that repair's own upload
+    again = promote({**state, "repair_lineage": {"original": upload}, "simplify_lineage": {"original": {"x": 1}}},
+                    repaired=_repaired(tmp_path, original, marker="third"), engine="snappy")["repair_lineage"]
+    assert again["upload"] == upload

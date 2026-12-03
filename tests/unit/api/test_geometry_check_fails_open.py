@@ -57,7 +57,7 @@ class _Store:
 _REPAIR_CHOICE_DEFAULT = {"repair_goal": "meshing", "repair_goal_source": "default",
                           "repair_auto_accept": False, "repair_auto_accept_allowed": False,
                           # ...and CAD simplification's box: not offered off the FEA stage
-                          "simplify_available": False, "simplify": False}
+                          "simplify_available": False, "simplify": False, "simplify_budget_pct": 0.1}
 
 def _key(name: str) -> str:
     return f"sessions/{SID}/geometry_check/{name}"

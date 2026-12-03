@@ -378,15 +378,15 @@ INVENTORY: list[Group] = [
         EnvVar("MESH_PROGRESSIVE_SNAPSHOT_ENABLED", "false", kind="bool",
                help="publish one decimated boundary of snappy's castellated phase mid-run; SERIAL runs only, so pin MESH_SNAPPY_RANKS=1 beside it or nothing is published"),
     ]),
-    Group("CAD simplification", note="Whether a part may be DEFEATURED - holes filled, blends removed - so it meshes and solves faster, and the error budget a kept simplification must stay inside. Inspection runs regardless and only ever reads; CAD_SIMPLIFY_ENABLED is the switch that separates looking from changing, and with it off an attempt is refused before any kernel call.", vars=[
+    Group("CAD simplification", note="Whether a part may be DEFEATURED - holes filled, blends removed - so it meshes and solves faster, and the error budget a kept simplification must stay inside. Inspection only ever reads, and runs only when CAD_SIMPLIFY_ENABLED is on and the run asked for simplification; with it off an attempt is refused before any kernel call.", vars=[
         EnvVar("CAD_SIMPLIFY_ENABLED", "false", kind="bool",
-               help="allow simplification attempts to write defeatured geometry, kept only when a local simulation check says the answer barely moves; inspection is unaffected"),
+               help="allow simplification attempts to write defeatured geometry, kept only when a local simulation check says the answer barely moves; inspection runs only with it on, on a run that asked"),
         EnvVar("CAD_SIMPLIFY_BUDGET", "0.001", kind="float", exposure="internal",
                help="largest relative compliance change a kept simplification may spend, summed over the features it removes (0.001 = 0.1%)"),
         EnvVar("CAD_SIMPLIFY_SCREEN_MARGIN", "0.5", kind="float", exposure="internal",
                help="a feature is kept only when its one-driver local estimate reads within this fraction of the budget"),
         EnvVar("CAD_SIMPLIFY_TIMEOUT_S", "600", kind="float", exposure="internal",
-               help="seconds the run waits for a simplification attempt (defeaturing and every verification solve) before going on with the geometry it had"),
+               help="seconds the run waits for a simplification attempt (defeaturing, every verification solve and the staging proof, on one clock) before going on with the geometry it had"),
         EnvVar("CAD_SIMPLIFY_CHECK_S", "120", kind="float", exposure="internal",
                help="seconds the simulation check itself may spend inside CAD_SIMPLIFY_TIMEOUT_S; a feature it has not verified by then stays in the part"),
         EnvVar("CAD_SIMPLIFY_REMOVE_S", "60", kind="float", exposure="internal",

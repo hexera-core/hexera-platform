@@ -92,3 +92,10 @@ def test_unticking_mesh_as_uploaded_gives_the_box_back(live):
     live.evaluate(f"{root}.querySelector('.rc-asis-box').click()")
     assert live.evaluate(disabled) is False
     assert live.evaluate(f"{root}.querySelector('.sc-asis').hidden") is True
+
+
+def test_the_box_names_the_budget_the_deployment_runs(live):
+    sid = "feasimpbudget"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify_budget_pct=0.5))
+    b = _box(live, sid)
+    assert "under 0.5%" in b["text"] and "0.1%" not in b["text"]

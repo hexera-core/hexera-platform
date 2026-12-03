@@ -111,6 +111,15 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     report = dict(state.get("simplify_report") or {})
     if not report:
         return _declined("this run carries no simplification inspection to act on", outcome="no_report")
+    # the file before the inspection's answer: a file no simplification rewrites says so, never "could not be
+    # inspected" (the inspection cannot read it either)
+    original = _materialized(state)
+    if original is None or not original.path or not Path(original.path).exists():
+        return _declined("there is no materialised geometry to simplify", outcome="no_geometry")
+    source = Path(original.path)
+    if source.suffix.lower() not in _SIMPLIFIABLE_SUFFIXES:
+        return _declined(f"simplification does not rewrite {source.suffix.lower()} files",
+                         outcome="format")
     status = str(state.get("simplify_status", "") or "")
     if status == "inconclusive":
         # inspection fell over or ran out of time: it says nothing about the part, so never "nothing to remove"
@@ -119,14 +128,6 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     if status != "candidates":
         return _declined("inspection found no feature a simplification could remove",
                          outcome="no_candidates")
-
-    original = _materialized(state)
-    if original is None or not original.path or not Path(original.path).exists():
-        return _declined("there is no materialised geometry to simplify", outcome="no_geometry")
-    source = Path(original.path)
-    if source.suffix.lower() not in _SIMPLIFIABLE_SUFFIXES:
-        return _declined(f"simplification does not rewrite {source.suffix.lower()} files",
-                         outcome="format")
 
     candidates = (report.get("report") or {}).get("candidates") or []
     feature_ids = [str(c.get("id")) for c in candidates if isinstance(c, dict) and c.get("removable")]
@@ -142,6 +143,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         simplify_step_file,
     )
     t_simplify = time.monotonic()
+    # ONE CLOCK for the simplification and its staging proof: CAD_SIMPLIFY_TIMEOUT_S is the most the run waits
+    deadline = t_simplify + float(scfg.CAD_SIMPLIFY_TIMEOUT_S)
     try:
         # OFF THE EVENT LOOP AND ON A CLOCK, as the repair is: defeaturing and the verification
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
@@ -193,7 +196,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
                 asyncio.to_thread(promote, state, simplified=simplified, engine=engine,
                                   attempt=int(state.get("retry_count", 0) or 0), features=kept,
                                   estimated_change=float(verification.get("estimated_change") or 0.0)),
-                timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
+                timeout=max(1.0, deadline - time.monotonic()))
         except TimeoutError:
             # A PROOF THAT DID NOT FINISH IS NOT A REFUSAL (repair_attempt says why); the run still
             # stays on the geometry it had, because bytes we never proved may not be promoted.
@@ -202,8 +205,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             note_time_limit("cad_simplify_promote", "the staging proof ran past its time limit: "
                             "the geometry it had is meshed", rule=TIME_SIMPLIFY_CLOCK,
                             budget_s=float(scfg.CAD_SIMPLIFY_TIMEOUT_S))
-            return _declined(f"the staging proof did not finish within {scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, "
-                             "so the simplification was not proved", outcome="not_proved",
+            return _declined(f"the staging proof did not finish within the simplification's "
+                             f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                              status="inconclusive")
     except PromotionRefused as exc:
         logger.info("node_simplify_attempt: promotion refused (%s) - job_id=%s", exc, job_id)

@@ -580,8 +580,11 @@ def simplify_offer(route, confirmed: dict) -> dict:
     (`simplify_available`), and showing what was confirmed - unticked until the user ticks it."""
     import meshpipeline.settings.cad_simplify as scfg
     from meshpipeline.application import fea_check
+    from meshpipeline.application.geometry_confirmation import simplify_budget_pct
     return {"simplify_available": bool(scfg.CAD_SIMPLIFY_ENABLED) and route == fea_check.STAGE_FEA,
-            "simplify": (confirmed or {}).get("simplify") is True}
+            "simplify": (confirmed or {}).get("simplify") is True,
+            # the budget the box's words name (the deployment's CAD_SIMPLIFY_BUDGET, as a percentage)
+            "simplify_budget_pct": simplify_budget_pct()}
 
 
 def _queue_of(session_id: str, reported: dict | None, requested: dict | None) -> dict:

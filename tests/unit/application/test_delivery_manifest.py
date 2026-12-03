@@ -196,13 +196,23 @@ def test_a_simplified_delivery_without_the_simplified_file_is_incomplete():
     assert any("simplified geometry the customer cannot download" in g for g in evidence_gaps(manifest))
 
 
-def test_a_simplification_a_handback_repaired_is_not_what_was_meshed():
-    # the mesh came from the repaired bytes: the repair's lineage says so, the simplification claims nothing
+def test_a_simplified_part_a_handback_repaired_is_still_simplified_geometry_and_names_the_upload():
+    # the mesh came from the simplified part as a handback repaired it: both claims hold, it is handed back as the
+    # repaired CAD, and the source is the customer's upload - never the simplified intermediate they never saw
     manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle), _Row(ArtifactType.repaired_cad),
                                              _Row(ArtifactType.repair_report)],
-                     final_result=_delivered(simplify_lineage={**_SIMP, "meshed": False},
-                                             repair_lineage={"original": _SIMP["simplified"]}))
-    assert manifest["built_from_simplified_geometry"] is False and evidence_gaps(manifest) == []
+                     final_result=_delivered(simplify_lineage={**_SIMP, "meshed": False, "repaired_after": True},
+                                             repair_lineage={"original": _SIMP["simplified"],
+                                                             "upload": _SIMP["original"]}))
+    assert manifest["built_from_simplified_geometry"] is True and manifest["built_from_repaired_geometry"] is True
+    assert manifest["source_identity"] == _SIMP["original"]
+    assert evidence_gaps(manifest) == []
+
+
+def test_an_older_record_without_the_upload_still_names_the_repairs_original():
+    manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle)],
+                     final_result=_delivered(repair_lineage={"original": {"sha256": "a" * 64}}))
+    assert manifest["source_identity"] == {"sha256": "a" * 64}
 
 
 def test_after_a_repair_the_source_is_still_the_upload():

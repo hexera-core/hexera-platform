@@ -73,6 +73,19 @@ def stages_for(geometry, *, engine: str, budget_s: float | None = None) -> tuple
     return True, ""
 
 
+def _upload_identity(state, original) -> dict:
+    """The upload's identity: an earlier repair's (it knows it), else the geometry a simplification replaced, else
+    the geometry this repair replaces."""
+    before = state.get("repair_lineage") or {}
+    known = before.get("upload") or before.get("original")
+    if isinstance(known, dict) and known:
+        return dict(known)
+    simp = state.get("simplify_lineage") or {}
+    if simp.get("original"):
+        return dict(simp["original"])
+    return original.ref.identity()
+
+
 def promote(state, *, repaired, engine: str = "", attempt: int = 0) -> dict:
     """Make `repaired` the run's geometry, or refuse. Returns the state update.
 
@@ -134,6 +147,10 @@ def promote(state, *, repaired, engine: str = "", attempt: int = 0) -> dict:
         "repair_lineage": {
             "original": original.ref.identity(),
             "repaired": repaired.ref.identity(),
+            # THE CUSTOMER'S OWN UPLOAD, whatever this repair replaced: a handback that repairs a simplified (or an
+            # already repaired) part replaces an intermediate the customer never saw, and the delivery must still
+            # name the file they gave us (application/delivery_manifest `source_identity`)
+            "upload": _upload_identity(state, original),
             "interpretation_id": original.interpretation.interpretation_id,
             "engine_staged_for": engine,
             "attempt": int(attempt),

@@ -20,6 +20,12 @@ export const SIMPLIFY_WORDS = {
   asUploaded: "Not with “Mesh my file as uploaded”: your file is meshed exactly as you uploaded it.",
 };
 
+/** The help in the deployment's own budget (the proposal's `simplify_budget_pct`); the shipped 0.1% otherwise. */
+export function simplifyHelp(pct) {
+  const ok = typeof pct === "number" && isFinite(pct) && pct > 0;
+  return ok ? SIMPLIFY_WORDS.help.replace("under 0.1%", `under ${+pct.toFixed(4)}%`) : SIMPLIFY_WORDS.help;
+}
+
 /** The optional supports and loads, marked on the part for the check (render below, read with the box). */
 export const MARK_WORDS = {
   intro: "Optional: mark where the part is held and where it is loaded. The check then uses your loads instead of the "
@@ -47,7 +53,7 @@ export function simplifyChoiceHtml(p) {
       <label class="rc-auto sc-opt">
         <input type="checkbox" class="sc-box" name="fea-simplify" aria-describedby="sc-help"${c.on ? " checked" : ""}>
         <span>${esc(SIMPLIFY_WORDS.label)}
-          <span class="rc-opt-h" id="sc-help">${esc(SIMPLIFY_WORDS.help)}</span></span>
+          <span class="rc-opt-h" id="sc-help">${esc(simplifyHelp((p || {}).simplify_budget_pct))}</span></span>
       </label>
       <div class="sc-marks"${c.on ? "" : " hidden"}>
         <p class="rc-opt-h sc-intro">${esc(MARK_WORDS.intro)}</p>

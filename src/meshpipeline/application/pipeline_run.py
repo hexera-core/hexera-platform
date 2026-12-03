@@ -928,12 +928,10 @@ async def _run_async(req: JobRequest) -> dict:
         initial_state["repair_goal"] = dict(req.repair_goal)
         # CAD SIMPLIFICATION'S PER-RUN CHOICE, read from the stored confirmation like the plan
         # choice above (application/geometry_confirmation.confirmed_simplify). False unless ticked.
-        from meshpipeline.application.geometry_confirmation import confirmed_simplify
-        initial_state["simplify_requested"] = await asyncio.to_thread(confirmed_simplify,
-                                                                      str(session_id or ""))
-        from meshpipeline.application.geometry_confirmation import confirmed_simplify_faces
-        initial_state["simplify_faces"] = await asyncio.to_thread(confirmed_simplify_faces,
-                                                                  str(session_id or ""))
+        # ONE read for the tick and its marks: they always come from the same confirmation
+        from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
+        (initial_state["simplify_requested"],
+         initial_state["simplify_faces"]) = await asyncio.to_thread(confirmed_simplify_choice, str(session_id or ""))
 
         if req.user_dispute:
             # DISPUTE RUN - the user flagged issues on a delivered mesh. The parent resolution, the
