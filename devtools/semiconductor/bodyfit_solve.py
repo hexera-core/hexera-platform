@@ -492,7 +492,10 @@ def main(argv: list[str]) -> int:
         if rc != 0 or converged:
             break
 
-    rep = cht.collect(run, spec, text)
+    # rc AND took FROM THE LAST CHUNK, which is the one that ended the run. `foam`
+    # turns a stage timeout into 124; without it the verdict guesses at the cause.
+    rep = cht.collect(run, spec, text, exit_code=rc, stage_seconds=took,
+                      timeout_seconds=a.timeout)
     print(f"\niterations    {rep.iterations_run}")
     print(f"converged     {rep.converged}")
     for k, last, target in rep.unmet:

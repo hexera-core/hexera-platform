@@ -486,6 +486,11 @@ def solve_workspace(ws: Path, a) -> int:
 
     log = ws / "solve.log"
     stage_seconds: dict[str, float] = {}
+    #: How long the LAST solver stage ran, which is the one that ended the run. `took` below is the
+    #: sum over every stage, and the verdict needs the stage: a run killed by the per-stage timeout
+    #: has to be told apart from one that diverged, and the only way to say so is the duration of
+    #: the stage that was killed beside the timeout it was given.
+    solve_seconds: float | None = None
     rc, text = 0, ""
     if a.reuse:
         # Re-read a run that already happened instead of running it again. Worth having because
@@ -529,6 +534,7 @@ def solve_workspace(ws: Path, a) -> int:
             chunk_log = ws / f"solve-{end}.log"
             rc, took = _run_foam(ws, cht.solver_command(spec.cores), chunk_log, a.timeout)
             stage_seconds[f"solve:{end}"] = round(took, 1)
+            solve_seconds = took
             text += chunk_log.read_text(errors="replace")
             log.write_text(text)
             chunk_log.unlink(missing_ok=True)
@@ -541,7 +547,11 @@ def solve_workspace(ws: Path, a) -> int:
             if converged:
                 break
         took = sum(stage_seconds.values())
-    rep = cht.collect(ws, spec, text)
+    # HOW THE RUN ENDED, handed over rather than guessed at. This function already prints
+    # `exit {rc}` on the next line, so the evidence was here all along while the verdict was
+    # telling the reader to look for a divergence that a stage timeout had produced.
+    rep = cht.collect(ws, spec, text, exit_code=rc, stage_seconds=solve_seconds,
+                      timeout_seconds=a.timeout)
     print(f"{chr(10)}ran {rep.iterations_run} iteration(s) in {took:.0f}s, exit {rc}, "
           f"{'converged' if rep.converged else 'NOT converged'}")
 
@@ -551,7 +561,10 @@ def solve_workspace(ws: Path, a) -> int:
         target = cht.residual_target(k.split(":")[-1])
         print(f"  {k:<16} {first:>11.3e} -> {last:>11.3e}   {decades:>5.1f} decades"
               f"   target {target:.0e}  {'met' if last <= target else 'NOT MET'}")
-    print(f"{chr(10)}temperature   {rep.t_min} K to {rep.t_max} K converged "
+    # "converged" IS A CLAIM, so it is only made when the run converged. The same two numbers
+    # off a run that stopped early are a reading from a field that is still moving.
+    settled = "converged" if rep.converged else "at the last complete iteration"
+    print(f"{chr(10)}temperature   {rep.t_min} K to {rep.t_max} K {settled} "
           f"(coolant enters at {spec.inlet_temperature} K)")
     if rep.t_ever_min is not None and (rep.t_ever_min, rep.t_ever_max) != (rep.t_min, rep.t_max):
         print(f"              {rep.t_ever_min} K to {rep.t_ever_max} K at some point during the "

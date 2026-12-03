@@ -797,8 +797,11 @@ def control_dict(spec: SolveSpec, *, start: int = 0, end: int | None = None,
     # THE WRITE INTERVAL IS THE CHUNK LENGTH UNLESS ASKED OTHERWISE, and on a ONE-chunk run
     # that means nothing reaches disk until the final iteration. Right for a short run and
     # wrong for a long one, because of the cost recorded in `chunks` above: a solver start on
-    # this case builds the coolant-to-metal map, measured at 6351.8 s on the 500-division
-    # plate's own log before its first energy equation. A long run therefore wants ONE chunk,
+    # this case builds the coolant-to-metal map lazily, at the first evaluation of the coupled
+    # thermal boundary condition, which is the fluid's energy equation. What is actually MEASURED is
+    # the first `ExecutionTime`: process start through the end of iteration 1, 6351.8 s on the
+    # 500-division plate and 6616.17 s on the 497. The map dominates that but is not all of it, and
+    # the two should not be quoted as one number. A long run therefore wants ONE chunk,
     # to pay that once - and one chunk with no intermediate write is an entire run lost to
     # anything that interrupts it, which on this project has been a laptop suspending, a
     # token expiring and a per-stage timeout firing at 7200 s with the map having taken 6352.
@@ -954,11 +957,25 @@ def chunks(total: int, size: int) -> list[tuple[int, int]]:
     """(start, end) iteration ranges for a chunked run.
 
     A CHUNK COSTS A SOLVER START, AND ON THIS CASE A SOLVER START IS EXPENSIVE. The interface
-    between the coolant and the metal is a `mappedWall` of 4,434,103 faces, and its map is built
-    once per solver process: measured at about forty minutes on the plate before the first energy
-    equation. So a small chunk pays that over and over. On the plate the chunk wants to be in the
-    hundreds; the saving chunking exists for is iterations after convergence, and those are cheap
-    by comparison.
+    between the coolant and the metal is a `mappedWall` of 4,434,103 faces on the 497-division
+    plate and 4,446,004 on the 500, and its map is built
+    once per solver process, lazily, at the first evaluation of the coupled thermal condition -
+    which is the fluid's energy equation, so nothing is printed and the cost is unTIMEd. The figure
+    that IS measured is the first `ExecutionTime`, process start through the end of iteration 1:
+    6351.8 s on the 500-division plate and 6616.17 s on the 497, about 1.8 h. Reading the mesh is
+    not in it to speak of: a live start was sampled from /proc every 60 s and showed zero
+    read_bytes with all 16 ranks compute-bound, so treat the whole figure as the price of a solver
+    start rather than of the disk.
+
+    AND IT IS PAID TWICE, once per side. Each region builds its own map when ITS coupled condition
+    is first evaluated, so `fluid_to_solid` is built at the fluid's energy equation and
+    `solid_to_fluid` again at the solid's, both over the same 4,446,004 faces. On the 500-division
+    plate the fluid side finished about 2,200 s in while iteration 1 still had not, which is what
+    the one-map model could not account for.
+
+    So a small chunk pays all of that over and over. On the plate the chunk wants to be the whole
+    run; the saving chunking exists for is iterations after convergence, and those are cheap by
+    comparison.
 
     Chunking is how the run gets stopped when it is finished, given that neither of the solver's
     own mechanisms will do it. Each chunk runs to its end, writes its fields, and the caller reads
@@ -1322,6 +1339,9 @@ _RESIDUAL = re.compile(
 _REGION_MARK = re.compile(r"Solving for (?:fluid|solid) region (?P<region>\w+)")
 _MINMAX_T = re.compile(r"Min/max T:\s*([-0-9.eE+]+)\s+([-0-9.eE+]+)")
 _TIME = re.compile(r"^Time = ([0-9.eE+-]+)", re.M)
+#: The line the solver prints when an outer iteration has FINISHED. It is the only marker that
+#: says so: a `Time = N` header is printed on the way in.
+_FINISHED = re.compile(r"^ExecutionTime = .*$", re.M)
 
 
 @dataclass
@@ -1422,8 +1442,29 @@ def read_log(text: str) -> tuple[int, dict[str, tuple[float, float]],
     their own `Min/max T`, so a parse that does not keep them apart reports one region's final
     temperature as the other's.
     """
+    # TWO NUMBERS OUT OF TWO DIFFERENT WINDOWS, which is the point of this block.
+    #
+    # THE COUNT is where the run GOT TO, from the whole log. `Time = N` is printed on the way INTO
+    # an iteration, so a run killed inside iteration 10 reached 10, and "stopped at iteration 10 of
+    # 200" is what a reader wants to be told.
+    #
+    # THE READINGS are the last COMPLETE iteration's, and that is the fix. run500 was killed after
+    # iteration 10 had printed the fluid's momentum and energy solves and its own Min/max T, but
+    # before p_rgh, before the solid and chip regions and before any ExecutionTime. The verdict
+    # then judged a state that never existed: the fluid from the half-printed 10 beside the solid
+    # and chip from 9. Measured on that log, it reported fluid:Uy as 0.055 where the last complete
+    # value was 0.0868 and fluid:h as 0.0729 where it was 0.0813, so the fluid looked about 19%
+    # better converged than it was. Harmless 3% of the way to converging, which is where that run
+    # was. Wrong on a nearly converged one, which is exactly when the verdict is worth having.
+    #
+    # Conflating the two - counting only finished iterations - was tried first and is wrong twice
+    # over. It reports 0 for a log that has started an iteration and finished none, and it breaks
+    # every abbreviated fixture in the test suite, which writes complete iterations without an
+    # ExecutionTime because nothing used to read one.
     times = _TIME.findall(text)
     iterations = int(float(times[-1])) if times else 0
+    if (done := list(_FINISHED.finditer(text))):
+        text = text[:done[-1].end()]
     region = "?"
     res: dict[str, list[float]] = {}
     for line in text.splitlines():
@@ -1472,8 +1513,19 @@ def progress(log_text: str) -> tuple[int, bool]:
     return iterations, bool(residuals) and not probe.unmet
 
 
-def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
-    """Everything measurable about the run, and the verdict on the mesh."""
+def collect(workspace: Path, spec: SolveSpec, log_text: str, *,
+            exit_code: int | None = None, stage_seconds: float | None = None,
+            timeout_seconds: int | None = None) -> SolveReport:
+    """Everything measurable about the run, and the verdict on the mesh.
+
+    HOW THE RUN ENDED IS AN INPUT, because it cannot be read out of the log. A solver killed by
+    its own stage timeout writes a log that ends exactly like one killed by anything else: no
+    FOAM FATAL, no message, just a line that stops. `foam` in the driver already converts that
+    into rc 124 and already times the stage, so the evidence existed and was simply not handed
+    over - and the verdict spent it telling a reader to look for a divergence that never
+    happened. All three are optional and default to the old wording, so the platform-side
+    caller in semi.py is unaffected.
+    """
     ws = Path(workspace)
     r = SolveReport()
     (r.iterations_run, r.residuals, r.t_min, r.t_max,
@@ -1524,31 +1576,67 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
         r.q_coolant = abs(r.mass_in) * spec.coolant.cp * (r.bulk_t_out - r.bulk_t_in)
 
     if r.iterations_run < spec.iterations and not r.converged:
-        r.problems.append(
-            f"the run stopped at iteration {r.iterations_run} of {spec.iterations} with residuals "
-            "still above target, so it did not stop because it was finished. It either diverged or "
-            "hit an error; the tail of the log says which.")
+        stopped = (f"the run stopped at iteration {r.iterations_run} of {spec.iterations} with "
+                   "residuals still above target, so it did not stop because it was finished. ")
+        if exit_code == 124:
+            # THE CAUSE THAT USED TO BE GUESSED AT. On run500 this sentence said "it either diverged
+            # or hit an error" and it was neither: the solver was killed by the 7200 s per-stage
+            # timeout after spending 6351.8 s of it building the coolant-to-metal interface map, so
+            # 88% of the allowance went on start-up and 9 of 200 iterations were bought with the
+            # rest. The reader goes looking for a divergence, and the number that explains it is
+            # sitting in the caller.
+            took = f"{stage_seconds:.0f} s" if stage_seconds is not None else "its allowance"
+            cap = f" of the {timeout_seconds} s allowed" if timeout_seconds else ""
+            r.problems.append(
+                stopped + f"It was KILLED BY ITS OWN TIMEOUT after {took}{cap}, which is not a "
+                "statement about the mesh. A solver start on a large interface costs the same "
+                "whatever the timeout is, so raise --timeout past that fixed cost plus the "
+                "iterations wanted, and do not raise --iterations.")
+        elif exit_code not in (None, 0):
+            r.problems.append(
+                stopped + f"The solver exited {exit_code}. That is an error and not a verdict on "
+                "the mesh until the tail of the log says what it was.")
+        else:
+            r.problems.append(
+                stopped + "It either diverged or hit an error; the tail of the log says which.")
     if r.converged:
         r.notes.append(
             f"every equation met its target by iteration {r.iterations_run} of the "
             f"{spec.iterations} allowed")
     elif r.residuals:
         detail = "; ".join(f"{f} reached {v:.3g} against {t:.0e}" for f, v, t in r.unmet)
+        # THE ADVICE DEPENDS ON WHETHER THE CAP WAS REACHED AT ALL. "Raise --iterations" is the
+        # right next step for a run that spent all of them and still did not converge. On a run that
+        # stopped early it is actively wrong, and it is the expensive kind of wrong: run500 stopped
+        # at iteration 10 of 200, so the iteration count was never the binding constraint, and
+        # following this sentence would have bought another run with the same ending.
+        advice = ("Raise --iterations to tell a slow mesh from a bad one, because at the cap the "
+                  "two look identical."
+                  if r.iterations_run >= spec.iterations else
+                  "This run never reached its iteration cap, so the cap is not what to change: the "
+                  "problem above says what stopped it.")
         r.problems.append(
             f"these equations never met their targets: {detail}. On a mesh of reasonable cells "
             "every equation falls; a stalled residual is usually the mesh fighting the solver "
-            "rather than the physics being hard. Raise --iterations to tell a slow mesh from a bad "
-            "one, because at the cap the two look identical.")
+            "rather than the physics being hard. " + advice)
     else:
         r.problems.append(
             "no residuals were printed at all, so the solver never got as far as its first "
             "equation. The tail of the log says why.")
     if r.t_min is not None and r.t_min < spec.inlet_temperature - 1.0:
+        # "THE CONVERGED MINIMUM" AND "IN THE ANSWER RATHER THAN ON THE WAY TO IT" ARE CLAIMS ABOUT
+        # CONVERGENCE, so they are only made about a run that converged. Said about a field that is
+        # still moving they assert the opposite of what this report's own residuals say two
+        # paragraphs earlier. It stays a problem either way - a sub-inlet temperature is worth
+        # stopping for whatever produced it - so only the words change, not the verdict.
+        below = (f"the minimum temperature is {r.t_min:.2f} K, below the "
+                 f"{spec.inlet_temperature:.2f} K the coolant enters at. Nothing in this case is a "
+                 "heat sink, so there is no physical way to get colder than the inlet: ")
         r.problems.append(
-            f"the converged minimum temperature is {r.t_min:.2f} K, below the "
-            f"{spec.inlet_temperature:.2f} K the coolant enters at. Nothing in this case is a heat "
-            "sink, so there is no physical way to get colder than the inlet: this is overshoot, "
-            "and it is in the answer rather than on the way to it.")
+            below + ("this is overshoot, and it is in the answer rather than on the way to it."
+                     if r.converged else
+                     "this field has not converged, so it cannot be read as overshoot in the "
+                     "answer, but it is a non-physical reading and not something to solve past."))
     if (r.t_ever_min is not None and r.t_min is not None
             and r.t_ever_min < spec.inlet_temperature - 1.0 <= r.t_min):
         r.notes.append(
@@ -1585,7 +1673,22 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str) -> SolveReport:
                 "state whatever the mesh looks like, so a gap is either a mesh that is not "
                 "transferring what its interface says it is or a run nowhere near converged.")
         else:
-            r.notes.append(f"heat agrees to {value * 100:.2f}%, {label}")
+            # THE DEPENDENCY IS NAMED ON BOTH ARMS OR ON NEITHER. The arm above says a gap is
+            # "either a mesh that is not transferring what its interface says it is or a run
+            # nowhere near converged", which is honest. This arm said only that the heat agrees, so
+            # on a run where almost nothing has happened two small readings inside the allowance
+            # produce a stored note that reads as the mesh conserving energy. On run500 the coolant
+            # had picked up 2.789 W of an eventual 2540.3 W, 0.11% of the final figure, and the
+            # same five readings that gave a 99.9% gap on one pair could have agreed on another.
+            #
+            # `heat_tol` was sized for this and says so at its own declaration: 5% is "loose enough
+            # not to blame the mesh" for the slop left at the END of a steady run. It is not a
+            # tolerance on a run that has not got there.
+            r.notes.append(
+                f"heat agrees to {value * 100:.2f}%, {label}"
+                + ("" if r.converged else
+                   ", but this run has not converged, so the watts on both sides are still moving "
+                   "and the agreement is not yet evidence about the mesh"))
     return r
 
 

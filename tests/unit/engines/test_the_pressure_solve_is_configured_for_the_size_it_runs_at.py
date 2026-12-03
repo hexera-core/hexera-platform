@@ -323,13 +323,23 @@ def test_the_measurement_that_bought_these_settings_is_recorded():
 
 
 def test_the_chunk_size_trap_is_written_down():
-    # A chunk costs a solver start, and a solver start on this case builds a 4,434,103 face
-    # interface map: about forty minutes before the first energy equation. A small chunk pays it
-    # over and over, which is the opposite of what chunking is for.
+    # A chunk costs a solver start, and a solver start on this case builds the coolant-to-metal
+    # mappedWall map. A small chunk pays it over and over, which is the opposite of what chunking
+    # is for, so the cost has to be written where the chunk size gets chosen.
+    #
+    # THIS TEST USED TO REQUIRE THE WRONG NUMBER. It asserted "forty minutes", which was a 2.6x
+    # understatement: the first ExecutionTime is 6351.8 s on the 500-division plate and 6616.17 s
+    # on the 497, about 1.8 h. A docstring is where a chunk size gets decided, so an understatement
+    # there is exactly the figure that would justify a small chunk - and a test demanding it is
+    # worse than no test, because it refuses the correction.
     doc = cht.chunks.__doc__ or ""
     assert "4,434,103" in doc or "mappedWall" in doc, (
         "nothing records that a chunk costs an interface-map rebuild")
-    assert "forty minutes" in doc or "40 min" in doc
+    assert "6351.8" in doc or "6616.17" in doc, (
+        "the docstring does not carry a measured solver-start cost")
+    assert "forty minutes" not in doc and "40 min" not in doc, (
+        "the forty-minute figure is refuted by the two first-ExecutionTime measurements and must "
+        "not come back")
 
 
 def test_the_constants_are_exported_values_and_not_magic_numbers_in_a_string():
