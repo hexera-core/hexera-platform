@@ -872,6 +872,23 @@ def test_a_pooled_child_answers_one_piece_after_another_in_the_same_process(tmp_
     assert child.poll() is not None and not pool._idle    # closed: nothing left running
 
 
+def test_a_pooled_child_that_died_idle_is_replaced_never_handed_a_piece(tmp_path):
+    # killed while it waited (the OOM killer): the next piece gets a fresh child and a real answer
+    import os
+    import signal
+    pool = V.ChildPool()
+    try:
+        pool.run(_bad_piece(tmp_path, "a"), 60.0)
+        (child,) = pool._idle
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        answer = pool.run(_bad_piece(tmp_path, "b"), 60.0)
+        assert "the solver process died" not in answer["why"] and child not in pool._all
+        assert pool._idle and pool._idle[0] is not child
+    finally:
+        pool.close()
+
+
 def test_a_pooled_child_out_of_time_is_killed_and_never_reused(tmp_path):
     pool = V.ChildPool()
     try:

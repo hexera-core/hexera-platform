@@ -223,10 +223,10 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             # stays on the geometry it had, because bytes we never proved may not be promoted.
             from meshpipeline.contracts.work_limits import TIME_SIMPLIFY_CLOCK
             from meshpipeline.engines.determinism import note_time_limit
+            # the time it HAD: what was left of the simplification's clock, not the whole of it
             note_time_limit("cad_simplify_promote", "the staging proof ran past its time limit: "
-                            "the geometry it had is meshed", rule=TIME_SIMPLIFY_CLOCK,
-                            budget_s=float(scfg.CAD_SIMPLIFY_TIMEOUT_S))
-            return _declined(f"the staging proof did not finish within the simplification's "
+                            "the geometry it had is meshed", rule=TIME_SIMPLIFY_CLOCK, budget_s=float(left))
+            return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                              f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                              status="inconclusive")
     except PromotionRefused as exc:

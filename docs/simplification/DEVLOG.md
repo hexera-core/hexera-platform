@@ -1763,3 +1763,21 @@ Kept, with reasons:
   (the inspection has its own clock and size bound and its own record), and state carries no shapes; on the parts
   measured live the second read is a few seconds (the heat sink's whole removal is 4.5 s). Folding the inspection into
   the attempt is a structural change for later, if a part shows it matters.
+
+Verified (the twelfth review's fixes, 2544d0ef8), live on raymond (deployed with fleet, as the new guard asks): the
+heat sink ticked removed 24 fillets (0.003%, check 26.8 s), asked true, outcome simplified, built from simplified
+geometry, no gaps.
+
+## 2026-12-04 (late) - a fourteenth review: three defects and three small ones fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | when the joint removal left some features in place, the part kept them half-removed while the record counted only the clean ones | the removal is redone from the original with only the features that came out cleanly |
+| 2 | a pooled check process that died while idle was handed the next piece, whose solve then failed as a solver crash | a dead idle child is reaped and replaced before a piece is handed out |
+| 3 | a simplified run that failed was told its evidence lacked the simplified STEP, which is withheld from failed runs on purpose | that gap is asked for only when the run is ready to deliver |
+| 4 | small: when the marks could not be read from the store, the choice said nothing about them | they are kept as unchecked and the choice says the standard test load is used |
+| 5 | small: the check's time-out reason named the whole budget, not the time that was left to it | it names both |
+| 6 | small: after renumbering, a held pick and a loaded pick could land on one face, held and loaded at once | that face is neither and is counted as not found |
+
+Kept (noted again): the branch's size. The split into six reviewable PRs is planned above and is done when the
+owner calls the bar met.

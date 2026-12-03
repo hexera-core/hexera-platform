@@ -134,6 +134,15 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
                 failed[fid] = "the kernel left it in place"
             else:
                 removed.append(fid)
+        if removed and len(removed) < len(located):
+            # LEFT IN PLACE IS NOT UNTOUCHED: the kernel may have reshaped some of a feature it did not remove, and
+            # that change would ride in `out` unmeasured. So what came off cleanly is removed again, on its own, from
+            # the original - a smaller set each time, so this ends
+            keep = set(removed)
+            again, done, more = remove_features(shape, [(fid, sigs) for fid, sigs, _ in located if fid in keep], tol,
+                                                deadline=deadline)
+            failed.update(more)
+            return again, done, failed
         return out, removed, failed
 
     logger.info("simplify: one defeaturing call over %d features failed (%s); one at a time",
@@ -249,7 +258,12 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
                 lost += 1
             elif k not in out[role]:
                 out[role].append(k)
-    note = (f"{lost} of the marked faces could not be found on the part that was simplified" if lost else "")
+    # after renumbering a held pick and a loaded pick can land on one face: it cannot be both, so it is neither
+    both = set(out["held"]) & set(out["loaded"])
+    if both:
+        lost += len(both)
+        out = {role: [k for k in out[role] if k not in both] for role in out}
+    note =(f"{lost} of the marked faces could not be found on the part that was simplified" if lost else "")
     return out["held"], out["loaded"], note
 
 

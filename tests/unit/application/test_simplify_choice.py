@@ -190,10 +190,12 @@ def test_a_face_map_that_cannot_be_read_drops_the_marks_never_the_confirmation(f
     monkeypatch.setattr(face_pick, "verify", _broken)
     out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Top face"}],
                                                      simplify_loaded=[{"id": "Face_2"}])))
-    assert out == {"dropped": ["Top face", "Face_2"]}                    # labels, as verify drops them
+    assert out == {"unchecked": ["Top face", "Face_2"]}                  # not "not found": not checked
+    said = conf.choice_sentences({"simplify": True, "simplify_faces": out})
+    assert "could not be checked just now" in said and "could not be found" not in said
     monkeypatch.setattr(face_pick, "verify", lambda sid, faces: (list(faces), []))
     monkeypatch.setattr(face_pick, "part_diag_m", _broken)
-    assert asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))["dropped"] == ["Face_1"]
+    assert asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))["unchecked"] == ["Face_1"]
 
 
 def test_a_face_marked_twice_refuses_the_confirmation(face_map):

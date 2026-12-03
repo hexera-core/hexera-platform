@@ -1136,11 +1136,21 @@ class ChildPool:
             self._give_back(proc, ok)
 
     def _take(self) -> subprocess.Popen | None:
+        dead: list[subprocess.Popen] = []
         with self._lock:
             if self._closed:
                 return None
-            if self._idle:
-                return self._idle.pop()
+            # AN IDLE CHILD MAY HAVE DIED since it answered (the OOM killer, a crash on its way out): one that has is
+            # reaped, never handed a piece to fail as "the solver process died"
+            while self._idle:
+                proc = self._idle.pop()
+                if proc.poll() is None:
+                    return proc
+                self._all.discard(proc)
+                dead.append(proc)
+        for proc in dead:
+            _kill_group(proc)
+            proc.wait()
         try:
             proc = subprocess.Popen(_child_cmd("--serve"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, start_new_session=True)

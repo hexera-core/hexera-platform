@@ -296,6 +296,11 @@ def test_stage_picks_resolve_to_the_parts_faces_by_number_or_by_what_they_are(tm
     held, loaded, note = resolve_picks(shape, wrong)
     assert held == [end0] and loaded == [] and "1 of the marked faces" in note
     assert resolve_picks(shape, {**picks, "diag_m": 0})[2].startswith("the marked faces came without")
+    # a loaded pick whose old number now names the held face, but whose shape is the held face too: one face
+    # cannot be held and loaded, so it is neither and is counted as not found
+    clash = {**picks, "loaded": [_pick(src, end0, name=f"Face_{end1}"), _pick(src, end1)]}
+    held, loaded, note = resolve_picks(shape, clash)
+    assert held == [] and loaded == [end1] and "1 of the marked faces" in note
 
 
 def test_stage_picks_put_the_check_under_the_customers_load(tmp_path):
@@ -744,3 +749,27 @@ def test_the_attempts_clock_keeps_a_slice_back_for_the_staging_proof(tmp_path, m
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 90.0)
     simplify_step_file(src, tmp_path / "out2.step", verifier=_verify)
     assert seen and seen[0] > 40.0
+
+
+def test_a_feature_the_kernel_left_half_removed_never_rides_into_the_part(monkeypatch):
+    # the joint call takes `a` off but only reshapes `b` (one face gone, one left): the result must be `a` removed
+    # again on its own from the original - never the joint shape with `b` half removed and unmeasured
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    original = frozenset({"a1", "b1", "b2", "body"})
+    calls = []
+
+    def defeature(shape, faces):
+        calls.append(sorted(faces))
+        out = set(shape) - set(faces)
+        if "b1" in faces:
+            out.add("b2")            # the kernel left `b2` behind, `b1` gone: `b` half removed
+        return frozenset(out), ""
+    monkeypatch.setattr(V, "defeature", defeature)
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    out, removed, failed = S.remove_features(original, [("a", ["a1"]), ("b", ["b1", "b2"])], 1e-6)
+    assert removed == ["a"] and failed == {"b": "the kernel left it in place"}
+    assert out == frozenset({"b1", "b2", "body"})                  # `b` whole, as it was
+    assert calls == [["a1", "b1", "b2"], ["a1"]]

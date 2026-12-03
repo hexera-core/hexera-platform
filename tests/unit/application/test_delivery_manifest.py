@@ -196,6 +196,15 @@ def test_a_simplified_delivery_without_the_simplified_file_is_incomplete():
     assert any("simplified geometry the customer cannot download" in g for g in evidence_gaps(manifest))
 
 
+def test_a_failed_simplified_run_is_not_told_it_lacks_the_simplified_file():
+    # no mesh delivered: the STEP is not handed back on purpose, and the not-ready gap already says what is missing
+    fr = _delivered(simplify_lineage=_SIMP)
+    manifest = build(job_id="j1", artifacts=[], final_result={**fr, "required_ready": False})
+    gaps = evidence_gaps(manifest)
+    assert not any("simplified geometry the customer cannot download" in g for g in gaps)
+    assert any("not all ready" in g for g in gaps)
+
+
 def test_a_simplified_part_a_handback_repaired_is_still_simplified_geometry_and_names_the_upload():
     # the mesh came from the simplified part as a handback repaired it: both claims hold, it is handed back as the
     # repaired CAD, and the source is the customer's upload - never the simplified intermediate they never saw

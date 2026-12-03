@@ -265,6 +265,7 @@ def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _slow_stage)
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_proved"       # 0.6 + 1.2 > 1.6: never a second full 1.6 s
+    assert "s left of the simplification's 2s" in out["simplify_attempt"]["reason"]   # the time it had, not the clock
 
 
 def test_the_staging_proof_is_told_the_time_left_not_the_whole_clock(tmp_path, simplifies, monkeypatch):
