@@ -38,7 +38,7 @@ export function repairChoiceHtml(p) {
   return `<fieldset class="rc-choice" data-start="${esc(c.goal)}">
       <legend class="rc-k">What should we do with your CAD?</legend>
       ${said}
-      <label class="rc-auto rc-asis">
+      <label class="rc-asis">
         <input type="checkbox" class="rc-asis-box" aria-describedby="${id}-asis-help"${off ? " checked" : ""}>
         <span>${esc(AS_UPLOADED.label)}
           <span class="rc-opt-h" id="${id}-asis-help">${esc(AS_UPLOADED.help)}</span></span>
