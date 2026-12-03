@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from meshpipeline.contracts.repair_plain import STATUS_WORDS, leaks, type_words
 from meshpipeline.pipeline.repair_result import _sub
 
-_CHOICE_WORDS = {"meshing": "Repair + mesh", "standalone": "Repair CAD only", "off": "Mesh only"}
+_CHOICE_WORDS = {"meshing": "Repair + mesh", "standalone": "Repair CAD only", "off": "Mesh my file as uploaded (skip CAD repair)"}
 _OUTCOME_WORDS = {"repaired": "Repaired", "partly_repaired": "Partly repaired",
                   "unchanged": "Unchanged", "unrepairable": "Could not be repaired"}
 
