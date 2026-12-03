@@ -144,13 +144,13 @@ def test_a_shell_from_the_standard_is_the_shell_the_same_words_in_the_notes_make
     text, answer = _criteria_at(5.0)
     by_settings = _shell(TSR._copy(plate, tmp_path / "s"), MS.merge(_settings(text, answer), MR.section("none")))
     by_notes = _shell(TSR._copy(plate, tmp_path / "n"), _notes_sec(text, answer))
-    assert TSR._sha(tmp_path / "s") == TSR._sha(tmp_path / "n")
+    assert sf.mesh_files_differ(tmp_path / "s", tmp_path / "n", TSR._FILES) == []     # (SHMESH-140: the same mesh, not bytes)
     assert by_settings["elements"] == by_notes["elements"]
     rs, rn = by_settings["requirements"]["rows"], by_notes["requirements"]["rows"]
     assert [r["from"] for r in rs] == ["settings"] * 10 and all("from" not in r for r in rn)
     strip = ("id", "from")
-    assert [{k: v for k, v in r.items() if k not in strip} for r in rs] == \
-        [{k: v for k, v in r.items() if k not in strip} for r in rn]
+    assert sf.records_differ([{k: v for k, v in r.items() if k not in strip} for r in rs],
+                             [{k: v for k, v in r.items() if k not in strip} for r in rn]) == []    # (measures: SHMESH-140)
 
 
 def test_a_shell_with_both_takes_the_notes_size_and_the_standards_limits(tmp_path):
