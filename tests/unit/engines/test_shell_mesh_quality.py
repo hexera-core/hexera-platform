@@ -856,6 +856,7 @@ def test_a_trial_priced_past_the_time_left_is_not_started(monkeypatch):
 
     monkeypatch.setattr(sa, "_structured_on", lambda _r: True)
     monkeypatch.setattr(sa, "_mesh_path", path)
+    monkeypatch.setattr(sa.SQQ, "CLEAN_FREE", False)     # (SHMESH-136: today's route's trial pricing)
     monkeypatch.setitem(sa._RUN, "end", __import__("time").monotonic() + 600.0)
     _mesh, applied, n = sa._guarded_path("x.brep", {}, requirements={"rows": []})
     assert n == 1 and len(calls) == 1

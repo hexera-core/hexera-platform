@@ -113,6 +113,9 @@ def _run(ws: Path, step: Path) -> dict:
 
 
 def test_a_darts_corner_fillets_are_mapped_with_fewer_triangles(tmp_path, dart, monkeypatch):
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)      # (SHMESH-136: today's route, the clean layout's default off)
     monkeypatch.setattr(SA, "SHORT_SIDE_ONE", True)
     on = _run(tmp_path / "on", dart)
     monkeypatch.setattr(SA, "SHORT_SIDE_ONE", False)

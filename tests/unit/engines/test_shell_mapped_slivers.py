@@ -44,7 +44,11 @@ def test_a_rounded_corner_keeps_its_nodes_on_the_mid_surface(tmp_path, monkeypat
 
 
 def test_without_it_the_corner_edges_are_merged_into_the_hollow(tmp_path, monkeypatch):
-    # the measured fault SHMESH-38 removes: with the plain sliver test the walls' nodes stand off the mid-surface
+    # the measured fault SHMESH-38 removes: with the plain sliver test the walls' nodes stand off the mid-surface (on
+    # today's path: SHMESH-114..116's re-mesh lays no mapped strips)
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)
     mesh, _applied = _mesh(tmp_path, monkeypatch, False)
     used = np.unique(np.concatenate([mesh.quads.ravel(), mesh.trias.ravel()]))
     assert _off_mid(mesh.xyz[used]).max() > 0.3 * T

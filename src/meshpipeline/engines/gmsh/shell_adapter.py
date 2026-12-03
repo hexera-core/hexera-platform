@@ -27,6 +27,7 @@ from meshpipeline.engines import shell_plan as plan_rules
 from meshpipeline.engines import shell_progress as PROG
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh, edge_census, orient
 
@@ -943,6 +944,15 @@ def _even_faces(gmsh, tag_of: dict[int, int], fixed: set[int], floor: dict[int, 
         # (clearing only the curves given a segment more left their end nodes behind: gmsh found open loops)
         gmsh.model.mesh.clear()
     return len(bumped)
+
+
+def _clean_candidates(gmsh, tag_of: dict[int, int], mapped, grids, thin_strips, strip_steps, rings, grid_cells,
+                      square_cells, band_of) -> list[int]:
+    """SHMESH-110: the faces no structured step took - not strip-mapped, not a mapped grid, not a washer's ring, not
+    a cell of a gridded face or round plate, not a square ring's strip, not a polar band - in tag order."""
+    taken = (set(mapped) | set(grids) | set(thin_strips) | set(strip_steps) | {w.annulus for w in rings}
+             | set(grid_cells) | set(square_cells) | set(band_of))
+    return [t for t in sorted(tag_of) if t not in taken]
 
 
 def _arc_radius(gmsh, curve: int) -> float | None:
@@ -2767,6 +2777,8 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     SHMESH-21b: at the stop, the best whole mesh the run made so far is delivered, told; none only when it made no
     valid one (the ValueError as before)."""
     _step_reset()
+    _WHOLE_OFF_NOW[0] = False           # (SHMESH-116: a refused whole route stays off for the rest of one part's run)
+    _WHOLE_WHY[0] = None
     import multiprocessing as mp
     import tempfile
 
@@ -3913,8 +3925,199 @@ HOLE_LINES = 500
 STRUCTURED_GUARD = True
 
 
+#: SHMESH-116: the whole route stands only where its regions kept at least this share of the faces; else the part is
+#: meshed again as before (structured steps on), so a refused whole route never leaves a mesh worse than today's
+WHOLE_KEEP = 0.9
+_WHOLE_OFF_NOW = [False]
+#: SHMESH-116: why the whole route was refused in this part's run - put in the record of every mesh made after it
+_WHOLE_WHY: list[dict | None] = [None]
+
+
+#: SHMESH-136: TROUBLE IS MENDED LOCALLY, AS TRIANGLES. A clean (whole-route) mesh with elements past Nastran's own
+#: limits or turned over is made again with the faces holding them meshed as all triangles (Frontal-Delaunay), round
+#: after round while it gets better; the record and a note tell what fired and the triangle share. Today's mesh is the
+#: last resort, only for a mesh still invalid after that (recorded: quality.structure.clean_free_whole).
+WHOLE_TRI_ROUNDS = 3
+_TRI_FACES: list[set[int]] = [set()]
+#: SHMESH-116: a part with more round holes than this keeps today's mesh (rings round its holes): on a perforated
+#: plate the whole route lost the rings (690 of 693) and doubled the elements
+WHOLE_MAX_HOLES = 40
+
+
+def _round_holes(gmsh) -> int:
+    """The round holes of the mid-surface: a face's loops made of circle arcs only, each arc bounding that face only
+    (a hole drawn again as arcs counted once; a round disc's own edge would count as one too)."""
+    on: dict[int, int] = {}
+    for _d, t in gmsh.model.getEntities(2):
+        for _x, c in gmsh.model.getBoundary([(2, t)], oriented=False):
+            on[abs(int(c))] = on.get(abs(int(c)), 0) + 1
+    n = 0
+    for _d, t in gmsh.model.getEntities(2):
+        try:
+            _loops, curves = gmsh.model.occ.getCurveLoops(t)
+        except Exception:  # noqa: BLE001, S112 - a face gmsh cannot read loops of: no holes counted on it
+            continue
+        for cs in curves:                   # (gmsh's loop order is not fixed: an outer loop has a straight or shared curve)
+            cs = [abs(int(c)) for c in cs]
+            if cs and all(on.get(c) == 1 and gmsh.model.getType(1, c) == "Circle" for c in cs):
+                n += 1
+    return n
+
+
+#: SHMESH-116: how long the check that the faces are sewn may take (a forked fragment of them; past it, taken as sewn)
+SEWN_TEST_S = 240.0
+
+
+#: SHMESH-116: the whole route keeps time for the plain mesh it falls back to - its quad re-mesh gets what is left of
+#: the part's limit after WHOLE_FALLBACK_X times this attempt's own mesh so far, and refuses under WHOLE_MIN_S
+#: (r5 sweep, switch on, on a loaded lab machine: four parts ran past their 15 minutes - the re-mesh and the plain
+#: mesh after its refusal did not fit together); the sewn probe takes at most WHOLE_PROBE_SHARE of what is left
+WHOLE_FALLBACK_X = 3.0
+#: (and never over this share of what is left: the re-mesh's last judging can run past its budget by a smoothing
+#: round, and the plain mesh after a refusal is not yet measured - a one-face crowned panel ended at 735 s of 900)
+WHOLE_SHARE = 0.35
+WHOLE_MIN_S = 60.0
+WHOLE_SHARE_IN_MODEL = 0.5
+WHOLE_FALLBACK_X_IN_MODEL = 1.0
+WHOLE_PROBE_SHARE = 0.15
+
+
+def _whole_left(spent_s: float) -> float:
+    """SHMESH-116: the seconds the whole route may spend now, `spent_s` being this attempt's mesh so far (no clock
+    running, as in tests: the re-mesh's own budget)."""
+    if _CLOCK.get("t0") is None or _CLOCK.get("allowed") is None:
+        return SQQ.REGION_BUDGET_S
+    left = float(_CLOCK["t0"]) + float(_CLOCK["allowed"]) - TIME_MARGIN_S - time.monotonic()
+    if SQQ.IN_MODEL:
+        # SHMESH-127: the in-model route falls back whole only on an invalid mesh - less kept back for it
+        return min(WHOLE_SHARE_IN_MODEL * left, left - WHOLE_FALLBACK_X_IN_MODEL * spent_s)
+    return min(WHOLE_SHARE * left, left - WHOLE_FALLBACK_X * spent_s)
+
+
+def _not_sewn(gmsh) -> bool:
+    """The mid-surface's faces touch without sharing an edge: gmsh's fragment of them (in a forked process: the model
+    here is untouched) changes their count or their curves'. The whole route's copy cannot be matched back then (a
+    two-skin mid-surface as written loses a few faces and curves to the fragment)."""
+    before = (len(gmsh.model.getEntities(2)), len(gmsh.model.getEntities(1)))
+
+    def probe() -> tuple[int, int]:
+        gmsh.model.occ.fragment(gmsh.model.occ.getEntities(2), [])
+        gmsh.model.occ.synchronize()
+        return len(gmsh.model.getEntities(2)), len(gmsh.model.getEntities(1))
+
+    try:
+        return tuple(SQQ._forked(probe, min(SEWN_TEST_S, WHOLE_PROBE_SHARE * _whole_left(0.0)))) != before
+    except Exception:  # noqa: BLE001 - no answer in time (or a crash): taken as sewn, the copy's own check stands
+        return False
+
+
+#: SHMESH-119: a round hole the washer step left without a ring (too near an edge or another hole, past the washer
+#: limit, no count fitting) has its rim counted to SHMESH-112's hole rule (even; never an edge under the user's
+#: shortest) - gmsh's free mesh and the short-edge merge left such holes with fewer elements round them than the rule
+HOLE_COUNT_FREE = True
+#: SHMESH-119: the rim's edges may come this share under the user's shortest edge (the criteria are aims; the washer
+#: step's rings already put 8 round a hole whose 8 edges come 1% under it) - else 6 where the rule asks 8
+HOLE_LOW_SLACK = 0.95
+
+
+def _hole_counts(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_mm: float | None,
+                 even: bool = False, curves_out: set[int] | None = None) -> int:
+    """SHMESH-119: the rims of the round holes ST.plan_washers left without a ring (found again by place: drawing the
+    rings may have renumbered them) counted to the hole rule; returns the holes counted. SHMESH-121 (`even`): each
+    piece of a rim takes an even count (the quad mesher in the model halves it, SHMESH-120); the curves counted go in
+    `curves_out`."""
+    from meshpipeline.engines import shell_clean as SC
+
+    if not ST.SKIPPED_ROUND:
+        return 0
+    faces_of: dict[int, list[int]] = {}
+    for t in tag_of:
+        for _x, c in gmsh.model.getBoundary([(2, t)], oriented=False):
+            faces_of.setdefault(abs(int(c)), []).append(t)
+    one = [c for c, fs in faces_of.items() if len(fs) == 1]
+    samples = {c: ST._samples(gmsh, c, 8) for c in one}
+    done = 0
+    for _t, centre, r in ST.SKIPPED_ROUND:
+        rim = [c for c in one if float(np.abs(np.linalg.norm(samples[c] - centre, axis=1) - r).max())
+               <= ST.CIRCLE_TOL * r]
+        if not rim:
+            continue
+        h = float(rows[tag_of[faces_of[rim[0]][0]]]["size_mm"])
+        d_mm = 2.0 * r * mm
+        n = SC.hole_rule(d_mm, h)
+        if low_mm:
+            n = min(n, int(math.pi * d_mm / (HOLE_LOW_SLACK * float(low_mm))))     # (the user's shortest edge first)
+        n -= n % 2
+        if n < 4:
+            continue
+        L = np.asarray([float(gmsh.model.occ.getMass(1, c)) for c in rim], dtype=float)
+        n_ = n // 2 if even else n
+        k = np.maximum(1, np.round(n_ * L / L.sum())).astype(int)
+        k[int(np.argmax(L))] += n_ - int(k.sum())
+        if int(k.min()) < 1:
+            continue
+        if even:
+            k = 2 * k
+        for c, kc in zip(rim, k, strict=True):
+            gmsh.model.mesh.setTransfiniteCurve(c, int(kc) + 1)
+            if curves_out is not None:
+                curves_out.add(int(c))
+        done += 1
+    return done
+
+
+#: SHMESH-119: a free-edge node within this share of the radius of a ringless round hole's circle is on its rim (a
+#: spline rim's mesh nodes sit a little off the true circle, more than CIRCLE_TOL)
+RIM_TOL = 0.02
+
+
+def _rim_nodes(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray) -> frozenset[int]:
+    """SHMESH-119: the free-edge nodes on the rims of the round holes the washer step left without a ring - the
+    short-edge merge (SHMESH-12) must not take them (it took rim nodes of a hole beside a near edge)."""
+    if not (HOLE_COUNT_FREE and ST.SKIPPED_ROUND):
+        return frozenset()
+    from collections import Counter
+
+    seen: Counter = Counter()
+    for E in (Q, T):
+        if len(E):
+            k = E.shape[1]
+            for i in range(k):
+                a, b = E[:, i], E[:, (i + 1) % k]
+                seen.update(zip(np.minimum(a, b).tolist(), np.maximum(a, b).tolist(), strict=True))
+    free = np.fromiter(sorted({v for e, m in seen.items() if m == 1 for v in e}), dtype=np.int64)
+    if not len(free):
+        return frozenset()
+    out: set[int] = set()
+    for _t, centre, r in ST.SKIPPED_ROUND:
+        d = np.abs(np.linalg.norm(xyz[free] - centre, axis=1) - r)
+        out.update(free[d <= RIM_TOL * r].tolist())
+    return frozenset(out)
+
+
+class _WholeRefused(Exception):
+    """SHMESH-116: the quasi-structured re-mesh of the whole part was not kept (its summary in args[0])."""
+
+
+def _whole_clean(requirements: dict | None) -> bool:
+    """SHMESH-116: the whole part is meshed as quasi-structured quads (shell_quadqs.WHOLE): the user said nothing of
+    the mesh's pattern and asked for no triangle mesh (and this pass is not the fall-back after a refusal)."""
+    return bool(SQQ.CLEAN_FREE and SQQ.REGION and SQQ.WHOLE and not _WHOLE_OFF_NOW[0]
+                and SR.structure_of(requirements) is None and SR.kind_of(requirements) != "triangles")
+
+
+def _structure(requirements: dict | None) -> str | None:
+    """The mesh's pattern as the steps read it: the user's word (SHMESH-43), else "free" under SHMESH-116 (the
+    structured steps stand aside; the quasi-structured re-mesh lays the rows), else None (structured)."""
+    if _whole_clean(requirements):
+        # (SHMESH-116: the washers may stay - "washers": rings round holes, nothing else structured)
+        # (SHMESH-120: in the model the washers always stay - rings round bolt holes AND rows everywhere else)
+        return "washers" if (SQQ.WHOLE_WASHERS or SQQ.IN_MODEL) else "free"
+    return SR.structure_of(requirements)
+
+
 def _structured_on(requirements: dict | None) -> bool:
-    return bool((ST.WASHERS or ST.MAPPED) and SR.structure_of(requirements) != "free")
+    return bool((ST.WASHERS or ST.MAPPED) and _structure(requirements) != "free")
 
 
 @contextlib.contextmanager
@@ -4530,13 +4733,96 @@ def _face_keep(best: tuple, pool: list, requirements) -> tuple | None:
     return (f"{best[0]}, faces kept best of {len(pool)}", mesh, applied, past_n)
 
 
+def _bad_faces(mesh: ShellMesh) -> set[int]:
+    """SHMESH-136: the faces (sewn-face index) holding an element past Nastran's own limits or turned over."""
+    bad = shell_quality.nastran_past(mesh) | (_min_jac(mesh) <= 0)
+    fo = np.asarray(getattr(mesh, "face_of", np.zeros(0)), dtype=np.int64)
+    if len(fo) != len(bad):
+        return set()
+    return {int(f) for f in fo[bad].tolist()}
+
+
+def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
+    """SHMESH-136: while the clean mesh has elements past Nastran's own limits (or turned over), the faces holding
+    them are meshed again as all triangles (the rest as the quad mesher made it), round after round (WHOLE_TRI_ROUNDS),
+    each round kept only when it is better; the record says what fired (quality.structure.clean_tri_repair)."""
+    rounds: list[dict] = []
+    try:
+        for _r in range(WHOLE_TRI_ROUNDS):
+            before = _past(got_w[1])
+            if before == (0, 0):
+                break
+            new = _bad_faces(got_w[0]) - _TRI_FACES[0]
+            if not new:
+                break
+            _TRI_FACES[0] |= new
+            t_r = time.monotonic()
+            try:
+                got_n = _mesh_path(brep, record, **kw)
+            except _WholeRefused:
+                raise
+            except Exception as exc:  # noqa: BLE001 - this round's mesh failed: the last one stands
+                rounds.append({"faces": len(new), "why": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                break
+            after = _past(got_n[1])
+            rounds.append({"faces": len(new), "invalid_before": before[0], "past_before": before[1],
+                           "invalid_after": after[0], "past_after": after[1], "kept": after < before,
+                           "seconds": round(time.monotonic() - t_r, 1)})
+            cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
+            for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
+                    "as_triangles_detail"):
+                if cf_.get(k_):
+                    rounds[-1][k_] = cf_[k_]
+            if after < before:
+                got_w = got_n
+    finally:
+        faces_tri = set(_TRI_FACES[0])
+        _TRI_FACES[0] = set()
+    if rounds:
+        mesh = got_w[0]
+        share = round(len(mesh.trias) / max(int(mesh.n_elements), 1), 4)
+        got_w[1].setdefault("quality", {}).setdefault("structure", {})["clean_tri_repair"] = {
+            "rule": "SHMESH-136", "faces": len(faces_tri), "rounds": rounds, "tria_share": share}
+        left = _past(got_w[1])
+        mesh.notes.append(f"{len(faces_tri)} face(s) of the clean quad layout had elements past Nastran's own limits; "
+                          f"they were meshed again as triangles ({share:.0%} triangles overall"
+                          + (")." if left == (0, 0) else f", {left[1]} element(s) still past)."))
+    return got_w
+
+
 def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                   target: dict | None = None, correction: float = 1.0,
                   requirements: dict | None = None) -> tuple[ShellMesh, dict, int]:
     """SHMESH-45: _mesh_path, with the structured steps never costing the mesh. When they raise, the mesh is made
     again with them off; when their mesh is invalid or has elements past Nastran's own limits, the mesh with them off
     is made too and kept if it is better (valid where the other is not, else fewer past). Either way the record says
-    so (quality.structure.guard) and a note tells the user."""
+    so (quality.structure.guard) and a note tells the user. SHMESH-116: a whole route refused (_WholeRefused) is
+    off for the rest of the part's run, and the part is meshed here again as before, guarded, the refusal recorded
+    (quality.structure.clean_free_whole)."""
+    if _whole_clean(requirements):
+        try:
+            got_w = _mesh_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target, correction=correction,
+                               requirements=requirements)
+            if SQQ.IN_MODEL and WHOLE_TRI_ROUNDS:
+                got_w = _tri_rounds(got_w, brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
+                                    correction=correction, requirements=requirements)
+            q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
+            if SQQ.IN_MODEL and q_w.get("valid") is False:
+                # SHMESH-120/127/136: the whole route's mesh is delivered only valid; still invalid after its faces
+                # were meshed again as triangles, the part is meshed as before - the last resort, recorded
+                raise _WholeRefused({"why": {"its delivered mesh was invalid after the triangle repair": 1},
+                                     "past": int(_past(got_w[1])[1]), "valid": q_w.get("valid")})
+            return got_w
+        except Exception as refused:  # noqa: BLE001 - the whole route never costs the mesh: today's path, guarded
+            if not isinstance(refused, _WholeRefused):
+                refused = _WholeRefused({"why": {f"the whole route failed ({type(refused).__name__})": 1}})
+            _WHOLE_OFF_NOW[0] = True
+            _WHOLE_WHY[0] = {"kept": False, **(refused.args[0] if refused.args else {})}
+            mesh, applied, past_n = _guarded_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
+                                                  correction=correction, requirements=requirements)
+            st_ = applied.setdefault("quality", {}).setdefault("structure", {})
+            st_["clean_free_whole"] = {"kept": False, **(refused.args[0] if refused.args else {})}
+            return mesh, applied, past_n
     if not (STRUCTURED_GUARD and _structured_on(requirements)):
         return _mesh_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target, correction=correction,
                           requirements=requirements)
@@ -4914,7 +5200,7 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
         # uneven, or the ring not built): drawing every fitted or split hole again changed gmsh's paving round holes
         # that take no washer (sh0028: a longest edge 17% past 1.5 G, 75 mm from the one hole drawn again)
         unseated = brep
-        redraw_pass = not (ST.RESEAT and ST.WASHERS and SR.structure_of(requirements) not in ("free", "no_washers"))
+        redraw_pass = not (ST.RESEAT and ST.WASHERS and _structure(requirements) not in ("free", "no_washers"))
         redraw_off = redraw_pass
         resplined = loops = 0
         wires_fixed: list[int] = []     # (SHMESH-11i: faces whose wires were fixed on their re-make)
@@ -5721,7 +6007,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     _AIMS_NOW[0] = tuple(lim.aims or ())
     kind = SR.kind_of(requirements)
     # SHMESH-43: the user's "free mesh" / "no washers" (NOTE-7's element kind) turns the structured steps off
-    structure = SR.structure_of(requirements)
+    structure = _structure(requirements)
+    whole_clean = _whole_clean(requirements)     # (SHMESH-116: "free" above is ours, not the user's)
+    holes_counted = 0                            # (SHMESH-119: round holes with no ring, counted to the hole rule)
     rule_size = {b[0]: min(rows[b[0]]["size_mm"], rows[b[0]].get("curve_mm", rows[b[0]]["size_mm"])) for b in own_spots}
     sizing = SR.size_plan(rows, requirements, [f["area"] * mm * mm for f in facts], planned_max=PLANNED_MAX,
                           curved=[(f["bend"], min(f["width"], f["box_width"]) if f["box_width"] > 0 else f["width"])
@@ -5804,6 +6092,16 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         gmsh.model.occ.importShapes(str(brep), highestDimOnly=False)
         gmsh.model.occ.synchronize()
         surfaces = [t for _d, t in gmsh.model.getEntities(2)]
+        t_whole = time.monotonic()
+        if whole_clean:
+            n_holes = _round_holes(gmsh)
+            if n_holes > WHOLE_MAX_HOLES and not SQQ.IN_MODEL:
+                # (SHMESH-116: a perforated sheet - a ring round each hole is its pattern; the quad mesher's rows
+                # lose them)
+                raise _WholeRefused({"why": {"many round holes: rings round them kept": 1}, "holes": n_holes})
+            # (SHMESH-120: in the model nothing is copied or cut - faces that touch unsewn need no check)
+            if not SQQ.IN_MODEL and _not_sewn(gmsh):
+                raise _WholeRefused({"why": {"faces touch without sharing an edge (not sewn)": 1}})
         if len(surfaces) != len(facts):
             raise ValueError(f"gmsh read {len(surfaces)} faces of the mid-surface's {len(facts)}")
         # each gmsh surface to its sewn face, by centroid and area (never by trusting the order); faces alike in
@@ -5922,7 +6220,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 quad_aims=tuple(lim.aims or ()),
                 across=ST.WASHER_ACROSS_USER if (sizing or {}).get("global_mm") is not None else ST.WASHER_ACROSS,
                 low_mm=(sizing or {}).get("low_mm"), high_mm=(sizing or {}).get("high_mm"),
-                low_soft=not _edge_hard(requirements)[0], low_soft_off=_under_low_off(no_cut))
+                low_soft=not _edge_hard(requirements)[0], low_soft_off=_under_low_off(no_cut),
+                curved=bool(whole_clean and SQQ.IN_MODEL))     # (SHMESH-122: curved faces' holes in the model's route)
             washers_planned = list(washers)
             if places is not None and places.get("applied") and any(p.get("edge") for p in places.get("places") or []):
                 # SHMESH-52b: a hole the user asked a size at is meshed free, that size graded out from its edge (a
@@ -5947,7 +6246,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             polar_preset: dict[int, int] = {}
             polar_holes: set[int] = set()
             washers_all = washers
-            if ST.POLAR and ST.BLOCKS and ST.MAPPED and structure != "free":
+            if ST.POLAR and ST.BLOCKS and ST.MAPPED and structure not in ("free", "washers"):
                 # SHMESH-49: a round plate with its holes on one bolt circle in rings and spokes
                 polar_made, polar_why, polar_o, polar_preset, polar_holes = ST.polar_faces(
                     gmsh, washers, tag_of, {t: float(rows[k]["size_mm"]) for t, k in tag_of.items()}, mm,
@@ -5955,7 +6254,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     low_mm=(sizing or {}).get("low_mm"), high_mm=(sizing or {}).get("high_mm"), no_polar=no_cut,
                     made_out=polar_faces_made, bands_out=bands, why_where=skipped_where)
                 washers = [w for w in washers if w not in polar_made and w not in polar_o]
-            if ST.BLOCKS and ST.MAPPED and structure != "free":
+            if ST.BLOCKS and ST.MAPPED and structure not in ("free", "washers"):
                 # SHMESH-41: a face whose holes all have washers is cut into a grid of cells, mapped below
                 # (SHMESH-48h: square rings go in too - each takes a free box of the grid, its strips drawn there)
                 gridded, boxed, block_preset, block_holes, block_skipped = ST.block_faces(
@@ -6098,7 +6397,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                               no_step=((_no_step(tag_of, facts) if _STEP_FAILED else frozenset())
                                        | (_no_step(tag_of, facts, _STEP_EXCLUDE) if _STEP_EXCLUDE else frozenset())),
                               no_fit=_no_step(tag_of, facts, _FIT_EXCLUDE) if _FIT_EXCLUDE else frozenset())
-                  if MAP_STRIPS and kind != "triangles" else {})
+                  if MAP_STRIPS and kind != "triangles" and not (whole_clean and SQQ.IN_MODEL) else {})
         # SHMESH-60: the strips narrower than the user's shortest edge that are closed after meshing; their ends are
         # not graded to (they close to a point)
         closing = _narrow_choose(gmsh, thin_strips, float((sizing or {})["low_mm"])) if thin_strips else []
@@ -6121,7 +6420,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 rows[k].pop("curve_mm", None)
         # SHMESH-40: every other four-sided face is a mapped grid too (counts shared through the curves they share)
         grids: dict[int, list[int]] = {}
-        if ST.MAPPED and kind != "triangles" and structure != "free":
+        if ST.MAPPED and kind != "triangles" and structure not in ("free", "washers"):
             def arc_mm(c: int, t: int) -> float | None:
                 r = _arc_radius(gmsh, c)
                 return None if r is None else hole_size(r * mm, tag_of[t])
@@ -6496,7 +6795,13 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         gmsh.model.mesh.field.setNumbers(mn, "FieldsList", fields)
         gmsh.model.mesh.field.setAsBackgroundMesh(mn)
         evened = 0
-        washer_curves = ST.set_counts(gmsh, rings)
+        clean_faces: list[int] = []          # SHMESH-110: free faces to mesh again as quasi-structured quads
+        clean_done: dict = {}
+        clean_uneven: dict = {}              # SHMESH-111: {why a curve was left odd: count}
+        clean_pinned: set[int] = set()       # SHMESH-114: the curves the regions keep as the first mesh made them
+        held_counts: set[int] = set()        # SHMESH-120: curves whose counts a step set (SHMESH-119's rims)
+        in_model = bool(whole_clean and SQQ.IN_MODEL)     # (SHMESH-120: the whole part's quad mesh in the model)
+        washer_curves = ST.set_counts(gmsh, rings, even=in_model)
         band_of: dict[int, ST.Band] = {}
         for bd in bands:
             if bd.face in tag_of and bd.face not in grids and ST.band_counts(
@@ -6524,7 +6829,32 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 # SHMESH-52: nor over half the size a place was asked for (finer than half its wall: as asked)
                 floors = {t: min(v, 0.5 * float(rows[tag_of[t]]["size_mm"]) / mm) if "place" in rows[tag_of[t]]
                           else v for t, v in floors.items()}
-            evened = _even_faces(gmsh, tag_of, fixed, floors)
+            # (SHMESH-116: after a refused whole route the part is today's mesh - no re-mesh of its free faces either)
+            if SQQ.CLEAN_FREE and not _WHOLE_OFF_NOW[0] and (structure != "free" or whole_clean):
+                # SHMESH-111: the free faces to be meshed again as quasi-structured quads take an even count on
+                # every curve (before the faces' own evening, which then leaves their curves alone)
+                clean_cand = _clean_candidates(gmsh, tag_of, mapped, grids, thin_strips, strip_steps, rings, grid_cells,
+                                               square_cells, band_of)
+                if whole_clean:
+                    # SHMESH-116: every face, the narrow strips too, but a washer's ring and box (their curves pinned);
+                    # only the curves gmsh asked finer and the washers' stay pinned
+                    ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box}
+                    clean_cand = sorted(t for t in tag_of if t not in ring_faces_c)
+                    clean_pinned = set(fine_curves) | set(washer_curves)
+                elif SQQ.REGION:
+                    # SHMESH-114: the free faces meshed again together; the curves another step counted stay pinned
+                    clean_pinned = set(fixed) | set(fine_curves)
+                else:
+                    clean_even, _bumped, clean_uneven = SQQ.even_curves(gmsh, clean_cand, fixed, floors)
+                    fixed |= {abs(int(c)) for t in clean_even
+                              for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
+                # (a face with a curve left odd is cleaned too, one triangle at each such curve; its curves are left to
+                # SHMESH-19's evening, so a face that keeps its first mesh is as before)
+                clean_faces = list(clean_cand)
+            if not in_model:
+                # (SHMESH-120: the quad mesher pairs nothing - a face's count round needs no evening, and a count set
+                # here would be split in two by it)
+                evened = _even_faces(gmsh, tag_of, fixed, floors)
         if PLANE_ALGORITHM is not None and structure != "free":
             # SHMESH-42: flat faces meshed free by the quad-aligned algorithm (rows along their edges)
             for t in sorted(tag_of):
@@ -6544,9 +6874,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             if rung in LADDER_ALGO and t in tag_of:
                 # SHMESH-71: another 2D algorithm for a face that held gmsh past the watchdog
                 gmsh.model.mesh.setAlgorithm(2, t, LADDER_ALGO[rung])
+        if HOLE_COUNT_FREE and kind != "triangles" and structure not in ("free", "no_washers"):
+            # SHMESH-119: a round hole the washer step left without a ring keeps the hole rule's count round it
+            holes_counted = _hole_counts(gmsh, tag_of, rows, mm, (sizing or {}).get("low_mm"), even=in_model,
+                                         curves_out=held_counts)
         for c_f, n_f in sorted(fine_curves.items()):
             # SHMESH-71: the curve rung - a curve gmsh named meshed finer (its two faces mesh to it)
-            gmsh.model.mesh.setTransfiniteCurve(c_f, n_f + 1)
+            # (SHMESH-121: an even count in the model's quad mesh, which halves it)
+            gmsh.model.mesh.setTransfiniteCurve(c_f, n_f + (n_f % 2 if in_model else 0) + 1)
         _watch_tags(tag_of, facts, {t: float(facts[k]["area"]) * mm * mm / float(rows[k]["size_mm"]) ** 2
                                     for t, k in tag_of.items() if float(rows[k].get("size_mm") or 0) > 0})
         from meshpipeline.engines.gmsh import shell_quality_passes as QP_c
@@ -6554,6 +6889,97 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             # (round 10 census, measuring only: the faces narrower than their size and how they meet their neighbours)
             _sliver_census(gmsh, tag_of, rows, mm, set(mapped) | set(grids) | {w.annulus for w in rings})
         _generate(gmsh, tag_of)
+        if clean_faces:
+            # SHMESH-110: the free faces meshed again as quasi-structured quads, each kept only where cleaner
+            clean_sizes = {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces}
+            if in_model:
+                # SHMESH-120: the whole part meshed again in the model by the quad mesher; the washers' rings kept
+                # out of it (their curves held at their counts), every other count a step set held too
+                held_c = set(washer_curves) | set(fine_curves) | set(held_counts) | set(coarse_at)
+                hold_n: dict[int, int] = {}
+                for c_h in sorted(held_c):
+                    _t_h, _g_h, n_h = gmsh.model.mesh.getElements(1, c_h)
+                    k_h = int(sum(len(x) for x in n_h) // 2) if n_h else 0
+                    if k_h:
+                        hold_n[c_h] = k_h
+                rims_: set[int] = set()
+                if SQQ.IN_MODEL_HOLD_RIMS:
+                    # SHMESH-125: the part's free rims keep the first mesh's counts (evened): a bend's ends carry the
+                    # bend rule's rows across it, every rim the size asked along it
+                    for _d_r, c_r in gmsh.model.getEntities(1):
+                        c_r = int(c_r)
+                        if c_r in hold_n or len(gmsh.model.getAdjacencies(1, c_r)[0]) != 1:
+                            continue
+                        _t_r, _g_r, n_r = gmsh.model.mesh.getElements(1, c_r)
+                        k_r = int(sum(len(x) for x in n_r) // 2) if n_r else 0
+                        if k_r:
+                            hold_n[c_r] = k_r + k_r % 2
+                            rims_.add(c_r)
+                if SQQ.IN_MODEL_NARROW_W:
+                    # SHMESH-134: a narrow face's ends (a bend between flanges) keep the first mesh's rows across it
+                    for t_nw in sorted(clean_faces):
+                        if t_nw not in tag_of:
+                            continue
+                        size_nw = float(rows[tag_of[t_nw]]["size_mm"]) / mm
+                        cs_nw = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, t_nw)], oriented=False)})
+                        len_nw = {c: float(gmsh.model.occ.getMass(1, c)) for c in cs_nw}
+                        per_nw = sum(len_nw.values())
+                        if size_nw <= 0 or per_nw <= 0:
+                            continue
+                        if 2.0 * float(gmsh.model.occ.getMass(2, t_nw)) / per_nw >= SQQ.IN_MODEL_NARROW_W * size_nw:
+                            continue
+                        for c_nw in cs_nw:
+                            if c_nw in hold_n or len_nw[c_nw] > SQQ.IN_MODEL_NARROW_END * size_nw:
+                                continue
+                            _t_nw, _g_nw, n_nw = gmsh.model.mesh.getElements(1, c_nw)
+                            k_nw = int(sum(len(x) for x in n_nw) // 2) if n_nw else 0
+                            if k_nw and (not SQQ.IN_MODEL_NARROW_ROWS or k_nw <= SQQ.IN_MODEL_NARROW_ROWS):
+                                hold_n[c_nw] = k_nw + k_nw % 2
+                                rims_.add(c_nw)
+                fsize_w = {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces if t in tag_of}
+                if SQQ.perforated_share(gmsh, list(clean_faces), fsize_w) >= SQQ.IN_MODEL_ASIDE_PART:
+                    # SHMESH-135: a perforated sheet - its narrow webs between many holes are most of the part: it
+                    # keeps today's mesh
+                    raise _WholeRefused({"why": {"a perforated sheet: today's mesh kept": 1}})
+                budget_w = _whole_left(time.monotonic() - t_whole)
+                if budget_w < WHOLE_MIN_S:
+                    raise _WholeRefused({"why": {"no time left for the quad re-mesh": 1}})
+                try:
+                    ann_ = {w.annulus for w in rings}
+                    small_ = (SQQ.small_faces(gmsh, [t for t in clean_faces if t not in ann_],
+                                              {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces})
+                              if SQQ.IN_MODEL_SMALL else set())
+                    high_w = (sizing or {}).get("high_mm")
+                    low_w = (sizing or {}).get("low_mm")
+                    clean_done = SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget_w, small=small_,
+                                                 soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
+                                                 low=float(low_w) / mm if low_w is not None else None,
+                                                 face_size=fsize_w,
+                                                 as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]})
+                except Exception as exc:
+                    raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
+            elif SQQ.REGION:
+                low_c = (sizing or {}).get("low_mm")
+                high_c = (sizing or {}).get("high_mm")
+                budget_c = _whole_left(time.monotonic() - t_whole) if whole_clean else None
+                if budget_c is not None and budget_c < WHOLE_MIN_S:
+                    raise _WholeRefused({"why": {"no time left for the quad re-mesh": 1}})
+                try:
+                    clean_done = SQQ.remesh_region(gmsh, clean_faces, clean_sizes, pinned=clean_pinned,
+                                                   floor=float(low_c) / mm if low_c is not None else None,
+                                                   ceiling=float(high_c) / mm if high_c is not None else None,
+                                                   budget_s=budget_c)
+                except Exception as exc:
+                    if not whole_clean:
+                        raise
+                    # (SHMESH-116: the whole route failing is a refusal - the part is meshed as before)
+                    raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
+            else:
+                clean_done = SQQ.remesh(gmsh, clean_faces, clean_sizes)
+            if whole_clean and int(clean_done.get("kept") or 0) < WHOLE_KEEP * len(clean_faces):
+                raise _WholeRefused({k_: clean_done.get(k_) for k_ in ("tried", "kept", "regions", "regions_kept",
+                                                                       "why", "detail", "route", "tries", "measures",
+                                                                       "first", "crash_faces", "curve_off", "stops") if k_ in clean_done})
         node_tags, coords, _p = gmsh.model.mesh.getNodes()
         tags = np.asarray(node_tags, dtype=np.int64)
         index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
@@ -7113,6 +7539,13 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     # SHMESH-84: the user's edge lines go with the limits in force (the relaxing and the mend count them apart)
     lim = shell_quality.with_edges(lim, ((sizing or {}).get("low_mm"), _low_tolerant(sizing, requirements),
                                          (sizing or {}).get("high_mm"), _high_tolerant(sizing, requirements)))
+    rim_hold = _rim_nodes(xyz / mm, Q, T)
+    if rim_hold:
+        # SHMESH-119: a ringless round hole's rim nodes stay put, as a CAD vertex's: no merge, relax or mend takes them
+        at_r = np.fromiter(sorted(rim_hold), dtype=np.int64)
+        movable[at_r] = False
+        node_kind[at_r] = shell_quality.AT_VERTEX
+        node_edge[at_r] = -1
     # SHMESH-83: the nodes no repair moves or cuts round (rings, bands, grid cells, mapped strips, transition cells)
     structured = {tag_of[t] for t in set(grids) | set(mapped) if t in tag_of}
     pinned = shell_repair.pinned_nodes(len(xyz), Q, q_face, n_made, band_nodes, structured)
@@ -7139,7 +7572,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 # (SHMESH-90: a stepped strip's own rows likewise - its edges are inside the user's edges)
                 for t_m in steps_made:
                     limit[tag_of[t_m]] *= shell_mesh.SHORT_SHARE
-        Q, T, q_face, t_face, merged = shell_mesh.collapse_short(xyz / mm, Q, T, q_face, t_face, limit)
+        Q, T, q_face, t_face, merged = shell_mesh.collapse_short(xyz / mm, Q, T, q_face, t_face, limit, rim_hold)
     relaxed = 0
     project = _projector(facts, on_face, mm) if RELAX_CURVED and (on_face >= 0).any() else None
     if on_line.any():
@@ -7182,7 +7615,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         if COLLAPSE_SHORT and split:
             # a quad folded nearly flat (two opposite corners a sliver apart) cuts into two slivers along that short
             # diagonal: it closes up, its edges zipped pairwise (SHMESH-12 on the cut)
-            Q, T, q_face, t_face, again = shell_mesh.collapse_short(xyz / mm, Q, T, q_face, t_face, limit)
+            Q, T, q_face, t_face, again = shell_mesh.collapse_short(xyz / mm, Q, T, q_face, t_face, limit,
+                                                                    rim_hold)
             merged += again
             if again:
                 # the merge can leave a neighbouring quad past a limit (a corner pulled onto the merged node):
@@ -8019,7 +8453,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     unbuilt = [w for w in rings if w.annulus not in ring_of]
     washers = [w for w in washers if w not in unbuilt]
     holes_seen = len(washers) + sum(washer_skipped.values())
-    quality["structure"] = {"washers": len(washers), "holes": holes_seen,
+    quality["structure"] = {"washers": len(washers), "holes": holes_seen, "holes_counted": holes_counted,
+                            **({"clean_free_whole": dict(_WHOLE_WHY[0])} if _WHOLE_WHY[0] and _WHOLE_OFF_NOW[0] else {}),
                             "mapped_faces": len(grids) + len(mapped), "faces": len(tag_of) - len(rings),
                             "washers_shrunk": sum(1 for w in washers if w.shrunk),
                             "no_washer": dict(sorted(washer_skipped.items())),
@@ -8029,8 +8464,29 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                             "not_gridded_faces": {why_: sorted({owners[k] if 0 <= k < len(owners) else str(k)
                                                                 for k in ks})
                                                   for why_, ks in sorted(skipped_where.items())},
-                            "switched_off": structure,
+                            "switched_off": None if whole_clean else structure,
                             "hole_list": hole_lines[:HOLE_LINES]}
+    if clean_done.get("tried") or clean_uneven:
+        # SHMESH-110: the free faces meshed again as quasi-structured quads, and why the others kept their first mesh
+        why_c = dict(clean_done.get("why") or {})
+        for k_, v_ in clean_uneven.items():
+            why_c[f"curves left odd: {k_} (SHMESH-111)"] = int(v_)
+        quality["structure"]["clean_free"] = {"tried": int(clean_done.get("tried") or 0),
+                                              "kept": int(clean_done.get("kept") or 0), "why": dict(sorted(why_c.items())),
+                                              "placed": int(clean_done.get("placed") or 0)}
+        if SQQ.REGION:
+            # SHMESH-114/115: the regions, their curves, the features held, and each region's first and new mesh
+            quality["structure"]["clean_free"].update(
+                {k_: clean_done.get(k_) for k_ in ("regions", "regions_kept", "free_curves", "pinned_curves",
+                                                   "hole_rims", "bend_faces", "caps", "crash_faces", "misfit_faces", "changed_faces", "refused_again",
+                    "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
+                    "stops", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
+                    "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
+                    "as_triangles_detail")
+                 if clean_done.get(k_) is not None})
+            quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
+                                                              "topo": SQQ.REGION_TOPO,
+                                                              "shrink": SQQ.REGION_SHRINK, "bend_cap": SQQ.BEND_CAP}
     if zero_kept:
         quality["structure"]["grids_kept_no_triangle"] = zero_kept
     quality["structure"]["transition_cells"] = int(n_trans)   # (SHMESH-51o28: cells made transition cells)
@@ -10688,6 +11144,10 @@ def element_offsets(mesh: ShellMesh, mids: dict[str, dict]) -> int:
     return int(np.count_nonzero(z))
 
 
+#: SHMESH-113: the clean measures of every delivered shell mesh in its record (quality["clean"])
+CLEAN_MEASURE = True
+
+
 def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | None = None,
              requirements: dict | None = None, surface: Path | str | None = None,
              record: dict | None = None) -> tuple[ShellMesh, dict]:
@@ -10757,6 +11217,12 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
         tt = applied["target"]
         tt["built"] = int(mesh.n_elements)
         tt["held"] = bool(tt.get("held")) or (not tt.get("kept_rules") and not plan_rules.count_met(mesh.n_elements, target))
+    if CLEAN_MEASURE:
+        # SHMESH-113: how clean the delivered mesh looks (irregular nodes, quads, holes, bends), for the result
+        from meshpipeline.engines import shell_clean
+
+        g_mm = ((requirements or {}).get("sizes") or {}).get("global_mm")
+        applied.setdefault("quality", {})["clean"] = shell_clean.measure(mesh, float(g_mm) if g_mm else None)
     (out / "shell_plan.json").write_text(json.dumps(applied, indent=1, sort_keys=True, default=float))
     return mesh, applied
 

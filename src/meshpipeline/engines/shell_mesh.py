@@ -225,13 +225,15 @@ def _folded_pairs(xyz: np.ndarray, trias: np.ndarray, t_face: list[int], limit: 
 
 
 def collapse_short(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: list[int], t_face: list[int],
-                   limit: np.ndarray) -> tuple[np.ndarray, np.ndarray, list[int], list[int], int]:
+                   limit: np.ndarray, hold: frozenset[int] = frozenset()
+                   ) -> tuple[np.ndarray, np.ndarray, list[int], list[int], int]:
     """SHMESH-12 (_collapse_short), with SHMESH-80b: the twins a merge writes are dropped where the surface stays as
-    clean (no more free edges, no more edges held by three or more), and the merge undone only elsewhere."""
+    clean (no more free edges, no more edges held by three or more), and the merge undone only elsewhere. An edge
+    with an end in `hold` is never merged (SHMESH-119: a round hole's rim keeps its count)."""
     if TWIN_GUARD and TWIN_DROP:
         from meshpipeline.engines.shell_quality import drop_twins
 
-        got = _collapse_short(xyz, quads, trias, q_face, t_face, limit, guard=False)
+        got = _collapse_short(xyz, quads, trias, q_face, t_face, limit, guard=False, hold=hold)
         q2, t2, fq, ft, merged = got
         if merged:
             q3, t3, fq3, ft3, gone = drop_twins(q2, t2, fq, ft)
@@ -241,11 +243,12 @@ def collapse_short(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face
             free1, over1 = _edge_load(q3, t3)
             if free1 <= free0 and over1 <= over0:
                 return q3, t3, fq3, ft3, merged
-    return _collapse_short(xyz, quads, trias, q_face, t_face, limit, guard=TWIN_GUARD)
+    return _collapse_short(xyz, quads, trias, q_face, t_face, limit, guard=TWIN_GUARD, hold=hold)
 
 
 def _collapse_short(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: list[int], t_face: list[int],
-                    limit: np.ndarray, *, guard: bool = True) -> tuple[np.ndarray, np.ndarray, list[int], list[int], int]:
+                    limit: np.ndarray, *, guard: bool = True, hold: frozenset[int] = frozenset()
+                    ) -> tuple[np.ndarray, np.ndarray, list[int], list[int], int]:
     """SHMESH-12: merge the two ends of every element edge shorter than `limit[face]` (the smaller of its elements'
     faces' floors) and either than SHORT_SHARE of the longest edge of each element on it or than SHORT_SHARE of
     that floor. A cluster of merged nodes keeps the one most faces meet at (a junction or a corner holds its
@@ -275,6 +278,8 @@ def _collapse_short(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_fac
         short = sorted(set(short) | {(d, a, b) for d, a, b, _i, _j in pairs})
         for _d, a, b, i, j in pairs:
             folded[len(quads) + i] = folded[len(quads) + j] = (a, b)
+    if hold:
+        short = [(d_, a, b) for d_, a, b in short if a not in hold and b not in hold]
     if not short:
         return quads, trias, list(q_face), list(t_face), 0
     parent = list(range(n))

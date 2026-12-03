@@ -9,8 +9,15 @@ import numpy as np
 import pytest
 
 from meshpipeline.engines import shell_structure as SS
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh
+
+
+@pytest.fixture(autouse=True)
+def _todays_route(monkeypatch):
+    # (SHMESH-136: the clean layout is the default; these tests hold today's structured route's bolt rings)
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)
 
 
 def _rings_mesh(n: int, radii: list[float]) -> ShellMesh:
