@@ -8,8 +8,8 @@
 import { getGeometrySkin, getJob, getRepairReport, getRepairSurfaces } from "../api/endpoints.js";
 import { repairOf } from "../realtime/stream.js";
 import { esc, fmtBytes } from "../core/format.js";
-import { byType, countOf, flagLines, headlineOf, repairFiles, repairKeyNumbers, traceRows, traceSentence }
-  from "../core/repair_words.js";
+import { byType, countOf, flagLines, headlineOf, repairFiles, repairKeyNumbers, summaryParagraph, traceRows,
+  traceSentence } from "../core/repair_words.js";
 import { keyNumbersHtml, verdictHtml } from "../viewer/result_panel.js";
 import { bindFreshDownloads, downloadAttrs } from "./download.js";
 
@@ -111,6 +111,7 @@ export function repairResultHtml(job, data) {
         <p class="rr-eyebrow">CAD repair${alongside ? " · used for your mesh" : ""}</p>
         ${verdictHtml(headlineOf(r, { hasFile: files.some((f) => f.type === "repaired_cad"), meshed: !!data.pass }))}
         <div class="rp-keys-host">${keyNumbersHtml(repairKeyNumbers(r))}</div>
+        ${summaryParagraph(r) ? `<p class="rr-summary">${esc(summaryParagraph(r))}</p>` : ""}
         ${flagsHtml(r)}
       </div>
       <div class="v-sec rr-dl"><div class="v-sec-h">Files</div><div class="v-dl">${downloadsHtml(job, files, { reports: r.ran !== false })}</div></div>

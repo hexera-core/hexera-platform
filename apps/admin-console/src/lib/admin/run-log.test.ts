@@ -91,3 +91,54 @@ test("the log is closed by the worker's end or the reaper's verdict, not by a no
   assert.equal(logClosed([rec(1), rec(2, { source: "job", event: "worker_end" })]), true);
   assert.equal(logClosed([rec(1, { source: "job", event: "job_reaped_failed" })]), true);
 });
+
+test("a verifier record reads as its verdict, override and floor", async () => {
+  const { verifierLine, verifierOf, verifierVerdicts } = await import("./run-log");
+  const rescue = rec(9, {
+    event: "v5_verifier",
+    same_part: true,
+    repaired: true,
+    decided_by: "verifier",
+    override: "rescue",
+    metric_verdict: "fail",
+    mesh_valid: true,
+    cached: false,
+    changes_significant: false,
+    metrics: [{ name: "union_volume", status: "fail", reason: "-35%" }],
+    verifier: {
+      confidence: 0.82,
+      cost_usd: 0.21,
+      model: "gpt-6-astra",
+      overrode: ["union_volume"],
+      reasons: ["the open input faces make the volume unreadable"],
+      relied_on: [],
+      sites: [{ id: "S1", reason: "a 1 mm fillet removed", same_part: true }],
+    },
+    customer_summary: "We removed a tiny rounded edge.",
+  });
+  const v = verifierOf(rescue);
+  assert.ok(v);
+  assert.equal(v.override, "rescue");
+  assert.equal(v.sites[0].id, "S1");
+  assert.equal(v.costUsd, 0.21);
+  assert.equal(
+    verifierLine(v),
+    "verifier: same part by verifier (82% sure) · RESCUE of a metric fail",
+  );
+  assert.equal(describeRecord(rescue), verifierLine(v));
+  const floor = rec(10, {
+    event: "v5_verifier",
+    same_part: true,
+    repaired: false,
+    decided_by: "metrics",
+    error: "no renders",
+    metric_verdict: "pass",
+    mesh_valid: false,
+  });
+  assert.equal(
+    verifierLine(verifierOf(floor)!),
+    "verifier: same part by metrics only: no renders · mesh-invalid output: not repaired",
+  );
+  assert.equal(verifierVerdicts([rec(1), rescue, floor]).length, 2);
+  assert.equal(verifierOf(rec(2, { event: "v5_verifier" })), null);
+});
