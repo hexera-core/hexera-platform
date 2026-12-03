@@ -139,5 +139,12 @@ class SimplifyResult:
         }
 
 
+def could_remove(c: FeatureCandidate) -> bool:
+    """Whether the attempt could ever remove `c`: removable, and not an inside fillet (simplify.eligible skips those
+    as `inside_corner` - removing one leaves a sharp inside corner). Inspection counts only these, so a part with
+    nothing else is "none" and its attempt is never run to refuse."""
+    return bool(c.removable) and not (c.kind is FeatureKind.blend and c.concave)
+
+
 def status_from_candidates(candidates: Sequence[FeatureCandidate]) -> SimplifyStatus:
-    return SimplifyStatus.candidates if any(c.removable for c in candidates) else SimplifyStatus.none
+    return SimplifyStatus.candidates if any(could_remove(c) for c in candidates) else SimplifyStatus.none

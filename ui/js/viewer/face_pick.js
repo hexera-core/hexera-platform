@@ -424,6 +424,10 @@ export function picked() { return [...lit.values()].map((e) => e.id); }
 /** The intake is over (the run started, or another part was drawn): every picked face and its chip goes, and every
  *  mark of a sent one. */
 export function resetFacePick() {
+  // marking for simplification and its rows too: left on, the next part's clicks would go into a hidden row (and count
+  // as ready before its stage settled) - bindStage clears them only while the old stage is still known
+  setMarking(null);
+  for (const name of MARK_BOXES) chips.clear(name, { silent: false });
   for (const box of ["chat", "notes"]) chips.items(box).filter((i) => i.kind === "face").forEach((i) => chips.remove(box, i.key));
   for (const key of [...lit.keys()]) unlight(key);
   keepMarks([]);

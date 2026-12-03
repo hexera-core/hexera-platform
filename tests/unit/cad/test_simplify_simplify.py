@@ -884,3 +884,35 @@ def test_a_part_whose_volume_cannot_be_measured_is_refused_not_passed(monkeypatc
     monkeypatch.setattr(S, "_solids_closed", lambda shape: (1, True))
     with pytest.raises(S.SimplifyRefused, match="volume could not be measured"):
         S.t0_checks("before", "after")
+
+
+def test_one_feature_whose_call_failed_is_not_asked_again(monkeypatch):
+    # one at a time over one feature is the same kernel call again (about 10 s on a large part): asked once
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    original = frozenset({"a1", "body"})
+    calls = []
+
+    def defeature(shape, faces):
+        calls.append(sorted(faces))
+        return None, "the kernel refused"
+    monkeypatch.setattr(V, "defeature", defeature)
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    out, removed, failed = S.remove_features(original, [("a", ["a1"])], 1e-6)
+    assert out is original and removed == [] and failed == {"a": "the kernel refused"} and calls == [["a1"]]
+
+
+def test_a_part_whose_only_features_are_inside_fillets_has_nothing_to_simplify():
+    # the attempt skips every inside fillet (inside_corner): inspection never reports one as removable, so such a part
+    # is "none" and no attempt is run to refuse it; a hole beside them still is
+    from meshpipeline.cad.simplify.contracts import SimplifyStatus, status_from_candidates
+    from meshpipeline.cad.simplify.inspect import _summary
+    inside = [_candidate("blend1", FeatureKind.blend, 50), _candidate("blend2", FeatureKind.blend, 40)]
+    assert status_from_candidates(inside) is SimplifyStatus.none
+    assert _summary(inside) == "No feature a simplification could remove."
+    outside = _candidate("blend3", FeatureKind.blend, 30, concave=False)
+    hole = _candidate("hole4", FeatureKind.hole, 20)
+    assert status_from_candidates([*inside, outside]) is SimplifyStatus.candidates
+    assert _summary([*inside, outside, hole]).startswith("2 removable features (1 holes, 1 blends)")

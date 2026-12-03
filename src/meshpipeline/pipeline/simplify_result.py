@@ -399,11 +399,15 @@ def _refused_said(c: dict) -> str:
     count = {k: sum(1 for r in rows if r["kind"] == k) for k in ("hole", "fillet")}
     smallest = min(r["estimated_change_pct"] for r in rows)
     limit = f" (limit {budget:.2f}%)" if budget is not None else ""
-    if c.get("together") and budget is not None and max(abs(r["estimated_change_pct"]) for r in rows) <= budget:
-        largest = max(abs(r["estimated_change_pct"]) for r in rows)
-        each = "It changes" if n == 1 else "Each changes"
-        said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% on "
-                f"its own (largest {largest:.4f}%), but ")
+    # the features the package was of: those under the limit alone (one over it on its own was never in it)
+    alone_under = [r for r in rows if budget is not None and abs(r["estimated_change_pct"]) <= budget]
+    if c.get("together") and alone_under:
+        largest = max(abs(r["estimated_change_pct"]) for r in alone_under)
+        if len(alone_under) == n:
+            each = ("It changes" if n == 1 else "Each changes") + f" stiffness by less than {budget:.2f}% on its own"
+        else:
+            each = f"{len(alone_under)} of them change stiffness by less than {budget:.2f}% each on their own"
+        said = f"Checked {_what(n, count)} with a local simulation. {each} (largest {largest:.4f}%), but "
         if c["together"] == "over" and c.get("together_pct") is not None:
             # unsigned, as every percentage here (_pct): the size of the change is what the limit is about
             said += f"removed together they changed stiffness by {c['together_pct']:.4f}%{limit}."

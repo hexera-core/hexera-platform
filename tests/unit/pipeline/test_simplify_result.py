@@ -245,6 +245,21 @@ def test_features_that_passed_alone_but_not_together_say_which_way_the_package_f
     assert "removed together they could not be measured." in s["said"]
 
 
+def test_a_package_over_the_limit_beside_a_feature_over_it_alone_names_those_that_were_under():
+    # one hole over the limit on its own (never in the package), four under it whose package went over: the card says
+    # the four were under and together went over - never "none could be shown" under the limit
+    rows = [{"feature": "hole0", "kind": "hole", "status": "rejected", "reason": "over_budget", "estimate": 0.003}]
+    rows += [{"feature": f"hole{i}", "kind": "hole", "status": "rejected", "reason": "package_over_budget",
+              "estimate": 1e-4} for i in range(1, 5)]
+    m = {"budget": 0.001, "operations": rows, "verification": {"budget": 0.001, "package": {"ok": True, "change": 0.0012}}}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"].startswith("Checked 5 holes with a local simulation. 4 of them change stiffness by less than "
+                                "0.10% each on their own (largest 0.0100%), but removed together they changed "
+                                "stiffness by 0.1200% (limit 0.10%)."), s["said"]
+    assert "none could be shown" not in s["said"]
+
+
 def test_a_simplification_the_customer_skipped_by_meshing_as_uploaded_says_so():
     # "Mesh my file as uploaded" routes past repair and simplification alike: the run names the choice
     s = section({"simplify_requested": True, "repair_goal": {"goal": "off"}})

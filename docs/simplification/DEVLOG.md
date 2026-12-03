@@ -2040,3 +2040,17 @@ in an earlier review ("matched", not "found") so the words hold for that case to
 
 Rescreened (the twenty-seventh review, rs24): 46 of 47 identical to rs22; nist_ctc_05 keeps 13 with hole13 in place
 of hole19 as its last, borderline one - the part's known timing variance in which borderline hole the clock reaches.
+
+## 2026-12-05 - a twenty-eighth review: one defect and three small ones fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | marking for simplification outlived the intake: the face pick's reset (another upload) cleared the chat's chips but left marking on and the held/loaded rows full, and the next stage, finding no old stage to compare, cleared neither - every click on the next part went into the last part's hidden row, and counted as ready before its stage settled | the reset turns marking off and clears both rows |
+| 2 | small: a refusal whose package went over the limit, beside a feature over it on its own, fell through to "none could be shown to change stiffness clearly less than" the limit - though the package's features each were | the "together" sentence is of the features under the limit alone ("4 of them change stiffness by less than 0.10% each on their own ..., but removed together ...") |
+| 3 | small: one feature whose kernel call failed was tried again one at a time - the same call, the same answer, about 10 s more of the removal's clock on a large part | asked once |
+| 4 | small: inspection counted inside fillets as removable, which the attempt always skips (`inside_corner`): a part with only those was "candidates", said "N removable features", and its attempt read and recognised the part again only to refuse | inspection counts what the attempt could remove (`contracts.could_remove`); such a part is "none", and its run says no feature could be removed. The attempt still records each inside fillet's reason beside anything it can remove |
+
+Kept: the deploy guard's cost on an app-only redeploy (the sixteenth review's answer).
+
+Rescreened (the twenty-eighth review, rs25): 46 of 47 identical to rs24; nist_ctc_05 keeps 12, its last borderline
+hole not reached within the clock with the test suite loading the machine (its known variance).

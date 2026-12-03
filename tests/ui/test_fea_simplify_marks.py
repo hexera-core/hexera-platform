@@ -190,3 +190,19 @@ def test_a_confirmed_mark_drawn_again_is_lit_on_the_part_and_dropped_with_its_ch
     live.wait_for("window._vdbg.facepick.lit() === 0", timeout=10, what="the light to go with the chip")
     assert_clean(live, "a confirmed mark lit again")
 
+
+
+def test_marking_left_on_never_outlives_the_end_of_the_intake(live):
+    # marking held, then the intake ends (another upload resets the face pick: no stage left to compare): the next
+    # part's stage must not start with marking on, nor with the last part's marks in its rows
+    sid = "simpreset"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    live.evaluate("import('/static/js/viewer/face_pick.js').then((m) => m.resetFacePick())")
+    assert live.evaluate("import('/static/js/viewer/face_pick.js').then((m) => m.markingRole())") is None
+    assert live.evaluate("window.__chips.items('simp-held').length") == 0
+    _open(live, "simpafter", offered=False)
+    assert live.evaluate("import('/static/js/viewer/face_pick.js').then((m) => m.markingRole())") is None

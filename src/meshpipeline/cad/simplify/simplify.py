@@ -150,6 +150,10 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
         for fid, _, _ in located:
             failed.pop(fid, None)
         why = "it removed none of them"
+    elif len(located) == 1:
+        # one feature: one at a time is this same call again (about 10 s on a large part), with the same answer
+        failed[located[0][0]] = why
+        return shape, [], failed
 
     logger.info("simplify: one defeaturing call over %d features failed (%s); one at a time",
                 len(located), why)

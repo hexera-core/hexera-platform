@@ -13,6 +13,7 @@ from meshpipeline.cad.simplify.contracts import (
     SimplifyResult,
     SimplifyStatus,
     SimplifyTarget,
+    could_remove,
     status_from_candidates,
 )
 from meshpipeline.contracts.geometry_source import MaterializedGeometry
@@ -20,7 +21,7 @@ from meshpipeline.contracts.intake_formats import GeometryKind, geometry_kind
 
 
 def _summary(candidates) -> str:
-    removable = [c for c in candidates if c.removable]
+    removable = [c for c in candidates if could_remove(c)]
     if not removable:
         return "No feature a simplification could remove."
     holes = sum(c.kind.value == "hole" for c in removable)
