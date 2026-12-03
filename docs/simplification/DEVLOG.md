@@ -1451,3 +1451,16 @@ the shared mesh cannot mesh, and nist_ctc_05's noise is in its accepted subset's
 cross-check. So `SHARED_MESH = False`: the job and its tests stay. It goes on once (a) the subset's package is read on
 the same mesh, (b) the wedge has a guard (a piece too thin to mesh, found in the child right after the fragment, sends
 the part back to the meshes apart within seconds), and (c) the two solves run side by side in the child.
+
+**The shared mesh, guarded and side by side (still off).** Two of the three conditions are now built:
+- (b) A piece thinner than `SHARED_MIN_THICKNESS` = 0.04 h (2V/A) is refused right after the fragment. KFL08: "a
+  filled piece 0.027 h thick, too thin to mesh with the part" in 0.9 s, then the two meshed apart, kept as before
+  (49.7 s).
+- (c) The two solves run side by side in the child, each on half the solver's threads.
+
+With both on (worker pin): tee 45.5 s, heat sink 33.8, elbow 64.4, tee_reducing 46.4 s, every outcome as before. Meshed
+apart they take about 35, 25, 48 and 41 s. Solving side by side did not win the time back, because the time is in
+the meshing. One gmsh mesh of the fragmented model runs on one core (12-21 s), where the two parts meshed apart run
+on two cores at once. So the shared mesh costs 5-15 s on every bound part for a precision that changes no outcome in
+the corpus. It stays off until (a), the accepted subset's package read on the same mesh with no second mesh, gives
+it a saving to set against that cost.

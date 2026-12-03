@@ -752,6 +752,9 @@ def mesh_brep(brep: str, h: float, pick: Callable[[Sequence[float]], str | None]
 #: 7-13 s. It goes on with a guard for such wedges, and once the accepted subset's package is read on the same mesh
 #: (where nist_ctc_05's noise is); the PAIR job and its tests keep it working meanwhile
 SHARED_MESH = False
+#: a piece of the shared mesh thinner than this fraction of h (2V/A) is not meshed with the part: a removed round's
+#: filled wedge tapers to nothing - KFL08's, 0.027 h, did not mesh in 120 s; the heat sink's 0.058 h meshed in 23 s
+SHARED_MIN_THICKNESS = 0.04
 #: THE SHARED MESH's Boolean tolerance, a fraction of the part's diagonal: at gmsh's default nist_ctc_05's fragment kept
 #: two coincident faces no Delaunay or HXT mesh took; at 1e-5 (0.01 mm there) it fragments clean (4 Dec)
 SHARED_BOOL_TOL = 1e-5
@@ -817,6 +820,14 @@ def mesh_shared(brep_o: str, brep_s: str, h: float, pick: Callable[[Sequence[flo
                     owners.setdefault(t, set()).add(k)
         vols = sorted(owners)
         kinds = ["core" if owners[t] == {"o", "s"} else ("orig" if owners[t] == {"o"} else "simp") for t in vols]
+        for t, k in zip(vols, kinds, strict=True):
+            if k == "core":
+                continue
+            area = sum(gmsh.model.occ.getMass(2, f) for _, f in gmsh.model.getBoundary([(3, t)], oriented=False))
+            thick = 2.0 * gmsh.model.occ.getMass(3, t) / area if area > 0 else 0.0
+            if thick < SHARED_MIN_THICKNESS * h:
+                return (f"a {'filled' if k == 'simp' else 'removed'} piece {thick / h:.3f} h thick, too thin to mesh "
+                        f"with the part")
         boxes = [tuple(gmsh.model.getBoundingBox(3, t)) for t in vols]
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.MeshSizeMin", h / 200)
@@ -1135,20 +1146,30 @@ def _run_pair(spec: Mapping, lc: AnyLoadCase, *, mesher, solver, deadline: float
         return {**out, "ok": False, "why": "no trimmed end faces to load"}
     work = Path(spec["work"])
     delta = 1e-3 * (lc.hi - lc.lo)
-    answers = []
-    for name, m, want in (("s", simp, True), ("o", orig, False)):
+    remaining = budget - sm.seconds if deadline is None else deadline - time.monotonic()
+
+    def one(name: str, m: Meshed, want: bool) -> dict:
         (work / name).mkdir(parents=True, exist_ok=True)
         fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
         bcs = [(fix, 1, np.zeros(len(fix))), (fix, 2, np.zeros(len(fix))), (fix, 3, np.zeros(len(fix))),
                (load, lc.bend_dir + 1, np.full(len(load), delta))]
-        remaining = budget - sm.seconds if deadline is None else deadline - time.monotonic()
-        r = solver(m, work / name, bcs, reaction_sets=["NLOAD"], want_field=want, budget_s=remaining)
+        return solver(m, work / name, bcs, reaction_sets=["NLOAD"], want_field=want, budget_s=remaining)
+
+    # THE TWO SIDE BY SIDE, each on half the solver's threads (fe_solve makes its pools per solve): one after the other
+    # cost the tee and the elbow 7-13 s against two separate meshes solved side by side
+    from meshpipeline.cad.simplify import fe_solve
+    threads = fe_solve.THREADS
+    fe_solve.THREADS = max(1, threads // 2)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as two:
+            rs, ro = list(two.map(lambda a: one(*a), (("s", simp, True), ("o", orig, False))))
+    finally:
+        fe_solve.THREADS = threads
+    for name, r in (("driver", rs), ("original", ro)):
         if not r.get("ok"):
-            return {**out, **r, "ok": False, "why": f"the {'original' if name == 'o' else 'driver'}: {r.get('why')}"}
+            return {**out, **r, "ok": False, "why": f"the {name}: {r.get('why')}"}
         if not r["reactions"]["NLOAD"][lc.bend_dir]:
             return {**out, "ok": False, "why": "no reaction at the displaced end"}
-        answers.append(r)
-    rs, ro = answers
     _save_field(spec["field"], simp.xyz, rs["u"])
     return {**out, "ok": True, "energy": rs["energy"], "solve_s": rs.get("solve_s", 0.0),
             "reaction": rs["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": rs.get("solver"),
