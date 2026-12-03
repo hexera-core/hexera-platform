@@ -142,7 +142,22 @@ def section(state: Mapping) -> dict:
         return out
     except Exception:  # noqa: BLE001 - the section is a view; a broken one is a smaller one
         logger.warning("simplify result: the section could not be built", exc_info=True)
-        return {"asked": state.get("simplify_requested") is True, "ran": False}
+        # never "meshed as uploaded" of a run that meshed simplified geometry: whether it did is the lineage's
+        ran = _ran_by_lineage(state)
+        return {"asked": state.get("simplify_requested") is True, "ran": ran,
+                "said": FALLBACK_SAID if ran else ""}
+
+
+#: the card's words when a simplified run's section could not be built (an unsimplified one then says nothing)
+FALLBACK_SAID = "The part was simplified before meshing; the details could not be shown just now."
+
+
+def _ran_by_lineage(state: Mapping) -> bool:
+    try:
+        lineage = state.get("simplify_lineage")
+        return isinstance(lineage, Mapping) and bool(lineage.get("simplified") or lineage.get("inherited_from"))
+    except Exception:  # noqa: BLE001 - the fallback never raises
+        return False
 
 
 def _as_uploaded(state: Mapping) -> bool:

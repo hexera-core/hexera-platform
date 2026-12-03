@@ -382,3 +382,29 @@ async def test_a_part_meshed_as_a_shell_drops_the_simplify_tick(stage, monkeypat
     record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
     assert record["fea_mesh_as"] == "shell" and record["simplify"] is False and record["simplify_faces"] == {}
     assert "Simplify: on" not in out["message"]
+    # ...but never without a word: the box was shown and ticked, so the declaration says why it is not used
+    from meshpipeline.application.geometry_confirmation import SIMPLIFY_DECLINED_SHELL, choice_sentences
+    assert record["simplify_declined"] == "shell" and SIMPLIFY_DECLINED_SHELL in out["message"]
+    assert SIMPLIFY_DECLINED_SHELL in choice_sentences(record)     # and again when a change of unit re-reads it
+
+
+@pytest.mark.asyncio
+async def test_a_face_marked_held_and_loaded_is_refused_before_the_shell_check_starts(stage, monkeypatch):
+    # the contradiction is the request's own: refused before anything with an effect, so a retry starts nothing twice
+    from fastapi import HTTPException
+
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application import shell_check
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    started = []
+    monkeypatch.setattr(shell_check, "start_if_asked", lambda *a, **k: started.append(1))
+    session, store = stage(["FEA, shell meshing"])
+    _cad(store, _SHELL_PART)
+    await route.get_check(SID, "alice", "org-1")
+    started.clear()                       # the check's own read may start it; the confirmation must not again
+    body = route.ConfirmIn(unit="mm", simplify=True, simplify_held=[{"id": "Face_1"}],
+                           simplify_loaded=[{"id": "Face_1"}])
+    with pytest.raises(HTTPException) as err:
+        await route.confirm_check(SID, body, "alice", "org-1")
+    assert err.value.status_code == 422 and "both where the part is held" in err.value.detail
+    assert started == [] and f"sessions/{SID}/geometry_check/confirmed.json" not in store.objects

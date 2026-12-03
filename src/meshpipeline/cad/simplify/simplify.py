@@ -213,23 +213,43 @@ PICK_AREA_TOL = 0.02
 PICK_CENTROID_TOL = 0.01
 
 
+#: metres per unit of the lengths a STEP reader can hand back (um, mm, cm, inch, foot, m)
+_UNIT_SCALES = (1e-6, 1e-3, 1e-2, 2.54e-2, 0.3048, 1.0)
+#: how far the two diagonals' ratio may sit from a unit and still be that unit: a repair may move the extent 20%
+_UNIT_SNAP = 0.25
+
+
+def _pick_scale(shape, picks: Mapping) -> tuple[float, float]:
+    """(metres per unit of `shape`, the face map's diagonal in metres), or (0, 0) without a size to go by.
+
+    The picks were measured on the uploaded part and `shape` may be its repair, whose extent can move (a removed fin,
+    a dropped body): the ratio of the two diagonals is only a guide to the unit, which is what really separates them,
+    so a ratio near a unit is that unit and a pick lands where it was made. A ratio near none keeps the ratio."""
+    from meshpipeline.cad.simplify import verify as V
+    # the part's real extent, as the face map measured it from its tessellation: the quick box reaches B-spline
+    # control points (DN15_Stamped_Flange: 8% wide), and a scale a few percent off fails every 2% area match
+    bb = V.tight_bbox_of(shape)
+    diag, diag_m = math.dist(bb[:3], bb[3:]), float(picks.get("diag_m") or 0.0)
+    if diag <= 0 or diag_m <= 0:
+        return 0.0, 0.0
+    ratio = diag_m / diag
+    unit = min(_UNIT_SCALES, key=lambda u: abs(math.log(ratio / u)))
+    return (unit if abs(math.log(ratio / unit)) <= math.log(1 + _UNIT_SNAP) else ratio), diag_m
+
+
 def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
     """The stage's picks ({"held": [{id, sig}], "loaded": [...], "diag_m"}) as 1-based faces of `shape`, and why
-    any could not be found. The scale between them is the part's own diagonal, so it holds whatever unit either
-    side reads in; a pick is its numbered face when that face's area and centroid agree, else the one face of the
+    any could not be found. The scale between them is the unit the two diagonals agree on (_pick_scale), so it holds
+    whatever unit either side reads in and a repair that moved the extent; a pick is its numbered face when that face's area and centroid agree, else the one face of the
     part that does (a repaired part numbers its faces afresh), else dropped - never guessed."""
     import re
 
     from meshpipeline.cad.simplify import verify as V
 
     sigs = [s for s, _ in V.face_sigs(shape)]
-    # the part's real extent, as the face map measured it from its tessellation: the quick box reaches B-spline
-    # control points (DN15_Stamped_Flange: 8% wide), and a scale a few percent off fails every 2% area match
-    bb = V.tight_bbox_of(shape)
-    diag, diag_m = math.dist(bb[:3], bb[3:]), float(picks.get("diag_m") or 0.0)
-    if diag <= 0 or diag_m <= 0:
+    s, diag_m = _pick_scale(shape, picks)
+    if s <= 0:
         return [], [], "the marked faces came without the part's size, so they could not be matched"
-    s = diag_m / diag
 
     def fits(k: int, area: float, c: tuple) -> bool:
         t = sigs[k]
@@ -285,12 +305,9 @@ def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
     """Every pick's approximate box on `shape`, from what the stage stored of it (its centroid, and a square of its
     area): kept whether or not resolve_picks found its face, so a mark that could not be matched still protects the
     features beside where it was made."""
-    from meshpipeline.cad.simplify import verify as V
-    bb = V.tight_bbox_of(shape)
-    diag, diag_m = math.dist(bb[:3], bb[3:]), float(picks.get("diag_m") or 0.0)
-    if diag <= 0 or diag_m <= 0:
+    s, _ = _pick_scale(shape, picks)
+    if s <= 0:
         return []
-    s = diag_m / diag
     out = []
     for role in ("held", "loaded"):
         for p in list(picks.get(role) or [])[:20]:

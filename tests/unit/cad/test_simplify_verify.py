@@ -678,8 +678,18 @@ def test_a_group_inside_the_budget_alone_is_kept_and_only_the_other_group_gets_p
     assert pv.package["method"] == "bound_group" and pv.estimated_change == pytest.approx(pv.driver["bound"]["removes"])
 
 
+def test_the_ledger_leaves_headroom_for_a_package_that_measures_above_its_sum():
+    # nist_ctc_05: a ledger filled to the edge kept 13 features or none, on whether its package read 0.067% or 0.102%
+    assert 0.0 < V.LEDGER_FILL < 1.0
+    ests = [_est("a", -0.0004), _est("b", -0.00035), _est("c", 0.0002)]
+    verdicts, spent, _ = V.judge(ests, budget=0.001, margin=1.0)
+    assert [v.reason for v in verdicts] == ["over_budget", "accepted", "accepted"]
+    assert spent == pytest.approx(0.00055) and spent <= V.LEDGER_FILL * 0.001
+
+
 @pytest.mark.usefixtures("whole_part_package")
-def test_the_ledger_adds_to_a_kept_group_from_what_that_group_spent_and_the_package_decides():
+def test_the_ledger_adds_to_a_kept_group_from_what_that_group_spent_and_the_package_decides(monkeypatch):
+    monkeypatch.setattr(V, "LEDGER_FILL", 1.0)        # this part's arithmetic is set against the whole budget
     part = _ribbed_plate()
     simplified, feats = _features(part)
     runner = _VolumeRunner()
@@ -1193,7 +1203,8 @@ def test_lone_features_are_summed_without_a_cluster_piece():
     assert not any("/clusters/" in s["work"] for s in runner.specs)
 
 
-def test_a_whole_part_reading_inside_the_budget_is_kept_only_when_the_clusters_agree():
+def test_a_whole_part_reading_inside_the_budget_is_kept_only_when_the_clusters_agree(monkeypatch):
+    monkeypatch.setattr(V, "LEDGER_FILL", 1.0)        # both holes must enter the ledger for the clusters to refuse them
     plate = _plate_with_holes_at(95.0, 105.0)
     simplified, feats = _unlabelled(plate)
     # the two holes each read 0.05%, under the 0.1% screen at a 0.2% budget; together 0.11% after CLUSTER_READS:

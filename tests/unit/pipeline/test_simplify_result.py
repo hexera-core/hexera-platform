@@ -389,3 +389,17 @@ def test_on_a_repaired_run_an_abstention_never_says_meshed_as_uploaded():
                                           "abstained": "the standard test load could not be placed: no end faces"}}}}
     s = section({"simplify_requested": True, "simplify_attempt": a, "repair_lineage": {"original": {"sha256": "u"}}})
     assert "meshed as uploaded" not in s["said"] and "the repaired part was meshed without simplification" in s["said"]
+
+
+def test_a_section_that_could_not_be_built_never_says_a_simplified_run_was_meshed_as_uploaded(monkeypatch):
+    from meshpipeline.pipeline import simplify_result as sr
+
+    def broken(_state):
+        raise ValueError("a malformed record")
+    monkeypatch.setattr(sr, "_section", broken)
+    lineage = {"original": {"sha256": "a"}, "simplified": {"sha256": "b"}}
+    ran = section({"simplify_requested": True, "simplify_lineage": lineage})
+    assert ran == {"asked": True, "ran": True, "said": sr.FALLBACK_SAID}
+    # a run that did not simplify says nothing rather than a reason it cannot vouch for (the card then shows nothing)
+    assert section({"simplify_requested": True}) == {"asked": True, "ran": False, "said": ""}
+    assert section({"simplify_requested": True, "simplify_lineage": "garbled"})["ran"] is False

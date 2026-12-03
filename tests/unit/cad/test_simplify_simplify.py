@@ -298,6 +298,12 @@ def test_stage_picks_resolve_to_the_parts_faces_by_number_or_by_what_they_are(tm
     assert resolve_picks(shape, {**picks, "diag_m": 0})[2].startswith("the marked faces came without")
     # a loaded pick whose old number now names the held face, but whose shape is the held face too: one face
     # cannot be held and loaded, so it is neither and is counted as not found
+    # the picks were made on the upload, whose repair dropped a fin: the extents differ by 15% but the unit does not,
+    # so every pick still lands on its face and every protection box where the mark was made
+    from meshpipeline.cad.simplify.simplify import pick_boxes
+    moved = {**picks, "diag_m": picks["diag_m"] * 1.15}
+    assert resolve_picks(shape, moved) == ([end0], [end1], "")
+    assert pick_boxes(shape, moved) == pytest.approx(pick_boxes(shape, picks))
     clash = {**picks, "loaded": [_pick(src, end0, name=f"Face_{end1}"), _pick(src, end1)]}
     held, loaded, note = resolve_picks(shape, clash)
     assert held == [] and loaded == [end1] and "1 of the marked faces" in note

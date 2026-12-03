@@ -88,3 +88,15 @@ def test_the_run_takes_the_dispatched_choice_not_the_sessions_current_one():
     at = body.index("if req.simplify is not None:")
     assert body.index('initial_state["simplify_requested"] = bool(req.simplify["requested"])') > at
     assert body.index("confirmed_simplify_choice", at) > body.index("else:", at)
+    # ...and not at all on a worker with simplification off: that run simplifies nothing whatever was ticked
+    off = body.index("elif not _simplify_on():", at)
+    assert off < body.index("confirmed_simplify_choice", at)
+    assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[off:off + 400]
+
+
+def test_the_worker_switch_is_read_when_the_run_starts(monkeypatch):
+    import meshpipeline.application.pipeline_run as pr
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
+    assert pr._simplify_on() is False
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    assert pr._simplify_on() is True

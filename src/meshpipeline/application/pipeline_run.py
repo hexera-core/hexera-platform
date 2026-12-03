@@ -948,6 +948,10 @@ async def _run_async(req: JobRequest) -> dict:
         if req.simplify is not None:
             initial_state["simplify_requested"] = bool(req.simplify["requested"])
             initial_state["simplify_faces"] = dict(req.simplify["faces"])
+        elif not _simplify_on():
+            # a worker with simplification off simplifies nothing whatever was ticked (pipeline/simplify_attempt.py):
+            # no read at the start of every run - CFD and thermal ones too - for a choice that cannot change it
+            initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
         else:
             from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
             (initial_state["simplify_requested"],
@@ -1783,3 +1787,7 @@ async def _run_async(req: JobRequest) -> dict:
     return {"job_id": job_id, "status": final_status.value, "verdict": verdict}
 
 
+def _simplify_on() -> bool:
+    """This worker's CAD simplification switch, read now (settings/cad_simplify.py)."""
+    import meshpipeline.settings.cad_simplify as scfg
+    return bool(scfg.CAD_SIMPLIFY_ENABLED)

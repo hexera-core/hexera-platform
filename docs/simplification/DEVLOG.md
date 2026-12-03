@@ -1781,3 +1781,32 @@ geometry, no gaps.
 
 Kept (noted again): the branch's size. The split into six reviewable PRs is planned above and is done when the
 owner calls the bar met.
+
+Rescreened (the fourteenth review's removal change, 4187a0b33, rs18): 46 of 47 parts identical to rs17. nist_ctc_05
+went from 13 features kept to none: more of its pieces finished inside the 120 s check clock (hole19 verified,
+hole21 screened), the ledger filled to the budget's edge, and the package measured -0.102% against 0.10%, so it kept
+nothing. Rerun twice alone on the same snapshot: -0.1026% both times, refused both times. Not the removal change
+(that runs after the check); a cliff in the ledger, fixed below.
+
+## 2026-12-04 (late) - a fifteenth review: one defect and four small ones fixed, two dismissed; the ledger's headroom
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the picks were placed on the part with the ratio of the upload's diagonal to the part's: a repair that moved the extent (a removed fin) moved every pick and every protection box, so a feature beside a marked face could be removed | the scale is the length unit the two diagonals agree on (within 25%); only a ratio near no unit is kept as it is |
+| 2 | small: a ticked box was dropped without a word when the part settled as a shell | the confirmation stores why (`simplify_declined`) and the declaration says simplification works on solid parts |
+| 3 | small: a result section that could not be built said "meshed as uploaded" of any run | a simplified run (by its lineage) says it was simplified and the details could not be shown; any other says nothing |
+| 4 | small: a face marked held and loaded was refused after the shell check had started | refused before anything with an effect |
+| 5 | small: on a worker with simplification off, every run read the stored confirmation at start for a choice it cannot act on | not read there; the run is not asked |
+| 6 | small: the box's help said a standard test load is always used, the marking below it that the customer's is | it names both |
+
+Dismissed, with reasons:
+- That `built_from_simplified_geometry` is true on a run whose mesh failed. It says which geometry the run worked on,
+  as `built_from_repaired_geometry` does for repair; whether a mesh arrived is `required_ready`, and the parcel's gaps
+  say so ("the required mesh deliverables are not all ready"). Simplification mirrors repair here.
+
+THE LEDGER'S HEADROOM (rs18's nist_ctc_05). Accepted features entered the ledger while their summed |estimate| stayed
+within the whole budget, and the package - measured whole, and the decider - can read above that sum: KP08 1.28x
+(inside its noise floor, the table above), ctc_05 1.11x of its clusters' sum. A ledger filled to the edge then refuses
+every feature of the part. The ledger now fills LEDGER_FILL = 0.8 of the budget (a package up to 1.25x its sum fits);
+a part whose ledger stayed under that is unchanged. This trades a feature at the edge for the part's whole package.
+It is separate from the screen margin (0.5 shipped vs 0.8 approved), which is still the owner's.

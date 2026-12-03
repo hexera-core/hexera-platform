@@ -73,6 +73,12 @@ class ConfirmedOpening(BaseModel):
         return v if v is not None and math.isfinite(v) and v > 0 else None
 
 
+def _refuse_a_face_held_and_loaded(body) -> None:
+    """422 in plain words when one face is marked both held and loaded for a ticked simplification."""
+    if body.simplify and {f.id for f in body.simplify_held} & {f.id for f in body.simplify_loaded}:
+        raise HTTPException(422, "A face cannot be both where the part is held and where it is loaded.")
+
+
 async def _marked_faces(session_id: str, body) -> dict:
     """The supports and loads marked for simplification, re-read against the session's face map: {"held", "loaded",
     "diag_m"}, or {} when simplification is not ticked or nothing is marked. One role alone is kept: its faces are
@@ -82,8 +88,7 @@ async def _marked_faces(session_id: str, body) -> dict:
     if not (body.simplify and (body.simplify_held or body.simplify_loaded)):
         return {}
     from meshpipeline.application import face_pick
-    if {f.id for f in body.simplify_held} & {f.id for f in body.simplify_loaded}:
-        raise HTTPException(422, "A face cannot be both where the part is held and where it is loaded.")
+    _refuse_a_face_held_and_loaded(body)
     try:
         held, dropped = ((await asyncio.to_thread(face_pick.verify, session_id,
                                                   [f.model_dump() for f in body.simplify_held]))
@@ -900,6 +905,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     session = await _owned_session(session_id, owner_id, organization_id)
     if session.job_id is not None:
         raise HTTPException(409, "This session has already been dispatched")
+    # a contradiction in the request itself is refused before anything starts (the shell check below has effects)
+    _refuse_a_face_held_and_loaded(body)
     # THE REVIEW BYPASS IS THE ORGANISATION'S TO ALLOW (CRS v5 beta): asked for without that
     # permission it is refused here, in the same request, rather than silently dropped later
     if body.repair_auto_accept and body.repair_goal != "off":
@@ -966,6 +973,7 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         else fea_check.STAGE_FEA if _fea else ""})
     # SIMPLIFICATION ONLY WHERE IT IS OFFERED (simplify_offer): its check is a structural stiffness check, so a flow or
     # thermal run, or a deployment without it, never carries the tick in - whatever an API client sent
+    _simplify_declined = ""
     if body.simplify and not simplify_offer(fea_check.STAGE_FEA if _fea else "", {})["simplify_available"]:
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
     # ...and never on a file meshed exactly as uploaded (repair_goal "off": the run routes past simplification,
@@ -1039,6 +1047,7 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         # surface would be refused as "did not leave a valid solid" after the time spent finding its features
         if body.simplify and body.fea_mesh_as in ("shell", "mixed"):
             body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
+            _simplify_declined = "shell"   # the box was shown and ticked: the declaration says why it is not used
         proposed = _stored_check.get("proposal") or {}
         body = body.model_copy(update={
             "input_kind": "solid-body", "flow": None, "openings": [], "seed_point_mm": None,
@@ -1125,7 +1134,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     from meshpipeline.application.geometry_confirmation import choice_sentences
     simplify_faces = await _marked_faces(str(session_id), body)
     _choices = choice_sentences({"repair_goal": body.repair_goal, "repair_auto_accept": body.repair_auto_accept,
-                                 "simplify": body.simplify, "simplify_faces": simplify_faces})
+                                 "simplify": body.simplify, "simplify_faces": simplify_faces,
+                                 "simplify_declined": _simplify_declined})
     if _choices:
         message = f"{message} {_choices}"
     patches = patches_from(body)
@@ -1140,7 +1150,7 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # re-read into - so a later change of unit re-reads it from that, never from a guess
     record = {"confirmed_at": time.time(), "owner_id": owner_id, "message": message,
               "patches": patches, **body.model_dump(), "scale_to_m": float(scale),
-              "simplify_faces": simplify_faces}
+              "simplify_faces": simplify_faces, "simplify_declined": _simplify_declined}
     ours = json.dumps(record).encode()
     _put_bytes(store, key, ours)
 

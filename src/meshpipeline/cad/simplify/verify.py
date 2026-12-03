@@ -1300,11 +1300,19 @@ class PackageVerdict:
                 "estimates": [e.to_dict() for e in self.estimates]}
 
 
+#: THE LEDGER'S HEADROOM: accepted features fill this share of the budget, never all of it. The package is measured
+#: whole and decides (verify_package), and a package can measure above its members' sum - KP08 1.28x inside its noise
+#: floor, nist_ctc_05 1.11x of its clusters' sum (the devlog) - so a ledger filled to the edge refuses EVERY feature
+#: of a part whose package comes in a little high: ctc_05 kept 13 features or none on whether one more piece finished
+#: inside the clock (rs17 0.067%, rs18 0.102%). Filled to 0.8 a package up to 1.25x its sum still fits.
+LEDGER_FILL = 0.8
+
+
 def judge(estimates: Sequence[FeatureEstimate], *, budget: float, margin: float,
           cut_limit: float = CUT_MISMATCH_LIMIT, spent: float = 0.0,
           change: float = 0.0) -> tuple[tuple[FeatureVerdict, ...], float, float]:
     """Each feature's verdict, then the ledger: accepted features enter least error first while the
-    summed |estimate| stays within the budget. `spent` and `change` are what is already kept (a group
+    summed |estimate| stays within LEDGER_FILL of the budget. `spent` and `change` are what is already kept (a group
     the bound measured). Returns (verdicts, spent, signed change)."""
     verdicts: dict[str, FeatureVerdict] = {}
     screened: list[FeatureEstimate] = []
@@ -1321,7 +1329,7 @@ def judge(estimates: Sequence[FeatureEstimate], *, budget: float, margin: float,
             screened.append(e)
     for e in sorted(screened, key=lambda x: (abs(x.estimate or 0.0), x.id)):
         cost = abs(e.estimate or 0.0)
-        if spent + cost <= budget:
+        if spent + cost <= LEDGER_FILL * budget:
             spent += cost
             change += float(e.estimate or 0.0)
             verdicts[e.id] = FeatureVerdict(e.id, True, "accepted", e.estimate)

@@ -539,6 +539,11 @@ def marked_faces_sentence(faces: dict) -> str:
             f"{'loaded' if role == 'held' else 'held'} too to use your own).")
 
 
+#: the declaration's words for a ticked "Simplify for faster solves" on a part that settled as a shell
+SIMPLIFY_DECLINED_SHELL = ("Simplification was not used: it works on solid parts, and this part is meshed as a "
+                           "shell.")
+
+
 def choice_sentences(record: Mapping) -> str:
     """The declaration's sentences for the form's choices, from the stored confirmation: the repair choice, the
     simplification choice and the faces marked for it. Made the same way at confirmation and when a change of unit
@@ -562,6 +567,9 @@ def choice_sentences(record: Mapping) -> str:
         # the store, not the marks: the faces are on the part, they just could not be looked at
         said.append("The faces you marked could not be checked just now, so simplification uses the standard test "
                     "load.")
+    if not asked and record.get("simplify_declined") == "shell":
+        # ticked, then dropped at confirmation (api/v1/geometry.py): never silent
+        said.append(SIMPLIFY_DECLINED_SHELL)
     return " ".join(x for x in said if x)
 
 
