@@ -124,6 +124,11 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
             located.append((fid, sigs, faces))
     if not located:
         return shape, [], failed
+    if deadline is not None and time.monotonic() >= deadline:
+        # NO KERNEL CALL STARTS PAST THE CLOCK (TIME-6) - this joint one included, and so the redo of a partial joint
+        # removal and every round that puts back corner-making features, which all come through here
+        failed.update(dict.fromkeys((fid for fid, _, _ in located), REMOVE_LATE_WHY))
+        return shape, [], failed
 
     out, why = defeature(shape, [f for _, _, faces in located for f in faces])
     if out is not None:

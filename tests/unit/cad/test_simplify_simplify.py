@@ -172,9 +172,10 @@ def test_a_first_removal_that_spent_its_clock_still_leaves_the_trim_its_own(tmp_
 
     def slow_first(*a, **k):
         calls.append(1)
+        got = real(*a, **k)
         if len(calls) == 1:
-            time.sleep(1.1)
-        return real(*a, **k)
+            time.sleep(1.1)                    # the joint removal itself took the clock (it started inside it)
+        return got
     monkeypatch.setattr(S, "remove_features", slow_first)
     src = _write_plate(tmp_path / "part.step")
     simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []))
@@ -453,7 +454,7 @@ def test_one_at_a_time_removal_starts_no_kernel_call_past_its_deadline(tmp_path,
     shape, feats, tol = _plate_features(tmp_path)
     calls = _combined_call_fails(monkeypatch)
     out, removed, failed = remove_features(shape, feats, tol, deadline=time.monotonic() - 1.0)
-    assert len(calls) == 1 and removed == [] and out is shape         # only the combined call ran
+    assert calls == [] and removed == [] and out is shape             # no kernel call starts past the clock
     assert failed == {fid: REMOVE_LATE_WHY for fid, _ in feats}
 
 
@@ -916,3 +917,27 @@ def test_a_part_whose_only_features_are_inside_fillets_has_nothing_to_simplify()
     hole = _candidate("hole4", FeatureKind.hole, 20)
     assert status_from_candidates([*inside, outside]) is SimplifyStatus.candidates
     assert _summary([*inside, outside, hole]).startswith("2 removable features (1 holes, 1 blends)")
+
+
+def test_the_redo_of_a_partial_joint_removal_starts_no_call_past_the_clock(monkeypatch):
+    # the joint call took `a` off and left `b`, and finished past the removal clock: redoing `a` alone from the original
+    # is another kernel call on the whole part, so it is not started - `a` stays in, as late
+    import time
+
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    original = frozenset({"a1", "b1", "body"})
+    calls = []
+
+    def defeature(shape, faces):
+        calls.append(sorted(faces))
+        time.sleep(0.1)
+        return frozenset((set(shape) - set(faces)) | {"b1"}), ""
+    monkeypatch.setattr(V, "defeature", defeature)
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    out, removed, failed = S.remove_features(original, [("a", ["a1"]), ("b", ["b1"])], 1e-6,
+                                             deadline=time.monotonic() + 0.05)
+    assert calls == [["a1", "b1"]] and out is original and removed == []
+    assert failed == {"a": S.REMOVE_LATE_WHY, "b": "the kernel left it in place"}

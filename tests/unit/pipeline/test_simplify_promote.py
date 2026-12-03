@@ -264,3 +264,16 @@ def test_a_simplified_run_resumed_on_another_worker_says_its_mesh_is_of_the_uplo
     state["simplify_lineage"]["features"] = ["hole0"]
     state["geometry"] = simplified.to_state()
     assert simplified_part_in_use(state) and "hole0" in simplification_note(state)
+
+
+def test_after_a_resume_and_a_mesher_repair_the_repair_meshed_is_handed_back(tmp_path):
+    # simplified on one worker, resumed on another (the upload fetched again), then a handback repaired the upload:
+    # the repaired CAD is that repair - never the file the simplification replaced, left on the first worker
+    from meshpipeline.pipeline.simplify_promote import native_copy_path, repaired_cad_state
+    upload, simplified, rep = (_geo(tmp_path, n) for n in ("upload", "simplified", "rep"))
+    state, *_ = _lineages(upload, None, simplified)
+    state["geometry"] = rep.to_state()
+    state["repair_lineage"] = {"original": upload.ref.identity(), "repaired": rep.ref.identity()}
+    state["repair_attempt"] = {"native_copy": {"path": str(tmp_path / "part.igs")}}
+    assert repaired_cad_state(state)["ref"]["sha256"] == rep.ref.sha256
+    assert native_copy_path(state) == ""

@@ -2090,3 +2090,24 @@ happened.
 | 1 | on a run resumed on another worker (it meshes the upload: the twenty-ninth review), the reviewer was still told the removed features were missing "by design and not a finding" - a feature the mesher really lost would pass - and the FEA plan still carried the upload's AI answer and said the part was simplified | one test of whether the run still meshes the simplified part (`simplify_promote.simplified_part_in_use`: its geometry is the simplified file, or a handback's repair of it), read by the reviewer's note, the AI-fea-10 carry and the plan's "not carried" words alike, and by the result section |
 | 2 | small: the resumed card replaced only its sentence, so it still drew the "simplified" heading, the stiffness meter and the removed list beside words saying the mesh still has them | outcome `resumed`, `ran` false, the sentence alone |
 | 3 | small: the declaration's "could not be checked just now" words for "unchecked" marks, which nothing has written since the twenty-third review | removed. They were kept for records stored before that review - but those exist only in this branch's personal environment: the branch never shipped |
+
+## 2026-12-05 - a thirty-first review: two defects and one small one fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | after a resume (the upload fetched again) and then a mesher repair of it, the repaired CAD handed back was the file the simplification replaced - left on the first worker, or the upload under that path - never the repair the mesh was built from | the replaced file is handed back only while the run still meshes the simplified part (`simplified_part_in_use`); otherwise the run's own geometry, and no native-format copy of an earlier repair |
+| 2 | the removal clock could be overrun: the joint kernel call, the redo of a partial joint removal and each round that puts back corner-making features started without looking at it (TIME-6: no kernel call starts past it) | every one goes through `remove_features`, which now looks first: past the clock nothing starts and the features stay in as late |
+| 3 | small: the state contract said `simplify_requested` is true only where the worker's switch is on | a ticked dispatch reaching a worker with it off stays true, by design: the attempt declines as `off` and the card says so |
+
+Kept, with reasons:
+- That inspection and the attempt each read and recognise the part. OpenCASCADE shapes do not cross nodes or
+  checkpoints, so the attempt reads the part again whatever it is given, and recognising on the very shape it removes
+  from ties the face numbers to that shape - numbers carried from another reading could name the wrong faces.
+- The deploy guard's cost (the sixteenth review's answer) and the branch's size (the split, above).
+
+Rescreened (the thirty-first review, rs26): 46 of 47 identical to rs24. nist_ctc_05 was refused (its package of the
+six features checked in time measured -0.111%, over the budget), where rs24 kept 13. Rerun beside the commit before
+this review, each on its own cores with the test suite loading the rest, the two refused it identically (-0.114%),
+then both ran out of the check's clock: the part's outcome follows the time the machine gives it (on a quiet machine
+it keeps 14), not this change - which only stops kernel calls starting past the removal clock, and the removal here
+took under 3 s. A refusal meshes it as uploaded.

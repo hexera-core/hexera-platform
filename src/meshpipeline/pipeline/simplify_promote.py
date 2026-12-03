@@ -115,8 +115,10 @@ def repaired_cad_state(state) -> dict | None:
     replaced when the repair came first (`geometry` names the simplified bytes then), else the run's geometry - the
     repaired part, including a simplified one a handback repaired, which is what was meshed."""
     simp = state.get("simplify_lineage") or {}
-    if simp and not repair_followed_simplification(state):
+    if simp and not repair_followed_simplification(state) and simplified_part_in_use(state):
         return simp.get("replaced_geometry")
+    # ...and the run's own geometry otherwise - including after a resume, which fetched the upload again (the replaced
+    # file stayed on the worker that simplified), whatever a later repair then made of it
     return state.get("geometry")
 
 
@@ -124,7 +126,7 @@ def native_copy_path(state) -> str:
     """The repaired CAD in the customer's own format (pipeline/repair_attempt `native_copy`), handed back beside
     `repaired_cad_state` when the upload was not a STEP; "" when there is none, and after a handback repaired the
     simplified part - the copy is of the repair before the simplification, and would hand back what it removed."""
-    if repair_followed_simplification(state):
+    if repair_followed_simplification(state) or (state.get("simplify_lineage") and not simplified_part_in_use(state)):
         return ""
     return str(((state.get("repair_attempt") or {}).get("native_copy") or {}).get("path") or "")
 

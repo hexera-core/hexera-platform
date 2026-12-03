@@ -187,8 +187,9 @@ class PipelineState(TypedDict):
     # THE CUSTOMER'S OWN CHOICE for this run ("Simplify for faster solves" on the FEA form), as the
     # dispatch froze it at approval (JobRequest.simplify, application/pipeline_run.py); a dispatch
     # without it (an older API) reads the stored geometry confirmation at run start instead
-    # (application/geometry_confirmation.confirmed_simplify). True only when they ticked it, the
-    # deployment switch is on and the run is structural.
+    # (application/geometry_confirmation.confirmed_simplify). True when they ticked it and the run is
+    # structural; a ticked dispatch reaching a worker whose switch is off stays True, so the attempt
+    # declines as `off` and the card says simplification is not available there.
     simplify_requested: bool
     # THE SUPPORTS AND LOADS the customer marked for simplification on the FEA form: {"held": [pick],
     # "loaded": [pick], "diag_m": float}, each pick the face map's {id, label, sig} (application/
