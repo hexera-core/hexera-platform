@@ -16,7 +16,7 @@ from test_geometry_stage_open_ends import R_IN, R_OUT, _skin, _tube
 pytestmark = pytest.mark.ui
 
 
-def _open(live, sid: str) -> None:
+def _open(live, sid: str, *, offered: bool = True) -> None:
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__, FACE = __FACE__;
       const real = window.fetch.bind(window);
@@ -39,7 +39,7 @@ def _open(live, sid: str) -> None:
         async (body) => { window.__confirmed['__S__'] = body; return {message: 'ok'}; },
         {anchorEl: document.getElementById('stage'), fallback: () => {}});
     })()""".replace("__SKIN__", json.dumps(_skin(_tube(R_OUT, R_IN))))
-                  .replace("__CHECK__", json.dumps(_check(simplify_available=True)))
+                  .replace("__CHECK__", json.dumps(_check(simplify_available=offered)))
                   .replace("__FACE__", json.dumps(_face())).replace("__S__", sid), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the stage to initialise")
 
@@ -157,3 +157,17 @@ def test_a_face_marked_held_is_never_moved_or_dropped_by_marking_loads(live):
     _click(live, sid)
     live.wait_for("window.__chips.items('simp-held').length === 0", timeout=10, what="the held face to be unmarked")
     assert _marks(live, sid)["loaded"] == ["Face_2"]
+
+
+def test_marking_left_on_never_follows_the_customer_to_another_part(live):
+    # marking held on one part, then another part's stage opens (here one without the box): its clicks are its own
+    sid = "simpleave"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    assert live.evaluate("import('/static/js/viewer/face_pick.js').then((m) => m.markingRole())") == "simp-held"
+    _open(live, "simpother", offered=False)
+    assert live.evaluate("import('/static/js/viewer/face_pick.js').then((m) => m.markingRole())") is None
+    assert live.evaluate("window.__chips.items('simp-held').length") == 0

@@ -248,3 +248,21 @@ def test_withdrawing_touches_only_a_live_proposal():
     assert not withdrawn and gate == {}
     gate, withdrawn = uch.withdraw_live_approval({"approval": _live()})
     assert withdrawn and gate["approval"]["invalidated_reason"] == uch.WITHDRAWN_REASON
+
+
+def test_a_change_of_unit_keeps_every_choice_the_run_still_acts_on():
+    # simplify ticked with both roles marked, and a repair choice: the re-read declaration says them all again
+    from meshpipeline.application.geometry_confirmation import choice_sentences, sizeless_record
+    faces = {"held": [{"id": "Face_1"}], "loaded": [{"id": "Face_2"}], "diag_m": 0.2}
+    record = {**DUCT, "simplify": True, "simplify_faces": faces, "repair_goal": "standalone"}
+    said = choice_sentences(record)
+    assert "Simplify: on" in said and "supports and loads you marked" in said and "1 held face, 1 loaded face" in said
+    again = reread_record(record, scale_to_metres=0.0254, unit="in")
+    assert again["message"].endswith(said) and again["simplify"] is True
+    # the marks' own lengths are re-read with the rest (diag_m and each centroid alike), so they still place the same
+    assert [f["id"] for f in again["simplify_faces"]["held"]] == ["Face_1"]
+    assert again["simplify_faces"]["diag_m"] == pytest.approx(0.2 * 25.4)
+    dropped = sizeless_record(record, scale_to_metres=0.0254, unit="in")
+    assert said in dropped["message"]
+    # nothing ticked: nothing said of it
+    assert "Simplify" not in reread_record(DUCT, scale_to_metres=0.0254, unit="in")["message"]

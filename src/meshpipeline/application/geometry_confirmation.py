@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -526,6 +527,39 @@ _SIMPLIFY_SENTENCE_MARKED = ("Simplify: on - small holes and fillets that barely
                              "with the mesh.")
 
 
+def marked_faces_sentence(faces: dict) -> str:
+    """What the declaration says about the supports and loads marked for simplification."""
+    h, n = len(faces.get("held") or []), len(faces.get("loaded") or [])
+    if h and n:
+        return (f"Simplification solves under the supports and loads marked on the part: {h} held "
+                f"face{'s' if h != 1 else ''}, {n} loaded face{'s' if n != 1 else ''}.")
+    k, role = (h, "held") if h else (n, "loaded")
+    return (f"Simplification keeps every feature on or next to the {k} {role} face{'s' if k != 1 else ''} marked on "
+            f"the part, and solves under the standard test load (mark where it is "
+            f"{'loaded' if role == 'held' else 'held'} too to use your own).")
+
+
+def choice_sentences(record: Mapping) -> str:
+    """The declaration's sentences for the form's choices, from the stored confirmation: the repair choice, the
+    simplification choice and the faces marked for it. Made the same way at confirmation and when a change of unit
+    re-reads the record, so the stored words never drop a choice the run still acts on."""
+    faces = record.get("simplify_faces")
+    faces = faces if isinstance(faces, Mapping) else {}
+    asked = record.get("simplify") is True
+    said = [repair_choice_sentence(record.get("repair_goal"), bool(record.get("repair_auto_accept"))),
+            simplify_sentence(asked, own_load=bool(faces.get("held") and faces.get("loaded")))]
+    if asked and (faces.get("held") or faces.get("loaded")):
+        said.append(marked_faces_sentence(dict(faces)))
+    lost = faces.get("dropped") if asked else None
+    if lost:
+        n = len(lost)
+        said.append(f"{n} marked face{'s' if n != 1 else ''} could not be found on the part as checked now, so "
+                    f"{'they were' if n != 1 else 'it was'} dropped"
+                    + ("; simplification uses the standard test load." if not (faces.get("held") or faces.get("loaded"))
+                       else "."))
+    return " ".join(x for x in said if x)
+
+
 def simplify_budget_pct() -> float:
     """The check's budget as a percentage (CAD_SIMPLIFY_BUDGET, 0.001 = 0.1), read now: the words promise the budget
     the deployment runs, never a number written into them."""
@@ -967,6 +1001,11 @@ def body_of(record: dict) -> SimpleNamespace:
     return SimpleNamespace(**body)
 
 
+def _with_choices(message: str, record: Mapping) -> str:
+    choices = choice_sentences(record)
+    return f"{message} {choices}" if choices else message
+
+
 def reread_record(record: dict, *, scale_to_metres: float, unit: str,
                   confirmed_scale: float | None = None) -> dict | None:
     """A stored confirmation re-read in another unit: every length scaled by the ratio of the new
@@ -989,7 +1028,7 @@ def reread_record(record: dict, *, scale_to_metres: float, unit: str,
     reread.update(scale_to_m=float(scale_to_metres), unit=unit)
     body = body_of(reread)
     return {**{key: record[key] for key in ("confirmed_at", "owner_id") if key in record},
-            **reread, "message": confirmation_message(body), "patches": patches_from(body),
+            **reread, "message": _with_choices(confirmation_message(body), reread), "patches": patches_from(body),
             "reread": {"from_scale_to_m": was_f, "factor": k}}
 
 
@@ -1010,7 +1049,7 @@ def sizeless_record(record: dict, *, scale_to_metres: float, unit: str) -> dict:
                          for o in plain.get("openings") or []]
     plain.update(scale_to_m=float(scale_to_metres), unit=unit)
     body = body_of(plain)
-    message = confirmation_message(body)
+    message = _with_choices(confirmation_message(body), plain)
     message += (" The sizes confirmed on the picture could not be carried over to the new unit: ask "
                 "the user for each opening's size and the reference length, in that unit.")
     return {**{key: record[key] for key in ("confirmed_at", "owner_id") if key in record},
@@ -1020,5 +1059,5 @@ def sizeless_record(record: dict, *, scale_to_metres: float, unit: str) -> dict:
 __all__ = ["BUILT_IN_WALL", "CONFIRMED_MARK", "assembly_sentence", "body_of", "confirmation_message", "declared_case", "distinct_opening_names",
            "renamed_openings_sentence",
            "patches_from", "replace_declaration",
-           "confirmed_simplify", "confirmed_simplify_choice", "confirmed_simplify_faces", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
+           "choice_sentences", "confirmed_simplify", "confirmed_simplify_choice", "marked_faces_sentence", "confirmed_simplify_faces", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
            "unit_sentence", "with_declaration"]

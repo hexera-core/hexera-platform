@@ -139,7 +139,7 @@ def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map):
                                                      simplify_loaded=[{"id": "Face_2"}])))
     assert [f["id"] for f in out["held"]] == ["Face_1"] and out["held"][0]["label"] == "Face 1"   # the map's words
     assert out["loaded"][0]["sig"]["centroid_m"] == [0.1, 0, 0] and out["diag_m"] == 0.2
-    assert route.marked_faces_sentence(out) == ("Simplification solves under the supports and loads marked on the "
+    assert conf.marked_faces_sentence(out) == ("Simplification solves under the supports and loads marked on the "
                                                 "part: 1 held face, 1 loaded face.")
 
 
@@ -147,11 +147,11 @@ def test_one_role_alone_is_kept_and_said_to_use_the_standard_load(face_map):
     import asyncio
     out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}, {"id": "Face_2"}])))
     assert [f["id"] for f in out["held"]] == ["Face_1", "Face_2"] and out["loaded"] == []
-    assert route.marked_faces_sentence(out) == (
+    assert conf.marked_faces_sentence(out) == (
         "Simplification keeps every feature on or next to the 2 held faces marked on the part, and solves under the "
         "standard test load (mark where it is loaded too to use your own).")
     out = asyncio.run(route._marked_faces(SID, _body(simplify_loaded=[{"id": "Face_2"}])))
-    assert out["held"] == [] and "1 loaded face marked" in route.marked_faces_sentence(out)
+    assert out["held"] == [] and "1 loaded face marked" in conf.marked_faces_sentence(out)
 
 
 def test_marking_needs_the_tick(face_map):
@@ -163,14 +163,26 @@ def test_marking_needs_the_tick(face_map):
     assert asyncio.run(route._marked_faces(SID, unticked)) == {}
 
 
-def test_a_face_not_on_the_model_or_marked_twice_refuses_the_confirmation(face_map):
+def test_a_face_not_on_the_model_is_dropped_and_said_never_blocking_the_confirmation(face_map, monkeypatch):
+    # the marks are optional: one the face map no longer has (the check re-ran) is dropped, and the declaration says so
+    import asyncio
+    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                     simplify_loaded=[{"id": "Face_9", "label": "Face 9"}])))
+    assert [f["id"] for f in out["held"]] == ["Face_1"] and out["loaded"] == [] and out["dropped"] == ["Face 9"]
+    said = conf.choice_sentences({"simplify": True, "simplify_faces": out})
+    assert "1 held face" in said and "1 marked face could not be found" in said
+    # every mark gone (no face map at all): nothing marked, the standard load, and said
+    from meshpipeline.application import face_pick
+    monkeypatch.setattr(face_pick, "verify", lambda sid, faces: ([], [str(f.get("label") or f["id"]) for f in faces]))
+    none = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Face 1"}])))
+    assert none == {"dropped": ["Face 1"]}
+    assert "uses the standard test load" in conf.choice_sentences({"simplify": True, "simplify_faces": none})
+
+
+def test_a_face_marked_twice_refuses_the_confirmation(face_map):
     import asyncio
 
     from fastapi import HTTPException
-    with pytest.raises(HTTPException) as gone:
-        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
-                                                   simplify_loaded=[{"id": "Face_9", "label": "Face 9"}])))
-    assert gone.value.status_code == 422 and "Face 9 is not on the model" in gone.value.detail
     with pytest.raises(HTTPException) as twice:
         asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}], simplify_loaded=[{"id": "Face_1"}])))
     assert twice.value.status_code == 422 and "both" in twice.value.detail
@@ -182,9 +194,9 @@ def test_the_confirmation_reads_the_marks_before_it_words_the_choice():
     # the declaration's simplify sentence must know whether both roles were marked (it then names the customer's load)
     import inspect
     body = inspect.getsource(route)
-    at = body.index("simplify_sentence(body.simplify")
+    at = body.index("choice_sentences({")
     assert body.rindex("await _marked_faces(", 0, at) > body.rindex("def ", 0, at)
-    assert "own_load=" in body[at:at + 160]
+    assert '"simplify_faces": simplify_faces' in body[at:at + 200]
 
 
 def test_the_words_promise_the_budget_the_deployment_runs(monkeypatch):

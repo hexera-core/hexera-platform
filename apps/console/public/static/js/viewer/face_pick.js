@@ -53,7 +53,15 @@ export function isClick(down, up) {
 
 /** The stage the faces are picked on (geometry_stage's scene, CFD and FEA): picking is on once its box is settled.
  *  `skin()`: the stage's surfaces (vtkPolyData, metres) - the frame every other view is put in (toStageFrame). */
-export function bindStage(sessionId, box, skin) { stage = { sessionId, box, skin: skin || null }; }
+export function bindStage(sessionId, box, skin) {
+  // ANOTHER PART'S STAGE: marking for simplification, and its marks, belong to the part they were made on - left on,
+  // every click here would go into a hidden role row (and count as ready before this stage settled)
+  if (stage && stage.sessionId !== sessionId) {
+    setMarking(null);
+    for (const name of MARK_BOXES) chips.clear(name, { silent: false });
+  }
+  stage = { sessionId, box, skin: skin || null };
+}
 
 /* ONE FRAME FOR EVERY VIEW. The stage draws the skin in metres, and the server names a face by a point in them. The
  * parts model laid over the stage is drawn from the measured surface, which is in MILLIMETRES on a CAD file (metres

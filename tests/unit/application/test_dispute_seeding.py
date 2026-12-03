@@ -212,3 +212,38 @@ def test_the_orchestrator_no_longer_seeds_the_dispute_itself():
     assert "dispute_context" not in src, "the run writes the dispute capture again"
     assert "mesh_mode" not in src, "the run reads the parent manifest itself again"
     assert "seed_dispute_run" in src
+
+
+def _factory(record):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _f():
+        yield object()
+    return _f
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record, expected", [
+    ({"simplify_lineage": {"features": ["hole1"], "estimated_change": -1e-5, "meshed": True}},
+     {"features": ["hole1"], "estimated_change": -1e-5}),
+    ({"simplify_lineage": {"features": ["hole1"], "repaired_after": True, "meshed": False}},
+     {"features": ["hole1"], "estimated_change": None}),
+    ({"simplify_lineage": {"features": ["hole1"], "meshed": False}}, {}),   # not what the delivered mesh came from
+    ({}, {}),
+    (None, {}),
+])
+async def test_the_disputed_jobs_simplification_is_read_from_its_record(monkeypatch, record, expected):
+    import uuid
+
+    async def _get(self, db, job_id):
+        return record
+    monkeypatch.setattr(js.job_repo.__class__, "get_final_result", _get)
+    assert await js.parent_simplify_lineage(_factory(record), str(uuid.uuid4()), jlog=_Log()) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_record_is_no_note_never_a_failure():
+    log = _Log()
+    assert await js.parent_simplify_lineage(_factory(None), "not-a-uuid", jlog=log) == {}
+    assert log.warnings

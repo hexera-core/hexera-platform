@@ -363,5 +363,8 @@ async def test_simplify_is_carried_in_only_where_the_stage_offers_it(stage, monk
     # a file meshed exactly as uploaded routes past simplification: the tick, its marks and its promise are dropped
     asis = await confirmed(["stress testing"], repair_goal="off")
     assert asis["simplify"] is False and asis["simplify_faces"] == {}
+    # ...and a repair of the CAD only meshes nothing: nothing to simplify for
+    only = await confirmed(["stress testing"], repair_goal="standalone")
+    assert only["simplify"] is False and "Simplify: on" not in only["message"]
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert (await confirmed(["stress testing"]))["simplify"] is False

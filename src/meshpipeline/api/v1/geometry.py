@@ -73,23 +73,12 @@ class ConfirmedOpening(BaseModel):
         return v if v is not None and math.isfinite(v) and v > 0 else None
 
 
-def marked_faces_sentence(faces: dict) -> str:
-    """What the declaration says about the supports and loads marked for simplification."""
-    h, n = len(faces.get("held") or []), len(faces.get("loaded") or [])
-    if h and n:
-        return (f"Simplification solves under the supports and loads marked on the part: {h} held "
-                f"face{'s' if h != 1 else ''}, {n} loaded face{'s' if n != 1 else ''}.")
-    k, role = (h, "held") if h else (n, "loaded")
-    return (f"Simplification keeps every feature on or next to the {k} {role} face{'s' if k != 1 else ''} marked on "
-            f"the part, and solves under the standard test load (mark where it is "
-            f"{'loaded' if role == 'held' else 'held'} too to use your own).")
-
-
 async def _marked_faces(session_id: str, body) -> dict:
     """The supports and loads marked for simplification, re-read against the session's face map: {"held", "loaded",
     "diag_m"}, or {} when simplification is not ticked or nothing is marked. One role alone is kept: its faces are
-    protected and the check uses the standard load (cad/simplify/simplify.py). A face not on the map, or one marked
-    both held and loaded, refuses the confirmation (422) in plain words."""
+    protected and the check uses the standard load (cad/simplify/simplify.py). A face marked both held and loaded
+    refuses the confirmation (422) in plain words; a face not on the map (the check re-ran, or kept no map) is dropped
+    and said in the declaration (`dropped`) - the marks are optional, so they never block the confirmation."""
     if not (body.simplify and (body.simplify_held or body.simplify_loaded)):
         return {}
     from meshpipeline.application import face_pick
@@ -101,10 +90,11 @@ async def _marked_faces(session_id: str, body) -> dict:
     loaded, dropped_l = ((await asyncio.to_thread(face_pick.verify, session_id,
                                                   [f.model_dump() for f in body.simplify_loaded]))
                          if body.simplify_loaded else ([], []))
-    if dropped or dropped_l:
-        raise HTTPException(422, face_pick.refused(dropped + dropped_l))
+    lost = [str(x) for x in dropped + dropped_l]
+    if not (held or loaded):
+        return {"dropped": lost} if lost else {}
     diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
-    return {"held": held, "loaded": loaded, "diag_m": diag_m}
+    return {"held": held, "loaded": loaded, "diag_m": diag_m, **({"dropped": lost} if lost else {})}
 
 
 class ConfirmIn(BaseModel):
@@ -971,9 +961,10 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # thermal run, or a deployment without it, never carries the tick in - whatever an API client sent
     if body.simplify and not simplify_offer(fea_check.STAGE_FEA if _fea else "", {})["simplify_available"]:
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
-    # ...and never on a file meshed exactly as uploaded (repair_goal "off"): the run routes past simplification
-    # (pipeline/graph.py route_after_engine_select), so the declaration must not promise it - as the console does
-    if body.simplify and body.repair_goal == "off":
+    # ...and never on a file meshed exactly as uploaded (repair_goal "off": the run routes past simplification,
+    # pipeline/graph.py route_after_engine_select) or a repair of the CAD only ("standalone": it ends with the repair
+    # and meshes nothing, route_after_repair_attempt) - the declaration must not promise it, as the console does
+    if body.simplify and body.repair_goal in ("off", "standalone"):
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
     if body.check_mode == fea_check.STAGE_FEA:
         facts = _stored_check.get("facts") or {}
@@ -1118,18 +1109,14 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         message = f"{message} {renamed}"             # never silent: the chat shows it
     if reference_note:
         message = f"{message} {reference_note}"      # said in the declaration, never silent
-    from meshpipeline.application.geometry_confirmation import repair_choice_sentence
-    _repair_said = repair_choice_sentence(body.repair_goal, body.repair_auto_accept)
-    if _repair_said:
-        message = f"{message} {_repair_said}"        # the intake reads the form's repair choice
-    from meshpipeline.application.geometry_confirmation import simplify_sentence
+    # the intake reads the form's repair choice, its simplification choice and the marks - in the words a later change
+    # of unit makes again from the stored record (geometry_confirmation.choice_sentences)
+    from meshpipeline.application.geometry_confirmation import choice_sentences
     simplify_faces = await _marked_faces(str(session_id), body)
-    _simplify_said = simplify_sentence(body.simplify, own_load=bool(simplify_faces.get("held")
-                                                                     and simplify_faces.get("loaded")))
-    if _simplify_said:
-        message = f"{message} {_simplify_said}"      # ...and its simplification choice
-    if simplify_faces:
-        message = f"{message} {marked_faces_sentence(simplify_faces)}"
+    _choices = choice_sentences({"repair_goal": body.repair_goal, "repair_auto_accept": body.repair_auto_accept,
+                                 "simplify": body.simplify, "simplify_faces": simplify_faces})
+    if _choices:
+        message = f"{message} {_choices}"
     patches = patches_from(body)
 
     # The stored copy goes first. If the store is down the user sees an error and nothing has

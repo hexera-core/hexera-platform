@@ -190,8 +190,11 @@ def simplification_note(state) -> str:
     judged as the design it is - not as a lost feature. Empty for every run that was not simplified.
 
     The brief's "small features are kept" still holds for every feature that REMAINS; this says
-    which ones do not, and why. Built only from the promoted lineage, never from what was asked."""
+    which ones do not, and why. Built only from the promoted lineage, never from what was asked - on a dispute's
+    re-review, the disputed job's (application/job_service.parent_simplify_lineage)."""
     lineage = state.get("simplify_lineage") if hasattr(state, "get") else None
+    if not lineage and hasattr(state, "get") and isinstance(state.get("user_dispute"), dict):
+        lineage = state["user_dispute"].get("parent_simplify_lineage")
     if not isinstance(lineage, dict) or not lineage:
         return ""
     features = [str(f) for f in (lineage.get("features") or []) if str(f).strip()]

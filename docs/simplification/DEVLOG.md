@@ -1624,3 +1624,20 @@ Verified (the fourth review's fixes, 3683aae47, and the fifth's, efefc76a2):
   built_from_simplified_geometry true, 24 removed, the source named, no gaps, simplified_cad delivered. On efefc76a2
   the same again (repaired_after false), and the FEA stage's box names "under 0.1%" - this deployment's budget. A 0.5%
   budget is proved by the unit and UI tests.
+
+## 2026-12-04 (late) - a sixth review: five defects and one small one fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | marking left on when the customer moved to another part kept every click on the new stage going into a hidden role row | a stage opened for another part ends marking and drops the marks (`face_pick.bindStage`), and so does a form without the box |
+| 2 | a dispute's re-review was never told which features the disputed job removed on purpose, so a filled hole could read as a lost one | the disputed job's `simplify_lineage` is read from its terminal record into the dispute (`job_service.parent_simplify_lineage`) and the reviewer's note reads it there |
+| 3 | a change of unit after confirming rebuilt the declaration without the repair choice, "Simplify: on" or the marks, though the run still acts on them | one helper words the form's choices (`choice_sentences`), at confirmation and when the record is re-read |
+| 4 | "Repair CAD only" with the box ticked promised a simplified STEP from a run that meshes nothing | the server drops the tick and marks for it, and the console's box stands aside with "Not with 'Repair CAD only': nothing is meshed, so there is nothing to simplify for." |
+| 5 | the volume cap's smaller set got the removal clock the first removal had spent, and a clock-stopped trim was told as "too much volume" | the trim gets its own slice inside the attempt's deadline; stopped by it, the refusal is `late` and worded as the removal limit |
+| 6 | a mark the face map no longer had (the check re-ran) failed the whole confirmation with a 422 | the marks are optional: one not found is dropped and the declaration says so; with none left, the standard load is used |
+
+**Open for the owner: the screen margin.** The review noted the shipped CAD_SIMPLIFY_SCREEN_MARGIN is 0.5, where the
+decision approved on 19 Nov was 0.8. What the record shows: 0.8 was measured with a driver per feature; the
+shared-driver fast path made one false accept at 0.8 and none at 0.5 on nist_ftc_09 ("The fast path", above). Left at
+0.5 and raised with the owner rather than decided here. The review's last point is the branch's size: the six-way
+split is planned above.

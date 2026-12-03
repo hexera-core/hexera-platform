@@ -7,7 +7,7 @@
 
 import { esc } from "../core/format.js";
 import * as chips from "../shell/chips.js";
-import { MARK_BOXES, setMarking } from "../viewer/face_pick.js";
+import { MARK_BOXES, markingRole, setMarking } from "../viewer/face_pick.js";
 
 /** The words, kept in one place so the stage and its tests say the same thing. */
 export const SIMPLIFY_WORDS = {
@@ -18,6 +18,8 @@ export const SIMPLIFY_WORDS = {
     + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",
   // the run routes past simplification when the file is meshed as uploaded (pipeline/graph.py), so the box stands aside
   asUploaded: "Not with “Mesh my file as uploaded”: your file is meshed exactly as you uploaded it.",
+  // a repair of the CAD only ends with the fixed STEP and meshes nothing (pipeline/graph.py), so there is no solve to speed
+  repairOnly: "Not with “Repair CAD only”: nothing is meshed, so there is nothing to simplify for.",
 };
 
 /** The help in the deployment's own budget (the proposal's `simplify_budget_pct`); the shipped 0.1% otherwise. */
@@ -91,7 +93,12 @@ let _markedFor = null;   // the stage whose faces the marks are on
  *  off for the other), unticking it ends marking and drops the marks. */
 export function bindSimplifyChoice(root) {
   const set = root && root.querySelector ? root.querySelector(".sc-choice") : null;
-  if (!set) return;
+  if (!set) {
+    // a form without the box (not offered here): nothing may stay marking from another form
+    if (markingRole()) clearSimplifyMarks();
+    _markedFor = null;
+    return;
+  }
   const stage = (root.closest && root.closest("[id^='gstage-']")) || root;
   if (stage.id !== _markedFor) { clearSimplifyMarks(); _markedFor = stage.id; }
   const box = set.querySelector('input[name="fea-simplify"]'), marks = set.querySelector(".sc-marks");
@@ -118,16 +125,22 @@ export function bindSimplifyChoice(root) {
     if (marks) marks.hidden = !box.checked;
     if (!box.checked) { press(null); for (const name of MARK_BOXES) chips.clear(name, { silent: false }); }
   });
-  // "MESH MY FILE AS UPLOADED" (render/repair_choice.js) changes nothing in the file, so nothing is simplified either:
-  // ticked, the box is unticked (its marks dropped) and disabled, with the line saying why; unticked, it is back
+  // "MESH MY FILE AS UPLOADED" (render/repair_choice.js) changes nothing in the file, and "REPAIR CAD ONLY" meshes
+  // nothing, so neither is simplified: chosen, the box is unticked (its marks dropped) and disabled, with the line
+  // saying why; chosen away from, it is back
   const asIs = root.querySelector(".rc-asis-box"), note = set.querySelector(".sc-asis");
+  const repairOnly = () => {
+    const r = root.querySelector('.rc-choice input[type="radio"][value="standalone"]');
+    return !!(r && r.checked && !r.disabled);
+  };
   const follow = () => {
-    const off = !!(asIs && asIs.checked);
-    if (box && off && box.checked) { box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true })); }
-    if (box) box.disabled = off;
-    if (note) note.hidden = !off;
+    const why = asIs && asIs.checked ? SIMPLIFY_WORDS.asUploaded : repairOnly() ? SIMPLIFY_WORDS.repairOnly : "";
+    if (box && why && box.checked) { box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true })); }
+    if (box) box.disabled = !!why;
+    if (note) { note.hidden = !why; note.textContent = why; }
   };
   if (asIs) asIs.addEventListener("change", follow);
+  for (const r of root.querySelectorAll('.rc-choice input[type="radio"]')) r.addEventListener("change", follow);
   follow();
 }
 

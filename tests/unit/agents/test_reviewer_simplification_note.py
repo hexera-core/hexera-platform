@@ -35,3 +35,12 @@ def test_the_note_rides_the_brief_never_the_quotable_text():
     assert '+ (f"\\n\\n{_simplified}" if _simplified else "")' in body
     quotable = body[body.index("brief_text="):].split("\n", 1)[0]
     assert "_simplified" not in quotable
+
+
+def test_a_disputes_re_review_is_told_what_the_disputed_job_removed():
+    # a dispute run promotes nothing: the note comes from the disputed job's record, carried in the dispute
+    state = {"user_dispute": {"of_job_id": "p", "parent_simplify_lineage": {"features": ["hole1", "hole2"],
+                                                                            "estimated_change": -2e-5}}}
+    note = simplification_note(state)
+    assert "removed 2 small feature(s) on purpose - hole1, hole2" in note and "is not a finding" in note
+    assert simplification_note({"user_dispute": {"of_job_id": "p"}}) == ""

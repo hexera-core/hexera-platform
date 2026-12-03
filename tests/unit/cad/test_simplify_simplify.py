@@ -161,6 +161,36 @@ def test_one_large_feature_over_the_volume_cap_does_not_sink_the_small_ones(tmp_
     assert len(big) == 1 and big[0]["reason"] == VOLUME_CAP_WHY and big[0]["radius"] == pytest.approx(4.0)
 
 
+def test_a_first_removal_that_spent_its_clock_still_leaves_the_trim_its_own(tmp_path, monkeypatch):
+    # the joint removal took the whole removal clock; the volume cap's smaller set is still tried, on its own slice
+    import time
+
+    from meshpipeline.cad.simplify import simplify as S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.003)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 1.0)
+    real, calls = S.remove_features, []
+
+    def slow_first(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(1.1)
+        return real(*a, **k)
+    monkeypatch.setattr(S, "remove_features", slow_first)
+    src = _write_plate(tmp_path / "part.step")
+    simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []))
+    assert _holes_in(tmp_path / "out.step") == [4.0]                  # the small hole was still removed
+
+
+def test_a_trim_its_clock_stopped_is_refused_as_late_not_as_too_much_volume(tmp_path, monkeypatch):
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.003)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 0.0)          # no slice at all: nothing smaller is measured
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused, match="could not be removed within the 0 s removal limit") as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []))
+    m = caught.value.measurements
+    assert m["refusal"] == "late" and m["remove_out_of_time"] == 2
+
+
 def test_a_check_that_cannot_run_here_is_unavailable_not_a_refusal(tmp_path):
     src = _write_plate(tmp_path / "part.step")
 

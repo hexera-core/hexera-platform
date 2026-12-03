@@ -99,3 +99,18 @@ def test_the_box_names_the_budget_the_deployment_runs(live):
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify_budget_pct=0.5))
     b = _box(live, sid)
     assert "under 0.5%" in b["text"] and "0.1%" not in b["text"]
+
+
+def test_repair_cad_only_meshes_nothing_so_the_box_stands_aside(live):
+    sid = "feasimpstandalone"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True))
+    root = f"document.getElementById('gstage-{sid}')"
+    box = f"{root}.querySelector('input[name=\"fea-simplify\"]')"
+    live.evaluate(f"(() => {{ const c = {box}; c.checked = true; c.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+    live.evaluate(f"{root}.querySelector('.rc-choice input[type=\"radio\"][value=\"standalone\"]').click()")
+    assert live.evaluate(f"{box}.checked") is False and live.evaluate(f"{box}.disabled") is True
+    note = live.evaluate(f"(() => {{ const n = {root}.querySelector('.sc-asis'); return n.hidden ? '' : n.textContent; }})()")
+    assert "Repair CAD only" in note and "nothing is meshed" in note
+    live.evaluate(f"{root}.querySelector('.rc-choice input[type=\"radio\"][value=\"meshing\"]').click()")
+    assert live.evaluate(f"{box}.disabled") is False
+    assert live.evaluate(f"{root}.querySelector('.sc-asis').hidden") is True

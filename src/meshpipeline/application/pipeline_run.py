@@ -958,6 +958,14 @@ async def _run_async(req: JobRequest) -> dict:
                     publish=_close_before_run)
                 await _worker_engine.dispose()
                 return _refusal
+            # THE PARENT'S SIMPLIFICATION, so the re-review is told which features were removed on purpose
+            # (agents/reviewer/context.simplification_note); carried in the dispute's own record, never as this
+            # run's simplify_lineage - this run promotes nothing
+            _parent_simp = await _js.parent_simplify_lineage(
+                AsyncSessionLocal, str(req.user_dispute.get("of_job_id", "")), jlog=jlog)
+            if _parent_simp:
+                initial_state["user_dispute"] = {**initial_state["user_dispute"],
+                                                 "parent_simplify_lineage": _parent_simp}
 
         # WHO CHOSE THE ENGINE, read once from the approved submission the dispatch carries. The
         # fallback ladder moves only an engine the user did not name (pipeline/engine_fallback.py);

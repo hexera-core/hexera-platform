@@ -576,11 +576,21 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     try:
         measurements["t0"] = t0_checks(shape, simplified)
     except SimplifyRefused as exc:
-        trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=removal_deadline)
+        # THE TRIM'S OWN SLICE of the removal clock, inside the attempt's: the first removal may have spent all of its
+        # own (one kernel call per feature when the joint call fails), and a smaller set must still be tried
+        trim_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
+        trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=trim_deadline)
                    if _only_volume(exc) else None)
         if trimmed is None:
+            # ...and when its clock, not the volume, stopped it, the refusal says so - never "too much volume"
+            late = _only_volume(exc) and time.monotonic() >= trim_deadline
             measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None),
-                                refusal="volume" if _only_volume(exc) else "shape")
+                                refusal="late" if late else "volume" if _only_volume(exc) else "shape")
+            if late:
+                measurements.update(remove_out_of_time=len(removed), remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
+                raise SimplifyRefused(f"the features that fit the volume cap could not be removed within the "
+                                      f"{scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit",
+                                      measurements=measurements) from None
             raise SimplifyRefused(str(exc), measurements=measurements) from None
         simplified, removed, too_much = trimmed
         failed.update(too_much)

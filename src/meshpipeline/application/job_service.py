@@ -364,6 +364,24 @@ async def refuse_dispute(session_factory, job_id: str, gone: DisputeMaterialGone
     return {"job_id": job_id, "status": "failed", "reason": "dispute_mesh_gone"}
 
 
+async def parent_simplify_lineage(session_factory, parent_id: str, *, jlog) -> dict:
+    """The disputed job's simplification, from its terminal record (final_result `simplify_lineage`): what it removed on
+    purpose and the estimated change, so a re-review never takes a filled hole for a lost one. {} when it was not
+    simplified or cannot be read - the re-review then goes on without the note, never fails for it."""
+    import uuid
+
+    try:
+        async with session_factory() as db:
+            record = await job_repo.get_final_result(db, uuid.UUID(str(parent_id)))
+    except Exception as exc:  # noqa: BLE001 - a missing note is a weaker brief, not a failed run
+        jlog.warning("dispute of job %s: its simplification could not be read (%s)", parent_id, type(exc).__name__)
+        return {}
+    lineage = (record or {}).get("simplify_lineage") if isinstance(record, Mapping) else None
+    if not isinstance(lineage, Mapping) or not (lineage.get("meshed") or lineage.get("repaired_after")):
+        return {}
+    return {"features": list(lineage.get("features") or []), "estimated_change": lineage.get("estimated_change")}
+
+
 async def seed_dispute_run(state: PipelineState, user_dispute: Mapping, *,
                            job_id: str, jlog,
                            publish: Callable[[int], Awaitable[None]]) -> DisputeSeed:
