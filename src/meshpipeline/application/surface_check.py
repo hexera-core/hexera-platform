@@ -77,11 +77,21 @@ def measure(shape, *, mm_per_unit: float) -> dict | None:
     try:
         from meshpipeline.cad import surface_model as sm
 
-        return summarise(sm.read(shape, mm_per_unit=mm_per_unit)[0])
+        got = summarise(sm.read(shape, mm_per_unit=mm_per_unit)[0])
     except Exception as exc:  # noqa: BLE001 - no reading: the stage is the one from before surfaces
         logger.warning("surface check: the file could not be read as a surface (%s: %s)", type(exc).__name__,
                        str(exc)[:200])
         return None
+    if got is not None and got.get("kind") in (SURFACE, GAP):
+        # SURF-20: both sides of a sheet - found here so the stage says so before the run (no mid-faces made yet)
+        from meshpipeline.cad import two_skins as ts
+
+        skins = ts.read(shape, mm_per_unit=mm_per_unit, mids=False)
+        if skins is not None:
+            s = skins.summary()
+            got["two_skins"] = {k: s[k] for k in ("thickness_mm", "thickness_lo_mm", "thickness_hi_mm", "pairs",
+                                                  "paired_share", "left_area_mm2")}
+    return got
 
 
 def reading_of(facts: dict | None) -> dict | None:
@@ -170,10 +180,19 @@ def view(facts: dict | None, messages=None, *, live: bool = True) -> dict | None
 
     r = reading_of(facts) or {}
     got = thickness_of(messages)
-    said = PENDING_LABEL if pending else line(got.mm)
+    two = r.get("two_skins") if isinstance(r.get("two_skins"), dict) else None
+    if pending:
+        said = PENDING_LABEL
+    elif two:
+        # SURF-20: both sides of a sheet - its mid-surface is meshed at the measured thickness (or the user's)
+        from meshpipeline.engines.surface_run import skins_line
+
+        said = skins_line({"two_skins": {**two, "user_mm": got.mm if got.given else None}})
+    else:
+        said = line(got.mm)
     return {"question": "Mesh as", "state": "measuring" if pending else "ready", "said": pm.MESH_SHELL,
             "said_words": "", "mesh_as": pm.MESH_SHELL, "label": said,
-            "reason": "" if got.given or pending else NO_THICKNESS_YET,
+            "reason": "" if got.given or pending or two else NO_THICKNESS_YET,
             "measuring_words": PENDING_MEASURING if pending else "",
             "surface": True, "by": "surface file", "settle_why": said,
             "thickness_mm": got.mm, "thickness_quote": got.quote, "sheets": r.get("sheets"),

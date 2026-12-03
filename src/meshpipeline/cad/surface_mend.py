@@ -1104,6 +1104,8 @@ def _with_hole(here, p, reach: float):
         if face is None:
             return None, "the hole round the gap could not be filled with a valid face", wide, names
         wide = max(wide, _across_inside(face, ms._compound([e for e, _k in loop])))
+        if wide > _HOLE_MAX[0]:
+            return None, "the hole round the gap is wider than the part's own holes may be filled", wide, names
         if wide > HOLE_REACHES * reach:
             return None, "the hole round the gap is more than twice as wide as the gaps closed here", wide, names
         why = _check_strip(face, others, [here.faces[j] for j in round_], here.tol)
@@ -1399,7 +1401,7 @@ def _try(sewn, k: int, new, old, band: float, nbr: int, tol_join: float, length_
         # (and every face the new one touches along an edge: a neighbour continued before it runs on beside it)
         got = _imprint_some(pair, sorted({k, nbr} | ends_on | set(_edge_neighbours(sewn, k)) |
                                          set(_cutters(sewn, k, new, own_too=True))))
-    if got is None:
+    if got is None and _WHOLE[0]:
         got = sm.imprint(pair)
     if got is None:
         return None, "the changed face would still not meet its neighbour"
@@ -1638,21 +1640,39 @@ def run_element_mm(sheets: list[dict], wall_mm: float | None) -> float | None:
 
 
 def mend(sewn, *, mm_per_unit: float, limit_mm: float | None = None,
-         element_mm: float | None = None, element_from: str = "asked") -> tuple[Any, dict]:
+         element_mm: float | None = None, element_from: str = "asked",
+         hole_max_mm: float | None = None, whole_imprint: bool = True,
+         reach_min_mm: float | None = None) -> tuple[Any, dict]:
     """SURF-12: the open places of a surface part's sewn sheets closed one at a time, nearest gap first: (the Sewn,
     the record in mm). `limit_mm`: the reach the user's notes give; else `element_mm` (the user's element size,
-    `element_from` "asked", or the run's own, "run"), never past REACH_PART of the part (reach_of)."""
+    `element_from` "asked", or the run's own, "run"), never past REACH_PART of the part (reach_of). `hole_max_mm`:
+    no hole wider across than this is filled (SURF-20: a sheet's punched holes are the part's own). `whole_imprint`
+    False: a changed face is never joined by fusing the whole part (only the faces concerned, _imprint_some).
+    `reach_min_mm`: the reach is never less than this (SURF-20b: mid-faces at a junction end half a wall apart,
+    whatever the part's size - reach_from "wall")."""
     mm = float(mm_per_unit)
     reach_mm, reach_from = reach_of(float(sewn.diag) * mm, limit_mm=limit_mm, element_mm=element_mm,
                                     element_from=element_from)
+    if reach_min_mm and reach_mm < float(reach_min_mm) and reach_from != "notes":
+        reach_mm, reach_from = float(reach_min_mm), "wall"
     reach = reach_mm / mm
     look = max(reach, OPEN_REACH_LOOK * sewn.tol)
     _MEMO.clear()
     _MEMO[None] = (None, look, [])                  # on: this mend's searches are kept (cleared when it ends)
+    _HOLE_MAX[0] = float(hole_max_mm) / mm if hole_max_mm else math.inf
+    _WHOLE[0] = bool(whole_imprint)
     try:
         return _mend(sewn, mm, reach, reach_from, look)
     finally:
         _MEMO.clear()
+        _HOLE_MAX[0] = math.inf
+        _WHOLE[0] = True
+
+
+#: SURF-20: the widest hole (own units) this mend may fill - set by mend() for its own run, no bound otherwise
+_HOLE_MAX: list[float] = [math.inf]
+#: SURF-20: whether a changed face may be joined by fusing the whole part (set by mend() for its own run)
+_WHOLE: list[bool] = [True]
 
 
 #: SURF-12: the open places of each surface one mend reads, measured once (a Sewn is never changed after it is made:
