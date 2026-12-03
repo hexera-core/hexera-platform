@@ -1,0 +1,94 @@
+# Responsibility: Verify the hex core uses the job's cores (the founder, 1 Dec): the volume fills on determinism.fill_threads (MESH_GMSH_THREADS=1 for one, at most 32; one for a small fill and for the internal routes' Python-sized fills), the wall on one thread, the cubes' castellation on snappy's ranks through decomposePar / mpirun / reconstructParMesh with a serial run when the parallel one stops.
+from __future__ import annotations
+
+from pathlib import Path
+
+from meshpipeline.engines import determinism as det
+from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+from meshpipeline.engines.bodyfit import foam_exec as FX
+from meshpipeline.engines.bodyfit import hexcore_block as HB
+
+
+def test_the_fills_take_the_jobs_cores_and_one_thread_when_pinned(monkeypatch):
+    monkeypatch.setattr(det, "_GMSH_THREADS", None)
+    monkeypatch.setattr(det, "job_cpus", lambda: 8)
+    assert det.fill_threads() == BM._volume_threads() == 8
+    monkeypatch.setattr(det, "job_cpus", lambda: 64)
+    assert det.fill_threads() == det.MAX_GMSH_THREADS          # past 32 threads the fill was slower (MESH-25)
+    monkeypatch.setattr(det, "_GMSH_THREADS", 1)
+    assert det.fill_threads() == 1                             # MESH_GMSH_THREADS=1: tests, the same mesh to the byte
+    assert BM._wall_threads() == det.GMSH_THREADS == 1         # the wall stays on one thread whatever the cores
+
+
+def test_a_small_fill_and_a_python_sized_fill_run_on_one_thread(monkeypatch):
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    monkeypatch.setattr(det, "_GMSH_THREADS", None)
+    monkeypatch.setattr(det, "job_cpus", lambda: 8)
+    # under SMALL_FILL_CELLS planned cells the threads cost more than they save (fillbench, 2 Dec)
+    assert det.fill_threads(det.SMALL_FILL_CELLS - 1) == BM._volume_threads({"estimated_cells": 40_000}) == 1
+    assert det.fill_threads(det.SMALL_FILL_CELLS) == BM._volume_threads({"estimated_cells": 2_000_000}) == 8
+    assert det.fill_threads(None) == det.fill_threads(0) == BM._volume_threads({}) == 8     # not planned: the cores
+    # the internal routes size their fill by a Python callback: gmsh's threads queue on Python's lock at every size
+    assert det.fill_threads(5_000_000, python_sizes=True) == 1
+    seen: dict = {}
+
+    class _G:
+        class option:
+            @staticmethod
+            def setNumber(k, v):
+                seen[k] = v
+
+        @staticmethod
+        def initialize(**_k):
+            pass
+    IM._start(_G, volume=True)
+    assert seen["General.NumThreads"] == seen["Mesh.MaxNumThreads3D"] == 1
+    # a count the setting names is used as named, small fill or not
+    monkeypatch.setattr(det, "_GMSH_THREADS", 4)
+    assert det.fill_threads(10, python_sizes=True) == 4
+
+
+class _Foam:
+    def __init__(self, fail: str = "") -> None:
+        self.cmds: list[str] = []
+        self.fail = fail
+
+    def __call__(self, case: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
+        self.cmds.append(cmd.split(" -")[0] if not cmd.startswith("mpirun") else "mpirun " + cmd.split()[-3])
+        return 1 if self.fail and cmd.startswith(self.fail) else 0
+
+
+def _case(tmp_path: Path) -> Path:
+    (tmp_path / "system").mkdir()
+    (tmp_path / "processor0").mkdir()
+    return tmp_path
+
+
+def test_snappy_runs_on_the_ranks_and_serial_on_one(tmp_path):
+    case = _case(tmp_path)
+    foam = _Foam()
+    assert FX.snappy_on_ranks(case, foam, bashrc="", deadline=1e12, ranks=8) == 0
+    assert foam.cmds == ["decomposePar", "mpirun snappyHexMesh", "reconstructParMesh"]
+    assert "numberOfSubdomains 8; method scotch;" in (case / "system" / "decomposeParDict").read_text()
+    assert not list(case.glob("processor*"))
+    foam = _Foam()
+    assert FX.snappy_on_ranks(case, foam, bashrc="", deadline=1e12, ranks=1) == 0
+    assert foam.cmds == ["snappyHexMesh"]
+
+
+def test_the_cubes_castellate_in_parallel_and_fall_back_to_serial(tmp_path):
+    case = _case(tmp_path)
+    rec: dict = {}
+    foam = _Foam()
+    assert HB._castellate(case, rec, foam=foam, bashrc="", deadline=1e12, ranks=8) == ""
+    assert foam.cmds == ["blockMesh", "decomposePar", "mpirun snappyHexMesh", "reconstructParMesh"]
+    assert rec["castellate_ranks"] == 8 and "castellate_parallel_failed" not in rec
+    # the parallel run stops: the cubes are castellated again serial, from a fresh block, and the record says so
+    rec = {}
+    foam = _Foam(fail="mpirun")
+    assert HB._castellate(case, rec, foam=foam, bashrc="", deadline=1e12, ranks=8) == ""
+    assert foam.cmds == ["blockMesh", "decomposePar", "mpirun snappyHexMesh", "blockMesh", "snappyHexMesh"]
+    assert rec["castellate_ranks"] == 1 and "8 ranks" in rec["castellate_parallel_failed"]
+    # serial stops too: why, in the words build_core always gave
+    foam = _Foam(fail="snappyHexMesh")
+    assert HB._castellate(case, {}, foam=foam, bashrc="", deadline=1e12, ranks=1) == "snappyHexMesh rc 1"

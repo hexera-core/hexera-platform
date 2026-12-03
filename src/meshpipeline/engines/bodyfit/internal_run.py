@@ -391,14 +391,14 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
 def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool = True) -> dict:
     """One fluid's internal routes (LAD-cfd-25). `finish` False (a space of several): the chosen route's mesh and its
     checks only - the passage measure, the census and the export are made once, on the merged mesh."""
-    import os
 
     from meshpipeline.engines.bodyfit import plan as P
     from meshpipeline.engines.bodyfit import runner as R
     from meshpipeline.sandbox.safe_exec import NativeOutcome, describe_native_result
     t0 = time.monotonic()
     deadline = t0 + float(timeout)
-    threads = max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else int(os.cpu_count() or 4))
+    from meshpipeline.engines import determinism as det
+    threads = det.job_cpus()
     R._write_system(ws)
     record: dict = {"flow": "internal", "plan": {k: spec.get(k) for k in (
         "cells_across", "wall_m", "h_narrow_m", "h_max_m", "layers", "first_m", "layer_growth", "estimated_cells")},

@@ -16,11 +16,15 @@ A mesher's result may depend on more than its input and its plan:
   * the wall clock - a pass skipped "because too little time is left" depends on how loaded the
     machine was during the passes before it.
 
-This module fixes the first three by default (MESH_DETERMINISTIC). One gmsh step is the exception, by the
-founder's decision (13 Nov: speed wins over the same mesh twice): an FEA solid's volume is filled by HXT on
-every core the job has (MESH-25), so that fill may differ slightly from one run to the next - still valid, still
-held to every limit. MESH_GMSH_THREADS=1 fills it on one thread, the same mesh to the byte: OUR tests and sweep
-tools ("the same file twice"), never production. Every other gmsh step stays on one thread. The fourth is gone
+This module fixes the first three by default (MESH_DETERMINISTIC). Two gmsh steps are the exception, by the
+founder's decisions (13 Nov for FEA, 1 Dec for CFD: speed wins over the same mesh twice): an FEA solid's volume is
+filled by HXT on every core the job has (MESH-25), and so are the CFD-fitted (hex core) volume fills - the band,
+route P's and route A's tetrahedra, the internal routes' fills (`fill_threads`). Those fills may differ slightly
+from one run to the next - the cell count within a fraction of a percent, still valid, still held to every limit.
+MESH_GMSH_THREADS=1 fills them on one thread, the same mesh to the byte: OUR tests and sweep tools ("the same file
+twice"), never production. Every other gmsh step (the walls, staging, the surface files) stays on one thread. The
+hex core's cube castellation and route B's layers run on snappy's ranks (`snappy_ranks`; MESH_SNAPPY_RANKS=1 for
+one). The fourth is gone
 from the mesh path (D3, contracts/work_limits): planned work decides, and a clock is only a GUARD. A guard that
 trips is recorded by `note_guard_trip` - in the stamp's `guard_trips`, and in GUARD_TRIPS_FILE in
 the attempt's workspace, which the executor reads - and the attempt ends as an infrastructure
@@ -70,7 +74,8 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 
 #: The decomposition snappy's ranks are cut by (decomposeParDict `method`).
 SNAPPY_DECOMPOSITION = "scotch"
-#: gmsh: one thread and a fixed seed (engines/gmsh/driver pins them; recorded here) - but for MESH_GMSH_THREADS.
+#: gmsh: one thread and a fixed seed (engines/gmsh/driver pins them; recorded here) - but for the volume fills
+#: (gmsh_threads for FEA, fill_threads for CFD), which take MESH_GMSH_THREADS or the job's cores.
 GMSH_THREADS = 1
 #: MESH-25: the threads of an FEA solid's gmsh run (the HXT fill, the optimiser, the curving; the plan may name its
 #: own). Blank = every core the job has (its CPU quota, `job_cpus`): production, where the fill may differ slightly
@@ -148,6 +153,29 @@ def gmsh_threads() -> int:
     (1 = repeatable, for our tests), else every core the job has - never the host's (Cloud Run's os.cpu_count() is
     the host's)."""
     return _GMSH_THREADS or job_cpus()
+
+
+#: ONE THREAD FOR A SMALL FILL: a hex core volume fill planned under this many cells runs on one thread - its threads
+#: cost more than they save. Measured 2 Dec (lab fillbench, e2-standard-16, the fill sized by gmsh's own fields as
+#: the external routes size it, HXT + optimiser), seconds on 1 / 2 / 4 threads: 16 k tetrahedra 0.16 / 0.20 / 0.31,
+#: 40 k 0.38 / 0.43 / 0.79, 84 k 1.98 / 1.35 / 1.37 - the threads pay from about 80 k tetrahedra
+SMALL_FILL_CELLS = 100_000
+
+
+def fill_threads(cells: int | None = None, *, python_sizes: bool = False) -> int:
+    """The threads of a CFD-fitted (hex core) volume fill - HXT and gmsh's optimisers (the founder, 1 Dec: no need for
+    the same mesh twice, use the cores): MESH_GMSH_THREADS when set (1 = the same mesh to the byte, for our tests),
+    else every core the job has (job_cpus), at most MAX_GMSH_THREADS - but ONE where the threads cost more than they
+    save: a fill planned under SMALL_FILL_CELLS `cells`, and every fill sized by a Python size callback
+    (`python_sizes`: the internal routes' growth law, internal_mesh.size_law). gmsh's threads all wait on Python's one
+    lock for every size they ask; measured 2 Dec on the same fill, 1 / 2 / 4 threads: 16 k tetrahedra 1.6 / 3.4 /
+    8.8 s, 40 k 4.1 / 9.5 / 25.7 s, 90 k 10.3 / 23.7 / 64.2 s (abc 180172 on the board: its route P fill 3.5 s on one
+    thread, 14.7 s on eight). The walls stay on GMSH_THREADS."""
+    if _GMSH_THREADS:
+        return max(1, min(int(_GMSH_THREADS), MAX_GMSH_THREADS))
+    if python_sizes or (cells is not None and 0 < int(cells) < SMALL_FILL_CELLS):
+        return 1
+    return max(1, min(int(job_cpus()), MAX_GMSH_THREADS))
 
 
 def native_environment(engine: str) -> dict[str, str]:
@@ -586,7 +614,7 @@ def comparable(a: dict, b: dict) -> list[str]:
 __all__ = [
     "GMSH_RANDOM_SEED", "GMSH_THREADS", "GUARD_TRIPS_FILE", "MAX_GMSH_THREADS", "MAX_NATIVE_THREADS",
     "MESH_CFMESH_THREADS", "MESH_GMSH_THREADS", "cpu_quota", "machine_threads",
-    "MESH_DETERMINISTIC", "MESH_SNAPPY_RANKS", "MESH_THREADS", "SNAPPY_DECOMPOSITION", "STAMP_FILE",
+    "MESH_DETERMINISTIC", "MESH_SNAPPY_RANKS", "MESH_THREADS", "SMALL_FILL_CELLS", "SNAPPY_DECOMPOSITION", "STAMP_FILE",
     "clear_guard_trips", "comparable", "drain_process_guard_trips", "drain_process_notes", "drop_attempt_start", "guard_trips", "mark_attempt_start",
     "native_environment",
     "note_guard_trip", "note_setting", "note_time_limit", "restore_attempt_start",

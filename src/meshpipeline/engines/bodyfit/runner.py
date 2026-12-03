@@ -187,27 +187,12 @@ mergeTolerance 1e-6;
 
 
 def _snappy_layers(ws: Path, *, bashrc: str, timeout: float, ranks: int) -> int:
-    """snappyHexMesh layers-only on the tetrahedra: on `ranks` cores (decomposePar, mpirun, reconstructParMesh, as the
-    snappy engine runs it), serial on one. Returns the exit code of the step that stopped, 0 when all ran."""
-    deadline = time.monotonic() + float(timeout)
+    """snappyHexMesh layers-only on the tetrahedra: on `ranks` cores (foam_exec.snappy_on_ranks: decomposePar, mpirun,
+    reconstructParMesh, as the snappy engine runs it), serial on one. Returns the exit code of the step that stopped, 0
+    when all ran."""
     note_stage(ws, "layers", "adding wall layers")
-    if ranks < 2:
-        return _foam(ws, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc, timeout=timeout)
-    (ws / "system" / "decomposeParDict").write_text(
-        _HDR.format(obj="decomposeParDict") + f"numberOfSubdomains {int(ranks)}; method scotch;\n")
-    for pd in ws.glob("processor*"):
-        shutil.rmtree(pd, ignore_errors=True)
-    rc = _foam(ws, "decomposePar -force", "log.decomposePar", bashrc=bashrc, timeout=deadline - time.monotonic())
-    if rc == 0:
-        rc = _foam(ws, f"mpirun --allow-run-as-root --oversubscribe -np {int(ranks)} snappyHexMesh -overwrite -parallel",
-                   "log.snappyHexMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
-    if rc == 0:
-        shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
-        rc = _foam(ws, "reconstructParMesh -constant -mergeTol 1e-6", "log.reconstructParMesh", bashrc=bashrc,
-                   timeout=deadline - time.monotonic())
-    for pd in ws.glob("processor*"):
-        shutil.rmtree(pd, ignore_errors=True)
-    return rc
+    from meshpipeline.engines.bodyfit.foam_exec import snappy_on_ranks
+    return snappy_on_ranks(ws, _foam, bashrc=bashrc, deadline=time.monotonic() + float(timeout), ranks=ranks)
 
 
 def _check(ws: Path, *, bashrc: str) -> dict:
@@ -488,7 +473,6 @@ def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, th
 
 
 def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_BASHRC, **_ignored) -> dict:
-    import os
 
     from meshpipeline.sandbox.safe_exec import NativeOutcome, describe_native_result
     ws = Path(workspace)
@@ -508,8 +492,9 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     if not spec or not ((ws / "bodyfit_cad.json").exists() or tri_file):
         return {"rc": 1, "timed_out": False,
                 "log_tail": "bodyfit: no plan (bodyfit_spec.json) or no staged CAD - the mesher was not started"}
-    # the cores this process may use (a container's cpuset), not the machine's
-    threads = max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else int(os.cpu_count() or 4))
+    # the cores THE JOB may use (its CPU quota, else its cpuset; determinism.job_cpus), not the host's
+    from meshpipeline.engines import determinism as det
+    threads = det.job_cpus()
     _write_system(ws)
     record: dict = {"plan": {k: spec.get(k) for k in ("wall_m", "far_m", "layers", "first_m", "layer_growth",
                                                       "estimated_cells")}, "routes": []}
@@ -541,7 +526,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         t_w = time.monotonic()
 
         def _prepare() -> None:
-            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline)
+            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks())
         p = WRP.run(ws, spec, record, stage=_stage, route=_route, keep=_keep, restore=_restore, prepare=_prepare,
                     bashrc=bashrc, deadline=deadline, share_by=share_by, threads=threads, log_lines=log_lines)
         timing["wrapped_s"] = round(time.monotonic() - t_w, 1)
@@ -574,7 +559,7 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
         pass
     elif rc_s == 0:
         # LAD-cfd-24: the hex core is chosen by rule and built once; every route then fills with it
-        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline)
+        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks())
         timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
         if spec.get("ground"):
             # a body on the ground: gmsh's own layers cannot end on the floor, so routes A and A2 are not run

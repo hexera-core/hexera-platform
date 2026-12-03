@@ -362,25 +362,34 @@ THREADS = [0]
 HEXCORE = [False]
 
 
-def _volume_threads() -> int:
-    """REPEATABLE (same part, same settings -> the same mesh, on any machine; engines/determinism.py): gmsh runs on
-    determinism.GMSH_THREADS (one), whatever the cores - the volume stages and the wall's stage alike. In parallel the
-    fill differed from run to run (rotor 00008237, route P, three runs: 492,484 / 491,897 / 489,982 tetrahedra; route
-    A likewise); on one thread three runs gave the same mesh to the last tetrahedron (lab, 30 Nov). The wall's stage
-    had its curves and surfaces on one thread but gmsh's other loops on every core: on the internal path that made one
-    part's wall re-mesh fail in one run and succeed in the next, the wall before it the same to the node (147264,
-    feat/cfd-bodyfit-internal 2172179f0) - so it starts on this count too."""
+def _volume_threads(spec: dict | None = None) -> int:
+    """The volume stages' gmsh threads (HXT, the band, the optimisers): every core the job has (determinism.
+    fill_threads; the founder, 1 Dec: speed over the same mesh twice), MESH_GMSH_THREADS=1 for one, and one for a mesh
+    planned under determinism.SMALL_FILL_CELLS (`spec`'s estimated cells: there the threads cost more). In parallel the
+    fill differs a little from run to run (rotor 00008237, route P, three runs: 492,484 / 491,897 / 489,982
+    tetrahedra); on one thread it is the same to the last tetrahedron (lab, 30 Nov)."""
+    from meshpipeline.engines import determinism as det
+    planned = int((spec or {}).get("estimated_cells") or 0) or None
+    return det.fill_threads(planned)
+
+
+def _wall_threads() -> int:
+    """The wall's stage stays on determinism.GMSH_THREADS (one): with gmsh's loops on every core one part's wall re-mesh
+    failed in one run and meshed in the next, the wall before it the same to the node (147264, feat/cfd-bodyfit-internal
+    2172179f0), and the wall is a small share of a run's time."""
     from meshpipeline.engines import determinism as det
     return int(det.GMSH_THREADS)
 
 
 def _start(gmsh, threads: int | None = None) -> None:
-    """gmsh started for a stage: on `threads` (None: determinism.GMSH_THREADS, _volume_threads - never every visible
-    core), quiet but for its terminal, from the fixed seed."""
+    """gmsh started for a stage: on `threads` (None: _volume_threads), its curves and surfaces always on one thread
+    (the walls, the box's faces), quiet but for its terminal, from the fixed seed."""
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 3)
     gmsh.option.setNumber("General.NumThreads", _volume_threads() if threads is None else int(threads))
+    gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
+    gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     from meshpipeline.engines import determinism as det
     gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
 
@@ -389,8 +398,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
     import gmsh
 
     from meshpipeline.cad.iges_read import gmsh_import_path
-    # repeatable: the wall's stage on the determinism thread count, as the volume stages (_volume_threads)
-    _start(gmsh, _volume_threads())
+    # the wall's stage on one thread (_wall_threads)
+    _start(gmsh, _wall_threads())
     try:
         gmsh.model.add("surf")
         gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
@@ -1438,7 +1447,8 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
     # layers were lowered where gmsh stopped
     note_stage(ws, "fill_again" if tries else ("cubes" if HEXCORE[0] else "cells"), route)
     _give_back_memory()
-    _start(gmsh, _volume_threads())
+    rec["fill_threads"] = _volume_threads(spec)
+    _start(gmsh, rec["fill_threads"])
     try:
         gmsh.model.add("vol")
         geo = gmsh.model.geo

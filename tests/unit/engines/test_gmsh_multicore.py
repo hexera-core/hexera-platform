@@ -25,8 +25,8 @@ def test_fea_gmsh_threads_are_the_jobs_cores_unless_tests_ask_for_one(monkeypatc
 
 
 def test_every_other_gmsh_path_stays_on_one_thread(monkeypatch):
-    """Only the FEA solid's fill is threaded: staging and the surface files keep one thread and the fixed seed,
-    whatever MESH_GMSH_THREADS says (the shell route and the CFD path set one thread themselves)."""
+    """Only the volume fills are threaded (the FEA solid's, and the CFD-fitted fills: determinism.fill_threads):
+    staging and the surface files keep one thread and the fixed seed, whatever MESH_GMSH_THREADS says."""
     import gmsh
 
     from meshpipeline.engines import surface_deliverable as SD
