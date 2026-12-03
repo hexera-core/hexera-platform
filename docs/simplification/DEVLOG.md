@@ -1614,3 +1614,13 @@ design spec and this DEVLOG (about 2.3k lines). The product pull requests stay r
 | 6 | the run read the stored confirmation twice, so a re-confirmation in between could pair one tick with another's marks | one read (`confirmed_simplify_choice`) |
 
 The review's last point is the branch's size again: the split into six pull requests is planned above.
+
+Verified (the fourth review's fixes, 3683aae47, and the fifth's, efefc76a2):
+- Gates: lint, typecheck (0 new) and check-fast pass on both. The sharded unit suite on 3683aae47 passed 26,658 tests
+  (one worktree PYTHONPATH artefact). On efefc76a2 the tests of every changed area passed (6,538); the UI tests of the
+  stage's box, the marks and the result card pass in headless Chrome.
+- The 47-part rescreen was not rerun: neither change touches the kernel or the check.
+- Live on raymond: on 3683aae47 the heat sink simplified (24 fillets, 0.003%) and its delivery manifest read
+  built_from_simplified_geometry true, 24 removed, the source named, no gaps, simplified_cad delivered. On efefc76a2
+  the same again (repaired_after false), and the FEA stage's box names "under 0.1%" - this deployment's budget. A 0.5%
+  budget is proved by the unit and UI tests.
