@@ -431,7 +431,9 @@ jobs:
             # CAD_SIMPLIFY ON THE API MEANS A NEW FIELD IN EVERY DISPATCH (the customer's simplification choice): a
             # fleet still on an older image refuses a payload key it does not know, so every approved run would fail.
             # The API and the workers that read its payloads move together.
-            if [ "${DISPATCH_CAD_SIMPLIFY:-false}" = "true" ] && [ "${_app}" = "true" ] && [ "${_fleet}" != "true" ]; then
+            # ...in a personal environment only: shared dev and production never turn the setting on (the deploy job
+            # keys CAD_SIMPLIFY_ENABLED off the target), so there the tick changes nothing and refuses nothing
+            if [ -n "${DISPATCH_SLUG:-}" ] && [ "${DISPATCH_CAD_SIMPLIFY:-false}" = "true" ] && [ "${_app}" = "true" ] && [ "${_fleet}" != "true" ]; then
               echo "::error::cad_simplify with app needs fleet too: the API then carries the simplification choice in every dispatch, and workers on an older image refuse it."
               exit 1
             fi

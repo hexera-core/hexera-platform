@@ -143,7 +143,8 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
                                                 deadline=deadline)
             failed.update(more)
             return again, done, failed
-        return out, removed, failed
+        # nothing came off: the part as it was, never the kernel's output (it may have reshaped what it left)
+        return (out if removed else shape), removed, failed
 
     logger.info("simplify: one defeaturing call over %d features failed (%s); one at a time",
                 len(located), why)
@@ -202,6 +203,10 @@ def t0_checks(before, after) -> dict:
          "valid": is_valid(after)}
     if not m["valid"]:
         raise SimplifyRefused("the simplified shape is not valid", measurements=m)
+    if not v0 or v0 <= 0:
+        # no volume to measure the change against: the cap cannot be applied, so it is not passed
+        raise SimplifyRefused("the part's volume could not be measured, so the material moved cannot be bounded",
+                              measurements=m)
     if solids1 != solids0 or solids1 == 0 or not closed1:
         raise SimplifyRefused(f"the simplified shape is not a closed solid ({solids1} solids where "
                               f"the part had {solids0}, closed={closed1})", measurements=m)

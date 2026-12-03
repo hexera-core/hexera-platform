@@ -62,13 +62,16 @@ def test_the_api_never_carries_the_simplify_choice_to_an_older_fleet():
     # unknown key, so `app` with `cad_simplify` must bring `fleet` along
     wf = WORKFLOW.read_text(encoding="utf-8")
     assert "DISPATCH_CAD_SIMPLIFY: ${{ github.event.inputs.cad_simplify }}" in wf
-    start = wf.index('            if [ "${DISPATCH_CAD_SIMPLIFY:-false}" = "true" ]')
+    start = wf.index('            if [ -n "${DISPATCH_SLUG:-}" ] && [ "${DISPATCH_CAD_SIMPLIFY:-false}" = "true" ]')
     guard = wf[start:wf.index("            fi\n", start) + len("            fi\n")]
 
-    def ok(app: str, fleet: str, simplify: str) -> bool:
+    def ok(app: str, fleet: str, simplify: str, slug: str = "raymond") -> bool:
         script = f'_app="{app}"; _fleet="{fleet}"\n{guard}\necho fine'
-        out = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", "DISPATCH_CAD_SIMPLIFY": simplify},
+        out = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", "DISPATCH_CAD_SIMPLIFY": simplify,
+                                                          "DISPATCH_SLUG": slug},
                              capture_output=True, text=True)
         return out.returncode == 0 and "fine" in out.stdout
     assert not ok("true", "false", "true")
     assert ok("true", "true", "true") and ok("true", "false", "false") and ok("false", "false", "true")
+    # shared dev and production (no slug) never turn the setting on, so the tick there refuses nothing
+    assert ok("true", "false", "true", slug="")

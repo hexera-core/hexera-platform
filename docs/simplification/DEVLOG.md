@@ -1868,3 +1868,33 @@ Kept, with reasons:
   is the saved one for the same question when there is one, else the rules' own plan with a note saying so. The plan
   step's answer cannot stand in: it names the upload's zones, which reach a simplified part only through the carry.
 - The deploy guard's cost on an app-only redeploy (the sixteenth review's answer).
+
+Rescreened (the eighteenth review, 158def375, rs21): 46 of 47 identical to rs20; nist_ctc_05 keeps 13 again with hole19
+in place of hole13 - which of the two borderline holes' pieces finish inside the check's clock, the variance seen in
+rs16-rs19. The eighteenth review's kernel changes are in the marked-faces paths, which the rescreen (standard load, no
+marks) does not run.
+
+Verified (the sixteenth and seventeenth reviews, 65fbacff5), live on raymond as a pair: the heat sink unticked asks
+nothing, nothing removed, no gaps; ticked, 24 fillets removed (0.003%, check 38.3 s), simplified, built from simplified
+geometry, no gaps - a ticked FEA run still carries the purpose "structural", so the structural-only gate keeps it.
+
+## 2026-12-05 - a nineteenth review: no defect; three small ones fixed, four kept with reasons
+
+The first review of the branch with nothing above a small finding.
+
+| # | small finding | fix |
+|---|---|---|
+| 1 | a joint removal that took nothing off handed back the kernel's output, which may be reshaped round what it left | the part as it was |
+| 2 | a part whose volume read 0 passed the volume cap ("no change") | refused: the material moved cannot be bounded |
+| 3 | the deploy guard refused a shared-dev run that ticked `cad_simplify`, where the setting is never on | the guard applies with a slug only |
+
+Kept, with reasons:
+- That when the driver solve fails, the check waits for the original's solve beside it before abstaining. A cost on a
+  rare path (no driver), bounded by the check's clock, never a wrong answer; stopping a running child needs a cancel
+  path through the runner that nothing else needs yet. Noted for later.
+- That a tick is not told about on a worker with simplification off when the dispatch carried no choice. That needs
+  the approval's store read to fail on a deployment whose API offers the box while its workers have it off: the run is
+  the off deployment's own, and reading the confirmation at every run's start there is what the fifteenth review removed.
+- That CG accepts a residual within 10x its tolerance: RTOL is 1e-9, so 1e-8 - four orders below the 1e-4 energy changes
+  the check reads.
+- The screen margin, 0.5 shipped against 0.8 approved: the owner's, recorded above.

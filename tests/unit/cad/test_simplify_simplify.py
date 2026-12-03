@@ -818,3 +818,26 @@ def test_a_marked_load_with_no_clear_direction_pushes_across_the_tight_box(tmp_p
     monkeypatch.setattr(V, "tight_bbox_of", lambda s: (0.0, 0.0, 0.0, 10.0, 1.0, 5.0))   # second-longest: z
     lc = V.user_load_case(shape, [side], [end0, end1])
     assert lc.direction == (0.0, 0.0, 1.0)
+
+
+def test_a_removal_that_took_nothing_off_hands_back_the_part_as_it_was(monkeypatch):
+    # every feature left in place: the kernel's output may still be reshaped around them, so it is never handed on
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    original = frozenset({"a1", "body"})
+    monkeypatch.setattr(V, "defeature", lambda shape, faces: (frozenset({"a1", "body", "reshaped"}), ""))
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    out, removed, failed = S.remove_features(original, [("a", ["a1"])], 1e-6)
+    assert out is original and removed == [] and failed == {"a": "the kernel left it in place"}
+
+
+def test_a_part_whose_volume_cannot_be_measured_is_refused_not_passed(monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    monkeypatch.setattr(V, "volume", lambda shape: 0.0)
+    monkeypatch.setattr(V, "is_valid", lambda shape: True)
+    monkeypatch.setattr(S, "_solids_closed", lambda shape: (1, True))
+    with pytest.raises(S.SimplifyRefused, match="volume could not be measured"):
+        S.t0_checks("before", "after")
