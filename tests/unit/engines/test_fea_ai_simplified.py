@@ -236,3 +236,15 @@ def test_a_simplified_plan_made_without_the_carry_says_so():
     assert FA.NOT_CARRIED_WORDS in FA.words(used)
     assert FA.words({"status": "no_time", "note": "no time", "not_carried": True}) == ["no time", FA.NOT_CARRIED_WORDS]
     assert FA.NOT_CARRIED_WORDS not in FA.words({"status": "used", "decision": {"matters": "the bore"}})
+
+
+def test_the_driver_says_not_carried_for_a_refused_carry_and_never_with_the_ai_off():
+    # a carried answer this part's brief refused makes decide() ask again: that is not carried either; with the AI step
+    # off there was nothing to carry
+    import inspect
+
+    from meshpipeline.engines import fea_driver as FD
+    body = inspect.getsource(FD)
+    at = body.index('ai["not_carried"] = True')
+    gate = body[body.rindex("if ((state or {}).get('simplify_lineage')".replace("'", '"'), 0, at):at]
+    assert 'ai.get("status") != "off"' in gate and 'not (carried and ai.get("source") == "plan step")' in gate

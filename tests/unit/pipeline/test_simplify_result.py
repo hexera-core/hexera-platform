@@ -437,3 +437,10 @@ def test_a_run_that_delivered_no_mesh_never_says_its_part_was_meshed_as_uploaded
     assert "meshed" not in failed and failed.endswith("so the part was not simplified.")
     unknown = {"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "new_thing"}}
     assert section(unknown, delivered=False)["said"] == "The part was not simplified."
+
+
+def test_a_simplified_run_that_delivered_no_mesh_claims_no_faster_solve():
+    state = {"simplify_requested": True, "simplify_attempt": SIMPLIFIED}
+    assert "solve faster" in section(state)["said"]
+    failed = section(state, delivered=False)["said"]
+    assert "solve faster" not in failed and "before meshing, but no mesh was delivered." in failed

@@ -3172,8 +3172,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     ai = await FA.decide(record, FA.with_rules_asks(state or {}, asked), P.zones(record),
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
                          wait_s=ai_left, kept=kept_ai)
-    if (state or {}).get("simplify_lineage") and not carried:
-        ai["not_carried"] = True        # said in the plan's words (fea_ai.words): the plan step's quote may not hold
+    # NOT CARRIED, said in the plan's words (fea_ai.words): no carried answer, or one this part's brief refused (decide
+    # then asked again) - never with the AI step off, where there was no answer to carry
+    if ((state or {}).get("simplify_lineage") and ai.get("status") != "off"
+            and not (carried and ai.get("source") == "plan step")):
+        ai["not_carried"] = True
     if carried and ai.get("source") == "plan step":
         ai["source"] = FAS.SOURCE
         ai["carried"] = {k: carried[k] for k in ("key", "carried", "dropped", "faces_matched")}

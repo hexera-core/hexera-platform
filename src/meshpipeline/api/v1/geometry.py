@@ -73,6 +73,11 @@ class ConfirmedOpening(BaseModel):
         return v if v is not None and math.isfinite(v) and v > 0 else None
 
 
+#: the confirmation refused because the marked faces could not be checked (the face map unreadable just now)
+MARKS_UNCHECKED = ("The faces you marked could not be checked just now, so nothing was confirmed. Please confirm "
+                   "again; your marks are kept.")
+
+
 def _refuse_a_face_held_and_loaded(body) -> None:
     """422 in plain words when one face is marked both held and loaded for a ticked simplification."""
     if body.simplify and {f.id for f in body.simplify_held} & {f.id for f in body.simplify_loaded}:
@@ -84,7 +89,9 @@ async def _marked_faces(session_id: str, body) -> dict:
     "diag_m"}, or {} when simplification is not ticked or nothing is marked. One role alone is kept: its faces are
     protected and the check uses the standard load (cad/simplify/simplify.py). A face marked both held and loaded
     refuses the confirmation (422) in plain words; a face not on the map (the check re-ran, or kept no map) is dropped
-    and said in the declaration (`dropped`) - the marks are optional, so they never block the confirmation."""
+    and said in the declaration (`dropped`). A face map that cannot be READ (the store failed) refuses the confirmation
+    (503), to be pressed again: the marks were made, and a mark promises its features are kept - dropped unchecked, the
+    run would remove a feature on a face the customer marked."""
     if not (body.simplify and (body.simplify_held or body.simplify_loaded)):
         return {}
     from meshpipeline.application import face_pick
@@ -100,12 +107,10 @@ async def _marked_faces(session_id: str, body) -> dict:
         if not (held or loaded):
             return {"dropped": lost} if lost else {}
         diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
-    except Exception as exc:  # noqa: BLE001 - the marks are optional: an unreadable face map drops them, never the confirmation
-        logger.warning("geometry confirm: the marked faces could not be checked (%s) - the standard load is used",
+    except Exception as exc:  # noqa: BLE001 - said, and nothing is stored: the customer confirms again
+        logger.warning("geometry confirm: the marked faces could not be checked (%s) - refused, to be confirmed again",
                        type(exc).__name__)
-        # NOT "not found": the marks are on the part, the face map could not be read - said as such (choice_sentences)
-        return {"unchecked": [str(getattr(f, "label", "") or f.id)
-                              for f in (*body.simplify_held, *body.simplify_loaded)]}
+        raise HTTPException(503, MARKS_UNCHECKED) from exc
     return {"held": held, "loaded": loaded, "diag_m": diag_m, **({"dropped": lost} if lost else {})}
 
 

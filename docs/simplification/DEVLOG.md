@@ -1949,3 +1949,18 @@ Kept, with reasons:
   with one short line (its spec path) in one flushed write, under PIPE_BUF, which a pipe delivers whole: readable
   means the line is there.
 - The branch's size: the split into six PRs, above.
+
+Verified (the twentieth review's AI clock, 7742f3702), live on raymond as a pair: unticked asks nothing, nothing
+removed, no gaps; ticked, 24 fillets removed (0.003%, check 29.9 s), simplified, built from simplified geometry, no gaps.
+
+## 2026-12-05 - a twenty-third review: two defects and three small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a carried AI-fea-10 answer that the simplified part's own brief refused made `decide()` ask the model again, and the plan said nothing (`not_carried` was set only when there was no carried answer) | not carried is said whenever the answer used is not the carried one |
+| 2 | marks that could not be checked at confirmation (the face map unreadable) were stored as "unchecked" and protected nothing: a feature on a face the customer marked could be removed, against the stage's promise | the confirmation is refused (503, nothing stored) and confirmed again; the console keeps the marks on a refused confirmation. The fourteenth review's "unchecked" words stay for records stored before |
+| 3 | small: with the FEA AI step off, every simplified plan said the AI's choices could not be carried over | never with the AI step off |
+| 4 | small: a flow or thermal run on a worker with simplification on read the stored confirmation at start, then threw the answer away | not read for a run that is not structural |
+| 5 | small: a simplified run that then delivered no mesh still said the features were removed "to make the mesh smaller and the solve faster" | "before meshing, but no mesh was delivered" |
+
+Kept: the screen margin (the owner's) and the branch's size (the split, above).

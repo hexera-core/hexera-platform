@@ -180,23 +180,22 @@ def test_a_face_not_on_the_model_is_dropped_and_said_never_blocking_the_confirma
     assert "uses the standard test load" in conf.choice_sentences({"simplify": True, "simplify_faces": none})
 
 
-def test_a_face_map_that_cannot_be_read_drops_the_marks_never_the_confirmation(face_map, monkeypatch):
-    # a store timeout or a corrupt map: the marks are optional, so the run goes on under the standard load
+def test_a_face_map_that_cannot_be_read_refuses_the_confirmation_to_be_pressed_again(face_map, monkeypatch):
+    # a store timeout or a corrupt map: a mark promises its features are kept, so dropped unchecked the run would remove
+    # a feature on a marked face - the confirmation is refused (nothing stored) and confirmed again
     import asyncio
+
+    from fastapi import HTTPException
 
     from meshpipeline.application import face_pick
 
-    def _broken(*a, **k):
-        raise TimeoutError("store")
-    monkeypatch.setattr(face_pick, "verify", _broken)
-    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Top face"}],
-                                                     simplify_loaded=[{"id": "Face_2"}])))
-    assert out == {"unchecked": ["Top face", "Face_2"]}                  # not "not found": not checked
-    said = conf.choice_sentences({"simplify": True, "simplify_faces": out})
-    assert "could not be checked just now" in said and "could not be found" not in said
-    monkeypatch.setattr(face_pick, "verify", lambda sid, faces: (list(faces), []))
-    monkeypatch.setattr(face_pick, "part_diag_m", _broken)
-    assert asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))["unchecked"] == ["Face_1"]
+    def _down(sid, faces):
+        raise OSError("store timeout")
+    monkeypatch.setattr(face_pick, "verify", _down)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Top face"}],
+                                                   simplify_loaded=[{"id": "Face_2"}])))
+    assert err.value.status_code == 503 and err.value.detail == route.MARKS_UNCHECKED
 
 
 def test_a_face_marked_twice_refuses_the_confirmation(face_map):

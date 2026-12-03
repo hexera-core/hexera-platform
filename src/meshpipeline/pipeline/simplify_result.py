@@ -148,6 +148,10 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
         out = _section(state)
         if isinstance(out.get("said"), str):
             out["said"] = _as_meshed(out["said"], state) if delivered else _unmeshed(out["said"])
+            if not delivered and out.get("ran"):
+                # simplified, then no mesh came: no claim of a smaller mesh or a faster solve
+                out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.",
+                                                  "before meshing, but no mesh was delivered.")
         return out
     except Exception:  # noqa: BLE001 - the section is a view; a broken one is a smaller one
         logger.warning("simplify result: the section could not be built", exc_info=True)
