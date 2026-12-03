@@ -1442,51 +1442,6 @@ async def _run_async(req: JobRequest) -> dict:
                 await _worker_engine.dispose()
                 return {"job_id": job_id, "status": "fenced", "skipped": "not_owner"}
 
-        # THE SIMPLIFIED FILE, when a CAD simplification was promoted: the part the mesh was built
-        # from, small features removed for a faster solve. Its own block, not the repair evidence's
-        # above: a run with repair off has no repair report and must still hand its part back.
-        # Best-effort like every evidence delivery; only being FENCED stops this worker.
-        _simp_lineage = final_state.get("simplify_lineage") or {}
-        from meshpipeline.pipeline.simplify_promote import simplified_cad_is_meshed
-        # ONLY WHILE IT IS WHAT WAS MESHED: a handback that repaired the simplified part meshed other bytes, and those
-        # are handed back as the repaired CAD above - and only on a run that delivers a mesh: it is offered as the part
-        # the mesh was built from, which a failed run has none of
-        if (final_status == JobStatus.succeeded and _simp_lineage.get("simplified_geometry")
-                and simplified_cad_is_meshed(final_state)):
-            from meshpipeline.application.execution_fence import (
-                StaleWorkerFenced as _SimpFenced,
-            )
-            from meshpipeline.application.execution_fence import (
-                execution_ownership as _simp_own,
-            )
-            from meshpipeline.application.execution_fence import (
-                lock_ownership_for_commit as _simp_lock,
-            )
-            from meshpipeline.application.repair_report_delivery import deliver_simplified_cad
-            from meshpipeline.contracts.geometry_source import MaterializedGeometry as _SimpMG
-
-            async def _fence_simplified(db):
-                await _simp_lock(db, "simplified CAD registration")
-
-            try:
-                _simplified = _SimpMG.from_state(_simp_lineage.get("simplified_geometry"))
-            except Exception:  # noqa: BLE001 - an unreadable record delivers nothing, never fails the run
-                _simplified = None
-            if _simplified is not None:
-                try:
-                    with _simp_own(ownership, session_factory=AsyncSessionLocal):
-                        await deliver_simplified_cad(
-                            AsyncSessionLocal, job_id=job_id, local_path=_simplified.path,
-                            suffix=_simplified.ref.suffix_hint or ".step", owner_id=owner_id,
-                            delivery_attempt=int(final_state.get("retry_count", 0) or 0),
-                            execution_generation=_generation, fence_commit=_fence_simplified)
-                except _SimpFenced:
-                    jlog.warning("Worker FENCED at simplified CAD registration (the job was "
-                                 "cancelled or taken over) - producing no terminal side effects. "
-                                 "job_id=%s", job_id)
-                    await _worker_engine.dispose()
-                    return {"job_id": job_id, "status": "fenced", "skipped": "not_owner"}
-
         # Artifacts are delivered ONLY on a genuine success (verdict PASS with a real
         # visual review). DELIVER FIRST - a delivery failure downgrades the job to a
         # system failure, recorded by the single status commit below.
@@ -1564,6 +1519,52 @@ async def _run_async(req: JobRequest) -> dict:
                 from meshpipeline.application.final_result import apply_delivery
                 _decision = apply_delivery(_decision, _delivery)
                 final_status, _failed_reason = _decision.status, _decision.failed_reason
+
+        # THE SIMPLIFIED FILE, when a CAD simplification was promoted: the part the mesh was built
+        # from, small features removed for a faster solve. Its own block, not the repair evidence's
+        # above: a run with repair off has no repair report and must still hand its part back.
+        # Best-effort like every evidence delivery; only being FENCED stops this worker. AFTER the mesh delivery, so
+        # `final_status` already says whether the mesh reached the customer (apply_delivery's downgrade).
+        _simp_lineage = final_state.get("simplify_lineage") or {}
+        from meshpipeline.pipeline.simplify_promote import simplified_cad_is_meshed
+        # ONLY WHILE IT IS WHAT WAS MESHED: a handback that repaired the simplified part meshed other bytes, and those
+        # are handed back as the repaired CAD above - and only on a run that delivers a mesh: it is offered as the part
+        # the mesh was built from, which a failed run has none of
+        if (final_status == JobStatus.succeeded and _simp_lineage.get("simplified_geometry")
+                and simplified_cad_is_meshed(final_state)):
+            from meshpipeline.application.execution_fence import (
+                StaleWorkerFenced as _SimpFenced,
+            )
+            from meshpipeline.application.execution_fence import (
+                execution_ownership as _simp_own,
+            )
+            from meshpipeline.application.execution_fence import (
+                lock_ownership_for_commit as _simp_lock,
+            )
+            from meshpipeline.application.repair_report_delivery import deliver_simplified_cad
+            from meshpipeline.contracts.geometry_source import MaterializedGeometry as _SimpMG
+
+            async def _fence_simplified(db):
+                await _simp_lock(db, "simplified CAD registration")
+
+            try:
+                _simplified = _SimpMG.from_state(_simp_lineage.get("simplified_geometry"))
+            except Exception:  # noqa: BLE001 - an unreadable record delivers nothing, never fails the run
+                _simplified = None
+            if _simplified is not None:
+                try:
+                    with _simp_own(ownership, session_factory=AsyncSessionLocal):
+                        await deliver_simplified_cad(
+                            AsyncSessionLocal, job_id=job_id, local_path=_simplified.path,
+                            suffix=_simplified.ref.suffix_hint or ".step", owner_id=owner_id,
+                            delivery_attempt=int(final_state.get("retry_count", 0) or 0),
+                            execution_generation=_generation, fence_commit=_fence_simplified)
+                except _SimpFenced:
+                    jlog.warning("Worker FENCED at simplified CAD registration (the job was "
+                                 "cancelled or taken over) - producing no terminal side effects. "
+                                 "job_id=%s", job_id)
+                    await _worker_engine.dispose()
+                    return {"job_id": job_id, "status": "fenced", "skipped": "not_owner"}
 
         # THE REPAIR REVIEW. A failed run whose repair left things for a person PARKS in
         # pending_review instead of failing; a delivered run only records its items. The decision

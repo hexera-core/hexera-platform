@@ -1741,3 +1741,25 @@ Checked and dismissed: that a timed-out attempt's check solves outlive the node'
 bounded by the attempt's own deadline (less CHILD_MARGIN_S) and killed as a process group on it, and that deadline
 falls before the wait ends (DEADLINE_MARGIN_S plus the staging reserve); kernel calls in the thread start no later
 than it (the seventh review).
+
+Verified (the eleventh review's fixes, deda44d4d), live on raymond as a pair on one deployment: the heat sink
+unticked reads asked false, not simplified, no gaps; ticked, 24 fillets removed (check 36.1 s), built from simplified
+geometry, no gaps - the choice now rides the dispatch and each run keeps its own.
+
+## 2026-12-04 (late) - a thirteenth review: one defect and two small ones fixed, two kept with reasons
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the simplified STEP was registered before the mesh delivery, whose failure downgrades the run: a failed job could list it | it is registered after the delivery, on the status the delivery left (the manifest is built from the stored rows when read, so order changes nothing there) |
+| 2 | small: a check that recorded no estimate went into the lineage as 0.0 | kept as None |
+| 3 | small: on a repaired run, an abstention still said "so it was meshed as uploaded" | reworded as every other reason is: "the repaired part was meshed without simplification" |
+
+Kept, with reasons:
+- That a fleet rolled back to an older image under an API with simplification on would refuse the new `simplify` key.
+  Shared dev and production never turn the setting on (deploy.yml keys it off the target), and in a personal
+  environment the workflow now refuses `cad_simplify` with `app` unless `fleet` moves too. Carrying the key only when
+  ticked would bring back the defect it fixes: an unticked run would read a later tick at start.
+- That the attempt reads and recognises the STEP the inspection already read. They are separate nodes as in CAD repair
+  (the inspection has its own clock and size bound and its own record), and state carries no shapes; on the parts
+  measured live the second read is a few seconds (the heat sink's whole removal is 4.5 s). Folding the inspection into
+  the attempt is a structural change for later, if a part shows it matters.

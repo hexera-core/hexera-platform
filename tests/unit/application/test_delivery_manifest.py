@@ -243,3 +243,5 @@ def test_the_simplified_step_is_handed_back_only_on_a_run_that_delivers_a_mesh()
     at = body.index("await deliver_simplified_cad(")
     gate = body.rindex("if (final_status == JobStatus.succeeded and _simp_lineage.get(\"simplified_geometry\")", 0, at)
     assert at - gate < 2500
+    # ...and AFTER the mesh delivery, whose failure downgrades the run
+    assert body.index("_decision = apply_delivery(_decision, _delivery)") < gate

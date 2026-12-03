@@ -38,6 +38,14 @@ if TYPE_CHECKING:
 _SIMPLIFIABLE_SUFFIXES = {".step", ".stp"}
 
 
+def _estimate(value) -> float | None:
+    """The check's estimated change as a number, or None when it recorded none: never a 0.0 nobody measured."""
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def meshed_as_shell(state) -> bool:
     """Whether this run meshes its part as a shell or a shell-and-solid mix (state `fea_mesh_as`, settled at run start -
     a shell asked for in a note after Proceed included): simplification rewrites and checks a closed solid, so it stands
@@ -207,7 +215,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             update = await asyncio.wait_for(
                 asyncio.to_thread(promote, state, simplified=simplified, engine=engine,
                                   attempt=int(state.get("retry_count", 0) or 0), features=kept,
-                                  estimated_change=float(verification.get("estimated_change") or 0.0),
+                                  estimated_change=_estimate(verification.get("estimated_change")),
                                   budget_s=left),
                 timeout=left)
         except TimeoutError:

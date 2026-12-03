@@ -381,3 +381,11 @@ def test_features_under_the_limit_but_past_the_screen_are_never_said_to_be_over_
     assert s["said"] == ("Checked 2 holes with a local simulation. Each changes stiffness by less than 0.10% (largest "
                          "0.0700%), but not clearly enough under that limit to be removed. The part was meshed as "
                          "uploaded.")
+
+
+def test_on_a_repaired_run_an_abstention_never_says_meshed_as_uploaded():
+    a = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
+        "budget": 0.001, "verification": {"accepted": [], "budget": 0.001,
+                                          "abstained": "the standard test load could not be placed: no end faces"}}}}
+    s = section({"simplify_requested": True, "simplify_attempt": a, "repair_lineage": {"original": {"sha256": "u"}}})
+    assert "meshed as uploaded" not in s["said"] and "the repaired part was meshed without simplification" in s["said"]

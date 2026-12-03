@@ -18,7 +18,8 @@ __all__ = ["PromotionRefused", "derived_interpretation", "promote", "stages_for"
 
 
 def promote(state, *, simplified, engine: str = "", attempt: int = 0,
-            features: tuple[str, ...] = (), estimated_change: float = 0.0, budget_s: float | None = None) -> dict:
+            features: tuple[str, ...] = (), estimated_change: float | None = None,
+            budget_s: float | None = None) -> dict:
     """Make `simplified` the run's geometry, or refuse. Returns the state update.
 
     ONE GEOMETRY, as repair_promote.promote: `geometry` is replaced, and what it REPLACED is recorded
@@ -77,7 +78,7 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             "engine_staged_for": engine,
             "attempt": int(attempt),
             "features": list(features),
-            "estimated_change": float(estimated_change),
+            "estimated_change": None if estimated_change is None else float(estimated_change),
             # THE GEOMETRY IT REPLACED, materialised: after a repair that is the repaired file, which
             # is still delivered as the repaired CAD (application/pipeline_run.py) - `geometry`
             # now names the simplified bytes and must not be delivered under that name.

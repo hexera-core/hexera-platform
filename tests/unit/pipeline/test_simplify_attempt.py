@@ -298,3 +298,8 @@ def test_a_part_meshed_as_a_shell_is_neither_inspected_nor_simplified(tmp_path, 
     assert asyncio.run(node_simplify_inspect(state)) == {} and called == []
     out = _run(state)
     assert out["simplify_attempt"]["outcome"] == "shell" and "geometry" not in out and simplifies == []
+
+
+def test_an_estimate_the_check_did_not_record_is_never_kept_as_zero():
+    from meshpipeline.pipeline.simplify_attempt import _estimate
+    assert _estimate(None) is None and _estimate("junk") is None and _estimate(-1e-5) == -1e-5 and _estimate(0) == 0.0

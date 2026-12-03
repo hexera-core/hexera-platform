@@ -156,6 +156,7 @@ def _as_meshed(said: str, state: Mapping) -> str:
     if not state.get("repair_lineage"):
         return said
     return (said.replace("so the part was meshed as uploaded.", "so the repaired part was meshed without simplification.")
+                .replace("so it was meshed as uploaded.", "so the repaired part was meshed without simplification.")
                 .replace("The part was meshed as uploaded.", "The repaired part was meshed without simplification."))
 
 
