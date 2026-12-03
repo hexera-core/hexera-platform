@@ -58,6 +58,15 @@ def test_no_session_or_no_record_is_not_asked(monkeypatch):
 def test_the_declaration_says_it_only_when_ticked():
     assert "Simplify: on" in conf.simplify_sentence(True) and "0.1%" in conf.simplify_sentence(True)
     assert conf.simplify_sentence(False) == ""
+    assert conf.simplify_sentence(False, own_load=True) == ""
+
+
+def test_with_both_roles_marked_the_declaration_never_names_the_standard_load():
+    # the marked-faces sentence that follows says the check solves under the customer's load: this one must agree
+    said = conf.simplify_sentence(True, own_load=True)
+    assert said.startswith("Simplify: on") and "0.1%" in said
+    assert "standard" not in said and "you marked" in said
+    assert "standard test load" in conf.simplify_sentence(True)
 
 
 def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(monkeypatch):
@@ -164,3 +173,12 @@ def test_a_face_not_on_the_model_or_marked_twice_refuses_the_confirmation(face_m
     assert twice.value.status_code == 422 and "both" in twice.value.detail
     with pytest.raises(ValueError):
         _body(simplify_held=[{"id": "Face_1; drop"}])                # the id pattern holds at the edge
+
+
+def test_the_confirmation_reads_the_marks_before_it_words_the_choice():
+    # the declaration's simplify sentence must know whether both roles were marked (it then names the customer's load)
+    import inspect
+    body = inspect.getsource(route)
+    at = body.index("simplify_sentence(body.simplify")
+    assert body.rindex("await _marked_faces(", 0, at) > body.rindex("def ", 0, at)
+    assert "own_load=" in body[at:at + 160]

@@ -253,6 +253,16 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
 NOTE_PICKS_LOST, NOTE_ONE_ROLE, NOTE_NO_LOAD = "picks_lost", "one_role", "load_case_invalid"
 
 
+def _lost_marks_are_the_cause(picks: Mapping, load_source: str, note_kind: str) -> bool:
+    """Whether marks that could not be found are why the customer's load was not used (or, under it, the only note):
+    not when they marked one role only (NOTE_ONE_ROLE is their own choice) or the faces found made no load case."""
+    if load_source == "user" or not note_kind:
+        return True
+    if note_kind == NOTE_ONE_ROLE:
+        return bool(picks.get("held")) and bool(picks.get("loaded"))  # both marked: the lost ones left one role
+    return False
+
+
 def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
     """Every pick's approximate box on `shape`, from what the stage stored of it (its centroid, and a square of its
     area): kept whether or not resolve_picks found its face, so a mark that could not be matched still protects the
@@ -424,18 +434,16 @@ def adds_material(c) -> bool | None:
     return None
 
 
-#: what the check says of a solve its clock stopped (cad/simplify/verify: _run, run_job_in_child, the driver loop)
-_OUT_OF_TIME = ("out of time", "timed out")
-
-
 def _ran_out(verdict) -> tuple[int, str]:
     """(how many removed features the check's clock left unsolved, which whole-part solve it stopped: "driver" -
     every feature unsolved - "package" - an unmeasured package keeps nothing - or "")."""
-    if any(w in str(verdict.abstained or "") for w in _OUT_OF_TIME):
+    from meshpipeline.cad.simplify import verify as V
+
+    if V.out_of_time(verdict.abstained or ""):
         return len(verdict.verdicts), "driver"
-    unsolved = sum(1 for e in verdict.estimates if not e.ok and str(e.why or "").startswith(_OUT_OF_TIME))
+    unsolved = sum(1 for e in verdict.estimates if not e.ok and V.out_of_time(e.why or ""))
     package = str((verdict.package or {}).get("why") or "")
-    return unsolved, ("package" if any(w in package for w in _OUT_OF_TIME) else "")
+    return unsolved, ("package" if V.out_of_time(package) else "")
 
 
 def _rows(chosen, skipped, failed, verdict) -> list[dict]:
@@ -501,9 +509,14 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if picks and not (held_faces or loaded_faces):
         held_faces, loaded_faces, pick_note = resolve_picks(shape, picks)
     lc, load_source, load_note, note_kind = _load_case(shape, held_faces, loaded_faces)
-    if pick_note and (load_source != "user" or not load_note):
+    marks_lost = bool(pick_note)
+    if pick_note and _lost_marks_are_the_cause(picks or {}, load_source, note_kind):
         # faces that were lost are the cause when the load fell back; under the customer's own load, a note
         load_note, note_kind = pick_note, NOTE_PICKS_LOST
+    elif pick_note:
+        # the fallback has its own cause (one role marked, or no load could be made): it stays the reason given, and
+        # the lost marks are said beside it
+        load_note = f"{load_note}; {pick_note}"
     # THE MARKED FACES ARE KEPT under any load: under the customer's own, near_ends keeps them; when their marks fell
     # back to the standard load (one role, or no load case could be made of them), they are protected here
     marked = list(held_faces) + list(loaded_faces)
@@ -518,6 +531,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if load_note:
         measurements["load_note"] = load_note
         measurements["load_note_kind"] = note_kind
+        if marks_lost and note_kind != NOTE_PICKS_LOST:
+            measurements["marks_lost"] = True
     if not chosen:
         measurements["operations"] = _rows([], skipped, {}, None)
         measurements["refusal"] = "no_candidates"

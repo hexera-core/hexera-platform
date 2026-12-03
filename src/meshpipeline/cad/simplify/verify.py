@@ -198,6 +198,21 @@ BOUND_FIRST = True
 #: containment the bound rests on); more, and the group is not one-signed and the bound is not used
 CONTAIN_TOL = 0.01
 
+#: THE CLOCK'S WORDS, every one a job or a check may answer with when time ran out (a child killed on its deadline,
+#: a solver past its own, a step not started): out_of_time() reads any of them, so a clock-out is never taken for a
+#: failure of the part
+OUT_OF_TIME = ("out of time", "timed out", "ran past its time")
+
+
+def out_of_time(answer) -> bool:
+    """Whether a job's answer, or a reason, says the clock ran out (OUT_OF_TIME)."""
+    if isinstance(answer, Mapping):
+        if answer.get("timed_out"):
+            return True
+        answer = answer.get("why", "")
+    return any(w in str(answer or "") for w in OUT_OF_TIME)
+
+
 DRIVER = "driver"
 PIECE = "piece"
 
@@ -819,7 +834,7 @@ def solve_ccx(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: 
         p = subprocess.run(["env", *pins, ccx, "-i", "job"], cwd=work, capture_output=True, text=True,
                            timeout=max(1.0, budget_s), stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "why": "the solve ran past its time"}
+        return {"ok": False, "why": "the solve ran past its time", "timed_out": True}
     solve_s = time.monotonic() - t1
     blocks, energy = read_dat(work / "job.dat")
     if p.returncode != 0 or energy is None:
@@ -1580,7 +1595,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             groups, together, ccuts, cfailed = cut
             measured = solve_pieces(ccuts, 0.0)
             for e in [*cfailed.values(), *measured.values()]:
-                if not e.ok and any(w in str(e.why) for w in ("out of time", "timed out")):
+                if not e.ok and out_of_time(e.why):
                     return {"ok": False, "method": "clusters", "why": f"{e.id}: {e.why}"}
                 if not e.ok or e.estimate is None or (e.cut_mismatch or 0.0) > CUT_MISMATCH_LIMIT:
                     return None
@@ -1862,7 +1877,7 @@ def _retry_mesh(r: Mapping) -> bool:
     """A failed job that another mesher mode might answer: not one that ran out of time, and not a mesh too large
     to solve (it is as large meshed any other way)."""
     why = str(r.get("why", ""))
-    return not (r.get("ok") or r.get("timed_out") or "tets is more" in why or "out of time" in why
+    return not (r.get("ok") or out_of_time(r) or "tets is more" in why
                 or "no trimmed end faces" in why)
 
 

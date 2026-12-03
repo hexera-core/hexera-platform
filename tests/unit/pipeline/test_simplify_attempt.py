@@ -157,12 +157,21 @@ def test_on_in_the_deployment_but_not_asked_for_it_touches_nothing(tmp_path, mon
 @pytest.mark.parametrize("over, outcome", [
     ({"simplify_report": {}}, "no_report"),
     ({"simplify_status": "none"}, "no_candidates"),
-    ({"simplify_status": "inconclusive"}, "no_candidates"),
+    ({"simplify_status": "inconclusive"}, "inspection_inconclusive"),
 ])
 def test_without_removable_candidates_nothing_is_attempted(tmp_path, simplifies, over, outcome):
     out = _run(_state(tmp_path, **over))
     assert out["simplify_attempt"]["outcome"] == outcome and "geometry" not in out
     assert simplifies == []
+
+
+def test_an_inspection_without_an_answer_is_never_told_as_nothing_to_remove(tmp_path, simplifies):
+    from meshpipeline.pipeline.simplify_result import OUTCOME_WORDS
+
+    out = _run(_state(tmp_path, simplify_status="inconclusive"))
+    assert out["simplify_attempt"]["status"] == "inconclusive"
+    said = OUTCOME_WORDS[out["simplify_attempt"]["outcome"]]
+    assert said and "No small holes" not in said and "meshed as uploaded" in said
 
 
 def test_a_triangle_file_is_not_rewritten(tmp_path, simplifies):

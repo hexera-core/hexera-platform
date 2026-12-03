@@ -132,3 +132,28 @@ def test_a_confirmation_drops_the_marks_so_they_never_outlive_their_part(live):
     live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
     _confirm(live, sid)
     assert live.evaluate("window.__chips.items('simp-held').length") == 0
+
+
+def test_a_face_marked_held_is_never_moved_or_dropped_by_marking_loads(live):
+    sid = "simpboth"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    _press(live, sid, "loaded")
+    _click(live, sid)                                              # the same face, now marking loads
+    live.wait_for("window.__asked.length === 2", timeout=10, what="the second click to be looked up")
+    live.wait_for(f"document.querySelector('#gstage-{sid} .sc-hint').textContent.includes('not both')", timeout=10,
+                  what="the hint to say a face cannot be both")
+    m = _marks(live, sid)
+    assert m["held"] == ["Face_12"] and m["loaded"] == []
+    live.evaluate("window.__seq = 1")                              # another face: marked, and the hint is its own again
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-loaded').length === 1", timeout=10, what="the loaded face to be marked")
+    assert "Click faces on the part" in _marks(live, sid)["hint"]
+    _press(live, sid, "held")                                      # back to held: a click on the held face unmarks it
+    live.evaluate("window.__seq = 0")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 0", timeout=10, what="the held face to be unmarked")
+    assert _marks(live, sid)["loaded"] == ["Face_2"]

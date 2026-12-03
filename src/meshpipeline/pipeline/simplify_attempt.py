@@ -41,8 +41,8 @@ _SIMPLIFIABLE_SUFFIXES = {".step", ".stp"}
 def _declined(reason: str, *, outcome: str, status: str = "", detail: dict | None = None) -> dict:
     """Nothing was changed, and the run says why. Never an error: the gate judges the geometry.
 
-    `outcome` is the same why as a closed word (off, not_requested, no_report, no_candidates, no_geometry, format,
-    timeout, unavailable, refused, failed, not_promoted, not_proved). `status` is "inconclusive"
+    `outcome` is the same why as a closed word (off, not_requested, no_report, inspection_inconclusive,
+    no_candidates, no_geometry, format, timeout, unavailable, refused, failed, not_promoted, not_proved). `status` is "inconclusive"
     when OUR side gave no answer (a clock, a missing tool, an error) and "refused" when the check
     answered no - neither says anything about the part beyond that."""
     record = {"attempted": False, "reason": reason, "outcome": outcome}
@@ -111,7 +111,12 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     report = dict(state.get("simplify_report") or {})
     if not report:
         return _declined("this run carries no simplification inspection to act on", outcome="no_report")
-    if str(state.get("simplify_status", "") or "") != "candidates":
+    status = str(state.get("simplify_status", "") or "")
+    if status == "inconclusive":
+        # inspection fell over or ran out of time: it says nothing about the part, so never "nothing to remove"
+        return _declined("the simplification inspection did not reach an answer",
+                         outcome="inspection_inconclusive", status="inconclusive")
+    if status != "candidates":
         return _declined("inspection found no feature a simplification could remove",
                          outcome="no_candidates")
 
@@ -240,6 +245,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             "load_source": str(measured.get("load_source") or "standard"),
             "load_note": str(measured.get("load_note") or ""),
             "load_note_kind": str(measured.get("load_note_kind") or ""),
+            "marks_lost": bool(measured.get("marks_lost")),
             "summary": simplified_report.summary,
             # where the attempt's time went: removal, check, the whole simplification and the staging proof
             "seconds": seconds,

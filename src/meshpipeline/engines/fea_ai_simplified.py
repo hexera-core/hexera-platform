@@ -37,6 +37,10 @@ logger = logging.getLogger(__name__)
 
 RULE = "AI-fea-10"
 SOURCE = "the part as uploaded"
+#: the most the upload's staging and measuring may hold the run up. The stage card measured the same file, so this
+#: is normally a cache read; past it the run asks its own AI step, as before. (The measuring thread cannot be
+#: stopped; it finishes on its own and only its answer is dropped.)
+MEASURE_ORIGINAL_S = 60.0
 
 
 # #
@@ -180,7 +184,7 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
                    run=None) -> dict | None:
     """AI-fea-10: {"args": the original's answer carried to this part, "carried", "dropped", "key"} for a run whose
     geometry is a simplified one; None when the run is not simplified or any step is missing (the run then asks its
-    AI step on its own part, as before). Never raises."""
+    AI step on its own part, as before). Raises only when the worker is fenced, as the run's own AI step does."""
     if not (state or {}).get("simplify_lineage") or int(record.get("bodies") or 1) > 1:
         return None
     from meshpipeline.engines import fea_ai as FA
@@ -190,8 +194,18 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
         # no AI step to carry: staging and measuring the upload again would be spent for an answer decide() refuses
         return None
 
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    from meshpipeline.contracts.execution_guard import StaleWorkerFenced
+
     try:
-        measured = await asyncio.to_thread(_measure_original, state)
+        wait = min(MEASURE_ORIGINAL_S, FD.ai_wait_s(run))
+        if wait <= 0.0:
+            return None  # no time for the AI step at all: the run's own path says so
+        try:
+            measured = await asyncio.wait_for(asyncio.to_thread(_measure_original, state), timeout=wait)
+        except TimeoutError:
+            logger.warning("fea ai: the part as uploaded was not measured within %.0f s - job_id=%s", wait, job_id)
+            return None
         if measured is None:
             return None
         o_record, o_surface, o_diag = measured
@@ -208,6 +222,8 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
         if args is None:
             return None
         return {"args": args, "key": ai.get("key", ""), "faces_matched": len(faces), **info}
+    except (StaleExecutionPublish, StaleWorkerFenced):
+        raise  # a newer generation owns the run: this worker stops, it does not fall back
     except Exception as exc:  # noqa: BLE001 - the run asks its own AI step, as before
         logger.warning("fea ai: the part as uploaded could not be asked about (%s) - job_id=%s",
                        type(exc).__name__, job_id)

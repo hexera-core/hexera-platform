@@ -1549,3 +1549,29 @@ Verified:
 - 47-part rescreen: the same seven parts are kept with the same features. nist_ctc_05 flips at its clock's edge, as before.
 - Live on raymond (4bdd981a7): the heat sink kept 24 fillets (0.003%, 28.0 s check) and the tee kept 8 holes (0.004%,
   63.8 s check).
+
+## 2026-12-04 (late) - a third review: eight defects fixed, and how the branch will be split
+
+A third correctness review of the branch found eight defects in the product and one process point. All eight are
+fixed and tested in this change:
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a solver past its own deadline answers "the solve ran past its time", which no out-of-time matcher read, so a check that ran out of time was told as "removing the features would change the result too much" | one matcher, `verify.out_of_time` (the clock's words plus `timed_out`), used by `_ran_out`, the cluster package and `_retry_mesh`; both solvers' timeouts set `timed_out` |
+| 2 | an inspection that fell over or ran out of time was told as "no small holes or fillets were found" | its own outcome, `inspection_inconclusive`, worded "could not be inspected ... in time" |
+| 3 | AI-fea-10 staged and measured the upload with no bound, before the run's own AI step | at most `MEASURE_ORIGINAL_S` (60 s) and never past `ai_wait_s`; skipped when that is 0 |
+| 4 | ...and turned a fenced worker's `StaleWorkerFenced` / `StaleExecutionPublish` into a quiet fallback | both re-raised, as the run's own AI step does |
+| 5 | one lost mark replaced the reason the customer's load was not used ("you marked only where it is held", "no load could be made") with "the faces could not all be found" | the lost marks are the reason only when they caused the fallback (both roles marked and one lost, or every mark lost); otherwise the reason stays and "some of the faces you marked could not be found" is added |
+| 6 | with both roles marked, the declaration said the check uses "a standard test load", then that it "solves under the supports and loads marked" | the marks are read first; the simplify sentence then names the customer's load |
+| 7 | while marking loads, a click on a face marked held dropped it from held (and the reverse) | a click toggles only the active role's row; a face in the other role is refused with "A face is either where the part is held or where it is loaded, not both"; the full-row limit is now said while marking too |
+| 8 | a `cad_simplify` tick on a run aimed at shared dev or production would have turned simplification on there | the flag is keyed on the target: only a personal environment states it |
+
+**How the branch will be split (point 9).** No pull request yet: the branch is not at the quality bar. When it is, it
+goes in as four reviewable pull requests, each green on its own and each off by default (CAD_SIMPLIFY_ENABLED):
+1. the kernel and the check: `cad/simplify/` (recognise, remove, verify, fe_solve, inspect) with its unit tests and
+   the settings (about 3.6k lines);
+2. the run: the inspection node, the attempt, promotion, the result section, the simplified STEP's delivery and its
+   migration (about 1k lines);
+3. the customer's choice: the FEA stage's box and marks, the confirmation and declaration, the console, and the
+   deploy flag (about 0.5k lines);
+4. AI-fea-10: the upload's AI judgement carried to the simplified part (about 0.25k lines).

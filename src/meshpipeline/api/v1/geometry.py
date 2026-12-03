@@ -1116,10 +1116,11 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     if _repair_said:
         message = f"{message} {_repair_said}"        # the intake reads the form's repair choice
     from meshpipeline.application.geometry_confirmation import simplify_sentence
-    _simplify_said = simplify_sentence(body.simplify)
+    simplify_faces = await _marked_faces(str(session_id), body)
+    _simplify_said = simplify_sentence(body.simplify, own_load=bool(simplify_faces.get("held")
+                                                                     and simplify_faces.get("loaded")))
     if _simplify_said:
         message = f"{message} {_simplify_said}"      # ...and its simplification choice
-    simplify_faces = await _marked_faces(str(session_id), body)
     if simplify_faces:
         message = f"{message} {marked_faces_sentence(simplify_faces)}"
     patches = patches_from(body)

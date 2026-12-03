@@ -100,7 +100,7 @@ export function bindSimplifyChoice(root) {
       b.setAttribute("aria-pressed", on ? "true" : "false");
       b.textContent = on ? MARK_WORDS.done : MARK_WORDS[b.dataset.role];
     }
-    setMarking(role ? ROLE_BOX[role] : null);
+    setMarking(role ? ROLE_BOX[role] : null, (line) => { if (hint) hint.textContent = line || MARK_WORDS.marking; });
     if (hint) hint.textContent = role ? MARK_WORDS.marking : "";
   };
   set.addEventListener("click", (e) => {

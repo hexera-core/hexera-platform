@@ -296,3 +296,12 @@ def test_a_refusal_made_before_anything_was_measured_says_why_and_claims_no_esti
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                     "detail": {"measurements": {"operations": []}}}})
     assert s["said"].startswith("Removing the features would change the result too much")
+
+
+def test_a_fallback_with_its_own_cause_also_says_marks_were_lost():
+    from meshpipeline.pipeline.simplify_result import MARKS_ALSO_LOST, MARKS_FELL_BACK, _said
+    v = {"estimated_change": -1e-5, "budget": 1e-3}
+    said = _said(1, {"hole": 1, "fillet": 0}, v, "standard", "one_role", marks_lost=True)
+    assert MARKS_FELL_BACK["one_role"].strip() in said and said.endswith(MARKS_ALSO_LOST.strip())
+    assert "could not all be found" not in said
+    assert not _said(1, {"hole": 1, "fillet": 0}, v, "standard", "one_role").endswith(MARKS_ALSO_LOST.strip())

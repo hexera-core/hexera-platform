@@ -1605,8 +1605,9 @@ jobs:
       # inputs, and these settings are declarative, so anything short of keying on the target would
       # be dropped by the next merge. Personal environments retain the explicit cad_repair opt-in.
       CAD_REPAIR_ENABLED: ${{ (needs.target.outputs.deployment_id == 'prod' || needs.target.outputs.deployment_id == 'dev' || inputs.cad_repair) && 'true' || '' }}
-      # Personal environments only, on the cad_simplify tick; empty (not stated) everywhere else.
-      CAD_SIMPLIFY_ENABLED: ${{ inputs.cad_simplify && 'true' || '' }}
+      # Personal environments only, on the cad_simplify tick; empty (not stated) everywhere else - keyed on the
+      # target, so a tick on a run aimed at shared dev or production (an empty slug) states nothing there.
+      CAD_SIMPLIFY_ENABLED: ${{ needs.target.outputs.deployment_id != 'prod' && needs.target.outputs.deployment_id != 'dev' && inputs.cad_simplify && 'true' || '' }}
       # THE IN-PROGRESS MESH FRAME. A repository variable rather than a dispatch tick: the input
       # budget is a hard ceiling GitHub enforces by refusing the whole workflow, and this feature
       # needs TWO levers set together (MESH_SNAPPY_RANKS=1 beside it, or a frame is never read),

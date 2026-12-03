@@ -46,7 +46,12 @@ def test_a_ticked_deploy_still_declares_it_and_unrelated_drift_is_still_refused(
 def test_the_tick_reaches_the_api_the_fleet_and_the_worker_env():
     wf = WORKFLOW.read_text(encoding="utf-8")
     # a personal opt-in only: neither shared dev nor production turns it on by itself
-    assert "CAD_SIMPLIFY_ENABLED: ${{ inputs.cad_simplify && 'true' || '' }}" in wf
+    line = next(x for x in wf.splitlines() if x.strip().startswith("CAD_SIMPLIFY_ENABLED:"))
+    # keyed on the target, not the tick alone: a tick on a run aimed at shared dev or production states nothing there
+    assert "needs.target.outputs.deployment_id != 'prod'" in line
+    assert "needs.target.outputs.deployment_id != 'dev'" in line
+    assert "inputs.cad_simplify && 'true' || ''" in line
+    assert sum(1 for x in wf.splitlines() if x.strip().startswith("CAD_SIMPLIFY_ENABLED:")) == 1
     assert 'API_ENV_PAIRS+=("CAD_SIMPLIFY_ENABLED=${CAD_SIMPLIFY_ENABLED}")' in API.read_text(encoding="utf-8")
     assert 'WORKER_METADATA+=("cad-simplify-enabled=${CAD_SIMPLIFY_ENABLED}")' in FLEET.read_text(encoding="utf-8")
     assert '"cad-simplify-enabled:CAD_SIMPLIFY_ENABLED"' in BOOT.read_text(encoding="utf-8")

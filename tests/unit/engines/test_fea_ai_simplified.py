@@ -5,6 +5,7 @@ import asyncio
 import json
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines import fea_ai_simplified as FAS
 
@@ -133,3 +134,58 @@ def test_with_the_ai_step_off_the_upload_is_not_measured_again(monkeypatch):
     state = {"simplify_lineage": {"replaced_geometry": {"ref": {}}}}
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
     assert measured == []
+
+
+def _ai_on(monkeypatch):
+    from meshpipeline.engines import fea_ai as FA
+    from meshpipeline.engines import fea_driver as FD
+    monkeypatch.setattr(FA, "FEA_AI", True)
+    monkeypatch.setattr(FD, "ai_wait_s", lambda run: 300.0)
+    return {"simplify_lineage": {"replaced_geometry": {"ref": {}}}}
+
+
+def test_a_slow_measure_of_the_upload_falls_back_within_its_bound(monkeypatch):
+    import time
+    state = _ai_on(monkeypatch)
+    monkeypatch.setattr(FAS, "MEASURE_ORIGINAL_S", 0.05)
+    monkeypatch.setattr(FAS, "_measure_original", lambda state: time.sleep(0.5))
+
+    async def _timed():
+        t0 = time.monotonic()
+        got = await FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")
+        return got, time.monotonic() - t0
+    got, took = asyncio.run(_timed())
+    assert got is None and took < 0.45   # the run went on before the measure finished
+
+
+def test_the_bound_is_never_past_what_the_ai_step_may_wait(monkeypatch):
+    from meshpipeline.engines import fea_driver as FD
+    state = _ai_on(monkeypatch)
+    monkeypatch.setattr(FD, "ai_wait_s", lambda run: 0.0)
+    called = []
+    monkeypatch.setattr(FAS, "_measure_original", lambda state: called.append(1) or None)
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
+    assert called == []
+
+
+@pytest.mark.parametrize("stale", ["fenced", "publish"])
+def test_a_fenced_worker_stops_and_never_falls_back(monkeypatch, stale):
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    from meshpipeline.contracts.execution_guard import StaleWorkerFenced
+    state = _ai_on(monkeypatch)
+    exc = StaleWorkerFenced("fea ai decision", "j", 2) if stale == "fenced" else StaleExecutionPublish("stale")
+
+    def _raise(state):
+        raise exc
+    monkeypatch.setattr(FAS, "_measure_original", _raise)
+    with pytest.raises(type(exc)):
+        asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j"))
+
+
+def test_any_other_failure_still_falls_back(monkeypatch):
+    state = _ai_on(monkeypatch)
+
+    def _raise(state):
+        raise RuntimeError("kernel")
+    monkeypatch.setattr(FAS, "_measure_original", _raise)
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None

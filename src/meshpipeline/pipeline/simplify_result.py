@@ -20,6 +20,8 @@ OUTCOME_WORDS = {
     "off": "Simplification is not available here yet, so the part was meshed as uploaded.",
     "not_requested": "",
     "no_report": "The part was meshed as uploaded.",
+    "inspection_inconclusive": ("The part could not be inspected for small holes or fillets in time, so it was meshed "
+                                "as uploaded."),
     "no_candidates": "No small holes or fillets were found that could be removed, so the part was meshed as uploaded.",
     "no_geometry": "The part was meshed as uploaded.",
     "format": "Only STEP files can be simplified, so the part was meshed as uploaded.",
@@ -171,7 +173,8 @@ def _section(state: Mapping) -> dict:
                volume_change_pct=(None if t0.get("volume_change") is None
                                   else round(float(t0["volume_change"]) * 100.0, 4)),
                said=_said(len(removed), count, verification, load,
-                          str(attempt.get("load_note_kind") or ("picks_lost" if attempt.get("load_note") else ""))))
+                          str(attempt.get("load_note_kind") or ("picks_lost" if attempt.get("load_note") else "")),
+                          marks_lost=bool(attempt.get("marks_lost"))))
     if timed := _seconds(attempt.get("seconds"), verification):
         out["seconds"] = timed
     return out
@@ -197,7 +200,12 @@ MARKS_FELL_BACK = {
 }
 
 
-def _said(n: int, count: dict, verification: Mapping, load: str = "standard", why: str = "") -> str:
+#: beside a fallback with its own cause, when some marks were also not found
+MARKS_ALSO_LOST = " Some of the faces you marked could not be found on the part."
+
+
+def _said(n: int, count: dict, verification: Mapping, load: str = "standard", why: str = "", *,
+          marks_lost: bool = False) -> str:
     est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
     if est is None or budget is None:
         moved = ""
@@ -211,6 +219,8 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", wh
         moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
                  f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more.")
         moved += MARKS_FELL_BACK.get(why, "")
+        if marks_lost and why in ("one_role", "load_case_invalid"):
+            moved += MARKS_ALSO_LOST
     return f"Removed {_what(n, count)} to make the mesh smaller and the solve faster.{moved}"
 
 

@@ -1304,3 +1304,28 @@ def test_a_feature_whose_piece_reads_the_impossible_way_is_never_accepted():
     pv = _bound_verify(plate, simplified, feats, Backwards(), budget=0.00001, margin=1.0)
     assert pv.accepted == ()
     assert all(not e.ok and "cannot make" in e.why for e in pv.estimates)
+
+
+@pytest.mark.parametrize("answer", [
+    {"ok": False, "why": "the solve ran past its time", "timed_out": True},
+    {"ok": False, "why": "the solve ran past its time"},
+    {"ok": False, "why": "timed out"},
+    {"ok": False, "why": "out of time before its region was cut"},
+    "Face_3: the solve ran past its time",
+])
+def test_every_clock_word_is_read_as_out_of_time(answer):
+    assert V.out_of_time(answer)
+
+
+@pytest.mark.parametrize("answer", [{"ok": True}, {"ok": False, "why": "the mesh has 9 tets is more than 5"}, "", None])
+def test_a_real_failure_is_not_read_as_out_of_time(answer):
+    assert not V.out_of_time(answer)
+
+
+def test_both_solvers_say_their_timeout_in_the_clock_s_words():
+    import inspect
+
+    from meshpipeline.cad.simplify import fe_solve
+    for src in (inspect.getsource(V.solve_ccx), inspect.getsource(fe_solve.solve_meshed)):
+        at = src.index("ran past its time")
+        assert '"timed_out": True' in src[at:at + 80]

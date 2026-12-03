@@ -326,7 +326,7 @@ def test_squaring_an_inside_fillet_makes_an_inside_corner_and_squaring_an_outsid
 # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S)
 
 
-def _timed_verifier(seen, *, finished):
+def _timed_verifier(seen, *, finished, why="out of time"):
     """A check that records its deadline and verifies only the features whose radius is in `finished`; the clock
     stopped the others' solves (cad/simplify/verify._run's "out of time")."""
     import time
@@ -335,9 +335,9 @@ def _timed_verifier(seen, *, finished):
         seen.append(deadline - time.monotonic())
         done = {f.id: round(f.radius, 6) in finished for f in features}
         est = tuple(V.FeatureEstimate(f.id, True, estimate=-1e-5, cut_mismatch=0.0) if done[f.id]
-                    else V.FeatureEstimate(f.id, False, why="out of time") for f in features)
+                    else V.FeatureEstimate(f.id, False, why=why) for f in features)
         verdicts = tuple(V.FeatureVerdict(f.id, True, "accepted", -1e-5) if done[f.id]
-                         else V.FeatureVerdict(f.id, False, "not_verified", None, "out of time") for f in features)
+                         else V.FeatureVerdict(f.id, False, "not_verified", None, why) for f in features)
         n = sum(done.values())
         return V.PackageVerdict(verdicts, est, budget, margin, spent=1e-5 * n, estimated_change=-1e-5 * n)
     return verify
@@ -366,6 +366,17 @@ def test_a_check_that_ran_out_before_any_verdict_says_so(tmp_path, monkeypatch):
         simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished=set()))
     assert not (tmp_path / "out.step").exists()
     assert caught.value.measurements["check_out_of_time"] == 2 and "check_stopped" not in caught.value.measurements
+
+
+@pytest.mark.parametrize("why", ["the solve ran past its time", "timed out", "piece 3: out of time"])
+def test_every_word_the_clock_answers_with_reads_as_out_of_time(tmp_path, monkeypatch, why):
+    # a solver past its own deadline says "ran past its time": never told as "would change the result too much"
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CHECK_S", 90.0)
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused, match="could not verify the removals within its 90 s limit") as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished=set(), why=why))
+    assert caught.value.measurements["check_out_of_time"] == 2
+    assert "change the result" not in str(caught.value)
 
 
 # THE REMOVAL'S OWN CLOCK (CAD_SIMPLIFY_REMOVE_S)
@@ -567,6 +578,49 @@ def test_a_mark_that_could_not_be_found_still_keeps_the_features_beside_it(tmp_p
     radius = {c.id: round(c.radius, 3) for c in recognise(_read_shape(src))[0]}
     assert [radius[fid] for fid in kept] == [4.0], rows                      # the hole under the lost mark is kept
     assert not any(fid in call["features"] for call in seen for fid in kept)  # and never offered to the check
+
+
+def _lost_pick():
+    return {"id": "Face_999", "sig": {"area_m2": 2e-5, "centroid_m": [0.080, 0.030, 0.005]}}
+
+
+def _ends(src):
+    boxes = _faces_of(src)
+    return (next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6),
+            next(i for i, b in enumerate(boxes, 1) if abs(b[0] - 200) < 1e-6 and abs(b[3] - 200) < 1e-6))
+
+
+def test_one_role_marked_stays_the_reason_when_a_mark_is_also_lost(tmp_path):
+    # the customer marked only where it is held: that is why the standard load is used, not the mark that was lost
+    src = _write_plate(tmp_path / "part.step")
+    end0, _ = _ends(src)
+    picks = {"held": [_pick(src, end0), _lost_pick()], "diag_m": _diag_m(src)}
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier(set(), []), picks=picks)
+    m = caught.value.measurements
+    assert m["load_source"] == "standard" and m["load_note_kind"] == "one_role" and m["marks_lost"] is True
+    assert "only where it is held" in m["load_note"] and "could not be found" in m["load_note"]
+
+
+def test_a_lost_mark_that_left_one_role_is_the_reason(tmp_path):
+    # both roles were marked; the loaded mark was lost, so one role is all that was found: the lost mark is the cause
+    src = _write_plate(tmp_path / "part.step")
+    end0, _ = _ends(src)
+    picks = {"held": [_pick(src, end0)], "loaded": [_lost_pick()], "diag_m": _diag_m(src)}
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier(set(), []), picks=picks)
+    m = caught.value.measurements
+    assert m["load_source"] == "standard" and m["load_note_kind"] == "picks_lost" and "marks_lost" not in m
+
+
+def test_which_lost_marks_are_the_cause():
+    from meshpipeline.cad.simplify.simplify import NOTE_NO_LOAD, NOTE_ONE_ROLE, _lost_marks_are_the_cause
+    both, held = {"held": [1], "loaded": [1]}, {"held": [1]}
+    assert _lost_marks_are_the_cause(both, "user", "")
+    assert _lost_marks_are_the_cause(both, "standard", "")            # every mark lost: nothing else to blame
+    assert _lost_marks_are_the_cause(both, "standard", NOTE_ONE_ROLE)
+    assert not _lost_marks_are_the_cause(held, "standard", NOTE_ONE_ROLE)
+    assert not _lost_marks_are_the_cause(both, "standard", NOTE_NO_LOAD)
 
 
 def test_the_volume_cap_names_what_it_did_not_measure_by_its_own_reason(monkeypatch):

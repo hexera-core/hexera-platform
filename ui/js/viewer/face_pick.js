@@ -35,8 +35,15 @@ let asking = false, unwatch = null;
 let marking = null;
 export const MARK_BOXES = ["simp-held", "simp-loaded"];
 
-/** Turn marking on for a role, or off (null). */
-export function setMarking(role) { marking = MARK_BOXES.includes(role) ? role : null; }
+let markNote = null;   // where marking speaks (the box's hint): a line, or null for its own words again
+/** What a click on a face already marked for the OTHER role says: it is never moved there, nor dropped from there. */
+export const BOTH_ROLES = "A face is either where the part is held or where it is loaded, not both: unmark it there first.";
+
+/** Turn marking on for a role, or off (null). `note(line)` shows what a click could not do (null: back to the hint). */
+export function setMarking(role, note) {
+  marking = MARK_BOXES.includes(role) ? role : null;
+  markNote = marking && typeof note === "function" ? note : null;
+}
 export function markingRole() { return marking; }
 
 /** A press and its release are one click (not a turn of the model). */
@@ -132,16 +139,28 @@ export function hitOn(index, ray) {
   return { point: h.point.slice(), normal: n.map((v) => s * v) };
 }
 
+function chipIn(box, id) {
+  const it = chips.items(box).find((i) => i.kind === "face" && i.value && i.value.id === id);
+  return it ? { box, key: it.key } : null;
+}
+
+/** The chip a click on face `id` toggles: while marking, only the role's own (a face in the other role is refused,
+ *  {both: true}); otherwise the chat's or the notes' - marks belong to the box and are never dropped by a chat click. */
 function chipOf(id) {
-  for (const box of ["chat", "notes", ...MARK_BOXES]) {
-    const it = chips.items(box).find((i) => i.kind === "face" && i.value && i.value.id === id);
-    if (it) return { box, key: it.key };
+  if (marking) {
+    if (MARK_BOXES.some((b) => b !== marking && chipIn(b, id))) return { both: true };
+    return chipIn(marking, id);
+  }
+  for (const box of ["chat", "notes"]) {
+    const c = chipIn(box, id);
+    if (c) return c;
   }
   return null;
 }
 
 /** A click at `hit` (the point on the drawn part, metres): the face there is picked, or dropped when it already was.
- *  Resolves to {picked: id} | {dropped: id} | {full: true} | null (no face there, or not ready). */
+ *  Resolves to {picked: id} | {dropped: id} | {both: id} (marked for the other role) | {full: true} | null (no face
+ *  there, or not ready). */
 export async function pickAt(hit) {
   if (!ready() || !hit || asking) return null;
   asking = true;
@@ -151,10 +170,13 @@ export async function pickAt(hit) {
   finally { asking = false; }
   if (!f || !f.id || !ready()) return null;
   const had = chipOf(f.id);
+  if (had && had.both) { if (markNote) markNote(BOTH_ROLES); return { both: f.id }; }
+  if (markNote) markNote(null);
   if (had) { chips.remove(had.box, had.key); return { dropped: f.id }; }
   const box = marking || chips.active();
   if (chips.items(box).filter((i) => i.kind === "face").length >= MAX_FACES) {
     if (!marking) say(box, TOO_MANY_FACES);
+    else if (markNote) markNote(TOO_MANY_FACES);
     return { full: true };
   }
   const label = String(f.label || f.id).slice(0, 80);

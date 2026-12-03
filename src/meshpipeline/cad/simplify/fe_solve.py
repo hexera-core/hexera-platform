@@ -422,7 +422,7 @@ def solve_meshed(m, bcs: Sequence[tuple[np.ndarray, int, np.ndarray]], *, reacti
             u[keep], f[keep] = s.u, s.f
             s = Solution(u, f, s.energy, s.iterations, s.residual, s.inverted, s.times)
     except OutOfTime:
-        return {"ok": False, "why": "the solve ran past its time"}
+        return {"ok": False, "why": "the solve ran past its time", "timed_out": True}
     except (RuntimeError, np.linalg.LinAlgError, ValueError) as exc:
         return {"ok": False, "why": f"the iterative solve failed: {exc}"[:300]}
     if s.inverted:

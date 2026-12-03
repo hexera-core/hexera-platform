@@ -518,12 +518,21 @@ SIMPLIFY_SENTENCE = ("Simplify: on - small holes and fillets that barely change 
                      "before meshing, each one checked by a local simulation under a standard test load (under "
                      "0.1% change in stiffness; loads on or next to a removed feature can move the result more), "
                      "and the simplified STEP is delivered with the mesh.")
+#: ...when both where the part is held and where it is loaded were marked: the check solves under those, never the
+#: standard load (the marked-faces sentence that follows counts them)
+SIMPLIFY_SENTENCE_MARKED = ("Simplify: on - small holes and fillets that barely change the result may be removed "
+                            "before meshing, each one checked by a local simulation under the supports and loads "
+                            "you marked (under 0.1% change in stiffness), and the simplified STEP is delivered with "
+                            "the mesh.")
 
 
-def simplify_sentence(asked: bool) -> str:
+def simplify_sentence(asked: bool, *, own_load: bool = False) -> str:
     """What the declaration says about the FEA form's "Simplify for faster solves" box: one
-    sentence when it was ticked, nothing when it was not (the run is then the ordinary one)."""
-    return SIMPLIFY_SENTENCE if asked is True else ""
+    sentence when it was ticked, nothing when it was not (the run is then the ordinary one).
+    `own_load`: both roles were marked, so the check names the customer's load, not the standard one."""
+    if asked is not True:
+        return ""
+    return SIMPLIFY_SENTENCE_MARKED if own_load else SIMPLIFY_SENTENCE
 
 
 def confirmed_simplify(session_id: str) -> bool:
