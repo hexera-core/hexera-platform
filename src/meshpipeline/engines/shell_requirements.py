@@ -18,6 +18,7 @@ Percentages are of all the elements of the mesh.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 
 import numpy as np
@@ -103,15 +104,45 @@ def limits_in_force(req: Mapping | None) -> SQ.InForce:
             outer = lim.get("outer")
             aims.append((shape, key, str(lim["op"]), float(lim["target"]),
                          float(outer) if outer is not None else None, float(lim.get("share") or 0.0)))
-    return SQ.InForce(aims=tuple(aims)) if aims else SQ.IN_FORCE
+    # SHMESH-87c: quads are a preference unless held strictly - a triangle may take a quad's place for the user's aims
+    return SQ.InForce(aims=tuple(aims), tria_free=kind_of(req) is None) if aims else SQ.IN_FORCE
+
+
+#: SHMESH-87c: the words that hold a "quads only" strictly - "no triangles at all", "quads only, no exceptions",
+#: "strictly quads", "must be all quads", "100% quads". Without one, "quads only" / "no triangles" is the preference
+#: the Quads choice is: quads as much as possible, a triangle where it fits better
+STRICT_KIND = re.compile(r"\b(?:at\s+all|no\s+exceptions?|without\s+(?:any\s+)?exceptions?|strict(?:ly)?|must|never|"
+                         r"absolutely|mandatory|required|exclusively|pure(?:ly)?|(?:zero|0)\s+tri\w*)\b|100\s*%",
+                         re.I)
+
+
+def quads_strict(req: Mapping | None) -> bool:
+    """SHMESH-87c: the user held their mesh to quads in strict words (STRICT_KIND in their own "quads only" line, or
+    NOTE-14's "hard" said of every limit), or asked for a share of triangles at most (their number holds)."""
+    r = req or {}
+    k = r.get("kind") or {}
+    if k.get("tria_percent_max") is not None:
+        return True
+    rows = [x for x in r.get("rows") or [] if x.get("field") == "quads_only"]
+    if any(STRICT_KIND.search(str(x.get("quote") or "")) for x in rows):
+        return True
+    return any(str(e.get("strictness")) == "hard" and str(e.get("target")) == "all" for e in r.get("strictness") or [])
 
 
 def kind_of(req: Mapping | None) -> str | None:
-    """"triangles" (no quads are made), "quads" (no quad is cut to meet a user limit) or None."""
+    """"triangles" (no quads are made), "quads" (no quad is cut to meet a user limit) or None (quads preferred: the
+    rules' quad-dominant mesh, and with the user's aims a triangle where it fits better). SHMESH-87c: a "quads only"
+    is "quads" only when held strictly (quads_strict); else None."""
     k = (req or {}).get("kind") or {}
-    if k.get("shell") in ("triangles", "quads"):
-        return str(k["shell"])
-    return "quads" if k.get("tria_percent_max") is not None else None
+    if k.get("shell") == "triangles":
+        return "triangles"
+    if k.get("shell") == "quads" or k.get("tria_percent_max") is not None:
+        return "quads" if (quads_strict(req) or not QUADS_PREFERRED) else None
+    return None
+
+
+#: SHMESH-87c: a "quads only" without strict words is the Quads preference (off: every "quads only" strict, as before)
+QUADS_PREFERRED = True
 
 
 def structure_of(req: Mapping | None) -> str | None:
@@ -334,8 +365,8 @@ def _limit_row(lim: Mapping, mesh, q: Mapping, t: Mapping) -> dict:
         return {"applied": False, "met": None, "delivered": f"not applied - {name} of this kind is not a measure of "
                                                              "shell elements"}
     vals = [d[figs[k]] for k, d in (("quad", q), ("tria", t)) if k in figs and d]
-    got = MR.limit_row(lim, _at(np.concatenate(vals) if vals else np.zeros(0), lim.get("target"), lim.get("outer")),
-                       mesh.n_elements)
+    v_all = _at(np.concatenate(vals) if vals else np.zeros(0), lim.get("target"), lim.get("outer"))
+    got = MR.limit_row(lim, v_all, mesh.n_elements)
     # SHMESH-51o33: the base of the share said in words, and the share of the elements the line reads (a line of
     # triangles' angles: 4 triangles of 63 are 0.007% of a 54,000-element mesh but 6.3% of its triangles)
     shapes = [k for k in ("quad", "tria") if k in figs]
@@ -345,10 +376,132 @@ def _limit_row(lim: Mapping, mesh, q: Mapping, t: Mapping) -> dict:
         got["read_elements"] = n_read
         got["outside_pct_of_read"] = MR.pct(int(got.get("outside") or 0), n_read)
         what = "triangles" if shapes == ["tria"] else "quads" if shapes == ["quad"] else "elements it reads"
-        if got.get("outside"):
+        if got.get("outside") and not AIM_WORDS:
             got["delivered"] = (f"{got['delivered']} (the share is of all {mesh.n_elements:,} elements; of the "
                                 f"{n_read:,} {what} it is {got['outside_pct_of_read']:g}%)")
+    if AIM_WORDS:
+        # (element numbers over quads then triangles, from the measures themselves: a caller may pass a stand-in mesh
+        # that knows only its element count - the per-plate checks of the structured steps)
+        nq = len(next(iter(q.values()))) if q else 0
+        ids = np.concatenate([np.arange(len(d[figs[k]])) + (0 if k == "quad" else nq)
+                              for k, d in (("quad", q), ("tria", t)) if k in figs and d]) if vals else np.zeros(0, int)
+        _aim(got, lim, v_all, ids.astype(np.int64), mesh.n_elements)
     return got
+
+
+def missed(r: Mapping) -> bool:
+    """A row the mesh is still short of, for the steps that choose between meshes: a judged row not met, or an aim
+    (NOTE-14 amended: told, never "not met") with elements past what the user allowed."""
+    return r.get("met") is False or bool(r.get("aim") and int(r.get("excess_aim") or 0) > 0)
+
+
+#: NOTE-14 (amended) / SHMESH-26: a shell's quality limit is told as an aim - the share of all elements inside the
+#: target, in the band the user allowed (with the share they allowed), and past it - and is never "not met" unless they
+#: said it is hard. Off: the words as before
+AIM_WORDS = True
+#: an aim past what was allowed on at most this share of all elements is met on "nearly all" elements; on at most
+#: AIM_MOST "most"; past that it is told as aimed at, with the share inside
+AIM_NEARLY = 0.01
+AIM_MOST = 0.1
+
+
+def share_of(k: int, n: int) -> str:
+    """k of n as a percent that never reads 0% or 100% unless it is: 99.96%, not 100%; 0.004%, not 0%."""
+    if n <= 0 or k <= 0:
+        return "0%"
+    if k >= n:
+        return "100%"
+    p = 100.0 * k / n
+    for d in (3, 4, 5, 6, 8):
+        s = f"{float(f'{p:.{d}g}'):g}"
+        if 0.0 < float(s) < 100.0:
+            return f"{s}%"
+    return f"{p:g}%"
+
+
+def _aim(got: dict, lim: Mapping, v: np.ndarray, ids: np.ndarray, n: int) -> None:
+    """NOTE-14 (amended): the row of one quality limit as an aim, in place - its shares (inside the target, in the band,
+    beyond it), the elements past what was allowed (`excess`), its status, its plain words, and the elements past the
+    outer limit (or past the target when there is none: `_past`, for the places)."""
+    unit, least = MEASURES[str(lim["measure"])][2], lim["op"] == ">="
+    target, outer, share = float(lim["target"]), lim.get("outer"), float(lim.get("share") or 0.0)
+    outside, beyond = int(got.get("outside") or 0), int(got.get("beyond") or 0)
+    allowed = int(math.floor(share * n + 1e-9))
+    band = outside - beyond
+    excess = beyond + max(0, band - allowed) if outer is not None else max(0, outside - allowed)
+    past = (v < (outer if outer is not None else target)) if least else (v > (outer if outer is not None else target))
+    side_in, side_out = ("over", "under") if least else ("under", "over")
+    T = f"{_g(target)}{unit}"
+    words = [f"{share_of(n - outside, n)} {side_in} {T}"]
+    allow = f" ({_g(100.0 * share)}% allowed)" if share > 0 else ""
+    if outer is not None:
+        O = f"{_g(float(outer))}{unit}"
+        words.append(f"{share_of(band, n)} between {T} and {O}{allow}")
+        words.append(f"none {side_out} {O}" if not beyond else f"{share_of(beyond, n)} ({beyond:,}) {side_out} {O}")
+    elif outside:
+        words.append(f"{share_of(outside, n)} ({outside:,}) {side_out} it{allow}")
+    if outside and got.get("worst") is not None:
+        words.append(f"the worst {_g(float(got['worst']))}{unit}")
+    status = ("Nearly all" if excess <= AIM_NEARLY * n else "Most" if excess <= AIM_MOST * n else "Aimed at")
+    got.update(aim=True, within=n - outside, band=band, allowed=allowed, excess_aim=excess,
+               within_pct=MR.pct(n - outside, n), band_pct=MR.pct(band, n), beyond_pct=MR.pct(beyond, n),
+               aim_status=status if excess else "Met", aim_shown=f"{share_of(excess, n)} past what you allowed",
+               _past=ids[np.flatnonzero(past)] if len(ids) == len(v) else np.zeros(0, dtype=np.int64))
+    if not outside:
+        got["delivered"] = "every element is inside it"
+        return
+    said = ", ".join(words)
+    lead = {"Nearly all": "nearly all - ", "Most": "most - ", "Aimed at": "aimed at - "}
+    got["delivered"] = f"{lead[status]}{said}" if excess else said
+
+
+def places_of(mesh, idx) -> int:
+    """How many separate places the elements `idx` (numbers over quads then triangles) sit in: elements that share a
+    node are one place."""
+    idx = np.unique(np.asarray(idx, dtype=np.int64))
+    if not len(idx):
+        return 0
+    parent = list(range(len(idx)))
+
+    def root(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    seen: dict[int, int] = {}
+    for k, e in enumerate(idx.tolist()):
+        for v in mesh.element_nodes(int(e)).tolist():
+            j = seen.setdefault(int(v), k)
+            if j != k:
+                ra, rb = root(j), root(k)
+                if ra != rb:
+                    parent[rb] = ra
+    return len({root(k) for k in range(len(idx))})
+
+
+def criteria_words(rep: Mapping | None) -> str:
+    """NOTE-14 (amended): the one line that says how the mesh stands against the user's quality aims: "Meets your
+    criteria." when every share is within what they allowed; else "Meets your criteria on nearly all elements" (or
+    "most elements") with how many elements, in how many places, on which lines. "" with no quality aim."""
+    rows = [r for r in (rep or {}).get("rows") or [] if "excess_aim" in r]
+    if not rows:
+        return ""
+    over = [r for r in rows if int(r.get("excess_aim") or 0) > 0]
+    if not over:
+        return "Meets your criteria."
+    how = "most" if any(r.get("aim_status") != "Nearly all" for r in over) else "nearly all"
+    each = "; ".join(f"{_short_ask(r)}: {int(r['excess_aim']):,} element{'' if int(r['excess_aim']) == 1 else 's'}"
+                     for r in over)
+    spots = int((rep or {}).get("aim_places") or 0)
+    where = f", in {spots} place{'' if spots == 1 else 's'}" if spots else ""
+    return f"Meets your criteria on {how} elements. Past what you allowed: {each}{where}."
+
+
+def _short_ask(r: Mapping) -> str:
+    """An ask as a short name: its words up to an allowance in brackets ("Warpage < 15°")."""
+    a = str(r.get("asked") or "").split(" (")[0].strip()
+    return a[:1].upper() + a[1:]
 
 
 def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: Mapping | None = None) -> dict | None:
@@ -365,6 +518,7 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
     limits = {lim["id"]: lim for lim in req.get("limits") or []}
     n, nq, nt = mesh.n_elements, len(mesh.quads), len(mesh.trias)
     rows = []
+    past_all: list[np.ndarray] = []
     for row in req["rows"]:
         field = str(row["field"])
         placed = None
@@ -384,11 +538,24 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
             got = _limit_row(limits[row["id"]], mesh, q, t)
         elif field in ("global", "min_edge", "max_edge", "growth", "thickness"):
             got = _size_row(row, field, mesh, sizing, req)
+        elif field == "quads_only" and kind_of(req) is None:
+            # SHMESH-87c: "quads only" without strict words is the Quads preference - a setting applied, told
+            got = {"applied": True, "outside": nt, "outside_pct": _pct(nt, n), "met": True if not nt else None,
+                   "preferred": True,
+                   "delivered": "every element is a quad" if not nt else
+                   f"mostly quads - {nt:,} triangle{'' if nt == 1 else 's'} ({share_of(nt, n)}) where a quad would "
+                   "have been badly shaped"}
         elif field == "quads_only":
             got = {"applied": True, "outside": nt, "outside_pct": _pct(nt, n), "met": nt == 0,
                    "delivered": "every element is a quad" if not nt else
                    f"{_n(nt, n)} are triangles: where four-sided elements cannot fill a face inside the solver's own "
                    "limits, a triangle closes it"}
+            cost = _quads_cost(mesh, req, q)
+            if cost:
+                # SHMESH-87c: held strictly, and it cost the user's aims something: said plainly
+                got["delivered"] += (f"; held to quads as you asked - {cost:,} quad{'' if cost == 1 else 's'} outside "
+                                     f"your limits could each have been two triangles inside them")
+                got["quads_cost"] = cost
         elif field == "triangles_only":
             got = {"applied": True, "outside": nq, "outside_pct": _pct(nq, n), "met": nq == 0,
                    "delivered": "every element is a triangle" if not nq else f"{_n(nq, n)} are quads"}
@@ -407,9 +574,28 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
         else:  # quadratic
             got = {"applied": False, "met": None, "delivered": "not applied - shell elements are made as 4-node quads "
                                                                "and 3-node triangles"}
+        past = got.pop("_past", None)
+        if past is not None and len(past):
+            past_all.append(past)
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
-    return MR.finish_report(rows, n, DEFINITIONS)
+    out = MR.finish_report(rows, n, DEFINITIONS)
+    if any(int(r.get("excess_aim") or 0) for r in out["rows"]) and past_all:
+        # NOTE-14 (amended): where the elements past an outer limit sit - how many separate places
+        out["aim_places"] = places_of(mesh, np.concatenate(past_all))
+    if any("excess_aim" in r for r in out["rows"]):
+        out["criteria"] = criteria_words(out)
+    return out
+
+
+def _quads_cost(mesh, req: Mapping, q: dict) -> int:
+    """SHMESH-87c: on a mesh held to quads strictly, the quads outside one of the user's targets that two triangles
+    inside every target and every solver limit could have taken the place of (0 with no aim)."""
+    lim = limits_in_force(req)
+    if not lim.aims or not len(mesh.quads) or not q:
+        return 0
+    bad = np.flatnonzero(SQ.aim_score(q, "quad", lim, len(mesh.quads)) > 0)
+    return int(SQ.clean_cut(mesh.xyz, mesh.quads[bad], lim).sum()) if len(bad) else 0
 
 
 def line(row: Mapping) -> str:
@@ -423,10 +609,14 @@ def words(rep: Mapping | None) -> list[str]:
 
 
 def summary(rep: Mapping | None, not_applied: int = 0) -> str:
-    """The one line the closing message carries ("From your notes: ...")."""
-    return MR.summary(rep, kind="shell", not_applied=not_applied)
+    """The one line the closing message carries ("From your notes: ..."); with quality aims, led by how the mesh
+    stands against them (criteria_words)."""
+    said = MR.summary(rep, kind="shell", not_applied=not_applied)
+    lead = criteria_words(rep)
+    return f"{lead} {said}".strip() if lead else said
 
 
 __all__ = ["BAND", "DEFINITIONS", "FIGURES", "MIN_MARGIN", "RULE_LIMITS", "RULE_REPORT", "RULE_SIZES",
            "CHORD_SHARE", "HOLE_PER_TURN", "SHAPE_PER_TURN", "chord_size", "curved_size", "figures_of",
-           "kind_of", "limits_in_force", "line", "report", "size_plan", "summary", "words"]
+           "criteria_words", "kind_of", "limits_in_force", "line", "missed", "places_of", "quads_strict", "report", "share_of",
+           "size_plan", "summary", "words"]

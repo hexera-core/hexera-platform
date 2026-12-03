@@ -10,6 +10,7 @@ import pytest
 from tests.unit.engines.test_shell_requirements import criteria
 
 from meshpipeline.engines import shell_quality as SQ
+from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_run
 from meshpipeline.engines.gmsh import shell_adapter as sa
 from meshpipeline.engines.gmsh import shell_quality_passes as QP
@@ -170,7 +171,7 @@ def test_the_users_lines_are_the_lines_while_they_set_any():
     lines = QP.lines_in_force(applied, req)
     assert {ln["kind"] for ln in lines} == {"user", "solver"}
     jac = next(r for r in applied["requirements"]["rows"] if r["field"] == "limit:jacobian")
-    assert jac["met"] is False
+    assert SR.missed(jac) and jac["met"] is None          # NOTE-14 (amended): an aim, short of it
     got, applied2, rec = QP.run(mesh, applied, req, deadline=None)
     assert rec is not None and rec["kept"] >= 1
     jac2 = next(r for r in applied2["requirements"]["rows"] if r["field"] == "limit:jacobian")
