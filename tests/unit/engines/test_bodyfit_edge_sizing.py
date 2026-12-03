@@ -204,3 +204,15 @@ def test_the_edge_cells_stay_at_the_edges_and_the_panels_keep_the_wall_cell(mode
 def test_the_refit_never_coarsens_past_the_finest_edge_cell():
     assert ES.finest_edge({"groups": [{"edge_cell": 0.3}, {"edge_cell": 0.2}]}) == 0.2
     assert ES.finest_edge({"groups": []}) is None and ES.finest_edge(None) is None
+
+
+def test_a_wall_with_shared_edges_is_meshed_again_without_those_edge_cells_then_without_any():
+    # rulebook 146: the edge cells never cost a wall - the lab 7-blade propeller's blade edges converging near the tips
+    # left 7 triangle edges shared by more than two triangles (curves 33/35, 42/44, 51/53); without those edge cells, none
+    rows = [{"curve": c} for c in (33, 35, 42, 44, 51, 53, 60)]
+    first = ES.retry_rows(rows, {33, 35, 42, 44, 51, 53}, 0)
+    assert [r["curve"] for r in first] == [60]
+    assert ES.retry_rows(first, {60}, 1) == []                 # still shared: once with no edge cells (as before)
+    assert ES.retry_rows([], {1}, 2) is None                   # nothing more to take away: the wall stands as meshed
+    assert ES.retry_rows(rows, set(), 0) == []                 # shared edges on no sized curve: straight to none
+    assert ES.retry_rows(rows, {33}, ES.SHARED_RETRIES) is None

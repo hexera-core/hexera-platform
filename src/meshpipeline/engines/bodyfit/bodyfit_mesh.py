@@ -443,27 +443,42 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         edge_rows = ES.sharp_curves(gmsh, None)
         from meshpipeline.engines.bodyfit import plan as P
         rate = float(spec.get("growth_rate") or P.GROWTH_RATE)
-        e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=h, floor=hmin, rate=rate)
-        if e_ids:
-            # PLAN-cfd-10: the edge cells stay at the edges - gmsh's spreading of curve sizes across each face is off
-            # (a car panel bordered by sharp edges took the edge cell all over it: 0.96 -> 0.26 mm, 4x the cells), and
-            # the short curves keep the size that spreading gave them by fields of their own
-            s_ids, s_rec = ES.short_fields(gmsh, ES.short_curve_rows(gmsh, h=h, floor=hmin), h=h, rate=rate)
-            rec["edges"].update(s_rec)
-            e_ids += s_ids
-            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
-        ES.set_background(gmsh, e_ids)
-        _mesh_wall(gmsh, spec, rec, None)
-        rec["edges"].update(ES.edge_cells_on(gmsh, edge_rows))
+        rows, tries, shared_log = edge_rows, 0, []
+        while True:
+            e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=rate)
+            gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+            if e_ids:
+                # PLAN-cfd-10: the edge cells stay at the edges - gmsh's spreading of curve sizes across each face is
+                # off (a car panel bordered by sharp edges took the edge cell all over it: 0.96 -> 0.26 mm, 4x the
+                # cells), and the short curves keep the size that spreading gave them by fields of their own
+                s_ids, s_rec = ES.short_fields(gmsh, ES.short_curve_rows(gmsh, h=h, floor=hmin), h=h, rate=rate)
+                rec["edges"].update(s_rec)
+                e_ids += s_ids
+                gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+            ES.set_background(gmsh, e_ids)
+            _mesh_wall(gmsh, spec, rec, None)
+            rec["edges"].update(ES.edge_cells_on(gmsh, rows))
+            per = {}
+            for _, s in gmsh.model.getEntities(2):
+                et, _t, en = gmsh.model.mesh.getElements(2, s)
+                tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
+                per[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
+            T = np.vstack(list(per.values()))
+            n_shared, curves = ES.shared_edge_curves(gmsh, T)
+            nxt = ES.retry_rows(rows, curves, tries) if n_shared else None
+            if nxt is None:
+                break
+            # rulebook 146: the edge cells never cost a wall (edge_sizing.SHARED_RETRIES)
+            shared_log.append({"shared_edges": n_shared, "curves": sorted(curves), "sized_curves_next": len(nxt)})
+            tries += 1
+            rows = nxt
+            ES.clear_fields(gmsh)
+        if shared_log:
+            rec["edges"]["shared_edge_retries"] = shared_log
         ntag, ncoord, _ = gmsh.model.mesh.getNodes()
         X = np.zeros((int(ntag.max()) + 1, 3))
         X[ntag] = ncoord.reshape(-1, 3)
-        per = {}
-        for _, s in gmsh.model.getEntities(2):
-            et, _t, en = gmsh.model.mesh.getElements(2, s)
-            tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
-            per[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
-        T = np.vstack(list(per.values()))
         e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
         _u, counts = np.unique(e, axis=0, return_counts=True)
         rec.update(triangles=int(len(T)), open_edges=int((counts == 1).sum()),
@@ -583,31 +598,36 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         rec["why"] = "the body lies wholly under the floor"
         return FAILED
     h, hmin, hfar = spec["wall_m"] * MM, spec["min_m"] * MM, spec["far_m"] * MM
-    field = gmsh.model.mesh.field
-    f1 = field.add("Distance")
-    field.setNumbers(f1, "SurfacesList", wall)
-    field.setNumber(f1, "Sampling", 40)
-    f2 = field.add("MathEval")
-    field.setString(f2, "F", f"min({hfar:.9g}, {h:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
-    fields = [f2]
-    # PLAN-cfd-10: finer at the body's sharp edges (wall-to-wall curves only: not the contact with the floor)
     from meshpipeline.engines.bodyfit import edge_sizing as ES
+    field = gmsh.model.mesh.field
+
+    def fields_for(rows: list[dict]) -> None:
+        f1 = field.add("Distance")
+        field.setNumbers(f1, "SurfacesList", wall)
+        field.setNumber(f1, "Sampling", 40)
+        f2 = field.add("MathEval")
+        field.setString(f2, "F", f"min({hfar:.9g}, {h:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
+        fields = [f2]
+        # PLAN-cfd-10: finer at the body's sharp edges (wall-to-wall curves only: not the contact with the floor)
+        e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=float(spec["growth_rate"]))
+        fields += e_ids
+        if spec.get("wake_min") and spec.get("wake_max"):
+            wl = [v * MM for v in spec["wake_min"]]
+            wh = [v * MM for v in spec["wake_max"]]
+            fb = field.add("Box")
+            field.setNumber(fb, "VIn", float(spec["wake_m"]) * MM)
+            field.setNumber(fb, "VOut", hfar)
+            for key, v in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"), [*wl, *wh], strict=True):
+                field.setNumber(fb, key, v)
+            field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
+            fields.append(fb)
+        fm = field.add("Min")
+        field.setNumbers(fm, "FieldsList", fields)
+        field.setAsBackgroundMesh(fm)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+
     edge_rows = ES.sharp_curves(gmsh, set(wall))
-    e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=h, floor=hmin, rate=float(spec["growth_rate"]))
-    fields += e_ids
-    if spec.get("wake_min") and spec.get("wake_max"):
-        wl = [v * MM for v in spec["wake_min"]]
-        wh = [v * MM for v in spec["wake_max"]]
-        fb = field.add("Box")
-        field.setNumber(fb, "VIn", float(spec["wake_m"]) * MM)
-        field.setNumber(fb, "VOut", hfar)
-        for key, v in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"), [*wl, *wh], strict=True):
-            field.setNumber(fb, key, v)
-        field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
-        fields.append(fb)
-    fm = field.add("Min")
-    field.setNumbers(fm, "FieldsList", fields)
-    field.setAsBackgroundMesh(fm)
+    fields_for(edge_rows)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
     gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
     gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
@@ -619,11 +639,6 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     gmsh.option.setNumber("Mesh.MinimumCirclePoints", 12)
     gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
-    _mesh_wall(gmsh, spec, rec, wall)
-    rec["edges"].update(ES.edge_cells_on(gmsh, edge_rows))
-    ntag, ncoord, _ = gmsh.model.mesh.getNodes()
-    X = np.zeros((int(ntag.max()) + 1, 3))
-    X[ntag] = ncoord.reshape(-1, 3)
 
     def triangles() -> dict:
         per_ = {}
@@ -632,7 +647,26 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
             tt = [en[i].reshape(-1, 3) for i, t in enumerate(et) if t == 2]
             per_[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
         return per_
-    per = triangles()
+    rows, tries, shared_log = edge_rows, 0, []
+    while True:
+        _mesh_wall(gmsh, spec, rec, wall)
+        rec["edges"].update(ES.edge_cells_on(gmsh, rows))
+        per = triangles()
+        n_shared, curves = ES.shared_edge_curves(gmsh, np.vstack(list(per.values())))
+        nxt = ES.retry_rows(rows, curves, tries) if n_shared else None
+        if nxt is None:
+            break
+        # rulebook 146: the edge cells never cost a wall (edge_sizing.SHARED_RETRIES)
+        shared_log.append({"shared_edges": n_shared, "curves": sorted(curves), "sized_curves_next": len(nxt)})
+        tries += 1
+        rows = nxt
+        ES.clear_fields(gmsh)
+        fields_for(rows)
+    if shared_log:
+        rec["edges"]["shared_edge_retries"] = shared_log
+    ntag, ncoord, _ = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(ntag.max()) + 1, 3))
+    X[ntag] = ncoord.reshape(-1, 3)
     T = np.vstack(list(per.values()))
     e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
     _u, counts = np.unique(e, axis=0, return_counts=True)

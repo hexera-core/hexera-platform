@@ -265,6 +265,51 @@ def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
     return ids, rec
 
 
+#: rulebook 146: the edge cells never cost a wall. A wall meshed with them whose triangle edges are shared by more than
+#: two triangles (a thin blade's two edges converging: both its faces close the last sliver with the same chord) is
+#: meshed again without the edge cells on the curves those edges touch, and - still shared - once with none, as the
+#: wall was before PLAN-cfd-10. The lab 7-blade propeller: 7 such chords between its blades' two edges near the tips,
+#: hex core stepped aside to a wrapped wall (84 min against 26); without the edge cells there, none.
+SHARED_RETRIES = 2
+
+
+def shared_edge_curves(gmsh, T: np.ndarray) -> tuple[int, set[int]]:
+    """(triangle edges of `T` (gmsh node tags) shared by more than two triangles, the curves their points lie on)."""
+    T = np.asarray(T, np.int64)
+    if not len(T):
+        return 0, set()
+    e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    u, c = np.unique(e, axis=0, return_counts=True)
+    bad = u[c > 2]
+    curves: set[int] = set()
+    for n in np.unique(bad.ravel()):
+        _x, _p, dim, tag = gmsh.model.mesh.getNode(int(n))
+        if dim == 1:
+            curves.add(int(tag))
+        elif dim == 0:
+            up, _down = gmsh.model.getAdjacencies(0, int(tag))
+            curves |= {int(x) for x in up}
+    return int(len(bad)), curves
+
+
+def retry_rows(used: list[dict], curves: set[int], tries: int) -> list[dict] | None:
+    """The edge rows for the next wall try after one with shared edges (SHARED_RETRIES), or None for no retry: first
+    without the curves the shared edges touch, then with none."""
+    if tries >= SHARED_RETRIES or not used:
+        return None
+    hit = curves & {int(r["curve"]) for r in used}
+    if hit and tries < SHARED_RETRIES - 1:
+        return [r for r in used if int(r["curve"]) not in hit]
+    return []
+
+
+def clear_fields(gmsh) -> None:
+    """Every mesh size field and the mesh itself removed, for a wall meshed again."""
+    gmsh.model.mesh.clear()
+    for f in list(gmsh.model.mesh.field.list()):
+        gmsh.model.mesh.field.remove(int(f))
+
+
 def set_background(gmsh, ids: list[int]) -> int | None:
     """The smallest of `ids` as gmsh's background mesh size (None when there is none)."""
     if not ids:
@@ -298,5 +343,5 @@ def finest_edge(rec: dict | None) -> float | None:
     return min(g) if g else None
 
 
-__all__ = ["finest_edge", "short_curve_rows", "short_fields", "EDGE_DIV", "EDGE_RATE", "EDGE_FLOOR_DIV", "RULE", "SHARP_DEG", "edge_cells_on", "edge_fields", "edge_size",
+__all__ = ["SHARED_RETRIES", "clear_fields", "retry_rows", "shared_edge_curves", "finest_edge", "short_curve_rows", "short_fields", "EDGE_DIV", "EDGE_RATE", "EDGE_FLOOR_DIV", "RULE", "SHARP_DEG", "edge_cells_on", "edge_fields", "edge_size",
            "extra_triangles", "set_background", "sharp_curves", "sharp_length", "skin_edges"]
