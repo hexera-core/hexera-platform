@@ -1,4 +1,4 @@
-"""SHMESH-120..128: the whole part's quad mesh made in the model (no copy), washers kept round its holes."""
+"""SHMESH-120..135: the whole part's quad mesh made in the model (no copy), washers kept round its holes."""
 from __future__ import annotations
 
 import math
@@ -204,13 +204,14 @@ def test_a_face_the_quad_mesher_stops_on_is_meshed_after_it_and_the_rest_kept(gm
     real = SQQ._in_model_child
     seen: list[set] = []
 
-    def flaky(gmsh, hold, hidden, factor, log, small=frozenset(), sizes=None, topo=None):
+    def flaky(gmsh, hold, hidden, factor, log, small=frozenset(), sizes=None, topo=None, chains=None,
+              tri=frozenset(), chain_caps=None):
         seen.append(set(small))
         if plate not in small:
             with open(log, "a") as fh:
                 fh.write(f"Info    : - Face {plate}: optimize quad mesh topology\n")
             raise RuntimeError("crash")
-        return real(gmsh, hold, hidden, factor, log, small, sizes, topo)
+        return real(gmsh, hold, hidden, factor, log, small, sizes, topo, chains, tri, chain_caps)
 
     monkeypatch.setattr(SQQ, "_in_model_child", flaky)
     monkeypatch.setattr(SQQ, "_forked", lambda fn, _t: _raise_no_answer(fn))
@@ -292,3 +293,95 @@ def test_points_are_put_onto_a_curved_face_from_parameters_near_them(gm):
     assert np.allclose(np.hypot(P[:, 0], P[:, 1]), 10.0, atol=1e-6)
     ref = np.asarray(_on).reshape(-1, 3)
     assert float(np.abs(P - ref).max()) < 1e-3
+
+
+def _two_plates_with_a_chopped_seam(gmsh):
+    """Two plates sharing a seam drawn as five curves, three of them far shorter than the element size."""
+    occ = gmsh.model.occ
+    pts = [occ.addPoint(x, y, 0) for x, y in [(0, 0), (40, 0), (80, 0), (80, 40), (40, 40), (0, 40)]]
+    mid = [occ.addPoint(40, y, 0) for y in (15.0, 15.6, 16.0, 30.0)]
+    ln = occ.addLine
+    c0, c1, c2, c3, c4, c5 = (ln(pts[0], pts[1]), ln(pts[1], pts[2]), ln(pts[2], pts[3]), ln(pts[3], pts[4]),
+                              ln(pts[4], pts[5]), ln(pts[5], pts[0]))
+    seam = [ln(pts[1], mid[0]), ln(mid[0], mid[1]), ln(mid[1], mid[2]), ln(mid[2], mid[3]), ln(mid[3], pts[4])]
+    s1 = occ.addPlaneSurface([occ.addCurveLoop([c0, *seam, c4, c5])])
+    s2 = occ.addPlaneSurface([occ.addCurveLoop([c1, c2, c3] + [-c for c in reversed(seam)])])
+    occ.synchronize()
+    return [s1, s2], seam, mid
+
+
+def test_short_curves_on_a_smooth_seam_are_chained(gm):
+    faces, seam, _mid = _two_plates_with_a_chopped_seam(gm)
+    chains = SQQ.vt_chains(gm, faces, dict.fromkeys(faces, 4.0), set())
+    # (the point at 30 joins two long curves: a place the mesh may stop, so the chain ends there)
+    assert len(chains) == 1 and sorted(c for c, _s in chains[0]) == sorted(seam[:4])
+    # a held curve, or a corner, stops it
+    assert SQQ.vt_chains(gm, faces, dict.fromkeys(faces, 4.0), {seam[1]}) == [] or all(
+        seam[1] not in [c for c, _s in ch] for ch in SQQ.vt_chains(gm, faces, dict.fromkeys(faces, 4.0), {seam[1]}))
+    # large elements against long curves: nothing short, no chain
+    assert SQQ.vt_chains(gm, faces, dict.fromkeys(faces, 0.5), set()) == []
+
+
+def test_the_mesh_runs_evenly_along_a_chopped_seam(gm, monkeypatch):
+    monkeypatch.setattr(SQQ, "IN_MODEL_VT", True)      # (measured off by default: kept for the lab)
+    faces, seam, mid = _two_plates_with_a_chopped_seam(gm)
+    gm.option.setNumber("Mesh.MeshSizeMax", 4.0)
+    gm.option.setNumber("Mesh.RecombineAll", 1)
+    gm.model.mesh.generate(2)
+    out = SQQ.whole_model(gm, faces, {}, set(), budget_s=200.0, face_size=dict.fromkeys(faces, 4.0))
+    assert out["kept"] == len(faces) and out.get("vt_chains") == 1, out
+    ys = []
+    for c in seam:
+        _t, x, _p = gm.model.mesh.getNodes(1, c, includeBoundary=True)
+        ys += np.asarray(x).reshape(-1, 3)[:, 1].tolist()
+    ys = sorted({round(y, 6) for y in ys})
+    gaps = np.diff(ys)
+    # the points 15.0 / 15.6 / 16.0 pinned nodes 0.4 mm apart: slid (each at most a quarter of the size) wider
+    assert float(gaps.min()) > 0.5, ys
+
+
+def test_a_web_between_rings_narrow_for_its_size_stands_aside(gm):
+    # SHMESH-131: twice the area over the boundary's length against twice the element size
+    faces, rings, _held = _plate_with_rings(gm)
+    plate = [t for t in faces if t not in rings]
+    assert SQQ._aside_faces(gm, plate, set(rings), dict.fromkeys(plate, 3.0)) == set()
+    assert SQQ._aside_faces(gm, plate, set(rings), dict.fromkeys(plate, 20.0)) == set(plate)
+    # (no ring beside it: never)
+    assert SQQ._aside_faces(gm, plate, set(), dict.fromkeys(plate, 20.0)) == set()
+
+
+def _perforated_plate(gmsh, n: int, pitch: float = 10.0, r: float = 3.0):
+    """A plate n holes long in one row, the webs between them pitch - 2 r wide."""
+    occ = gmsh.model.occ
+    p = occ.addRectangle(0, 0, 0, pitch * n, pitch)
+    holes = [(2, occ.addDisk(pitch * (i + 0.5), pitch / 2, 0, r, r)) for i in range(n)]
+    occ.cut([(2, p)], holes)
+    occ.synchronize()
+    return [t for _d, t in gmsh.model.getEntities(2)]
+
+
+def test_a_face_with_many_holes_and_narrow_webs_stands_aside_without_rings(gm):
+    # SHMESH-135: no washer rings on this route - the holes in the face itself count
+    faces = _perforated_plate(gm, 9)
+    assert SQQ._aside_faces(gm, faces, set(), dict.fromkeys(faces, 4.0)) == set(faces)
+    assert SQQ.perforated_share(gm, faces, dict.fromkeys(faces, 4.0)) == 1.0
+    # (elements small against its webs: kept on the route)
+    assert SQQ._aside_faces(gm, faces, set(), dict.fromkeys(faces, 0.5)) == set()
+
+
+def test_a_face_with_a_few_holes_is_not_a_perforated_sheet(gm):
+    faces = _perforated_plate(gm, 4)
+    assert SQQ._aside_faces(gm, faces, set(), dict.fromkeys(faces, 4.0)) == set()
+    assert SQQ.perforated_share(gm, faces, dict.fromkeys(faces, 4.0)) == 0.0
+
+
+def test_faces_repaired_as_triangles_are_meshed_after_as_triangles(gm, monkeypatch):
+    # SHMESH-133: the child meshes the faces it is told to as triangles, the rest as quads
+    faces, rings, held = _plate_with_rings(gm)
+    plate = next(t for t in faces if t not in rings)
+    res = SQQ._forked(lambda: SQQ._in_model_child(gm, held, set(rings), 1.0 / SQQ.IN_MODEL_SHRINK, "/dev/null",
+                                                  {plate}, None, None, None, {plate}), 120.0)
+    types = res["ents"][(2, plate)][3]
+    assert types == [2], types
+    for t in rings:
+        assert 3 in res["ents"][(2, t)][3]

@@ -6776,6 +6776,32 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         if k_r:
                             hold_n[c_r] = k_r + k_r % 2
                             rims_.add(c_r)
+                if SQQ.IN_MODEL_NARROW_W:
+                    # SHMESH-134: a narrow face's ends (a bend between flanges) keep the first mesh's rows across it
+                    for t_nw in sorted(clean_faces):
+                        if t_nw not in tag_of:
+                            continue
+                        size_nw = float(rows[tag_of[t_nw]]["size_mm"]) / mm
+                        cs_nw = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, t_nw)], oriented=False)})
+                        len_nw = {c: float(gmsh.model.occ.getMass(1, c)) for c in cs_nw}
+                        per_nw = sum(len_nw.values())
+                        if size_nw <= 0 or per_nw <= 0:
+                            continue
+                        if 2.0 * float(gmsh.model.occ.getMass(2, t_nw)) / per_nw >= SQQ.IN_MODEL_NARROW_W * size_nw:
+                            continue
+                        for c_nw in cs_nw:
+                            if c_nw in hold_n or len_nw[c_nw] > SQQ.IN_MODEL_NARROW_END * size_nw:
+                                continue
+                            _t_nw, _g_nw, n_nw = gmsh.model.mesh.getElements(1, c_nw)
+                            k_nw = int(sum(len(x) for x in n_nw) // 2) if n_nw else 0
+                            if k_nw and (not SQQ.IN_MODEL_NARROW_ROWS or k_nw <= SQQ.IN_MODEL_NARROW_ROWS):
+                                hold_n[c_nw] = k_nw + k_nw % 2
+                                rims_.add(c_nw)
+                fsize_w = {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces if t in tag_of}
+                if SQQ.perforated_share(gmsh, list(clean_faces), fsize_w) >= SQQ.IN_MODEL_ASIDE_PART:
+                    # SHMESH-135: a perforated sheet - its narrow webs between many holes are most of the part: it
+                    # keeps today's mesh
+                    raise _WholeRefused({"why": {"a perforated sheet: today's mesh kept": 1}})
                 budget_w = _whole_left(time.monotonic() - t_whole)
                 if budget_w < WHOLE_MIN_S:
                     raise _WholeRefused({"why": {"no time left for the quad re-mesh": 1}})
@@ -6788,7 +6814,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     low_w = (sizing or {}).get("low_mm")
                     clean_done = SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget_w, small=small_,
                                                  soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
-                                                 low=float(low_w) / mm if low_w is not None else None)
+                                                 low=float(low_w) / mm if low_w is not None else None,
+                                                 face_size=fsize_w)
                 except Exception as exc:
                     raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
             elif SQQ.REGION:
@@ -8313,7 +8340,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 {k_: clean_done.get(k_) for k_ in ("regions", "regions_kept", "free_curves", "pinned_curves",
                                                    "hole_rims", "bend_faces", "caps", "crash_faces", "misfit_faces", "changed_faces", "refused_again",
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
-                    "stops", "curves_off", "topology_optimisation")
+                    "stops", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
+                    "biggest_faces")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,
