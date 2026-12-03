@@ -192,6 +192,11 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                  severe_non_ortho_faces=int(q.get("severe_non_ortho_faces") or 0),
                  cells=q.get("cells") or entry.get("cells"), max_non_ortho=q.get("max_non_ortho"),
                  max_skewness=q.get("max_skewness"), quality=q)
+    from meshpipeline.engines.bodyfit import plan as P
+    # LAD-cfd-17 amended: a mesh past the cells built without asking is never delivered (plan.pick)
+    entry["over_cell_ceiling"] = int(entry.get("cells") or 0) > P.cell_ceiling(spec)
+    if q.get("failed_check_names"):
+        entry["failed_check_names"] = list(q["failed_check_names"])
     if not entry["fatal"]:
         entry.update({k: v for k, v in R._census(ws, [spec["wall_name"]], int(spec.get("layers") or 0),
                                                  spec.get("first_m")).items()

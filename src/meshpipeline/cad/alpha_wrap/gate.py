@@ -1,5 +1,6 @@
-# Responsibility: WRAP-5 - the wall gate: the wall a body-fitted mesh may stand on is one closed outward piece that
-# crosses nowhere, with no sliver triangle and no triangle far under the size it should have.
+# Responsibility: WRAP-5 - the wall gate: the wall a body-fitted mesh may stand on is one closed outward piece (in
+# external flow: one or more, none inside another) that crosses nowhere, with no sliver triangle and no triangle far
+# under the size it should have.
 # Owns: the targeted sliver / undersize pass (edge collapse, edge flip, cap removal - each move guarded), the checks
 # and the gate's verdict with its record.
 # Boundaries: local moves on a closed, outward triangle surface in millimetres; the surface never moves more than a
@@ -20,6 +21,10 @@ THEN, in the time left, every edge shorter than UNDERSIZE x the size field at it
 triangle no worse than min(QBAD, the worst it removes)). A crossing found after the pass freezes its triangles'
 points and a ring, and the pass is redone from the input. The gate: closed, one outward piece, no crossing; slivers and
 undersize triangles left are counted and said (the bare-column rounds of LAD-cfd-30 deal with what remains).
+SEVERAL PIECES IN EXTERNAL FLOW (`several`): separate parts of a body in the open air (a propeller's loose blades,
+a car's wheels) wrap into separate closed skins, and each is a wall: the gate then passes one or more pieces when each
+is closed and outward, no two cross and none lies inside another (a skin inside another would be a hollow, not air).
+The inside wrap and every internal wall keep to one piece.
 """
 from __future__ import annotations
 
@@ -496,8 +501,28 @@ class _Wall:
         return self.V[used].copy(), remap[F], used
 
 
-def checks(V: np.ndarray, F: np.ndarray) -> dict:
-    """The gate's facts: open / shared edges, pieces, enclosed volume, crossing triangles, quality."""
+def nested_pieces(V: np.ndarray, F: np.ndarray, lab: np.ndarray) -> int:
+    """How many pieces lie inside another piece (one point of each tested by ray parity against each other piece)."""
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import _ray_parity
+    k = int(lab.max()) + 1 if len(lab) else 0
+    if k < 2:
+        return 0
+    tris = [np.asarray(V, float)[np.asarray(F)[lab == i]] for i in range(k)]
+    lo = [t.reshape(-1, 3).min(axis=0) for t in tris]
+    hi = [t.reshape(-1, 3).max(axis=0) for t in tris]
+    n = 0
+    for i in range(k):
+        p = tris[i][0].mean(axis=0)
+        for j in range(k):
+            if j != i and np.all(p >= lo[j]) and np.all(p <= hi[j]) and _ray_parity(p, tris[j]):
+                n += 1
+                break
+    return n
+
+
+def checks(V: np.ndarray, F: np.ndarray, *, several: bool = False) -> dict:
+    """The gate's facts: open / shared edges, pieces, enclosed volume, crossing triangles, quality. `several`
+    (external flow): one or more pieces pass, each outward and none inside another; otherwise exactly one."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import open_and_shared, pieces, quality, volumes
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     op, sh = open_and_shared(F)
@@ -505,14 +530,18 @@ def checks(V: np.ndarray, F: np.ndarray) -> dict:
     vol = volumes(V, F, lab)
     q = quality(V, F)
     c = wall_crossings(V, F)
+    nested = nested_pieces(V, F, lab) if several and len(vol) > 1 else 0
+    inward = int((vol <= 0).sum())
+    count_ok = len(vol) == 1 or (several and len(vol) > 1 and nested == 0)
     return {"triangles": int(len(F)), "open_edges": op, "shared_edges": sh, "pieces": int(len(vol)),
+            "inward_pieces": inward, "nested_pieces": nested,
             "volume_mm3": float(vol.sum()), "crossing_triangles": int(len(c)), "q_min": round(float(q.min()), 6),
             "slivers": int((q < QBAD).sum()),
-            "passes": op == 0 and sh == 0 and len(vol) == 1 and float(vol.sum()) > 0 and len(c) == 0}
+            "passes": op == 0 and sh == 0 and count_ok and inward == 0 and float(vol.sum()) > 0 and len(c) == 0}
 
 
 def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None = None,
-         seconds: float = GATE_SECONDS) -> tuple[np.ndarray, np.ndarray, dict]:
+         seconds: float = GATE_SECONDS, several: bool = False) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE WALL GATE: (V, F, record) after the undersize pass (when `target`, the size per point, is given) and the
     sliver pass; record["checks"]["passes"] is the verdict. `tol`: the most the surface may move (mm)."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import quality
@@ -560,14 +589,14 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         rec["moves"] = dict(W.moves)
         rec["max_surface_move_mm"] = round(W.maxmove, 6)
     rec["timed_out"] = time.monotonic() >= deadline
-    rec["checks"] = checks(Vn, Fn)
-    if not rec["checks"]["passes"] and checks(V0, F0)["passes"]:
+    rec["checks"] = checks(Vn, Fn, several=several)
+    if not rec["checks"]["passes"] and checks(V0, F0, several=several)["passes"]:
         # the pass never hands on a wall worse than the one it was given
         rec["undone"] = True
         Vn, Fn = V0, F0
-        rec["checks"] = checks(Vn, Fn)
+        rec["checks"] = checks(Vn, Fn, several=several)
     rec["seconds"] = round(time.monotonic() - t0, 1)
     return Vn, Fn, rec
 
 
-__all__ = ["QBAD", "RULE", "UNDERSIZE", "checks", "gate"]
+__all__ = ["QBAD", "RULE", "UNDERSIZE", "checks", "gate", "nested_pieces"]

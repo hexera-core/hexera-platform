@@ -559,6 +559,20 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.option.setNumber("Mesh.Algorithm", 6)
         gmsh.model.mesh.setSizeCallback(size_law(ws, spec, floor))
+        # PLAN-cfd-10: finer at the passage's sharp wall edges - a quarter of the size law's cell there, growing back at
+        # the law's rate (wall-to-wall curves only: an opening's rim is not an edge of the wall)
+        from meshpipeline.engines.bodyfit import edge_sizing as ES
+        e_P, e_H = IP.read_sizes(ws / spec["size_file"])
+        e_law = IP.SizeLaw(np.asarray(e_P, float) * MM, np.asarray(e_H, float) * MM, hmax,
+                           hold=IP.read_hold(ws / spec["size_file"]) * MM)
+
+        def e_local(c: int) -> float:
+            lo_, hi_ = gmsh.model.getParametrizationBounds(1, c)
+            return float(e_law(*gmsh.model.getValue(1, c, [0.5 * (float(lo_[0]) + float(hi_[0]))])))
+        edge_rows = ES.sharp_curves(gmsh, {s for s, r in role.items() if r == spec["wall_name"]})
+        e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=hmax, floor=hmin, local=e_local,
+                                             rate=max(float(spec.get("size_growth") or IP.SIZE_GROWTH) - 1.0, 0.05))
+        ES.set_background(gmsh, e_ids)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         _gate_generate(gmsh, rec, "wall")
@@ -585,6 +599,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             ntri = count()
             rec["wall_refits"] = k + 1
             rec["wall_min_mm"] = lo
+        rec["edges"].update(ES.edge_cells_on(gmsh, edge_rows))
         if not rec.get("wall_refits") and int(spec.get("gate_passes", GATE_PASSES)) > 0:
             ntri = _gate_pass(gmsh, ws, spec, rec, role, caps, floor, count, allowed)
         # the wall's triangle sizes as meshed (mm): the record of what the law gave

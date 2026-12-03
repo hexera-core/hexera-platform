@@ -48,8 +48,10 @@ def why_wrapped(reason: str) -> str:
 def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: float | None = None) -> str:
     """The sentence a delivered wrapped mesh carries (rec: the wrap stage's record)."""
     d = rec.get("distances") or {}
+    n = int(rec.get("wall_pieces") or 1)
+    skins = "one closed skin" if n <= 1 else f"{n} closed skins, one over each separate part of it,"
     parts = [f"Your file could not be meshed as drawn because {why_wrapped(str(rec.get('reason') or ''))}, so the mesh "
-             f"was built on a wrapped surface: one closed skin laid over it."]
+             f"was built on a wrapped surface: {skins} laid over it."]
     if d.get("wall_to_file_p95_mm") is not None:
         parts.append(f"The mesh's wall sits within {_mm(d.get('wall_to_file_p95_mm'))} of your file over 95% of it, "
                      f"{_mm(d.get('wall_to_file_max_mm'))} at the worst point.")

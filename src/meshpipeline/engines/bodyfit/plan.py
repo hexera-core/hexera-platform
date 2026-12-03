@@ -7,15 +7,26 @@
 PLAN-cfd-9  THE WALL CELL FROM THE BODY, ITS THIN PARTS AND ITS CURVES. The wall triangles are
             D / WALL_DIVISIONS on a body whose largest extent is D (its size, never its length along
             the flow: a rotor is thin along the flow and wide across it, and sizing it on its 19 mm
-            length gave 10.5 M cells in the lab), no wider than WIDTH_CELLS across the body's
+            length gave 10.5 M cells in the lab), no wider than 1 / WIDTH_CELLS (4) times the body's
             narrowest width (the 5th percentile by area of the solid's thickness or a gap between
-            its parts, measured on the staged surface), and never under D / MIN_WALL_DIVISIONS.
+            its parts, measured on the staged surface; the thin parts' edges are finer by
+            PLAN-cfd-10), and never under D / MIN_WALL_DIVISIONS.
             Curved faces get CURVATURE_POINTS triangles round a full circle; short CAD edges carry
             their own small size inward. Into the air the cells grow by GROWTH_RATE of the distance
             from the wall, to FAR_RULERS of the body's ruler at the far field; the near wake (the
             body's cross-section, WAKE_RULERS long behind it) keeps cells of the ruler over
-            WAKE_CELLS_PER_RULER. Over the cell budget the wall cell is made coarser until the
-            estimate fits, and the plan says so.
+            WAKE_CELLS_PER_RULER. THE PART DECIDES THE CELLS (founder, 30 Nov; RUN-18): no fixed aim of
+            hex core's own - the plan is built to what the part needs up to the cells built without asking
+            (settings CELL_BUILD_WITHOUT_ASKING, 20 M, held to the largest machine: cell_aim); a cell count the
+            user typed wins. Only past that is the wall cell made coarser until the estimate fits, and the plan
+            says so with the number the part needs. A plan over LONG_PLAN_MIN minutes of meshing (plan_minutes)
+            says so in plain words before the run.
+PLAN-cfd-10 THE WALL IS FINER AT THE BODY'S SHARP EDGES AND TIGHT CURVES (engines/bodyfit/edge_sizing).
+            A CAD curve between two wall faces turning by more than 30 degrees gets a quarter of the
+            wall cell (half the local thickness when thinner, never under an eighth), growing back at
+            GROWTH_RATE and nothing past that reach (no spreading across faces). Curved faces get
+            CURVATURE_POINTS (48) per turn. The wall refit never raises the smallest size past the
+            finest edge cell. The estimate counts the edge bands (edge_triangles).
 CFDREQ-55   THE LAYER STACK IS THE PRODUCT'S. The first layer is the one the user's notes or the flow
             conditions ask for (cfd_requirements.Ask.first_layer on the body's ruler, with the laminar
             and too-thick fallbacks every engine uses); the count and growth are theirs when they
@@ -47,6 +58,7 @@ from pathlib import Path
 
 SPEC_FILE = "bodyfit_spec.json"
 RULE_SIZE = "PLAN-cfd-9"
+RULE_EDGES = "PLAN-cfd-10"
 RULE_LAYERS = "CFDREQ-55"
 RULE_ROUTES = "LAD-cfd-17"
 RULE_A2 = "LAD-cfd-18"
@@ -56,17 +68,24 @@ RULE_CLOCK = "LAD-cfd-21"
 #: PLAN-cfd-9
 WALL_DIVISIONS = 64.0
 MIN_WALL_DIVISIONS = 400.0
-WIDTH_CELLS = 0.5
+#: the wall cell against the body's narrowest width: at most 4 times it (0.25 cells across). The thin parts' own
+#: edges are finer still: PLAN-cfd-10's edge cell there is half the local thickness (edge_sizing.edge_size, floored
+#: at the wall cell / 8 = width / 2), so the whole wall need not be that fine. At 0.5 (twice the width) a
+#: 7-blade propeller's 0.054 mm blade edges made every wall cell 0.108 mm (about 13 M cells), and the edge test's
+#: finer bands came on top (the wide test of 2 Dec: external parts x2.5 cells, heat sinks x4, rotors x3.9)
+WIDTH_CELLS = 0.25
 MIN_SIZE_DIVISIONS = 4000.0
-CURVATURE_POINTS = 24
+#: PLAN-cfd-10: triangles round a full circle on curved faces (0.13 x the radius where that is under the wall cell:
+#: leading edges, fillets). The wall cell caps every triangle, so big panels are untouched. Under the old 4 M aim the
+#: lab wing's wall then passed its budget and the refit coarsened every curved detail (leading edge 0.06 -> 0.47 mm);
+#: with the aim at what the part needs (cell_aim) and the refit stopped at the finest edge cell, the curves keep it
+CURVATURE_POINTS = 48
 GROWTH_RATE = 0.15
 FAR_RULERS = 0.5
 FAR_SPAN_DIVISIONS = 15.0
 WAKE_RULERS = 2.0
 WAKE_CELLS_PER_RULER = 32.0
-#: the most the plan aims at (half the standard machine: a tetrahedral fill's memory grows with its
-#: cells), and how much coarser the wall cell may be made for it
-SOFT_BUDGET = 4_000_000
+#: how much coarser the wall cell may be made to keep the plan to its cells (cell_aim, or the user's count)
 MAX_COARSEN = 4.0
 #: CFDREQ-55, with nothing asked
 DEFAULT_LAYERS = 5
@@ -99,7 +118,7 @@ def wall_size(extent_m: float, width_p5_m: float | None) -> tuple[float, str]:
     why = f"the body's size ({_mm(d)}) over {WALL_DIVISIONS:g}"
     if width_p5_m and width_p5_m > 0.0 and width_p5_m / WIDTH_CELLS < h:
         h = float(width_p5_m) / WIDTH_CELLS
-        why = f"twice the body's narrowest width ({_mm(width_p5_m)})"
+        why = f"four times the body's narrowest width ({_mm(width_p5_m)}), its thin edges finer"
     floor = d / MIN_WALL_DIVISIONS
     if h < floor:
         h, why = floor, f"the body's size over {MIN_WALL_DIVISIONS:g} (its narrowest width asked for finer)"
@@ -141,10 +160,11 @@ def wake_box(body_min, body_max, axis: int, sign: int, ruler_m: float, dmin, dma
 
 
 def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: float, domain_min, domain_max,
-                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE) -> int:
+                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE, edge_m: float = 0.0) -> int:
     """The planned cells: the prisms on the wall triangles; the tetrahedra of the graded fill, counted shell by
     shell round a sphere of the body's wetted area (cell h + rate x distance) out to the far cells, then the rest
-    of the box at the far cell; and the near wake's box at its own cell."""
+    of the box at the far cell; and the near wake's box at its own cell. PLAN-cfd-10: `edge_m` metres of sharp edge
+    add their finer bands' triangles (edge_triangles), each with its prisms and the tetrahedron on its top."""
     h, g, far = float(wall_m), float(growth_rate), max(float(far_m), float(wall_m))
     area = float(wall_area_m2)
     tris = area / (TRI_AREA_PER_H2 * h ** 2)
@@ -165,7 +185,15 @@ def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: fl
     for a, b in zip(wake_min, wake_max, strict=True):
         wake_vol *= max(0.0, float(b) - float(a))
     wake = wake_vol / (TET_VOLUME_PER_S3 * float(wake_m) ** 3)
-    return int(tris * max(0, int(layers)) + TETS_PER_VOLUME * (near + rest + wake))
+    edge = edge_triangles(edge_m, h, g) * (max(0, int(layers)) + 1)
+    return int(tris * max(0, int(layers)) + TETS_PER_VOLUME * (near + rest + wake) + edge)
+
+
+def edge_triangles(edge_m: float, wall_m: float, growth_rate: float = GROWTH_RATE) -> float:
+    """PLAN-cfd-10: the wall triangles `edge_m` metres of sharp edge add over a wall of `wall_m` (its edge cells a
+    quarter of the wall cell, growing back at the plan's rate)."""
+    from meshpipeline.engines.bodyfit.edge_sizing import extra_triangles
+    return extra_triangles(float(edge_m or 0.0), float(wall_m), float(growth_rate))
 
 
 def default_stack(wall_m: float) -> tuple[int, float, float]:
@@ -256,26 +284,100 @@ def reach_core(first_m: float, wall_m: float, n: int, growth: float, *, growth_f
     return n, g
 
 
-def fit_budget(*, wall_m: float, budget: int, estimate) -> tuple[float, int, str]:
-    """PLAN-cfd-9 over the budget: (wall cell, estimate, words) - the wall cell made coarser (at most
-    MAX_COARSEN times) until `estimate(wall_m)` fits `budget`."""
+def cell_aim() -> int:
+    """PLAN-cfd-9 + RUN-18: the cells a hex core plan grows to with no question - the cells built without asking
+    (settings CELL_BUILD_WITHOUT_ASKING, 20 M), held to what the largest machine carries. Hex core had its own fixed
+    aim of 4 M (half the standard machine): on the 6-blade impeller of 1 Dec it made the wall cells 3.1 times
+    coarser (1.74 to 5.47 mm) for a plan of 4.5 M."""
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines import cell_need as CN
+    return int(min(CN.build_without_asking(), MM.ceiling_cells()))
+
+
+def fit_budget(*, wall_m: float, budget: int, estimate, typed: bool = False) -> tuple[float, int, str]:
+    """PLAN-cfd-9 over the cells: (wall cell, estimate, words) - the wall cell made coarser (at most MAX_COARSEN
+    times) until `estimate(wall_m)` fits `budget` (cell_aim, or the user's count when `typed`). The words say what the
+    part needs at the wall cell it asked for and what to type to have it."""
     h0 = float(wall_m)
-    h, est = h0, int(estimate(h0))
+    need = int(estimate(h0))
+    h, est = h0, need
     while est > budget and h < MAX_COARSEN * h0:
         h *= 1.1
         est = int(estimate(h))
     words = ""
     if h > h0 * 1.0001:
-        words = (f"the wall cells were made {h / h0:.2g} times coarser ({_mm(h0)} to {_mm(h)}) to keep the "
-                 f"mesh near {_cells(budget)} cells")
+        if typed:
+            words = (f"the wall cells were made {h / h0:.2g} times coarser ({_mm(h0)} to {_mm(h)}) to keep the "
+                     f"mesh near the {_cells(budget)} cells you asked for (at {_mm(h0)} it would be about "
+                     f"{_cells(need)})")
+        else:
+            words = (f"the wall cells were made {h / h0:.2g} times coarser ({_mm(h0)} to {_mm(h)}): at {_mm(h0)} "
+                     f"this part needs about {_cells(need)} cells, more than the {_cells(budget)} built without "
+                     "asking; type a cell count or a wall size to have it finer")
     return h, est, words
+
+
+#: the minutes a plan's cells take to mesh on this route, roughly (cells per second end to end, every route and the
+#: checks): the lab's 8-core runs of 2 Dec gave 5,600-6,200 (a car, 1.2 M cells in 198 s; a finned rocket, 2.1 M in
+#: 381 s) - taken at half that for the standard machine and a big part's slower fill. The plan past which the user is
+#: told before the run
+PLAN_CELLS_PER_S = 3000.0
+LONG_PLAN_MIN = 60.0
+
+
+def plan_minutes(cells: float) -> float:
+    """PLAN-cfd-9: roughly how many minutes meshing `cells` cells takes on this route."""
+    return max(0.0, float(cells)) / PLAN_CELLS_PER_S / 60.0
+
+
+def long_plan_words(cells: float) -> str:
+    """The plain line before the run when the plan is over LONG_PLAN_MIN minutes of meshing, else ""."""
+    m = plan_minutes(cells)
+    if m <= LONG_PLAN_MIN:
+        return ""
+    from meshpipeline.engines import cell_need as CN
+    return (f"This part needs about {_cells(cells)} cells for its size, thin parts and curves; meshing them takes "
+            f"{CN.time_words(cells * CN.ROUGH_CELLS_PER_S / PLAN_CELLS_PER_S)}. Type a cell count or a coarser wall "
+            "size if that is too long.")
+
+
+def cell_ceiling(spec: Mapping | None = None) -> int:
+    """LAD-cfd-17 amended (RUN-18): the most cells a delivered route's mesh may have - the cells built without asking
+    (cell_aim), or the user's own count (the plan's budget) when that is larger."""
+    return max(cell_aim(), int((spec or {}).get("budget") or 0))
+
+
+def over_ceiling(r: Mapping | None) -> bool:
+    """Whether a route's mesh came out past cell_ceiling (its record's `over_cell_ceiling`, set where it was checked)."""
+    return bool(r and r.get("over_cell_ceiling"))
+
+
+#: LAD-cfd-17 amended (rulebook 146): checkMesh flags that are no fault of a layered mesh - its layer cells are long by
+#: design, and no CFD verdict limit reads aspect ratio (engines/checkmesh_validity). The lab NACA 0020 wing's route P
+#: (286 faces past 70, full stack on 98.6% of the wall) missed only this flag and lost to a route with 6,590 faces past 70
+NOT_A_MISS = ("aspect ratio",)
+
+
+def missed_checks(r: Mapping | None) -> int:
+    """The checkMesh checks a route's mesh missed, not counting the flags in NOT_A_MISS (by name, when the names are
+    known; without names every failed check counts)."""
+    n = int((r or {}).get("failed_checks") or 0)
+    names = (r or {}).get("failed_check_names") or []
+    if not n or not names:
+        return n
+    return max(0, n - sum(1 for x in names if any(w in str(x).lower() for w in NOT_A_MISS)))
+
+
+def checks_pass(r: Mapping | None) -> bool:
+    """checkMesh passed it, or it missed only flags in NOT_A_MISS."""
+    return bool(r and (r.get("mesh_ok") or (int(r.get("failed_checks") or 0) and not missed_checks(r))))
 
 
 def clean(r: Mapping | None) -> bool:
     """A route's mesh that passes every checkMesh check with no face past 70 degrees of non-orthogonality and kept
-    its full layer stack on at least STACK_KEPT_PCT of the wall."""
-    return bool(r and r.get("mesh_ok") and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0)
-                and keeps_stack(r))
+    its full layer stack on at least STACK_KEPT_PCT of the wall - and is within the cells built without asking."""
+    return bool(r and checks_pass(r) and not r.get("fatal") and not int(r.get("severe_non_ortho_faces") or 0)
+                and keeps_stack(r) and not over_ceiling(r))
 
 
 def keeps_stack(r: Mapping) -> bool:
@@ -317,7 +419,7 @@ def severe_share(r: Mapping) -> float | None:
 def _leads(r: Mapping) -> bool:
     """A mesh that may win on its layer cover: no missed check and few enough faces past 70 degrees."""
     sh = severe_share(r)
-    return (not int(r.get("failed_checks") or 0) and r.get("layer_area_full_pct") is not None
+    return (not missed_checks(r) and r.get("layer_area_full_pct") is not None
             and sh is not None and sh <= SEVERE_SHARE_MAX)
 
 
@@ -331,7 +433,8 @@ def _ordered(cands: list[tuple[str, Mapping]]) -> list[tuple[str, Mapping]]:
         return ROUTE_ORDER.index(k) if k in ROUTE_ORDER else len(ROUTE_ORDER)
 
     def tier(r: Mapping) -> tuple:
-        return (bool(r.get("fatal")), not keeps_stack(r), int(r.get("failed_checks") or 0))
+        # a mesh past the cells built without asking ranks after every one within them (never delivered: pick)
+        return (bool(r.get("fatal")), over_ceiling(r), not keeps_stack(r), missed_checks(r))
 
     def tail(kr: tuple[str, Mapping]) -> tuple:
         k, r = kr
@@ -344,7 +447,7 @@ def _ordered(cands: list[tuple[str, Mapping]]) -> list[tuple[str, Mapping]]:
         return out
     best = [kr for kr in out if tier(kr[1]) == tier(out[0][1])]
     rest = out[len(best):]
-    if not tier(best[0][1])[0] and not tier(best[0][1])[2]:
+    if not tier(best[0][1])[0] and not tier(best[0][1])[3]:
         tops = [float(r["layer_area_full_pct"]) for _, r in best if _leads(r)]
         if tops:
             line = max(tops) - COVER_LEAD_POINTS
@@ -376,6 +479,12 @@ def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
     ranked = _ordered(cands)
     if not ranked or ranked[0][1].get("fatal"):
         return None, "no method gave a mesh without broken cells"
+    if over_ceiling(ranked[0][1]):
+        # LAD-cfd-17 amended (RUN-18): every sound mesh came out past the cells built without asking - the best of
+        # them is named (never a refusal); the runner coarsens the wall and builds again (runner.CEILING_RETRIES)
+        k, r = ranked[0]
+        return k, (f"{_plain(k)} came out at {_cells(int(r.get('cells') or 0))} cells, more than the cells built "
+                   "without asking")
     k, r = ranked[0]
     if clean(r):
         if k == "A":
@@ -403,7 +512,7 @@ def pick(a: Mapping | None, b: Mapping | None, a2: Mapping | None = None,
                    f"{float(rr.get('layer_area_full_pct') or 0.0):.0f}% for {_plain(kk)}, which passed every check; "
                    f"it passed every check too, with {s} face{'s' if s != 1 else ''} past 70 degrees of "
                    "non-orthogonality (fewer than 1 in 10,000), so the mesh with more layers was delivered")
-    n = int(r.get("failed_checks") or 0)
+    n = missed_checks(r)
     bits = [f"{n} check{'s' if n != 1 else ''} missed"] if n else []
     if s:
         bits.append(f"{s} face{'s' if s != 1 else ''} past 70 degrees of non-orthogonality")
@@ -468,6 +577,7 @@ def _cells(n: float) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE", "estimate_cells", "far_size", "fit_budget",
+__all__ = ["NOT_A_MISS", "checks_pass", "missed_checks", "LONG_PLAN_MIN", "RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE",
+           "cell_aim", "cell_ceiling", "over_ceiling", "estimate_cells", "far_size", "fit_budget", "long_plan_words", "plan_minutes",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]

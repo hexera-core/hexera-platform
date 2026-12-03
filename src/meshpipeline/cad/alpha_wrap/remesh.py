@@ -9,7 +9,9 @@
 """WRAP-4: THE SIZED REMESH.
 
 Per skin triangle the size is the smallest of: hmax (the plan's wall cell); the local thickness or fluid gap over
-CELLS_ACROSS (two cells across a thin part); a sharp edge (over 40 degrees) hmax / 4; a curve CURV_N cells per turn.
+CELLS_ACROSS (two cells across a thin part); a sharp edge (over 30 degrees, PLAN-cfd-10's edge test and size:
+hmax / 4, or half the thickness beside it when thinner, never under hmax / 16) - its points kept out of the budget's
+panel coarsening; a curve CURV_N cells per turn.
 A thickness or gap under the THIN FLOOR (2 x the wrap offset) is the wrap's own artefact - a pinch where overlapping
 copies poke through - and is ignored. Sizes grade by HGRAD and are clamped to [hmin, hmax]. When the field asks more than
 TRI_BUDGET triangles the big panels coarsen first, then thin parts toward one cell across. The Hausdorff bound is the
@@ -31,7 +33,10 @@ import numpy as np
 RULE = "WRAP-4"
 CELLS_ACROSS = 2.0
 CURV_N = 24.0
-SHARP_DEG = 40.0
+#: PLAN-cfd-10 (engines/bodyfit/edge_sizing.SHARP_DEG): the hex core's CAD walls use the same edge test
+SHARP_DEG = 30.0
+#: WRAP-4's own edge test before PLAN-cfd-10: past this turn a skin edge took hmax / 4; under it, its curvature size
+CRISP_DEG = 40.0
 HGRAD = 1.3
 RIDGE_DEG = 40.0
 HAUSD_WALL_SHARE = 1.0 / 20.0
@@ -123,7 +128,15 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     sf = np.minimum(lim / CELLS_ACROSS, hmax)
     adj, ang, dc = _adjacency(V, F)
     rad = np.where(ang > 1e-6, dc / np.maximum(ang, 1e-9), np.inf)
-    s_ad = np.where(ang > np.radians(SHARP_DEG), hmax / 4.0, 2.0 * np.sin(np.pi / CURV_N) * rad)
+    # PLAN-cfd-10: a sharp edge's cell from the wall cell and the thickness beside it (the thinner face's)
+    from meshpipeline.engines.bodyfit.edge_sizing import EDGE_DIV, EDGE_FLOOR_DIV
+    sharp = ang > np.radians(SHARP_DEG)
+    t_ad = np.minimum(lim[adj[:, 0]], lim[adj[:, 1]])
+    s_edge = np.clip(np.minimum(hmax / EDGE_DIV, 0.5 * t_ad), max(hmin, hmax / EDGE_FLOOR_DIV), hmax)
+    # between 30 and 40 degrees a skin edge kept its curvature size before (finer than the edge size there): the edge
+    # size only caps it (a1 replaced it, and the lab aircraft and kp505 walls lost 10-15% of their fine triangles)
+    s_curv = 2.0 * np.sin(np.pi / CURV_N) * rad
+    s_ad = np.where(ang > np.radians(CRISP_DEG), s_edge, np.where(sharp, np.minimum(s_edge, s_curv), s_curv))
     sf_thin = sf.copy()
     np.minimum.at(sf, adj[:, 0], s_ad)
     np.minimum.at(sf, adj[:, 1], s_ad)
@@ -159,7 +172,11 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     vthin = np.full(len(V), np.inf)
     np.minimum.at(vthin, F.ravel(), np.repeat(lim / CELLS_ACROSS, 3))
     relaxed = 1.0
-    panel = vthin >= hmax
+    # PLAN-cfd-10: a sharp edge's points are not panel - the budget's first step never coarsens the edges away
+    vedge = np.zeros(len(V), bool)
+    vedge[np.unique(np.vstack([F[adj[sharp, 0]], F[adj[sharp, 1]]]).ravel())] = True
+    rec["sharp_edges"] = int(sharp.sum())
+    panel = (vthin >= hmax) & ~vedge
     for _ in range(40):
         if est(sv) <= budget:
             break
@@ -170,7 +187,20 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
         if relaxed >= CELLS_ACROSS:
             break
         relaxed = min(relaxed * 1.25, CELLS_ACROSS)
-        sv = np.where(~panel, np.minimum(np.maximum(sv, vthin * relaxed), np.maximum(vthin * CELLS_ACROSS, hmin)), sv)
+        sv = np.where(vthin < hmax, np.minimum(np.maximum(sv, vthin * relaxed), np.maximum(vthin * CELLS_ACROSS, hmin)), sv)
+    # PLAN-cfd-10 amended (rulebook 146): the edges are paid for from the same budget - coarsened last, after the
+    # panels and the thin parts, by the same steps (up to the wall cell): the lab 7-blade propeller's field read 1.11 M
+    # against 0.8 M with its edges kept, mmgs made 1.25 M (past WALL_TARGET) and the run stepped aside to snappy
+    edge_steps = 0
+    for _ in range(40):
+        if est(sv) <= budget:
+            break
+        grown = np.where(vedge & (vthin >= hmax), np.minimum(sv * 1.25, hmax), sv)
+        if not np.any(grown > sv * 1.0001):
+            break
+        sv = grown
+        edge_steps += 1
+    rec["edge_steps"] = edge_steps
     rec["estimate_after_budget"] = int(est(sv))
     rec["thin_relaxed"] = round(relaxed, 3)
     fin = np.isfinite(lim)

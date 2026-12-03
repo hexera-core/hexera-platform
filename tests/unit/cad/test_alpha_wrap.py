@@ -205,3 +205,34 @@ def test_faces_behind_a_sealed_opening_are_left_out_and_said():
     assert 0 < rec["behind_sealed_share"] < 0.1
     s = WD.delivered_words({"reason": "stl", "sealed_gap_mm": 1.0, "wetted": {"behind_sealed_share": 0.04}})
     assert "4% of your file's outside surface lies behind such sealed openings" in s
+
+
+def _two(V1, F1, V2, F2):
+    return np.vstack([V1, V2]), np.vstack([F1, F2 + len(V1)])
+
+
+def test_external_gate_passes_separate_outward_pieces_one_piece_gate_does_not():
+    # two loose blades of a propeller: separate closed outward skins, apart
+    V, F = _two(*box(), *box(lo=(20.0, 0.0, 0.0), hi=(30.0, 10.0, 10.0)))
+    one = G.checks(V, F)
+    many = G.checks(V, F, several=True)
+    assert one["pieces"] == 2 and not one["passes"]
+    assert many["passes"] and many["nested_pieces"] == 0 and many["inward_pieces"] == 0
+
+
+def test_external_gate_refuses_a_piece_inside_another_and_a_piece_facing_inward():
+    # a skin inside another is a hollow, not air
+    V, F = _two(*box(), *box(lo=(3.0, 3.0, 3.0), hi=(6.0, 6.0, 6.0)))
+    ck = G.checks(V, F, several=True)
+    assert ck["nested_pieces"] == 1 and not ck["passes"]
+    Vb, Fb = box(lo=(20.0, 0.0, 0.0), hi=(30.0, 10.0, 10.0))
+    V2, F2 = _two(*box(), Vb, Fb[:, [0, 2, 1]])
+    ck2 = G.checks(V2, F2, several=True)
+    assert ck2["inward_pieces"] == 1 and not ck2["passes"]
+
+
+def test_the_wrap_sentence_counts_the_skins():
+    one = WD.delivered_words({"reason": "loose", "wall_pieces": 1})
+    three = WD.delivered_words({"reason": "loose", "wall_pieces": 3})
+    assert "one closed skin laid over it" in one
+    assert "3 closed skins, one over each separate part of it, laid over it" in three

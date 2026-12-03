@@ -132,7 +132,12 @@ def _stage(ws, width: float | None):
     return rec, BM._read_wall(ws)
 
 
-def test_the_wall_stage_writes_the_mended_wall(tmp_path):
+def test_the_wall_stage_writes_the_mended_wall(tmp_path, monkeypatch):
+    # the needles to mend come from the chamfer's 0.5 mm strip meshed at the 20 mm wall cell; PLAN-cfd-10's edge sizing
+    # (the strip's edges are sharp) grades the cells down to it and leaves nothing to mend - so it is off here, where
+    # the mending is what is tested (test_the_edge_sizing_leaves_the_chamfer_nothing_to_mend has it on)
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    monkeypatch.setattr(ES, "edge_fields", lambda *a, **k: ([], {"rule": ES.RULE}))
     rec, (V, T) = _stage(tmp_path, 0.5)
     c = rec["wall_clean"]
     assert c["wall_thin_collapsed"] > 0 and "undone" not in c
@@ -144,7 +149,18 @@ def test_the_wall_stage_writes_the_mended_wall(tmp_path):
     assert (WC.pair_angles(V, T) > 70).sum() == c["wall_pairs_past_70"][1] and _open_edges(T) == 0
 
 
-def test_a_wall_with_nothing_to_mend_is_written_as_gmsh_meshed_it(tmp_path):
+def test_the_edge_sizing_leaves_the_chamfer_nothing_to_mend(tmp_path):
+    # PLAN-cfd-10: the chamfer strip's sharp edges get cells of a sixteenth of the wall cell, graded: no needle is left
+    rec, (_V, T) = _stage(tmp_path, 0.5)
+    assert rec["edges"]["sized_curves"] >= 2 and rec["triangles"] == len(T)
+    assert "wall_clean" not in rec or not rec["wall_clean"].get("wall_thin_collapsed")
+
+
+def test_a_wall_with_nothing_to_mend_is_written_as_gmsh_meshed_it(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    # the plain box at the plan's gentle band grading (0.15) has nothing to mend; at edge_sizing.EDGE_RATE (0.3) gmsh
+    # leaves 4 edges the cleaner flips (nothing collapsed, no pair past 70) - so this test holds the gentle grading
+    monkeypatch.setattr(ES, "EDGE_RATE", 0.15)
     rec, (_V, T) = _stage(tmp_path, None)
     assert "wall_clean" not in rec and rec["triangles"] == len(T)
 

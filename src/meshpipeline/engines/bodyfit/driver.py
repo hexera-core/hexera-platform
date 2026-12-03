@@ -168,21 +168,28 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     if ask is not None and ask.min_m is not None:
         h_min = float(ask.min_m)
         ask.done("min_edge", f"no cell edge aimed under {P._mm(h_min)}")
-    budget = P.SOFT_BUDGET
+    # PLAN-cfd-9 + RUN-18: the part decides, up to the cells built without asking; a count the user typed wins (held
+    # to the largest machine - a plan past the standard machine runs on a bigger one, routed before the run)
+    from meshpipeline.contracts import mesh_machine as MM
+    budget = P.cell_aim()
+    typed = ask is not None and (ask.target is not None or ask.ceiling is not None)
     if ask is not None:
-        budget = ask.budget(P.SOFT_BUDGET, hard=int(polcfg.CELL_HARD_LIMIT))
+        budget = ask.budget(budget, hard=int(MM.ceiling_cells()))
     n_guess = int(ask.n_layers) if ask is not None and ask.n_layers is not None else 10
     wmin, wmax = P.wake_box(bmin, bmax, ax, sign, ruler, dmin, dmax)
 
     span = max(float(b) - float(a) for a, b in zip(dmin, dmax, strict=True))
+    # PLAN-cfd-10: the body's sharp edges (metres), measured on the staged triangles - their finer bands are priced
+    from meshpipeline.engines.bodyfit.edge_sizing import sharp_length
+    edge_m = sharp_length(tris)
 
     def estimate(hh: float, n: int = n_guess) -> int:
         return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
-                                wake_m=P.wake_size(ruler, hh))
+                                wake_m=P.wake_size(ruler, hh), edge_m=edge_m)
     coarse_words = ""
     if ask is None or ask.wall_m is None:
-        h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate)
+        h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
     lay = P.layer_plan(ask, h, ruler, ruler_from)
     far = P.far_size(ruler, h, span)
     if ask is not None and ask.max_m is not None:
@@ -203,7 +210,11 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
             "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
-            "estimated_cells": estimate(h, int(lay["layers"])),
+            "estimated_cells": (est_cells := estimate(h, int(lay["layers"]))),
+            # PLAN-cfd-9: roughly how long the plan meshes, and the line said before a long one
+            "planned_minutes": round(P.plan_minutes(est_cells), 1), "long_plan_words": P.long_plan_words(est_cells),
+            # PLAN-cfd-10: the sharp edges' length and the wall triangles their bands add (in the estimate above)
+            "rule_edges": P.RULE_EDGES, "edge_m": edge_m, "edge_triangles": P.edge_triangles(edge_m, h),
             "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
             # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
             "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
@@ -240,6 +251,28 @@ def _time_budget(state) -> float | None:
         logger.debug("bodyfit: the job's time left was not read", exc_info=True)
         return None
     return left if math.isfinite(left) and left > 0 else None
+
+
+def _route_machine(ws: Path, cells: int, job_id: str) -> dict | None:
+    """RUN-9 / RUN-13 before the run (contracts/mesh_machine.route_cells): a plan past the standard machine runs on a
+    VM that carries it, and a plan of at least SPEED_CELLS planned cells on the speed machine - now that the plan is
+    the part's own size (PLAN-cfd-9), not a fixed 4 M. None when it fits the standard machine as before."""
+    from meshpipeline.contracts import mesh_machine as MM
+    try:
+        moved = MM.route_cells(ws, int(cells), why="the planned cells")
+    except Exception:  # noqa: BLE001 - a machine not routed runs where it always did; the clock moves it if it must
+        logger.debug("bodyfit: machine not routed", exc_info=True)
+        return None
+    if moved and moved.get("where") == "gce":
+        rule = "RUN-13" if moved.get("why") in MM.FAST_WHYS else "RUN-9"
+        try:
+            from meshpipeline.contracts import decision_record as dr
+            dr.cite(job_id, stage="bodyfit_machine", decided="faster machine" if rule == "RUN-13" else "big machine",
+                    value=moved.get("machine"), rule=rule, inputs={"cells": int(cells), "cpus": MM.cpus_of(moved)},
+                    words=str(moved.get("words") or ""))
+        except Exception:  # noqa: BLE001 - a record never changes the build
+            logger.debug("bodyfit: decision record not kept", exc_info=True)
+    return moved
 
 
 async def _tell(publish, text: str, op: str) -> None:
@@ -301,6 +334,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 alternatives=["route A", "route B"], words=words)
     except Exception:  # noqa: BLE001 - a record never changes the build
         logger.debug("bodyfit: decision record not kept", exc_info=True)
+    if plan.get("long_plan_words"):
+        # PLAN-cfd-9: a plan over an hour of meshing is said before the run
+        await _tell(publish, str(plan["long_plan_words"]), "bodyfit:long-plan")
+    _route_machine(ws, int(plan.get("estimated_cells") or 0), job_id)
     run.note_authoring()
     note_native_pass(ws, 1)
     note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
