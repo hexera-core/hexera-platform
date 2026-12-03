@@ -617,6 +617,31 @@ def _deliver_reserve(ph: Any, scale: float = 1.0) -> float:
     return deliver_reserve_s(took, scale)
 
 
+def _file_spent_or_none(ledger: Any, file_id: str) -> float | None:
+    """The file's settled spend on `ledger`, or None for a ledger that cannot say (none, or a test double)."""
+    fn = getattr(ledger, "file_spent_usd", None)
+    if fn is None:
+        return None
+    try:
+        return float(fn(file_id))
+    except Exception:  # noqa: BLE001 - the row falls back to summing the spenders' own counts
+        return None
+
+
+def _v5_spend(*, ledger_usd: float | None, fallback_seen: float, agent: float, describe: float,
+              verifier: float) -> tuple[float, float]:
+    """(the v5 row's total model USD, the fallback's share). The search proposer's `spent_usd` is the LEDGER's spend
+    for the whole file, so it already holds whatever the agent and describe spent before it: adding their own counts
+    on top double-counted them (standing run 2026-12-03: two shards died on a $1.16 and a $1.06 row against a $1
+    ceiling, every row of the shard lost). The ledger's own delta over the arm is the truth when there is one."""
+    parts = agent + describe + verifier
+    if ledger_usd is not None:
+        total = ledger_usd
+    else:   # no ledger to ask: the proposer's figure counts at most the fallback's own share plus earlier spenders
+        total = max(fallback_seen, 0.0) + parts
+    return float(total), max(float(total) - parts, 0.0)
+
+
 def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: Any, budget: Any, clock: Any,
             full: Any, workdir: str | None, ledger: Any, route: str | None, entry: Any, job_id: str, throttle: Any,
             h_mm: float | None, workers: int, max_turns: int, arm: Any,
@@ -646,6 +671,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
                                     ceiling_usd=arm.budget.model_usd)
     search_cap = V.search_cap_usd(file_budget)
     spent: dict[str, Any] = {"usd": 0.0, "ai_unavailable": False, "unmeasured": False, "triage": None}
+    ledger_before = _file_spent_or_none(ledger, entry.sha256)
 
     def fallback(best: Any, _verdict: Any, left_s: float) -> Any:
         if not route:
@@ -685,7 +711,6 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
                         fallback=fallback if route and _switch(V5_FALLBACK_ENV) else None, clock=clock, trace=trace,
                         sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())), ai_describe=describe,
                         reserve_s=reserve_s)
-    spent["usd"] = float(spent["usd"]) + (agent.spent_usd if agent else 0.0) + (describe.spent_usd if describe else 0.0)
     if workdir is not None:
         write_trace(trace, workdir)
     changed = outcome.best.brep_path != ws.brep_path
@@ -705,7 +730,12 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
                 if delivered is not None else None)
     verifier_usd = (judgment.verdict.cost_usd if judgment is not None and judgment.verdict is not None
                     and not judgment.cached else 0.0)
-    spent["usd"] = float(spent["usd"]) + verifier_usd
+    agent_usd = agent.spent_usd if agent else 0.0
+    describe_usd = describe.spent_usd if describe else 0.0
+    ledger_after = _file_spent_or_none(ledger, entry.sha256)
+    spent["usd"], fallback_usd = _v5_spend(
+        ledger_usd=(ledger_after - ledger_before if ledger_after is not None and ledger_before is not None else None),
+        fallback_seen=float(spent["usd"]), agent=agent_usd, describe=describe_usd, verifier=verifier_usd)
     if workdir is not None:
         keep_delivered(ws.brep_path if delivered is None else delivered.brep_path, workdir,
                        is_input=delivered is None)
@@ -730,8 +760,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
         "stopped_on_wall": bool(getattr(outcome, "stopped_on_wall", False) or spent.get("stopped_on_wall")),
         "_checker_failed": bool(spent.get("infrastructure_failed")),
         **({"ai_stop_reason": spent["ai_stop_reason"]} if outcome.fallback is not None else {}),
-        "v5_model_usd": {"fallback": round(float(spent["usd"]) - (agent.spent_usd if agent else 0.0)
-                                           - (describe.spent_usd if describe else 0.0) - verifier_usd, 5),
+        "v5_model_usd": {"fallback": round(fallback_usd, 5),
                          "verifier": round(verifier_usd, 5),
                          "budget": file_budget, "search_cap": search_cap,
                          "agent": round(agent.spent_usd, 5) if agent else None,
