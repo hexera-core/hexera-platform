@@ -1471,3 +1471,29 @@ it a saving to set against that cost.
 - KFL08: removed its fillet, 0.039% (the same reading as before the copy fix), with a 67.6 s check.
 - tee_dn50_8b: removed 8 holes, 0.004%, with an 82.1 s check (64.4 s a day earlier). Its two solves took 57.7 and
   60.4 s side by side, against 38.3 and 40.0: the live worker's run-to-run spread again.
+
+## 2026-12-04 (night) - the shared mesh, stage 2: the subset's package on the same mesh (still off; verdict: not worth it)
+
+**Built.** The PAIR job saves its shared mesh. A `PIECES` job solves any choice of its pieces with no new mesh.
+`_piece_owners` matches each filled (or removed) piece to the one feature around it, and `_shared_package` reads the
+accepted subset's package as core + the accepted features' filled pieces + the unaccepted ones' removed pieces. When
+every feature is accepted, the driver is the package. That reading holds none of two meshes' noise, so it decides
+alone (no clusters). When the pieces cannot be matched, or the solve fails, the package is measured as before.
+Native test: on a saved shared mesh, all filled pieces give the driver's energy, none the original's (both to 1e-9),
+and one hole lands between.
+
+**Measured, with SHARED_MESH on** (worker pin):
+
+| part | what happened | check | off |
+|---|---|---|---|
+| nist_ctc_05 | the shared mesh refused: its two removed fillets fill to wedges 0.011 h thick | 120.8 s, out of time (as off) | 114-119 s |
+| holeplate_r2 | package on the shared mesh: -0.0698% (whole -0.069%, clusters -0.071%), kept | **94.3 s** | 63.5-66.9 s |
+| tee / heat sink / elbow | bound on the shared mesh | 39.6 / 24.9 / 43.2 s | 34-37 / 23-26 / 47-49 s |
+| KFL08 | refused (wedge 0.027 h), meshed apart, kept | 32.8 s | 33-46 s |
+
+The part it was built for, nist_ctc_05, cannot use it: its driver removes fillets as well as holes, and a removed
+round's fill is too thin to mesh. On holeplate_r2 it reads precisely but costs 30 s more. Its driver, meshed with its
+filled holes, carries 176k tets against 19k for the simplified part meshed alone, and every piece interpolates its
+boundary from that denser field. So the shared mesh stays off. The clusters plus the whole part already decide
+reliably at less cost. The PAIR/PIECES jobs and their tests are kept as a measured, working alternative. If nothing
+uses them, they are a candidate for removal.

@@ -201,6 +201,8 @@ CONTAIN_TOL = 0.01
 DRIVER = "driver"
 #: the driver and the original on ONE shared mesh (mesh_shared, run_job)
 PAIR = "pair"
+#: a chosen set of a saved shared mesh's pieces, solved (the original with only some features filled)
+PIECES = "pieces"
 PIECE = "piece"
 
 
@@ -755,6 +757,8 @@ SHARED_MESH = False
 #: a piece of the shared mesh thinner than this fraction of h (2V/A) is not meshed with the part: a removed round's
 #: filled wedge tapers to nothing - KFL08's, 0.027 h, did not mesh in 120 s; the heat sink's 0.058 h meshed in 23 s
 SHARED_MIN_THICKNESS = 0.04
+#: a shared mesh's piece belongs to the feature whose box, this fraction of the diagonal wider, holds its centre
+SHARED_PIECE_PAD = 1e-3
 #: THE SHARED MESH's Boolean tolerance, a fraction of the part's diagonal: at gmsh's default nist_ctc_05's fragment kept
 #: two coincident faces no Delaunay or HXT mesh took; at 1e-5 (0.01 mm there) it fragments clean (4 Dec)
 SHARED_BOOL_TOL = 1e-5
@@ -788,6 +792,17 @@ class SharedMesh:
 
     def of(self, *kinds: str) -> list[int]:
         return [i for i, k in enumerate(self.kinds) if k in kinds]
+
+    def save(self, path) -> None:
+        np.savez(path, tags=self.tags, xyz=self.xyz, etags=self.etags, conn=self.conn, piece=self.piece,
+                 kinds=np.asarray(self.kinds), boxes=np.asarray(self.boxes, dtype=float),
+                 sets=np.asarray(json.dumps(self.sets)))
+
+    @classmethod
+    def load(cls, path) -> SharedMesh:
+        z = np.load(path)
+        return cls(z["tags"], z["xyz"], z["etags"], z["conn"], z["piece"], [str(k) for k in z["kinds"]],
+                   [tuple(float(v) for v in b) for b in z["boxes"]], json.loads(str(z["sets"])))
 
 
 def mesh_shared(brep_o: str, brep_s: str, h: float, pick: Callable[[Sequence[float]], str | None], ho: int = 1,
@@ -1077,6 +1092,8 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
     if kind == PAIR:
         return _run_pair(spec, lc, mesher=mesher if mesher is not mesh_brep else mesh_shared, solver=solver,
                          deadline=deadline, budget=budget)
+    if kind == PIECES:
+        return _run_pieces(spec, lc, solver=solver, deadline=deadline, budget=budget)
     if kind == DRIVER:
         pick = _driver_pick(lc)
     else:
@@ -1139,7 +1156,8 @@ def _run_pair(spec: Mapping, lc: AnyLoadCase, *, mesher, solver, deadline: float
         return {"ok": False, "why": f"the shared mesh: {sm}"}
     simp, orig = sm.part(sm.of("core", "simp")), sm.part(sm.of("core", "orig"))
     out: dict = {"nodes": len(simp.tags), "elements": len(simp.conn), "mesh_s": sm.seconds, "shared": True,
-                 "pieces": {k: sm.kinds.count(k) for k in ("core", "orig", "simp")}}
+                 "pieces": {k: sm.kinds.count(k) for k in ("core", "orig", "simp")},
+                 "kinds": list(sm.kinds), "boxes": [list(b) for b in sm.boxes]}
     if max(len(simp.conn), len(orig.conn)) > int(spec.get("max_tets", 10 ** 9)):
         return {**out, "ok": False, "why": f"{max(len(simp.conn), len(orig.conn))} tets is more than this check solves"}
     if not all(m.sets.get("NFIX") and m.sets.get("NLOAD") for m in (simp, orig)):
@@ -1171,9 +1189,35 @@ def _run_pair(spec: Mapping, lc: AnyLoadCase, *, mesher, solver, deadline: float
         if not r["reactions"]["NLOAD"][lc.bend_dir]:
             return {**out, "ok": False, "why": "no reaction at the displaced end"}
     _save_field(spec["field"], simp.xyz, rs["u"])
+    if spec.get("mesh"):
+        sm.save(spec["mesh"])            # for a subset's package on the same mesh (PIECES)
     return {**out, "ok": True, "energy": rs["energy"], "solve_s": rs.get("solve_s", 0.0),
             "reaction": rs["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": rs.get("solver"),
             "original": {"energy": ro["energy"], "elements": len(orig.conn), "solve_s": ro.get("solve_s", 0.0)}}
+
+
+def _run_pieces(spec: Mapping, lc: AnyLoadCase, *, solver, deadline: float | None, budget: float) -> dict:
+    """The saved shared mesh (spec["mesh"]) with only the pieces in spec["pieces"], loaded as the driver is: its energy.
+    No new mesh, so it compares with the shared mesh's other parts without their noise."""
+    if not isinstance(lc, LoadCase):
+        return {"ok": False, "why": "the shared mesh carries the standard load case only"}
+    t0 = time.monotonic()
+    sm = SharedMesh.load(spec["mesh"])
+    m = sm.part([int(i) for i in spec["pieces"]])
+    if not m.sets.get("NFIX") or not m.sets.get("NLOAD"):
+        return {"ok": False, "why": "no trimmed end faces to load"}
+    work = Path(spec["work"])
+    work.mkdir(parents=True, exist_ok=True)
+    delta = 1e-3 * (lc.hi - lc.lo)
+    fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+    bcs = [(fix, 1, np.zeros(len(fix))), (fix, 2, np.zeros(len(fix))), (fix, 3, np.zeros(len(fix))),
+           (load, lc.bend_dir + 1, np.full(len(load), delta))]
+    remaining = budget if deadline is None else deadline - time.monotonic()
+    r = solver(m, work, bcs, reaction_sets=["NLOAD"], want_field=False, budget_s=remaining)
+    if not r.get("ok"):
+        return {**r, "ok": False}
+    return {"ok": True, "energy": r["energy"], "elements": len(m.conn), "mesh_s": time.monotonic() - t0 - float(
+        r.get("solve_s", 0.0)), "solve_s": r.get("solve_s", 0.0), "solver": r.get("solver")}
 
 
 def _save_field(path, xyz: np.ndarray, u: np.ndarray) -> None:
@@ -1800,6 +1844,12 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         every = accepted == {f.id for f in features}
         if accepted == set(grouped):
             package = group_package           # that group alone, already measured
+        elif on_shared is not None and (shared_pkg := _shared_package(
+                on_shared, features, accepted, runner=runner, root=root, lc=lc, left=left,
+                pad=SHARED_PIECE_PAD * diag, w_all=float(w_global))) is not None:
+            # THE PACKAGE ON THE SHARED MESH: the original with only the accepted features filled is a choice of its
+            # pieces, solved with no new mesh, so the reading holds none of two meshes' noise and decides alone
+            package = _against_its_sign(shared_pkg, kept, budget)
         elif every and known_original is not None and known_original[1] == mode:
             # the whole part's reading costs nothing (the driver against the original already solved): taken first,
             # the clusters are cut and solved only when it has not refused the package (SHF08: -0.405%, 24 s saved)
@@ -1872,7 +1922,8 @@ def _drive_shared(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: in
     ho, alg3d = MESH_MODES[0]
     spec = {"kind": PAIR, "brep": str(root / "driver.brep"), "brep_original": str(root / "package_original.brep"),
             "h": h, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(), "max_tets": max_tets, "bool_tol": bool_tol,
-            "work": str(root / "pair0"), "field": str(root / "pair0" / "field.npz")}
+            "work": str(root / "pair0"), "field": str(root / "pair0" / "field.npz"),
+            "mesh": str(root / "pair0" / "shared.npz")}
     try:
         r = runner(spec, budget_s)
     except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
@@ -1880,7 +1931,8 @@ def _drive_shared(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: in
     if r.get("ok") and r.get("energy") and (r.get("original") or {}).get("energy"):
         o = r["original"]
         return {**r, "shared_original": {"ok": True, "energy": o["energy"], "elements": o.get("elements"),
-                                         "mesh_s": 0.0, "solve_s": o.get("solve_s"), "shared": True}}, 0
+                                         "mesh_s": 0.0, "solve_s": o.get("solve_s"), "shared": True,
+                                         "mesh": spec["mesh"], "boxes": r.get("boxes"), "kinds": r.get("kinds")}}, 0
     if r.get("ok"):
         r = {"ok": False, "why": "the shared mesh answered without both parts' energies"}
     if not _retry_mesh(r):
@@ -1982,6 +2034,61 @@ def _piece_against_its_sign(e: FeatureEstimate, adds: bool | None, budget: float
         return e
     return replace(e, ok=False, why=(f"its piece measured {e.estimate:+.4%}, a change removing it cannot "
                                                  f"make: the two pieces' meshes differ by more than the reading"))
+
+
+def _piece_owners(kinds: Sequence[str], boxes: Sequence[Sequence[float]], features: Sequence[FeatureToVerify],
+                  pad: float) -> dict[int, str] | None:
+    """Each non-core piece of a shared mesh and the one feature it is the material of: the feature whose box, `pad`
+    wider, holds the piece's centre. None when a piece has no such feature or more than one - the subset cannot then
+    be read as a choice of pieces."""
+    owners: dict[int, str] = {}
+    for i, (kind, box) in enumerate(zip(kinds, boxes, strict=True)):
+        if kind == "core":
+            continue
+        centre = [(box[k] + box[k + 3]) / 2.0 for k in range(3)]
+        hits = [f.id for f in features
+                if all(f.bbox[k] - pad <= centre[k] <= f.bbox[k + 3] + pad for k in range(3))]
+        if len(hits) != 1:
+            return None
+        owners[i] = hits[0]
+    return owners
+
+
+def _shared_package(shared: Mapping, features: Sequence[FeatureToVerify], accepted: set, *, runner, root: Path,
+                    lc: AnyLoadCase, left: Callable[[], float], pad: float, w_all: float) -> dict | None:
+    """The accepted features removed together, read on the driver's shared mesh (PIECES): the core, every removed-
+    material piece whose feature is NOT accepted (it stays), and every filled piece whose feature IS. When every feature
+    is accepted the driver is the package. None when the pieces cannot be told apart by feature, or the solve fails -
+    the package is then measured as before."""
+    kinds, boxes, mesh = shared.get("kinds"), shared.get("boxes"), shared.get("mesh")
+    if not kinds or not boxes or not mesh:
+        return None
+    owners = _piece_owners(kinds, boxes, features, pad)
+    if owners is None:
+        return None
+    w_o = float(shared["energy"])
+    w_p: float
+    if accepted == {f.id for f in features}:
+        w_p = w_all
+    else:
+        chosen = [i for i, k in enumerate(kinds) if k == "core"
+                  or (k == "orig" and owners[i] not in accepted) or (k == "simp" and owners[i] in accepted)]
+        budget_s = left()
+        if budget_s <= 0:
+            return {"ok": False, "method": "shared", "why": "out of time"}
+        try:
+            r = runner({"kind": PIECES, "mesh": mesh, "pieces": chosen, "lc": lc.to_dict(),
+                        "work": str(root / "shared_package")}, budget_s)
+        except Exception as exc:  # noqa: BLE001 - a runner that breaks leaves the package to the old way
+            logger.info("simplify verify: the shared package did not solve (%s)", type(exc).__name__)
+            return None
+        if not r.get("ok") or not r.get("energy"):
+            if any(w in str(r.get("why", "")) for w in ("out of time", "timed out")) or r.get("timed_out"):
+                return {"ok": False, "method": "shared", "why": f"the package did not solve: {r.get('why')}"}
+            return None
+        w_p = float(r["energy"])
+    return {"ok": True, "method": "shared", "change": -(w_p - w_o) / w_o, "w_original": w_o, "w_package": w_p,
+            "reused_driver": w_p == w_all}
 
 
 def _with_clusters(whole: dict, local: dict) -> dict:

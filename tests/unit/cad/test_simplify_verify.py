@@ -1376,3 +1376,42 @@ def test_a_shared_mesh_out_of_time_is_the_driver_s_failure(monkeypatch):
     runner = _PairRunner(fail={"ok": False, "why": "timed out", "timed_out": True})
     pv = _shared(monkeypatch, runner)
     assert [s["kind"] for s in runner.specs] == [V.PAIR] and "driver solve failed" in pv.abstained
+
+
+def test_each_filled_piece_of_a_shared_mesh_belongs_to_the_one_feature_around_it():
+    feats = [V.FeatureToVerify("a", "hole", 1.0, (0, 0, 0, 2, 2, 2), ()),
+             V.FeatureToVerify("b", "hole", 1.0, (10, 0, 0, 12, 2, 2), ())]
+    kinds = ["core", "simp", "simp"]
+    boxes = [(0, 0, 0, 20, 5, 5), (0.1, 0.1, 0, 1.9, 1.9, 2), (10.1, 0.1, 0, 11.9, 1.9, 2)]
+    assert V._piece_owners(kinds, boxes, feats, 0.01) == {1: "a", 2: "b"}
+    assert V._piece_owners(kinds + ["simp"], boxes + [(30, 0, 0, 31, 1, 1)], feats, 0.01) is None   # nobody's
+    both = feats + [V.FeatureToVerify("c", "hole", 1.0, (0, 0, 0, 12, 2, 2), ())]
+    assert V._piece_owners(kinds, boxes, both, 0.01) is None                                      # two owners
+
+
+def test_the_accepted_subset_s_package_is_a_choice_of_the_shared_mesh_s_pieces(tmp_path):
+    feats = [V.FeatureToVerify("a", "hole", 1.0, (0, 0, 0, 2, 2, 2), (), adds=True),
+             V.FeatureToVerify("b", "hole", 1.0, (10, 0, 0, 12, 2, 2), (), adds=True)]
+    shared = {"energy": 100.0, "mesh": str(tmp_path / "shared.npz"), "kinds": ["core", "simp", "simp"],
+              "boxes": [(0, 0, 0, 20, 5, 5), (0.1, 0.1, 0, 1.9, 1.9, 2), (10.1, 0.1, 0, 11.9, 1.9, 2)]}
+    seen = []
+
+    def runner(spec, budget_s):
+        seen.append(spec)
+        return {"ok": True, "energy": 100.5}
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    pkg = V._shared_package(shared, feats, {"a"}, runner=runner, root=tmp_path, lc=lc, left=lambda: 60.0,
+                            pad=0.01, w_all=101.0)
+    assert [s["pieces"] for s in seen] == [[0, 1]] and seen[0]["kind"] == V.PIECES
+    assert pkg["method"] == "shared" and pkg["change"] == pytest.approx(-0.005)
+    # every feature accepted: the driver is the package, no solve
+    pkg = V._shared_package(shared, feats, {"a", "b"}, runner=runner, root=tmp_path, lc=lc, left=lambda: 60.0,
+                            pad=0.01, w_all=101.0)
+    assert len(seen) == 1 and pkg["change"] == pytest.approx(-0.01) and pkg["reused_driver"]
+    # a failed solve leaves the package to the old way; one the clock stopped keeps nothing
+    assert V._shared_package(shared, feats, {"a"}, runner=lambda s, b: {"ok": False, "why": "PLC Error"},
+                             root=tmp_path, lc=lc, left=lambda: 60.0, pad=0.01, w_all=101.0) is None
+    late = V._shared_package(shared, feats, {"a"}, runner=lambda s, b: {"ok": False, "why": "timed out",
+                                                                        "timed_out": True},
+                             root=tmp_path, lc=lc, left=lambda: 60.0, pad=0.01, w_all=101.0)
+    assert late["ok"] is False and late["method"] == "shared"

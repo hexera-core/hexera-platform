@@ -171,3 +171,39 @@ def test_the_driver_and_the_original_on_one_shared_mesh_read_what_two_meshes_rea
     shared = -(pair["energy"] - pair["original"]["energy"]) / pair["original"]["energy"]
     separate = -(apart["s"] - apart["o"]) / apart["o"]
     assert shared < 0 and abs(shared - separate) <= 0.02 * abs(separate), (shared, separate)
+
+
+def test_a_saved_shared_mesh_solves_any_choice_of_its_pieces(tmp_path):
+    """The PIECES job on the PAIR job's saved mesh: with every filled piece it is the driver, with none the original,
+    and with one hole filled it lies between - all on the same mesh."""
+    plate = _plate([(60.0, 30.0, 4.0), (140.0, 30.0, 4.0)])
+    cands, diag = recognise(plate)
+    index = V.face_sigs(plate)
+    simplified, why = V.defeature(plate, [index[i - 1][1] for c in cands if c.kind is FeatureKind.hole
+                                          for i in c.faces])
+    assert simplified is not None, why
+    lc = V.load_case(V.tight_bbox_of(plate))
+    t_o, t_s = V.trim(plate, lc, diag), V.trim(simplified, lc, diag)
+    h = V.mesh_size(diag, V.wall_thickness(t_o, diag))
+    V.write_brep(t_o, tmp_path / "o.brep")
+    V.write_brep(t_s, tmp_path / "s.brep")
+    base = {"h": h, "ho": 1, "alg3d": 1, "lc": lc.to_dict(), "max_tets": 10 ** 6}
+    pair = V.run_job_in_child({**base, "kind": V.PAIR, "brep": str(tmp_path / "s.brep"),
+                               "brep_original": str(tmp_path / "o.brep"), "bool_tol": V.SHARED_BOOL_TOL * diag,
+                               "work": str(tmp_path / "pair"), "field": str(tmp_path / "pair.npz"),
+                               "mesh": str(tmp_path / "shared.npz")}, 600)
+    assert pair["ok"], pair
+    kinds = pair["kinds"]
+
+    def solve(pieces):
+        r = V.run_job_in_child({**base, "kind": V.PIECES, "mesh": str(tmp_path / "shared.npz"), "pieces": pieces,
+                                "work": str(tmp_path / f"p{len(pieces)}")}, 600)
+        assert r["ok"], r
+        return r["energy"]
+    core = [i for i, k in enumerate(kinds) if k == "core"]
+    fills = [i for i, k in enumerate(kinds) if k == "simp"]
+    assert len(fills) == 2
+    assert solve(core + fills) == pytest.approx(pair["energy"], rel=1e-9)
+    assert solve(core) == pytest.approx(pair["original"]["energy"], rel=1e-9)
+    one = solve(core + fills[:1])
+    assert pair["original"]["energy"] < one < pair["energy"]
