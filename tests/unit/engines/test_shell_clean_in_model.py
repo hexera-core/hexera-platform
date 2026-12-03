@@ -10,6 +10,9 @@ import pytest
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 
+#: SHMESH-140: these tests fork gmsh's quad mesher themselves (tests/unit/conftest.py)
+pytestmark = pytest.mark.forks_quad_mesher
+
 
 @pytest.fixture
 def gm():
@@ -415,3 +418,121 @@ def test_a_narrow_ring_is_one_row_of_quads_with_its_nodes_paired():
         assert int(past.sum()) == 0
     finally:
         gmsh.finalize()
+
+
+def test_a_forked_mesher_that_uses_no_cpu_is_stopped_as_stuck_not_at_its_time(monkeypatch):
+    # SHMESH-140: a child waiting on a lock it inherited at the fork sits at 0% CPU; it is stopped once idle, not at
+    # its full time
+    import time
+
+    monkeypatch.setattr(SQQ, "FORK_IDLE_S", 1.0)
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError, match="stuck"):
+        SQQ._forked(lambda: time.sleep(30), 20.0)
+    assert time.monotonic() - t0 < 10.0
+    assert SQQ._forked(lambda: sum(range(10)), 20.0) == 45
+
+
+def test_a_quad_mesher_forked_after_the_staged_box_is_read_still_meshes(tmp_path):
+    # SHMESH-140: gmsh's STL bounds start OpenCASCADE's thread pool; a process forked after that has the pool but not
+    # its threads, and gmsh's quad mesher waited on them forever (read here: "stuck: no CPU used" after 19 s on this
+    # box; read in a child of its own: 0.3 s). Run in a fresh process: this one may hold the pool already
+    import subprocess
+    import sys
+    import textwrap
+
+    import gmsh
+
+    if gmsh.isInitialized():
+        gmsh.finalize()
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.addBox(0, 0, 0, 0.2, 0.1, 0.05)
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(tmp_path / "box.step"))
+    finally:
+        gmsh.finalize()
+    code = textwrap.dedent("""
+        import sys
+        from meshpipeline.engines import fea_driver as FD
+        from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+        box, diag = FD._metre_box(sys.argv[1])
+        def mesh():
+            import gmsh
+            gmsh.initialize(["-noenv"], readConfigFiles=False)
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.occ.importShapes(sys.argv[1])
+            gmsh.model.occ.synchronize()
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 0.01)
+            gmsh.option.setNumber("Mesh.Algorithm", 11)
+            gmsh.model.mesh.generate(2)
+            n = sum(len(t) for t in gmsh.model.mesh.getElements(2)[1])
+            gmsh.finalize()
+            return n
+        print(round(diag, 6), SQQ._forked(mesh, 60.0))
+        """)
+    got = subprocess.run([sys.executable, "-c", code, str(tmp_path / "box.step")], capture_output=True, text=True,
+                         timeout=300)
+    assert got.returncode == 0, got.stderr[-2000:]
+    diag, n = got.stdout.split()[-2:]
+    assert float(diag) == pytest.approx(math.sqrt(0.2**2 + 0.1**2 + 0.05**2), rel=0.05) and int(n) > 100
+
+
+def test_a_process_that_cannot_fork_the_quad_mesher_is_found(tmp_path):
+    # SHMESH-140: gmsh's STL bounds leave a process whose forked quad mesher waits forever; the canary finds it (a
+    # fresh process: this one may hold the pool already), and every later fork from it fails at once
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent("""
+        import time
+        import gmsh
+        from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+        clean = SQQ.fork_poisoned()
+        gmsh.initialize(["-noenv"], readConfigFiles=False)
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Geometry.OCCBoundsUseStl", 1)
+        gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+        gmsh.model.occ.synchronize()
+        gmsh.model.getBoundingBox(-1, -1)
+        gmsh.finalize()
+        t0 = time.monotonic()
+        found = SQQ.fork_poisoned()
+        t1 = time.monotonic()
+        try:
+            SQQ._forked(lambda: 1, 60.0)
+            words = "forked"
+        except TimeoutError as exc:
+            words = str(exc)
+        print(clean, found, round(t1 - t0, 1), round(time.monotonic() - t1, 1), "|", words)
+        """)
+    got = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert got.returncode == 0, got.stderr[-2000:]
+    head, words = got.stdout.strip().splitlines()[-1].split(" | ")
+    clean, found, took, after = head.split()
+    assert (clean, found) == ("False", "True") and float(took) < 10.0 and float(after) < 1.0
+    assert "SHMESH-140" in words
+
+
+def test_a_fresh_process_takes_on_the_settings_and_run_state_it_is_handed():
+    # SHMESH-140: a spawned shell run gets what a fork gave it - a module's settings set, its run state's dicts and
+    # lists filled in place (every name bound to them sees it)
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    state = SA.module_state()
+    assert state["meshpipeline.engines.gmsh.shell_quadqs"]["PLACE_ASIDE"] is SQQ.PLACE_ASIDE
+    # ...but not what is true of this process only: a fresh process handed "poisoned" took today's mesh
+    assert not ({"_POISONED", "_CLEAN_TIDS"} & set(state["meshpipeline.engines.gmsh.shell_quadqs"]))
+    clock = SA._CLOCK
+    was_c, was_flag = dict(clock), SQQ.CANARY_IDLE_S
+    try:
+        SA.apply_state({"meshpipeline.engines.gmsh.shell_adapter": {"_CLOCK": {"t0": 1.5}},
+                        "meshpipeline.engines.gmsh.shell_quadqs": {"CANARY_IDLE_S": 7.0},
+                        "meshpipeline.no_such_module": {"X": 1}})
+        assert SA._CLOCK is clock and clock == {"t0": 1.5} and SQQ.CANARY_IDLE_S == 7.0
+    finally:
+        clock.clear()
+        clock.update(was_c)
+        SQQ.CANARY_IDLE_S = was_flag

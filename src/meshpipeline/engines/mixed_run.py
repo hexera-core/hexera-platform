@@ -51,6 +51,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+#: SHMESH-139: a mixed run with a typed global size meshes its walls by today's route (the clean layout off for it)
+MIXED_SIZE_TODAY = True
 RECORD = "mixed_run.json"
 FOLDER = "_mixed"
 #: the files a mixed run leaves in the workspace, Nastran first
@@ -370,8 +372,19 @@ def build(step: Path | str, out: Path, *, mm_per_unit: float, rec: dict, require
     t1 = time.time()
     # MIXED-13: the walls are meshed by the shell-only run's own path (sa.mesh_run: its count set aside beside a typed
     # global size, its count aimed again, its whole-face retry, its plan), not by the bare mesher
-    shell, applied = sa.mesh_run(out, mm_per_unit=mm_per_unit, requirements=requirements, target=target,
-                                 surface=out / "shell_trimmed.brep", record=rec2)
+    # SHMESH-139: a typed global size is not yet held by the clean layout on a mixed run's walls (a plate asked 6 mm
+    # came out 10 mm): with one typed, the walls keep today's mesh, told in the record
+    from meshpipeline.engines.gmsh import shell_quadqs as sqq
+
+    clean_was = sqq.CLEAN_FREE
+    if clean_was and MIXED_SIZE_TODAY and ((requirements or {}).get("sizes") or {}).get("global_mm") is not None:
+        sqq.CLEAN_FREE = False
+        rec["shell_route"] = "today's mesh: the clean layout does not hold a typed size on a mixed run yet (SHMESH-139)"
+    try:
+        shell, applied = sa.mesh_run(out, mm_per_unit=mm_per_unit, requirements=requirements, target=target,
+                                     surface=out / "shell_trimmed.brep", record=rec2)
+    finally:
+        sqq.CLEAN_FREE = clean_was
     if isinstance(applied, dict):
         rec["shell_plan"] = {k: applied[k] for k in ("target", "sizing", "count_set_aside", "places")
                              if applied.get(k)}

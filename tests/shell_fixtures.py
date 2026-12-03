@@ -797,3 +797,85 @@ def plate_with_lip(t: float = 2.0, bar: float = 6.0, length: float = 200.0, widt
     a thin plate and a ring of bar, as wide as its outline but only `bar` wide in its metal (SHELL-65)."""
     ring = _cut(_box(0, 0, 0, length, width, bar), _box(bar, bar, -1, length - 2 * bar, width - 2 * bar, bar + 2))
     return _fuse(_box(0, 0, 0, length, width, t), ring)
+
+
+# SHMESH-140: THE SAME RUN TWICE IS THE SAME MESH, NOT THE SAME BYTES. The clean layout's quad mesher places a node a
+# little differently from one run to the next (about 1e-7 m on a plate, in fresh processes and with one thread alike;
+# repeatability is not a product rule): two runs are the same when their files say the same words and counts and
+# every number agrees within `rel` of its size (at least `tol`).
+_NUMBER = None
+
+
+def mesh_files_differ(a, b, names, *, rel: float = 1e-5, tol: float = 1e-3) -> list:
+    """The files of `names` that differ between the run folders `a` and `b` beyond a node moved a little: the same
+    words, ids and elements, every coordinate within `tol` (metres: SHMESH-140 measured the clean route's nodes moving
+    by 1e-7 m run to run, and once one node by 0.6 mm; repeatability is not required)."""
+    import re
+
+    global _NUMBER
+    if _NUMBER is None:
+        _NUMBER = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
+    off = []
+    for n in names:
+        ta, tb = (Path(a) / n).read_text(errors="replace"), (Path(b) / n).read_text(errors="replace")
+        if ta == tb:
+            continue
+        na, nb = [float(x) for x in _NUMBER.findall(ta)], [float(x) for x in _NUMBER.findall(tb)]
+        if (_NUMBER.split(ta) != _NUMBER.split(tb) or len(na) != len(nb)
+                or any(abs(x - y) > max(tol, rel * max(abs(x), abs(y))) for x, y in zip(na, nb, strict=True))):
+            off.append(n)
+    return off
+
+
+#: (SHMESH-140) the clean layout's decisions in its record - kept; its measures move a little run to run
+CLEAN_FREE_KEPT = ("tried", "kept", "why", "placed", "route")
+
+
+def steady_record(d, *, under: str = ""):
+    """A run record as two runs of the same mesh must agree on it: no timings ("seconds", "*_s", "clock") and no
+    clean layout measures (quality.clean; structure.clean_free beyond its decisions) - SHMESH-140: the clean route's
+    nodes move by about 1e-7 m run to run, and repeatability is not required. Compare with records_differ."""
+    if isinstance(d, (list, tuple)):
+        return [steady_record(x) for x in d]
+    if not isinstance(d, dict):
+        return d
+    out = {}
+    for k, v in d.items():
+        if k.endswith("_s") or k in ("seconds", "clock") or (under == "quality" and k == "clean"):
+            continue
+        if k == "clean_free" and isinstance(v, dict):
+            v = {a: b for a, b in v.items() if a in CLEAN_FREE_KEPT}
+        out[k] = steady_record(v, under=k)
+    return out
+
+
+def records_differ(a, b, *, rel: float = 1e-4, at: str = "") -> list:
+    """Where two records differ beyond a node moved a little: every key, word, count and setting the same; a measure
+    (a float, or a number written in words) within `rel` of the other. Returns the paths that differ."""
+    import re
+
+    global _NUMBER
+    if _NUMBER is None:
+        _NUMBER = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
+
+    def close(x: float, y: float) -> bool:
+        return x == y or abs(x - y) <= rel * max(abs(x), abs(y))
+
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            return [f"{at}: keys {sorted(set(a) ^ set(b))}"]
+        return [p for k in a for p in records_differ(a[k], b[k], rel=rel, at=f"{at}.{k}")]
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            return [f"{at}: {len(a)} vs {len(b)} items"]
+        return [p for i, (x, y) in enumerate(zip(a, b, strict=True)) for p in records_differ(x, y, rel=rel, at=f"{at}[{i}]")]
+    if isinstance(a, float) and isinstance(b, (int, float)) and not isinstance(b, bool) and close(a, float(b)):
+        return []
+    if isinstance(b, float) and isinstance(a, int) and not isinstance(a, bool) and close(float(a), b):
+        return []
+    if isinstance(a, str) and isinstance(b, str) and a != b:
+        na, nb = _NUMBER.findall(a), _NUMBER.findall(b)
+        if (_NUMBER.split(a) == _NUMBER.split(b) and len(na) == len(nb)
+                and all(close(float(x), float(y)) for x, y in zip(na, nb, strict=True))):
+            return []
+    return [] if a == b else [f"{at}: {a!r} vs {b!r}"[:300]]

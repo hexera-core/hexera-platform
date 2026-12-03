@@ -2818,42 +2818,108 @@ def _mesh_shell_watched(brep, record, *, mm_per_unit, log, target, correction, r
         return out
 
 
+#: SHMESH-140: the shell run is started in a fresh process (spawned, not forked) when this process cannot fork gmsh's
+#: quad mesher (SQQ.fork_poisoned: gmsh's own CAD triangulation ran in it before). It is handed this process's
+#: settings and run state (module_state): what the fork gave it before
+SPAWN_WHEN_POISONED = True
+FRESH_WORDS = ("the shell mesh was made in a fresh process: this one could not fork gmsh's quad mesher (SHMESH-140)")
+_STATE_TYPES = (bool, int, float, str, bytes, type(None), tuple, list, dict, set, frozenset, Path)
+
+
+def module_state() -> dict[str, dict[str, Any]]:
+    """SHMESH-140: every meshpipeline module's plain values (settings and run state - numbers, words, paths and the
+    lists, sets and dicts of them), for a spawned process to take on (apply_state). Not what a module names in its
+    PROCESS_ONLY: what is true of this process only (shell_quadqs: that it cannot fork the quad mesher)."""
+    import pickle
+    import sys
+
+    out: dict[str, dict[str, Any]] = {}
+    for name, mod in list(sys.modules.items()):
+        if mod is None or not (name == "meshpipeline" or name.startswith("meshpipeline.")):
+            continue
+        own = set(getattr(mod, "PROCESS_ONLY", ()))
+        vals: dict[str, Any] = {}
+        for k, v in list(vars(mod).items()):
+            if k.startswith("__") or k in own or k == "PROCESS_ONLY" or not isinstance(v, _STATE_TYPES):
+                continue
+            with contextlib.suppress(Exception):    # (a value that cannot travel stays as the fresh process has it)
+                pickle.dumps(v)
+                vals[k] = v
+        out[name] = vals
+    return out
+
+
+def apply_state(state: dict[str, dict[str, Any]]) -> None:
+    """module_state taken on here: a dict, list or set changed in place (every name bound to it sees it), the rest set."""
+    import importlib
+
+    for name, vals in state.items():
+        try:
+            mod = importlib.import_module(name)
+        except Exception as exc:  # noqa: BLE001 - a module this process cannot import is not one its run uses
+            logger.debug("module %s not taken on in the fresh process: %s", name, exc)
+            continue
+        for k, v in vals.items():
+            now = getattr(mod, k, None)
+            if isinstance(now, dict) and isinstance(v, dict) and now is not v:
+                now.clear()
+                now.update(v)
+            elif isinstance(now, list) and isinstance(v, list) and now is not v:
+                now[:] = v
+            elif isinstance(now, set) and isinstance(v, set) and now is not v:
+                now.clear()
+                now.update(v)
+            else:
+                setattr(mod, k, v)
+
+
+def _shell_child_run(send, brep, record, kw: dict, watch_dir, state=None) -> None:
+    """The body of _mesh_shell_child's child, forked or spawned (`state`: SHMESH-140, the parent's module_state)."""
+    import os
+
+    try:
+        if state is not None:
+            apply_state(state)
+        if watch_dir is not None:
+            # (gmsh's own words to a file the parent reads: which surface, which recovery level)
+            fd = os.open(str(Path(watch_dir) / "gmsh.out"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+            os.dup2(fd, 1)
+            _WATCH_DIR[0] = watch_dir
+            gmsh_mod = __import__("gmsh")
+            orig_set = gmsh_mod.option.setNumber
+
+            def set_number(name, value, _o=orig_set):
+                _o(name, value)
+                if name == "General.Terminal":
+                    _o("General.Terminal", 1)
+                    _o("General.Verbosity", 5)
+            gmsh_mod.option.setNumber = set_number
+        got: list = []
+        mesh, applied = _mesh_shell(brep, record, log=got, **kw)
+        send.send(("ok", (mesh, applied), got))
+    except BaseException as exc:  # noqa: BLE001 - told to the parent, which raises it there
+        send.send(("error", f"{type(exc).__name__}: {exc}", None))
+    finally:
+        send.close()
+        os._exit(0)
+
+
 def _mesh_shell_child(brep, record, *, mm_per_unit, target, correction, requirements, watch_dir, deadline):
     """SHMESH-21/71: one forked run of _mesh_shell: ("ok", (mesh, applied), log) or ("error", words, None); with
     `watch_dir`, gmsh's own output goes to a file there and a face it holds past the watchdog (or a re-make whose fuse
-    runs on) stops the child: ("trip", ("gmsh" | "rebuild", (that face's centre, area)))."""
+    runs on) stops the child: ("trip", ("gmsh" | "rebuild", (that face's centre, area))). SHMESH-140: spawned, with
+    this process's state, when this process cannot fork gmsh's quad mesher."""
     import multiprocessing as mp
-    import os
 
-    recv, send = mp.get_context("fork").Pipe(duplex=False)
-
-    def child() -> None:
-        try:
-            if watch_dir is not None:
-                # (gmsh's own words to a file the parent reads: which surface, which recovery level)
-                fd = os.open(str(Path(watch_dir) / "gmsh.out"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-                os.dup2(fd, 1)
-                _WATCH_DIR[0] = watch_dir
-                gmsh_mod = __import__("gmsh")
-                orig_set = gmsh_mod.option.setNumber
-
-                def set_number(name, value, _o=orig_set):
-                    _o(name, value)
-                    if name == "General.Terminal":
-                        _o("General.Terminal", 1)
-                        _o("General.Verbosity", 5)
-                gmsh_mod.option.setNumber = set_number
-            got: list = []
-            mesh, applied = _mesh_shell(brep, record, mm_per_unit=mm_per_unit, log=got, target=target,
-                                        correction=correction, requirements=requirements)
-            send.send(("ok", (mesh, applied), got))
-        except BaseException as exc:  # noqa: BLE001 - told to the parent, which raises it there
-            send.send(("error", f"{type(exc).__name__}: {exc}", None))
-        finally:
-            send.close()
-            os._exit(0)
-
-    proc = mp.get_context("fork").Process(target=child, daemon=True)
+    kw = {"mm_per_unit": mm_per_unit, "target": target, "correction": correction, "requirements": requirements}
+    fresh = bool(SPAWN_WHEN_POISONED and SQQ.fork_poisoned())
+    ctx = mp.get_context("spawn" if fresh else "fork")
+    recv, send = ctx.Pipe(duplex=False)
+    if fresh:
+        proc = ctx.Process(target=_shell_child_run, args=(send, brep, record, kw, watch_dir, module_state()),
+                           daemon=True)
+    else:
+        proc = ctx.Process(target=lambda: _shell_child_run(send, brep, record, kw, watch_dir), daemon=True)
     proc.start()
     send.close()
     t0 = time.monotonic()
@@ -2869,7 +2935,10 @@ def _mesh_shell_child(brep, record, *, mm_per_unit, target, correction, requirem
             if recv.poll(min(left, FACE_WATCH_POLL) if watch_dir is not None else left):
                 if watch_dir is not None:
                     _clock_take(Path(watch_dir))        # (SHMESH-21e: the work it was priced on, for the record)
-                return recv.recv()
+                back = recv.recv()
+                if fresh and back[0] == "ok" and isinstance(back[1][1], dict):
+                    back[1][1].setdefault("quality", {})["fresh_process"] = FRESH_WORDS
+                return back
             if watch_dir is None:
                 continue
             try:
@@ -3952,11 +4021,11 @@ HOLE_LOW_SLACK = 0.95
 
 
 def _hole_counts(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_mm: float | None,
-                 even: bool = False, curves_out: set[int] | None = None) -> int:
+                 even: bool = False, curves_out: set[int] | None = None, skip: set[int] | frozenset = frozenset()) -> int:
     """SHMESH-119: the rims of the round holes ST.plan_washers left without a ring (found again by place: drawing the
     rings may have renumbered them) counted to the hole rule; returns the holes counted. SHMESH-121 (`even`): each
     piece of a rim takes an even count (the quad mesher in the model halves it, SHMESH-120); the curves counted go in
-    `curves_out`."""
+    `curves_out`. SHMESH-139: a rim with a curve in `skip` (an edge the user picked a size on) keeps that size."""
     from meshpipeline.engines import shell_clean as SC
 
     if not ST.SKIPPED_ROUND:
@@ -3971,7 +4040,7 @@ def _hole_counts(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_
     for _t, centre, r in ST.SKIPPED_ROUND:
         rim = [c for c in one if float(np.abs(np.linalg.norm(samples[c] - centre, axis=1) - r).max())
                <= ST.CIRCLE_TOL * r]
-        if not rim:
+        if not rim or set(rim) & set(skip):
             continue
         h = float(rows[tag_of[faces_of[rim[0]][0]]]["size_mm"])
         d_mm = 2.0 * r * mm
@@ -4030,10 +4099,20 @@ class _WholeRefused(Exception):
     """SHMESH-116: the quasi-structured re-mesh of the whole part was not kept (its summary in args[0])."""
 
 
+#: SHMESH-139: A TYPED ELEMENT COUNT KEEPS TODAY'S MESH. The plan is scaled to the count asked and measured against a
+#: first mesh (SHMESH-23); the clean layout's quad mesher lays its own rows after that and does not hold it (a strip
+#: of plates asked about 600 came out 756, past the quarter either side an "about" allows). Until it does, a run with
+#: a count asked is meshed by today's route, said in the record (quality.structure.clean_route)
+COUNT_TODAY = True
+COUNT_TODAY_WORDS = ("today's mesh: the clean layout does not hold an element count yet, and one was asked "
+                     "(SHMESH-139)")
+_COUNT_ASKED: list[bool] = [False]
+
+
 def _whole_clean(requirements: dict | None) -> bool:
     """SHMESH-116: the whole part is meshed as quasi-structured quads (shell_quadqs.WHOLE): the user said nothing of
     the mesh's pattern and asked for no triangle mesh (and this pass is not the fall-back after a refusal)."""
-    return bool(SQQ.CLEAN_FREE and SQQ.REGION and SQQ.WHOLE and not _WHOLE_OFF_NOW[0]
+    return bool(SQQ.CLEAN_FREE and SQQ.REGION and SQQ.WHOLE and not _WHOLE_OFF_NOW[0] and not _COUNT_ASKED[0]
                 and SR.structure_of(requirements) is None and SR.kind_of(requirements) != "triangles")
 
 
@@ -4701,7 +4780,7 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
                            "seconds": round(time.monotonic() - t_r, 1)})
             cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
             for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                    "as_triangles_detail"):
+                       "as_triangles_detail", "rows_not_zipped"):
                 if cf_.get(k_):
                     rounds[-1][k_] = cf_[k_]
             if after < before:
@@ -5100,6 +5179,8 @@ def _candidate(name: str, mesh: ShellMesh, applied: dict, past_n: int) -> dict:
 
 def _mesh_path(brep: Path | str, record: dict, **kw) -> tuple[ShellMesh, dict, int]:
     """_mesh_path_made (every argument passed on whole); SHMESH-21b: its mesh is kept in hand (_so_far) for the stop."""
+    target_ = kw.get("target")
+    _COUNT_ASKED[0] = bool(COUNT_TODAY and target_ and int(target_.get("elements") or 0) > 0)
     mesh, applied, past_n = _mesh_path_made(brep, record, **kw)
     _so_far(mesh, applied, past_n, kw.get("requirements"))
     return mesh, applied, past_n
@@ -6758,7 +6839,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 floors = {t: min(v, 0.5 * float(rows[tag_of[t]]["size_mm"]) / mm) if "place" in rows[tag_of[t]]
                           else v for t, v in floors.items()}
             # (SHMESH-116: after a refused whole route the part is today's mesh - no re-mesh of its free faces either)
-            if SQQ.CLEAN_FREE and not _WHOLE_OFF_NOW[0] and (structure != "free" or whole_clean):
+            if SQQ.CLEAN_FREE and not _WHOLE_OFF_NOW[0] and not _COUNT_ASKED[0] and (structure != "free" or whole_clean):
                 # SHMESH-111: the free faces to be meshed again as quasi-structured quads take an even count on
                 # every curve (before the faces' own evening, which then leaves their curves alone)
                 clean_cand = _clean_candidates(gmsh, tag_of, mapped, grids, thin_strips, strip_steps, rings, grid_cells,
@@ -6805,7 +6886,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         if HOLE_COUNT_FREE and kind != "triangles" and structure not in ("free", "no_washers"):
             # SHMESH-119: a round hole the washer step left without a ring keeps the hole rule's count round it
             holes_counted = _hole_counts(gmsh, tag_of, rows, mm, (sizing or {}).get("low_mm"), even=in_model,
-                                         curves_out=held_counts)
+                                         curves_out=held_counts,
+                                         skip={int(c) for cs_h in edge_sized.values() for c in cs_h})
         for c_f, n_f in sorted(fine_curves.items()):
             # SHMESH-71: the curve rung - a curve gmsh named meshed finer (its two faces mesh to it)
             # (SHMESH-121: an even count in the model's quad mesh, which halves it)
@@ -6824,6 +6906,17 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 # SHMESH-120: the whole part meshed again in the model by the quad mesher; the washers' rings kept
                 # out of it (their curves held at their counts), every other count a step set held too
                 held_c = set(washer_curves) | set(fine_curves) | set(held_counts) | set(coarse_at)
+                # SHMESH-139: A SIZE TYPED IN ONE PLACE STANDS ASIDE. The quad mesher sizes a face from its curves'
+                # counts, not from the sizes asked inside it (an area asked 3 mm came out 5.5 mm, a picked hole edge
+                # asked 1 mm 29 mm): a face sized in one place (an area, a picked face) or bordering a picked edge is
+                # meshed after it at the first mesh's own sizes - today's sizes, as asked - its curves held at the
+                # first mesh's counts; the rest of the part stays on the clean route
+                placed_ = {t for t in clean_faces if t in tag_of and "place" in rows[tag_of[t]]} if SQQ.PLACE_ASIDE                     else set()
+                if SQQ.PLACE_ASIDE:
+                    for c_p in sorted({int(c) for cs_p in edge_sized.values() for c in cs_p}):
+                        placed_ |= {int(t) for t in gmsh.model.getAdjacencies(1, c_p)[0] if int(t) in tag_of}
+                    placed_ &= set(clean_faces)
+                    held_c |= {abs(int(c)) for t in placed_ for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
                 hold_n: dict[int, int] = {}
                 for c_h in sorted(held_c):
                     _t_h, _g_h, n_h = gmsh.model.mesh.getElements(1, c_h)
@@ -6883,7 +6976,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                  soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
                                                  low=float(low_w) / mm if low_w is not None else None,
                                                  face_size=fsize_w,
-                                                 as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]})
+                                                 as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]},
+                                                 place=placed_)
                 except Exception as exc:
                     raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
             elif SQQ.REGION:
@@ -6907,7 +7001,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             if whole_clean and int(clean_done.get("kept") or 0) < WHOLE_KEEP * len(clean_faces):
                 raise _WholeRefused({k_: clean_done.get(k_) for k_ in ("tried", "kept", "regions", "regions_kept",
                                                                        "why", "detail", "route", "tries", "measures",
-                                                                       "first", "crash_faces", "curve_off", "stops") if k_ in clean_done})
+                                                                       "first", "crash_faces", "curve_off", "stops", "stops_s") if k_ in clean_done})
         node_tags, coords, _p = gmsh.model.mesh.getNodes()
         tags = np.asarray(node_tags, dtype=np.int64)
         index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
@@ -8408,13 +8502,15 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 {k_: clean_done.get(k_) for k_ in ("regions", "regions_kept", "free_curves", "pinned_curves",
                                                    "hole_rims", "bend_faces", "caps", "crash_faces", "misfit_faces", "changed_faces", "refused_again",
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
-                    "stops", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
+                    "stops", "stops_s", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                    "as_triangles_detail")
+                    "as_triangles_detail", "rows_not_zipped")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,
                                                               "shrink": SQQ.REGION_SHRINK, "bend_cap": SQQ.BEND_CAP}
+    if _COUNT_ASKED[0] and SQQ.CLEAN_FREE:
+        quality["structure"]["clean_route"] = COUNT_TODAY_WORDS         # (SHMESH-139)
     if zero_kept:
         quality["structure"]["grids_kept_no_triangle"] = zero_kept
     quality["structure"]["transition_cells"] = int(n_trans)   # (SHMESH-51o28: cells made transition cells)

@@ -106,8 +106,31 @@ def staged_solid(ws: Path) -> Path | None:
     return next((ws / n for n in P.STAGED_SOLIDS if (ws / n).exists()), None)
 
 
+#: SHMESH-140: the box is read in a forked child of its own (when this process has no gmsh running). gmsh's STL bounds
+#: mesh the part with OpenCASCADE's parallel mesher, which starts OpenCASCADE's thread pool in the process; a process
+#: forked after that has the pool but not its threads, and gmsh's quad mesher waited on them forever in every forked
+#: child (a plain plate: 150 s a try, then today's mesh). Read in a child, the pool dies with it
+BOX_FORKED = True
+BOX_FORK_S = 120.0
+
+
 def _metre_box(step: Path) -> tuple[list[float], float]:
     """The staged solid's box in metres, as gmsh reads it (the reader every gmsh run uses)."""
+    import gmsh
+
+    if BOX_FORKED and hasattr(os, "fork") and not gmsh.isInitialized():
+        from meshpipeline.engines.gmsh import shell_quadqs as sqq
+
+        try:
+            box, diag = sqq._forked(lambda: _metre_box_here(step), BOX_FORK_S)
+            return [float(x) for x in box], float(diag)
+        except Exception as exc:  # noqa: BLE001 - read here then, as before
+            logger.info("the staged box was read here: its forked read failed (%s)", type(exc).__name__)
+    return _metre_box_here(step)
+
+
+def _metre_box_here(step: Path) -> tuple[list[float], float]:
+    """_metre_box in this process."""
     import gmsh
 
     mine = not gmsh.isInitialized()

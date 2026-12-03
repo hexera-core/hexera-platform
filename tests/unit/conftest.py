@@ -257,6 +257,40 @@ def pytest_sessionfinish(session, exitstatus):
     shutil.rmtree(_RUNTIME_TMP, ignore_errors=True)
 
 
+# SHMESH-140: A TEST THAT FORKS GMSH'S QUAD MESHER ITSELF, IN A PROCESS THAT CANNOT. gmsh's own CAD triangulation (its
+# STL bounds, a quad mesh made in-process) leaves a process whose forked quad meshers wait forever; any earlier test
+# can do that to this one. A shell RUN then starts its mesh in a fresh process (shell_adapter.SPAWN_WHEN_POISONED),
+# but a test that forks the quad mesher on a model it built in memory cannot hand it over, and a function a shell
+# test swapped in (monkeypatch) does not travel to that fresh process: a test marked forks_quad_mesher, or a shell or
+# surface test that monkeypatches, is run in a fresh pytest process when this one cannot fork it, and its result is
+# that run's.
+_SHELL_TEST_FILES = ("test_shell_", "test_surface_", "test_mixed_")
+
+
+def _shmesh140_fresh(item) -> bool:
+    if item.get_closest_marker("forks_quad_mesher") is not None:
+        return True
+    return "monkeypatch" in getattr(item, "fixturenames", ()) and item.path.name.startswith(_SHELL_TEST_FILES)
+
+
+@_pytest.hookimpl(tryfirst=True)
+def pytest_pyfunc_call(pyfuncitem):
+    if os.environ.get("SHMESH140_FRESH") == "1" or not _shmesh140_fresh(pyfuncitem):
+        return None
+    from meshpipeline.engines.gmsh import shell_quadqs as sqq
+
+    if not sqq.fork_poisoned():
+        return None
+    import subprocess
+
+    got = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", pyfuncitem.nodeid],
+                         cwd=str(pyfuncitem.config.rootpath), env={**os.environ, "SHMESH140_FRESH": "1"},
+                         capture_output=True, text=True, timeout=3600, check=False)
+    assert got.returncode == 0, ("run in a fresh process (this one cannot fork gmsh's quad mesher, SHMESH-140): "
+                                 + (got.stdout + got.stderr)[-3000:])
+    return True
+
+
 @_pytest.fixture(autouse=True)
 def _runtime_paths_are_test_owned(tmp_path):
     from meshpipeline.settings import runtime as rtcfg

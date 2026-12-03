@@ -16,6 +16,9 @@ from meshpipeline.engines import shell_clean as SC
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.shell_mesh import ShellMesh
 
+#: SHMESH-140: these tests fork gmsh's quad mesher themselves (tests/unit/conftest.py)
+pytestmark = pytest.mark.forks_quad_mesher
+
 
 # ------------------------------------------------------------------------------------------- the rules
 def test_the_hole_rule_counts_round_the_hole_with_a_floor():

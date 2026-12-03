@@ -6,8 +6,16 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines import shell_quality as sq
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+
+@pytest.fixture(autouse=True)
+def _todays_route(monkeypatch):
+    # (SHMESH-136: the clean layout is the default; these tests hold today's route)
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)
 
 
 def _grid(nx: int, ny: int) -> tuple[np.ndarray, np.ndarray]:
