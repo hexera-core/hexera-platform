@@ -641,32 +641,58 @@ def confirmed_mesh_as(session_id: str, notes=None) -> str:
     """The settled choice as confirmed on the stage (the stored confirmation's fea_mesh_as): "shell" (or "mixed",
     from a confirmation stored before shell + solid was taken off the stage) or "solid"; "solid" when nothing says
     (no confirmation, an unreadable store) - today's path. A SHELL ASKED FOR IN A NOTE AFTER PROCEED (the request
-    card's notes, `notes`: contracts/user_notes) is a shell, unless the stage already found it could not be one."""
+    card's notes, `notes`: contracts/user_notes) is a shell, unless the stage already found it could not be one, or
+    the file is triangles (confirmed_choice says why)."""
+    return confirmed_choice(session_id, notes)[0]
+
+
+def _upload_facts(session_id: str) -> dict:
+    """The upload's facts as the geometry check stored them ({} when they cannot be read)."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+
+        facts = (read_check(session_id) or {}).get("facts")
+    except Exception:  # noqa: BLE001 - unknown facts: the note's shell stands, as before
+        return {}
+    return facts if isinstance(facts, dict) else {}
+
+
+def confirmed_choice(session_id: str, notes=None) -> tuple[str, str]:
+    """confirmed_mesh_as with the sentence the run's result must say: (mesh_as, why). `why` is TRIANGLES_WHY when a
+    shell was asked in a note after Proceed on a triangle file (no faces to find the mid-surface on): the part is
+    meshed as a solid, never sent to the shell run, and the result says so. "" otherwise (the stage's declaration
+    already said a shell it could not make, at Proceed)."""
     if not session_id:
-        return pm.MESH_SOLID
+        return pm.MESH_SOLID, ""
     from meshpipeline.contracts.object_storage import get_object_store
 
     try:
         record = json.loads(get_object_store().get_bytes(object_key=key(session_id, "confirmed.json")))
     except Exception:  # noqa: BLE001 - unknown is today's solid path, never a refusal
-        return pm.MESH_SOLID
+        return pm.MESH_SOLID, ""
     record = record if isinstance(record, dict) else {}
     got = record.get("fea_mesh_as")
     if got in (pm.MESH_SHELL, pm.MESH_MIXED):
-        return str(got)
+        return str(got), ""
     if str(record.get("fea_mesh_as_picked") or "").startswith(pm.MESH_SHELL):
-        return pm.MESH_SOLID
+        return pm.MESH_SOLID, ""
     texts = [str(n.get("text") or "") for n in notes or [] if isinstance(n, dict)]
     for text in reversed(texts):
         reading = pm.mesh_as_of(text)
         if reading.value:
-            return pm.MESH_SHELL if reading.value == pm.MESH_SHELL else pm.MESH_SOLID
-    return pm.MESH_SOLID
+            if reading.value != pm.MESH_SHELL:
+                return pm.MESH_SOLID, ""
+            facts = _upload_facts(session_id)
+            if (facts.get("source_format") or (facts.get("validity") or {}).get("kind")) and not is_cad(facts):
+                # a triangle file has no faces to find the mid-surface on: a solid, and said on the result
+                return pm.MESH_SOLID, TRIANGLES_WHY
+            return pm.MESH_SHELL, ""
+    return pm.MESH_SOLID, ""
 
 
 __all__ = ["CARD_LABELS", "MEASURING", "MIXED_ELEMENTS", "NOTHING_TO_SHELL", "QUESTION", "READY", "SHELL_CHECK_LIMIT_S",
            "SHELL_ELEMENTS", "SHELL_SUMMARY", "TET_WORDS", "TRIA_ELEMENTS", "TRIA_SHELL_SUMMARY", "TRIANGLES_WHY",
            "UNAVAILABLE", "card_elements", "card_engine_settings", "shell_summary",
-           "card_mesh_as", "declared_shell", "confirmed_mesh_as",
+           "card_mesh_as", "declared_shell", "confirmed_choice", "confirmed_mesh_as",
            "declaration_words", "is_cad", "not_shelled", "solid_short", "read_status", "run_shell_check", "said_of", "settle",
            "shell_view", "start", "start_if_asked", "state_of", "summarise", "view_for", "wants_shell"]

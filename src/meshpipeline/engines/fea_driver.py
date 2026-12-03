@@ -656,6 +656,21 @@ def shell_env() -> dict[str, str]:
 MIXED_GATE = "fea_mixed"
 
 
+def tell_mesh_as(ws: Path, state, *, job_id: str) -> str:
+    """A shell the user asked for that is meshed as a solid before any shell run (state fea_mesh_as_why: a triangle
+    file, application/shell_check.confirmed_choice) is said where the run's result words go - the result's "From
+    your notes" line and the mesh design's notes row (contracts/user_notes remarks) - and cited. "" when none."""
+    why = str((state or {}).get("fea_mesh_as_why") or "").strip()
+    if not why or mesh_as_of(state) != "solid":
+        return ""
+    from meshpipeline.contracts.user_notes import record_remark
+
+    record_remark(ws, why, by=SHELL_GATE)
+    _cite(job_id, [{"stage": SHELL_GATE, "decided": "meshed as a solid", "value": None, "rule": "SHSTAGE-5",
+                    "inputs": {"asked": "shell"}, "words": why}])
+    return why
+
+
 def mesh_as_of(state) -> str:
     """SHSTAGE-5: "shell" when the user's words asked for a shell (settled at Proceed), "mixed" from a confirmation
     stored before shell + solid left the stage (MIXED-4), else "solid" (state fea_mesh_as)."""
@@ -811,6 +826,11 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     if not rec.get("words"):
         rec["words"] = mod.words(rec)
         (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
+    if not rec.get("made"):
+        # a shell asked for that could not be made is said where the run's result words go, never only in the record
+        from meshpipeline.contracts.user_notes import record_remark
+
+        record_remark(ws, rec["words"], by=SHELL_GATE)
     if kind == "mixed":
         c = rec.get("counts") or {}
         _cite(job_id, [{"stage": MIXED_GATE, "decided": "mixed mesh" if rec.get("made") else "no mixed mesh",
@@ -3204,6 +3224,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # assembly staging above never rewrites it). SHMESH-23: once the user's element count is read, so the shell's
     # sizes follow it as the solid's do.
     read_early = None
+    tell_mesh_as(ws, state, job_id=job_id)
     if mesh_as_of(state) == "shell":
         from meshpipeline.engines import mesh_requirements as MR
         from meshpipeline.engines import shell_places as SP
@@ -3796,7 +3817,7 @@ def driver_for(state):
     return drive if applies(state) else None
 
 
-__all__ = ["rate_on", "FILL_RATE_CPUS", "WHOLE_RUN_SPEEDUP", "speedup_on", "shell_run_limits", "shell_env", "FEA_USUAL_FILL_RATES", "kept_plans", "memory_measured", "size_choice", "MIXED_GATE", "SHELL_RUN_LIMIT_S", "mesh_as_of", "shell_pass", "connection_of", "element_target", "target_plan", "prepare_assembly", "restage_tied", "BYTES_PER_ELEMENT", "MESH_JOB_MEMORY_GIB", "limit_facts", "memory_elements", "FILL_RATES", "FLOOR_STEPS", "WORKSPACE_BYTES_PER_ELEMENT", "memory_need", "MESH_JOB_LIMIT_S", "VM_CEILING_S", "attempt_left_s", "ceiling_for", "planned_seconds", "choose_plan",
+__all__ = ["rate_on", "FILL_RATE_CPUS", "WHOLE_RUN_SPEEDUP", "speedup_on", "shell_run_limits", "shell_env", "FEA_USUAL_FILL_RATES", "kept_plans", "memory_measured", "size_choice", "MIXED_GATE", "SHELL_RUN_LIMIT_S", "mesh_as_of", "tell_mesh_as", "shell_pass", "connection_of", "element_target", "target_plan", "prepare_assembly", "restage_tied", "BYTES_PER_ELEMENT", "MESH_JOB_MEMORY_GIB", "limit_facts", "memory_elements", "FILL_RATES", "FLOOR_STEPS", "WORKSPACE_BYTES_PER_ELEMENT", "memory_need", "MESH_JOB_LIMIT_S", "VM_CEILING_S", "attempt_left_s", "ceiling_for", "planned_seconds", "choose_plan",
            "complexity", "element_limit", "fill_rate", "watchdog_words", "BUILD_FAILED", "GUARD_TRIP", "NO_SOURCE", "QUALITY_GATE", "applies", "drive",
            "driver_for", "SOLIDIFY_LIMIT_S", "SOLIDIFY_RULE", "solidify_unfinished_words",
            "NOT_RUN", "NOT_RUN_GATE", "not_run", "not_run_words", "ladder_facts", "ladder_words", "make_plan", "measure_staged", "planned_work", "write_plan"]
