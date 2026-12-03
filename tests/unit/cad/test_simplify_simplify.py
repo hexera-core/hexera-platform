@@ -306,7 +306,7 @@ def test_stage_picks_resolve_to_the_parts_faces_by_number_or_by_what_they_are(tm
     assert pick_boxes(shape, moved) == pytest.approx(pick_boxes(shape, picks))
     clash = {**picks, "loaded": [_pick(src, end0, name=f"Face_{end1}"), _pick(src, end1)]}
     held, loaded, note = resolve_picks(shape, clash)
-    assert held == [] and loaded == [end1] and "1 of the marked faces" in note
+    assert held == [] and loaded == [end1] and note == "1 face matched both a held and a loaded mark and was used as neither"
 
 
 def test_stage_picks_put_the_check_under_the_customers_load(tmp_path):
@@ -802,3 +802,19 @@ def test_one_at_a_time_a_feature_the_kernel_left_in_place_is_not_counted_removed
     out, removed, failed = S.remove_features(original, [("b", ["b1", "b2"]), ("a", ["a1"])], 1e-6)
     assert removed == ["a"] and failed == {"b": "the kernel left it in place"}
     assert out == frozenset({"b1", "b2", "body"})
+
+
+def test_a_marked_load_with_no_clear_direction_pushes_across_the_tight_box(tmp_path, monkeypatch):
+    # both ends loaded: their normals cancel, so the push is across the part's second-longest axis - read off the
+    # tight box, as the standard load's is (the quick box reaches B-spline control points and can pick another axis)
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify import verify as V
+    src = _write_plate(tmp_path / "part.step")
+    shape = _read_shape(src)
+    boxes = _faces_of(src)
+    end0 = next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6)
+    end1 = next(i for i, b in enumerate(boxes, 1) if abs(b[0] - 200) < 1e-6 and abs(b[3] - 200) < 1e-6)
+    side = next(i for i in range(1, len(boxes) + 1) if i not in (end0, end1))
+    monkeypatch.setattr(V, "tight_bbox_of", lambda s: (0.0, 0.0, 0.0, 10.0, 1.0, 5.0))   # second-longest: z
+    lc = V.user_load_case(shape, [side], [end0, end1])
+    assert lc.direction == (0.0, 0.0, 1.0)

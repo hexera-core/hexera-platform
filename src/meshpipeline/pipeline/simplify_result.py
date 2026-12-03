@@ -36,6 +36,9 @@ OUTCOME_WORDS = {
     # never meshed, so "meshed as uploaded" would be untrue
     "shell": "Not simplified: the part is meshed as a shell, and simplification works on solid parts.",
     "not_reached": "Not simplified: the run stopped before simplification.",
+    # "Repair CAD only" chosen after the box was ticked (the chat's choice wins, application/intake_brief): nothing is
+    # meshed, so there is nothing to simplify for - the customer's choice, not a stop
+    "repair_only": "Not simplified: you chose to repair the CAD only, so nothing was meshed.",
 }
 
 
@@ -160,6 +163,14 @@ def _ran_by_lineage(state: Mapping) -> bool:
         return False
 
 
+def _repair_only(state: Mapping) -> bool:
+    from meshpipeline.pipeline import repair_goal
+    try:
+        return repair_goal.choice_of(state) == "standalone"
+    except Exception:  # noqa: BLE001 - an unreadable choice is no choice
+        return False
+
+
 def _as_uploaded(state: Mapping) -> bool:
     from meshpipeline.pipeline import repair_goal
     return repair_goal.repair_off(state)        # never raises: an unreadable choice is no choice
@@ -192,7 +203,9 @@ def _section(state: Mapping) -> dict:
         # through simplification once reviewed - so nothing is said of it yet
         out.update(outcome="waiting_for_review", said="")
         return out
-    if not attempt and outcome != "as_uploaded":
+    if not attempt and not outcome and _repair_only(state):
+        outcome = "repair_only"
+    if not attempt and outcome not in ("as_uploaded", "repair_only"):
         # every path to the mesher passes the simplify nodes (pipeline/graph.py), so no record means the run never got
         # there; a dispute re-reviews a mesh delivered before, and says nothing of it here
         out.update(outcome="not_reached", said="" if state.get("user_dispute") else OUTCOME_WORDS["not_reached"])
@@ -257,9 +270,10 @@ def _what(n: int, count: dict) -> str:
     return f"{n} feature{'s' if n != 1 else ''}"
 
 
-#: why the customer's marked faces did not become the load case (cad/simplify/simplify.py NOTE_*)
+#: why the customer's marked faces did not become the load case (cad/simplify/simplify.py NOTE_*). "Matched", not
+#: "found": a mark is also not used when it and a mark of the other role land on one face (resolve_picks)
 MARKS_FELL_BACK = {
-    "picks_lost": " The faces you marked could not all be found on the part, so the standard load was used.",
+    "picks_lost": " The faces you marked could not all be matched on the part, so the standard load was used.",
     "one_role": (" You marked only where the part is held or only where it is loaded, so the standard load was used; "
                  "no feature on or next to a face you marked was removed."),
     "load_case_invalid": (" A load could not be made from the faces you marked, so the standard load was used; no "
@@ -268,7 +282,7 @@ MARKS_FELL_BACK = {
 
 
 #: beside a fallback with its own cause, when some marks were also not found
-MARKS_ALSO_LOST = " Some of the faces you marked could not be found on the part."
+MARKS_ALSO_LOST = " Some of the faces you marked could not be matched on the part."
 
 
 def _said(n: int, count: dict, verification: Mapping, load: str = "standard", why: str = "", *,
@@ -280,7 +294,7 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", wh
         moved = (f" Under the supports and loads you marked, a local simulation estimates the stiffness changes by "
                  f"{est:.3f}% (limit {budget:.2f}%).")
         if why == "picks_lost":
-            moved += (" Some of the faces you marked could not be found on the part; no feature where they were marked "
+            moved += (" Some of the faces you marked could not be matched on the part; no feature where they were marked "
                       "was removed.")
     else:
         moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "

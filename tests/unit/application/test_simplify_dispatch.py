@@ -112,3 +112,12 @@ def test_only_a_structural_run_takes_the_tick():
     assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[gate:gate + 200]
     from meshpipeline.engines import fea_review
     assert fea_review.is_fea("structural") and not fea_review.is_fea("internal_cfd") and not fea_review.is_fea("")
+
+
+def test_the_terminal_record_says_whether_the_run_delivered():
+    # a dispute run inherits its parent's record only when it delivered (simplify_promote.simplify_lineage_record)
+    import meshpipeline.application.pipeline_run as pr
+    body = inspect.getsource(pr)
+    assert "simplify_lineage=_simplify_lineage_record(final_state,\n" in body
+    at = body.index("simplify_lineage=_simplify_lineage_record(final_state,")
+    assert "delivered=final_status == JobStatus.succeeded)" in body[at:at + 200]

@@ -334,7 +334,8 @@ def user_load_case(shape, held: Sequence[int], loaded: Sequence[int]) -> UserLoa
         raise ValueError("a user load case needs at least one held and one loaded face")
     if any(not 1 <= i <= len(faces) for i in held + loaded) or set(held) & set(loaded):
         raise ValueError("the named faces are not faces of this part, or a face is both held and loaded")
-    bb = bbox_of(shape)
+    # the tight box, as the standard load's: the quick one reaches B-spline control points and can pick another axis
+    bb = tight_bbox_of(shape)
     total, weight = np.zeros(3), 0.0
     for i in loaded:
         n, area = _outward_normal(faces[i - 1])

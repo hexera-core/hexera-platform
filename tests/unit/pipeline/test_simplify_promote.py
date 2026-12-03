@@ -203,6 +203,8 @@ def test_a_dispute_that_delivered_the_disputed_mesh_again_records_what_it_inheri
                                               "inherited_from": "job-a"}
     assert simplify_lineage_record({**state, "retry_count": 1}) == {}          # rebuilt: its own, unsimplified part
     assert simplify_lineage_record({"user_dispute": {"of_job_id": "job-a"}}) == {}
+    # failed before any rebuild: it delivered no mesh, its parent's included, so it inherits nothing
+    assert simplify_lineage_record(state, delivered=False) == {}
 
 
 def test_an_inherited_record_names_the_geometry_and_the_job_that_simplified_it():

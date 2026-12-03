@@ -103,7 +103,7 @@ class JobStatus_(BaseModel):
     # CAD SIMPLIFICATION (pipeline/simplify_result.section): `asked`, `ran`, `outcome`, `said` (one
     # sentence for the page), and when it ran `removed` (each {feature, kind, estimated_change_pct}),
     # `removed_count`, `holes`, `fillets`, `estimated_change_pct`, `budget_pct`, `volume_change_pct`.
-    # None until the run ends.
+    # None until the run ends; then always there - `asked: false` on a run that did not ask, so read `asked`.
     simplification: dict | None = None
 
 

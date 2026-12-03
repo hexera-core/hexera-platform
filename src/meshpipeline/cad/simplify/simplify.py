@@ -285,9 +285,11 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
     # after renumbering a held pick and a loaded pick can land on one face: it cannot be both, so it is neither
     both = set(out["held"]) & set(out["loaded"])
     if both:
-        lost += len(both)
         out = {role: [k for k in out[role] if k not in both] for role in out}
-    note =(f"{lost} of the marked faces could not be found on the part that was simplified" if lost else "")
+    said = [f"{lost} of the marked faces could not be found on the part that was simplified" if lost else "",
+            f"{len(both)} face{'s' if len(both) != 1 else ''} matched both a held and a loaded mark and "
+            f"{'were' if len(both) != 1 else 'was'} used as neither" if both else ""]
+    note = "; ".join(x for x in said if x)
     return out["held"], out["loaded"], note
 
 

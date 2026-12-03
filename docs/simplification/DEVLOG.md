@@ -1847,3 +1847,24 @@ Dismissed, with reasons:
 Answered before: the API's `simplify` key refused by workers on an older image during a rollout (kept with reasons
 in the thirteenth review; the deploy guard asks for `fleet` with it in a personal environment), and the branch's size
 (the split into six reviewable PRs, above).
+
+Verified (the fifteenth review's fixes, a04e686a8), live on raymond as a pair on one deployment: unticked asks
+nothing, nothing removed, no gaps; ticked, 24 fillets removed (0.003%, check 28.5 s), simplified, built from simplified
+geometry, no gaps. Rescreened (the seventeenth review's removal change, 65fbacff5, rs20): all 47 identical to rs19.
+
+## 2026-12-05 - an eighteenth review: one defect and four small ones fixed, two kept with reasons
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a dispute run that delivered nothing (it failed before any rebuild) still recorded the parent's simplified mesh as inherited, so its manifest said it was built from simplified geometry and a dispute of it was told the same | the terminal record is told whether the run delivered (status succeeded); only then is the parent's record inherited |
+| 2 | small: the job schema said `simplification` is None on a run that recorded none, while every run that ends now records `{asked: false, ran: false}` | the schema and the API say so: read `asked`, never whether the section is there |
+| 3 | small: a face that matched both a held and a loaded mark was counted as "could not be found" | its own note ("matched both ... used as neither"); the customer's words say the marks "could not all be matched", which is true of both |
+| 4 | small: a marked load with no clear direction pushed across the quick box's second axis, where the standard load reads the tight box | the tight box |
+| 5 | small: a ticked run switched to "Repair CAD only" in the chat said "the run stopped before simplification" | its own words: the customer chose to repair the CAD only, so nothing was meshed |
+
+Kept, with reasons:
+- That a simplified run whose AI carry fails late gives the fallback decision no time of its own. One AI clock for the
+  carry and its fallback is the seventh review's choice (a slow model is waited for once); with no time the decision
+  is the saved one for the same question when there is one, else the rules' own plan with a note saying so. The plan
+  step's answer cannot stand in: it names the upload's zones, which reach a simplified part only through the carry.
+- The deploy guard's cost on an app-only redeploy (the sixteenth review's answer).

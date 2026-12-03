@@ -131,14 +131,16 @@ def _inherited_record(state) -> dict:
             "inherited_from": str(parent.get("inherited_from") or dispute.get("of_job_id") or "")}
 
 
-def simplify_lineage_record(state) -> dict:
+def simplify_lineage_record(state, *, delivered: bool = True) -> dict:
     """What the terminal record keeps of a promoted simplification (application/final_result `simplify_lineage`):
     which geometry it replaced, the simplified bytes, what left and its estimated change, and whether the mesh was
     built from the simplified bytes (`meshed`: not after a handback repaired them; `repaired_after` says that). Identities only - never a local
-    path, which means nothing once the run is gone. {} on a run that promoted none."""
+    path, which means nothing once the run is gone. {} on a run that promoted none. `delivered`: whether the run
+    ended delivering its mesh - a dispute run that did not (it failed before any rebuild) delivered no mesh of its
+    parent's either, so it inherits no record."""
     simp = state.get("simplify_lineage") or {}
     if not simp.get("simplified"):
-        return _inherited_record(state)
+        return _inherited_record(state) if delivered else {}
     return {"original": dict(simp.get("original") or {}), "simplified": dict(simp.get("simplified") or {}),
             "engine_staged_for": str(simp.get("engine_staged_for") or ""),
             "features": list(simp.get("features") or []), "estimated_change": simp.get("estimated_change"),

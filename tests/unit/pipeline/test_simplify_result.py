@@ -8,7 +8,7 @@ import pytest
 
 from meshpipeline.api.v1.simulation import simplification_section_of
 from meshpipeline.application import final_result as fr_mod
-from meshpipeline.pipeline.simplify_result import section
+from meshpipeline.pipeline.simplify_result import OUTCOME_WORDS, section
 
 SIMPLIFIED = {
     "attempted": True, "status": "simplified", "outcome": "simplified",
@@ -156,9 +156,9 @@ def test_a_run_checked_under_the_customers_marked_loads_says_so_without_the_stan
     assert "Under the supports and loads you marked" in s["said"] and "standard" not in s["said"]
     lost = section({"simplify_requested": True,
                     "simplify_attempt": {**SIMPLIFIED, "load_source": "standard", "load_note": "1 of the marked"}})
-    assert lost["load_source"] == "standard" and "could not all be found" in lost["said"]
+    assert lost["load_source"] == "standard" and "could not all be matched" in lost["said"]
     plain = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
-    assert plain["load_source"] == "standard" and "could not all be found" not in plain["said"]
+    assert plain["load_source"] == "standard" and "could not all be matched" not in plain["said"]
 
 
 def test_a_package_check_the_clock_stopped_claims_nothing_about_the_features_it_had_judged():
@@ -318,7 +318,7 @@ def test_a_fallback_with_its_own_cause_also_says_marks_were_lost():
     v = {"estimated_change": -1e-5, "budget": 1e-3}
     said = _said(1, {"hole": 1, "fillet": 0}, v, "standard", "one_role", marks_lost=True)
     assert MARKS_FELL_BACK["one_role"].strip() in said and said.endswith(MARKS_ALSO_LOST.strip())
-    assert "could not all be found" not in said
+    assert "could not all be matched" not in said
     assert not _said(1, {"hole": 1, "fillet": 0}, v, "standard", "one_role").endswith(MARKS_ALSO_LOST.strip())
 
 
@@ -403,3 +403,15 @@ def test_a_section_that_could_not_be_built_never_says_a_simplified_run_was_meshe
     # a run that did not simplify says nothing rather than a reason it cannot vouch for (the card then shows nothing)
     assert section({"simplify_requested": True}) == {"asked": True, "ran": False, "said": ""}
     assert section({"simplify_requested": True, "simplify_lineage": "garbled"})["ran"] is False
+
+
+def test_a_tick_the_customer_overrode_with_repair_cad_only_says_so():
+    # the box was ticked on the form, then "Repair CAD only" chosen in the chat: nothing is meshed, and that was their
+    # choice - never "the run stopped before simplification"
+    s = section({"simplify_requested": True, "repair_goal": {"goal": "standalone"}})
+    assert s["outcome"] == "repair_only" and s["said"] == OUTCOME_WORDS["repair_only"]
+    assert "stopped" not in s["said"]
+    # a run that reached the attempt says what the attempt says, whatever the goal
+    ran = section({"simplify_requested": True, "repair_goal": {"goal": "standalone"},
+                   "simplify_attempt": {"attempted": False, "outcome": "refused"}})
+    assert ran["outcome"] == "refused"

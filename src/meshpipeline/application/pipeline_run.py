@@ -388,11 +388,11 @@ def _repair_section(final_state) -> dict:
         return {}
 
 
-def _simplify_lineage_record(final_state) -> dict:
+def _simplify_lineage_record(final_state, *, delivered: bool = True) -> dict:
     """The terminal record's simplify_lineage (pipeline/simplify_promote.simplify_lineage_record). Never raises."""
     try:
         from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
-        return simplify_lineage_record(final_state)
+        return simplify_lineage_record(final_state, delivered=delivered)
     except Exception:  # noqa: BLE001 - a record of the simplification never costs the run its ending
         return {}
 
@@ -1653,7 +1653,8 @@ async def _run_async(req: JobRequest) -> dict:
                 # THE FALLBACK LADDER'S ACCOUNT: which engines ran, why the run moved, and - when
                 # no mesh came out - the one offer the user can accept in a sentence
                 repair_lineage=dict(final_state.get("repair_lineage") or {}),
-                simplify_lineage=_simplify_lineage_record(final_state),
+                simplify_lineage=_simplify_lineage_record(final_state,
+                                                          delivered=final_status == JobStatus.succeeded),
                 # THE REPAIR SECTION (CRS v5 beta): the choice, the engine's result in plain
                 # words, and whether it was reviewed, waited or was auto-accepted
                 repair=_repair_section(final_state),
