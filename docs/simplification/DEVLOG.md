@@ -1575,3 +1575,13 @@ goes in as four reviewable pull requests, each green on its own and each off by 
 3. the customer's choice: the FEA stage's box and marks, the confirmation and declaration, the console, and the
    deploy flag (about 0.5k lines);
 4. AI-fea-10: the upload's AI judgement carried to the simplified part (about 0.25k lines).
+
+Verified (8b4fd5e0f; 746e9e465 only rewords the inconclusive-inspection sentence, covered by its unit test):
+- Gates: lint, typecheck (0 new) and check-fast pass. The sharded unit suite passed 26,647 tests; the one failure is the
+  worktree PYTHONPATH artefact. The simplify marking UI tests pass in headless Chrome (15).
+- 47-part rescreen: 46 parts are identical to the last one, and the checks are about 10% faster. nist_ctc_05, at its
+  clock's edge as always (115.9 s of 120), kept 13 features this time; its package was measured at 0.067% against
+  the 0.1% limit (clusters and whole part).
+- Live on raymond (app+fleet+console, cad_simplify): the console serves the new marking code; the heat sink kept 24
+  fillets (0.003%, 27.5 s check); nist_ctc_04 was refused before any check, worded "The part is too large for the
+  simplification check to measure within its limits".
