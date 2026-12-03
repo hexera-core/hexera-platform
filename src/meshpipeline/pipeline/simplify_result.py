@@ -20,8 +20,8 @@ OUTCOME_WORDS = {
     "off": "Simplification is not available here yet, so the part was meshed as uploaded.",
     "not_requested": "",
     "no_report": "The part was meshed as uploaded.",
-    "inspection_inconclusive": ("The part could not be inspected for small holes or fillets in time, so it was meshed "
-                                "as uploaded."),
+    # inspection fell over, ran out of time, or the file was no solid it could read: nothing is said of the part
+    "inspection_inconclusive": "The part could not be inspected for small holes or fillets, so it was meshed as uploaded.",
     "no_candidates": "No small holes or fillets were found that could be removed, so the part was meshed as uploaded.",
     "no_geometry": "The part was meshed as uploaded.",
     "format": "Only STEP files can be simplified, so the part was meshed as uploaded.",

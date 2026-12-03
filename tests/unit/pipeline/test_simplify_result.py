@@ -305,3 +305,10 @@ def test_a_fallback_with_its_own_cause_also_says_marks_were_lost():
     assert MARKS_FELL_BACK["one_role"].strip() in said and said.endswith(MARKS_ALSO_LOST.strip())
     assert "could not all be found" not in said
     assert not _said(1, {"hole": 1, "fillet": 0}, v, "standard", "one_role").endswith(MARKS_ALSO_LOST.strip())
+
+
+def test_an_inconclusive_inspection_is_said_as_such_in_the_section():
+    out = section({"simplify_requested": True,
+                   "simplify_attempt": {"attempted": False, "outcome": "inspection_inconclusive",
+                                        "status": "inconclusive", "reason": "x"}})
+    assert out["said"].startswith("The part could not be inspected") and "No small holes" not in out["said"]
