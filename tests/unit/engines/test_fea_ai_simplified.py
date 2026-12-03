@@ -126,11 +126,26 @@ def test_the_citation_names_the_rule_and_what_dropped():
     assert "2 on removed or changed features" in c["words"]
 
 
+def _measure_with(monkeypatch, fn):
+    """The child's contract in process (FAS._measure_bounded): `fn(state)`'s answer, TimeoutError past the bound."""
+    import concurrent.futures as cf
+
+    def bounded(state, timeout_s):
+        pool = cf.ThreadPoolExecutor(1)
+        try:
+            return pool.submit(fn, state).result(timeout=timeout_s)
+        except cf.TimeoutError:
+            raise TimeoutError from None
+        finally:
+            pool.shutdown(wait=False)
+    monkeypatch.setattr(FAS, "_measure_bounded", bounded)
+
+
 def test_with_the_ai_step_off_the_upload_is_not_measured_again(monkeypatch):
     from meshpipeline.engines import fea_ai as FA
     monkeypatch.setattr(FA, "FEA_AI", False)
     measured = []
-    monkeypatch.setattr(FAS, "_measure_original", lambda state: measured.append(1))
+    _measure_with(monkeypatch, lambda state: measured.append(1))
     state = {"simplify_lineage": {"replaced_geometry": {"ref": {}}}}
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
     assert measured == []
@@ -148,7 +163,7 @@ def test_a_slow_measure_of_the_upload_falls_back_within_its_bound(monkeypatch):
     import time
     state = _ai_on(monkeypatch)
     monkeypatch.setattr(FAS, "MEASURE_ORIGINAL_S", 0.05)
-    monkeypatch.setattr(FAS, "_measure_original", lambda state: time.sleep(0.5))
+    _measure_with(monkeypatch, lambda state: time.sleep(0.5))
 
     async def _timed():
         t0 = time.monotonic()
@@ -163,7 +178,7 @@ def test_the_bound_is_never_past_what_the_ai_step_may_wait(monkeypatch):
     state = _ai_on(monkeypatch)
     monkeypatch.setattr(FD, "ai_wait_s", lambda run: 0.0)
     called = []
-    monkeypatch.setattr(FAS, "_measure_original", lambda state: called.append(1) or None)
+    _measure_with(monkeypatch, lambda state: called.append(1) or None)
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
     assert called == []
 
@@ -177,7 +192,7 @@ def test_a_fenced_worker_stops_and_never_falls_back(monkeypatch, stale):
 
     def _raise(state):
         raise exc
-    monkeypatch.setattr(FAS, "_measure_original", _raise)
+    _measure_with(monkeypatch, _raise)
     with pytest.raises(type(exc)):
         asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j"))
 
@@ -187,7 +202,7 @@ def test_any_other_failure_still_falls_back(monkeypatch):
 
     def _raise(state):
         raise RuntimeError("kernel")
-    monkeypatch.setattr(FAS, "_measure_original", _raise)
+    _measure_with(monkeypatch, _raise)
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
 
 
@@ -201,13 +216,13 @@ def test_the_carry_keeps_to_the_runs_one_ai_clock_which_starts_after_the_upload_
     state = _ai_on(monkeypatch)
     monkeypatch.setattr(FD, "ai_wait_s", lambda run: 0.0)
     called = []
-    monkeypatch.setattr(FAS, "_measure_original", lambda state: called.append(1) or None)
+    _measure_with(monkeypatch, lambda state: called.append(1) or None)
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
     assert called == []                     # no time for the AI step at all: the upload is not measured
     # a measure that overruns its own bound gives up there, and leaves the clock unstarted for the run's AI step
     monkeypatch.setattr(FD, "ai_wait_s", lambda run: 600.0)
     monkeypatch.setattr(FAS, "MEASURE_ORIGINAL_S", 0.05)
-    monkeypatch.setattr(FAS, "_measure_original", lambda state: time.sleep(0.5))
+    _measure_with(monkeypatch, lambda state: time.sleep(0.5))
     clock: dict = {}
 
     async def _timed():
@@ -218,7 +233,7 @@ def test_the_carry_keeps_to_the_runs_one_ai_clock_which_starts_after_the_upload_
     assert got is None and took < 0.45 and clock == {}
     # measured: the clock starts then, and the model is given the whole wait, not what the measure left of it
     monkeypatch.setattr(FAS, "MEASURE_ORIGINAL_S", 60.0)
-    monkeypatch.setattr(FAS, "_measure_original", lambda state: (time.sleep(0.2), ({"bodies": 1}, None, 0.1))[1])
+    _measure_with(monkeypatch, lambda state: (time.sleep(0.2), ({"bodies": 1}, {}, 0.1))[1])
     monkeypatch.setattr(FD, "plan_step_ai", lambda state: None)
     waits = []
 
@@ -248,3 +263,43 @@ def test_the_driver_says_not_carried_for_a_refused_carry_and_never_with_the_ai_o
     at = body.index('ai["not_carried"] = True')
     gate = body[body.rindex("if ((state or {}).get('simplify_lineage')".replace("'", '"'), 0, at):at]
     assert 'ai.get("status") != "off"' in gate and 'not (carried and ai.get("source") == "plan step")' in gate
+
+
+def test_the_upload_is_measured_in_a_child_that_its_bound_stops():
+    # a new interpreter cannot even start in a hundredth of a second: the bound is reached, the child is killed and
+    # the run is told so at once - nothing goes on measuring beside it
+    import time
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        FAS._measure_bounded({"simplify_lineage": {"replaced_geometry": {"ref": {}}}}, 0.01)
+    assert time.monotonic() - t0 < 5.0
+
+
+def test_what_the_child_measures_of_a_real_upload_comes_back_whole_through_json(tmp_path):
+    # a real STEP measured as the child measures it: the record, every face's place and the diagonal are plain JSON,
+    # and the places read back as the in-process face_places gives them
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from tests import fea_fixtures as fx
+    from tests._geometry_support import interpretation_ref, source_ref
+
+    from meshpipeline.contracts.geometry_source import MaterializedGeometry
+    step = tmp_path / "part.step"
+    w = STEPControl_Writer()
+    w.Transfer(fx.plate_with_hole(), STEPControl_AsIs)
+    assert w.Write(str(step)) == IFSelect_RetDone
+    ref = source_ref(local_file=step, tmp_path=None, filename="part.step")
+    orig = MaterializedGeometry(ref=ref, interpretation=interpretation_ref(geometry_source_id=ref.source_id),
+                                local_path=step)
+    got = FAS.measure_original_child({"replaced_geometry": orig.to_state()})
+    assert got is not None and json.loads(json.dumps(got)) == got
+    assert got["diag"] > 0 and got["places"] and got["record"].get("faces")
+    record, surface, diag = FAS._measure_original({"simplify_lineage": {"replaced_geometry": orig.to_state()}})
+    mine = FAS.face_places(record, surface)
+    assert set(got["places"]) == set(mine)
+    name = next(iter(mine))
+    assert got["places"][name][1] == pytest.approx(mine[name][1])
+    # and through the real child process, end to end
+    rec, places, d = FAS._measure_bounded({"simplify_lineage": {"replaced_geometry": orig.to_state()}}, 120.0)
+    assert set(places) == set(mine) and d == pytest.approx(diag) and rec.get("faces")
+    assert places[name][2] == pytest.approx(mine[name][2])

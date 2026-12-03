@@ -239,3 +239,20 @@ def test_a_repaired_step_of_the_simplified_part_says_so_on_both_cards(tmp_path):
     before["simplify_attempt"] = state["simplify_attempt"]
     assert PR.SIMPLIFIED_BEFORE_REPAIR not in (PR._repair_section(before).get("flags") or [])
     assert not section(before)["said"].endswith(REPAIRED_AFTER_WORDS)
+
+
+def test_a_simplified_run_resumed_on_another_worker_says_its_mesh_is_of_the_upload(tmp_path):
+    # a resume fetches the upload again (application/fenced_checkpointer) and the simplified file stayed behind: the
+    # card never claims the mesh lost features it still has, and the record says it was not meshed simplified
+    from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
+    from meshpipeline.pipeline.simplify_result import RESUMED_WORDS, section
+    upload, simplified = (_geo(tmp_path, n) for n in ("upload", "simplified"))
+    state, *_ = _lineages(upload, None, simplified)
+    state["simplify_requested"] = True
+    state["simplify_attempt"] = {"attempted": True, "status": "simplified", "outcome": "simplified",
+                                 "verification": {"accepted": ["hole0"], "budget": 0.001, "spent": 0.0001,
+                                                  "estimated_change": -0.0001}}
+    assert section(state)["said"].startswith("Removed")          # meshed simplified: as before
+    state["geometry"] = upload.to_state()                        # the resume's refresh
+    assert section(state)["said"] == RESUMED_WORDS
+    assert simplify_lineage_record(state)["meshed"] is False

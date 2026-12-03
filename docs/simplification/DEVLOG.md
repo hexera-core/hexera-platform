@@ -2054,3 +2054,31 @@ Kept: the deploy guard's cost on an app-only redeploy (the sixteenth review's an
 
 Rescreened (the twenty-eighth review, rs25): 46 of 47 identical to rs24; nist_ctc_05 keeps 12, its last borderline
 hole not reached within the clock with the test suite loading the machine (its known variance).
+
+Verified (the twenty-sixth review, 5d693e763), live on raymond: the pair as before (unticked asks nothing, nothing
+removed, no gaps; ticked, 24 fillets, 0.003%, check 29.7 s, simplified, built from simplified geometry, no gaps), and
+the new by-id face lookup on a session before its run: `Face_1` answered 200 with its triangles and its box, a face
+the part does not have answered `{"id": null}`.
+
+Verified (the twenty-seventh and twenty-eighth reviews, 66ef3d7dc), live on raymond as a pair: unticked asks nothing,
+nothing removed, no gaps; ticked, 24 fillets removed (0.003%), simplified, built from simplified geometry, no gaps.
+
+## 2026-12-05 - a twenty-ninth review: three defects fixed, one small one fixed, one kept, one for the owner
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a confirmed mark whose face was also a chip under the chat box was skipped when its form was drawn again (`restoreMark` looked with `chipOf`, which with marking off searches the chat's chips): confirmed again, the mark was gone and the run fell back to the standard load | it looks in its own row only |
+| 2 | measuring the upload for the AI-fea-10 carry ran in a thread that its bound only stopped waiting for: on a measure-cache miss it went on ray-tracing beside the run's own measuring and meshing (kept twice before, on the ground that the cache usually answers - but a large part's first run misses) | measured in a child process (`cad/midsurface.run_bounded`, a new interpreter, JSON in and out) that is killed with everything it started at the bound; it hands back the record, each face's place and the diagonal |
+| 3 | a simplified run restarted from its checkpoint on another worker fetches its geometry again - the upload - and the simplified file stayed on the first worker: the mesh was of the upload, while the card said the features were removed "to make the mesh smaller" | the card says it: "The features were removed, but the run then restarted on another machine and meshed your part as uploaded, so this mesh still has them." The record already said not meshed simplified, and no simplified STEP is offered |
+| 4 | small: the chat card (a part shown off any stage) offered "Mark where it's held" with no part to click - a click could only fail, or mark another part still bound | no marking buttons off a stage; marks confirmed before still come back and can still be dropped |
+
+Kept, with a reason: an attempt past its own clock is abandoned in its thread, as the repair's is - each of its
+phases runs on the same deadline (the removal clock, the check's deadline, the solver children carry it and are
+killed), so only a kernel call already under way can run on, and what it writes is never read: the run has already
+declined and meshes the geometry it had.
+
+For the owner: a resumed run re-deriving its geometry. The resume fetches the upload (`fenced_checkpointer`), so a
+run that promoted a repair or a simplification on a worker that then died meshes the upload on the next one - the
+repair's lineage has the same gap. Keeping the derived file (uploading it at promotion, fetching it on resume) is the
+structural fix, and it is shared with the repair, so it is left for the owner; the simplification now says what
+happened.

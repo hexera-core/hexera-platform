@@ -206,7 +206,8 @@ export async function pickAt(hit) {
 /** A mark confirmed before, back in its role's row when the form is drawn again (`mark`: {id, label}): a chip as a
  *  click makes, its x dropping the light, and the face lit once the server names its triangles. */
 export function restoreMark(box, mark, sessionId) {
-  if (!mark || !mark.id || chipOf(mark.id)) return;
+  // already in THIS row (bound again) - its own row only: marking is off now, so chipOf would look in the chat's
+  if (!mark || !mark.id || chipIn(box, mark.id)) return;
   const label = String(mark.label || mark.id).slice(0, 80);
   const key = chips.add(box, { kind: "face", label, title: label, value: { id: mark.id, label }, onRemove: (it) => unlight(it.key) });
   light(key, box, { id: mark.id });

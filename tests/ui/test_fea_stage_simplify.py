@@ -157,3 +157,42 @@ def test_a_form_drawn_again_brings_back_the_confirmed_marks(live):
     held = out["read"].get("simplify_held") or out["read"].get("held")
     loaded = out["read"].get("simplify_loaded") or out["read"].get("loaded")
     assert [f["id"] for f in held] == ["Face_2"] and [f["id"] for f in loaded] == ["Face_7"]
+
+
+def test_a_confirmed_mark_also_under_the_chat_box_still_comes_back_in_its_row(live):
+    # Face_7 is a chat chip too: the mark is looked for in its own row, never the chat's, so it is not skipped (and a
+    # confirmation again would drop it)
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      const chips = await import('/static/js/shell/chips.js');
+      chips.add('chat', {kind: 'face', value: {id: 'Face_7', label: 'Face 7'}, label: 'Face 7'});
+      const d = document.createElement('div');
+      d.innerHTML = sc.simplifyChoiceHtml({simplify_available: true, simplify: true,
+        simplify_marks: {held: [{id: 'Face_7', label: 'Face 7'}], loaded: []}});
+      document.body.appendChild(d);
+      sc.bindSimplifyChoice(d);
+      const held = chips.items('simp-held').map((i) => i.value.id);
+      sc.clearSimplifyMarks(); chips.clear('chat', {silent: true}); d.remove();
+      return held;
+    })()""")
+    assert out == ["Face_7"]
+
+
+def test_a_card_with_no_part_to_click_offers_no_marking(live):
+    # the chat card (off any stage): no "Mark where it's held" that could only fail, or mark another part still bound
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      const d = document.createElement('div');
+      d.innerHTML = sc.simplifyChoiceHtml({simplify_available: true, simplify: true});
+      document.body.appendChild(d);
+      sc.bindSimplifyChoice(d);
+      const off = [...d.querySelectorAll('.sc-mark')].every((b) => b.hidden);
+      const on = document.createElement('div');
+      on.innerHTML = sc.simplifyChoiceHtml({simplify_available: true, simplify: true});
+      document.body.appendChild(on);
+      sc.bindSimplifyChoice(on, {sessionId: 'abc'});
+      const shown = [...on.querySelectorAll('.sc-mark')].every((b) => !b.hidden);
+      sc.clearSimplifyMarks(); d.remove(); on.remove();
+      return {off, shown};
+    })()""")
+    assert out == {"off": True, "shown": True}

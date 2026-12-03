@@ -109,6 +109,9 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
   if (key !== _markedFor) { clearSimplifyMarks(); _markedFor = key; }
   const box = set.querySelector('input[name="fea-simplify"]'), marks = set.querySelector(".sc-marks");
   const hint = set.querySelector(".sc-hint");
+  // NO PART TO CLICK (a chat card, off any stage): no marking buttons that could only fail - or mark another part
+  // still bound. Marks confirmed before still come back, and can still be dropped
+  if (!sessionId) for (const el of set.querySelectorAll(".sc-mark, .sc-intro, .sc-hint")) el.hidden = true;
   for (const [role, name] of Object.entries(ROLE_BOX)) {
     const row = set.querySelector(`.sc-row[data-role="${role}"]`);
     if (row) chips.mount(name, row);

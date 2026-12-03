@@ -38,9 +38,11 @@ logger = logging.getLogger(__name__)
 RULE = "AI-fea-10"
 SOURCE = "the part as uploaded"
 #: the most the upload's staging and measuring may hold the run up. The stage card measured the same file, so this
-#: is normally a cache read; past it the run asks its own AI step, as before. (The measuring thread cannot be
-#: stopped; it finishes on its own and only its answer is dropped.)
+#: is normally a cache read; past it the run asks its own AI step, as before. The measure runs in a child process
+#: that is killed at the bound, so a slow one never goes on beside the run's own measuring and meshing.
 MEASURE_ORIGINAL_S = 60.0
+#: the child the upload is measured in (cad/midsurface.run_bounded: a new interpreter, JSON in and out)
+MEASURE_ENTRY = "meshpipeline.engines.fea_ai_simplified:measure_original_child"
 
 
 # #
@@ -180,6 +182,37 @@ def _measure_original(state: Mapping) -> tuple[dict, Any, float] | None:
     return record, surface, diag_m
 
 
+def measure_original_child(lineage: dict) -> dict | None:
+    """_measure_original in a child process: what decision() needs of the upload, as plain JSON - its record, each
+    face's place (face_places: kind, area in m2, centre in m) and its diagonal in m. None when it cannot be measured
+    here (not on this worker, an assembly)."""
+    measured = _measure_original({"simplify_lineage": lineage})
+    if measured is None:
+        return None
+    record, surface, diag_m = measured
+    places = {name: [kind, area, [float(v) for v in centre]]
+              for name, (kind, area, centre) in face_places(record, surface).items()}
+    out = {"record": record, "places": places, "diag": float(diag_m)}
+    return json.loads(json.dumps(out, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)))
+
+
+def _measure_bounded(state: Mapping, timeout_s: float) -> tuple[dict, dict, float] | None:
+    """(the upload's record, its face places, its diagonal), measured in a child process stopped at `timeout_s`;
+    None when it cannot be measured; TimeoutError past the bound (the child and all it started are killed)."""
+    from meshpipeline.cad.midsurface import run_bounded
+
+    lineage = dict((state or {}).get("simplify_lineage") or {})
+    status, got = run_bounded(MEASURE_ENTRY, {"lineage": lineage}, timeout_s)
+    if status == "timeout":
+        raise TimeoutError
+    if status != "ok":
+        raise RuntimeError(str(got))
+    if not isinstance(got, dict):
+        return None
+    places = {str(n): (str(k), float(a), np.asarray(c, dtype=float)) for n, (k, a, c) in (got.get("places") or {}).items()}
+    return dict(got.get("record") or {}), places, float(got.get("diag") or 0.0)
+
+
 async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, asked: Mapping | None, job_id: str,
                    run=None, clock: dict | None = None) -> dict | None:
     """AI-fea-10: {"args": the original's answer carried to this part, "carried", "dropped", "key"} for a run whose
@@ -216,14 +249,14 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
             return None  # no time for the AI step at all: the run's own path says so
         wait = MEASURE_ORIGINAL_S
         try:
-            measured = await asyncio.wait_for(asyncio.to_thread(_measure_original, state), timeout=wait)
+            measured = await asyncio.to_thread(_measure_bounded, state, wait)
         except TimeoutError:
             logger.warning("fea ai: the part as uploaded was not measured within %.0f s - job_id=%s", wait, job_id)
             return None
         if measured is None:
             return None
         clock.setdefault("until", time.monotonic() + FD.ai_wait_s(run))   # a model may be asked from here
-        o_record, o_surface, o_diag = measured
+        o_record, o_places, o_diag = measured
         o_zones = P.zones(o_record)
         told: dict = {}
         ai = await FA.decide(o_record, FA.with_rules_asks(dict(state or {}), asked), o_zones, diag_m=o_diag,
@@ -231,7 +264,7 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
                              kept=FD.plan_step_ai(state), told=told)
         if ai.get("status") != "used" or not told.get("args"):
             return None
-        faces = match_faces(face_places(o_record, o_surface), face_places(record, surface), diag_m=max(diag_m, o_diag))
+        faces = match_faces(o_places, face_places(record, surface), diag_m=max(diag_m, o_diag))
         ids = {**id_map(o_zones, P.zones(record), faces), **id_map(micro_rows(o_record), micro_rows(record), faces)}
         args, info = carry(str(told["args"]), ids)
         if args is None:

@@ -152,7 +152,12 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
                 # simplified, then the run failed: no claim of a smaller mesh or a faster solve. "Signed off", not "no
                 # mesh": a run the reviewer would not pass can still show the mesh it built
                 out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.", UNDELIVERED_ENDING)
-            if delivered and out.get("ran") and _repaired_after(state):
+            if delivered and out.get("ran") and _meshed_other(state):
+                # RESUMED ELSEWHERE: a run restarted from its checkpoint on another worker fetches its geometry again
+                # - the upload (application/fenced_checkpointer) - and the simplified file stayed on the first
+                # worker, so the mesh is of the part as uploaded
+                out["said"] = RESUMED_WORDS
+            elif delivered and out.get("ran") and _repaired_after(state):
                 # where the part went: a handback repaired it, and it is handed back as the repaired STEP
                 out["said"] = f"{out['said']} {REPAIRED_AFTER_WORDS}"
             if not delivered and out.get("outcome") in ("rebuilt", "rebuilt_after_removal"):
@@ -172,6 +177,21 @@ UNDELIVERED_ENDING = "before meshing, but the run ended without a signed-off mes
 #: a simplified part a mesher's handback then repaired: what was meshed, handed back as the repaired STEP
 REPAIRED_AFTER_WORDS = ("The simplified part then needed a repair before it would mesh; the repaired STEP handed "
                         "back is that part, without the removed features.")
+
+
+#: a simplified run resumed on another worker, which meshed the upload
+RESUMED_WORDS = ("The features were removed, but the run then restarted on another machine and meshed your part as "
+                 "uploaded, so this mesh still has them.")
+
+
+def _meshed_other(state: Mapping) -> bool:
+    """Whether a run that promoted a simplification meshed other geometry (not the simplified file, nor a handback's
+    repair of it): a resume fetched the upload again."""
+    from meshpipeline.pipeline.simplify_promote import repair_followed_simplification, simplified_cad_is_meshed
+    simp = state.get("simplify_lineage") or {}
+    if not simp.get("simplified") or not state.get("geometry"):
+        return False
+    return not simplified_cad_is_meshed(state) and not repair_followed_simplification(state)
 
 
 def _repaired_after(state: Mapping) -> bool:
