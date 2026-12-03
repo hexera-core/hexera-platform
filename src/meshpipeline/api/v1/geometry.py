@@ -588,10 +588,28 @@ def simplify_offer(route, confirmed: dict) -> dict:
     import meshpipeline.settings.cad_simplify as scfg
     from meshpipeline.application import fea_check
     from meshpipeline.application.geometry_confirmation import simplify_budget_pct
+    on = (confirmed or {}).get("simplify") is True
     return {"simplify_available": bool(scfg.CAD_SIMPLIFY_ENABLED) and route == fea_check.STAGE_FEA,
-            "simplify": (confirmed or {}).get("simplify") is True,
+            "simplify": on,
             # the budget the box's words name (the deployment's CAD_SIMPLIFY_BUDGET, as a percentage)
-            "simplify_budget_pct": simplify_budget_pct()}
+            "simplify_budget_pct": simplify_budget_pct(),
+            # THE MARKS CONFIRMED with the tick, shown again with it: a form drawn again (a reload, a change of unit)
+            # and confirmed again would otherwise store none, and the run fall back to the standard load
+            "simplify_marks": _confirmed_marks(confirmed) if on else {"held": [], "loaded": []}}
+
+
+def _confirmed_marks(confirmed: dict) -> dict:
+    """The faces a confirmation stored as held and loaded, as the stage's chips carry them ({id, label})."""
+    faces = (confirmed or {}).get("simplify_faces")
+    faces = faces if isinstance(faces, dict) else {}
+
+    def refs(role: str) -> list[dict]:
+        out = []
+        for f in faces.get(role) or []:
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"]:
+                out.append({"id": f["id"], "label": str(f.get("label") or f["id"])[:80]})
+        return out[:MAX_FACES]
+    return {"held": refs("held"), "loaded": refs("loaded")}
 
 
 def _queue_of(session_id: str, reported: dict | None, requested: dict | None) -> dict:

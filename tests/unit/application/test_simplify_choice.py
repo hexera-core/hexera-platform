@@ -73,13 +73,13 @@ def test_with_both_roles_marked_the_declaration_never_names_the_standard_load():
 def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert route.simplify_offer(fea_check.STAGE_FEA, {}) == {"simplify_available": True, "simplify": False,
-                                                             "simplify_budget_pct": 0.1}
+                                                             "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []}}
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True}) == {"simplify_available": True,
                                                                              "simplify": True,
-                                                                             "simplify_budget_pct": 0.1}
+                                                                             "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []}}
     assert route.simplify_offer("cfd", {})["simplify_available"] is False
     assert route.simplify_offer(None, None) == {"simplify_available": False, "simplify": False,
-                                                "simplify_budget_pct": 0.1}
+                                                "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []}}
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True})["simplify_available"] is False
 
@@ -255,3 +255,17 @@ def test_a_face_marked_held_and_loaded_on_a_kept_tick_is_refused_in_plain_words(
         asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
                                                    simplify_loaded=[{"id": "Face_1"}])))
     assert err.value.status_code == 422 and "both where the part is held and where it is loaded" in err.value.detail
+
+
+def test_the_offer_shows_the_confirmed_marks_with_the_confirmed_tick(monkeypatch):
+    # a form drawn again (a reload, a change of unit) shows them, so confirming again keeps them
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    confirmed = {"simplify": True, "simplify_faces": {
+        "held": [{"id": "Face_2", "label": "Face 2", "sig": {"area_m2": 1e-4}}], "loaded": [{"id": "Face_7"}],
+        "diag_m": 0.2}}
+    offer = route.simplify_offer(fea_check.STAGE_FEA, confirmed)
+    assert offer["simplify_marks"] == {"held": [{"id": "Face_2", "label": "Face 2"}],
+                                       "loaded": [{"id": "Face_7", "label": "Face_7"}]}
+    assert route.simplify_offer(fea_check.STAGE_FEA, {**confirmed, "simplify": False})["simplify_marks"] == {
+        "held": [], "loaded": []}
+    assert route.simplify_offer(fea_check.STAGE_FEA, {})["simplify_marks"] == {"held": [], "loaded": []}

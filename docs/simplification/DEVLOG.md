@@ -1964,3 +1964,16 @@ removed, no gaps; ticked, 24 fillets removed (0.003%, check 29.9 s), simplified,
 | 5 | small: a simplified run that then delivered no mesh still said the features were removed "to make the mesh smaller and the solve faster" | "before meshing, but no mesh was delivered" |
 
 Kept: the screen margin (the owner's) and the branch's size (the split, above).
+
+## 2026-12-05 - a twenty-fourth review: one defect fixed, small ones kept with reasons
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a stage form drawn again after a confirmation (a reload, a change of unit) came back with the tick but without the held and loaded marks; confirmed again, it stored none, and the run fell back to the standard load case | the offer carries the confirmed marks (`simplify_marks`, as `{id, label}`, capped at the face limit) and the console puts them back as chips when the box comes back ticked and no marks are shown |
+
+Kept, with reasons:
+- The "unchecked" marks wording: no new record can carry it since the twenty-third review, but records stored
+  before it still can, and their result must still say the marks protected nothing.
+- A measure of the upload that overruns its bound keeps running in its thread until the kernel returns; the run
+  no longer waits for it (the AI clock starts at the bound), and the thread holds no lock the run needs.
+- The screen margin (the owner's) and the branch's size (the split, above).

@@ -135,3 +135,25 @@ def test_marks_on_one_card_never_ride_into_another_cards_confirmation(live):
       return {onA, againA, onB};
     })()""")
     assert out == {"onA": 1, "againA": 1, "onB": 0}
+
+
+def test_a_form_drawn_again_brings_back_the_confirmed_marks(live):
+    # confirmed with marks, then drawn again (a reload, a change of unit): confirmed again it must carry them, not none
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      const chips = await import('/static/js/shell/chips.js');
+      const d = document.createElement('div');
+      d.innerHTML = sc.simplifyChoiceHtml({simplify_available: true, simplify: true,
+        simplify_marks: {held: [{id: 'Face_2', label: 'Face 2'}], loaded: [{id: 'Face_7', label: 'Face 7'}]}});
+      document.body.appendChild(d);
+      sc.bindSimplifyChoice(d);
+      const read = sc.readSimplifyChoice(d);
+      sc.bindSimplifyChoice(d);                  // bound again: not doubled
+      const again = chips.items('simp-held').length + chips.items('simp-loaded').length;
+      sc.clearSimplifyMarks(); d.remove();
+      return {read, again};
+    })()""")
+    assert out["again"] == 2, out
+    held = out["read"].get("simplify_held") or out["read"].get("held")
+    loaded = out["read"].get("simplify_loaded") or out["read"].get("loaded")
+    assert [f["id"] for f in held] == ["Face_2"] and [f["id"] for f in loaded] == ["Face_7"]

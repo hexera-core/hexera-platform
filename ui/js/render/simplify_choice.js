@@ -51,7 +51,9 @@ export function simplifyOf(p) {
 export function simplifyChoiceHtml(p) {
   const c = simplifyOf(p);
   if (!c.offered) return "";
-  return `<fieldset class="rc-choice sc-choice">
+  const marks = (p || {}).simplify_marks || {};
+  // an attribute: esc() leaves double quotes, which would end it
+  return `<fieldset class="rc-choice sc-choice" data-marks="${esc(JSON.stringify(marks)).replace(/"/g, "&quot;")}">
       <legend class="rc-k">Simplification</legend>
       <label class="rc-auto sc-opt">
         <input type="checkbox" class="sc-box" name="fea-simplify" aria-describedby="sc-help"${c.on ? " checked" : ""}>
@@ -110,6 +112,18 @@ export function bindSimplifyChoice(root) {
   for (const [role, name] of Object.entries(ROLE_BOX)) {
     const row = set.querySelector(`.sc-row[data-role="${role}"]`);
     if (row) chips.mount(name, row);
+  }
+  // THE CONFIRMED MARKS, back with the confirmed tick: a form drawn again and confirmed again keeps them
+  if (box && box.checked && MARK_BOXES.every((n) => chips.items(n).length === 0)) {
+    let kept = {};
+    try { kept = JSON.parse(set.dataset.marks || "{}"); } catch { kept = {}; }
+    for (const [role, name] of Object.entries(ROLE_BOX)) {
+      for (const f of kept[role] || []) {
+        if (!f || !f.id) continue;
+        const label = String(f.label || f.id).slice(0, 80);
+        chips.add(name, { kind: "face", label, title: label, value: { id: f.id, label } });
+      }
+    }
   }
   const press = (role) => {
     for (const b of set.querySelectorAll(".sc-mark")) {
