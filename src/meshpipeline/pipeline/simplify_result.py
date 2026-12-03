@@ -39,6 +39,11 @@ OUTCOME_WORDS = {
     # "Repair CAD only" chosen after the box was ticked (the chat's choice wins, application/intake_brief): nothing is
     # meshed, so there is nothing to simplify for - the customer's choice, not a stop
     "repair_only": "Not simplified: you chose to repair the CAD only, so nothing was meshed.",
+    # a dispute's rebuild meshes the run's own geometry - the upload - and passes no simplification (pipeline/graph.py:
+    # the dispute goes reviewer -> classifier -> builder): said, so features back in the mesh are never a surprise
+    "rebuilt": "Not simplified: this mesh was rebuilt from your part as uploaded.",
+    "rebuilt_after_removal": ("Not simplified: this mesh was rebuilt from your part as uploaded, so the features removed "
+                              "from the earlier mesh are back in it."),
 }
 
 
@@ -136,12 +141,13 @@ def _seconds(seconds: Any, verification: Any) -> dict:
     return out
 
 
-def section(state: Mapping) -> dict:
-    """The `simplification` section for a finished run. NEVER RAISES."""
+def section(state: Mapping, *, delivered: bool = True) -> dict:
+    """The `simplification` section for a finished run. NEVER RAISES. `delivered`: whether the run ended delivering its
+    mesh - one that did not was meshed as nothing, so its reasons end "not simplified" instead."""
     try:
         out = _section(state)
         if isinstance(out.get("said"), str):
-            out["said"] = _as_meshed(out["said"], state)
+            out["said"] = _as_meshed(out["said"], state) if delivered else _unmeshed(out["said"])
         return out
     except Exception:  # noqa: BLE001 - the section is a view; a broken one is a smaller one
         logger.warning("simplify result: the section could not be built", exc_info=True)
@@ -176,6 +182,13 @@ def _as_uploaded(state: Mapping) -> bool:
     return repair_goal.repair_off(state)        # never raises: an unreadable choice is no choice
 
 
+def _unmeshed(said: str) -> str:
+    """A reason on a run that delivered no mesh: never "meshed as uploaded" (nothing was meshed)."""
+    return (said.replace("so the part was meshed as uploaded.", "so the part was not simplified.")
+                .replace("so it was meshed as uploaded.", "so it was not simplified.")
+                .replace("The part was meshed as uploaded.", "The part was not simplified."))
+
+
 def _as_meshed(said: str, state: Mapping) -> str:
     """Every reason a part was not simplified ends "meshed as uploaded"; on a run whose repair was promoted the part
     meshed is the repaired one (simplification runs after repair), so the ending says that instead."""
@@ -202,6 +215,11 @@ def _section(state: Mapping) -> dict:
         # PARKED for a person's review of the repair (pipeline/repair_attempt.py): the run has not stopped, it resumes
         # through simplification once reviewed - so nothing is said of it yet
         out.update(outcome="waiting_for_review", said="")
+        return out
+    dispute = state.get("user_dispute") if isinstance(state.get("user_dispute"), Mapping) else {}
+    if not attempt and dispute and int(state.get("retry_count", 0) or 0) > 0:
+        outcome = "rebuilt_after_removal" if dispute.get("parent_simplify_lineage") else "rebuilt"
+        out.update(outcome=outcome, said=OUTCOME_WORDS[outcome])
         return out
     if not attempt and not outcome and _repair_only(state):
         outcome = "repair_only"

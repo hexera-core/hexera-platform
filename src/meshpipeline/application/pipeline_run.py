@@ -397,11 +397,11 @@ def _simplify_lineage_record(final_state, *, delivered: bool = True) -> dict:
         return {}
 
 
-def _simplification_section(final_state) -> dict:
+def _simplification_section(final_state, *, delivered: bool = True) -> dict:
     """The job API's `simplification` section (pipeline/simplify_result.section). Never raises."""
     try:
         from meshpipeline.pipeline.simplify_result import section
-        return section(final_state or {})
+        return section(final_state or {}, delivered=delivered)
     except Exception:  # noqa: BLE001 - a view of the simplification never costs the run its ending
         return {}
 
@@ -1659,7 +1659,8 @@ async def _run_async(req: JobRequest) -> dict:
                 # words, and whether it was reviewed, waited or was auto-accepted
                 repair=_repair_section(final_state),
                 # CAD SIMPLIFICATION: asked, ran, what was removed and the estimated change
-                simplification=_simplification_section(final_state),
+                simplification=_simplification_section(final_state,
+                                                       delivered=final_status == JobStatus.succeeded),
                 cad_fidelity=_fidelity,
                 engine_ladder=_ladder_record(
                     final_state, succeeded=final_status == JobStatus.succeeded,

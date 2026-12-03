@@ -1913,3 +1913,27 @@ Kept, with reasons:
   takes a partial deploy of a personal environment (the API's tick dropped, the fleet's not); carrying an explicit
   "not asked" when off would put the key into every shared-dev and production dispatch, where an older fleet refuses it.
 - Marking before the stage settles, and the deploy guard's cost: the sixteenth review's answers.
+
+Verified (the nineteenth review's fixes, cf7e4403d), live on raymond as a pair: unticked asks nothing, nothing removed,
+no gaps; ticked, 24 fillets removed (0.003%), simplified, built from simplified geometry, no gaps.
+
+## 2026-12-05 - a twenty-first review: one defect said (its structural fix left open), one small one fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a dispute that rebuilds meshes the run's own geometry - the upload, from the parent's dispatch (agents/builder/attempt.prepare stages `materialized(state)`) - and passes no simplification node (pipeline/graph.py: reviewer -> classifier -> builder): a customer who asked for simplification got the removed features back, and the section said nothing (`said` "" for any dispute run) | SAID: a dispute run that rebuilt says "this mesh was rebuilt from your part as uploaded", and, when the parent had removed features, that they "are back in it" |
+| 2 | small: on a run that then delivered no mesh, every decline still ended "so the part was meshed as uploaded" | the section is told whether the run delivered; one that did not ends "so the part was not simplified" |
+
+OPEN (owner): the rebuild itself. CAD repair has the same shape - a dispute's rebuild of a repaired job meshes the
+unrepaired upload, because the rebuild stages the run's own geometry and passes no repair node either. The fix is the
+same for both: seed a dispute run's geometry from what its parent meshed (the repaired or simplified STEP its delivery
+kept), so a rebuild changes the mesh and never the part. That changes how every dispute run is seeded, for repair as
+well as simplification, so it is left for a separate change rather than folded into this branch.
+
+Kept, with reasons:
+- `meshed: true` on a simplified run whose mesher then failed: the fourteenth/fifteenth reviews' answer (the flag says
+  which geometry the run worked on, as `built_from_repaired_geometry` does; `required_ready` says whether a mesh came).
+- The held-and-loaded refusal after the shell check starts: the seventeenth review's answer (it starts once per
+  session, and only when a shell was asked for).
+- The download label "(.step)" on a `.stp` file: the same format, and the same label repaired and returned CAD carry.
+- The branch's size: the split into six PRs, above.

@@ -415,3 +415,25 @@ def test_a_tick_the_customer_overrode_with_repair_cad_only_says_so():
     ran = section({"simplify_requested": True, "repair_goal": {"goal": "standalone"},
                    "simplify_attempt": {"attempted": False, "outcome": "refused"}})
     assert ran["outcome"] == "refused"
+
+
+def test_a_disputes_rebuild_says_it_meshed_the_part_as_uploaded():
+    # the rebuild passes no simplification: a customer who asked for it is told, and told the removed features are back
+    parent = {"features": ["hole1"], "estimated_change": -1e-5}
+    rebuilt = section({"simplify_requested": True, "retry_count": 1,
+                       "user_dispute": {"of_job_id": "job-a", "parent_simplify_lineage": parent}})
+    assert rebuilt["outcome"] == "rebuilt_after_removal" and "back in it" in rebuilt["said"] and rebuilt["ran"] is False
+    plain = section({"simplify_requested": True, "retry_count": 1, "user_dispute": {"of_job_id": "job-a"}})
+    assert plain["outcome"] == "rebuilt" and plain["said"] == OUTCOME_WORDS["rebuilt"]
+    # the re-review that delivered the parent's mesh again still says nothing of it here
+    assert section({"simplify_requested": True, "retry_count": 0,
+                    "user_dispute": {"of_job_id": "job-a", "parent_simplify_lineage": parent}})["said"] == ""
+
+
+def test_a_run_that_delivered_no_mesh_never_says_its_part_was_meshed_as_uploaded():
+    refused = {"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused"}}
+    assert section(refused)["said"].endswith("so the part was meshed as uploaded.")
+    failed = section(refused, delivered=False)["said"]
+    assert "meshed" not in failed and failed.endswith("so the part was not simplified.")
+    unknown = {"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "new_thing"}}
+    assert section(unknown, delivered=False)["said"] == "The part was not simplified."

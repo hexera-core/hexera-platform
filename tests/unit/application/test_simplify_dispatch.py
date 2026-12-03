@@ -121,3 +121,10 @@ def test_the_terminal_record_says_whether_the_run_delivered():
     assert "simplify_lineage=_simplify_lineage_record(final_state,\n" in body
     at = body.index("simplify_lineage=_simplify_lineage_record(final_state,")
     assert "delivered=final_status == JobStatus.succeeded)" in body[at:at + 200]
+
+
+def test_the_section_is_told_whether_the_run_delivered():
+    import meshpipeline.application.pipeline_run as pr
+    body = inspect.getsource(pr)
+    at = body.index("simplification=_simplification_section(final_state,")
+    assert "delivered=final_status == JobStatus.succeeded)" in body[at:at + 200]
