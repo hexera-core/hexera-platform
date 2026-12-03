@@ -244,6 +244,14 @@ async def test_the_disputed_jobs_simplification_is_read_from_its_record(monkeypa
 
 @pytest.mark.asyncio
 async def test_an_unreadable_record_is_no_note_never_a_failure():
+    # no job named (or a malformed id): nothing to read, and nothing to warn about
     log = _Log()
     assert await js.parent_simplify_lineage(_factory(None), "not-a-uuid", jlog=log) == {}
+    assert await js.parent_simplify_lineage(_factory(None), "", jlog=log) == {}
+    assert not log.warnings
+
+    # a read that fails is told, and the re-review goes on without the note
+    def _broken():
+        raise RuntimeError("db down")
+    assert await js.parent_simplify_lineage(_broken, str(uuid.uuid4()), jlog=log) == {}
     assert log.warnings

@@ -70,7 +70,7 @@ def test_a_refusal_it_could_not_judge_does_not_claim_a_size():
     one = {**REFUSED_LBRACKET, "detail": {"measurements": {"budget": 0.001, "operations": [
         {"feature": "blend2", "kind": "blend", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.0004}]}}}
     s = section({"simplify_requested": True, "simplify_attempt": one})
-    assert s["said"] == ("Checked 1 fillet with a local simulation; none could be shown to change stiffness by less "
+    assert s["said"] == ("Checked 1 fillet with a local simulation; none could be shown to change stiffness clearly less "
                          "than 0.10%. The part was meshed as uploaded.")
     bare = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused"}})
     assert "change the result too much" in bare["said"] and bare["checked_count"] == 0
@@ -368,3 +368,16 @@ def test_a_run_parked_for_a_repair_review_claims_nothing_of_its_simplification_y
     # it resumes through simplification once the repair is reviewed: "stopped before simplification" would be wrong
     s = section({"simplify_requested": True, "repair_review_wait": True})
     assert s["outcome"] == "waiting_for_review" and s["said"] == "" and s["ran"] is False
+
+
+def test_features_under_the_limit_but_past_the_screen_are_never_said_to_be_over_it():
+    # budget 0.1%, margin 0.5: each estimates 0.07% - under the limit, not clearly enough to be removed
+    m = {"budget": 0.001, "operations": [
+        {"feature": "hole0", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.0007},
+        {"feature": "hole1", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": 0.0006}],
+        "verification": {"accepted": [], "budget": 0.001, "abstained": ""}}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"] == ("Checked 2 holes with a local simulation. Each changes stiffness by less than 0.10% (largest "
+                         "0.0700%), but not clearly enough under that limit to be removed. The part was meshed as "
+                         "uploaded.")

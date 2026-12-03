@@ -103,6 +103,8 @@ def test_an_accepted_simplification_is_what_gets_meshed(tmp_path, simplifies, lo
     assert "simplify_status" not in out and "simplify_report" not in out
     assert [r[:2] for r in logged] == [("simplify_attempt", "simplify:attempt")]
     assert logged[0][2]["outcome"] == "simplified"
+    # the training row keeps identities, never this worker's paths
+    assert "local_path" not in str(logged[0][2]["lineage"]) and logged[0][2]["lineage"]["original"]["sha256"] == before
 
 
 def test_only_inspections_removable_candidates_are_offered_and_written_beside_the_geometry(tmp_path, simplifies):
@@ -283,3 +285,16 @@ def test_the_staging_proof_is_told_the_time_left_not_the_whole_clock(tmp_path, s
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["status"] == "simplified"
     assert told and told[0] is not None and 1.0 <= told[0] <= 9.1
+
+
+
+@pytest.mark.parametrize("mesh_as", ["shell", "mixed"])
+def test_a_part_meshed_as_a_shell_is_neither_inspected_nor_simplified(tmp_path, simplifies, monkeypatch, mesh_as):
+    # a shell asked for in a note after Proceed reaches the run as fea_mesh_as; simplification rewrites a solid
+    from meshpipeline.pipeline.simplify_inspect import node_simplify_inspect
+    called = []
+    monkeypatch.setattr("meshpipeline.cad.simplify.inspect.inspect_features", lambda *a, **k: called.append(1))
+    state = {**_state(tmp_path), "fea_mesh_as": mesh_as}
+    assert asyncio.run(node_simplify_inspect(state)) == {} and called == []
+    out = _run(state)
+    assert out["simplify_attempt"]["outcome"] == "shell" and "geometry" not in out and simplifies == []

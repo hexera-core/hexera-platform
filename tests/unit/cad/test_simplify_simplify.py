@@ -736,5 +736,11 @@ def test_the_attempts_clock_keeps_a_slice_back_for_the_staging_proof(tmp_path, m
     t0 = time.monotonic()
     simplify_step_file(src, tmp_path / "out.step", verifier=_verify)
     spent = time.monotonic() - t0
-    assert seen and seen[0] <= 300.0 - S.DEADLINE_MARGIN_S - S.STAGING_RESERVE_S
-    assert seen[0] >= 300.0 - S.DEADLINE_MARGIN_S - S.STAGING_RESERVE_S - spent - 1.0
+    reserve = min(S.STAGING_RESERVE_S, 0.25 * 300.0)
+    assert seen and seen[0] <= 300.0 - S.DEADLINE_MARGIN_S - reserve
+    assert seen[0] >= 300.0 - S.DEADLINE_MARGIN_S - reserve - spent - 1.0
+    # a short clock keeps a quarter of itself back, never all of it: there is still a removal and a check
+    seen.clear()
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 90.0)
+    simplify_step_file(src, tmp_path / "out2.step", verifier=_verify)
+    assert seen and seen[0] > 40.0

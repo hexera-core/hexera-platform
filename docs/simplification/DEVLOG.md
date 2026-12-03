@@ -1703,3 +1703,15 @@ A known limit, told rather than silent: a face picked in a note that is itself o
 (a hole filled) is gone from the part, and the run says so ("the face you picked ... is no longer on the model as
 meshed"). Keeping such features would need the note's picks scaled onto the part before removal, as the stage's marks
 are; not done here.
+
+## 2026-12-04 (late) - a tenth review: two defects and five small ones fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a shell asked for in a note after Proceed (or a stored "mixed") reached the run as `fea_mesh_as`, which neither simplify node read: the part was defeatured and checked as a solid, then shell-meshed | both nodes stand aside for a shell or mixed mesh (outcome `shell`, "Not simplified: the part is meshed as a shell, and simplification works on solid parts."); the confirmation drops the tick for "mixed" too |
+| 2 | a dispute's rebuild meshes the run's own, unsimplified geometry, yet every review in the run was told the disputed job's removals were by design | only the first review (`retry_count` 0, the graph's own test for the disputed mesh) is told |
+| 3 | small: features under the limit but past the screen margin's share of it were told "none could be shown to change stiffness by less than 0.10%" | "Each changes stiffness by less than 0.10% (largest 0.0700%), but not clearly enough under that limit to be removed."; the mixed case says "clearly less than" |
+| 4 | small: a missing estimate reached the reviewer as 0.000% | no number when none was measured |
+| 5 | small: a clock of 95 s or less left the attempt no time at all after the staging reserve | the reserve is at most a quarter of the clock |
+| 6 | small: the training row of a promoted simplification carried the worker's local paths | identities only |
+| 7 | small: a dispute naming no parent job warned that its simplification could not be read | no id, no read and no warning; a failed read still warns |

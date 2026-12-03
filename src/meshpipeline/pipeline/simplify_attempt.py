@@ -38,11 +38,18 @@ if TYPE_CHECKING:
 _SIMPLIFIABLE_SUFFIXES = {".step", ".stp"}
 
 
+def meshed_as_shell(state) -> bool:
+    """Whether this run meshes its part as a shell or a shell-and-solid mix (state `fea_mesh_as`, settled at run start -
+    a shell asked for in a note after Proceed included): simplification rewrites and checks a closed solid, so it stands
+    aside for both."""
+    return str(state.get("fea_mesh_as") or "").strip().lower() in ("shell", "mixed")
+
+
 def _declined(reason: str, *, outcome: str, status: str = "", detail: dict | None = None) -> dict:
     """Nothing was changed, and the run says why. Never an error: the gate judges the geometry.
 
     `outcome` is the same why as a closed word (off, not_requested, no_report, inspection_inconclusive,
-    no_candidates, no_geometry, format, timeout, unavailable, refused, failed, not_promoted, not_proved). `status` is "inconclusive"
+    no_candidates, shell, no_geometry, format, timeout, unavailable, refused, failed, not_promoted, not_proved). `status` is "inconclusive"
     when OUR side gave no answer (a clock, a missing tool, an error) and "refused" when the check
     answered no - neither says anything about the part beyond that."""
     record = {"attempted": False, "reason": reason, "outcome": outcome}
@@ -108,6 +115,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     # was, so a deployment that turns the switch on changes no run nobody opted into.
     if state.get("simplify_requested") is not True:
         return _declined("simplification was not asked for on this run", outcome="not_requested")
+    if meshed_as_shell(state):
+        return _declined("the part is meshed as a shell, and simplification rewrites a solid", outcome="shell")
     # the file before the inspection's answer: a file no simplification rewrites says so, never "could not be
     # inspected" or "no inspection" (node_simplify_inspect does not inspect one)
     original = _materialized(state)
@@ -232,7 +241,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
                 verification.get("estimated_change"), job_id)
     _log(job_id, {"outcome": "simplified", "operations": operations, "measurements": measured,
                   "report": simplified_report.to_dict(),
-                  "lineage": update.get("simplify_lineage", {})})
+                  # identities only: the lineage's materialised geometries carry this worker's paths
+                  "lineage": {k: v for k, v in (update.get("simplify_lineage") or {}).items()
+                              if k not in ("replaced_geometry", "simplified_geometry")}})
 
     # `simplify_status` IS NOT TOUCHED: it is the inspection's verdict on the geometry as it
     # arrived, and `simplify_report` beside it is that inspection (as repair_status is kept).

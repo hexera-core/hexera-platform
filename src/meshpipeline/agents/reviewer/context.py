@@ -193,13 +193,17 @@ def simplification_note(state) -> str:
     which ones do not, and why. Built only from the promoted lineage, never from what was asked - on a dispute's
     re-review, the disputed job's (application/job_service.parent_simplify_lineage)."""
     lineage = state.get("simplify_lineage") if hasattr(state, "get") else None
-    if not lineage and hasattr(state, "get") and isinstance(state.get("user_dispute"), dict):
+    if (not lineage and hasattr(state, "get") and isinstance(state.get("user_dispute"), dict)
+            and int(state.get("retry_count", 0) or 0) == 0):
+        # ONLY THE FIRST REVIEW is of the disputed job's mesh (pipeline/graph.route_after_reviewer); a rebuild meshes
+        # this run's own geometry, never simplified here, so its features are all there to be judged
         lineage = state["user_dispute"].get("parent_simplify_lineage")
     if not isinstance(lineage, dict) or not lineage:
         return ""
     features = [str(f) for f in (lineage.get("features") or []) if str(f).strip()]
+    raw = lineage.get("estimated_change")
     try:
-        est = abs(float(lineage.get("estimated_change") or 0.0)) * 100.0
+        est = None if raw is None else abs(float(raw)) * 100.0   # never a 0.000% nobody measured
     except (TypeError, ValueError):
         est = None
     named = ", ".join(features[:24]) + (f" and {len(features) - 24} more" if len(features) > 24 else "")

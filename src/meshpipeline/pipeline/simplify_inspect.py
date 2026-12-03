@@ -33,6 +33,9 @@ async def node_simplify_inspect(state: PipelineState) -> dict:
     # up to CAD_SIMPLIFY_INSPECT_TIMEOUT_S, its kernel thread left running on a timeout) bought every run nothing
     if not scfg.CAD_SIMPLIFY_ENABLED or state.get("simplify_requested") is not True:
         return {}
+    from meshpipeline.pipeline.simplify_attempt import meshed_as_shell
+    if meshed_as_shell(state):
+        return {}  # meshed as a shell: the attempt stands aside (`shell`), so there is nothing to inspect for
     geometry = _materialized(state)
     if geometry is None or not geometry.path or not Path(geometry.path).exists():
         return {}

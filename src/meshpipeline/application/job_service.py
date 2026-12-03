@@ -371,8 +371,12 @@ async def parent_simplify_lineage(session_factory, parent_id: str, *, jlog) -> d
     import uuid
 
     try:
+        parent = uuid.UUID(str(parent_id).strip())
+    except ValueError:
+        return {}  # no job named: nothing to read, and nothing to warn about
+    try:
         async with session_factory() as db:
-            record = await job_repo.get_final_result(db, uuid.UUID(str(parent_id)))
+            record = await job_repo.get_final_result(db, parent)
     except Exception as exc:  # noqa: BLE001 - a missing note is a weaker brief, not a failed run
         jlog.warning("dispute of job %s: its simplification could not be read (%s)", parent_id, type(exc).__name__)
         return {}

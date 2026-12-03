@@ -44,3 +44,16 @@ def test_a_disputes_re_review_is_told_what_the_disputed_job_removed():
     note = simplification_note(state)
     assert "removed 2 small feature(s) on purpose - hole1, hole2" in note and "is not a finding" in note
     assert simplification_note({"user_dispute": {"of_job_id": "p"}}) == ""
+
+
+def test_a_rebuild_in_a_dispute_is_not_told_the_disputed_jobs_removals():
+    # only the first review is of the disputed job's mesh; a rebuild meshes this run's own, unsimplified geometry
+    lineage = {"features": ["hole1"], "estimated_change": -2e-5}
+    first = {"user_dispute": {"of_job_id": "p", "parent_simplify_lineage": lineage}, "retry_count": 0}
+    assert "is not a finding" in simplification_note(first)
+    assert simplification_note({**first, "retry_count": 1}) == ""
+
+
+def test_an_estimate_nobody_measured_is_never_told_as_zero():
+    note = simplification_note({"simplify_lineage": {"features": ["hole0"], "estimated_change": None}})
+    assert "hole0" in note and "stiffness by" not in note and "0.000%" not in note

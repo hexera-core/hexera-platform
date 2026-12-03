@@ -34,6 +34,7 @@ OUTCOME_WORDS = {
     "as_uploaded": "Not simplified: you chose to mesh your file as uploaded.",
     # the run ended before simplification (it waits for a review, was a standalone repair, or failed first): it was
     # never meshed, so "meshed as uploaded" would be untrue
+    "shell": "Not simplified: the part is meshed as a shell, and simplification works on solid parts.",
     "not_reached": "Not simplified: the run stopped before simplification.",
 }
 
@@ -287,6 +288,8 @@ def _checked(attempt: Mapping) -> dict:
                 "kind": KIND_WORDS.get(str(r.get("kind") or ""), str(r.get("kind") or "feature")),
                 "estimated_change_pct": _pct(r.get("estimate"))}
                for r in rows if r.get("estimate") is not None and _pct(r.get("estimate")) is not None]
+    # every checked feature was under the limit but past the screen margin's share of it (verify.judge)
+    screened = bool(checked) and all(r.get("reason") == "over_screen" for r in rows if r.get("estimate") is not None)
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
     marked = sum(1 for r in rows if r.get("reason") == "on_marked_face")
     reasons = {r.get("reason") for r in rows}
@@ -297,6 +300,7 @@ def _checked(attempt: Mapping) -> dict:
                 else ("noise" if package.get("noise") else "unmeasured") if "package_not_verified" in reasons
                 else "")
     return {"checked": checked, "checked_count": len(checked), "held_count": held, "marked_count": marked,
+            "screened": screened,
             "together": together, "together_pct": _pct(package.get("change")) if together else None,
             # how many other mesh sizes a package read against its sign was measured again at (verify._remeasure)
             "together_again": len(package.get("remeasured") or []) if together else 0,
@@ -334,6 +338,13 @@ def _refused_said(c: dict) -> str:
                      f"it{again}.")
         else:
             said += "removed together they could not be measured."
+    elif c.get("screened") and budget is not None and max(abs(r["estimated_change_pct"]) for r in rows) <= budget:
+        # UNDER THE LIMIT, NOT CLEARLY ENOUGH (verify.judge `over_screen`: past the screen margin's share of it), so
+        # never "none could be shown to change stiffness by less than" the limit each was shown under
+        largest = max(abs(r["estimated_change_pct"]) for r in rows)
+        each = "It changes" if n == 1 else "Each changes"
+        said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% "
+                f"(largest {largest:.4f}%), but not clearly enough under that limit to be removed.")
     elif budget is not None and smallest > budget:
         which = "it" if n == 1 else "any of them"
         at_least = "" if n == 1 else "at least "
@@ -341,8 +352,8 @@ def _refused_said(c: dict) -> str:
                 f"{at_least}{smallest:.2f}%{limit}.")
     else:
         under = f"{budget:.2f}%" if budget is not None else "the limit"
-        said = (f"Checked {_what(n, count)} with a local simulation; none could be shown to change stiffness by "
-                f"less than {under}.")
+        said = (f"Checked {_what(n, count)} with a local simulation; none could be shown to change stiffness "
+                f"clearly less than {under}.")
     late = int(c.get("out_of_time") or 0)
     if late:
         limit = f"its {c['check_s']:.0f} s limit" if c.get("check_s") else "its time limit"

@@ -496,7 +496,9 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             "CAD simplification is switched off in this deployment (CAD_SIMPLIFY_ENABLED)")
     # THE ONE ABSOLUTE DEADLINE, taken at entry: the attempt node's wait_for started its clock
     # before this call, and every solve below spends a slice of this.
-    deadline = time.monotonic() + float(scfg.CAD_SIMPLIFY_TIMEOUT_S) - DEADLINE_MARGIN_S - STAGING_RESERVE_S
+    # (a quarter of a short clock at most: a deployment that sets one still gets a removal and a check)
+    timeout = float(scfg.CAD_SIMPLIFY_TIMEOUT_S)
+    deadline = time.monotonic() + timeout - DEADLINE_MARGIN_S - min(STAGING_RESERVE_S, 0.25 * timeout)
     _occ()
     src, dest = Path(source), Path(destination)
     if src.resolve() == dest.resolve():
