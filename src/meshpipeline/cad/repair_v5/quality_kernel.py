@@ -67,7 +67,56 @@ def face_widths(face: Any) -> tuple[float, float, float]:
     BRepBndLib.Add_s(face, box)
     x0, y0, z0, x1, y1, z1 = box.Get()
     second = sorted((x1 - x0, y1 - y0, z1 - z0))[1]
-    return area, inertia, max(inertia, second)
+    width = inertia
+    strip = strip_width(area, _perimeter(face)) if _wires(face) == 1 else None
+    if strip is not None:
+        width = min(width, strip)
+    return area, width, max(inertia, second)
+
+
+def strip_width(area: float, perimeter: float) -> float | None:
+    """The short side of the rectangle with this area and perimeter, or None when there is none (a compact face: a
+    disc's perimeter is too short for any rectangle of its area). Pure.
+
+    WHY: the inertia width measures a strip only while the strip is STRAIGHT. A strip that wraps round an axis - a
+    0.25 mm cylinder band or a 0.4 mm planar annulus at a counterbore's mouth - has its inertia about the centroid
+    set by the ring's diameter, so it read 9.6 mm wide and was never a sliver (7f07861fcd0f, standing set
+    2026-12-03: the two 0.2-0.25 mm bands under the worst gmsh elements were missed, three bspline corner faces were
+    aimed instead and every repair left the element "still there"; defeaturing the two bands takes gmsh to 3/3).
+    The perimeter counts a seam on both sides, as the band's two cut edges. The caller uses it on one-wire faces only."""
+    half = 0.5 * perimeter
+    disc = half * half - 4.0 * area
+    if area <= 0 or perimeter <= 0 or disc < 0:
+        return None
+    return 0.5 * (half - disc ** 0.5)
+
+
+def _wires(face: Any) -> int:
+    """How many wires bound the face. Only a ONE-wire face is a strip by its perimeter: a face with holes counts their
+    boundaries too (a plate with many small holes would read narrow; 7f07861fcd0f's scalloped annulus F25 read 0.27 mm
+    and, aimed with the two real bands, spoiled their removal)."""
+    from OCP.TopAbs import TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+
+    count = 0
+    explorer = TopExp_Explorer(face, TopAbs_WIRE)
+    while explorer.More():
+        count += 1
+        explorer.Next()
+    return count
+
+
+def _perimeter(face: Any) -> float:
+    """The total length of the face's wire edges, each occurrence counted (a seam twice)."""
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+
+    total = 0.0
+    explorer = TopExp_Explorer(face, TopAbs_EDGE)
+    while explorer.More():
+        total += _length(explorer.Current())
+        explorer.Next()
+    return total
 
 
 def _normal_at(face: Any, point: Any) -> Any | None:
