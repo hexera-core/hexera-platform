@@ -1641,3 +1641,17 @@ decision approved on 19 Nov was 0.8. What the record shows: 0.8 was measured wit
 shared-driver fast path made one false accept at 0.8 and none at 0.5 on nist_ftc_09 ("The fast path", above). Left at
 0.5 and raised with the owner rather than decided here. The review's last point is the branch's size: the six-way
 split is planned above.
+
+Verified (the sixth review's fixes, dc827d725):
+- Gates: lint, typecheck (0 new) and check-fast pass. The tests of every changed area pass (4,387), and so do the 27 UI
+  tests of the box, the marks and the result card in headless Chrome. The sharded unit suite passed but for the known
+  worktree PYTHONPATH artefact and `test_a_shape_answer_is_still_silence_when_the_budget_runs_out`.
+- That second failure is not the branch's: the test fails on main too (1 in 10 on main, 3 in 10 on the branch, run in
+  turn on one machine), and the branch does not touch it or `bounded_child`. Its probe slept 0.5 s on a 1.0 s budget
+  while a warm child starts and answers in about 0.52 s, so a fast child answered inside the budget. The probe now
+  sleeps 3.0 s: the contract (a child stopped by its budget gives None) is unchanged, and it passes 10 in 10.
+- The 47-part rescreen: 46 of 47 parts identical to the last one. nist_ctc_05 kept 12 features rather than 13 - its
+  hole13 came back not_verified at 115.1 s against the 120 s check clock, the edge it has sat on before - and its
+  package stayed sound (-0.017%).
+- Live on raymond: "Repair CAD only" makes the box stand aside with its note, the heat sink simplified (24 fillets,
+  check 25.1 s), and its delivery manifest names the source with no gaps.

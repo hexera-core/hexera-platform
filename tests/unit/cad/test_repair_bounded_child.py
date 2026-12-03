@@ -265,7 +265,7 @@ def test_a_shape_answer_is_still_silence_when_the_budget_runs_out(ocp, no_fork, 
     reader sees an answer whose shapes are not all there."""
     started = time.monotonic()
 
-    assert bounded_child.run(_probe_slow_shape, (0.5,), budget_s=1.0) is None
+    assert bounded_child.run(_probe_slow_shape, (3.0,), budget_s=1.0) is None
     assert time.monotonic() - started < 20.0
 
 
