@@ -31,11 +31,12 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-#: SHMESH-110: free faces meshed again as quasi-structured quads (SHMESH-114: region by region when REGION). OFF until it is a net gain: on six public sheet
+#: SHMESH-110: free faces meshed again as quasi-structured quads (SHMESH-114: region by region when REGION). ON since
+#: round 4 (SHMESH-120..136: the whole part in the model, SHMESH-136's safety net). Before, off: on six public sheet
 #: parts (2 Dec) it took the irregular inside nodes 20.9 -> 18.9% on a flanged pan, 21.6 -> 21.2% on a hat rail,
 #: 19.3 -> 20.0% on a beaded panel and left three others as they were, for 5% to 60% more seconds; with gmsh's
 #: cavity remeshing (QQS_TOPO None, not the same mesh every time) a slotted bracket went 10.6 -> 2.2%
-CLEAN_FREE = False
+CLEAN_FREE = True
 #: the quad mesher's elements come out about this share of the size it is given (measured: 0.47 on a flat plate at a
 #: uniform 8 mm, 0.38 with gmsh's curvature sizing on, about 0.6 from the first mesh's own local sizes): it is given
 #: the sizes over this, and a face whose count still comes out off is meshed once more with the sizes scaled
@@ -1964,6 +1965,16 @@ IN_MODEL_REPAIR_TRI = True
 #: (only the faces with at least this share of their quads folded: a face with a fold or two keeps its quads, the
 #: steps after mend them - as triangles every repaired face of the beads training file took its triangles to 27%)
 IN_MODEL_TRI_FOLD_SHARE = 0.05
+#: (the 2D algorithm of a face meshed as triangles: Frontal-Delaunay; it meshes a periodic face after its neighbours)
+IN_MODEL_TRI_ALGO = 6
+#: (and at the first mesh's own sizes, not the count loop's scale)
+IN_MODEL_TRI_NEUTRAL = True
+#: (a narrow ring among them - a face between two closed curves, narrower than its size - is one row of quads
+#: instead: its two curves held at one count, node paired with node across; its triangles could only be needles)
+IN_MODEL_ROWS = True
+#: SHMESH-138: a closed curve held in the quad mesher keeps at least this many (it doubles them: 8 round a hole, the
+#: hole rule's floor)
+IN_MODEL_RIM_MIN = 4
 #: SHMESH-132: THE COUNT FOLLOWS THE SIZE. The faces meshed after the quad mesher (kept out, crashed, repaired) are
 #: meshed at the same scale as the rest; before, they kept the first scale whatever the factor, and a panel whose
 #: count sat in such a face stayed at 12x its first mesh's count through three tries. The scale is the factor over the
@@ -2007,6 +2018,11 @@ IN_MODEL_NARROW_ROWS = 2
 #: it. With the model's own sizing the quad mesher's size map clustered small and large elements (a channel: a quarter
 #: of its quads shorter than half the size, 1% past 1.5 times it); gmsh's Mesh.MeshSizeMax does not reach it
 IN_MODEL_FIRST_SIZES = True
+#: SHMESH-137: THE COUNT LOOP KEEPS UNDER THE USER'S LONGEST EDGE. With the user's longest edge (`ceiling`) a try with
+#: more than this share of its elements past it loses to any try without, and the factor is not raised past it. Why:
+#: the quad mesher's sizes spread wider than the first mesh's; pushed to the first mesh's count, 2.6% of a customer
+#: part's elements (and 3% of the beads training file's) came out past 1.5x the size asked
+IN_MODEL_LONG_SHARE = 0.0
 IN_MODEL_CEIL = 0.8
 #: ... the first try's factor over IN_MODEL_SHRINK's (the first mesh's mean edges are not gmsh's sizes)
 IN_MODEL_FIRST_SHRINK = 1.0
@@ -2054,7 +2070,8 @@ def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | N
 def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float, log: str,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
-                    tri: set[int] | frozenset = frozenset(), chain_caps: list[float] | None = None) -> dict:
+                    tri: set[int] | frozenset = frozenset(), chain_caps: list[float] | None = None,
+                    rows: set[int] | frozenset = frozenset()) -> dict:
     """In the forked process: the model's mesh cleared, the held curves at half their counts, the hidden faces kept
     out, everything else meshed by the quasi-structured quad mesher; then the hidden faces meshed by Frontal quads from
     the curves it made. Returns every entity's nodes and elements ({(dim, tag): (node tags, xyz, params, types, element
@@ -2068,13 +2085,18 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     in_chain = {int(c) for ch in (chains or []) for c, _s in ch}
     for c, k in sorted(hold.items()):
         if int(c) not in in_chain:
-            gmsh.model.mesh.setTransfiniteCurve(int(c), max(1, int(k) // 2) + 1)
+            # (SHMESH-138: a closed curve - a hole's rim - never under IN_MODEL_RIM_MIN there: halved to 2 its two
+            # segments lie on each other and gmsh's patterns lay a plain grid over the hole)
+            lo = IN_MODEL_RIM_MIN if len({int(x) for x in gmsh.model.getAdjacencies(1, int(c))[1]}) <= 1 else 1
+            gmsh.model.mesh.setTransfiniteCurve(int(c), max(lo, int(k) // 2) + 1)
     if chains and IN_MODEL_VT_COMPOUND:
         for ch in chains:
             gmsh.model.mesh.setCompound(1, [int(c) for c, _s in ch])
     hidden = set(hidden) | set(small)
     for t in sorted(small):
         gmsh.model.mesh.setAlgorithm(2, int(t), IN_MODEL_SMALL_ALGO)    # (SHMESH-123: meshed after, Frontal-Delaunay)
+    for t in sorted(set(tri) & set(small)):
+        gmsh.model.mesh.setAlgorithm(2, int(t), IN_MODEL_TRI_ALGO)      # (SHMESH-133/136: as triangles)
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 0)
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", 1)
@@ -2099,6 +2121,11 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     if topo is not None:
         gmsh.option.setNumber("Mesh.QuadqsTopologyOptimizationMethods", topo)
     gmsh.model.mesh.generate(2)
+    zipped = []
+    for t in sorted(set(rows) & hidden):
+        # (SHMESH-136: a narrow ring - one row of quads across, its curves' nodes paired; else triangles below)
+        if _zip_ring(gmsh, int(t)):
+            zipped.append(int(t))
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 1)
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
@@ -2112,6 +2139,22 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             gmsh.option.setNumber("Mesh.RecombineAll", 0)
             for t in sorted(hidden - set(tri)):
                 gmsh.model.mesh.setRecombine(2, int(t))
+        tri_now = set(tri) & hidden
+        if tri_now and IN_MODEL_TRI_NEUTRAL and hidden - tri_now:
+            # (SHMESH-136: the faces meshed as triangles first, at the first mesh's own sizes - a narrow bend meshed
+            # at the count's scale came out needles - the rest after them)
+            gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden - tri_now)], 0)
+            gmsh.option.setNumber("Mesh.MeshOnlyVisible", 1)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", base_f)
+            print("Info    : SHMESH-136 meshing the faces made triangles", flush=True)
+            gmsh.model.mesh.generate(2)
+            gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden - tri_now)], 1)
+            gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor",
+                                  base_f * (factor * IN_MODEL_SHRINK / IN_MODEL_FIRST_SHRINK if IN_MODEL_AFTER_SCALED
+                                            else 1.0))
+        elif tri_now and IN_MODEL_TRI_NEUTRAL:
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", base_f)
         print("Info    : SHMESH-120 meshing the kept-out faces", flush=True)
         gmsh.model.mesh.generate(2)
     if chains and IN_MODEL_VT_SLIDE:
@@ -2130,7 +2173,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                                    [np.asarray(x, dtype=np.int64) for x in enodes])
             if dim == 2:
                 count[int(t)] = int(sum(len(x) for x in etags))
-    return {"ents": ents, "count": count}
+    return {"ents": ents, "count": count, "zipped": zipped}
 
 
 def _log_tail(log: str, n: int = 400) -> str:
@@ -2312,6 +2355,8 @@ def _offending(gmsh, res: dict, faces: list[int]) -> dict[int, str]:
     for t in faces:
         if not res["count"].get(t):
             out[int(t)] = "empty"
+    for t in _lost_curves(gmsh, res, [t for t in faces if int(t) not in out]):
+        out[int(t)] = "lost a curve"
     live = [t for t in faces if int(t) not in out]
     m = _in_model_measure(gmsh, res, live, set())
     for t in m["folded"]:
@@ -2502,11 +2547,169 @@ def _aside_faces(gmsh, faces: list[int], rings: set[int], size: dict[int, float]
     return out
 
 
+def _ring_sides(gmsh, t: int) -> tuple[list[int], list[int]] | None:
+    """SHMESH-136: a face whose boundary is just two closed loops (a ring; a loop may be several curves - a seam's
+    point splits a circle): (the curves of one loop, of the other), else None."""
+    cs = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)})
+    ends = {c: [int(x) for x in gmsh.model.getAdjacencies(1, c)[1]] for c in cs}
+    root = {c: c for c in cs}
+
+    def find(c: int) -> int:
+        while root[c] != c:
+            c = root[c]
+        return c
+
+    at: dict[int, list[int]] = {}
+    for c in cs:
+        for p_ in set(ends[c]):
+            at.setdefault(p_, []).append(c)
+    for cc in at.values():
+        for c in cc[1:]:
+            root[find(c)] = find(cc[0])
+    loops: dict[int, list[int]] = {}
+    for c in cs:
+        loops.setdefault(find(c), []).append(c)
+    if len(loops) != 2:
+        return None
+    for cc in loops.values():
+        deg: dict[int, int] = {}
+        for c in cc:
+            e = ends[c]
+            if len(e) == 1 or (len(e) == 2 and e[0] == e[1]):
+                deg[e[0]] = deg.get(e[0], 0) + 2
+            else:
+                for p_ in e:
+                    deg[p_] = deg.get(p_, 0) + 1
+        if any(v != 2 for v in deg.values()):
+            return None
+    a, b = sorted(loops.values())
+    return a, b
+
+
+def _loop_nodes(gmsh, curves: list[int]) -> tuple[list[int], np.ndarray]:
+    """A closed loop's mesh nodes in order round it (from its curves' line elements): (tags, xyz)."""
+    nbr: dict[int, list[int]] = {}
+    for c in curves:
+        _ty, _et, en = gmsh.model.mesh.getElements(1, int(c))
+        for x in en:
+            ab = np.asarray(x, dtype=np.int64).reshape(-1, 2)
+            for u, v in ab.tolist():
+                nbr.setdefault(int(u), []).append(int(v))
+                nbr.setdefault(int(v), []).append(int(u))
+    if not nbr or any(len(v) != 2 for v in nbr.values()):
+        raise ValueError("not one loop")
+    start = min(nbr)
+    order, prev, cur = [start], None, start
+    while True:
+        nx_ = nbr[cur][0] if nbr[cur][0] != prev else nbr[cur][1]
+        if nx_ == start:
+            break
+        order.append(nx_)
+        prev, cur = cur, nx_
+        if len(order) > len(nbr):
+            raise ValueError("not one loop")
+    if len(order) != len(nbr):
+        raise ValueError("more than one loop")
+    X = np.asarray([gmsh.model.mesh.getNode(v)[0] for v in order], dtype=float).reshape(-1, 3)
+    return order, X
+
+
+def _zip_ring(gmsh, t: int) -> bool:
+    """SHMESH-136: a narrow ring meshed as one row of quads - node i of one loop joined to node i of the other, the
+    pairing turned and started where the two lie closest; only when both loops carry the same count."""
+    sides = _ring_sides(gmsh, t)
+    if sides is None:
+        return False
+    try:
+        a, A = _loop_nodes(gmsh, sides[0])
+        b, B = _loop_nodes(gmsh, sides[1])
+    except Exception:  # noqa: BLE001 - a loop not meshed yet: the face is meshed by Frontal-Delaunay
+        return False
+    n = len(a)
+    if n < 3 or len(b) != n:
+        return False
+    best: tuple[float, int, int] | None = None
+    for d in (1, -1):
+        for o in range(n):
+            idx = [(o + d * i) % n for i in range(n)]
+            cost = float(np.linalg.norm(A - B[idx], axis=1).sum())
+            if best is None or cost < best[0]:
+                best = (cost, d, o)
+    assert best is not None
+    _c, d, o = best
+    bb = [b[(o + d * i) % n] for i in range(n)]
+    BB = B[[(o + d * i) % n for i in range(n)]]
+    # (turned to the face's own normal)
+    mid = 0.5 * (A[0] + BB[0])
+    uv = gmsh.model.getParametrization(2, int(t), mid.tolist())
+    nrm = np.asarray(gmsh.model.getNormal(int(t), uv), dtype=float)[:3]
+    flip = float(np.dot(np.cross(A[1 % n] - A[0], BB[0] - A[0]), nrm)) < 0
+    conn: list[int] = []
+    for i in range(n):
+        j = (i + 1) % n
+        q = [a[i], a[j], bb[j], bb[i]]
+        conn += q[::-1] if flip else q
+    gmsh.model.mesh.addElementsByType(int(t), 3, [], conn)
+    return True
+
+
+def _narrow(gmsh, t: int, h: float) -> bool:
+    """SHMESH-136: a face narrower than its element size (twice its area over its boundary's length)."""
+    if h <= 0:
+        return False
+    per = sum(float(gmsh.model.occ.getMass(1, abs(int(c)))) for _d, c in
+              gmsh.model.getBoundary([(2, int(t))], oriented=False))
+    return per > 0 and 2.0 * float(gmsh.model.occ.getMass(2, int(t))) / per < h
+
+
+def _long_share(res: dict, faces: list[int], limit: float) -> float:
+    """SHMESH-137: the share of the faces' elements with an edge longer than `limit` (model units)."""
+    xyz: dict[int, np.ndarray] = {}
+    for (_dim, _t), (nt, nx, _np, _ty, _et, _en) in res["ents"].items():
+        X = np.asarray(nx, dtype=float).reshape(-1, 3)
+        for i, v in enumerate(nt.tolist()):
+            xyz[v] = X[i]
+    n, past = 0, 0
+    for t in faces:
+        got = res["ents"].get((2, int(t)))
+        if got is None:
+            continue
+        for ty, cc in zip(got[3], got[5], strict=True):
+            k = 4 if ty == 3 else 3 if ty == 2 else 0
+            if not k or not len(cc):
+                continue
+            P = np.asarray([[xyz[v] for v in e] for e in cc.reshape(-1, k).tolist()], dtype=float)
+            L = np.linalg.norm(P[:, [*range(1, k), 0]] - P, axis=2).max(axis=1)
+            n += len(L)
+            past += int((L > limit).sum())
+    return past / n if n else 0.0
+
+
+def _lost_curves(gmsh, res: dict, faces: list[int]) -> list[int]:
+    """SHMESH-138: the faces of a forked mesh whose elements leave out a curve of their own boundary - the quad mesher
+    laid a plain grid over a plate and its holes (two holes close together: no rim in the mesh at all)."""
+    ents = res["ents"]
+    out: list[int] = []
+    for t in faces:
+        got = ents.get((2, int(t)))
+        if got is None:
+            continue
+        used = {int(v) for x in got[5] for v in np.asarray(x).ravel().tolist()}
+        for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False):
+            on = ents.get((1, abs(int(c))))
+            if on is None or not len(on[0]):
+                continue
+            if not {int(v) for v in np.asarray(on[0]).ravel().tolist()} & used:
+                out.append(int(t))
+                break
+    return out
+
+
 def _trouble(gmsh, res: dict, faces: list[int]) -> int:
     """SHMESH-127: how much local trouble a forked mesh has (lower is better): empty faces first, then folded quads,
     then quads past Nastran's own limits; SHMESH-133: each triangle half a past quad (a past quad is cut into two
     downstream), so a face made triangles wins only against folds, not against a few past quads."""
-    empty = sum(1 for t in faces if not res["count"].get(t))
+    empty = sum(1 for t in faces if not res["count"].get(t)) + len(_lost_curves(gmsh, res, faces))
     m = _in_model_measure(gmsh, res, [t for t in faces if res["count"].get(t)], set())
     folded = sum(int(v[0]) for v in m["folded"].values())
     past = sum(k for k, _n in _past_by_face(res, faces).values())
@@ -2517,7 +2720,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 first_count: int | None = None, small: set[int] | frozenset = frozenset(),
                 soft: set[int] | frozenset = frozenset(), ceiling: float | None = None,
                 low: float | None = None, face_size: dict[int, float] | None = None,
-                keep: set[int] | frozenset = frozenset()) -> dict:
+                keep: set[int] | frozenset = frozenset(), as_tri: set[int] | frozenset = frozenset()) -> dict:
     """SHMESH-120: the whole part meshed again in the model by the quasi-structured quad mesher (module notes): the
     curves in `hold` are given their counts ({curve: segments}, each even), the faces in `hide` (washers' rings) are
     meshed after it from its curves. The element count is aimed at the first mesh's (`first_count`, else the model's
@@ -2550,11 +2753,48 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             hidden |= aside
     crash: list[int] = []
     local: set[int] = {int(t) for t in small}       # (meshed after the quad mesher, by Frontal-Delaunay)
+    # SHMESH-136: faces the delivered mesh had past Nastran's limits - meshed after it as all triangles
+    forced_tri: set[int] = {int(t) for t in as_tri} & {int(x) for x in faces}
+    local |= forced_tri
+    # (a narrow ring among them - twice its area over its boundary's length under its size - as one row of quads:
+    # its two curves held at one count, the larger of their first mesh's, even)
+    forced_rows: set[int] = {t for t in forced_tri if IN_MODEL_ROWS and face_size and _ring_sides(gmsh, t)
+                             and _narrow(gmsh, t, float(face_size.get(t, 0.0)))}
+    if forced_tri:
+        out["as_triangles_faces"] = len(forced_tri - forced_rows)
+    hold = dict(hold)
+    for t in sorted(forced_rows):
+        loops_ = _ring_sides(gmsh, t) or ()
+        per: list[dict[int, int]] = []
+        for cc in loops_:
+            ks: dict[int, int] = {}
+            for c in cc:
+                _ty, _et, en = gmsh.model.mesh.getElements(1, c)
+                k = max(int(hold.get(c, 0)), int(sum(len(x) for x in en) // 2) if en else 0, 2)
+                ks[c] = k + k % 2
+            per.append(ks)
+        top = max([sum(ks.values()) for ks in per] + [4])
+        for ks in per:
+            # (the loop with fewer takes the difference on its longest curve: both loops end with one count)
+            c_long = max(ks, key=lambda c: float(gmsh.model.occ.getMass(1, c)))
+            ks[c_long] += top - sum(ks.values())
+            hold.update(ks)
+    if forced_rows:
+        out["as_rows_faces"] = len(forced_rows)
+    for t in sorted(forced_tri - forced_rows):
+        # (what each face made triangles is: its curves - closed or not - and how narrow against its size)
+        cs_ = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)})
+        per_ = sum(float(gmsh.model.occ.getMass(1, c)) for c in cs_)
+        out.setdefault("as_triangles_detail", []).append(
+            [int(t), gmsh.model.getType(2, int(t)), len(cs_),
+             sum(1 for c in cs_ if len({int(x) for x in gmsh.model.getAdjacencies(1, c)[1]}) == 1),
+             round(2.0 * float(gmsh.model.occ.getMass(2, int(t))) / per_, 3) if per_ > 0 else None,
+             round(float((face_size or {}).get(t, 0.0) or 0.0), 3)])
     topo: list[int | None] = [IN_MODEL_TOPO]
     floor = IN_MODEL_FLOOR * float(low) if (IN_MODEL_FLOOR and low) else None
     sizes = _first_sizes(gmsh, fset, ceiling, floor) if IN_MODEL_FIRST_SIZES else None
     factor = (IN_MODEL_FIRST_SHRINK if sizes is not None else 1.0) / IN_MODEL_SHRINK
-    best: tuple[float, dict] | None = None
+    best: tuple[tuple[bool, float], dict] | None = None
     best_factor = [factor]
     fd, log = tempfile.mkstemp(prefix="shell_qqm_", suffix=".log")
     os.close(fd)
@@ -2580,7 +2820,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         if long_ and out["tries"]:
             lim = max(try_s, 1.5 * max(float(x[2]) for x in out["tries"]))
         return _forked(lambda: _in_model_child(gmsh, hold, hidden, f_, log, local | set(crash) | extra, sizes, topo[0],
-                                               chains, tri, caps),
+                                               chains, set(tri) | forced_tri, caps, forced_rows),
                        min(lim, t_end - time.monotonic()))
 
     try:
@@ -2607,16 +2847,30 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 no(f"the quad mesher {kind} on every try")
                 break
             except Exception as exc:  # noqa: BLE001 - the model keeps its first mesh
+                # (SHMESH-136: a face gmsh will not mesh as triangles after the rest - "Impossible to mesh periodic
+                # surface N" - goes back to the quad mesher, the try made again)
+                named = [int(x) for x in re.findall(r"(?:[Ss]urface|Face) (\d+)", str(exc))]
+                if named and named[-1] in forced_tri | forced_rows:
+                    forced_tri.discard(named[-1])
+                    forced_rows.discard(named[-1])
+                    local.discard(named[-1])
+                    out.setdefault("as_triangles_refused", []).append(named[-1])
+                    continue
                 no(f"the quad mesher failed ({str(exc)[:300]})")
                 break
             tries += 1
             n_new = sum(int(res["count"].get(t, 0)) for t in fset)
             out["tries"].append([round(factor, 4), n_new, round(time.monotonic() - t0, 1)])
             off = abs(math.log(max(n_new, 1) / max(first_count, 1)))
-            if best is None or off < best[0]:
-                best = (off, res)
+            # SHMESH-137: a try with too many elements past the user's longest edge loses to any without
+            long_ = _long_share(res, fset, float(ceiling)) if (IN_MODEL_LONG_SHARE and ceiling) else 0.0
+            over = long_ > IN_MODEL_LONG_SHARE
+            if long_:
+                out["tries"][-1].append(round(long_, 4))
+            if best is None or (over, off) < best[0]:
+                best = ((over, off), res)
                 best_factor[0] = factor
-            if IN_MODEL_BAND[0] * first_count <= n_new <= IN_MODEL_BAND[1] * first_count:
+            if over or IN_MODEL_BAND[0] * first_count <= n_new <= IN_MODEL_BAND[1] * first_count:
                 break
             factor *= math.sqrt(max(n_new, 1) / max(first_count, 1))
         # SHMESH-124/127: the local repair - the faces left empty, folded or past the limits meshed again by
@@ -2674,6 +2928,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             step["kept"] = True
         if best is None and not out["why"]:
             no("no time left for the quad mesher")
+        if best is not None and best[1].get("zipped"):
+            out["rows_zipped"] = len(best[1]["zipped"])
         if repaired:
             out["repaired"] = repaired
             if any(r.get("kept") for r in repaired):

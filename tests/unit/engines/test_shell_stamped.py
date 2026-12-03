@@ -189,6 +189,9 @@ def _run(ws: Path, step: Path, monkeypatch=None, **switches) -> tuple[dict, np.n
 
 
 def test_a_beaded_sheets_fillets_close_and_its_elements_keep_over_the_shortest_edge(tmp_path, sheet, monkeypatch):
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)      # (SHMESH-136: today's route, the clean layout's default off)
     rec, shortest = _run(tmp_path / "on", sheet)
     assert rec["made"] and rec["quality"]["valid"] is True
     applied = json.loads((tmp_path / "on" / "shell_quality.json").read_text())

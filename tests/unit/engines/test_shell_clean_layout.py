@@ -559,3 +559,33 @@ def test_a_perforated_sheet_takes_the_in_model_route_with_its_rings(tmp_path, mo
     st = applied["quality"]["structure"]
     assert "holes" not in (st.get("clean_free_whole") or {})
     assert st["washers"] == 8 and mesh.n_elements > 0
+
+
+
+def test_faces_past_nastrans_limits_are_meshed_again_as_triangles(tmp_path, monkeypatch):
+    # SHMESH-136: trouble mended locally - the faces holding elements past Nastran's limits meshed again as all
+    # triangles, the clean mesh kept (never today's), the record telling it
+    import numpy as np
+    from tests.unit.engines.test_shell_structured import _criteria
+
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    brep, rec = _plate_with_holes(tmp_path, [(40.0, 50.0, 12.0), (120.0, 50.0, 12.0)])
+    real = SA._mesh_path
+
+    def told(*a, **k):
+        mesh, applied, past_n = real(*a, **k)
+        if not SA._TRI_FACES[0]:
+            applied.setdefault("quality", {})["nastran_past"] = {"taper": 3}
+        return mesh, applied, past_n
+
+    monkeypatch.setattr(SA, "_mesh_path", told)
+    monkeypatch.setattr(SA, "_bad_faces", lambda m: {int(np.bincount(np.asarray(m.face_of)).argmax())})
+    mesh, applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=_criteria())
+    st = applied["quality"]["structure"]
+    rep = st["clean_tri_repair"]
+    assert rep["faces"] == 1 and rep["rounds"][0]["kept"] and rep["rounds"][0]["past_after"] == 0
+    assert rep["tria_share"] > 0.2 and len(mesh.trias) > 0
+    assert (st.get("clean_free_whole") or {}).get("kept") is not False
+    assert any("meshed again as triangles" in n for n in mesh.notes)
+    assert not SA._TRI_FACES[0]

@@ -204,14 +204,13 @@ def test_a_face_the_quad_mesher_stops_on_is_meshed_after_it_and_the_rest_kept(gm
     real = SQQ._in_model_child
     seen: list[set] = []
 
-    def flaky(gmsh, hold, hidden, factor, log, small=frozenset(), sizes=None, topo=None, chains=None,
-              tri=frozenset(), chain_caps=None):
+    def flaky(gmsh, hold, hidden, factor, log, small=frozenset(), *rest):
         seen.append(set(small))
         if plate not in small:
             with open(log, "a") as fh:
                 fh.write(f"Info    : - Face {plate}: optimize quad mesh topology\n")
             raise RuntimeError("crash")
-        return real(gmsh, hold, hidden, factor, log, small, sizes, topo, chains, tri, chain_caps)
+        return real(gmsh, hold, hidden, factor, log, small, *rest)
 
     monkeypatch.setattr(SQQ, "_in_model_child", flaky)
     monkeypatch.setattr(SQQ, "_forked", lambda fn, _t: _raise_no_answer(fn))
@@ -385,3 +384,34 @@ def test_faces_repaired_as_triangles_are_meshed_after_as_triangles(gm, monkeypat
     assert types == [2], types
     for t in rings:
         assert 3 in res["ents"][(2, t)][3]
+
+
+def test_a_narrow_ring_is_one_row_of_quads_with_its_nodes_paired():
+    # SHMESH-136: a 0.4 mm ring between two circles (a tube meeting its flange) - its triangles could only be needles;
+    # with both circles at one count it is one row of quads, inside Nastran's limits
+    import gmsh
+
+    from meshpipeline.engines import shell_quality as SQ
+
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        occ.cut([(2, occ.addDisk(0, 0, 0, 157.5, 157.5))], [(2, occ.addDisk(0, 0, 0, 157.1, 157.1))])
+        occ.synchronize()
+        (_d, t), = gmsh.model.getEntities(2)
+        assert SQQ._ring_sides(gmsh, t) is not None and SQQ._narrow(gmsh, t, 12.0)
+        for loop in SQQ._ring_sides(gmsh, t):
+            for c in loop:
+                gmsh.model.mesh.setTransfiniteCurve(c, 81)
+        gmsh.model.mesh.generate(1)
+        assert SQQ._zip_ring(gmsh, t)
+        types, _et, en = gmsh.model.mesh.getElements(2, t)
+        assert list(types) == [3] and len(en[0]) // 4 == 80
+        nt, nx, _p = gmsh.model.mesh.getNodes()
+        X = dict(zip(nt.tolist(), np.asarray(nx).reshape(-1, 3), strict=True))
+        P = np.asarray([X[v] for v in en[0].tolist()], dtype=float)
+        past = SQ._quad_past(SQ.quad_measures(P, np.arange(len(P)).reshape(-1, 4)), SQ.IN_FORCE)
+        assert int(past.sum()) == 0
+    finally:
+        gmsh.finalize()

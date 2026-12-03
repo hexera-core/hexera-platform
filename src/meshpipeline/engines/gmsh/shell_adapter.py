@@ -3864,6 +3864,12 @@ _WHOLE_OFF_NOW = [False]
 _WHOLE_WHY: list[dict | None] = [None]
 
 
+#: SHMESH-136: TROUBLE IS MENDED LOCALLY, AS TRIANGLES. A clean (whole-route) mesh with elements past Nastran's own
+#: limits or turned over is made again with the faces holding them meshed as all triangles (Frontal-Delaunay), round
+#: after round while it gets better; the record and a note tell what fired and the triangle share. Today's mesh is the
+#: last resort, only for a mesh still invalid after that (recorded: quality.structure.clean_free_whole).
+WHOLE_TRI_ROUNDS = 3
+_TRI_FACES: list[set[int]] = [set()]
 #: SHMESH-116: a part with more round holes than this keeps today's mesh (rings round its holes): on a perforated
 #: plate the whole route lost the rings (690 of 693) and doubled the elements
 WHOLE_MAX_HOLES = 40
@@ -4658,6 +4664,63 @@ def _face_keep(best: tuple, pool: list, requirements) -> tuple | None:
     return (f"{best[0]}, faces kept best of {len(pool)}", mesh, applied, past_n)
 
 
+def _bad_faces(mesh: ShellMesh) -> set[int]:
+    """SHMESH-136: the faces (sewn-face index) holding an element past Nastran's own limits or turned over."""
+    bad = shell_quality.nastran_past(mesh) | (_min_jac(mesh) <= 0)
+    fo = np.asarray(getattr(mesh, "face_of", np.zeros(0)), dtype=np.int64)
+    if len(fo) != len(bad):
+        return set()
+    return {int(f) for f in fo[bad].tolist()}
+
+
+def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
+    """SHMESH-136: while the clean mesh has elements past Nastran's own limits (or turned over), the faces holding
+    them are meshed again as all triangles (the rest as the quad mesher made it), round after round (WHOLE_TRI_ROUNDS),
+    each round kept only when it is better; the record says what fired (quality.structure.clean_tri_repair)."""
+    rounds: list[dict] = []
+    try:
+        for _r in range(WHOLE_TRI_ROUNDS):
+            before = _past(got_w[1])
+            if before == (0, 0):
+                break
+            new = _bad_faces(got_w[0]) - _TRI_FACES[0]
+            if not new:
+                break
+            _TRI_FACES[0] |= new
+            t_r = time.monotonic()
+            try:
+                got_n = _mesh_path(brep, record, **kw)
+            except _WholeRefused:
+                raise
+            except Exception as exc:  # noqa: BLE001 - this round's mesh failed: the last one stands
+                rounds.append({"faces": len(new), "why": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                break
+            after = _past(got_n[1])
+            rounds.append({"faces": len(new), "invalid_before": before[0], "past_before": before[1],
+                           "invalid_after": after[0], "past_after": after[1], "kept": after < before,
+                           "seconds": round(time.monotonic() - t_r, 1)})
+            cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
+            for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
+                    "as_triangles_detail"):
+                if cf_.get(k_):
+                    rounds[-1][k_] = cf_[k_]
+            if after < before:
+                got_w = got_n
+    finally:
+        faces_tri = set(_TRI_FACES[0])
+        _TRI_FACES[0] = set()
+    if rounds:
+        mesh = got_w[0]
+        share = round(len(mesh.trias) / max(int(mesh.n_elements), 1), 4)
+        got_w[1].setdefault("quality", {}).setdefault("structure", {})["clean_tri_repair"] = {
+            "rule": "SHMESH-136", "faces": len(faces_tri), "rounds": rounds, "tria_share": share}
+        left = _past(got_w[1])
+        mesh.notes.append(f"{len(faces_tri)} face(s) of the clean quad layout had elements past Nastran's own limits; "
+                          f"they were meshed again as triangles ({share:.0%} triangles overall"
+                          + (")." if left == (0, 0) else f", {left[1]} element(s) still past)."))
+    return got_w
+
+
 def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                   target: dict | None = None, correction: float = 1.0,
                   requirements: dict | None = None) -> tuple[ShellMesh, dict, int]:
@@ -4671,10 +4734,14 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
         try:
             got_w = _mesh_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target, correction=correction,
                                requirements=requirements)
+            if SQQ.IN_MODEL and WHOLE_TRI_ROUNDS:
+                got_w = _tri_rounds(got_w, brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
+                                    correction=correction, requirements=requirements)
             q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
             if SQQ.IN_MODEL and q_w.get("valid") is False:
-                # SHMESH-120/127: the whole route's mesh is delivered only valid; else the part is meshed as before
-                raise _WholeRefused({"why": {"its delivered mesh was invalid": 1},
+                # SHMESH-120/127/136: the whole route's mesh is delivered only valid; still invalid after its faces
+                # were meshed again as triangles, the part is meshed as before - the last resort, recorded
+                raise _WholeRefused({"why": {"its delivered mesh was invalid after the triangle repair": 1},
                                      "past": int(_past(got_w[1])[1]), "valid": q_w.get("valid")})
             return got_w
         except Exception as refused:  # noqa: BLE001 - the whole route never costs the mesh: today's path, guarded
@@ -6815,7 +6882,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     clean_done = SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget_w, small=small_,
                                                  soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
                                                  low=float(low_w) / mm if low_w is not None else None,
-                                                 face_size=fsize_w)
+                                                 face_size=fsize_w,
+                                                 as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]})
                 except Exception as exc:
                     raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
             elif SQQ.REGION:
@@ -8341,7 +8409,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                    "hole_rims", "bend_faces", "caps", "crash_faces", "misfit_faces", "changed_faces", "refused_again",
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
                     "stops", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
-                    "biggest_faces")
+                    "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
+                    "as_triangles_detail")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,

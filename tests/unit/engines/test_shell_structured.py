@@ -16,6 +16,7 @@ from tests.unit.engines.test_mesh_requirements import CRITERIA, criteria_answer
 from meshpipeline.engines import mesh_requirements as MR
 from meshpipeline.engines import shell_structure as SS
 from meshpipeline.engines.gmsh import shell_adapter as SA
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh
 
@@ -239,6 +240,9 @@ def _grids_unguarded(monkeypatch):
     # SHMESH-48x: these tests hold the grids themselves; the guard that sets a grid against its free mesh (and may mesh
     # the face free) is switched on where a test asks for it
     monkeypatch.setattr(ST, "GRID_GUARD", False)
+    # (SHMESH-136: the clean layout is the default; these tests hold today's structured route, which stays where
+    # the user names a pattern and as the last resort)
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)
 
 
 def _mesh(brep, rec, requirements=None):
