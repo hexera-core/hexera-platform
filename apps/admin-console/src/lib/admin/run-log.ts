@@ -133,6 +133,12 @@ export function describeRecord(record: RunLogRecord): string {
       return `stopped at the time wall: ${str(record.reason)}`;
     case "diagnosed":
       return `diagnosed ${str(record.defects)} problem(s)`;
+    case "v5_verifier": {
+      const v = verifierOf(record);
+      return v ? verifierLine(v) : "verifier";
+    }
+    case "v5_verifier_failed":
+      return "verifier could not run (the metrics decided)";
     case "v5_done":
       return `CRS done: fixed ${str(record.fixed)} of ${str(record.total)} (${str(record.outcome)})`;
     default: {
@@ -157,4 +163,94 @@ export function offsetSeconds(first: RunLogRecord | undefined, record: RunLogRec
   const a = Date.parse(first.ts);
   const b = Date.parse(record.ts);
   return Number.isFinite(a) && Number.isFinite(b) ? (b - a) / 1000 : null;
+}
+
+// THE VERIFIER (CRS v5, plan 2026-12-02 section 4): one `v5_verifier` record per delivered file, written by
+// cad/repair_v5/verifier.py `Judgment.row()`. Read defensively: an older or partial record is still shown.
+export type VerifierSiteJudgment = { id: string; reason: string; same_part: boolean };
+export type VerifierMetric = { name: string; reason: string; status: string };
+export type VerifierView = {
+  cached: boolean;
+  changesSignificant: boolean;
+  confidence: number | null;
+  costUsd: number | null;
+  customerSummary: string;
+  decidedBy: string;
+  error: string;
+  fileName: string;
+  fileSha: string;
+  meshValid: boolean;
+  metricVerdict: string;
+  metrics: VerifierMetric[];
+  model: string;
+  overrode: string[];
+  override: string; // "rescue" | "veto" | ""
+  reasons: string[];
+  reliedOn: string[];
+  repaired: boolean;
+  samePart: boolean;
+  seq: number;
+  sites: VerifierSiteJudgment[];
+};
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => str(v)).filter(Boolean) : [];
+}
+
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+export function verifierOf(record: RunLogRecord): VerifierView | null {
+  if (record.event !== "v5_verifier" || typeof record.same_part !== "boolean") return null;
+  const v = obj(record.verifier);
+  const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  return {
+    cached: record.cached === true,
+    changesSignificant: record.changes_significant === true,
+    confidence: num(v.confidence),
+    costUsd: num(v.cost_usd),
+    customerSummary: str(record.customer_summary),
+    decidedBy: str(record.decided_by),
+    error: str(record.error),
+    fileName: str(record.file_name),
+    fileSha: str(record.file_sha256),
+    meshValid: record.mesh_valid === true,
+    metricVerdict: str(record.metric_verdict),
+    metrics: (Array.isArray(record.metrics) ? record.metrics : []).map((m) => {
+      const o = obj(m);
+      return { name: str(o.name), reason: str(o.reason), status: str(o.status) };
+    }),
+    model: str(v.model),
+    overrode: strings(v.overrode),
+    override: str(record.override),
+    reasons: strings(v.reasons),
+    reliedOn: strings(v.relied_on),
+    repaired: record.repaired === true,
+    samePart: record.same_part,
+    seq: record.seq,
+    sites: (Array.isArray(v.sites) ? v.sites : []).map((s) => {
+      const o = obj(s);
+      return { id: str(o.id), reason: str(o.reason), same_part: o.same_part === true };
+    }),
+  };
+}
+
+// Every verifier verdict in the log, newest last.
+export function verifierVerdicts(records: readonly RunLogRecord[]): VerifierView[] {
+  return records.map(verifierOf).filter((v): v is VerifierView => v !== null);
+}
+
+// The verdict in one line: same part or not, who decided, and whether it overrode the metrics.
+export function verifierLine(v: VerifierView): string {
+  const verdict = v.samePart ? "same part" : "NOT the same part";
+  const how =
+    v.decidedBy === "verifier"
+      ? `verifier${v.confidence !== null ? ` (${Math.round(v.confidence * 100)}% sure)` : ""}`
+      : `metrics only${v.error ? `: ${v.error}` : ""}`;
+  const override = v.override ? ` · ${v.override.toUpperCase()} of a metric ${v.metricVerdict}` : "";
+  const floor = v.meshValid ? "" : " · mesh-invalid output: not repaired";
+  return `verifier: ${verdict} by ${how}${override}${floor}${v.cached ? " · cached" : ""}`;
 }

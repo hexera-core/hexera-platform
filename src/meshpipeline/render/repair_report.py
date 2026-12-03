@@ -94,6 +94,9 @@ def repair_report_html(section: Mapping, *, job_id: str = "") -> str:
     if job_id:
         parts.append(f"<p class=\"muted\">Job {_e(job_id)}</p>")
     parts.append(f"<h2>Key numbers</h2><table>{rows}</table>")
+    summary = section.get("summary")
+    if isinstance(summary, str) and summary.strip() and not leaks(summary):
+        parts.append(f"<h2>What changed</h2><p>{_e(' '.join(summary.split()))}</p>")
     if trace:
         parts.append("<h2>What we found and what we did</h2><table><tr><th>Problem</th>"
                      "<th>What we did</th><th>Result</th><th>Change</th></tr>"

@@ -457,8 +457,22 @@ def _section(state: Mapping, *, choice: str) -> dict:
         "flags": _flags(result.get("flags") or (), problems, _num(result.get("volume_ratio"))),
         "seconds": _num(result.get("seconds")),
         "spend_usd": _num(result.get("spend_usd")),
+        # the verifier's one paragraph: what changed and why it is still the customer's part (CRS v5 plan
+        # 2026-12-02 section 4), shown only when it passes the plain-words guard
+        "summary": _summary(result.get("summary")),
+        "changes_significant": "changes_significant" in (result.get("flags") or ()),
     })
     return out
+
+
+#: the most characters of the verifier's paragraph a customer reads
+SUMMARY_MAX_CHARS = 900
+
+
+def _summary(value: Any) -> str:
+    """The verifier's customer paragraph as one paragraph, or "" when it is missing, too long or not plain."""
+    text = " ".join(str(value or "").split())
+    return text if text and len(text) <= SUMMARY_MAX_CHARS and not leaks(text) else ""
 
 
 def summary_text(sec: Mapping) -> str:
