@@ -191,25 +191,40 @@ def test_any_other_failure_still_falls_back(monkeypatch):
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
 
 
-def test_the_carry_keeps_to_the_runs_one_ai_clock(monkeypatch):
-    # the carry and the AI question it falls back to share one clock: what the carry spends, the fallback does not get
+def test_the_carry_keeps_to_the_runs_one_ai_clock_which_starts_after_the_upload_is_measured(monkeypatch):
+    # the carry and the AI question it falls back to share one clock - what a model is waited for here, the fallback
+    # does not get - but measuring the upload is not the model: it has its own bound and starts no clock
     import time
 
+    from meshpipeline.engines import fea_ai as FA
     from meshpipeline.engines import fea_driver as FD
     state = _ai_on(monkeypatch)
-    monkeypatch.setattr(FD, "ai_wait_s", lambda run: 600.0)
+    monkeypatch.setattr(FD, "ai_wait_s", lambda run: 0.0)
     called = []
     monkeypatch.setattr(FAS, "_measure_original", lambda state: called.append(1) or None)
-    spent = time.monotonic() - 1.0
-    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j",
-                                    until=spent)) is None
-    assert called == []                     # nothing left on the clock: the upload is not measured at all
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
+    assert called == []                     # no time for the AI step at all: the upload is not measured
+    # a measure that overruns its own bound gives up there, and leaves the clock unstarted for the run's AI step
+    monkeypatch.setattr(FD, "ai_wait_s", lambda run: 600.0)
+    monkeypatch.setattr(FAS, "MEASURE_ORIGINAL_S", 0.05)
     monkeypatch.setattr(FAS, "_measure_original", lambda state: time.sleep(0.5))
+    clock: dict = {}
 
     async def _timed():
         t0 = time.monotonic()
-        got = await FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j",
-                                 until=time.monotonic() + 0.05)
+        got = await FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j", clock=clock)
         return got, time.monotonic() - t0
     got, took = asyncio.run(_timed())
-    assert got is None and took < 0.45      # bounded by the clock, not by MEASURE_ORIGINAL_S
+    assert got is None and took < 0.45 and clock == {}
+    # measured: the clock starts then, and the model is given the whole wait, not what the measure left of it
+    monkeypatch.setattr(FAS, "MEASURE_ORIGINAL_S", 60.0)
+    monkeypatch.setattr(FAS, "_measure_original", lambda state: (time.sleep(0.2), ({"bodies": 1}, None, 0.1))[1])
+    monkeypatch.setattr(FD, "plan_step_ai", lambda state: None)
+    waits = []
+
+    async def _decide(*a, wait_s, **k):
+        waits.append(wait_s)
+        return {"status": "failed"}
+    monkeypatch.setattr(FA, "decide", _decide)
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j", clock=clock)) is None
+    assert "until" in clock and waits and waits[0] > 599.0

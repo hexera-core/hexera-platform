@@ -542,6 +542,12 @@ def marked_faces_sentence(faces: dict) -> str:
 #: the declaration's words for a ticked "Simplify for faster solves" on a part that settled as a shell
 SIMPLIFY_DECLINED_SHELL = ("Simplification was not used: it works on solid parts, and this part is meshed as a "
                            "shell.")
+#: ...and for every reason the confirmation drops a tick (api/v1/geometry.py `_simplify_declined`)
+SIMPLIFY_DECLINED = {
+    "shell": SIMPLIFY_DECLINED_SHELL,
+    "as_uploaded": "Simplification was not used: your file is meshed exactly as uploaded.",
+    "repair_only": "Simplification was not used: only the CAD is repaired, so nothing is meshed.",
+}
 
 
 def choice_sentences(record: Mapping) -> str:
@@ -567,9 +573,10 @@ def choice_sentences(record: Mapping) -> str:
         # the store, not the marks: the faces are on the part, they just could not be looked at
         said.append("The faces you marked could not be checked just now, so simplification uses the standard test "
                     "load.")
-    if not asked and record.get("simplify_declined") == "shell":
+    declined = SIMPLIFY_DECLINED.get(str(record.get("simplify_declined") or "")) if not asked else None
+    if declined:
         # ticked, then dropped at confirmation (api/v1/geometry.py): never silent
-        said.append(SIMPLIFY_DECLINED_SHELL)
+        said.append(declined)
     return " ".join(x for x in said if x)
 
 

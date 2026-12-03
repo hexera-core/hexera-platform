@@ -419,3 +419,19 @@ async def test_marks_a_confirmation_drops_anyway_never_refuse_it(stage, monkeypa
     await route.confirm_check(SID, body, "alice", "org-1")
     record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
     assert record["simplify"] is False and record["simplify_faces"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("goal, why", [("off", "as_uploaded"), ("standalone", "repair_only")])
+async def test_a_tick_dropped_for_the_repair_choice_is_said(stage, monkeypatch, goal, why):
+    # the console holds the box for these choices; an API client that sends both is told what was dropped
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application.geometry_confirmation import SIMPLIFY_DECLINED
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["stress testing"])
+    _cad(store)
+    await route.get_check(SID, "alice", "org-1")
+    out = await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, repair_goal=goal), "alice", "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["simplify"] is False and record["simplify_declined"] == why
+    assert SIMPLIFY_DECLINED[why] in out["message"]

@@ -1898,3 +1898,18 @@ Kept, with reasons:
 - That CG accepts a residual within 10x its tolerance: RTOL is 1e-9, so 1e-8 - four orders below the 1e-4 energy changes
   the check reads.
 - The screen margin, 0.5 shipped against 0.8 approved: the owner's, recorded above.
+
+Rescreened (the nineteenth review, cf7e4403d, rs22): all 47 identical to rs21.
+
+## 2026-12-05 - a twentieth review: one defect and one small one fixed, three kept with reasons
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the run's one AI clock started before the carry staged and measured the upload (up to MEASURE_ORIGINAL_S, 60 s, on a cache miss): a carry that then failed left the fallback AI step about no time, where the same part unticked has its whole wait - ticking simplify changed the plan, which AI-fea-10 is there to prevent | the measure has its own bound and the clock starts when a model may first be asked (after it); a carry that never started it leaves the AI step its whole wait. A slow model is still waited for once. This sharpens the eighteenth review's "kept": that answer was right about the model and wrong to count the measure on its clock |
+| 2 | small: a tick an API client sent with "Mesh my file as uploaded" or "Repair CAD only" was dropped without a word (the console holds the box for both) | the confirmation records why, as for a shell part, and the declaration says it |
+
+Kept, with reasons:
+- That an API with simplification off carries no choice, so a worker with it on reads the session's confirmation. That
+  takes a partial deploy of a personal environment (the API's tick dropped, the fleet's not); carrying an explicit
+  "not asked" when off would put the key into every shared-dev and production dispatch, where an older fleet refuses it.
+- Marking before the stage settles, and the deploy guard's cost: the sixteenth review's answers.

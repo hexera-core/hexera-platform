@@ -181,13 +181,16 @@ def _measure_original(state: Mapping) -> tuple[dict, Any, float] | None:
 
 
 async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, asked: Mapping | None, job_id: str,
-                   run=None, until: float | None = None) -> dict | None:
+                   run=None, clock: dict | None = None) -> dict | None:
     """AI-fea-10: {"args": the original's answer carried to this part, "carried", "dropped", "key"} for a run whose
     geometry is a simplified one; None when the run is not simplified or any step is missing (the run then asks its
     AI step on its own part, as before). Raises only when the worker is fenced, as the run's own AI step does.
 
-    `until` (time.monotonic()): the run's ONE AI clock, shared with the AI step it falls back to (engines/fea_driver),
-    so a slow model is waited for once on a simplified run, never once here and again there."""
+    `clock`: the run's ONE AI clock, shared with the AI step it falls back to (engines/fea_driver), so a slow model is
+    waited for once on a simplified run, never once here and again there. It starts ({"until": time.monotonic()}) when
+    a model may first be asked - after the upload is measured, which has its own bound (MEASURE_ORIGINAL_S): staging
+    and measuring are not the model, and spent on the AI's clock they left the fallback no time where an unticked run
+    of the same part has its whole wait."""
     if not (state or {}).get("simplify_lineage") or int(record.get("bodies") or 1) > 1:
         return None
     from meshpipeline.engines import fea_ai as FA
@@ -202,13 +205,16 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
     from meshpipeline.contracts.event_stream import StaleExecutionPublish
     from meshpipeline.contracts.execution_guard import StaleWorkerFenced
 
+    clock = {} if clock is None else clock
+
     def _left() -> float:
+        until = clock.get("until")
         return FD.ai_wait_s(run) if until is None else max(0.0, min(FD.ai_wait_s(run), until - time.monotonic()))
 
     try:
-        wait = min(MEASURE_ORIGINAL_S, _left())
-        if wait <= 0.0:
+        if _left() <= 0.0:
             return None  # no time for the AI step at all: the run's own path says so
+        wait = MEASURE_ORIGINAL_S
         try:
             measured = await asyncio.wait_for(asyncio.to_thread(_measure_original, state), timeout=wait)
         except TimeoutError:
@@ -216,6 +222,7 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
             return None
         if measured is None:
             return None
+        clock.setdefault("until", time.monotonic() + FD.ai_wait_s(run))   # a model may be asked from here
         o_record, o_surface, o_diag = measured
         o_zones = P.zones(o_record)
         told: dict = {}
