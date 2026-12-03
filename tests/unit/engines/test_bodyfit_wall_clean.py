@@ -150,7 +150,7 @@ def test_the_wall_stage_writes_the_mended_wall(tmp_path, monkeypatch):
 
 
 def test_the_edge_sizing_leaves_the_chamfer_nothing_to_mend(tmp_path):
-    # PLAN-cfd-10: the chamfer strip's sharp edges get cells of an eighth of the wall cell, graded: no needle is left
+    # PLAN-cfd-10: the chamfer strip's sharp edges get cells of a sixteenth of the wall cell, graded: no needle is left
     rec, (_V, T) = _stage(tmp_path, 0.5)
     assert rec["edges"]["sized_curves"] >= 2 and rec["triangles"] == len(T)
     assert "wall_clean" not in rec or not rec["wall_clean"].get("wall_thin_collapsed")

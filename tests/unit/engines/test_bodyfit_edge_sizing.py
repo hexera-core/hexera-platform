@@ -15,8 +15,9 @@ def test_edge_size_quarter_of_the_wall_cell_half_a_thin_strip_and_floored():
     assert ES.edge_size(1.0, 10.0, 0.0) == pytest.approx(0.25)
     # a blunt trailing edge 0.3 thick: two cells across it
     assert ES.edge_size(1.0, 0.3, 0.0) == pytest.approx(0.15)
-    # a knife strip cannot ask for absurd cells: an eighth of the wall cell at most
-    assert ES.edge_size(1.0, 1e-6, 0.0) == pytest.approx(0.125)
+    # a knife strip cannot ask for absurd cells: a sixteenth of the wall cell at most (rulebook 146: an eighth before,
+    # when the wall cell was twice the narrowest width, not four times)
+    assert ES.edge_size(1.0, 1e-6, 0.0) == pytest.approx(1.0 / 16.0)
     # the plan's smallest cell (or the user's) is the floor when it is higher
     assert ES.edge_size(1.0, 1e-6, 0.2) == pytest.approx(0.2)
     assert ES.edge_size(1.0, None, 5.0) == pytest.approx(1.0)

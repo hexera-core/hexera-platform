@@ -10,7 +10,7 @@
 
 Per skin triangle the size is the smallest of: hmax (the plan's wall cell); the local thickness or fluid gap over
 CELLS_ACROSS (two cells across a thin part); a sharp edge (over 30 degrees, PLAN-cfd-10's edge test and size:
-hmax / 4, or half the thickness beside it when thinner, never under hmax / 8) - its points kept out of the budget's
+hmax / 4, or half the thickness beside it when thinner, never under hmax / 16) - its points kept out of the budget's
 panel coarsening; a curve CURV_N cells per turn.
 A thickness or gap under the THIN FLOOR (2 x the wrap offset) is the wrap's own artefact - a pinch where overlapping
 copies poke through - and is ignored. Sizes grade by HGRAD and are clamped to [hmin, hmax]. When the field asks more than

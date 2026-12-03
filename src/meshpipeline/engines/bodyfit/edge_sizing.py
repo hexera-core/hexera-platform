@@ -44,7 +44,9 @@ RULE = "PLAN-cfd-10"
 SHARP_DEG = 30.0
 #: the edge cell against the wall cell, and the finest it may be made for a thin edge
 EDGE_DIV = 4.0
-EDGE_FLOOR_DIV = 8.0
+#: rulebook 146: 16, not 8 - the wall cell is now 4x the narrowest width (PLAN-cfd-9, was 2x), and an eighth of it
+#: made a thin trailing edge coarser with it (the NACA 0020's 1.11 -> 1.95 mm); a sixteenth keeps the edge where it was
+EDGE_FLOOR_DIV = 16.0
 #: points along each curve where the turn is read
 SAMPLES = 5
 #: the Distance field samples each curve at most this many times (a curve longer than that is sampled coarser)
