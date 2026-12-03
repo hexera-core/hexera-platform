@@ -1503,3 +1503,17 @@ uses them, they are a candidate for removal.
 turning on, and about 400 lines of a check that has to stay reviewable. The code is now byte-identical to e63bff8d6,
 the build tested and deployed with it absent. The three entries above and commits aa6684594, a161917cc and 39422a2b4
 keep it, for a part where two meshes' noise is the only thing left between it and a decision.
+
+## 2026-12-04 (later) - level with main again; "mesh as uploaded" says why nothing was simplified
+
+Merged origin/main (7 commits). The conflicts were pipeline_run.py and the two theme.css copies, resolved with both
+sides kept. The repaired file handed back after a simplification is the geometry it replaced, and it is in the
+customer's own format when the upload was not a STEP (#596). Main's new per-run "Mesh my file as uploaded (skip CAD
+repair)" (#597) routes a run past repair and simplification alike. A run that had also asked for simplification said
+only "The part was meshed as uploaded"; it now says "Not simplified: you chose to mesh your file as uploaded."
+
+Verified: the sharded unit suite on 21a05d475 passed 26,603 tests (one PYTHONPATH artefact). Live on raymond
+(21a05d475, app+fleet+console):
+- the heat sink simplified (24 fillets, 0.003%, 27.1 s check);
+- the heat sink with "mesh as uploaded" ticked (the console's .rc-asis-box) succeeded, and its section reads "Not
+  simplified: you chose to mesh your file as uploaded."
