@@ -16,7 +16,7 @@ from test_geometry_stage_open_ends import R_IN, R_OUT, _skin, _tube
 pytestmark = pytest.mark.ui
 
 
-def _open(live, sid: str, *, offered: bool = True) -> None:
+def _open(live, sid: str, *, offered: bool = True, **proposal) -> None:
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__, FACE = __FACE__;
       const real = window.fetch.bind(window);
@@ -30,6 +30,10 @@ def _open(live, sid: str, *, offered: bool = True) -> None:
           if (window.__seq) { window.__seq++; return json({...FACE, id: 'Face_' + window.__seq, label: 'Face ' + window.__seq}); }
           return json(FACE);
         }
+        if (s.includes('/geometry/__S__/check/faces/by-id/')) {
+          window.__byid = (window.__byid || []).concat([decodeURIComponent(s.split('/by-id/')[1])]);
+          return json(FACE);
+        }
         return real(u, o);
       };
       window.__confirmed = window.__confirmed || {};
@@ -39,7 +43,7 @@ def _open(live, sid: str, *, offered: bool = True) -> None:
         async (body) => { window.__confirmed['__S__'] = body; return {message: 'ok'}; },
         {anchorEl: document.getElementById('stage'), fallback: () => {}});
     })()""".replace("__SKIN__", json.dumps(_skin(_tube(R_OUT, R_IN))))
-                  .replace("__CHECK__", json.dumps(_check(simplify_available=offered)))
+                  .replace("__CHECK__", json.dumps(_check(simplify_available=offered, **proposal)))
                   .replace("__FACE__", json.dumps(_face())).replace("__S__", sid), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the stage to initialise")
 
@@ -171,3 +175,18 @@ def test_marking_left_on_never_follows_the_customer_to_another_part(live):
     _open(live, "simpother", offered=False)
     assert live.evaluate("import('/static/js/viewer/face_pick.js').then((m) => m.markingRole())") is None
     assert live.evaluate("window.__chips.items('simp-held').length") == 0
+
+
+def test_a_confirmed_mark_drawn_again_is_lit_on_the_part_and_dropped_with_its_chip(live):
+    # the stage drawn again after a confirmation with a held face: the face comes back as a chip AND lit on the part
+    # (asked for by its id), and its chip's x takes the light with it, as for a face clicked
+    sid = "simpmarksback"
+    _open(live, sid, simplify=True, simplify_marks={"held": [{"id": "Face_12", "label": "Face 12"}], "loaded": []})
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the confirmed mark to come back")
+    live.wait_for("window._vdbg.facepick.lit() >= 1", timeout=10, what="the confirmed mark to be lit")
+    assert live.evaluate("window.__byid") == ["Face_12"]
+    assert _marks(live, sid)["held"] == ["Face_12"]
+    live.evaluate("window.__chips.remove('simp-held', window.__chips.items('simp-held')[0].key)")
+    live.wait_for("window._vdbg.facepick.lit() === 0", timeout=10, what="the light to go with the chip")
+    assert_clean(live, "a confirmed mark lit again")
+

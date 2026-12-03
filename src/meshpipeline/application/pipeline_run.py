@@ -383,9 +383,21 @@ def _repair_section(final_state) -> dict:
     try:
         from meshpipeline.pipeline.repair_goal import choice_of
         from meshpipeline.pipeline.repair_result import section
-        return section(final_state or {}, choice=choice_of(final_state or {}))
+        from meshpipeline.pipeline.simplify_promote import repair_followed_simplification
+        out = section(final_state or {}, choice=choice_of(final_state or {}))
+        if out and repair_followed_simplification(final_state or {}):
+            # A HANDBACK REPAIRED THE SIMPLIFIED PART: the repaired STEP handed back is that part, so it is missing
+            # the features simplification removed - said on the card that offers it, never left to look like the
+            # customer's own part repaired
+            out["flags"] = [*(out.get("flags") or []), SIMPLIFIED_BEFORE_REPAIR]
+        return out
     except Exception:  # noqa: BLE001 - a view of the repair never costs the run its ending
         return {}
+
+
+#: the repair card's line when the part it repaired was the simplified one
+SIMPLIFIED_BEFORE_REPAIR = ("This repaired STEP is your part after simplification: the small features it removed "
+                            "before meshing are not in it.")
 
 
 def _simplify_lineage_record(final_state, *, delivered: bool = True) -> dict:

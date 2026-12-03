@@ -82,3 +82,45 @@ def test_a_click_on_nothing_is_answered_with_no_face(world):
 def test_a_click_that_is_no_point_is_refused(point):
     with pytest.raises(ValidationError):
         route.FaceAtIn(point_m=list(point))
+
+
+def test_a_face_named_by_its_id_is_answered_as_a_click_is_and_scoped_alike(world, monkeypatch):
+    # a mark confirmed before, lit again when its form is drawn again: owner-scoped, 409 once the run started, 404 with
+    # no face map, an id longer than any face's never read
+    state, _calls = world
+    asked: list[tuple] = []
+
+    def _by_id(session_id, face_id):
+        asked.append((session_id, face_id))
+        return state["answer"]
+    monkeypatch.setattr(face_pick, "face_by_id", _by_id)
+
+    def by_id(fid="Face_3"):
+        return asyncio.run(route.check_face_by_id(SID, fid, owner_id="owner-1", organization_id="org-1"))
+    assert by_id() == state["answer"] and asked == [(str(SID), "Face_3")]
+    assert by_id("x" * 81) == {"id": None} and len(asked) == 1
+    state["answer"] = None
+    with pytest.raises(HTTPException) as e:
+        by_id()
+    assert e.value.status_code == 404
+    state["job_id"] = uuid.uuid4()
+    with pytest.raises(HTTPException) as e:
+        by_id()
+    assert e.value.status_code == 409 and len(asked) == 2
+    state["owned"] = False
+    with pytest.raises(HTTPException) as e:
+        by_id()
+    assert e.value.status_code == 404 and len(asked) == 2
+
+
+def test_face_by_id_reads_the_sessions_map(monkeypatch):
+    from tests import fea_fixtures as fx
+
+    from meshpipeline.cad import face_map as FM
+    fm = FM.from_cad(fx.plate_with_hole(), mm_per_unit=1.0, scale_to_m=0.001)
+    monkeypatch.setattr(face_pick, "current", lambda sid: (fm, 1.0))
+    got = face_pick.face_by_id("s", fm.names[0])
+    assert got["id"] == fm.names[0] and got["highlight"]["points_b64"] and "box_m" in got["sig"]
+    assert face_pick.face_by_id("s", "Face_9999") == {"id": None}
+    monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
+    assert face_pick.face_by_id("s", fm.names[0]) is None

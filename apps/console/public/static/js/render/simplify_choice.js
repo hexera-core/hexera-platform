@@ -7,7 +7,7 @@
 
 import { esc } from "../core/format.js";
 import * as chips from "../shell/chips.js";
-import { MARK_BOXES, markingRole, setMarking } from "../viewer/face_pick.js";
+import { MARK_BOXES, markingRole, restoreMark, setMarking } from "../viewer/face_pick.js";
 
 /** The words, kept in one place so the stage and its tests say the same thing. */
 export const SIMPLIFY_WORDS = {
@@ -94,7 +94,7 @@ let _markedFor = null;   // the stage whose faces the marks are on: its id, or t
 
 /** Wire the box: ticking it shows the marking, each role's button turns picking on the part on for that role (and
  *  off for the other), unticking it ends marking and drops the marks. */
-export function bindSimplifyChoice(root) {
+export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
   const set = root && root.querySelector ? root.querySelector(".sc-choice") : null;
   if (!set) {
     // a form without the box (not offered here): nothing may stay marking from another form
@@ -118,11 +118,7 @@ export function bindSimplifyChoice(root) {
     let kept = {};
     try { kept = JSON.parse(set.dataset.marks || "{}"); } catch { kept = {}; }
     for (const [role, name] of Object.entries(ROLE_BOX)) {
-      for (const f of kept[role] || []) {
-        if (!f || !f.id) continue;
-        const label = String(f.label || f.id).slice(0, 80);
-        chips.add(name, { kind: "face", label, title: label, value: { id: f.id, label } });
-      }
+      for (const f of kept[role] || []) restoreMark(name, f, sessionId);
     }
   }
   const press = (role) => {

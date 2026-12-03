@@ -98,6 +98,23 @@ def face_at(session_id: str, point_m, normal=None) -> dict | None:
     k = FM.face_at(fm, point_m, normal, scale=scale)
     if k is None:
         return {"id": None}
+    return _face(fm, k, scale)
+
+
+def face_by_id(session_id: str, face_id: str) -> dict | None:
+    """face_at's answer for a face named by its id (a mark confirmed before, drawn again): {"id": None} when the map
+    has no such face. None when the session has no face map."""
+    fm, scale = current(session_id)
+    if fm is None:
+        return None
+    if str(face_id) not in fm.names:
+        return {"id": None}
+    return _face(fm, fm.names.index(str(face_id)), scale)
+
+
+def _face(fm, k: int, scale: float) -> dict:
+    from meshpipeline.cad import face_map as FM
+
     pts, tris = FM.highlight(fm, k, scale=scale)
     return {"id": fm.names[k], "label": FM.label(fm, k), "sig": FM.signature(fm, k, scale=scale),
             "highlight": {"points_b64": _b64(pts), "tris_b64": _b64(tris), "units": "m"}}

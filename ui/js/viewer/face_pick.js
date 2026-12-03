@@ -4,7 +4,7 @@
 // Boundaries: which face a point is on is the server's (application/face_pick through endpoints.faceAt); the chip
 // row is shell/chips.js; when a click is a pick is the caller's (geometry_stage.js, parts_view.js). NOTE-17.
 
-import { faceAt } from "../api/endpoints.js";
+import { faceAt, faceById } from "../api/endpoints.js";
 import { say } from "../shell/attach.js";
 import * as chips from "../shell/chips.js";
 import { firstHit } from "./open_ends.js";
@@ -35,6 +35,9 @@ let asking = false, unwatch = null;
 let marking = null;
 export const MARK_BOXES = ["simp-held", "simp-loaded"];
 
+/* MARKS BROUGHT BACK (restoreMark) before their stage's scene is up - the FEA form is bound first: {sid, keys: chip key
+ * -> face id}, lit once bindStage names that session, and never cleared by it as another part's. */
+let restored = null;
 let markNote = null;   // where marking speaks (the box's hint): a line, or null for its own words again
 /** What a click on a face already marked for the OTHER role says: it is never moved there, nor dropped from there. */
 export const BOTH_ROLES = "A face is either where the part is held or where it is loaded, not both: unmark it there first.";
@@ -56,11 +59,18 @@ export function isClick(down, up) {
 export function bindStage(sessionId, box, skin) {
   // ANOTHER PART'S STAGE: marking for simplification, and its marks, belong to the part they were made on - left on,
   // every click here would go into a hidden role row (and count as ready before this stage settled)
+  const mine = restored && restored.sid === sessionId ? restored.keys : null;
   if (stage && stage.sessionId !== sessionId) {
     setMarking(null);
-    for (const name of MARK_BOXES) chips.clear(name, { silent: false });
+    // ...but marks this part's own form brought back before its scene was up (restoreMark) are this part's: kept
+    for (const name of MARK_BOXES) {
+      if (!mine) { chips.clear(name, { silent: false }); continue; }
+      for (const it of chips.items(name)) if (!mine.has(it.key)) chips.remove(name, it.key);
+    }
   }
   stage = { sessionId, box, skin: skin || null };
+  restored = null;
+  if (mine) for (const [key, id] of mine) if (lit.has(key)) lightById(key, sessionId, id);
 }
 
 /* ONE FRAME FOR EVERY VIEW. The stage draws the skin in metres, and the server names a face by a point in them. The
@@ -191,6 +201,28 @@ export async function pickAt(hit) {
   const key = chips.add(box, { kind: "face", label, title: label, value: { id: f.id, label }, onRemove: (it) => unlight(it.key) });
   light(key, box, f);
   return { picked: f.id };
+}
+
+/** A mark confirmed before, back in its role's row when the form is drawn again (`mark`: {id, label}): a chip as a
+ *  click makes, its x dropping the light, and the face lit once the server names its triangles. */
+export function restoreMark(box, mark, sessionId) {
+  if (!mark || !mark.id || chipOf(mark.id)) return;
+  const label = String(mark.label || mark.id).slice(0, 80);
+  const key = chips.add(box, { kind: "face", label, title: label, value: { id: mark.id, label }, onRemove: (it) => unlight(it.key) });
+  light(key, box, { id: mark.id });
+  if (!sessionId) return;                                  // no part to ask: the chip alone
+  if (stage && stage.sessionId === sessionId) { lightById(key, sessionId, mark.id); return; }
+  if (!restored || restored.sid !== sessionId) restored = { sid: sessionId, keys: new Map() };
+  restored.keys.set(key, mark.id);
+}
+
+function lightById(key, sessionId, id) {
+  faceById(sessionId, id).then((f) => {
+    const e = lit.get(key), h = (f && f.highlight) || {};
+    if (!e || f.id !== id || !h.points_b64 || !h.tris_b64) return;   // dropped meanwhile, or nothing to light
+    e.hl = { pts: b64f32(h.points_b64), tris: b64u32(h.tris_b64) };
+    for (const v of views) { drawIn(e, v); v.rw.render(); }
+  }).catch((err) => console.warn("face pick: a confirmed mark could not be lit", err && err.message));
 }
 
 function light(key, box, f) {
@@ -395,7 +427,7 @@ export function resetFacePick() {
   for (const box of ["chat", "notes"]) chips.items(box).filter((i) => i.kind === "face").forEach((i) => chips.remove(box, i.key));
   for (const key of [...lit.keys()]) unlight(key);
   keepMarks([]);
-  stage = null; views.clear();
+  stage = null; views.clear(); restored = null;
 }
 
 /* support/debug hook - the browser tier reads the picked faces, their light and the sent faces' marks */

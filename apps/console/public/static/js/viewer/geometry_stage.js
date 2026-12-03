@@ -1226,6 +1226,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     if (overlay && scene && box.isConnected) { scene.setShell(overlay, s.scale); meshAsChanged(); }
   }
   bindFeaPanel(panel, f, p, {
+    sessionId,
     confirm: (body, edits) => confirm(body, edits),
     done: () => { closed = true; settleIntake(box); drawNote(); },
   });

@@ -154,6 +154,15 @@ export async function faceAt(sessionId, point, normal) {
   return r.json();
 }
 
+/** A face named by its id ({id, label, sig, highlight}, as faceAt answers; {id: null} when the part has no such face),
+ *  or null when the part has no face map: a mark confirmed before, lit again when its form is drawn again. */
+export async function faceById(sessionId, id) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/faces/by-id/${encodeURIComponent(id)}`, { headers: headers() });
+  if (r.status === 404) return null;
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** The parts checklist under the notes: which parts the notes mean ({status: "none" | "waiting" | "reading" |
  *  "done", rows, unsure, parts, picture}). */
 export async function getPartMatches(sessionId) {

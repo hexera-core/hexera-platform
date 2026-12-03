@@ -152,6 +152,9 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
                 # simplified, then the run failed: no claim of a smaller mesh or a faster solve. "Signed off", not "no
                 # mesh": a run the reviewer would not pass can still show the mesh it built
                 out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.", UNDELIVERED_ENDING)
+            if delivered and out.get("ran") and _repaired_after(state):
+                # where the part went: a handback repaired it, and it is handed back as the repaired STEP
+                out["said"] = f"{out['said']} {REPAIRED_AFTER_WORDS}"
             if not delivered and out.get("outcome") in ("rebuilt", "rebuilt_after_removal"):
                 # the rebuild itself failed: no "this mesh was rebuilt" of a mesh the run did not deliver
                 out["said"] = REBUILD_UNDELIVERED
@@ -166,6 +169,16 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
 
 #: how a simplified run that then failed ends its sentence
 UNDELIVERED_ENDING = "before meshing, but the run ended without a signed-off mesh."
+#: a simplified part a mesher's handback then repaired: what was meshed, handed back as the repaired STEP
+REPAIRED_AFTER_WORDS = ("The simplified part then needed a repair before it would mesh; the repaired STEP handed "
+                        "back is that part, without the removed features.")
+
+
+def _repaired_after(state: Mapping) -> bool:
+    from meshpipeline.pipeline.simplify_promote import repair_followed_simplification
+    return repair_followed_simplification(state)
+
+
 #: a dispute's rebuild that failed
 REBUILD_UNDELIVERED = ("Not simplified: the mesh was to be rebuilt from your part as uploaded, but the run ended "
                        "without a signed-off mesh.")

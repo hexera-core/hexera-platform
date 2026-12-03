@@ -215,3 +215,27 @@ def test_an_inherited_record_names_the_geometry_and_the_job_that_simplified_it()
                                    "retry_count": 0})
     # a dispute of a dispute still names job-a, the job that simplified the part
     assert rec["inherited_from"] == "job-a" and rec["original"] == {"sha256": "u"} and rec["simplified"] == {"sha256": "s"}
+
+
+def test_a_repaired_step_of_the_simplified_part_says_so_on_both_cards(tmp_path):
+    # a handback repaired the simplified part: the repair card's STEP is that part (features removed), and the
+    # simplification card says where it went - never a "Repaired STEP" that looks like the customer's own part
+    from meshpipeline.application import pipeline_run as PR
+    from meshpipeline.pipeline.simplify_result import REPAIRED_AFTER_WORDS, section
+    upload, simplified, handback = (_geo(tmp_path, n) for n in ("upload", "simplified", "handback"))
+    state, *_ = _lineages(upload, None, simplified, handback=handback)
+    state["simplify_requested"] = True
+    state["simplify_attempt"] = {"attempted": True, "status": "simplified", "outcome": "simplified",
+                                 "verification": {"accepted": ["hole0"], "budget": 0.001, "spent": 0.0001,
+                                                  "estimated_change": -0.0001}}
+    flags = PR._repair_section(state).get("flags") or []
+    assert PR.SIMPLIFIED_BEFORE_REPAIR in flags
+    assert section(state)["said"].endswith(REPAIRED_AFTER_WORDS)
+    assert not section(state, delivered=False)["said"].endswith(REPAIRED_AFTER_WORDS)
+    # a repair BEFORE the simplification is the customer's part repaired: neither line
+    upload2, repaired, simplified2 = (_geo(tmp_path, n) for n in ("upload2", "repaired", "simplified2"))
+    before, *_ = _lineages(upload2, repaired, simplified2)
+    before["simplify_requested"] = True
+    before["simplify_attempt"] = state["simplify_attempt"]
+    assert PR.SIMPLIFIED_BEFORE_REPAIR not in (PR._repair_section(before).get("flags") or [])
+    assert not section(before)["said"].endswith(REPAIRED_AFTER_WORDS)

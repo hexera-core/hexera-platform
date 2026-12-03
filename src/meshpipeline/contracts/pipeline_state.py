@@ -184,9 +184,11 @@ class PipelineState(TypedDict):
     # beside it, so the run carries both), the simplified bytes, the features removed and the
     # estimated change.
     simplify_lineage: dict
-    # THE CUSTOMER'S OWN CHOICE for this run ("Simplify for faster solves" on the FEA form), read at
-    # run start from the stored geometry confirmation (application/geometry_confirmation.
-    # confirmed_simplify). True only when they ticked it; the deployment switch must ALSO be on.
+    # THE CUSTOMER'S OWN CHOICE for this run ("Simplify for faster solves" on the FEA form), as the
+    # dispatch froze it at approval (JobRequest.simplify, application/pipeline_run.py); a dispatch
+    # without it (an older API) reads the stored geometry confirmation at run start instead
+    # (application/geometry_confirmation.confirmed_simplify). True only when they ticked it, the
+    # deployment switch is on and the run is structural.
     simplify_requested: bool
     # THE SUPPORTS AND LOADS the customer marked for simplification on the FEA form: {"held": [pick],
     # "loaded": [pick], "diag_m": float}, each pick the face map's {id, label, sig} (application/

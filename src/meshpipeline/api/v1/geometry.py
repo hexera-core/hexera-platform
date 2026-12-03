@@ -897,6 +897,24 @@ async def check_face_at(session_id: uuid.UUID, body: FaceAtIn, owner_id: str = D
     return got
 
 
+@router.get("/{session_id}/check/faces/by-id/{face_id}")
+async def check_face_by_id(session_id: uuid.UUID, face_id: str, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    """A face named by its id, as check_face_at answers for a click: what a mark confirmed before needs to be lit
+    again when the stage's form is drawn again. {"id": null} when the part has no such face; 404 when the check kept
+    no face map; 409 once the run started."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    if session.job_id is not None:
+        raise HTTPException(409, "The run has already started, so faces cannot be picked for it.")
+    if len(face_id) > 80:
+        return {"id": None}
+    from meshpipeline.application import face_pick
+    got = await asyncio.to_thread(face_pick.face_by_id, str(session_id), face_id)
+    if got is None:
+        raise HTTPException(404, "Faces cannot be picked on this part.")
+    return got
+
+
 @router.get("/{session_id}/check/shell-surface")
 async def get_check_shell_surface(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                                   organization_id: str = Depends(org_dep)) -> Response:

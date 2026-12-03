@@ -2004,3 +2004,25 @@ Rescreened (the twenty-fifth review, rs23): 46 of 47 identical to rs22. nist_ctc
 and this one both refuse it at 118.1 s with the test suite loading the machine's other cores: the part sits at its
 limit, which is load, not the change (the package check calls the kernel directly, not the removal this review
 changed). A refusal meshes it as uploaded.
+
+Rescreened again on a quiet machine (the twenty-fifth review, 242914075): nist_ctc_05 alone keeps 14 at 99.2 s, as the
+ledger's proof did - the rs23 refusal was the load beside it.
+
+Verified (the twenty-fifth review, 242914075), live on raymond as a pair: unticked asks nothing, nothing removed, no
+gaps; ticked, 24 fillets removed (0.003%, check 41 s), simplified, built from simplified geometry, no gaps.
+
+## 2026-12-05 - a twenty-sixth review: one defect, two small ones fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | when a mesher's handback repaired the simplified part, the repair card offered a "Repaired STEP" that is the simplified part, missing the features simplification removed, with nothing saying so - it read as the customer's own part repaired | the repair card says it ("This repaired STEP is your part after simplification: the small features it removed before meshing are not in it."), and the simplification card says where the part went (repaired before it would mesh, handed back as the repaired STEP). The file is not delivered twice under two names |
+| 2 | small: marks brought back with the confirmed tick (the twenty-fourth review) were chips only, not lit on the part, and their chip's x had no light to take | brought back through the face pick itself (`restoreMark`): asked for by id (`GET .../check/faces/by-id/{id}`, scoped as the click lookup is), lit, and dropped with the chip. The FEA form is bound before its scene, so the marks wait for the scene's session, and binding it never clears them as another part's |
+| 3 | small: the state contract said the run reads its choice from the stored confirmation | it names the dispatch, frozen at approval, with the confirmation as the older API's fallback |
+
+Kept, with reasons:
+- The API's `simplify` key refused by an older worker (the thirteenth review's answer: only while the image and the
+  setting arrive together, which the deploy guard covers in a personal environment, and never in shared dev or
+  production, where the setting is turned on over an image that already reads it). A fleet redeployed from another
+  branch under this branch's API is a mismatch any change to the dispatch has.
+- The "unchecked" marks wording, for records stored before the twenty-third review (the twenty-fourth's answer).
+- The branch's size: the split into six PRs, above.

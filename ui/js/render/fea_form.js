@@ -770,9 +770,9 @@ function askElements(form, input) {
 
 /** Wire the panel: the folds open on a click, the unit box follows every size shown, and Proceed confirms -
  *  after the unit is picked when the size makes it doubtful. `done()` runs once the server has the answer. */
-export function bindFeaPanel(root, f, p, { confirm, done }) {
+export function bindFeaPanel(root, f, p, { confirm, done, sessionId = "" }) {
   bindUnit(root, p);
-  bindSimplifyChoice(root);
+  bindSimplifyChoice(root, { sessionId });
   const form = root.querySelector(".fea-form") || root;
   // THE FOLDS, one listener for the form, so a fold drawn again later opens too: a fold's button, or a pair's
   // line anywhere but its own controls
