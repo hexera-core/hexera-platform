@@ -41,10 +41,13 @@ def kept_operations(state: dict) -> list[dict]:
 
 
 def source_sha256(state: dict) -> str:
-    """The upload's digest: the lineage's original when a repair was promoted, else the geometry's."""
-    original = (state.get("repair_lineage") or {}).get("original") or {}
-    if original.get("sha256"):
-        return str(original["sha256"])
+    """The upload's digest: what a promoted repair names as the upload (a repair after a simplification replaced the
+    simplified file, so its `original` is not the upload), else what it replaced, else what a promoted simplification
+    replaced, else the geometry's. Never the repaired or simplified bytes the run went on to mesh."""
+    rep = state.get("repair_lineage") or {}
+    for known in (rep.get("upload"), rep.get("original"), (state.get("simplify_lineage") or {}).get("original")):
+        if isinstance(known, dict) and known.get("sha256"):
+            return str(known["sha256"])
     return str(((state.get("geometry") or {}).get("ref") or {}).get("sha256") or "")
 
 

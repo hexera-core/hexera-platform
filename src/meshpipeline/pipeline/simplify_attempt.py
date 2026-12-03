@@ -108,11 +108,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     # was, so a deployment that turns the switch on changes no run nobody opted into.
     if state.get("simplify_requested") is not True:
         return _declined("simplification was not asked for on this run", outcome="not_requested")
-    report = dict(state.get("simplify_report") or {})
-    if not report:
-        return _declined("this run carries no simplification inspection to act on", outcome="no_report")
     # the file before the inspection's answer: a file no simplification rewrites says so, never "could not be
-    # inspected" (the inspection cannot read it either)
+    # inspected" or "no inspection" (node_simplify_inspect does not inspect one)
     original = _materialized(state)
     if original is None or not original.path or not Path(original.path).exists():
         return _declined("there is no materialised geometry to simplify", outcome="no_geometry")
@@ -120,6 +117,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     if source.suffix.lower() not in _SIMPLIFIABLE_SUFFIXES:
         return _declined(f"simplification does not rewrite {source.suffix.lower()} files",
                          outcome="format")
+    report = dict(state.get("simplify_report") or {})
+    if not report:
+        return _declined("this run carries no simplification inspection to act on", outcome="no_report")
     status = str(state.get("simplify_status", "") or "")
     if status == "inconclusive":
         # inspection fell over or ran out of time: it says nothing about the part, so never "nothing to remove"
@@ -191,12 +191,16 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     try:
         simplified = _derived_source(original, destination)
         t_promote = time.monotonic()
+        # THE PROOF GETS WHAT IS LEFT, and is told so: a staging ladder sized for the whole clock would spend all of
+        # it on its first rung and never reach the cheaper ones (repair_promote.stages_for)
+        left = max(1.0, deadline - t_promote)
         try:
             update = await asyncio.wait_for(
                 asyncio.to_thread(promote, state, simplified=simplified, engine=engine,
                                   attempt=int(state.get("retry_count", 0) or 0), features=kept,
-                                  estimated_change=float(verification.get("estimated_change") or 0.0)),
-                timeout=max(1.0, deadline - time.monotonic()))
+                                  estimated_change=float(verification.get("estimated_change") or 0.0),
+                                  budget_s=left),
+                timeout=left)
         except TimeoutError:
             # A PROOF THAT DID NOT FINISH IS NOT A REFUSAL (repair_attempt says why); the run still
             # stays on the geometry it had, because bytes we never proved may not be promoted.

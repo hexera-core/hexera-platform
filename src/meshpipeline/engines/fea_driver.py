@@ -3158,14 +3158,17 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # step's answer was made on the upload too, so on a simplified part it reaches this one only through that carry.
     kept_ai = plan_step_ai(state)
     carried = None
+    # ONE AI CLOCK for the carry and the question it falls back to: a slow model is waited for once
+    ai_until = time.monotonic() + ai_wait_s(run)
     if (state or {}).get("simplify_lineage"):
         from meshpipeline.engines import fea_ai_simplified as FAS
 
-        carried = await FAS.decision(state or {}, record, surface, diag_m=diag_m, asked=asked, job_id=job_id, run=run)
+        carried = await FAS.decision(state or {}, record, surface, diag_m=diag_m, asked=asked, job_id=job_id, run=run,
+                                     until=ai_until)
         kept_ai = carried["args"] if carried else None
     ai = await FA.decide(record, FA.with_rules_asks(state or {}, asked), P.zones(record),
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
-                         wait_s=ai_wait_s(run), kept=kept_ai)
+                         wait_s=max(0.0, min(ai_wait_s(run), ai_until - time.monotonic())), kept=kept_ai)
     if carried and ai.get("source") == "plan step":
         ai["source"] = FAS.SOURCE
         ai["carried"] = {k: carried[k] for k in ("key", "carried", "dropped", "faces_matched")}

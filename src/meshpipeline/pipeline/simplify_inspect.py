@@ -36,6 +36,9 @@ async def node_simplify_inspect(state: PipelineState) -> dict:
     geometry = _materialized(state)
     if geometry is None or not geometry.path or not Path(geometry.path).exists():
         return {}
+    from meshpipeline.pipeline.simplify_attempt import _SIMPLIFIABLE_SUFFIXES
+    if Path(geometry.path).suffix.lower() not in _SIMPLIFIABLE_SUFFIXES:
+        return {}  # a file the attempt never rewrites: it declines it as `format`, without this read
 
     size = Path(geometry.path).stat().st_size
     if size > scfg.CAD_SIMPLIFY_INSPECT_MAX_BYTES:

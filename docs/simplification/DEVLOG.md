@@ -1655,3 +1655,16 @@ Verified (the sixth review's fixes, dc827d725):
   package stayed sound (-0.017%).
 - Live on raymond: "Repair CAD only" makes the box stand aside with its note, the heat sink simplified (24 fillets,
   check 25.1 s), and its delivery manifest names the source with no gaps.
+
+## 2026-12-04 (late) - a seventh review: three defects and two small ones fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the staging proof was sized for the whole CAD_SIMPLIFY_TIMEOUT_S while the attempt waits only for what is left, so its first rung could outlast the wait and the cheaper rungs were never reached (`not_proved` for a part that would have staged) | `promote` takes `budget_s`; the attempt hands it the time left, which `stages_for` divides across the ladder |
+| 2 | the corner loop's re-removals, the volume cap's final removal and the rebuild of the accepted set called the kernel with no deadline: when the joint call fails, one call per feature per round could run long past every clock, the thread abandoned beside the mesher | each keeps to a clock - the removal's, the trim's slice, and a fresh removal slice for the rebuild, all inside the attempt's deadline; a rebuild its clock stopped is refused as `late` |
+| 3 | on a simplified run the AI step could be waited for twice: the carry's question on the upload, then the run's own question when the carry came back empty | one AI clock (`until`) for both, taken before the carry; the fallback gets what is left |
+| 4 | small: a parked review with no repair but a promoted simplification stored the simplified file's digest as the upload's | `source_sha256` reads the repair's `upload`, its `original`, then the simplification's `original`, before the geometry |
+| 5 | small: inspection read and recognised IGES or BREP files the attempt always declines as `format` | inspection skips them; the attempt checks the file before the report, so the outcome stays `format` |
+
+The review's last point is the branch's size again. It is deliberate for now: the branch is not up for merge, and
+when it is, it goes as the six pull requests planned above, not as one.

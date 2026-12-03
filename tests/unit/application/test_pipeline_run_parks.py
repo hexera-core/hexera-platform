@@ -426,3 +426,15 @@ async def test_the_mint_caps_dropped_count_survives_the_state_merge_into_the_par
                            failed_reason=FailedReason.unhandled, engine="cfmesh", review_plan=plan)
     record = build_terminal_result(asm, delivered_types=[]).result.to_dict()
     assert record["review_truncated"] == 1200 and record["review_parked"] == 3
+
+
+def test_a_parked_review_names_the_upload_never_the_simplified_or_repaired_bytes():
+    from meshpipeline.application.repair_review_park import source_sha256
+    up, simp, rep = "u" * 64, "s" * 64, "r" * 64
+    meshed = {"geometry": {"ref": {"sha256": simp}}}
+    assert source_sha256(meshed) == simp                                         # nothing promoted: the geometry
+    assert source_sha256({**meshed, "simplify_lineage": {"original": {"sha256": up}}}) == up
+    # a repair of the simplified part: its original is the simplified file, its upload the customer's
+    assert source_sha256({"geometry": {"ref": {"sha256": rep}}, "simplify_lineage": {"original": {"sha256": up}},
+                          "repair_lineage": {"original": {"sha256": simp}, "upload": {"sha256": up}}}) == up
+    assert source_sha256({"geometry": {"ref": {"sha256": rep}}, "repair_lineage": {"original": {"sha256": up}}}) == up

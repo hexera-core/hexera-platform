@@ -181,10 +181,13 @@ def _measure_original(state: Mapping) -> tuple[dict, Any, float] | None:
 
 
 async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, asked: Mapping | None, job_id: str,
-                   run=None) -> dict | None:
+                   run=None, until: float | None = None) -> dict | None:
     """AI-fea-10: {"args": the original's answer carried to this part, "carried", "dropped", "key"} for a run whose
     geometry is a simplified one; None when the run is not simplified or any step is missing (the run then asks its
-    AI step on its own part, as before). Raises only when the worker is fenced, as the run's own AI step does."""
+    AI step on its own part, as before). Raises only when the worker is fenced, as the run's own AI step does.
+
+    `until` (time.monotonic()): the run's ONE AI clock, shared with the AI step it falls back to (engines/fea_driver),
+    so a slow model is waited for once on a simplified run, never once here and again there."""
     if not (state or {}).get("simplify_lineage") or int(record.get("bodies") or 1) > 1:
         return None
     from meshpipeline.engines import fea_ai as FA
@@ -194,11 +197,16 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
         # no AI step to carry: staging and measuring the upload again would be spent for an answer decide() refuses
         return None
 
+    import time
+
     from meshpipeline.contracts.event_stream import StaleExecutionPublish
     from meshpipeline.contracts.execution_guard import StaleWorkerFenced
 
+    def _left() -> float:
+        return FD.ai_wait_s(run) if until is None else max(0.0, min(FD.ai_wait_s(run), until - time.monotonic()))
+
     try:
-        wait = min(MEASURE_ORIGINAL_S, FD.ai_wait_s(run))
+        wait = min(MEASURE_ORIGINAL_S, _left())
         if wait <= 0.0:
             return None  # no time for the AI step at all: the run's own path says so
         try:
@@ -212,7 +220,7 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
         o_zones = P.zones(o_record)
         told: dict = {}
         ai = await FA.decide(o_record, FA.with_rules_asks(dict(state or {}), asked), o_zones, diag_m=o_diag,
-                             limit=FD.element_limit(o_record)[0], job_id=job_id, run=run, wait_s=FD.ai_wait_s(run),
+                             limit=FD.element_limit(o_record)[0], job_id=job_id, run=run, wait_s=_left(),
                              kept=FD.plan_step_ai(state), told=told)
         if ai.get("status") != "used" or not told.get("args"):
             return None

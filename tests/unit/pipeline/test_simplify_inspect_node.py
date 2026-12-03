@@ -122,3 +122,16 @@ def test_a_run_that_did_not_ask_or_a_deployment_without_it_is_not_inspected(tmp_
     import meshpipeline.settings.cad_simplify as scfg
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert _run(state) == {} and calls == []
+
+
+def test_a_file_simplification_never_rewrites_is_not_inspected(tmp_path, monkeypatch):
+    # the attempt declines anything but STEP as `format`: reading and recognising an IGES first bought nothing
+    calls = []
+    monkeypatch.setattr("meshpipeline.cad.simplify.inspect.inspect_features",
+                        lambda geometry, **kw: calls.append(1) or _result()(geometry, **kw))
+    state = {"job_id": "t", "engine": "gmsh", "geometry": geometry_state(tmp_path, filename="part.igs")}
+    assert _run(state) == {} and calls == []
+
+    from meshpipeline.pipeline.simplify_attempt import node_simplify_attempt
+    out = asyncio.run(node_simplify_attempt({**state, "simplify_requested": True}))
+    assert out["simplify_attempt"]["outcome"] == "format"

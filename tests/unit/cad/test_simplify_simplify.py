@@ -549,8 +549,8 @@ def test_new_corners_are_checked_again_after_every_put_back(monkeypatch):
     # removing a and b together leaves a corner at a; removing b alone then leaves one at b
     corners = {frozenset("ab"): ["a"], frozenset("b"): ["b"], frozenset(): []}
     monkeypatch.setattr(S, "corner_making", lambda original, shape, feats: corners[frozenset(shape)])
-    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol: (frozenset(f for f, _ in feats),
-                                                                         [f for f, _ in feats], {}))
+    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol, deadline=None: (frozenset(f for f, _ in feats),
+                                                                                       [f for f, _ in feats], {}))
     failed: dict = {}
     shape, removed = S._without_new_corners("orig", frozenset("ab"), ["a", "b"], {"a": "A", "b": "B"},
                                             {"a": (), "b": ()}, 1e-6, failed)
@@ -674,3 +674,46 @@ def test_the_volume_cap_names_what_it_did_not_measure_by_its_own_reason(monkeypa
     out = S._within_volume_cap(1.0, ["small", "big"], {"small": (), "big": ()}, 1e-6, {"volume_before": 1.0},
                                deadline=0.0)
     assert out is None
+
+
+def test_every_removal_after_the_first_keeps_to_a_clock(monkeypatch):
+    # the corner loop's re-removals and the volume cap's final removal: each a kernel call per feature when the joint
+    # call fails, so none may run without a deadline
+    from meshpipeline.cad.simplify import simplify as S
+    seen = []
+
+    def remove(shape, feats, tol, deadline=None):
+        seen.append(deadline)
+        return frozenset(f for f, _ in feats), [f for f, _ in feats], {}
+    monkeypatch.setattr(S, "remove_features", remove)
+    monkeypatch.setattr(S, "corner_making", lambda original, shape, feats: ["a"] if "a" in shape else [])
+    S._without_new_corners("orig", frozenset("ab"), ["a", "b"], {"a": "A", "b": "B"}, {"a": (), "b": ()}, 1e-6, {},
+                           deadline=123.0)
+    assert seen == [123.0]
+    seen.clear()
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.5)
+    monkeypatch.setattr("meshpipeline.cad.simplify.verify.volume", lambda shape: 1.0)
+    S._within_volume_cap(1.0, ["a"], {"a": ()}, 1e-6, {"volume_before": 1.0}, deadline=1e12)
+    assert seen and all(d == 1e12 for d in seen)
+
+
+def test_a_rebuild_its_clock_stopped_is_refused_as_late(tmp_path, monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    src = _write_plate(tmp_path / "part.step")
+    real, checked = S.remove_features, []
+
+    def remove(shape, feats, tol, deadline=None):
+        assert deadline is not None
+        if checked:                                   # the rebuild after the check: its clock has run out
+            return shape, [], {f: S.REMOVE_LATE_WHY for f, _ in feats}
+        return real(shape, feats, tol, deadline=deadline)
+    monkeypatch.setattr(S, "remove_features", remove)
+    verifier = _verifier({4.0})
+
+    def _verify(*a, **k):
+        checked.append(1)
+        return verifier(*a, **k)
+    with pytest.raises(SimplifyRefused, match="removed again within the") as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verify)
+    m = caught.value.measurements
+    assert m["refusal"] == "late" and m["remove_out_of_time"] >= 1 and not (tmp_path / "out.step").exists()

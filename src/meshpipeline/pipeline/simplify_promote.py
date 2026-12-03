@@ -18,7 +18,7 @@ __all__ = ["PromotionRefused", "derived_interpretation", "promote", "stages_for"
 
 
 def promote(state, *, simplified, engine: str = "", attempt: int = 0,
-            features: tuple[str, ...] = (), estimated_change: float = 0.0) -> dict:
+            features: tuple[str, ...] = (), estimated_change: float = 0.0, budget_s: float | None = None) -> dict:
     """Make `simplified` the run's geometry, or refuse. Returns the state update.
 
     ONE GEOMETRY, as repair_promote.promote: `geometry` is replaced, and what it REPLACED is recorded
@@ -28,6 +28,9 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
 
     Refused, the run staying on the geometry it had, on the cases repair promotion refuses: no
     geometry, nothing offered, byte-identical bytes, a different unit, or a file that will not stage.
+
+    `budget_s`: what is left of the attempt's clock for the staging proof (the caller waits no longer), divided across
+    the staging ladder by `stages_for`; the whole CAD_SIMPLIFY_TIMEOUT_S when not given.
     """
     import meshpipeline.settings.cad_simplify as scfg
     from meshpipeline.pipeline.geometry_state import materialized as _materialized
@@ -52,7 +55,8 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             f"the simplified geometry claims {simplified.interpretation.unit!r} where the approved "
             f"unit is {original.interpretation.unit!r}; simplification does not reinterpret scale")
 
-    staged, why = stages_for(simplified, engine=engine, budget_s=scfg.CAD_SIMPLIFY_TIMEOUT_S)
+    staged, why = stages_for(simplified, engine=engine, budget_s=(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None
+                                                                         else budget_s))
     if not staged:
         raise PromotionRefused(
             f"the simplified geometry does not stage for {engine or 'the chosen engine'}: {why}")

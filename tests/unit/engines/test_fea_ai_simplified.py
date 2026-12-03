@@ -189,3 +189,27 @@ def test_any_other_failure_still_falls_back(monkeypatch):
         raise RuntimeError("kernel")
     monkeypatch.setattr(FAS, "_measure_original", _raise)
     assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
+
+
+def test_the_carry_keeps_to_the_runs_one_ai_clock(monkeypatch):
+    # the carry and the AI question it falls back to share one clock: what the carry spends, the fallback does not get
+    import time
+
+    from meshpipeline.engines import fea_driver as FD
+    state = _ai_on(monkeypatch)
+    monkeypatch.setattr(FD, "ai_wait_s", lambda run: 600.0)
+    called = []
+    monkeypatch.setattr(FAS, "_measure_original", lambda state: called.append(1) or None)
+    spent = time.monotonic() - 1.0
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j",
+                                    until=spent)) is None
+    assert called == []                     # nothing left on the clock: the upload is not measured at all
+    monkeypatch.setattr(FAS, "_measure_original", lambda state: time.sleep(0.5))
+
+    async def _timed():
+        t0 = time.monotonic()
+        got = await FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j",
+                                 until=time.monotonic() + 0.05)
+        return got, time.monotonic() - t0
+    got, took = asyncio.run(_timed())
+    assert got is None and took < 0.45      # bounded by the clock, not by MEASURE_ORIGINAL_S

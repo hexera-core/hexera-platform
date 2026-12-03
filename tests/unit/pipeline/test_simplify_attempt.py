@@ -263,3 +263,23 @@ def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _slow_stage)
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_proved"       # 0.6 + 1.2 > 1.6: never a second full 1.6 s
+
+
+def test_the_staging_proof_is_told_the_time_left_not_the_whole_clock(tmp_path, simplifies, monkeypatch):
+    # stages_for divides its budget across the staging ladder: handed the whole clock, its first rung could outlast
+    # the wait and the cheaper rungs would never be reached
+    import time
+
+    import meshpipeline.cad.simplify.simplify as S
+    real = S.simplify_step_file
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(1.0), real(*a, **k))[1])
+    told = []
+
+    def _stage(geometry, engine="", budget_s=None):
+        told.append(budget_s)
+        return True, ""
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _stage)
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["status"] == "simplified"
+    assert told and told[0] is not None and 1.0 <= told[0] <= 9.1

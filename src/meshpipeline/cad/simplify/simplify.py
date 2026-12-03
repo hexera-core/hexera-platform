@@ -328,7 +328,7 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
         if deadline is not None and time.monotonic() >= deadline:
             why_not[fid] = REMOVE_LATE_WHY         # not measured, so not kept: the removal's clock
             continue
-        one, done, alone = remove_features(shape, [(fid, sigs[fid])], tol)
+        one, done, alone = remove_features(shape, [(fid, sigs[fid])], tol, deadline=deadline)
         if done:
             own[fid] = (volume(one) - v0) / v0
         else:
@@ -343,7 +343,7 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
     too_much = {fid: why_not.get(fid, VOLUME_CAP_WHY) for fid in removed if fid not in keep}
     if not keep:
         return None
-    out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol)
+    out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol, deadline=deadline)
     if not done:
         return None
     too_much.update(failed)
@@ -407,17 +407,19 @@ CORNER_WHY = "removing it leaves a sharp inside corner"
 
 
 def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, sigs: Mapping, tol: float,
-                         failed: dict) -> tuple[object, list[str]]:
+                         failed: dict, deadline: float | None = None) -> tuple[object, list[str]]:
     """NO NEW INSIDE CORNER: the features whose removal leaves one are put back and the rest removed again from the
     original, until no removal does (a smaller set extends its faces differently, so each round is checked again).
-    Each round puts back at least one feature, so it ends. (shape, removed ids); `failed` gains why."""
+    Each round puts back at least one feature, so it ends. Each removal again keeps to `deadline`: a feature not tried
+    by then stays in the part as late. (shape, removed ids); `failed` gains why."""
     while removed:
         making = corner_making(shape, simplified, [by_id[fid] for fid in removed])
         if not making:
             break
         failed.update(dict.fromkeys(making, CORNER_WHY))
         rest = [fid for fid in removed if fid not in making]
-        simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol)
+        simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol,
+                                                         deadline=deadline)
                                          if rest else (shape, [], {}))
         failed.update(refailed)
     return simplified, list(removed)
@@ -559,7 +561,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     # where the attempt's time went, for the run's record (pipeline/simplify_result: `seconds`)
     measurements["seconds"] = {"remove": round(time.monotonic() - t_remove, 1)}
     by_cid = {c.id: c for c in chosen}
-    simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed)
+    simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
+                                               deadline=removal_deadline)
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
         corner = CORNER_WHY
@@ -595,9 +598,16 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         simplified, removed, too_much = trimmed
         failed.update(too_much)
         # the cut-down set was removed again from the original: its own corners are checked
-        simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed)
+        simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
+                                                   deadline=trim_deadline)
         if not removed:
-            measurements.update(operations=_rows(chosen, skipped, failed, None), refusal="inside_corner")
+            measurements["operations"] = _rows(chosen, skipped, failed, None)
+            if time.monotonic() >= trim_deadline:
+                measurements.update(refusal="late", remove_out_of_time=len(trimmed[1]),
+                                    remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
+                raise SimplifyRefused(f"the features that fit the volume cap could not be removed within the "
+                                      f"{scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit", measurements=measurements)
+            measurements["refusal"] = "inside_corner"
             raise SimplifyRefused("every removal inside the volume cap would leave a sharp inside corner",
                                   measurements=measurements)
         try:
@@ -640,9 +650,18 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if set(accepted) != set(removed):
         # KEEP ONLY WHAT PASSED: rebuilt from the ORIGINAL, so a rejected feature is not left half
         # removed by a shape that was defeatured with it
-        simplified, rebuilt, refailed = remove_features(shape, [(fid, sigs[fid]) for fid in accepted], tol)
+        # ...on a removal slice of its own inside the attempt's deadline: the check may have spent its whole clock
+        rebuild_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
+        simplified, rebuilt, refailed = remove_features(shape, [(fid, sigs[fid]) for fid in accepted], tol,
+                                                        deadline=rebuild_deadline)
         if set(rebuilt) != set(accepted):
             measurements["rebuild_failed"] = dict(refailed)
+            late = sum(1 for w in refailed.values() if w == REMOVE_LATE_WHY)
+            if late:
+                measurements.update(refusal="late", remove_out_of_time=late,
+                                    remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
+                raise SimplifyRefused(f"the accepted features could not be removed again within the "
+                                      f"{scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit", measurements=measurements)
             measurements["refusal"] = "removal_failed"
             raise SimplifyRefused("the accepted features could not be removed again on their own",
                                   measurements=measurements)
