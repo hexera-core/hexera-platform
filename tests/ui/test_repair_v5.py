@@ -92,23 +92,31 @@ def test_the_geometry_check_offers_three_choices_with_repair_and_mesh_first(live
         label: l.querySelector('b').textContent, help: l.querySelector('.rc-opt-h').textContent,
         checked: l.querySelector('input').checked, named: !!l.getAttribute('for')}));
       const first = readForm(host, {});
-      host.querySelector('.rc-opt input[value="off"]').click();
+      const asIs = host.querySelector('.rc-asis-box');
+      const asIsLabel = asIs.closest('label').textContent.includes('Mesh my file as uploaded (skip CAD repair)');
+      const asIsStart = asIs.checked;
+      asIs.click();
       const auto = host.querySelector('.rc-auto-box');
-      const meshOnly = {body: readForm(host, {}), autoDisabled: auto.disabled};
+      const meshOnly = {body: readForm(host, {}), autoDisabled: auto.disabled,
+                        radiosDisabled: [...host.querySelectorAll('.rc-opt input')].every(r => r.disabled)};
+      asIs.click();
       host.querySelector('.rc-opt input[value="standalone"]').click();
       auto.click();
       const repairOnly = readForm(host, {});
       const legend = host.querySelector('.rc-choice legend').textContent;
       host.remove();
-      return {opts, first, meshOnly, repairOnly, legend};
+      return {opts, first, meshOnly, repairOnly, legend, asIsLabel, asIsStart};
     })()""")
-    assert [o["label"] for o in out["opts"]] == ["Repair + mesh", "Repair CAD only", "Mesh only"]
-    assert [o["checked"] for o in out["opts"]] == [True, False, False], "Repair + mesh is not the default"
+    assert [o["label"] for o in out["opts"]] == ["Repair + mesh", "Repair CAD only"]
+    assert [o["checked"] for o in out["opts"]] == [True, False], "Repair + mesh is not the default"
+    # "Mesh only" is the box: off by default, with one line of help
+    assert out["asIsLabel"] is True and not out["asIsStart"]
     assert all(o["help"] and o["named"] for o in out["opts"]), "every option has one line of help and a label"
     assert out["legend"] == "What should we do with your CAD?"
     assert out["first"]["repair_goal"] == "meshing" and out["first"]["repair_auto_accept"] is False
     # Mesh only repairs nothing, so there is nothing to accept
     assert out["meshOnly"]["body"]["repair_goal"] == "off" and out["meshOnly"]["autoDisabled"] is True
+    assert out["meshOnly"]["radiosDisabled"] is True
     assert out["repairOnly"] == {**out["repairOnly"], "repair_goal": "standalone", "repair_auto_accept": True}
 
 
@@ -121,7 +129,7 @@ def test_a_choice_the_chat_made_is_shown_on_the_form(live):
       const cfd = {checked: host.querySelector('.rc-opt input:checked').value,
                    said: (host.querySelector('.rc-said') || {}).textContent || ''};
       host.innerHTML = feaPanelHtml({}, {repair_goal:'off'});
-      const fea = {checked: host.querySelector('.rc-opt input:checked').value, body: readFeaForm(host, {})};
+      const fea = {checked: host.querySelector('.rc-asis-box').checked ? 'off' : '', body: readFeaForm(host, {})};
       host.remove();
       return {cfd, fea};
     })()""")
