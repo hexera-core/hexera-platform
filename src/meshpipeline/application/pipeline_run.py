@@ -957,6 +957,12 @@ async def _run_async(req: JobRequest) -> dict:
             (initial_state["simplify_requested"],
              initial_state["simplify_faces"]) = await asyncio.to_thread(confirmed_simplify_choice,
                                                                         str(session_id or ""))
+        # ...and only on a structural run: the check is a stiffness check, and the tick is the session's FEA form's -
+        # a flow or thermal run of the same session (or an older dispatch read from its confirmation) never fills a
+        # hole of the fluid's geometry on the strength of it
+        from meshpipeline.engines import fea_review
+        if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):
+            initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
 
         if req.user_dispute:
             # DISPUTE RUN - the user flagged issues on a delivered mesh. The parent resolution, the

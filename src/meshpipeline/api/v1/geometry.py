@@ -905,8 +905,6 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     session = await _owned_session(session_id, owner_id, organization_id)
     if session.job_id is not None:
         raise HTTPException(409, "This session has already been dispatched")
-    # a contradiction in the request itself is refused before anything starts (the shell check below has effects)
-    _refuse_a_face_held_and_loaded(body)
     # THE REVIEW BYPASS IS THE ORGANISATION'S TO ALLOW (CRS v5 beta): asked for without that
     # permission it is refused here, in the same request, rather than silently dropped later
     if body.repair_auto_accept and body.repair_goal != "off":
@@ -981,6 +979,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # and meshes nothing, route_after_repair_attempt) - the declaration must not promise it, as the console does
     if body.simplify and body.repair_goal in ("off", "standalone"):
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
+    # a contradiction in marks that are still in play is refused before anything with an effect starts (the shell
+    # check below): after the declines above, so marks this confirmation drops anyway never refuse it
+    _refuse_a_face_held_and_loaded(body)
     if body.check_mode == fea_check.STAGE_FEA:
         facts = _stored_check.get("facts") or {}
         _live = fea_check.check_live(_stored_check)

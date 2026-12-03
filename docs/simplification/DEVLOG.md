@@ -1810,3 +1810,29 @@ within the whole budget, and the package - measured whole, and the decider - can
 every feature of the part. The ledger now fills LEDGER_FILL = 0.8 of the budget (a package up to 1.25x its sum fits);
 a part whose ledger stayed under that is unchanged. This trades a feature at the edge for the part's whole package.
 It is separate from the screen margin (0.5 shipped vs 0.8 approved), which is still the owner's.
+
+Verified (the fourteenth review's fixes, 4187a0b33), live on raymond as a pair on one deployment: the heat sink
+unticked reads asked false, nothing removed, no gaps; ticked, 24 fillets removed (0.003%, check 29.7 s), simplified,
+built from simplified geometry, no gaps.
+
+Rescreened (the fifteenth review, a04e686a8, rs19): 46 of 47 identical to rs18, nist_ctc_05 back to 13 kept - but in
+that run hole19 was not reached, so the headroom was not what decided it. Run alone twice on the same snapshot (where
+on 4187a0b33 every piece finished and the package read -0.1026%, refused), it now keeps 14 features at -0.056% both
+times: hole13 and hole19 left out over the ledger's 0.8, hole9 and hole25 kept. The headroom does what it was for.
+
+## 2026-12-05 - a sixteenth review: two defects and one small one fixed, two dismissed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a flow or thermal run of a session whose FEA form was ticked (or an older dispatch read from that confirmation) was asked to simplify: a stiffness check would fill holes of the fluid's geometry | the run takes the tick only when its purpose is structural, after every way the choice is seeded |
+| 2 | two FEA forms outside any stage (chat cards) shared the key "" for their marks, so one card's marked faces were sent with another part's confirmation and accepted against its face map | such a form is keyed on its own element: another card clears the marks (a browser test binds two) |
+| 3 | small: the held-and-loaded refusal, moved before the shell check in the fifteenth review, also refused marks the confirmation drops anyway (as uploaded, CAD only, not offered) | it runs after those declines and still before the shell check starts |
+
+Dismissed, with reasons:
+- That picking while marking does not wait for the stage to settle (`iv-plain`). Marking exists only while the
+  stage's confirmation form is open, which is before the stage settles - requiring it would turn marking off. A pick
+  needs a hit on the geometry drawn, carried into the skin's frame (frameOf), and is resolved by the server against
+  the face map of the session the stage was bound to (bindStage clears marks on another session).
+- That the deploy guard asks for `fleet` with `cad_simplify` and `app` even when the fleet is current. It cannot tell
+  a current fleet from an older one, and a warning would let back the defect it closes (older workers refusing the
+  `simplify` key); the cost is a longer deploy of a personal environment, never shared dev or production.

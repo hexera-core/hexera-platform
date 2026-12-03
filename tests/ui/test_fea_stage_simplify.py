@@ -114,3 +114,24 @@ def test_repair_cad_only_meshes_nothing_so_the_box_stands_aside(live):
     live.evaluate(f"{root}.querySelector('.rc-choice input[type=\"radio\"][value=\"meshing\"]').click()")
     assert live.evaluate(f"{box}.disabled") is False
     assert live.evaluate(f"{root}.querySelector('.sc-asis').hidden") is True
+
+
+def test_marks_on_one_card_never_ride_into_another_cards_confirmation(live):
+    # two FEA forms outside any stage (chat cards) have no stage id: the marks belong to the form they were made on
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      const chips = await import('/static/js/shell/chips.js');
+      const card = () => { const d = document.createElement('div');
+        d.innerHTML = sc.simplifyChoiceHtml({simplify_available: true}); document.body.appendChild(d); return d; };
+      const a = card(), b = card();
+      sc.bindSimplifyChoice(a);
+      chips.add('simp-held', {kind: 'face', value: {id: 'Face_3'}, label: 'Face 3'});
+      const onA = chips.items('simp-held').length;
+      sc.bindSimplifyChoice(a);                  // the same card bound again keeps its marks
+      const againA = chips.items('simp-held').length;
+      sc.bindSimplifyChoice(b);                  // another card: none of A's marks
+      const onB = chips.items('simp-held').length;
+      a.remove(); b.remove();
+      return {onA, againA, onB};
+    })()""")
+    assert out == {"onA": 1, "againA": 1, "onB": 0}

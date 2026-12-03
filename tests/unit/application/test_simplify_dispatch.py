@@ -100,3 +100,15 @@ def test_the_worker_switch_is_read_when_the_run_starts(monkeypatch):
     assert pr._simplify_on() is False
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert pr._simplify_on() is True
+
+
+def test_only_a_structural_run_takes_the_tick():
+    # the session's FEA form ticked it; a CFD or thermal run of that session, dispatched or read, never simplifies
+    import meshpipeline.application.pipeline_run as pr
+    body = inspect.getsource(pr)
+    at = body.index("if req.simplify is not None:")
+    gate = body.index('if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):', at)
+    assert gate > body.index("confirmed_simplify_choice", at)          # after every way the choice was seeded
+    assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[gate:gate + 200]
+    from meshpipeline.engines import fea_review
+    assert fea_review.is_fea("structural") and not fea_review.is_fea("internal_cfd") and not fea_review.is_fea("")

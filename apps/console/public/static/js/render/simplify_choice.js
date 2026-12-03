@@ -88,7 +88,7 @@ export function clearSimplifyMarks() {
   for (const name of MARK_BOXES) chips.clear(name, { silent: false });
 }
 
-let _markedFor = null;   // the stage whose faces the marks are on
+let _markedFor = null;   // the stage whose faces the marks are on: its id, or the form's element when it has none
 
 /** Wire the box: ticking it shows the marking, each role's button turns picking on the part on for that role (and
  *  off for the other), unticking it ends marking and drops the marks. */
@@ -100,8 +100,11 @@ export function bindSimplifyChoice(root) {
     _markedFor = null;
     return;
   }
+  // the stage's id when the form is on one; a form elsewhere (a chat card) is its own element - never "", which every
+  // such card shares, so one card's marks would be sent with another part's confirmation
   const stage = (root.closest && root.closest("[id^='gstage-']")) || root;
-  if (stage.id !== _markedFor) { clearSimplifyMarks(); _markedFor = stage.id; }
+  const key = stage.id || stage;
+  if (key !== _markedFor) { clearSimplifyMarks(); _markedFor = key; }
   const box = set.querySelector('input[name="fea-simplify"]'), marks = set.querySelector(".sc-marks");
   const hint = set.querySelector(".sc-hint");
   for (const [role, name] of Object.entries(ROLE_BOX)) {

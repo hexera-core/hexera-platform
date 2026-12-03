@@ -408,3 +408,18 @@ async def test_a_face_marked_held_and_loaded_is_refused_before_the_shell_check_s
         await route.confirm_check(SID, body, "alice", "org-1")
     assert err.value.status_code == 422 and "both where the part is held" in err.value.detail
     assert started == [] and f"sessions/{SID}/geometry_check/confirmed.json" not in store.objects
+
+
+@pytest.mark.asyncio
+async def test_marks_a_confirmation_drops_anyway_never_refuse_it(stage, monkeypatch):
+    # "mesh my file as uploaded" drops the tick and its marks: a contradiction in them is not the customer's problem
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["stress testing"])
+    _cad(store)
+    await route.get_check(SID, "alice", "org-1")
+    body = route.ConfirmIn(unit="mm", simplify=True, repair_goal="off", simplify_held=[{"id": "Face_1"}],
+                           simplify_loaded=[{"id": "Face_1"}])
+    await route.confirm_check(SID, body, "alice", "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["simplify"] is False and record["simplify_faces"] == {}
