@@ -1464,3 +1464,10 @@ the meshing. One gmsh mesh of the fragmented model runs on one core (12-21 s), w
 on two cores at once. So the shared mesh costs 5-15 s on every bound part for a precision that changes no outcome in
 the corpus. It stays off until (a), the accepted subset's package read on the same mesh with no second mesh, gives
 it a saving to set against that cost.
+
+**Live on e63bff8d6 (the early size refusal):**
+- nist_ftc_07: the run's "Choosing the engine" stage, which holds the simplification, took 0:21, against about 2 min
+  before. The part was then meshed as uploaded (about 6M elements planned).
+- KFL08: removed its fillet, 0.039% (the same reading as before the copy fix), with a 67.6 s check.
+- tee_dn50_8b: removed 8 holes, 0.004%, with an 82.1 s check (64.4 s a day earlier). Its two solves took 57.7 and
+  60.4 s side by side, against 38.3 and 40.0: the live worker's run-to-run spread again.
