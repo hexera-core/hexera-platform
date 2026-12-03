@@ -224,7 +224,7 @@ class JobRequest:
                  "approved_intent_fingerprint", "intake_events",
                  "requested_extents", "reference_length_m", "requirements_strict",
                  "flow_axis", "repair_directives", "review_continuation", "user_notes",
-                 "meshing_standard", "repair_goal")
+                 "meshing_standard", "repair_goal", "simplify")
 
     def __init__(self, job_id, owner_id="dev-user", geometry_source=None,
                  geometry_interpretation=None, session_id="",
@@ -238,7 +238,7 @@ class JobRequest:
                  requested_extents=None, reference_length_m=None,
                  requirements_strict=True, flow_axis=None,
                  repair_directives=None, review_continuation=False, user_notes=None,
-                 meshing_standard=None, repair_goal=None):
+                 meshing_standard=None, repair_goal=None, simplify=None):
         self.job_id           = job_id
         self.owner_id         = owner_id
         # Replayed only once the claim has bound the tenant these records file under. They are
@@ -314,6 +314,10 @@ class JobRequest:
         # so a request that does not validate must not reach the graph at all. {} is no goal
         # declared, which is byte-for-byte the run this field did not exist for.
         self.repair_goal = self._goal_request(repair_goal)
+        # CAD SIMPLIFICATION'S CHOICE as it was approved ({"requested", "faces"}), carried like the repair goal so a
+        # queued, redelivered or resumed run keeps its own - never a later re-confirmation of the same session. None
+        # when the dispatch carries none (one queued before it did): the run reads the confirmation, as it used to.
+        self.simplify = self._simplify_request(simplify)
         # THE USER'S OWN NOTES, word for word (contracts/user_notes): read by every route's AI
         # steps and answered per requirement on the result. Empty for a run with none.
         from meshpipeline.contracts.user_notes import clean as _clean_notes
@@ -355,6 +359,16 @@ class JobRequest:
             return {}
         from meshpipeline.pipeline.repair_goal import parse
         return parse(value).to_state()
+
+    @staticmethod
+    def _simplify_request(value) -> dict | None:
+        """The simplification choice this run was dispatched with, {"requested": bool, "faces": dict}, or None when
+        the dispatch carried none. Marks only ride a tick: an unticked choice carries no faces."""
+        if value is None:
+            return None
+        requested = isinstance(value, dict) and value.get("requested") is True
+        faces = value.get("faces") if requested else None
+        return {"requested": requested, "faces": dict(faces) if isinstance(faces, dict) else {}}
 
 
 class _JobAdapter(logging.LoggerAdapter):
@@ -493,6 +507,7 @@ def run_pipeline(
     flow_axis:               str | None = None,
     repair_directives:       list | None = None,
     repair_goal:             dict | None = None,
+    simplify:                dict | None = None,
     review_continuation:     bool       = False,
     user_notes:              list | None = None,
     meshing_standard:        dict | None = None,
@@ -541,6 +556,7 @@ def run_pipeline(
         user_dispute=user_dispute or {},
         repair_directives=repair_directives or [],
         repair_goal=repair_goal or {},
+        simplify=simplify,
         review_continuation=review_continuation,
         user_notes=user_notes or [],
         meshing_standard=meshing_standard,
@@ -926,12 +942,17 @@ async def _run_async(req: JobRequest) -> dict:
         # `pipeline/repair_goal.from_state`, which is also where the posture is consulted - so a
         # state carrying a goal on a deployment that has not turned the row on is today's run.
         initial_state["repair_goal"] = dict(req.repair_goal)
-        # CAD SIMPLIFICATION'S PER-RUN CHOICE, read from the stored confirmation like the plan
-        # choice above (application/geometry_confirmation.confirmed_simplify). False unless ticked.
-        # ONE read for the tick and its marks: they always come from the same confirmation
-        from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
-        (initial_state["simplify_requested"],
-         initial_state["simplify_faces"]) = await asyncio.to_thread(confirmed_simplify_choice, str(session_id or ""))
+        # CAD SIMPLIFICATION'S PER-RUN CHOICE, AS APPROVED: the dispatch carries it (JobRequest.simplify), so a later
+        # re-confirmation of the session never reaches a run already submitted. A dispatch without one reads the stored
+        # confirmation (application/geometry_confirmation), as it used to - ONE read for the tick and its marks.
+        if req.simplify is not None:
+            initial_state["simplify_requested"] = bool(req.simplify["requested"])
+            initial_state["simplify_faces"] = dict(req.simplify["faces"])
+        else:
+            from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
+            (initial_state["simplify_requested"],
+             initial_state["simplify_faces"]) = await asyncio.to_thread(confirmed_simplify_choice,
+                                                                        str(session_id or ""))
 
         if req.user_dispute:
             # DISPUTE RUN - the user flagged issues on a delivered mesh. The parent resolution, the

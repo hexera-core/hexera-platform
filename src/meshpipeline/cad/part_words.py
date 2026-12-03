@@ -816,6 +816,10 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
             elif now not in kept:
                 kept.append(now)
                 kept_from.append(f)
+            elif f not in kept_from:
+                # two picks that now find ONE face: the second is not on the part as it was picked - told, never
+                # silently merged
+                gone.append(f)
         for f in gone:
             label = labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else f
             dropped.append(f'"{quote}": the face you picked ({label}) {GONE_WORDS}')

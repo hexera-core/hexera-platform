@@ -497,7 +497,7 @@ def engine_provenance_event(approved: dict) -> dict:
 
 def _build_dispatch_payload(*, job_id, owner_id: str, session_id, session, snapshot: dict,
                             source_ref, interp_ref, meshing_standard: dict | None = None,
-                            repair_goal: dict | None = None) -> dict:
+                            repair_goal: dict | None = None, simplify: dict | None = None) -> dict:
     from meshpipeline.application.approved_patch_contract import ApprovedPatchContract
     from meshpipeline.application.dispatch_contract import build as build_dispatch
     from meshpipeline.contracts.user_notes import merge as _merge_notes
@@ -515,7 +515,10 @@ def _build_dispatch_payload(*, job_id, owner_id: str, session_id, session, snaps
              # THE CUSTOMER'S REPAIR CHOICE (CRS v5 beta, Decision 1): carried only when it is not
              # the default "Repair + mesh" or carries the review bypass, so a run without one
              # dispatches exactly the payload it always did
-             **({"repair_goal": dict(repair_goal)} if repair_goal else {})}
+             **({"repair_goal": dict(repair_goal)} if repair_goal else {}),
+             # THE SIMPLIFICATION CHOICE as confirmed now: carried whenever the deployment offers it, ticked or not,
+             # so the run keeps it whatever the session is confirmed as later
+             **({"simplify": dict(simplify)} if simplify is not None else {})}
     return build_dispatch(**extra, **{
         "job_id": str(job_id),
         "geometry_source": source_ref.to_payload(),
@@ -688,6 +691,24 @@ async def _repair_goal(sessions, organization_id: str, session_id, approved: dic
     return repair_goal_for(approved, confirmed, bypass_allowed=allowed)
 
 
+async def _simplify_choice(session_id, *, logger) -> dict | None:
+    """The run's simplification choice, {"requested", "faces"}, read from the stage's confirmation at approval; None
+    on a deployment with simplification off (the payload is then the one it always was). Never fails the approval:
+    an unreadable confirmation is "not asked"."""
+    import asyncio
+
+    import meshpipeline.settings.cad_simplify as scfg
+    if not scfg.CAD_SIMPLIFY_ENABLED:
+        return None
+    from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
+    try:
+        requested, faces = await asyncio.to_thread(confirmed_simplify_choice, str(session_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("approval: the simplification choice could not be read (%s)", type(exc).__name__)
+        requested, faces = False, {}
+    return {"requested": bool(requested), "faces": dict(faces) if requested else {}}
+
+
 async def confirm_pending_approval(session, session_repo, owner_id: str, session_id, *,
                                    logger, organization_id: str = "", sessions=None,
                                    job_service=None, job_repo=None,
@@ -739,10 +760,11 @@ async def confirm_pending_approval(session, session_repo, owner_id: str, session
         standard = await _meshing_standard(sessions, organization_id, logger=logger)
         repair_goal = await _repair_goal(sessions, organization_id, session_id,
                                          builder_payload(snapshot), logger=logger)
+        simplify = await _simplify_choice(session_id, logger=logger)
         payload = _build_dispatch_payload(
             job_id=job_id, owner_id=owner_id, session_id=session_id, session=session,
             snapshot=snapshot, source_ref=source_ref, interp_ref=interp_ref,
-            meshing_standard=standard, repair_goal=repair_goal)
+            meshing_standard=standard, repair_goal=repair_goal, simplify=simplify)
         assert_payload_matches_approval(payload, snapshot, source_ref, logger=logger)
         # Persist the run snapshot on the job record, then launch the configured backend
         # (celery locally; a one-shot hosted pipeline job). Reconstructable from the job id alone.

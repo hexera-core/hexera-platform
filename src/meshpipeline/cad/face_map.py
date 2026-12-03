@@ -289,8 +289,18 @@ def find_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> str |
     that fit are not told apart by guessing."""
     if same_face(fm, name, sig, scale=scale):
         return str(name)
-    hits = [n for n in fm.names if n != str(name) and same_face(fm, n, sig, scale=scale)]
-    return hits[0] if len(hits) == 1 else None
+    try:
+        area = float(sig["area_m2"])
+        cen = np.asarray(sig["centroid_m"], dtype=float).reshape(3)
+    except (ValueError, KeyError, TypeError):
+        return None
+    # same_face's own test over the whole map at once
+    areas = np.asarray(fm.area_m2, dtype=float) * scale * scale
+    cents = np.asarray(fm.centroid_m, dtype=float).reshape(-1, 3) * scale
+    fit = ((np.abs(areas - area) <= SAME_AREA_SHARE * max(area, 1e-300))
+           & (np.linalg.norm(cents - cen, axis=1) <= SAME_CENTRE_SHARE * fm.diag_m * scale))
+    hits = [fm.names[k] for k in np.flatnonzero(fit) if fm.names[k] != str(name)]
+    return hits[0] if len(hits) == 1 else None   # two that fit: never guessed between
 
 
 def highlight(fm: FaceMap, k: int, *, scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:

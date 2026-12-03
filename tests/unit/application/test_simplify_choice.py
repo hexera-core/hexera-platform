@@ -179,6 +179,23 @@ def test_a_face_not_on_the_model_is_dropped_and_said_never_blocking_the_confirma
     assert "uses the standard test load" in conf.choice_sentences({"simplify": True, "simplify_faces": none})
 
 
+def test_a_face_map_that_cannot_be_read_drops_the_marks_never_the_confirmation(face_map, monkeypatch):
+    # a store timeout or a corrupt map: the marks are optional, so the run goes on under the standard load
+    import asyncio
+
+    from meshpipeline.application import face_pick
+
+    def _broken(*a, **k):
+        raise TimeoutError("store")
+    monkeypatch.setattr(face_pick, "verify", _broken)
+    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                     simplify_loaded=[{"id": "Face_2"}])))
+    assert out == {"dropped": ["Face_1", "Face_2"]}
+    monkeypatch.setattr(face_pick, "verify", lambda sid, faces: (list(faces), []))
+    monkeypatch.setattr(face_pick, "part_diag_m", _broken)
+    assert asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))["dropped"] == ["Face_1"]
+
+
 def test_a_face_marked_twice_refuses_the_confirmation(face_map):
     import asyncio
 

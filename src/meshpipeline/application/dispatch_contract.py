@@ -91,6 +91,7 @@ def validate(payload: dict, *, where: str = "dispatch") -> None:
     _check_patch_contract(payload, where)
     _check_intent_fingerprint(payload, where)
     _check_repair_goal(payload, where)
+    _check_simplify(payload, where)
 
 
 def _check_repair_goal(payload: dict, where: str) -> None:
@@ -105,6 +106,17 @@ def _check_repair_goal(payload: dict, where: str) -> None:
         parse(raw)
     except GoalRequestError as exc:
         raise DispatchContractError(f"{where}: repair_goal: {exc}") from exc
+
+
+def _check_simplify(payload: dict, where: str) -> None:
+    """The customer's simplification choice, {"requested": bool, "faces": dict}: a malformed one is refused by the
+    producer, never read by the run as some other choice."""
+    raw = payload.get("simplify")
+    if raw is None:
+        return                                          # none carried: the run reads the confirmation
+    if (not isinstance(raw, dict) or not isinstance(raw.get("requested"), bool)
+            or not isinstance(raw.get("faces", {}), dict)):
+        raise DispatchContractError(f"{where}: simplify must be {{requested: bool, faces: dict}}, got {raw!r}")
 
 
 def _check_geometry_pair(payload: dict, where: str) -> None:

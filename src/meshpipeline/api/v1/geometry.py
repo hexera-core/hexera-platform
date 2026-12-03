@@ -84,16 +84,21 @@ async def _marked_faces(session_id: str, body) -> dict:
     from meshpipeline.application import face_pick
     if {f.id for f in body.simplify_held} & {f.id for f in body.simplify_loaded}:
         raise HTTPException(422, "A face cannot be both where the part is held and where it is loaded.")
-    held, dropped = ((await asyncio.to_thread(face_pick.verify, session_id,
-                                              [f.model_dump() for f in body.simplify_held]))
-                     if body.simplify_held else ([], []))
-    loaded, dropped_l = ((await asyncio.to_thread(face_pick.verify, session_id,
-                                                  [f.model_dump() for f in body.simplify_loaded]))
-                         if body.simplify_loaded else ([], []))
-    lost = [str(x) for x in dropped + dropped_l]
-    if not (held or loaded):
-        return {"dropped": lost} if lost else {}
-    diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
+    try:
+        held, dropped = ((await asyncio.to_thread(face_pick.verify, session_id,
+                                                  [f.model_dump() for f in body.simplify_held]))
+                         if body.simplify_held else ([], []))
+        loaded, dropped_l = ((await asyncio.to_thread(face_pick.verify, session_id,
+                                                      [f.model_dump() for f in body.simplify_loaded]))
+                             if body.simplify_loaded else ([], []))
+        lost = [str(x) for x in dropped + dropped_l]
+        if not (held or loaded):
+            return {"dropped": lost} if lost else {}
+        diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
+    except Exception as exc:  # noqa: BLE001 - the marks are optional: an unreadable face map drops them, never the confirmation
+        logger.warning("geometry confirm: the marked faces could not be checked (%s) - the standard load is used",
+                       type(exc).__name__)
+        return {"dropped": [f.id for f in (*body.simplify_held, *body.simplify_loaded)]}
     return {"held": held, "loaded": loaded, "diag_m": diag_m, **({"dropped": lost} if lost else {})}
 
 

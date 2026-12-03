@@ -141,18 +141,28 @@ def test_a_picked_face_renumbered_by_a_simplification_is_found_by_its_area_and_c
     ps = PW.with_picks(None, req, surface)
     assert ps["features"] == {"Pick_1": [bore["id"]]} and ps["dropped"] == []      # on the bore, under its own number
     assert FM.find_face(fm, other, bore["sig"]) == bore["id"]
+    # two picks that now find ONE face: the second is told, never silently merged
+    req["local"][0].update(faces=[bore["id"], other], labels=[bore["label"], "the other"],
+                           sigs=[bore["sig"], bore["sig"]])
+    ps = PW.with_picks(None, req, surface)
+    assert ps["features"] == {"Pick_1": [bore["id"]]}
+    assert ps["dropped"] == [f'"{LOCAL}": the face you picked (the other) {PW.GONE_WORDS}']
 
 
-def test_a_pick_two_faces_fit_is_never_guessed(monkeypatch):
+def test_a_pick_two_faces_fit_is_never_guessed():
+    import numpy as np
+
     class _Map:
         names = ["Face_1", "Face_2", "Face_3"]
-    fits = {"Face_2", "Face_3"}
-    monkeypatch.setattr(FM, "same_face", lambda fm, name, sig, scale=1.0: name in fits)
-    assert FM.find_face(_Map(), "Face_1", {}) is None                  # two fit: neither
-    fits.discard("Face_3")
-    assert FM.find_face(_Map(), "Face_1", {}) == "Face_2"              # one fits: that one
-    fits.add("Face_1")
-    assert FM.find_face(_Map(), "Face_1", {}) == "Face_1"              # its own number first
+        area_m2 = np.array([1.0, 2.0, 2.0])
+        centroid_m = np.array([[0.0, 0, 0], [5.0, 0, 0], [5.0, 0, 0]])
+        normal = np.array([[0.0, 0, 1]] * 3)
+        diag_m = 10.0
+    sig = {"area_m2": 2.0, "centroid_m": [5.0, 0, 0]}
+    assert FM.find_face(_Map(), "Face_1", sig) is None                  # Face_2 and Face_3 both fit: neither
+    _Map.centroid_m = np.array([[0.0, 0, 0], [5.0, 0, 0], [9.0, 0, 0]])
+    assert FM.find_face(_Map(), "Face_1", sig) == "Face_2"              # one fits: that one
+    assert FM.find_face(_Map(), "Face_2", sig) == "Face_2"              # its own number first
 
 
 def test_a_unit_typed_with_the_pick_is_read_back_in_its_own_unit():

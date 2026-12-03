@@ -1715,3 +1715,13 @@ are; not done here.
 | 5 | small: a clock of 95 s or less left the attempt no time at all after the staging reserve | the reserve is at most a quarter of the clock |
 | 6 | small: the training row of a promoted simplification carried the worker's local paths | identities only |
 | 7 | small: a dispute naming no parent job warned that its simplification could not be read | no id, no read and no warning; a failed read still warns |
+
+## 2026-12-04 (late) - an eleventh review: three defects and two small ones fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | an unreadable face map at confirmation (a store timeout, a corrupt map) failed the whole confirmation with a 500, though the marks are optional | the marks are dropped and said, and the confirmation goes on under the standard load |
+| 2 | the run read the tick and its marks from the session's confirmation AT RUN START: a queued, redelivered or resumed job took a later re-confirmation of the same session (an unticked baseline simplified after the ticked twin was confirmed) | the choice is read once at approval and carried in the dispatch (`simplify`: {requested, faces}), exactly as `repair_goal`; registered in the data contract and checked by the dispatch contract; a payload without it reads the confirmation as before |
+| 3 | a dispute of a dispute lost the note: a dispute run promotes nothing, so its record named no removals, though it delivered the simplified mesh again | a dispute that re-delivered the disputed mesh (`retry_count` 0) records the removals it inherited (`inherited_from`, never `meshed` - the manifest's claims are unchanged), and the reader accepts them |
+| 4 | small: matching a renumbered pick looked every face up by name, O(N^2) per pick | one vectorised pass over the map |
+| 5 | small: two picks that now find one face dropped the second without a word | it is told as gone |

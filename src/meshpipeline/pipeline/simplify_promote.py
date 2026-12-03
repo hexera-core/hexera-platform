@@ -115,6 +115,19 @@ def native_copy_path(state) -> str:
     return str(((state.get("repair_attempt") or {}).get("native_copy") or {}).get("path") or "")
 
 
+def _inherited_record(state) -> dict:
+    """A dispute run that delivered the disputed mesh again (no rebuild: `retry_count` 0, the graph's own test) delivered
+    a mesh another job simplified: its record names what that job removed, so a dispute OF this run is told it too
+    (application/job_service.parent_simplify_lineage). `inherited_from`, never `meshed`: this run promoted nothing, and
+    the delivery manifest's own claims are about this run's geometry. {} for any other run."""
+    dispute = state.get("user_dispute") if isinstance(state.get("user_dispute"), dict) else {}
+    parent = dispute.get("parent_simplify_lineage") if dispute else None
+    if not isinstance(parent, dict) or not parent or int(state.get("retry_count", 0) or 0) != 0:
+        return {}
+    return {"features": list(parent.get("features") or []), "estimated_change": parent.get("estimated_change"),
+            "inherited_from": str(dispute.get("of_job_id") or "")}
+
+
 def simplify_lineage_record(state) -> dict:
     """What the terminal record keeps of a promoted simplification (application/final_result `simplify_lineage`):
     which geometry it replaced, the simplified bytes, what left and its estimated change, and whether the mesh was
@@ -122,7 +135,7 @@ def simplify_lineage_record(state) -> dict:
     path, which means nothing once the run is gone. {} on a run that promoted none."""
     simp = state.get("simplify_lineage") or {}
     if not simp.get("simplified"):
-        return {}
+        return _inherited_record(state)
     return {"original": dict(simp.get("original") or {}), "simplified": dict(simp.get("simplified") or {}),
             "engine_staged_for": str(simp.get("engine_staged_for") or ""),
             "features": list(simp.get("features") or []), "estimated_change": simp.get("estimated_change"),

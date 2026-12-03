@@ -192,3 +192,14 @@ def test_the_customers_own_format_copy_is_handed_back_only_for_the_repair_it_was
     state, *_ = _lineages(upload, None, simplified, handback=handback)
     assert native_copy_path({**state, **copy}) == ""
     assert native_copy_path({}) == ""
+
+
+def test_a_dispute_that_delivered_the_disputed_mesh_again_records_what_it_inherited():
+    # so a dispute of THIS run is told the removals too; never `meshed`: this run promoted nothing
+    from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
+    parent = {"features": ["hole1", "hole2"], "estimated_change": -2e-5}
+    state = {"user_dispute": {"of_job_id": "job-a", "parent_simplify_lineage": parent}, "retry_count": 0}
+    assert simplify_lineage_record(state) == {"features": ["hole1", "hole2"], "estimated_change": -2e-5,
+                                              "inherited_from": "job-a"}
+    assert simplify_lineage_record({**state, "retry_count": 1}) == {}          # rebuilt: its own, unsimplified part
+    assert simplify_lineage_record({"user_dispute": {"of_job_id": "job-a"}}) == {}

@@ -76,6 +76,16 @@ DECLARED_EXCLUSIONS: dict[str, str] = {
         "customer's auto-accept deviation threshold - is validated finite, non-negative and under "
         "a 1 mm bound at the request and re-validated out of the state, while a vertex-moving "
         "operation is refused the auto tier at ANY threshold (cad/repair/review_tier)."),
+    "simplify": (
+        "The customer's CAD simplification tick and the faces they marked as held and loaded, read at "
+        "approval from the stage's confirmation. It may remove small holes and fillets before meshing, so it "
+        "does change the meshed geometry - only ever through a promoted, staged and checked simplification "
+        "recorded in `simplify_lineage`. MITIGATION: it is written only by the owner-scoped confirmation "
+        "route; it is inert unless the deployment's CAD_SIMPLIFY_ENABLED is on; every removal is checked by a "
+        "local simulation against the deployment's stiffness budget, never the customer's number; the marks "
+        "are re-matched to the part's own faces by area and centre and only ever protect features or place "
+        "the check's load; and it cannot move the approved engine, purpose, patches or any fingerprinted "
+        "value."),
     "review_continuation": (
         "Marks a dispatch as a parked run's own re-run, so the spend gate is not applied twice. "
         "MITIGATION: it changes no mesh input and nothing routes on it; it is set only by the "

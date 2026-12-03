@@ -381,7 +381,9 @@ async def parent_simplify_lineage(session_factory, parent_id: str, *, jlog) -> d
         jlog.warning("dispute of job %s: its simplification could not be read (%s)", parent_id, type(exc).__name__)
         return {}
     lineage = (record or {}).get("simplify_lineage") if isinstance(record, Mapping) else None
-    if not isinstance(lineage, Mapping) or not (lineage.get("meshed") or lineage.get("repaired_after")):
+    # its own simplification, or (a dispute that delivered the mesh it was asked about again) the one it inherited
+    if not isinstance(lineage, Mapping) or not (lineage.get("meshed") or lineage.get("repaired_after")
+                                                or lineage.get("inherited_from")):
         return {}
     return {"features": list(lineage.get("features") or []), "estimated_change": lineage.get("estimated_change")}
 
