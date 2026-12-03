@@ -140,3 +140,34 @@ def test_two_close_holes_are_measured_together_and_agree_with_the_whole_part(tmp
     assert pv.package["method"] == "clusters+whole" and len(pv.package["clusters"]) == 1
     whole, local = pv.package["whole"]["change"], pv.package["local_sum"]
     assert abs(whole - local) <= 0.1 * 0.001, (whole, local)
+
+
+def test_the_driver_and_the_original_on_one_shared_mesh_read_what_two_meshes_read(tmp_path):
+    """The PAIR job meshes the original and the simplified part together and solves both: on a plain plate, where two
+    separate meshes are already precise, the two ways agree."""
+    plate = _plate([(95.0, 30.0, 4.0), (105.0, 30.0, 4.0)])
+    cands, diag = recognise(plate)
+    index = V.face_sigs(plate)
+    simplified, why = V.defeature(plate, [index[i - 1][1] for c in cands if c.kind is FeatureKind.hole
+                                          for i in c.faces])
+    assert simplified is not None, why
+    lc = V.load_case(V.tight_bbox_of(plate))
+    t_o, t_s = V.trim(plate, lc, diag), V.trim(simplified, lc, diag)
+    h = V.mesh_size(diag, V.wall_thickness(t_o, diag))
+    V.write_brep(t_o, tmp_path / "o.brep")
+    V.write_brep(t_s, tmp_path / "s.brep")
+    base = {"h": h, "ho": 1, "alg3d": 1, "lc": lc.to_dict(), "max_tets": 10 ** 6}
+    pair = V.run_job_in_child({**base, "kind": V.PAIR, "brep": str(tmp_path / "s.brep"),
+                               "brep_original": str(tmp_path / "o.brep"), "bool_tol": V.SHARED_BOOL_TOL * diag,
+                               "work": str(tmp_path / "pair"), "field": str(tmp_path / "pair.npz")}, 600)
+    assert pair["ok"], pair
+    assert pair["pieces"] == {"core": 1, "orig": 0, "simp": 2} and Path(pair["field"]).exists()
+    apart = {}
+    for name in ("o", "s"):
+        r = V.run_job_in_child({**base, "kind": V.DRIVER, "brep": str(tmp_path / f"{name}.brep"),
+                                "work": str(tmp_path / name), "field": str(tmp_path / f"{name}.npz")}, 600)
+        assert r["ok"], r
+        apart[name] = r["energy"]
+    shared = -(pair["energy"] - pair["original"]["energy"]) / pair["original"]["energy"]
+    separate = -(apart["s"] - apart["o"]) / apart["o"]
+    assert shared < 0 and abs(shared - separate) <= 0.02 * abs(separate), (shared, separate)

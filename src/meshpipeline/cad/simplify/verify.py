@@ -199,6 +199,8 @@ BOUND_FIRST = True
 CONTAIN_TOL = 0.01
 
 DRIVER = "driver"
+#: the driver and the original on ONE shared mesh (mesh_shared, run_job)
+PAIR = "pair"
 PIECE = "piece"
 
 
@@ -743,6 +745,123 @@ def mesh_brep(brep: str, h: float, pick: Callable[[Sequence[float]], str | None]
     return m
 
 
+#: the driver and the original solve on ONE shared mesh (mesh_shared) when the bound will want both. OFF (4 Dec): the
+#: shared mesh reads without the two meshes' noise (nist_ctc_05 -0.0803% at three sizes), but a removed round's
+#: filled piece is a wedge tapering to nothing - KFL08's is 0.027 h thick, and its shared mesh did not finish in 120 s
+#: (the heat sink's, 0.058 h, meshed in 23 s) - and solving the two one after the other cost the tee and the elbow
+#: 7-13 s. It goes on with a guard for such wedges, and once the accepted subset's package is read on the same mesh
+#: (where nist_ctc_05's noise is); the PAIR job and its tests keep it working meanwhile
+SHARED_MESH = False
+#: THE SHARED MESH's Boolean tolerance, a fraction of the part's diagonal: at gmsh's default nist_ctc_05's fragment kept
+#: two coincident faces no Delaunay or HXT mesh took; at 1e-5 (0.01 mm there) it fragments clean (4 Dec)
+SHARED_BOOL_TOL = 1e-5
+
+
+@dataclass
+class SharedMesh:
+    """One conforming mesh of the original and the simplified part together (mesh_shared): every element belongs to a
+    PIECE of the fragment - the material both share (`core`), that only the original has (`orig`), or that only the
+    simplified part has (`simp`: a filled feature) - so either part, or the original with any of its features filled,
+    is a choice of pieces on the same mesh."""
+    tags: np.ndarray
+    xyz: np.ndarray
+    etags: np.ndarray
+    conn: np.ndarray        # (m, 10), CalculiX C3D10 order
+    piece: np.ndarray       # (m,) each element's piece
+    kinds: list             # per piece: "core" | "orig" | "simp"
+    boxes: list             # per piece: its bounding box
+    sets: dict              # name -> sorted node tags on the surfaces picked for it
+    seconds: float = 0.0
+
+    def part(self, pieces: Sequence[int]) -> Meshed:
+        """The mesh of the given pieces alone, its nodes renumbered to those its elements use."""
+        keep = np.isin(self.piece, np.asarray(list(pieces), dtype=np.int64))
+        conn = self.conn[keep]
+        used = np.unique(conn)
+        rows = _row_index(self.tags)[used]
+        on = set(used.tolist())
+        sets = {k: [n for n in v if n in on] for k, v in self.sets.items()}
+        return Meshed(used, self.xyz[rows], self.etags[keep], conn, sets, self.seconds)
+
+    def of(self, *kinds: str) -> list[int]:
+        return [i for i, k in enumerate(self.kinds) if k in kinds]
+
+
+def mesh_shared(brep_o: str, brep_s: str, h: float, pick: Callable[[Sequence[float]], str | None], ho: int = 1,
+                alg3d: int = 1, bool_tol: float = 0.0) -> SharedMesh | str:
+    """The original and the simplified part fragmented and meshed ONCE (SharedMesh), as mesh_brep meshes one part:
+    their meshes are the same everywhere but the pieces that differ, so the difference of their energies holds no
+    mesh noise from the rest of the part (nist_ctc_05: -0.0802 / -0.0804 / -0.0803% at 1.00 / 1.02 / 0.98 h, where
+    two separate meshes read -0.177 / -0.071 / -0.105%). The reason as a string when there is no such mesh."""
+    import gmsh
+
+    from meshpipeline.engines.gmsh.abaqus_deck import GMSH_TET10_TO_SOLVER
+    t0 = time.monotonic()
+    gmsh.initialize(readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("General.NumThreads", 1)
+        if bool_tol > 0:
+            gmsh.option.setNumber("Geometry.Tolerance", bool_tol)
+            gmsh.option.setNumber("Geometry.ToleranceBoolean", bool_tol)
+        src = {k: [dt for dt in gmsh.model.occ.importShapes(b) if dt[0] == 3] for k, b in (("o", brep_o), ("s", brep_s))}
+        flat = [(k, dt) for k in ("o", "s") for dt in src[k]]
+        if len(flat) < 2:
+            return "the two parts did not import as solids"
+        _, outmap = gmsh.model.occ.fragment([flat[0][1]], [dt for _, dt in flat[1:]])
+        gmsh.model.occ.synchronize()
+        owners: dict[int, set] = {}
+        for (k, _), pieces in zip(flat, outmap, strict=True):
+            for d, t in pieces:
+                if d == 3:
+                    owners.setdefault(t, set()).add(k)
+        vols = sorted(owners)
+        kinds = ["core" if owners[t] == {"o", "s"} else ("orig" if owners[t] == {"o"} else "simp") for t in vols]
+        boxes = [tuple(gmsh.model.getBoundingBox(3, t)) for t in vols]
+        gmsh.option.setNumber("Mesh.MeshSizeMax", h)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", h / 200)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_ELEMENTS)
+        gmsh.option.setNumber("Mesh.ElementOrder", 2)
+        gmsh.option.setNumber("Mesh.HighOrderOptimize", ho)
+        gmsh.option.setNumber("Mesh.SecondOrderLinear", 0 if ho else 1)
+        gmsh.option.setNumber("Mesh.Algorithm3D", alg3d)
+        picked: dict[str, list[int]] = {}
+        for _, t in gmsh.model.getEntities(2):
+            name = pick(gmsh.model.getBoundingBox(2, t))
+            if name:
+                picked.setdefault(name, []).append(t)
+        gmsh.model.mesh.generate(3)
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        ets, ens, which = [], [], []
+        for i, t in enumerate(vols):
+            et, en = gmsh.model.mesh.getElementsByType(11, t)
+            ets.append(np.asarray(et, dtype=np.int64))
+            ens.append(np.asarray(en, dtype=np.int64).reshape(-1, 10))
+            which.append(np.full(len(et), i, dtype=np.int64))
+        sets = {}
+        for name, ts in picked.items():
+            nodes: set[int] = set()
+            for t in ts:
+                nt, _, _ = gmsh.model.mesh.getNodes(2, t, includeBoundary=True)
+                nodes.update(int(n) for n in nt)
+            sets[name] = sorted(nodes)
+    finally:
+        gmsh.finalize()
+    if not ets or sum(len(e) for e in ets) == 0:
+        return "no tetrahedra"
+    conn = np.concatenate(ens)[:, list(GMSH_TET10_TO_SOLVER)]
+    sm = SharedMesh(np.asarray(tags, dtype=np.int64), np.asarray(xyz, dtype=float).reshape(-1, 3),
+                    np.concatenate(ets), conn, np.concatenate(which), kinds, boxes, sets, time.monotonic() - t0)
+    if not np.isfinite(sm.xyz).all():
+        return "the mesher left nodes at no finite position"
+    for brep, ks in ((brep_o, ("core", "orig")), (brep_s, ("core", "simp"))):
+        v_cad, v_mesh = _brep_volume(brep), mesh_volume(sm.part(sm.of(*ks)))
+        if v_cad and not abs(v_mesh - v_cad) <= MESH_VOLUME_TOLERANCE * abs(v_cad):
+            return (f"the shared mesh's volume {v_mesh:.6g} differs from the CAD volume {v_cad:.6g} by "
+                    f"{(v_mesh - v_cad) / v_cad:+.2%}")
+    return sm
+
+
 #: (node tags, dof, values): a prescribed displacement on one degree of freedom of those nodes
 Boundary = tuple[np.ndarray, int, np.ndarray]
 
@@ -944,6 +1063,9 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
     budget = (deadline - time.monotonic()) if deadline is not None else float(spec.get("budget_s", 3600))
     lc = load_case_from_dict(spec["lc"])
     kind = spec["kind"]
+    if kind == PAIR:
+        return _run_pair(spec, lc, mesher=mesher if mesher is not mesh_brep else mesh_shared, solver=solver,
+                         deadline=deadline, budget=budget)
     if kind == DRIVER:
         pick = _driver_pick(lc)
     else:
@@ -992,6 +1114,45 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
         return {**out, **r, "ok": False}
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "planes": r["reactions"], "solver": r.get("solver")}
+
+
+def _run_pair(spec: Mapping, lc: AnyLoadCase, *, mesher, solver, deadline: float | None, budget: float) -> dict:
+    """The driver (the simplified part, spec["brep"]) and the original (spec["brep_original"]) on one shared mesh: the
+    driver's answer as a DRIVER job gives it - energy, field, reaction - with the original's energy and size beside it
+    (`original`). Both solve on all the job's threads, one after the other."""
+    if not isinstance(lc, LoadCase):
+        return {"ok": False, "why": "the shared mesh carries the standard load case only"}
+    sm = mesher(str(spec["brep_original"]), str(spec["brep"]), float(spec["h"]), _driver_pick(lc),
+                int(spec.get("ho", 1)), int(spec.get("alg3d", 1)), float(spec.get("bool_tol", 0.0)))
+    if isinstance(sm, str):
+        return {"ok": False, "why": f"the shared mesh: {sm}"}
+    simp, orig = sm.part(sm.of("core", "simp")), sm.part(sm.of("core", "orig"))
+    out: dict = {"nodes": len(simp.tags), "elements": len(simp.conn), "mesh_s": sm.seconds, "shared": True,
+                 "pieces": {k: sm.kinds.count(k) for k in ("core", "orig", "simp")}}
+    if max(len(simp.conn), len(orig.conn)) > int(spec.get("max_tets", 10 ** 9)):
+        return {**out, "ok": False, "why": f"{max(len(simp.conn), len(orig.conn))} tets is more than this check solves"}
+    if not all(m.sets.get("NFIX") and m.sets.get("NLOAD") for m in (simp, orig)):
+        return {**out, "ok": False, "why": "no trimmed end faces to load"}
+    work = Path(spec["work"])
+    delta = 1e-3 * (lc.hi - lc.lo)
+    answers = []
+    for name, m, want in (("s", simp, True), ("o", orig, False)):
+        (work / name).mkdir(parents=True, exist_ok=True)
+        fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+        bcs = [(fix, 1, np.zeros(len(fix))), (fix, 2, np.zeros(len(fix))), (fix, 3, np.zeros(len(fix))),
+               (load, lc.bend_dir + 1, np.full(len(load), delta))]
+        remaining = budget - sm.seconds if deadline is None else deadline - time.monotonic()
+        r = solver(m, work / name, bcs, reaction_sets=["NLOAD"], want_field=want, budget_s=remaining)
+        if not r.get("ok"):
+            return {**out, **r, "ok": False, "why": f"the {'original' if name == 'o' else 'driver'}: {r.get('why')}"}
+        if not r["reactions"]["NLOAD"][lc.bend_dir]:
+            return {**out, "ok": False, "why": "no reaction at the displaced end"}
+        answers.append(r)
+    rs, ro = answers
+    _save_field(spec["field"], simp.xyz, rs["u"])
+    return {**out, "ok": True, "energy": rs["energy"], "solve_s": rs.get("solve_s", 0.0),
+            "reaction": rs["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": rs.get("solver"),
+            "original": {"energy": ro["energy"], "elements": len(orig.conn), "solve_s": ro.get("solve_s", 0.0)}}
 
 
 def _save_field(path, xyz: np.ndarray, u: np.ndarray) -> None:
@@ -1411,9 +1572,16 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         # driver meshed another way solves the original again in its own (_bound_package).
         early_original = None
         half: int | None = None
+        # THE DRIVER AND THE ORIGINAL ON ONE SHARED MESH when the bound will want both (SHARED_MESH): the bound's
+        # reading is then the features' alone, not the two meshes' difference (mesh_shared)
+        shared = SHARED_MESH and bounding and isinstance(lc, LoadCase)
+        if shared:
+            write_brep(t_orig, root / "package_original.brep")
+            driving = whole.submit(_drive_shared, runner, root, h=h, lc=lc, max_tets=max_tets, left=left,
+                                   bool_tol=SHARED_BOOL_TOL * diag)
         # the pair's memory by mesh_tets: the volume alone put DN15_Stamped_Flange's 409k + 440k tets side by side as
         # 68k each, and kept the tee's 199k + 203k apart as 263k each
-        if bounding and est_mesh + orig_mesh <= max_tets:
+        elif bounding and est_mesh + orig_mesh <= max_tets:
             # each on half the solver threads: two four-thread solves on the worker's four vCPUs each ran 2.06x
             # slower than alone (live nist_ctc_05, 2 Dec: the driver's solve 30.5 s against 14.8; its single-thread
             # meshing 10.0 against 10.2), where two threads lose nothing on two physical cores (10.8 s against 10.4)
@@ -1421,7 +1589,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             write_brep(t_orig, root / "package_original.brep")
             early_original = whole.submit(_solve_whole, runner, root, "package_original", 0, h=h, lc=lc,
                                           max_tets=max_tets, left=left, threads=half)
-        driving = whole.submit(_drive, runner, root, h=h, lc=lc, max_tets=max_tets, left=left, threads=half)
+        if not shared:
+            driving = whole.submit(_drive, runner, root, h=h, lc=lc, max_tets=max_tets, left=left, threads=half)
         # THE PIECES' GEOMETRY IS CUT WHILE THOSE SOLVE, in this thread: OpenCASCADE Booleans on one shared shape are
         # not something to run from several threads, and the solves are children the pool's threads only wait on
         def go_on() -> bool:
@@ -1433,6 +1602,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root,
                                     go_on=go_on)
         drv, mode = driving.result()
+        # the original solved on the driver's shared mesh, when it was (_drive_shared)
+        on_shared = drv.pop("shared_original", None)
         ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
                            ho=ho, alg3d=alg3d)
@@ -1455,9 +1626,15 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             if solved is not None:
                 driver_info["original"] = {"elements": solved.get("elements"), "mesh_s": solved.get("mesh_s"),
                                            "solve_s": solved.get("solve_s"), "side_by_side": True, "threads": half}
+            if on_shared is not None:
+                original = (on_shared, mode)
+                driver_info["original"] = {"elements": on_shared.get("elements"), "mesh_s": 0.0,
+                                           "solve_s": on_shared.get("solve_s"), "side_by_side": False, "shared": True}
+            elif drv.get("shared_failed"):
+                driver_info["shared_failed"] = drv["shared_failed"]
             bound = _bound_package(t_orig, t_simp, features, w_all=float(w_global), runner=runner, root=root, h=h,
                                    mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left, original=original)
-            if not side_by_side and bound.get("original_s") is not None:
+            if not side_by_side and on_shared is None and bound.get("original_s") is not None:
                 driver_info["original"] = {"seconds": bound.get("original_s"), "side_by_side": False}
             if bound.get("ok") and bound["bound"] <= budget:
                 detail = (f"inside the bound of every subset of the removed features: "
@@ -1660,6 +1837,36 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     # within budget: the package's own measurement is the change it is reported as costing
     return PackageVerdict(verdicts, estimates, budget, margin, spent=spent,
                           estimated_change=float(package["change"]), driver=driver_info, package=package)
+
+
+def _drive_shared(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int, left: Callable[[], float],
+                  bool_tol: float) -> tuple[dict, int]:
+    """The driver of root/driver.brep and the original of root/package_original.brep on one shared mesh (PAIR), in the
+    driver's first mesher mode: (answer, mode), the original's own answer under "shared_original". When the shared mesh
+    cannot be made, the driver alone as _drive makes it (the original is then solved apart, as before); out of time or
+    too large, that failure is the driver's."""
+    budget_s = left()
+    if budget_s <= 0:
+        return {"ok": False, "why": "out of time"}, 0
+    ho, alg3d = MESH_MODES[0]
+    spec = {"kind": PAIR, "brep": str(root / "driver.brep"), "brep_original": str(root / "package_original.brep"),
+            "h": h, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(), "max_tets": max_tets, "bool_tol": bool_tol,
+            "work": str(root / "pair0"), "field": str(root / "pair0" / "field.npz")}
+    try:
+        r = runner(spec, budget_s)
+    except Exception as exc:  # noqa: BLE001 - a runner that breaks fails the check only
+        r = {"ok": False, "why": type(exc).__name__}
+    if r.get("ok") and r.get("energy") and (r.get("original") or {}).get("energy"):
+        o = r["original"]
+        return {**r, "shared_original": {"ok": True, "energy": o["energy"], "elements": o.get("elements"),
+                                         "mesh_s": 0.0, "solve_s": o.get("solve_s"), "shared": True}}, 0
+    if r.get("ok"):
+        r = {"ok": False, "why": "the shared mesh answered without both parts' energies"}
+    if not _retry_mesh(r):
+        return r, 0
+    logger.info("simplify verify: no shared mesh (%s); the driver and the original apart", r.get("why"))
+    drv, mode = _drive(runner, root, h=h, lc=lc, max_tets=max_tets, left=left)
+    return {**drv, "shared_failed": str(r.get("why"))[:200]}, mode
 
 
 def _drive(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int,

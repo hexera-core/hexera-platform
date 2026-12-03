@@ -164,6 +164,12 @@ def whole_part_package(monkeypatch):
     on its own."""
     monkeypatch.setattr(V, "PACKAGE_BY_CLUSTERS", False)
 
+@pytest.fixture(autouse=True)
+def _meshed_apart(monkeypatch):
+    """The driver and the original meshed apart, as every test here but the shared mesh's own studies them; the shared
+    mesh (SHARED_MESH) has its own tests, which turn it back on."""
+    monkeypatch.setattr(V, "SHARED_MESH", False)
+
 # THE PACKAGE, ON A REAL PLATE WITH A FAKE RUNNER
 
 
@@ -1304,3 +1310,69 @@ def test_a_feature_whose_piece_reads_the_impossible_way_is_never_accepted():
     pv = _bound_verify(plate, simplified, feats, Backwards(), budget=0.00001, margin=1.0)
     assert pv.accepted == ()
     assert all(not e.ok and "cannot make" in e.why for e in pv.estimates)
+
+
+# THE DRIVER AND THE ORIGINAL ON ONE SHARED MESH
+
+
+def test_a_shared_mesh_gives_each_part_its_own_pieces_and_nodes():
+    tags = np.arange(1, 15)
+    xyz = np.arange(42, dtype=float).reshape(14, 3)
+    conn = np.array([list(range(1, 11)), [5, 6, 7, 11, 12, 13, 14, 8, 9, 10]])
+    sm = V.SharedMesh(tags, xyz, np.array([101, 102]), conn, np.array([0, 1]), ["core", "simp"],
+                      [(0,) * 6, (1,) * 6], {"NFIX": [1, 2, 11], "NLOAD": [14]})
+    core = sm.part(sm.of("core", "orig"))
+    assert core.conn.tolist() == [list(range(1, 11))] and core.tags.tolist() == list(range(1, 11))
+    assert core.sets == {"NFIX": [1, 2], "NLOAD": []}            # the filled piece's own nodes are not the core's
+    both = sm.part(sm.of("core", "simp"))
+    assert len(both.conn) == 2 and both.tags.tolist() == list(range(1, 15))
+    assert both.xyz.tolist() == xyz.tolist()
+
+
+class _PairRunner(_VolumeRunner):
+    """A PAIR job answered as the real one does: the driver's energy and field, and the original's energy beside it -
+    both the parts' volumes. `fail` makes the PAIR job fail with that answer."""
+
+    def __init__(self, fail=None):
+        super().__init__()
+        self.fail = fail
+
+    def __call__(self, spec, budget_s):
+        if spec["kind"] != V.PAIR:
+            return super().__call__(spec, budget_s)
+        self.specs.append(dict(spec))
+        if self.fail:
+            return dict(self.fail)
+        out = super().__call__({**spec, "kind": V.DRIVER}, budget_s)
+        self.specs.pop()                                  # the driver call made for it is not a job of its own
+        return {**out, "shared": True, "original": {"energy": V._brep_volume(spec["brep_original"]), "elements": 9}}
+
+
+def _shared(monkeypatch, runner, budget=0.02):
+    monkeypatch.setattr(V, "SHARED_MESH", True)
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    return _bound_verify(plate, simplified, feats, runner, budget=budget)
+
+
+def test_the_bound_reads_the_driver_and_the_original_from_one_shared_mesh(monkeypatch):
+    runner = _PairRunner()
+    pv = _shared(monkeypatch, runner)
+    kinds = [s["kind"] for s in runner.specs]
+    assert kinds == [V.PAIR]                                  # no separate driver, no separate original
+    assert pv.package["method"] == "bound" and pv.driver["original"]["shared"] is True
+    assert runner.specs[0]["bool_tol"] > 0 and Path(runner.specs[0]["brep_original"]).name == "package_original.brep"
+
+
+def test_a_shared_mesh_that_cannot_be_made_leaves_the_two_meshed_apart(monkeypatch):
+    runner = _PairRunner(fail={"ok": False, "why": "the shared mesh: Invalid boundary mesh (overlapping facets)"})
+    pv = _shared(monkeypatch, runner)
+    solved = [Path(s["brep"]).stem for s in runner.specs if s["kind"] == V.DRIVER]
+    assert [s["kind"] for s in runner.specs][0] == V.PAIR and solved == ["driver", "package_original"]
+    assert pv.package["method"] == "bound" and "overlapping facets" in pv.driver["shared_failed"]
+
+
+def test_a_shared_mesh_out_of_time_is_the_driver_s_failure(monkeypatch):
+    runner = _PairRunner(fail={"ok": False, "why": "timed out", "timed_out": True})
+    pv = _shared(monkeypatch, runner)
+    assert [s["kind"] for s in runner.specs] == [V.PAIR] and "driver solve failed" in pv.abstained

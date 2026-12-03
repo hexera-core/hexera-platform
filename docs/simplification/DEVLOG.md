@@ -1428,3 +1428,26 @@ For reference, the clusters read -0.082% and the part solved at h/2 -0.071%.
 **Next (being validated):** the same on the other kept parts, then in the product, in stages. (1) The driver and the
 original as one shared-mesh job, so the bound reads without the noise. (2) The package of the accepted subset
 solved on that same mesh. (3) The independent meshes kept as the fallback when the fragment fails.
+
+**The shared mesh in the product (off for now).** `verify.mesh_shared` and a `PAIR` job (`run_job`) mesh the trimmed
+original and the trimmed simplified part together, and solve both. `_drive_shared` uses them for the bound's driver
+and original, and falls back to meshing them apart when the shared mesh cannot be made. Tests: unit (the pieces of a
+shared mesh, the fallback, the clock) and native (a plate's two holes read the same on one shared mesh as on two).
+On the worker pin:
+
+| part | shared mesh | check | meshed apart |
+|---|---|---|---|
+| tee_dn50_8b | bound -0.0014% | 43.6 s | -0.0042%, ~35 s |
+| heat sink | bound -0.0000% | 28.1 s | ~25 s |
+| PVC elbow | bound -0.0546% | 61.7 s | -0.074%, ~48 s |
+| nist_ctc_05 | the pair in 41.8 s; 8 features kept | 102.0 s | - |
+| **KFL08** | **the shared mesh did not finish in 120 s** | 118.8 s | kept, 34 s |
+
+A removed convex round's filled piece is a wedge tapering to nothing. Its thickness (2V/A) against h: KFL08 0.027,
+heat sink 0.058, elbow 0.125, the tee's holes 1.45. KFL08's does not mesh in any useful time, and the heat sink's,
+only 2x thicker, meshed in 23 s, so the thickness alone does not give a safe cut-off. Solving the two parts one after
+the other also cost the tee and the elbow 7-13 s. In the corpus the bound's noise mattered only on KFL08, the part
+the shared mesh cannot mesh, and nist_ctc_05's noise is in its accepted subset's package, which the clusters already
+cross-check. So `SHARED_MESH = False`: the job and its tests stay. It goes on once (a) the subset's package is read on
+the same mesh, (b) the wedge has a guard (a piece too thin to mesh, found in the child right after the fragment, sends
+the part back to the meshes apart within seconds), and (c) the two solves run side by side in the child.

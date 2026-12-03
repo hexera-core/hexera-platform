@@ -65,6 +65,8 @@ def _seconds(seconds: Any, verification: Any) -> dict:
             out["original"] = {"tets": original.get("elements"), "mesh": round(float(original.get("mesh_s") or 0.0), 1),
                                "solve": round(float(original.get("solve_s") or 0.0), 1),
                                "beside_driver": bool(original.get("side_by_side"))}
+            if original.get("shared"):
+                out["original"]["shared_mesh"] = True     # solved on the driver's own mesh (verify.mesh_shared)
     package = verification.get("package") if isinstance(verification, Mapping) else None
     again = package.get("remeasured") if isinstance(package, Mapping) else None
     if isinstance(again, list) and again:
