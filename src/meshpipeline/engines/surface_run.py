@@ -719,7 +719,8 @@ def skins_line(surface: dict) -> str:
 
 
 def skins_words(surface: dict) -> list[str]:
-    """SURF-20: the line, then what was left out (faces with no other side, tiny faces), in plain words."""
+    """SURF-20: the line, then what was left out (faces with no other side, tiny faces) and where the mid-surface
+    runs past one side of the sheet, in plain words."""
     two = surface.get("two_skins") or {}
     out = [skins_line(surface)]
     left = list(two.get("left_faces") or [])
@@ -728,6 +729,13 @@ def skins_words(surface: dict) -> list[str]:
         out.append(f"{_count(len(left), 'face has', 'faces have')} no other side to pair with, so "
                    f"{'it is' if len(left) == 1 else 'they are'} not in the mesh ({names}; "
                    f"{float(two.get('left_area_mm2') or 0.0):.3g} mm2).")
+    if two.get("pairs_past_a_skin"):
+        k = int(two["pairs_past_a_skin"])
+        faces = list(two.get("past_skin_faces") or [])
+        named = ", ".join(faces[:SKINS_NAMED]) + (f" and {len(faces) - SKINS_NAMED} more" if len(faces) > SKINS_NAMED else "")
+        out.append(f"In {_count(k, 'place')} the two sides of the sheet do not end together, and the mid-surface runs up "
+                   f"to {_mm(float(two.get('past_skin_mm') or 0.0))} past the shorter side: it could not be cut back, "
+                   f"so check the mesh there ({named}).")
     if two.get("tiny_faces"):
         k = int(two["tiny_faces"])
         out.append(f"{_count(k, 'tiny face was', 'tiny faces were')} left out ({float(two.get('tiny_area_mm2') or 0.0):.2g}"
