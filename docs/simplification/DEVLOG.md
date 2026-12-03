@@ -1395,3 +1395,36 @@ near zero (h/2 +0.033%, h/2.5 -0.013%), so today's keep is right, but on a measu
 Rescreen (47 parts, gate on a copy): the seven parts kept before are kept with the same features. Total 1471 s ->
 1247 s. nist_ctc_05 kept 12 of its features this time, on the clusters alone (-0.0169%): its whole-part reading was
 against its sign, and the clock left out hole19, hole25 and hole9, its three largest.
+
+## 2026-12-04 (later) - one shared mesh for the original and the simplified part: the whole-part noise goes away (bench)
+
+**Why the whole-part readings are noisy.** The original and the package are meshed independently, everywhere. Their
+meshes differ far from any removed feature, and those differences, not the features, set the reading on parts like
+nist_ctc_05 and KFL08.
+
+**The shared mesh** (`scratchpad prof/shared_mesh.py`, bench only). The trimmed original and the trimmed package are
+imported into gmsh together and fragmented (`occ.fragment`). The result is the material both share (core), the
+material only the original has, and the material only the package has (each filled region its own piece). That is
+meshed ONCE with conforming interfaces, and solved twice: the original on core + its own pieces, the package on core
++ the filled pieces. The meshes are identical away from the features, so their errors cancel in the difference.
+
+nist_ctc_05, fifteen features:
+
+| method | 1.00 h | 1.02 h | 0.98 h |
+|---|---|---|---|
+| independent meshes | -0.177% (and +0.069, +0.088, -0.020, -0.011 in other runs) | -0.071% | -0.105% |
+| **shared mesh** | **-0.0802%** | **-0.0804%** | **-0.0803%** |
+
+For reference, the clusters read -0.082% and the part solved at h/2 -0.071%.
+
+- gmsh's default Boolean tolerance leaves two coincident faces ("Invalid boundary mesh (overlapping facets)") in the
+  Delaunay and HXT meshers. The frontal mesher meshes it, but in 112-244 s at twice the tets. With
+  `Geometry.ToleranceBoolean` = 1e-5 x the diagonal (0.01 mm), the fragment is clean and the default mesher meshes
+  it in 19 s to 172k / 188k tets, the size of the original's own mesh. It reads -0.0803%.
+- Every filled region is its own piece (17 for 15 features). So one shared mesh holds the original, the whole
+  package, and every subset of the removals: a subset's package is core + its features' pieces, one more solve on
+  the same mesh.
+
+**Next (being validated):** the same on the other kept parts, then in the product, in stages. (1) The driver and the
+original as one shared-mesh job, so the bound reads without the noise. (2) The package of the accepted subset
+solved on that same mesh. (3) The independent meshes kept as the fallback when the fragment fails.
