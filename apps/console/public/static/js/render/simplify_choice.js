@@ -60,11 +60,34 @@ export function simplifyChoiceHtml(p) {
     </fieldset>`;
 }
 
+/** End marking on the part: the role buttons back to their words and the hint cleared (marks kept). */
+function endMarking(set) {
+  setMarking(null);
+  if (!set) return;
+  for (const b of set.querySelectorAll(".sc-mark")) {
+    b.setAttribute("aria-pressed", "false");
+    b.textContent = MARK_WORDS[b.dataset.role];
+  }
+  const hint = set.querySelector(".sc-hint");
+  if (hint) hint.textContent = "";
+}
+
+/** Drop every face marked for simplification: after a confirmation that carried them, and before another part's form,
+ *  so a mark never outlives its part (a stale chip would catch the next click on the viewer, or be sent again). */
+export function clearSimplifyMarks() {
+  setMarking(null);
+  for (const name of MARK_BOXES) chips.clear(name, { silent: false });
+}
+
+let _markedFor = null;   // the stage whose faces the marks are on
+
 /** Wire the box: ticking it shows the marking, each role's button turns picking on the part on for that role (and
  *  off for the other), unticking it ends marking and drops the marks. */
 export function bindSimplifyChoice(root) {
   const set = root && root.querySelector ? root.querySelector(".sc-choice") : null;
   if (!set) return;
+  const stage = (root.closest && root.closest("[id^='gstage-']")) || root;
+  if (stage.id !== _markedFor) { clearSimplifyMarks(); _markedFor = stage.id; }
   const box = set.querySelector('input[name="fea-simplify"]'), marks = set.querySelector(".sc-marks");
   const hint = set.querySelector(".sc-hint");
   for (const [role, name] of Object.entries(ROLE_BOX)) {
@@ -107,7 +130,8 @@ export function bindSimplifyChoice(root) {
 export function readSimplifyChoice(root) {
   const box = root && root.querySelector ? root.querySelector('input[name="fea-simplify"]') : null;
   if (!box) return {};
-  setMarking(null);
+  // reading ends marking, and its buttons say so: a confirmation that fails leaves the form as it can be used
+  endMarking(root.querySelector(".sc-choice"));
   const out = { simplify: !!box.checked && !box.disabled };
   const held = chips.payload(ROLE_BOX.held).faces, loaded = chips.payload(ROLE_BOX.loaded).faces;
   // one role alone is sent too: its faces are kept, under the standard load (the server says so in the declaration)

@@ -186,6 +186,9 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
     from meshpipeline.engines import fea_ai as FA
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines import fea_plan as P
+    if not FA.FEA_AI:
+        # no AI step to carry: staging and measuring the upload again would be spent for an answer decide() refuses
+        return None
 
     try:
         measured = await asyncio.to_thread(_measure_original, state)

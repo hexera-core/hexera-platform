@@ -10,7 +10,7 @@
 // meshed as itself. It fetches nothing and starts no run; the stage and the card both use it, and confirming
 // is the callback they were handed.
 import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
-import { bindSimplifyChoice, readSimplifyChoice, simplifyChoiceHtml } from "./simplify_choice.js";
+import { bindSimplifyChoice, clearSimplifyMarks, readSimplifyChoice, simplifyChoiceHtml } from "./simplify_choice.js";
 import { esc } from "../core/format.js";
 import { bindUnit, shown, unitBoxHtml, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
 
@@ -819,6 +819,7 @@ export function bindFeaPanel(root, f, p, { confirm, done }) {
     btn.disabled = true; btn.textContent = "Confirming…";
     try {
       await confirm(readFeaForm(form, p), "");
+      clearSimplifyMarks();        // carried in the confirmation; on the page they would catch the next viewer click
       form.querySelectorAll("input,select,button:not(.fea-fold-btn)").forEach((el) => { el.disabled = true; });
       const acts = form.querySelector(".gc-actions");
       if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed. Next: what you will analyze.</span>';

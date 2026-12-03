@@ -38,6 +38,23 @@ ABSTAINED_WORDS = ("The part is too large for the simplification check to measur
                    "meshed as uploaded.")
 
 
+#: why a refusal made BEFORE the check measured anything was made (cad/simplify/simplify.py `refusal`): no estimate
+#: was made, so none is claimed
+REFUSAL_WORDS = {
+    "no_candidates": ("None of the small holes or rounded edges found may be removed (each is an inside fillet, sits "
+                      "where the check holds or loads the part, or is on a face you marked), so the part was meshed as "
+                      "uploaded."),
+    "too_large": ABSTAINED_WORDS,
+    "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
+                      "was meshed as uploaded."),
+    "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
+    "shape": "Removing the features did not leave a valid solid, so the part was meshed as uploaded.",
+    "volume": ("Removing the features would change the part's volume by more than simplification allows, so the part "
+               "was meshed as uploaded."),
+    "write": "The simplified part could not be written, so the part was meshed as uploaded.",
+}
+
+
 def _out_of_time_said(c: dict) -> str:
     """The check's own clock (CAD_SIMPLIFY_CHECK_S) stopped it: it says nothing about the features it did not reach."""
     limit = f"its {c['check_s']:.0f} s limit" if c.get("check_s") else "its time limit"
@@ -132,6 +149,9 @@ def _section(state: Mapping) -> dict:
                 out["said"] = ABSTAINED_WORDS
             elif checked["checked_count"]:
                 out["said"] = _refused_said(checked)
+            elif isinstance(m, Mapping) and str(m.get("refusal") or "") in REFUSAL_WORDS:
+                out["said"] = REFUSAL_WORDS[str(m["refusal"])]
+                out["refusal"] = str(m["refusal"])
         return out
     verification = attempt.get("verification")
     verification = verification if isinstance(verification, Mapping) else {}
@@ -184,6 +204,9 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", wh
     elif load == "user":
         moved = (f" Under the supports and loads you marked, a local simulation estimates the stiffness changes by "
                  f"{est:.3f}% (limit {budget:.2f}%).")
+        if why == "picks_lost":
+            moved += (" Some of the faces you marked could not be found on the part; no feature where they were marked "
+                      "was removed.")
     else:
         moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
                  f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more.")

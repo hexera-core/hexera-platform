@@ -282,3 +282,17 @@ def test_a_repaired_part_is_said_to_be_meshed_without_simplification_not_as_uplo
     s = section(state)
     assert s["said"] == "The simplification check ran out of time, so the repaired part was meshed without simplification."
     assert "as uploaded" in section({**state, "repair_lineage": None})["said"]
+
+
+def test_a_refusal_made_before_anything_was_measured_says_why_and_claims_no_estimate():
+    from meshpipeline.pipeline.simplify_result import REFUSAL_WORDS
+    for kind in REFUSAL_WORDS:
+        m = {"budget": 0.001, "operations": [], "refusal": kind}
+        s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                        "detail": {"measurements": m}}})
+        assert s["said"] == REFUSAL_WORDS[kind] and s["refusal"] == kind
+        assert "change the result too much" not in s["said"]
+    # without a code (a run from before them), the old sentence
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                    "detail": {"measurements": {"operations": []}}}})
+    assert s["said"].startswith("Removing the features would change the result too much")

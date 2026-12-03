@@ -121,3 +121,14 @@ def test_held_alone_is_sent_so_its_faces_are_kept(live):
     body = _confirm(live, sid)
     assert body["simplify"] is True and len(body["simplify_held"]) == 1 and body["simplify_loaded"] == []
 
+
+
+def test_a_confirmation_drops_the_marks_so_they_never_outlive_their_part(live):
+    sid = "simpdropmarks"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    _confirm(live, sid)
+    assert live.evaluate("window.__chips.items('simp-held').length") == 0

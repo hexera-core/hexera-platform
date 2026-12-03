@@ -253,6 +253,29 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
 NOTE_PICKS_LOST, NOTE_ONE_ROLE, NOTE_NO_LOAD = "picks_lost", "one_role", "load_case_invalid"
 
 
+def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
+    """Every pick's approximate box on `shape`, from what the stage stored of it (its centroid, and a square of its
+    area): kept whether or not resolve_picks found its face, so a mark that could not be matched still protects the
+    features beside where it was made."""
+    from meshpipeline.cad.simplify import verify as V
+    bb = V.tight_bbox_of(shape)
+    diag, diag_m = math.dist(bb[:3], bb[3:]), float(picks.get("diag_m") or 0.0)
+    if diag <= 0 or diag_m <= 0:
+        return []
+    s = diag_m / diag
+    out = []
+    for role in ("held", "loaded"):
+        for p in list(picks.get(role) or [])[:20]:
+            try:
+                sig = p["sig"]
+                c = [float(v) / s for v in sig["centroid_m"]]
+                half = math.sqrt(max(float(sig["area_m2"]), 0.0)) / s / 2.0
+            except (KeyError, TypeError, ValueError):
+                continue
+            out.append(tuple(c[i] - half for i in range(3)) + tuple(c[i] + half for i in range(3)))
+    return out
+
+
 def _load_case(shape, held: Sequence[int], loaded: Sequence[int]):
     """(load case, "user" | "standard", why the customer's faces were not used or "", that reason's code or "")."""
     from meshpipeline.cad.simplify import verify as V
@@ -290,12 +313,16 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
     if v0 <= 0:
         return None
     own: dict[str, float] = {}
+    why_not: dict[str, str] = {}                 # the ones not measured, and why: never "the volume cap"
     for fid in removed:
         if deadline is not None and time.monotonic() >= deadline:
-            break                                  # not measured, so not kept: the removal's clock
-        one, done, _ = remove_features(shape, [(fid, sigs[fid])], tol)
+            why_not[fid] = REMOVE_LATE_WHY         # not measured, so not kept: the removal's clock
+            continue
+        one, done, alone = remove_features(shape, [(fid, sigs[fid])], tol)
         if done:
             own[fid] = (volume(one) - v0) / v0
+        else:
+            why_not[fid] = alone.get(fid) or "it could not be removed on its own"
     cap = scfg.CAD_SIMPLIFY_MAX_VOLUME_CHANGE
     keep: list[str] = []
     total = 0.0
@@ -303,7 +330,7 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
         if abs(total + own[fid]) <= cap:
             keep.append(fid)
             total += own[fid]
-    too_much = {fid: VOLUME_CAP_WHY for fid in removed if fid not in keep}
+    too_much = {fid: why_not.get(fid, VOLUME_CAP_WHY) for fid in removed if fid not in keep}
     if not keep:
         return None
     out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol)
@@ -481,7 +508,10 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     # back to the standard load (one role, or no load case could be made of them), they are protected here
     marked = list(held_faces) + list(loaded_faces)
     face_boxes = [V.bbox_of(f) for _, f in V.face_sigs(shape)] if marked and load_source != "user" else []
-    protect = [face_boxes[i - 1] for i in marked if 1 <= i <= len(face_boxes)]
+    protect: list[Sequence[float]] = [face_boxes[i - 1] for i in marked if 1 <= i <= len(face_boxes)]
+    if picks:
+        # and every mark where it was made, found or not: a lost one still keeps the features beside it
+        protect += pick_boxes(shape, picks)
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
@@ -490,12 +520,14 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         measurements["load_note_kind"] = note_kind
     if not chosen:
         measurements["operations"] = _rows([], skipped, {}, None)
+        measurements["refusal"] = "no_candidates"
         raise SimplifyRefused("no candidate feature may be removed from this part", measurements=measurements)
     # A PART THE CHECK CAN NEVER SOLVE IS REFUSED BEFORE ANY REMOVAL (verify.too_large_to_check): the removal's own
     # clock would otherwise be spent first. Geometry only, so it holds whatever check is plugged in
     too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS))
     if too_large:
         measurements["operations"] = _rows(chosen, skipped, {}, None)
+        measurements["refusal"] = "too_large"
         raise SimplifyRefused(too_large, measurements=measurements)
 
     # each feature's faces by what they ARE (FeatureCandidate.faces are 1-based in TopExp order,
@@ -523,6 +555,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         why = ("every removal would leave a sharp inside corner" if failed and set(failed.values()) == {corner}
                else f"the features could not be removed within the {scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit"
                if late else "the kernel removed none of the chosen features")
+        measurements["refusal"] = ("inside_corner" if failed and set(failed.values()) == {corner}
+                                   else "late" if late else "removal_failed")
         raise SimplifyRefused(why, measurements=measurements)
     try:
         measurements["t0"] = t0_checks(shape, simplified)
@@ -530,20 +564,22 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=removal_deadline)
                    if _only_volume(exc) else None)
         if trimmed is None:
-            measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None))
+            measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None),
+                                refusal="volume" if _only_volume(exc) else "shape")
             raise SimplifyRefused(str(exc), measurements=measurements) from None
         simplified, removed, too_much = trimmed
         failed.update(too_much)
         # the cut-down set was removed again from the original: its own corners are checked
         simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed)
         if not removed:
-            measurements.update(operations=_rows(chosen, skipped, failed, None))
+            measurements.update(operations=_rows(chosen, skipped, failed, None), refusal="inside_corner")
             raise SimplifyRefused("every removal inside the volume cap would leave a sharp inside corner",
                                   measurements=measurements)
         try:
             measurements["t0"] = t0_checks(shape, simplified)
         except SimplifyRefused as again:
-            measurements.update(t0=again.measurements, operations=_rows(chosen, skipped, failed, None))
+            measurements.update(t0=again.measurements, operations=_rows(chosen, skipped, failed, None),
+                                refusal="volume" if _only_volume(again) else "shape")
             raise SimplifyRefused(str(again), measurements=measurements) from None
 
     by_id = {c.id: c for c in chosen}
@@ -582,6 +618,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         simplified, rebuilt, refailed = remove_features(shape, [(fid, sigs[fid]) for fid in accepted], tol)
         if set(rebuilt) != set(accepted):
             measurements["rebuild_failed"] = dict(refailed)
+            measurements["refusal"] = "removal_failed"
             raise SimplifyRefused("the accepted features could not be removed again on their own",
                                   measurements=measurements)
         # removed without the others, their faces can extend differently: a new inside corner refuses the part,
@@ -589,12 +626,14 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         making = corner_making(shape, simplified, [by_cid[fid] for fid in accepted])
         if making:
             measurements["rebuild_corners"] = making
+            measurements["refusal"] = "inside_corner"
             raise SimplifyRefused("removing only the accepted features would leave a sharp inside corner",
                                   measurements=measurements)
         try:
             measurements["t0"] = t0_checks(shape, simplified)
         except SimplifyRefused as exc:
             measurements["t0"] = exc.measurements
+            measurements["refusal"] = "volume" if _only_volume(exc) else "shape"
             raise SimplifyRefused(str(exc), measurements=measurements) from None
 
     from meshpipeline.cad.repair.conservative import RepairRefused, _write_step
@@ -602,6 +641,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     try:
         _write_step(simplified, dest, unit=parser_applied_unit(src))
     except RepairRefused as exc:
+        measurements["refusal"] = "write"
         raise SimplifyRefused(str(exc), measurements=measurements) from None
 
     kept = tuple(by_id[fid] for fid in removed if fid in set(accepted))

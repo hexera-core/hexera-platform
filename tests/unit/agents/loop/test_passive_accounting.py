@@ -180,7 +180,8 @@ def test_the_state_carries_append_only_agent_run_history():
     # status and report, v14 the lineage of a promoted repair, v15 the automatic repair attempt,
     # v16 the mesher's one repair handback plus a standalone job's goal and delivery, v17 the
     # simplification inspection's status and report, v18 the simplification attempt and its
-    # lineage; the history field is unchanged
+    # lineage, v19 the faces the customer marked as held and loaded for simplification
+    # (`simplify_faces`); the history field is unchanged
     assert ps.STATE_SCHEMA_VERSION == 19
     hints = typing.get_type_hints(ps.PipelineState, include_extras=True)
     import operator

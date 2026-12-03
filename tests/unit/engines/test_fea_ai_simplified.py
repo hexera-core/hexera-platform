@@ -123,3 +123,13 @@ def test_the_citation_names_the_rule_and_what_dropped():
     c = FAS.cite({"key": "k", "carried": 19, "dropped": ["H4", "H5"], "faces_matched": 34})
     assert c["rule"] == "AI-fea-10" and c["inputs"]["dropped"] == ["H4", "H5"]
     assert "2 on removed or changed features" in c["words"]
+
+
+def test_with_the_ai_step_off_the_upload_is_not_measured_again(monkeypatch):
+    from meshpipeline.engines import fea_ai as FA
+    monkeypatch.setattr(FA, "FEA_AI", False)
+    measured = []
+    monkeypatch.setattr(FAS, "_measure_original", lambda state: measured.append(1))
+    state = {"simplify_lineage": {"replaced_geometry": {"ref": {}}}}
+    assert asyncio.run(FAS.decision(state, {"bodies": 1}, None, diag_m=0.1, asked=None, job_id="j")) is None
+    assert measured == []

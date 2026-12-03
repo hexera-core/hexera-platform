@@ -533,3 +533,60 @@ def test_a_corner_left_by_removing_only_the_accepted_features_refuses_the_part(t
     with pytest.raises(SimplifyRefused, match="removing only the accepted features") as caught:
         simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0}))
     assert not (tmp_path / "out.step").exists() and caught.value.measurements["rebuild_corners"]
+
+
+def test_the_refusals_before_the_check_record_why(tmp_path, monkeypatch):
+    src = _write_plate(tmp_path / "part.step")
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_SOLVE_TETS", 10)
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "a.step")
+    assert caught.value.measurements["refusal"] == "too_large"
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_SOLVE_TETS", 500_000)
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "b.step", feature_ids=["nothing-of-this-part"])
+    assert caught.value.measurements["refusal"] == "no_candidates"
+
+
+def test_a_mark_that_could_not_be_found_still_keeps_the_features_beside_it(tmp_path):
+    # held and loaded resolve, so the check solves under the customer's load; a third mark, on the 4 mm hole, is lost
+    src = _write_plate(tmp_path / "part.step")
+    boxes = _faces_of(src)
+    end0 = next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6)
+    end1 = next(i for i, b in enumerate(boxes, 1) if abs(b[0] - 200) < 1e-6 and abs(b[3] - 200) < 1e-6)
+    lost = {"id": "Face_999", "sig": {"area_m2": 2e-5, "centroid_m": [0.080, 0.030, 0.005]}}   # at the hole, wrong area
+    picks = {"held": [_pick(src, end0)], "loaded": [_pick(src, end1), lost], "diag_m": _diag_m(src)}
+    seen: list = []
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier(set(), seen), picks=picks)
+    m = caught.value.measurements
+    assert m["load_source"] == "user" and m["load_note_kind"] == "picks_lost"
+    rows = {r["feature"]: r for r in m["operations"]}
+    kept = [fid for fid, r in rows.items() if r.get("reason") == "on_marked_face"]
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import recognise
+    radius = {c.id: round(c.radius, 3) for c in recognise(_read_shape(src))[0]}
+    assert [radius[fid] for fid in kept] == [4.0], rows                      # the hole under the lost mark is kept
+    assert not any(fid in call["features"] for call in seen for fid in kept)  # and never offered to the check
+
+
+def test_the_volume_cap_names_what_it_did_not_measure_by_its_own_reason(monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.01)
+    removed_alone = {"small": 1.001, "big": 1.5}      # volume after removing each alone, against 1.0
+
+    def remove(shape, feats, tol, deadline=None):
+        ids = [f for f, _ in feats]
+        if ids == ["stuck"]:
+            return shape, [], {"stuck": "the kernel refused it"}
+        return (sum(removed_alone.get(f, 1.0) - 1.0 for f in ids) + 1.0), ids, {}
+    monkeypatch.setattr(S, "remove_features", remove)
+    monkeypatch.setattr("meshpipeline.cad.simplify.verify.volume", lambda shape: float(shape))
+    out = S._within_volume_cap(1.0, ["small", "big", "stuck"], {"small": (), "big": (), "stuck": ()}, 1e-6,
+                               {"volume_before": 1.0})
+    shape, keep, why = out
+    assert keep == ["small"]
+    assert why == {"big": S.VOLUME_CAP_WHY, "stuck": "the kernel refused it"}
+    # past the removal's clock, what was not measured says so
+    out = S._within_volume_cap(1.0, ["small", "big"], {"small": (), "big": ()}, 1e-6, {"volume_before": 1.0},
+                               deadline=0.0)
+    assert out is None
