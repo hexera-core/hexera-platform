@@ -69,7 +69,7 @@ def rank_verdict(result: SP.SamePartResult) -> str:
     """The answer a tournament RANKS by: the cheap form never says "pass" overall (it cannot measure the bbox or the
     destroyed-part signal), so every surviving candidate would rank alike. Here a candidate whose measurable metrics
     (`CHEAP_MEASURED`: body count, union volume, removed features) all pass ranks as a pass, ahead of one with any
-    of them unreliable. Dropping still reads `result.clearly_fails` only."""
+    of them unreliable. A clear fail ranks last but is never dropped (the verifier has the last word)."""
     if result.verdict == FAIL:
         return FAIL
     measured = [result.metric(name) for name in CHEAP_MEASURED]

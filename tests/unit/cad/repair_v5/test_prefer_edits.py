@@ -9,6 +9,7 @@ from tests.unit.cad.repair_v4.test_b24_seq_arm import _local, _patched
 from tests.unit.cad.repair_v5.test_tournament import _WS, _apply, _defect, _volume
 
 from meshpipeline.cad.repair_v4 import seq
+from meshpipeline.cad.repair_v4.ops import OpDeclined
 from meshpipeline.cad.repair_v4.verdict import same_part as SP
 from meshpipeline.cad.repair_v4.verdict.assemble import delivery_rank, same_part_rank
 from meshpipeline.cad.repair_v5 import edit_check as EC
@@ -125,14 +126,32 @@ def _answer(by_op: dict[str, str]) -> Any:
     return check
 
 
-def test_a_heat_drops_a_clear_fail_and_keeps_an_unreliable_candidate() -> None:
+def test_a_heat_keeps_a_clear_fail_and_ranks_it_last() -> None:
+    """#593: the verifier, not the cheap check, decides same-part, so a clear fail plays on (local check and all)
+    and only ranks below every pass and unreliable candidate."""
     with _patched(_apply([])):
         t = _play((("defeature",), ("remove_small",)), _answer({"defeature": SP.FAIL, "remove_small": SP.UNRELIABLE}))
     by = {m.op: m for m in t.log.records if not m.params}
-    assert (by["defeature"].result, by["defeature"].heat, by["defeature"].reason_key) == \
-        ("not_same_part", "same_part", T.NOT_SAME_PART)
-    assert "defeature: fail" in by["defeature"].reason
+    assert by["defeature"].result == "survived" and by["defeature"].same_part == SP.FAIL
+    assert by["defeature"].heat != "same_part" and by["defeature"].reason_key != "not_same_part"
     assert by["remove_small"].result == "won" and by["remove_small"].same_part == SP.UNRELIABLE
+    # and below a pass, even when the fail is the rule seed (first on the menu)
+    with _patched(_apply([])):
+        t = _play((("defeature",), ("remove_small",)), _answer({"defeature": SP.FAIL}))
+    assert {m.op: m.result for m in t.log.records if not m.params} == {"defeature": "survived", "remove_small": "won"}
+
+
+def test_a_clear_fail_still_wins_when_it_is_the_only_survivor() -> None:
+    fail = {"remove_small": OpDeclined("nothing_to_remove: no feature at F1")}
+    with _patched(_apply([], fail=fail)):
+        t = _play((("defeature",), ("remove_small",)), _answer({"defeature": SP.FAIL}))
+    by = {m.op: m for m in t.log.records if not m.params}
+    assert by["remove_small"].result == "not_applied"
+    assert by["defeature"].result == "won" and by["defeature"].same_part == SP.FAIL
+    # a lone entrant too
+    with _patched(_apply([])):
+        t = _play((("defeature",),), _answer({"defeature": SP.FAIL}))
+    assert [m.result for m in t.log.records if not m.params] == ["won"]
 
 
 def test_a_pass_outranks_an_unreliable_answer() -> None:
@@ -142,13 +161,13 @@ def test_a_pass_outranks_an_unreliable_answer() -> None:
     assert by == {"defeature": "survived", "remove_small": "won"}
 
 
-def test_the_default_cheap_check_drops_a_candidate_that_lost_a_body_with_no_join() -> None:
+def test_the_default_cheap_check_clearly_fails_a_candidate_that_lost_a_body_with_no_join() -> None:
     before, after = _WS(), _WS()
     del after.ids["B2"]
     # the op record explains no body change, yet a body is gone
     lost = EC.cheap_check(before, after, [{"op": "defeature"}], volume_ratio=1.0, part_kept=1.0)
     assert lost.clearly_fails and "body_count" in lost.failed
-    # a body change the record names on a non-joining op is "unreliable" (split slivers), never a drop
+    # a body change the record names on a non-joining op is "unreliable" (split slivers), never a clear fail
     named = EC.cheap_check(before, after, [{"op": "defeature", "removed": ["B2"]}], volume_ratio=1.0, part_kept=1.0)
     assert not named.clearly_fails
     # a fuse that lost the body is intended
@@ -216,7 +235,7 @@ def test_a_small_sized_removal_now_ranks_ahead_of_a_split() -> None:
     assert (by["defeature"].result, by["split_aligned"].result) == ("won", "survived")
 
 
-def test_an_unsized_removal_ranks_below_a_split_and_an_oversized_one_is_dropped() -> None:
+def test_an_unsized_removal_ranks_below_a_split_and_an_oversized_one_ranks_last() -> None:
     t = _small_defect_tournament({"defeature": None})
     by = {m.op: m for m in t.log.records if not m.params}
     won = next(m for m in t.log.records if m.result == "won")
@@ -224,4 +243,4 @@ def test_an_unsized_removal_ranks_below_a_split_and_an_oversized_one_is_dropped(
     t = _small_defect_tournament({"defeature": [{"id": "g1", "diag_mm": 25.0, "kind": "feature"}]})
     by = {m.op: m for m in t.log.records if not m.params}
     won = next(m for m in t.log.records if m.result == "won")
-    assert by["defeature"].result == T.NOT_SAME_PART and won.op == "split_aligned"
+    assert (by["defeature"].result, by["defeature"].same_part) == ("survived", SP.FAIL) and won.op == "split_aligned"

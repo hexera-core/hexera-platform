@@ -268,9 +268,6 @@ def deviation_of(diffs: Sequence[Any]) -> float | None:
 #: the reason key of a candidate stopped by the FILE wall (`PanelWallExhausted`): a wall stop, never a failed repair
 WALL = "wall"
 
-#: the reason key and result of a candidate the cheap same-part check clearly failed (`edit_check`)
-NOT_SAME_PART = "not_same_part"
-
 #: results that mean the candidate never reached heat (a)
 NOT_TRIED = ("unaimable", "not_entered", "not_run", "rejected")
 
@@ -1168,13 +1165,10 @@ class Tournament:
             same = self.same_part(ws, applied.ws, list(applied.diffs),
                                   volume_ratio=getattr(guarded, "volume_ratio", None),
                                   part_kept=getattr(guarded, "part_kept", None))
+            # a clear fail is NOT dropped (#593: the verifier, not the cheap check, has the last word on same-part):
+            # it plays on and `_rank` puts it below every pass and unreliable candidate, so it wins only when
+            # nothing better survives
             m.same_part = run.same_part = EC.rank_verdict(same)
-            if same.clearly_fails:
-                # clearly not the same part: dropped before the (costly) local check; the search goes on
-                self._set(run, applied=True, key=NOT_SAME_PART, reason="; ".join(same.reasons), heat="same_part",
-                          result=NOT_SAME_PART)
-                m.wall_s = round(self.clock() - t0, 3)
-                return run
         local_timeout = self._local_timeout()
         if local_timeout < min(MIN_LOCAL_S, self.local_timeout_s):
             self._set(run, applied=True, key=SLICE, heat="validity", result="not_checked",
@@ -1232,7 +1226,7 @@ class Tournament:
     @staticmethod
     def _rank(run: _Run, index: int) -> tuple:
         """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then the cheap same-part
-        check (a pass before an unreliable answer); then least change."""
+        check (a pass before an unreliable answer, a clear fail last - ranked, never dropped); then least change."""
         m = run.match
         sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
         # CRS rule 3: a destroyed part (`Guarded.destroyed`) is a strong fail signal - it wins a heat only when no
