@@ -143,8 +143,13 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
                                                 deadline=deadline)
             failed.update(more)
             return again, done, failed
-        # nothing came off: the part as it was, never the kernel's output (it may have reshaped what it left)
-        return (out if removed else shape), removed, failed
+        if removed or len(located) == 1:
+            return out if removed else shape, removed, failed
+        # NOTHING CAME OFF TOGETHER: the kernel's output is never taken (it may have reshaped what it left), and a
+        # set can fail together where its features come off one at a time - so one at a time, as for a failed call
+        for fid, _, _ in located:
+            failed.pop(fid, None)
+        why = "it removed none of them"
 
     logger.info("simplify: one defeaturing call over %d features failed (%s); one at a time",
                 len(located), why)
@@ -313,9 +318,9 @@ def _lost_marks_are_the_cause(picks: Mapping, load_source: str, note_kind: str) 
 
 
 def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
-    """Every pick's approximate box on `shape`, from what the stage stored of it (its centroid, and a square of its
-    area): kept whether or not resolve_picks found its face, so a mark that could not be matched still protects the
-    features beside where it was made."""
+    """Every pick's box on `shape`, from what the stage stored of it: the face's own box where the mark carries one
+    (face_map.signature), else - a mark stored before - a square of its area round its centroid. Kept whether or not
+    resolve_picks found its face, so a mark that could not be matched still protects the features where it was made."""
     s, _ = _pick_scale(shape, picks)
     if s <= 0:
         return []
@@ -324,9 +329,15 @@ def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
         for p in list(picks.get(role) or [])[:20]:
             try:
                 sig = p["sig"]
+                box = sig.get("box_m")
+                if isinstance(box, (list, tuple)) and len(box) == 6:
+                    lo_hi = [float(v) / s for v in box]
+                    if all(math.isfinite(v) for v in lo_hi) and all(lo_hi[i] <= lo_hi[i + 3] for i in range(3)):
+                        out.append(tuple(lo_hi))
+                        continue
                 c = [float(v) / s for v in sig["centroid_m"]]
                 half = math.sqrt(max(float(sig["area_m2"]), 0.0)) / s / 2.0
-            except (KeyError, TypeError, ValueError):
+            except (AttributeError, KeyError, TypeError, ValueError):
                 continue
             out.append(tuple(c[i] - half for i in range(3)) + tuple(c[i] + half for i in range(3)))
     return out

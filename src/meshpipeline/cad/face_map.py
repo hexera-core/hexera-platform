@@ -262,7 +262,19 @@ def label(fm: FaceMap, k: int) -> str:
 
 def signature(fm: FaceMap, k: int, *, scale: float = 1.0) -> dict:
     """What a run re-checks to know face k is still the face the user picked: its area, centre and normal, in the
-    skin's unit (`scale` as in face_at)."""
+    skin's unit (`scale` as in face_at). With them its box (min xyz, max xyz) from its own triangles: where the face
+    cannot be matched again, a simplification still keeps clear of all of it, not only of a square round its centre."""
+    sig = _place(fm, k, scale=scale)
+    sel = fm.tris[fm.label == k]
+    if len(sel):
+        pts = fm.xyz[np.unique(sel.ravel())].astype(np.float64) * scale
+        sig["box_m"] = [float(v) for v in pts.min(axis=0)] + [float(v) for v in pts.max(axis=0)]
+    return sig
+
+
+def _place(fm: FaceMap, k: int, *, scale: float = 1.0) -> dict:
+    """Face k's area, centre and normal in the skin's unit: what matching compares (never the box, which costs a pass
+    over every triangle and is asked for once per face matched)."""
     return {"area_m2": float(fm.area_m2[k]) * scale * scale,
             "centroid_m": [float(v) * scale for v in fm.centroid_m[k]],
             "normal": [float(v) for v in fm.normal[k]]}
@@ -277,7 +289,7 @@ def same_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> bool:
         cen = np.asarray(sig["centroid_m"], dtype=float).reshape(3)
     except (ValueError, KeyError, TypeError):
         return False
-    mine = signature(fm, k, scale=scale)
+    mine = _place(fm, k, scale=scale)
     if abs(mine["area_m2"] - area) > SAME_AREA_SHARE * max(area, 1e-300):
         return False
     return float(np.linalg.norm(np.asarray(mine["centroid_m"]) - cen)) <= SAME_CENTRE_SHARE * fm.diag_m * scale

@@ -149,9 +149,12 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
         if isinstance(out.get("said"), str):
             out["said"] = _as_meshed(out["said"], state) if delivered else _unmeshed(out["said"])
             if not delivered and out.get("ran"):
-                # simplified, then no mesh came: no claim of a smaller mesh or a faster solve
-                out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.",
-                                                  "before meshing, but no mesh was delivered.")
+                # simplified, then the run failed: no claim of a smaller mesh or a faster solve. "Signed off", not "no
+                # mesh": a run the reviewer would not pass can still show the mesh it built
+                out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.", UNDELIVERED_ENDING)
+            if not delivered and out.get("outcome") in ("rebuilt", "rebuilt_after_removal"):
+                # the rebuild itself failed: no "this mesh was rebuilt" of a mesh the run did not deliver
+                out["said"] = REBUILD_UNDELIVERED
         return out
     except Exception:  # noqa: BLE001 - the section is a view; a broken one is a smaller one
         logger.warning("simplify result: the section could not be built", exc_info=True)
@@ -159,6 +162,13 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
         ran = _ran_by_lineage(state)
         return {"asked": state.get("simplify_requested") is True, "ran": ran,
                 "said": FALLBACK_SAID if ran else ""}
+
+
+#: how a simplified run that then failed ends its sentence
+UNDELIVERED_ENDING = "before meshing, but the run ended without a signed-off mesh."
+#: a dispute's rebuild that failed
+REBUILD_UNDELIVERED = ("Not simplified: the mesh was to be rebuilt from your part as uploaded, but the run ended "
+                       "without a signed-off mesh.")
 
 
 #: the card's words when a simplified run's section could not be built (an unsimplified one then says nothing)

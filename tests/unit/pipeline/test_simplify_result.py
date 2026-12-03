@@ -425,6 +425,11 @@ def test_a_disputes_rebuild_says_it_meshed_the_part_as_uploaded():
     assert rebuilt["outcome"] == "rebuilt_after_removal" and "back in it" in rebuilt["said"] and rebuilt["ran"] is False
     plain = section({"simplify_requested": True, "retry_count": 1, "user_dispute": {"of_job_id": "job-a"}})
     assert plain["outcome"] == "rebuilt" and plain["said"] == OUTCOME_WORDS["rebuilt"]
+    # the rebuild itself failed: never "this mesh was rebuilt" of a mesh the run did not deliver
+    failed = section({"simplify_requested": True, "retry_count": 1,
+                      "user_dispute": {"of_job_id": "job-a", "parent_simplify_lineage": parent}}, delivered=False)
+    assert failed["outcome"] == "rebuilt_after_removal" and "this mesh" not in failed["said"]
+    assert failed["said"].endswith("without a signed-off mesh.")
     # the re-review that delivered the parent's mesh again still says nothing of it here
     assert section({"simplify_requested": True, "retry_count": 0,
                     "user_dispute": {"of_job_id": "job-a", "parent_simplify_lineage": parent}})["said"] == ""
@@ -443,4 +448,4 @@ def test_a_simplified_run_that_delivered_no_mesh_claims_no_faster_solve():
     state = {"simplify_requested": True, "simplify_attempt": SIMPLIFIED}
     assert "solve faster" in section(state)["said"]
     failed = section(state, delivered=False)["said"]
-    assert "solve faster" not in failed and "before meshing, but no mesh was delivered." in failed
+    assert "solve faster" not in failed and "before meshing, but the run ended without a signed-off mesh." in failed

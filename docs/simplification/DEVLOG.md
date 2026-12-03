@@ -1977,3 +1977,30 @@ Kept, with reasons:
 - A measure of the upload that overruns its bound keeps running in its thread until the kernel returns; the run
   no longer waits for it (the AI clock starts at the bound), and the thread holds no lock the run needs.
 - The screen margin (the owner's) and the branch's size (the split, above).
+
+## 2026-12-05 - a twenty-fifth review: two defects and two small ones fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a joint removal the kernel called a success but that took nothing off (a reshaped body, every feature still there) was refused as "could not be removed cleanly" without trying the features one at a time, which runs only when the joint call fails outright | a joint call that removed none of several features is treated as a failed one: each is tried alone, under the same clock and the same left-in-place test |
+| 2 | a mark that could not be matched on the part protected only a square of its area round its centre, short of the ends of a long or curved face (a 100 mm bore protected over about 56 mm): a fillet at its mouth could be removed from a face the customer marked | the face map's signature carries the face's own box from its triangles (`box_m`), and the protection uses it; a mark stored before keeps the square. Matching a face still compares its area and centre only, so the box costs one pass over the triangles per mark, never one per face matched |
+| 3 | small: a simplified run that failed but still shows the mesh the reviewer would not pass said "no mesh was delivered" | "the run ended without a signed-off mesh" |
+| 4 | small: a dispute's rebuild that failed still said "this mesh was rebuilt from your part as uploaded" | "the mesh was to be rebuilt from your part as uploaded, but the run ended without a signed-off mesh" |
+
+Kept, with reasons: the measure of the upload that overruns its bound (the twenty-fourth review's reason, checked
+this time): its `_PENDING` entry is keyed on its own temporary workspace, and with the suspect checks off it only
+reads the measure cache, never writes it, so nothing it touches is shared with the run. What it costs is CPU until
+it returns, and only when the upload was not measured before (the stage card measured this same file, so the cache
+usually answers at once). The simplified STEP stays offered on a delivered run only: a run that failed delivers
+nothing. The screen margin (the owner's) and the branch's size (the split, above).
+
+Verified (the twenty-third and twenty-fourth reviews, 22d930639), live on raymond as a pair: unticked asks nothing,
+nothing removed, no gaps; ticked, 24 fillets removed (0.003%, check 39.2 s), simplified, built from simplified
+geometry, no gaps. (The twenty-second review's deploy, e3f7a4071: ticked the same, 0.003%, check 34.1 s; its unticked
+drive did not see the stage's box within five minutes of a cold start and made no run, so the drive now waits ten.)
+
+Rescreened (the twenty-fifth review, rs23): 46 of 47 identical to rs22. nist_ctc_05 was refused at the check's
+120 s limit (verify 118.1 s) where rs22 kept 13 at 115.6 s; rerun alone, twice each, the commit before this review
+and this one both refuse it at 118.1 s with the test suite loading the machine's other cores: the part sits at its
+limit, which is load, not the change (the package check calls the kernel directly, not the removal this review
+changed). A refusal meshes it as uploaded.

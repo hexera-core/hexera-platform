@@ -833,6 +833,49 @@ def test_a_removal_that_took_nothing_off_hands_back_the_part_as_it_was(monkeypat
     assert out is original and removed == [] and failed == {"a": "the kernel left it in place"}
 
 
+def test_a_lost_mark_protects_its_whole_face_not_a_square_round_its_centre(tmp_path):
+    # a long face: the plate's 200 mm side. A square of its area round its centre falls short of its ends; the box the
+    # face map stored with the mark covers all of it. A mark stored before (no box) keeps the square
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.simplify import pick_boxes
+    src = _write_plate(tmp_path / "part.step")
+    shape = _read_shape(src)
+    boxes = _faces_of(src)
+    side = max(range(1, len(boxes) + 1), key=lambda i: boxes[i - 1][3] - boxes[i - 1][0])
+    old = _pick(src, side)
+    b = boxes[side - 1]
+    new = {**old, "sig": {**old["sig"], "box_m": [v * 1e-3 for v in b]}}
+    got = pick_boxes(shape, {"held": [new], "loaded": [], "diag_m": _diag_m(src)})
+    assert got == [pytest.approx(tuple(b), abs=1e-6)]
+    square = pick_boxes(shape, {"held": [old], "loaded": [], "diag_m": _diag_m(src)})[0]
+    assert square[3] - square[0] < b[3] - b[0]
+    bad = {**old, "sig": {**old["sig"], "box_m": [1, 1, 1, 0, 0, 0]}}           # an inverted box: the square instead
+    assert pick_boxes(shape, {"held": [bad], "loaded": [], "diag_m": _diag_m(src)}) == [pytest.approx(square)]
+
+
+def test_a_set_the_kernel_left_whole_is_tried_one_at_a_time(monkeypatch):
+    # the joint call "succeeds" but takes nothing off (a reshaped body, every feature still there): each feature is
+    # then tried alone, as for a failed joint call - never refused as unremovable on the joint call alone
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify import verify as V
+    original = frozenset({"a1", "b1", "body"})
+    calls = []
+
+    def defeature(shape, faces):
+        calls.append(sorted(faces))
+        if len(faces) > 1:
+            return frozenset(set(shape) | {"reshaped"}), ""
+        return frozenset(set(shape) - set(faces)), ""
+    monkeypatch.setattr(V, "defeature", defeature)
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    out, removed, failed = S.remove_features(original, [("a", ["a1"]), ("b", ["b1"])], 1e-6)
+    assert removed == ["a", "b"] and failed == {}
+    assert out == frozenset({"body"})
+    assert calls == [["a1", "b1"], ["a1"], ["b1"]]
+
+
 def test_a_part_whose_volume_cannot_be_measured_is_refused_not_passed(monkeypatch):
     from meshpipeline.cad.simplify import simplify as S
     from meshpipeline.cad.simplify import verify as V

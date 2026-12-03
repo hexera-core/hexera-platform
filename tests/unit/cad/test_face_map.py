@@ -104,3 +104,12 @@ def test_an_assemblys_faces_carry_their_part():
     assert fm.names[0] == "Part_1_Face_1" and any(n.startswith("Part_2_Face_") for n in fm.names)
     k = FM.face_at(fm, _mm(25, 5, 10), [0, 0, 1])
     assert FM.label(fm, k).startswith("Part 2 face ")
+
+
+def test_a_signature_carries_the_faces_own_box_in_the_unit_in_force(plate):
+    # the bore through the plate: a 15 mm hole 4 mm deep, centred at (60, 30) - its box, not a square round its centre
+    k = next(i for i, kind in enumerate(plate.kind) if kind == "cylinder")
+    box = FM.signature(plate, k)["box_m"]
+    assert box[2] == pytest.approx(0.0, abs=1e-6) and box[5] == pytest.approx(0.004, abs=1e-6)
+    assert box[3] - box[0] == pytest.approx(0.015, rel=0.02) and (box[0] + box[3]) / 2 == pytest.approx(0.060, abs=1e-4)
+    assert FM.signature(plate, k, scale=25.4)["box_m"] == pytest.approx([v * 25.4 for v in box])
