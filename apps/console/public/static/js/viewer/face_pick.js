@@ -219,7 +219,7 @@ export function restoreMark(box, mark, sessionId) {
 function lightById(key, sessionId, id) {
   faceById(sessionId, id).then((f) => {
     const e = lit.get(key), h = (f && f.highlight) || {};
-    if (!e || f.id !== id || !h.points_b64 || !h.tris_b64) return;   // dropped meanwhile, or nothing to light
+    if (!e || !f || f.id !== id || !h.points_b64 || !h.tris_b64) return;   // dropped meanwhile, or nothing to light
     e.hl = { pts: b64f32(h.points_b64), tris: b64u32(h.tris_b64) };
     for (const v of views) { drawIn(e, v); v.rw.render(); }
   }).catch((err) => console.warn("face pick: a confirmed mark could not be lit", err && err.message));

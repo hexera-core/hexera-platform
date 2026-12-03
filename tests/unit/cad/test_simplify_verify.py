@@ -1357,3 +1357,28 @@ def test_both_solvers_say_their_timeout_in_the_clock_s_words():
     for src in (inspect.getsource(V.solve_ccx), inspect.getsource(fe_solve.solve_meshed)):
         at = src.index("ran past its time")
         assert '"timed_out": True' in src[at:at + 80]
+
+
+def test_the_check_trims_copies_never_the_parts_it_was_handed(monkeypatch):
+    # a Boolean may widen its arguments' tolerances: the caller writes `simplified` as the delivered STEP and rebuilds
+    # and T0-checks on `original`, so the trim (and, under a marked load, the removals on the trim) is made on copies
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    original = BRepPrimAPI_MakeBox(10.0, 2.0, 1.0).Shape()
+    simplified = BRepPrimAPI_MakeBox(10.0, 2.0, 1.0).Shape()
+    handed: list = []
+
+    class _Stop(Exception):
+        pass
+
+    def trim(shape, lc, diag):
+        handed.append(shape)
+        if len(handed) == 2:
+            raise _Stop
+        return shape
+    monkeypatch.setattr(V, "trim", trim)
+    with pytest.raises(_Stop):
+        V.verify_package(original, simplified, [], budget=0.001, margin=0.5, deadline=time.monotonic() + 60,
+                         max_tets=10_000, runner=lambda spec, budget_s: {})
+    assert len(handed) == 2
+    assert not handed[0].IsSame(original) and not handed[1].IsSame(simplified)
+    assert V.volume(handed[0]) == pytest.approx(V.volume(original))

@@ -1357,6 +1357,12 @@ def _abstain(features, why: str, *, budget: float, margin: float, driver=None) -
                           driver=dict(driver or {}), abstained=why)
 
 
+def _copy(shape):
+    """A deep copy of `shape` (its geometry too), so an OpenCASCADE operation on it never touches the caller's."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    return BRepBuilderAPI_Copy(shape, True, False).Shape()
+
+
 def too_large_to_check(original, lc: AnyLoadCase, max_tets: int) -> str:
     """Why the check would abstain on the ORIGINAL's size alone, or '' - known before any feature is removed, so a
     part it can never solve is not first put through the removal (nist_ftc_07: 60 s of removal clock, then the check
@@ -1365,8 +1371,7 @@ def too_large_to_check(original, lc: AnyLoadCase, max_tets: int) -> str:
     On a COPY: an OpenCASCADE Boolean may widen its argument's tolerances, and the part everything after this meshes
     must be the one uploaded (trimming the original itself here moved KFL08's meshes by a few dozen tets and its bound
     reading from -0.039% to -0.115%, 3 Dec)."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
-    original = BRepBuilderAPI_Copy(original, True, False).Shape()
+    original = _copy(original)
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
     t = trim(original, lc, diag)
@@ -1406,7 +1411,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
     lc: AnyLoadCase = load if load is not None else load_case(tight_bbox_of(original))
-    t_orig, t_simp = trim(original, lc, diag), trim(simplified, lc, diag)
+    # ON COPIES, as too_large_to_check: a Boolean may widen its arguments' tolerances, and the caller writes
+    # `simplified` as the delivered STEP and rebuilds, corner-checks and T0-checks on `original` after this - with a
+    # marked load the trim is the part itself, and the clusters' removals below run on it
+    t_orig, t_simp = trim(_copy(original), lc, diag), trim(_copy(simplified), lc, diag)
     wall = wall_thickness(t_orig, diag)
     h = mesh_size(diag, wall)
     driver_info: dict = {"h": h, "wall": wall, "diag": diag, "load_case": lc.to_dict()}

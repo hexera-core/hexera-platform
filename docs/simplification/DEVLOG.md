@@ -2026,3 +2026,17 @@ Kept, with reasons:
   branch under this branch's API is a mismatch any change to the dispatch has.
 - The "unchecked" marks wording, for records stored before the twenty-third review (the twenty-fourth's answer).
 - The branch's size: the split into six PRs, above.
+
+## 2026-12-05 - a twenty-seventh review: one defect and one small one fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the check trimmed the very shapes it was handed (`verify_package`: a plain Boolean on `original` and `simplified`), and a Boolean may widen its arguments' tolerances: the caller then wrote that `simplified` as the delivered STEP, and rebuilt, corner-checked and T0-checked on that `original` - with a marked load the trim is the part itself, so the clusters' removals ran on the original too. The same drift `too_large_to_check` copies to avoid (KFL08, 3 Dec) | both are trimmed as copies (`verify._copy`, the one `too_large_to_check` now uses too) |
+| 2 | small: a confirmed mark whose face the part no longer has (its face map gone: 404) logged an error each time its form was drawn again | skipped quietly |
+
+Kept, with a reason: a held and a loaded mark that land on one face are said as "could not all be matched" - chosen
+in an earlier review ("matched", not "found") so the words hold for that case too; it ends the same as a lost mark
+(the standard load, and the marks' places protected).
+
+Rescreened (the twenty-seventh review, rs24): 46 of 47 identical to rs22; nist_ctc_05 keeps 13 with hole13 in place
+of hole19 as its last, borderline one - the part's known timing variance in which borderline hole the clock reaches.
