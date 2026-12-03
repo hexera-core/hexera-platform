@@ -29,6 +29,7 @@ OUTCOME_WORDS = {
     "failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
     "not_promoted": "The simplified part could not be used, so the part was meshed as uploaded.",
     "not_proved": "The simplified part could not be proved in time, so the part was meshed as uploaded.",
+    "as_uploaded": "Not simplified: you chose to mesh your file as uploaded.",
 }
 
 
@@ -83,6 +84,11 @@ def section(state: Mapping) -> dict:
         return {"asked": state.get("simplify_requested") is True, "ran": False}
 
 
+def _as_uploaded(state: Mapping) -> bool:
+    from meshpipeline.pipeline import repair_goal
+    return repair_goal.repair_off(state)        # never raises: an unreadable choice is no choice
+
+
 def _section(state: Mapping) -> dict:
     asked = state.get("simplify_requested") is True
     attempt = state.get("simplify_attempt")
@@ -91,6 +97,10 @@ def _section(state: Mapping) -> dict:
     if not asked:
         return out
     outcome = str(attempt.get("outcome") or "")
+    if not attempt and _as_uploaded(state):
+        # "Mesh my file as uploaded" routes the run past repair and simplification alike (pipeline/graph.py
+        # route_after_engine_select): the run says that was the customer's choice, not a failure of the check
+        outcome = "as_uploaded"
     if not attempt.get("attempted"):
         out.update(outcome=outcome or "not_run",
                    said=OUTCOME_WORDS.get(outcome, "The part was meshed as uploaded."))

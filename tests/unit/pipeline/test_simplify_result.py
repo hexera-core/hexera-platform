@@ -241,3 +241,12 @@ def test_features_that_passed_alone_but_not_together_say_which_way_the_package_f
     assert "but removed together they measured +0.1200% (limit 0.10%)." in s["said"]
     s = _refused_together("package_not_verified", {"ok": False, "why": "the package did not solve"})
     assert "removed together they could not be measured." in s["said"]
+
+
+def test_a_simplification_the_customer_skipped_by_meshing_as_uploaded_says_so():
+    # "Mesh my file as uploaded" routes past repair and simplification alike: the run names the choice
+    s = section({"simplify_requested": True, "repair_goal": {"goal": "off"}})
+    assert s["outcome"] == "as_uploaded" and s["said"] == "Not simplified: you chose to mesh your file as uploaded."
+    # not the choice: worded as before
+    assert section({"simplify_requested": True})["said"] == "The part was meshed as uploaded."
+    assert section({"simplify_requested": True, "repair_goal": {"goal": "meshing"}})["outcome"] == "not_run"
