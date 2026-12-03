@@ -231,8 +231,9 @@ def _factory(record):
      {"features": ["hole1"], "estimated_change": None}),
     ({"simplify_lineage": {"features": ["hole1"], "meshed": False}}, {}),   # not what the delivered mesh came from
     # a dispute that delivered the mesh it was asked about again: what that mesh's job removed rides on
-    ({"simplify_lineage": {"features": ["hole1"], "estimated_change": -1e-5, "inherited_from": "a"}},
-     {"features": ["hole1"], "estimated_change": -1e-5}),
+    ({"simplify_lineage": {"features": ["hole1"], "estimated_change": -1e-5, "inherited_from": "a",
+                           "original": {"sha256": "u"}}},
+     {"features": ["hole1"], "estimated_change": -1e-5, "inherited_from": "a", "original": {"sha256": "u"}}),
     ({}, {}),
     (None, {}),
 ])

@@ -1449,8 +1449,10 @@ async def _run_async(req: JobRequest) -> dict:
         _simp_lineage = final_state.get("simplify_lineage") or {}
         from meshpipeline.pipeline.simplify_promote import simplified_cad_is_meshed
         # ONLY WHILE IT IS WHAT WAS MESHED: a handback that repaired the simplified part meshed other bytes, and those
-        # are handed back as the repaired CAD above
-        if _simp_lineage.get("simplified_geometry") and simplified_cad_is_meshed(final_state):
+        # are handed back as the repaired CAD above - and only on a run that delivers a mesh: it is offered as the part
+        # the mesh was built from, which a failed run has none of
+        if (final_status == JobStatus.succeeded and _simp_lineage.get("simplified_geometry")
+                and simplified_cad_is_meshed(final_state)):
             from meshpipeline.application.execution_fence import (
                 StaleWorkerFenced as _SimpFenced,
             )

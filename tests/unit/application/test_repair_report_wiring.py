@@ -60,8 +60,10 @@ def test_the_delivery_cannot_change_the_runs_status():
     body = _finalize_body()
     after = body[body.index("deliver_repair_report("):]
     block = after[:after.index("if final_status == JobStatus.succeeded:")]
-    # evidence is not a deliverable: nothing in this block may reassign the terminal decision
-    assert "final_status =" not in block
+    # evidence is not a deliverable: nothing in this block may reassign the terminal decision (reading it - the
+    # simplified STEP is handed back only on a success - is not reassigning it)
+    import re
+    assert not re.search(r"\bfinal_status\s*=(?!=)", block)
     assert "_decision =" not in block
     assert "apply_delivery" not in block
 

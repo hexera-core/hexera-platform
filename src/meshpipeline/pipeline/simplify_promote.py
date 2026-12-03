@@ -125,7 +125,9 @@ def _inherited_record(state) -> dict:
     if not isinstance(parent, dict) or not parent or int(state.get("retry_count", 0) or 0) != 0:
         return {}
     return {"features": list(parent.get("features") or []), "estimated_change": parent.get("estimated_change"),
-            "inherited_from": str(dispute.get("of_job_id") or "")}
+            **{k: dict(parent[k]) for k in ("original", "simplified") if isinstance(parent.get(k), dict) and parent[k]},
+            # the job that simplified it, through any number of disputes that delivered the same mesh again
+            "inherited_from": str(parent.get("inherited_from") or dispute.get("of_job_id") or "")}
 
 
 def simplify_lineage_record(state) -> dict:

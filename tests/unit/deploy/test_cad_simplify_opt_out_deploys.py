@@ -55,3 +55,20 @@ def test_the_tick_reaches_the_api_the_fleet_and_the_worker_env():
     assert 'API_ENV_PAIRS+=("CAD_SIMPLIFY_ENABLED=${CAD_SIMPLIFY_ENABLED}")' in API.read_text(encoding="utf-8")
     assert 'WORKER_METADATA+=("cad-simplify-enabled=${CAD_SIMPLIFY_ENABLED}")' in FLEET.read_text(encoding="utf-8")
     assert '"cad-simplify-enabled:CAD_SIMPLIFY_ENABLED"' in BOOT.read_text(encoding="utf-8")
+
+
+def test_the_api_never_carries_the_simplify_choice_to_an_older_fleet():
+    # with the tick on, the API puts the customer's simplification choice in every dispatch: an older fleet refuses an
+    # unknown key, so `app` with `cad_simplify` must bring `fleet` along
+    wf = WORKFLOW.read_text(encoding="utf-8")
+    assert "DISPATCH_CAD_SIMPLIFY: ${{ github.event.inputs.cad_simplify }}" in wf
+    start = wf.index('            if [ "${DISPATCH_CAD_SIMPLIFY:-false}" = "true" ]')
+    guard = wf[start:wf.index("            fi\n", start) + len("            fi\n")]
+
+    def ok(app: str, fleet: str, simplify: str) -> bool:
+        script = f'_app="{app}"; _fleet="{fleet}"\n{guard}\necho fine'
+        out = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", "DISPATCH_CAD_SIMPLIFY": simplify},
+                             capture_output=True, text=True)
+        return out.returncode == 0 and "fine" in out.stdout
+    assert not ok("true", "false", "true")
+    assert ok("true", "true", "true") and ok("true", "false", "false") and ok("false", "false", "true")

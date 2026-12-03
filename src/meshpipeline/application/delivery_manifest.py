@@ -65,8 +65,9 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
     repaired = bool(lineage)
     _raw_simp = fr.get("simplify_lineage")
     simp: dict = dict(_raw_simp) if isinstance(_raw_simp, Mapping) else {}
-    # built from simplified geometry: the simplified STEP itself, or that part as a handback repaired it
-    simplified = bool(simp.get("meshed") or simp.get("repaired_after"))
+    # built from simplified geometry: the simplified STEP itself, or that part as a handback repaired it, or (a dispute
+    # that delivered the disputed mesh again) the mesh another job built from it - `inherited_from` names that job
+    simplified = bool(simp.get("meshed") or simp.get("repaired_after") or simp.get("inherited_from"))
 
     parcel = {
         "manifest_version": DELIVERY_MANIFEST_VERSION,
@@ -127,8 +128,9 @@ def evidence_gaps(parcel: Mapping) -> list[str]:
             gaps.append("the repaired delivery does not identify the original upload")
     _simp = parcel.get("simplify_lineage") or {}
     if parcel.get("built_from_simplified_geometry"):
-        # handed back as the repaired CAD when a handback repaired it (the repaired-file gap above covers that)
-        if "simplified_cad" not in classes and not _simp.get("repaired_after"):
+        # handed back as the repaired CAD when a handback repaired it (the repaired-file gap above covers that), and
+        # with the job that simplified it when this run delivered that job's mesh again
+        if "simplified_cad" not in classes and not _simp.get("repaired_after") and not _simp.get("inherited_from"):
             gaps.append("this mesh was built from simplified geometry the customer cannot download")
         if not parcel.get("source_identity"):
             gaps.append("the simplified delivery does not identify the geometry it replaced")

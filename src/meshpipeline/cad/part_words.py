@@ -808,9 +808,15 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
         kept: list[str] = []        # the faces on this run's surface
         kept_from: list[str] = []   # ...as the user picked them, for their labels
         gone: list[str] = []
-        for i, f in enumerate(ids):
-            sig = sigs[i] if i < len(sigs) and isinstance(sigs[i], Mapping) else None
-            now = FM.find_face(fm, f, dict(sig)) if fm is not None and sig is not None else None
+        own: list[Mapping | None] = [sigs[i] if i < len(sigs) and isinstance(sigs[i], Mapping) else None
+                                     for i in range(len(ids))]
+        # the picks still on their own numbers first, so a renumbered one is never matched onto a face another pick
+        # names as it is - whatever order they were picked in
+        exact = frozenset(f for f, sg in zip(ids, own, strict=True)
+                          if fm is not None and sg is not None and FM.same_face(fm, f, dict(sg)))
+        for f, sig in zip(ids, own, strict=True):
+            now = (f if f in exact else FM.find_face(fm, f, dict(sig), taken=exact)
+                   if fm is not None and sig is not None else None)
             if now is None:
                 gone.append(f)
             elif now not in kept:

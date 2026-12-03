@@ -46,20 +46,39 @@ def test_approval_reads_the_choice_once_and_only_where_simplification_is_on(monk
     from meshpipeline.agents.intake import approval
     log = logging.getLogger("t")
     monkeypatch.setattr("meshpipeline.application.geometry_confirmation.confirmed_simplify_choice",
-                        lambda sid: (True, MARKS))
+                        lambda sid, strict=False: (True, MARKS))
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert asyncio.run(approval._simplify_choice("s", logger=log)) is None      # the payload it always was
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": True, "faces": MARKS}
     # unticked is carried too: a later tick on the same session must not reach this run
     monkeypatch.setattr("meshpipeline.application.geometry_confirmation.confirmed_simplify_choice",
-                        lambda sid: (False, {}))
+                        lambda sid, strict=False: (False, {}))
     assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": False, "faces": {}}
 
-    def _broken(sid):
+    # a store that failed is not "not asked": nothing is carried, and the run reads the confirmation at start
+    def _broken(sid, strict=False):
         raise RuntimeError("store down")
     monkeypatch.setattr("meshpipeline.application.geometry_confirmation.confirmed_simplify_choice", _broken)
-    assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": False, "faces": {}}
+    assert asyncio.run(approval._simplify_choice("s", logger=log)) is None
+
+
+def test_a_strict_read_tells_no_confirmation_from_a_store_that_failed(monkeypatch):
+    from meshpipeline.application import geometry_confirmation as conf
+    from meshpipeline.contracts import object_storage
+
+    class _Store:
+        def __init__(self, exc):
+            self.exc = exc
+
+        def get_bytes(self, object_key):
+            raise self.exc
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: _Store(object_storage.ObjectNotFound("none")))
+    assert conf.confirmed_simplify_choice("s", strict=True) == (False, {})          # not confirmed: not asked
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: _Store(TimeoutError("store")))
+    with pytest.raises(TimeoutError):
+        conf.confirmed_simplify_choice("s", strict=True)
+    assert conf.confirmed_simplify_choice("s") == (False, {})                      # the lenient read as before
 
 
 def test_the_run_takes_the_dispatched_choice_not_the_sessions_current_one():

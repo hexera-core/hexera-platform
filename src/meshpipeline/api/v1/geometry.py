@@ -98,7 +98,8 @@ async def _marked_faces(session_id: str, body) -> dict:
     except Exception as exc:  # noqa: BLE001 - the marks are optional: an unreadable face map drops them, never the confirmation
         logger.warning("geometry confirm: the marked faces could not be checked (%s) - the standard load is used",
                        type(exc).__name__)
-        return {"dropped": [f.id for f in (*body.simplify_held, *body.simplify_loaded)]}
+        # in the words face_pick.verify drops a mark in: its label, else its id
+        return {"dropped": [str(getattr(f, "label", "") or f.id) for f in (*body.simplify_held, *body.simplify_loaded)]}
     return {"held": held, "loaded": loaded, "diag_m": diag_m, **({"dropped": lost} if lost else {})}
 
 

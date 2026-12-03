@@ -209,6 +209,17 @@ def test_a_simplified_part_a_handback_repaired_is_still_simplified_geometry_and_
     assert evidence_gaps(manifest) == []
 
 
+def test_a_dispute_that_delivered_a_simplified_mesh_again_says_what_it_was_built_from():
+    # accept mode: the same mesh, built from geometry another job simplified - said, with that job named; its STEP was
+    # delivered there, so its absence here is no gap
+    inherited = {k: _SIMP[k] for k in ("original", "simplified", "features", "estimated_change")}
+    manifest = build(job_id="j2", artifacts=[_Row(ArtifactType.mesh_bundle)],
+                     final_result=_delivered(simplify_lineage={**inherited, "inherited_from": "j1"}))
+    assert manifest["built_from_simplified_geometry"] is True
+    assert manifest["simplify_lineage"]["inherited_from"] == "j1" and manifest["source_identity"] == _SIMP["original"]
+    assert evidence_gaps(manifest) == []
+
+
 def test_an_older_record_without_the_upload_still_names_the_repairs_original():
     manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle)],
                      final_result=_delivered(repair_lineage={"original": {"sha256": "a" * 64}}))
@@ -221,3 +232,14 @@ def test_after_a_repair_the_source_is_still_the_upload():
                                              _Row(ArtifactType.repair_report), _Row(ArtifactType.simplified_cad)],
                      final_result=_delivered(repair_lineage={"original": upload}, simplify_lineage=_SIMP))
     assert manifest["source_identity"] == upload and evidence_gaps(manifest) == []
+
+
+def test_the_simplified_step_is_handed_back_only_on_a_run_that_delivers_a_mesh():
+    # it is offered as the part the mesh was built from: a failed run built none
+    import inspect
+
+    import meshpipeline.application.pipeline_run as pr
+    body = inspect.getsource(pr)
+    at = body.index("await deliver_simplified_cad(")
+    gate = body.rindex("if (final_status == JobStatus.succeeded and _simp_lineage.get(\"simplified_geometry\")", 0, at)
+    assert at - gate < 2500

@@ -1725,3 +1725,19 @@ are; not done here.
 | 3 | a dispute of a dispute lost the note: a dispute run promotes nothing, so its record named no removals, though it delivered the simplified mesh again | a dispute that re-delivered the disputed mesh (`retry_count` 0) records the removals it inherited (`inherited_from`, never `meshed` - the manifest's claims are unchanged), and the reader accepts them |
 | 4 | small: matching a renumbered pick looked every face up by name, O(N^2) per pick | one vectorised pass over the map |
 | 5 | small: two picks that now find one face dropped the second without a word | it is told as gone |
+
+## 2026-12-04 (late) - a twelfth review: three defects and three small ones fixed, one checked and dismissed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the approval's read of the choice could not tell a store that failed from "not confirmed", so a blip wrote "not asked" into the dispatch for good | a strict read raises on a failed store; the approval then carries nothing and the run reads the confirmation at start |
+| 2 | the simplified STEP was handed back on a failed run, offered as the part a mesh that does not exist was built from | handed back only on a run that succeeded |
+| 3 | a dispute that delivered the parent's simplified mesh again said it was not built from simplified geometry | the inherited record carries the parent's identities; the manifest counts `inherited_from` as simplified, names the source, and does not ask for a STEP that was delivered with the job it names |
+| 4 | small: the API deployed with cad_simplify but without fleet would put a key in every dispatch that older workers refuse | the deploy workflow refuses `cad_simplify` with `app` unless `fleet` is ticked too |
+| 5 | small: with several picks, a pick that still named its face could be told as gone when a renumbered pick was matched onto it first | picks on their own numbers are resolved first; a renumbered one is matched only onto a face no pick names |
+| 6 | small: marks dropped for an unreadable face map were stored as ids, others as labels | labels on both paths |
+
+Checked and dismissed: that a timed-out attempt's check solves outlive the node's wait. They run in child processes
+bounded by the attempt's own deadline (less CHILD_MARGIN_S) and killed as a process group on it, and that deadline
+falls before the wait ends (DEADLINE_MARGIN_S plus the staging reserve); kernel calls in the thread start no later
+than it (the seventh review).

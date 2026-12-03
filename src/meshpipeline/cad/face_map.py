@@ -283,10 +283,10 @@ def same_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> bool:
     return float(np.linalg.norm(np.asarray(mine["centroid_m"]) - cen)) <= SAME_CENTRE_SHARE * fm.diag_m * scale
 
 
-def find_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> str | None:
+def find_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0, taken: frozenset = frozenset()) -> str | None:
     """The face of this map that is the one picked as `name` with `sig`: `name` itself when it still has that area and
     centre, else the ONE face that does (a repaired or simplified part numbers its faces afresh), else None - two
-    that fit are not told apart by guessing."""
+    that fit are not told apart by guessing. `taken`: faces other picks already are, never offered again."""
     if same_face(fm, name, sig, scale=scale):
         return str(name)
     try:
@@ -299,7 +299,7 @@ def find_face(fm: FaceMap, name: str, sig: dict, *, scale: float = 1.0) -> str |
     cents = np.asarray(fm.centroid_m, dtype=float).reshape(-1, 3) * scale
     fit = ((np.abs(areas - area) <= SAME_AREA_SHARE * max(area, 1e-300))
            & (np.linalg.norm(cents - cen, axis=1) <= SAME_CENTRE_SHARE * fm.diag_m * scale))
-    hits = [fm.names[k] for k in np.flatnonzero(fit) if fm.names[k] != str(name)]
+    hits = [fm.names[k] for k in np.flatnonzero(fit) if fm.names[k] != str(name) and fm.names[k] not in taken]
     return hits[0] if len(hits) == 1 else None   # two that fit: never guessed between
 
 

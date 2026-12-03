@@ -188,9 +188,9 @@ def test_a_face_map_that_cannot_be_read_drops_the_marks_never_the_confirmation(f
     def _broken(*a, **k):
         raise TimeoutError("store")
     monkeypatch.setattr(face_pick, "verify", _broken)
-    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Top face"}],
                                                      simplify_loaded=[{"id": "Face_2"}])))
-    assert out == {"dropped": ["Face_1", "Face_2"]}
+    assert out == {"dropped": ["Top face", "Face_2"]}                    # labels, as verify drops them
     monkeypatch.setattr(face_pick, "verify", lambda sid, faces: (list(faces), []))
     monkeypatch.setattr(face_pick, "part_diag_m", _broken)
     assert asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))["dropped"] == ["Face_1"]

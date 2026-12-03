@@ -385,7 +385,15 @@ async def parent_simplify_lineage(session_factory, parent_id: str, *, jlog) -> d
     if not isinstance(lineage, Mapping) or not (lineage.get("meshed") or lineage.get("repaired_after")
                                                 or lineage.get("inherited_from")):
         return {}
-    return {"features": list(lineage.get("features") or []), "estimated_change": lineage.get("estimated_change")}
+    out = {"features": list(lineage.get("features") or []), "estimated_change": lineage.get("estimated_change")}
+    # ...and which geometry it replaced and the simplified bytes, so a dispute that delivers that mesh again can name
+    # them in its own delivery manifest
+    for key in ("original", "simplified"):
+        if isinstance(lineage.get(key), Mapping) and lineage.get(key):
+            out[key] = dict(lineage[key])
+    if lineage.get("inherited_from"):
+        out["inherited_from"] = str(lineage["inherited_from"])
+    return out
 
 
 async def seed_dispute_run(state: PipelineState, user_dispute: Mapping, *,

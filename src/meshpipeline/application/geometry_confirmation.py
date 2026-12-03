@@ -585,18 +585,24 @@ SIMPLIFY_SENTENCE = simplify_sentence(True)
 SIMPLIFY_SENTENCE_MARKED = simplify_sentence(True, own_load=True)
 
 
-def _confirmed_record(session_id: str) -> dict:
-    """The stored confirmation, or {} when there is none or it cannot be read."""
+def _confirmed_record(session_id: str, *, strict: bool = False) -> dict:
+    """The stored confirmation, or {} when there is none or it cannot be read. `strict`: a store that FAILED (anything
+    but "no such object") raises instead, so a caller that writes the answer down for good can tell "not confirmed"
+    from "could not tell" (agents/intake/approval._simplify_choice)."""
     import json
 
     if not session_id:
         return {}
     from meshpipeline.application.geometry_check import check_object_key
-    from meshpipeline.contracts.object_storage import get_object_store
+    from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
     try:
         record = json.loads(get_object_store().get_bytes(
             object_key=check_object_key(session_id, "confirmed.json")))
+    except ObjectNotFound:
+        return {}
     except Exception:  # noqa: BLE001 - unknown is "not asked", never a refusal
+        if strict:
+            raise
         return {}
     return record if isinstance(record, dict) else {}
 
@@ -608,10 +614,11 @@ def _simplify_of(record: dict) -> tuple[bool, dict]:
     return True, (dict(faces) if isinstance(faces, dict) and (faces.get("held") or faces.get("loaded")) else {})
 
 
-def confirmed_simplify_choice(session_id: str) -> tuple[bool, dict]:
+def confirmed_simplify_choice(session_id: str, *, strict: bool = False) -> tuple[bool, dict]:
     """(confirmed_simplify, confirmed_simplify_faces) from ONE read of the stored confirmation, so a
-    re-confirmation between two reads can never pair one confirmation's tick with another's marks."""
-    return _simplify_of(_confirmed_record(session_id))
+    re-confirmation between two reads can never pair one confirmation's tick with another's marks. `strict`: a store
+    that failed raises (_confirmed_record)."""
+    return _simplify_of(_confirmed_record(session_id, strict=strict))
 
 
 def confirmed_simplify(session_id: str) -> bool:

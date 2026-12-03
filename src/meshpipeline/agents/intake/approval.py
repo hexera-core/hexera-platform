@@ -693,8 +693,9 @@ async def _repair_goal(sessions, organization_id: str, session_id, approved: dic
 
 async def _simplify_choice(session_id, *, logger) -> dict | None:
     """The run's simplification choice, {"requested", "faces"}, read from the stage's confirmation at approval; None
-    on a deployment with simplification off (the payload is then the one it always was). Never fails the approval:
-    an unreadable confirmation is "not asked"."""
+    on a deployment with simplification off (the payload is then the one it always was), and when the store could
+    not be read - carried as "not asked" it would be so for good, so the run reads the confirmation itself at start.
+    Never fails the approval."""
     import asyncio
 
     import meshpipeline.settings.cad_simplify as scfg
@@ -702,10 +703,11 @@ async def _simplify_choice(session_id, *, logger) -> dict | None:
         return None
     from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
     try:
-        requested, faces = await asyncio.to_thread(confirmed_simplify_choice, str(session_id))
+        requested, faces = await asyncio.to_thread(confirmed_simplify_choice, str(session_id), strict=True)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("approval: the simplification choice could not be read (%s)", type(exc).__name__)
-        requested, faces = False, {}
+        logger.warning("approval: the simplification choice could not be read (%s) - the run reads it at start",
+                       type(exc).__name__)
+        return None
     return {"requested": bool(requested), "faces": dict(faces) if requested else {}}
 
 

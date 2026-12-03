@@ -203,3 +203,13 @@ def test_a_dispute_that_delivered_the_disputed_mesh_again_records_what_it_inheri
                                               "inherited_from": "job-a"}
     assert simplify_lineage_record({**state, "retry_count": 1}) == {}          # rebuilt: its own, unsimplified part
     assert simplify_lineage_record({"user_dispute": {"of_job_id": "job-a"}}) == {}
+
+
+def test_an_inherited_record_names_the_geometry_and_the_job_that_simplified_it():
+    from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
+    parent = {"features": ["hole1"], "estimated_change": -1e-5, "original": {"sha256": "u"},
+              "simplified": {"sha256": "s"}, "inherited_from": "job-a"}
+    rec = simplify_lineage_record({"user_dispute": {"of_job_id": "job-b", "parent_simplify_lineage": parent},
+                                   "retry_count": 0})
+    # a dispute of a dispute still names job-a, the job that simplified the part
+    assert rec["inherited_from"] == "job-a" and rec["original"] == {"sha256": "u"} and rec["simplified"] == {"sha256": "s"}

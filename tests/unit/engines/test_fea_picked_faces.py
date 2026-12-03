@@ -147,6 +147,11 @@ def test_a_picked_face_renumbered_by_a_simplification_is_found_by_its_area_and_c
     ps = PW.with_picks(None, req, surface)
     assert ps["features"] == {"Pick_1": [bore["id"]]}
     assert ps["dropped"] == [f'"{LOCAL}": the face you picked (the other) {PW.GONE_WORDS}']
+    # ...whichever comes first: the pick that names the face as it is keeps it
+    req["local"][0].update(faces=[other, bore["id"]], labels=["the other", bore["label"]])
+    ps = PW.with_picks(None, req, surface)
+    assert ps["features"] == {"Pick_1": [bore["id"]]}
+    assert ps["dropped"] == [f'"{LOCAL}": the face you picked (the other) {PW.GONE_WORDS}']
 
 
 def test_a_pick_two_faces_fit_is_never_guessed():
@@ -163,6 +168,7 @@ def test_a_pick_two_faces_fit_is_never_guessed():
     _Map.centroid_m = np.array([[0.0, 0, 0], [5.0, 0, 0], [9.0, 0, 0]])
     assert FM.find_face(_Map(), "Face_1", sig) == "Face_2"              # one fits: that one
     assert FM.find_face(_Map(), "Face_2", sig) == "Face_2"              # its own number first
+    assert FM.find_face(_Map(), "Face_1", sig, taken=frozenset({"Face_2"})) is None   # another pick's face
 
 
 def test_a_unit_typed_with_the_pick_is_read_back_in_its_own_unit():
