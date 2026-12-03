@@ -21,9 +21,12 @@ ties. An entrant a source REJECTS (an agent proposal off the class menu) is logg
 HEATS, per candidate, on its own copy (ops never mutate the state they are given):
   (a) apply: dropped when it does not apply (the op's or the parameter rule's reason) or a safety guard trips
       (`loss_guard`: catastrophic loss against the ORIGINAL input, or an output that is inside out);
+  (a2) the CHEAP SAME-PART CHECK from the op record (`edit_check`, lenient-rules plan section 5): dropped only when
+      it clearly FAILS; an "unreliable" answer keeps the candidate (the verifier judges the delivered file);
   (b) local validity on the touched bodies: dropped when the defect's code remains or a new hard code appears;
   (c) local mesh with the failing member on the touched bodies (mesher defects; `verify_local` does b and c).
-RANK: defect gone > no new failures > least geometric deviation > least volume change > rule seed > cheapest.
+RANK: defect gone > no new failures > same-part check (pass before unreliable) > least geometric deviation > least
+volume change > rule seed > cheapest.
 MOVED (CRS v5 fix #2): a candidate whose local check says the failure only MOVED (`loop.moving`: the worst element
 left with a better min SICN, the member still failing) is kept as progress only when nothing repaired the defect
 (best SICN first): the round's full check keeps or reverts it, the next round re-diagnoses the element where it went,
@@ -52,8 +55,9 @@ from meshpipeline.cad.repair_v4.local_verify import Defect, LocalResult
 from meshpipeline.cad.repair_v4.ops import REGISTRY, OpFailed
 from meshpipeline.cad.repair_v4.types import StableId
 from meshpipeline.cad.repair_v4.verdict import wall
-from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
+from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted, same_part_rank
 from meshpipeline.cad.repair_v4.workspace import Workspace
+from meshpipeline.cad.repair_v5 import edit_check as EC
 from meshpipeline.cad.repair_v5 import events as EV
 
 Repair = Q.Repair
@@ -217,6 +221,10 @@ class Guarded:
     #: CRS rule 3: the destroyed-part SIGNAL (`loss.LossReport.reason`), never a refusal. A destroyed candidate ranks
     #: below every intact one in its heat (`_rank`); None = intact or not measured
     destroyed: str | None = None
+    #: the plain output / input volume ratio and the common volume's share of the input (`loss.LossReport`), for the
+    #: cheap same-part check (`edit_check`); None when not measured
+    volume_ratio: float | None = None
+    part_kept: float | None = None
 
 
 Guard = Callable[[Any, Workspace, Workspace], Guarded]
@@ -232,14 +240,16 @@ def loss_guard(pool: Any, before: Workspace, after: Workspace) -> Guarded:
 
     report = check_loss(pool, after.original, after.brep_path)
     change = abs(1.0 - float(report.volume_ratio)) if report.volume_ratio is not None else None
+    ratio, kept = report.volume_ratio, report.part_kept
     destroyed = (f"{report.reason} (part kept {report.part_kept}, lost bodies {list(report.lost_bodies)})"
                  if report.destroyed else None)
     inv = report.detail.get("inverted") or {}
     worse = int(inv.get("output") or 0) > int(inv.get("input") or 0) or int(inv.get("unorientable_output") or 0) > len(
         inv.get("unorientable_input") or ())
     if worse:
-        return Guarded(f"inside_out: the output has more inverted solids than the input ({inv})", change, destroyed)
-    return Guarded(None, change, destroyed)
+        return Guarded(f"inside_out: the output has more inverted solids than the input ({inv})", change, destroyed,
+                       ratio, kept)
+    return Guarded(None, change, destroyed, ratio, kept)
 
 
 #: keys under `Diff.params["measured"]` that are a geometric deviation in mm (faces.py `_two_way`, rebuild_face's
@@ -294,6 +304,8 @@ class Match:
     mesh_result: str | None = None
     #: which tournament of the run this candidate was in (1, 2, ...; 0 = not a tournament, e.g. the conformal pass)
     tournament: int = 0
+    #: the cheap same-part check's answer (`edit_check`: pass / fail / unreliable; None: not reached)
+    same_part: str | None = None
 
     def line(self) -> str:
         params = "; ".join(", ".join(f"{k}={Q._short(v)}" for k, v in sorted(p.items())) for p in self.params if p)
@@ -674,13 +686,14 @@ class _Run:
     partial: bool = False                # fix #2: moved, not repaired
     cleared: bool = False                # moved because the crossing is gone (`crossing_cleared`): carry-on progress
     sicn: float | None = None            # the member's min SICN on the region after it (a moved candidate's rank)
+    same_part: str | None = None         # the cheap same-part check's answer (`edit_check`)
 
 
 def _take(run: _Run, done: _Run) -> None:
     """Copy a finished heat (run on a private copy) back onto the run the tournament logs."""
     run.match, run.ws, run.gone, run.new_hard = done.match, done.ws, done.gone, done.new_hard
     run.checked, run.local_s, run.partial, run.sicn = done.checked, done.local_s, done.partial, done.sicn
-    run.cleared = done.cleared
+    run.cleared, run.same_part = done.cleared, done.same_part
 
 
 def pairs_by_volume(defect: Defect) -> list[Pair]:
@@ -728,6 +741,8 @@ class Tournament:
     sibling_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_siblings
     #: (pool, state, defect) -> the defect with collapse_edge aimed at its body's tiny edges, or None
     tiny_edge_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_tiny_edges
+    #: the CHEAP SAME-PART CHECK each heat runs from the op record (lenient-rules plan section 5); None: not run
+    same_part: EC.CheapSamePart | None = EC.cheap_check
 
     def _deadline(self) -> float | None:
         return None if self.deadline is None else self.deadline + self._credit
@@ -1146,6 +1161,14 @@ class Tournament:
                       heat="guard", result="guard_refused")
             m.wall_s = round(self.clock() - t0, 3)
             return run
+        if self.same_part is not None:
+            same = self.same_part(ws, applied.ws, list(applied.diffs),
+                                  volume_ratio=getattr(guarded, "volume_ratio", None),
+                                  part_kept=getattr(guarded, "part_kept", None))
+            # a clear fail is NOT dropped (#593: the verifier, not the cheap check, has the last word on same-part):
+            # it plays on and `_rank` puts it below every pass and unreliable candidate, so it wins only when
+            # nothing better survives
+            m.same_part = run.same_part = EC.rank_verdict(same)
         local_timeout = self._local_timeout()
         if local_timeout < min(MIN_LOCAL_S, self.local_timeout_s):
             self._set(run, applied=True, key=SLICE, heat="validity", result="not_checked",
@@ -1202,11 +1225,13 @@ class Tournament:
 
     @staticmethod
     def _rank(run: _Run, index: int) -> tuple:
-        """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then least change."""
+        """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then the cheap same-part
+        check (a pass before an unreliable answer, a clear fail last - ranked, never dropped); then least change."""
         m = run.match
         sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
         # CRS rule 3: a destroyed part (`Guarded.destroyed`) is a strong fail signal - it wins a heat only when no
         # intact candidate is left (it used to be refused outright)
         destroyed = getattr(m, "destroyed", None) is not None
-        return (destroyed, not run.gone, run.new_hard, sicn, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
+        return (destroyed, not run.gone, run.new_hard, sicn, -same_part_rank(getattr(run, "same_part", None)),
+                round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
                 round((m.volume_change or 0.0) / VOLUME_TIE), not run.entrant.seed, len(run.entrant.repair), index)

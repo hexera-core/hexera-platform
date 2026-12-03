@@ -536,16 +536,31 @@ def least_change(v: Any) -> tuple[float, float, float]:
             num(getattr(f, "bbox_ratio", None), 1.0))
 
 
-def delivery_rank(v: Any, s: Sequence[Any] | None) -> tuple:
-    """The order a DELIVERY is chosen by, larger is better: a clean state beats every unclean one; between two CLEAN
-    states the one that changed the part least wins (`least_change`, then `score`); between two unclean states,
-    `score` alone, exactly as before. `s` is `score(v)` (None when it could not be had: ranks below any score).
+#: the cheap same-part check's answers (`repair_v5.edit_check`) as a rank, larger is better. None (not checked) ranks
+#: with "unreliable": an unchecked state is neither preferred nor penalised against a checked one that could not tell
+SAME_PART_RANK = {"pass": 2, "unreliable": 1, None: 1, "fail": 0}
+
+
+def same_part_rank(verdict: str | None) -> int:
+    """`SAME_PART_RANK` of a cheap same-part answer (an unknown answer ranks as unreliable)."""
+    return SAME_PART_RANK.get(verdict, 1)
+
+
+def delivery_rank(v: Any, s: Sequence[Any] | None, same_part: str | None = None) -> tuple:
+    """The order a DELIVERY is chosen by, larger is better (CRS v5 lenient rules, plan section 5): VALID first, then
+    PANEL PASSES, then the CHEAP SAME-PART CHECK (`same_part`: pass > unreliable or unchecked > fail), then LEAST
+    CHANGE. A clean state (valid, every member passing) beats every unclean one; between two clean states the
+    same-part answer decides, then `least_change`, then the rest of `score`; between two unclean states valid and
+    panel passes (`score` keys 0 and 1), then the same-part answer, then the rest of `score`. `s` is `score(v)`
+    (None when it could not be had: ranks below any score).
 
     Used by the search's best-state rule and v5's choice between the class repairs and the fallback, so neither
-    delivers the FIRST clean result when a clean result that moved the part less was in hand (owner, 2026-11-29)."""
+    delivers the FIRST clean result when a clean result that moved the part less was in hand (owner, 2026-11-29),
+    nor a clean state the cheap check failed when one it passed was in hand."""
     clean = bool(getattr(v, "clean", False))
     change = tuple(-c for c in least_change(v)) if clean else ()
-    return (clean, change, s is not None, tuple(s) if s is not None else ())
+    head, tail = (tuple(s[:2]), tuple(s[2:])) if s is not None else ((), ())
+    return (clean, s is not None, head, same_part_rank(same_part), change, tail)
 
 
 def score(v: Verdict) -> tuple[int, int, float, float, int]:

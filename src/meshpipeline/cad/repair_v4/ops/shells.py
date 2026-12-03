@@ -409,6 +409,33 @@ def _faces_removed(old: Any, faces: list[Any], ids: list[str], budget: _timed.Bu
     return (current, history), ""
 
 
+# SPOT FACES (CRS v5 lane periodic/netgen, standing b25999e0f8be): a face with NO area - its edges zero-length, its
+# vertices coincident, a "small_face" of width 0 beside a periodic seam - is not a feature to defeature.
+# BRepAlgoAPI_Defeaturing on it either returned the part unchanged ("nothing at or under 1.43e-05 mm to remove") or
+# hung past the op limit (lab 2026-12-03, and the dev wave's agent tier), so remove_small never reached its
+# ShapeFix_FixSmallFace collapse, and the face stayed: netgen gave up on it ("meshed area = 1e-07, GIVING UP") and gmsh
+# could not mesh the periodic ring it sits on. Collapsed with FixSmallFace at 5e-05 mm, the part stays valid, netgen
+# passes and the periodic failure is gone (panel 0/4 -> 1/4; the rest is the tube's thin wall). So: a target no wider
+# than the kernel's working floor (1e-6 x diagonal, `ladder_floor`) skips defeaturing, a defeaturing that leaves the
+# targets in place falls back to the collapse too, and the collapse's precision is never under that floor (FixSmallFace
+# at the face's measured width, 1.43e-05 mm, found nothing).
+
+
+def spot_faces(widths: list[float], floor_mm: float) -> bool:
+    """Every target face is a SPOT: no wider than the kernel's working floor - nothing to defeature. Pure."""
+    return bool(widths) and all(w <= floor_mm for w in widths)
+
+
+def collapse_precision(max_width_mm: float, floor_mm: float) -> float:
+    """FixSmallFace's precision: the op's width, never under the kernel's working floor. Pure."""
+    return max(float(max_width_mm), float(floor_mm))
+
+
+def _targets_untouched(history: Any, faces: list[Any]) -> bool:
+    """`history` neither removed nor modified any of `faces` (defeaturing handed them back)."""
+    return not any(history.IsRemoved(f) or any(True for _ in history.Modified(f)) for f in faces)
+
+
 @register_kernel_fn("op_remove_small")
 def _remove_small(payload: dict) -> dict:
     from OCP.ShapeFix import ShapeFix_FixSmallFace, ShapeFix_Wireframe
@@ -437,17 +464,22 @@ def _remove_small(payload: dict) -> dict:
 
     shape, history, via = old, None, []
     if wanted["face"]:
-        budget = _timed.op_budget(payload)
-        got, why = _faces_removed(old, wanted["face"], [t["id"] for t in payload["targets"] if t["type"] == "face"],
-                                  budget, params)
+        floor = ladder_floor(_bound(old, payload)[0])
+        got, why = None, "spot faces: nothing to defeature"
+        if not spot_faces([_width(f, "face") for f in wanted["face"]], floor):
+            budget = _timed.op_budget(payload)
+            got, why = _faces_removed(old, wanted["face"],
+                                      [t["id"] for t in payload["targets"] if t["type"] == "face"], budget, params)
+            if got is not None and _targets_untouched(got[1], wanted["face"]):
+                got, why = None, "defeaturing left the faces in place"
         if got is not None:
             shape, history, via = got[0], got[1], ["defeaturing"]
         elif _timed.is_hang(why):
             return {"declined": f"no_change: no defeaturing call of the small faces finished ({why})"}
-        else:  # no solid to heal around (loose faces): collapse strip and spot faces instead
+        else:  # no solid to heal around (loose faces), or spot faces: collapse strip and spot faces instead
             fixer = ShapeFix_FixSmallFace()
             fixer.Init(old)
-            fixer.SetPrecision(max_width)
+            fixer.SetPrecision(collapse_precision(max_width, floor))
             fixer.Perform()
             shape = fixer.FixShape()
             history = _history_from_lookup(old, fixer.Context().Apply)

@@ -13,8 +13,11 @@ import {
   mergeRecords,
   offsetSeconds,
   type RunLogFilter,
+  verifierVerdicts,
   whereOf,
 } from "@/lib/admin/run-log";
+
+import { VerifierPanel } from "@/app/_components/verifier-panel";
 
 // How often a live run is polled for new records.
 const POLL_MS = 3000;
@@ -110,6 +113,7 @@ export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: 
     return [...out.entries()];
   }, [records]);
   const errors = useMemo(() => records.filter(isError).length, [records]);
+  const verdicts = useMemo(() => verifierVerdicts(records), [records]);
 
   const newestShownSeq = rows[rows.length - 1]?.seq;
   useEffect(() => {
@@ -139,6 +143,7 @@ export function RunLogViewer({ initial, jobId }: { initial: AdminRunLog; jobId: 
         </div>
       </dl>
       {state.error ? <div className="admin-alert">{state.error}</div> : null}
+      <VerifierPanel verdicts={verdicts} />
 
       <div className="admin-controls">
         <label className="admin-field-input">
