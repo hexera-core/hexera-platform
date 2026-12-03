@@ -119,8 +119,9 @@ def test_the_same_file_twice_gives_the_same_files(bracket, tmp_path):
     again = tmp_path / "again"
     again.mkdir()
     surface_run.run(again, ws / "in" / "part.step", mm_per_unit=1.0, thickness_mm=1.5, source="part.step")
-    for name in FILES:
-        assert (again / name).read_bytes() == (ws / name).read_bytes(), name
+    from tests import shell_fixtures as sf
+
+    assert sf.mesh_files_differ(again, ws, FILES) == []             # (SHMESH-140: the same mesh, not the same bytes)
 
 
 def test_no_thickness_given_still_delivers_with_the_thickness_plainly_not_set(bracket, tmp_path):

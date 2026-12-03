@@ -2,7 +2,6 @@
 # Boundaries: pure numpy on made-up elements, and the real shell run on small built parts (a few seconds each). No model, no solver.
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 from dataclasses import replace
@@ -456,8 +455,7 @@ def _stage(shape, ws: Path) -> Path:
     return ws
 
 
-def _sha(ws: Path, names=("shell.bdf", "shell.inp", "shell_abaqus.inp", "shell.cdb", "shell.msh")) -> dict:
-    return {n: hashlib.sha256((ws / n).read_bytes()).hexdigest() for n in names}
+_FILES = ("shell.bdf", "shell.inp", "shell_abaqus.inp", "shell.cdb", "shell.msh")
 
 
 def _run(ws: Path, req: dict | None = None) -> dict:
@@ -488,14 +486,9 @@ def test_no_requirement_leaves_no_trace_in_the_record(tmp_path, plate):
     b = _copy(plate, tmp_path / "b")
     (b / MR.FILE).write_text(json.dumps(MR.section("used", requirements=MR.empty())))
     rec_b = _run(b)
-    assert _sha(tmp_path / "a") == _sha(b)
-    def untimed(d):
-        # (timings at any depth - "seconds", "*_s" - differ from run to run)
-        if isinstance(d, dict):
-            return {k: untimed(v) for k, v in d.items() if not k.endswith("_s") and k != "seconds"}
-        return d
-
-    assert untimed(rec) == untimed(rec_b)
+    assert sf.mesh_files_differ(tmp_path / "a", b, _FILES) == []     # (SHMESH-140: the same mesh, not bytes)
+    # (timings, and the clean layout's own measures, differ a little from run to run - SHMESH-140)
+    assert sf.records_differ(sf.steady_record(rec), sf.steady_record(rec_b)) == []
 
 
 def test_the_global_size_sets_the_shells_size_field(tmp_path, plate):
@@ -560,8 +553,9 @@ def test_the_criteria_list_on_a_plate_is_delivered_and_told_row_by_row(tmp_path,
 def test_the_same_notes_twice_give_the_same_mesh(tmp_path, plate):
     a = _run(_copy(plate, tmp_path / "a"), criteria(0.5))
     b = _run(_copy(plate, tmp_path / "b"), criteria(0.5))
-    assert _sha(tmp_path / "a") == _sha(tmp_path / "b")
-    assert a["requirements"] == b["requirements"] and a["elements"] == b["elements"]
+    assert sf.mesh_files_differ(tmp_path / "a", tmp_path / "b", _FILES) == []      # (SHMESH-140)
+    assert a["elements"] == b["elements"]
+    assert sf.records_differ(a["requirements"], b["requirements"]) == []            # (its measures: SHMESH-140)
 
 
 def test_triangles_only_makes_no_quad(tmp_path, plate):
@@ -591,7 +585,7 @@ def test_what_was_not_applied_stays_with_the_result_and_changes_no_mesh(tmp_path
     sec = MR.section("used", requirements=MR.empty(), not_applied=["3 elements through the thickness"])
     assert MR.write(ws, sec) is True and shell_run.requirements_in(ws) is None
     rec = _run(ws)
-    assert _sha(ws) == _sha(plain) and "requirements" not in rec
+    assert sf.mesh_files_differ(ws, plain, _FILES) == [] and "requirements" not in rec     # (SHMESH-140)
     assert SD.deliver(ws, rec)
     from meshpipeline.engines.fea_results import results
 

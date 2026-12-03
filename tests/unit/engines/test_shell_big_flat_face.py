@@ -6,6 +6,7 @@ import time
 import pytest
 
 from meshpipeline.engines.gmsh import shell_adapter as sa
+from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 
 
 class _Model:
@@ -19,6 +20,12 @@ class _Model:
 class _Gmsh:
     def __init__(self, kinds: dict[int, str]) -> None:
         self.model = _Model(kinds)
+
+
+@pytest.fixture(autouse=True)
+def _todays_route(monkeypatch):
+    # (SHMESH-136: the clean layout is the default; these tests hold today's route)
+    monkeypatch.setattr(SQQ, "CLEAN_FREE", False)
 
 
 def test_the_gate_takes_only_big_flat_free_faces():

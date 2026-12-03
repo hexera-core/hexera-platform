@@ -18,6 +18,7 @@
 # Collaborates with: engines/gmsh/shell_adapter.py (calls even_curves before the 2D mesh, remesh after it).
 from __future__ import annotations
 
+import logging
 import math
 import os
 import pickle
@@ -30,6 +31,8 @@ import traceback
 from collections import Counter, defaultdict
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 #: SHMESH-110: free faces meshed again as quasi-structured quads (SHMESH-114: region by region when REGION). ON since
 #: round 4 (SHMESH-120..136: the whole part in the model, SHMESH-136's safety net). Before, off: on six public sheet
@@ -780,23 +783,8 @@ def remesh(gmsh, faces: list[int], size: dict[int, float], *, floor: float | Non
                 code = 1
             os._exit(code)
         os.close(w_fd)
-        chunks = []
-        stop = time.monotonic() + left
         try:
-            while True:
-                wait = stop - time.monotonic()
-                if wait <= 0:
-                    raise TimeoutError
-                ready, _w, _x = select.select([r_fd], [], [], wait)
-                if not ready:
-                    continue
-                b = os.read(r_fd, 1 << 20)
-                if not b:
-                    break
-                chunks.append(b)
-        except TimeoutError:
-            os.kill(pid, signal.SIGKILL)
-            raise
+            chunks = _read_child(pid, r_fd, left)
         finally:
             os.close(r_fd)
             os.waitpid(pid, 0)
@@ -985,17 +973,76 @@ CRASH_TEST_S = 60.0
 CRASH_DEPTH = 9
 
 
+#: SHMESH-140: a forked mesher's process that has used no CPU for this long is stuck (waiting on a lock it inherited at
+#: the fork, at 0% CPU until its time ran out: 150 s a try on a plain plate), not working: it is stopped then, as at its
+#: time. gmsh's mesher in it never waits on anything else (None: only its time stops it)
+FORK_IDLE_S: float | None = 15.0
+
+
+def _cpu_ticks(pid: int) -> int | None:
+    """The CPU clock ticks process `pid` has used (user + system), None when it cannot be read (not Linux)."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="ascii") as fh:
+            parts = fh.read().rsplit(")", 1)[1].split()
+        return int(parts[11]) + int(parts[12])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_child(pid: int, r_fd: int, left: float, idle: float | None = None) -> list[bytes]:
+    """The forked child's answer read from `r_fd` within `left` seconds (TimeoutError past it, or once the child has
+    used no CPU for FORK_IDLE_S - or `idle` - seconds: stuck); the child is killed on either."""
+    idle_s = FORK_IDLE_S if idle is None else idle
+    chunks: list[bytes] = []
+    stop = time.monotonic() + left
+    seen = _cpu_ticks(pid)
+    moved = time.monotonic()
+    while True:
+        wait = stop - time.monotonic()
+        if wait <= 0:
+            os.kill(pid, signal.SIGKILL)
+            raise TimeoutError
+        ready, _w, _x = select.select([r_fd], [], [], min(wait, 1.0))
+        if not ready:
+            if idle_s and not chunks:
+                now_t = _cpu_ticks(pid)
+                if now_t is None or now_t != seen:
+                    seen, moved = now_t, time.monotonic()
+                elif time.monotonic() - moved > idle_s:
+                    os.kill(pid, signal.SIGKILL)
+                    raise TimeoutError("stuck: no CPU used")
+            continue
+        b = os.read(r_fd, 1 << 20)
+        if not b:
+            return chunks
+        chunks.append(b)
+
+
 class _NoAnswer(ValueError):
     """The forked mesher's process ended with no answer (gmsh crashed in it)."""
 
 
-def _forked(fn, left: float):
+def _forked(fn, left: float, idle: float | None = None):
     """fn() in a forked process stopped after `left` seconds (TimeoutError; gmsh's quad mesher can hang or crash on a
-    face with no way back to Python); without fork, here. Its answer comes back pickled."""
+    face with no way back to Python); without fork, here. Its answer comes back pickled. SHMESH-140: in a process
+    found unable to fork a quad mesher (fork_poisoned), a TimeoutError ("stuck") at once; a child stuck with no CPU
+    used has this process checked."""
     if left <= 0:
         raise TimeoutError
     if not hasattr(os, "fork"):
         return fn()
+    if _POISONED[0]:
+        raise TimeoutError(POISONED_WORDS)
+    try:
+        return _forked_now(fn, left, idle)
+    except TimeoutError as exc:
+        if fn is not _canary and str(exc).startswith("stuck") and fork_poisoned():
+            raise TimeoutError(POISONED_WORDS) from exc
+        raise
+
+
+def _forked_now(fn, left: float, idle: float | None):
+    """_forked's fork."""
     r_fd, w_fd = os.pipe()
     pid = os.fork()
     if pid == 0:                                         # the copy's process: its answer down the pipe, then gone
@@ -1014,23 +1061,8 @@ def _forked(fn, left: float):
             code = 1
         os._exit(code)
     os.close(w_fd)
-    chunks = []
-    stop = time.monotonic() + left
     try:
-        while True:
-            wait = stop - time.monotonic()
-            if wait <= 0:
-                raise TimeoutError
-            ready, _w, _x = select.select([r_fd], [], [], wait)
-            if not ready:
-                continue
-            b = os.read(r_fd, 1 << 20)
-            if not b:
-                break
-            chunks.append(b)
-    except TimeoutError:
-        os.kill(pid, signal.SIGKILL)
-        raise
+        chunks = _read_child(pid, r_fd, left, idle)
     finally:
         os.close(r_fd)
         os.waitpid(pid, 0)
@@ -1040,6 +1072,70 @@ def _forked(fn, left: float):
     if status != "ok":
         raise ValueError(res)
     return res
+
+
+#: SHMESH-140: A PROCESS THAT CANNOT FORK A QUAD MESHER. gmsh's own triangulation of the CAD (its STL: read for its
+#: tight bounds, Geometry.OCCBoundsUseStl, and by its quad mesher itself) starts OpenCASCADE's thread pool inside
+#: gmsh; a process forked after that has the pool but not its threads, and gmsh's quad mesher in it waits on them
+#: forever. Measured (one parent each, then a forked quad mesh of a box): gmsh's STL bounds and a quad mesh made in
+#: the process stop every later fork; reading STEP (gmsh or OCP), OCP's own parallel BRepMesh, a Frontal-Delaunay
+#: mesh and an 8-thread volume mesh do not. Nothing undoes it: such a process is found by a tiny forked quad mesh
+#: that uses no CPU for CANARY_IDLE_S (it takes well under a second), and is then never asked to fork one again -
+#: the shell run is started in a fresh process instead (shell_adapter.SPAWN_WHEN_POISONED)
+CANARY_IDLE_S = 3.0
+CANARY_S = 60.0
+POISONED_WORDS = "stuck: this process cannot fork gmsh's quad mesher (SHMESH-140)"
+#: what is true of this process only - a fresh process handed the run's settings (shell_adapter.module_state) finds
+#: it out for itself (it was handed "poisoned" once, and took today's mesh for it)
+PROCESS_ONLY = ("_POISONED", "_CLEAN_TIDS")
+_POISONED: list[bool] = [False]
+_CLEAN_TIDS: list[frozenset[str] | None] = [None]       # (the threads this process had when last found able to fork)
+
+
+def _tids() -> frozenset[str] | None:
+    try:
+        return frozenset(os.listdir("/proc/self/task"))
+    except OSError:
+        return None
+
+
+def _canary() -> int:
+    """A unit square quad-meshed by gmsh's quad mesher in a model of its own (run forked: the parent's is untouched)."""
+    import gmsh
+
+    if not gmsh.isInitialized():
+        gmsh.initialize(["-noenv"], readConfigFiles=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.add("shmesh140_canary")
+    gmsh.model.occ.addRectangle(0.0, 0.0, 0.0, 1.0, 1.0)
+    gmsh.model.occ.synchronize()
+    for k_, v_ in (("Mesh.Algorithm", 11), ("Mesh.RecombineAll", 1), ("Mesh.MeshSizeMax", 0.25),
+                   ("Mesh.MeshSizeMin", 0.0), ("Mesh.MeshSizeFactor", 1.0), ("Mesh.MeshOnlyVisible", 0),
+                   ("Mesh.MeshSizeFromCurvature", 0), ("Mesh.MeshSizeExtendFromBoundary", 1)):
+        gmsh.option.setNumber(k_, v_)
+    gmsh.model.mesh.generate(2)
+    return sum(len(t) for t in gmsh.model.mesh.getElements(2)[1])
+
+
+def fork_poisoned() -> bool:
+    """True when a quad mesher forked from this process would wait forever (SHMESH-140; once found, for good)."""
+    if _POISONED[0]:
+        return True
+    if not hasattr(os, "fork"):
+        return False
+    tids = _tids()
+    if tids is not None and _CLEAN_TIDS[0] is not None and tids <= _CLEAN_TIDS[0]:
+        return False                # (no thread started since it was found able: no pool can have started)
+    try:
+        _forked_now(_canary, CANARY_S, CANARY_IDLE_S)
+        _CLEAN_TIDS[0] = tids
+    except TimeoutError as exc:
+        if str(exc).startswith("stuck"):
+            _POISONED[0] = True
+            logger.warning("this process cannot fork gmsh's quad mesher: its forked test mesh used no CPU (SHMESH-140)")
+    except Exception:  # noqa: BLE001 - a test mesh that failed otherwise says nothing about the fork
+        pass
+    return _POISONED[0]
 
 
 #: SHMESH-115: a curved face's sizes capped so its bend keeps the bend rule's rows (2-3 across)
@@ -2024,6 +2120,21 @@ IN_MODEL_FIRST_SIZES = True
 #: part's elements (and 3% of the beads training file's) came out past 1.5x the size asked
 IN_MODEL_LONG_SHARE = 0.0
 IN_MODEL_CEIL = 0.8
+#: SHMESH-139: THE CLEAN LAYOUT AIMS AT THE SIZE ASKED. The count loop aims the median of each element's mean edge
+#: over its face's size at 1 (within IN_MODEL_AIM_BAND), not at the first mesh's count - on the air spring that count
+#: gave a 3.5 mm median at 5 mm asked, on a part in metres a 10 mm median at 6 mm; and the first mesh's sizes it is
+#: given are held under IN_MODEL_AIM_CAP x its face's size (a bend or hole finer stays finer)
+IN_MODEL_AIM = False
+#: SHMESH-139: gmsh's Mesh.QuadqsSizemapMethod (None: gmsh's own, 3). Its default ignores a background view with a
+#: warning - the first mesh's sizes reach the quad mesher only through the curves held. Method 0 (the view read) was
+#: measured worse: a beaded panel asked 4 mm came out at a 1.6 mm median and the air-spring-size part ran past its 15
+#: minutes; the sizes typed in one place stand aside instead (PLACE_ASIDE)
+IN_MODEL_SIZEMAP: int | None = None
+#: SHMESH-139: faces carrying a size the user typed in one place (an area, a picked face, a face along a picked edge)
+#: stand aside from the quad mesher and are meshed after it at the first mesh's own sizes (shell_adapter)
+PLACE_ASIDE = True
+IN_MODEL_AIM_BAND = (0.95, 1.05)
+IN_MODEL_AIM_CAP = 1.0
 #: ... the first try's factor over IN_MODEL_SHRINK's (the first mesh's mean edges are not gmsh's sizes)
 IN_MODEL_FIRST_SHRINK = 1.0
 #: gmsh's Mesh.QuadqsTopologyOptimizationMethods in the model (None: gmsh's own, its cavity remeshing on - the fewest
@@ -2039,7 +2150,8 @@ IN_MODEL_FOLD_SHARE = 0.01
 IN_MODEL_POOR_SHARE = 0.03
 
 
-def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | None = None) -> np.ndarray | None:
+def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | None = None,
+                 cap: dict[int, float] | None = None) -> np.ndarray | None:
     """SHMESH-126: the model's mesh on `faces` as a gmsh list view of triangles ("ST": 9 coordinates, 3 values), each
     element's value its mean edge (held under IN_MODEL_CEIL of `ceiling`); None when there is no mesh."""
     node_tags, coords, _p = gmsh.model.mesh.getNodes()
@@ -2060,6 +2172,8 @@ def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | N
             size = np.mean([np.linalg.norm(P[:, i] - P[:, (i + 1) % k], axis=1) for i in range(k)], axis=0)
             if ceiling:
                 size = np.minimum(size, IN_MODEL_CEIL * float(ceiling))
+            if cap and cap.get(int(t)):
+                size = np.minimum(size, float(cap[int(t)]))     # (SHMESH-139: never coarser than asked)
             if floor:
                 size = np.maximum(size, float(floor))
             for a, b, c in ([(0, 1, 2)] if k == 3 else [(0, 1, 2), (0, 2, 3)]):
@@ -2071,7 +2185,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
                     tri: set[int] | frozenset = frozenset(), chain_caps: list[float] | None = None,
-                    rows: set[int] | frozenset = frozenset()) -> dict:
+                    rows: set[int] | frozenset = frozenset(), place: set[int] | frozenset = frozenset()) -> dict:
     """In the forked process: the model's mesh cleared, the held curves at half their counts, the hidden faces kept
     out, everything else meshed by the quasi-structured quad mesher; then the hidden faces meshed by Frontal quads from
     the curves it made. Returns every entity's nodes and elements ({(dim, tag): (node tags, xyz, params, types, element
@@ -2111,6 +2225,9 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
         gmsh.model.mesh.field.setNumber(f_, "ViewTag", view)
         gmsh.model.mesh.field.setNumber(f_, "UseClosest", 1)
         gmsh.model.mesh.field.setAsBackgroundMesh(f_)
+        if IN_MODEL_SIZEMAP is not None:
+            # (SHMESH-139: gmsh's own size map, 3, ignores a background view - the first mesh's sizes were never read)
+            gmsh.option.setNumber("Mesh.QuadqsSizemapMethod", IN_MODEL_SIZEMAP)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
@@ -2122,9 +2239,10 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
         gmsh.option.setNumber("Mesh.QuadqsTopologyOptimizationMethods", topo)
     gmsh.model.mesh.generate(2)
     zipped = []
+    zip_why: dict = {}
     for t in sorted(set(rows) & hidden):
         # (SHMESH-136: a narrow ring - one row of quads across, its curves' nodes paired; else triangles below)
-        if _zip_ring(gmsh, int(t)):
+        if _zip_ring(gmsh, int(t), zip_why):
             zipped.append(int(t))
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 1)
@@ -2155,15 +2273,43 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                                             else 1.0))
         elif tri_now and IN_MODEL_TRI_NEUTRAL:
             gmsh.option.setNumber("Mesh.MeshSizeFactor", base_f)
+        place_now = (set(place) & hidden) - tri_now
+        if place_now:
+            # (SHMESH-139: the faces sized in one place by the user first, at the first mesh's own sizes - what the
+            # user asked there - the rest after them at the count's scale)
+            f_now = gmsh.option.getNumber("Mesh.MeshSizeFactor")
+            rest_ = hidden - place_now
+            if rest_:
+                gmsh.model.setVisibility([(2, int(t)) for t in sorted(rest_)], 0)
+                gmsh.option.setNumber("Mesh.MeshOnlyVisible", 1)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", base_f)
+            # (sizes carried in from their curves too, as today's mesher does: a hole edge picked at 1 mm grades out
+            # into its plate - from the size view alone its rim's triangles reached 30 mm into the plate)
+            ext_ = gmsh.option.getNumber("Mesh.MeshSizeExtendFromBoundary")
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+            print("Info    : SHMESH-139 meshing the faces sized in one place", flush=True)
+            gmsh.model.mesh.generate(2)
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", ext_)
+            if rest_:
+                gmsh.model.setVisibility([(2, int(t)) for t in sorted(rest_)], 1)
+                gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", f_now)
         print("Info    : SHMESH-120 meshing the kept-out faces", flush=True)
         gmsh.model.mesh.generate(2)
     if chains and IN_MODEL_VT_SLIDE:
         _vt_slide(gmsh, chains, caps=chain_caps)
+    ents, count = _mesh_ents(gmsh, bool(chains))
+    return {"ents": ents, "count": count, "zipped": zipped, "zip_why": zip_why}
+
+
+def _mesh_ents(gmsh, skip_discrete: bool = False) -> tuple[dict, dict[int, int]]:
+    """Every entity's nodes and elements ({(dim, tag): (node tags, xyz, params, types, element tags, element nodes)})
+    and how many elements each face has."""
     ents: dict = {}
     count: dict[int, int] = {}
     for dim in (0, 1, 2):
         for _d, t in gmsh.model.getEntities(dim):
-            if gmsh.model.getType(dim, t).startswith("Discrete") and chains:
+            if gmsh.model.getType(dim, t).startswith("Discrete") and skip_discrete:
                 continue        # (SHMESH-130: a compound's own entity, not one of the model's)
             nt, nx, npar = gmsh.model.mesh.getNodes(dim, t, includeBoundary=False, returnParametricCoord=True)
             types, etags, enodes = gmsh.model.mesh.getElements(dim, t)
@@ -2173,7 +2319,21 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                                    [np.asarray(x, dtype=np.int64) for x in enodes])
             if dim == 2:
                 count[int(t)] = int(sum(len(x) for x in etags))
-    return {"ents": ents, "count": count, "zipped": zipped}
+    return ents, count
+
+
+def _put_ents(gmsh, ents: dict) -> None:
+    """The model's whole mesh replaced by `ents` (_mesh_ents), entity by entity (the same tags)."""
+    gmsh.model.mesh.clear()
+    for key in sorted(ents):
+        nt, nx, npar, _ty, _et, _en = ents[key]
+        if len(nt):
+            gmsh.model.mesh.addNodes(key[0], key[1], nt.tolist(), nx.tolist(), npar.tolist())
+    for key in sorted(ents):
+        _nt, _nx, _np, types, etags, enodes = ents[key]
+        if types:
+            gmsh.model.mesh.addElements(key[0], key[1], types, [x.tolist() for x in etags],
+                                        [x.tolist() for x in enodes])
 
 
 def _log_tail(log: str, n: int = 400) -> str:
@@ -2614,19 +2774,23 @@ def _loop_nodes(gmsh, curves: list[int]) -> tuple[list[int], np.ndarray]:
     return order, X
 
 
-def _zip_ring(gmsh, t: int) -> bool:
+def _zip_ring(gmsh, t: int, why: dict | None = None) -> bool:
     """SHMESH-136: a narrow ring meshed as one row of quads - node i of one loop joined to node i of the other, the
     pairing turned and started where the two lie closest; only when both loops carry the same count."""
+    why = {} if why is None else why
     sides = _ring_sides(gmsh, t)
     if sides is None:
+        why[int(t)] = "not a ring"
         return False
     try:
         a, A = _loop_nodes(gmsh, sides[0])
         b, B = _loop_nodes(gmsh, sides[1])
-    except Exception:  # noqa: BLE001 - a loop not meshed yet: the face is meshed by Frontal-Delaunay
+    except Exception as exc:  # noqa: BLE001 - a loop not meshed yet: the face is meshed by Frontal-Delaunay
+        why[int(t)] = f"loop: {exc}"[:80]
         return False
     n = len(a)
     if n < 3 or len(b) != n:
+        why[int(t)] = f"counts {n} and {len(b)}"
         return False
     best: tuple[float, int, int] | None = None
     for d in (1, -1):
@@ -2685,6 +2849,28 @@ def _long_share(res: dict, faces: list[int], limit: float) -> float:
     return past / n if n else 0.0
 
 
+def _size_ratio(res: dict, faces: list[int], face_size: dict[int, float]) -> float:
+    """SHMESH-139: the median, over the faces' elements, of an element's mean edge over its face's size (0: none)."""
+    xyz: dict[int, np.ndarray] = {}
+    for (_dim, _t), (nt, nx, _np, _ty, _et, _en) in res["ents"].items():
+        X = np.asarray(nx, dtype=float).reshape(-1, 3)
+        for i, v in enumerate(nt.tolist()):
+            xyz[v] = X[i]
+    vals: list[np.ndarray] = []
+    for t in faces:
+        got = res["ents"].get((2, int(t)))
+        h = float(face_size.get(int(t), 0.0) or 0.0)
+        if got is None or h <= 0:
+            continue
+        for ty, cc in zip(got[3], got[5], strict=True):
+            k = 4 if ty == 3 else 3 if ty == 2 else 0
+            if not k or not len(cc):
+                continue
+            P = np.asarray([[xyz[v] for v in e] for e in cc.reshape(-1, k).tolist()], dtype=float)
+            vals.append(np.linalg.norm(P[:, [*range(1, k), 0]] - P, axis=2).mean(axis=1) / h)
+    return float(np.median(np.concatenate(vals))) if vals else 0.0
+
+
 def _lost_curves(gmsh, res: dict, faces: list[int]) -> list[int]:
     """SHMESH-138: the faces of a forked mesh whose elements leave out a curve of their own boundary - the quad mesher
     laid a plain grid over a plate and its holes (two holes close together: no rim in the mesh at all)."""
@@ -2720,7 +2906,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 first_count: int | None = None, small: set[int] | frozenset = frozenset(),
                 soft: set[int] | frozenset = frozenset(), ceiling: float | None = None,
                 low: float | None = None, face_size: dict[int, float] | None = None,
-                keep: set[int] | frozenset = frozenset(), as_tri: set[int] | frozenset = frozenset()) -> dict:
+                keep: set[int] | frozenset = frozenset(), as_tri: set[int] | frozenset = frozenset(),
+                place: set[int] | frozenset = frozenset()) -> dict:
     """SHMESH-120: the whole part meshed again in the model by the quasi-structured quad mesher (module notes): the
     curves in `hold` are given their counts ({curve: segments}, each even), the faces in `hide` (washers' rings) are
     meshed after it from its curves. The element count is aimed at the first mesh's (`first_count`, else the model's
@@ -2753,6 +2940,11 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             hidden |= aside
     crash: list[int] = []
     local: set[int] = {int(t) for t in small}       # (meshed after the quad mesher, by Frontal-Delaunay)
+    # SHMESH-139: a face carrying a size the user typed in one place stands aside too, meshed after at its own sizes
+    placed: set[int] = {int(t) for t in place} & {int(x) for x in faces}
+    if placed:
+        local |= placed
+        out["place_faces"] = len(placed)
     # SHMESH-136: faces the delivered mesh had past Nastran's limits - meshed after it as all triangles
     forced_tri: set[int] = {int(t) for t in as_tri} & {int(x) for x in faces}
     local |= forced_tri
@@ -2792,7 +2984,9 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
              round(float((face_size or {}).get(t, 0.0) or 0.0), 3)])
     topo: list[int | None] = [IN_MODEL_TOPO]
     floor = IN_MODEL_FLOOR * float(low) if (IN_MODEL_FLOOR and low) else None
-    sizes = _first_sizes(gmsh, fset, ceiling, floor) if IN_MODEL_FIRST_SIZES else None
+    aim = bool(IN_MODEL_AIM and face_size and all(float(face_size.get(t, 0.0) or 0.0) > 0 for t in fset))
+    cap_ = {t: IN_MODEL_AIM_CAP * float(face_size[t]) for t in fset} if (aim and face_size) else None
+    sizes = _first_sizes(gmsh, fset, ceiling, floor, cap_) if IN_MODEL_FIRST_SIZES else None
     factor = (IN_MODEL_FIRST_SHRINK if sizes is not None else 1.0) / IN_MODEL_SHRINK
     best: tuple[tuple[bool, float], dict] | None = None
     best_factor = [factor]
@@ -2820,7 +3014,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         if long_ and out["tries"]:
             lim = max(try_s, 1.5 * max(float(x[2]) for x in out["tries"]))
         return _forked(lambda: _in_model_child(gmsh, hold, hidden, f_, log, local | set(crash) | extra, sizes, topo[0],
-                                               chains, set(tri) | forced_tri, caps, forced_rows),
+                                               chains, set(tri) | forced_tri, caps, forced_rows, placed),
                        min(lim, t_end - time.monotonic()))
 
     try:
@@ -2834,9 +3028,13 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 # Frontal-Delaunay; with none named (a step over the whole part), it runs without its topology
                 # optimisation
                 stops += 1
-                kind = "stopped" if isinstance(exc, _NoAnswer) else "ran out of time"
+                kind = ("stopped" if isinstance(exc, _NoAnswer) else "stuck" if str(exc).startswith("stuck")
+                        else "ran out of time")
                 f_ = _culprit(log)
-                out.setdefault("stops", []).append([kind, f_, round(time.monotonic() - t0, 1), _log_tail(log)])
+                # (what stopped and on which try; its seconds and the mesher's last words apart - they differ run to
+                # run, the record's other figures do not)
+                out.setdefault("stops", []).append([kind, f_])
+                out.setdefault("stops_s", []).append([round(time.monotonic() - t0, 1), _log_tail(log)])
                 if (f_ is not None and f_ in fset and f_ not in crash and f_ not in hidden
                         and len(crash) < IN_MODEL_CRASH_MAX):
                     crash.append(f_)
@@ -2862,6 +3060,11 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             n_new = sum(int(res["count"].get(t, 0)) for t in fset)
             out["tries"].append([round(factor, 4), n_new, round(time.monotonic() - t0, 1)])
             off = abs(math.log(max(n_new, 1) / max(first_count, 1)))
+            ratio = _size_ratio(res, fset, face_size) if (aim and face_size) else 0.0
+            if ratio > 0:
+                # (SHMESH-139: aimed at the size asked - the median edge over its face's size)
+                out["tries"][-1].append(round(ratio, 3))
+                off = abs(math.log(ratio))
             # SHMESH-137: a try with too many elements past the user's longest edge loses to any without
             long_ = _long_share(res, fset, float(ceiling)) if (IN_MODEL_LONG_SHARE and ceiling) else 0.0
             over = long_ > IN_MODEL_LONG_SHARE
@@ -2870,6 +3073,11 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             if best is None or (over, off) < best[0]:
                 best = ((over, off), res)
                 best_factor[0] = factor
+            if ratio > 0:
+                if over or IN_MODEL_AIM_BAND[0] <= ratio <= IN_MODEL_AIM_BAND[1]:
+                    break
+                factor /= ratio
+                continue
             if over or IN_MODEL_BAND[0] * first_count <= n_new <= IN_MODEL_BAND[1] * first_count:
                 break
             factor *= math.sqrt(max(n_new, 1) / max(first_count, 1))
@@ -2930,6 +3138,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             no("no time left for the quad mesher")
         if best is not None and best[1].get("zipped"):
             out["rows_zipped"] = len(best[1]["zipped"])
+        if best is not None and best[1].get("zip_why"):
+            out["rows_not_zipped"] = {str(k): v for k, v in best[1]["zip_why"].items()}
         if repaired:
             out["repaired"] = repaired
             if any(r.get("kept") for r in repaired):
@@ -2995,17 +3205,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
     # (SHMESH-127: folded and poor quads left are told, not refused: the steps after it mend or split them, and the
     # delivered mesh is checked whole - shell_adapter)
     # in: the model's whole mesh replaced by the forked process's, entity by entity (the same tags)
-    gmsh.model.mesh.clear()
-    ents = res["ents"]
-    for key in sorted(ents):
-        nt, nx, npar, _ty, _et, _en = ents[key]
-        if len(nt):
-            gmsh.model.mesh.addNodes(key[0], key[1], nt.tolist(), nx.tolist(), npar.tolist())
-    for key in sorted(ents):
-        _nt, _nx, _np, types, etags, enodes = ents[key]
-        if types:
-            gmsh.model.mesh.addElements(key[0], key[1], types, [x.tolist() for x in etags],
-                                        [x.tolist() for x in enodes])
+    _put_ents(gmsh, res["ents"])
     out["kept"] = len(fset)
     out["faces"] = list(fset)
     out["biggest_faces"] = sorted(([int(t), int(res["count"].get(t, 0))] for t in fset), key=lambda x: -x[1])[:4]

@@ -213,11 +213,6 @@ def _run(tmp_path, name: str, state: dict, monkeypatch, router=None):
 
 
 def test_a_run_makes_triangles_from_the_settings_switch_and_quads_when_the_stage_says_so(tmp_path, monkeypatch):
-    import hashlib
-
-    def _sha(p):
-        return hashlib.sha256(p.read_bytes()).hexdigest()
-
     _ws0, plain, plan0 = _run(tmp_path, "plain", {}, monkeypatch)
     ws1, tri, plan1 = _run(tmp_path, "tri", {MS.STATE_KEY: _std("triangles")}, monkeypatch)
     ws2, back, plan2 = _run(tmp_path, "back", {MS.STATE_KEY: _std("triangles"), MS.STAGE_KEY: "quads"}, monkeypatch)
@@ -227,8 +222,10 @@ def test_a_run_makes_triangles_from_the_settings_switch_and_quads_when_the_stage
     assert plan2["words"][1] == "Quads, chosen on the stage."
     # the stage's Quads is today's shell, file for file
     assert (back["elements"], back["quads"], back["trias"]) == (plain["elements"], plain["quads"], plain["trias"])
-    for f in ("shell.bdf", "shell_abaqus.inp", "shell.cdb", "shell.msh"):
-        assert _sha(_ws0 / f) == _sha(ws2 / f), f
+    from tests import shell_fixtures as sf
+
+    # (SHMESH-140: the same mesh - its nodes within a hair of each other run to run, not the same bytes)
+    assert sf.mesh_files_differ(_ws0, ws2, ("shell.bdf", "shell_abaqus.inp", "shell.cdb", "shell.msh")) == []
     # every deck says triangles: CTRIA3, CalculiX S6 (SHWRITE-2), Abaqus S3, SHELL181 triangles
     assert "$ Mesh only: 0 CQUAD4 and" in (ws1 / "shell.bdf").read_text()
     assert "*ELEMENT, TYPE=S6" in (ws1 / "shell.inp").read_text()
