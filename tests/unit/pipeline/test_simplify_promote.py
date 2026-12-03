@@ -153,3 +153,26 @@ def test_a_simplification_alone_hands_back_the_simplified_file(tmp_path):
     assert not after(state) and meshed(state)
     state["geometry"] = upload.to_state()        # something else is meshed now: not shown as the mesh's part
     assert not meshed(state)
+
+
+def test_the_terminal_record_keeps_identities_and_whether_it_was_meshed(tmp_path):
+    from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
+    upload, simplified, handback = (_geo(tmp_path, n) for n in ("upload", "simplified", "handback"))
+    state, *_ = _lineages(upload, None, simplified)
+    state["simplify_lineage"].update(features=["hole1"], estimated_change=-1e-5, engine_staged_for="gmsh")
+    rec = simplify_lineage_record(state)
+    assert rec["meshed"] is True and rec["original"] == upload.ref.identity() and rec["features"] == ["hole1"]
+    assert "replaced_geometry" not in rec and "simplified_geometry" not in rec     # never a local path
+    assert str(upload.path) not in repr(rec)
+    state, *_ = _lineages(upload, None, simplified, handback=handback)
+    assert simplify_lineage_record(state)["meshed"] is False
+    assert simplify_lineage_record({}) == {}
+
+
+def test_the_final_result_carries_the_simplify_lineage_through_a_round_trip():
+    from meshpipeline.application import final_result as fr
+    rec = {"original": {"sha256": "a"}, "simplified": {"sha256": "b"}, "meshed": True}
+    got = fr.with_simplify_lineage(fr.FinalResult(
+        schema_version=max(fr._READABLE_SCHEMA_VERSIONS), job_id="j", owner_id="o",
+        status=fr.TerminalStatus.succeeded, engine="gmsh"), rec)
+    assert fr.FinalResult.from_dict(got.to_dict()).simplify_lineage == rec

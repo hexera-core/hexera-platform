@@ -360,5 +360,8 @@ async def test_simplify_is_carried_in_only_where_the_stage_offers_it(stage, monk
     assert (await confirmed(["stress testing"]))["simplify"] is True
     flow = await confirmed(["airflow over it"], input_kind="body-surface", flow="external")
     assert flow["simplify"] is False and flow["simplify_faces"] == {}
+    # a file meshed exactly as uploaded routes past simplification: the tick, its marks and its promise are dropped
+    asis = await confirmed(["stress testing"], repair_goal="off")
+    assert asis["simplify"] is False and asis["simplify_faces"] == {}
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert (await confirmed(["stress testing"]))["simplify"] is False

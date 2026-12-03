@@ -176,3 +176,38 @@ def test_the_served_manifest_states_its_own_gaps():
     clean = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle)],
                   final_result=_delivered())
     assert clean["evidence_gaps"] == []
+
+
+_SIMP = {"original": {"source_id": "s0", "sha256": "a" * 64}, "simplified": {"source_id": "s1", "sha256": "b" * 64},
+         "features": ["hole1"], "estimated_change": -1e-5, "meshed": True}
+
+
+def test_a_simplified_delivery_says_the_mesh_was_built_from_the_simplified_part():
+    manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle), _Row(ArtifactType.simplified_cad)],
+                     final_result=_delivered(simplify_lineage=_SIMP))
+    assert manifest["built_from_simplified_geometry"] is True and manifest["built_from_repaired_geometry"] is False
+    assert manifest["source_identity"] == _SIMP["original"] and manifest["simplify_lineage"]["features"] == ["hole1"]
+    assert evidence_gaps(manifest) == []
+
+
+def test_a_simplified_delivery_without_the_simplified_file_is_incomplete():
+    manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle)],
+                     final_result=_delivered(simplify_lineage=_SIMP))
+    assert any("simplified geometry the customer cannot download" in g for g in evidence_gaps(manifest))
+
+
+def test_a_simplification_a_handback_repaired_is_not_what_was_meshed():
+    # the mesh came from the repaired bytes: the repair's lineage says so, the simplification claims nothing
+    manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle), _Row(ArtifactType.repaired_cad),
+                                             _Row(ArtifactType.repair_report)],
+                     final_result=_delivered(simplify_lineage={**_SIMP, "meshed": False},
+                                             repair_lineage={"original": _SIMP["simplified"]}))
+    assert manifest["built_from_simplified_geometry"] is False and evidence_gaps(manifest) == []
+
+
+def test_after_a_repair_the_source_is_still_the_upload():
+    upload = {"source_id": "s-up", "sha256": "c" * 64}
+    manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle), _Row(ArtifactType.repaired_cad),
+                                             _Row(ArtifactType.repair_report), _Row(ArtifactType.simplified_cad)],
+                     final_result=_delivered(repair_lineage={"original": upload}, simplify_lineage=_SIMP))
+    assert manifest["source_identity"] == upload and evidence_gaps(manifest) == []

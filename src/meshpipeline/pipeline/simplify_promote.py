@@ -102,6 +102,20 @@ def repaired_cad_state(state) -> dict | None:
     return state.get("geometry")
 
 
+def simplify_lineage_record(state) -> dict:
+    """What the terminal record keeps of a promoted simplification (application/final_result `simplify_lineage`):
+    which geometry it replaced, the simplified bytes, what left and its estimated change, and whether the mesh was
+    built from the simplified bytes (`meshed`: not after a handback repaired them). Identities only - never a local
+    path, which means nothing once the run is gone. {} on a run that promoted none."""
+    simp = state.get("simplify_lineage") or {}
+    if not simp.get("simplified"):
+        return {}
+    return {"original": dict(simp.get("original") or {}), "simplified": dict(simp.get("simplified") or {}),
+            "engine_staged_for": str(simp.get("engine_staged_for") or ""),
+            "features": list(simp.get("features") or []), "estimated_change": simp.get("estimated_change"),
+            "meshed": simplified_cad_is_meshed(state)}
+
+
 def simplified_cad_is_meshed(state) -> bool:
     """Whether the simplified file is still the geometry the mesh is built from, so it may be handed back as "the part
     the mesh was built from": not when a later step (a handback repair) replaced it."""

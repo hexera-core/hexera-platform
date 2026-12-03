@@ -32,6 +32,9 @@ OUTCOME_WORDS = {
     "not_promoted": "The simplified part could not be used, so the part was meshed as uploaded.",
     "not_proved": "The simplified part could not be proved in time, so the part was meshed as uploaded.",
     "as_uploaded": "Not simplified: you chose to mesh your file as uploaded.",
+    # the run ended before simplification (it waits for a review, was a standalone repair, or failed first): it was
+    # never meshed, so "meshed as uploaded" would be untrue
+    "not_reached": "Not simplified: the run stopped before simplification.",
 }
 
 
@@ -132,6 +135,11 @@ def _section(state: Mapping) -> dict:
         # "Mesh my file as uploaded" routes the run past repair and simplification alike (pipeline/graph.py
         # route_after_engine_select): the run says that was the customer's choice, not a failure of the check
         outcome = "as_uploaded"
+    if not attempt and outcome != "as_uploaded":
+        # every path to the mesher passes the simplify nodes (pipeline/graph.py), so no record means the run never got
+        # there; a dispute re-reviews a mesh delivered before, and says nothing of it here
+        out.update(outcome="not_reached", said="" if state.get("user_dispute") else OUTCOME_WORDS["not_reached"])
+        return out
     if not attempt.get("attempted"):
         out.update(outcome=outcome or "not_run",
                    said=OUTCOME_WORDS.get(outcome, "The part was meshed as uploaded."))

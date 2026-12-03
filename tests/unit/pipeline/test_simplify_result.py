@@ -35,7 +35,7 @@ def test_asked_but_declined_says_why_in_plain_words():
     assert "change the result too much" in s["said"] and "internal words" not in s["said"]
     unknown = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "new_thing"}})
     assert unknown["said"] == "The part was meshed as uploaded."
-    assert section({"simplify_requested": True})["outcome"] == "not_run"
+    assert section({"simplify_requested": True})["outcome"] == "not_reached"
 
 
 #: the refusal the deployed worker gave lbracket_a: two bolt holes measured far over budget, the rest held or loaded
@@ -247,9 +247,21 @@ def test_a_simplification_the_customer_skipped_by_meshing_as_uploaded_says_so():
     # "Mesh my file as uploaded" routes past repair and simplification alike: the run names the choice
     s = section({"simplify_requested": True, "repair_goal": {"goal": "off"}})
     assert s["outcome"] == "as_uploaded" and s["said"] == "Not simplified: you chose to mesh your file as uploaded."
-    # not the choice: worded as before
-    assert section({"simplify_requested": True})["said"] == "The part was meshed as uploaded."
-    assert section({"simplify_requested": True, "repair_goal": {"goal": "meshing"}})["outcome"] == "not_run"
+    # not the choice, and no attempt recorded: the run stopped before simplification, and was never meshed
+    assert section({"simplify_requested": True})["said"] == "Not simplified: the run stopped before simplification."
+    assert section({"simplify_requested": True, "repair_goal": {"goal": "meshing"}})["outcome"] == "not_reached"
+
+
+def test_a_run_that_stopped_before_simplification_never_says_it_was_meshed():
+    # parked for a review, a standalone repair, a lost approved repair, a failure before the simplify nodes
+    for state in ({"repair_review_wait": True}, {"repair_attempt": {"outcome": "candidate_lost"}}, {}):
+        s = section({"simplify_requested": True, **state})
+        assert s["outcome"] == "not_reached" and "meshed" not in s["said"]
+    # even after a repair was promoted (the repaired-part rewording finds nothing to change)
+    s = section({"simplify_requested": True, "repair_lineage": {"original": {}}, "repair_review_wait": True})
+    assert "meshed" not in s["said"]
+    # a dispute re-reviews a mesh delivered before: nothing is said of it here
+    assert section({"simplify_requested": True, "user_dispute": "x"})["said"] == ""
 
 
 def test_why_the_marked_faces_were_not_the_load_is_said_for_each_reason():

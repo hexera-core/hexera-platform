@@ -99,3 +99,13 @@ def test_the_simplified_step_is_offered_on_the_card_when_it_was_delivered(live):
     assert none["dl"] == []
     declined = _draw(live, {"jdecldl": DECLINED}, FILES)["jdecldl"]
     assert declined["dl"] == []                       # nothing simplified, so nothing to offer
+
+
+def test_a_run_with_nothing_to_say_draws_no_card_and_never_claims_it_was_meshed(live):
+    # a dispute's re-review: the section says nothing, so no "meshed as uploaded" fallback is drawn
+    silent = _draw(live, {"jsilent": {"asked": True, "ran": False, "outcome": "not_reached", "said": ""}})["jsilent"]
+    assert silent["n"] == 0
+    stopped = {"asked": True, "ran": False, "outcome": "not_reached",
+               "said": "Not simplified: the run stopped before simplification."}
+    out = _draw(live, {"jstop": stopped})["jstop"]
+    assert out["n"] == 1 and "stopped before simplification" in out["text"] and "meshed" not in out["text"]

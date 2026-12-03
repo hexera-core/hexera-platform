@@ -60,9 +60,10 @@ async def node_simplify_inspect(state: PipelineState) -> dict:
     except TimeoutError:
         logger.warning("node_simplify_inspect: inspection exceeded %.1fs - continuing without it "
                        "- job_id=%s", scfg.CAD_SIMPLIFY_INSPECT_TIMEOUT_S, job_id)
+        from meshpipeline.contracts.work_limits import TIME_SIMPLIFY_CLOCK
         from meshpipeline.engines.determinism import note_time_limit
         note_time_limit("cad_simplify_inspect", "the simplification inspection ran past its time "
-                        "limit: simplify status inconclusive",
+                        "limit: simplify status inconclusive", rule=TIME_SIMPLIFY_CLOCK,
                         budget_s=float(scfg.CAD_SIMPLIFY_INSPECT_TIMEOUT_S))
         return {
             "simplify_status": SimplifyStatus.inconclusive.value,

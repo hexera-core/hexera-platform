@@ -1585,3 +1585,19 @@ Verified (8b4fd5e0f; 746e9e465 only rewords the inconclusive-inspection sentence
 - Live on raymond (app+fleet+console, cad_simplify): the console serves the new marking code; the heat sink kept 24
   fillets (0.003%, 27.5 s check); nist_ctc_04 was refused before any check, worded "The part is too large for the
   simplification check to measure within its limits".
+
+## 2026-12-04 (late) - a fourth review: five defects fixed, and the split plan widened
+
+A fourth correctness review of the branch found three important defects and two small ones. All are fixed and tested:
+
+| # | defect | fix |
+|---|---|---|
+| 1 | after a repair that declined, the repair view drew the run's geometry as "original" - the SIMPLIFIED part once a simplification was promoted, its problems pinned on faces that may be gone | the original is the geometry the simplification replaced (`repair_viewer.paths_of`) |
+| 2 | the delivery manifest said nothing of a simplification: a simplified run read as "we meshed your file", and a simplified STEP that never uploaded was no gap | the final result keeps `simplify_lineage` (`simplify_promote.simplify_lineage_record`: identities, what was removed, and whether the mesh was built from it); the manifest says `built_from_simplified_geometry`, names the source, and lists a missing simplified STEP as a gap |
+| 3 | a run that asked and stopped before simplification (parked for review, a standalone repair, a lost approved repair, a failure first) told the customer "The part was meshed as uploaded" | its own outcome, `not_reached`: "Not simplified: the run stopped before simplification." A dispute's re-review says nothing, and the card is not drawn |
+| 4 | an API confirmation with "mesh as uploaded" and simplify ticked declared "Simplify: on" and stored the marks, though the run routes past simplification | the server drops the tick and the marks, as the console does |
+| 5 | the inspection's timeout was cited under the repair clock's rule name | `TIME_SIMPLIFY_CLOCK`, as the attempt's are |
+
+**The split, widened (the review's sixth point).** Beside the four product pull requests planned above, two more carry
+what is not product: (5) the bench and research harnesses under `devtools/simplify/` (about 4.4k lines), and (6) the
+design spec and this DEVLOG (about 2.3k lines). The product pull requests stay reviewable without them.

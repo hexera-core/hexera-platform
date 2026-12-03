@@ -968,6 +968,10 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # thermal run, or a deployment without it, never carries the tick in - whatever an API client sent
     if body.simplify and not simplify_offer(fea_check.STAGE_FEA if _fea else "", {})["simplify_available"]:
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
+    # ...and never on a file meshed exactly as uploaded (repair_goal "off"): the run routes past simplification
+    # (pipeline/graph.py route_after_engine_select), so the declaration must not promise it - as the console does
+    if body.simplify and body.repair_goal == "off":
+        body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
     if body.check_mode == fea_check.STAGE_FEA:
         facts = _stored_check.get("facts") or {}
         _live = fea_check.check_live(_stored_check)

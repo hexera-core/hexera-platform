@@ -96,10 +96,16 @@ def test_a_slow_inspection_is_abandoned_on_its_clock(tmp_path, monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_INSPECT_TIMEOUT_S", 0.05)
     monkeypatch.setattr("meshpipeline.cad.simplify.inspect.inspect_features",
                         lambda *a, **k: time.sleep(0.5))
-    out = _run({"job_id": "t", "geometry": geometry_state(tmp_path)})
+    from meshpipeline.contracts import work_limits
+    from meshpipeline.engines import determinism as det
+    # cited under the simplification's own clock, whatever rule id that clock is given
+    monkeypatch.setattr(work_limits, "TIME_SIMPLIFY_CLOCK", "TIME-simplify")
+    with det.recording() as rec:
+        out = _run({"job_id": "t", "geometry": geometry_state(tmp_path)})
 
     assert out["simplify_status"] == SimplifyStatus.inconclusive.value
     assert out["simplify_report"]["service_failure"] == "inspection_timed_out"
+    assert rec.time_limited[0]["where"] == "cad_simplify_inspect" and rec.time_limited[0]["rule"] == "TIME-simplify"
 
 
 def test_no_geometry_on_disk_says_nothing(tmp_path):

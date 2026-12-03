@@ -158,6 +158,10 @@ class FinalResult:
     # defaults to {}, a reader of an older record reads {}, and an older reader ignores a key it
     # does not know.
     repair_lineage: dict = field(default_factory=dict)
+    # ...AND WHEN A CAD SIMPLIFICATION WAS PROMOTED (pipeline/simplify_promote.simplify_lineage_record): the geometry
+    # it replaced, the simplified bytes, what was removed, and whether the mesh was built from them. "We meshed your
+    # part with small features removed" is a third claim. Added without a schema bump, like repair_lineage.
+    simplify_lineage: dict = field(default_factory=dict)
     # IS THE MESH THE PART (engines/cad_fidelity.py): the delivered mesh's boundary against the CAD
     # both ways, its fluid volume against the CAD's, each opening against its confirmed size, and
     # the size note's reading of its physical size - every number, so a scoreboard can show them.
@@ -256,6 +260,8 @@ class FinalResult:
             delivered_types=list(d.get("delivered_types", [])),
             repair_lineage=(dict(d["repair_lineage"])
                             if isinstance(d.get("repair_lineage"), Mapping) else {}),
+            simplify_lineage=(dict(d["simplify_lineage"])
+                              if isinstance(d.get("simplify_lineage"), Mapping) else {}),
             cad_fidelity=(dict(d["cad_fidelity"])
                           if isinstance(d.get("cad_fidelity"), Mapping) else {}),
             optional_warnings=list(d.get("optional_warnings", [])),
@@ -677,6 +683,13 @@ def with_repair_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:
     """
     import dataclasses
     return dataclasses.replace(fr, repair_lineage=dict(record or {}))
+
+
+def with_simplify_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:
+    """Record that this result was built from (or beside) a promoted simplification: carried from the run, like
+    with_repair_lineage."""
+    import dataclasses
+    return dataclasses.replace(fr, simplify_lineage=dict(record or {}))
 
 
 def with_repair(fr: FinalResult, section: Mapping | None) -> FinalResult:

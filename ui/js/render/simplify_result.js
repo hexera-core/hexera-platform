@@ -41,6 +41,7 @@ function rowsHtml(list) {
 export function simplificationHtml(s, { job = "", file = null } = {}) {
   if (!s || s.asked !== true) return "";
   if (!s.ran) {
+    if (typeof s.said === "string" && !s.said) return "";   // nothing to say of this run (a dispute's re-review)
     const checked = rowsHtml(s.checked);
     return `<div class="sr-card" role="note" aria-label="CAD simplification">
       <div class="sr-k">Simplification</div>

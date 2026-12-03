@@ -310,9 +310,13 @@ def paths_of(state: Mapping) -> tuple[Path | None, Path | None]:
     if original is None and attempt and not state.get("repair_lineage"):
         # A REPAIR THAT DECLINED records no viewer paths, and the run's geometry is still the
         # upload (nothing was promoted): the view draws that original alone, problems pinned
+        # - unless a simplification was promoted after it: the run's geometry is then the simplified part, and the
+        # upload is the geometry that simplification replaced
         try:
+            from meshpipeline.contracts.geometry_source import MaterializedGeometry
             from meshpipeline.pipeline.geometry_state import materialized
-            geometry = materialized(state)
+            replaced = _sub(state, "simplify_lineage").get("replaced_geometry")
+            geometry = MaterializedGeometry.from_state(replaced) if replaced else materialized(state)
             original = _on_disk(getattr(geometry, "path", None)) if geometry is not None else None
         except Exception:  # noqa: BLE001 - no original is no view, never a failure
             original = None

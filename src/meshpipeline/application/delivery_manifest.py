@@ -63,6 +63,9 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
     _raw_lineage = fr.get("repair_lineage")
     lineage: dict = dict(_raw_lineage) if isinstance(_raw_lineage, Mapping) else {}
     repaired = bool(lineage)
+    _raw_simp = fr.get("simplify_lineage")
+    simp: dict = dict(_raw_simp) if isinstance(_raw_simp, Mapping) else {}
+    simplified = bool(simp.get("meshed"))
 
     parcel = {
         "manifest_version": DELIVERY_MANIFEST_VERSION,
@@ -85,7 +88,11 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
         # claim from "we meshed your file", and the manifest is where a customer sees which.
         "built_from_repaired_geometry": repaired,
         "repair_lineage": dict(lineage),
-        "source_identity": _mapping(lineage.get("original")) if repaired else {},
+        # ...and "we meshed your part with small features removed" is a third
+        "built_from_simplified_geometry": simplified,
+        "simplify_lineage": dict(simp),
+        "source_identity": (_mapping(lineage.get("original")) if repaired
+                            else _mapping(simp.get("original")) if simplified else {}),
     }
     # WHAT IS MISSING, SAID IN THE PARCEL ITSELF. `required_ready` answers "did the mesh arrive";
     # a repaired delivery whose repaired file never uploaded is still incomplete, and a customer
@@ -117,4 +124,9 @@ def evidence_gaps(parcel: Mapping) -> list[str]:
             gaps.append("geometry was repaired but no report explains what changed")
         if not parcel.get("source_identity"):
             gaps.append("the repaired delivery does not identify the original upload")
+    if parcel.get("built_from_simplified_geometry"):
+        if "simplified_cad" not in classes:
+            gaps.append("this mesh was built from simplified geometry the customer cannot download")
+        if not parcel.get("source_identity"):
+            gaps.append("the simplified delivery does not identify the geometry it replaced")
     return gaps
