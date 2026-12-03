@@ -1456,6 +1456,11 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-steps .rs-t{flex:1 1 auto;min-width:0}
 .rr-steps .rs-d{flex:none;color:var(--text-faint);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion:reduce){.rr-steps li.now::before{animation:none}}
+/* a long build shows its newest steps; the older ones open with the row */
+.rr-steps .rr-more{display:none}
+.tl-node.open .rr-steps .rr-more{display:flex}
+.tl-node.open .rr-steps .rr-count{display:none}
+.rr-steps .rr-count{color:var(--text-faint)}
 .rr-k{margin-right:6px;font-weight:500;color:var(--text)}
 .rr-live{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:2px 0 4px;font:var(--fs-sm)/1.5 var(--sans);color:var(--text)}
 .rr-live[hidden]{display:none}

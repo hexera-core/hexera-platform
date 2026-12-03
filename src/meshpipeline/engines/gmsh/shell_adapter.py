@@ -24,6 +24,7 @@ import numpy as np
 
 from meshpipeline.engines import shell_mesh, shell_quality, shell_repair
 from meshpipeline.engines import shell_plan as plan_rules
+from meshpipeline.engines import shell_progress as PROG
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
 from meshpipeline.engines.gmsh import shell_structured as ST
@@ -2541,6 +2542,7 @@ def _watch_read(d: Path, seen: dict) -> tuple[int, float] | None:
         m = re.search(r"Meshing surface (\d+)", line)
         if m:
             if int(m.group(1)) != seen.get("tag"):
+                seen["moved"] = int(seen.get("moved", 0)) + 1     # (the faces started, for the run's live line)
                 if seen.get("tag") is not None:
                     # (SHMESH-21e: the surfaces gmsh moved past - this mesh's measured progress)
                     seen.setdefault("done", set()).add(int(seen["tag"]))
@@ -2562,6 +2564,64 @@ def _watch_read(d: Path, seen: dict) -> tuple[int, float] | None:
     if seen.get("tag") is None:
         return None
     return int(seen["tag"]), time.monotonic() - float(seen["since"])
+
+
+def _first_pending() -> bool:
+    """Whether this shell mesh has made no whole mesh yet (the run's live line counts the faces of its first)."""
+    d = _SO_FAR.get("dir")
+    return not d or not any(Path(d).glob("made_*"))
+
+
+def _once(name: str) -> bool:
+    """True the first time `name` is asked in this shell mesh, across its forked runs (a mark in its folder)."""
+    d = _SO_FAR.get("dir")
+    if not d:
+        return True
+    try:
+        (Path(d) / f"said_{name}").touch(exist_ok=False)
+        return True
+    except OSError:
+        return False
+
+
+def _said_made(mesh: ShellMesh, n: int, *, kept: bool) -> None:
+    """The run's live line for whole mesh `n` of this shell mesh (_so_far): the first mesh, when its path's first mesh
+    was not said already (_first_said); a better or another mesh after it; the first path's own mesh: its frame."""
+    if _once("first"):
+        PROG.first_mesh(mesh)
+    elif n > 1:
+        PROG.mesh_made(mesh, n, kept=kept)
+    elif kept:
+        PROG.preview(mesh)
+
+
+def _first_said(mesh: ShellMesh) -> None:
+    """The run's live line: the first whole mesh is made (said once a shell mesh, across its forked runs)."""
+    if PROG.active() and _once("first"):
+        PROG.first_mesh(mesh)
+
+
+def _faces_said(d: Path, seen: dict) -> None:
+    """The run's live line while the first mesh is made: the faces gmsh has started, of the faces of its first 2D mesh
+    (_watch_tags writes them before it; a later 2D mesh - a face made again, a trial - is not counted). Never
+    raises."""
+    try:
+        if seen.get("faces_done") or not PROG.active() or not _first_pending():
+            return
+        tags = Path(d) / "tags.json"
+        mark = tags.stat().st_mtime_ns
+        if seen.get("tags_mark") is None:
+            seen.update(tags_mark=mark, tags_n=len(json.loads(tags.read_text())),
+                        moved_base=int(seen.get("moved", 0)) - (1 if seen.get("tag") is not None else 0))
+        of = int(seen.get("tags_n") or 0)
+        done = seen["tags_mark"] != mark or (seen.get("tag") is None and int(seen.get("moved", 0)) > seen["moved_base"])
+        if done:
+            seen["faces_done"] = True
+        if of:
+            n = of if done else min(of, max(0, int(seen.get("moved", 0)) - int(seen["moved_base"])))
+            PROG.count("shell_faces", n, of, "faces")
+    except Exception:  # noqa: BLE001 - a count not said
+        pass
 
 
 def _step_reset() -> None:
@@ -2869,6 +2929,7 @@ def _mesh_shell_child(brep, record, *, mm_per_unit, target, correction, requirem
             except (OSError, ValueError, KeyError):
                 pass
             now = _watch_read(Path(watch_dir), seen)
+            _faces_said(Path(watch_dir), seen)
             if now is None:
                 continue
             # SHMESH-21e: the rate this part's faces are measured to mesh at prices the work again
@@ -3142,14 +3203,17 @@ def outer_end(started: float, base_s: float, cap_s: float, folder: Path | str) -
 
 
 def run_following(argv: list[str], *, base_s: float, cap_s: float, folder: Path | str,
-                  env: dict | None = None, poll_s: float = 5.0):
+                  env: dict | None = None, poll_s: float = 2.0):
     """SHMESH-21e: a shell run in its own process, stopped at outer_end - its usual stop, moved out when the shell
     mesh's limit follows its work, never past the hard cap: the runner's stop never cuts below the mesh's own limit.
     Returns (the finished process's CompletedProcess, the seconds it was allowed); past the stop, the process is
     killed and subprocess.TimeoutExpired raised with `timeout` the seconds it was allowed. `env`: the whole
     environment the run gets (the caller forwards its own), the two stops added (run_env); None: this process's
-    environment as it is, no stops told (the shell mesh's own limit only)."""
+    environment as it is, no stops told (the shell mesh's own limit only). While it runs, what it notes of its steps
+    and its mesh so far is reported at every look (engines/shell_progress.Relay)."""
     import subprocess
+
+    from meshpipeline.engines.shell_progress import Relay
 
     started = time.time()
     for p in (Path(folder) / CLOCK_FILE, *Path(folder).glob(f"*/{CLOCK_FILE}")):
@@ -3158,14 +3222,17 @@ def run_following(argv: list[str], *, base_s: float, cap_s: float, folder: Path 
         except OSError:
             pass
     full = None if env is None else {**env, **run_env(base_s, cap_s, started)}
+    relay = Relay(folder)
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=full)
     while True:
         end = outer_end(started, base_s, cap_s, folder)
         wait = min(poll_s, end - time.time())
         try:
             out, err = proc.communicate(timeout=max(0.01, wait))
+            relay.poll()
             return subprocess.CompletedProcess(argv, proc.returncode, out, err), end - started
         except subprocess.TimeoutExpired:
+            relay.poll()
             if time.time() < end:
                 continue
             proc.kill()
@@ -3343,6 +3410,7 @@ def _so_far(mesh: ShellMesh, applied: dict, past_n: int, requirements: dict | No
         view = _so_far_view(mesh, applied, past_n)
         mine = _SO_FAR.get("mine")
         if mine is not None and not _so_far_beats(view, mine, requirements):
+            _said_made(mesh, n, kept=False)           # (the run's live line: a mesh more tried)
             return
         label = name or str(_SO_FAR.get("label") or "a whole mesh")
         data = pickle.dumps({"name": label, "n": n, "at_s": round(time.time() - float(_SO_FAR.get("t0") or 0.0), 1),
@@ -3355,6 +3423,7 @@ def _so_far(mesh: ShellMesh, applied: dict, past_n: int, requirements: dict | No
         if old is not None and old[0] == pid:
             Path(old[1]).unlink(missing_ok=True)
         _SO_FAR.update(mine=view, file=(pid, str(out)))
+        _said_made(mesh, n, kept=True)                # (the run's live line and the frame of the mesh so far)
     except Exception as exc:  # noqa: BLE001 - a mesh not kept in hand costs nothing but the hand
         logger.info("shell mesh: a whole mesh was not kept in hand (%s)", exc)
 
@@ -4964,6 +5033,7 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
                     _RUN["first_s"] = time.monotonic() - started
                     # (SHMESH-21e: and the limit follows this part's own measured mesh)
                     _reprice(first_s=_RUN["first_s"], built=int(mesh.n_elements))
+                    _first_said(mesh)       # (the run's live line and the first frame of the mesh so far)
             except _Redraw:
                 passes.append(["holes drawn again", round(time.monotonic() - t_pass, 1)])
                 continue
@@ -5697,6 +5767,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                          f"faces, past the {PLANNED_MAX / 1e6:.1f} million a shell mesh is made of in the time allowed "
                          "(SHMESH-20)")
     _reprice(planned=planned)               # (SHMESH-21e: the limit follows the plan)
+    if _first_pending() and _once("sized"):
+        PROG.step("sizing", f"Setting the element sizes: about {int(round(planned)):,} elements planned")
     gmsh.initialize(["-noenv"], readConfigFiles=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)

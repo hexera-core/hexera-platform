@@ -109,7 +109,8 @@ function takeOver(box, anchorEl) {
  *  not the finished mesh - no cell count, because the count of a mesh still being built is not
  *  the run's and the payload ships no statistics for it. */
 export function partialCaption(phase) {
-  const p = String(phase || "").trim();
+  // a shell run's frames are the whole mesh so far: no phase to name
+  const p = String(phase || "").trim().replace(/^shell$/, "");
   return (p ? `Mesh being built · ${p}` : "Mesh being built") + " · not the finished mesh";
 }
 

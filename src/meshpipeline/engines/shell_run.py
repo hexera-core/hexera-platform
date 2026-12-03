@@ -514,6 +514,8 @@ def _child_main(tx, fn) -> None:
     from meshpipeline.engines import mixed_run as mr
 
     os.setsid()            # its own group: a stop takes the solid mesher's workers with it
+    from meshpipeline.engines import shell_progress as PROG
+    PROG.quiet()           # (a side attempt: its meshes are not the run's, on its live line)
     mx.STEP = lambda name: tx.send(("step", name, time.time()))
     # with its result, the time read before it is handed over and the CPU seconds it spent (its own and its reaped
     # children's): read here, they do not depend on the parent seeing a process that is already exiting (MIXED-27)
@@ -880,11 +882,13 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
     "requirements"). None: the rules' own shell, exactly as before. SHWRITE-1: the parts are named in every file as
     the assembly staging named them (name_parts)."""
     from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import shell_progress as PROG
     from meshpipeline.engines import shell_writers as sw
     from meshpipeline.engines.gmsh import shell_adapter as sa
 
     ws = Path(workspace)
     started = time.time()
+    PROG.start(ws)                  # (its steps, said on the run's live line while it works)
     rec: dict = {"made": False, "mm_per_unit": float(mm_per_unit)}
     pending: dict | None = None     # MIXED-26: the kept-solid attempt, made beside the all-shell mesh
     before: dict = {}
@@ -892,6 +896,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
     try:
         out = ws / FOLDER
         out.mkdir(parents=True, exist_ok=True)
+        PROG.step("midsurface")
         record = ms.extract_file(step, out, mm_per_unit=mm_per_unit)
         rec.update(extract_s=round(time.time() - started, 1), advice=str(record.get("advice") or ""))
         _again(rec, record)
@@ -943,6 +948,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
             from meshpipeline.cad.shell_words import left_out_lines
 
             # SHSTAGE-9: every deck's header says what this mesh has no elements for (nothing when nothing is)
+            PROG.step("writing")
             exports = sw.write_all(ws, mesh, units="m", source=source, notes=left_out_lines(rec.get("left_out")))
             # THE SHELL IS THE RESULT (engines/shell_delivery): the viewer's picture of it, one group per mid-face
             faces = write_msh(ws / MSH, mesh)
@@ -976,6 +982,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
             if pending is not None:
                 # MIXED-26: the all-shell mesh is in hand; the attempt gets a clock set from what it cost
                 h, pending = pending, None
+                PROG.step("shell_thick")        # (the run's live line: the thick regions' solid mesh is waited on)
                 _kept_finish(ws, h, kept_record, rec, before, plain_s=time.time() - t1, source=source,
                              requirements=requirements, plain_cpu_s=_cpu_self() - c1)
         for name in (ms.RECORD_FILE, ms.SURFACE_FILE):
@@ -989,6 +996,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
         if pending is not None:
             # MIXED-26: the all-shell mesh could not be made, so the attempt is waited for under MIXED-12's guard alone
             h, pending = pending, None
+            PROG.step("shell_thick")
             try:
                 kept = _kept_finish(ws, h, kept_record, rec, before, plain_s=None, source=source,
                                     requirements=requirements)

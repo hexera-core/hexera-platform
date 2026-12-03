@@ -694,6 +694,10 @@ def _run_fea_watched(ws: Path, *, timeout: int) -> dict:
 
 def _run_gmsh_local(workspace, *, timeout: int, **_ignored) -> dict:
     ws = Path(workspace)
+    from meshpipeline.engines import shell_machine
+    if shell_machine.is_job(ws):
+        # A SHELL, SURFACE OR MIXED RUN sent by the worker (engines/shell_machine): its own process, here
+        return shell_machine.run_job(ws, timeout=timeout)
     if (ws / "fea_plan.json").exists():
         return _run_fea_watched(ws, timeout=timeout)
     # Invoked by FULL module path, as a module of the installed distribution. A shorter path

@@ -506,8 +506,7 @@ async def get_mesh_partial(job_id: uuid.UUID, owner_id: str = Depends(owner_dep)
     no public access, one reader.
     """
     import meshpipeline.settings.mesh_snapshot as mscfg
-    if not mscfg.MESH_PROGRESSIVE_SNAPSHOT_ENABLED:
-        raise HTTPException(404, "This deployment does not publish a mesh while it is building")
+    from meshpipeline.artifact_keys import is_shell_frame_key
     async with get_db() as db:
         job = await svc.get_job(db, job_id, owner_id, organization_id=organization_id)
     if not job:
@@ -515,6 +514,10 @@ async def get_mesh_partial(job_id: uuid.UUID, owner_id: str = Depends(owner_dep)
     key = await _published_partial_key(str(job_id))
     if not key:
         raise HTTPException(404, "No partial mesh has been published for this job")
+    # A SHELL RUN'S FRAME is always served: it costs the mesh nothing (engines/shell_progress makes it from a mesh
+    # already in hand). The switch governs the snappy phase frames, which need a serial mesh to exist at all.
+    if not (mscfg.MESH_PROGRESSIVE_SNAPSHOT_ENABLED or is_shell_frame_key(key)):
+        raise HTTPException(404, "This deployment does not publish a mesh while it is building")
     from fastapi.responses import Response
 
     from meshpipeline.contracts.mesh_partial import read_partial

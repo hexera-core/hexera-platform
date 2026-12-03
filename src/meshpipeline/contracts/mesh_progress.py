@@ -38,7 +38,9 @@ def report(stage: dict | None) -> None:
     # A pointer to a stored frame of the mesh-so-far (`partial_key`) is reportable on its own: the
     # beacon can carry one before the mesher has written a stage line this side can label, and a
     # frame nobody is told about is a frame nobody draws.
-    if not (stage.get("label") or stage.get("partial_key")):
+    # (and so is a frame a shell run wrote in its workspace, `preview_path`: the sink that waits on that run stores it
+    # and turns it into such a pointer - engines/shell_progress.watched)
+    if not (stage.get("label") or stage.get("partial_key") or stage.get("preview_path")):
         return
     try:
         sink(stage)
@@ -79,7 +81,9 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
 
     from meshpipeline.contracts import narration as N
 
-    said: dict = {"key": None, "since": 0.0, "n": None, "partial": None}
+    # "key" is what was said last - the stage key and, for a step that carries its own line (`words`), that line -
+    # and "stage" the stage key alone, which a heartbeat words
+    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "partial": None}
     count = [0]
 
     async def _publish_stage(key: str, label: str, op_id: str) -> None:
@@ -107,7 +111,7 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
             if said["key"] is None:
                 return
             count[0] += 1
-            kind, words = N.stage_words(said["key"])
+            kind, words = N.stage_words(said["stage"])
             _quiet(asyncio.run_coroutine_threadsafe(
                 _narrate(kind, N.still_words(words, time.monotonic() - said["since"]),
                          f"{op_prefix}:beat:{count[0]}"), loop))
@@ -126,17 +130,23 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
         if not (stage.get("key") or stage.get("label")):
             return          # a pointer-only beacon says nothing about the stage; do not word one
         key = str(stage.get("key") or "")
+        # A STEP WITH ITS OWN LINE (engines/mesher_stage.note's `words`: "First mesh done: 9,412 elements, 96% quads"):
+        # said in place of the table's words when it passes the leak guard, and a new line is a new step even when
+        # the stage key is the same ("Quality pass 2: ..." after "Quality pass 1: ...")
+        own = N.plain(str(stage.get("words") or "")) or ""
+        ident = f"{key}|{own}" if own else key
         n = _int(stage.get("n"))
-        moved = key == said["key"] and n is not None and n != said["n"]
-        if key == said["key"] and not moved:
+        moved = ident == said["key"] and n is not None and n != said["n"]
+        if ident == said["key"] and not moved:
             return
         count[0] += 1
         op = f"{op_prefix}:{count[0]}"
         if not moved:
-            said["key"], said["since"] = key, time.monotonic()
+            said["key"], said["stage"], said["since"] = ident, key, time.monotonic()
             _quiet(asyncio.run_coroutine_threadsafe(_publish_stage(key, str(stage.get("label") or ""), op), loop))
         said["n"] = n
         kind, words = N.stage_words(key)
+        words = own or words
         _of = _int(stage.get("of")) or (of if n is not None else None)
         if _of is not None and n is not None and n > _of:
             _of = None      # past its estimate: the count stands alone (see the docstring)

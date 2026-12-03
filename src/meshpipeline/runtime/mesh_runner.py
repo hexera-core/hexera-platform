@@ -160,6 +160,54 @@ def _snapshot_watch(ws: str, output_uri: str, stop, partial: dict, *,
         return
 
 
+#: A SHELL RUN'S FRAMES (engines/shell_progress.PREVIEW_FILE): how often the watcher looks for a new one. The run
+#: writes one at most a minute apart; a look is one stat call.
+SHELL_FRAME_EVERY_S = 5.0
+#: A shell run's beacon looks this often (its steps come seconds apart: the faces meshed, a first mesh, its passes)
+SHELL_BEACON_EVERY_S = 3.0
+#: the newest steps a beacon carries (engines/mesher_stage.read_steps): the worker reads it every few seconds, and
+#: says each step once by its number (`seq`)
+STEPS_KEPT = 40
+
+
+def _shell_frames_watch(ws: str, output_uri: str, stop, partial: dict, *, every_s: float | None = None) -> None:
+    """THE SHELL MESH ARRIVING. While a shell run works here, each new frame of its mesh so far (the run writes
+    engines/shell_progress.PREVIEW_FILE after its first mesh, then at most once a minute) is put in the exchange
+    beside the result, its key handed to the beacon as the snapshot watcher's is, and the frame before it deleted;
+    the last is deleted once the run is done (the delivered mesh is the picture then). Best effort throughout."""
+    from meshpipeline.adapters.mesh_execution.gcs_exchange import delete_exchange_object, split_gs, upload_shell_frame
+    from meshpipeline.engines.shell_progress import PREVIEW_FILE
+
+    every_s = SHELL_FRAME_EVERY_S if every_s is None else every_s
+    bucket = split_gs(output_uri)[0]
+    path = Path(ws) / PREVIEW_FILE
+    mark: int | None = None
+    n = 0
+    live: str | None = None
+    while not stop.wait(every_s):
+        try:
+            got = path.stat().st_mtime_ns if path.exists() else None
+            if got is None or got == mark:
+                continue
+            mark = got
+            data = path.read_bytes()
+            if stop.is_set():
+                break
+            n += 1
+            key = upload_shell_frame(output_uri, n, data)
+            old, live = live, key
+            partial["partial_key"], partial["partial_stage"] = key, "shell"
+            if old:
+                delete_exchange_object(old, bucket=bucket)
+        except Exception:  # noqa: BLE001 - a frame is a courtesy, never a reason to lose a mesh
+            logging.getLogger(__name__).warning("shell frames: a frame was not published", exc_info=True)
+    if live:
+        try:
+            delete_exchange_object(live, bucket=bucket)
+        except Exception:  # noqa: BLE001 - the bucket's lifecycle reclaims it
+            pass
+
+
 def _beacon(ws: str, output_uri: str, stop, *, every_s: float | None = None,
             pulse_s: float | None = None, returning=None, partial=None) -> None:
     """THE MESHER'S STAGE AND ITS PROGRESS, said while the runner lives: every few seconds the newest
@@ -174,7 +222,7 @@ def _beacon(ws: str, output_uri: str, stop, *, every_s: float | None = None,
     this is a small blob on a 30-second timeout, written as a courtesy, and a few megabytes through
     it would make a mesh wait on a viewer frame. A new key is itself a reason to write now."""
     from meshpipeline.adapters.mesh_execution.gcs_exchange import upload_progress
-    from meshpipeline.engines.mesher_stage import read_stage
+    from meshpipeline.engines.mesher_stage import read_stage, read_steps
 
     every_s = BEACON_EVERY_S if every_s is None else every_s
     pulse_s = BEACON_PULSE_S if pulse_s is None else pulse_s
@@ -188,6 +236,10 @@ def _beacon(ws: str, output_uri: str, stop, *, every_s: float | None = None,
     # `alive_at`. A tree with none is stuck, and both stand still.
     watch = _life_watch()
     alive_at = time.time()
+    # EVERY STEP A MESHER NOTES ITSELF (engines/mesher_stage.note: a shell run's), in order and numbered: the stage
+    # alone is only the newest, and a run that notes three steps between two beacons would lose two
+    steps: list[dict] = []
+    steps_at, seq = 0, 0
     while not stop.wait(every_s):
         now = time.time()
         handing_back = returning is not None and returning.is_set()
@@ -198,7 +250,15 @@ def _beacon(ws: str, output_uri: str, stop, *, every_s: float | None = None,
         new_stage = stage is not None and bool(stage) and stage.get("key") != said
         pointer = dict(partial or {})
         new_partial = bool(pointer.get("partial_key")) and pointer["partial_key"] != said_partial
-        if not (new_stage or new_partial or now - sent_at >= pulse_s):
+        try:
+            got, steps_at = read_steps(ws, steps_at)
+        except Exception:  # noqa: BLE001 - a step not read is a line not said
+            got = []
+        for st in got:
+            seq += 1
+            steps.append({**st, "seq": seq})
+        del steps[:-STEPS_KEPT]
+        if not (new_stage or new_partial or got or now - sent_at >= pulse_s):
             continue
         try:
             # looked at once per beacon written, not at every glance at the logs: the process tree is
@@ -208,8 +268,8 @@ def _beacon(ws: str, output_uri: str, stop, *, every_s: float | None = None,
         except Exception:  # noqa: BLE001 - a look that fails says nothing either way
             pass
         try:
-            upload_progress(output_uri, {**(stage or {}), **pointer, "at": now,
-                                         "progress_at": moved_at, "alive_at": alive_at})
+            upload_progress(output_uri, {**(stage or {}), **pointer, **({"steps": list(steps)} if steps else {}),
+                                         "at": now, "progress_at": moved_at, "alive_at": alive_at})
             said = (stage or {}).get("key", said)
             said_partial = pointer.get("partial_key", said_partial)
             sent_at = now
@@ -259,6 +319,8 @@ def run(input_uri: str, output_uri: str, engine: str, timeout: int, contract: st
             upload_result(output_uri, empty, refused)
         return refused
     ws = download_workspace(input_uri)
+    from meshpipeline.engines.shell_machine import is_job as _is_shell_job
+    shell = _is_shell_job(ws)
     stop, returning = threading.Event(), threading.Event()
     # THE SNAPSHOT SIDE STOPS BEFORE THE BEACON DOES, and so has an event of its own: the beacon
     # must go on pulsing through the result's upload (a remote that is still there), while the
@@ -269,8 +331,14 @@ def run(input_uri: str, output_uri: str, engine: str, timeout: int, contract: st
     # writing (it sets them only after the object is up) and a missed look is caught by the next.
     partial: dict = {}
     beacon = threading.Thread(target=_beacon, args=(ws, output_uri, stop),
-                              kwargs={"returning": returning, "partial": partial}, daemon=True)
+                              kwargs={"returning": returning, "partial": partial,
+                                      **({"every_s": SHELL_BEACON_EVERY_S} if shell else {})}, daemon=True)
     beacon.start()
+    # A SHELL RUN'S FRAMES (engines/shell_machine): its own watcher, settled like the snapshot one
+    frames = None
+    if shell:
+        frames = threading.Thread(target=_shell_frames_watch, args=(ws, output_uri, snap_stop, partial), daemon=True)
+        frames.start()
     # THE MESH ARRIVING, when the deployment asked for it. With the switch off there is no second
     # thread at all: off is today's run, exactly. With it on the watcher is still self-gating (see
     # _snapshot_watch) - no time directory is written on any path but snappy's serial one.
@@ -298,6 +366,7 @@ def run(input_uri: str, output_uri: str, engine: str, timeout: int, contract: st
         # and abandoned past it - with the flag off there is no thread and this is two statements
         # on an event nobody reads.
         _settle_snapshots(snap_stop, snapshots)
+        _settle_snapshots(snap_stop, frames)
         upload_result(output_uri, ws, result)
     finally:
         snap_stop.set()

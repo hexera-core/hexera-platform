@@ -179,6 +179,18 @@ def _relay_progress(bucket, progress_key: str, seen: dict) -> bool:
             seen["alive_at"] = working
         seen["stage"] = str(doc.get("key") or "")
         from meshpipeline.contracts.mesh_progress import report
+        steps = doc.pop("steps", None)
+        if isinstance(steps, list):
+            # EVERY STEP THE MESHER NOTED (a shell run's, runtime/mesh_runner), each said once by its number, a run
+            # of counts inside one step as its newest; the stage beside them is the newest of them, said already
+            from meshpipeline.engines.shell_progress import coalesced
+            new = [s for s in steps if isinstance(s, dict) and int(s.get("seq") or 0) > int(seen.get("seq") or 0)]
+            for st in coalesced(new):
+                report(st)
+            if new:
+                seen["seq"] = max(int(s.get("seq") or 0) for s in new)
+            if doc.get("tool") == "noted":
+                doc = {k: v for k, v in doc.items() if k in ("partial_key", "partial_stage")}
         report(doc)
     except Exception as exc:  # noqa: BLE001 - the live line is a courtesy, never the run's
         logger.debug("mesh progress: unreadable (%s)", type(exc).__name__)

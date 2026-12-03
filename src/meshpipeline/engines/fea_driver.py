@@ -36,6 +36,8 @@ from meshpipeline.engines import fea_ladder as L
 from meshpipeline.engines import fea_part_sizes as PS
 from meshpipeline.engines import fea_plan as P
 from meshpipeline.engines import fea_times as TIMES
+from meshpipeline.engines import shell_machine as SMACH
+from meshpipeline.engines import shell_progress as PROG
 
 if TYPE_CHECKING:
     from meshpipeline.agents.builder.driver_run import BuilderDriverRun
@@ -772,8 +774,9 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
         if kind == "shell" and target and int(target.get("elements") or 0) > 0:
             argv.append(json.dumps({k: target[k] for k in ("elements", "mode", "low", "high") if k in target}))
         # (SHMESH-31g: the shell mesh is told when this run is stopped, so it starts no pass that cannot finish;
-        # SHMESH-21e: a shell mesh priced longer moves this run's stop out to its own limit, never past `cap`)
-        proc, _allowed = await asyncio.to_thread(sa.run_following, argv, base_s=limit, cap_s=cap, folder=ws,
+        # SHMESH-21e: a shell mesh priced longer moves this run's stop out to its own limit, never past `cap`; made
+        # on the mesh machine when one is bound, engines/shell_machine)
+        proc, _allowed = await asyncio.to_thread(SMACH.run, argv, base_s=limit, cap_s=cap, folder=ws,
                                                  env=shell_env())
         rec = mod.read(ws)
         if not rec:
@@ -3008,8 +3011,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 
         # SURF-11: the user's count and the notes' mesh requirements, read as the solid route reads them
         target, asked = await surface_asks(ws, state, job_id=job_id, run=run, publish=publish)
-        surfaced = await SR.surface_pass(ws, state, job_id=job_id, run=run, cite=_cite, left_s=attempt_left_s(run),
-                                         target=target, env=shell_env())
+        # (the surface run's steps and its mesh so far, seen while it works: engines/shell_progress)
+        async with PROG.watched(ws, publish, job_id=job_id, budget_s=SR.run_limits(attempt_left_s(run))[0],
+                                machine=SMACH.machine_words()):
+            surfaced = await SR.surface_pass(ws, state, job_id=job_id, run=run, cite=_cite,
+                                             left_s=attempt_left_s(run), target=target, env=shell_env())
         if surfaced is not None:
             return await _deliver_surface(ws, surfaced, job_id=job_id, run=run, target=target, asked=asked)
     elif seen.get("closed"):
@@ -3025,9 +3031,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                             "words": SR.CLOSED_SKIN_UNFINISHED}])
         if skin:
             target, asked = await surface_asks(ws, state, job_id=job_id, run=run, publish=publish)
-            surfaced = await SR.surface_pass(ws, state, job_id=job_id, run=run, cite=_cite,
-                                             left_s=attempt_left_s(run), target=target, closed_skin=True,
-                                             env=shell_env())
+            async with PROG.watched(ws, publish, job_id=job_id, budget_s=SR.run_limits(attempt_left_s(run))[0],
+                                    machine=SMACH.machine_words()):
+                surfaced = await SR.surface_pass(ws, state, job_id=job_id, run=run, cite=_cite,
+                                                 left_s=attempt_left_s(run), target=target, closed_skin=True,
+                                                 env=shell_env())
             if surfaced is not None:
                 _cite(job_id, [{"stage": SR.GATE, "decided": "closed skin meshed as the skin", "rule": "SURF-14",
                                 "value": (surfaced.get("surface") or {}).get("thickness_mm"),
@@ -3191,7 +3199,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             # SHMESH-52b: a hole-like or picked face keeps its triangles, so a face the shell makes an edge of is sized
             # on that edge
             SP.write(ws, SP.with_shapes(SP.from_reading(read_early), surface))
-    shelled = await shell_pass(ws, state, job_id=job_id, run=run, target=target)
+    # (the shell run's steps and its mesh so far, seen while it works: engines/shell_progress)
+    async with PROG.watched(ws, publish, job_id=job_id, budget_s=shell_run_limits(run)[0],
+                            machine=SMACH.machine_words()):
+        shelled = await shell_pass(ws, state, job_id=job_id, run=run, target=target)
     if shelled and shelled.get("places"):
         from meshpipeline.engines import shell_places as SP
         _cite(job_id, [{"stage": SHELL_GATE, "decided": "sizes in named places", "rule": SP.RULE,

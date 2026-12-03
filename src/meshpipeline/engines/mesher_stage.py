@@ -87,18 +87,92 @@ def _last_of(text: str, patterns) -> tuple[str, str] | None:
 #: steps whose output is its own): {"key", "label"}, written at each step's start (`note`). When it is newer than every
 #: log it is the stage now.
 STAGE_FILE = "mesh_stage.json"
+#: EVERY STEP NOTED, in order, one JSON line each: STAGE_FILE holds only the newest, and a run that notes two steps
+#: between two looks (a first mesh done, then its frame and the next step) would lose the first (read_steps)
+STEPS_FILE = "mesh_steps.jsonl"
 
 
-def note(workspace, key: str, label: str = "") -> None:
+def note(workspace, key: str, label: str = "", *, n: int | None = None, of: int | None = None, unit: str = "",
+         words: str = "") -> None:
     """The mesher starts step `key` (a key of contracts/narration.STAGES, so the user reads its plain words). One small
-    write; never raises - a step nobody hears of is a line with only its clock."""
+    write; never raises - a step nobody hears of is a line with only its clock. `n`/`of`/`unit`: its count so far, of
+    what ("140 of 227 faces"); `words`: the step's own plain line with its numbers in it ("First mesh done: 9,412
+    elements, 96% quads"), said in place of the table's words when it passes the leak guard (contracts/narration).
+    Written whole and then moved in, so a reader never takes half a step."""
     import json
+    import os
     import time
+    row: dict = {"key": str(key), "label": str(label or key), "at": round(time.time(), 1)}
+    if n is not None:
+        row["n"] = int(n)
+    if of is not None:
+        row["of"] = int(of)
+    if unit:
+        row["unit"] = str(unit)
+    if words:
+        row["words"] = str(words)
     try:
-        (Path(workspace) / STAGE_FILE).write_text(json.dumps({"key": str(key), "label": str(label or key),
-                                                              "at": round(time.time(), 1)}))
+        part = Path(workspace) / f".{STAGE_FILE}.{os.getpid()}"
+        part.write_text(json.dumps(row))
+        os.replace(part, Path(workspace) / STAGE_FILE)
+        # one line, one write, appended: whole lines from every process of the run, in the order they were noted
+        fd = os.open(str(Path(workspace) / STEPS_FILE), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(fd, (json.dumps(row) + "\n").encode())
+        finally:
+            os.close(fd)
     except OSError:
         pass
+
+
+def read_steps(workspace, offset: int = 0) -> tuple[list[dict], int]:
+    """The steps noted in `workspace` (`note`) since byte `offset` of STEPS_FILE, in order, and the offset to read on
+    from. A line still being written is left for the next read."""
+    import json
+    try:
+        with open(Path(workspace) / STEPS_FILE, "rb") as fh:
+            fh.seek(int(offset))
+            chunk = fh.read()
+    except OSError:
+        return [], int(offset)
+    end = chunk.rfind(b"\n") + 1
+    out: list[dict] = []
+    for line in chunk[:end].splitlines():
+        try:
+            got = _noted(json.loads(line))
+        except ValueError:
+            continue
+        if got is not None:
+            out.append(got)
+    return out, int(offset) + end
+
+
+def read_noted(workspace) -> dict | None:
+    """The step the mesher in `workspace` noted itself (`note`), with its count and words; None when it noted none.
+    For a run whose every step is noted (the shell route: engines/shell_progress), so an older log in the workspace
+    is never taken for its stage."""
+    import json
+    try:
+        step = json.loads((Path(workspace) / STAGE_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return _noted(step) if isinstance(step, dict) else None
+
+
+def _noted(step: dict) -> dict | None:
+    if not step.get("key"):
+        return None
+    out: dict = {"key": str(step["key"]), "label": str(step.get("label") or step["key"]), "tool": "noted"}
+    for k in ("n", "of"):
+        if step.get(k) is not None:
+            try:
+                out[k] = int(step[k])
+            except (TypeError, ValueError):
+                pass
+    for k in ("unit", "words"):
+        if step.get(k):
+            out[k] = str(step[k])
+    return out
 
 
 def read_stage(workspace) -> dict | None:
@@ -111,9 +185,9 @@ def read_stage(workspace) -> dict | None:
         noted = ws / STAGE_FILE
         if noted.is_file() and (not logs or noted.stat().st_mtime >= max(p.stat().st_mtime for p in logs)):
             import json
-            step = json.loads(noted.read_text())
-            if step.get("key"):
-                return {"key": str(step["key"]), "label": str(step.get("label") or step["key"]), "tool": "noted"}
+            got = _noted(json.loads(noted.read_text()))
+            if got is not None:
+                return got
         if not logs:
             return None
         newest = max(logs, key=lambda p: p.stat().st_mtime)
@@ -148,4 +222,4 @@ def read_stage(workspace) -> dict | None:
         return None
 
 
-__all__ = ["STAGE_FILE", "note", "read_stage"]
+__all__ = ["STAGE_FILE", "STEPS_FILE", "note", "read_noted", "read_stage", "read_steps"]

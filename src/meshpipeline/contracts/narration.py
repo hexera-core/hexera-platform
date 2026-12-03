@@ -58,6 +58,17 @@ STAGES: dict[str, tuple[str, str]] = {
     # the FEA mesher's last two steps (engines/gmsh/fea_adapter)
     "settling":     ("check",   "Checking the curved elements"),
     "writing":      ("export",  "Writing the solver files"),
+    # the shell and surface route's own steps, which its run notes itself (engines/shell_progress): a step with its
+    # own numbers carries its own line ("First mesh done: 9,412 elements, 96% quads"); these are the words without
+    "midsurface":    ("measure", "Making the mid-surface"),
+    "shell_faces":   ("refine",  "Meshing the faces"),
+    "shell_first":   ("fill",    "First mesh done"),
+    "shell_trying":  ("refine",  "Trying other ways to mesh the faces"),
+    "shell_better":  ("check",   "A better mesh is kept"),
+    "shell_more":    ("check",   "Using the time left for more quality passes"),
+    "shell_quality": ("check",   "Improving the elements"),
+    "shell_local":   ("machine", "Meshing on this machine"),
+    "shell_thick":   ("fill",    "Finishing the thick regions as solid elements"),
 }
 #: A stage key this table does not know still narrates - as plain meshing, never as its raw label.
 UNKNOWN_STAGE = ("fill", "Meshing your part")

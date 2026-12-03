@@ -51,7 +51,7 @@ RUN_UNCOLLECTED_TAG = "[CLOUD_RUN_RESULT_UNCOLLECTED]"
 #: its number with every run (MESH_CONTRACT_ENV); a mesh job that speaks another does not mesh: it
 #: answers with a PLATFORM_UPDATING result, and the worker waits and submits again
 #: (application/platform_contract has the API <-> worker half, 25 Oct).
-MESH_EXCHANGE_VERSION = 1
+MESH_EXCHANGE_VERSION = 2
 MESH_CONTRACT_ENV = "HEXERA_MESH_CONTRACT"
 #: The gzip level of both exchange archives (the payload and the returned workspace). Not the
 #: tarfile default of 9: on a 3.5 M-cell car's ASCII polyMesh + volume VTK (1.08 GB), level 9 took
@@ -239,6 +239,11 @@ _launch_check: Callable[[Any, str], dict | None] | None = None
 def set_mesh_executor(executor: MeshExecutor | None) -> None:
     global _executor
     _executor = executor
+
+
+def mesh_executor_bound() -> bool:
+    """Whether a mesh executor is bound (a run can be sent to the mesh machine)."""
+    return _executor is not None
 
 
 def set_launch_check(check: Callable[[Any, str], dict | None] | None) -> None:

@@ -85,6 +85,23 @@ def upload_partial(output_uri: str, stage: str, payload: dict) -> str:
     return key
 
 
+def shell_frame_beside(output_uri: str, frame: int) -> tuple[str, str]:
+    """(bucket, key) of frame `frame` of a shell run's mesh-so-far beside the run's result: under the run's own
+    exchange id (artifact_keys.shell_frame_key), so the API serves it as it serves the worker's own frames."""
+    from meshpipeline.artifact_keys import shell_frame_key
+    out_bucket, out_key = split_gs(output_uri)
+    return out_bucket, shell_frame_key(out_key.rsplit("/", 1)[0].rsplit("/", 1)[-1], frame)
+
+
+def upload_shell_frame(output_uri: str, frame: int, data: bytes) -> str:
+    """Frame `frame` of a shell run's mesh-so-far (engines/shell_progress.PREVIEW_FILE's bytes) into the exchange,
+    beside the run's result. Returns its key (the beacon carries the key, never the frame)."""
+    out_bucket, key = shell_frame_beside(output_uri, frame)
+    storage_client().bucket(out_bucket).blob(key).upload_from_string(
+        data, content_type="application/json", timeout=PARTIAL_UPLOAD_TIMEOUT_S)
+    return key
+
+
 def download_exchange_bytes(object_key: str, *, bucket: str = "") -> bytes | None:
     """The bytes of one object in the mesh exchange, or None when it is not there.
 
@@ -103,6 +120,32 @@ def download_exchange_bytes(object_key: str, *, bucket: str = "") -> bytes | Non
         return storage_client().bucket(name).blob(object_key).download_as_bytes(timeout=60)
     except NotFound:
         return None
+
+
+def upload_exchange_bytes(object_key: str, data: bytes, *, bucket: str = "") -> bool:
+    """One object into the mesh exchange (a shell run's frame of its mesh-so-far, contracts/mesh_partial.write_frame);
+    False when no exchange is configured."""
+    import meshpipeline.settings.providers as provcfg
+    name = (bucket or provcfg.GCP_MESH_BUCKET or "").strip()
+    if not name:
+        return False
+    storage_client().bucket(name).blob(object_key).upload_from_string(
+        data, content_type="application/json", timeout=PARTIAL_UPLOAD_TIMEOUT_S)
+    return True
+
+
+def delete_exchange_object(object_key: str, *, bucket: str = "") -> None:
+    """Delete one object of the mesh exchange; gone already is fine."""
+    from google.api_core.exceptions import NotFound
+
+    import meshpipeline.settings.providers as provcfg
+    name = (bucket or provcfg.GCP_MESH_BUCKET or "").strip()
+    if not name:
+        return
+    try:
+        storage_client().bucket(name).blob(object_key).delete(timeout=60)
+    except NotFound:
+        pass
 
 
 def kept_writer(bucket: str, key: str):

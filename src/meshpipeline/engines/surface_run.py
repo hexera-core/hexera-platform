@@ -809,12 +809,14 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
     from meshpipeline.cad import midsurface as ms
     from meshpipeline.cad import surface_model as sm
     from meshpipeline.cad.scout import read_cad
+    from meshpipeline.engines import shell_progress as PROG
     from meshpipeline.engines import shell_run
     from meshpipeline.engines import shell_writers as sw
     from meshpipeline.engines import surface_requirements as srq
 
     ws = Path(workspace)
     started = time.time()
+    PROG.start(ws)                  # (its mesh's steps, said on the run's live line while it works)
     rec: dict = {"made": False, "mm_per_unit": float(mm_per_unit), "surface": {"kind": "unread"}}
     try:
         wall = float(thickness_mm or 0.0)
@@ -946,6 +948,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
                 mesh.node_wall, mesh.varies = None, None
             # SHWRITE-1: each sheet named as a shell run names its parts (Part_k where the staging named none)
             shell_run.name_parts(mesh, ws)
+            PROG.step("writing")
             exports = sw.write_all(ws, mesh, units="m", source=source,
                                    notes=deck_notes(wall if given else None, two_skins=skins is not None,
                                                     measured=skins is not None and not thickness_mm))
@@ -1129,8 +1132,11 @@ async def surface_pass(ws: Path, state, *, job_id: str, run=None, target: dict |
     try:
         # (SHMESH-31g/21e: the shell mesh is told this run's stops; one priced longer moves the stop out, never past
         # `cap`)
+        # (made on the mesh machine when one is bound: engines/shell_machine)
+        from meshpipeline.engines import shell_machine
+
         proc, _allowed = await asyncio.to_thread(
-            sa.run_following, [sys.executable, "-m", __name__, str(ws), str(step), "staged", json.dumps(args)],
+            shell_machine.run, [sys.executable, "-m", __name__, str(ws), str(step), "staged", json.dumps(args)],
             base_s=limit, cap_s=cap, folder=ws, env=env)
         rec = read(ws)
         if not rec:

@@ -55,6 +55,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from meshpipeline.engines import shell_progress as PROG
 from meshpipeline.engines import shell_quality as SQ
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines.shell_mesh import ShellMesh
@@ -1745,6 +1746,7 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
                        stopped="nothing to move")
         # (the passes' own stop: PASS_SHARE of the time left when they began; the run's clock in any case)
         stop_at = None if deadline is None else t0 + PASS_SHARE * max(float(deadline) - t0, 0.0)
+        PROG.quality_begins(stop_at)        # (the run's live line: where the time left goes, and until when)
 
         def candidate() -> ShellMesh:
             m = dataclasses.replace(kept_mesh, xyz=sw.X.copy(), trias=sw.T.copy(), notes=list(kept_mesh.notes),
@@ -1815,6 +1817,8 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
                 stall += 1
                 rec["stalled"] += 1
             summ = _summary(kept_state, lines)
+            if ok:
+                PROG.quality_pass(int(rec["kept"]), kept_mesh, lines, summ)     # (the run's live line and frame)
             past_cols = [j for j, s in enumerate(summ) if s["past"]]
             if not past_cols:
                 rec["stopped"] = "every figure inside its limit"
@@ -1836,6 +1840,7 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
                 break
         else:
             rec["stopped"] = rec["stopped"] or f"{PASS_MAX} passes"
+        PROG.quality_end()                  # (the last kept pass, said when it was held back)
         rec["cad_s"] = round(sw.cad_s, 2)
         rec["paired"] = sw.paired
         rec.setdefault("remeshed", 0)

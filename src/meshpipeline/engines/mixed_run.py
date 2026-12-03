@@ -265,14 +265,18 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
     takes them as a shell does (SHMESH-24..26), the solid part their sizes (PLAN-fea-33). None: as before.
     SHWRITE-1: the part is named in every file as a shell run names it (shell_run.name_parts)."""
     from meshpipeline.engines import mixed_mesh as mm
+    from meshpipeline.engines import shell_progress as PROG
     from meshpipeline.engines import shell_run
 
     ws = Path(workspace)
     started = time.time()
+    PROG.start(ws)                  # (its steps, said on the run's live line while it works)
     rec: dict = {"made": False, "mm_per_unit": float(mm_per_unit)}
     try:
+        PROG.step("midsurface")
         joined = build(step, ws / FOLDER, mm_per_unit=mm_per_unit, rec=rec, requirements=requirements)
         shell_run.name_parts(joined.shell, ws)
+        PROG.step("writing")
         exports = mm.write_all(ws, joined, units="m", source=source)
         from meshpipeline.engines.shell_writers import part_labels
 

@@ -210,7 +210,9 @@ export function createRunProgress(now = () => Date.now()) {
       }
       if (active.key === "build" && meshInfo && meshInfo.narrated) {
         kind = meshInfo.kind || "fill";
-        const count = meshInfo.n != null && meshInfo.of ? ` · ${countWords(meshInfo.n)} of about ${countWords(meshInfo.of)}${meshInfo.unit ? " " + meshInfo.unit : ""}`
+        // an estimate is "about" (cells, elements); a count of known things is exact ("140 of 227 faces")
+        const about = !meshInfo.unit || /^(cells|elements)$/.test(meshInfo.unit) ? "about " : "";
+        const count = meshInfo.n != null && meshInfo.of ? ` · ${countWords(meshInfo.n)} of ${about}${countWords(meshInfo.of)}${meshInfo.unit ? " " + meshInfo.unit : ""}`
           : meshInfo.n != null ? ` · ${countWords(meshInfo.n)}${meshInfo.unit ? " " + meshInfo.unit : ""} so far` : "";
         current = `${prefix}${meshInfo.stage || "Meshing your part"}${count}…`;
         // the count alone, for a box that lists the mesher's steps above the line (render/stage.js)
