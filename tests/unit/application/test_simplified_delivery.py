@@ -101,7 +101,7 @@ def test_the_terminal_path_hands_it_back_in_its_own_fenced_block():
     import meshpipeline.application.pipeline_run as wt
     body = Path(inspect.getfile(wt)).read_text()
     at = body.index("deliver_simplified_cad(")
-    block = body[body.rindex('if _simp_lineage.get("simplified_geometry"):', 0, at):at]
+    block = body[body.rindex('if _simp_lineage.get("simplified_geometry") and simplified_cad_is_meshed(final_state):', 0, at):at]
     assert "execution_ownership" in block and "lock_ownership_for_commit" in block
     # not inside the repair evidence block: that runs only on a run with a repair report
     repair_block = body.index('if final_state.get("repair_report"):')
