@@ -339,11 +339,55 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
         for e in ask.local:
             if wake_ask and e["id"] == wake_ask[0]["id"]:
                 continue
+            # ENG-tmp2: THE EDGES THE USER NAMES are the part's sharp edges and tight curves - finer there when found
+            edge = _edge_ask(e, tris, ax, sign, h, plan)
+            if edge is not None:
+                if edge.get("resolved"):
+                    ask.done(e["id"], edge["said"], built_m=edge["edge_m"], edge_ask=True)
+                else:
+                    ask.not_here(e["id"], edge["said"])
+                continue
             ask.not_here(e["id"], "this mesher sizes the whole body from its size and its thin parts; it has no "
                                   "setting for one named place")
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
     return P.write_spec(ws, plan)
+
+
+def _edge_ask(e: dict, tris, ax: int, sign: int, h: float, plan: dict) -> dict | None:
+    """ENG-tmp2 (engines/edge_words) on one place the notes name: None when its words are not edges; else the place
+    resolved on the staged wall - found: the plan's edge and curvature cells made finer (`edge_scale`, the curvature
+    points per turn raised by as much) and the line that says so; not found: the line that says not applied, with the
+    next best. The engine is never changed for it."""
+    from meshpipeline.engines import edge_words as EW
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    from meshpipeline.engines.bodyfit import plan as P
+    where = str(e.get("where") or "")
+    if not EW.is_edge_place(where):
+        return None
+    try:
+        got = EW.resolve(where, tris, flow_axis=int(ax), flow_sign=int(sign))
+    except Exception:  # noqa: BLE001 - a place that cannot be read is not found, and said so
+        logger.warning("bodyfit: edge place not read", exc_info=True)
+        got = {"resolved": False}
+    auto = float(h) / ES.EDGE_DIV
+    if not got.get("resolved"):
+        return {"resolved": False, "said": f"'{where}' was not found on this part (no sharp edge or tight curve "
+                                           "there), so nothing was set there - next best: click that face on the "
+                                           "part and type the size with it"}
+    typed = float(e["mm"]) * 1e-3 if e.get("what") == "size" and e.get("mm") else None
+    k = EW.edge_cell_scale(typed, auto)
+    if e.get("what") == "coarser":
+        return {"resolved": False, "said": f"'{where}': coarser at the edges is not set on this mesher - it keeps "
+                                           "its automatic edge cells there"}
+    plan["edge_scale"] = round(min(float(plan.get("edge_scale") or 1.0), k), 6)
+    plan["curvature_points"] = round(P.CURVATURE_POINTS / float(plan["edge_scale"]), 3)
+    plan["edge_ask"] = {"rule": EW.RULE, "where": where, "scale": plan["edge_scale"], "edge_m": k * auto,
+                        "found": got.get("words") or "", "sharp_m": got.get("sharp_m"), "strip_m2": got.get("strip_m2")}
+    said = (f"finer cells at {got.get('words') or 'the sharp edges and tight curves'}: edge cells of about "
+            f"{P._mm(k * auto)} ({k:g} of the automatic {P._mm(auto)}), tight curves {1 / k:g} times as many "
+            "cells a turn")
+    return {"resolved": True, "said": said, "edge_m": k * auto}
 
 
 def _time_budget(state) -> float | None:
