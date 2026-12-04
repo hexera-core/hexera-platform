@@ -79,7 +79,11 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if isinstance(mend, Mapping) and mend.get("words"):
         # WALL-tmp5: where the wall would have crossed itself, mended there only
         parts.append(str(mend["words"]))
-    behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
+    enc = rec.get("enclosed")
+    if isinstance(enc, Mapping) and enc.get("words"):
+        # WALL-tmp12: pieces inside the body, out of the flow's reach, left out
+        parts.append(str(enc["words"]))
+    behind =float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "
                      "not part of the mesh's wall.")

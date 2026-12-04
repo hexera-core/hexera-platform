@@ -647,3 +647,56 @@ def test_a_stitch_past_the_machine_is_built_again_with_the_layers_that_fit(tmp_p
     cells["room_bytes"] = 1.0e9
     got = R._route(tmp_path, "P", spec, bashrc="", deadline=__import__("time").monotonic() + 3600, threads=1)
     assert seen == [10] and "mesh_ok" not in got and got["stitch_fit"]["tried"] is False
+
+
+# ------------------------------------------------- WALL-tmp11: overlaps in one plane are crossings ----
+def _grid(n=6):
+    xs = np.linspace(0.0, 10.0, n + 1)
+    V = np.array([[x, y, 0.0] for y in xs for x in xs])
+    F = []
+    for j in range(n):
+        for i in range(n):
+            a, b, c, d = j * (n + 1) + i, j * (n + 1) + i + 1, (j + 1) * (n + 1) + i + 1, (j + 1) * (n + 1) + i
+            F += [[a, b, c], [a, c, d]]
+    return V, np.array(F, np.int64)
+
+
+def test_a_triangle_folded_flat_onto_its_neighbour_is_a_crossing():
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    V, F = _grid()
+    assert len(MD.coplanar_overlaps(V, F)) == 0                  # a flat sheet: neighbours only touch
+    Vb, Fb = _box(n=6)
+    assert len(MD.coplanar_overlaps(Vb, Fb)) == 0                 # a closed box: none either
+    assert G.checks(Vb, Fb, several=True)["passes"]
+    # one point pulled across the diagonal of its square, in the plane: its triangles now lie over their neighbours
+    k = 3 * 7 + 3
+    V2 = V.copy()
+    V2[k, :2] += [2.2, 2.0]
+    assert len(wall_crossings(V2, F)) == 0                        # the segment test cannot see it
+    got = MD.coplanar_overlaps(V2, F)
+    assert len(got) >= 2 and np.isin(got, np.flatnonzero((F == k).any(axis=1))).any()
+    assert len(MD.crossings(V2, F)) == len(got)
+
+
+# ------------------------------------------------- WALL-tmp12: pieces inside the body are left out ----
+def test_a_piece_inside_another_is_left_out_and_said():
+    from meshpipeline.cad.alpha_wrap import gate as G
+    Vo, Fo = _box(n=4)
+    Vi, Fi = _box(n=2)
+    c = Vo.mean(axis=0)
+    Vi = c + 0.2 * (Vi - Vi.mean(axis=0))
+    V = np.vstack([Vo, Vi])
+    F = np.vstack([Fo, Fi + len(Vo)])
+    ck = G.checks(V, F, several=True)
+    assert not ck["passes"] and ck["nested_pieces"] == 1
+    W, WF, kept, rec = G.drop_enclosed(V, F)
+    assert rec["rule"] == "WALL-tmp12" and rec["pieces_left_out"] == 1 and kept.sum() == len(Fo)
+    assert len(W) == len(Vo) and G.checks(W, WF, several=True)["passes"]
+    assert G.enclosed_words(rec) == ("1 enclosed piece inside the body was left out of the wall; the flow cannot "
+                                     "reach it.")
+    # the same inner piece turned inward (a void's skin) is left out as well
+    F2 = np.vstack([Fo, Fi[:, ::-1] + len(Vo)])
+    _W, _WF, _k, rec2 = G.drop_enclosed(V, F2)
+    assert rec2["pieces_left_out"] == 1 and rec2["facing_inward"] == 1
