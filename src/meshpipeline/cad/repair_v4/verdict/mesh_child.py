@@ -42,6 +42,7 @@ import contextlib
 import math
 import re
 from collections.abc import Iterator, Sequence
+from typing import Any
 
 MIN_SICN = 0.01
 #: Set in every child before it meshes. These ARE gmsh 4.15.2's defaults (so no verdict changes), pinned so a
@@ -154,6 +155,26 @@ def wall_options(diag_model: float) -> dict[str, float]:
 
     return {"Mesh.MeshSizeMin": thin_sizing.FLOOR_OF_DIAG * diag_model,
             "Mesh.LcIntegrationPrecision": LC_INTEGRATION_PRECISION}
+
+
+def predictor_sizing(gmsh: Any, sizing: dict | None, scale: float, options: dict[str, float],
+                     diag_model: float) -> dict | None:
+    """THE MEMBER'S WALL SIZING, in a facet-crossing PREDICTOR's gmsh session (repair_v5 `close_faces_gmsh`,
+    `facet_local_gmsh`): the same `thin_sizing.gmsh_fields` on the model loaded there and, when a field was set, the
+    same `wall_options` - exactly what `run` adds to a member's options, so the predictor's 2D mesh is the one the
+    member makes (without it a thin-walled part is predicted at the unsized size: 0061_00619937, crossings predicted
+    at three wall pairs where gmsh_default's sized mesh crosses at a fourth). None when there is no plan."""
+    if not sizing or not sizing.get("walls"):
+        return None
+    from meshpipeline.cad.repair_v4.verdict import thin_sizing
+
+    boxes = {int(tag): tuple(float(v) for v in gmsh.model.getBoundingBox(2, tag))
+             for _dim, tag in gmsh.model.getEntities(2)}
+    applied = thin_sizing.gmsh_fields(gmsh, sizing, scale, float(options.get("Mesh.MeshSizeMax", diag_model)), boxes)
+    if applied["fields"]:
+        for key, value in wall_options(diag_model).items():
+            gmsh.option.setNumber(key, value)
+    return applied
 
 
 def _diagonal(boxes: dict[int, tuple]) -> float:
