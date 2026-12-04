@@ -57,6 +57,32 @@ def test_a_sliver_region_carries_its_short_ends_for_collapse_edge():
     assert out.cause["ends"] == ["E7"] and out.cause["max_length_mm"] == 1.05 * 0.5
 
 
+def test_a_small_edge_region_aims_only_edges_of_the_shortest_ones_size():
+    # e63710eae340 (shaft housing B7, 7 ABC copies): the worst elements sat by a 0.067 mm edge and 1.1-1.2 mm edges
+    # rode along; collapse_edge was sized by the longest, moved the part 1.24 mm and left the failure
+    facts = {"e_mm": 1.5, "points": [{
+        "faces": [],
+        "edges": [{"edge": 7, "dist_mm": 0.1, "length_mm": 0.067, "faces": [1, 2]},
+                  {"edge": 8, "dist_mm": 0.2, "length_mm": 1.13, "faces": [2, 3]},
+                  {"edge": 9, "dist_mm": 0.3, "length_mm": 0.2, "faces": [1, 3]}],
+        "edge_pairs": [], "face_pairs": []}]}
+    region = N.region_of(facts, REV, h_mm=15.0)
+    assert region is not None and region.kind == "small_edge"
+    assert region.aim == ("E7", "E9")
+    assert region.params["max_length_mm"] == 1.05 * 0.2
+
+
+def test_a_sliver_region_drops_long_riders_from_its_ends():
+    facts = {"e_mm": 1.0, "points": [{
+        "faces": [{"face": 1, "dist_mm": 0.0, "area_mm2": 50.0, "width_mm": 0.3, "rs_width_mm": 0.4}],
+        "edges": [{"edge": 7, "dist_mm": 0.4, "length_mm": 0.1, "faces": [1, 2]},
+                  {"edge": 9, "dist_mm": 0.3, "length_mm": 0.9, "faces": [1]}],
+        "edge_pairs": [], "face_pairs": []}]}
+    region = N.region_of(facts, REV, h_mm=H)
+    assert region is not None and region.kind == "sliver"
+    assert region.params["ends"] == ["E7"] and region.params["max_length_mm"] == 1.05 * 0.1
+
+
 def test_a_region_re_aim_drops_the_old_faults_ends():
     region = N.Region("sliver", ("F1",), {"max_dev_mm": 1.0, "feature_deg": 30.0, "max_width_mm": 0.4}, "a sliver",
                       0.1, {"e_mm": 1.0})

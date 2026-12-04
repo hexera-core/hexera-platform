@@ -39,7 +39,12 @@ from meshpipeline.cad.repair_v4.local_verify import Defect, LocalResult, relocat
 from meshpipeline.cad.repair_v4.ops import REGISTRY, OpDeclined, OpFailed, validate_call
 from meshpipeline.cad.repair_v4.ops.shells import scaled_sew_ladder
 from meshpipeline.cad.repair_v4.types import Site, StableId
-from meshpipeline.cad.repair_v4.verdict.assemble import InconclusiveVerdict, PanelWallExhausted
+from meshpipeline.cad.repair_v4.verdict.assemble import (
+    InconclusiveVerdict,
+    PanelWallExhausted,
+    better_on_finished,
+    bound_score,
+)
 from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
 from meshpipeline.cad.repair_v4.workspace import Diff, UnknownTarget, Workspace
 from meshpipeline.cad.repair_v5 import events as EV
@@ -537,6 +542,14 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         if group:
             return group, {**DEFAULT_PARAMS[op], **_aligned_segments(defect), "scope": "targets"}
         return [], {**DEFAULT_PARAMS[op], **_aligned_segments(defect)}
+    if op == "split_mirror":
+        # CRS v5 lane G (`repair_v5.mirror`): one face of each mirror pair in the defect's bodies, cut off its middle
+        cause = defect.cause or {}
+        mirror = [f for f in cause.get("mirror_faces") or [] if live is None or f in live]
+        if not mirror:
+            raise NoParameters("split_mirror cuts the measured mirror pairs of the defect's bodies, and it has none "
+                               "live")
+        return mirror, {"at": float(cause.get("mirror_at") or 0.3)}
     if op == "sew":
         # the rungs are the staged healer's and the det sweep's own (`scaled_sew_ladder`), sized from the measured
         # diagonal; the op keeps the TIGHTEST rung that closes the shell, so the ladder is not a sweep of attempts
@@ -616,9 +629,10 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         want = {k: cause[k] for k in _CAUSE_PARAMS[op] if cause.get(k) is not None}
         prefix = "B" if op == "drop_solid" else "E" if op == "collapse_edge" else "F"
         aimed = [e for e in aim if str(e)[:1] == prefix]
-        if op == "collapse_edge" and not aimed:
-            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS
-            aimed = [e for e in cause.get("ends") or [] if live is None or e in live]
+        if op == "collapse_edge":
+            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS; and
+            # the body's tiny edges join them (`repair_v5.tournament.aim_tiny_edges`), also beside an aimed edge
+            aimed = list(dict.fromkeys([*aimed, *(e for e in cause.get("ends") or [] if live is None or e in live)]))
         if op == "drop_solid":
             aimed = aimed[:1]             # the small solid only, never the partner a tiny_solid cause names
         if op == "refit_cluster":
@@ -879,6 +893,7 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     "drop_sheet": frozenset(),
     # round 2 fix G (ops/local_facets.py): the curved faces of the local crossing pairs; the knife pair
     "split_turn": frozenset({"F"}),
+    "split_mirror": frozenset({"F"}),
     "cut_knife": frozenset({"F"}),
     # GAP CLOSING / CLOSE AIR GAPS (ops/gap_close.py): the diagnosed close pair's two faces
     "fill_gap": frozenset({"F"}),
@@ -1539,12 +1554,27 @@ def repair_sequentially(
             counters.wall_stop = str(why)
             this.full_check = f"not run: the file's wall ({why})"
             break
+        except CheckerUnavailable as why:
+            # lane F: the checker could not judge the ROUND's state - not the input, not the output - so the file is
+            # not lost to it: the better state stands, as for an inconclusive panel
+            counters.inconclusive_verdicts += 1
+            this.full_check = f"inconclusive: the checker could not run ({why})"
+            break
         counters.full_checks += 1
         counters.full_s += clock() - full_t
         new_score = scored(new_verdict)
         if new_score is None:
-            # the round's work cannot be judged: the better state stands and the row says the check was lost
+            # the round's work cannot be judged: the better state stands and the row says the check was lost -
+            # UNLESS the round's state is strictly better on the members that DID finish (lane F: more passes, nothing
+            # newly failing). Then it is not thrown away: it becomes the best (ranked by its lower bound,
+            # `bound_score`), so the fallback starts from it and the delivery re-judges it. Measured: a 3-of-4 round
+            # with gmsh_alt stopped by a clipped clock was dropped, and the file delivered 1 of 4.
             this.full_check = "inconclusive: a panel member failed for pool reasons"
+            if better_on_finished(verdict, new_verdict):
+                best, verdict, best_score = current, new_verdict, bound_score(new_verdict)
+                this.full_check += "; kept: strictly better on the members that finished"
+            if trace is not None:
+                trace.record("seq_round", index=index, kept=this.kept, full_check=this.full_check)
             break
         regressed = sicn_regressed(verdict, new_verdict, best_score, new_score)
         improved = new_score > best_score and regressed is None

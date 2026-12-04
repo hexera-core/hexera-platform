@@ -628,6 +628,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "split_mirror": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
     "cut_knife": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
@@ -1524,6 +1528,8 @@ _OP_FAMILY: dict[str, str] = {
     "drop_sheet": "remove",
     # round 2 fix G (v5_class_only, the facet_crossing_local class's)
     "split_turn": "face_split", "cut_knife": "remove",
+    # lane G, the mirror break (v5_class_only, low_quality)
+    "split_mirror": "face_split",
     # GAP CLOSING / CLOSE AIR GAPS (v5_class_only, the close_faces class's)
     "fill_gap": "body", "open_gap": "body",
     # v5 class-menu ops (never swept here) and rescale (in no menu): filed so the family map stays total
@@ -2048,7 +2054,11 @@ def search(
     judge: Judge | None = None,
     h_mm: float | None = None,
     clock: Callable[[], float] = time.monotonic,
+    start_verdict: Any = None,
 ) -> SearchResult:
+    """`start_verdict` (lane F): the start's FULL verdict when the caller already has it (v5's fallback hands in the
+    one the class loop judged), so the start is not meshed again - a second, later panel on the same state can only
+    be clipped harder, and an inconclusive one used to lose the whole file. An inconclusive one is judged again."""
     # None asks the setting (K_PROPOSE_DEFAULT, or CAD_REPAIR_V4_K_PROPOSE); an explicit int still wins, so every
     # caller and test that passes one is unaffected.
     k_propose = k_propose_setting() if k_propose is None else k_propose
@@ -2148,7 +2158,8 @@ def search(
     #: state id -> the site ids already drawn in its lineage (a child inherits its parent's, after the parent's draws)
     viewed_in: dict[str, frozenset[str]] = {}
 
-    start_verdict = judge.full(pool, start, original)
+    if start_verdict is None or getattr(start_verdict, "inconclusive", False):
+        start_verdict = judge.full(pool, start, original)
     # the cheap tier of THIS search also meshes every member its start fails (lane B8 / D7)
     cheap_fn = adaptive_cheap(judge, start_verdict)
     s0 = new_state(start, start_verdict, judge.score(start_verdict), "full", 0, None, None, SiteRegistry())
