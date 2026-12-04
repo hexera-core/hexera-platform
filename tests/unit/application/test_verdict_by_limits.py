@@ -166,8 +166,9 @@ def test_a_passing_review_cannot_hide_a_missed_limit(limits):
     assert fr.review_concerns_of(record) == [
         "Worst face non-orthogonality: measured 74.2, limit at most 70"]
     msg = fr.render_message(_final(state))
-    assert msg.startswith("Passed, with notes - these measured figures are past a limit:")
-    assert "Verdict: passed, with notes (rule VER-2)" in msg
+    # the console's headline says how it ended; the message names its rows, and no rule id (RESULT-2)
+    assert msg.startswith("Past a limit:\n  - Worst face non-orthogonality: measured 74.2, limit at most 70")
+    assert "Verdict: passed, with notes" in msg and "VER-" not in msg
 
 
 def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
@@ -178,8 +179,10 @@ def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
     assert any("The cells fill the solid." in n for n in notes)
     assert not any("Layers cover only part" in n for n in notes)
     msg = fr.render_message(_final(_state()))
-    assert "Reviewer notes (an AI reviewer looked at the mesh" in msg
-    assert "Verdict: passed every measured limit (rule VER-3)" in msg
+    # shown once, in the panel (review_notes above): the chat points there (RESULT-1)
+    assert "The AI reviewer left a note for you to weigh; it is in the panel beside the mesh." in msg
+    assert "The cells fill the solid." not in msg
+    assert msg.rstrip().endswith("Verdict: passed") and "VER-" not in msg
     assert "Review: delivered with concerns" not in msg
 
 
@@ -316,7 +319,7 @@ def test_an_fea_mesh_with_notes_reads_passed_with_notes_on_the_job_too(shadow):
 def test_an_fea_mesh_without_notes_is_a_plain_pass_in_shadow_too(shadow):
     record = _final(_fea_state()).to_dict()
     assert fr.review_outcome_of(record) == "passed"
-    assert "Verdict: passed every measured limit" in fr.render_message(_final(_fea_state()))
+    assert fr.render_message(_final(_fea_state())).rstrip().endswith("Verdict: passed")
 
 
 def test_the_result_screen_and_the_verdict_read_the_same_rows():

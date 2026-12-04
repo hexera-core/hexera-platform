@@ -24,7 +24,7 @@ _YPLUS = ("Y+ of about 50 at the walls (wall functions, y+ 30-300, the proposal 
 
 CAR = {
     "engine": "bodyfit", "purpose": "external_aero", "patch_contract_ok": True, "required_ready": True, "executor_success": True,
-    "mesh_size": {"cells": 1_551_069, "noun": "cells", "machine": "standard machine"},
+    "mesh_size": {"cells": 1_551_069, "noun": "cells", "machine": "the standard machine"},
     "requirement_caveats": [
         {"kind": MEASURED_VERDICT, "outcome": "concerns", "rule": "VER-2", "missed": [
             {"key": "max_non_ortho", "label": "Worst face non-orthogonality", "op": "<=", "limit": 70,
@@ -51,7 +51,7 @@ CAR = {
 
 SHELL = {
     "engine": "gmsh", "purpose": "structural", "required_ready": True, "executor_success": True,
-    "mesh_size": {"cells": 1344, "noun": "shell elements", "machine": "standard machine"},
+    "mesh_size": {"cells": 1344, "noun": "shell elements", "machine": "the standard machine"},
     "requirement_caveats": [{"kind": MEASURED_VERDICT, "outcome": "concerns", "rule": "VER-2", "missed": [
         {"key": "shell_min_angle", "label": "Smallest quad angle", "op": ">=", "limit": 45, "measured": 35.9,
          "words": "Smallest quad angle: measured 35.9, limit at least 45"}]}],
@@ -60,7 +60,7 @@ SHELL = {
 
 FEA = {
     "engine": "gmsh", "purpose": "structural", "required_ready": True, "executor_success": True,
-    "mesh_size": {"cells": 28_180, "noun": "elements", "machine": "standard machine"},
+    "mesh_size": {"cells": 28_180, "noun": "elements", "machine": "the standard machine"},
     "requirement_caveats": [{"kind": MEASURED_VERDICT, "outcome": "concerns", "rule": "VER-2", "missed": [
         {"key": "fea_cusps", "op": "empty", "limit": [], "measured": ["(99.12, 15, -75) mm"],
          "label": "5 element(s) at a cusp in the CAD, set aside from the quality floor - the material runs to "
@@ -94,7 +94,7 @@ def test_the_car_tells_one_story_with_its_check_first():
     assert "From your notes" not in text and PLAN_LEAD in text
     assert text.count("so y+ there is about 28.7") == 1
     assert f"{PLAN_LEAD} Of the 1 thing in it: 0 met, 1 not fully met." in text and ".." not in text
-    assert "Size: 1.55 million cells." in text
+    assert "Size: 1.55 million cells, built on the standard machine." in text
 
 
 def test_reviewer_notes_are_shown_once_as_the_finding_itself():
@@ -118,7 +118,7 @@ def test_the_car_concerns_list_has_the_check_first_in_plain_words():
 
 def test_the_shell_says_shell_elements_and_no_boundary_claim():
     text = render_message(_fr(**SHELL))
-    assert "Size: 1,344 shell elements." in text
+    assert "Size: 1,344 shell elements, built on the standard machine." in text
     assert "cells" not in text
     assert "boundary you named" not in text
     assert text.count("The mesh is valid") == 1
@@ -129,7 +129,7 @@ def test_the_fea_part_says_a_place_as_a_place():
     text = render_message(_fr(**FEA))
     assert "limit none" not in text and "measured (99.12" not in text
     assert "5 elements at a sharp point in the CAD" in text and "At (99.12, 15, -75) mm" in text
-    assert "Size: 28.2k elements." in text and "cells" not in text
+    assert "Size: 28.2k elements, built on the standard machine." in text and "cells" not in text
 
 
 def test_counts_read_as_the_panel_rounds_them():

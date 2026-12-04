@@ -728,10 +728,9 @@ def _mesh_size_line(fr: FinalResult) -> str:
         return ""
     from meshpipeline.engines.cell_need import need_words
     # RESULT-3: the count in the route's own word, as a person reads a count ("1,344 shell elements", "28,180 elements",
-    # "1.55 million cells" - never "0.0013 million cells"); the machine only when it was not the standard one
+    # "1.55 million cells" - never "0.0013 million cells"), and the machine it was built on (RUN-19)
     machine = str(s.get("machine") or "")
-    line = (f"Size: {count_words(cells)} {count_noun_of(fr)}"
-            + (f", built on {machine}" if machine and "standard" not in machine else "") + ".")
+    line = f"Size: {count_words(cells)} {count_noun_of(fr)}" + (f", built on {machine}" if machine else "") + "."
     need = s.get("needs_cells")
     if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
         w = need_words(need)
@@ -1084,9 +1083,10 @@ def _render_outcome(fr: FinalResult) -> str:
             # RESULT-1: the notes are shown once, in the panel beside the mesh (job.review_notes); the chat points there
             n = len(said)
             lines.append(f"The AI reviewer left {'a note' if n == 1 else f'{n} notes'} for you to weigh; "
-                         f"{'it is' if n == 1 else 'they are'} in the panel beside the mesh and do not decide the "
-                         "result.")
-        if measured is not None:
+                         f"{'it is' if n == 1 else 'they are'} in the panel beside the mesh. Reviewer notes do not "
+                         "decide the result.")
+        if measured is not None or GATE_CONCERN in all_kinds:
+            # (a check that did not pass is the run's verdict too: never "Review: passed" under "Did not pass:")
             # the measured limits decided; the review, whatever it said, is the notes above. The verdict is the run's
             # one story (review_outcome_of), in words - its rule stays in the record, never in the line
             lines.append("Verdict: " + _VERDICT_WORDS.get(str(review_outcome_of(fr.to_dict()) or ""), "passed"))
@@ -2169,7 +2169,8 @@ def _is_fea_purpose(purpose: str) -> bool:
 def _quality_noun(q: Mapping, purpose: str) -> str:
     """The noun for a mesh's count from its quality record: a shell's plate elements, any other FEA mesh's elements,
     a flow mesh's cells (as the run box says it, contracts/narration)."""
-    fea = q.get("fea") if isinstance(q.get("fea"), Mapping) else {}
+    raw = q.get("fea")
+    fea: Mapping = raw if isinstance(raw, Mapping) else {}
     if fea.get("shell"):
         return "shell elements"
     if fea or _is_fea_purpose(purpose):

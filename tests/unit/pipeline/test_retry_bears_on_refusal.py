@@ -120,7 +120,10 @@ async def test_an_assembly_refused_for_fidelity_is_delivered_with_the_concern(tm
     assert route_after_executor(s) == "node_deliver_sound"
     out = await node_deliver_sound(s)
     assert out["executor_success"] is True and out["executor_failed_gate"] == ""
-    assert "LAD-cfd-8" in out["engine_ladder"]["delivered_from"]["why"]
+    # the rule stays in the record, the words the user reads carry none (RESULT-2)
+    picked = out["engine_ladder"]["delivered_from"]
+    assert "LAD-cfd-8" in str(picked.get("refused_rule")) and picked.get("refused")
+    assert "LAD-" not in picked["why"] and "did not pass on it" in picked["why"]
     # the concern is the delivered manifest's own fidelity record, read at the terminal (a concern,
     # never a pass)
     from meshpipeline.engines.cad_fidelity import concerns
@@ -302,7 +305,9 @@ def test_the_delivery_reads_the_concern_first_with_the_way_on():
         attempts=3, attempts_max=3, required_ready=True, delivered_types=["mesh"],
         optional_warnings=[], requirement_caveats=[concern])
     msg = render_message(fr)
-    assert msg.startswith("Delivered with concerns - one of our checks did not pass")
+    # the console's headline says "with concerns"; the message names its rows (RESULT-1)
+    assert msg.startswith("Did not pass:")
+    assert "Verdict: delivered with concerns" in msg and "Review: passed" not in msg
     lines = msg.splitlines()
     assert lines[1].startswith("  - Opening 'outlet' was built at 3,100 mm2")
     assert lines[2].startswith("    To get a better mesh: check the opening")
