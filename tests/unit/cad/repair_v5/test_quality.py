@@ -115,14 +115,16 @@ def test_soft_small_entity_findings_become_low_quality_defects_capped_and_never_
     """Step 2's gap: the loop built defects from layer-1 HARD codes only, so the small_face/small_edge rows never
     fired. A soft finding the detector confirms under e is now a defect of its own."""
     many = [{**SLIVER, "face": i, "neighbours": []} for i in (1, 2, 3, 4)]
-    faults = QL.faults_of(_facts(small_edges=[EDGE], narrow_faces=many), REV, h_mm=H)
+    faults = QL.faults_of(_facts(narrow_faces=many), REV, h_mm=H)
+    # the edge's faces (F20, F30) are not flagged here: it is a small edge of its own
+    lone = QL.faults_of(_facts(small_edges=[EDGE], narrow_faces=[many[0], many[3]]), REV, h_mm=H)
     soft = {"F10": "small_face", "F20": "small_face", "F30": "small_face", "E50": "small_edge", "F99": "small_face"}
     lq = Defect("S@F40", "mesher", "low_quality", ("F40",), member="gmsh_alt", cls="low_quality")
-    got = QL.attach_quality([lq], faults, {"S@F40": _site("S@F40", ["F40"])}, soft=soft, site_of=D._site_of,
+    got = QL.attach_quality([lq], lone, {"S@F40": _site("S@F40", ["F40"])}, soft=soft, site_of=D._site_of,
                             diagonal_mm=50.0)
     made = [g for g in got if g.id.startswith(QL.SOFT_ID)]
     # F40 was taken by the mesher defect; F99 is soft but not under e (not measured): not a defect
-    assert sorted(g.id for g in made) == ["Q@sliver:F10", "Q@sliver:F20", "Q@sliver:F30", "Q@small_edge:E50"]
+    assert sorted(g.id for g in made) == ["Q@sliver:F10", "Q@small_edge:E50"]
     assert all(g.kind == "validity" and g.cls == "low_quality" and g.measurement == {"diagonal_mm": 50.0}
                for g in made)
     edge = next(g for g in made if g.code == "small_edge")
@@ -137,6 +139,25 @@ def test_soft_small_entity_findings_become_low_quality_defects_capped_and_never_
     hard = Defect("S@3", "validity", "body_overlap", ("B1",), cls="overlap_self_intersection")
     assert [d.cls for d in D.order([*made[:1], close, hard])] == ["overlap_self_intersection", "low_quality",
                                                                   "close_faces"]
+
+
+def test_a_soft_small_edge_that_bounds_a_flagged_face_makes_the_face_the_defect_once() -> None:
+    """CRS v5 lane C (de9ad40118a4, d45c51096902, ...): a narrow strip's two short ENDS came as two soft small_edge
+    defects, each with collapse_edge alone; the second collapse folded the strip (new self_intersection). The face is
+    the cause: ONE defect on it, with the face's ladder, its other end not made a defect of its own."""
+    strip = {**SLIVER, "face": 2, "neighbours": [], "short_edges": [[5, 0.05], [6, 0.05]]}
+    rev = {**REV, ("E", 6): "E60"}
+    other_end = {**EDGE, "edge": 6}
+    faults = QL.faults_of(_facts(small_edges=[EDGE, other_end], narrow_faces=[strip]), rev, h_mm=H)
+    got = QL.attach_quality([], faults, {}, soft={"E50": "small_edge", "E60": "small_edge"}, site_of=D._site_of)
+    assert [g.id for g in got] == ["Q@sliver:F20"]
+    [d] = got
+    assert d.code == "small_edge" and d.entities == ("F20",) and loop.table_key(d) == "low_quality:sliver"
+    assert d.cause["ends"] == ["E50", "E60"] and "bounds a flagged sliver" in d.rule
+    # every rung of the face's ladder that the cause can size is aimable (collapse_edge at its ends too)
+    for (op,) in QL.SLIVER_LADDER:
+        if op != "split_turn":
+            assert seq.aim_reason(op, d) is None, op
 
 
 def test_every_low_quality_row_is_seeded_by_its_dedicated_merge() -> None:
