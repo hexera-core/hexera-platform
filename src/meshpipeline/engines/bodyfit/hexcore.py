@@ -397,8 +397,8 @@ def filler_words(filler: Mapping | None) -> str:
         from meshpipeline.engines import cell_census as CC
         share = _hex_share(filler)
         ct = filler.get("cell_types") if isinstance(filler.get("cell_types"), Mapping) else None
-        vol = filler.get("volume_pct") if isinstance(filler.get("volume_pct"), Mapping) else {}
-        vh = float(vol.get("hexahedra") or 0.0)
+        vp = filler.get("volume_pct")
+        vh = float(vp.get("hexahedra") or 0.0) if isinstance(vp, Mapping) else 0.0
         if share and vh > 0:
             # LAD-cfd-tmp23: the share of the volume first (by count the band's many small cells hide the core)
             return (f"Cubes fill {vh:.0f}% of the mesh's volume ({share:.0f}% of its cells); the wall's layer prisms "

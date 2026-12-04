@@ -701,9 +701,9 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
                 # LAD-cfd-tmp11: the kinds by volume, said first (the band's many small cells make a count mislead)
                 out["cell_census_volume_pct"] = dict(vol)
             # LAD-cfd-tmp23: a hex core run that ends with no cubes says so, with why - never a silent pass
-            bf = q.get("bodyfit") if isinstance(q.get("bodyfit"), Mapping) else {}
-            fil = bf.get("filler") if isinstance(bf.get("filler"), Mapping) else None
-            if fil and str(fil.get("filler") or "") == "tets" and not CC.pct(cen, "hexahedra"):
+            bf = q.get("bodyfit")
+            fil = bf.get("filler") if isinstance(bf, Mapping) else None
+            if isinstance(fil, Mapping) and str(fil.get("filler") or "") == "tets" and not CC.pct(cen, "hexahedra"):
                 out["no_cube_core"] = CC.no_core_reason(fil)
     try:
         from meshpipeline.contracts import mesh_machine as MM
