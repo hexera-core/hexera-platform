@@ -120,8 +120,11 @@ def why_not(state: Mapping, *, now: float | None = None) -> str:
                 "close that one too")
     if lad.refused_by_design(state):
         return "the engines refuse this kind of file by design: a wrap changes nothing about that"
-    if str(state.get("executor_failed_gate") or "") in WRAP_UNCHANGED_GATES:
-        # ENG-tmp3: a built mesh refused for what its plan lays on the wall cells - a wrapped wall gets the same plan
+    if str(state.get("executor_failed_gate") or "") in WRAP_UNCHANGED_GATES and not facts.get("not_deliverable"):
+        # ENG-tmp3: a built mesh refused for what its plan lays on the wall cells - a wrapped wall gets the same plan.
+        # Not when a later check refused that mesh too (`not_deliverable`, executor): then nothing is held to deliver,
+        # and the wrap is the one way left to a mesh (fb3 lab, 4 Dec: a 4.87 M mesh refused for its wall layer and
+        # again for missing 10% of the CAD ended the run with no mesh after 45 minutes)
         return (f"{lad.check_words(str(state.get('executor_failed_gate')))} refused a mesh the engine built, and a "
                 "wrapped surface gets the same plan on its wall: a wrap changes nothing about that")
     if not rung_steps(state):

@@ -52,6 +52,14 @@ def test_a_wall_layer_refusal_gets_no_wrap_on_any_flow():
     assert "wall-layer" not in cw.why_not(other)
 
 
+def test_a_wall_layer_refusal_a_later_check_also_refused_still_gets_its_wrap():
+    """fb3 lab, 4 Dec: the mesh refused for its wall layer missed 10% of the CAD too, so nothing was held - the wrap
+    is the one way left to a mesh, and it runs."""
+    st = _refused(executor_failure_facts={"under_jump_pct": 56.7, "first_m": 0.00267,
+                                          "not_deliverable": {"gate": "cad_fidelity", "why": "10.4% not reached"}})
+    assert "wall-layer" not in cw.why_not(st)
+
+
 def test_on_the_wrap_an_external_wall_layer_refusal_moves_to_no_other_engine():
     on_wrap = {"tried": True, "engine": "snappy", "steps": ["snappy", "cfmesh", "gmsh"], "step": 0}
     assert not cw.next_step(_refused(cfd_wrap=on_wrap))
