@@ -213,9 +213,17 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                 t = _clean_wall(rec, workdir, Vf, Ff, None if lab is None else lab[parent], Tc, wet, fl=fl,
                                 offset=offset, thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t,
                                 hmax=hmax, hmin=hmin, budget=budget, lift_target=lift_target, early=early,
-                                timeout_s=timeout_s, fit=fit)
+                                timeout_s=timeout_s, fit=fit, last=False)
                 return
             except WrapRefused as exc:
+                failed = rec.pop("remesh_failed", None)
+                if failed is not None:
+                    # WALL-tmp6: the re-meshing failed with the recovered edges - the wall is made without them, said
+                    for k in ("refused", "by_clock", "words", "remesh"):
+                        rec.pop(k, None)
+                    rec["features"] = {**rec["features"], "dropped": failed, "dropped_for": "remesh"}
+                    t = time.monotonic()
+                    break
                 spots = rec.pop("crossed_with_features", None)
                 if spots is None:
                     raise
@@ -264,8 +272,10 @@ def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
 
 def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: float, thin_floor: float, ridge_deg,
                 step, refuse, t: float, hmax: float, hmin: float, budget, lift_target: bool, early,
-                timeout_s: float, fit: int | None = None) -> float:
-    """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it."""
+                timeout_s: float, fit: int | None = None, last: bool = True) -> float:
+    """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it. `last`
+    (WALL-tmp6): when the re-meshing fails, the skin itself is the wall; else (a wall with recovered edges, made again
+    without them by the caller) the failure is refused with rec["remesh_failed"]."""
     from meshpipeline.cad.alpha_wrap import floor_cut as FC
     from meshpipeline.cad.alpha_wrap import gate as G
     from meshpipeline.cad.alpha_wrap import measure as M
@@ -282,14 +292,20 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
                                 target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
                                 ridge_deg=ridge_deg, fit=None if lift_target else fit)
-    except RM.WallTooBig as exc:
-        refuse(exc.words, {"remesh": exc.record})
     except RM.StepAside as exc:
         refuse(exc.words, {"remesh": exc.record, "stepped_aside_after_first_pass": True})
-    except RM.ClockStop as exc:
-        refuse(str(exc), by_clock=True)
     except RuntimeError as exc:
-        refuse(str(exc))
+        # mmgs failed, ran out of its time, or would make a wall past what it takes (RM.WallTooBig, RM.ClockStop)
+        why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
+        if not last:
+            # WALL-tmp6: with the recovered edges - the caller makes the wall again without them
+            rec["remesh_failed"] = why
+            refuse(why, {"remesh": getattr(exc, "record", None) or {"failed": why}})
+        # WALL-tmp6, the last rung: the projected wrap skin itself is the wall (closed and checked by the gate below),
+        # without the re-meshing pass - recorded and said
+        W, WF = np.asarray(Vp, float).copy(), np.asarray(WsF, np.int64).copy()
+        rrec = {"rule": RM.RULE_RAW, "raw_skin": why, "triangles": int(len(WF)),
+                "patch_labels": None if lab is None else np.asarray(lab, np.int64).copy()}
     WL = rrec.pop("patch_labels", None)
     rec["remesh"] = rrec
     t = step("remesh", t)

@@ -58,6 +58,9 @@ SECOND_PASS_FACTOR = 1.3
 #: (the plan's own coarsening limit, engines/bodyfit/plan.MAX_COARSEN) is said as much coarser than planned
 RULE_FIT = "WALL-tmp2"
 FIT_MAX_SCALE = 4.0
+#: WALL-tmp6: a re-meshing pass that fails never loses the wall - the first pass's wall, else the wall without the
+#: recovered edges, else the projected wrap skin itself (cad/alpha_wrap/stage._clean_wall)
+RULE_RAW = "WALL-tmp6"
 
 
 class StepAside(RuntimeError):
@@ -460,13 +463,21 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         if said:
             raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
         scaled = [bounds[0] * f, *bounds[1:]]
-        W, G, gref = run(np.clip(sv * f, hmin, hmax * f), scaled, hmax * f)
+        try:
+            W, G, gref = run(np.clip(sv * f, hmin, hmax * f), scaled, hmax * f)
+        except RuntimeError as exc:
+            # WALL-tmp6: the coarser second pass failed or ran out of its time - the first pass's sound wall is kept
+            # (more triangles than aimed at), recorded and said; the wall is never lost for it
+            rec["second_pass_failed"] = {"rule": RULE_RAW, "why": str(exc), "first_triangles": first_n,
+                                         "target": int(target)}
         rec["budget_limited"] = {"target": int(target), "first_triangles": first_n, "triangles": int(len(G)),
-                                 "scale": round(f, 4),
+                                 "scale": 1.0 if "second_pass_failed" in rec else round(f, 4),
                                  # the wall's own median edge, as built (the size field reads hmax on panels; mmgs
                                  # refines past it for curves - the Camaro's field read 104 mm, its cells ~40 mm)
                                  "wall_cell_p50_mm": round(float(np.median(np.linalg.norm(
                                      W[G[:, 1]] - W[G[:, 0]], axis=1))), 4)}
+        if "second_pass_failed" in rec:
+            rec["budget_limited"]["second_pass_failed"] = True
         if planned and int(target) < int(planned):
             # WALL-tmp2: aimed under the wall target by the time, said with the delivered mesh (words.delivered_words)
             rec["budget_limited"]["time_fit"] = {"rule": RULE_FIT, "fit_triangles": int(fit or 0),

@@ -472,3 +472,57 @@ def test_a_wall_crossing_itself_at_two_places_is_mended_there_only_and_said():
     # a wall that does not cross is left as it is
     Wn, rn = MD.hold_crossings(Vs, Fs, Vs, Fs)
     assert rn["crossing_after"] == 0 and np.array_equal(Wn, Vs) and MD.words(rn) == ""
+
+
+# ------------------------------------------------- WALL-tmp6: a failed re-meshing pass never loses the wall ----
+def test_a_failed_second_remesh_pass_keeps_the_first_pass_wall(tmp_path, monkeypatch):
+    V, F = _box(n=20)
+    calls: list[int] = []
+
+    def fake(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout, ridge=RM.RIDGE_DEG):
+        calls.append(len(F_))
+        if len(calls) > 1:
+            raise RuntimeError("the surface remesh failed (mmgs exit 1)")
+        return V_.copy(), F_.copy(), ref.copy()
+    monkeypatch.setattr(RM, "_mmgs_refs", fake)
+    W, G, rec = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.05, thin_floor=0.1, timeout=60.0, target=1000, exe="fake")
+    assert len(calls) == 2 and len(G) == len(F)
+    assert rec["second_pass_failed"]["rule"] == "WALL-tmp6" and rec["budget_limited"]["second_pass_failed"]
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    said = delivered_words({"reason": "stl", "remesh": rec})
+    assert f"The wall kept its first re-meshing pass ({len(F):,} triangles, more than the 1,000 aimed at)" in said
+
+
+def _clean(tmp_path, monkeypatch, *, last: bool):
+    from meshpipeline.cad.alpha_wrap import stage as ST
+
+    def boom(*a, **k):
+        raise RuntimeError("the surface remesh failed (mmgs exit 1)")
+    monkeypatch.setattr(RM, "remesh", boom)
+    V, F = _box(n=6)
+    rec: dict = {}
+
+    class Refused(Exception):
+        pass
+
+    def refuse(why, extra=None, *, by_clock=False):
+        rec["refused"] = why
+        raise Refused(why)
+    try:
+        ST._clean_wall(rec, tmp_path, V, F, None, V[F], np.ones(len(F), bool), fl=None, offset=0.01, thin_floor=0.1,
+                       ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                       lift_target=False, early=None, timeout_s=600.0, last=last)
+    except Refused:
+        pass
+    return ST, rec
+
+
+def test_a_failed_remesh_uses_the_wrapped_skin_itself_as_the_last_rung(tmp_path, monkeypatch):
+    ST, rec = _clean(tmp_path, monkeypatch, last=True)
+    assert "refused" not in rec and rec["remesh"]["rule"] == "WALL-tmp6" and rec["remesh"]["raw_skin"]
+    assert rec["gate"]["checks"]["passes"] and (tmp_path / ST.WALL_FILE).is_file()
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "without its final re-meshing pass" in delivered_words({**rec, "reason": "stl"})
+    # with the recovered edges, the failure goes back to the caller (made again without them), marked
+    _ST, rec2 = _clean(tmp_path, monkeypatch, last=False)
+    assert rec2["refused"] and rec2["remesh_failed"] == rec2["refused"]

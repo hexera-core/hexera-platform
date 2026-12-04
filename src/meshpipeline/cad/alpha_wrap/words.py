@@ -83,8 +83,22 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "
                      "not part of the mesh's wall.")
-    lim = (rec.get("remesh") or {}).get("budget_limited")
-    if isinstance(lim, Mapping) and lim.get("triangles"):
+    rm = rec.get("remesh") or {}
+    feats = rec.get("features") or {}
+    if isinstance(rm, Mapping) and rm.get("raw_skin"):
+        # WALL-tmp6, the last rung: the wrapped skin itself, not re-meshed
+        parts.append("The wall is the wrapped surface as laid, without its final re-meshing pass (that pass did not "
+                     "finish on this surface), so its triangles are less even than usual.")
+    elif isinstance(feats, Mapping) and feats.get("dropped_for") == "remesh":
+        # WALL-tmp6: made again without the traced sharp edges
+        parts.append("The part's sharp edges could not be traced on the wall (the re-meshing with them did not "
+                     "finish), so they are rounded.")
+    lim = rm.get("budget_limited") if isinstance(rm, Mapping) else None
+    if isinstance(lim, Mapping) and lim.get("second_pass_failed"):
+        # WALL-tmp6: the coarser second pass failed - the first pass's wall is kept
+        parts.append(f"The wall kept its first re-meshing pass ({int(lim.get('triangles') or 0):,} triangles, more "
+                     f"than the {int(lim.get('target') or 0):,} aimed at) because the coarser pass did not finish.")
+    elif isinstance(lim, Mapping) and lim.get("triangles"):
         # WALL-tmp2: limited by the time this run has left for its layers and fill, not only by the usual wall target
         tf = lim.get("time_fit")
         fit: Mapping = tf if isinstance(tf, Mapping) else {}
