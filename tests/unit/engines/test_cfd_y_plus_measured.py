@@ -90,5 +90,7 @@ def test_a_first_cell_outside_the_band_or_missing_on_most_of_the_wall_is_missed(
 
 def test_the_band_is_the_wall_function_range_and_close_to_the_ask():
     assert CR.y_plus_met(50.0, 47.0) and CR.y_plus_met(50.0, 31.0) and CR.y_plus_met(50.0, 99.0)
-    assert not CR.y_plus_met(50.0, 29.0) and not CR.y_plus_met(50.0, 101.0) and not CR.y_plus_met(50.0, 0.5)
+    # ENG-tmp8: the low edge carries the plan's tolerance (y+ 27): 29 is met, 26 is the buffer layer
+    assert CR.y_plus_met(50.0, 29.0) and not CR.y_plus_met(50.0, 26.0)
+    assert not CR.y_plus_met(50.0, 101.0) and not CR.y_plus_met(50.0, 0.5)
     assert CR.y_plus_met(200.0, 300.0) and not CR.y_plus_met(200.0, 301.0)

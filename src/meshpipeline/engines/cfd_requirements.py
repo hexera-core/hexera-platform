@@ -783,6 +783,16 @@ class Ask:
 #: the y+ band a wall-function first cell centre must sit in (the target is the conditions' 50); under 30 is the
 #: buffer layer, which neither wall functions nor a resolved wall model (Pope, Turbulent Flows; the solvers' guides)
 WALL_FUNCTIONS_BAND = (30.0, 100.0)
+#: ENG-tmp8: THE BAND'S LOW EDGE, WITH ITS TOLERANCE - the y+ a wall-function first cell centre is still taken at, by
+#: the plan (wall_fit) and the built-mesh check (y_plus_met) alike, so they cannot disagree. y+ 30 is a rule of thumb
+#: for where the log law starts, not a cliff: against Spalding's whole-wall law (kappa 0.41, B 5.2) the log law's u+
+#: is 6.4% high at y+ 27 and 5.6% at y+ 30 - under a point apart - while it is 25% high at y+ 11, where the solvers'
+#: own wall functions switch to their log branch (OpenFOAM's yPlusLam 11.53); the guides say "about 30". 10% under is
+#: where the error is still that of y+ 30 in practice. A hard edge at 30 turned a 32 mm water
+#: bore at 1 m/s - its thickest first cell at y+ 29, 3% under - into a resolved wall (lab, 4 Dec). Past 10% under it
+#: is the buffer layer, as before.
+WALL_FUNCTIONS_TOLERANCE = 0.10
+WALL_FUNCTIONS_FLOOR = WALL_FUNCTIONS_BAND[0] * (1.0 - WALL_FUNCTIONS_TOLERANCE)
 #: the resolved wall's y+ at the first cell centre
 RESOLVED_Y_PLUS = 1.0
 #: the thickest first layer a wall cell takes, as a share of it (one layer; the next cell keeps 0.4 of the wall cell,
@@ -1111,7 +1121,8 @@ def wall_fit(ask: Ask, first_m: float, wall_cell_m: float, *, cap_rel: float = F
     if first_m <= cap:
         return {"treatment": "functions", "first_m": float(first_m), "y_plus": y_plus_of(first_m, how, yp), "why": ""}
     y_cap = y_plus_of(cap, how, yp)
-    if y_cap >= WALL_FUNCTIONS_BAND[0] * (1 - 1e-9):
+    if y_cap >= WALL_FUNCTIONS_FLOOR * (1 - 1e-9):
+        # ENG-tmp8: at y+ 30, or within its tolerance under it
         return {"treatment": "functions", "first_m": cap, "y_plus": y_cap,
                 "why": f"the {_mm(wall_cell_m)} cells at the wall leave room for no thicker first layer"}
     h30 = 2.0 * WALL_FUNCTIONS_BAND[0] * visc
@@ -1140,9 +1151,10 @@ def asked_treatment(ask: Ask) -> str | None:
 
 
 def y_plus_regime(y_plus: float) -> str:
-    """CFDREQ-new13: the wall a y+ makes - "resolved" (5 or under), "functions" (30 or over), else "buffer"."""
+    """CFDREQ-new13: the wall a y+ makes - "resolved" (5 or under), "functions" (30 or over, less ENG-tmp8's
+    tolerance: the plan's own edge), else "buffer"."""
     yp = float(y_plus)
-    return "resolved" if yp <= 5.0 else "functions" if yp >= WALL_FUNCTIONS_BAND[0] else "buffer"
+    return "resolved" if yp <= 5.0 else "functions" if yp >= WALL_FUNCTIONS_FLOOR else "buffer"
 
 
 #: CFDREQ-new13: what each regime suits, in the words the user reads
@@ -1181,7 +1193,7 @@ def typed_first_regime(first_m: float, how: Mapping) -> tuple[str, float] | None
     if top <= 5.0:
         return "resolved", top
     centre = 0.5 * top
-    return ("functions" if centre >= WALL_FUNCTIONS_BAND[0] else "buffer"), centre
+    return ("functions" if centre >= WALL_FUNCTIONS_FLOOR else "buffer"), centre
 
 
 def wall_moved(ask: Ask, fit: Mapping) -> bool:
@@ -1505,7 +1517,7 @@ def wall_function_bore_cells(ask: Ask | None, *, bore_D: float, cells_across: in
     deepest = WALL_FUNCTION_BL_SHARE * 0.5 * float(bore_D)
     if h > deepest:
         # CFDREQ-25: typed, the thickest first layer the bore's log layer holds, if its centre is still at y+ 30+
-        if not typed or y_plus_of(deepest, how, float(ask.y_plus)) < WALL_FUNCTIONS_BAND[0] * (1 - 1e-9):
+        if not typed or y_plus_of(deepest, how, float(ask.y_plus)) < WALL_FUNCTIONS_FLOOR * (1 - 1e-9):
             return int(cells_across)
         h = deepest
     want = int(math.floor(cap * float(bore_D) / float(h)))
@@ -1543,7 +1555,7 @@ def wall_function_keep_cell(ask: Ask | None, *, bore_D: float, wall_cell_m: floa
     if h is None or missing or how.get("laminar"):
         return None
     built = float(h) if ask.treatment is None else min(float(h), float(cap_rel) * float(wall_cell_m))
-    if y_plus_of(built, how, float(ask.y_plus)) < WALL_FUNCTIONS_BAND[0] * (1 - 1e-9):
+    if y_plus_of(built, how, float(ask.y_plus)) < WALL_FUNCTIONS_FLOOR * (1 - 1e-9):
         return None
     # CFDREQ-29: CELL HEIGHTS DO NOT SHRINK INTO A JUMP GOING AWAY FROM THE WALL. snappyHexMesh makes room for the
     # layer by pushing the snapped wall into the cell it stands on, so the cell above is about that cell less the
@@ -1605,7 +1617,7 @@ def cfmesh_one_layer_cells(ask: Ask | None, *, bore_D: float, max_cell: float, w
         return None
     deepest = WALL_FUNCTION_BL_SHARE * 0.5 * float(bore_D)
     if h > deepest:
-        if not typed or y_plus_of(deepest, how, float(ask.y_plus)) < WALL_FUNCTIONS_BAND[0] * (1 - 1e-9):
+        if not typed or y_plus_of(deepest, how, float(ask.y_plus)) < WALL_FUNCTIONS_FLOOR * (1 - 1e-9):
             return None
         h = deepest
     share = CFMESH_ONE_LAYER_SHARE
@@ -1659,7 +1671,7 @@ def cfmesh_thin_spot_layer(ask: Ask | None, box_cells) -> None:
              f"{_mm(finest)} (the cells across they need), and this mesher's one layer is about "
              f"{MR._g(CFMESH_ONE_LAYER_SHARE)} of the cell it stands on and is evened across the wall towards its "
              f"thinnest spot, so the first layer may come out near {_mm(thin)}: y+ about {MR._g(round(yp, 1))}")
-    if yp < WALL_FUNCTIONS_BAND[0]:
+    if yp < WALL_FUNCTIONS_FLOOR:
         words += (f", under the {MR._g(WALL_FUNCTIONS_BAND[0])} wall functions need - these passages are too narrow "
                   "for the y+ asked")
     row["built"] = str(row.get("built") or "") + words
@@ -4275,9 +4287,16 @@ Y_PLUS_WALL_SHARE = 80.0
 def y_plus_met(asked: float, built: float) -> bool:
     """CFDREQ-19: a wall-function y+ about `asked` is met by a built first-cell centre at `built`: inside the
     wall-function range and within Y_PLUS_ASKED_BAND of the ask."""
-    lo, hi = WALL_FUNCTION_RANGE
-    return (max(lo, Y_PLUS_ASKED_BAND[0] * float(asked)) <= float(built)
-            <= min(hi, Y_PLUS_ASKED_BAND[1] * float(asked)))
+    lo, hi = y_plus_met_band(asked)
+    return lo <= float(built) <= hi
+
+
+def y_plus_met_band(asked: float) -> tuple[float, float]:
+    """CFDREQ-19 x ENG-tmp8: the built first-cell centre y+ that meets a wall-function ask of `asked` - its low edge
+    (the range's 30, or 0.6 of the ask) with the plan's own tolerance under it (WALL_FUNCTIONS_TOLERANCE), so a first
+    cell wall_fit planned is never read as missed by the check."""
+    lo = max(WALL_FUNCTION_RANGE[0], Y_PLUS_ASKED_BAND[0] * float(asked)) * (1.0 - WALL_FUNCTIONS_TOLERANCE)
+    return lo, min(WALL_FUNCTION_RANGE[1], Y_PLUS_ASKED_BAND[1] * float(asked))
 
 
 def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
@@ -4308,8 +4327,7 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
         ok_y = y_plus_met(asked, y)
         said = wf_truth_words(fl, y)
         if not ok_y:
-            lo = max(WALL_FUNCTION_RANGE[0], Y_PLUS_ASKED_BAND[0] * asked)
-            hi = min(WALL_FUNCTION_RANGE[1], Y_PLUS_ASKED_BAND[1] * asked)
+            lo, hi = y_plus_met_band(asked)
             said += f" (y+ {MR._g(lo)} to {MR._g(hi)} meets the {MR._g(asked)} asked)"
         at = _num_or_none(fl.get("area_at_ask_pct")) or 0.0
         return {**fl, "met": bool(ok_y and at >= Y_PLUS_WALL_SHARE), "y_plus_measured": float(f"{y:.4g}"),
@@ -4361,10 +4379,9 @@ def _y_plus_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | None:
     if ok_y:
         said += f", in the wall-function range and near the {MR._g(asked)} asked"
     else:
-        lo = max(WALL_FUNCTION_RANGE[0], Y_PLUS_ASKED_BAND[0] * asked)
-        hi = min(WALL_FUNCTION_RANGE[1], Y_PLUS_ASKED_BAND[1] * asked)
+        lo, hi = y_plus_met_band(asked)
         said += f", not {MR._g(asked)} (y+ {MR._g(lo)} to {MR._g(hi)} meets it"
-        said += (", and under 30 wall functions do not model the wall)" if y < WALL_FUNCTION_RANGE[0] else ")")
+        said += (", and under 30 wall functions do not model the wall)" if y < WALL_FUNCTIONS_FLOOR else ")")
     if at_ask is not None:
         # CFDREQ-50: WHAT SHARE OF THE WALL HAS THE LAYER AT THE HEIGHT ASKED, AND WHAT Y+ THE REST SEES - on every
         # wall-function ask, whatever the stack was written as
@@ -4507,7 +4524,7 @@ def _first_layer_facts(workspace, req: Mapping, q: Mapping, p: Mapping) -> tuple
                 y_built = ratio * _yp
                 said += (f", so y+ there is about {MR._g(round(y_built, 1))}, not {MR._g(_yp)}"
                          + (" (under 30 wall functions do not model the wall)"
-                            if _wall_fn and y_built < WALL_FUNCTION_RANGE[0] else ""))
+                            if _wall_fn and y_built < WALL_FUNCTIONS_FLOOR else ""))
         elif ratio < THINNER_THAN_ASKED:
             # thinner than asked is said too: the y+ there is under the one planned (cfMesh thins the first
             # layer of a stack with more layers than its depth holds at that height; transition_005's rescue
@@ -4600,7 +4617,7 @@ def ask_share_words(fl: Mapping, expected: float, *, relative: bool = False) -> 
     if rest:
         out += "; " + " and ".join(rest)
     low_r, low_a = _num_or_none(fl.get("under_first_vs_ask")), _num_or_none(fl.get("under_ask_area_pct")) or 0.0
-    if not relative and low_r and low_a >= 0.5 and e * low_r < WALL_FUNCTION_RANGE[0]:
+    if not relative and low_r and low_a >= 0.5 and e * low_r < WALL_FUNCTIONS_FLOOR:
         # a stack sized on each face says this already (its band words)
         out += (" - under y+ 30 wall functions do not model the wall, so the solver should use a wall treatment that "
                 "works at any y+")
