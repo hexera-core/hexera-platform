@@ -426,6 +426,7 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             cancel_reason=(job.cancel_reason if isinstance(getattr(job, "cancel_reason", None), str)
                            else None),
             worker_wake_minutes=worker_wake_estimate(job),
+            restarts=restarts_of(job),
             geometry_filename=geometry_filename_of(job),
             session_id=(str(job.dispatch_payload["session_id"])
                         if isinstance(getattr(job, "dispatch_payload", None), dict)
@@ -460,6 +461,16 @@ def geometry_filename_of(job) -> str | None:
     nothing: a row from before sources were recorded has none."""
     name = getattr(getattr(job, "geometry_source", None), "original_filename", None)
     return name if isinstance(name, str) and name else None
+
+
+def restarts_of(job) -> int:
+    """How many times the run was started again after its worker stopped (application/maintenance/
+    cleanup.restarts_of). Never raises: a status read is never broken by it."""
+    try:
+        from meshpipeline.application.maintenance.cleanup import restarts_of as _restarts
+        return _restarts(job)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def worker_wake_estimate(job) -> int | None:

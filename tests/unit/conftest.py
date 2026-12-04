@@ -361,6 +361,21 @@ def _repair_engine_is_v3_unless_a_test_says():
 
 
 @_pytest.fixture(autouse=True)
+def _review_renders_in_this_process():
+    """The review's renderer runs in a child process in the product (sandbox/render_child); the unit
+    tier's render fakes are patched into THIS process and would never reach a child. Its own tests
+    turn it on (tests/unit/sandbox/test_render_child.py). Set and put back by hand, as above."""
+    from meshpipeline.sandbox import render_child
+
+    before = render_child.ENABLED
+    render_child.ENABLED = False
+    try:
+        yield
+    finally:
+        render_child.ENABLED = before
+
+
+@_pytest.fixture(autouse=True)
 def _model_clock_starts_at_zero():
     """progress_clock's native-run seconds are process-wide; a test that ran a mesher must not shift
     model_time() for whichever test the shard runs next."""

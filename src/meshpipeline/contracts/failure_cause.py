@@ -466,8 +466,8 @@ _REVIEW_STOPPED = {
     "reviewer_exhausted": "the reviewer used up its time before it reached a verdict",
     "reviewer_crashed": ("the review step failed with an error on our side before it reached a "
                          "verdict - nothing about the mesh was found wrong"),
-    "reviewer_render_unavailable": ("the tool that draws the mesh for the reviewer was not "
-                                    "available"),
+    # a renderer that crashed, hung or would not start (sandbox/render_child)
+    "reviewer_render_unavailable": "the tool that draws the mesh for the review stopped working",
     # also every pre-loop refusal: a malformed plan, a missing measurement or view or target
     "reviewer_evidence_missing": "the review did not have everything it needs to judge the mesh",
 }

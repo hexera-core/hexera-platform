@@ -306,6 +306,38 @@ class LeaseRepository:
             row.lease_expires_at = now or _now()
             await db.flush()
 
+    async def end_lost_claim(self, db: AsyncSession, own: ExecutionOwnership, *,
+                             now: datetime | None = None, lease_seconds: int | None = None) -> bool:
+        """The worker process holding this claim is known to have died mid-run (its lease keeper saw
+        it go: application/lease_keeper). End the claim as the stalled-job reaper would find it a
+        whole lease later: the lease is dated as lapsed one full lease ago, so the reaper's next
+        sweep re-runs the job (or fails it) at once, by its own rules and its own compare-and-set.
+        The status and the token stay as they were - the reaper decides what the job becomes.
+
+        Only this claim: the row is locked and its generation AND token compared, so a job that has
+        ended, been cancelled, or been taken by a newer worker meanwhile is never touched (False).
+        The mirror is revoked first, while the claim is still this one, so nothing the dead run left
+        behind (an orphaned child still writing) can be authorised by it afterwards."""
+        now = now or _now()
+        lease_seconds = int(lease_seconds if lease_seconds is not None else rtcfg.WORKER_LEASE_SECONDS)
+        row = (await db.execute(_locked_job(own.job_id))).scalar_one_or_none()
+        if row is None or row.status != JobStatus.running:
+            return False
+        if (row.execution_generation != own.execution_generation
+                or row.active_worker_token != own.worker_token):
+            return False
+        _ops = _fence_ops()
+        try:
+            _ops.revoke(str(own.job_id),
+                        _ops.fingerprint(str(own.job_id), own.execution_generation, own.worker_token))
+        except Exception:  # noqa: BLE001 - the row is the authority; the mirror expires on its own
+            logger.warning("could not revoke the execution fence for job %s after its worker died",
+                           own.job_id)
+        row.lease_expires_at = now - timedelta(seconds=lease_seconds + 1)
+        row.updated_at = now
+        await db.flush()
+        return True
+
     async def hand_back(self, db: AsyncSession, own: ExecutionOwnership,
                         *, now: datetime | None = None) -> bool:
         """Give a RUNNING job back to the queue, because the worker holding it is going away.

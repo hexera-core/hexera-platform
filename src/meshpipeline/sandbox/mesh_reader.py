@@ -140,7 +140,8 @@ def read_mesh(msh_path: str, mesh_units: str) -> LoadedMesh:
             # the Ahmed body scraped through as round(0.104)=0.1. Four significant figures and a
             # hard floor instead.
             pan_step = max(float(f"{longest * PAN_STEP_FRACTION:.4g}"), 1e-6)
-            logger.info("render backend: bbox L=%.0f → pan_step=%.0f", longest, pan_step)
+            # %g, not %.0f: in metres a 0.2 m part logged "L=0 → pan_step=0" while both were right
+            logger.info("render backend: bbox L=%.4g %s → pan_step=%.4g", longest, mesh_units, pan_step)
         except Exception as exc:  # noqa: BLE001 - a scene without a bbox still renders
             logger.warning("render backend: bbox query failed: %s", exc)
 
