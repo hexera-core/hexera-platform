@@ -2819,3 +2819,41 @@ Kept, with reasons:
 - The attempt's thread outlives its clock (the abandoned thread, kept before): the kernel's removals cannot be
   interrupted; a child process for the removal stage is a change of its own, for after this branch.
 - The branch's size (the split, above).
+
+Live, cb3d1f10e (passes 71-72): marks confirm and come back, stale and gone 409; unticked as uploaded; ticked 24
+fillets, 0.003%, no gaps. Own load (Face_4 held, Face_34 loaded): the check ran out of its 120 s
+(CAD_SIMPLIFY_CHECK_S) - 24 tried, 16 checked, 8 out of time, stopped before the package - and the part was meshed
+as uploaded, said so. Under the marked loads the heat sink's check takes 104-118 s on every run so far (the
+standard load: 27-37 s), so it sits on its clock: 24 removed twice, 22 once, none now. Open: why a marked load costs
+three to four times the standard one, investigated next.
+
+## 2026-12-06 - a seventy-fifth review: one card of a resumed run that failed fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a simplified run resumed on another worker (which meshes the upload) and then failed was told "Removed ... before meshing, but the run ended without a signed-off mesh": the resume check ran on the delivered path only | the resumed check runs whether or not the run delivered: "The features were removed, but the run then restarted on another machine, which worked on your part as uploaded, and it ended without a signed-off mesh." Test beside the delivered one |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The branch's size (the split, above).
+
+## 2026-12-06 - the check under marked loads gets 240 s (CAD_SIMPLIFY_CHECK_MARKED_S)
+
+Why the heat sink's own-load check sat on its 120 s clock, reproduced locally (the rescreen image, the live marks:
+held Face_4, loaded Face_34; 4 CPUs): the whole-part bound came back +0.0197% for a package that only adds material -
+read the impossible way by more than PACKAGE_SIGN_TOL, so the two whole-part meshes disagree and it is noise (the
+standard load's bound: +0.0033%, inside the tolerance, accepted in one go). A 2.28 x 0.5 mm loaded face concentrates
+the energy where the two meshes differ most. The check then does what it should - every feature solved on its own
+(24 pairs, 20 s here), the package in two clusters (14 s) - 49.5 s against the standard load's 14.2 s; the worker
+runs about 2.3x slower, so 104-118 s against 120.
+
+So the check under the customer's marks gets its own clock, 240 s (inside the attempt's 600 s); the standard load
+keeps 120 s. Only marked runs are affected, so no rescreen (the corpus runs the standard load). Test: a marked check
+is given the marked clock, a standard one the standard clock. Declared in the settings catalogue (settings/inventory), the reference
+roster regenerated; `tests/unit/settings` now runs with every pass's suite (it holds the roster's own tests).
+
+Open, for after this branch: skipping the per-feature screen when the package is one-signed - every subset of a
+one-signed package changes the part less than the whole package does (the bound's own argument), so a cluster reading
+of the package inside the per-feature margin would cover every feature. That saves about 20 s here, but the clusters
+are built from the screen's regions and lone features read their own pieces, so it is a restructuring of
+verify_package and needs its own bench.

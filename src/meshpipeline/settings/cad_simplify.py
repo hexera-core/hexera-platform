@@ -46,6 +46,12 @@ CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "60
 #: in the part, so the clock bounds what the check costs and never what it accepts.
 CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "120"))
 
+#: ...and when the customer marked where the part is held and loaded. A small loaded face concentrates the energy
+#: where two meshes of the part differ most, so the whole-part bound often reads as noise and every feature is solved
+#: on its own, then the package in clusters: live on the heat sink (6 Dec) that took 104-118 s on every run against
+#: 120, and once ran out - nothing removed - where the standard load takes 27-37 s. Inside CAD_SIMPLIFY_TIMEOUT_S.
+CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARKED_S", "240"))
+
 #: Seconds the FEATURE REMOVAL may start new kernel calls for, before the check. One call removes every feature on
 #: most parts; when it fails, each feature is removed alone, a kernel call on the whole part each - nist_ftc_07 spent
 #: 168 s there (16 calls of ~10 s) before its check began. A call cannot be stopped, so one may finish past this; a

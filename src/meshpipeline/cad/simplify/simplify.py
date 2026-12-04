@@ -855,8 +855,9 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     to_verify = [V.FeatureToVerify(fid, by_id[fid].kind.value, by_id[fid].radius, by_id[fid].bbox, sigs[fid],
                                    adds=adds_material(by_id[fid])) for fid in removed]
     verify = verifier or V.verify_package
-    # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S), started here: a feature not verified by then stays in the part
-    check_s = float(scfg.CAD_SIMPLIFY_CHECK_S)
+    # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S), started here: a feature not verified by then stays in the part -
+    # longer under the customer's own supports and loads (CAD_SIMPLIFY_CHECK_MARKED_S says why)
+    check_s = float(scfg.CAD_SIMPLIFY_CHECK_MARKED_S if load_source == "user" else scfg.CAD_SIMPLIFY_CHECK_S)
     t_check = time.monotonic()
     check_deadline = min(deadline, t_check + check_s)
     measurements["check_s"] = check_s

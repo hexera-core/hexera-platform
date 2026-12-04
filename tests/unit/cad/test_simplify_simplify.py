@@ -517,6 +517,24 @@ def test_the_check_gets_its_own_clock_inside_the_attempts(tmp_path, monkeypatch)
     assert report.diagnostics["check_s"] == 7.0 and "check_out_of_time" not in report.diagnostics
 
 
+def test_a_check_under_the_customers_marks_gets_the_longer_clock(tmp_path, monkeypatch):
+    # a small loaded face makes the whole-part bound read as noise, so every feature is solved: the marked load's
+    # check has CAD_SIMPLIFY_CHECK_MARKED_S, the standard load's CAD_SIMPLIFY_CHECK_S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CHECK_S", 7.0)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CHECK_MARKED_S", 9.0)
+    src = _write_plate(tmp_path / "part.step")
+    boxes = _faces_of(src)
+    held = next(i for i, b in enumerate(boxes, 1) if abs(b[0]) < 1e-6 and abs(b[3]) < 1e-6)
+    bore4 = next(i for i, b in enumerate(boxes, 1) if abs((b[0] + b[3]) / 2 - 80.0) < 0.5 and b[3] - b[0] < 10)
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier(seen, finished={4.0, 2.0}),
+                                held_faces=[held], loaded_faces=[bore4])
+    assert report.diagnostics["load_source"] == "user" and report.diagnostics["check_s"] == 9.0
+    assert 7.0 < seen[0] <= 9.0
+    standard = simplify_step_file(src, tmp_path / "out2.step", verifier=_timed_verifier([], finished={4.0, 2.0}))
+    assert standard.diagnostics["check_s"] == 7.0
+
+
 def test_a_feature_the_clock_did_not_reach_stays_in_the_part(tmp_path):
     src = _write_plate(tmp_path / "part.step")
     report = simplify_step_file(src, tmp_path / "out.step", verifier=_timed_verifier([], finished={2.0}))
