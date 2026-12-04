@@ -227,9 +227,13 @@ export const Stage = {
       rows+=`<div class="rc-row"><div class="rc-k">Engine settings</div>`
            +`<div class="rc-v">${esc(b.engine_params_label||Object.entries(b.engine_params).map(([k,v])=>
              `${String(k).replace(/_/g,' ')}: ${typeof v==='object'?JSON.stringify(v):v}`).join(', '))}</div></div>`;
-    (b.boundary_assignments||[]).forEach(p=>{
-      rows+=`<div class="rc-row"><div class="rc-k">${esc(p.name)}</div>`
-           +`<div class="rc-v">${esc(p.role||'')}</div></div>`;});
+    // THE BOUNDARIES IN ONE ROW, in plain words: a patch named after its role is said once ("wall", not
+    // "wall wall"), any other with its role beside it ("ground (wall)") - the Windsor run read "farfield farfield"
+    const ROLE_WORDS={farfield:'far field',wall:'wall',inlet:'inlet',outlet:'outlet',symmetry:'symmetry plane'};
+    const bnd=(b.boundary_assignments||[]).map(p=>{
+      const role=String(p.role||''),name=String(p.name||''),said=ROLE_WORDS[role]||role.replace(/_/g,' ');
+      return name.toLowerCase().replace(/[_\s-]/g,'')===role.toLowerCase().replace(/[_\s-]/g,'')||!role?(said||name):`${name} (${said})`;});
+    if(bnd.length)rows+=`<div class="rc-row"><div class="rc-k">Boundaries</div><div class="rc-v">${esc(bnd.join(', '))}</div></div>`;
     // why the boundaries have these roles, when the uploaded file declares them
     if(b.boundaries_reason)
       rows+=`<div class="rc-row"><div class="rc-k">Why</div>`
