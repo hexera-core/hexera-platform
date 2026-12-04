@@ -441,9 +441,10 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
 
 def simplification_section_of(final_result: dict | None) -> dict | None:
     """The job's `simplification` section: the terminal record's (pipeline/simplify_result.section),
-    or None before the run ends or on a run that recorded none (one finished before the section existed). Every run
-    that ends now records one: `{"asked": false, "ran": false}` when simplification was not asked - "asked" is the
-    field to read, never whether the section is there. Never raises.
+    or None before the run ends or on a run that recorded none (one finished before the section existed, or one that
+    crashed and was finalized by the reaper, which has no pipeline state to build it from). Every run the pipeline
+    ends records one: `{"asked": false, "ran": false}` when simplification was not asked - "asked" is the field to
+    read. Never raises.
 
     Served whole, on purpose: `said` and the checked rows are what the console shows; the rest are stable codes a
     client can act on (`outcome`, `refusal`, `together`, `stopped`) and where the attempt's time went (`seconds`) -

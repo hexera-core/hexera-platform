@@ -292,3 +292,16 @@ def test_the_offer_shows_the_confirmed_marks_with_the_confirmed_tick(monkeypatch
     assert route.simplify_offer(fea_check.STAGE_FEA, {**confirmed, "simplify": False})["simplify_marks"] == {
         "held": [], "loaded": []}
     assert route.simplify_offer(fea_check.STAGE_FEA, {})["simplify_marks"] == {"held": [], "loaded": []}
+    # no face map kept (the check re-ran without one): shown again, they could never be lit and every confirmation
+    # carrying them would be refused (MARKS_NO_MAP) - so none are shown, and the form can be confirmed
+    assert route.simplify_offer(fea_check.STAGE_FEA, confirmed, has_faces=False)["simplify_marks"] == {
+        "held": [], "loaded": []}
+    assert route.simplify_offer(fea_check.STAGE_FEA, confirmed, has_faces=False)["simplify"] is True
+
+
+def test_the_check_says_whether_it_kept_a_face_map_to_show_marks_on():
+    import inspect
+    body = inspect.getsource(route)
+    at = body.index("simplify_offer(payload.get(\"route\"), mine,")
+    assert "facts_now.get(FACT_KEY)" in body[at - 300:at]
+    assert 'has_faces=isinstance(kept, dict) and bool(kept.get("token"))' in body[at:at + 200]

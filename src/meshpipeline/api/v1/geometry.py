@@ -593,13 +593,19 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_goal_source="form" if mine.get("repair_goal") else "default",
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
-        payload["proposal"].update(simplify_offer(payload.get("route"), mine))
+        # whether the check kept a face map: a mark can be shown again (and checked at confirmation) only on one
+        from meshpipeline.application.face_pick import FACT_KEY
+        kept = facts_now.get(FACT_KEY)
+        payload["proposal"].update(simplify_offer(payload.get("route"), mine,
+                                                  has_faces=isinstance(kept, dict) and bool(kept.get("token"))))
     return payload
 
 
-def simplify_offer(route, confirmed: dict) -> dict:
+def simplify_offer(route, confirmed: dict, *, has_faces: bool = True) -> dict:
     """CAD SIMPLIFICATION'S BOX on the stage: offered on an FEA part where the deployment has it on
-    (`simplify_available`), and showing what was confirmed - unticked until the user ticks it."""
+    (`simplify_available`), and showing what was confirmed - unticked until the user ticks it. The confirmed marks
+    are shown again only where the check kept a face map (`has_faces`): without one they could not be lit, and a
+    confirmation carrying them is refused (MARKS_NO_MAP) - shown again on every reload, the form could never pass."""
     import meshpipeline.settings.cad_simplify as scfg
     from meshpipeline.application import fea_check
     from meshpipeline.application.geometry_confirmation import simplify_budget_pct
@@ -610,7 +616,7 @@ def simplify_offer(route, confirmed: dict) -> dict:
             "simplify_budget_pct": simplify_budget_pct(),
             # THE MARKS CONFIRMED with the tick, shown again with it: a form drawn again (a reload, a change of unit)
             # and confirmed again would otherwise store none, and the run fall back to the standard load
-            "simplify_marks": _confirmed_marks(confirmed) if on else {"held": [], "loaded": []}}
+            "simplify_marks": _confirmed_marks(confirmed) if on and has_faces else {"held": [], "loaded": []}}
 
 
 def _confirmed_marks(confirmed: dict) -> dict:

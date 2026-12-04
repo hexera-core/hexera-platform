@@ -2176,3 +2176,22 @@ Kept, with reasons:
   configuration, not a product path.
 - Assembly pick ids (`Part_k_Face_n`, `Region_n`) are matched by area and centroid, not by number: the per-part number
   is not the part's TopExp order, and two faces only collide when both their areas and their centres agree.
+
+## 2026-12-05 - a thirty-sixth review: one small defect from the thirty-fifth fixed, one wording, four kept
+
+Live (the thirty-fourth review, 00fe9c3cc, deploy 47239593632), heat-sink-19x19x5mm: unticked run 268062f9 not asked,
+nothing removed; ticked run 6aeb0146 removed 24 fillets, built from the simplified part, no gaps. And the
+thirty-second's (3a64ee4b7, deploy 47232236101): 44b4bcc1 not asked; 73515bfd 24 fillets at 0.003%, no gaps.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small, made by the thirty-fifth review's refusal: with the face map gone, the stage still showed the confirmed marks again on every reload, so every confirmation carried them and was refused - "reload and mark them again" could never pass | the check shows the confirmed marks again only where it kept a face map (`simplify_offer(has_faces=)`); the tick is still shown |
+| 2 | wording: the job API promised a `simplification` section on every ended run; a run the reaper finalized after a crash has none | the schema comment and `simplification_section_of` say so |
+
+Kept, with reasons:
+- A dispatch carrying `simplify` reaches workers of an older image that refuse the key, in a personal environment
+  whose fleet is redeployed from another branch while its API keeps the switch on. Once merged every worker carries
+  the key; until then the deploy guard (the sixteenth review's answer) covers the one-run case.
+- An attempt past its clock is abandoned in its thread, as the repair's is (the twenty-ninth review's answer).
+- A resumed run hands back the upload as the repaired CAD: the owner's item (the twenty-ninth review).
+- The branch's size (the split, above).
