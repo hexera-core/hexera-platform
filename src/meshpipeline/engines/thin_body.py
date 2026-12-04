@@ -87,6 +87,16 @@ SURFACE_PREFIX = "thin_level"
 #: CFDREQ-53: each face is sized on its own thickness and the plan says its cells across the way the CAD check reads
 #: them (thin5_reading, shared with engines/cad_fidelity, VER-22)
 RULE_READING = "CFDREQ-53"
+
+#: CFDREQ-tmp21: ONE LEVEL PER PANEL. Each face's thickness reading is the area-weighted median of the readings within
+#: SMOOTH_CELLS wall cells of it before it sets a level. The probe reads each triangle on its own, and on a skin whose
+#: thickness sits near a level's cut-off (or a noisy wrapped skin) neighbouring triangles land either side of it: the
+#: hull of 4 Dec showed scattered blotches one level finer over smooth panels. A level grows a band BAND_CELLS deep,
+#: so that is the neighbourhood: a real thin part wider than it keeps its level, a lone triangle takes its neighbours'.
+SMOOTH_CELLS = 3.0
+SMOOTH_NEIGHBOURS = 24
+SMOOTH_SPREAD = 0.25
+RULE_SMOOTH = "CFDREQ-tmp21"
 #: the share of the wall's area the reading is taken on: its thinnest 5%
 THIN5_SHARE = 0.05
 
@@ -515,6 +525,38 @@ def _key(path) -> tuple | None:
         return None
 
 
+def smoothed_reading(T: np.ndarray, t: np.ndarray, area: np.ndarray, radius: float) -> np.ndarray:
+    """CFDREQ-tmp21: each face's reading as the area-weighted median of the readings of the faces whose centroids lie
+    within `radius` of its own (itself always among them; at most SMOOTH_NEIGHBOURS) - on a panel, where those readings
+    agree to within SMOOTH_SPREAD; elsewhere its own. No reading (inf) counts as thick. Unchanged when `radius` is not
+    positive."""
+    t = np.asarray(t, dtype=float)
+    if not radius > 0.0 or len(t) < 2:
+        return t
+    from scipy.spatial import cKDTree
+    c = np.asarray(T, dtype=float).mean(axis=1)
+    k = int(min(SMOOTH_NEIGHBOURS, len(t)))
+    d, idx = cKDTree(c).query(c, k=k)
+    d, idx = np.atleast_2d(d), np.atleast_2d(idx)
+    w = np.where(d <= radius, np.asarray(area, dtype=float)[idx], 0.0)
+    w[:, 0] = np.maximum(w[:, 0], 1e-300)                       # the face itself always counts
+    v = np.where(np.isfinite(t), t, np.inf)[idx]
+    o = np.argsort(v, axis=1)
+    vs, ws = np.take_along_axis(v, o, axis=1), np.take_along_axis(w, o, axis=1)
+    cum = np.cumsum(ws, axis=1)
+    rows = np.arange(len(t))
+
+    def q(share: float) -> np.ndarray:
+        return vs[rows, np.argmax(cum >= share * cum[:, -1:], axis=1)]
+    med, lo, hi = q(0.5), q(0.25), q(0.75)
+    # only a PANEL is smoothed: where the readings around a face agree to within SMOOTH_SPREAD (their middle half,
+    # against their median) the face's own is the noise of one skin; where they spread wider the thickness really
+    # changes there (a wing closing to its trailing edge) and each face keeps its own reading (CFDREQ-53)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        spread = np.where(np.isfinite(hi) & (med > 0.0), (hi - lo) / med, np.inf)
+    return np.where(spread <= SMOOTH_SPREAD, med, t)
+
+
 def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=None,
          cost_scale: float = 1.0) -> ThinPlan | None:
     """The thin regions of the wall `tris` (metres) for a wall meshed at `wall_cell`, held to `budget_cells`
@@ -534,10 +576,13 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
         return None
     t, sharp = probe
     area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    # CFDREQ-tmp21: the levels are set on the smoothed reading; the thickness the plan reports (and the CAD check
+    # reads, VER-22) stays each face's own
+    ts = smoothed_reading(T, t, area, SMOOTH_CELLS * wall_cell)
     # every thin face takes part: the probe's "sharp" also marks both faces of a plate thinner than its own
     # facets are wide, so it cannot be left out. A knife edge is held by the region's percentile instead - its
     # zero reading lies under it - and by the level cap
-    thin = np.isfinite(t) & (t < CELLS_ACROSS * wall_cell)
+    thin = np.isfinite(ts) & (ts < CELLS_ACROSS * wall_cell)
     if not bool(thin.any()):
         return None
     from meshpipeline.cad.thin_features import _cluster_boxes
@@ -553,13 +598,13 @@ def plan(tris, *, wall_cell: float, budget_cells: float, n_layers: int = 0, key=
     # across: the aircraft of 1 Dec planned 2.02 across at its thinnest region while the CAD check read 1.7 across
     # the thinnest 5% of the body (1.37 mm thick at level-3 cells, 0.85 mm; level 4 would have been 0.425 mm)
     with np.errstate(divide="ignore", invalid="ignore"):
-        lv = np.ceil(np.log2(np.maximum(wall_cell * CELLS_ACROSS / np.where(t > 0.0, t, 1e-300), 1.0)) - 1e-9)
+        lv = np.ceil(np.log2(np.maximum(wall_cell * CELLS_ACROSS / np.where(ts > 0.0, ts, 1e-300), 1.0)) - 1e-9)
     face_need = np.clip(np.nan_to_num(lv, nan=MAX_LEVEL_BUMP, posinf=MAX_LEVEL_BUMP), 1, MAX_LEVEL_BUMP).astype(int)
     regions: list[Region] = []
     for g in groups:
         for need in sorted(set(face_need[idx_thin[g]].tolist())):
             ids = idx_thin[g][face_need[idx_thin[g]] == need]
-            tt, aa = t[ids], area[ids]
+            tt, aa = np.where(np.isfinite(t[ids]), t[ids], ts[ids]), area[ids]
             o = np.argsort(tt)
             cum = np.cumsum(aa[o])
             tk = float(tt[o][min(int(np.searchsorted(cum, REGION_PERCENTILE / 100.0 * cum[-1])), len(o) - 1)])
