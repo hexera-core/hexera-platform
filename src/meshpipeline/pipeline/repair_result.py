@@ -429,7 +429,10 @@ def _section(state: Mapping, *, choice: str) -> dict:
                            "applied": bool(record.get("applied", True)),
                            "accepted_by_person": bool(record.get("accepted_by_person")),
                            # the person kept their original on the review: nothing was applied
-                           "declined_by_person": bool(record.get("declined_by_person"))}
+                           "declined_by_person": bool(record.get("declined_by_person")),
+                           # CHANGE AND REPORT (owner 2026-12-04): past the auto-accept threshold with
+                           # no review screen here - applied, reported and flagged, never withheld
+                           "applied_without_review": bool(record.get("applied_without_review"))}
     if not result:
         return {**out, **_v3_section(attempt)}
     allowed = _num(result.get("allowed_change_mm"))
@@ -454,7 +457,9 @@ def _section(state: Mapping, *, choice: str) -> dict:
         "review_threshold_mm": review_threshold_mm(attempt, allowed),
         "volume_ratio": _num(result.get("volume_ratio")),
         "size_ratio": _num(result.get("size_ratio")),
-        "flags": _flags(result.get("flags") or (), problems, _num(result.get("volume_ratio"))),
+        "flags": _flags([*(result.get("flags") or ()),
+                         *((APPLIED_WITHOUT_REVIEW,) if out["applied_without_review"] else ())],
+                        problems, _num(result.get("volume_ratio"))),
         "seconds": _num(result.get("seconds")),
         "spend_usd": _num(result.get("spend_usd")),
         # the verifier's one paragraph: what changed and why it is still the customer's part (CRS v5 plan
@@ -469,6 +474,9 @@ def _section(state: Mapping, *, choice: str) -> dict:
     })
     return out
 
+
+#: the flag a customer reads on a change applied past the auto-accept threshold with no review here
+APPLIED_WITHOUT_REVIEW = "applied_without_review"
 
 #: the most plain change lines a customer reads
 MAX_CHANGE_LINES = 12

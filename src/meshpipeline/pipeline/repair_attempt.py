@@ -559,9 +559,12 @@ def _review_decision(state, result: dict | None, directives) -> dict:
       recorded `auto_accepted`;
     - past it, on a review re-run where a person accepted EVERY waiting change of this result
       (item by item - one left or unanswered and it waits again): applied;
-    - past it otherwise: WAITS FOR A PERSON when the review screen is on here; with it off the
-      change is not applied at all (nobody can approve it, and nothing past the allowance is
-      applied unapproved)."""
+    - past it otherwise: WAITS FOR A PERSON when the review screen is on here. With it off
+      (the default) the change is APPLIED and delivered with its change report and a flag the
+      customer sees (`applied_without_review`) - CHANGE AND REPORT, owner 2026-12-04: "make the
+      change and then report it rather than failing with no changes". Before, nothing past the
+      allowance was applied unapproved and the customer got their original back;
+    - a person who LEFT the change on the review: not applied (their choice stands)."""
     from meshpipeline.pipeline import repair_result
 
     needs = repair_result.needs_review(result)
@@ -574,12 +577,19 @@ def _review_decision(state, result: dict | None, directives) -> dict:
               "review_bypass": bypass, "auto_accepted": bool(needs and bypass and not accepted),
               "accepted_by_person": bool(needs and accepted),
               "declined_by_person": bool(needs and declined), "waiting_for_review": False,
-              "applied": True, "choice": goal_request.choice_of(state)}
+              "applied": True, "applied_without_review": False,
+              "choice": goal_request.choice_of(state)}
     if needs and not bypass and not accepted:
-        record["applied"] = False
-        # a person who LEFT a change on the review is not asked the same question again: the
-        # repair is not applied and the run goes on with the original
-        record["waiting_for_review"] = bool(rcfg.CAD_REPAIR_REVIEW_ENABLED) and not declined
+        if declined:
+            # a person who LEFT a change on the review is not asked the same question again: the
+            # repair is not applied and the run goes on with the original
+            record["applied"] = False
+        elif rcfg.CAD_REPAIR_REVIEW_ENABLED:
+            record["applied"] = False
+            record["waiting_for_review"] = True
+        else:
+            # NO REVIEW SCREEN HERE: applied and reported, never the original handed back
+            record["applied_without_review"] = True
     return record
 
 
@@ -835,18 +845,17 @@ async def _attempt(state: PipelineState, *, lane=None) -> dict:
     # never build from either of them.
     # MAY THE RESULT BE APPLIED WITHOUT A PERSON? (CRS v5 beta, "Bypass permission"). A change
     # past the auto-accept allowance waits for the review screen unless the run carries the
-    # organisation-allowed bypass; with the review screen off here it is not applied at all.
+    # organisation-allowed bypass; with the review screen off here it is applied and reported
+    # (`applied_without_review`). Only a person who left the change keeps the original.
     decision = _review_decision(
         state, repair_result.extract({m.name: m.value for m in repair_report.measurements},
                                      repair_report), directives)
     if not decision["applied"] and not decision["waiting_for_review"]:
         _shadow_row(job_id, shadow_plan, "not_executed")
-        logger.info("node_repair_attempt: the repair changes the part past the allowance and no "
-                    "review is available here - the original stands - job_id=%s", job_id)
+        logger.info("node_repair_attempt: the person left the change on the review - the "
+                    "original stands - job_id=%s", job_id)
         declined = _declined("the repair changes the part more than is applied without a "
-                             "person's approval, and "
-                             + ("the person left the change on the review"
-                                if decision.get("declined_by_person") else "review is off here"),
+                             "person's approval, and the person left the change on the review",
                              outcome="needs_review", route=advice.route,
                              returned=await _returned_untouched(source, job_id, name="returned"))
         declined["repair_attempt"]["result"] = decision

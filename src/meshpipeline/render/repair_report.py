@@ -65,6 +65,9 @@ def key_rows(section: Mapping) -> list[tuple[str, str]]:
         rows.append(("Review", "Waiting for your approval"))
     elif section.get("auto_accepted"):
         rows.append(("Review", "Accepted automatically (review skipped for this run)"))
+    elif section.get("applied_without_review"):
+        rows.append(("Review", "Applied without review (review isn't available here): check the "
+                               "changes below"))
     elif section.get("accepted_by_person"):
         rows.append(("Review", "Approved by you"))
     elif section.get("needs_review") and not section.get("applied", True):
