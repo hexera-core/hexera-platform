@@ -595,6 +595,31 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         # inlet, kept side by side in the solid; the mesher meshes each and puts them in one mesh (LAD-cfd-25)
         rec["notes"].append(f"the inside of the part is {len(groups)} separate spaces, each with its own inlet and "
                             "outlet: each is meshed as a flow of its own")
+    want_all = None
+    if len(groups) > 1 and not spaces:
+        # INT-tmp16: the spaces that hold an inlet AND an outlet are meshed; each other space is told and left out
+        # (its openings as wall); only when no space holds both does the run stop on it, as before
+        kept, left = fed_spaces(held, role_of)
+        if kept:
+            want_all = _volume_of([vols[idx[j]] for g in groups for j in g])
+            told = []
+            for k in left:
+                ns = sorted(n for n in held[k] if n in role_of)
+                at = _centre_mm([vols[idx[j]] for j in groups[k]])
+                told.append({"openings": ns, "at_mm": at, "words": space_left_words(ns, at), "rule": RULE_SPACES})
+            rec["spaces_left_out"] = told
+            rec["notes"] += [t["words"] for t in told]
+            groups_kept = [[idx[j] for j in groups[k]] for k in kept]
+            idx = sorted(i for g in groups_kept for i in g)
+            groups = [[idx.index(i) for i in g] for g in groups_kept]
+            held = [{n for j in g for n in chosen[idx[j]] if n in role_of} for g in groups]
+            spaces = len(groups) > 1
+            gone = {n for t in told for n in t["openings"]}
+            port_faces = {n: fs for n, fs in port_faces.items() if n not in gone}
+            ports = [p for p in ports if p["name"] not in gone]
+            first_in = next((p["name"] for p in ports if p["role"] == "inlet"), None)
+            if first_in and point_of.get(first_in):
+                rec["interior_point"] = point_of[first_in]       # a point in the space meshed (its inlet's seed)
     if len(groups) > 1 and not spaces:
         names = []
         for g in groups:
@@ -609,7 +634,9 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         raise problem("two_fluids", n=len(groups), groups="; ".join(names), inlet=inlets[0],
                       outlets=" or ".join(cut_off) or "the other openings",
                       _problem={"inlet": inlets[0], "not_reached": cut_off, "spaces": names, **where})
-    if seeds and not any(state(vols[i], seeds[0]) for i in idx):
+    if seeds and want_all is None and not any(state(vols[i], seeds[0]) for i in idx):
+        # (with spaces left out, INT-tmp16, the staging's one point may lie in one of them: each kept space has its
+        # own point, its inlet's seed)
         raise _Stop("seed_outside")
     comp = TopoDS_Compound()
     bld = BRep_Builder()
@@ -624,7 +651,7 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     rec["volume_m3"] = vol
     want = job.get("staged_volume_m3")
     rec["staged_volume_m3"] = want
-    if not volume_agrees(vol, want):
+    if not volume_agrees(vol if want_all is None else want_all, want):
         raise _Stop("volume_off", got=vol * 1e6, want=float(want or 0.0) * 1e6)
     out.mkdir(parents=True, exist_ok=True)
     BRepTools.Write_s(comp, str(out / BREP_FILE))
@@ -639,6 +666,60 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                                  and any(_share_any(vols[i], images[k]) for i in idx))
     rec["fluid_faces"] = sum(len(_explore(vols[i], "face")) for i in idx)
     rec["bbox_m"] = [*lo.tolist(), *hi.tolist()]
+
+
+#: INT-tmp16: a fluid of separate spaces where not every space is fed meshes the spaces that hold an inlet AND an
+#: outlet and tells each other space; only when none holds both does two_fluids stop the run
+RULE_SPACES = "INT-tmp16"
+
+
+def fed_spaces(held: list[set], role_of: dict[str, str]) -> tuple[list[int], list[int]]:
+    """INT-tmp16: (the spaces holding an inlet and an outlet, the others) by index into `held` (each space's openings)."""
+    kept = [k for k, h in enumerate(held) if {"inlet", "outlet"} <= {role_of.get(n, "") for n in h}]
+    return kept, [k for k in range(len(held)) if k not in kept]
+
+
+def space_left_words(openings: list[str], at_mm) -> str:
+    """INT-tmp16: the sentence for a space left out (no inlet and outlet of its own)."""
+    where = ""
+    try:
+        x, y, z = (float(v) for v in at_mm)
+        where = f" at about ({x:.1f}, {y:.1f}, {z:.1f}) mm"
+    except (TypeError, ValueError):
+        pass
+    if not openings:
+        return f"the space{where} has no opening, so it was not meshed"
+    names = openings[0] if len(openings) == 1 else ", ".join(openings[:-1]) + " and " + openings[-1]
+    return (f"the space{where} holds only {names}, with no inlet and outlet of its own, so it was not meshed: open "
+            "the way between it and the rest in the CAD, or mark an inlet and an outlet on it, to mesh it")
+
+
+def _volume_of(vols: list) -> float:
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    total = 0.0
+    for v in vols:
+        g = GProp_GProps()
+        BRepGProp.VolumeProperties_s(v, g)
+        total += abs(float(g.Mass()))
+    return total
+
+
+def _centre_mm(vols: list) -> list[float] | None:
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    try:
+        m, c = 0.0, np.zeros(3)
+        for v in vols:
+            g = GProp_GProps()
+            BRepGProp.VolumeProperties_s(v, g)
+            w = abs(float(g.Mass()))
+            p = g.CentreOfMass()
+            c += w * np.array([p.X(), p.Y(), p.Z()])
+            m += w
+        return [round(float(x) * 1000.0, 1) + 0.0 for x in c / m] if m > 0 else None
+    except Exception:  # noqa: BLE001 - told without its place
+        return None
 
 
 def _write_spaces(out: Path, groups: list[list], held: list[set], ports: list[dict],

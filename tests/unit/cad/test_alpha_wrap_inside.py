@@ -425,13 +425,15 @@ def test_openings_measured_elsewhere_than_the_confirmed_ones_go_to_the_inside_wr
         IS.bind_or_wrap(t, PORTS)
 
 
-def test_a_wrapped_wall_far_from_the_part_is_never_handed_on(tmp_path, no_mmgs):
+def test_a_wrapped_wall_far_from_the_part_is_handed_on_with_the_distance_told(tmp_path, no_mmgs):
+    # INT-tmp18 (was: refused too_far): the wall is handed on and its record says how far and where
     def skin(offset):                                   # a skin 1.5 mm inside the bore everywhere
         return [cylinder(3.5, offset, 100.0 - offset)]
-    with pytest.raises(IW.InsideRefused) as e:
-        IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
-                       log=lambda s: None)
-    assert e.value.code == "too_far" and not e.value.users
+    wall = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+                          log=lambda s: None)
+    far = wall.record["far"]
+    assert far["rule"] == "INT-tmp18" and far["p95_mm"] > far["limit_mm"] and len(far["worst_at_mm"]) == 3
+    assert "follows the wrap" in WD.inside_delivered_words(wall.record, "test")
 
 
 def test_a_wrapped_record_binds_by_name_and_says_a_typed_size_the_mouth_disagrees_with():

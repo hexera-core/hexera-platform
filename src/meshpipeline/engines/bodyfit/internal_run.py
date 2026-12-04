@@ -138,6 +138,26 @@ def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
             "why": None if ok else (rec.get("why") or f"exit {rc}"), "seconds": round(time.monotonic() - t0, 1)}
 
 
+#: INT-tmp17: every route failing is never the end while one built a sound mesh - route iB's fill is kept when its
+#: layers cannot be added, and a space that gives no mesh is told while the others are delivered
+RULE_KEEP_SOUND = "INT-tmp17"
+
+
+def keep_fill(ws: Path, fill: Path, entry: dict) -> bool:
+    """INT-tmp17: route iB's fill put back as its mesh when snappyHexMesh could not add the layers (the fill as it was
+    before; `entry` says so). False when there is no whole fill to put back."""
+    from meshpipeline.engines.bodyfit import runner as R
+    pm = ws / "constant" / "polyMesh"
+    if not fill.is_dir() or any(not (fill / f).is_file() or (fill / f).stat().st_size == 0 for f in R._POLYMESH):
+        return False
+    shutil.rmtree(pm, ignore_errors=True)
+    shutil.copytree(fill, pm)
+    shutil.rmtree(fill, ignore_errors=True)
+    entry.update(layers_failed=True, layers_failed_why=entry.get("why"), rule_keep=RULE_KEEP_SOUND,
+                 why=f"{entry.get('why')}: the fill was kept without its layers")
+    return True
+
+
 def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
     from meshpipeline.engines.bodyfit import runner as R
     t0 = time.monotonic()
@@ -174,6 +194,12 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
         R._drop_empty_default(pm)
     if route == "iB" and int(spec.get("layers") or 0) > 0:
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
+        # INT-tmp17: the fill as built, kept aside - when the layers cannot be added it is the route's mesh (sound,
+        # no layers, said by the pick), never thrown away
+        fill = ws / R.KEEP_DIR / "polyMesh.iB_fill"
+        shutil.rmtree(fill, ignore_errors=True)
+        fill.parent.mkdir(exist_ok=True)
+        shutil.copytree(pm, fill)
         t = time.monotonic()
         ranks = ib_layer_ranks()
         try:
@@ -183,8 +209,12 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
             entry["snappy_timed_out"] = True
         entry.update(snappy_ranks=ranks, snappy_s=round(time.monotonic() - t, 1), snappy_rc=src)
         if src != 0:
-            entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
-            return entry
+            entry["why"] = f"snappyHexMesh (layers) rc {src}"
+            if not keep_fill(ws, fill, entry):
+                entry["seconds"] = round(time.monotonic() - t0, 1)
+                return entry
+        else:
+            shutil.rmtree(fill, ignore_errors=True)
     shutil.rmtree(pm / "sets", ignore_errors=True)
     q = R._check(ws, bashrc=bashrc)
     entry.update(mesh_ok=bool(q.get("mesh_ok")), fatal=list(q.get("fatal") or []),
@@ -283,6 +313,13 @@ def stage_space(ws: Path, sub: Path, spec: dict, space: dict, weight: float) -> 
     return P.write_spec(sub, space_spec(spec, space, weight))
 
 
+def space_not_meshed_words(openings: list[str], why: str) -> str:
+    """INT-tmp17: the sentence for a separate space that gave no mesh while the others were meshed."""
+    names = ", ".join(openings) if openings else "no opening"
+    return (f"the separate space with {names} could not be meshed ({str(why).rstrip('.')[:160]}), so it is not in "
+            "the mesh; the other spaces were meshed in full. Run that space as its own job to mesh it")
+
+
 def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bashrc: str) -> dict:
     """LAD-cfd-25 ON SEPARATE SPACES (INS-53): each space is its own case under SPACES_DIR, run by the internal routes
     in turn (its share of the time by its share of the volume), and the meshes are put side by side in the case's own
@@ -321,16 +358,25 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
         names = [str(n) for n in sp.get("openings") or []]
         entry = {"space": k, "openings": names, "route": pick.get("route"),
                  "why": pick.get("why"), "cells": (rec.get("built") or {}).get("cells"),
-                 "seconds": (rec.get("timing") or {}).get("total_s")}
+                 "seconds": (rec.get("timing") or {}).get("total_s"),
+                 **({"surface": {"pieces_dropped": (rec.get("surface") or {})["pieces_dropped"]}}
+                    if (rec.get("surface") or {}).get("pieces_dropped") else {})}
         record["spaces"].append(entry)
         record["routes"] += [{**r, "space": k} for r in rec.get("routes") or [] if isinstance(r, dict)]
         if out.get("returncode") not in (0, None) or not (sub / "constant" / "polyMesh" / "owner").exists():
-            failed = (f"space {k} ({', '.join(names)}) gave no mesh: "
-                      f"{(rec.get('surface') or {}).get('why') or 'no route built a sound mesh'}")
-            break
+            # INT-tmp17: a space that gives no mesh is told and left out; the spaces meshed are delivered (each holds
+            # its own inlet and outlet); only when none meshes does the run end on it
+            why = (rec.get("surface") or {}).get("why") or "no route built a sound mesh"
+            record.setdefault("spaces_not_meshed", []).append(
+                {"space": k, "openings": names, "why": why, "rule": RULE_KEEP_SOUND,
+                 "words": space_not_meshed_words(names, why)})
+            continue
         log_lines.append(f"[bodyfit] space {k} ({', '.join(names)}): route {entry['route']}, "
                          f"{entry['cells']} cells")
         subs.append(sub)
+    if not subs:
+        failed = "; ".join(f"space {e['space']} ({', '.join(e['openings'])}) gave no mesh: {e['why']}"
+                           for e in record.get("spaces_not_meshed") or []) or "no space gave a mesh"
     rc = 1
     q: dict = {}
     pm = ws / "constant" / "polyMesh"
@@ -360,11 +406,16 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
             logger.warning("bodyfit internal: passage measure failed; omitted", exc_info=True)
         timing["passage_measure_s"] = round(time.monotonic() - t, 1)
         q.update(R._census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
-        routes = [str(e["route"]) for e in record["spaces"]]
+        not_meshed = {e["space"] for e in record.get("spaces_not_meshed") or []}
+        meshed = [e for e in record["spaces"] if e["space"] not in not_meshed]
+        routes = [str(e["route"]) for e in meshed]
         route = max(dict.fromkeys(routes), key=routes.count)
-        why = f"{len(spaces)} separate spaces meshed one by one (routes {', '.join(routes)}) and put side by side"
+        why = f"{len(meshed)} separate spaces meshed one by one (routes {', '.join(routes)}) and put side by side"
+        if not_meshed:
+            why += f"; {len(not_meshed)} more gave no mesh and {'is' if len(not_meshed) == 1 else 'are'} not in it"
         record["pick"] = {"route": route, "why": why, "rule": RULE_ROUTES, "space_routes": routes}
-        q["bodyfit"] = {"route": route, "why": why, "flow": "internal", "spaces": record["spaces"]}
+        q["bodyfit"] = {"route": route, "why": why, "flow": "internal", "spaces": record["spaces"],
+                        **({"spaces_not_meshed": record["spaces_not_meshed"]} if not_meshed else {})}
         try:
             t = time.monotonic()
             R.export_volume_vtk(ws, bashrc=bashrc)
@@ -373,8 +424,8 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
             logger.warning("bodyfit internal: foamToVTK failed", exc_info=True)
         (ws / R.QUALITY_FILE).write_text(json.dumps(q, default=str))
         # the case's passages record (cad/fluid_passages): no further surfaces ("runs"), its spaces side by side
-        (ws / PASSAGES_FILE).write_text(json.dumps({"runs": [], "spaces": len(spaces), "by": "bodyfit",
-                                                    "openings": [e["openings"] for e in record["spaces"]]}))
+        (ws / PASSAGES_FILE).write_text(json.dumps({"runs": [], "spaces": len(meshed), "by": "bodyfit",
+                                                    "openings": [e["openings"] for e in meshed]}))
         record["built"] = {"route": route, "cells": q.get("cells")}
         for sub in subs:
             shutil.rmtree(sub / "constant", ignore_errors=True)

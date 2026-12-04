@@ -1220,6 +1220,29 @@ def write_left_as_wall(ws, told: dict[str, str]) -> None:
         logger.warning("internal staging: the openings left as wall were not recorded", exc_info=True)
 
 
+def leave_as_wall(ws, told: dict[str, str]) -> dict[str, str]:
+    """INT-tmp16/17/19: openings left out later than the binding (a space only one opening feeds, a mouth the inside
+    wrap cannot get into) join the INT-tmp9 record beside the run, so every later reading (bound_patches, the gates,
+    the verdict) leaves them out alike. Returns the openings newly told."""
+    import json
+    old = openings_left_as_wall(ws)
+    new = {str(k): str(v) for k, v in (told or {}).items() if k not in old}
+    if not new:
+        return {}
+    f = Path(ws) / LEFT_AS_WALL_FILE
+    try:
+        prior = json.loads(f.read_text()) if f.exists() else {}
+    except (OSError, ValueError):
+        prior = {}
+    as_problem = _as_problems_to_fix(ws, new)
+    try:
+        f.write_text(json.dumps({"rule": RULE_LEFT_AS_WALL, "openings": {**old, **new},
+                                 "as_problem": bool(as_problem or (prior or {}).get("as_problem"))}))
+    except OSError:
+        logger.warning("internal staging: the openings left out were not recorded", exc_info=True)
+    return new
+
+
 def _as_problems_to_fix(ws, told: dict[str, str]) -> bool:
     """INT-tmp9: each opening left as wall as a problem to fix on the delivered mesh ("Delivered with 1 problem to fix:
     an opening was left as wall"), when the result's problems-to-fix record exists; False without it, and the opening
