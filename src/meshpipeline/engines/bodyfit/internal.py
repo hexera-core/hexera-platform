@@ -221,7 +221,9 @@ def finish_staging(ws: Path, state, t: dict) -> dict:
     from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
     t, wall_name, note = bind_or_wrap(t, patches, bore=bore)       # INS-54 at the binding
     _write_boundary(ws / FLUID_BOUNDARY, t, wall_name)
-    record_port_openings(ws, t["openings"], bore=bore, intake_patches=patches)
+    from meshpipeline.cad.internal_surface import bound_patches
+    # INT-tmp28: less any opening left as wall (at the staging or the binding)
+    record_port_openings(ws, t["openings"], bore=bore, intake_patches=bound_patches(ws, patches))
     roles = {str(p.get("name")): str(p.get("type") or "") for p in patches}
     keep = {k: t.get(k) for k in ("openings", "interior_point", "bbox_min", "bbox_max", "wall_bounds_fluid",
                                   "sealed", "source", "passage_wall", "inside_wrap")}

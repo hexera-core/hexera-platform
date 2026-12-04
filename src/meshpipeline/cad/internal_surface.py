@@ -228,7 +228,7 @@ def stage_internal(source_path, workspace, *, prepared, intake_patches: list | N
         except InternalSurfaceError as exc:
             # INS-54: the fluid could not be closed from the B-rep - the inside wrap builds it from the part's own
             # surface and the confirmed openings before the stop is said (its own refusal, when the user's to settle)
-            rec = inside_wrap_instead(out_dir, intake_patches, input_kind, exc)
+            rec = inside_wrap_instead(out_dir, bound_patches(ws, intake_patches), input_kind, exc)   # INT-tmp28
             if rec is not None:
                 return rec
             raise

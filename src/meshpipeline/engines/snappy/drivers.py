@@ -2715,18 +2715,21 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
         _bore = str(state.get("input_kind") or "").strip() != "fluid-domain"
         t, _wall_key, _bound_note = _bind_declared_ports(
             t, state.get("intake_patches") or [], bore=_bore)
+        from meshpipeline.cad.internal_surface import bound_patches
         from meshpipeline.engines.region_check import record_port_openings, trusted_declaration
+        # INT-tmp28: the declaration less any opening left as wall (at the staging or the binding)
+        _bound_decl = bound_patches(workspace, state.get("intake_patches") or [])
         # the declaration the mesh is SIZED from: a typed size the measured opening disagrees with
         # gives way to the measurement (said in the binding note), as the port gate judges it
         _sizing_decl = trusted_declaration(
-            state.get("intake_patches") or [],
+            _bound_decl,
             record_port_openings(workspace, t.get("openings"), bore=_bore,
-                                 intake_patches=state.get("intake_patches") or []))
+                                 intake_patches=_bound_decl))
         _srcs = dict(t["stls"])
         if t.get("folded_stls"):
             # blind plugs are wall, physically: their triangles join the wall surface
             _srcs[_wall_key] = [_srcs[_wall_key], *t["folded_stls"].values()]
-        _srcs = _one_passage(workspace, _srcs, _wall_key, state.get("intake_patches") or [])
+        _srcs = _one_passage(workspace, _srcs, _wall_key, _bound_decl)
         prep = R.prepare_surface_internal(workspace, surfaces_src=_srcs)
     except (_fence.StaleWorkerFenced, StaleExecutionPublish):
         raise

@@ -38,6 +38,11 @@ class BindError(ValueError):
     so it costs seconds and carries everything the user needs to disambiguate."""
 
 
+class NoOpeningError(BindError):
+    """INT-tmp28: a declared port that no measured opening answers (fewer openings than ports, a location hint near
+    none, a size no opening has) - the one refusal an opening left as wall can settle (inside_stage.bind_or_wrap)."""
+
+
 def _bore_mm(entry: dict):
     """The bore of a declared port. `outer_diameter_mm`, when the intake wrote one beside
     `inner_diameter_mm`, IS the bore - the model reads "between the centre-body outside diameter
@@ -245,7 +250,7 @@ def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
     # opening's planar face is encoded as a B-spline (the detector misses it) or the declaration
     # names a port the part does not have. Both need the user, not a retry.
     if len(openings) < len(ports):
-        raise BindError(
+        raise NoOpeningError(
             f"declared {len(ports)} ports but only {len(openings)} openings were detected.\n"
             f"Detected openings:\n{_listing(openings)}\n{frame}\n"
             f"If a real opening is missing its face may be modelled as a B-spline rather than "
@@ -286,7 +291,7 @@ def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
         d1 = _dist(hint_m, centroid)
         d2 = _dist(hint_m, ranked[1][1][1]) if len(ranked) > 1 else math.inf
         if d1 > HINT_MAX_BBOX_FRACTION * diag:
-            raise BindError(
+            raise NoOpeningError(
                 f"port '{p.name}' states a location {p.near_mm} mm but the nearest detected "
                 f"opening is {d1:.4f} m away (limit {HINT_MAX_BBOX_FRACTION * diag:.4f} m) - "
                 f"the hint does not plausibly refer to any opening.\n"
@@ -359,7 +364,7 @@ def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
                             key=lambda k: pool[k][1])
         names = sorted(p.name for p in class_ports)
         if len(candidates) < len(class_ports):
-            raise BindError(
+            raise NoOpeningError(
                 f"declared ports {names} ({class_area * 1e6:.1f} mm2) match only "
                 f"{len(candidates)} detected opening(s) of that size - a declared port has "
                 f"no opening.\nDetected openings:\n{_listing(openings)}\n{frame}\n"

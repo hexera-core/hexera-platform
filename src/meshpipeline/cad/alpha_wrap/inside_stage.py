@@ -221,22 +221,35 @@ def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[d
     inside wrap builds the fluid from the confirmed openings themselves and that is bound instead. When the wrap does
     not apply or fails for a reason of ours, the binding's refusal stands; the wrap's own refusal (the user's to
     settle) is raised in its words."""
-    from meshpipeline.engines.port_binding import BindError, bind_intake
+    from meshpipeline.cad.internal_surface import bound_patches
+    from meshpipeline.engines.port_binding import BindError, NoOpeningError, bind_intake
     if intake_patches:
         t = with_normals(t)                     # INT-tmp14: each opening's plane, for a hint between two
+    ws_ = _workspace_of(t)
+    # INT-tmp28: the openings already left as wall on this run (INT-tmp9) are bound by no engine
+    if ws_ is not None:
+        intake_patches = bound_patches(ws_, intake_patches)
     try:
         return bind_intake(t, intake_patches, bore=bore)
     except BindError as exc:
+        def one_out(err: BindError = exc) -> tuple[dict, str, str]:
+            # INT-tmp28, when no wrap settles it: ONE declared opening that no measured opening answers is left as
+            # wall, said as a problem to fix, when an inlet and an outlet are left and the rest binds as declared
+            if isinstance(err, NoOpeningError) and ws_ is not None and t.get("source") != "inside_wrap":
+                got = _bind_leaving_one_out(t, intake_patches, ws_, bore=bore)
+                if got is not None:
+                    return got
+            raise err
         if t.get("source") == "inside_wrap":
             # the wrap laid each opening's patch at the place the user marked, on the mouth's own outline: bound by
             # name, and a typed size the mouth disagrees with is said, never a refusal (00212239: the confirmed
             # "44 mm" was the flange's recess, the bore behind it 22 mm)
             return bind_by_name(t, intake_patches, exc)
         if not bore:
-            raise
+            return one_out()
         wall = Path(str((t.get("stls") or {}).get("wall") or ""))
         if not wall.name:
-            raise
+            return one_out()
         out_dir = wall.parent
         ws = out_dir.parent
         from meshpipeline.engines.workspace_facts import read_input_kind
@@ -251,13 +264,51 @@ def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[d
             logger.debug("internal staging (%s): the inside wrap was not tried at the binding", RULE, exc_info=True)
             wrapped = None
         if wrapped is None:
-            raise
+            return one_out()
         logger.info("internal staging (%s): the confirmed openings were not where the staging measured them; the "
                     "inside wrap built the fluid from them instead (%s)", RULE, str(exc)[:200])
+        left = bound_patches(ws, intake_patches)       # INT-tmp28: less any the wrap left as wall (INT-tmp19)
         try:
-            return bind_intake(wrapped, intake_patches, bore=bore)
+            return bind_intake(wrapped, left, bore=bore)
         except BindError as exc2:
-            return bind_by_name(wrapped, intake_patches, exc2)
+            return bind_by_name(wrapped, left, exc2)
+
+
+def _workspace_of(t: dict) -> Path | None:
+    """The run's workspace: the staging's folder's parent (every staging writes its STLs one folder down)."""
+    wall = str((t.get("stls") or {}).get("wall") or "")
+    return Path(wall).parent.parent if wall and Path(wall).is_absolute() else None
+
+
+#: INT-tmp28: a declared opening the binding finds no opening for is left as wall (one, an inlet and an outlet left)
+RULE_ONE_LEFT_AT_BINDING = "INT-tmp28"
+
+
+def _bind_leaving_one_out(t: dict, patches: list, ws: Path, *, bore: bool):
+    """INT-tmp28: the binding with each declared port left out in turn (by name): the first whose leaving out lets the
+    rest bind, an inlet and an outlet among them, is left as wall the INT-tmp9 way (internal_surface.leave_as_wall:
+    told, a problem to fix, every later reading leaves it out) and that binding returned; None when no single port
+    does it (the refusal stands)."""
+    from meshpipeline.cad.internal_surface import leave_as_wall, left_as_wall_words
+    from meshpipeline.engines.port_binding import BindError, bind_intake
+    ports = sorted((p for p in patches if isinstance(p, dict) and str(p.get("type") or "") in ("inlet", "outlet")),
+                   key=lambda p: str(p.get("name") or ""))
+    for p in ports:
+        rest = [q for q in patches if q is not p]
+        roles = {str(q.get("type") or "") for q in rest if isinstance(q, dict)}
+        if not {"inlet", "outlet"} <= roles:
+            continue
+        try:
+            got = bind_intake(t, rest, bore=bore)
+        except BindError:
+            continue
+        near = p.get("near_mm")
+        name = str(p.get("name") or "")
+        said = left_as_wall_words(name, [float(v) / 1000.0 for v in near] if near else None)
+        leave_as_wall(ws, {name: said})
+        logger.warning("internal staging (%s): %s", RULE_ONE_LEFT_AT_BINDING, said)
+        return got
+    return None
 
 
 def with_normals(t: dict) -> dict:

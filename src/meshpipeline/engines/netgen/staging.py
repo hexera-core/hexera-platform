@@ -53,7 +53,9 @@ def stage_declared(workspace, *, geometry_path, prepared, intake_patches: list,
     from meshpipeline.cad.alpha_wrap.inside_stage import bind_or_wrap
     t, wall_name, note = bind_or_wrap(t, intake_patches or [], bore=bore)       # INS-54 at the binding
     write_fluid_boundary(ws / FLUID_BOUNDARY, t, wall_name)
-    record_port_openings(ws, t["openings"], bore=bore, intake_patches=intake_patches)
+    from meshpipeline.cad.internal_surface import bound_patches
+    # INT-tmp28: less any opening left as wall (at the staging or the binding)
+    record_port_openings(ws, t["openings"], bore=bore, intake_patches=bound_patches(ws, intake_patches or []))
     keep = {k: t.get(k) for k in ("openings", "interior_point", "bbox_min", "bbox_max",
                                   "wall_bounds_fluid", "sealed", "source")}
     keep["wall_name"] = wall_name
