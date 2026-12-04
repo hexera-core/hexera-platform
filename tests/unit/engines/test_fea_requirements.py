@@ -153,18 +153,21 @@ def test_the_solid_report_measures_each_requirement_on_the_tetrahedra():
     assert MR.line(aspect).startswith("Aspect ratio under 4: not fully met - 10% of elements (1) are over 4; the worst is")
     # what a tetrahedron has no measure for, and what the solid route has no setting for, is told - never as met
     assert rows["limit:warpage"]["met"] is None and "not a measure of tetrahedra" in rows["limit:warpage"]["delivered"]
-    assert rows["linear"]["met"] is None and rows["linear"]["applied"] is False
-    assert (rep["met"], rep["missed"]) == (2, 1)
+    # FEAW-new1: linear tets asked, 4-node tets delivered - met, measured on the elements themselves
+    assert rows["linear"]["met"] is True and rows["linear"]["applied"] is True
+    assert (rep["met"], rep["missed"]) == (3, 1)
     # the verdict's rows: only what was measured, a miss counted in elements, each with its own plain line
     from meshpipeline.engines.verdict_limits import words
 
     asked = MR.asked_rows({"requirements": rep})
-    assert [r["key"] for r in asked] == ["asked_r1", "asked_r2", "asked_r5"]
-    assert [r["measured"] for r in asked] == [0, 0, 1] and words(asked[2]) == MR.line(rows["limit:aspect_ratio"])
+    assert sorted(r["key"] for r in asked) == sorted(["asked_r1", "asked_r2", "asked_r5", f"asked_{rows['linear']['id']}"])
+    aspect_row = next(r for r in asked if r["key"] == "asked_r5")
+    assert aspect_row["measured"] == 1 and words(aspect_row) == MR.line(rows["limit:aspect_ratio"])
+    assert all(r["measured"] == 0 for r in asked if r is not aspect_row)
     assert MR.line(rows["max_edge"]) == ("Longest element edge under 15 mm: a target - 10% of elements (1) have an "
                                          "edge longer than 15 mm (the longest is 60 mm).")
     assert FR.report(_tets([REGULAR]), None) is None and FR.report(_tets([REGULAR]), MR.empty()) is None
-    assert FR.summary(rep).startswith("Of the 6 things you asked for: 2 met, 1 not fully met;")
+    assert FR.summary(rep).startswith("Of the 6 things you asked for: 3 met, 1 not fully met;")
     assert "could not be applied to a solid mesh" in FR.summary(rep) and "aspect ratio" not in FR.summary(rep)
     # each ask is said after the counts, whole, with its outcome
     assert MR.line(rows["limit:aspect_ratio"]) in MR.closing(FR.summary(rep), rep)

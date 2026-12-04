@@ -332,7 +332,7 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    if order == 2 else
                    {"applied": False, "met": None, "delivered": "not applied - this mesh is linear tetrahedra"})
         elif field == "linear":
-            got = {"applied": False, "met": None, "delivered": f"not applied - {never_here(row, req)}"}
+            got = _linear_row(mesh, order)
         elif field == "growth" or field.startswith("control:"):
             # NOTE-13: a control's row from the registry (the growth rate is one since the plan's seam applies it)
             from meshpipeline.engines import control_appliers as CA
@@ -345,6 +345,24 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
     return MR.finish_report(rows, n, DEFINITIONS)
+
+
+#: FEAW-new1: the one plain warning said with 4-node tetrahedra the user asked for
+LINEAR_WARNING = "4-node tets are stiff in bending; stresses can be well off unless the mesh is fine"
+
+
+def _linear_row(mesh, order: int) -> dict:
+    """FEAW-new1: linear elements asked, against the delivered mesh: met when every element of it has 4 nodes (read
+    off the mesh itself, not the plan), named by the element each file carries, with LINEAR_WARNING. A mesh still of
+    10-node elements (a path that kept the quadratic order) is told so, never said met."""
+    from meshpipeline.engines.fea_writers import LINEAR_WORDS
+    els = np.asarray(mesh.elements)
+    per = int(els.shape[1]) if els.ndim == 2 and len(els) else 0
+    if per == 4 and int(order) == 1:
+        return {"applied": True, "met": True, "warning": LINEAR_WARNING,
+                "delivered": f"{LINEAR_WORDS}. {LINEAR_WARNING}"}
+    return {"applied": False, "met": None,
+            "delivered": "not applied - this mesh was built with 10-node tets (C3D10, CTETRA, SOLID187)"}
 
 
 def _limit_row(lim: Mapping, m: Mapping[str, np.ndarray], n: int) -> dict:
@@ -364,7 +382,7 @@ def _limit_not_here(lim: Mapping) -> str:
 
 #: NOTE-new1: the asks a solid mesh never takes, and why - the one reason, said before meshing and with the result
 _NEVER_HERE = {
-    "linear": "a solid is meshed with quadratic tetrahedra (10-node); linear ones are not offered yet",
+    # FEAW-new1: linear elements are built (4-node tets), so they are no longer here
     "thickness": "a solid keeps the thickness of your CAD",
     **dict.fromkeys(("free_mesh", "no_washers", "structured"),
                     "washers and mapped quads are a shell mesh's; a solid is meshed with tetrahedra"),
@@ -386,5 +404,5 @@ def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     return MR.summary(rep, kind="solid", not_applied=not_applied)
 
 
-__all__ = ["typical_size", "BAND_LOW", "DEFINITIONS", "FIGURES", "RULE_REPORT", "RULE_SIZES", "WHOLE", "never_here", "part_ids",
+__all__ = ["typical_size", "BAND_LOW", "DEFINITIONS", "FIGURES", "LINEAR_WARNING", "RULE_REPORT", "RULE_SIZES", "WHOLE", "never_here", "part_ids",
            "report", "summary", "whole_sizes"]

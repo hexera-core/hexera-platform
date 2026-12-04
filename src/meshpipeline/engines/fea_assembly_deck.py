@@ -795,7 +795,10 @@ def write_cdb(path: Path | str, prep: Prepared, *, units: str = "m", source: str
     from meshpipeline.engines.fea_writers import _cmblock, unique_ansys_name
 
     per = prep.elements.shape[1]
+    # 10-node: SOLID187; 4-node (linear, asked by the user): SOLID285 (fea_writers.LINEAR_ELEMENTS), whose 3-corner
+    # faces take the 4-node contact element CONTA173 (a triangle as K = L) in place of the 8-node CONTA174
     et = 187 if per == 10 else 285
+    conta = 174 if per == 10 else 173
     contacts = _joined(prep.joints)
     index = np.zeros(int(prep.node_ids.max()) + 1, dtype=np.int64)
     index[prep.node_ids] = np.arange(len(prep.node_ids))
@@ -814,15 +817,15 @@ def write_cdb(path: Path | str, prep: Prepared, *, units: str = "m", source: str
         *skin_lines(prep, "!"),
     ]
     if contacts:
-        lines += ["! CONTACT: each pair is TARGE170 (master) and CONTA174 (slave) elements sharing one real",
-                  "!   constant set; CONTA174 KEYOPT(12) = 5 (bonded, always) for a tied pair, 0 (standard,",
+        lines += [f"! CONTACT: each pair is TARGE170 (master) and CONTA{conta} (slave) elements sharing one real",
+                  f"!   constant set; CONTA{conta} KEYOPT(12) = 5 (bonded, always) for a tied pair, 0 (standard,",
                   "!   frictionless) for contact - defaults to change to your case."]
     lines += ["/PREP7", f"ET,1,{et}"]
     if any(j.kind == "contact" for j in contacts):
-        lines += ["ET,2,170", "ET,3,174", "KEYOPT,3,12,0"]
+        lines += ["ET,2,170", f"ET,3,{conta}", "KEYOPT,3,12,0"]
     if any(j.kind == "tie" for j in contacts):
         # KEYOPT(9) = 1: bonded where the faces stand, the gap neither closed nor a node moved (ADJUST=NO)
-        lines += ["ET,4,170", "ET,5,174", "KEYOPT,5,12,5", "KEYOPT,5,9,1"]
+        lines += ["ET,4,170", f"ET,5,{conta}", "KEYOPT,5,12,5", "KEYOPT,5,9,1"]
     for i, j in enumerate(contacts, start=2):
         # PINB (the 6th real constant): a tie's own tolerance (settle_ties), the same as CalculiX's and Nastran's
         tol = tie_tolerance(j) if j.kind == "tie" else j.reach
@@ -849,6 +852,8 @@ def write_cdb(path: Path | str, prep: Prepared, *, units: str = "m", source: str
                 if etype in (3, 5) and len(nodes) == 6:
                     c1, c2, c3, m12, m23, m31 = nodes
                     nodes = [c1, c2, c3, c3, m12, m23, c3, m31]       # CONTA174 as a triangle (K = L = O)
+                elif etype in (3, 5) and len(nodes) == 3:
+                    nodes = [*nodes, nodes[2]]                       # CONTA173 as a triangle (K = L)
                 surf.append((nxt, etype, i, nodes))
                 nxt += 1
             ranges[(id(j), s)] = (first, nxt - 1)

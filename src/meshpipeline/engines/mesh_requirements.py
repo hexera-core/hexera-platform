@@ -2408,9 +2408,8 @@ def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = N
     """Why a row of `field` cannot be applied on this route at all - the same reason the result's row gives - else
     "": on a solid or shell (route "fea") boundary layers and a size at the walls; on any route a control every one of
     the route's lanes declares NotHere (contracts/mesh_controls: files in millimetres). NOTE-new1: with the kind of
-    FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (linear elements or
-    a skew limit on a solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements
-    never_here)."""
+    FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (a skew limit on a
+    solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements never_here)."""
     f = str(field or "")
     if route == "fea" and (f == "near_wall" or f.startswith("layers:")):
         return _NO_LAYERS_HERE
