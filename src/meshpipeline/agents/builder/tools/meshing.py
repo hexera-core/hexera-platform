@@ -538,6 +538,30 @@ def _handed_on(workspace, res: dict) -> dict | None:
             "log_tail": res.get("log_tail", "")}
 
 
+def _past_its_share(workspace, res: dict) -> dict | None:
+    """TIME-tmp1: a run stopped at its attempt's share of the flow run's one clock (contracts/run_clock) is cut over to
+    the next engine, with the reason said - a told step aside (pipeline/engine_fallback.classify), never the guard-trip
+    replay of the same work. None when the share did not stop it."""
+    from meshpipeline.contracts import run_clock
+    try:
+        if not run_clock.past_share(workspace):
+            return None
+        words = run_clock.share_words(workspace)
+    except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
+        return None
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.preflight import PreflightRefusal
+    logger.warning("run_mesh: [RUN_CLOCK_SHARE] %s (%s)", words, run_clock.RULE)
+    PreflightRefusal(
+        gate="finalize", cause=FailureCause.ENGINE_CRASHED.value, builder_text=f"[RUN_CLOCK_SHARE] {words}",
+        facts={"stepped_aside": True, "reason": words, "deterministic": True, "rule": run_clock.RULE,
+               "run_clock_share": True, "meshers_started": 1}).write(workspace)
+    return {"success": False, "run_clock_share": True, HANDS_OFF: True,
+            "guidance": (f"Not meshed: {words}. Do NOT run_mesh again and do NOT reconfigure - end your turn now; "
+                         "the run moves on to the next engine."),
+            "log_tail": res.get("log_tail", "")}
+
+
 def _attempt_tripped(workspace) -> bool:
     """Whether a guard clock already stopped a run of the attempt in `workspace`."""
     from meshpipeline.contracts.mesh_execution import native_runs
@@ -741,6 +765,10 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                 "guidance": (f"Not meshed: {_line}. Do NOT run_mesh again and do NOT reconfigure - end your "
                              "turn now."),
                 "log_tail": res.get("log_tail", "")}
+    if res["timed_out"] and not res.get("stalled") and not _attempt_tripped(workspace):
+        _over = _past_its_share(workspace, res)
+        if _over is not None:
+            return _over
     if res["timed_out"] or _attempt_tripped(workspace):
         # THE RUN'S GUARD CLOCK TRIPPED - the run itself, or a step inside it (its stamp says
         # which). An infrastructure stop (TIME-3): the attempt ends and is replayed as it was.

@@ -448,6 +448,13 @@ def route_after_executor(
                            "engine (%s) - job_id=%s", state.get("engine"), TIME_WRAP_TRIP_MOVES_ON,
                            state.get("job_id"))
             return "node_cfd_wrap"
+        from meshpipeline.contracts import run_clock as _clock
+        if guard_trip_of(state).get("rule") == _clock.RULE:
+            # TIME-tmp1: the run's one clock stopped it - replaying the same work would spend time the run no longer
+            # has; the run ends on what it holds (an earlier sound mesh, or the wrap rung while time is left)
+            logger.warning("route_after_executor: the run's clock stopped the attempt (%s) → no replay - job_id=%s",
+                           _clock.RULE, state.get("job_id"))
+            return _sound_or_end(state)
         if _after_guard_trip(state) == "replay":
             return "node_guard_replay"
         logger.warning("route_after_executor: a guard clock stopped the attempt again after its "

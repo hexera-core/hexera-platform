@@ -129,8 +129,10 @@ def why_not(state: Mapping, *, now: float | None = None) -> str:
                 "wrapped surface gets the same plan on its wall: a wrap changes nothing about that")
     if not rung_steps(state):
         return "no flow engine that meshes a wrapped surface takes this request"
-    # NO TIME CHECK: the rung brings its own time (CFD_WRAP_TIME_S, reserved for it), so a run whose
-    # earlier attempts ran out of time still reaches it (LAD-cfd-5)
+    # the rung brings its own time (CFD_WRAP_TIME_S), so a run whose earlier attempts ran out of their time still
+    # reaches it (LAD-cfd-5) - inside the run's one clock (TIME-tmp1): with that spent, no rung starts
+    if lad.run_clock_spent(state):
+        return "the run's time is spent"
     return ""
 
 
@@ -214,6 +216,9 @@ def next_step(state: Mapping) -> bool:
     steps = list(rec.get("steps") or [])
     step = int(rec.get("step", 0)) + 1
     if step >= len(steps):
+        return False
+    if lad.run_clock_spent(state):
+        # TIME-tmp1: the run's one clock is spent - the rung's next engine is not started
         return False
     if steps[step] == DEGRADED_ENGINE and _holds_sound(state):
         # ENG-tmp3: the degraded step (tetrahedra, no wall layers) never beats a sound mesh the run already holds

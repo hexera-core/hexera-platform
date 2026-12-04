@@ -1266,7 +1266,28 @@ def remaining_seconds(state: Mapping, *, now: float) -> float:
     from meshpipeline.contracts.progress_clock import native_seconds
     native = native_seconds()
     ends = [effective_deadline(e) if e == pipe else e + native for e in ends]
+    # TIME-tmp1: and the flow run's one clock, which progress never moves (contracts/run_clock)
+    from meshpipeline.contracts import run_clock
+    try:
+        clock_end = (None if state.get("user_dispute")
+                     else run_clock.ends_at(run_clock.root_of_job(str(state.get("job_id") or ""))))
+    except Exception:  # noqa: BLE001 - a clock not read leaves the other ends
+        clock_end = None
+    if clock_end is not None:
+        ends.append(clock_end)
     return (min(ends) - now) if ends else float("inf")
+
+
+def run_clock_spent(state: Mapping, *, now: float | None = None) -> bool:
+    """TIME-tmp1: the flow run's one clock has too little left to start another engine. A dispute rebuild is a run of
+    its own, after the delivery: the clock of the run it disputes is not its own."""
+    from meshpipeline.contracts import run_clock
+    if state.get("user_dispute"):
+        return False
+    try:
+        return run_clock.spent(run_clock.root_of_job(str(state.get("job_id") or "")), now=now)
+    except Exception:  # noqa: BLE001 - a clock not read stops nothing
+        return False
 
 
 def rung_seconds(engine: str) -> float:
@@ -1324,6 +1345,9 @@ def decide(state: Mapping, *, record: Mapping, now: float | None = None) -> Deci
         return Decision(why="a review never moves the run to another engine - the mesh passed "
                             "every measured check, so this engine's own levers answer it",
                         failure=failure)
+    if run_clock_spent(state, now=now):
+        # TIME-tmp1: the run's one clock is spent - no other engine is started; the run ends on what it holds
+        return Decision(why="the run's time is spent (TIME-tmp1)", failure=failure)
     engine = str(state.get("engine") or "")
     if not may_switch_on_its_own(state):
         return Decision(why=f"the engine is not ours to change (source {engine_source(state) or 'unknown'})",
@@ -1908,5 +1932,5 @@ __all__ = ["ENGINE", "FIXABLE", "NEVER", "REQ_PRISM_LAYERS", "REQ_WAKE", "REVIEW
            "seed_measured_order", "PASSAGES_MEASURED", "PASSAGES_STAGED", "another_engine_takes_over", "covers_case",
            "held_back_by_passages", "passages_of", "with_staged_passages",
            "node_engine_fallback", "offer", "refused_by_design", "remaining_seconds",
-           "rung_seconds", "switch_note", "takers_by_form", "tried_engines", "with_attempt",
+           "rung_seconds", "run_clock_spent", "switch_note", "takers_by_form", "tried_engines", "with_attempt",
            "with_switch"]
