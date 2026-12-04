@@ -579,7 +579,7 @@ def test_nothing_typed_before_is_the_card_count():
 
 
 def test_the_why_follows_the_machine_the_count_names():
-    assert PO.nothing_to_choose({"standard": True}) == "The full-rules mesh fits the standard machine: there is nothing to choose."
+    assert PO.nothing_to_choose({"standard": True}) == "The full-accuracy mesh fits the standard machine: there is nothing to choose."
     said = PO.nothing_to_choose({"standard": False, "cores": 16, "where": "gce", "machine": "c2d-standard-32"})
-    assert said.startswith("The full-rules mesh fits in the standard machine's memory, so there is nothing to choose; "
+    assert said.startswith("The full-accuracy mesh fits in the standard machine's memory, so there is nothing to choose; "
                            "it runs on ") and said.endswith(" to finish sooner.")

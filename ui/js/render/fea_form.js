@@ -359,12 +359,31 @@ export function planHtml(pl) {
       ${pl.why ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
 }
 
+/* WORD-tmp2: A "SIZING..." LINE NEVER OUTLIVES ITS STEP (S03-18, S05-05: "Sizing the mesh... You can go on" stood on a
+   confirmed card for good). Once the part is confirmed while the mesh was still being sized, the line says what happens
+   now - the run sizes it - and no later poll draws "Sizing" back. */
+const SETTLED = "settled";
+export const PLAN_SETTLED_WORDS = "The run sizes the mesh when it starts and takes the recommended one.";
+
+/** The size line once the part is confirmed: a line still "sizing" is replaced by what the run does; a sized line
+ *  (the user's pick, or nothing to choose) is left as it is. True when it changed. */
+export function settlePlan(root) {
+  const box = root && root.querySelector ? root.querySelector(".fea-plan") : null;
+  if (!box || !String(box.dataset.sig || "").startsWith("sizing/")) return false;
+  const words = box.querySelector(".fea-plan-words");
+  if (words) words.textContent = PLAN_SETTLED_WORDS;
+  box.dataset.sig = SETTLED;
+  return true;
+}
+
 /** The size choice landing after the panel was drawn (the check sizes the mesh once the part is shown):
  *  drawn in place, a pick already made kept. True when it changed. */
 export function followPlan(root, pl) {
   if (!pl) return false;
   const box = root.querySelector(".fea-plan");
   if (box && box.dataset.sig === planSig(pl)) return false;
+  // a line settled at Proceed stays settled: the run sizes the mesh itself (settlePlan)
+  if (box && box.dataset.sig === SETTLED) return false;
   const picked = root.querySelector('input[name="fea-plan"]:checked');
   const html = planHtml(pl);
   if (box) box.outerHTML = html;
@@ -829,6 +848,7 @@ export function bindFeaPanel(root, f, p, { confirm, done }) {
     try {
       await confirm(readFeaForm(form, p), "");
       form.querySelectorAll("input,select,button:not(.fea-fold-btn)").forEach((el) => { el.disabled = true; });
+      settlePlan(form);
       const acts = form.querySelector(".gc-actions");
       if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed. Next: what you will analyze.</span>';
       if (done) done();

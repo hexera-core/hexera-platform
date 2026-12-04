@@ -24,7 +24,7 @@ import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, followSuggestion, followUnit, formHtml,
   markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
-import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, interfaceMarks,
+import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
@@ -1283,6 +1283,9 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
       if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan));
+      // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
+      // line says what the run does now, never "Sizing" for good
+      if (closed) follow(() => settlePlan(panel));
       // SHSTAGE-2: the shell check lands minutes after the stage opened (or a shell is asked for later) - the
       // shell row and its marks follow
       const movedS = !!(d2 && d2.fea && d2.fea.shell) && follow(() => followMeshAs(panel, d2.fea.shell, meshAsChanged));
@@ -1303,6 +1306,9 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       const pending = s.state === "measuring" || (s.state === "ready" && !!s.overlay && !overlay && !missed);
       return pending && (!closed || showsShell(effective()));
     },
+    /** WORD-tmp2: whether the watch should go on for the size line: the panel still open and the check still sizing
+     *  the mesh - so "Sizing the mesh..." is replaced by the sizes when they land, not left standing. */
+    awaitsPlan: () => !closed && box.isConnected && !!f.plan && f.plan.state === "sizing",
   };
 }
 

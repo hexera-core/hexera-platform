@@ -133,8 +133,8 @@ def nothing_to_choose(full: dict) -> str:
     and when RUN-10 sends it to a faster machine to finish sooner, that is said too (the C5 knuckle's card: "fits the
     standard machine" over "on a faster machine (16 cores)")."""
     if full.get("standard", True):
-        return "The full-rules mesh fits the standard machine: there is nothing to choose."
-    return (f"The full-rules mesh fits in the standard machine's memory, so there is nothing to choose; it runs "
+        return "The full-accuracy mesh fits the standard machine: there is nothing to choose."
+    return (f"The full-accuracy mesh fits in the standard machine's memory, so there is nothing to choose; it runs "
             f"{_machine_words(full)} to finish sooner.")
 
 
@@ -159,24 +159,24 @@ def decide(record: dict, full_plan: dict, quicker_plan) -> tuple[dict, dict | No
         # (None: TIME-12 - even at every zone's validity minimum the mesh cannot fit the standard machine, told
         # before the quicker mesh was planned: it would not be offered, so it was not made)
         out["why"] = ("Even with every zone at its validity minimum the mesh needs more than the standard machine, "
-                      "so there is no quicker mesh: the full-rules one is made.")
+                      "so there is no quicker mesh: the full-accuracy one is made.")
         return out, qplan
     out.update(quicker=quick, choice=True)
     gave_up = [k for k in quick["short_kinds"] if k not in LOW_STRESS]
     quick_time = minutes_words(quick["usual_minutes"], quick["minutes"])
     full_time = minutes_words(full["usual_minutes"], full["minutes"])
     if not quick["short_kinds"]:
-        out.update(recommended=QUICKER, why="The quicker mesh keeps every zone at its rule size.")
+        out.update(recommended=QUICKER, why="The quicker mesh keeps every zone at its full-accuracy size.")
     elif not gave_up:
         out.update(recommended=QUICKER,
                    why=(f"The quicker mesh coarsens only {_kinds_words(quick['short_kinds'])}. Every wall keeps its "
-                        "elements through it and every fillet, hole and notch its rule size, so the stresses you "
+                        "elements through it and every fillet, hole and notch its full-accuracy size, so the stresses you "
                         f"read are the same - {quick_time} {_machine_words(quick)} instead of "
                         f"{full_time} {_machine_words(full)}."))
     else:
         out.update(recommended=FULL,
-                   why=(f"The quicker mesh would leave {_kinds_words(gave_up)} short of their rules "
-                        f"({quick['short_zones']} zones). The full-rules mesh keeps them, {_machine_words(full)}, "
+                   why=(f"The quicker mesh would leave {_kinds_words(gave_up)} coarser than accuracy needs "
+                        f"({quick['short_zones']} zones). The full-accuracy mesh keeps them, {_machine_words(full)}, "
                         f"{full_time}."))
     return out, qplan
 

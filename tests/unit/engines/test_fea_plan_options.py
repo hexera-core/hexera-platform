@@ -57,7 +57,7 @@ def test_the_quicker_mesh_is_recommended_when_it_gives_up_only_corners_and_round
 def test_the_full_mesh_is_recommended_when_the_quicker_one_would_coarsen_a_wall_or_a_stress_raiser(monkeypatch, kind):
     out = _options(monkeypatch, _plan(25_000_000), _plan(3_000_000, ("corner", kind)))
     assert out["choice"] is True and out["recommended"] == PO.FULL
-    assert "short of their rules" in out["why"]
+    assert "coarser than accuracy needs" in out["why"]
 
 
 def test_no_quicker_mesh_when_even_its_minimums_need_a_bigger_machine(monkeypatch):
@@ -81,12 +81,12 @@ def test_the_stage_shows_both_meshes_with_the_recommended_one_picked(monkeypatch
     assert "usually about" in full["words"] and ", up to " in full["words"]
     assert view["why"].endswith("A retry can take longer.")
     # RUN-10: the quicker mesh (3 million) runs on the faster machine
-    assert "a faster machine (16 cores)" in quick["words"] and "1 zones coarser" in quick["words"]
+    assert "a faster machine (16 cores)" in quick["words"] and "1 zone made coarser" in quick["words"]
     # the answer is checked against what was offered: the pick, else the recommended one
     assert F.plan_answer("full", _facts(out)) == "full"
     assert F.plan_answer("", _facts(out)) == "quicker"
     assert F.plan_answer("bogus", _facts(out)) == "quicker"
-    assert F.plan_words("full", _facts(out)).startswith("Mesh: full rules (about 25.0 million elements")
+    assert F.plan_words("full", _facts(out)).startswith("Mesh: full accuracy (about 25.0 million elements")
 
 
 def test_no_choice_offered_means_no_answer(monkeypatch):

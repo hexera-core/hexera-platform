@@ -176,7 +176,7 @@ def test_a_big_sizing_is_sent_away_and_the_naming_task_returns_at_once(world):
     mark = _plan_fact()
     assert mark["sizing"] is True and mark["where"] == BS.ON_VM and mark["vm"]["machine"] == "c2d-standard-32"
     # the stage keeps its line, and the user can still go on
-    assert FC.plan_view(gc.read_check(SID)["facts"])["words"].startswith("Sizing the mesh... You can go on")
+    assert FC.plan_view(gc.read_check(SID)["facts"])["words"].startswith("Sizing the mesh... You need not wait: if you proceed first")
 
 
 def test_the_vms_result_is_stored_exactly_as_the_workers(world):
