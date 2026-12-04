@@ -1,11 +1,12 @@
-/** Aggregation for the billing spend chart: ledger entries into UTC days by source.
+/** Aggregation for the billing spend chart: ledger entries into calendar days by source.
  *
  * The ledger is a stream, not a series - the page folds it into per-day buckets here so the
  * chart renders nothing but numbers. Only spend counts: grants and purchases are positive
  * entries and are answered by the balance card and the ledger table, not by a "why did my
- * credits go down" picture. Days are UTC: entry.created_at is an ISO instant, and the
- * alternative (the reader's zone) is unknowable on the server; the ledger table's When column
- * keeps local time for the entries themselves. */
+ * credits go down" picture. Days are UTC on the server (the reader's zone is unknowable there)
+ * and the reader's own once the browser draws the chart (see spendByDay's timeZone). */
+
+import { runTitle } from "./run-status";
 
 export type LedgerAmount = { amount: number; created_at: string | null };
 
@@ -45,31 +46,37 @@ const OTHER_SOURCE = { key: "other", label: "Other" };
  *  stays a legend and not a second table. */
 export const CHART_SOURCES = 4;
 
-function utcDayStart(iso: string): number | null {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) {
+/** The calendar day an instant falls on in `timeZone`, as midnight UTC of that date (so days can
+ *  be counted by subtraction), or null for an unreadable instant. */
+function zonedDayStart(t: number, timeZone: string): number | null {
+  if (!Number.isFinite(t)) {
     return null;
   }
-  const d = new Date(t);
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const ymd = new Intl.DateTimeFormat("en-CA", { day: "2-digit", month: "2-digit", timeZone, year: "numeric" })
+    .format(new Date(t));
+  const at = Date.parse(`${ymd}T00:00:00Z`);
+  return Number.isNaN(at) ? null : at;
 }
 
 function dayKey(t: number): string {
   return new Date(t).toISOString().slice(0, 10);
 }
 
-/** The last `days` UTC days ending today, spend split per source.
+/** The last `days` calendar days ending today, spend split per source.
  *
- * `sourceOf` names each entry's source (the page resolves a ledger reason's run id to a run
- * title, falling back to its short id; anything without a run is "Other"). Entries that are
- * not spend, carry no parseable created_at, or sit outside the window move nothing. */
+ * Days are counted in `timeZone`: UTC on the server, which cannot know the reader's zone, and the
+ * reader's own in the browser (SpendActivity), so "today" is the reader's today and the range
+ * never ends on tomorrow's date. `sourceOf` names each entry's source (the page resolves a ledger
+ * reason's run id to a run title; anything without a run is "Other"). Entries that are not spend,
+ * carry no parseable created_at, or sit outside the window move nothing. */
 export function spendByDay<T extends LedgerAmount>(
   entries: T[],
   sourceOf: (entry: T) => { key: string; label: string },
   now = new Date(),
   days = 30,
+  timeZone = "UTC",
 ): SpendSeries {
-  const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const end = zonedDayStart(now.getTime(), timeZone) ?? zonedDayStart(now.getTime(), "UTC") ?? 0;
   const start = end - (days - 1) * DAY_MS;
 
   const perDay = Array.from({ length: days }, () => new Map<string, { label: string; amount: number }>());
@@ -78,7 +85,7 @@ export function spendByDay<T extends LedgerAmount>(
     if (entry.amount >= 0 || !entry.created_at) {
       continue;
     }
-    const dayStart = utcDayStart(entry.created_at);
+    const dayStart = zonedDayStart(Date.parse(entry.created_at), timeZone);
     if (dayStart === null) {
       continue;
     }
@@ -137,4 +144,43 @@ export function spendByDay<T extends LedgerAmount>(
 
 export function spendTotal(days: DaySpend[]): number {
   return days.reduce((sum, day) => sum + day.total, 0);
+}
+
+/** What the page knows of a run, from the runs list it reads beside the ledger. */
+export type RunRef = { id: string; task_label: string | null; is_rerun?: boolean; created_at?: string | null };
+
+/** Spend on runs too old for the page's one runs read (its newest 100): one source, never a raw id. */
+export const OLDER_RUNS = { key: "older", label: "Older runs" } as const;
+
+/** A charge's source: the run it was for, by name (an unnamed run is "Untitled run", never its id);
+ *  a run the page could not name joins "Older runs"; a charge tied to no run is "Other". */
+export function spendSource(runId: string | null, runs: ReadonlyMap<string, RunRef>): { key: string; label: string } {
+  if (!runId) {
+    return OTHER_SOURCE;
+  }
+  const run = runs.get(runId);
+  return run ? { key: runId, label: runTitle(run) } : OLDER_RUNS;
+}
+
+/** One label per source key, told apart: two runs both called "fixed-wing drone external flow" get
+ *  the day each started ("... · Dec 1"), so a legend never shows the same words twice. */
+export function distinctLabels(
+  keys: Iterable<string>,
+  runs: ReadonlyMap<string, RunRef>,
+): Map<string, string> {
+  const base = new Map<string, string>();
+  for (const key of keys) {
+    base.set(key, spendSource(key === OTHER_SOURCE.key ? null : key, runs).label);
+  }
+  const counts = new Map<string, number>();
+  for (const label of base.values()) {
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const out = new Map<string, string>();
+  for (const [key, label] of base) {
+    const started = runs.get(key)?.created_at;
+    const t = started ? Date.parse(started) : Number.NaN;
+    out.set(key, (counts.get(label) ?? 0) > 1 && Number.isFinite(t) ? `${label} · ${DAY_LABEL.format(t)}` : label);
+  }
+  return out;
 }

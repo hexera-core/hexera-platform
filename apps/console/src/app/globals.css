@@ -4,6 +4,10 @@
    classes, so it wins over .page whatever order the sheets load in. */
 .page.page--wide { max-width: none; }
 
+/* THE BILLING CHART'S LEGEND shows each source's whole name, wrapping, never cut to "FIXED-WING
+   DRONE EXTERN" (dashboard.css caps an item at 15rem with an ellipsis). */
+.chart-legend .chart-legend__item { max-width: none; overflow: visible; white-space: normal; }
+
 /* THE CREDIT BALANCE'S UNIT: the wide sidebar labels the row "Credits"; the narrow bar hides that
    label, so there the unit follows the number ("20,642 credits"). */
 .sidebar__credits-main .sidebar__credits-unit { display: none; }
