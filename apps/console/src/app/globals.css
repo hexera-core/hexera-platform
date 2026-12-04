@@ -1,5 +1,23 @@
 /* Console visual styling is owned by the copied legacy /ui/ stylesheets. */
 
+/* THE RUNS LIST uses the whole width on a big screen (dashboard.css caps .page at 72rem). Two
+   classes, so it wins over .page whatever order the sheets load in. */
+.page.page--wide { max-width: none; }
+
+/* THE CREDIT BALANCE'S UNIT: the wide sidebar labels the row "Credits"; the narrow bar hides that
+   label, so there the unit follows the number ("20,642 credits"). */
+.sidebar__credits-main .sidebar__credits-unit { display: none; }
+@media (max-width: 860px) {
+  .sidebar__credits-main .sidebar__credits-unit { display: inline; font-weight: 400; }
+}
+
+/* THE SETTINGS FOLD on the narrow bar: opened by the page the user is on, it would drop over the
+   page's intro before anyone tapped it. Until the browser has taken over (data-auto goes once the
+   page is live), a fold opened by the route keeps its menu hidden on a narrow screen. */
+@media (max-width: 860px) {
+  .sidebar__settings[data-auto] > .sidebar__nav--settings { display: none; }
+}
+
 /* THE CAD REPAIR SWITCH (settings/meshing): one labelled checkbox and its help line */
 .repair-settings { display: flex; flex-direction: column; gap: 10px; }
 .repair-settings__switch { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
