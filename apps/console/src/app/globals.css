@@ -18,10 +18,9 @@
   .sidebar__settings[data-auto] > .sidebar__nav--settings { display: none; }
 }
 
-/* THE CAD REPAIR SWITCH (settings/meshing): one labelled checkbox and its help line */
+/* THE CAD REPAIR SWITCH (settings/meshing): one labelled checkbox */
 .repair-settings { display: flex; flex-direction: column; gap: 10px; }
 .repair-settings__switch { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .repair-settings__switch input { margin-top: 4px; }
 .repair-settings__switch input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .repair-settings__switch input:disabled + span { opacity: 0.6; }
-.repair-settings__help { display: block; margin-top: 2px; font-size: 0.875rem; opacity: 0.75; }
