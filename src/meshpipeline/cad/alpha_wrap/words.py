@@ -47,6 +47,10 @@ def why_wrapped(reason: str) -> str:
         # LAD-cfd-tmp6 (engines/bodyfit/bodyfit_mesh.join_solids, _mesh_wall_or_mend)
         "join": "its separate solids could not be joined into one body as drawn",
         "faces": "some of its faces could not be meshed as drawn (their edges do not close)",
+        # WALL-tmp1 (engines/bodyfit/runner._surface_or_heal): both ways of meshing its faces ran out of their time,
+        # or stopped on the file
+        "wall_slow": "its faces could not be meshed as drawn within the time the surface step has",
+        "wall_died": "the surface step stopped on its faces as drawn",
     }.get(str(reason or ""), "it is not one clean closed solid")
 
 
@@ -77,9 +81,22 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
                      "not part of the mesh's wall.")
     lim = (rec.get("remesh") or {}).get("budget_limited")
     if isinstance(lim, Mapping) and lim.get("triangles"):
-        parts.append(f"The wrapped surface's detail was limited to keep the run to a sensible time: wall cells of about "
+        # WALL-tmp2: limited by the time this run has left for its layers and fill, not only by the usual wall target
+        tf = lim.get("time_fit")
+        fit: Mapping = tf if isinstance(tf, Mapping) else {}
+        why = ("so its wall layers and fill finish in the time this run has" if fit else
+               "to keep the run to a sensible time")
+        much = (" This is much coarser than planned: small details of the part are smoothed over."
+                if fit.get("far_coarser") else "")
+        parts.append(f"The wrapped surface's detail was limited {why}: wall cells of about "
                      f"{_mm(lim.get('wall_cell_p50_mm'))} ({int(lim['triangles']):,} wall triangles instead of "
-                     f"{int(lim.get('first_triangles') or 0):,}). Ask for a finer mesh, or type a wall size, to get more.")
+                     f"{int(lim.get('first_triangles') or 0):,}).{much} Ask for a finer mesh, or type a wall size, "
+                     "to get more.")
+    first = rec.get("first_size")
+    if isinstance(first, Mapping) and float(first.get("coarser") or 1.0) > 1.0:
+        # WALL-tmp3: the wrap itself started coarser so it finishes in its time
+        parts.append(f"The wrap closed gaps up to about {_mm(2.0 * float(first.get('alpha_mm') or 0.0))} instead of "
+                     f"{_mm(2.0 * float(first.get('alpha_first_mm') or 0.0))}, so it finishes in the time this run has.")
     if d.get("sharp_edges_p95_mm") is not None:
         parts.append(f"Sharp edges are rounded by up to {_mm(d.get('sharp_edges_p95_mm'))} (95% of their length), "
                      f"{_mm(d.get('sharp_edges_max_mm'))} at the most.")

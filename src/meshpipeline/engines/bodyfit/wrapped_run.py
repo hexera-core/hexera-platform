@@ -83,6 +83,9 @@ PATIENCE = ("take longer", "takes longer", "taking longer", "however long", "no 
 REASON_STL = "stl"
 REASON_NOT_CLOSED = "not_closed"
 REASON_FOLDED = "folded"
+#: WALL-tmp1: the CAD wall stage ran out of its share of the time, or died, on the file as drawn (both ways)
+REASON_WALL_SLOW = "wall_slow"
+REASON_WALL_DIED = "wall_died"
 
 
 def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
@@ -179,6 +182,32 @@ def early_check(info: dict) -> Callable[[int, int], str]:
     return check
 
 
+#: WALL-tmp2, THE WRAPPED WALL FITS THE ATTEMPT: the wall the wrap aims at is never larger than the largest wall whose
+#: wrap stage and first round of layers and fill (the measured rates above, sizes only) fit the attempt's minutes; mmgs's
+#: second pass aims under it with SECOND_PASS_FACTOR's overshoot priced in - coarser than the plan's wall cell when it
+#: must be, and said - instead of the attempt stepping aside because the wall came out fine (lab sweep, batch 001: four
+#: parts refused at about 1.56 M predicted triangles, their first pass 1.3-2.2 M, the attempt's minutes fitting about
+#: 1.2 M)
+RULE_FIT = "WALL-tmp2"
+
+
+def fit_triangles(attempt_min: float) -> int:
+    """WALL-tmp2: the largest wall (triangles) whose wrap stage and round 0 (wrap_stage_minutes + predict_minutes) fit
+    `attempt_min` minutes; 0 when not even an empty wall does. A function of sizes only (repeatable)."""
+    def total(n: int) -> float:
+        return wrap_stage_minutes(n) + predict_minutes(n, 0)
+    att = float(attempt_min or 0.0)
+    if att <= 0 or total(0) > att:
+        return 0
+    lo, hi = 0, 1_000
+    while total(hi) <= att and hi < 64_000_000:
+        lo, hi = hi, hi * 2
+    while hi - lo > 1_000:
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if total(mid) <= att else (lo, mid)
+    return int(lo)
+
+
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
     """LAD-cfd-30: the most bare rounds (0..BARE_ROUNDS) whose predicted minutes fit `minutes_left`; None when not even
     round 0 fits - the attempt then steps aside before the layers start."""
@@ -227,7 +256,12 @@ def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
         # LAD-cfd-tmp6: the solids would not join into one body, or faces would not mesh, as drawn
         return str(surf["wrap_reason"])
     if surface_rc not in (BM.NOT_CLOSED, BM.FOLDED):
-        # the wall stage stopped on the file as drawn (wanted: LAD-cfd-tmp6)
+        # the wall stage stopped on the file as drawn (wanted: LAD-cfd-tmp6): WALL-tmp1 tells a wall stage stopped at
+        # its share of the time, and one that died, apart from faces the mesher stopped on
+        if surf.get("stopped"):
+            return REASON_WALL_SLOW
+        if surf.get("signal") or (surface_rc is not None and surface_rc < 0):
+            return REASON_WALL_DIED
         return BM.WRAP_FACES
     if surface_rc == BM.FOLDED:
         return "crossing" if int(surf.get("crossing_triangles") or 0) else REASON_FOLDED
@@ -282,13 +316,14 @@ def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
 
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
         prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
-        log_lines: list) -> dict | None:
+        log_lines: list, budget_s: float | None = None) -> dict | None:
     """THE WRAPPED RUN: the wrap stage, the hex core, route P and its bare rounds. Returns the chosen route P entry (its
-    mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh)."""
+    mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh).
+    `budget_s`: the seconds the run plans by (runner.run_budget: the job's, never past the run's own cap)."""
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     from meshpipeline.engines.bodyfit import plan as P
     t0 = time.monotonic()
-    budget = float(spec.get("time_budget_s") or 0.0) or (deadline - t0)
+    budget = float(budget_s or 0.0) or float(spec.get("time_budget_s") or 0.0) or (deadline - t0)
     # LAD-cfd-30's clock: the attempt ends by its share of the job, the ladder's next meshers keep the rest
     info = dict(spec.get("wrap") or {})
     att_min, cap_min = attempt_minutes(budget, info)

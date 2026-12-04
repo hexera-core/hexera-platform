@@ -1,0 +1,291 @@
+# Responsibility: Verify the hex core's wall stage and wrap keep to their time and never stop on a defective file
+# (WALL-tmp1..): the wrapped wall fitted to the attempt's minutes (WALL-tmp2).
+# Boundaries: pure parts with mmgs and the stages handed in as fakes; no mesher, no native program.
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from meshpipeline.cad.alpha_wrap import remesh as RM
+from meshpipeline.engines.bodyfit import wrapped_run as WRP
+
+
+def _box(n: int = 6, size: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
+    """A closed outward box of 12 n^2 triangles."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import weld
+    T = []
+    g = np.linspace(0.0, size, n + 1)
+    for ax in range(3):
+        u, v = [a for a in range(3) if a != ax]
+        for side in (0.0, size):
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = np.zeros(3)
+                        p[ax], p[u], p[v] = side, g[i + di], g[j + dj]
+                        q.append(p)
+                    T += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+    V, F = weld(np.array(T), tol=1e-9)
+    nrm = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    inward = np.einsum("ij,ij->i", nrm, V[F].mean(axis=1) - size / 2) < 0
+    F[inward] = F[inward][:, [0, 2, 1]]
+    return V, F
+
+
+# ------------------------------------------------- WALL-tmp1: the CAD wall stage keeps its share, never ends the run ----
+def _fake_stage(results: list, calls: list):
+    """A runner._stage stand-in: each call takes the next result ((exit, record) or an exception to raise)."""
+    import subprocess
+
+    def stage(ws, name, *, timeout, threads, extra=()):
+        calls.append({"name": name, "extra": tuple(extra), "timeout": timeout})
+        r = results.pop(0)
+        if isinstance(r, subprocess.TimeoutExpired):
+            raise r
+        return r
+    return stage
+
+
+def test_the_run_plans_by_the_jobs_time_never_past_its_own_cap():
+    from meshpipeline.engines.bodyfit import runner as R
+    # the lab sweep: a 6-hour job, a 45-minute run - the wrapped attempt planned 60 minutes
+    assert R.run_budget({"time_budget_s": 21590.0}, 2700) == 2700.0
+    assert R.run_budget({"time_budget_s": 1800.0}, 2700) == 1800.0
+    assert R.run_budget({}, 2700) == 2700.0
+
+
+def test_a_wall_stage_that_stops_on_the_file_is_run_again_the_second_way(tmp_path, monkeypatch):
+    import time
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import runner as R
+    calls: list = []
+    first = (BM.FAILED, {"why": "gmsh stopped: Exception: Impossible to mesh periodic surface 12", "seconds": 4.0})
+    monkeypatch.setattr(R, "_stage", _fake_stage([first, (0, {"triangles": 900, "seconds": 6.0})], calls))
+    rc, rec = R._surface_or_heal(tmp_path, wall_by=time.monotonic() + 600, threads=2)
+    assert rc == 0 and [c["extra"] for c in calls] == [(), ("heal",)]
+    assert rec["first_way"]["exit"] == BM.FAILED and "periodic surface" in rec["first_way"]["why"]
+    assert rec["first_way"]["rule"] == "WALL-tmp1"
+
+
+def test_a_wall_stage_that_dies_on_a_signal_is_caught_and_the_file_wrapped(tmp_path, monkeypatch):
+    import time
+
+    from meshpipeline.engines.bodyfit import runner as R
+    calls: list = []
+    died = (-11, {"ok": False, "why": "the surface step stopped (exit -11)"})
+    monkeypatch.setattr(R, "_stage", _fake_stage([died, died], calls))
+    rc, rec = R._surface_or_heal(tmp_path, wall_by=time.monotonic() + 600, threads=2)
+    assert rc == -11 and len(calls) == 2 and rec["signal"] == 11 and rec["first_way"]["signal"] == 11
+    assert "signal 11" in rec["why"]
+    go, _why = WRP.wanted({"wrap": {"allowed": True}}, rc)
+    assert go and WRP.reason_of({}, rc, rec) == WRP.REASON_WALL_DIED
+    from meshpipeline.cad.alpha_wrap.words import why_wrapped
+    assert "stopped on its faces" in why_wrapped(WRP.reason_of({}, rc, rec))
+
+
+def test_a_wall_stage_past_its_share_is_stopped_there_and_the_file_wrapped(tmp_path, monkeypatch):
+    import subprocess
+    import time
+
+    from meshpipeline.engines.bodyfit import runner as R
+    calls: list = []
+    monkeypatch.setattr(R, "_stage", _fake_stage([subprocess.TimeoutExpired(["x"], 675.0)], calls))
+    by = time.monotonic() + 675.0
+    rc, rec = R._surface_or_heal(tmp_path, wall_by=by, threads=2)
+    # the share is spent: no second way, the wrap takes it from here
+    assert rc == R.WALL_STOPPED_RC and len(calls) == 1 and rec["stopped"] == "time"
+    assert calls[0]["timeout"] <= 675.0 and "time limit" in rec["why"]
+    go, _why = WRP.wanted({"wrap": {"allowed": True}}, rc)
+    assert go and WRP.reason_of({}, rc, rec) == WRP.REASON_WALL_SLOW
+
+
+def test_a_file_that_is_not_closed_is_not_run_the_second_way(tmp_path, monkeypatch):
+    import time
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import runner as R
+    calls: list = []
+    loose = (BM.NOT_CLOSED, {"why": "loose faces", "loose_faces": 12})
+    monkeypatch.setattr(R, "_stage", _fake_stage([loose], calls))
+    rc, _rec = R._surface_or_heal(tmp_path, wall_by=time.monotonic() + 600, threads=2)
+    assert rc == BM.NOT_CLOSED and len(calls) == 1
+
+
+def test_the_second_way_meshes_a_body_with_periodic_faces_and_says_so(tmp_path):
+    # a cylinder and a sphere: a seam (periodic) face each and a pole edge of no length; the second way meshes every
+    # face with MeshAdapt and keeps the file as drawn (the kernel's own shape fixes took the pole edge away and left two
+    # faces whose edges no longer closed)
+    gmsh = pytest.importorskip("gmsh")
+    import json
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        c = gmsh.model.occ.addCylinder(0, 0, 0, 0, 0, 0.1, 0.02)
+        s = gmsh.model.occ.addSphere(0, 0, 0.1, 0.03)
+        gmsh.model.occ.fuse([(3, c)], [(3, s)])
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(tmp_path / "body.brep"))
+    finally:
+        gmsh.finalize()
+    (tmp_path / "bodyfit_cad.json").write_text(json.dumps({"file": "body.brep", "to_metres": 1.0}))
+    (tmp_path / "bodyfit_spec.json").write_text(json.dumps({
+        "wall_m": 0.01, "min_m": 0.0005, "curvature_points": 24, "layers": 5, "estimated_cells": 100_000,
+        "budget": 4_000_000, "wall_area_m2": 0.02, "flow_axis": 0}))
+    try:
+        assert BM.main([str(tmp_path), "surface", "2", "heal"]) == 0
+    finally:
+        BM.HEAL[0] = False
+    rec = json.loads((tmp_path / "bodyfit_surface.json").read_text())
+    assert rec["healed"]["rule"] == "WALL-tmp1" and rec["healed"]["algorithm"] == 1
+    assert rec["closed"] and rec["open_edges"] == 0 and rec["triangles"] > 100
+
+
+# ------------------------------------------------------------------ WALL-tmp2: the wrapped wall fits the attempt ----
+def test_the_largest_wall_that_fits_is_exactly_what_the_first_pass_check_lets_through():
+    for minutes in (20.0, 36.0, 60.0, 90.0):
+        n = WRP.fit_triangles(minutes)
+        assert n > 0
+        check = WRP.early_check({"attempt_min": minutes, "cap_min": 60.0})
+        assert check(n, 2 * n) == ""                         # it fits
+        assert check(n + 50_000, 2 * n) != ""                 # a little more does not
+    # the 60-minute attempt fits about 1.2 M triangles: the old 1.2 M target x 1.3 overshoot (1.56 M) did not
+    assert 1_150_000 < WRP.fit_triangles(60.0) < 1_300_000
+    assert WRP.fit_triangles(60.0) < WRP.fit_triangles(90.0)
+    assert WRP.fit_triangles(0.0) == 0 and WRP.fit_triangles(3.0) == 0
+
+
+def test_a_first_pass_too_fine_for_the_time_is_remeshed_coarser_not_refused(tmp_path, monkeypatch):
+    V, F = _box(n=8)
+    made: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout):
+        made.append(hmax)
+        return _box(n=20) if len(made) == 1 else _box(n=10)  # 4,800 triangles first, then 1,200
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    monkeypatch.setattr(RM, "smooth_crossings", lambda W, G: (W, {"rounds": [0]}))
+    # the time fits 1,300 triangles: the second pass aims at 1,000 (1,300 / 1.3), under the usual target of 3,000; the
+    # early check (the same prediction) then lets it through
+    seen: list = []
+
+    def early(n_pred, first_n):
+        seen.append(n_pred)
+        return "" if n_pred <= 1300 else "too big for the time"
+    W, G, rec = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs",
+                          target=3000, early=early, fit=1300)
+    assert len(made) == 2 and seen == [1300]
+    lim = rec["budget_limited"]
+    assert lim["target"] == 1000 and lim["first_triangles"] == 4800 and lim["triangles"] == len(G)
+    assert lim["time_fit"] == {"rule": "WALL-tmp2", "fit_triangles": 1300, "target_planned": 3000,
+                               "far_coarser": False}
+    assert made[1] == pytest.approx(2.0 * np.sqrt(4800 / 1000))  # every size coarser by the overshoot's root
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    said = delivered_words({"remesh": rec, "reason": "not_closed"})
+    assert "finish in the time this run has" in said and "1,200 wall triangles instead of 4,800" in said
+
+
+def test_a_wall_that_fits_the_usual_target_is_not_made_coarser_by_the_time(tmp_path, monkeypatch):
+    V, F = _box(n=8)
+    made: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout):
+        made.append(hmax)
+        return _box(n=20) if len(made) == 1 else _box(n=12)
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    monkeypatch.setattr(RM, "smooth_crossings", lambda W, G: (W, {"rounds": [0]}))
+    _W, _G, rec = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs",
+                            target=1000, early=lambda n, f: "", fit=10_000_000)
+    assert rec["budget_limited"]["target"] == 1000 and "time_fit" not in rec["budget_limited"]
+
+
+def test_a_wall_far_coarser_than_its_first_pass_is_still_delivered_and_said(tmp_path, monkeypatch):
+    V, F = _box(n=8)
+    made: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout):
+        made.append(hmax)
+        return _box(n=20) if len(made) == 1 else _box(n=4)
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    monkeypatch.setattr(RM, "smooth_crossings", lambda W, G: (W, {"rounds": [0]}))
+    # 4,800 triangles made, 130 fit: 100 aimed - 6.9 times coarser than the first pass; never a step-aside on size alone
+    _W, _G, rec = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.01, thin_floor=0.01, timeout=60, exe="mmgs",
+                            target=3000, early=lambda n, f: "", fit=130)
+    assert len(made) == 2 and rec["budget_limited"]["time_fit"]["far_coarser"] is True
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "much coarser than planned" in delivered_words({"remesh": rec, "reason": "not_closed"})
+
+
+def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh():
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    assert BM._fit_triangles({}) is None
+    assert BM._fit_triangles({"attempt_min": 60.0}) == WRP.fit_triangles(60.0)
+    # the user asked for the detail: the wall is not held to the time
+    assert BM._fit_triangles({"attempt_min": 60.0, "budget_lifted": True}) is None
+
+
+# ---------------------------------------------------------- WALL-tmp3: the wrap's first size fits its time ----
+def test_a_wrap_time_limit_is_never_said_as_negative(tmp_path, monkeypatch):
+    import subprocess
+
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    assert WR.time_words(-60.0) == "0 seconds" and WR.time_words(45.0) == "45 seconds"
+    assert WR.time_words(60.0) == "60 seconds" and WR.time_words(2700.0) == "45 minutes"
+    assert WR.time_words(100.0) == "2 minutes"
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired(a[0], k.get("timeout"))
+    monkeypatch.setattr(WR.subprocess, "run", slow)
+    r = WR.run_alphawrap(tmp_path / "s.stl", tmp_path / "o.stl", 1.0, 0.1, timeout=-55.0, exe="wrapper")
+    # the lab sweep's "did not finish within -1 minutes": the time it was given, never below the floor
+    assert not r["ok"] and r["why"] == "the wrap did not finish within 30 seconds" and r["by_clock"]
+
+
+def test_a_small_wrap_keeps_its_usual_size_and_runs_no_probe(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+
+    def never(*a, **k):
+        raise AssertionError("no probe for a wrap that fits")
+    monkeypatch.setattr(WR, "run_alphawrap", never)
+    # a 1 m part, 1 m^2 of surface: alpha 1.7 mm, at most 4 x 1e6 / 3 = 1.3 M faces - fits 20 minutes
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 1732.0, 1e6, seconds=1200.0)
+    assert a == pytest.approx(WR.sizes(1732.0)[0]) and "probe" not in rec and rec["rule"] == "WALL-tmp3"
+
+
+def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    diag, area = 5369.0, 5.1e7            # an aircraft of open surfaces: 1.8 M alpha^2 of area
+    probes: list = []
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+        probes.append((alpha, offset))
+        return {"ok": True, "faces": int(2.8 * area / alpha ** 2), "seconds": 19.0}
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    a0 = WR.sizes(diag)[0]
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=480.0)
+    assert len(probes) == 1 and probes[0][0] == pytest.approx(8 * a0) and probes[0][1] == pytest.approx(0.8 * a0)
+    assert rec["probe"]["faces_per_area"] == pytest.approx(2.8, rel=1e-3)
+    # the first wrap's predicted faces at the coarser size are priced within its time
+    faces = WR.FACES_MARGIN * 2.8 * area / a ** 2
+    assert WR.wrap_seconds(faces) == pytest.approx(480.0, rel=0.01)
+    assert rec["coarser"] > 2 and a <= WR.ALPHA_MAX_SHARE * diag
+    # the same sizes and time give the same size (repeatable)
+    assert WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=480.0)[0] == a
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    said = delivered_words({"first_size": rec, "reason": "not_closed"})
+    assert "finishes in the time this run has" in said
+
+
+def test_a_finer_gap_the_time_cannot_price_is_not_tried(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+
+    def never(*a, **k):
+        raise AssertionError("no finer wrap past the time")
+    monkeypatch.setattr(WR, "run_alphawrap", never)
+    V, F = _box(n=40, size=100.0)          # 19,200 faces: halving the size predicts 76,800
+    held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0}]})
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=WR.wrap_seconds(76_800) * 0.9)
+    assert out is held and out.record["gap"]["stopped"] == "time"
+    assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])

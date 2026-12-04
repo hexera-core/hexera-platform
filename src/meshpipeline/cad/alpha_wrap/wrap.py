@@ -70,6 +70,19 @@ def sizes(diag_mm: float) -> tuple[float, float]:
     return alpha, alpha * OFFSET_SHARE
 
 
+#: the shortest time a wrap is given (a step started with less left is given this, and says it)
+WRAP_MIN_SECONDS = 30.0
+
+
+def time_words(seconds: float) -> str:
+    """A time limit in plain words, never negative: '45 seconds', '1 minute', '12 minutes'."""
+    s = max(0.0, float(seconds))
+    if s < 90.0:
+        return f"{s:.0f} seconds"
+    m = round(s / 60.0)
+    return f"{m:.0f} minute{'s' if m != 1 else ''}"
+
+
 def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *, timeout: float,
                   exe: str | None = None) -> dict:
     """One wrap by the program: {"ok", "seconds", "faces", "why"}. The skin is written to `out_stl`."""
@@ -77,11 +90,13 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
     if not exe:
         return {"ok": False, "why": "the wrap program (hexera-alphawrap) is not installed on this machine"}
     t0 = time.monotonic()
+    given = max(WRAP_MIN_SECONDS, float(timeout))
     try:
         r = subprocess.run([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))],
-                           capture_output=True, text=True, timeout=max(30.0, float(timeout)), check=False)
+                           capture_output=True, text=True, timeout=given, check=False)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "why": f"the wrap did not finish within {timeout / 60:.0f} minutes", "by_clock": True,
+        # WALL-tmp3: the time it was given, never a negative figure (lab sweep: "within -1 minutes")
+        return {"ok": False, "why": f"the wrap did not finish within {time_words(given)}", "by_clock": True,
                 "seconds": round(time.monotonic() - t0, 1)}
     out: dict = {"ok": r.returncode == 0 and Path(out_stl).is_file(), "rc": r.returncode,
                  "seconds": round(time.monotonic() - t0, 1)}
@@ -152,6 +167,59 @@ def hollow_share(V: np.ndarray, F: np.ndarray, offset: float, *, samples: int = 
             "share_max": HOLLOW_SHARE, "hollow": bool(share > HOLLOW_SHARE)}
 
 
+#: WALL-tmp3, THE WRAP'S FIRST SIZE FITS ITS TIME: the wrap's time grows with the faces of its skin, and the skin's faces
+#: with the soup's area over alpha^2 by a factor of the file's own (1.4 on a closed wing plate, 2.8-3.4 on an aircraft of
+#: open surfaces). The factor is read on a probe wrap at PROBE_ALPHAS x the first size (about 1/64 of its faces; skipped
+#: when even FACES_K_MAX would fit); the first wrap's faces are predicted as that factor x FACES_MARGIN x area / alpha^2,
+#: priced at WRAP_S_PER_MFACE x (faces / 1 M)^WRAP_S_EXP seconds (the slowest file measured), and when that is more than
+#: the wrap's planned time the first size is made coarser to fit - by the square root of the overshoot, never past
+#: ALPHA_MAX_SHARE of the diagonal - and said. Sizes and counts only: the same file and time give the same size on any
+#: machine. Lab sweep, batch 001: an aircraft of open surfaces (5.4 m) wrapped at 5.4 mm did not finish in 30 minutes
+#: (a probe at 43 mm: 76,902 faces in 19 s; at 21 mm: 373,208 in 112 s)
+RULE_TIME = "WALL-tmp3"
+PROBE_ALPHAS = 8.0
+FACES_MARGIN = 1.25
+FACES_K_MAX = 4.0
+WRAP_S_PER_MFACE = 450.0
+WRAP_S_EXP = 1.3
+
+
+def wrap_seconds(faces: float) -> float:
+    """WALL-tmp3: the priced seconds of a wrap whose skin has `faces` faces."""
+    return WRAP_S_PER_MFACE * (max(0.0, float(faces)) / 1e6) ** WRAP_S_EXP
+
+
+def faces_for_seconds(seconds: float) -> float:
+    """WALL-tmp3: the most skin faces a wrap priced at `seconds` may make."""
+    return 1e6 * (max(0.0, float(seconds)) / WRAP_S_PER_MFACE) ** (1.0 / WRAP_S_EXP)
+
+
+def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *, seconds: float,
+               exe: str | None = None) -> tuple[float, dict]:
+    """WALL-tmp3: (the wrap size to start at, its record) - sizes()'s alpha, or coarser so the first wrap's priced time
+    fits `seconds`."""
+    alpha, _offset = sizes(diag_mm)
+    allowed = faces_for_seconds(seconds)
+    rec: dict = {"rule": RULE_TIME, "seconds": round(float(seconds), 1), "faces_allowed": int(allowed),
+                 "alpha_first_mm": round(alpha, 6)}
+    if alpha <= 0 or area_mm2 <= 0 or FACES_K_MAX * area_mm2 / alpha ** 2 <= allowed:
+        return alpha, rec
+    ap = PROBE_ALPHAS * alpha
+    r = run_alphawrap(soup_stl, Path(workdir) / "wrap_probe.stl", ap, ap * OFFSET_SHARE,
+                      timeout=max(WRAP_MIN_SECONDS, float(seconds)), exe=exe)
+    (Path(workdir) / "wrap_probe.stl").unlink(missing_ok=True)
+    if not (r.get("ok") and r.get("faces")):
+        # no reading: the usual size, the wrap's own clock the backstop as before
+        rec["probe"] = {"alpha_mm": round(ap, 6), "failed": str(r.get("why") or "no faces")}
+        return alpha, rec
+    k = float(r["faces"]) * ap ** 2 / area_mm2
+    rec["probe"] = {"alpha_mm": round(ap, 6), "faces": r.get("faces"), "faces_per_area": round(k, 4)}
+    predicted = FACES_MARGIN * k * area_mm2 / alpha ** 2
+    a = min(alpha * max(1.0, float(np.sqrt(predicted / max(allowed, 1.0)))), ALPHA_MAX_SHARE * float(diag_mm))
+    rec.update(faces_predicted=int(predicted), alpha_mm=round(a, 6), coarser=round(a / alpha, 3))
+    return a, rec
+
+
 @dataclass
 class Wrapped:
     """The skin that stayed outside, and how it was got."""
@@ -162,13 +230,18 @@ class Wrapped:
     record: dict = field(default_factory=dict)
 
 
-def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: float, exe: str | None = None) -> Wrapped:
-    """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal; when the hollow guard reads the skin as a double wall,
-    alpha doubles (offset kept) up to ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused (open surfaces, or the
-    program failing) with plain words."""
+def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: float, exe: str | None = None,
+                 alpha: float | None = None) -> Wrapped:
+    """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (or `alpha`, WALL-tmp3's first size for the time, with the
+    offset its OFFSET_SHARE - a wrap far coarser than its offset runs many times longer); when the hollow guard reads
+    the skin as a double wall, alpha doubles (offset kept) up to ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused
+    (open surfaces, or the program failing) with plain words."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
     workdir = Path(workdir)
-    alpha, offset = sizes(diag_mm)
+    a0, offset = sizes(diag_mm)
+    if alpha is not None and float(alpha) > a0:
+        offset = float(alpha) * OFFSET_SHARE
+    alpha = max(a0, float(alpha or 0.0))
     amax = ALPHA_MAX_SHARE * float(diag_mm)
     steps: list[dict] = []
     deadline = time.monotonic() + float(timeout)
@@ -225,7 +298,7 @@ def _skin_reading(V: np.ndarray, F: np.ndarray) -> tuple[float, float]:
 
 
 def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: float = 0.0,
-                 exe: str | None = None, timeout: float = 600.0) -> Wrapped:
+                 exe: str | None = None, timeout: float = 600.0, seconds: float | None = None) -> Wrapped:
     """LAD-cfd-tmp16: THE SMALLEST GAP THAT CLOSES THE BODY. The wrap that stayed outside (`held`) seals every gap under
     2 alpha, whatever the body's real leaks are; features wider than the true leaks but under that (a joint groove)
     are rounded off. The wrap size steps down while the body stays closed: a finer wrap holds when it passes the hollow
@@ -233,7 +306,8 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     x its area; it LEAKED otherwise (air got inside the body). Halved until a leak, the floor (GAP_FLOOR_STEPS halvings,
     and `floor_alpha`) or the face limit; then once between the last leak and the last hold. Bounded by sizes and
     counts, never by the clock (REPEATABLE). Returns the finest wrap that held (`held` itself when none did), its record
-    carrying "gap": every try, the gap used and why the stepping stopped."""
+    carrying "gap": every try, the gap used and why the stepping stopped. `seconds` (WALL-tmp3): the priced time the
+    tries may take together (wrap_seconds of each try's predicted faces); a try past what is left of it is not made."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
     workdir = Path(workdir)
     a0, offset = held.alpha, held.offset
@@ -249,6 +323,7 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     gap: dict = {"rule": GAP_RULE, "first_alpha_mm": round(a0, 6), "volume_mm3": round(vol0, 3),
                  "leak_volume_mm3": round(LEAK_LAYER_ALPHAS * a0 * area0, 3), "tries": tries}
     stop = ""
+    priced = 0.0
     deadline = time.monotonic() + float(timeout)
     while len(tries) < GAP_EXTRA_WRAPS:
         if leaked is None:
@@ -266,6 +341,12 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
             stop = "faces"
             gap["faces_predicted"] = predicted
             break
+        if seconds is not None and priced + wrap_seconds(predicted) > float(seconds):
+            # WALL-tmp3: a finer wrap the stage's time cannot price in is not started (sizes only, never the clock)
+            stop = "time"
+            gap.update(faces_predicted=predicted, seconds_priced=round(priced, 1), seconds=round(float(seconds), 1))
+            break
+        priced += wrap_seconds(predicted)
         out_stl = workdir / "wrap_skin_try.stl"
         r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=max(30.0, deadline - time.monotonic()), exe=exe)
         t = {"alpha_mm": round(alpha, 6), "seconds": r.get("seconds"), "faces": r.get("faces")}
@@ -305,7 +386,7 @@ def gap_words(gap: dict) -> str:
     stop = gap.get("stopped")
     if stop == "leak" and gap.get("leaked_at_mm"):
         return f"That is the smallest gap that keeps your part closed: at {_mm(gap['leaked_at_mm'])} air got inside it."
-    if stop == "faces":
+    if stop in ("faces", "time"):
         return "A smaller gap was not tried: the wrapped surface would have been too large to mesh in a sensible time."
     if stop == "failed":
         return "A smaller gap could not be tried: the finer wrap did not finish."

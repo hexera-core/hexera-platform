@@ -27,19 +27,24 @@ GATE_TOL_SHARE = 0.5
 #: shares of the stage's time: the wrap (with its escalation), the remesh - shares of the STAGE'S time, fixed when it
 #: starts (never of what is left after an earlier step: that made a backstop's edge move with the machine's speed)
 WRAP_SHARE, REMESH_SHARE = 0.5, 0.25
+#: WALL-tmp3 (cad/alpha_wrap/wrap.first_size): the PRICED time of the first wrap (its probe included) and of the
+#: smallest-gap tries together, as shares of the stage's time - plans from sizes, under the backstops above
+WRAP_PLAN_SHARE, GAP_PLAN_SHARE = 0.4, 0.2
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
 
 def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: float, timeout_s: float,
                   reason: str = "", budget: int | None = None, lift_target: bool = False, early=None,
-                  floor: tuple[int, float, int] | None = None, direct: bool = False, log=print) -> dict:
+                  floor: tuple[int, float, int] | None = None, direct: bool = False, log=print,
+                  fit: int | None = None) -> dict:
     """The wall for a file that is not one clean closed solid. Returns the record (also written as wrap_record.json);
     raises WrapRefused (record attached) when no clean wall can be made. `floor` (axis, place mm, +1 when the air is on
     its + side): the body stands on the ground - the wall is cut at the floor and written open along the contact
     (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut). `direct` (a triangle file): when the file is already one clean closed
     surface its own triangles are re-meshed into the wall, with no caps, wrap or projection (LAD-cfd-tmp15,
-    cad/alpha_wrap/direct); otherwise, or when that re-mesh cannot finish, it is wrapped - said either way."""
+    cad/alpha_wrap/direct); otherwise, or when that re-mesh cannot finish, it is wrapped - said either way. `fit`: the
+    largest wall the caller's time can layer and fill (WALL-tmp2, remesh.remesh(fit=)), None when not held to it."""
     from meshpipeline.cad.alpha_wrap import caps as C
     from meshpipeline.cad.alpha_wrap import direct as DI
     from meshpipeline.cad.alpha_wrap import measure as M
@@ -77,7 +82,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     rec.update(file_triangles=int(len(T)), diag_mm=round(diag, 6), alpha_mm=alpha, offset_mm=offset)
     t = time.monotonic()
     sizes_ = {"hmax": hmax_mm, "hmin": hmin_mm, "budget": int(budget) if budget else None, "lift_target": lift_target,
-              "early": early, "timeout_s": timeout_s}
+              "early": early, "timeout_s": timeout_s, "fit": fit}
     if direct:
         # LAD-cfd-tmp15: a clean closed triangle file is its own wall
         Fo, drec = DI.read_closed(V, F)
@@ -108,19 +113,31 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     soup = workdir / "soup.stl"
     write_stl(soup, Vc, Fc)
     t = step("caps", t)
+    # WALL-tmp3: the first wrap size, coarser than the diagonal's when the wrap would not finish in its time
+    Ts = Vc[Fc]
+    area = 0.5 * float(np.linalg.norm(np.cross(Ts[:, 1] - Ts[:, 0], Ts[:, 2] - Ts[:, 0]), axis=1).sum())
+    a_first, rec["first_size"] = WR.first_size(soup, workdir, diag, area, seconds=WRAP_PLAN_SHARE * float(timeout_s))
+    if rec["first_size"].get("probe"):
+        t = step("wrap size", t)
+    coarser = float(rec["first_size"].get("coarser") or 1.0) > 1.0
     try:
-        wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s))
+        if coarser:
+            wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s), alpha=a_first)
+        else:
+            wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s))
     except WrapRefused as exc:
         refuse(exc.words, {"wrap": exc.record}, by_clock=bool(exc.record.get("by_clock")))
     t = step("wrap", t)
     # LAD-cfd-tmp16: the smallest gap that still closes the body - features wider than its real leaks are kept; gaps
     # narrower than the smallest wall cell are sealed whatever
     wrapped = WR.smallest_gap(soup, workdir, wrapped, floor_alpha=0.5 * float(hmin_mm),
-                              timeout=WRAP_SHARE * float(timeout_s))
+                              timeout=WRAP_SHARE * float(timeout_s), seconds=GAP_PLAN_SHARE * float(timeout_s))
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
     alpha = wrapped.alpha
-    rec["alpha_mm"] = alpha
+    # WALL-tmp3: a wrap started coarser for its time sits its own offset off the file
+    offset = wrapped.offset
+    rec["alpha_mm"], rec["offset_mm"] = alpha, offset
     rec["sealed_gap_mm"] = round(2.0 * alpha, 4)
     t = step("smallest gap", t)
     Tc = Vc[Fc]
@@ -138,7 +155,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
 
 def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndarray, Fc: np.ndarray, wet: np.ndarray, *,
           floor, diag: float, thin_floor: float, offset: float, project: bool, ridge_deg: float | None, step, refuse,
-          t: float, hmax: float, hmin: float, budget: int | None, lift_target: bool, early, timeout_s: float) -> None:
+          t: float, hmax: float, hmin: float, budget: int | None, lift_target: bool, early, timeout_s: float,
+          fit: int | None = None) -> None:
     """From the skin (Ws, WsF: the wrap's, or a clean file's own) to the wall written in `workdir`: the floor cut (a body
     on the ground), the projection back onto the file's wetted faces (`project`: the wrap's skin), the sized remesh
     (`ridge_deg`: the edges mmgs keeps, None its default), the gate, the measures. Fills `rec`; `refuse` raises."""
@@ -189,7 +207,7 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
         W, WF, rrec = RM.remesh(Vp, WsF, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor,
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
                                 target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
-                                ridge_deg=ridge_deg)
+                                ridge_deg=ridge_deg, fit=None if lift_target else fit)
     except RM.WallTooBig as exc:
         refuse(exc.words, {"remesh": exc.record})
     except RM.StepAside as exc:

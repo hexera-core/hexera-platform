@@ -482,8 +482,22 @@ def join_lost(ref: dict, got: dict) -> str:
     return ""
 
 
+#: WALL-tmp1, THE WALL STAGE'S SECOND WAY: when the wall stage stopped on the file as drawn (the mesher raised, or the
+#: step died), it is run once more ("heal" on its command line) with gmsh's MeshAdapt surface mesher on every face;
+#: when that stops too, the file is wrapped (engines/bodyfit/runner._surface_or_heal). The CAD kernel's own shape fixes
+#: on import are NOT used: on a plain cylinder-and-sphere they removed the sphere's pole edge and broke a wall that meshes
+#: as drawn (lab, 2026-12-04); on the batch-001 file whose import throws they did not help either
+RULE_WALL = "WALL-tmp1"
+HEAL = [False]
+HEAL_OPTIONS: dict[str, int] = {}
+HEAL_ALGORITHM = 1
+
+
 def _import_cad(gmsh, ws: Path, cad: dict) -> None:
     from meshpipeline.cad.iges_read import gmsh_import_path
+    for k, v in HEAL_OPTIONS.items():
+        # WALL-tmp1: the kernel's shape fixes only on the second way (the first meshes the file exactly as drawn)
+        gmsh.option.setNumber(k, v if HEAL[0] else 0)
     gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
     with gmsh_import_path(ws / cad["file"]) as imported:
         gmsh.model.occ.importShapes(str(imported))
@@ -623,7 +637,10 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        # WALL-tmp1: the second way meshes every face with MeshAdapt (it takes faces the Delaunay mesher stops on)
+        gmsh.option.setNumber("Mesh.Algorithm", HEAL_ALGORITHM if HEAL[0] else 6)
+        if HEAL[0]:
+            rec["healed"] = {"rule": RULE_WALL, "options": dict(HEAL_OPTIONS), "algorithm": HEAL_ALGORITHM}
         # repeatable: the curves meshed on one thread. In parallel the same part gave a different wall from run to
         # run (rotor 00008237: 46,988 / 46,982 / 46,988 triangles, three different files); with the curves on one
         # thread three runs gave the same file, the surfaces still meshed in parallel (lab, 30 Nov)
@@ -1375,6 +1392,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
                             early=_early_check(info),
+                            # WALL-tmp2: ...and the wall is aimed no larger than the attempt can layer and fill
+                            fit=_fit_triangles(info),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
@@ -1401,6 +1420,15 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 def _early_check(info: dict):
     from meshpipeline.engines.bodyfit.wrapped_run import early_check
     return early_check(info) if info.get("attempt_min") else None
+
+
+def _fit_triangles(info: dict) -> int | None:
+    """WALL-tmp2: the largest wrapped wall the attempt's minutes can layer and fill (None: the attempt has no minutes
+    set, or the user lifted its cap - the wall is then not held to the time)."""
+    from meshpipeline.engines.bodyfit.wrapped_run import fit_triangles
+    if not info.get("attempt_min") or info.get("budget_lifted"):
+        return None
+    return fit_triangles(float(info["attempt_min"]))
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:
@@ -1886,6 +1914,7 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2 and argv[2].isdigit():
         THREADS[0] = int(argv[2])
     HEXCORE[0] = "hexcore" in argv[3:]
+    HEAL[0] = "heal" in argv[3:]
     spec = json.loads((ws / "bodyfit_spec.json").read_text())
     rec: dict = {"stage": stage}
     t0 = time.monotonic()
@@ -1900,6 +1929,9 @@ def main(argv: list[str]) -> int:
             rc = volume(ws, spec, stage, rec)
     except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides
         rec["why"] = f"gmsh stopped: {type(exc).__name__}: {str(exc)[:300]}"
+        # WALL-tmp1: where it stopped (the last calls), so a failure is classed by its place, not only its words
+        import traceback
+        rec["where"] = [f"{f.name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)[-3:]]
         rc = FAILED
     rec["ok"] = rc == 0
     rec["seconds"] = round(time.monotonic() - t0, 1)

@@ -66,7 +66,8 @@ def test_a_wall_stage_that_stopped_on_the_file_is_wrapped_not_a_dead_end(rc):
     "it stopped before it finished the mesh" 43 s in), told as faces that would not mesh as drawn."""
     go, why = WRP.wanted({"wrap": {"allowed": True}}, rc)
     assert go and not why
-    assert WRP.reason_of({}, rc, {}) == BM.WRAP_FACES
+    # WALL-tmp1: a step that died is told as such, not as faces the mesher stopped on
+    assert WRP.reason_of({}, rc, {}) == (WRP.REASON_WALL_DIED if rc < 0 else BM.WRAP_FACES)
     assert not WRP.wanted({"wrap": {"allowed": True}}, BM.WRAP_REFUSED)[0]
 
 
