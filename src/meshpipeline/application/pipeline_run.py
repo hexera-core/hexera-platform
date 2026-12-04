@@ -602,7 +602,8 @@ def _with_noted_faces(faces: dict, notes, session_id: str) -> dict:
                        type(exc).__name__)
         return {**faces, "noted_lost": True}
     out = {**faces, "noted": noted, "noted_diag_m": diag_m} if noted and diag_m > 0 else dict(faces)
-    if lost:
+    if lost or (noted and diag_m <= 0):
+        # a face found on a map with no size to place it by protects nothing, as one not found does
         out["noted_lost"] = True
     return out
 

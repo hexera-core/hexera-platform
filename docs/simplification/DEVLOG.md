@@ -2508,3 +2508,16 @@ Kept, with reasons:
 - The simplified STEP is uploaded best-effort: a failed upload shows as a gap in the run's manifest, as repaired
   CAD's does.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fifty-fourth review: two defects fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a face picked in the notes, found on a face map with no size (`diag_on` 0), was dropped without `noted_lost`: the run simplified with that face unprotected and nothing said | a noted face with no size to place it by sets `noted_lost`, as one not found does, and the simplification refuses |
+| 2 | supports and loads marked but stored without the part's size (a confirmation from before `diag_m` was kept), or without their face, protected nothing: `resolve_picks` found no face, the standard load was used, `pick_boxes` drew no box, and features on the marked faces could be removed - against the promise that a marked face is kept found or not | `pick_boxes` counts the picks it can draw no box for; any one refuses the attempt before a removal (refusal `marks_unplaced`, worded on the card). Tests cover no size, no face, a centroid that is not a place, and a noted face with no size |
+
+Rescreen rs39 (47 parts): outcomes identical to rs24.
+
+Kept, with reasons:
+- The screen margin default: the owner's call.
+- The branch's size (the split, above).

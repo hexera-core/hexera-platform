@@ -143,6 +143,9 @@ def test_a_noted_face_that_cannot_be_placed_refuses_the_simplification(monkeypat
     # none picked: the marks as they were
     monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([], 0.0, 0))
     assert pr._with_noted_faces(dict(MARKS), [{"text": "fine"}], "s") == MARKS
+    # a face found on a map with no size to place it by protects nothing: lost, as one not found is
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([NOTE_FACE], 0.0, 0))
+    assert pr._with_noted_faces(dict(MARKS), notes, "s") == {**MARKS, "noted_lost": True}
 
     def boom(sid, n):
         raise OSError("store")

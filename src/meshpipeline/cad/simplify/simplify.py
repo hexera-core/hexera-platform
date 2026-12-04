@@ -326,28 +326,32 @@ def _lost_marks_are_the_cause(picks: Mapping, load_source: str, note_kind: str) 
     return False
 
 
-def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
+def pick_boxes(shape, picks: Mapping) -> tuple[list[tuple[float, ...]], int]:
     """Every pick's box on `shape` - the supports and loads marked (scaled by `diag_m`) and every face picked with a
     note (`noted`, a size asked there, scaled by the `noted_diag_m` it was read with: application/pipeline_run
     ._with_noted_faces) - from what was stored of it: the face's own box where it carries one (face_map.signature),
     else - a mark stored before - a square of its area round its centroid. Kept whether or not resolve_picks found its
-    face, so a mark that could not be matched still protects the features where it was made."""
-    out = _boxes(shape, picks, ("held", "loaded"), picks.get("diag_m"), cap=MAX_MARKS)
+    face, so a mark that could not be matched still protects the features where it was made. With how many picks no
+    box could be drawn for (no size to scale by, or nothing stored of the face): the caller refuses over any."""
+    out, missed = _boxes(shape, picks, ("held", "loaded"), picks.get("diag_m"), cap=MAX_MARKS)
     if picks.get("noted"):
         # no cap: every face a note asked a size for (the notes bound how many there are)
-        out += _boxes(shape, picks, ("noted",), picks.get("noted_diag_m"), cap=None)
-    return out
+        more, more_missed = _boxes(shape, picks, ("noted",), picks.get("noted_diag_m"), cap=None)
+        out, missed = out + more, missed + more_missed
+    return out, missed
 
 
 #: the marks a role is read to (the stage sends at most this many: application/face_pick.MAX_PICKS)
 MAX_MARKS = 20
 
 
-def _boxes(shape, picks: Mapping, roles: Sequence[str], diag_m, *, cap: int | None) -> list[tuple[float, ...]]:
+def _boxes(shape, picks: Mapping, roles: Sequence[str], diag_m, *,
+           cap: int | None) -> tuple[list[tuple[float, ...]], int]:
     s, _ = _pick_scale(shape, {"diag_m": diag_m})
     if s <= 0:
-        return []
-    out = []
+        return [], sum(len(list(picks.get(role) or [])[:cap]) for role in roles)
+    out: list[tuple[float, ...]] = []
+    missed = 0
     for role in roles:
         for p in list(picks.get(role) or [])[:cap]:
             try:
@@ -360,10 +364,13 @@ def _boxes(shape, picks: Mapping, roles: Sequence[str], diag_m, *, cap: int | No
                         continue
                 c = [float(v) / s for v in sig["centroid_m"]]
                 half = math.sqrt(max(float(sig["area_m2"]), 0.0)) / s / 2.0
+                if len(c) != 3 or not all(math.isfinite(v) for v in (*c, half)):
+                    raise ValueError("not a place")
             except (AttributeError, KeyError, TypeError, ValueError):
+                missed += 1
                 continue
             out.append(tuple(c[i] - half for i in range(3)) + tuple(c[i] + half for i in range(3)))
-    return out
+    return out, missed
 
 
 def _load_case(shape, held: Sequence[int], loaded: Sequence[int]):
@@ -656,6 +663,15 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     if feature_ids is not None:
         wanted = set(feature_ids)
         candidates = [c for c in candidates if c.id in wanted]
+    pick_protect: list[tuple[float, ...]] = []
+    if picks:
+        pick_protect, unplaced = pick_boxes(shape, picks)
+        if unplaced:
+            # A MARK NO BOX CAN BE DRAWN FOR protects nothing - stored without the part's size (a confirmation from
+            # before it was kept) or without its face - and a marked face is never simplified unprotected: refused, as
+            # a noted face that cannot be placed is, before any removal
+            raise SimplifyRefused(f"{unplaced} of the faces marked or picked could not be placed on the part",
+                                  measurements={"refusal": "marks_unplaced"})
     pick_note = ""
     if picks and (picks.get("held") or picks.get("loaded")) and not (held_faces or loaded_faces):
         held_faces, loaded_faces, pick_note = resolve_picks(shape, picks)
@@ -673,9 +689,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     marked = list(held_faces) + list(loaded_faces)
     face_boxes = [V.bbox_of(f) for _, f in V.face_sigs(shape)] if marked and load_source != "user" else []
     protect: list[Sequence[float]] = [face_boxes[i - 1] for i in marked if 1 <= i <= len(face_boxes)]
-    if picks:
-        # and every mark where it was made, found or not: a lost one still keeps the features beside it
-        protect += pick_boxes(shape, picks)
+    # and every mark where it was made, found or not: a lost one still keeps the features beside it
+    protect += pick_protect
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}

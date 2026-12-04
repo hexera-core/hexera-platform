@@ -312,7 +312,7 @@ def test_stage_picks_resolve_to_the_parts_faces_by_number_or_by_what_they_are(tm
     from meshpipeline.cad.simplify.simplify import pick_boxes
     moved = {**picks, "diag_m": picks["diag_m"] * 1.15}
     assert resolve_picks(shape, moved) == ([end0], [end1], "")
-    assert pick_boxes(shape, moved) == pytest.approx(pick_boxes(shape, picks))
+    assert pick_boxes(shape, moved)[0] == pytest.approx(pick_boxes(shape, picks)[0])
     clash = {**picks, "loaded": [_pick(src, end0, name=f"Face_{end1}"), _pick(src, end1)]}
     held, loaded, note = resolve_picks(shape, clash)
     assert held == [] and loaded == [end1] and note == "1 face matched both a held and a loaded mark and was used as neither"
@@ -715,6 +715,27 @@ def test_a_noted_face_that_could_not_be_placed_refuses_before_anything_is_read(t
     assert caught.value.measurements == {"refusal": "noted_lost"} and not seen
 
 
+def test_a_mark_or_noted_face_no_box_can_be_drawn_for_refuses_before_any_removal(tmp_path):
+    # a mark stored without the part's size (a confirmation from before diag_m was kept), or without its face, or a
+    # noted face on a map with no size: none can be placed, so none could keep its features - refused, never simplified
+    # with the faces the customer marked unprotected (and never the standard load quietly used instead)
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.simplify import pick_boxes
+    src = _write_plate(tmp_path / "part.step")
+    shape = _read_shape(src)
+    face = _pick(src, 1)
+    assert pick_boxes(shape, {"held": [face], "loaded": [face]}) == ([], 2)                       # no diag_m
+    assert pick_boxes(shape, {"held": [face, {"id": "Face_2"}], "diag_m": _diag_m(src)})[1] == 1   # no sig
+    assert pick_boxes(shape, {"held": [{"id": "Face_2", "sig": {"area_m2": 1e-4, "centroid_m": [0, 0]}}],
+                              "diag_m": _diag_m(src)})[1] == 1                                    # not a place
+    assert pick_boxes(shape, {"noted": [face], "noted_diag_m": 0.0}) == ([], 1)
+    for picks in ({"held": [face], "loaded": [_pick(src, 2)]}, {"noted": [face], "noted_diag_m": 0.0}):
+        seen: list = []
+        with pytest.raises(SimplifyRefused, match="could not be placed") as caught:
+            simplify_step_file(src, tmp_path / "out.step", verifier=_verifier(set(), seen), picks=picks)
+        assert caught.value.measurements == {"refusal": "marks_unplaced"} and not seen
+
+
 def test_every_noted_face_is_kept_past_the_marks_cap_each_by_its_own_diagonal(tmp_path):
     # a note's faces have no cap of their own (the notes bound them); the marks keep theirs. Each set is scaled by
     # the diagonal it was measured with: noted faces read in inches beside marks read in metres land where picked
@@ -723,13 +744,14 @@ def test_every_noted_face_is_kept_past_the_marks_cap_each_by_its_own_diagonal(tm
     src = _write_plate(tmp_path / "part.step")
     shape = _read_shape(src)
     face = _pick(src, 1)
-    one = pick_boxes(shape, {"held": [face], "diag_m": _diag_m(src)})
-    assert len(pick_boxes(shape, {"held": [face] * (MAX_MARKS + 5), "diag_m": _diag_m(src)})) == MAX_MARKS
-    assert len(pick_boxes(shape, {"noted": [face] * (MAX_MARKS + 5), "noted_diag_m": _diag_m(src)})) == MAX_MARKS + 5
+    one, _ = pick_boxes(shape, {"held": [face], "diag_m": _diag_m(src)})
+    assert len(pick_boxes(shape, {"held": [face] * (MAX_MARKS + 5), "diag_m": _diag_m(src)})[0]) == MAX_MARKS
+    assert pick_boxes(shape, {"noted": [face] * (MAX_MARKS + 5), "noted_diag_m": _diag_m(src)})[1] == 0
+    assert len(pick_boxes(shape, {"noted": [face] * (MAX_MARKS + 5), "noted_diag_m": _diag_m(src)})[0]) == MAX_MARKS + 5
     inch = {**face, "sig": {k: ([v * 25.4 for v in val] if isinstance(val, list) else val * 25.4 ** 2
                                 if k == "area_m2" else val) for k, val in face["sig"].items()}}
-    both = pick_boxes(shape, {"held": [face], "diag_m": _diag_m(src),
-                              "noted": [inch], "noted_diag_m": _diag_m(src) * 25.4})
+    both, _ = pick_boxes(shape, {"held": [face], "diag_m": _diag_m(src),
+                                 "noted": [inch], "noted_diag_m": _diag_m(src) * 25.4})
     assert both[0] == pytest.approx(one[0]) and both[1] == pytest.approx(one[0], abs=1e-6)
 
 
@@ -958,11 +980,11 @@ def test_a_lost_mark_protects_its_whole_face_not_a_square_round_its_centre(tmp_p
     b = boxes[side - 1]
     new = {**old, "sig": {**old["sig"], "box_m": [v * 1e-3 for v in b]}}
     got = pick_boxes(shape, {"held": [new], "loaded": [], "diag_m": _diag_m(src)})
-    assert got == [pytest.approx(tuple(b), abs=1e-6)]
-    square = pick_boxes(shape, {"held": [old], "loaded": [], "diag_m": _diag_m(src)})[0]
+    assert got == ([pytest.approx(tuple(b), abs=1e-6)], 0)
+    square = pick_boxes(shape, {"held": [old], "loaded": [], "diag_m": _diag_m(src)})[0][0]
     assert square[3] - square[0] < b[3] - b[0]
     bad = {**old, "sig": {**old["sig"], "box_m": [1, 1, 1, 0, 0, 0]}}           # an inverted box: the square instead
-    assert pick_boxes(shape, {"held": [bad], "loaded": [], "diag_m": _diag_m(src)}) == [pytest.approx(square)]
+    assert pick_boxes(shape, {"held": [bad], "loaded": [], "diag_m": _diag_m(src)}) == ([pytest.approx(square)], 0)
 
 
 def test_a_set_the_kernel_left_whole_is_tried_one_at_a_time(monkeypatch):
