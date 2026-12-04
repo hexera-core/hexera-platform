@@ -157,6 +157,24 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
     return _sink
 
 
+@contextmanager
+def relayed(publish, workspace, n: int, *, of: int | None = None, unit: str = "") -> Iterator[None]:
+    """ONE MESHER RUN WITH ITS STEPS LIVE: inside this block, what the mesher reports (`report`: the remote
+    beacon the mesh client reads) is said on the run's stream (publishing_sink) as run `n` of `workspace`.
+    Opened on the run's event loop, around the asyncio.to_thread that runs the mesher (the thread carries this
+    context). A driver that starts a mesher without it says nothing while it meshes: the hex core sat on
+    "Meshing on the cloud mesher..." for its whole build (dev-areen, 4 Dec) while its beacon held every step.
+    No publisher, or one that cannot say a stage: the block is only the block."""
+    import asyncio
+
+    sink = None
+    if publish is not None and getattr(publish, "amesh_stage", None) is not None:
+        sink = publishing_sink(publish, asyncio.get_running_loop(), op_prefix=stage_op_prefix(workspace, n),
+                               of=of, unit=unit)
+    with relaying(sink):
+        yield
+
+
 def stage_op_prefix(workspace, n: int) -> str:
     """The identity a mesh run's stage reports share: the attempt's workspace (generation_N/
     attempt_N) and which mesh run of it this is - so a later attempt's stages are never taken
@@ -167,4 +185,4 @@ def stage_op_prefix(workspace, n: int) -> str:
     return "mesh_stage:" + "/".join(parts) + f":{int(n)}"
 
 
-__all__ = ["StageSink", "beat", "publishing_sink", "relaying", "report", "stage_op_prefix"]
+__all__ = ["StageSink", "beat", "publishing_sink", "relayed", "relaying", "report", "stage_op_prefix"]
