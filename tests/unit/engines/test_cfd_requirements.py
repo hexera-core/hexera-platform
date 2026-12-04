@@ -555,3 +555,22 @@ def test_a_y_plus_with_the_flows_numbers_is_the_first_layer_snappy_builds(tmp_pa
     assert 5e-6 < h < 3e-5 and "relativeSizes false;" in text
     row = ask.rows[ask.rid("layers:y_plus")]
     assert row["status"] == "applied" and row["first_m"] == float(f"{h:.4g}")
+
+
+def test_a_first_layer_for_y_plus_1_is_said_as_the_resolved_wall_it_is(tmp_path):
+    """CFDREQ-tmp20: one true sentence - what was asked, what was built, whether it meets. A first layer sized for
+    "y+ around 1" that fits under the wall cells is a resolved wall, met; never "not possible as asked - wall
+    functions: ... y+ about 0.5" (e2e2 lab)."""
+    req, _d, _ = _read("y+ around 1. Air at 30 m/s, chord 0.244 m.",
+                       layers=[{"what": "y_plus", "value": 1, "unit": "none", "quote": "y+ around 1"}],
+                       physics=[{"what": "air", "value": 0, "unit": "none", "quote": "Air at 30 m/s"},
+                                {"what": "velocity", "value": 30, "unit": "m/s", "quote": "Air at 30 m/s"},
+                                {"what": "length", "value": 0.244, "unit": "m", "quote": "chord 0.244 m"}])
+    ask = CR.Ask(req, "snappy")
+    _snappy(tmp_path / "y", ask)
+    first = ask.rows[ask.rid("layers:y_plus")]["first_m"]
+    fit = CR.wall_fit(ask, first, 0.004)
+    assert fit["treatment"] == "resolved" and not CR.wall_moved(ask, fit)
+    words = CR.wall_words(ask, fit, 10, 1.2)
+    assert words.startswith("a resolved wall: first layer") and "top sits at y+ about 1 " in words, words
+    assert "wall functions" not in words

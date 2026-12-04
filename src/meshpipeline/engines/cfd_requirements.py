@@ -1120,7 +1120,11 @@ def wall_fit(ask: Ask, first_m: float, wall_cell_m: float, *, cap_rel: float = F
     visc = float(how.get("visc_m") or float(first_m) / (2.0 * yp))
     cap = float(cap_rel) * float(wall_cell_m)
     if first_m <= cap:
-        return {"treatment": "functions", "first_m": float(first_m), "y_plus": y_plus_of(first_m, how, yp), "why": ""}
+        # CFDREQ-tmp20: the wall a kept first layer makes is the one its own y+ says - a layer sized for "y+ about 1" is a
+        # resolved wall, never "wall functions" (the e2e2 lab line read "y+ about 1: not possible as asked - wall
+        # functions: ... y+ about 0.5")
+        treat = "resolved" if float(first_m) / visc <= 5.0 else "functions"
+        return {"treatment": treat, "first_m": float(first_m), "y_plus": y_plus_of(first_m, how, yp), "why": ""}
     y_cap = y_plus_of(cap, how, yp)
     if y_cap >= WALL_FUNCTIONS_FLOOR * (1 - 1e-9):
         # ENG-tmp8: at y+ 30, or within its tolerance under it
@@ -1222,8 +1226,14 @@ def wall_words(ask: Ask, fit: Mapping, n: int, g: float, *, engine_words: str = 
     kind = "wall functions" if fit["treatment"] == "functions" else "a resolved wall"
     layers = f"{n} layer{'s' if n != 1 else ''}" + (f" growing {MR._g(g)}" if n > 1 else "")
     yc = float(fit["y_plus"])
-    out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first cell's centre sits at y+ about "
-           f"{MR._g(round(yc, 1) if yc >= 2 else round(yc, 2))} for {at}{re_s}")
+    if fit["treatment"] == "resolved":
+        # CFDREQ-tmp20: a resolved wall's y+ is read at the top of its first layer, as the ask names it
+        top = 2.0 * yc
+        out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first layer's top sits at y+ about "
+               f"{MR._g(round(top, 1) if top >= 2 else round(top, 2))} for {at}{re_s}")
+    else:
+        out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first cell's centre sits at y+ about "
+               f"{MR._g(round(yc, 1) if yc >= 2 else round(yc, 2))} for {at}{re_s}")
     if fit.get("why"):
         out += f" ({fit['why']})"
     return out + engine_words
