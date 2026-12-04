@@ -2389,3 +2389,27 @@ and its token, the UI and its console copy were read). Kept: the deploy guard (t
 review) and the branch's size (the split, above). Two clean reviews in a row (forty-seventh, forty-eighth). The
 numerical core (`verify.py`'s judge, package and child pool; `fe_solve.py`) was read least deeply: a review of it
 alone follows.
+
+## 2026-12-05 - a review of the numerical core: seven defects fixed, one kept
+
+The forty-eighth review read `verify.py` and `fe_solve.py` least deeply; a review of them alone:
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a work directory is solved in twice (the bound's package, then the accepted subset, both in `package{m}`; `package_original0` likewise), and `_write_spec` left the first answer there: a second child that died before writing (an OOM kill) handed back the first solve's answer as its own | the answer and the field are deleted before a child starts |
+| 2 | the bound accepted a reading of the impossible sign (a one-signed package or group read the wrong way by more than `PACKAGE_SIGN_TOL` of the budget) that every other path calls the meshes disagreeing (`_against_its_sign`) | such a side is `noise`: neither the whole package nor that group is kept on it, and the pieces decide |
+| 3 | `by_clusters` divided a bounded group's change - a whole-part reading - by `CLUSTER_READS` with the local estimates, overstating it 11% (a group the bound kept could push the package over) | only the local estimates are divided |
+| 4 | a folded mesh (nonpositive jacobians) was found only after the CG, which on an indefinite stiffness can run to the deadline: told as a time-out, and a time-out is never retried, so the straight-sided mesh that would solve was never tried | refused right after assembly, in the words `_retry_mesh` retries |
+| 5 | the solve read its clock only every fifth CG iteration: assembly, the Galerkin product, the AMG setup and the power iterations ran unchecked, so a child could pass its deadline by the whole setup and be killed by the parent with its answer lost | read after assembly, before and after the setup, and every iteration |
+| 6 | the parent's whole-part geometry (the bound's group Booleans, `_write_package`, its `mesh_tets`) started whatever the clock said | not started once the check's clock is spent ("out of time") |
+| 7 | a solver child runs in its own session, so nothing signalled it when its worker died (an OOM kill, a hard task timeout): it went on meshing beside the next job | a watchdog thread in every child kills its own process group once its parent is gone |
+
+Kept, with reasons:
+- The Chebyshev smoother's upper bound is 1.1 x a 12-step power estimate, which approaches lambda_max from below: the
+  usual margin, and a preconditioner it spoils shows as a CG that does not converge - raised, and the solve falls back
+  (ccx below its size limit) rather than giving a wrong number.
+
+Each fix has a test that fails on the code before it (eight).
+
+Rescreen rs33: 47 parts, outcomes as rs24 except nist_ctc_05 under the suite's load (12 kept); alone on cpus
+0,1,16,17 it kept 14, as before. Time 1312 s against rs31's 1329 s: a clock read every CG iteration costs nothing.

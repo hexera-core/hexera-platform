@@ -1056,6 +1056,11 @@ def _write_spec(spec: Mapping, budget_s: float) -> tuple[Path, Path]:
     work = Path(spec["work"])
     work.mkdir(parents=True, exist_ok=True)
     spec_path, answer = work / "spec.json", work / "answer.json"
+    # A WORK DIRECTORY CAN BE SOLVED IN TWICE (the bound's package, then the accepted subset, both in package{m}): an
+    # answer or field left by the first must never be read as the second's when its child dies before writing one
+    answer.unlink(missing_ok=True)
+    if spec.get("field"):
+        Path(spec["field"]).unlink(missing_ok=True)
     threads = int(spec.get("threads") or (PIECE_THREADS if spec.get("kind") == PIECE else WHOLE_THREADS))
     spec_path.write_text(json.dumps({**spec, "budget_s": budget_s, "answer": str(answer), "threads": threads}))
     return spec_path, answer
@@ -1183,10 +1188,34 @@ def _child_main(argv: Sequence[str]) -> int:
     """`python -m meshpipeline.cad.simplify.verify SPEC`: one job, its answer written beside it. With `--serve`:
     a job per line of stdin (a spec's path), each answered by writing that path back once its answer is written
     (ChildPool)."""
+    _die_with_parent()
     if argv and argv[0] == "--serve":
         return _serve()
     _run_spec(Path(argv[0]))
     return 0
+
+
+#: how often a solver child looks for its parent (_die_with_parent)
+PARENT_POLL_S = 1.0
+
+
+def _die_with_parent() -> None:
+    """A SOLVER CHILD NEVER OUTLIVES ITS WORKER. It runs in its own session (so a timeout can kill its whole group, ccx
+    included), which also means nothing signals it when the worker dies - an OOM kill, a task's hard timeout - and it
+    would go on meshing a part nobody reads, holding gigabytes beside the next job. A daemon thread watches the parent:
+    once it is gone (the child re-parented), the child's own process group is killed - itself and any ccx under it."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while True:
+            time.sleep(PARENT_POLL_S)
+            if os.getppid() != parent:
+                try:
+                    os.killpg(os.getpgid(0), signal.SIGKILL)
+                finally:
+                    os._exit(1)
+
+    threading.Thread(target=watch, name="die-with-parent", daemon=True).start()
 
 
 def _run_spec(spec_path: Path) -> None:
@@ -1501,7 +1530,13 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                    mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left, original=original)
             if not side_by_side and bound.get("original_s") is not None:
                 driver_info["original"] = {"seconds": bound.get("original_s"), "side_by_side": False}
-            if bound.get("ok") and bound["bound"] <= budget:
+            # A SIDE READ THE IMPOSSIBLE WAY is the whole-part meshes disagreeing (_against_its_sign), never a bound:
+            # neither the whole package nor that group is kept on it
+            wrong_way = {k for k in ("adds", "removes")
+                         if bound.get(k) is not None and _wrong_way(float(bound[k]), k == "adds", budget)}
+            if wrong_way:
+                bound = {**bound, "noise": sorted(wrong_way)}
+            if bound.get("ok") and bound["bound"] <= budget and not wrong_way:
                 detail = (f"inside the bound of every subset of the removed features: "
                           f"{bound['bound']:.4%} against {budget:.2%}")
                 return PackageVerdict(
@@ -1516,7 +1551,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             mixed = any(f.adds for f in features) and not all(f.adds for f in features)
             if mixed:
                 for adds, key in ((True, "adds"), (False, "removes")):
-                    if bound.get(key) is not None and abs(float(bound[key])) <= budget:
+                    if bound.get(key) is not None and abs(float(bound[key])) <= budget and key not in wrong_way:
                         group_change = float(bound[key])
                         detail = (f"inside the bound of its group ({'holes and rounds' if adds else 'fillets'}"
                                   f" removed together: {group_change:+.4%})")
@@ -1628,7 +1663,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     return None
             lone = sum(float(results[g[0].id].estimate or 0.0) for g in groups if len(g) == 1)
             local = group_change + lone + sum(float(e.estimate or 0.0) for e in measured.values())
-            return {"ok": True, "method": "clusters", "change": local / CLUSTER_READS, "local_sum": local,
+            # only the local estimates read low (CLUSTER_READS): a bounded group's change is a whole-part reading
+            change = group_change + (local - group_change) / CLUSTER_READS
+            return {"ok": True, "method": "clusters", "change": change, "local_sum": local,
                     "clusters": [{"members": [f.id for f in g], "estimate": measured[c.id].estimate,
                                   "members_sum": sum(float(results[f.id].estimate or 0.0) for f in g),
                                   "elements": measured[c.id].elements}
@@ -1653,6 +1690,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                known_original=known_original), kept, budget)
             cut = cut_clusters() if PACKAGE_BY_CLUSTERS and wanted(package) else None
             local = by_clusters(cut) if cut is not None else None
+        elif left() <= 0:
+            # writing the package is a whole-part defeature, and meshing it more: never started past the clock
+            package = {"ok": False, "why": "out of time"}
         else:
             why_not = _write_package(t_orig, kept, every=every, root=root, tol=tol)
             cut = cut_clusters() if PACKAGE_BY_CLUSTERS else None
@@ -1770,6 +1810,12 @@ def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[flo
     return cuts, failed
 
 
+def _wrong_way(change: float, adds: bool, budget: float) -> bool:
+    """Whether a one-signed change - removals that all add material (`adds`), or all take it away - read the impossible
+    way by more than PACKAGE_SIGN_TOL of the budget (adding material lowers the compliance: change <= 0)."""
+    return (change if adds else -change) > PACKAGE_SIGN_TOL * budget
+
+
 def _against_its_sign(package: dict, accepted: Sequence[FeatureToVerify], budget: float) -> dict:
     """The package, or - when its removals are one-signed and it measured the impossible way by more than
     PACKAGE_SIGN_TOL of the budget - the same package marked not measured, `noise` set (module docstring: W only grows
@@ -1778,7 +1824,7 @@ def _against_its_sign(package: dict, accepted: Sequence[FeatureToVerify], budget
     if not package.get("ok") or len(adds) != 1 or None in adds:
         return package
     c = float(package.get("change") or 0.0)
-    if (c if True in adds else -c) <= PACKAGE_SIGN_TOL * budget:
+    if not _wrong_way(c, True in adds, budget):
         return package
     return {**package, "ok": False, "noise": True,
             "why": (f"together they measured {c:+.4%}, a change removing them cannot make: the whole-part meshes of "
@@ -1995,6 +2041,9 @@ def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all
         # measured, and one-signed, so the check can still keep it (verify_package)
         for adds, group in groups.items():
             key = "adds" if adds else "removes"
+            if left() <= 0:
+                # the group's Booleans are uninterruptible kernel calls on the whole part: never started late
+                return {**out, "ok": False, "why": "out of time"}
             faces = find_faces(t_orig, [s for f in group for s in f.faces], tol)
             if faces is None:
                 return {**out, "ok": False, "why": f"the {key} group's features were not found again"}

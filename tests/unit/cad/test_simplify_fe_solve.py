@@ -205,3 +205,27 @@ def test_a_node_no_element_uses_is_left_out_of_the_solve_and_the_answer_is_uncha
     assert stray["ok"] and stray["energy"] == pytest.approx(clean["energy"], rel=1e-10)
     assert np.allclose(stray["reactions"]["NLOAD"], clean["reactions"]["NLOAD"], rtol=1e-9)
     assert np.isnan(stray["u"][orphan]).all() and np.allclose(stray["u"][:orphan], clean["u"])
+
+
+def test_a_folded_mesh_is_refused_before_any_solve_so_another_mesh_can_be_tried():
+    # an indefinite stiffness could keep CG to the deadline, told as a time-out - and a time-out is never retried
+    xyz, conn = _box(2, 1, 1)
+    conn = conn.copy()
+    conn[0, [1, 2]] = conn[0, [2, 1]]
+    conn[0, [4, 5, 6, 7, 8, 9]] = conn[0, [4, 6, 5, 7, 9, 8]]
+    fixed = np.zeros(xyz.shape, dtype=bool)
+    fixed[np.isclose(xyz[:, 0], 0.0)] = True
+    with pytest.raises(F.Inverted) as caught:
+        F.solve(xyz, conn, fixed, np.zeros(xyz.shape))
+    assert caught.value.count >= 1 and "nonpositive jacobian" in str(caught.value)
+
+
+def test_a_solve_past_its_deadline_stops_before_its_setup():
+    # assembly and the preconditioner's setup are long on a large mesh: the clock is read before and after them,
+    # never only inside the CG
+    import time
+    xyz, conn = _box(2, 1, 1)
+    fixed = np.zeros(xyz.shape, dtype=bool)
+    fixed[np.isclose(xyz[:, 0], 0.0)] = True
+    with pytest.raises(F.OutOfTime):
+        F.solve(xyz, conn, fixed, np.zeros(xyz.shape), deadline=time.monotonic() - 1.0)

@@ -312,14 +312,27 @@ class OutOfTime(RuntimeError):
     pass
 
 
+class Inverted(RuntimeError):
+    """Elements with a nonpositive jacobian: the stiffness is indefinite, so CG is never started on it (it could run to
+    the deadline and be told as a time-out, and the straight-sided mesh that would solve never be tried)."""
+
+    def __init__(self, count: int):
+        super().__init__(f"{count} elements have a nonpositive jacobian")
+        self.count = count
+
+
+def _in_time(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise OutOfTime
+
+
 def _cg(k, b: np.ndarray, x0: np.ndarray, m, rtol: float, deadline: float | None) -> tuple[np.ndarray, int, float]:
     import scipy.sparse.linalg as sla
     its = [0]
 
     def tick(_):
         its[0] += 1
-        if deadline is not None and its[0] % 5 == 0 and time.monotonic() > deadline:
-            raise OutOfTime
+        _in_time(deadline)        # every iteration: a clock read is nothing beside a preconditioned matvec
 
     a = sla.LinearOperator(k.shape, matvec=k.matvec, dtype=float)
     op = sla.LinearOperator(k.shape, matvec=m, dtype=float)
@@ -350,6 +363,9 @@ def solve(xyz: np.ndarray, conn: np.ndarray, fixed: np.ndarray, values: np.ndarr
     n = xyz.shape[0]
     lam, mu = lame(e, nu)
     data, pat, inverted = assemble(xyz, conn, lam, mu)
+    if inverted:
+        raise Inverted(inverted)
+    _in_time(deadline)
     t["assemble"] = time.monotonic()
     rowof = np.repeat(np.arange(n), np.diff(pat.indptr))
     up = np.where(fixed, values, 0.0).ravel()
@@ -375,7 +391,9 @@ def solve(xyz: np.ndarray, conn: np.ndarray, fixed: np.ndarray, values: np.ndarr
         diag_blocks = data[is_diag]
         t_rows, t_cols = rowof[touched], pat.indices[touched]
         del data, rowof, is_diag
+        _in_time(deadline)
         m = TwoLevel(k, diag_blocks, conn, xyz)
+        _in_time(deadline)
         t["setup"] = time.monotonic()
         u, its, residual = _cg(k, b, up, m, rtol, deadline)
         t["solve"] = time.monotonic()
@@ -421,6 +439,9 @@ def solve_meshed(m, bcs: Sequence[tuple[np.ndarray, int, np.ndarray]], *, reacti
             u, f = np.full((n, 3), np.nan), np.zeros((n, 3))
             u[keep], f[keep] = s.u, s.f
             s = Solution(u, f, s.energy, s.iterations, s.residual, s.inverted, s.times)
+    except Inverted as exc:
+        # the words _retry_mesh reads to try the straight-sided mesh (verify.solve_ccx's own)
+        return {"ok": False, "why": str(exc)}
     except OutOfTime:
         return {"ok": False, "why": "the solve ran past its time", "timed_out": True}
     except (RuntimeError, np.linalg.LinAlgError, ValueError) as exc:

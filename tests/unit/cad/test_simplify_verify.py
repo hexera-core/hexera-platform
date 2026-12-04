@@ -1382,3 +1382,105 @@ def test_the_check_trims_copies_never_the_parts_it_was_handed(monkeypatch):
     assert len(handed) == 2
     assert not handed[0].IsSame(original) and not handed[1].IsSame(simplified)
     assert V.volume(handed[0]) == pytest.approx(V.volume(original))
+
+
+def _bound_reads(monkeypatch, **sides):
+    """_bound_package as measured, with the sides given put in its place (a reading the meshes made, not the part)."""
+    real = V._bound_package
+
+    def fake(*a, **k):
+        out = real(*a, **k)
+        out = {**out, **sides}
+        out["bound"] = max(abs(c) for c in (out.get("adds"), out.get("removes")) if c is not None)
+        return out
+    monkeypatch.setattr(V, "_bound_package", fake)
+
+
+@pytest.mark.usefixtures("whole_part_package")
+def test_a_bound_read_the_impossible_way_is_no_bound(monkeypatch):
+    # two filled holes can only lower the compliance: a package reading +0.05% is the two whole-part meshes
+    # disagreeing, and accepting every feature on it would take a package that may cost more than the budget
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    _bound_reads(monkeypatch, adds=0.0005, change=0.0005)
+    runner = _VolumeRunner()
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.001)
+    assert pv.driver["bound"]["noise"] == ["adds"]
+    assert pv.package.get("method") != "bound"
+    assert [s["kind"] for s in runner.specs].count(V.PIECE) > 0              # the pieces decide
+
+
+def test_a_group_read_the_impossible_way_is_not_kept_on_it(monkeypatch):
+    # the fillets cut away can only raise the compliance: their group reading -0.10% is no measurement of them
+    part = _ribbed_plate()
+    simplified, feats = _features(part)
+    _bound_reads(monkeypatch, removes=-0.001)
+    pv = _bound_verify(part, simplified, feats, _VolumeRunner(), budget=0.003)
+    assert pv.driver["bound"]["noise"] == ["removes"]
+    assert pv.package.get("method") != "bound_group"
+    assert not any("its group" in (v.detail or "") for v in pv.verdicts)
+
+
+def test_a_bounded_group_s_change_is_not_read_up_as_a_local_estimate(monkeypatch):
+    # the fillets' group was measured whole by the bound (+0.16%); only the pieces' local estimates read low
+    # (CLUSTER_READS), so only they are divided
+    monkeypatch.setattr(V, "LEDGER_FILL", 1.0)
+    part = _ribbed_plate()
+    simplified, feats = _features(part)
+    _bound_reads(monkeypatch, adds=-0.0070, removes=0.0016)
+    pv = _bound_verify(part, simplified, feats, _VolumeRunner(), budget=0.006, margin=1.0)
+    assert pv.package["method"] == "clusters+whole" and pv.package["group_change"] == pytest.approx(0.0016)
+    g, local = pv.package["group_change"], pv.package["local_sum"]
+    assert pv.package["change"] == pytest.approx(g + (local - g) / V.CLUSTER_READS)
+
+
+def test_no_whole_part_geometry_is_started_past_the_clock(tmp_path):
+    # the bound's group Booleans are uninterruptible kernel calls on the whole part: none is started once the
+    # check's clock is spent (the original's answer given, so only the groups remain)
+    part = _ribbed_plate()
+    simplified, feats = _features(part)
+    out = V._bound_package(part, simplified, feats, w_all=1.0, runner=_VolumeRunner(), root=tmp_path, h=5.0, mode=0,
+                           lc=None, max_tets=10 ** 6, tol=1e-6, left=lambda: 0.0,
+                           original=({"ok": True, "energy": 1.0}, 0))
+    assert out["ok"] is False and V.out_of_time(out["why"])
+    assert not list(tmp_path.glob("bound_*.brep"))
+
+
+def test_a_work_directory_solved_in_again_never_hands_back_the_first_answer(tmp_path):
+    # the bound's package and the accepted subset are both solved in package{m}: a child that dies before writing
+    # must be read as dead, never as the first solve's answer
+    work = tmp_path / "package0"
+    work.mkdir()
+    (work / "answer.json").write_text('{"ok": true, "energy": 1.0}')
+    (work / "field.npz").write_bytes(b"old")
+    spec_path, answer = V._write_spec({"kind": V.DRIVER, "work": str(work), "field": str(work / "field.npz")}, 10.0)
+    assert not answer.exists() and not (work / "field.npz").exists()
+    assert V._read_answer(answer, "Killed", -9)["ok"] is False
+
+
+def test_a_solver_child_dies_with_its_parent(tmp_path):
+    # a worker killed (OOM, a task's hard timeout) leaves no child meshing in its own session: the child sees it is
+    # orphaned and kills its own process group
+    import subprocess
+    import sys
+    pid_file = tmp_path / "child.pid"
+    child = ("import os, time; from meshpipeline.cad.simplify import verify as V; V.PARENT_POLL_S = 0.1; "
+             f"V._die_with_parent(); open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)")
+    parent = ("import subprocess, sys, time; "
+              f"subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True); time.sleep(60)")
+    p = subprocess.Popen([sys.executable, "-c", parent])
+    try:
+        deadline = time.monotonic() + 60
+        while not pid_file.exists() or not pid_file.read_text():
+            assert time.monotonic() < deadline, "the child never started"
+            time.sleep(0.1)
+        pid = int(pid_file.read_text())
+        p.kill()
+        p.wait()
+        deadline = time.monotonic() + 10
+        while Path(f"/proc/{pid}").exists() and "Z" not in Path(f"/proc/{pid}/stat").read_text().split()[2]:
+            assert time.monotonic() < deadline, "the orphaned child is still running"
+            time.sleep(0.1)
+    finally:
+        if p.poll() is None:
+            p.kill()
