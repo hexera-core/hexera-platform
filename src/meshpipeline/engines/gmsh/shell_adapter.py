@@ -4849,7 +4849,8 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
                            "seconds": round(time.monotonic() - t_r, 1)})
             cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
             for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                       "as_triangles_detail", "rows_not_zipped"):
+                       "as_triangles_detail", "rows_not_zipped", "strip_faces", "strip_seen", "strip_detail",
+                       "strip_not_triangles", "count_from_size", "strips_meshed", "strips_not_meshed"):
                 if cf_.get(k_):
                     rounds[-1][k_] = cf_[k_]
             if after < before:
@@ -8576,7 +8577,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
                     "stops", "stops_s", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                    "as_triangles_detail", "rows_not_zipped")
+                    "as_triangles_detail", "rows_not_zipped", "strip_faces", "strip_seen", "strip_detail",
+                    "strip_not_triangles", "count_from_size", "strips_meshed", "strips_not_meshed")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,

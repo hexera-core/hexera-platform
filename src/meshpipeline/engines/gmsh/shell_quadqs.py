@@ -2130,6 +2130,9 @@ IN_MODEL_AIM = False
 #: measured worse: a beaded panel asked 4 mm came out at a 1.6 mm median and the air-spring-size part ran past its 15
 #: minutes; the sizes typed in one place stand aside instead (PLACE_ASIDE)
 IN_MODEL_SIZEMAP: int | None = None
+#: gmsh's Mesh.QuadqsScalingOnTriangulation in the model (None: gmsh's own, 0.75 - its first triangulation made at
+#: three quarters of the size, so its quads come out under the size asked)
+IN_MODEL_SCALING: float | None = None
 #: SHMESH-139: faces carrying a size the user typed in one place (an area, a picked face, a face along a picked edge)
 #: stand aside from the quad mesher and are meshed after it at the first mesh's own sizes (shell_adapter)
 PLACE_ASIDE = True
@@ -2185,7 +2188,8 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
                     tri: set[int] | frozenset = frozenset(), chain_caps: list[float] | None = None,
-                    rows: set[int] | frozenset = frozenset(), place: set[int] | frozenset = frozenset()) -> dict:
+                    rows: set[int] | frozenset = frozenset(), place: set[int] | frozenset = frozenset(),
+                    strips: dict | None = None) -> dict:
     """In the forked process: the model's mesh cleared, the held curves at half their counts, the hidden faces kept
     out, everything else meshed by the quasi-structured quad mesher; then the hidden faces meshed by Frontal quads from
     the curves it made. Returns every entity's nodes and elements ({(dim, tag): (node tags, xyz, params, types, element
@@ -2237,6 +2241,8 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     gmsh.option.setNumber("Mesh.MeshSizeFactor", base_f * factor)
     if topo is not None:
         gmsh.option.setNumber("Mesh.QuadqsTopologyOptimizationMethods", topo)
+    if IN_MODEL_SCALING is not None:
+        gmsh.option.setNumber("Mesh.QuadqsScalingOnTriangulation", IN_MODEL_SCALING)
     gmsh.model.mesh.generate(2)
     zipped = []
     zip_why: dict = {}
@@ -2244,6 +2250,11 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
         # (SHMESH-136: a narrow ring - one row of quads across, its curves' nodes paired; else triangles below)
         if _zip_ring(gmsh, int(t), zip_why):
             zipped.append(int(t))
+    strip_done: list[int] = []
+    strip_why: dict = {}
+    if strips:
+        # (SHMESH-141: the strips as rows of quads, before the other faces meshed after)
+        strip_done = _mesh_strips(gmsh, strips, hold, hidden, strip_why)
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 1)
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
@@ -2299,7 +2310,8 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     if chains and IN_MODEL_VT_SLIDE:
         _vt_slide(gmsh, chains, caps=chain_caps)
     ents, count = _mesh_ents(gmsh, bool(chains))
-    return {"ents": ents, "count": count, "zipped": zipped, "zip_why": zip_why}
+    return {"ents": ents, "count": count, "zipped": zipped, "zip_why": zip_why, "strips": strip_done,
+            "strip_why": strip_why}
 
 
 def _mesh_ents(gmsh, skip_discrete: bool = False) -> tuple[dict, dict[int, int]]:
@@ -2902,6 +2914,612 @@ def _trouble(gmsh, res: dict, faces: list[int]) -> int:
     return 1_000_000 * empty + 1000 * folded + past + int(m["trias"]) // 2
 
 
+#: SHMESH-141: A BEND OR LIP STRIP IS MESHED AS ROWS. A four-sided face with two long sides running side by side and
+#: narrow between them (a bend, a fillet, a lip or flange strip) is kept out of the quad mesher and meshed after it as
+#: a structured grid: across it the rows its first mesh had (the curvature's count), along it the size asked - not the
+#: across size again. Along a side that itself turns (the fillet round a dish) the rows turn no faster than they do
+#: across (each element turns the same angle both ways), and no element is longer than IN_MODEL_STRIP_ASPECT x its
+#: width across. Strips sharing a long side agree on one count. Why: the quad mesher makes near-square quads, so a
+#: bend's curvature size set the size along it too - on a customer part 38 faces (bends, fillets, the lip) held a third
+#: of the edges at a median 0.3-0.6x the size asked, the part's median 0.70x
+IN_MODEL_STRIPS = True
+#: SHMESH-143 (see whole_model): the element count aimed at from the size asked, not the first mesh's - off:
+#: on a customer part the quad mesher could not come down to it (6788 elements for 4251 aimed) and its quads
+#: fell from 93% to 90%, irregular nodes 16% -> 22%; on a bracket the median came to 0.94x but 8% of its
+#: nodes irregular
+IN_MODEL_COUNT_FROM_SIZE = False
+#: (narrow: twice its area over its boundary's length, and each short side, at most this x its element size)
+IN_MODEL_STRIP_WIDE = 2.0
+#: (long: each long side at least this x its element size)
+IN_MODEL_STRIP_LONG = 2.0
+#: (side by side: the two long sides' lengths within this ratio)
+IN_MODEL_STRIP_EVEN = 1.5
+IN_MODEL_STRIP_ASPECT = 4.0
+#: (along a side that turns, no coarser than its rows across turn, nor finer than this many elements a full turn)
+IN_MODEL_STRIP_PER_TURN = 16
+#: (a corner: where the boundary turns by more than this many degrees; a face of more curves than
+#: IN_MODEL_STRIP_CURVES is not read for a strip)
+IN_MODEL_STRIP_CORNER = 35.0
+IN_MODEL_STRIP_CURVES = 24
+#: (how many strips the record lists)
+STRIP_DETAIL = 12
+#: (a strip grid that would fold is smoothed up to this many times, five passes each, before it is given up)
+STRIP_SMOOTH_ROUNDS = 6
+#: (a strip whose long sides came out at different counts - the quad mesher may lay a held curve at another count -
+#: is laid row by row, a triangle where one row has a node more; off: it goes to the faces meshed after)
+STRIP_UNEVEN_ROWS = True
+
+
+def _end_tangent(gmsh, seg: tuple, at_end: bool) -> np.ndarray:
+    """The unit tangent of an oriented boundary piece (curve, from, to, forward) at its end (at_end) or its start, in
+    the direction it is walked."""
+    c, _a, _b, fwd = seg
+    lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+    u = (hi[0] if at_end else lo[0]) if fwd else (lo[0] if at_end else hi[0])
+    d = np.asarray(gmsh.model.getDerivative(1, int(c), [u]), dtype=float)[:3]
+    d = d if fwd else -d
+    return d / max(float(np.linalg.norm(d)), 1e-300)
+
+
+def _strip_sides(gmsh, t: int):
+    """A face's boundary as four sides, or None: one loop, its curves grouped into four runs at its four corners -
+    where the boundary turns by more than IN_MODEL_STRIP_CORNER degrees; a smooth join (a side cut by short CAD
+    curves) stays inside a side. Returns (sides: four lists of (curve, from point, to point) in loop order, the four
+    corner points)."""
+    bnd = gmsh.model.getBoundary([(2, int(t))], combined=False, oriented=True, recursive=False)
+    cs = [int(c) for d, c in bnd if d == 1]
+    if len(cs) < 4 or len({abs(c) for c in cs}) != len(cs) or len(cs) > IN_MODEL_STRIP_CURVES:
+        return None
+    seg = []
+    for c in cs:
+        pts = [int(p) for d, p in gmsh.model.getBoundary([(1, abs(c))], combined=False, oriented=True) if d == 0]
+        if len(pts) != 2 or pts[0] == pts[1]:
+            return None
+        a, b = (pts[0], pts[1]) if c > 0 else (pts[1], pts[0])
+        seg.append((abs(c), a, b, c > 0))
+    n = len(seg)
+    for i in range(n):
+        if seg[i][2] != seg[(i + 1) % n][1]:
+            return None             # (not one loop in order)
+    if n == 4:
+        starts = [0, 1, 2, 3]
+    else:
+        turn = []
+        for i in range(n):
+            tin, tout = _end_tangent(gmsh, seg[i - 1], True), _end_tangent(gmsh, seg[i], False)
+            turn.append(math.degrees(math.acos(max(-1.0, min(1.0, float(tin @ tout))))))
+        order = sorted(range(n), key=lambda i: -turn[i])
+        if turn[order[3]] < IN_MODEL_STRIP_CORNER or turn[order[4]] > 0.5 * turn[order[3]]:
+            return None             # (not four clear corners)
+        starts = sorted(order[:4])
+    sides = []
+    for j in range(4):
+        i, run = starts[j], []
+        while True:
+            run.append(seg[i][:3])
+            i = (i + 1) % n
+            if i == starts[(j + 1) % 4]:
+                break
+        sides.append(run)
+    return sides, [seg[s][1] for s in starts]
+
+
+def _side_len(gmsh, side: list) -> float:
+    return float(sum(float(gmsh.model.occ.getMass(1, int(c))) for c, _a, _b in side))
+
+
+def _split(gmsh, side: list, total: int, even: bool = True) -> dict[int, int]:
+    """A side's count shared among its curves by length: each at least 2 (1 when not `even`), even when `even`,
+    summing to `total` (raised to the least that allows)."""
+    step = 2 if even else 1
+    cs = [int(c) for c, _a, _b in side]
+    if len(cs) == 1:
+        return {cs[0]: max(int(total), step)}
+    L = np.array([float(gmsh.model.occ.getMass(1, c)) for c in cs])
+    total = max(int(total), step * len(cs))
+    k = np.maximum(step, step * np.round(total * L / max(float(L.sum()), 1e-300) / step)).astype(int)
+    order = list(np.argsort(-L))
+    i = 0
+    while int(k.sum()) != total and i < 4 * total:
+        j = order[i % len(order)]
+        if k.sum() < total:
+            k[j] += step
+        elif k[j] > step:
+            k[j] -= step
+        i += 1
+    return {c: int(x) for c, x in zip(cs, k, strict=True)}
+
+
+def _turn(gmsh, dim: int, tag: int) -> float:
+    """The median curvature (1/length) of a curve (dim 1) or the larger principal one of a face (dim 2)."""
+    try:
+        lo, hi = gmsh.model.getParametrizationBounds(dim, int(tag))
+        if dim == 1:
+            ps = [lo[0] + (hi[0] - lo[0]) * f for f in (0.2, 0.35, 0.5, 0.65, 0.8)]
+            return float(np.median(np.abs(gmsh.model.getCurvature(1, int(tag), ps))))
+        ks = []
+        for fu in (0.25, 0.5, 0.75):
+            for fv in (0.25, 0.5, 0.75):
+                uv = [lo[0] + (hi[0] - lo[0]) * fu, lo[1] + (hi[1] - lo[1]) * fv]
+                cmax, cmin, _a, _b = gmsh.model.getPrincipalCurvatures(int(tag), uv)
+                ks.append(max(abs(float(cmax[0])), abs(float(cmin[0]))))
+        return float(np.median(ks))
+    except Exception:  # noqa: BLE001 - no curvature read: taken as straight
+        return 0.0
+
+
+def _strips(gmsh, faces: list[int], face_size: dict[int, float], hold: dict[int, int]) -> dict:
+    """SHMESH-141: the strips among `faces` ({face: (corners, long pair, short pair)} - each side a list of (curve,
+    from, to)) and the counts their curves are held at ({curve: segments}, each even)."""
+    found: dict[int, tuple] = {}
+    seen: dict[str, int] = {}
+    along_h: dict[int, float] = {}
+
+    def nope(w: str) -> None:
+        seen[w] = seen.get(w, 0) + 1
+
+    for t in faces:
+        h = float(face_size.get(t, 0.0) or 0.0)
+        if h <= 0:
+            nope("no size")
+            continue
+        got = _strip_sides(gmsh, t)
+        if got is None:
+            nope("not four sides")
+            continue
+        sides, corners = got
+        lens = [_side_len(gmsh, s) for s in sides]
+        long_, short_ = ((0, 2), (1, 3)) if lens[0] + lens[2] >= lens[1] + lens[3] else ((1, 3), (0, 2))
+        l1, l2 = lens[long_[0]], lens[long_[1]]
+        s1, s2 = lens[short_[0]], lens[short_[1]]
+        area = float(gmsh.model.occ.getMass(2, int(t)))
+        width = 2.0 * area / max(sum(lens), 1e-12)
+        # (the size of the wider faces it joins along its long sides, when larger: a bend's own size is often its
+        # curvature's, and along the bend the size asked for the faces beside it holds)
+        for c, _a, _b in sides[long_[0]] + sides[long_[1]]:
+            for u in gmsh.model.getAdjacencies(1, int(c))[0]:
+                if int(u) != int(t) and float(face_size.get(int(u), 0.0) or 0.0) > h:
+                    h = float(face_size[int(u)])
+        along_h[int(t)] = h
+        if min(l1, l2) < IN_MODEL_STRIP_LONG * h:
+            nope("short")
+            continue
+        if max(s1, s2) > IN_MODEL_STRIP_WIDE * h or width > IN_MODEL_STRIP_WIDE * h:
+            nope("wide")
+            continue
+        if max(l1, l2) > IN_MODEL_STRIP_EVEN * min(l1, l2):
+            nope("sides uneven")
+            continue
+        found[int(t)] = (corners, (sides[long_[0]], sides[long_[1]]), (sides[short_[0]], sides[short_[1]]))
+    if not found:
+        return {"strips": {}, "hold": {}, "seen": seen}
+
+    def segs(c: int) -> int:
+        _ty, _et, en = gmsh.model.mesh.getElements(1, int(c))
+        return max(int(hold.get(int(c), 0)), int(sum(len(x) for x in en) // 2) if en else 0, 2)
+
+    def curves(pair) -> list[int]:
+        return [int(c) for side in pair for c, _a, _b in side]
+
+    # (a curve long in one strip and short in another: the second strip is left to the quad mesher)
+    role: dict[int, str] = {}
+    for t, (_co, lp, sp) in list(found.items()):
+        if any(role.get(c) == "short" for c in curves(lp)) or any(role.get(c) == "long" for c in curves(sp)):
+            del found[t]
+            nope("a side long and short")
+            continue
+        role.update(dict.fromkeys(curves(lp), "long"))
+        role.update(dict.fromkeys(curves(sp), "short"))
+    parent = {t: t for t in found}
+
+    def root(t: int) -> int:
+        while parent[t] != t:
+            parent[t] = parent[parent[t]]
+            t = parent[t]
+        return t
+
+    by_curve: dict[int, int] = {}
+    for t, (_co, lp, _sp) in found.items():
+        for c in curves(lp):
+            if c in by_curve:
+                parent[root(t)] = root(by_curve[c])
+            else:
+                by_curve[c] = t
+    counts: dict[int, int] = {}
+    want: dict[int, int] = {}
+    detail: dict[int, list] = {}
+    # (strips side by side - a bend, a narrow wall, the next bend - take the size of the widest faces beside any
+    # of them along the whole run)
+    run_h: dict[int, float] = {}
+    for t in found:
+        run_h[root(t)] = max(run_h.get(root(t), 0.0), along_h[t])
+    for t, (_co, lp, sp) in found.items():
+        h = run_h[root(t)]
+        rows = max(sum(segs(c) for c, _a, _b in sp[0]), sum(segs(c) for c, _a, _b in sp[1]),
+                   2 * len(sp[0]), 2 * len(sp[1]))
+        rows += rows % 2
+        span = 0.5 * (_side_len(gmsh, sp[0]) + _side_len(gmsh, sp[1]))
+        length = 0.5 * (_side_len(gmsh, lp[0]) + _side_len(gmsh, lp[1]))
+        size = min(h, IN_MODEL_STRIP_ASPECT * span / rows)
+        ang = span * _turn(gmsh, 2, t) / rows
+        # (how fast the long sides turn: their longer curves - a short CAD curve's own bend does not count)
+        main = [c for c, _a, _b in lp[0] + lp[1] if float(gmsh.model.occ.getMass(1, int(c))) >= 0.25 * length]
+        k_along = max((_turn(gmsh, 1, c) for c in main), default=0.0)
+        if ang > 1e-3 and k_along > 0:
+            size = min(size, max(ang, 2.0 * math.pi / IN_MODEL_STRIP_PER_TURN) / k_along)
+        n = max(2, int(round(length / max(size, 1e-12))), 2 * len(lp[0]), 2 * len(lp[1]))
+        want[t] = n + n % 2
+        detail[int(t)] = [round(h, 3), int(rows), round(length, 2), round(size, 3)]
+        for side in sp:
+            for c, k in _split(gmsh, side, rows).items():
+                counts[c] = max(counts.get(c, 0), k)
+    top: dict[int, int] = {}
+    step: dict[int, float] = {}
+    for t in found:
+        top[root(t)] = max(top.get(root(t), 0), want[t])
+    for t, (_co, lp, _sp) in found.items():
+        length = 0.5 * (_side_len(gmsh, lp[0]) + _side_len(gmsh, lp[1]))
+        step[root(t)] = min(step.get(root(t), math.inf), length / max(top[root(t)], 1))
+    # (each long-side curve its own count at the along size - a side cut by short CAD curves must not take its count
+    # off its long curve: a 40 mm curve left two segments made 20 mm elements on it and the faces beside it)
+    for t, (_co, lp, _sp) in found.items():
+        for c in curves(lp):
+            L = float(gmsh.model.occ.getMass(1, int(c)))
+            k = max(2, 2 * int(round(L / max(step[root(t)], 1e-12) / 2.0)))
+            counts[c] = max(counts.get(c, 0), k)
+    # (opposite sides end with one count: the side with fewer gets the difference on its coarsest curve; strips that
+    # share curves are settled together; a strip still unpaired is left to the quad mesher)
+    clen: dict[int, float] = {}
+
+    def coarsest(side: list) -> int:
+        cs = [int(c) for c, _a, _b in side]
+        for c in cs:
+            clen.setdefault(c, float(gmsh.model.occ.getMass(1, c)))
+        return max(cs, key=lambda c: clen[c] / max(counts[c], 1))
+
+    for _round in range(8 * len(found) + 8):
+        moved = False
+        for _t, (_co, lp, sp) in found.items():
+            for a, b in (lp, sp):
+                na, nb = sum(counts[int(c)] for c, _a, _b in a), sum(counts[int(c)] for c, _a, _b in b)
+                if na != nb:
+                    lo_side = a if na < nb else b
+                    counts[coarsest(lo_side)] += abs(na - nb)
+                    moved = True
+        if not moved:
+            break
+    for t, (_co, lp, sp) in list(found.items()):
+        if any(sum(counts[int(c)] for c, _a, _b in a) != sum(counts[int(c)] for c, _a, _b in b) for a, b in (lp, sp)):
+            del found[t]
+            detail.pop(t, None)
+            nope("counts do not pair")
+    for t in detail:
+        detail[t].append(top[root(t)])
+    return {"strips": dict(found), "hold": counts, "seen": seen, "detail": detail}
+
+
+def _chain_ab(gmsh, c: int, a: int, b: int) -> list[int] | None:
+    """The node tags along curve c's mesh from the node at point a to the node at point b, in order (by walking its
+    segments - a curve split after meshing does not keep its nodes in order), or None."""
+    na = [int(x) for x in gmsh.model.mesh.getNodes(0, int(a))[0]]
+    nb = [int(x) for x in gmsh.model.mesh.getNodes(0, int(b))[0]]
+    if not na or not nb:
+        return None
+    nxt: dict[int, list[int]] = {}
+    _ty, _et, en = gmsh.model.mesh.getElements(1, int(c))
+    for e in (np.asarray(en[0], dtype=np.int64).reshape(-1, 2) if en else ()):
+        p, q = int(e[0]), int(e[1])
+        nxt.setdefault(p, []).append(q)
+        nxt.setdefault(q, []).append(p)
+    out, prev = [na[0]], None
+    while out[-1] != nb[0]:
+        step = [q for q in nxt.get(out[-1], []) if q != prev]
+        if len(step) != 1 or len(out) > len(nxt) + 1:
+            return None
+        prev = out[-1]
+        out.append(step[0])
+    return out if len(out) >= 2 else None
+
+
+def _mesh_curve(gmsh, c: int, a: int, b: int, k: int) -> list[int]:
+    """Curve c meshed again in k even-length segments from point a to point b (its old mesh dropped); its node chain."""
+    gmsh.model.mesh.clear([(1, int(c))])
+    lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+    ts = np.linspace(lo[0], hi[0], 257)
+    xs = np.asarray(gmsh.model.getValue(1, int(c), list(ts))).reshape(-1, 3)
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xs, axis=0), axis=1))])
+    ti = np.interp(np.linspace(0.0, s[-1], int(k) + 1)[1:-1], s, ts)
+    na = int(gmsh.model.mesh.getNodes(0, int(a))[0][0])
+    nb = int(gmsh.model.mesh.getNodes(0, int(b))[0][0])
+    pa = np.asarray(gmsh.model.getValue(0, int(a), []))
+    if np.linalg.norm(xs[0] - pa) > np.linalg.norm(xs[-1] - pa):
+        ti = ti[::-1]                                   # (the curve runs from b to a)
+    tag0 = int(gmsh.model.mesh.getMaxNodeTag()) + 1
+    tags = list(range(tag0, tag0 + len(ti)))
+    if tags:
+        gmsh.model.mesh.addNodes(1, int(c), tags, list(np.asarray(gmsh.model.getValue(1, int(c), list(ti)))), list(ti))
+    chain = [na] + tags + [nb]
+    conn = [x for i in range(len(chain) - 1) for x in (chain[i], chain[i + 1])]
+    gmsh.model.mesh.addElementsByType(int(c), 1, [], conn)
+    return chain
+
+
+def _uneven_strip(gmsh, t: int, ch: list[list[int]], why: dict) -> bool:
+    """SHMESH-141: a strip whose two long sides carry different counts (the quad mesher laid a held curve at another
+    count than asked) - its rows across laid between them, each row's count stepping from the bottom's to the top's,
+    two rows joined quad by quad where their nodes face each other and by a triangle where one row has a node more.
+    `ch`: the four sides' node chains in loop order (sides 1 and 3 of one count). True when it was laid."""
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    at = {int(k_): i for i, k_ in enumerate(tags)}
+    x = np.asarray(xyz).reshape(-1, 3)
+    bot, rgt, top, lft = ch[0], ch[1], ch[2][::-1], ch[3][::-1]
+    m = len(rgt) - 1
+
+    def frac(p_: np.ndarray) -> np.ndarray:
+        s_ = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p_, axis=0), axis=1))])
+        return s_ / max(s_[-1], 1e-12)
+
+    PB, PT, PL, PR = (x[[at[q] for q in c_]] for c_ in (bot, top, lft, rgt))
+    uB, uT, vL, vR = frac(PB), frac(PT), frac(PL), frac(PR)
+    c0, c1, c2, c3 = PB[0], PB[-1], PT[-1], PT[0]
+
+    def along(P: np.ndarray, u_: np.ndarray, at_: np.ndarray) -> np.ndarray:
+        return np.stack([np.interp(at_, u_, P[:, d]) for d in range(3)], axis=1)
+
+    rows: list[list[int]] = [list(bot)]
+    pos: list[np.ndarray] = []
+    slots: list[tuple[int, int]] = []
+    for j in range(1, m):
+        v = 0.5 * (vL[j] + vR[j])
+        nj = max(2, int(round(len(bot) + (len(top) - len(bot)) * v)))
+        s = np.linspace(0.0, 1.0, nj)
+        u = (1 - v) * np.interp(s, np.linspace(0, 1, len(uB)), uB) + v * np.interp(s, np.linspace(0, 1, len(uT)), uT)
+        B, T = along(PB, uB, u), along(PT, uT, u)
+        row: list[int] = [lft[j]]
+        for k in range(1, nj - 1):
+            uk = u[k]
+            pos.append((1 - v) * B[k] + v * T[k] + (1 - uk) * PL[j] + uk * PR[j]
+                       - ((1 - uk) * (1 - v) * c0 + uk * (1 - v) * c1 + uk * v * c2 + (1 - uk) * v * c3))
+            slots.append((j, k))
+            row.append(-len(pos))                  # (a new node, numbered below)
+        row.append(rgt[j])
+        rows.append(row)
+    rows.append(list(top))
+    new: list[int] = []
+    cl = np.zeros((0, 3))
+    uv: list = []
+    if pos:
+        cl_, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray(pos).ravel()))
+        cl = np.asarray(cl_).reshape(-1, 3)
+        tag0 = int(gmsh.model.mesh.getMaxNodeTag()) + 1
+        new = list(range(tag0, tag0 + len(pos)))
+    P_of = {int(q): x[at[int(q)]] for r in (bot, top, lft, rgt) for q in r}
+    for r in rows:
+        for k, q in enumerate(r):
+            if q < 0:
+                r[k] = new[-q - 1]
+                P_of[r[k]] = cl[-q - 1]
+    els: list[list[int]] = []
+    for a, b in zip(rows[:-1], rows[1:], strict=True):
+        fa, fb = frac(np.asarray([P_of[q] for q in a])), frac(np.asarray([P_of[q] for q in b]))
+        i = k = 0
+        while i < len(a) - 1 or k < len(b) - 1:
+            if i < len(a) - 1 and k < len(b) - 1:
+                da, db = fa[i + 1], fb[k + 1]
+                step = min(fa[i + 1] - fa[i], fb[k + 1] - fb[k])
+                if abs(da - db) < 0.5 * step or len(a) - i == len(b) - k:
+                    els.append([a[i], a[i + 1], b[k + 1], b[k]])
+                    i, k = i + 1, k + 1
+                    continue
+                adv_a = da < db
+            else:
+                adv_a = i < len(a) - 1
+            if adv_a:
+                els.append([a[i], a[i + 1], b[k]])
+                i += 1
+            else:
+                els.append([a[i], b[k + 1], b[k]])
+                k += 1
+    # (each element turned to the face's own side; any whose corners do not all face it: not laid)
+    mid = np.asarray([np.mean([P_of[q] for q in e], axis=0) for e in els])
+    _c, uvm = gmsh.model.getClosestPoint(2, int(t), list(mid.ravel()))
+    nrm = np.asarray(gmsh.model.getNormal(int(t), list(uvm))).reshape(-1, 3)
+    sides_ = []
+    for e, n_ in zip(els, nrm, strict=True):
+        P = np.asarray([P_of[q] for q in e])
+        k_ = len(e)
+        sides_.append([float(np.cross(P[(c + 1) % k_] - P[c], P[(c - 1) % k_] - P[c]) @ n_) for c in range(k_)])
+    flip = np.median([sum(s) for s in sides_]) < 0
+    if flip:
+        els = [e[::-1] for e in els]
+        sides_ = [[-v for v in s[::-1]] for s in sides_]
+    bad = sum(1 for s in sides_ if min(s) <= 0)
+    if bad:
+        why[int(t)] = f"rows would fold ({bad} elements)"
+        return False
+    if new:
+        gmsh.model.mesh.addNodes(2, int(t), new, list(cl.ravel()), list(uv))
+    quads = [q for e in els if len(e) == 4 for q in e]
+    trias = [q for e in els if len(e) == 3 for q in e]
+    if quads:
+        gmsh.model.mesh.addElementsByType(int(t), 3, [], quads)
+    if trias:
+        gmsh.model.mesh.addElementsByType(int(t), 2, [], trias)
+    print(f"Info    : SHMESH-141 strip {int(t)}: sides of {len(bot) - 1} and {len(top) - 1}, joined by "
+          f"{len(trias) // 3} triangle(s)", flush=True)
+    return True
+
+
+def _grid_strip(gmsh, t: int, hold: dict[int, int], why: dict, n_of, free) -> bool:
+    """SHMESH-141: one strip as a structured grid of quads (see _mesh_strips); True when it was laid."""
+    got = _strip_sides(gmsh, int(t))
+    if got is None:
+        why[int(t)] = "sides changed"
+        return False
+    side, _co = got
+    # (opposite sides 0/2 and 1/3 end with one count: a side's free curves - no meshed face beside them - take what
+    # the other side has, less its own meshed curves, shared by length; else the counts held for them)
+    for i, j in ((0, 2), (1, 3)):
+        tot = []
+        for s_ in (side[i], side[j]):
+            fixed = sum(n_of(c) for c, _a, _b in s_ if not free(c))
+            nfree = sum(1 for c, _a, _b in s_ if free(c))
+            held = sum(int(hold.get(c, 0) or 0) or n_of(c) for c, _a, _b in s_)
+            tot.append((fixed, nfree, held))
+        if tot[0][1] == 0 and tot[1][1] == 0:
+            # (the quad mesher may lay a held curve at another count than asked: two sides that differ are joined
+            # row to row by a few triangles, below)
+            continue
+        target = (tot[0][0] if tot[0][1] == 0 else tot[1][0] if tot[1][1] == 0
+                  else max(tot[0][2], tot[1][2], tot[0][0] + tot[0][1], tot[1][0] + tot[1][1]))
+        for s_, (fixed, nfree, _held) in zip((side[i], side[j]), tot, strict=True):
+            if not nfree:
+                continue
+            left = target - fixed
+            free_side = [x for x in s_ if free(x[0])]
+            if left < len(free_side):
+                why[int(t)] = "no count fits its free sides"
+                return False
+            ks = {int(c): int(hold.get(int(c), 0) or 0) for c, _a, _b in free_side}
+            if not all(ks.values()) or sum(ks.values()) != left:
+                ks = _split(gmsh, free_side, left, even=False)
+            for c, k in ks.items():
+                a_, b_ = next((a, b) for cc, a, b in free_side if cc == c)
+                if n_of(c) != k or _chain_ab(gmsh, c, a_, b_) is None:
+                    _mesh_curve(gmsh, c, a_, b_, k)
+    ch = []
+    for s_ in side:
+        run: list[int] = []
+        for c, a_, b_ in s_:
+            piece = _chain_ab(gmsh, c, a_, b_)
+            if piece is None:
+                why[int(t)] = "sides not paired"
+                return False
+            run += piece if not run else piece[1:]
+        ch.append(run)
+    if len(ch[0]) != len(ch[2]) and len(ch[1]) != len(ch[3]):
+        why[int(t)] = f"sides {len(ch[0]) - 1}/{len(ch[2]) - 1} and {len(ch[1]) - 1}/{len(ch[3]) - 1}"
+        return False
+    if len(ch[0]) != len(ch[2]) or len(ch[1]) != len(ch[3]):
+        if not STRIP_UNEVEN_ROWS:
+            why[int(t)] = "sides not paired"
+            return False
+        # (the pair that differs taken as bottom and top, the rows across between them)
+        ch_ = ch if len(ch[1]) == len(ch[3]) else ch[1:] + ch[:1]
+        return _uneven_strip(gmsh, int(t), ch_, why)
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    at = {int(k_): i for i, k_ in enumerate(tags)}
+    x = np.asarray(xyz).reshape(-1, 3)
+    bot = ch[0]                                     # corner 0 -> 1
+    rgt = ch[1]                                     # corner 1 -> 2
+    top = ch[2][::-1]                               # corner 3 -> 2
+    lft = ch[3][::-1]                               # corner 0 -> 3
+    n, m = len(bot) - 1, len(rgt) - 1
+
+    def frac(c_: list[int]) -> np.ndarray:
+        p_ = x[[at[q] for q in c_]]
+        s_ = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p_, axis=0), axis=1))])
+        return s_ / max(s_[-1], 1e-12)
+
+    uB, uT, vL, vR = frac(bot), frac(top), frac(lft), frac(rgt)
+    PB, PT, PL, PR = (x[[at[q] for q in c_]] for c_ in (bot, top, lft, rgt))
+    c0, c1, c2, c3 = PB[0], PB[-1], PT[-1], PT[0]
+    grid = np.zeros((n + 1, m + 1), dtype=np.int64)
+    grid[:, 0], grid[:, m], grid[0, :], grid[n, :] = bot, top, lft, rgt
+    inner, pos = [], []
+    for i in range(1, n):
+        for j in range(1, m):
+            v = 0.5 * (vL[j] + vR[j])
+            u = (1.0 - v) * uB[i] + v * uT[i]
+            v = (1.0 - u) * vL[j] + u * vR[j]
+            p_ = ((1 - v) * PB[i] + v * PT[i] + (1 - u) * PL[j] + u * PR[j]
+                  - ((1 - u) * (1 - v) * c0 + u * (1 - v) * c1 + u * v * c2 + (1 - u) * v * c3))
+            inner.append((i, j))
+            pos.append(p_)
+    if pos:
+        cl, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray(pos).ravel()))
+        cl = np.asarray(cl).reshape(-1, 3)
+        tag0 = int(gmsh.model.mesh.getMaxNodeTag()) + 1
+        new = list(range(tag0, tag0 + len(inner)))
+        for (i, j), q in zip(inner, new, strict=True):
+            grid[i, j] = q
+    else:
+        cl, uv, new = np.zeros((0, 3)), [], []
+    G = np.zeros((n + 1, m + 1, 3))
+    for i in range(n + 1):
+        for j in range(m + 1):
+            q = int(grid[i, j])
+            G[i, j] = x[at[q]] if q in at else 0.0
+    for (i, j), p_ in zip(inner, cl, strict=True):
+        G[i, j] = p_
+    quads = [[grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]] for i in range(n) for j in range(m)]
+    qij = [(i, j) for i in range(n) for j in range(m)]
+
+    def corners_of(G_: np.ndarray) -> np.ndarray:
+        return np.asarray([[G_[i, j], G_[i + 1, j], G_[i + 1, j + 1], G_[i, j + 1]] for i, j in qij])
+
+    # (each quad turned to the face's own side; a quad whose corners do not all face that side folds the grid)
+    def folds(G_: np.ndarray) -> tuple[np.ndarray, list]:
+        P = corners_of(G_)
+        _cl2, uvm = gmsh.model.getClosestPoint(2, int(t), list(P.mean(axis=1).ravel()))
+        nrm = np.asarray(gmsh.model.getNormal(int(t), list(uvm))).reshape(-1, 3)
+        cn = np.stack([np.cross(P[:, (k_ + 1) % 4] - P[:, k_], P[:, (k_ - 1) % 4] - P[:, k_]) for k_ in range(4)], axis=1)
+        s_ = np.einsum("qkd,qd->qk", cn, nrm)
+        return s_, uvm
+
+    side_, _uvm = folds(G)
+    flip = np.median(side_.sum(axis=1)) < 0
+    if flip:
+        side_ = -side_[:, ::-1]
+    # (a grid that would fold is smoothed - each inner node to the mean of its four, put back onto the face - before
+    # it is given up: the blend from sides whose nodes are spaced unlike each other can cross one quad)
+    tries = 0
+    while (side_ <= 0).any() and inner and tries < STRIP_SMOOTH_ROUNDS:
+        tries += 1
+        for _k in range(5):
+            G[1:-1, 1:-1] = 0.25 * (G[:-2, 1:-1] + G[2:, 1:-1] + G[1:-1, :-2] + G[1:-1, 2:])
+        cl, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray([G[i, j] for i, j in inner]).ravel()))
+        cl = np.asarray(cl).reshape(-1, 3)
+        for (i, j), p_ in zip(inner, cl, strict=True):
+            G[i, j] = p_
+        side_, _uvm = folds(G)
+        if flip:
+            side_ = -side_[:, ::-1]
+    if flip:
+        quads = [el[::-1] for el in quads]
+    if (side_ <= 0).any():
+        why[int(t)] = f"grid would fold ({int((side_ <= 0).any(axis=1).sum())} quads)"
+        return False
+    if new:
+        gmsh.model.mesh.addNodes(2, int(t), new, list(cl.ravel()), list(uv))
+    gmsh.model.mesh.addElementsByType(int(t), 3, [], [int(q) for el in quads for q in el])
+    return True
+
+
+def _mesh_strips(gmsh, strips: dict, hold: dict[int, int], hidden: set[int], why: dict) -> list[int]:
+    """SHMESH-141 in the forked process, after the quad mesher: each strip meshed as a structured grid of quads from
+    the nodes on its four sides - a side no meshed face shares is (re)meshed at the count its opposite side carries
+    (or the rows held for it); the grid's inner nodes are blended from the four sides and put onto the face; a grid
+    that would fold is dropped and the strip left to the faces meshed after (Frontal quads, as before)."""
+    done: list[int] = []
+
+    def n_of(c: int) -> int:
+        _ty, _et, en = gmsh.model.mesh.getElements(1, int(c))
+        return int(sum(len(x) for x in en) // 2) if en else 0
+
+    def free(c: int) -> bool:
+        up = [int(x) for x in gmsh.model.getAdjacencies(1, int(c))[0]]
+        return all(u in hidden and u not in done for u in up)
+
+    for t in sorted(strips):
+        try:
+            if _grid_strip(gmsh, int(t), hold, why, n_of, free):
+                done.append(int(t))
+        except Exception as exc:  # noqa: BLE001 - this strip goes to the faces meshed after, as before
+            why[int(t)] = f"grid failed ({type(exc).__name__}: {str(exc)[:60]})"
+    if done:
+        print(f"Info    : SHMESH-141 {len(done)} strip(s) meshed as rows", flush=True)
+    return done
 def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *, budget_s: float | None = None,
                 first_count: int | None = None, small: set[int] | frozenset = frozenset(),
                 soft: set[int] | frozenset = frozenset(), ceiling: float | None = None,
@@ -2973,6 +3591,46 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             hold.update(ks)
     if forced_rows:
         out["as_rows_faces"] = len(forced_rows)
+    strip_set: dict = {}
+    if IN_MODEL_STRIPS and face_size:
+        try:
+            # (a face set to go to triangles after the rest is a strip candidate too: rows across a narrow bend beat
+            # triangles there; a ring kept as one row stays as it is)
+            got_ = _strips(gmsh, [t for t in fset if t not in hidden and t not in (local - forced_tri) and t not in forced_rows],
+                           face_size, hold)
+        except Exception as exc:  # noqa: BLE001 - no strips: every face to the quad mesher as before
+            no(f"strips not read ({type(exc).__name__})")
+            got_ = {"strips": {}, "hold": {}}
+        strip_set = got_["strips"]
+        out["strip_seen"] = {**got_.get("seen", {}), "kept out already": sum(1 for t in fset if t in hidden or t in local)}
+        if strip_set:
+            hold.update(got_["hold"])
+            hidden |= set(strip_set)
+            out["strip_faces"] = len(strip_set)
+            # (each strip: its size, rows across, length, the size along it, and the count along it)
+            out["strip_detail"] = [[t, *v] for t, v in sorted(got_.get("detail", {}).items())][:STRIP_DETAIL]
+            # (the count is aimed over the other faces: what a strip saves is not spent again on them)
+            for t in strip_set:
+                _ty, et, _en = gmsh.model.mesh.getElements(2, int(t))
+                first_count -= int(sum(len(x) for x in et))
+            first_count = max(int(first_count), 1)
+            if forced_tri & set(strip_set):
+                out["strip_not_triangles"] = len(forced_tri & set(strip_set))
+                forced_tri -= set(strip_set)
+                local -= set(strip_set) - placed
+    if IN_MODEL_COUNT_FROM_SIZE and face_size:
+        # SHMESH-143: the count aimed at is the size asked's - each face's area over its size squared (one quad a
+        # square of that size), the strips left out - not the first mesh's, whose own
+        # small elements (a bend's curvature size along it, a fillet's rows) it repeated
+        ideal = 0.0
+        for t in fset:
+            h_ = float(face_size.get(t, 0.0) or 0.0)
+            if t in strip_set or h_ <= 0:
+                continue
+            ideal += float(gmsh.model.occ.getMass(2, int(t))) / (h_ * h_)
+        if ideal > 0:
+            out["count_from_size"] = {"first": int(first_count), "aimed": int(round(ideal))}
+            first_count = max(int(round(ideal)), 1)
     for t in sorted(forced_tri - forced_rows):
         # (what each face made triangles is: its curves - closed or not - and how narrow against its size)
         cs_ = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)})
@@ -3014,7 +3672,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         if long_ and out["tries"]:
             lim = max(try_s, 1.5 * max(float(x[2]) for x in out["tries"]))
         return _forked(lambda: _in_model_child(gmsh, hold, hidden, f_, log, local | set(crash) | extra, sizes, topo[0],
-                                               chains, set(tri) | forced_tri, caps, forced_rows, placed),
+                                               chains, set(tri) | forced_tri, caps, forced_rows, placed,
+                                               strip_set),
                        min(lim, t_end - time.monotonic()))
 
     try:
@@ -3054,13 +3713,20 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                     local.discard(named[-1])
                     out.setdefault("as_triangles_refused", []).append(named[-1])
                     continue
+                if named and named[-1] in strip_set:
+                    # (SHMESH-141: a strip gmsh will not mesh after the rest when its grid could not be laid - a
+                    # periodic face - goes back to the quad mesher, the try made again)
+                    strip_set.pop(named[-1], None)
+                    hidden.discard(named[-1])
+                    out.setdefault("strips_back", []).append(named[-1])
+                    continue
                 no(f"the quad mesher failed ({str(exc)[:300]})")
                 break
             tries += 1
-            n_new = sum(int(res["count"].get(t, 0)) for t in fset)
+            n_new = sum(int(res["count"].get(t, 0)) for t in fset if t not in strip_set)
             out["tries"].append([round(factor, 4), n_new, round(time.monotonic() - t0, 1)])
             off = abs(math.log(max(n_new, 1) / max(first_count, 1)))
-            ratio = _size_ratio(res, fset, face_size) if (aim and face_size) else 0.0
+            ratio = _size_ratio(res, [t for t in fset if t not in strip_set], face_size) if (aim and face_size) else 0.0
             if ratio > 0:
                 # (SHMESH-139: aimed at the size asked - the median edge over its face's size)
                 out["tries"][-1].append(round(ratio, 3))
@@ -3136,6 +3802,10 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             step["kept"] = True
         if best is None and not out["why"]:
             no("no time left for the quad mesher")
+        if best is not None and best[1].get("strips"):
+            out["strips_meshed"] = len(best[1]["strips"])
+        if best is not None and best[1].get("strip_why"):
+            out["strips_not_meshed"] = {str(k): v for k, v in best[1]["strip_why"].items()}
         if best is not None and best[1].get("zipped"):
             out["rows_zipped"] = len(best[1]["zipped"])
         if best is not None and best[1].get("zip_why"):
