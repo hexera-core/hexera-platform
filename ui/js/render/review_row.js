@@ -51,7 +51,12 @@ export function findingWords(note, titles) {
   t = t.replace(/\[(?:evidence|cites?)[^\]]*\]/gi, "").replace(/\(\s*[a-z]-\d{3}(?:\s*,\s*[a-z]-\d{3})*\s*\)/g, "")
     .replace(/\b([a-z]+(?:_[a-z0-9]+)+)\b/g, (m) => m.replace(/_/g, " ")).replace(/\s+([.,;:])/g, "$1")
     .replace(/\s+/g, " ").trim();
-  const m = t.match(/^.+?[.!?](?=\s+[A-Z(]|$)/);
+  // the reviewer often opens with its own grade ("Concern. The inspected wall ..."): a word or two is no finding
+  let m = t.match(/^.+?[.!?](?=\s+[A-Z(]|$)/);
+  while (m && m[0].split(" ").length <= 2 && t.length > m[0].length) {
+    t = t.slice(m[0].length).trim();
+    m = t.match(/^.+?[.!?](?=\s+[A-Z(]|$)/);
+  }
   return shortWords(m ? m[0] : t);
 }
 

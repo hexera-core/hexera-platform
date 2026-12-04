@@ -111,7 +111,7 @@ FINAL = ("{pass:true, attempts:1, text:'', reviewOutcome:'passed_with_notes', ve
          " concerns:['Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)'],"
          " findings:['Cells degrade at sharp edges or where the layers meet the fill',"
          " 'The near-wall cells needed to resolve flow at the surface are missing'],"
-         " notes:['Reviewer note: The near-wall cells needed to resolve flow at the surface are missing: The wall"
+         " notes:['Reviewer note: The near-wall cells needed to resolve flow at the surface are missing: Concern. The wall"
          " layers stand on 93.32% of the wall, a partial shortfall rather than total absence [evidence: v-003]. The"
          " layer_stack row says so too.', 'Reviewer note: Cells degrade at sharp edges or where the layers meet the"
          " fill']}")
