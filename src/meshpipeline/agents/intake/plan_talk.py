@@ -712,7 +712,7 @@ def plan_facts_line(f: Mapping) -> str:
     if f.get("element"):
         bits.append(str(f["element"]))
     if f.get("base_mm"):
-        bits.append(f"about {_mm_words(f['base_mm'])} across the part")
+        bits.append(f"about {_mm_words(f['base_mm'])} in the body of the part")
     if f.get("finest_mm"):
         bits.append(f"down to {_mm_words(f['finest_mm'])} at the {f.get('finest_where') or 'finest places'}")
     e = f.get("edges_mm")

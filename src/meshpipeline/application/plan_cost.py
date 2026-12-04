@@ -363,6 +363,14 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
             got = costed(record, surface, diag_m, before=before, section=section, asked=asked, user_notes=user_notes,
                          base_asked=base_asked, ai_state=dict(ai_state or {}), state=state,
                          kept=FC._kept_plans(session_id), key=key, job_id=f"cost-{session_id}")
+        try:
+            from meshpipeline.application.shell_check import wants_shell
+            shell = wants_shell(stored.get("facts"))
+        except Exception:  # noqa: BLE001 - not known: said as the solid plan's
+            shell = False
+        if shell and isinstance(got["after"].get("plan"), Mapping):
+            # NOTE-xx: a shell run's mesh is not this solid plan - only what cannot be held is said from it
+            got["after"]["plan"] = {k: v for k, v in got["after"]["plan"].items() if k in ("not_applied",)}
         base = got.pop("base", None)
         if base is not None:
             # planned here first: the card shows it too from now on (and a run started with nothing typed uses its AI

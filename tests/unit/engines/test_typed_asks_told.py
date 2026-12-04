@@ -26,7 +26,7 @@ def test_the_plan_step_says_the_plan_as_handed_to_the_mesher():
     assert f["element"] == "10-node (quadratic) tetrahedra" and f["base_mm"] == 18.0 and f["finest_mm"] == 1.25
     assert f["edges_mm"] == [0.4, 0.4] and f["from_you"] == ["edges"] and f["elements"] == 213_000
     line = PT.plan_facts_line(f)
-    assert line.startswith("That is 10-node (quadratic) tetrahedra, about 18 mm across the part")
+    assert line.startswith("That is 10-node (quadratic) tetrahedra, about 18 mm in the body of the part")
     assert "down to 1.25 mm at the walls" in line and "0.4 mm at the edges" in line
 
 
