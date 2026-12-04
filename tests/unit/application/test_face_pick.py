@@ -128,18 +128,26 @@ def test_picked_faces_are_reread_against_the_map(store, monkeypatch, tmp_path):
 
 
 def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkeypatch, tmp_path):
-    # NOTE-17 picks for the simplification to keep: re-read from the map with the diagonal they are measured against,
-    # so a unit confirmed after the note was sent moves both together (the note's own stored signature is not used)
+    # NOTE-17 picks for the simplification to keep: each checked against the signature the note stored, then signed
+    # again from the map with the diagonal they are measured against - a unit confirmed after the note moves both
     facts = _checked(store, monkeypatch, _plate_step(tmp_path))
-    hit = face_pick.face_at(SID, [0.0675, 0.030, 0.002], [1, 0, 0])
-    notes = [{"text": "0.2 mm here", "faces": [{"id": hit["id"], "label": "x", "sig": {"stale": True}}]},
-             {"text": "and here", "faces": [{"id": hit["id"]}, {"id": "Face_999"}]}]
+    bore = face_pick.face_at(SID, [0.0675, 0.030, 0.002], [1, 0, 0])
+    top = face_pick.face_at(SID, [0.010, 0.010, 0.004], [0, 0, 1])
+    notes = [{"text": "0.2 mm here", "faces": [{"id": bore["id"], "label": "x", "sig": bore["sig"]}]},
+             {"text": "and here", "faces": [{"id": bore["id"], "sig": bore["sig"]}, {"id": "Face_999", "sig": {}}]}]
     faces, diag_m = face_pick.noted_faces(SID, notes)
-    assert faces == [{"id": hit["id"], "sig": hit["sig"]}]                 # once, the map's own, the gone one left out
+    assert faces == [{"id": bore["id"], "sig": bore["sig"]}]               # once; the gone one left out
     assert diag_m == pytest.approx(face_pick.part_diag_m(SID))
+    # the check ran again and numbered the faces anew: the face the note picked is found by what it is, never the
+    # face that now has its number
+    renumbered = [{"text": "fine", "faces": [{"id": top["id"], "sig": bore["sig"]}]}]
+    assert face_pick.noted_faces(SID, renumbered)[0] == [{"id": bore["id"], "sig": bore["sig"]}]
+    stale = [{"text": "fine", "faces": [{"id": bore["id"], "sig": {"area_m2": 1.0, "centroid_m": [9, 9, 9]}}]}]
+    assert face_pick.noted_faces(SID, stale)[0] == []                      # no face is that one: none guessed
     facts["scale_to_m"] = 0.0254                                           # inches confirmed after the note
     store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps({"status": "ready", "facts": facts}).encode()
     inch_faces, inch_diag = face_pick.noted_faces(SID, notes)
+    assert [f["id"] for f in inch_faces] == [bore["id"]]                   # matched under the unit it was signed in
     assert inch_diag == pytest.approx(diag_m * 25.4)
     assert inch_faces[0]["sig"]["centroid_m"][0] == pytest.approx(faces[0]["sig"]["centroid_m"][0] * 25.4)
     assert face_pick.noted_faces(SID, [{"text": "fine mesh"}]) == ([], 0.0)

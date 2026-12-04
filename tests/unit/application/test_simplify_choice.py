@@ -166,20 +166,21 @@ def test_marking_needs_the_tick(face_map):
     assert asyncio.run(route._marked_faces(SID, unticked)) == {}
 
 
-def test_a_face_not_on_the_model_is_dropped_and_said_never_blocking_the_confirmation(face_map, monkeypatch):
-    # the marks are optional: one the face map no longer has (the check re-ran) is dropped, and the declaration says so
+def test_a_face_not_on_the_model_refuses_the_confirmation_to_be_marked_again(face_map, monkeypatch):
+    # the check ran again while the form was open: a mark promises its features are kept, so one that is gone - or
+    # every one - refuses the confirmation (nothing stored), never a ticked record that protects nothing
     import asyncio
-    out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
-                                                     simplify_loaded=[{"id": "Face_9", "label": "Face 9"}])))
-    assert [f["id"] for f in out["held"]] == ["Face_1"] and out["loaded"] == [] and out["dropped"] == ["Face 9"]
-    said = conf.choice_sentences({"simplify": True, "simplify_faces": out})
-    assert "1 held face" in said and "1 marked face could not be found" in said
-    # every mark gone from a map that is still there: nothing marked, the standard load, and said
+
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                   simplify_loaded=[{"id": "Face_9", "label": "Face 9"}])))
+    assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
     from meshpipeline.application import face_pick
     monkeypatch.setattr(face_pick, "verify", lambda sid, faces: ([], [str(f.get("label") or f["id"]) for f in faces]))
-    none = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Face 1"}])))
-    assert none == {"dropped": ["Face 1"]}
-    assert "uses the standard test load" in conf.choice_sentences({"simplify": True, "simplify_faces": none})
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Face 1"}])))
+    assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
 
 
 def test_marks_with_no_face_map_at_all_refuse_the_confirmation(face_map, monkeypatch):

@@ -2245,3 +2245,17 @@ Kept, with reasons:
   asked: both halves of the deployment are off. A tick confirmed before they went off is then not said on the card -
   a deployment switched off under a confirmed session, in a personal environment until this merges.
 - An attempt past its clock is abandoned in its thread (the twenty-ninth review's answer).
+
+## 2026-12-05 - a fortieth review: two defects fixed, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a face picked with a note was looked up by its id alone and signed again from whatever face now has that id: after a check run again (faces numbered anew) the wrong place was kept, and the feature beside the face the customer picked could be removed | each noted face is checked against the signature the note stored (`face_map.find_face`: the same id with that area and centre, else the one face that has them, under the unit the note was signed in - each common unit ratio tried, the current one first) and only then signed again in the unit in force. One no longer on the model is left out and logged, never guessed |
+| 2 | marks that did not all match the face map still left a ticked confirmation: the lost ones protected nothing (and a lost role changed the load case), said only in one sentence of the declaration | refused (409, `MARKS_GONE`), nothing stored, to be marked again - as with no map at all (the thirty-fifth review). The declaration's "could not be found" sentence went with it: no record carries dropped marks now |
+
+Kept, with reasons: the resumed run's repaired CAD (the owner's item); an attempt past its clock abandoned in its thread
+(the twenty-ninth review); inspection and the attempt each reading the part (the thirty-first review); the branch's
+size (the split, above).
+
+Live (the thirty-eighth review, 55e604796, deploy 47254405432), heat-sink-19x19x5mm: unticked run 9e15a87b not asked,
+nothing removed; ticked run eb46efef removed 24 fillets, built from the simplified part, no gaps.

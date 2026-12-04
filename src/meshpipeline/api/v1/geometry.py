@@ -76,6 +76,9 @@ class ConfirmedOpening(BaseModel):
 #: the confirmation refused because the marked faces could not be checked (the face map unreadable just now)
 MARKS_UNCHECKED = ("The faces you marked could not be checked just now, so nothing was confirmed. Please confirm "
                    "again; your marks are kept.")
+#: some marked faces are not on the session's face map (the check ran again while the form was open)
+MARKS_GONE = ("Some of the faces you marked are no longer on the model as checked now, so nothing was confirmed. "
+              "Reload the part and mark them again, or confirm without marks.")
 #: the session's face map is gone (the check re-ran or kept none): the marks name faces nothing can check
 MARKS_NO_MAP = ("The model's faces are no longer available to check the faces you marked against, so nothing was "
                 "confirmed. Reload the part and mark them again, or confirm without marks.")
@@ -91,9 +94,9 @@ async def _marked_faces(session_id: str, body) -> dict:
     """The supports and loads marked for simplification, re-read against the session's face map: {"held", "loaded",
     "diag_m"}, or {} when simplification is not ticked or nothing is marked. One role alone is kept: its faces are
     protected and the check uses the standard load (cad/simplify/simplify.py). A face marked both held and loaded
-    refuses the confirmation (422) in plain words; a face not on the map (the check re-ran) is dropped
-    and said in the declaration (`dropped`); NO face map at all refuses the confirmation (409), to be marked again
-    on the reloaded part. A face map that cannot be READ (the store failed) refuses the confirmation
+    refuses the confirmation (422) in plain words; a face not on the map (the check re-ran while the form was open)
+    refuses it (409, MARKS_GONE), and so does NO face map at all (MARKS_NO_MAP), to be marked again on the reloaded
+    part. A face map that cannot be READ (the store failed) refuses the confirmation
     (503), to be pressed again: the marks were made, and a mark promises its features are kept - dropped unchecked, the
     run would remove a feature on a face the customer marked."""
     if not (body.simplify and (body.simplify_held or body.simplify_loaded)):
@@ -118,9 +121,6 @@ async def _marked_faces(session_id: str, body) -> dict:
         loaded, dropped_l = ((await asyncio.to_thread(face_pick.verify, session_id,
                                                       [f.model_dump() for f in body.simplify_loaded]))
                              if body.simplify_loaded else ([], []))
-        lost = [str(x) for x in dropped + dropped_l]
-        if not (held or loaded):
-            return {"dropped": lost} if lost else {}
         diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
         # the map they were checked against: shown again only while it is the one in force (_has_face_map)
         token = await asyncio.to_thread(face_pick.current_token, session_id)
@@ -128,7 +128,11 @@ async def _marked_faces(session_id: str, body) -> dict:
         logger.warning("geometry confirm: the marked faces could not be checked (%s) - refused, to be confirmed again",
                        type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc
-    return {"held": held, "loaded": loaded, "diag_m": diag_m, "map": token, **({"dropped": lost} if lost else {})}
+    if dropped or dropped_l:
+        # A MARK IS A PROMISE its features are kept: one dropped would leave them unprotected (and a role lost would
+        # change the load case), so the confirmation is refused, to be marked again - never stored without it
+        raise HTTPException(409, MARKS_GONE)
+    return {"held": held, "loaded": loaded, "diag_m": diag_m, "map": token}
 
 
 class ConfirmIn(BaseModel):

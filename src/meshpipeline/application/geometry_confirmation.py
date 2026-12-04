@@ -562,13 +562,6 @@ def choice_sentences(record: Mapping) -> str:
             simplify_sentence(asked, own_load=bool(faces.get("held") and faces.get("loaded")))]
     if asked and (faces.get("held") or faces.get("loaded")):
         said.append(marked_faces_sentence(dict(faces)))
-    lost = faces.get("dropped") if asked else None
-    if lost:
-        n = len(lost)
-        said.append(f"{n} marked face{'s' if n != 1 else ''} could not be found on the part as checked now, so "
-                    f"{'they were' if n != 1 else 'it was'} dropped"
-                    + ("; simplification uses the standard test load." if not (faces.get("held") or faces.get("loaded"))
-                       else "."))
     declined = SIMPLIFY_DECLINED.get(str(record.get("simplify_declined") or "")) if not asked else None
     if declined:
         # ticked, then dropped at confirmation (api/v1/geometry.py): never silent

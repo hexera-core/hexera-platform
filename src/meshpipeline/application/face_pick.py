@@ -165,29 +165,60 @@ def part_diag_m(session_id: str) -> float:
     return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
 
 
+#: the ratios between the units a part can be read in (mm, cm, m, in, ft): a note's face was signed in the unit in force
+#: when it was sent, and may be matched under another one now
+_UNIT_RATIOS = (1.0, 25.4, 1 / 25.4, 10.0, 0.1, 1000.0, 1e-3, 2.54, 1 / 2.54, 304.8, 1 / 304.8, 12.0, 1 / 12.0)
+
+
+def _still_there(fm, fid: str, sig, scale: float, taken: frozenset) -> str | None:
+    """The face of `fm` that is the one picked as `fid` with `sig` (face_map.find_face: the same id with that area and
+    centre, else the ONE face that has them - a check run again may number the faces anew), under the unit in force
+    when the note was sent: tried at each unit ratio, the current one first. None when no face fits, never guessed."""
+    from meshpipeline.cad import face_map as FM
+
+    if not isinstance(sig, dict):
+        return None
+    for r in _UNIT_RATIOS:
+        found = FM.find_face(fm, fid, sig, scale=scale * r, taken=taken)
+        if found is not None:
+            return found
+    return None
+
+
 def noted_faces(session_id: str, notes) -> tuple[list[dict], float]:
     """The faces picked on the model with the user's own notes (NOTE-17: a size or refinement for THOSE faces), as
     {id, sig}, and the part's diagonal in metres they are measured against - both read now from the session's face
-    map in the unit in force, so a unit changed after the note cannot move them. The simplification keeps every
-    feature on or next to them (cad/simplify/simplify.pick_boxes): a face asked to be meshed finely is never removed
-    first. Each once, in the order picked; a face no longer on the map is left out. ([], 0.0) with none or no map."""
+    map in the unit in force, so a unit changed after the note cannot move them. Each face is the one the note picked,
+    checked against the signature the note stored (_still_there), never whatever face now has its id; one no longer on
+    the map is left out and logged. The simplification keeps every feature on or next to them
+    (cad/simplify/simplify.pick_boxes): a face asked to be meshed finely is never removed first. Each once, in the
+    order picked. ([], 0.0) with none or no map."""
     import numpy as np
 
     from meshpipeline.cad import face_map as FM
     from meshpipeline.contracts.user_notes import own_notes
 
-    ids: list[str] = []
+    picked: list[tuple[str, object]] = []
     for n in own_notes(notes):
         for f in n.get("faces") or ():
             fid = str(f.get("id") or "") if isinstance(f, dict) else ""
-            if fid and fid not in ids:
-                ids.append(fid)
-    if not ids:
+            if fid and all(fid != p for p, _ in picked):
+                picked.append((fid, f.get("sig")))
+    if not picked:
         return [], 0.0
     fm, scale = current(session_id)
     if fm is None or not len(fm.xyz):
         return [], 0.0
-    faces = [{"id": fid, "sig": FM.signature(fm, fm.names.index(fid), scale=scale)} for fid in ids if fid in fm.names]
+    faces: list[dict] = []
+    lost = 0
+    for fid, sig in picked:
+        now = _still_there(fm, fid, sig, scale, frozenset(f["id"] for f in faces))
+        if now is None:
+            lost += 1
+            continue
+        faces.append({"id": now, "sig": FM.signature(fm, fm.names.index(now), scale=scale)})
+    if lost:
+        logger.warning("face pick: %d face(s) picked with notes are no longer on the model - not kept", lost)
     diag_m = float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
     return faces, diag_m
 
