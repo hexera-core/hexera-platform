@@ -104,27 +104,23 @@ async def _marked_faces(session_id: str, body) -> dict:
     from meshpipeline.application import face_pick
     _refuse_a_face_held_and_loaded(body)
     try:
-        has_map = await asyncio.to_thread(lambda: face_pick.current(session_id)[0] is not None)
-    except Exception as exc:  # noqa: BLE001 - as below: refused, to be confirmed again
+        # ONE READ of the map and its token: every mark is checked, measured and stored against the same map, never
+        # one map's faces with another's token (a check that keeps a new map while the confirmation runs)
+        fm, scale, token = await asyncio.to_thread(face_pick.snapshot, session_id)
+    except Exception as exc:  # noqa: BLE001 - said, and nothing is stored: the customer confirms again
         logger.warning("geometry confirm: the face map could not be read (%s) - refused, to be confirmed again",
                        type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc
-    if not has_map:
+    if fm is None:
         # NO MAP AT ALL: every mark would be dropped and the run would use the standard load with nothing protected -
         # a feature on a face the customer marked could be removed. Refused instead: the stage they reload offers
         # marking only where there is a map to mark on
         raise HTTPException(409, MARKS_NO_MAP)
     try:
-        held, dropped = ((await asyncio.to_thread(face_pick.verify, session_id,
-                                                  [f.model_dump() for f in body.simplify_held]))
-                         if body.simplify_held else ([], []))
-        loaded, dropped_l = ((await asyncio.to_thread(face_pick.verify, session_id,
-                                                      [f.model_dump() for f in body.simplify_loaded]))
-                             if body.simplify_loaded else ([], []))
-        diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
-        # the map they were checked against: shown again only while it is the one in force (_has_face_map)
-        token = await asyncio.to_thread(face_pick.current_token, session_id)
-    except Exception as exc:  # noqa: BLE001 - said, and nothing is stored: the customer confirms again
+        held, dropped = face_pick.verify_on(fm, scale, [f.model_dump() for f in body.simplify_held])
+        loaded, dropped_l = face_pick.verify_on(fm, scale, [f.model_dump() for f in body.simplify_loaded])
+        diag_m = face_pick.diag_on(fm, scale)
+    except Exception as exc:  # noqa: BLE001 - a map that cannot be read through: refused, to be confirmed again
         logger.warning("geometry confirm: the marked faces could not be checked (%s) - refused, to be confirmed again",
                        type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc

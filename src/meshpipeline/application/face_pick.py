@@ -67,31 +67,34 @@ def _load(session_id: str, token: str):
     return fm
 
 
-def current_token(session_id: str) -> str:
-    """The token of the session's face map when it can be loaded, else "". A new one for every map the check keeps
-    (keep), so marks stored with one are known to name faces of THAT map - a check run again may number them anew."""
-    from meshpipeline.application.geometry_check import read_check
-
-    kept = ((read_check(str(session_id)) or {}).get("facts") or {}).get(FACT_KEY)
-    if not isinstance(kept, dict) or not kept.get("token"):
-        return ""
-    return str(kept["token"]) if _load(str(session_id), str(kept["token"])) is not None else ""
-
-
-def current(session_id: str):
-    """(the session's face map, the skin's unit over the map's) or (None, 1.0) when the check kept none."""
+def snapshot(session_id: str):
+    """(the session's face map, the skin's unit over the map's, the map's token) from ONE read of the check, or
+    (None, 1.0, "") when the check kept none or its map will not load. The token is new for every map the check keeps
+    (keep), so marks checked against this map and stored with its token are known to name ITS faces - read together,
+    a check that keeps a new map in between cannot pair one map's faces with the other's token."""
     from meshpipeline.application.geometry_check import read_check
 
     stored = read_check(str(session_id)) or {}
     facts = stored.get("facts") or {}
     kept = facts.get(FACT_KEY)
     if not isinstance(kept, dict) or not kept.get("token"):
-        return None, 1.0
+        return None, 1.0, ""
     fm = _load(str(session_id), str(kept["token"]))
     if fm is None:
-        return None, 1.0
+        return None, 1.0, ""
     now = float(facts.get("scale_to_m") or fm.scale_to_m or 1.0)
-    return fm, (now / fm.scale_to_m if fm.scale_to_m > 0 else 1.0)
+    return fm, (now / fm.scale_to_m if fm.scale_to_m > 0 else 1.0), str(kept["token"])
+
+
+def current_token(session_id: str) -> str:
+    """The token of the session's face map when it can be loaded, else "" (snapshot)."""
+    return snapshot(session_id)[2]
+
+
+def current(session_id: str):
+    """(the session's face map, the skin's unit over the map's) or (None, 1.0) when the check kept none."""
+    fm, scale, _ = snapshot(session_id)
+    return fm, scale
 
 
 def _b64(arr) -> str:
@@ -134,9 +137,14 @@ def _face(fm, k: int, scale: float) -> dict:
 def verify(session_id: str, faces: list) -> tuple[list[dict], list[str]]:
     """The picked faces sent with a message or note, re-read against the session's face map: (kept, dropped labels).
     Kept faces carry the map's own label and signature (the client's words are never trusted for either)."""
+    fm, scale = current(session_id)
+    return verify_on(fm, scale, faces)
+
+
+def verify_on(fm, scale: float, faces: list) -> tuple[list[dict], list[str]]:
+    """verify against a map already read (snapshot), so several checks of one request share one map."""
     from meshpipeline.cad import face_map as FM
 
-    fm, scale = current(session_id)
     kept: list[dict] = []
     dropped: list[str] = []
     seen: set[str] = set()
@@ -154,15 +162,20 @@ def verify(session_id: str, faces: list) -> tuple[list[dict], list[str]]:
     return kept, dropped
 
 
-def part_diag_m(session_id: str) -> float:
-    """The part's diagonal in metres, from the session's face map in the unit in force (as signature reads it); 0.0
-    when the check kept no map. What lets a pick be matched to the part a run reads in another unit."""
+def diag_on(fm, scale: float) -> float:
+    """The diagonal in metres of a map already read (part_diag_m's measure)."""
     import numpy as np
 
-    fm, scale = current(session_id)
     if fm is None or not len(fm.xyz):
         return 0.0
     return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
+
+
+def part_diag_m(session_id: str) -> float:
+    """The part's diagonal in metres, from the session's face map in the unit in force (as signature reads it); 0.0
+    when the check kept no map. What lets a pick be matched to the part a run reads in another unit."""
+    fm, scale = current(session_id)
+    return diag_on(fm, scale)
 
 
 #: the ratios between the units a part can be read in (mm, cm, m, in, ft): a note's face was signed in the unit in force
@@ -193,8 +206,6 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float]:
     the map is left out and logged. The simplification keeps every feature on or next to them
     (cad/simplify/simplify.pick_boxes): a face asked to be meshed finely is never removed first. Each once, in the
     order picked. ([], 0.0) with none or no map."""
-    import numpy as np
-
     from meshpipeline.cad import face_map as FM
     from meshpipeline.contracts.user_notes import own_notes
 
@@ -219,8 +230,7 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float]:
         faces.append({"id": now, "sig": FM.signature(fm, fm.names.index(now), scale=scale)})
     if lost:
         logger.warning("face pick: %d face(s) picked with notes are no longer on the model - not kept", lost)
-    diag_m = float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
-    return faces, diag_m
+    return faces, diag_on(fm, scale)
 
 
 def refused(dropped: list[str]) -> str:

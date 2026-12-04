@@ -2278,3 +2278,23 @@ Kept, with reasons:
 Rescreened (the forty-first review, rs31): 46 of 47 identical to rs24; nist_ctc_05 kept 13 (a different last hole)
 with the suite loading the other cores, and 14 rerun alone, as before. None of the 540 holes of the set changed size
 under the stepped-hole rule: no chamfer-joined steps there.
+
+## 2026-12-05 - a forty-second review: one defect fixed, three kept
+
+Live (the fortieth review, f788b3abd, deploy 47261041517), heat-sink-19x19x5mm. The marks' contract through the API on
+a fresh session (`live_marks.sh`, no run started): marks on Face_1 (held) and Face_2 (loaded) confirmed (200) and came
+back with the tick; a confirmation marking a face not on the model was refused (409, "Some of the faces you marked are
+no longer on the model as checked now") and the marks confirmed before stayed. The pair: unticked run a9bbcba1 not
+asked, nothing removed; ticked run 9d329b21 removed 24 fillets, built from the simplified part, no gaps.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the marks check read the face map four times (is there one, the held marks, the loaded marks, the diagonal) and its token a fifth: a check keeping a new map in between could store the old map's faces under the new map's token, which then showed them again on the renumbered map | one read of the map and its token (`face_pick.snapshot`), every mark checked and measured against that map (`verify_on`, `diag_on`) and stored under its token |
+
+Kept, with reasons:
+- A chat card for the part (no stage, no part to click) replaces the stage's form: the marks made on the stage are
+  cleared with it, so the card shows exactly what its confirmation sends - no marks, the standard load, said.
+- The engine ladder can mesh the simplified part with an engine other than the one its staging was proved for: the
+  repaired part's promotion proves staging the same way (simplification mirrors the repair), and an engine that cannot
+  stage it fails over as for any geometry.
+- The resumed run's repaired CAD (the owner's item) and the branch's size (the split, above).

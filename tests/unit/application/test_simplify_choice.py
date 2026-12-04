@@ -123,12 +123,17 @@ def _verify_from_map(session_id, faces):
     return kept, [f.get("label") or f["id"] for f in faces if f["id"] not in known]
 
 
+MAP = object()
+
+
 @pytest.fixture
 def face_map(monkeypatch):
+    # the session kept a map (token "t1"): the marks check reads it once (face_pick.snapshot) and checks against it
     from meshpipeline.application import face_pick
-    monkeypatch.setattr(face_pick, "verify", _verify_from_map)
-    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.2)
-    monkeypatch.setattr(face_pick, "current", lambda sid: (object(), 1.0))       # the session kept a map
+    monkeypatch.setattr(face_pick, "snapshot", lambda sid: (MAP, 1.0, "t1"))
+    monkeypatch.setattr(face_pick, "verify_on", lambda fm, scale, faces: _verify_from_map("", faces) if fm is MAP
+                        else (_ for _ in ()).throw(AssertionError("another map")))
+    monkeypatch.setattr(face_pick, "diag_on", lambda fm, scale: 0.2)
     monkeypatch.setattr(face_pick, "current_token", lambda sid: "t1")
 
 
@@ -136,12 +141,16 @@ def _body(**kw):
     return route.ConfirmIn(input_kind="solid-body", flow="external", simplify=True, **kw)
 
 
-def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map):
+def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map, monkeypatch):
+    from meshpipeline.application import face_pick
+    # ONE read: a second look at the token (a check that kept a new map meanwhile) is never taken
+    monkeypatch.setattr(face_pick, "current_token", lambda sid: (_ for _ in ()).throw(AssertionError("read twice")))
     import asyncio
     out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "client words"}],
                                                      simplify_loaded=[{"id": "Face_2"}])))
     assert [f["id"] for f in out["held"]] == ["Face_1"] and out["held"][0]["label"] == "Face 1"   # the map's words
     assert out["loaded"][0]["sig"]["centroid_m"] == [0.1, 0, 0] and out["diag_m"] == 0.2
+    assert out["map"] == "t1"                       # the token of the very map the marks were checked against
     assert conf.marked_faces_sentence(out) == ("Simplification solves under the supports and loads marked on the "
                                                 "part: 1 held face, 1 loaded face.")
 
@@ -177,7 +186,8 @@ def test_a_face_not_on_the_model_refuses_the_confirmation_to_be_marked_again(fac
                                                    simplify_loaded=[{"id": "Face_9", "label": "Face 9"}])))
     assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
     from meshpipeline.application import face_pick
-    monkeypatch.setattr(face_pick, "verify", lambda sid, faces: ([], [str(f.get("label") or f["id"]) for f in faces]))
+    monkeypatch.setattr(face_pick, "verify_on",
+                        lambda fm, scale, faces: ([], [str(f.get("label") or f["id"]) for f in faces]))
     with pytest.raises(HTTPException) as err:
         asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Face 1"}])))
     assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
@@ -191,7 +201,7 @@ def test_marks_with_no_face_map_at_all_refuse_the_confirmation(face_map, monkeyp
     from fastapi import HTTPException
 
     from meshpipeline.application import face_pick
-    monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
+    monkeypatch.setattr(face_pick, "snapshot", lambda sid: (None, 1.0, ""))
     with pytest.raises(HTTPException) as err:
         asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}], simplify_loaded=[{"id": "Face_2"}])))
     assert err.value.status_code == 409 and err.value.detail == route.MARKS_NO_MAP
@@ -199,7 +209,7 @@ def test_marks_with_no_face_map_at_all_refuse_the_confirmation(face_map, monkeyp
 
     def _down(sid):
         raise OSError("store timeout")
-    monkeypatch.setattr(face_pick, "current", _down)
+    monkeypatch.setattr(face_pick, "snapshot", _down)
     with pytest.raises(HTTPException) as err:
         asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))
     assert err.value.status_code == 503 and err.value.detail == route.MARKS_UNCHECKED
@@ -214,9 +224,9 @@ def test_a_face_map_that_cannot_be_read_refuses_the_confirmation_to_be_pressed_a
 
     from meshpipeline.application import face_pick
 
-    def _down(sid, faces):
-        raise OSError("store timeout")
-    monkeypatch.setattr(face_pick, "verify", _down)
+    def _down(fm, scale, faces):
+        raise OSError("a corrupt map")
+    monkeypatch.setattr(face_pick, "verify_on", _down)
     with pytest.raises(HTTPException) as err:
         asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Top face"}],
                                                    simplify_loaded=[{"id": "Face_2"}])))
