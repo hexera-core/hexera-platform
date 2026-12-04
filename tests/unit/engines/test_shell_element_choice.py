@@ -226,9 +226,9 @@ def test_a_run_makes_triangles_from_the_settings_switch_and_quads_when_the_stage
 
     # (SHMESH-140: the same mesh - its nodes within a hair of each other run to run, not the same bytes)
     assert sf.mesh_files_differ(_ws0, ws2, ("shell.bdf", "shell_abaqus.inp", "shell.cdb", "shell.msh")) == []
-    # every deck says triangles: CTRIA3, CalculiX S6 (SHWRITE-2), Abaqus S3, SHELL181 triangles
+    # every deck says triangles: CTRIA3, CalculiX S3 (typed 3-node triangles, SHWRITE-new1), Abaqus S3, SHELL181
     assert "$ Mesh only: 0 CQUAD4 and" in (ws1 / "shell.bdf").read_text()
-    assert "*ELEMENT, TYPE=S6" in (ws1 / "shell.inp").read_text()
+    assert "*ELEMENT, TYPE=S3" in (ws1 / "shell.inp").read_text()
     assert "*ELEMENT, TYPE=S3" in (ws1 / "shell_abaqus.inp").read_text()
     assert "SHELL181 triangles" in (ws1 / "shell.cdb").read_text()
     from meshpipeline.engines.fea_results import results
@@ -236,6 +236,9 @@ def test_a_run_makes_triangles_from_the_settings_switch_and_quads_when_the_stage
     res = results(ws1)
     assert res["summary"].startswith("A mid-surface shell:") and "triangular plate elements" in res["summary"]
     assert res["plan_words"][1] == "Triangles, from your settings."
+    # the S3 CalculiX carries is said with what it costs, and the result names it
+    assert any("quadratic triangles" in w for w in res["plan_words"]), res["plan_words"]
+    assert any(": S3 plates" in s["words"] for s in res["solvers"] if s["solver"] == "calculix"), res["solvers"]
 
 
 def test_a_run_takes_triangles_from_the_notes_over_the_settings(tmp_path, monkeypatch):
