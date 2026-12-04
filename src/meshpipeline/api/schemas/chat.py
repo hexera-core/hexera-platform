@@ -107,3 +107,13 @@ class ChatResponse(BaseModel):
     # A REQUIREMENT'S REPLY STILL ON ITS WAY (NOTE-19): its reading takes longer than the send waits, so the console
     # keeps "Reading…" and the reply comes with the card's poll of the reading (GET .../check/parts, its `reply`)
     reply_later: bool = False
+
+    @model_validator(mode="after")
+    def _no_tool_names(self) -> ChatResponse:
+        """WORD-tmp9: every reply leaves with no tool's name - the model's own words included ("I'd mesh this with
+        snappyHexMesh" reads "I'd mesh this with cube mesh"); the sentence stays, only the name changes."""
+        from meshpipeline.contracts.engine_text import without_tool_names
+        self.reply = without_tool_names(self.reply)
+        if isinstance(self.then, dict) and isinstance(self.then.get("reply"), str):
+            self.then = {**self.then, "reply": without_tool_names(self.then["reply"])}
+        return self

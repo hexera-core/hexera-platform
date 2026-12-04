@@ -337,10 +337,11 @@ async def node_builder(state: PipelineState) -> dict:
 
 
 def _staging_note(attempt, refusal) -> str:
+    from meshpipeline.contracts.failure_cause import clean_reason, engine_who
     facts = refusal.facts or {}
-    who = str(facts.get('engine') or attempt.engine)
+    who = engine_who(facts, str(attempt.engine or ""), "the engine")
     return (f"{who[:1].upper()}{who[1:]} could not prepare its input from your file: "
-            f"{facts.get('reason') or 'staging failed'}. No mesher was started.")
+            f"{clean_reason(facts.get('reason')) or 'staging failed'}. No mesher was started.")
 
 
 def _closing_note(attempt, steps: int, started: int | None) -> str:

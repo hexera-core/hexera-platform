@@ -151,7 +151,7 @@ def test_a_staging_stop_is_what_the_closing_message_says(tmp_path):
     ref = read_refusal(tmp_path)
     assert ref is not None and ref.gate == STAGING_GATE and ref.facts["rule"] == "INS-44"
     what, nxt = describe(ref.cause, ref.facts)
-    assert "a CAD repair" in what and "snappyHexMesh" in what
+    assert "a CAD repair" in what and "No mesh was built: cube mesh could not prepare" in what
     assert "the notes above" not in what
     assert "would stop the same way" in nxt
 

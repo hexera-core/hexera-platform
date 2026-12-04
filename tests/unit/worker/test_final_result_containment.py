@@ -209,9 +209,9 @@ async def test_only_the_executed_engine_is_named(monkeypatch):
     assert result["status"] == "succeeded"
     fr = rec.repo.final_result
     assert fr["engine"] == "cfmesh"
-    # the message names the engine as the user reads it ("Engine: Cube mesh (second method)") and no other engine, by its
+    # the message names the engine as the user reads it ("Engine: Cube mesh (even layer along the wall)") and no other engine, by its
     # name or its id
-    assert "Engine: Cube mesh (second method)" in closing
+    assert "Engine: Cube mesh (even layer along the wall)" in closing
     assert _engines_named(closing) == {"cfmesh"}
     # ...and the check bites: a second engine in the message is caught, by name or by id
     assert _engines_named(closing + " Engine: snappyHexMesh") == {"cfmesh", "snappy"}
@@ -225,7 +225,7 @@ def _engines_named(text: str) -> set[str]:
     from meshpipeline.contracts.display_names import MESH_ENGINE_ALIASES, display_name, engine_builds
     from meshpipeline.engines.registry import engine_names
     low = text.lower()
-    # longest first, each used up: "cube mesh" inside "Cube mesh (second method)" is not another engine
+    # longest first, each used up: "cube mesh" inside "Cube mesh (even layer along the wall)" is not another engine
     spells = sorted(((s.lower(), key) for key in engine_names()
                      for s in (key, display_name("mesh_engine", key), engine_builds(key),
                                *MESH_ENGINE_ALIASES.get(key, ()))), key=lambda sk: -len(sk[0]))

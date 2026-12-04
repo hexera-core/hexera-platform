@@ -735,6 +735,8 @@ async def get_check_parts(session_id: uuid.UUID, owner_id: str = Depends(owner_d
         count = await PR.count_owed(session, owner_id=owner_id, session_repo=SessionRepository(),
                                     db_factory=get_db, organization_id=organization_id)
         if reply or count:
+            from meshpipeline.contracts.engine_text import without_tool_names
+            reply = without_tool_names(reply) if reply else reply          # WORD-tmp9, as every chat reply
             return {**(got or {"status": "none"}), **({"reply": reply} if reply else {}),
                     **({"count_line": count} if count else {})}
     return got or {"status": "none"}

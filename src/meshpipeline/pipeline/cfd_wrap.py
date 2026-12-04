@@ -402,7 +402,9 @@ def with_judged_refusal(state: Mapping) -> dict:
 # ----------------------------------------------------------------- the request, the report --
 def step_note(frm: str, to: str, reason: str) -> str:
     """What the user reads when the next engine takes over the wrapped surface."""
+    from meshpipeline.contracts.failure_cause import clean_reason
     from meshpipeline.pipeline import engine_fallback as lad
+    reason = clean_reason(reason)                  # WORD-tmp9: the mesher's words as a user reads them
     why = f" ({reason})" if reason else ""
     if to == DEGRADED_ENGINE:
         return (f"{lad.engine_label(frm, start=True)} could not mesh the wrapped surface either{why}. Last step: "

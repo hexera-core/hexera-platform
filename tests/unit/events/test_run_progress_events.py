@@ -31,6 +31,6 @@ def test_the_mesher_stage_is_carried_as_it_was_said():
 
 def test_the_engine_is_named_by_its_label_with_why():
     assert engine_choice_words("cfmesh", "measured") == \
-        "Mesh engine: Cube mesh (second method) - it did best in our lab on shapes like this one"
-    assert engine_choice_words("snappy", "default").startswith("Mesh engine: Cube mesh (snapped to the surface) - ")
-    assert engine_choice_words("snappy", "nobody") == "Mesh engine: Cube mesh (snapped to the surface)"
+        "Mesh engine: Cube mesh (even layer along the wall) - it did best in our lab on shapes like this one"
+    assert engine_choice_words("snappy", "default").startswith("Mesh engine: Cube mesh (cut and snapped to the wall) - ")
+    assert engine_choice_words("snappy", "nobody") == "Mesh engine: Cube mesh (cut and snapped to the wall)"

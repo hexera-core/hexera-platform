@@ -41,7 +41,7 @@ def _live_approval():
 def test_the_sentence_asks_about_a_proposed_engine_by_name():
     text = unsettled_reply(_state(selection=_proposed("snappy")), LoopExit.rounds_exhausted)
     assert text.startswith("I could not settle this in one go")
-    assert "say yes to use snappy" in text and text.endswith("and I will continue.")
+    assert "say yes to use cube mesh" in text and text.endswith("and I will continue.")
 
 
 def test_a_confirmed_engine_is_never_asked_for_again():

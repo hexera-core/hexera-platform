@@ -1080,7 +1080,9 @@ def classify(state: Mapping) -> Failure | None:
     if facts.get("stepped_aside") and str(facts.get("reason") or "").strip():
         # A TOLD STEP ASIDE: the engine refused in its own words (the hex core's wrap, LAD-cfd-31) - said and logged as
         # that, never as a crash; the ladder moves on exactly as for the no-mesh cause it carries
-        return Failure(kind, cause.value, f"it stepped aside: {str(facts['reason']).strip().rstrip('.')}", stopped,
+        # WORD-tmp9: the engine's own words as a user reads them - a mesher's error by what it means, no tool's name
+        from meshpipeline.contracts.failure_cause import clean_reason
+        return Failure(kind, cause.value, f"it stepped aside: {clean_reason(facts['reason'])}", stopped,
                        stepped_aside=True)
     if refused_by_design(state):
         # the engine's DECLARED limit, said as that limit - not "it cannot take this geometry as it
@@ -1568,7 +1570,7 @@ def _per_job(st: Mapping, held: list[str], n: int) -> str:
     from meshpipeline.engines.registry import get_spec
     flow = flow_of(st.get("purpose", ""))
     one = all((get_spec(e).max_passages_for(flow) or 1) <= 1 for e in held)
-    # WORD-tmp7: "takes" - an engine read as what it builds ("tube mesh") cannot "mesh" ("tube mesh meshes")
+    # WORD-tmp9: "takes" - an engine read as what it builds ("tube mesh") cannot "mesh" ("tube mesh meshes")
     verb = "takes" if len(held) == 1 else "take"
     return f"{verb} only one passage per job" if one else f"{verb} fewer than {n} passages per job"
 

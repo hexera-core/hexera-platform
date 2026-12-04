@@ -17,24 +17,26 @@ MESH_ENGINES: Final[dict[str, str]] = {
     "vmtk":               "tube mesh",
 }
 
-#: WORD-tmp5 amended (WORD-tmp7, 4 Dec, the owner's rule): WHAT EACH ENGINE BUILDS, the name beside "Engine:" in the
+#: WORD-tmp5 amended (WORD-tmp9, 4 Dec, the owner's rule): WHAT EACH ENGINE BUILDS, the name beside "Engine:" in the
 #: run box and the result - the mesh it makes in plain words, and NO TOOL NAME anywhere a user reads it (run box, chat,
 #: result, plan card, reviewer notes). The console never maps a key itself: the server sends these words
 #: (events.meshing, final_result._engine_line, pipeline/engine_select). MESH_ENGINES stays the short name a sentence
 #: uses ("hex core could not mesh this shape ... trying cube mesh next"). The tools' own names stay as aliases (below)
-#: so a user or a model who types one still finds the engine; exports and download names keep format names.
+#: so a user or a model who types one still finds the engine; exports and download names keep format names. The two cube
+#: meshes are told apart by what the user sees at the wall: one cuts the cubes there and snaps them on, the other lays
+#: one even layer of cells along the whole wall first.
 MESH_ENGINE_BUILDS: Final[dict[str, str]] = {
     "bodyfit":            "CAD-fitted mesh (wall layers + cube core)",
-    "cfmesh":             "Cube mesh (second method)",
+    "cfmesh":             "Cube mesh (even layer along the wall)",
     "gmsh":               "Tetrahedral or shell mesh",
     "netgen":             "Tetrahedral mesh with wall layers",
-    "snappy":             "Cube mesh (snapped to the surface)",
+    "snappy":             "Cube mesh (cut and snapped to the wall)",
     "snappy_multiregion": "Cube mesh, one per region",
     "snapgrid":           "Cube mesh, one per part (thermal model)",
     "vmtk":               "Tube mesh",
 }
 
-#: WORD-tmp7: the tool names no user-facing engine word may carry (the hygiene test). A file FORMAT the user asked for
+#: WORD-tmp9: the tool names no user-facing engine word may carry (the hygiene test). A file FORMAT the user asked for
 #: (an OpenFOAM mesh, a Fluent .msh, an Abaqus deck) is not a tool name and stays.
 TOOL_NAMES: Final[tuple[str, ...]] = ("snappyHexMesh", "snappy", "cfMesh", "cartesianMesh", "Gmsh", "Netgen", "VMTK",
                                       "fTetWild", "TetGen", "MMG", "splitMeshRegions", "Snap-grid")
@@ -53,7 +55,7 @@ def engine_builds(key: str) -> str:
 #: wall or layers ("use body-fitted" yes, "a body-fitted mesh" no).
 MESH_ENGINE_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "bodyfit": ("hexcore", "hex-core", "CAD-fitted", "cad fitted", "cadfitted", "body-fitted", "body fitted"),
-    # WORD-tmp7: the tools' own names, never shown, still read when typed
+    # WORD-tmp9: the tools' own names, never shown, still read when typed
     "cfmesh": ("cfMesh", "cartesianMesh"),
     "gmsh": ("Gmsh",),
     "netgen": ("Netgen",),

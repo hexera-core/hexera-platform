@@ -88,7 +88,7 @@ def classify(message: str, engine: str = "") -> str:
     named: tuple[str, ...] = ()
     if engine:
         from meshpipeline.agents.intake import vocabulary as _vocab
-        # WORD-tmp7: every spelling of it - the key, what the user reads, the tool's own name they may type
+        # WORD-tmp9: every spelling of it - the key, what the user reads, the tool's own name they may type
         named = (engine, *_vocab.engine_spellings(engine))
     reading = _consent.reading(message, named=named)
     if reading == _consent.APPROVE:

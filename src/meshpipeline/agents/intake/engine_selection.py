@@ -279,7 +279,7 @@ def short_siblings(engine: str) -> frozenset[str]:
     from meshpipeline.engines.registry import engine_names
 
     own = (engine or "").strip().lower()
-    # WORD-tmp7: by every spelling - the name the user reads and the tool's own name they may type
+    # WORD-tmp9: by every spelling - the name the user reads and the tool's own name they may type
     mine = [_norm(s) for s in (engine_label(own), *_vocab.engine_spellings(own)) if _norm(s)]
     return frozenset(n for n in engine_names()
                      if n != own and any(m.startswith(_norm(s) + " ") for m in mine

@@ -85,6 +85,6 @@ def test_the_engine_line_says_when_a_hex_core_mesh_has_no_cubes():
     fr, r = _result("bodyfit", SAENOTCH)
     assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
     fr, r = _result("snappy", WINDSOR_GROUNDED)
-    assert fr._engine_line(r) == "Engine: Cube mesh (snapped to the surface)"
+    assert fr._engine_line(r) == "Engine: Cube mesh (cut and snapped to the wall)"
     fr, r = _result("bodyfit", None)
     assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
