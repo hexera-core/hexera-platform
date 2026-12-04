@@ -399,6 +399,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             res[name].update({
                 "planned_first_m": float(planned_first_m),
                 "area_at_plan": round(float(A[at_plan].sum() / total), 4),
+                # CFDREQ-905 (placeholder id): the wall area with every planned layer on a first cell at the plan
+                "area_full_at_plan": round(float(A[at_plan & (capped_p >= n_layers)].sum() / total), 4),
                 "coverage_at_plan_pct": round(float(100.0 * capped_p[at_plan].sum() / (n_layers * nf)), 2),
                 "first_vs_plan": (None if med is None else round(float(med) / float(planned_first_m), 2)
                                   if not plain_cell_m else round(float(_median(first_cell / plan, A) or 0.0), 2)),
@@ -586,6 +588,28 @@ def planned_first_of(workspace) -> float | None:
     return None
 
 
+#: CFDREQ-905: what the two layer figures mean, said once
+FULL_STACK_WORDS = "share of the wall's area with every planned layer, its first cell at the planned height"
+ANY_LAYER_WORDS = "share of the wall's area with at least one layer"
+
+
+def layer_figures(per: dict) -> dict:
+    """CFDREQ-905: THE TWO LAYER FIGURES, both by wall area over every wall patch of census(): full_stack_area_pct (every
+    planned layer, the first cell at the plan - by shape alone when the census had no plan) and any_layer_area_pct,
+    with their words. {} when nothing was measured."""
+    rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2")]
+    area = sum(float(v["area_m2"]) for v in rows)
+    if not rows or area <= 0:
+        return {}
+    at_plan = all("area_full_at_plan" in v for v in rows)
+    full = sum(float(v["area_full_at_plan"] if at_plan else v["area_with_full_layers"]) * float(v["area_m2"])
+               for v in rows)
+    anyl = sum(float(v["area_with_any_layer"]) * float(v["area_m2"]) for v in rows)
+    return {"full_stack_area_pct": round(100.0 * full / area, 2), "any_layer_area_pct": round(100.0 * anyl / area, 2),
+            "full_stack_basis": "at_plan" if at_plan else "shape", "full_stack_words": FULL_STACK_WORDS,
+            "any_layer_words": ANY_LAYER_WORDS}
+
+
 def height_quality(per: dict) -> dict:
     """CFDREQ-14: the quality record's figures for the wall's first cell against the planned first layer, from
     census() with a plan: the layer coverage counted at that height (layer_coverage_pct, with the count by shape
@@ -596,6 +620,8 @@ def height_quality(per: dict) -> dict:
         return {k: v for k, v in (("layer_first_cell_m", s.get("first_cell_m")),) if v is not None}
     out = {"layer_coverage_basis": "height", "layer_first_planned_m": s["planned_first_m"],
            "layer_area_at_plan_pct": s["area_at_plan_pct"], "layer_coverage_at_plan_pct": s["coverage_at_plan_pct"]}
+    if s.get("area_full_at_plan_pct") is not None:
+        out["layer_area_full_at_plan_pct"] = s["area_full_at_plan_pct"]
     if s.get("first_cell_m") is not None:
         out["layer_first_cell_m"] = s["first_cell_m"]
         out["layer_first_vs_plan"] = s.get("first_vs_plan")
@@ -636,6 +662,9 @@ def wall_summary(per: dict) -> dict:
                                                     for v in planned) / area, 2)
         out["coverage_at_plan_pct"] = round(sum(float(v.get("coverage_at_plan_pct") or 0.0) * int(v["faces"])
                                                 for v in planned) / faces, 2)
+        if all("area_full_at_plan" in v for v in planned):
+            out["area_full_at_plan_pct"] = round(100.0 * sum(float(v["area_full_at_plan"]) * float(v["area_m2"])
+                                                             for v in planned) / area, 2)
         if out.get("first_cell_m") is not None:
             out["first_vs_plan"] = round(out["first_cell_m"] / p, 2)
         # CFDREQ-24: the wall share at the planned height with no jump to the cell above, the share under one, and

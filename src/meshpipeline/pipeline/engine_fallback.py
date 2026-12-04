@@ -502,17 +502,21 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         return {"kind": GATE_CONCERN, "gate": gate,
                 "words": (f"The wall-function first layer sits under a cell more than twice thinner on {jump:.0f}% "
                           "of the wall, so the y+ there is not the wall function's"),
-                "way_on": "ask for a resolved wall (y+ about 1) in your notes, or name cfMesh as the engine"}
+                "way_on": "ask for a resolved wall (y+ about 1) in your notes"}
     if gate == "layer_stack":
         # CFDREQ-28: the sound mesh kept when no other engine kept more of the stack - its share said
         cover = _num_of(f.get("coverage_pct"))
         if cover is None:
             return None
         n = _num_of(f.get("layers"))
+        # CFDREQ-905: the figure is the wall area with the whole stack at the planned first layer; the shortfall is the
+        # mesher's to say, not a change for the user to make (the Windsor body's run told the user to ask for fewer
+        # layers or another engine for a stack the mesher had cut itself, dev 2 Dec)
         return {"kind": GATE_CONCERN, "gate": gate,
-                "words": (f"The {int(n) if n else ''}{'-layer ' if n else ''}boundary-layer stack stands on {cover:.0f}% "
-                          "of the wall, so elsewhere the wall has fewer cells across its boundary layer than planned"),
-                "way_on": "ask for fewer layers or a thicker first layer in your notes, or name cfMesh as the engine"}
+                "words": (f"The whole {int(n) if n else ''}{'-layer ' if n else ''}boundary-layer stack stands on "
+                          f"{cover:.0f}% of the wall's area; on the rest the mesher built fewer or thinner layers "
+                          "where the wall's cells or the room above them were too small for the whole stack"),
+                "way_on": "the layer view shows where the stack is thinner"}
     return None
 
 
