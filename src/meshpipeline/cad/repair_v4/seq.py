@@ -39,7 +39,12 @@ from meshpipeline.cad.repair_v4.local_verify import Defect, LocalResult, relocat
 from meshpipeline.cad.repair_v4.ops import REGISTRY, OpDeclined, OpFailed, validate_call
 from meshpipeline.cad.repair_v4.ops.shells import scaled_sew_ladder
 from meshpipeline.cad.repair_v4.types import Site, StableId
-from meshpipeline.cad.repair_v4.verdict.assemble import InconclusiveVerdict, PanelWallExhausted
+from meshpipeline.cad.repair_v4.verdict.assemble import (
+    InconclusiveVerdict,
+    PanelWallExhausted,
+    better_on_finished,
+    bound_score,
+)
 from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
 from meshpipeline.cad.repair_v4.workspace import Diff, UnknownTarget, Workspace
 from meshpipeline.cad.repair_v5 import events as EV
@@ -1540,12 +1545,27 @@ def repair_sequentially(
             counters.wall_stop = str(why)
             this.full_check = f"not run: the file's wall ({why})"
             break
+        except CheckerUnavailable as why:
+            # lane F: the checker could not judge the ROUND's state - not the input, not the output - so the file is
+            # not lost to it: the better state stands, as for an inconclusive panel
+            counters.inconclusive_verdicts += 1
+            this.full_check = f"inconclusive: the checker could not run ({why})"
+            break
         counters.full_checks += 1
         counters.full_s += clock() - full_t
         new_score = scored(new_verdict)
         if new_score is None:
-            # the round's work cannot be judged: the better state stands and the row says the check was lost
+            # the round's work cannot be judged: the better state stands and the row says the check was lost -
+            # UNLESS the round's state is strictly better on the members that DID finish (lane F: more passes, nothing
+            # newly failing). Then it is not thrown away: it becomes the best (ranked by its lower bound,
+            # `bound_score`), so the fallback starts from it and the delivery re-judges it. Measured: a 3-of-4 round
+            # with gmsh_alt stopped by a clipped clock was dropped, and the file delivered 1 of 4.
             this.full_check = "inconclusive: a panel member failed for pool reasons"
+            if better_on_finished(verdict, new_verdict):
+                best, verdict, best_score = current, new_verdict, bound_score(new_verdict)
+                this.full_check += "; kept: strictly better on the members that finished"
+            if trace is not None:
+                trace.record("seq_round", index=index, kept=this.kept, full_check=this.full_check)
             break
         regressed = sicn_regressed(verdict, new_verdict, best_score, new_score)
         improved = new_score > best_score and regressed is None

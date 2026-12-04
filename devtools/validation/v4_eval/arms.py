@@ -673,15 +673,16 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     spent: dict[str, Any] = {"usd": 0.0, "ai_unavailable": False, "unmeasured": False, "triage": None}
     ledger_before = _file_spent_or_none(ledger, entry.sha256)
 
-    def fallback(best: Any, _verdict: Any, left_s: float) -> Any:
+    def fallback(best: Any, start_verdict: Any, left_s: float) -> Any:
         if not route:
             raise ValueError("v5's fallback is search_ai, which needs a route (provider:model)")
         generators, proposer = S.arm_generators(
             "search_ai", route=route, ledger=ledger, max_turns=max_turns, usd_ceiling=search_cap,
             file_id=entry.sha256, job_id=job_id, throttle=throttle)
         sbudget = S.Budget(wall_s=left_s, ops=budget.ops, model_calls=max_turns, model_usd=search_cap)
+        # lane F: the start's verdict the loop already has, as the product's engine hands it in (no second panel)
         result = S.search(pool, best, source, generators, sbudget, workers=workers, judge=judge, h_mm=h_mm,
-                          clock=clock)
+                          clock=clock, start_verdict=start_verdict)
         # CRS v5 r2 fix I: the fallback may search from TWO starts (`loop.fallback_starts`): spend and flags add up,
         # the first search's triage stays `search` and the second's is `search_second`. The proposer's `spent_usd` is
         # the LEDGER's spend for the whole file (cumulative, one $1 ceiling for both searches): assigned, never added
@@ -707,17 +708,25 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
                          file_cap_usd=search_cap, trace=trace)
              if route and _switch(V5_AGENT_ENV) else None)
     describe = _v5_describe_cls()(ledger, entry.sha256, route, search_cap) if route else None
-    outcome = repair_v5(pool, start, source, judge=judge, sites_of=judge.sites, h_mm=h_mm, wall_s=budget.wall_s,
-                        fallback=fallback if route and _switch(V5_FALLBACK_ENV) else None, clock=clock, trace=trace,
-                        sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())), ai_describe=describe,
-                        reserve_s=reserve_s)
+    from meshpipeline.cad.repair_v4.verdict import wall
+    from meshpipeline.cad.repair_v4.verdict.assemble import bound_score
+
+    wall.set_file_reserve(reserve_s)    # lane F: a full-limit re-run of a clipped member never takes the delivery's
+    try:
+        outcome = repair_v5(pool, start, source, judge=judge, sites_of=judge.sites, h_mm=h_mm, wall_s=budget.wall_s,
+                            fallback=fallback if route and _switch(V5_FALLBACK_ENV) else None, clock=clock,
+                            trace=trace, sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())),
+                            ai_describe=describe, reserve_s=reserve_s)
+    finally:
+        wall.set_file_reserve(None)
     if workdir is not None:
         write_trace(trace, workdir)
     changed = outcome.best.brep_path != ws.brep_path
     _events().enter("deliver", changed=changed, **_events().NO_DEFECT)
     stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
     loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
-    delivered = S.deliverable(stand_in, v_in, loss=loss)
+    # lane F: a kept state whose last verdict was inconclusive is ranked by what it measured; delivery re-judges it
+    delivered = S.deliverable(stand_in, v_in, loss=loss, score_fn=bound_score)
     out_v = v_in if delivered is None else full(pool, delivered, source)
     # THE VERIFIER, once, on the final delivered output (plan 2026-12-02 section 4); its verdict wins over the
     # metrics and goes in the row (`verifier`) for the report's rescues and vetoes
@@ -758,7 +767,11 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
         # CRS v5 step 4: the class loop's own wall stop (if it reports one) or the fallback's; a fallback that could
         # measure nothing is the checker failing, not the file
         "stopped_on_wall": bool(getattr(outcome, "stopped_on_wall", False) or spent.get("stopped_on_wall")),
-        "_checker_failed": bool(spent.get("infrastructure_failed")),
+        # lane F: `checker_failed` means the checker could not judge the INPUT or the FINAL OUTPUT. A fallback search
+        # that measured nothing mid-way did neither - the delivered state has its own full verdict (`out_v`) - so it is
+        # recorded for triage (`fallback_infrastructure_failed`), never the file's finish
+        "_checker_failed": bool(getattr(out_v, "inconclusive", False)),
+        "fallback_infrastructure_failed": bool(spent.get("infrastructure_failed")),
         **({"ai_stop_reason": spent["ai_stop_reason"]} if outcome.fallback is not None else {}),
         "v5_model_usd": {"fallback": round(fallback_usd, 5),
                          "verifier": round(verifier_usd, 5),
