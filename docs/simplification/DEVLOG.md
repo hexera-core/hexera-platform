@@ -2381,3 +2381,11 @@ Kept, with reasons:
   exists. Shared dev and production never turn the switch on, and the tick so read was the customer's own, made where
   the box was offered.
 - The deploy guard (cad_simplify with app needs fleet), twice: the owner's answer in the sixteenth review.
+
+## 2026-12-05 - a forty-eighth review: clean
+
+No correctness defect found (the dispatch plumbing, graph wiring, lineage and delivery, migrations, the marks' route
+and its token, the UI and its console copy were read). Kept: the deploy guard (the owner's answer in the sixteenth
+review) and the branch's size (the split, above). Two clean reviews in a row (forty-seventh, forty-eighth). The
+numerical core (`verify.py`'s judge, package and child pool; `fe_solve.py`) was read least deeply: a review of it
+alone follows.
