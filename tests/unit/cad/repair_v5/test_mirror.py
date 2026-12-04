@@ -129,7 +129,7 @@ def test_find_mirror_asks_for_every_body_s_pairs_with_the_located_ones_first():
             sent.update(fn=fn, **payload)
             return _Result()
 
-    ids = {s: "fp" for s in ("F417", "F418", "F298", "F7", "F9", "F20", "F21", "B7")}
+    ids = dict.fromkeys(("F417", "F418", "F298", "F7", "F9", "F20", "F21", "B7"), "fp")
     indices = {"F417": 1, "F418": 2, "F298": 3, "F7": 7, "F9": 9, "F20": 20, "F21": 21, "B7": 7}
     ws = Workspace("x.brep", ids, {}, [], "x.brep", indices=indices)
     got = MR.find_mirror(_Pool(), ws, _lq_defect())
