@@ -16,7 +16,7 @@ SRC = pathlib.Path(agent.__file__).resolve().parents[2]
 #: publish through there. Derived once by static dataflow and by runtime object identity across
 #: all five engines; this table is what the closure looks like after the migration.
 CLOSURE = {
-    "agents/builder/agent.py": {"anote": 4, "aattempt": 1},  # 4th: the no-progress stop tells the user WHY the ladder halted
+    "agents/builder/agent.py": {"anote": 5, "aattempt": 1},  # 4th: the no-progress stop tells the user WHY the ladder halted; 5th: the run's clock is spent (TIME-tmp1)
     "agents/builder/loop.py": {"anote": 1},
     "agents/builder/executor.py": {"ameshed": 1, "awarn": 1, "afile": 1, "asearch": 1,
                                   "ameshing": 1},

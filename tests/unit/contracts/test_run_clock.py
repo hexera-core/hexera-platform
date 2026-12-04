@@ -15,7 +15,9 @@ from meshpipeline.contracts import run_clock as RC
 @pytest.fixture
 def job(tmp_path, monkeypatch):
     import meshpipeline.settings.runtime as rtcfg
+    from meshpipeline.engines.live_estimate import planned_live_count
     monkeypatch.setattr(rtcfg, "WORKSPACE_BASE", tmp_path)
+    RC.set_planned_reader(planned_live_count)
 
     def attempt(n: int, gen: int = 0, name: str = "job-1"):
         ws = tmp_path / name / f"generation_{gen}" / f"attempt_{n}"
@@ -156,3 +158,8 @@ def test_a_snapped_pass_its_share_stopped_hands_over_and_says_so(job):
     assert r is not None and r.facts["stepped_aside"] and refusal_stands_over_mesh(r)
     words = D._shortfall("x", "", timed_out=True, minutes=17, repeat=False, by_clock=D._by_clock(ws))
     assert "share of this run's time" in words and "run again" not in words
+
+
+def test_the_rate_is_the_one_the_cell_need_says():
+    from meshpipeline.engines.cell_need import ROUGH_CELLS_PER_S
+    assert RC.ROUGH_CELLS_PER_S == ROUGH_CELLS_PER_S

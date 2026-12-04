@@ -395,9 +395,10 @@ def _trip_pass(workspace: Path, work, attempt: int) -> None:
         # TIME-tmp1: stopped at its share of the run's one clock - the run moves to the next engine with the reason
         # said, never the replay of the same work (fb5 lab, 4 Dec: the hull's pass was replayed into a spent clock)
         from meshpipeline.contracts import run_clock
+        from meshpipeline.engines.clock_stop import write_step_aside
         try:
             if run_clock.past_share(workspace):
-                run_clock.write_step_aside(workspace)
+                write_step_aside(workspace)
                 return
         except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
             logger.debug("snappy: run clock not read", exc_info=True)
@@ -410,8 +411,8 @@ def _trip_pass(workspace: Path, work, attempt: int) -> None:
 
 def _by_clock(workspace) -> bool:
     """TIME-tmp1: this attempt's pass was stopped at its share of the run's clock (run_clock.write_step_aside)."""
-    from meshpipeline.contracts import run_clock
-    return run_clock.stepped_aside_here(workspace)
+    from meshpipeline.engines.clock_stop import stepped_aside_here
+    return stepped_aside_here(workspace)
 
 
 def _approach_words(strategy: dict) -> str:

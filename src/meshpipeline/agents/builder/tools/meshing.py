@@ -546,7 +546,8 @@ def _past_its_share(workspace, res: dict) -> dict | None:
     try:
         if not run_clock.past_share(workspace):
             return None
-        words = run_clock.write_step_aside(workspace)
+        from meshpipeline.engines.clock_stop import write_step_aside
+        words = write_step_aside(workspace)
     except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
         return None
     logger.warning("run_mesh: [RUN_CLOCK_SHARE] %s (%s)", words, run_clock.RULE)

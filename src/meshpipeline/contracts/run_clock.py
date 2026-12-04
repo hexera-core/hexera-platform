@@ -46,6 +46,9 @@ MIN_RUN_S = 60
 #: an attempt's own guard is its share and this much more: its native run, capped at the share, is stopped first and
 #: hands over with its reason; the guard is the backstop for work outside a mesher
 ATTEMPT_GRACE_S = 300
+#: the rough flow-meshing rate the bound is priced at (cells a second, end to end): engines/cell_need.ROUGH_CELLS_PER_S,
+#: kept equal to it by tests/unit/contracts/test_run_clock.py (contracts sit below engines and do not import them)
+ROUGH_CELLS_PER_S = 1500.0
 #: a machine with more CPUs than the standard one builds a flow mesh this much sooner: the lowest whole-job gain of the
 #: parts that gained in the 26 Nov bench (1.37x at 16-32 CPUs; contracts/mesh_machine RUN-13)
 MACHINE_SPEEDUP = 1.37
@@ -61,7 +64,6 @@ def planned_seconds(cells: float, machine: dict | None = None) -> float:
     """The plan's own predicted time for one engine: its cells at the measured rough rate (engines/cell_need
     ROUGH_CELLS_PER_S), sooner on a machine with more CPUs than the standard one."""
     from meshpipeline.contracts.mesh_machine import CLOUD_RUN_CPUS, cpus_of
-    from meshpipeline.engines.cell_need import ROUGH_CELLS_PER_S
     speed = MACHINE_SPEEDUP if cpus_of(machine) > CLOUD_RUN_CPUS else 1.0
     return max(0.0, float(cells or 0.0)) / (ROUGH_CELLS_PER_S * speed)
 
@@ -154,13 +156,23 @@ def plan(workspace, *, cells: float | None = None, machine: dict | None = None) 
     return rec
 
 
+#: how an engine's planned count is read beside its case: (engine, workspace) -> (count, unit). Set by the layer that
+#: knows the engines (agents/builder/agent.open_run_clock: engines/live_estimate.planned_live_count); contracts sit
+#: below engines and do not import them.
+_PLANNED_READER = None
+
+
+def set_planned_reader(reader) -> None:
+    global _PLANNED_READER
+    _PLANNED_READER = reader
+
+
 def _planned_cells(workspace) -> int | None:
     eng = str(_read(Path(workspace) / SHARE_FILE).get("engine") or "")
-    if not eng:
+    if not eng or _PLANNED_READER is None:
         return None
     try:
-        from meshpipeline.engines.live_estimate import planned_live_count
-        n, unit = planned_live_count(eng, workspace)
+        n, unit = _PLANNED_READER(eng, workspace)
     except Exception:  # noqa: BLE001 - no plan read: the bound stays the ceiling
         return None
     return int(n) if n and str(unit or "cells") == "cells" else None
@@ -259,30 +271,6 @@ def share_words(workspace) -> str:
     return f"it ran past its share of this run's time ({minutes(by - float(a0))} min) without a finished mesh"
 
 
-def write_step_aside(workspace) -> str:
-    """A run its share stopped: the attempt's refusal, a told step aside (pipeline/engine_fallback.classify), so the
-    ladder moves on - never the guard-trip replay of the same work. It stands over whatever the stopped mesher left on
-    disk (pipeline/executor.refusal_stands_over_mesh). Returns its words."""
-    from meshpipeline.contracts.failure_cause import FailureCause
-    from meshpipeline.engines.preflight import PreflightRefusal
-    words = share_words(workspace)
-    PreflightRefusal(
-        gate="finalize", cause=FailureCause.ENGINE_CRASHED.value, builder_text=f"[RUN_CLOCK_SHARE] {words}",
-        facts={"stepped_aside": True, "reason": words, "deterministic": True, "rule": RULE,
-               "run_clock_share": True, "meshers_started": 1}).write(workspace)
-    return words
-
-
-def stepped_aside_here(workspace) -> bool:
-    """Whether this attempt's run was stopped at its share (write_step_aside)."""
-    try:
-        from meshpipeline.engines.preflight import read_refusal
-        r = read_refusal(workspace)
-    except Exception:  # noqa: BLE001
-        return False
-    return bool(r is not None and (r.facts or {}).get("run_clock_share"))
-
-
 async def asay_plan(publish, workspace) -> bool:
     """Say the run's bound once, before the mesher starts (TIME-tmp1). Never raises but a lost claim."""
     from meshpipeline.contracts.event_stream import EventStreamError
@@ -304,7 +292,7 @@ async def asay_plan(publish, workspace) -> bool:
         return False
 
 
-__all__ = ["ATTEMPT_GRACE_S", "attempt_guard", "CLOCK_FILE", "FIRST_SHARE", "stepped_aside_here", "write_step_aside", "MACHINE_SPEEDUP", "MIN_RUN_S", "NEXT_RUNG_MIN_S", "RULE", "RUN_FACTOR", "RUN_FLOOR_S",
+__all__ = ["ATTEMPT_GRACE_S", "attempt_guard", "CLOCK_FILE", "FIRST_SHARE", "ROUGH_CELLS_PER_S", "set_planned_reader", "MACHINE_SPEEDUP", "MIN_RUN_S", "NEXT_RUNG_MIN_S", "RULE", "RUN_FACTOR", "RUN_FLOOR_S",
            "RUNG_SHARE", "SHARE_FILE", "asay_plan", "bound_s", "ceiling_s", "clock", "ends_at", "job_root", "left_s",
            "minutes", "open_attempt", "past_share", "plan", "plan_words", "planned_seconds", "root_of_job",
            "share_by", "share_cap", "share_s", "share_words", "spent", "within_share"]

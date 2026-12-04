@@ -92,6 +92,8 @@ def open_run_clock(workspace, state, engine: str) -> bool:
         if cfd_wrap.flow_of_state(state) not in cfd_wrap.WRAP_FLOWS or state.get("user_dispute"):
             return False
         from meshpipeline.contracts import run_clock
+        from meshpipeline.engines.live_estimate import planned_live_count
+        run_clock.set_planned_reader(planned_live_count)
         if run_clock.spent(run_clock.job_root(workspace)):
             return True
         run_clock.open_attempt(workspace, engine=engine)
