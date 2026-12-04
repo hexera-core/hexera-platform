@@ -128,6 +128,18 @@ FILL_RATES: Mapping[str, float] = {
     "vmtk": 4000.0,
 }
 
+#: Each engine's USUAL fill rate, from the same lab record as FILL_RATES: the median (p50) over every delivered mesh of
+#: the e2e sweeps up to 2026-10-20, whole native run, on the standard machine (snappy 2,713 over 1,752 meshes; cfMesh
+#: 4,953 over 1,272, taken down by the one-thread refit's 1,200/1,229). A FIXED table, so the same part plans the same
+#: mesh every time - never a rate measured during the run. What a run's plan is held to when its time is short
+#: (contracts/run_clock.planned_seconds, engines/cell_need.time_fit, TIME-tmp1): the guard keeps the slow rate. The
+#: hull of 4 Dec ran its 1.66 M-cell snapped mesh at about 2,800 cells a second after a 1,500 a second fit had cut it
+#: from 4.0 M to 2.76 M and lost its ducted propellers, for 10 of its 40 minutes.
+USUAL_FILL_RATES: Mapping[str, float] = {
+    "snappy": 2700.0,
+    "cfmesh": 4800.0,
+}
+
 #: Each engine's old fixed run cap (seconds): the FLOOR of its guard, so a run that finished under
 #: the old cap is never cut by the new guard.
 FLOORS_S: Mapping[str, float] = {
@@ -271,7 +283,7 @@ def _num(v: Any) -> float | None:
         return None
 
 
-__all__ = ["CEILINGS_S", "FILL_RATES", "FLOORS_S", "GUARD_FACTOR", "GUARD_REPLAYS",
+__all__ = ["CEILINGS_S", "FILL_RATES", "USUAL_FILL_RATES", "FLOORS_S", "GUARD_FACTOR", "GUARD_REPLAYS",
            "NOT_ATTEMPT_ENDING", "PlannedWork", "RAN_OUT_OF_TIME", "REPLAY", "TIME_GUARD",
            "TIME_JOB_GUARD", "TIME_KEEP_VALID", "TIME_OPTIONAL_STEP", "TIME_PASSAGE_STEP", "TIME_PLANNED_WORK",
            "TIME_REPAIR_CLOCK", "TIME_STEP_BUDGET",

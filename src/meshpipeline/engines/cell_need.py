@@ -58,11 +58,12 @@ def job_limit(ask=None) -> int:
 
 
 # -- TIME-tmp1: THE SHARE IS A DEADLINE THE PLAN FITS ------------------------------------------------------------------
-#: the plan's cells at the rough rate fill at most this much of the attempt's share: the rest is for the steps after
-#: the mesher (the measure, the export) and for the rate being rough. Measured (fb8 lab, 4 Dec): the snapped cube mesh
-#: planned the hull's thin parts at their full rule (13.8 M cells, 2.6 hours at the rate) inside a 39-minute share; it
-#: was still adding its layers when the share ran out, and the run ended with no mesh
-FIT_SHARE = 0.8
+#: the plan's cells at its engine's usual rate (contracts/work_limits.USUAL_FILL_RATES: the whole native run, the measure
+#: and the exports in it) may fill all of what is left of the attempt's share: a plan is cut only when it really does
+#: not fit - a stop on the share then still hands back the snapped mesh (the kept pass). Measured twice (4 Dec): at 0.8
+#: of the share at the rough rate, the hull's snapped mesh was cut from 4.0 M to 2.76 M cells and used 10 of its 40
+#: minutes; before any fit (fb8) it planned 13.8 M cells, 2.6 hours, inside a 39-minute share
+FIT_SHARE = 1.0
 #: a plan is never fitted under this many cells, whatever the share (a mesh at all comes first)
 FIT_FLOOR_CELLS = 300_000
 RULE_FIT = "TIME-tmp1"
@@ -82,8 +83,9 @@ def fit_to_share(workspace):
 
 
 def time_fit() -> int | None:
-    """The cells that fit what is left of the attempt's share now (FIT_SHARE of it at the rough rate, on this machine),
-    or None when no attempt is planned inside fit_to_share or no clock runs for it."""
+    """The cells that fit what is left of the attempt's share now (FIT_SHARE of it at the attempt's engine's usual rate,
+    contracts/run_clock.build_rate, on this machine), or None when no attempt is planned inside fit_to_share or no clock
+    runs for it."""
     ws = _FIT_WS.get()
     if not ws:
         return None
@@ -92,7 +94,8 @@ def time_fit() -> int | None:
         cap = run_clock.share_cap(ws)
         if cap is None:
             return None
-        per_cell = run_clock.planned_seconds(1_000_000, mesh_machine.read(ws)) / 1_000_000
+        per_cell = run_clock.planned_seconds(1_000_000, mesh_machine.read(ws),
+                                             engine=run_clock.attempt_engine(ws)) / 1_000_000
     except Exception:  # noqa: BLE001 - a deadline not read leaves the plan as it was
         return None
     if per_cell <= 0:
@@ -103,7 +106,9 @@ def time_fit() -> int | None:
 def held_by_time(limit: float) -> bool:
     """The plan's limit is the one the run's time set (time_fit), not the size built without asking or the user's."""
     fit = time_fit()
-    return fit is not None and float(limit) <= fit + 1.0
+    # (the limit IS the fit - job_limit took the smaller - never merely under it: a 4 M plan in a 6.4 M fit was read as
+    # held by time, test of 4 Dec)
+    return fit is not None and float(limit) >= fit - 1.0
 
 
 #: the phrase every plan line held by the run's time carries

@@ -70,12 +70,25 @@ def ceiling_s() -> int:
     return max(1, int(polcfg.CFD_RUN_TIME_CEILING_S))
 
 
-def planned_seconds(cells: float, machine: dict | None = None) -> float:
-    """The plan's own predicted time for one engine: its cells at the measured rough rate (engines/cell_need
-    ROUGH_CELLS_PER_S), sooner on a machine with more CPUs than the standard one."""
+def build_rate(engine: str | None = None) -> float:
+    """Cells a second an engine builds on the standard machine: its usual rate from the fixed lab table
+    (contracts/work_limits.USUAL_FILL_RATES) - never one measured during the run - else the rough rate."""
+    from meshpipeline.contracts.work_limits import USUAL_FILL_RATES
+    return float(USUAL_FILL_RATES.get(str(engine or ""), ROUGH_CELLS_PER_S))
+
+
+def planned_seconds(cells: float, machine: dict | None = None, engine: str | None = None) -> float:
+    """The plan's own predicted time for one engine: its cells at that engine's usual rate (build_rate; the rough rate,
+    engines/cell_need ROUGH_CELLS_PER_S, when no engine is named or it has no lab record), sooner on a machine with more
+    CPUs than the standard one."""
     from meshpipeline.contracts.mesh_machine import CLOUD_RUN_CPUS, cpus_of
     speed = MACHINE_SPEEDUP if cpus_of(machine) > CLOUD_RUN_CPUS else 1.0
-    return max(0.0, float(cells or 0.0)) / (ROUGH_CELLS_PER_S * speed)
+    return max(0.0, float(cells or 0.0)) / (build_rate(engine) * speed)
+
+
+def attempt_engine(workspace) -> str:
+    """The engine an attempt was opened for ('' when none was recorded)."""
+    return str(_read(Path(workspace) / SHARE_FILE).get("engine") or "")
 
 
 def bound_s(cells: float | None, machine: dict | None = None) -> int:
