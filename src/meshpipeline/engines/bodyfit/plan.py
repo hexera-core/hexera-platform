@@ -162,11 +162,14 @@ def wake_box(body_min, body_max, axis: int, sign: int, ruler_m: float, dmin, dma
 
 
 def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: float, domain_min, domain_max,
-                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE, edge_m: float = 0.0) -> int:
+                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE, edge_m: float = 0.0,
+                   curve_triangles: float = 0.0) -> int:
     """The planned cells: the prisms on the wall triangles; the tetrahedra of the graded fill, counted shell by
     shell round a sphere of the body's wetted area (cell h + rate x distance) out to the far cells, then the rest
     of the box at the far cell; and the near wake's box at its own cell. PLAN-cfd-10: `edge_m` metres of sharp edge
-    add their finer bands' triangles (edge_triangles), each with its prisms and the tetrahedron on its top."""
+    add their finer bands' triangles (edge_triangles); PLAN-cfd-902: `curve_triangles` the curved faces' finer cells
+    (edge_sizing.curve_extra_triangles) - both as the wall meshes them (FINE_WALL_FACTOR), each with its prisms and
+    FILL_PER_FINE_TRIANGLE fill cells over it."""
     h, g, far = float(wall_m), float(growth_rate), max(float(far_m), float(wall_m))
     area = float(wall_area_m2)
     tris = area / (TRI_AREA_PER_H2 * h ** 2)
@@ -187,8 +190,25 @@ def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: fl
     for a, b in zip(wake_min, wake_max, strict=True):
         wake_vol *= max(0.0, float(b) - float(a))
     wake = wake_vol / (TET_VOLUME_PER_S3 * float(wake_m) ** 3)
-    edge = edge_triangles(edge_m, h, g) * (max(0, int(layers)) + 1)
+    edge = fine_triangles(edge_m, h, curve_triangles, g) * (max(0, int(layers)) + FILL_PER_FINE_TRIANGLE)
     return int(tris * max(0, int(layers)) + TETS_PER_VOLUME * (near + rest + wake) + edge)
+
+
+#: PLAN-cfd-902: the wall as gmsh meshes it against the count read off the staged triangles - the sharp edges' bands
+#: and the curved faces' cells together, 1.54 / 1.33 / 1.27 times that count on the Windsor body, the notched body
+#: and the car with wheels (lab, 3 Dec: 112,962 / 69,438 / 151,254 wall triangles built; at 1.4 the walls are read
+#: at 0.92 / 1.04 / 1.09 of what was built); the plain wall cells read 1.13 times their count and are left as they are
+FINE_WALL_FACTOR = 1.4
+#: ...and the cells each such finer wall triangle brings besides its prisms: the fill's tetrahedra over it, graded back
+#: to the plain wall's (the Windsor body's route P on the old wall: 4.1 tetrahedra per wall triangle past the plan)
+FILL_PER_FINE_TRIANGLE = 4.0
+
+
+def fine_triangles(edge_m: float, wall_m: float, curve_triangles: float = 0.0, growth_rate: float = GROWTH_RATE
+                   ) -> float:
+    """PLAN-cfd-10 + PLAN-cfd-902: the wall triangles past the plain wall cells - the sharp edges' bands and the curved
+    faces' finer cells - as the wall meshes them."""
+    return FINE_WALL_FACTOR * (edge_triangles(edge_m, wall_m, growth_rate) + max(0.0, float(curve_triangles)))
 
 
 def edge_triangles(edge_m: float, wall_m: float, growth_rate: float = GROWTH_RATE) -> float:
@@ -209,9 +229,44 @@ def stack_height(first_m: float, growth: float, n: int) -> float:
     return float(first_m) * n if g <= 1.0001 else float(first_m) * (g ** n - 1.0) / (g - 1.0)
 
 
-def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None) -> dict:
+def fit_top(first_m: float, wall_m: float, n: int, growth: float, top_rel: float) -> int:
+    """CFDREQ-915: the layers, fewest first taken off the top, so the last layer is at most `top_rel` of the wall cell
+    (never under one layer) - a stack the builder would lower whole keeps its first layer instead."""
+    n = int(n)
+    while n > 1 and float(first_m) * float(growth) ** (n - 1) > float(top_rel) * float(wall_m) * (1 + 1e-9):
+        n -= 1
+    return n
+
+
+def jump_words(first_m: float, growth: float, n: int, wall_m: float) -> str:
+    """CFDREQ-new12: A STACK ASKED BY ITS COUNT THAT STOPS FAR UNDER THE CELLS ON ITS TOP, SAID WITH THE NUMBERS. The
+    count asked is kept (reach_core grows only our own stacks), so a stack whose last layer is under TOP_MIN_REL of
+    the wall cell is told: its last layer, the cells next to it, the jump, and the layers that would close it. ""
+    when the stack reaches the core."""
+    g, n, h = float(growth), max(1, int(n)), float(wall_m)
+    last = float(first_m) * g ** (n - 1)
+    top = TOP_MIN_REL * h
+    if first_m <= 0 or h <= 0 or last >= top:
+        return ""
+    out = (f"the last layer is about {_mm(last)} against cells of about {_mm(h)} next to it, a jump of about "
+           f"{h / last:.0f} times")
+    k = 1 + math.ceil(math.log(top / float(first_m)) / math.log(g)) if g > 1.0001 else None
+    if k is not None and k <= MAX_LAYERS:
+        return out + f"; about {k} layers growing {g:g} would close it"
+    return out + "; more layers, or a faster growth, would close it"
+
+
+#: CFDREQ-new12: what the plan says of a count asked when the file is wrapped first (LAD-cfd-30)
+WRAP_LAYERS_WORDS = ("your file is wrapped into one closed surface first, and where that surface's cells are too small "
+                     "fewer layers fit; the result says how many were built")
+
+
+def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None,
+               top_rel: float | None = None, wrapped: bool = False) -> dict:
     """CFDREQ-55: {layers, first_m, growth, treatment, words} for this wall cell. `ask` is the
-    attempt's cfd_requirements.Ask, or None (nothing asked: the default stack)."""
+    attempt's cfd_requirements.Ask, or None (nothing asked: the default stack). `top_rel`: the tallest last layer the
+    caller's builder keeps, as a share of the wall cell (CFDREQ-915; internal route iP). `wrapped`: the file will be
+    wrapped first (LAD-cfd-30) - a count asked is told that the wrap may cut it (CFDREQ-new12)."""
     if ask is None:
         n, first, g = default_stack(wall_m)
         return {"layers": n, "first_m": first, "growth": g, "treatment": "ours",
@@ -230,6 +285,7 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
     first = ask.first_layer(length_m=float(ruler_m), length_from=ruler_from)
     n_ask = int(ask.n_layers) if ask.n_layers is not None else None
     treatment = "ours"
+    fit = None
     if first is None:
         n, first, g0 = default_stack(wall_m)
         n = n_ask or n
@@ -248,19 +304,36 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         fit = CR.wall_fit(ask, float(first), float(wall_m), **({"cap_rel": float(cap_rel)} if cap_rel else {}))
         first = float(fit["first_m"])
         treatment = str(fit["treatment"])
+        if ask.first_m is not None and ask.y_plus is None and (ask.regime or {}).get("treatment") in (
+                "resolved", "functions"):
+            # CFDREQ-new13: a typed first layer's wall is the one it makes at the flow's numbers, not the wall-function
+            # stack wall_fit reads every first layer as (a 0.05 mm layer at y+ about 2 was planned "functions")
+            treatment = str(ask.regime["treatment"])
         n = n_ask or CR.stack_count(first, float(wall_m), g)
-        rid = ask.rid("layers:y_plus")
-        if rid:
-            words = CR.wall_words(ask, fit, n, g)
-            moved = CR.wall_moved(ask, fit)
-            (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
-                rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     n = max(1, min(MAX_LAYERS, int(n)))
     if treatment != "none" and n_ask is None and ask.total_m is None:
         # (a stack thickness asked holds the stack: never grown on to reach the core)
         n, g = reach_core(float(first), float(wall_m), n, g, growth_fixed=ask.layer_growth is not None)
+        if top_rel:
+            n = fit_top(float(first), float(wall_m), n, g, float(top_rel))
+    rid = ask.rid("layers:y_plus") if fit is not None else None
+    if fit is not None and rid:
+        # the y+ row says the stack as built: its count and growth after reach_core (said before it, the tee's row read
+        # 10 layers growing 1.2 over the 15 growing 1.22 built)
+        words = CR.wall_words(ask, fit, n, g)
+        moved = CR.wall_moved(ask, fit)
+        (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
+            rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     if n_ask is not None:
-        ask.done("layers:count", f"{n} prism layers on the body")
+        said, facts = f"{n} prism layers on the body", {}
+        if wrapped:
+            said += f"; {WRAP_LAYERS_WORDS}"
+        jump = jump_words(float(first), g, n, float(wall_m)) if treatment != "none" else ""
+        if jump:
+            # CFDREQ-new12: the step from the last layer into the core, said where the count is set and in the result
+            said += f"; {jump}"
+            facts["jump"] = jump
+        ask.done("layers:count", said, **facts)
     if ask.first_m is not None:
         ask.done("layers:first_height", f"a first layer {_mm(first)} high")
     if ask.total_m is not None:

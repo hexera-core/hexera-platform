@@ -906,6 +906,10 @@ async def _run_async(req: JobRequest) -> dict:
         # WHICH WAY IS UP, as the user confirmed it on the stage (INS-9): the ground is laid under it
         from meshpipeline.application.geometry_confirmation import confirmed_up_axis
         initial_state["up_axis"] = await asyncio.to_thread(confirmed_up_axis, str(session_id or ""))
+        # WHOSE REFERENCE LENGTH the far field is measured in (the user's when they typed it on the stage)
+        from meshpipeline.application.geometry_confirmation import confirmed_reference_length_typed
+        initial_state["reference_length_typed"] = await asyncio.to_thread(confirmed_reference_length_typed,
+                                                                          str(session_id or ""))
         # AN FEA ASSEMBLY'S JOINTS, as the user confirmed them on the stage (bonded unless they said
         # contact); read off the stored confirmation, never the event loop's to wait on
         from meshpipeline.application.fea_check import confirmed_connection

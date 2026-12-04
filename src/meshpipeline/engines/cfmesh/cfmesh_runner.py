@@ -252,7 +252,7 @@ def domain_from_strategy(body_bbox, L: float, strategy: dict | None = None,
                            req.get("request_txt"))
     return far_field_box(bmin, bmax, margins, flow_axis=req.get("flow_axis"),
                          reference_length_m=(s.get("reference_length_m")
-                                             or req.get("reference_length_m")))
+                                             or req.get("reference_length_m")), up_axis=req.get("up_axis"))
 
 
 def _render_object_refinements(features: list, *, cell_floor: float = 0.0) -> str:

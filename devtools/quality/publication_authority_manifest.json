@@ -5909,6 +5909,45 @@
   "roots": []
  },
  {
+  "context": "engines/bodyfit/box_patches.py::_int_of::search#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/bodyfit/box_patches.py",
+  "qualname": "_int_of",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/bodyfit/box_patches.py::_list_lines::search#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/bodyfit/box_patches.py",
+  "qualname": "_list_lines",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/bodyfit/box_patches.py::split_far_patch::search#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/bodyfit/box_patches.py",
+  "qualname": "split_far_patch",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
   "context": "engines/bodyfit/deliverable.py::boundary_foam_types::search#1|NotAPublisher|not-a-publisher|",
   "path": "engines/bodyfit/deliverable.py",
   "qualname": "boundary_foam_types",

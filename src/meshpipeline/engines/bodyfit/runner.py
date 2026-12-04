@@ -202,7 +202,7 @@ def _check(ws: Path, *, bashrc: str) -> dict:
 
 
 def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> dict:
-    from meshpipeline.engines.layer_census import census
+    from meshpipeline.engines.layer_census import census, first_layer_quality
     if layers <= 0:
         return {}
     per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m)
@@ -210,13 +210,28 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
         return {"layers_requested": layers, "layer_coverage_source": "unmeasured", "layer_census_note": why}
     faces = sum(v["faces"] for v in per.values()) or 1
     area = sum(v["area_m2"] for v in per.values()) or 1.0
-    return {"layers_requested": layers, "layer_coverage_source": "census",
-            "layer_coverage_pct": round(sum(v["coverage_pct"] * v["faces"] for v in per.values()) / faces, 2),
-            "layers_mean": round(sum(v["mean_layers"] * v["area_m2"] for v in per.values()) / area, 3),
-            "layer_area_full_pct": round(100.0 * sum(v["area_with_full_layers"] * v["area_m2"]
-                                                     for v in per.values()) / area, 2),
-            "layer_area_any_pct": round(100.0 * sum(v["area_with_any_layer"] * v["area_m2"]
-                                                    for v in per.values()) / area, 2)}
+    # CFDREQ-new11: the first layer as built (median and spread), measured here where the mesh is, for the rows
+    out = {**first_layer_quality(per), "layers_requested": layers, "layer_coverage_source": "census",
+           "layer_coverage_pct": round(sum(v["coverage_pct"] * v["faces"] for v in per.values()) / faces, 2),
+           "layers_mean": round(sum(v["mean_layers"] * v["area_m2"] for v in per.values()) / area, 3),
+           "layer_area_full_pct": round(100.0 * sum(v["area_with_full_layers"] * v["area_m2"]
+                                                    for v in per.values()) / area, 2),
+           "layer_area_any_pct": round(100.0 * sum(v["area_with_any_layer"] * v["area_m2"]
+                                                   for v in per.values()) / area, 2)}
+    # CFDREQ-905: the two layer figures by wall area (beside the counts above, which the gates read), and the first
+    # cell built against the plan's first layer (area-weighted over the walls)
+    from meshpipeline.engines.layer_census import core_jump, layer_figures
+    figs = layer_figures(per)
+    if figs:
+        out["layer_figures"] = figs
+    # CFDREQ-910: the jump from the last layer to the cell over it, measured, with its warning when large
+    jump = core_jump(per)
+    if jump:
+        out["layer_to_core_jump"] = jump
+    vs = [(float(v["first_vs_plan"]), float(v["area_m2"])) for v in per.values() if v.get("first_vs_plan") is not None]
+    if vs:
+        out["layer_first_vs_plan"] = round(sum(a * b for a, b in vs) / max(sum(b for _a, b in vs), 1e-300), 3)
+    return out
 
 
 def _stopped_words(exc: subprocess.TimeoutExpired) -> str:
@@ -425,6 +440,9 @@ def _snappy_ranks() -> int:
 
 #: LAD-cfd-18: at most this many A2 passes, the layers thinned to these factors of the stack near the broken places
 A2_FACTORS = (0.3, 0.1, 0.02)
+#: LAD-cfd-903: A2 is not run when its broken places, each with the reach it thins (stack + 1.5 wall cells), would
+#: cover more than this share of the wall
+A2_MAX_REACH = 0.5
 
 
 def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
@@ -444,6 +462,16 @@ def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, th
         seen, counts = bad_places(ws)
     except (OSError, ValueError) as exc:
         log_lines.append(f"[bodyfit] route A2 not run: the broken places could not be read ({exc})")
+        return None
+    # LAD-cfd-903 (placeholder id): A2 mends a few broken places; where they reach over most of the wall the thinned
+    # stack is the whole wall's and A2 cannot beat what is on hand (the Windsor body: route A's 3,986 faces past 70
+    # gave a pass with 101,000 past 70 and five failed checks, 203 s spent; lab, 3 Dec)
+    area = float(spec.get("wall_area_m2") or 0.0)
+    reach = float(len(seen)) * np.pi * radius * radius
+    if area > 0 and reach > A2_MAX_REACH * area:
+        record["a2_skipped"] = {"rule": "LAD-cfd-903", "places": int(len(seen)), "reach_share": round(reach / area, 2)}
+        log_lines.append(f"[bodyfit] route A2 not run: {len(seen)} broken places reach over "
+                         f"{min(100.0, 100.0 * reach / area):.0f}% of the wall")
         return None
     _keep(ws, "A")
     best = None
@@ -748,8 +776,17 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         chosen = {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"])
         quality = (chosen or {}).get("quality")
         q = dict(quality) if isinstance(quality, dict) else {}
+        if spec.get("box_patches"):
+            # LAD-cfd-912: the box's inlet, outlet, sides and top in place of the one far-field patch
+            from meshpipeline.engines.bodyfit.box_patches import split_far_patch
+            record["box"] = split_far_patch(ws / "constant" / "polyMesh", spec)
         t = time.monotonic()
         q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
+        # CFDREQ-908: what the mesh is made of, by cell kind
+        from meshpipeline.engines import cell_census as CC
+        q["cell_census"] = CC.census(q)
+        # its prisms are the wall layers and its cubes the fill: the result's line and engine name say so (CC.line)
+        q["cell_census_layered"] = True
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
         bare = P.no_layer_words(q.get("layer_area_any_pct"))
         record["pick"]["no_layer_words"] = bare

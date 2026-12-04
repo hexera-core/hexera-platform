@@ -28,6 +28,8 @@ STAGED_DIR = "_internal_stls"
 FLUID_BOUNDARY = "fluid_boundary.stl"
 STAGING_FACT = "bodyfit_staging.json"
 OUTCOME_FILE = "bodyfit_outcome.json"
+#: CFDREQ-909: the result's remark that says the wall was resolved where wall functions were accepted
+SWITCH_REMARK = "bodyfit_wall_switch"
 #: INS-50's planned-work bound: a part with more B-rep faces than this is not closed (threaded parts in the lab took
 #: up to 30 minutes in MakerVolume); and the guard clock on its process (TIME-3: it only guards)
 MAX_FACES = 6000
@@ -193,6 +195,40 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
     """CFDREQ-61: the passage field read on the FLUID SOLID's own tessellation (bodyfit_fluid.brep): every face wound
     out of the fluid as the B-rep orients it (no vote), the caps at the openings left out (a chord through an opening
     reads no passage), edges halved to the staged field's spacing. (points, radius); None when it cannot be read."""
+    got = _solid_wall_triangles(ws)
+    if got is None:
+        return None
+    try:
+        from meshpipeline.engines import passage as PA
+        from meshpipeline.engines.radius_field import local_radius
+        p0, f0, diag = got
+        pts, faces = PA.at_field_spacing(p0, f0, diag)
+        r = local_radius(pts, faces, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
+        return pts, np.asarray(r, float)
+    except Exception:  # noqa: BLE001 - the staged field alone, as before
+        logger.debug("bodyfit internal: the fluid solid's passage field was not read", exc_info=True)
+        return None
+
+
+def solid_sharp_edges(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """PLAN-cfd-907: the wetted wall's sharp edges read on the fluid solid's own faces (internal_plan.sharp_edges on
+    its tessellation, the caps left out so an opening's rim is no edge) - the staged wall misses most of them (lab,
+    3 Dec: 12 mm on the 32 mm tee against the 650 mm its surface stage meshed finer, 224 of 1,188 mm on the exhaust).
+    None when the solid cannot be read."""
+    got = _solid_wall_triangles(ws)
+    if got is None:
+        return None
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    try:
+        return IP.sharp_edges(got[0], got[1])
+    except Exception:  # noqa: BLE001 - the staged wall's edges, as before
+        logger.debug("bodyfit internal: the fluid solid's sharp edges were not read", exc_info=True)
+        return None
+
+
+def _solid_wall_triangles(ws: Path) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """The fluid solid's wall faces tessellated (the caps at its openings left out), wound out of the fluid as the
+    B-rep orients them, coincident points merged: (points, triangles, the solid's diagonal); None when unreadable."""
     try:
         import pyvista as pv
         from OCP.BRep import BRep_Builder, BRep_Tool
@@ -203,9 +239,6 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
         from OCP.TopExp import TopExp_Explorer
         from OCP.TopLoc import TopLoc_Location
         from OCP.TopoDS import TopoDS, TopoDS_Shape
-
-        from meshpipeline.engines import passage as PA
-        from meshpipeline.engines.radius_field import local_radius
         fl = json.loads((ws / "bodyfit_fluid.json").read_text())
         capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
                           float).reshape(-1, 3)
@@ -245,13 +278,46 @@ def solid_passage_field(ws: Path) -> tuple[np.ndarray, np.ndarray] | None:
         if len(F) < 4:
             return None
         m = pv.PolyData(np.asarray(P, float), np.hstack([np.full((len(F), 1), 3), np.asarray(F)]).ravel()).clean()
-        p0 = np.asarray(m.points, float)
-        f0 = np.asarray(m.faces).reshape(-1, 4)[:, 1:]
-        pts, faces = PA.at_field_spacing(p0, f0, diag)
-        r = local_radius(pts, faces, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True)
-        return pts, np.asarray(r, float)
+        return np.asarray(m.points, float), np.asarray(m.faces).reshape(-1, 4)[:, 1:], diag
     except Exception:  # noqa: BLE001 - the staged field alone, as before
-        logger.debug("bodyfit internal: the fluid solid's passage field was not read", exc_info=True)
+        logger.debug("bodyfit internal: the fluid solid's wall was not tessellated", exc_info=True)
+        return None
+
+
+def solid_wall_area(ws: Path) -> float | None:
+    """PLAN-cfd-907: the wetted wall's area - the fluid solid's faces (bodyfit_fluid.brep) without the caps at its
+    openings, square metres; None when it cannot be read."""
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepTools import BRepTools
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS, TopoDS_Shape
+        fl = json.loads((ws / "bodyfit_fluid.json").read_text())
+        capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
+                          float).reshape(-1, 3)
+        bb = np.asarray(fl.get("bbox_m") or [], float)
+        shape = TopoDS_Shape()
+        if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
+            return None
+        diag = float(np.linalg.norm(bb[3:] - bb[:3]))
+        total = 0.0
+        ex = TopExp_Explorer(shape, TopAbs_FACE)
+        while ex.More():
+            face = TopoDS.Face_s(ex.Current())
+            ex.Next()
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, g)
+            cm = g.CentreOfMass()
+            c = np.array([cm.X(), cm.Y(), cm.Z()])
+            if len(capc) and float(np.min(np.linalg.norm(capc - c, axis=1))) < 1e-4 * diag + 1e-6:
+                continue
+            total += float(g.Mass())
+        return total if total > 0.0 else None
+    except Exception:  # noqa: BLE001 - the staged wall's own area, as before
+        logger.debug("bodyfit internal: the fluid solid's wall area was not read", exc_info=True)
         return None
 
 
@@ -365,7 +431,16 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             pts, radius, faces = np.asarray(pts)[used], np.asarray(radius)[used], remap[faces]
     # CFDREQ-61: the passage field read on the fluid solid itself (plan_field)
     r_staged = np.asarray(radius, float)
-    radius, field_of = plan_field(pts, r_staged, None if wrapped else solid_passage_field(ws))
+    solid = None if wrapped else solid_passage_field(ws)
+    radius, field_of = plan_field(pts, r_staged, solid)
+    # CFDREQ-911: the fluid solid's wall the staged points miss gets size points of its own
+    extra = None
+    if solid is not None and len(solid[0]):
+        miss = IP.uncovered(pts, solid[0])
+        if len(miss):
+            extra = (np.asarray(solid[0], float)[miss], np.asarray(solid[1], float)[miss])
+            logger.info("bodyfit internal plan: %d of %d fluid-wall points beyond the plan's points sized too",
+                        len(miss), len(solid[0]))
     if wrapped:
         field_of = "part's own inside faces (the wall the inside wrap built)"
     logger.info("bodyfit internal plan: passage field from the %s (radius median %.3g mm, 5th %.3g; the staged wall "
@@ -380,6 +455,16 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     diam = [IP.hydraulic_diameter(a) for a in area_of.values() if a > 0.0]
     wall_area = float(0.5 * np.linalg.norm(np.cross(pts[faces[:, 1]] - pts[faces[:, 0]],
                                                     pts[faces[:, 2]] - pts[faces[:, 0]]), axis=1).sum())
+    # PLAN-cfd-907: the estimate counts the wall the route meshes - the fluid solid's wetted area (the staged points
+    # kept on it covered 0.38-0.42 of it on the lab's tee, reducer and exhaust) and the sharp edges' finer bands
+    solid_area = None if wrapped else solid_wall_area(ws)
+    if solid_area is not None and solid_area > wall_area:
+        logger.info("bodyfit internal plan: wetted wall %.4g m2 (the staged points cover %.4g)", solid_area, wall_area)
+        wall_area = float(solid_area)
+    edges = None if wrapped else solid_sharp_edges(ws)
+    if edges is None:
+        edges = IP.sharp_edges(pts, faces)
+    logger.info("bodyfit internal plan: %.4g m of sharp edges priced", float(np.sum(edges[1])) if len(edges[1]) else 0.0)
     ask = None
     if (ws / MR.FILE).exists():
         from meshpipeline.engines import cfd_requirements as CR
@@ -399,40 +484,68 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     roles = rec.get("roles") or {}
     inlet = next((n for n, r in roles.items() if r == "inlet"), None)
     d_in = IP.hydraulic_diameter(float(area_of.get(inlet) or 0.0)) if inlet else 0.0
-    across = IP.CELLS_ACROSS
-    if ask is not None and d_in > 0.0:
-        # CFDREQ-18: with wall functions the cells across the bore come down so the first layer fits under the wall
-        # triangles (never under 13 across) - the same rule as snappyHexMesh's and cfMesh's, on this route's cap
-        from meshpipeline.engines import cfd_requirements as CR
-        across = float(CR.wall_function_bore_cells(ask, bore_D=d_in, cells_across=int(IP.CELLS_ACROSS),
-                                                   cap_rel=IP.TET_FIRST_CAP_REL))
-    logger.info("bodyfit internal plan: inlet %s, bore %.4g m, cells across aimed %s (asked: %s, treatment %s, y+ %s)",
-                inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
+    ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
     # CFDREQ-new4: the user's "about N" cells is aimed at both ways (finer than our rules too), on this route's estimate
     aim = ask.count_aim() if ask is not None else None
 
-    def sized(layers: int) -> dict:
-        return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
-                             wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
-                             soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
-                             target=aim)
-    s = sized(n_guess)
+    def plan_for(cap: float) -> tuple[float, dict, dict]:
+        """(cells across, sizes, stack) with the thickest first layer `cap` of the wall cell."""
+        across = IP.CELLS_ACROSS
+        if ask is not None and d_in > 0.0:
+            # CFDREQ-18: with wall functions the cells across the bore come down so the first layer fits under the
+            # wall triangles (never under 13 across) - the same rule as snappyHexMesh's and cfMesh's, on this cap
+            from meshpipeline.engines import cfd_requirements as CR
+            across = float(CR.wall_function_bore_cells(ask, bore_D=d_in, cells_across=int(IP.CELLS_ACROSS),
+                                                       cap_rel=cap))
+
+        def sized(layers: int) -> dict:
+            return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
+                                 wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
+                                 soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
+                                 sharp=edges, extra=extra, target=aim)
+        s = sized(n_guess)
+        lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
+                           cap_rel=cap, top_rel=IP.TOP_FIT_REL)
+        if int(lay["layers"]) != n_guess:
+            # CFDREQ-61's budget holds the cells the stack really makes (a resolved wall carries 10-15 layers, not the
+            # 5 guessed): sized again with the planned count, the stack planned again on the new wall cell
+            s = sized(int(lay["layers"]))
+            lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
+                               cap_rel=cap, top_rel=IP.TOP_FIT_REL)
+        return across, s, lay
+    # CFDREQ-915: the thickest first layer is the one the builder's flat-top rule keeps, so the y+ said is the y+ built
+    across, s, lay = plan_for(min(IP.TET_FIRST_CAP_REL, IP.TOP_FIT_REL))
+    thin_first = ""
+    if IP.wall_switch_words(ask, lay):
+        # ...unless that alone would turn accepted wall functions into a resolved wall: then the plan stays as before
+        # (the exhaust: resolved, 2.8 times the cells and worse cells than before) and says the first cell it builds
+        old = plan_for(IP.TET_FIRST_CAP_REL)
+        if not IP.wall_switch_words(ask, old[2]):
+            across, s, lay = old
+            thin_first = IP.thin_first_words(ask, lay, float(s["h_typ_m"]))
+    logger.info("bodyfit internal plan: inlet %s, bore %.4g m, cells across aimed %s (asked: %s, treatment %s, y+ %s)",
+                inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
     if ask is not None and min_m is not None:
         ask.done("min_edge", f"no cell edge aimed under {P._mm(min_m)}")
     if ask is not None and max_m is not None:
         ask.done("max_edge", f"no cell edge aimed over {P._mm(max_m)}")
-    ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
-    lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
-                       cap_rel=IP.TET_FIRST_CAP_REL)
-    if int(lay["layers"]) != n_guess:
-        # CFDREQ-61's budget holds the cells the stack really makes (a resolved wall carries 10-15 layers, not the 5
-        # guessed): sized again with the planned count, the stack planned again on the new wall cell
-        s = sized(int(lay["layers"]))
-        lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
-                           cap_rel=IP.TET_FIRST_CAP_REL)
     if ask is not None and ask.wall_level_note:
         s["notes"].append(str(ask.wall_level_note))
-    n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
+    # CFDREQ-909: wall functions accepted but no room for a y+ 30 cell: the resolved wall is said in plain words, on the
+    # y+ row (the result's list) and as its own remark, with the stack as planned
+    switch = IP.wall_switch_words(ask, lay)
+    if switch and ask is not None and ask.rid("layers:y_plus"):
+        ask.done("layers:y_plus", f"{switch[:-1]} - {lay['words']}", first_m=float(f"{float(lay['first_m']):.4g}"),
+                 layers=int(lay["layers"]), treatment="resolved")
+    if thin_first and ask is not None and ask.rid("layers:y_plus"):
+        # (the result's row says the first layer MEASURED - median and spread - and only this way out beside it)
+        ask.nearest("layers:y_plus", f"{lay['words']}; {thin_first}", first_m=float(f"{float(lay['first_m']):.4g}"),
+                    layers=int(lay["layers"]), treatment="functions", way_out=IP.THIN_FIRST_WAY_OUT)
+    if extra is not None and s.get("extra_sizes") is not None:
+        n_files = IP.write_sizes(ws / IP.SIZE_FILE, np.vstack([pts, extra[0]]),
+                                 np.concatenate([s["sizes"], s["extra_sizes"]]), np.concatenate([radius, extra[1]]))
+    else:
+        n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
     if ask is not None:
         ask.count_planned(est, str(s.get("count_why") or ""))
@@ -449,6 +562,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "ruler_m": ruler, "volume_m3": vol, "wall_area_m2": wall_area, "layers": int(lay["layers"]),
             "first_m": float(lay["first_m"]), "layer_growth": float(lay["growth"]),
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
+            **({"wall_switch_words": switch, "rule_switch": IP.RULE_SWITCH} if switch else {}),
+            **({"thin_first_words": thin_first, "rule_top_fit": IP.RULE_TOP_FIT} if thin_first else {}),
             "budget": int(budget), "cell_limit": int(polcfg.CELL_HARD_LIMIT), "size_notes": s["notes"],
             "min_typed": min_m is not None,
             "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
@@ -466,7 +581,31 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
                                   "named place")
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
+    from meshpipeline.contracts.user_notes import drop_remark, record_remark
+    # (a lowered first layer is said in the plan and on the y+ row, measured there - never a third time as a remark)
+    if switch:
+        record_remark(ws, switch, by=SWITCH_REMARK)
+    else:
+        drop_remark(ws, by=SWITCH_REMARK)
     return P.write_spec(ws, plan)
+
+
+#: CFDREQ-910: the result's remark that warns of a large jump from the last layer to the cells over it
+CORE_JUMP_REMARK = "bodyfit_core_jump"
+
+
+async def say_core_jump(ws: Path, result: dict, publish) -> None:
+    """CFDREQ-910: the measured jump's warning (layer_census.core_jump), in the run box and kept for the result; an
+    earlier attempt's warning is taken back when this mesh has none."""
+    from meshpipeline.contracts.user_notes import drop_remark, record_remark
+    from meshpipeline.engines.bodyfit.driver import _tell
+    q = result.get("quality") if isinstance(result.get("quality"), dict) else {}
+    words = str(((q or {}).get("layer_to_core_jump") or {}).get("words") or "")
+    if not words:
+        drop_remark(ws, by=CORE_JUMP_REMARK)
+        return
+    record_remark(ws, words, by=CORE_JUMP_REMARK)
+    await _tell(publish, words, "bodyfit:core-jump")
 
 
 def _wrapped_fluid(ws: Path) -> dict:
@@ -596,6 +735,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         plan = P.write_spec(ws, {**plan, "spaces": fluid["spaces"]})
     words = IP.plan_words(plan)
     logger.info("%s job_id=%s", words, job_id)
+    if plan.get("wall_switch_words"):
+        # CFDREQ-909: the run box says the resolved wall before the mesh is built
+        await _tell(publish, str(plan["wall_switch_words"]), "bodyfit:wall-resolved")
     try:
         from meshpipeline.contracts import decision_record as dr
         dr.cite(job_id, stage="builder", decided="the hex core plan (inside)", value=words, rule=IP.RULE_SIZE,
@@ -660,6 +802,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         logger.info("bodyfit internal: delivered route %s - %s", pick.get("route"), pick.get("why"))
         if pick.get("route") == "iB":
             await _tell(publish, "The hex core mesh: " + str(pick.get("why")) + ".", "bodyfit:route")
+        await say_core_jump(ws, result, publish)
     else:
         tail = str(result.get("log_tail") or "").strip().splitlines()
         logger.warning("bodyfit internal: the mesher failed - job_id=%s rc=%s: %s", job_id, result.get("rc"),

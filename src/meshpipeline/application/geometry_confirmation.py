@@ -638,6 +638,23 @@ def confirmed_up_axis(session_id: str) -> str:
     return up if up in UP_AXES else ""
 
 
+def confirmed_reference_length_typed(session_id: str) -> bool | None:
+    """LAD-cfd-913: True when the user TYPED the reference length on the stage (the stored confirmation's
+    `reference_length_typed`), so the far field is said in their length; None otherwise - a length left to the check,
+    or given in the chat, is then compared with the body's own by the engine (never called ours by this flag alone)."""
+    import json
+
+    if not session_id:
+        return None
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - unknown is "compare with the body", never a refusal
+        return None
+    return True if isinstance(record, dict) and record.get("reference_length_typed") is True else None
+
+
 #: WRAP-7 / INS-54: the holes the user marked "not an opening" on the stage reach the run, so a run that builds the
 #: fluid by the inside wrap closes the ones that open into it (the staging seals every opening not declared already)
 CLOSED_HOLES_RULE = "INS-54"

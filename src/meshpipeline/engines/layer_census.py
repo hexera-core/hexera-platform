@@ -250,6 +250,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
     owner, neigh, geo, bnd, cstart, cf_face, nI = mesh
     depth = min(MAX_STACK, int(n_layers) + 2)
     res = {}
+    # CFDREQ-new11: the first layer's height over the whole wall (every patch pooled), for its median and spread
+    pool_h, pool_a, pool_total = [], [], 0.0
     for name in patches:
         if name not in bnd:
             continue
@@ -271,6 +273,7 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
         alive = np.ones(nf, dtype=bool)
         first_far = np.full(nf, -1, dtype=np.int64)          # the first cell's far face (CFDREQ-24)
         first_far_c = np.zeros((nf, 3))
+        top_jump = np.full(nf, np.nan)                        # CFDREQ-910: the cell over the stack / its last layer
         for step in range(depth):
             if not alive.any():
                 break
@@ -283,6 +286,10 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 first_far[idx], first_far_c[idx] = best_f, far_c
             layer = ((h > 0) & (h < FLAT_RATIO * width[idx]) & (par > PARALLEL_COS)
                      & (h <= GROWTH_MAX * prev_h[idx]))
+            # CFDREQ-910: a whole stack (every layer asked) ends where the walk meets a cell that is no layer: its height
+            # over the last layer's is the jump the fill starts with
+            top = ~layer & (h > 0) & (count[idx] >= n_layers) & np.isfinite(prev_h[idx])
+            top_jump[idx[top]] = h[top] / np.maximum(prev_h[idx[top]], 1e-300)
             hit = idx[layer]
             count[hit] += 1
             heights[hit, step] = h[layer]
@@ -298,6 +305,9 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
         total = float(A.sum())
         with_any = count >= 1
         two = count >= 2
+        pool_h.append(heights[with_any, 0])
+        pool_a.append(A[with_any])
+        pool_total += total
         spread = {int(k): round(float(A[count == k].sum() / total), 4)
                   for k in range(0, int(count.max()) + 1) if (count == k).any()}
         res[name] = {
@@ -315,6 +325,12 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             "first_cell_p10_m": _quantile(first_cell, A, 0.10),
             "first_cell_p90_m": _quantile(first_cell, A, 0.90),
         }
+        tj = np.isfinite(top_jump)
+        if tj.any():
+            res[name].update({"core_jump_area": round(float(A[tj].sum() / total), 4),
+                              "core_jump_median": round(float(_median(top_jump[tj], A[tj]) or 0.0), 2),
+                              "core_jump_p95": round(float(_quantile(top_jump[tj], A[tj], 0.95) or 0.0), 2),
+                              "core_jump_max": round(float(top_jump[tj].max()), 2)})
         if planned_first_m and planned_first_m > 0.0:
             plan = np.full(nf, float(planned_first_m))
             if plain_cell_m and plain_cell_m > 0.0:
@@ -399,6 +415,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             res[name].update({
                 "planned_first_m": float(planned_first_m),
                 "area_at_plan": round(float(A[at_plan].sum() / total), 4),
+                # CFDREQ-905 (placeholder id): the wall area with every planned layer on a first cell at the plan
+                "area_full_at_plan": round(float(A[at_plan & (capped_p >= n_layers)].sum() / total), 4),
                 "coverage_at_plan_pct": round(float(100.0 * capped_p[at_plan].sum() / (n_layers * nf)), 2),
                 "first_vs_plan": (None if med is None else round(float(med) / float(planned_first_m), 2)
                                   if not plain_cell_m else round(float(_median(first_cell / plan, A) or 0.0), 2)),
@@ -406,7 +424,38 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 "area_under_jump": round(float(A[jump].sum() / total), 4),
                 "next_over_first": (round(nof, 3) if (nof := _median(ratio[seen], A[seen])) is not None else None),
             })
+    if res:
+        # CFDREQ-new11: THE FIRST LAYER AS BUILT, OVER THE WHOLE WALL - the height of the first layer cell on every
+        # wall face that has a layer (area-weighted median, 10th and 90th percentile) and the share of the wall with
+        # one. The same record on every patch's entry (one wall, however many patches name it)
+        h_all = np.concatenate(pool_h) if pool_h else np.zeros(0)
+        a_all = np.concatenate(pool_a) if pool_a else np.zeros(0)
+        spread = {"median_m": _median(h_all, a_all), "p10_m": _quantile(h_all, a_all, 0.10),
+                  "p90_m": _quantile(h_all, a_all, 0.90),
+                  "area_pct": round(float(100.0 * a_all.sum() / pool_total), 2) if pool_total > 0 else 0.0}
+        for v in res.values():
+            v[WALL_FIRST_LAYER] = spread
     return res, ""
+
+
+#: CFDREQ-new11: the key of census()'s whole-wall first-layer record (on every patch's entry)
+WALL_FIRST_LAYER = "wall_first_layer"
+
+
+def first_layer_quality(per: dict) -> dict:
+    """CFDREQ-new11: the quality record's keys for the first layer as built over the whole wall (census()'s
+    WALL_FIRST_LAYER): layer_first_layer_m (median), layer_first_layer_p10_m, layer_first_layer_p90_m and
+    layer_first_layer_area_pct (the share of the wall with a layer). {} when census() measured no wall."""
+    rec = next((v.get(WALL_FIRST_LAYER) for v in (per or {}).values()
+                if isinstance(v, dict) and isinstance(v.get(WALL_FIRST_LAYER), dict)), None)
+    if not rec:
+        return {}
+    out = {"layer_first_layer_area_pct": rec.get("area_pct")}
+    for k, key in (("median_m", "layer_first_layer_m"), ("p10_m", "layer_first_layer_p10_m"),
+                   ("p90_m", "layer_first_layer_p90_m")):
+        if rec.get(k) is not None:
+            out[key] = rec[k]
+    return out
 
 
 def _read_mesh(polymesh) -> tuple[tuple | None, str]:
@@ -586,6 +635,59 @@ def planned_first_of(workspace) -> float | None:
     return None
 
 
+#: CFDREQ-905: what the two layer figures mean, said once
+FULL_STACK_WORDS = "share of the wall's area with every planned layer, its first cell at the planned height"
+ANY_LAYER_WORDS = "share of the wall's area with at least one layer"
+
+
+def layer_figures(per: dict) -> dict:
+    """CFDREQ-905: THE TWO LAYER FIGURES, both by wall area over every wall patch of census(): full_stack_area_pct (every
+    planned layer, the first cell at the plan - by shape alone when the census had no plan) and any_layer_area_pct,
+    with their words. {} when nothing was measured."""
+    rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2")]
+    area = sum(float(v["area_m2"]) for v in rows)
+    if not rows or area <= 0:
+        return {}
+    at_plan = all("area_full_at_plan" in v for v in rows)
+    full = sum(float(v["area_full_at_plan"] if at_plan else v["area_with_full_layers"]) * float(v["area_m2"])
+               for v in rows)
+    anyl = sum(float(v["area_with_any_layer"]) * float(v["area_m2"]) for v in rows)
+    return {"full_stack_area_pct": round(100.0 * full / area, 2), "any_layer_area_pct": round(100.0 * anyl / area, 2),
+            "full_stack_basis": "at_plan" if at_plan else "shape", "full_stack_words": FULL_STACK_WORDS,
+            "any_layer_words": ANY_LAYER_WORDS}
+
+
+#: CFDREQ-910 (placeholder id): the median jump from a whole stack's last layer to the cell over it past which the result
+#: warns. The CFD board's last-layer-to-core band starts at 0.3 by cell volume; by height a tetrahedron over a triangle
+#: of side a is 0.82 a high and the hex core's stack aims its last layer at 0.15 a (plan.TOP_MIN_REL), a jump of 5.4 -
+#: so past 5 the stack stops short of what the plan itself aims at (lab, 3 Dec: 5 layers from 0.05 mm typed on the
+#: straight pipe end near 0.1 mm under 3.3 mm cells, about 30 times)
+CORE_JUMP_WARN = 5.0
+
+
+def core_jump(per: dict) -> dict:
+    """CFDREQ-910: {median, p95, worst, area_pct} of the jump from a whole stack's last layer to the cell over it, over
+    every wall patch of census() (median and p95 area-weighted by patch, worst the largest), plus "words" - a plain
+    warning when the median is past CORE_JUMP_WARN. {} when no whole stack was measured."""
+    rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("core_jump_median") is not None]
+    if not rows:
+        return {}
+    w = np.array([float(v["area_m2"]) * float(v.get("core_jump_area") or 0.0) for v in rows])
+    if w.sum() <= 0:
+        return {}
+    med = float(np.dot(w, [float(v["core_jump_median"]) for v in rows]) / w.sum())
+    p95 = float(np.dot(w, [float(v["core_jump_p95"]) for v in rows]) / w.sum())
+    worst = max(float(v["core_jump_max"]) for v in rows)
+    area = sum(float(v["area_m2"]) for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2")) or 1.0
+    out = {"median": round(med, 1), "p95": round(p95, 1), "worst": round(worst, 1),
+           "area_pct": round(100.0 * float(w.sum()) / area, 1), "warn_above": CORE_JUMP_WARN, "rule": "CFDREQ-910"}
+    if med > CORE_JUMP_WARN:
+        out["words"] = (f"The cells just above the wall layers are about {med:.0f} times taller than the last layer "
+                        f"(worst {worst:.0f} times). A jump over {CORE_JUMP_WARN:g} times can spoil the flow near the "
+                        "wall: use more layers or a larger growth so the last layer ends closer to the cell size.")
+    return out
+
+
 def height_quality(per: dict) -> dict:
     """CFDREQ-14: the quality record's figures for the wall's first cell against the planned first layer, from
     census() with a plan: the layer coverage counted at that height (layer_coverage_pct, with the count by shape
@@ -593,9 +695,12 @@ def height_quality(per: dict) -> dict:
     at the plan. {} when the census had no plan."""
     s = wall_summary(per)
     if "planned_first_m" not in s:
-        return {k: v for k, v in (("layer_first_cell_m", s.get("first_cell_m")),) if v is not None}
-    out = {"layer_coverage_basis": "height", "layer_first_planned_m": s["planned_first_m"],
+        return {**{k: v for k, v in (("layer_first_cell_m", s.get("first_cell_m")),) if v is not None},
+                **first_layer_quality(per)}
+    out = {**first_layer_quality(per), "layer_coverage_basis": "height", "layer_first_planned_m": s["planned_first_m"],
            "layer_area_at_plan_pct": s["area_at_plan_pct"], "layer_coverage_at_plan_pct": s["coverage_at_plan_pct"]}
+    if s.get("area_full_at_plan_pct") is not None:
+        out["layer_area_full_at_plan_pct"] = s["area_full_at_plan_pct"]
     if s.get("first_cell_m") is not None:
         out["layer_first_cell_m"] = s["first_cell_m"]
         out["layer_first_vs_plan"] = s.get("first_vs_plan")
@@ -636,6 +741,9 @@ def wall_summary(per: dict) -> dict:
                                                     for v in planned) / area, 2)
         out["coverage_at_plan_pct"] = round(sum(float(v.get("coverage_at_plan_pct") or 0.0) * int(v["faces"])
                                                 for v in planned) / faces, 2)
+        if all("area_full_at_plan" in v for v in planned):
+            out["area_full_at_plan_pct"] = round(100.0 * sum(float(v["area_full_at_plan"]) * float(v["area_m2"])
+                                                             for v in planned) / area, 2)
         if out.get("first_cell_m") is not None:
             out["first_vs_plan"] = round(out["first_cell_m"] / p, 2)
         # CFDREQ-24: the wall share at the planned height with no jump to the cell above, the share under one, and
@@ -731,6 +839,6 @@ def requested_layers_for(workspace) -> tuple[int, int, int]:
     return (stated or in_dict), stated, in_dict
 
 
-__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "census",
-           "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
+__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "CORE_JUMP_WARN", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN",
+           "PLAN_FIRST_TOL", "census", "core_jump", "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
            "wall_summary"]

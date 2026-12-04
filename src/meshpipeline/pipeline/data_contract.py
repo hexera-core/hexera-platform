@@ -538,6 +538,8 @@ STATE_FIELDS: dict[str, str] = {
                              "fact read by the executor/runners, NOT an engine-native param",
     "up_axis":               "which way is up in the file, as confirmed on the stage (+z, -y, ...): the "
                              "ground is laid under it (INS-9); '' = +z up",
+    "reference_length_typed": "True when the user typed the reference length on the stage (the far field is then "
+                              "said in their length); None when not known - the engine compares it with the body",
     "closed_holes":          "the holes the user marked not an opening on the stage (INS-54): the inside "
                              "wrap closes the ones that open into the fluid with a wall lid; [] = none",
     "leak_closing":          "the leak size the user confirmed on the stage (INS-8): every leak of the "

@@ -46,6 +46,40 @@ def _names(patches) -> dict:
     return out
 
 
+def _box_fields(patches, ground: dict | None) -> dict:
+    """LAD-cfd-912: the plan's box patches ({"box_patches": names, "box_roles": name -> approved type}, when split) and
+    the sentence of which box is built and why."""
+    from meshpipeline.engines.bodyfit import box_patches as BP
+    names, words = BP.box_choice(patches, ground)
+    out: dict = {"box_words": words, "rule_box": BP.RULE}
+    if names:
+        types = {str(p.get("name")): str(p.get("type") or "") for p in patches if isinstance(p, dict)}
+        out.update(box_patches=names, box_roles={n: types.get(n, "") for n in names.values()})
+    return out
+
+
+def reference_length_words(ff: dict, bmin, bmax, ax: int) -> str:
+    """Whose reference length the far field is measured in: the user's (they typed one, or it is not the body's own
+    length along the flow), else the body's length along the flow - our default. A plan that carries
+    `reference_length_typed` (or `reference_length_proposed`) is read by that flag; else the length is compared with
+    the body's own (within REF_SAME)."""
+    ref = ff.get("reference_length_m")
+    if not ref:
+        return "the body's length along the flow"
+    if ff.get("reference_length_typed") is not None:
+        typed = bool(ff.get("reference_length_typed"))
+    elif ff.get("reference_length_proposed") is not None:
+        typed = not bool(ff.get("reference_length_proposed"))
+    else:
+        own = float(bmax[ax]) - float(bmin[ax])
+        typed = own <= 0 or abs(float(ref) - own) > REF_SAME * own
+    return "your reference length" if typed else "the body's length along the flow (our default)"
+
+
+#: a reference length within this share of the body's own length along the flow is that length (our default)
+REF_SAME = 0.02
+
+
 def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax, ground: dict | None = None) -> None:
     """The reviewer's surface: the body under its wall name and the box under the far field's, its floor under the
     ground's when the body stands on one (metres)."""
@@ -155,9 +189,10 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     ax, sign = FF.flow_axis_of(flow_axis)
     margins = FF.margins_from(None, ff.get("requested_extents"), read_request_txt(ws))
     ruler = FF.ruler_of(bmin, bmax, flow_axis, ff.get("reference_length_m"))
-    ruler_from = "your reference length" if ff.get("reference_length_m") else "the body's length along the flow"
+    ruler_from = reference_length_words(ff, bmin, bmax, ax)
     dmin, dmax = FF.far_field_box(bmin, bmax, margins, flow_axis=flow_axis,
-                                  reference_length_m=ff.get("reference_length_m"))
+                                  reference_length_m=ff.get("reference_length_m"),
+                                  up_axis=ff.get("up_axis") or (state or {}).get("up_axis"))
     dmin, dmax = list(dmin), list(dmax)
     ground = ground_of(tris, state, ax)
     fixed: set = set()
@@ -198,6 +233,21 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     # PLAN-cfd-10: the body's sharp edges (metres), measured on the staged triangles - their finer bands are priced
     from meshpipeline.engines.bodyfit.edge_sizing import sharp_length
     edge_m = sharp_length(tris)
+    # PLAN-cfd-902: the curved faces' finer cells, read on the staged triangles once per wall cell tried
+    from meshpipeline.engines.bodyfit.edge_sizing import curve_extra_triangles, curve_sizes
+    try:
+        c_sizes = curve_sizes(tris, points=P.CURVATURE_POINTS)
+    except Exception:  # noqa: BLE001 - a body the read cannot follow is planned as before
+        logger.warning("curve sizes not read on the staged body", exc_info=True)
+        c_sizes = None
+    curve_memo: dict[float, float] = {}
+
+    def curve_tris(hh: float) -> float:
+        if c_sizes is None:
+            return 0.0
+        if hh not in curve_memo:
+            curve_memo[hh] = curve_extra_triangles(c_sizes, hh, min(h_min, hh))
+        return curve_memo[hh]
 
     # CFDREQ-new3: a cell growth asked is the fill's growth (cells grow by rate x distance: neighbours g = 1 + rate);
     # a size asked in the wake is the near wake's cell
@@ -213,7 +263,7 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     def estimate(hh: float, n: int = n_guess) -> int:
         return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
-                                wake_m=wake_of(hh), growth_rate=rate, edge_m=edge_m)
+                                wake_m=wake_of(hh), growth_rate=rate, edge_m=edge_m, curve_triangles=curve_tris(hh))
     coarse_words = ""
     # CFDREQ-new4: the user's "about N" cells is aimed at both ways - fit_budget holds a plan over it, aim_wall makes
     # one under it finer - on the estimate with the layers the stack really has
@@ -223,13 +273,14 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
         if aim:
             h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate, h_min=h_min)
-    lay = P.layer_plan(ask, h, ruler, ruler_from)
+    # CFDREQ-new12: a file that will be wrapped first is told, where a layer count is set, that the wrap may cut it
+    lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
     if aim and ask.wall_m is None and int(lay["layers"]) != n_guess:
         def estimate_n(hh: float) -> int:
             return estimate(hh, int(lay["layers"]))
         h, _est, coarse_words = P.fit_budget(wall_m=h_rule, budget=budget, estimate=estimate_n, typed=typed)
         h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate_n, h_min=h_min)
-        lay = P.layer_plan(ask, h, ruler, ruler_from)
+        lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
     if aim and ask.wall_m is None and abs(h / h_rule - 1.0) > 1e-4:
         coarse_words = (f"the wall cells were made {max(h, h_rule) / min(h, h_rule):.2g} times "
                         f"{'finer' if h < h_rule else 'coarser'} ({P._mm(h_rule)} to {P._mm(h)}) for the "
@@ -263,7 +314,11 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "planned_minutes": round(P.plan_minutes(est_cells), 1), "long_plan_words": P.long_plan_words(est_cells),
             # PLAN-cfd-10: the sharp edges' length and the wall triangles their bands add (in the estimate above)
             "rule_edges": P.RULE_EDGES, "edge_m": edge_m, "edge_triangles": P.edge_triangles(edge_m, h),
+            # PLAN-cfd-902: the curved faces' finer wall triangles read on the staged body, and every finer one as meshed
+            "curve_triangles": round(curve_tris(h), 1), "fine_triangles": round(P.fine_triangles(edge_m, h, curve_tris(h)), 1),
             "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
+            # LAD-cfd-912: the box's own inlet, outlet, sides and top under a body on the ground, when approved
+            **_box_fields(state.get("intake_patches") or [], ground),
             # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
             "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
                      # WRAP-4: the user asked for the detail (a typed wall or mesh size, a finer detail preference):
@@ -464,12 +519,21 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
         if pocket:
             lines.append(str(pocket)[0].upper() + str(pocket)[1:] + ".")
+        # LAD-cfd-912: which box was built and why (the split the plan named, or why it is one far-field patch)
+        box_words = str(plan.get("box_words") or "")
+        if plan.get("box_patches") and not (rec.get("box") or {}).get("split"):
+            box_words = ("The box's inlet, outlet, sides and top could not be split in this mesh, so they are one "
+                         "far-field patch with the ground apart: split them in your solver.")
+        if box_words:
+            lines.append(box_words)
         if lines:
             await _tell(publish, " ".join(lines), "bodyfit:route")
         said = str((rec.get("filler") or {}).get("sentence") or "")
         if said:
             # LAD-cfd-24: how the air was filled, in one line (cubes, or plain tetrahedra and why)
             await _tell(publish, said, "bodyfit:filler")
+        from meshpipeline.engines.bodyfit.internal import say_core_jump
+        await say_core_jump(ws, result, publish)
         wq = (result.get("quality") or {}).get("wrap") if isinstance(result.get("quality"), dict) else None
         if isinstance(wq, dict) and wq.get("words"):
             # WRAP-6: never silent about wrapping - the part's own numbers, and the first cells against the ask

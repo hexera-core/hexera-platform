@@ -121,6 +121,87 @@ def sharp_length(tris: np.ndarray, *, deg: float = SHARP_DEG) -> float:
     return float(np.linalg.norm(V[E[k, 0]] - V[E[k, 1]], axis=1).sum())
 
 
+#: PLAN-cfd-902 (placeholder id), THE ESTIMATE COUNTS THE CURVED FACES' CELLS. The plan priced a wall of plain wall
+#: cells plus the sharp edges' bands; the curved faces' finer cells (CURVATURE_POINTS a turn, down to curve_floor) and
+#: their grading were left out - the Windsor body planned 0.36-0.42 M cells and built 1.45-1.56 M (dev and lab, 2 Dec).
+#: Read on the staged triangles: each smooth edge's turn over the distance between its two triangles' centres is the
+#: curvature there; a triangle's cell is 2 pi / (points x curvature) between the floor and h, then no cell is more than
+#: `rate` per unit distance coarser than its neighbour's (the grading field, PLAN-cfd-901).
+def curve_sizes(tris: np.ndarray, *, points: float = 48.0, deg: float = SHARP_DEG) -> dict:
+    """PLAN-cfd-902: per staged triangle its area and the cell its curvature asks (inf on flat ones), with the
+    neighbour pairs and their centres' distances - the part of the count that does not depend on the wall cell."""
+    t = np.asarray(tris, float).reshape(-1, 3, 3)
+    if not len(t):
+        return {"area": np.zeros(0), "size": np.zeros(0), "tris": np.zeros((0, 3, 3))}
+    from meshpipeline.cad.alpha_wrap.mesh_ops import weld
+    diag = float(np.linalg.norm(np.ptp(t.reshape(-1, 3), axis=0)))
+    V, F = weld(t, tol=1e-9 * max(diag, 1e-300))
+    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    if not len(F):
+        return {"area": area, "size": np.full(len(area), np.inf), "tris": np.zeros((0, 3, 3))}
+    E, pairs, ang = _consistent_normals(V, F)
+    # the turn's run: half of each triangle's width across the shared edge (2 x area / edge), summed - a facet strip's
+    # own width on a cylinder or a fillet, whose long facets' centres stand anywhere along it
+    el = np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1)
+    dist = (area[pairs[:, 0]] + area[pairs[:, 1]]) / np.maximum(el, 1e-300)
+    smooth = (ang <= float(deg)) & (ang > 0.25) & (dist > 0)
+    kap = np.zeros(len(F))
+    k_e = np.radians(ang[smooth]) / dist[smooth]
+    for j in (0, 1):
+        np.maximum.at(kap, pairs[smooth, j], k_e)
+    size = np.where(kap > 0, 2.0 * math.pi / (float(points) * np.maximum(kap, 1e-300)), np.inf)
+    return {"area": area, "size": size, "tris": V[F]}
+
+
+#: PLAN-cfd-902: the staged triangles are split until no edge is over this share of the wall cell before the grading is
+#: read (a staged facet is often many wall cells long, and its centre alone misses the graded band beside a fillet),
+#: at most this many pieces; each piece is graded against its nearest GRADE_NEIGHBOURS pieces
+SPLIT_SHARE = 0.5
+SPLIT_MAX = 1_500_000
+GRADE_NEIGHBOURS = 10
+
+
+def _split_until(t: np.ndarray, size: np.ndarray, edge: float) -> tuple[np.ndarray, np.ndarray]:
+    """Triangles (k, 3, 3) split at their edge midpoints into four until no edge is longer than `edge` (or SPLIT_MAX
+    pieces), each piece keeping its parent's size."""
+    for _ in range(12):
+        L = np.max(np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2), axis=1)
+        big = L > edge
+        if not big.any() or len(t) + 3 * int(big.sum()) > SPLIT_MAX:
+            break
+        a, b, c = t[big, 0], t[big, 1], t[big, 2]
+        ab, bc, ca = 0.5 * (a + b), 0.5 * (b + c), 0.5 * (c + a)
+        kids = np.concatenate([np.stack(x, axis=1) for x in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+        t = np.concatenate([t[~big], kids])
+        size = np.concatenate([size[~big], np.tile(size[big], 4)])
+    return t, size
+
+
+def curve_extra_triangles(cs: dict, h: float, floor: float, *, rate: float = EDGE_RATE, passes: int = 400) -> float:
+    """PLAN-cfd-902: the wall triangles the curved faces and their grading add over a wall of plain h cells (the
+    staged triangles' unit). `cs` from curve_sizes."""
+    area = cs["area"]
+    if not len(area) or h <= 0:
+        return 0.0
+    from scipy.spatial import cKDTree
+    t, s = _split_until(cs["tris"], np.clip(cs["size"], curve_floor(h, floor), float(h)), SPLIT_SHARE * float(h))
+    a = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    c = t.mean(axis=1)
+    k = min(GRADE_NEIGHBOURS + 1, len(c))
+    d, nb = cKDTree(c).query(c, k=k)
+    d, nb = np.atleast_2d(d)[:, 1:], np.atleast_2d(nb)[:, 1:]
+    r = max(float(rate), 1e-9)
+    if not (s < float(h)).any():
+        return 0.0
+    if nb.size:
+        for _ in range(int(passes)):
+            new = np.minimum(s, (s[nb] + r * d).min(axis=1))
+            if np.allclose(new, s, rtol=1e-6, atol=0.0):
+                break
+            s = new
+    return float(max(0.0, (a / (TRI_AREA * s * s)).sum() - a.sum() / (TRI_AREA * float(h) ** 2)))
+
+
 def skin_edges(V: np.ndarray, F: np.ndarray, *, deg: float = SHARP_DEG) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """PLAN-cfd-10 on a triangle skin (a wrapped wall): (the sharp edges (k, 2), their two triangles (k, 2), the turn
     in degrees), the same test as the CAD's curves."""
@@ -308,6 +389,50 @@ def clear_fields(gmsh) -> None:
     gmsh.model.mesh.clear()
     for f in list(gmsh.model.mesh.field.list()):
         gmsh.model.mesh.field.remove(int(f))
+
+
+#: PLAN-cfd-901 (placeholder id), THE WALL GRADES SMOOTHLY AND ITS CURVES STOP AT A SIXTEENTH. (1) gmsh's curvature
+#: sizing asks 48 cells a turn on every curved face, down to the plan's smallest cell (the body's size / 4000): the
+#: Windsor body's 1 mm fillets at its pins took 0.26 mm cells - 128,148 of its 209,388 wall triangles under 0.5 mm,
+#: the wall 12x finer than planned, its cells 4.3x the plan (dev, 2 Dec). The curved faces' cells now stop where the
+#: sharp edges' do (EDGE_FLOOR_DIV: a sixteenth of the wall cell). (2) Each face's cells now grow from its curves'
+#: cells at EDGE_RATE per unit distance (gmsh's Extend field) instead of jumping: with no spreading across faces
+#: (PLAN-cfd-10) a fillet's fine curve cells met the flat face's wall cells head on, a 7.7x jump across one edge and a
+#: band of slivers along every smooth face boundary (lab, Windsor: neighbour size jump p99 2.68 -> 1.38, max 7.68 ->
+#: 2.22; smallest triangle angle p01 9.2 -> 36.7 deg; 209,392 -> 109,072 triangles).
+RULE_SMOOTH = "PLAN-cfd-901"
+RULE_ESTIMATE = "PLAN-cfd-902"
+CURVE_FLOOR_DIV = EDGE_FLOOR_DIV
+
+
+def curve_floor(h: float, floor: float) -> float:
+    """PLAN-cfd-901: the smallest wall cell the curvature sizing may ask - max(the plan's floor, h / CURVE_FLOOR_DIV)."""
+    return float(min(float(h), max(float(floor), float(h) / CURVE_FLOOR_DIV)))
+
+
+def grade_field(gmsh, *, h: float, floor: float, surfaces: list[int] | None = None, rate: float = EDGE_RATE) -> int:
+    """PLAN-cfd-901: a field growing each surface's cells from its curves' cells to `h` at `rate` per unit distance
+    (gmsh Extend, linear). `surfaces`: only these (others get no bound from it); None = every surface."""
+    field = gmsh.model.mesh.field
+    if surfaces is None:
+        curves = [c for _d, c in gmsh.model.getEntities(1)]
+    else:
+        cs: set[int] = set()
+        for s in surfaces:
+            cs.update(int(abs(c)) for c in gmsh.model.getAdjacencies(2, int(s))[1])
+        curves = sorted(cs)
+    f = field.add("Extend")
+    field.setNumbers(f, "CurvesList", curves)
+    field.setNumber(f, "DistMax", max(float(h) - float(floor), 0.0) / max(float(rate), 1e-9))
+    field.setNumber(f, "SizeMax", float(h))
+    field.setNumber(f, "Power", 1.0)
+    if surfaces is None:
+        return f
+    r = field.add("Restrict")
+    field.setNumber(r, "InField", f)
+    field.setNumbers(r, "SurfacesList", [int(s) for s in surfaces])
+    field.setNumbers(r, "CurvesList", curves)
+    return r
 
 
 def set_background(gmsh, ids: list[int]) -> int | None:

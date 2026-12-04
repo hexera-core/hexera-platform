@@ -771,7 +771,7 @@ def _external_fluid(gmsh, ws, spec, discrete, surfaces, bmin, bmax, h, ports):
     margins = margins_from(spec.get("domain_margin"), ffr.get("requested_extents"), request_txt)
     ruler = ruler_of(bmin, bmax, ffr.get("flow_axis"), ffr.get("reference_length_m"))
     dmin, dmax = far_field_box(bmin, bmax, margins, flow_axis=ffr.get("flow_axis"),
-                               reference_length_m=ffr.get("reference_length_m"))
+                               reference_length_m=ffr.get("reference_length_m"), up_axis=ffr.get("up_axis"))
     if discrete:
         vols, far = external_fluid_discrete(gmsh, surfaces, dmin, dmax)
         body = list(surfaces)

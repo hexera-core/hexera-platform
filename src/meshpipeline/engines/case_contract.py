@@ -424,6 +424,11 @@ def _bodyfit_boundary(ws: Path) -> CaseBoundary | None:
         inner.update({str(p["name"]): str(p.get("role") or "") for p in spec.get("ports") or [] if p.get("name")})
         return CaseBoundary(patches=inner, kind="roles", authored_by=RENDERER)
     patches = {str(spec.get("wall_name") or "body"): "wall", str(spec.get("far_name") or "farfield"): "farfield"}
+    if isinstance(spec.get("box_patches"), dict) and spec["box_patches"]:
+        # LAD-cfd-912: the box split into the approved inlet, outlet, sides and top - no far-field patch is written
+        patches.pop(str(spec.get("far_name") or "farfield"), None)
+        roles = spec.get("box_roles") or {}
+        patches.update({str(n): str(roles.get(n) or k) for k, n in spec["box_patches"].items()})
     if spec.get("inlet_name") and spec.get("outlet_name"):
         patches.update({str(spec["inlet_name"]): "inlet", str(spec["outlet_name"]): "outlet"})
     if isinstance(spec.get("ground"), dict) and spec["ground"].get("name"):

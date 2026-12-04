@@ -106,8 +106,57 @@ def test_plan_estimate_prices_the_edges():
           "domain_max": [5, 5, 5], "wake_min": [0, 0, 0], "wake_max": [1, 1, 1], "wake_m": 0.05}
     base = P.estimate_cells(**kw)
     more = P.estimate_cells(**kw, edge_m=2.0)
-    assert more - base == pytest.approx(P.edge_triangles(2.0, 0.01) * 6, abs=2)
+    # PLAN-cfd-902: as the wall meshes them, each with its prisms and the fill over it
+    each = 5 + P.FILL_PER_FINE_TRIANGLE
+    assert more - base == pytest.approx(P.FINE_WALL_FACTOR * P.edge_triangles(2.0, 0.01) * each, abs=2)
+    curved = P.estimate_cells(**kw, curve_triangles=1000.0)
+    assert curved - base == pytest.approx(P.FINE_WALL_FACTOR * 1000.0 * each, abs=2)
     assert P.CURVATURE_POINTS == 48
+
+
+def _cylinder_tris(r: float, length: float, n: int = 48, m: int = 4) -> np.ndarray:
+    """A closed faceted cylinder (n facets round, m along, flat caps), (k, 3, 3)."""
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    zs = np.linspace(0, length, m + 1)
+    ring = [np.column_stack([r * np.cos(a), r * np.sin(a), np.full(n, z)]) for z in zs]
+    tris = []
+    for k in range(m):
+        for i in range(n):
+            j = (i + 1) % n
+            p, q, s, t = ring[k][i], ring[k][j], ring[k + 1][j], ring[k + 1][i]
+            tris += [(p, q, s), (p, s, t)]
+    for z, ring_k, flip in ((0.0, ring[0], True), (length, ring[-1], False)):
+        c = np.array([0.0, 0.0, z])
+        for i in range(n):
+            j = (i + 1) % n
+            tris.append((c, ring_k[j], ring_k[i]) if flip else (c, ring_k[i], ring_k[j]))
+    return np.asarray(tris, float)
+
+
+def test_curve_sizes_read_the_radius_and_the_estimate_prices_a_thin_rod():
+    # PLAN-cfd-902: a 1 mm rod 40 mm long on a wall of 4 mm cells: its sides ask 2 pi / 48 mm, floored at 4 / 16
+    t = _cylinder_tris(1.0, 40.0)
+    cs = ES.curve_sizes(t)
+    side = cs["size"][np.isfinite(cs["size"])]
+    assert np.median(side) == pytest.approx(2 * math.pi / 48, rel=0.05)
+    extra = ES.curve_extra_triangles(cs, 4.0, 0.01)
+    rod = 2 * math.pi * 40.0 / (ES.TRI_AREA * 0.25 ** 2)          # the side at the floor alone
+    assert 0.9 * rod < extra < 2.0 * rod
+    assert ES.curve_floor(4.0, 0.01) == pytest.approx(0.25) and ES.curve_floor(4.0, 0.5) == pytest.approx(0.5)
+
+
+def test_a_flat_body_adds_no_curve_cells():
+    cs = ES.curve_sizes(_cube(4, 10.0))
+    assert not np.isfinite(cs["size"]).any()
+    assert ES.curve_extra_triangles(cs, 1.0, 0.01) == 0.0
+
+
+def test_the_wall_count_prices_finer_triangles_past_the_plan_with_their_fill():
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_cells
+    spec = {"estimated_cells": 1000, "wall_m": 0.1, "wall_area_m2": 0.433, "layers": 4, "edge_triangles": 50.0,
+            "fine_triangles": 80.0}
+    assert wall_cells(spec, 180) == 1000                              # 100 plain + 80 finer: the plan
+    assert wall_cells(spec, 190) == int(1000 + 10 * (4 + P.FILL_PER_FINE_TRIANGLE))
 
 
 def test_wall_count_does_not_count_the_planned_edges_twice():
@@ -216,3 +265,49 @@ def test_a_wall_with_shared_edges_is_meshed_again_without_those_edge_cells_then_
     assert ES.retry_rows([], {1}, 2) is None                   # nothing more to take away: the wall stands as meshed
     assert ES.retry_rows(rows, set(), 0) == []                 # shared edges on no sized curve: straight to none
     assert ES.retry_rows(rows, {33}, ES.SHARED_RETRIES) is None
+
+
+def _jumps(model):
+    """The size ratio across every shared edge of the 2D mesh (larger over smaller), and the triangle sizes."""
+    import numpy as np
+    tag, xyz, _ = model.model.mesh.getNodes()
+    X = np.zeros((int(tag.max()) + 1, 3))
+    X[tag.astype(np.int64)] = np.asarray(xyz).reshape(-1, 3)
+    _t, en = model.model.mesh.getElementsByType(2)
+    T = np.asarray(en, np.int64).reshape(-1, 3)
+    a = 0.5 * np.linalg.norm(np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]]), axis=1)
+    s = np.sqrt(a / 0.433)
+    E = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    f = np.tile(np.arange(len(T)), 3)
+    o = np.lexsort((E[:, 1], E[:, 0]))
+    E, f = E[o], f[o]
+    i = np.flatnonzero(np.all(E[1:] == E[:-1], axis=1))
+    r = s[f[i]] / s[f[i + 1]]
+    return np.maximum(r, 1.0 / r), s
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+def test_a_small_fillet_grades_into_the_flat_faces(model, smooth):
+    # PLAN-cfd-901: a 40 mm block with a 0.3 mm fillet on one edge, wall cell 4 mm: the fillet's curvature cells stop at
+    # 4 / 16 and the flat faces grow from them; without the grading the cells jump at the fillet's tangent edges
+    b = model.model.occ.addBox(0, 0, 0, 40, 40, 40)
+    model.model.occ.fillet([b], [1], [0.3])
+    model.model.occ.synchronize()
+    h = 4.0
+    floor = ES.curve_floor(h, 0.004)
+    ids, _rec = ES.edge_fields(model, ES.sharp_curves(model), h=h, floor=floor, rate=0.15)
+    if smooth:
+        ids.append(ES.grade_field(model, h=h, floor=floor))
+    ES.set_background(model, ids)
+    model.option.setNumber("Mesh.MeshSizeFromCurvature", 48)
+    model.option.setNumber("Mesh.MeshSizeMax", h)
+    model.option.setNumber("Mesh.MeshSizeMin", floor)
+    model.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    model.option.setNumber("Mesh.Algorithm", 6)
+    model.model.mesh.generate(2)
+    r, s = _jumps(model)
+    assert s.min() > 0.5 * floor
+    if smooth:
+        assert np.percentile(r, 99) < 1.6 and r.max() < 3.0
+    else:
+        assert r.max() > 3.0

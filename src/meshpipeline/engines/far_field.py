@@ -93,11 +93,37 @@ def ruler_of(bbox_min, bbox_max, flow_axis: str | None, reference_length_m: floa
     return max(float(bbox_max[k]) - float(bbox_min[k]) for k in range(3)) or 1.0
 
 
+#: the rule the side and vertical margins' axes are set by (side_and_vertical)
+RULE_AXES = "LAD-cfd-913"
+
+
+def up_index(up_axis) -> int | None:
+    """The axis index of a confirmed up axis ('+y', 'z', 1), or None when none is given or it cannot be read."""
+    if up_axis is None or isinstance(up_axis, bool):
+        return None
+    if isinstance(up_axis, int):
+        return up_axis if 0 <= up_axis <= 2 else None
+    s = str(up_axis).strip().lower().lstrip("+-")
+    return _AXES.get(s[:1]) if s else None
+
+
+def side_and_vertical(flow: int, up_axis=None) -> tuple[int, int]:
+    """(the side axis, the vertical axis) across a flow along `flow`: the vertical is the confirmed UP axis when it is
+    not the flow's (LAD-cfd-913: a Y-up file had its `side` margin put on y, its height, and `vert` on z, its width);
+    else, as before, the two remaining axes in (x, y, z) order - the gate's legacy reading, Z up."""
+    rest = [j for j in range(3) if j != int(flow)]
+    u = up_index(up_axis)
+    if u is not None and u in rest:
+        return next(j for j in rest if j != u), u
+    return rest[0], rest[1]
+
+
 def far_field_box(bbox_min, bbox_max, margins: Mapping, *, flow_axis: str | None = None,
-                  reference_length_m: float | None = None) -> tuple[list[float], list[float]]:
+                  reference_length_m: float | None = None, up_axis=None) -> tuple[list[float], list[float]]:
     """(domain_min, domain_max): the body box grown by `margins` (in rulers) - upstream against the
-    flow, downstream with it, `side` on the first remaining axis and `vert` on the second, in
-    (x, y, z) order, exactly as the gate reads them."""
+    flow, downstream with it, `side` across the flow and level, `vert` along the confirmed up axis
+    (side_and_vertical; with no up axis the remaining axes in (x, y, z) order), exactly as the gate
+    reads them."""
     i, sign = flow_axis_of(flow_axis)
     r = ruler_of(bbox_min, bbox_max, flow_axis, reference_length_m)
     up, down = float(margins.get("up", 0.0)), float(margins.get("down", 0.0))
@@ -107,7 +133,7 @@ def far_field_box(bbox_min, bbox_max, margins: Mapping, *, flow_axis: str | None
     lo, hi = (up, down) if sign > 0 else (down, up)
     dmin[i] -= lo * r
     dmax[i] += hi * r
-    rest = [j for j in range(3) if j != i]
+    rest = list(side_and_vertical(i, up_axis))
     dmin[rest[0]] -= side * r
     dmax[rest[0]] += side * r
     dmin[rest[1]] -= vert * r

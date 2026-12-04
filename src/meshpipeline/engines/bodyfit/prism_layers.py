@@ -118,6 +118,12 @@ class LayerStack:
     #: THE STACK MEETS A PLANE (build's `meets`): per meet {"nodes", "normal", "origin", "loops" (wall-node loops
     #: along the wall's open rim on that plane)}; None = no meet
     meets: list | None = None
+    #: CFDREQ-904: the kept-first level heights per scale (profile_table); None = every height scaled by s
+    table: np.ndarray | None = None
+
+    def heights(self, nodes) -> np.ndarray:
+        """(len(nodes), n + 1) the level heights of these nodes' columns (mm)."""
+        return scaled_heights(self.H, self.s[np.asarray(nodes, dtype=np.int64)], self.table)
 
     def meet_rings(self) -> list[list[np.ndarray]]:
         """Per meet, its rim loops as the TOP points' ids (`points()`): the ring the stack's top leaves in the plane - a
@@ -165,8 +171,9 @@ class LayerStack:
         P = np.zeros((int(ids.max()) + 1, 3))
         P[: len(self.V)] = self.V
         nodes = self.live_nodes() if self.n else np.zeros(0, dtype=np.int64)
+        Hn = self.heights(nodes)
         for lev in range(1, self.n + 1):
-            P[ids[nodes, lev]] = self.V[nodes] + self.D[nodes] * (self.s[nodes] * self.H[lev])[:, None]
+            P[ids[nodes, lev]] = self.V[nodes] + self.D[nodes] * Hn[:, lev][:, None]
         return P
 
     def border_edges(self) -> np.ndarray:
@@ -315,6 +322,105 @@ def _three_distinct(f: np.ndarray) -> np.ndarray:
 
 def stack_heights(first: float, growth: float, n: int) -> np.ndarray:
     return np.concatenate([[0.0], np.cumsum(float(first) * float(growth) ** np.arange(int(n)))])
+
+
+#: CFDREQ-904 (placeholder id), THE FIRST LAYER IS KEPT WHERE THE STACK IS LOWERED. A node whose stack must stand lower
+#: than the plan (a concave corner, a gap, a top layer too tall for its wall face) keeps the planned first layer and
+#: every layer: the growth comes down until the stack fits, and only a stack lower than the layer count times the first
+#: layer is thinned evenly. Scaling the whole column instead thinned the first cell with it: the Windsor body's first
+#: cell came out at 0.57 of the one asked (0.52 for 0.90 mm, dev 2 Dec) because its top layer (4.95 mm) was a shade
+#: over FLAT_TOP of its 16.5 mm wall cells - so every node was lowered, the first layer most of all.
+KEEP_FIRST = True
+#: Internal walls (engines/bodyfit/internal_mesh) build with keep_first=False for now: on the lab's 32 mm tee the
+#: kept-first route iP missed a check and the run took route iA (full stack 92.6 -> 93.7% but worst non-orthogonality
+#: 65.9 -> 66.9), and a rectangular bend's full stack read 97.7 -> 84.2% (lab, 3 Dec) - measured, not yet mended
+#: CFDREQ-904 amended, KEPT NO MORE THAN THE WALL TREATMENT NEEDS. Keeping the whole first layer on every lowered column
+#: cost the external walls their quality: worst skewness 5.14 -> 7.44 (Windsor on the ground), 5.45 -> 10.27 (kp505),
+#: 4.79 -> 5.57 (car with wheels), the whole stack on 88.9 -> 83.5% (car) and 91.9 -> 84.8% (kp505) of the wall - and
+#: with the old scaling alone each was as good as the old wall or better (lab, 3 Dec: 5.17, 5.10, 4.66; 96.4, 94.9,
+#: 91.5%). A thinner first cell only matters where it leaves the wall treatment: a resolved wall's first cell under the
+#: plan is still at y+ under 1, a wall-function one under y+ 30 is in the buffer layer. So a lowered column is scaled as
+#: before down to `first_floor` of the plan's first layer (the wall functions' y+ 30 over the plan's y+), and keeps that
+#: first layer below it, its growth lowered to fit; a resolved wall is scaled as before (build's first_floor None).
+KEEP_FIRST_YPLUS_FLOOR = 30.0
+#: CFDREQ-904's keep-first rule on wall-function walls (off: every lowered column scaled whole, as before). OFF: even
+#: kept only down to y+ 30 it still cost quality against the old wall (lab, 4 Dec, with the shared-face merge on both):
+#: kp505 whole stack 94.9% off vs 89.7% on (old wall 91.9%), saenotch worst skewness 2.34 off vs 2.59 on (old 2.40),
+#: Windsor on the ground 2.60 / 96.4% off vs 2.93 / 92.3% on. A first cell built thinner than asked is said on the
+#: y+ row with the y+ it gives (cfd_requirements CFDREQ-16/19), so the trade is told, not hidden.
+KEEP_FIRST_ON = False
+#: the scale grid the kept-first heights are tabled on (interpolated between)
+_PROFILE_STEPS = 2048
+
+
+def first_floor_of(spec: dict) -> float | None:
+    """CFDREQ-904 amended: the share of the planned first layer a lowered column keeps - the wall functions' y+ floor
+    over the plan's y+ (wall functions only; None: a resolved wall or a plan with no y+, scaled as before)."""
+    if not KEEP_FIRST_ON or str(spec.get("layer_treatment") or "") != "functions":
+        return None
+    yp = float(spec.get("y_plus") or 50.0)
+    return float(min(1.0, KEEP_FIRST_YPLUS_FLOOR / yp)) if yp > 0 else None
+
+
+def profile_table(H: np.ndarray, keep_first: bool | None = None, first_floor: float = 1.0) -> np.ndarray | None:
+    """CFDREQ-904: (steps + 1, n + 1) level heights per stack scale s on np.linspace(0, 1, steps + 1) - the stack s x
+    the planned height tall; scaled whole (s x every height) while its first layer stays at least `first_floor` of the
+    planned one, then that first layer kept and the growth lowered to fit; a stack under n such first layers is n even
+    layers. None: the old rule (every height scaled by s), or a stack with no growth to give."""
+    H = np.asarray(H, dtype=float)
+    n = len(H) - 1
+    if not (KEEP_FIRST if keep_first is None else keep_first) or n < 2:
+        return None
+    ff = float(min(1.0, max(float(first_floor), 1e-6)))
+    first, total = ff * float(H[1]), float(H[-1])
+    if total <= n * first * (1.0 + 1e-9):
+        return None
+    S = np.linspace(0.0, 1.0, _PROFILE_STEPS + 1)
+    tab = np.zeros((len(S), n + 1))
+    lev = np.arange(n + 1, dtype=float)
+    g_hi = float((H[2] - H[1]) / max(float(H[1]), 1e-300))
+    for i, sv in enumerate(S):
+        want = sv * total
+        if sv >= ff:
+            tab[i] = sv * H
+            continue
+        if want <= n * first:
+            tab[i] = lev * (want / n)
+            continue
+        lo, hi = 1.0, max(g_hi, 1.0 + 1e-12)
+        for _ in range(60):                       # the growth whose n layers from `first` make `want`
+            g = 0.5 * (lo + hi)
+            tot = first * n if g - 1.0 < 1e-12 else first * (g ** n - 1.0) / (g - 1.0)
+            lo, hi = (g, hi) if tot < want else (lo, g)
+        g = 0.5 * (lo + hi)
+        tab[i] = np.concatenate([[0.0], np.cumsum(first * g ** np.arange(n))])
+        tab[i] *= want / max(tab[i][-1], 1e-300)  # exact total (the bisection's last digits)
+    tab[-1] = H
+    return tab
+
+
+def scaled_heights(H: np.ndarray, s, table: np.ndarray | None = None) -> np.ndarray:
+    """(len(s), n + 1) the level heights of columns at scales `s` (0..1): CFDREQ-904's kept-first table when given,
+    else every planned height times s."""
+    s = np.clip(np.atleast_1d(np.asarray(s, dtype=float)), 0.0, 1.0)
+    H = np.asarray(H, dtype=float)
+    if table is None:
+        return s[:, None] * H[None, :]
+    x = s * (len(table) - 1)
+    i = np.minimum(np.floor(x).astype(np.int64), len(table) - 2)
+    w = (x - i)[:, None]
+    return table[i] * (1.0 - w) + table[i + 1] * w
+
+
+def scale_for_top(H: np.ndarray, top, table: np.ndarray | None = None) -> np.ndarray:
+    """The largest stack scale (0..1) per entry whose top layer is at most `top` (mm): FLAT_TOP's bound."""
+    top = np.atleast_1d(np.asarray(top, dtype=float))
+    H = np.asarray(H, dtype=float)
+    if table is None:
+        return np.minimum(1.0, top / max(float(H[-1] - H[-2]), 1e-300))
+    tops = table[:, -1] - table[:, -2]            # rises with the scale
+    S = np.linspace(0.0, 1.0, len(table))
+    return np.minimum(1.0, np.interp(top, tops, S, left=0.0, right=1.0))
 
 
 def _face_normals(V, T):
@@ -883,17 +989,17 @@ def _min_angle(P0, P1, P2) -> np.ndarray:
     return out
 
 
-def _shape_heights(V, T, D, s, H, E, rec, ds=None) -> np.ndarray:
+def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
-    triangle would be stretched, crowded or turned."""
+    triangle would be stretched, crowded or turned. `table`: CFDREQ-904's kept-first heights (the top layer of a
+    lowered column is then its own, not the planned one scaled)."""
     n = len(H) - 1
     if n == 0:
         return s
     _, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
-    top_layer = float(H[-1] - H[-2])
-    flat = np.minimum(1.0, FLAT_TOP * root / max(top_layer, 1e-300))
+    flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table)
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
     s = _ratio_limit(np.minimum(s, flat), E, ds)
     s[s < MIN_SCALE] = 0.0
@@ -1170,7 +1276,9 @@ def first_cells(stack: LayerStack, first: float) -> dict:
     (`first`), and the share of the wall at the asked height (within 1%) and at half of it or more."""
     V, T = stack.V, stack.T
     _nrm, area = _face_normals(V, T)
-    tri_s = stack.s[T].mean(axis=1) if len(T) else np.zeros(0)
+    # CFDREQ-904: each node's own first layer (kept at the plan on a lowered column), over the one asked
+    f_node = stack.heights(np.arange(len(V)))[:, 1] if stack.n else np.zeros(len(V))
+    tri_s = (f_node[T].mean(axis=1) / max(float(stack.H[1]), 1e-300)) if len(T) and stack.n else np.zeros(len(T))
     h = tri_s * float(first)
     tot = max(float(area.sum()), 1e-300)
     lay = tri_s > 0
@@ -1188,7 +1296,8 @@ def first_cells(stack: LayerStack, first: float) -> dict:
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
-          plan_scale=None, closing=None, meets=None) -> LayerStack:
+          plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
+          first_floor: float = 1.0) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -1210,6 +1319,11 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     T = np.asarray(T, dtype=np.int64)
     H = stack_heights(first, growth, n)
     total = float(H[-1])
+    # CFDREQ-904: a lowered column keeps its first layer (`keep_first`: None = KEEP_FIRST)
+    table = profile_table(H, keep_first, first_floor)
+    rec["keep_first"] = table is not None
+    if table is not None:
+        rec["keep_first_share"] = round(float(first_floor), 4)
     D, visible = directions(V, T, rec)
     E = _edges(T)
     kept_meets: list[dict] = []
@@ -1302,12 +1416,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     s = _ratio_limit(s, E, ds)
     s[s < MIN_SCALE] = 0.0
-    s = _shape_heights(V, T, D, s, H, E, rec, ds)
+    s = _shape_heights(V, T, D, s, H, E, rec, ds, table)
     forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
 
     def carries(s_):
         return (s_[T] > 0).any(axis=1) & ~forced
-    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None)
+    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
+                       table=table)
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
@@ -1432,7 +1547,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     rec["wall_slot_thinned_share"] = float(area[in_slot & stack.layered & (smin < 0.999)].sum() / tot)
     rec["wall_slot_bare_share"] = float(area[in_slot & (smax == 0)].sum() / tot)
     rec["slot_scale_min"] = float(stack.s[live].min()) if live.any() else None
-    rec["slot_first_layer_min_mm"] = float(stack.s[live].min() * H[1]) if live.any() and n else None
+    rec["slot_first_layer_min_mm"] = (float(stack.heights(np.flatnonzero(live))[:, 1].min())
+                                      if live.any() and n else None)
+    if n:
+        # CFDREQ-904: the wall whose first layer is the planned one (within 1%), every layer there
+        f_node = stack.heights(np.arange(len(V)))[:, 1]
+        kept = stack.layered & (f_node[T].min(axis=1) >= 0.99 * float(H[1]))
+        rec["wall_first_kept_share"] = float(area[kept].sum() / tot)
     rec["slot_gap_max_mm"] = float(slot_gap[slot_cut].max()) if slot_cut.any() else None
     return stack
 
@@ -1672,6 +1793,98 @@ def _with_hanging(faces: np.ndarray, hanging: dict) -> np.ndarray:
     return out
 
 
+#: LAD-cfd-906 (placeholder id), ONE FACE BETWEEN TWO MERGED LAYER CELLS. A fan cell (COLLAPSED_ONE_CELL: one cell wall
+#: to top) or a band cell of the step meets its neighbour through one level face per level - n thin faces stacked up the
+#: column. checkMesh reads each by itself: the line between the two cells' centres crosses the column at about half its
+#: height, far from the top level's face centre, against that face's own height (a tenth of the column): the Windsor
+#: body's fan cells read 7.44 (every one of its 312 faces past 4 was such a face, 1.2 mm columns in ten 0.12 mm levels;
+#: kp505 10.27; lab, 3 Dec). Written as the one face they are (the column's points round it, the levels' points on its
+#: sides) the face centre is the column's middle. Only where the levels' faces lie within MERGE_PLANE_DEG of one plane.
+MERGE_SHARED_FACES = True
+MERGE_PLANE_DEG = 10.0
+
+
+def _loop_of(members: list[list[int]]) -> list[int] | None:
+    """The one boundary loop of faces (each a point loop, all wound the same way) that tile a strip: their edges with
+    the shared ones taken out, chained. None when they do not make one simple loop."""
+    out: dict[int, int] = {}
+    seen: set[tuple[int, int]] = set()
+    for f in members:
+        for k, u in enumerate(f):
+            v = f[(k + 1) % len(f)]
+            if u == v:
+                continue
+            seen.add((u, v))
+    for u, v in seen:
+        if (v, u) in seen:
+            continue
+        if u in out:
+            return None
+        out[u] = v
+    if not out:
+        return None
+    start = next(iter(out))
+    loop = [start]
+    while True:
+        nxt = out.get(loop[-1])
+        if nxt is None:
+            return None
+        if nxt == start:
+            break
+        if len(loop) > len(out):
+            return None
+        loop.append(nxt)
+    return loop if len(loop) == len(out) else None
+
+
+def merge_shared_faces(P, faces: np.ndarray, own: np.ndarray, nei: np.ndarray, first_layer_cell: int,
+                       rec: dict | None = None) -> np.ndarray:
+    """LAD-cfd-906: per pair of layer cells (both numbered from `first_layer_cell`) that share more than one face, those
+    faces as one (written in the first's row; the others' rows emptied to -1, for the caller to drop) when they tile
+    one simple loop within MERGE_PLANE_DEG of one plane. `faces` oriented out of their owner. Returns the faces (wider
+    when a merged face needs it)."""
+    if not MERGE_SHARED_FACES or not len(faces):
+        return faces
+    inner = np.where((nei >= first_layer_cell) & (own >= first_layer_cell))[0]
+    if not len(inner):
+        return faces
+    key = own[inner].astype(np.int64) * (int(nei.max()) + 1) + nei[inner]
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    cut = np.flatnonzero(np.diff(ks)) + 1
+    groups = [g for g in np.split(inner[order], cut) if len(g) > 1]
+    merged: dict[int, list[int]] = {}
+    drop: list[int] = []
+    cos_min = np.cos(np.radians(MERGE_PLANE_DEG))
+    for g in groups:
+        members = [[int(x) for x in faces[i] if x >= 0] for i in g]
+        nrm = np.asarray([0.5 * np.cross(P[f], np.roll(P[f], -1, axis=0)).sum(axis=0) for f in members])
+        tot = nrm.sum(axis=0)
+        lt = float(np.linalg.norm(tot))
+        ln = np.linalg.norm(nrm, axis=1)
+        live = ln > 1e-12 * max(lt, 1e-300)
+        if lt <= 0 or (nrm[live] @ tot < cos_min * ln[live] * lt).any():
+            continue
+        loop = _loop_of(members)
+        if loop is None or len(set(loop)) != len(loop):
+            continue
+        merged[int(g[0])] = loop
+        drop += [int(i) for i in g[1:]]
+    if rec is not None:
+        rec["merged_shared_faces"] = {"rule": "LAD-cfd-906", "groups": len(merged), "faces_merged": len(merged) + len(drop)}
+    if not merged:
+        return faces
+    W = max(faces.shape[1], max(len(v) for v in merged.values()))
+    out = faces if W == faces.shape[1] else np.full((len(faces), W), -1, dtype=faces.dtype)
+    if out is not faces:
+        out[:, :faces.shape[1]] = faces
+    for i, r in merged.items():
+        out[i, :] = -1
+        out[i, :len(r)] = r
+    out[np.asarray(drop, dtype=np.int64)] = -1
+    return out
+
+
 def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_names: list[str],
                    patch_types: list[str], scale: float = 1e-3, cells: dict | None = None) -> dict:
     """Stitch tets (k,4) and prisms (m,6) over points P (millimetres) into an ascii OpenFOAM polyMesh in `out_dir`,
@@ -1697,6 +1910,13 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
     del cc
     faces = _with_hanging(faces, {} if cells is None else cells["hanging"])
     own, nei, patch = S["owner"], S["neighbour"], S["patch"]
+    merge_rec: dict = {}
+    if cells is not None:
+        # LAD-cfd-906: the level faces between two merged layer cells (fans, the step's bands) as one face
+        faces = merge_shared_faces(P, faces, own, nei, len(tets), merge_rec)
+        gone = faces[:, 0] < 0
+        if gone.any():
+            faces, own, nei, patch = faces[~gone], own[~gone], nei[~gone], patch[~gone]
     internal = np.where(nei >= 0)[0]
     internal = internal[np.lexsort((nei[internal], own[internal]))]
     bnd = [np.where((nei < 0) & (patch == p))[0] for p in range(len(patch_names))]
@@ -1744,7 +1964,8 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
         fh.write(hdr("polyBoundaryMesh", "boundary") + f"{len(rows)}\n(\n" + "".join(rows) + ")\n")
     return {"cells": int(ncell), "tets": int(len(tets)), "prisms": int(len(prisms)), "layer_cells": int(npc),
             "faces": int(len(order)),
-            "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"]}
+            "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"],
+            **({"merged_shared_faces": merge_rec["merged_shared_faces"]} if merge_rec else {})}
 
 
 __all__ = ["LayerStack", "RULE", "RULE_LOCAL_PLAN", "RULE_MEET", "build", "cell_angles", "crossing_triangles",

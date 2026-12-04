@@ -321,7 +321,9 @@ def test_a_slot_keeps_a_core_for_the_filler():
     assert r["nodes_cut_slot_core"] > 0 and r["slot_rule"] == "LAD-cfd-26"
     assert r["wall_slot_thinned_share"] > 0 and r["wall_slot_bare_share"] == 0
     assert 1.0 <= r["slot_gap_max_mm"] < 1.1 and 0 < r["slot_scale_min"] < 1
-    assert r["slot_first_layer_min_mm"] == pytest.approx(r["slot_scale_min"] * 0.1)
+    # CFDREQ-904: the thinnest slot column's own first layer (kept at the plan until the stack is under n of them)
+    want = PL.scaled_heights(st.H, [r["slot_scale_min"]], st.table)[0][1]
+    assert r["slot_first_layer_min_mm"] == pytest.approx(want) and want <= 0.1 + 1e-12
     keep = PL.SLOT_CORE
     try:
         PL.SLOT_CORE = None
@@ -420,3 +422,54 @@ def test_a_level_face_past_the_limit_lowers_its_columns(monkeypatch):
     monkeypatch.setattr(PL, "LEVEL_FACE_CHECK", False)
     st0 = PL.build(V, T, first=0.1, growth=1.2, n=4)
     assert np.allclose(st0.s, 1.0) and st0.record["cell_angle_level_bad_pass_0"] == 0
+
+
+# CFDREQ-904: a lowered column keeps its first layer
+def test_the_kept_first_table_keeps_the_first_layer_and_the_total():
+    H = PL.stack_heights(0.9, 1.2, 10)
+    tab = PL.profile_table(H)
+    assert tab is not None and np.allclose(tab[-1], H)
+    for s in (0.95, 0.7, 0.5, 0.4):
+        h = PL.scaled_heights(H, [s], tab)[0]
+        assert h[-1] == pytest.approx(s * H[-1], rel=1e-3)          # the same total as the old rule
+        assert h[1] == pytest.approx(0.9, rel=1e-3)                 # the first layer as planned
+        steps = np.diff(h)
+        assert (np.diff(steps) >= -1e-9).all()                      # still growing, more slowly
+    thin = PL.scaled_heights(H, [0.2], tab)[0]                      # under ten first layers: ten even layers
+    assert np.allclose(np.diff(thin), 0.2 * H[-1] / 10, rtol=1e-3)
+
+
+def test_the_flat_top_bound_reads_the_kept_first_top_layer():
+    H = PL.stack_heights(0.9, 1.2, 10)
+    tab = PL.profile_table(H)
+    top = 0.97 * (H[-1] - H[-2])                                    # a shade under the planned top layer
+    s_old = PL.scale_for_top(H, [top], None)[0]
+    s_new = PL.scale_for_top(H, [top], tab)[0]
+    assert s_old == pytest.approx(0.97)                             # the old rule: every layer 3% thinner
+    h = PL.scaled_heights(H, [s_new], tab)[0]
+    assert h[-1] - h[-2] == pytest.approx(top, rel=2e-3)            # the new: the top layer at its bound
+    assert h[1] == pytest.approx(0.9, rel=1e-3) and s_new > s_old   # the first kept, the stack taller
+
+
+def test_a_plate_with_a_too_tall_top_layer_keeps_its_first_layer():
+    # 2 mm grid squares: FLAT_TOP lets the top layer stand 0.45 x 1.41 = 0.64 mm; the plan's top layer is 0.75 mm
+    V, T = _grid(11, 11, lambda a, b: [20 * a, 20 * b, 0.0])
+    st = PL.build(V, T, first=0.12, growth=1.3, n=8)
+    assert st.record["keep_first"] and st.layered.all()
+    inner = np.where((V[:, 0] > 3) & (V[:, 0] < 17) & (V[:, 1] > 3) & (V[:, 1] < 17))[0]
+    P, ids = st.points(), st.column_ids()
+    first = P[ids[inner, 1], 2]
+    assert np.allclose(first, 0.12, rtol=1e-3)                      # the first layer as asked
+    assert (st.s[inner] < 1.0).all()                                # the stack lower, by its growth
+    fc = PL.first_cells(st, 0.12)
+    assert fc["first_p50_mm"] == pytest.approx(0.12, rel=1e-2)
+    assert st.record["wall_first_kept_share"] > 0.9
+
+
+def test_the_old_rule_scaled_the_first_layer_with_the_stack(monkeypatch):
+    monkeypatch.setattr(PL, "KEEP_FIRST", False)
+    V, T = _grid(11, 11, lambda a, b: [20 * a, 20 * b, 0.0])
+    st = PL.build(V, T, first=0.12, growth=1.3, n=8, rec={})
+    assert st.table is None
+    P, ids = st.points(), st.column_ids()
+    assert P[ids[60, 1], 2] < 0.108                                  # thinned with the column
