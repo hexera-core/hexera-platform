@@ -10,6 +10,12 @@ import math
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _kernel_modules():
+    # the kernel modules import one another through `kernel_calls`; importing one of them first is a cycle
+    import meshpipeline.cad.repair_v4.kernel_calls  # noqa: F401
+
+
 def _lq_defect(**cause):
     from meshpipeline.cad.repair_v4.local_verify import Defect
 
@@ -148,9 +154,12 @@ def test_the_kernel_scope_part_reaches_every_solid(tmp_path):
 
     one, two = tmp_path / "a.brep", tmp_path / "b.brep"
     _plate_with_tooth(one)
-    shape = __import__("meshpipeline.cad.repair_v4.ws_kernel", fromlist=["x"]).read_brep(str(one))
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.gp import gp_Trsf, gp_Vec
+
+    from meshpipeline.cad.repair_v4 import ws_kernel
+
+    shape = ws_kernel.read_brep(str(one))
 
     move = gp_Trsf()
     move.SetTranslation(gp_Vec(100, 0, 0))
