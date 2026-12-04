@@ -134,7 +134,10 @@ def v5_mirror_pairs(payload: dict) -> dict:
     faces, solids = maps["face"], maps["solid"]
     solid_of = _solid_of(maps)
     seeds = [int(f) for f in payload.get("faces") or []]
-    wanted = ({solid_of[f] for f in seeds if f in solid_of} | {int(b) for b in payload.get("solids") or []}
+    # scope "part": every solid (the mirror break is whole-part: a body left mirrored still folds); else the solids
+    # holding `faces` and the `solids` given, every solid when both are empty
+    wanted = (set(range(1, solids.Extent() + 1)) if payload.get("scope") == "part" else
+              {solid_of[f] for f in seeds if f in solid_of} | {int(b) for b in payload.get("solids") or []}
               or set(range(1, solids.Extent() + 1)))
     max_gap, tol = float(payload["max_gap_mm"]), float(payload["tol_mm"])
     max_pairs = int(payload.get("max_pairs") or 64)

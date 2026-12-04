@@ -549,7 +549,7 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         if not mirror:
             raise NoParameters("split_mirror cuts the measured mirror pairs of the defect's bodies, and it has none "
                                "live")
-        return mirror, {"at": float(cause.get("mirror_at") or 0.37)}
+        return mirror, {"at": float(cause.get("mirror_at") or 0.3)}
     if op == "sew":
         # the rungs are the staged healer's and the det sweep's own (`scaled_sew_ladder`), sized from the measured
         # diagonal; the op keeps the TIGHTEST rung that closes the shell, so the ladder is not a sweep of attempts

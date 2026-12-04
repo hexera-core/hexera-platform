@@ -170,6 +170,8 @@ VARIANT_STEPS: dict[str, tuple[str, tuple[float, ...]]] = {
     "split_angle": ("max_deg", _SPLIT_ANGLES),
     # round 2 fix G: the fine angular split, one step either side of the measured angle
     "split_turn": ("max_deg", (5, 10, 15, 22.5, 30, 45, 90)),     # divisors of 90 (`facet_local.snap_turn`)
+    # lane G: the mirror break's cut share, one step either side (0.3 cleared 985's gmsh_alt locally, 0.37 left 0.0095)
+    "split_mirror": ("at", (0.25, 0.3, 0.37)),
     "tighten_tolerances": ("target_rel", (1e-6, 1e-5, 1e-4)),
     "trim_unbounded": ("pad_fraction", _TRIM_PADS),
     # v5 step 8: the sliver threshold, a decade either side of the default share of the part's volume

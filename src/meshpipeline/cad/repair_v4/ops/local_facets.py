@@ -31,6 +31,7 @@ farthest point of the knife edge from the result).
 from __future__ import annotations
 
 import math
+import os
 import time
 from typing import Any
 
@@ -113,9 +114,13 @@ class SplitMirror(_LocalOp):
     kernel_fn = "op_split_mirror"
     params_schema = {
         "type": "object",
-        "x-targets": {"kind": "face", "min": 1, "max": 64},
+        "x-targets": {"kind": "face", "min": 1, "max": 320},
         # where along the face's long direction the cut is, as a share of its parameter span (never the middle)
-        "properties": {"at": {"type": "number", "minimum": 0.1, "maximum": 0.45}},
+        # `at_partner` (optional): the targets after the first `firsts` are the pairs' OTHER faces, cut at this share
+        # instead - both faces cut, at different places, so still not mirrored
+        "properties": {"at": {"type": "number", "minimum": 0.1, "maximum": 0.45},
+                       "at_partner": {"type": "number", "minimum": 0.1, "maximum": 0.45},
+                       "firsts": {"type": "integer", "minimum": 1}},
         "required": ["at"],
         "additionalProperties": False,
     }
@@ -286,35 +291,88 @@ def mirror_cut(face: Any, at: float) -> dict[str, list[float]]:
     return {}
 
 
-@register_kernel_fn("op_split_mirror")
-def _split_mirror(payload: dict) -> dict:
+def _unstable_faces(new: Any, scratch: str) -> set[int]:
+    """Indices of `new`'s faces that do not read back where they are (`ws_kernel.reconcile_round_trip`'s test): the
+    BREP writer re-derives some split faces (2.44 mm off on ce546aef9bd0, lane G cloud run 1) and the history record
+    then refuses the whole state."""
+    from meshpipeline.cad.repair.identity import same_after_round_trip
+    from meshpipeline.cad.repair.localize import _centroid_and_box
+    from meshpipeline.cad.repair_v4 import ws_kernel
+
+    ws_kernel.write_brep(new, scratch)
+    try:
+        mine, disk = ws_kernel._maps(new)["face"], ws_kernel._maps(ws_kernel.read_brep(scratch))["face"]
+    finally:
+        os.unlink(scratch)
+    if mine.Extent() != disk.Extent():
+        return set(range(1, mine.Extent() + 1))
+    diag = ws_kernel.diagonal_of(new)
+    return {i for i in range(1, mine.Extent() + 1)
+            if not same_after_round_trip(_centroid_and_box(mine.FindKey(i)), _centroid_and_box(disk.FindKey(i)),
+                                         part_diag_mm=diag)}
+
+
+def _mirror_split(old: Any, faces: Any, targets: list[tuple[int, str, float]]) -> tuple[Any, Any, list] | str:
+    """(new, history, the cut (index, id) targets) of one split_in_bodies of every (index, id, share) target cut by
+    `mirror_cut` at its share, or why not."""
     from OCP.TopoDS import TopoDS
 
     from meshpipeline.cad.repair.gap_split import iso_edges
+    from meshpipeline.cad.repair_v4.ops.split import split_in_bodies
+
+    edges: list[Any] = []
+    cut: list[tuple[int, str]] = []
+    for index, sid, share in targets:
+        face = TopoDS.Face_s(faces.FindKey(index))
+        plan = mirror_cut(face, share)
+        if plan:
+            curves = iso_edges(face, plan)
+            if curves:
+                edges.extend(curves)
+                cut.append((index, sid))
+    if not edges:
+        return "no_change: no target could be cut off its middle"
+    got = split_in_bodies(old, [faces.FindKey(i) for i, _ in cut], edges)
+    if isinstance(got, str):
+        return got
+    return got[0], got[1], cut
+
+
+@register_kernel_fn("op_split_mirror")
+def _split_mirror(payload: dict) -> dict:
     from meshpipeline.cad.repair_v4 import ws_kernel
-    from meshpipeline.cad.repair_v4.ops.split import _finish, split_in_bodies
+    from meshpipeline.cad.repair_v4.ops.split import _finish
 
     start = time.perf_counter()
     old = ws_kernel.read_brep(payload["brep_path"])
     params = dict(payload["params"])
     faces = ws_kernel._maps(old)["face"]
-    edges: list[Any] = []
-    cut: list[str] = []
-    for index, sid in zip(payload["faces"], payload["target_ids"], strict=True):
-        face = TopoDS.Face_s(faces.FindKey(index))
-        plan = mirror_cut(face, float(params["at"]))
-        if plan:
-            curves = iso_edges(face, plan)
-            if curves:
-                edges.extend(curves)
-                cut.append(sid)
-    if not edges:
-        return {"declined": "no_change: no target could be cut off its middle"}
-    got = split_in_bodies(old, [faces.FindKey(i) for i in payload["faces"]], edges)
-    if isinstance(got, str):
-        return {"declined": got}
-    new, history = got
-    params["measured"] = {"old_to_new": 0.0, "cut_faces": cut, "iso_curves": len(edges)}
+    firsts = int(params.get("firsts") or 0)
+    partner_at = params.get("at_partner")
+    targets = [(index, sid, float(partner_at if firsts and n >= firsts and partner_at is not None else params["at"]))
+               for n, (index, sid) in enumerate(zip(payload["faces"], payload["target_ids"], strict=True))]
+    dropped: list[str] = []
+    for _attempt in range(2):
+        got = _mirror_split(old, faces, targets)
+        if isinstance(got, str):
+            return {"declined": got}
+        new, history, cut = got
+        unstable = _unstable_faces(new, payload["out_path"] + ".roundtrip.brep")
+        if not unstable:
+            break
+        # drop the targets whose pieces do not read back, and split again without them
+        new_faces = ws_kernel._maps(new)["face"]
+        bad = [(i, sid) for i, sid in cut
+               if any(new_faces.FindIndex(c) in unstable for c in history.Modified(faces.FindKey(i)))
+               or new_faces.FindIndex(faces.FindKey(i)) in unstable]
+        if not bad:
+            return {"declined": f"index_unstable: {len(unstable)} face(s) of the split do not read back in place"}
+        dropped += [sid for _, sid in bad]
+        targets = [t for t in targets if (t[0], t[1]) not in bad]
+    else:
+        return {"declined": f"index_unstable: faces still do not read back after dropping {dropped}"}
+    params["measured"] = {"old_to_new": 0.0, "cut_faces": [sid for _, sid in cut], "iso_curves": len(cut),
+                          "dropped_unstable": dropped}
     return _finish(old, new, history, payload, op="split_mirror", params=params, start=start)
 
 

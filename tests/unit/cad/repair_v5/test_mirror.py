@@ -112,3 +112,74 @@ def test_the_kernel_finds_the_rib_flanks_and_the_op_cuts_one(tmp_path):
     assert after == before + 1
     # the cut flank no longer mirrors its partner
     assert v5_mirror_pairs({"brep_path": str(out), "faces": [], "max_gap_mm": 2.0, "tol_mm": 1e-4})["pairs"] == []
+
+
+def test_find_mirror_asks_for_every_body_s_pairs_with_the_located_ones_first():
+    from meshpipeline.cad.repair_v4.workspace import Workspace
+    from meshpipeline.cad.repair_v5 import mirror as MR
+
+    sent = {}
+
+    class _Result:
+        ok = True
+        value = {"pairs": [[7, 9, 1.31], [20, 21, 4.76]], "truncated": False}
+
+    class _Pool:
+        def call(self, fn, payload, timeout_s=None):
+            sent.update(fn=fn, **payload)
+            return _Result()
+
+    ids = {s: "fp" for s in ("F417", "F418", "F298", "F7", "F9", "F20", "F21", "B7")}
+    indices = {"F417": 1, "F418": 2, "F298": 3, "F7": 7, "F9": 9, "F20": 20, "F21": 21, "B7": 7}
+    ws = Workspace("x.brep", ids, {}, [], "x.brep", indices=indices)
+    got = MR.find_mirror(_Pool(), ws, _lq_defect())
+    assert sent["fn"] == "v5_mirror_pairs" and sent["scope"] == "part"
+    assert sent["max_gap_mm"] == pytest.approx(MR.GAP_OF_H * 21.86) and sent["max_pairs"] == MR.MAX_PAIRS
+    assert got is not None and got.cause["mirror_faces"] == ["F7", "F20"]
+
+
+def test_the_kernel_scope_part_reaches_every_solid(tmp_path):
+    pytest.importorskip("OCP")
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Compound
+
+    from meshpipeline.cad.repair_v5.mirror_kernel import v5_mirror_pairs
+
+    one, two = tmp_path / "a.brep", tmp_path / "b.brep"
+    _plate_with_tooth(one)
+    shape = __import__("meshpipeline.cad.repair_v4.ws_kernel", fromlist=["x"]).read_brep(str(one))
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    move = gp_Trsf()
+    move.SetTranslation(gp_Vec(100, 0, 0))
+    builder, comp = BRep_Builder(), TopoDS_Compound()
+    builder.MakeCompound(comp)
+    builder.Add(comp, shape)
+    builder.Add(comp, BRepBuilderAPI_Transform(shape, move, True).Shape())
+    BRepTools.Write_s(comp, str(two))
+    base = {"brep_path": str(two), "max_gap_mm": 2.0, "tol_mm": 1e-4}
+    assert len(v5_mirror_pairs({**base, "faces": [1]})["pairs"]) == 1          # the seed's solid only
+    assert len(v5_mirror_pairs({**base, "faces": [1], "scope": "part"})["pairs"]) == 2
+
+
+def test_the_op_staggers_the_partner_cut(tmp_path):
+    pytest.importorskip("OCP")
+    from meshpipeline.cad.repair_v4 import ws_kernel
+    from meshpipeline.cad.repair_v4.ops.local_facets import _split_mirror
+    from meshpipeline.cad.repair_v5.mirror_kernel import v5_mirror_pairs
+
+    brep = tmp_path / "rib.brep"
+    _plate_with_tooth(brep)
+    a, b, _gap = v5_mirror_pairs({"brep_path": str(brep), "faces": [], "max_gap_mm": 2.0, "tol_mm": 1e-4})["pairs"][0]
+    out = tmp_path / "cut.brep"
+    before = ws_kernel._maps(ws_kernel.read_brep(str(brep)))["face"].Extent()
+    rec = _split_mirror({"brep_path": str(brep), "faces": [a, b], "target_ids": [f"F{a}", f"F{b}"],
+                         "params": {"at": 0.37, "at_partner": 0.2, "firsts": 1}, "out_path": str(out),
+                         "quantum": 1e-6})
+    assert "declined" not in rec, rec
+    assert rec["params"]["measured"]["dropped_unstable"] == []
+    assert ws_kernel._maps(ws_kernel.read_brep(str(out)))["face"].Extent() == before + 2
+    # both faces cut, at different places: still no mirror pair
+    assert v5_mirror_pairs({"brep_path": str(out), "faces": [], "max_gap_mm": 2.0, "tol_mm": 1e-4})["pairs"] == []

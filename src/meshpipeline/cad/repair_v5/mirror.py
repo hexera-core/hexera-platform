@@ -19,7 +19,8 @@ Cutting ONE face of each pair once, off its middle, makes the two meshes differ;
 gmsh 4.15.2, the panel's own child): the shaft alone at the part's element size went 9.25e-5 -> 0.081 with one flank
 of each tooth cut, and stayed 0.0016 with BOTH flanks cut at the same place (the meshes still mirrored) - it is the
 asymmetry, not the cut. The whole delivered copy (985de5aaaaab) with every pair under h/2 cut (106 faces, all seven
-bodies): worst 1.8e-6 -> 0.0095, no flat tet left (the cloud's x86 panel is the judge; local runs are directional).
+bodies): worst 1.8e-6 -> 0.0095 cut at 0.37 of each face, 0.0165 (every body passing) cut at 0.3; cutting the partner
+too, at 0.2, made it worse (0.0023). The cloud's x86 panel is the judge; local runs are directional.
 """
 
 from __future__ import annotations
@@ -33,11 +34,15 @@ from meshpipeline.cad.repair_v4.workspace import Workspace
 
 OP = "split_mirror"
 #: where the cut falls along the face's long direction (a share of its span: off the middle, so never mirrored)
-AT = 0.37
+AT = 0.3
 #: a pair is one the mesher spans with about one element: at most this share of the defect's element size apart
 GAP_OF_H = 0.5
-#: at most this many pairs are cut in one repair (one face each)
-MAX_PAIRS = 64
+#: at most this many pairs are cut in one repair (one face each). The shaft-in-bore part has ~105 under h/2 over its
+#: seven bodies; cutting only the failing body's (24-64, lane G cloud run 1) MOVED the fold to the next body's pairs
+MAX_PAIRS = 160
+#: "part": the pairs of EVERY body are cut in one op (the located failure's pairs first); a body left mirrored still
+#: folds, and one body at a time costs a round each
+SCOPE = "part"
 #: two mirrored points agree within this share of the element size (the part's own modelling precision is far finer)
 TOL_OF_H = 1e-4
 
@@ -90,7 +95,7 @@ def find_mirror(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
     bodies = [ws.indices[b] for b in alone.get("bodies") or [] if b in ws.indices]
     if not seeds and not bodies:
         return None
-    got = _call(pool, "v5_mirror_pairs", {"brep_path": ws.brep_path, "faces": seeds, "solids": bodies,
+    got = _call(pool, "v5_mirror_pairs", {"brep_path": ws.brep_path, "faces": seeds, "solids": bodies, "scope": SCOPE,
                                           "max_gap_mm": GAP_OF_H * h,
                                           "tol_mm": TOL_OF_H * h, "max_pairs": MAX_PAIRS})
     reverse = _reverse(ws)
