@@ -40,6 +40,45 @@ BUILDER_STUCK_WARNING_AT = BUILDER_NO_PROGRESS_THRESHOLD - 1
 # never helps, and the generic "change strategy" hint misfires there.
 CONFIGURE_REDIRECT_AT = 2
 
+#: ENG-tmp5: THE SAME FAILURE, BOUNDED. The repeat count above sees only an IDENTICAL call; a builder that changes a
+#: setting between runs evades it. On 4 Dec cfMesh's builder ran the mesher 10 times in 28 minutes, each run stopped by
+#: the same size check, and submitted nothing over and over - the run never ended. This many mesher runs in a row
+#: stopped for the same cause end the attempt (the run goes on, and delivers the best mesh it already holds) - the
+#: same bar as for identical calls, which the no-progress count above still ends on its own.
+SAME_CAUSE_RUNS_MAX = BUILDER_NO_PROGRESS_THRESHOLD
+#: ...and this many submissions in a row with no mesh built to submit.
+EMPTY_SUBMITS_MAX = 2
+RULE_SAME_CAUSE = "ENG-tmp5"
+#: run_mesh result keys that name WHY a run made no mesh, in the order they are read (the first present is the cause)
+_RUN_CAUSES = ("oversize", "untangle_not_converging", "layers_not_converging", "patch_contract_mismatch",
+               "out_of_memory", "stalled", "timed_out", "budget_tripped")
+
+
+#: each cause in the user's words (never a tool's or a setting's name)
+_CAUSE_WORDS = {
+    "oversize": "each time the mesh grew far past the size planned for it before it was finished",
+    "untangle_not_converging": "each time the mesh would not untangle",
+    "layers_not_converging": "each time the wall layers would not untangle",
+    "patch_contract_mismatch": "each time the boundaries did not match the ones you confirmed",
+    "out_of_memory": "each time it ran out of memory",
+    "stalled": "each time it stopped making progress",
+    "timed_out": "each time it ran out of time",
+    "budget_tripped": "each time a step ran out of its time",
+    "failed": "each time it made no usable mesh",
+}
+
+
+def run_failure_cause(result: dict) -> str:
+    """Why a run_mesh call made no usable mesh, as one key ('' when it made one): the first cause its result names,
+    else 'failed'."""
+    r = result if isinstance(result, dict) else {}
+    if r.get("mesh_ok") or r.get("mesh_already_production_grade") or r.get("success"):
+        return ""
+    for k in _RUN_CAUSES:
+        if r.get(k):
+            return k
+    return "failed"
+
 _CATEGORIES = {
     "write_file": "authoring", "configure_mesh": "authoring",
     "read_file": "inspection", "list_directory": "inspection",
@@ -112,6 +151,13 @@ class BuilderLoopPolicy:
     _valid_mesh_this_round: bool = False
     #: run_mesh handed the run on to the next engine (tools/meshing.HANDS_OFF): the attempt is over
     handed_off: bool = False
+    #: ENG-tmp5: the cause of the last failed mesher runs in a row, how many, and the empty submissions in a row
+    same_cause: str = ""
+    same_cause_runs: int = 0
+    empty_submits: int = 0
+    #: ENG-tmp5: why the attempt was ended on a repeated failure ('' when it was not)
+    stopped_repeating: str = ""
+    _last_run_sig: str = ""
 
     # LoopDriver: the runner
     def limits(self) -> LoopLimits:
@@ -161,7 +207,61 @@ class BuilderLoopPolicy:
             # loop ends here, at once - the fallback ladder moves the run to the next engine
             self.handed_off = True
             return ToolOutcome(content=result.content, accepted=result.accepted, ends_loop=True)
+        stop = self.repeat_stop(result.tool, result.result,
+                                identical=(result.tool == "run_mesh"
+                                           and action_signature(result.tool, result.args) == self._last_run_sig))
+        if result.tool == "run_mesh":
+            self._last_run_sig = action_signature(result.tool, result.args)
+        if stop:
+            # ENG-tmp5: the same failure again and again - the attempt ends here, said plainly
+            self.stopped_repeating = stop
+            self.handed_off = True
+            await self._say(stop, op_id=f"same-cause:{self.run_mesh_calls}")
+            return ToolOutcome(content=result.content, accepted=result.accepted, ends_loop=True)
         return ToolOutcome(content=result.content, accepted=result.accepted)
+
+    def repeat_stop(self, tool: str, result: dict, *, identical: bool = False) -> str:
+        """ENG-tmp5: the plain sentence that ends the attempt when the mesher has now stopped SAME_CAUSE_RUNS_MAX times
+        in a row for the same cause, or a submission found no mesh EMPTY_SUBMITS_MAX times in a row; '' otherwise. A
+        run IDENTICAL to the one before is counted, and left to the no-progress count to end (its own warning first)."""
+        r = result if isinstance(result, dict) else {}
+        if tool == "run_mesh":
+            self.empty_submits = 0
+            cause = run_failure_cause(r)
+            if not cause:
+                self.same_cause, self.same_cause_runs = "", 0
+                return ""
+            self.same_cause_runs = self.same_cause_runs + 1 if cause == self.same_cause else 1
+            self.same_cause = cause
+            if identical:
+                return ""
+            if self.same_cause_runs == SAME_CAUSE_RUNS_MAX - 1:
+                self.queue_note(f"CORRECTIVE: the mesher has now stopped the same way {self.same_cause_runs} times in "
+                                "a row, whatever was changed between the runs. One more stop like it ends this attempt "
+                                "- change what the stop names, or submit nothing and end your turn.")
+            if self.same_cause_runs >= SAME_CAUSE_RUNS_MAX:
+                return (f"The mesher stopped the same way {self.same_cause_runs} times in a row ("
+                        f"{_CAUSE_WORDS.get(cause, 'it made no usable mesh')}), so this attempt ends here.")
+            return ""
+        if tool == "submit_mesh":
+            if r.get("success"):
+                self.empty_submits = 0
+                return ""
+            self.empty_submits += 1
+            if self.empty_submits >= EMPTY_SUBMITS_MAX and not self.run_mesh_successes:
+                return "There is no mesh from this attempt to hand in, so this attempt ends here."
+        return ""
+
+    async def _say(self, text: str, *, op_id: str) -> None:
+        publish = getattr(self.executor, "publish", None)
+        if publish is None:
+            return
+        try:
+            await publish.anote(text, tone="warn", op_id=op_id)
+        except StaleExecutionPublish:
+            raise
+        except Exception:  # noqa: BLE001 - a note not said never fails the run
+            pass
 
     def _note_authoring(self, result) -> None:
         from meshpipeline.agents.builder.tools import get_spec_run_files
