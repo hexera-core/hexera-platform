@@ -83,16 +83,22 @@ TIME_WRAP_TRIP_MOVES_ON = "TIME-25"
 TIME_NO_SECOND_COPY = "TIME-26"
 #: With a kept mesh in hand (CFDREQ-28), the whole attempt - not only its native runs - ends by the hand-back time.
 TIME_HELD_ATTEMPT = "TIME-27"
+#: A cfMesh step (or the cfMesh run as a whole) past its BUDGET - planned from the plan's cells at measured rates
+#: (engines/cfmesh/budgets) - with no valid mesh in hand hands the run to the next engine at once, with the reason
+#: said: never a replay of the same work (with a valid mesh in hand, TIME-8 keeps it as before).
+TIME_STEP_BUDGET = "TIME-28"
 
 TIME_RULES = (TIME_PLANNED_WORK, TIME_GUARD, TIME_TRIP, TIME_WAIT, TIME_JOB_GUARD,
               TIME_REPAIR_CLOCK, TIME_REPAIR_WORK, TIME_KEEP_VALID, TIME_SAME_ON_REPLAY,
               TIME_PASSAGE_STEP, TIME_OPTIONAL_STEP, TIME_WRAP_STEP_GUARD, TIME_WRAP_TRIP_MOVES_ON,
-              TIME_NO_SECOND_COPY, TIME_HELD_ATTEMPT)
+              TIME_NO_SECOND_COPY, TIME_HELD_ATTEMPT, TIME_STEP_BUDGET)
 
 #: The trips that do NOT end the attempt: a wait's guard is that step failing (TIME-4), a trip
 #: once a valid mesh was already in hand keeps that mesh (TIME-8), a trip inside one passage's
 #: rescue keeps that passage as built (TIME-14), and an optional extra's stop is that extra not done (TIME-23).
-NOT_ATTEMPT_ENDING = (TIME_WAIT, TIME_KEEP_VALID, TIME_PASSAGE_STEP, TIME_OPTIONAL_STEP)
+#: A cfMesh budget stop (TIME-28) ends the attempt through its own refusal (the run moves to the next engine), never
+#: through the guard-trip replay.
+NOT_ATTEMPT_ENDING = (TIME_WAIT, TIME_KEEP_VALID, TIME_PASSAGE_STEP, TIME_OPTIONAL_STEP, TIME_STEP_BUDGET)
 
 
 def ends_attempt(trip: Mapping[str, Any] | None) -> bool:
@@ -267,6 +273,7 @@ def _num(v: Any) -> float | None:
 
 __all__ = ["CEILINGS_S", "FILL_RATES", "FLOORS_S", "GUARD_FACTOR", "GUARD_REPLAYS",
            "NOT_ATTEMPT_ENDING", "PlannedWork", "RAN_OUT_OF_TIME", "REPLAY", "TIME_GUARD",
-           "TIME_JOB_GUARD", "TIME_KEEP_VALID", "TIME_OPTIONAL_STEP", "TIME_PASSAGE_STEP", "TIME_PLANNED_WORK", "TIME_REPAIR_CLOCK",
+           "TIME_JOB_GUARD", "TIME_KEEP_VALID", "TIME_OPTIONAL_STEP", "TIME_PASSAGE_STEP", "TIME_PLANNED_WORK",
+           "TIME_REPAIR_CLOCK", "TIME_STEP_BUDGET",
            "TIME_REPAIR_WORK", "TIME_RULES", "TIME_TRIP", "TIME_WAIT", "after_trip",
            "ends_attempt", "guard_for", "guard_seconds", "trip_words", "work_limit"]

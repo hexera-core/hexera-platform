@@ -10,6 +10,8 @@ from pathlib import Path
 
 #: How much of a log's end is read: a phase header is always near the end while it runs.
 _TAIL_BYTES = 96 * 1024
+#: The optimiser's log is read whole up to this size, so its first pass and its own pass count are always in view.
+_WHOLE_LOG_BYTES = 4 * 1024 * 1024
 #: Which log is which tool's, and what that tool is doing while it writes it.
 _TOOLS: dict[str, tuple[str, str]] = {
     "blockMesh": ("background", "building the background mesh"),
@@ -31,19 +33,65 @@ _SNAPPY = [
                 r"Adding layers|Shrinking and layer addition)", re.M | re.I), "layers", "adding wall layers"),
     (re.compile(r"^Doing final balancing", re.M), "balancing", "finishing up"),
 ]
-#: cfMesh's cartesianMesh, by the lines it prints for each step.
+#: cfMesh's cartesianMesh, by the lines it really prints at the start of each step (OpenFOAM v2412's cfMesh, read off
+#: the lab's car, notchback and wing logs of 4 Dec 2026: tests/unit/engines/fixtures/mesher_logs).
 _CFMESH = [
-    (re.compile(r"^(Creating octree|Refining boundary|Refining the octree)", re.M | re.I), "octree",
-     "building the octree"),
-    (re.compile(r"^(Creating polyMesh from octree|Generating mesh|Adding new cells)", re.M | re.I), "cells",
+    (re.compile(r"^(Setting root cube size|Refining boundary\b|Performing automatic refinement|Refining boxes|"
+                r"Refining the octree|Creating octree)", re.M), "octree", "building the octree"),
+    (re.compile(r"^(Extracting polyMesh|Creating polyMesh from octree|Generating mesh)", re.M), "cells",
      "making the cells"),
-    (re.compile(r"^(Mapping vertices|Mapping mesh|Smoothing mesh surface)", re.M | re.I), "surface",
-     "fitting the cells to the surface"),
-    (re.compile(r"^(Adding boundary layers|Generating boundary layers|Extruding)", re.M | re.I), "layers",
-     "adding wall layers"),
-    (re.compile(r"^(Optimising|Optimizing|Improving mesh quality|Untangling)", re.M | re.I), "improving",
-     "improving cell quality"),
+    (re.compile(r"^(Smoothing mesh surface before mapping|"
+                r"Mapping vertices onto surface|Starting topological adjustment|Starting geometrical adjustment|"
+                r"Performing patch correction|Mapping vertices with respect to surface patches|Optimizing edges|"
+                r"Optimizing surface vertices)", re.M), "surface", "fitting the cells to the surface"),
+    (re.compile(r"^(Starting creating layer cells|Starting refining boundary layers|Starting optimising boundary "
+                r"layer|Adding boundary layers|Generating boundary layers)", re.M), "layers", "adding wall layers"),
+    (re.compile(r"^(Starting smoothing the mesh|Starting untangling the mesh|Improving mesh quality)", re.M),
+     "improving", "improving cell quality"),
+    (re.compile(r"^(Renumbering the mesh|Renaming boundary patches)", re.M), "balancing", "finishing up"),
 ]
+#: TIME-29 (engines/cfmesh/budgets.PROGRESS_RULE): A RUNNING cfMESH STEP SAYS HOW FAR IT IS, from the tool's own log -
+#: which part of the wall layers it is on, the optimiser's pass of its passes, and the bad faces still left. The wing
+#: of 4 Dec sat 22 minutes in its layer step with the line saying only "Building boundary layers".
+_CFMESH_LAYER_PARTS = [
+    (re.compile(r"^Starting creating layer cells", re.M), "making the layer cells"),
+    (re.compile(r"^Starting refining boundary layers", re.M), "splitting the layer cells"),
+    (re.compile(r"^Starting optimising boundary layer", re.M), "smoothing the layer cells"),
+]
+_BAD_FACES = re.compile(r"^Iteration (\d+)\. Number of bad faces is (\d+)", re.M)
+_LOOPS = re.compile(r"^Exec\s*:\s*improveMeshQuality\b.*?-nLoops\s+(\d+)", re.M)
+
+
+def _cfmesh_words(tail: str, key: str, at: int) -> str:
+    """cartesianMesh's own line for the step that began at `at` in `tail`: the part of the wall layers it is on and the
+    bad faces its untangling still has (TIME-29); "" when the log says nothing more than the step."""
+    words = {"layers": "Building boundary layers", "improving": "Improving cell quality"}.get(key)
+    if not words:
+        return ""
+    if key == "layers":
+        part, best = "", -1
+        for rx, label in _CFMESH_LAYER_PARTS:
+            for m in rx.finditer(tail):
+                if m.start() > best:
+                    part, best = label, m.start()
+        if part:
+            words += f": {part}"
+    bad = [m for m in _BAD_FACES.finditer(tail) if m.start() > at]
+    if bad:
+        words += f"{', ' if ':' in words else ': '}{int(bad[-1].group(2)):,} bad faces left"
+    return words if words not in ("Building boundary layers", "Improving cell quality") else ""
+
+
+def improve_words(tail: str) -> str:
+    """TIME-29: the optimiser's own line - 'Improving cell quality, pass 3 of 10: 1,240 bad faces left' - from its log.
+    Each pass starts with its first iteration's bad faces; '' before the first pass."""
+    starts = [m for m in _BAD_FACES.finditer(tail) if m.group(1) == "0"]
+    if not starts:
+        return ""
+    loops = _LOOPS.search(tail)
+    of = f" of {int(loops.group(1))}" if loops else ""
+    last = list(_BAD_FACES.finditer(tail))[-1]
+    return f"Improving cell quality, pass {len(starts)}{of}: {int(last.group(2)):,} bad faces left"
 
 
 def _tail(path: Path) -> str:
@@ -199,6 +247,20 @@ def read_stage(workspace) -> dict | None:
         elif tool == "cartesianMesh":
             found = _last_of(tail, _CFMESH)
             key, label = found or ("cfmesh", "starting cartesianMesh")
+            at = max((m.start() for rx, k, _ in _CFMESH if k == key for m in rx.finditer(tail)), default=-1)
+            words = _cfmesh_words(tail, key, at)
+            if words:
+                out = {"key": key, "label": label, "tool": tool, "words": words}
+                n = _count_of(tail)
+                return {**out, "n": n} if n else out
+        elif tool == "improveMeshQuality":
+            # TIME-29: its pass of its passes and the bad faces left; never a count (its "cells" lines are its
+            # regions' sizes, not the mesh's)
+            if newest.stat().st_size <= _WHOLE_LOG_BYTES:
+                tail = newest.read_text(errors="replace")
+            key, label = _TOOLS[tool]
+            words = improve_words(tail)
+            return {"key": key, "label": label, "tool": tool, **({"words": words} if words else {})}
         elif tool == "gmshfea":
             # the FEA mesher notes its step itself (engines/gmsh/fea_adapter.STAGE_FILE)
             import json

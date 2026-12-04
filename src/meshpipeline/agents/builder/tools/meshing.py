@@ -512,6 +512,32 @@ def _cite_run_guard(ctx: BuilderToolContext, engine: str, workspace, cap: int) -
                      " (its declared cap: no planned cells)"))
 
 
+def _handed_on(workspace, res: dict) -> dict | None:
+    """TIME-28 / LAD-cfd-32: a cfMesh run that ran out of a step's budget with no valid mesh in hand, or that was not
+    started because its plan cannot fit the largest machine's memory, ends the attempt now and hands the run to the next
+    engine with the reason in plain words (a told step aside: pipeline/engine_fallback.classify) - never the guard-trip
+    replay of the same work. None when the result is neither."""
+    stop = res.get("budget_tripped") or res.get("early_stop")
+    if not isinstance(stop, dict) or not str(stop.get("words") or "").strip():
+        return None
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.preflight import PreflightRefusal
+    words = str(stop["words"]).strip()
+    early = not res.get("budget_tripped")
+    tag = "[CFMESH_NOT_STARTED]" if early else "[CFMESH_STEP_BUDGET]"
+    logger.warning("run_mesh: %s %s", tag, words)
+    PreflightRefusal(
+        gate="finalize", cause=FailureCause.ENGINE_CRASHED.value,
+        builder_text=f"{tag} {words}",
+        facts={"step_budget": not early, "early_stop": early, "stepped_aside": True, "reason": words,
+               "deterministic": True, "rule": stop.get("rule"), "after_build": bool(stop.get("after_build")),
+               "budget_s": stop.get("budget_s"), "meshers_started": 0 if early else 1}).write(workspace)
+    return {"success": False, ("early_stop" if early else "budget_tripped"): dict(stop), HANDS_OFF: True,
+            "guidance": (f"Not meshed: {words}. Do NOT run_mesh again and do NOT reconfigure - end your turn now; "
+                         "the run moves on to the next engine."),
+            "log_tail": res.get("log_tail", "")}
+
+
 def _attempt_tripped(workspace) -> bool:
     """Whether a guard clock already stopped a run of the attempt in `workspace`."""
     from meshpipeline.contracts.mesh_execution import native_runs
@@ -672,6 +698,9 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                 "guidance": (f"Not meshed: {_words}. Do NOT run_mesh again and do NOT reconfigure - end your "
                              "turn now; the run moves on to the next engine."),
                 "log_tail": res.get("log_tail", "")}
+    _handed = _handed_on(workspace, res)
+    if _handed is not None:
+        return _handed
     if res.get("fidelity_first"):
         # TIME-15: the mesh as built misses more of the CAD than a rescue can bring back - not rescued, and refused in
         # the CAD check's own words; that refusal stands over the mesh on disk (pipeline/executor)

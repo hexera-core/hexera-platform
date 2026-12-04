@@ -199,7 +199,9 @@ def refusal_stands_over_mesh(refusal) -> bool:
     if facts.get("launch_failed"):
         # the mesher never started (engines/snappy/drivers._stop_on_launch_failure): whatever is on disk is no mesh
         return True
-    return bool(facts.get("after_build") and (facts.get("port_region_dropped") or facts.get("fidelity_first")))
+    # TIME-28: a cfMesh step stopped by its budget after the mesh was built, with nothing valid in hand - handed on
+    return bool(facts.get("after_build") and (facts.get("port_region_dropped") or facts.get("fidelity_first")
+                                              or facts.get("step_budget")))
 
 
 def _attempt_ending(trips) -> list[dict]:
