@@ -2489,3 +2489,22 @@ Kept, with reasons:
   there), and the declaration says why simplification was not used - ticking it again is the customer's to do.
 - A resumed run hands back the upload as its repaired CAD: the owner's item, shared with repair.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fifty-third review: one defect fixed, three kept
+
+Live (3077f173a, deploy 47310965698): marks confirmed come back on the map they were made on (`held: [Face_1]`,
+`loaded: [Face_2]`, `map_back: true`); a stale or gone map is refused (409). Pair: unticked asked false, removed 0;
+ticked simplified, 24 fillets, 0.003%, delivered, no gaps.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the new-corner guard (`corner_making`) counted inside-corner edge points near each removed feature before and after. The count followed how the kernel splits edges, not the geometry: an old corner edge cut in two refused a harmless removal, and two pieces joined again hid a new corner made beside them | corners are found by WHERE they are: an inside-corner edge after the removal, sampled every half radius, with a point in the feature's padded box farther than 2.5 of its radii from every inside-corner point before. Measured: squaring an outside round carries the corner beside it up to 1.80 r across (nist_ctc_05 blend53, blend55 - kept, as before); Nema-17's new corners lie 3.61-4.24 r from any old one (still refused). A test covers split, joined, joined-with-a-new-corner and carried-across |
+
+Rescreen rs38 (47 parts): identical to rs24 but for nist_ctc_05, whose blend53, blend55 and hole13 ran out of time
+unjudged beside the test suite (its known load variance); alone it kept 14, blend53 and blend55 among them.
+
+Kept, with reasons:
+- When the meshing engine falls back, its staging is the repair path's own (pre-existing, and mirrors repair).
+- The simplified STEP is uploaded best-effort: a failed upload shows as a gap in the run's manifest, as repaired
+  CAD's does.
+- The branch's size (the split, above).

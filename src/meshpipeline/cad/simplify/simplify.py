@@ -463,21 +463,78 @@ def concave_edge_points(shape) -> list[tuple[float, float, float]]:
     return out
 
 
+#: an inside-corner point after a removal farther than this many of the feature's radii from every inside-corner point
+#: before it is a NEW corner (corner_making); nearer, it is an old corner the kernel split, joined or carried across.
+#: Measured (6 Dec): squaring an outside round carries the inside corner beside it across the round's width - up to
+#: 1.80 r (nist_ctc_05 blend53, blend55); the corners Nema-17's squared rounds make lie 3.61-4.24 r from any old one
+CORNER_NEW_RADII = 2.5
+#: the most points an inside-corner edge is sampled at (concave_edge_samples). Points are half the smallest radius
+#: apart, so an old corner resampled lands within a quarter radius of its old points - far under CORNER_NEW_RADII -
+#: until an edge is longer than 10,000 half-radii; past that the spacing grows, which can only refuse, never pass
+CORNER_MAX_SAMPLES = 20_000
+
+
+def concave_edge_samples(shape, step: float) -> np.ndarray:
+    """Points along every edge where the part's faces meet in a sharp INSIDE corner (concave_edge_points' edges), about
+    `step` apart along each: (n, 3), empty when there are none."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepOffset import BRepOffset_Analyse
+    from OCP.ChFiDS import ChFiDS_Concave
+    from OCP.GCPnts import GCPnts_AbscissaPoint, GCPnts_QuasiUniformAbscissa
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    analyse = BRepOffset_Analyse(shape, math.radians(CORNER_TANGENT_DEG))
+    edges = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, edges)
+    out: list[tuple[float, float, float]] = []
+    for i in range(1, edges.Extent() + 1):
+        e = TopoDS.Edge_s(edges.FindKey(i))
+        if not any(t.Type() == ChFiDS_Concave for t in analyse.Type(e)):
+            continue
+        c = BRepAdaptor_Curve(e)
+        a, b = c.FirstParameter(), c.LastParameter()
+        try:
+            n = int(min(CORNER_MAX_SAMPLES, max(2, math.ceil(GCPnts_AbscissaPoint.Length_s(c) / step) + 1)))
+            q = GCPnts_QuasiUniformAbscissa(c, n)
+            params = [q.Parameter(k) for k in range(1, q.NbPoints() + 1)] if q.IsDone() else []
+        except Exception:  # noqa: BLE001 - a curve the sampler refuses is read at its ends and middle
+            params = []
+        for t in params or [a, 0.5 * (a + b), b]:
+            p = c.Value(t)
+            out.append((p.X(), p.Y(), p.Z()))
+    return np.asarray(out, dtype=float).reshape(-1, 3)
+
+
 def corner_making(original, simplified, features) -> list[str]:
-    """The removed features whose surroundings have more sharp inside corners after the removal than before: a
-    rounded edge squared off, or faces extended over a removed round until they meet (Nema-17: two convex rounds
-    left two 127-degree inside corners). Each is a stress singularity in the customer's stress analysis, and the
-    stiffness check cannot see it."""
-    before, after = np.asarray(concave_edge_points(original)), np.asarray(concave_edge_points(simplified))
+    """The removed features that leave a NEW sharp inside corner around them: a rounded edge squared off, or faces
+    extended over a removed round until they meet (Nema-17: two convex rounds left two 127-degree inside corners).
+    Each is a stress singularity in the customer's stress analysis, and the stiffness check cannot see it.
 
-    def inside(points, lo, hi) -> int:
-        return int(np.all((points >= lo) & (points <= hi), axis=1).sum()) if len(points) else 0
-
+    BY WHERE THE CORNERS ARE, NOT HOW MANY: an inside-corner point after the removal, in the feature's padded box,
+    farther than CORNER_NEW_RADII of its radii from every inside-corner point before it. A count of edges moved with
+    how the kernel splits them - an old corner edge cut in two refused a harmless removal, and two pieces joined again
+    hid a new corner made beside them."""
+    feats = list(features)
+    if not feats:
+        return []
+    step = 0.5 * max(min(float(f.radius) for f in feats), 1e-9)
+    before, after = concave_edge_samples(original, step), concave_edge_samples(simplified, step)
+    if not len(after):
+        return []
+    from scipy.spatial import cKDTree
+    tree = cKDTree(before) if len(before) else None
     making = []
-    for f in features:
+    for f in feats:
         pad = CORNER_PAD_RADII * f.radius
         lo, hi = np.asarray(f.bbox[:3]) - pad, np.asarray(f.bbox[3:]) + pad
-        if inside(after, lo, hi) > inside(before, lo, hi):
+        near = after[np.all((after >= lo) & (after <= hi), axis=1)]
+        if not len(near):
+            continue
+        far = np.full(len(near), np.inf) if tree is None else tree.query(near)[0]
+        if np.any(far > CORNER_NEW_RADII * f.radius):
             making.append(f.id)
     return making
 

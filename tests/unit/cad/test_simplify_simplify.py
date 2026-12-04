@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 pytest.importorskip("OCP")
@@ -370,6 +371,33 @@ def test_squaring_an_inside_fillet_makes_an_inside_corner_and_squaring_an_outsid
         squared, why = V.defeature(part, [index[i - 1][1] for i in c.faces])
         assert squared is not None, why
         assert corner_making(part, squared, [c]) == ([c.id] if makes else [])
+
+
+def _line(x0, x1, y=0.0, n=21):
+    return np.c_[np.linspace(x0, x1, n), np.full(n, y), np.zeros(n)]
+
+
+def test_a_new_inside_corner_is_found_by_where_it_is_not_by_a_count(monkeypatch):
+    # a hole (radius 1 at x = 5) on an old inside-corner edge along x: the edge's two pieces join again when it is
+    # filled - an old corner carried across, not a new one - and the kernel may cut an old edge in two. Neither is a
+    # new corner. A corner made 3 radii off the old one is, even when the join leaves the edge count unchanged
+    from types import SimpleNamespace
+
+    import meshpipeline.cad.simplify.simplify as S
+    hole = SimpleNamespace(id="hole0", radius=1.0, bbox=(4.0, -1.0, -1.0, 6.0, 1.0, 1.0))
+    pieces = np.r_[_line(0, 4), _line(6, 10)]
+    shapes = {"pieces": pieces, "joined": _line(0, 10), "split": np.r_[_line(0, 5), _line(5, 10)],
+              "joined+new": np.r_[_line(0, 10), _line(4.5, 5.5, y=3.0, n=5)],
+              # an outside round squared off carries the corner beside it across its width (nist_ctc_05: 1.8 r)
+              "carried": np.r_[_line(0, 4), _line(6, 10), np.c_[np.full(3, 4.0), np.linspace(0, 1.8, 3), np.zeros(3)]]}
+    monkeypatch.setattr(S, "concave_edge_samples", lambda shape, step: shapes[shape])
+    assert S.corner_making("pieces", "joined", [hole]) == []
+    assert S.corner_making("joined", "split", [hole]) == []
+    assert S.corner_making("pieces", "joined+new", [hole]) == ["hole0"]
+    assert S.corner_making("pieces", "carried", [hole]) == []
+    # no corner before at all: any inside corner after is new
+    shapes["none"] = np.zeros((0, 3))
+    assert S.corner_making("none", "joined", [hole]) == ["hole0"] and S.corner_making("pieces", "none", [hole]) == []
 
 
 # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S)
