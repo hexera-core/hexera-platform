@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import struct
 from pathlib import Path
 from types import SimpleNamespace
@@ -1139,7 +1140,8 @@ def test_layer_count_row_says_where_measured_once_and_the_jump():
     assert got["met"] is True and got["delivered"].startswith("counted on the built mesh, the layers stand on 100%")
     assert "prism layers on the body" not in got["delivered"] and jump in got["delivered"], got
     line = MR.line({**got, "asked": "5 boundary layers"})
-    assert line.count("5 ") == 1 and "a jump of about 16 times" in line, line   # the count said once
+    # the count said once: a bare 5, not the 5 that ends a size such as 1.65
+    assert len(re.findall(r"(?<![\d.])5 ", line)) == 1 and "a jump of about 16 times" in line, line
 
 
 def test_hex_core_plan_says_the_jump_where_the_count_is_set():
