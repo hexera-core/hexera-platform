@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 #: The check's facts key that says a face map is kept: {"token", "faces", "triangles", "basis"}.
 FACT_KEY = "face_map"
 OBJECT_NAME = "faces.npz"
+#: THE MAP IN FORCE BEFORE, kept beside it (keep moves it here before storing a new one): a re-check that stored its map
+#: and then failed - or was overtaken by an older check's record - leaves the record naming the map before, which
+#: must still load, never a session whose faces cannot be picked until it is checked again. One deep, a fixed name
+#: (the erasure deletes it by name: application/privacy_service)
+PREVIOUS_NAME = "faces.prev.npz"
 #: Picks allowed on one message or note.
 MAX_PICKS = 20
 #: the stored map carries its token as one more array of the .npz, so a token loads only its own map (_load): the object
@@ -43,9 +48,9 @@ _missed: OrderedDict = OrderedDict()
 _lock = threading.Lock()
 
 
-def object_key(session_id: str) -> str:
+def object_key(session_id: str, name: str = OBJECT_NAME) -> str:
     from meshpipeline.application.geometry_check import check_object_key
-    return check_object_key(str(session_id), OBJECT_NAME)
+    return check_object_key(str(session_id), name)
 
 
 def keep(session_id: str, fm) -> dict | None:
@@ -55,14 +60,29 @@ def keep(session_id: str, fm) -> dict | None:
         from meshpipeline.contracts.object_storage import get_object_store
 
         token = uuid.uuid4().hex
+        store = get_object_store()
         with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
+            _keep_previous(store, session_id, Path(tmp) / PREVIOUS_NAME)
             path = Path(tmp) / OBJECT_NAME
             path.write_bytes(_sealed(FM.to_bytes(fm), token))
-            get_object_store().upload_file(local_path=path, object_key=object_key(session_id))
+            store.upload_file(local_path=path, object_key=object_key(session_id))
         return {"token": token, "faces": len(fm.names), "triangles": int(len(fm.tris)), "basis": fm.basis}
     except Exception as exc:  # noqa: BLE001 - no face pick, never a failed check
         logger.warning("face pick: the face map was not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
+
+
+def _keep_previous(store, session_id: str, path: Path) -> None:
+    """The map in force, moved to PREVIOUS_NAME before a new one replaces it. Best effort: without it a failed re-check
+    leaves the faces unpickable until the next check, as before there was one."""
+    from meshpipeline.contracts.object_storage import ObjectNotFound
+    try:
+        path.write_bytes(store.get_bytes(object_key=object_key(session_id)))
+        store.upload_file(local_path=path, object_key=object_key(session_id, PREVIOUS_NAME))
+    except ObjectNotFound:
+        return
+    except Exception as exc:  # noqa: BLE001 - the new map is still kept
+        logger.info("face pick: the map before was not kept (%s)", type(exc).__name__)
 
 
 def _load(session_id: str, token: str):
@@ -80,8 +100,17 @@ def _load(session_id: str, token: str):
         return None
     sealed = _seal_of(data)
     if sealed is not None and sealed != token:
-        # A NEWER MAP stands where this token's was (the check kept it and has not recorded its token yet, or recorded
-        # it since): never read under a token that is not its own - the marks it would check name faces of another
+        # the map before, when the token is its: the record still names it (a re-check stored its map and failed, or
+        # an older check's record landed last)
+        try:
+            before = get_object_store().get_bytes(object_key=object_key(session_id, PREVIOUS_NAME))
+        except ObjectNotFound:
+            before = b""
+        if before and _seal_of(before) == token:
+            data, sealed = before, token
+    if sealed is not None and sealed != token:
+        # ANOTHER MAP stands where this token's was, and the map before is not it either (two checks since): never read
+        # under a token that is not its own - the marks it would check name faces of another
         # numbering. Not cached: the token in force will load it. (A map kept before the seal has none: read as the
         # session's one map, as it always was.) Nor remembered as loaded any more: token_of answers from what it
         # remembers, and must not keep offering marks this process can no longer confirm

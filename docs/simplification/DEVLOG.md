@@ -2759,3 +2759,13 @@ Kept, with reasons:
   simplification.
 - The deploy guard: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a seventy-first review: one stuck session (the sixtieth's seal) fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the sixtieth's seal made a token load only its own map, and the object is one per session: a re-check that stored its map and then failed before recording its token (or two overlapping checks whose older record landed last) left the record naming a map no longer stored - every face pick, mark confirmation and noted face of the session failed until it was checked again | the map in force is moved to `faces.prev.npz` before a new one is stored, and a token not on the map in force loads from there when it is that one's: a recorded token finds its map across one failed or overtaken re-check. A fixed name, so the erasure deletes it by name (`_CHECK_RECORDS`). Best effort: a copy that fails still keeps the new map. Tests: a re-check that never recorded leaves the map before in force (fails on the old code); two since, the old token loads nothing; the erasure names it |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The branch's size (the split, above).
