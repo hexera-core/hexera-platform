@@ -255,3 +255,28 @@ def test_the_policy_satisfies_the_loop_driver_protocol():
                  "on_plaintext", "extension", "forced_tool"):
         assert callable(getattr(p, hook)), hook
     assert p.role is AgentRole.builder
+
+
+def test_rounds_that_vary_their_calls_and_never_build_end_the_loop():
+    """LOOP-tmp1: a lab builder went 60 rounds without a mesh (fb3, 4 Dec) because no one call repeated. Six rounds in
+    a row with no progress of any kind end the loop, whatever was called; then the rules plan builds the attempt."""
+    from meshpipeline.agents.builder.loop_policy import BUILDER_MAX_IDLE_ROUNDS
+    from meshpipeline.agents.loop.accounting import AgentRunAccountant
+    from meshpipeline.agents.loop.progress import idle
+    limits = LoopLimits(max_rounds=60, no_progress_threshold=BUILDER_NO_PROGRESS_THRESHOLD,
+                        max_rounds_without_progress=BUILDER_MAX_IDLE_ROUNDS)
+    p = _policy(limits_=limits)
+    acct = AgentRunAccountant(role=AgentRole.builder, job_id="j", limits=limits)
+    ended_at = None
+    for i in range(1, 61):
+        obs = _round(p, ("run_mesh", {"engine": "snappy", "try": i}, {"mesh_ok": False}))   # a new call each round
+        acct.record_progress(obs)
+        t = acct.tally()
+        assert not stalled(t.consecutive_no_progress, limits)          # the same-call stall never fires...
+        if idle(t.rounds_since_progress, limits):                       # ...the idle bound does
+            ended_at = i
+            break
+    assert BUILDER_MAX_IDLE_ROUNDS <= 8 and ended_at == BUILDER_MAX_IDLE_ROUNDS
+    # a round that builds starts the count again
+    acct.record_progress(_round(p, ("run_mesh", {"engine": "snappy"}, {"mesh_ok": True})))
+    assert acct.tally().rounds_since_progress == 0

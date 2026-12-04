@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 # 3 - the shared runtime owns the counting mechanism, each policy owns its own threshold and
 # progress semantics.
 BUILDER_NO_PROGRESS_THRESHOLD = 4
+#: LOOP-tmp1: rounds in a row in which the AI builder neither authors a new spec, nor runs a usable mesh, nor submits -
+#: whatever it calls - before its loop ends and the rules plan builds the attempt (AIG-1). A lab run went 60 such
+#: rounds (fb3, 4 Dec): the same-call stall above never saw one call repeated.
+BUILDER_MAX_IDLE_ROUNDS = 6
 BUILDER_STUCK_WARNING_AT = BUILDER_NO_PROGRESS_THRESHOLD - 1
 # The existing redirect point for a repeated configure_mesh, which is idempotent: repeating it
 # never helps, and the generic "change strategy" hint misfires there.

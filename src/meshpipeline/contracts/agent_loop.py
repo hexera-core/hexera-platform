@@ -79,6 +79,9 @@ class LoopLimits:
     warn_at_remaining_rounds: int | None = None
     closing_at_remaining_rounds: int | None = None
     no_progress_threshold: int | None = None
+    #: LOOP-tmp1: rounds in a row with no progress of ANY kind (whatever their calls) before the loop ends - the
+    #: same-call stall above misses a model that varies its calls and never builds
+    max_rounds_without_progress: int | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,7 @@ class LoopTally:
     progress_count: int = 0
     consecutive_no_progress: int = 0
     elapsed_s: float = 0.0
+    rounds_since_progress: int = 0
 
     def remaining_rounds(self, limits: LoopLimits) -> int | None:
         return None if limits.max_rounds is None else max(0, limits.max_rounds - self.rounds)

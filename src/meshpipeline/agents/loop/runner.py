@@ -188,8 +188,8 @@ async def run_agent_loop(
         observation = driver.observe(acct.tally())
         acct.record_progress(observation)
         tally = acct.tally()
-        from meshpipeline.agents.loop.progress import stalled
-        if stalled(tally.consecutive_no_progress, limits):
+        from meshpipeline.agents.loop.progress import idle, stalled
+        if stalled(tally.consecutive_no_progress, limits) or idle(tally.rounds_since_progress, limits):
             # A stalled run is still TOLD why it is ending, in the agent's own words.
             _nudge(driver.correction(LoopStage.closing, tally, observation))
             return _exhausted(LoopExit.no_progress)

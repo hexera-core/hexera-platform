@@ -21,4 +21,10 @@ def stalled(consecutive_no_progress: int, limits: LoopLimits) -> bool:
     return consecutive_no_progress >= limits.no_progress_threshold
 
 
-__all__ = ["advance", "stalled"]
+def idle(rounds_since_progress: int, limits: LoopLimits) -> bool:
+    """LOOP-tmp1: the loop has gone `max_rounds_without_progress` rounds without moving its work, whatever it called."""
+    cap = limits.max_rounds_without_progress
+    return cap is not None and rounds_since_progress >= cap
+
+
+__all__ = ["advance", "idle", "stalled"]

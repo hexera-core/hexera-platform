@@ -66,6 +66,7 @@ class AgentRunAccountant:
         self._plaintext = 0
         self._progress = 0
         self._consecutive_no_progress = 0
+        self._since_progress = 0
         self._last_signature: str | None = None
         self._terminal_action_done = False
 
@@ -109,6 +110,7 @@ class AgentRunAccountant:
             observation, progress_count=self._progress,
             consecutive_no_progress=self._consecutive_no_progress,
             last_signature=self._last_signature)
+        self._since_progress = 0 if observation.made_progress else self._since_progress + 1
 
     def record_terminal_action(self) -> None:
         self._terminal_action_done = True
@@ -125,7 +127,8 @@ class AgentRunAccountant:
             plaintext_turns=self._plaintext,
             progress_count=self._progress,
             consecutive_no_progress=self._consecutive_no_progress,
-            elapsed_s=round(time.monotonic() - self._started, 3))
+            elapsed_s=round(time.monotonic() - self._started, 3),
+            rounds_since_progress=self._since_progress)
 
     def stage(self) -> LoopStage:
         return self.tally().stage(self.limits)
