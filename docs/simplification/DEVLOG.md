@@ -2216,3 +2216,19 @@ Kept, with reasons:
 
 Rescreened (the thirty-seventh review, rs30): 46 of 47 identical to rs24; nist_ctc_05 kept 12 with the suite loading
 the other cores, and 14 rerun alone.
+
+## 2026-12-05 - a thirty-eighth review: one defect in the thirty-sixth's fix, four kept
+
+Live (the thirty-sixth review, d8c8f716a, deploy 47247123313), heat-sink-19x19x5mm: unticked run 0e373321 not asked,
+nothing removed; ticked run 5be65156 removed 24 fillets, built from the simplified part, no gaps.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the check judged "a face map is kept" by its token, the confirmation by whether the map loads: with the token left and the map object gone, the marks were still shown again and every confirmation refused - the loop the thirty-sixth review closed, by another door | the check asks as the confirmation does (`_has_face_map`: `face_pick.current`), only where marks were confirmed with the tick; a store that fails to read shows them (the confirmation then answers 503, to be pressed again) |
+
+Kept, with reasons:
+- A store failure at approval and again at the run's start reads the tick as not asked, said nowhere. It needs two
+  store failures in a row; the run is then the run as it always was.
+- The staging proof's reserve (90 s) covers one rung, not the three: a file whose first rung fails can end
+  `not_proved` and be meshed as uploaded - the safe outcome, said on the card.
+- The deploy guard's cost (the sixteenth review's answer) and the branch's size (the split, above).

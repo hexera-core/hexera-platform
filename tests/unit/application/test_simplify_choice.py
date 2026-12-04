@@ -299,9 +299,24 @@ def test_the_offer_shows_the_confirmed_marks_with_the_confirmed_tick(monkeypatch
     assert route.simplify_offer(fea_check.STAGE_FEA, confirmed, has_faces=False)["simplify"] is True
 
 
-def test_the_check_says_whether_it_kept_a_face_map_to_show_marks_on():
+def test_the_check_shows_marks_again_only_where_the_map_loads(monkeypatch):
+    # judged as the confirmation judges it: a token whose map object is gone is no map, or the form would loop on 409
+    import asyncio
+
+    from meshpipeline.application import face_pick
+    confirmed = {"simplify": True, "simplify_faces": {"held": [{"id": "Face_2"}], "loaded": [], "diag_m": 0.2}}
+    monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
+    assert asyncio.run(route._has_face_map(SID, confirmed)) is False
+    monkeypatch.setattr(face_pick, "current", lambda sid: (object(), 1.0))
+    assert asyncio.run(route._has_face_map(SID, confirmed)) is True
+
+    def _down(sid):
+        raise OSError("store")
+    monkeypatch.setattr(face_pick, "current", _down)
+    assert asyncio.run(route._has_face_map(SID, confirmed)) is True             # unknown: the confirmation decides
+    # nothing to show: no read at all
+    monkeypatch.setattr(face_pick, "current", lambda sid: (_ for _ in ()).throw(AssertionError("read")))
+    assert asyncio.run(route._has_face_map(SID, {"simplify": True})) is True
+    assert asyncio.run(route._has_face_map(SID, {**confirmed, "simplify": False})) is True
     import inspect
-    body = inspect.getsource(route)
-    at = body.index("simplify_offer(payload.get(\"route\"), mine,")
-    assert "facts_now.get(FACT_KEY)" in body[at - 300:at]
-    assert 'has_faces=isinstance(kept, dict) and bool(kept.get("token"))' in body[at:at + 200]
+    assert "has_faces=await _has_face_map(str(session_id), mine)" in inspect.getsource(route)

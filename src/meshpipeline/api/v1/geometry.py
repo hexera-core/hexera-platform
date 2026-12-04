@@ -593,12 +593,24 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_goal_source="form" if mine.get("repair_goal") else "default",
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
-        # whether the check kept a face map: a mark can be shown again (and checked at confirmation) only on one
-        from meshpipeline.application.face_pick import FACT_KEY
-        kept = facts_now.get(FACT_KEY)
         payload["proposal"].update(simplify_offer(payload.get("route"), mine,
-                                                  has_faces=isinstance(kept, dict) and bool(kept.get("token"))))
+                                                  has_faces=await _has_face_map(str(session_id), mine)))
     return payload
+
+
+async def _has_face_map(session_id: str, confirmed: dict) -> bool:
+    """Whether the confirmed marks can be shown again: the session's face map can be LOADED, judged as the
+    confirmation judges it (`_marked_faces`: face_pick.current) - a token whose map object is gone is no map. Read only
+    where marks were confirmed with the tick; a store that fails to read is taken as a map (the confirmation then
+    answers 503, to be pressed again - never a loop)."""
+    marks = _confirmed_marks(confirmed)
+    if not ((confirmed or {}).get("simplify") is True and (marks["held"] or marks["loaded"])):
+        return True
+    from meshpipeline.application import face_pick
+    try:
+        return await asyncio.to_thread(lambda: face_pick.current(session_id)[0] is not None)
+    except Exception:  # noqa: BLE001 - unknown is shown as before; the confirmation's own read decides
+        return True
 
 
 def simplify_offer(route, confirmed: dict, *, has_faces: bool = True) -> dict:
