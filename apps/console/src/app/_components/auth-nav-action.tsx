@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import React from "react";
 
 /** The signed-out header's one button: Sign in, except on the sign-in page itself, where it offers
  *  the other door (Create account) instead of a button to the page the user is already on. */

@@ -1,4 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
+import React from "react";
+
 import { AuthNavAction } from "@/app/_components/auth-nav-action";
 
 //: hexera.ai. The auth pages are the seam between the marketing site and the product, so their
