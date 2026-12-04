@@ -101,3 +101,60 @@ def test_a_flow_mesh_says_cells_and_no_number():
                                                                              "noun": "cells"}
     b = build_brief(_Session(purpose="external_cfd", mesh_engine="cfmesh", engine_params={}))
     assert b["mesh_plan"] == {"elements": "hex-dominant cells", "noun": "cells"}
+
+
+# NOTE-xx: a shell's count is the shell plan's own, by the one function the check card and the shell mesh count with
+# (engines/gmsh/shell_adapter.planned_elements on shell_check.plan_inputs_of) - never the solid planner's
+
+def _shell_counts(monkeypatch, typed_mm=3.0):
+    """The shell plan's function as the part check shares it: 548 elements with nothing typed, 2,114 at 3 mm."""
+    from meshpipeline.application import shell_check as SC
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+    seen: list = []
+
+    def planned_elements(inputs, *, requirements=None, target=None):
+        seen.append((inputs, requirements, target))
+        g = ((requirements or {}).get("sizes") or {}).get("global_mm")
+        return ({"elements": 2114, "size_mm": g, "user_size": True} if g == typed_mm
+                else {"elements": 548, "size_mm": None, "user_size": False})
+    monkeypatch.setattr(SC, "plan_inputs_of", lambda _sid: {"version": 1}, raising=False)
+    monkeypatch.setattr(SA, "planned_elements", planned_elements, raising=False)
+    return seen
+
+
+def test_a_size_typed_on_a_shell_says_the_shell_plans_count(monkeypatch):
+    """A shell bracket, 3 Dec: 548 elements at the default size, 2,114 at 3 mm; the plan step said 132,103 (the
+    solid's)."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.application.shell_check import CARD_LABELS
+    seen = _shell_counts(monkeypatch)
+    asked = MR.section("used", requirements={**MR.empty(), "sizes": {**MR.empty()["sizes"], "global_mm": 3.0}})
+    solid = {"rule": PC.RULE, "before": {"elements": 120_000}, "after": {"elements": 132_103}, "factor": 1.1,
+             "bigger_machine": False, "floor": False, "ai_args": "", "seconds": 1.0}
+    got = PC.shell_side(solid, "s1", asked=asked, user_notes=[])
+    assert got["before"] == {"elements": 548} and got["after"]["elements"] == 2114 and seen
+    assert got["after"]["plan"]["base_mm"] == 3.0 and got["after"]["plan"]["from_you"] == ["sizes"]
+    line = PT.cost_line(got)
+    assert line.startswith("That takes it from about 550 to about 2,100 elements.") and "132" not in line
+    assert "about 3 mm in the body of the part" in line
+    shell = {"purpose": "structural", "mesh_as": CARD_LABELS["shell"]}
+    card = mesh_plan_of(shell, {"cost": got})
+    assert card == {"elements": "4-node quads, a few triangles", "noun": "shell elements", "planned": 2114,
+                    "base_size_mm": 3.0, "base_size_why": "from you"}
+    # nothing typed yet: the same function's count, from the stage
+    assert mesh_plan_of(shell, None, {"known": True, "planned": 132_103,
+                                      "shell": PC.shell_planned("s1")})["planned"] == 548
+
+
+def test_a_shell_with_no_shell_count_says_no_count_never_the_solids(monkeypatch):
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.application import part_matches as PMX
+    from meshpipeline.application import shell_check as SC
+    monkeypatch.setattr(SC, "plan_inputs_of", lambda _sid: None, raising=False)
+    asked = MR.section("used", requirements=MR.empty(), not_applied=["two rows of elements around every hole"])
+    got = PC.shell_side({"before": {"elements": 120_000}, "after": {"elements": 132_103}}, "s1", asked=asked,
+                        user_notes=[])
+    assert got["before"] is None and got["after"]["elements"] == 0
+    line = PT.cost_line(got)
+    assert "elements." not in line and "two rows of elements around every hole" in line
+    assert PMX.with_cost({"status": "done", "rows": []}, got)["cost"] == got

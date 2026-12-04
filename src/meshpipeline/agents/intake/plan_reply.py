@@ -132,8 +132,9 @@ def _cost_facts(view: Mapping | None, rows) -> dict[str, Any]:
     if not cost:
         return {}
     b, a = cost.get("before") or {}, cost.get("after") or {}
-    out: dict[str, Any] = {"elements_before": PT.count_words(b.get("elements")),
-                           "elements_after": PT.count_words(a.get("elements")),
+    # (a count not held - a shell with no shell plan kept - is left out, never "about 1", NOTE-xx)
+    out: dict[str, Any] = {**({"elements_before": PT.count_words(b["elements"])} if b.get("elements") else {}),
+                           **({"elements_after": PT.count_words(a["elements"])} if a.get("elements") else {}),
                            "needs_a_bigger_machine": bool(cost.get("bigger_machine")),
                            "say_it_like": PT.cost_line(cost)}
     return {"what_it_costs": out}

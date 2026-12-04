@@ -738,6 +738,10 @@ def _count_cost_line(cost: Mapping, *, asked_typed: str = "") -> str:
     was, now = count_words(b.get("elements")), count_words(a.get("elements"))
     if isinstance(a.get("target"), Mapping) and a["target"].get("asked"):
         return target_cost_line(a, asked_typed=asked_typed, bigger=bool(cost.get("bigger_machine")))
+    if not a.get("elements"):
+        return ""               # NOTE-xx: no count held (a shell with no shell plan kept): none said, never another's
+    if not b.get("elements"):
+        return f"The plan comes to {now} elements."
     if cost.get("floor"):
         # the run's AI step gave no decision when this was costed: it may still refine when the run starts
         line = f"That takes it from {was} to at least {now} elements"

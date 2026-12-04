@@ -43,7 +43,12 @@ async def _brief(session, owner_id: str):
     if getattr(session, "id", None) and _fea(getattr(session, "purpose", None)):
         # the stage's own sizing, for the plan card's numbers until a typed ask is costed (NOTE-xx)
         from meshpipeline.application import fea_check
+        from meshpipeline.application import plan_cost as PC
         stage_plan = await asyncio.to_thread(fea_check.planned_sizes, str(session.id))
+        # ...and a shell's own count with nothing typed, by the function the check card and the shell mesh use
+        shell = await asyncio.to_thread(PC.shell_planned, str(session.id))
+        if shell:
+            stage_plan = {**stage_plan, "shell": shell}
     brief = build_brief(session, part_matches=pm, stage_plan=stage_plan)
     # the approval question the console says again once the notes are finalized and their parts shown
     if brief is not None and getattr(session, "job_id", None) is None \

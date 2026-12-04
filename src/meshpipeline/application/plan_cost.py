@@ -288,6 +288,64 @@ def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], sec
             **({"base": base} if base is not None else {})}
 
 
+#: NOTE-xx: a shell's elements in the plan step's words (engines/shell_writers: linear plates, a few triangles)
+SHELL_ELEMENT_WORDS = "4-node quads, a few 3-node triangles"
+
+
+def shell_planned(session_id: str, requirements: Mapping | None = None, target: Mapping | None = None) -> dict | None:
+    """NOTE-xx: THE SHELL PLAN'S COUNT, by the one function the shell mesh plans with and the part check's card
+    shows (engines/gmsh/shell_adapter.planned_elements on the inputs the check kept, application/shell_check
+    .plan_inputs_of) - so the check card, the plan card and the plan step can never say three numbers. {"elements",
+    "size_mm" (a size typed for the whole part), "user_size"} or None: the inputs are not kept, or this build has no
+    such function (said as no count, never the solid's). Never raises."""
+    try:
+        from meshpipeline.application import shell_check as SC
+        from meshpipeline.engines.gmsh import shell_adapter as SA
+        inputs_of, count = getattr(SC, "plan_inputs_of", None), getattr(SA, "planned_elements", None)
+        inputs = inputs_of(session_id) if callable(inputs_of) and callable(count) else None
+        got = count(inputs, requirements=dict(requirements) if requirements else None,
+                    target=dict(target) if target else None) if inputs and callable(count) else None
+        return dict(got) if isinstance(got, Mapping) and int(got.get("elements") or 0) > 0 else None
+    except Exception as exc:  # noqa: BLE001 - no shell count said
+        logger.warning("plan cost: no shell count (%s) - session=%s", type(exc).__name__, session_id)
+        return None
+
+
+def shell_facts(planned: Mapping | None, asked: Mapping | None = None) -> dict:
+    """The plan facts (plan_facts' fields) of a shell plan: its count, its plates, the size typed for the whole part
+    and whether the user's words set it; the phrases no setting matches. Pure."""
+    out: dict[str, Any] = {"shell": True, "element": SHELL_ELEMENT_WORDS}
+    if planned:
+        out["elements"] = int(planned.get("elements") or 0)
+        if planned.get("size_mm"):
+            out["base_mm"] = float(f"{float(planned['size_mm']):.3g}")
+        out["from_you"] = (["sizes"] if planned.get("size_mm") else ["count"]) if planned.get("user_size") else []
+    if isinstance(asked, Mapping) and asked.get("status") == "used":
+        out["not_applied"] = [str(q) for q in asked.get("not_applied") or [] if str(q or "").strip()]
+    return out
+
+
+def shell_side(got: dict, session_id: str, *, asked: Mapping | None, user_notes) -> dict:
+    """NOTE-xx: the cost of a shell run's reading - the shell plan's count with nothing typed (`before`) against its
+    count with what the user typed, sizes and a count (`after`) - never the solid planner's (a shell bracket: 548
+    elements at the default size, 2,114 at 3 mm; the plan step said 132,103). With no shell count held, no count is
+    said - only what cannot be held. Never raises."""
+    from meshpipeline.engines import mesh_requirements as MR
+    target = None
+    try:
+        from meshpipeline.engines import fea_driver as FD
+        target = FD.element_target({"user_notes": list(user_notes or [])}, {}, dict(asked) if asked else None)
+    except Exception:  # noqa: BLE001 - no count read: the sizes alone
+        target = None
+    target = target if isinstance(target, Mapping) and target.get("elements") else None
+    req = MR.requirements_of(dict(asked)) if isinstance(asked, Mapping) else None
+    before, after = shell_planned(session_id), shell_planned(session_id, req, target)
+    n0, n1 = int((before or {}).get("elements") or 0), int((after or {}).get("elements") or 0)
+    return {**{k: v for k, v in got.items() if k not in ("before", "after", "factor", "bigger_machine", "floor")},
+            "before": {"elements": n0} if n0 else None, "after": {"elements": n1, "plan": shell_facts(after, asked)},
+            "factor": round(n1 / n0, 2) if n0 and n1 else None, "bigger_machine": False, "floor": False}
+
+
 def stage_sized(session_id: str) -> bool:
     """Whether the stage sized this session's FEA part (PLAN-fea-22) - only then is anything costed. Never raises."""
     try:
@@ -368,9 +426,9 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
             shell = wants_shell(stored.get("facts"))
         except Exception:  # noqa: BLE001 - not known: said as the solid plan's
             shell = False
-        if shell and isinstance(got["after"].get("plan"), Mapping):
-            # NOTE-xx: a shell run's mesh is not this solid plan - only what cannot be held is said from it
-            got["after"]["plan"] = {k: v for k, v in got["after"]["plan"].items() if k in ("not_applied",)}
+        if shell:
+            # NOTE-xx: a shell run's mesh is not this solid plan - its count is the shell plan's own (shell_side)
+            got = shell_side(got, session_id, asked=asked, user_notes=user_notes)
         base = got.pop("base", None)
         if base is not None:
             # planned here first: the card shows it too from now on (and a run started with nothing typed uses its AI

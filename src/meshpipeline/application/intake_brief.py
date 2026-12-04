@@ -263,6 +263,22 @@ def _mm(v: Any) -> float | None:
     return float(f"{f:.3g}") if f > 0 else None
 
 
+def _shell_numbers(facts: Any, stage_plan: dict | None) -> dict[str, Any]:
+    """A shell's count and size for the plan card: the shell plan's own (application/plan_cost.shell_planned - the one
+    function the check card and the shell mesh count with), costed with the typed asks (`facts`: plan_cost.shell_facts
+    on the checklist's cost) or with nothing typed (`stage_plan["shell"]`); {} when no shell count is held."""
+    if isinstance(facts, dict) and facts.get("shell") and int(facts.get("elements") or 0) > 0:
+        out: dict[str, Any] = {"planned": int(facts["elements"])}
+        if _mm(facts.get("base_mm")):
+            out["base_size_mm"] = _mm(facts.get("base_mm"))
+            out["base_size_why"] = "from you" if set(facts.get("from_you") or ()) & {"count", "sizes"} else "our default"
+        return out
+    held = (stage_plan or {}).get("shell") if isinstance(stage_plan, dict) else None
+    if isinstance(held, dict) and int(held.get("elements") or 0) > 0:
+        return {"planned": int(held["elements"])}
+    return {}
+
+
 def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict | None = None, *,
                  triangles: bool = False) -> dict | None:
     """NOTE-xx: THE PLAN CARD'S MESH ROWS before Proceed - {"elements" (plain words), "base_size_mm", "base_size_why"
@@ -271,24 +287,24 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
     An FEA solid: the plan the user's typed asks cost (application/plan_cost.plan_facts, kept with the checklist's
     reading as `part_matches["cost"]["after"]["plan"]`) - so it changes with every typed ask - else the stage's own
     sizing (fea_check.planned_sizes, `stage_plan`). A shell: the plates (`triangles`: an all-triangle shell settled,
-    shell_check.card_elements), never the solid plan's sizes. A flow mesh:
+    shell_check.card_elements) and the shell plan's own count (`_shell_numbers`), never the solid plan's. A flow mesh:
     the cells, and no number (none is planned before the run). Every number from state, never made up. Pure."""
     purpose = brief.get("purpose")
     if not _is_fea(purpose):
         words = _FLOW_WORDS.get(str(brief.get("engine") or "").lower().replace("_", "").replace("-", ""))
         return {"elements": words, "noun": "cells"} if words else None
     mesh_as = str(brief.get("mesh_as") or "")
+    got = ((part_matches or {}).get("cost") or {}).get("after") if isinstance(part_matches, dict) else None
+    after: dict = got if isinstance(got, dict) else {}
+    facts = after.get("plan")
     if mesh_as:
         from meshpipeline.application import purpose_map as pm
         from meshpipeline.application.shell_check import CARD_LABELS
         plates = _TRIA_WORDS if triangles else _SHELL_WORDS
         if mesh_as == CARD_LABELS.get(pm.MESH_MIXED):
             return {"elements": f"{plates}; tets where it is thick", "noun": "elements"}
-        return {"elements": plates, "noun": "shell elements"}
+        return {"elements": plates, "noun": "shell elements", **_shell_numbers(facts, stage_plan)}
     out: dict[str, Any] = {"noun": "elements"}
-    got = ((part_matches or {}).get("cost") or {}).get("after") if isinstance(part_matches, dict) else None
-    after: dict = got if isinstance(got, dict) else {}
-    facts = after.get("plan")
     if isinstance(facts, dict) and facts.get("base_mm"):
         order = 1 if str(facts.get("element") or "").startswith("4-node") else 2
         out["elements"] = _TET_WORDS[order]

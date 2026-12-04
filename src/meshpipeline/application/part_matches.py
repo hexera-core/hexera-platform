@@ -453,8 +453,11 @@ def with_cost(got: dict, cost: Mapping | None) -> dict:
     if not got or not isinstance(cost, Mapping):
         return got
     after = int((cost.get("after") or {}).get("elements") or 0)
-    if not after:
-        return got              # (a reading with nothing to cost keeps only its marker, plan_cost.NOTHING)
+    plan = (cost.get("after") or {}).get("plan")
+    if not after and not (isinstance(plan, Mapping) and plan.get("not_applied")):
+        # (a reading with nothing to cost keeps only its marker, plan_cost.NOTHING; one with no count but words no
+        # setting matches - a shell with no shell plan kept - keeps them, said before Proceed, NOTE-xx)
+        return got
     from meshpipeline.agents.intake import plan_talk as PT
     rows = [({**r, "estimate": f"Planned: {PT.count_words(after)} elements"} if r.get("count") and after else r)
             for r in got.get("rows") or []]
