@@ -2473,3 +2473,19 @@ Kept, with reasons:
   shared dev and production never turn it on.
 - A timed-out simplification's thread runs on: the twenty-ninth review.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fifty-second review: one defect (the fiftieth's) fixed, three kept
+
+Live (4bf697bdc, deploy 47305975603) showed it: marks confirmed (200) came back empty (`held: []`) on the map they
+were made on. The marks step's own check (`map_back`) passed on the empty list; it now needs marks shown.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the fiftieth review's fix read the marks' map token from `stored["facts"]` - but the payload served is that same dict whenever the check is not time-boxed, and its facts are popped before the offer is made: every reload hid confirmed marks as lost, and a confirmation pressed again sent none. Its test read the source, not the behaviour | the stored facts are kept when the record is read; a test through GET /check (marks back on their map, lost on another) fails on the fiftieth's code |
+
+Kept, with reasons:
+- A tick confirmed with "Repair CAD only" or "Mesh my file as uploaded" is dropped and said so; a chat that later
+  changes the repair goal does not bring it back: the form showed those choices as excluding the box (it is disabled
+  there), and the declaration says why simplification was not used - ticking it again is the customer's to do.
+- A resumed run hands back the upload as its repaired CAD: the owner's item, shared with repair.
+- The branch's size (the split, above).

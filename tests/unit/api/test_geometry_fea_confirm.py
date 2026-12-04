@@ -451,3 +451,32 @@ async def test_a_tick_the_deployment_no_longer_offers_is_said(stage, monkeypatch
     record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
     assert record["simplify"] is False and record["simplify_declined"] == "unavailable"
     assert SIMPLIFY_DECLINED["unavailable"] in out["message"] and "Simplify: on" not in out["message"]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_marks_come_back_on_the_map_they_were_made_on(stage, monkeypatch):
+    # GET /check: the marks' map token is read from the record as stored, never from the served payload (often that
+    # same dict, its facts popped before the offer is made) - read from it, every reload hid the marks as lost
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application import face_pick
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["stress testing"])
+    key = f"sessions/{SID}/geometry_check/scout.json"
+    scout = json.loads(store.objects[key])
+    scout["facts"][face_pick.FACT_KEY] = {"token": "t1", "faces": 6, "triangles": 12}
+    store.objects[key] = json.dumps(scout).encode()
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token: object() if token == "t1" else None)
+    marks = {"held": [{"id": "Face_2", "label": "Face 2"}], "loaded": [{"id": "Face_7", "label": "Face 7"}],
+             "diag_m": 0.2, "map": "t1"}
+    store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = json.dumps(
+        {"simplify": True, "simplify_faces": marks}).encode()
+    got = await route.get_check(SID, "alice", "org-1")
+    offer = got["proposal"]
+    assert offer["simplify_marks"]["held"] == [{"id": "Face_2", "label": "Face 2", "map": "t1"}]
+    assert offer["simplify_marks_lost"] is False
+    # a check run again keeps another map: the marks are not shown on it, and the form says so
+    scout["facts"][face_pick.FACT_KEY] = {"token": "t2", "faces": 6, "triangles": 12}
+    store.objects[key] = json.dumps(scout).encode()
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token: object())
+    again = (await route.get_check(SID, "alice", "org-1"))["proposal"]
+    assert again["simplify_marks"] == {"held": [], "loaded": []} and again["simplify_marks_lost"] is True

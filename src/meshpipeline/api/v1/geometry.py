@@ -450,6 +450,9 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
     stored = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json"))
     if stored is None:
         return {"status": STATUS_NONE}
+    # THE RECORD'S FACTS AS STORED, kept now: the payload served is often this same dict (time_boxed returns None),
+    # and its facts are popped from it below - the marks' map token is read from these (_has_face_map)
+    stored_facts = stored.get("facts") if isinstance(stored.get("facts"), dict) else {}
     async with get_db() as db:
         interpretation = await gh.interpretation_payload(db, session, owner_id, organization_id)
         fixing = await gh.unit_fixing_format(db, session, owner_id, organization_id)
@@ -616,8 +619,7 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
         payload["proposal"].update(simplify_offer(payload.get("route"), mine,
-                                                  has_faces=await _has_face_map(str(session_id), mine,
-                                                                               (stored or {}).get("facts"))))
+                                                  has_faces=await _has_face_map(str(session_id), mine, stored_facts)))
     return payload
 
 
