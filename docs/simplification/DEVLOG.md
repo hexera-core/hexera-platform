@@ -2679,3 +2679,17 @@ Kept, with reasons:
   workspace goes with the job.
 - Marks confirmed without a map token read as lost: only sessions of this unreleased branch carry such marks.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a sixty-fifth review: nothing to fix, two kept
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The deploy guard asks for `fleet` with `cad_simplify` but not `data`, and `simplified_cad` is a new enum label
+  (migration 0026): the owner's item (the guard). An environment first deployed with `data` has it; a worker
+  that cannot write the row says so in its log and the manifest names the gap - never a failed run.
+
+Found while driving the console live, outside simplification (pre-existing, not changed here): a plan-bar Proceed
+whose send is refused (the API's rate limit) stays disabled - `rc-go` is disabled on the press and enabled again
+only when the bar is drawn anew, and the error path does not draw it - so "Try again" can only be done by typing
+"go"; and a plan left two hours answers "go" with "the engine selection behind that summary is no longer
+confirmed" and the plan again, with no Proceed.
