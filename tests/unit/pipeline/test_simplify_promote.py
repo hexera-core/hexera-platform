@@ -313,6 +313,15 @@ def test_the_proof_gives_each_staging_rung_its_own_floor_not_the_repairs(tmp_pat
     assert floors == [simplify_promote.STAGE_RUNG_MIN_S] and simplify_promote.STAGE_RUNG_MIN_S * 3 < 95.0
 
 
+def test_with_little_left_each_rung_gets_its_share_so_the_ladder_ends_inside_the_wait(tmp_path, staging):
+    # 5 s left of the attempt's clock: three 10 s rungs would outlive the wait and stage on beside the builder
+    from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
+    from meshpipeline.pipeline import simplify_promote
+    state, original = _original(tmp_path)
+    simplify_promote.promote(state, simplified=_simplified(tmp_path, original), budget_s=5.0)
+    assert floors[-1] * len(STAGE_MODES) <= 5.0
+
+
 def test_the_staging_ladder_fits_the_budget_it_is_given_above_its_floor(monkeypatch, tmp_path):
     from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
     from meshpipeline.pipeline import repair_promote

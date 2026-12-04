@@ -87,7 +87,9 @@ def _keep_previous(store, session_id: str, path: Path) -> None:
         if sealed is not None and recorded and sealed != recorded:
             logger.info("face pick: the stored map is not the recorded one - the map before stays")
             return
-        path.write_bytes(data)
+        # a map kept before the seal is sealed now with the token its record names: the map before is read only under
+        # its own token (_load), and an unsealed one would never be
+        path.write_bytes(_sealed(data, recorded) if sealed is None and recorded else data)
         store.upload_file(local_path=path, object_key=object_key(session_id, PREVIOUS_NAME))
     except ObjectNotFound:
         return

@@ -97,6 +97,18 @@ def _derived_source(original, simplified_path: Path):
         local_path=simplified_path)
 
 
+def _simplify_into(scratch: Path, abandoned, simplify, source: Path, **kw):
+    """`simplify(source, scratch, **kw)` on the attempt's thread - which deletes its own file when it ends after the
+    attempt stopped waiting for it (`abandoned`): the kernel cannot be interrupted, so the thread outlives a timed-out
+    attempt, and the file it then writes would otherwise stay in the job's workspace (an unlink while it still writes
+    only orphans what it writes: deleted again here)."""
+    try:
+        return simplify(source, scratch, **kw)
+    finally:
+        if abandoned.is_set():
+            scratch.unlink(missing_ok=True)
+
+
 def _log(job_id: str, payload: dict) -> None:
     try:
         from meshpipeline.capture.logger import TrainingLogger
@@ -158,6 +170,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     destination = source.with_name(f"{source.stem}-simplified{source.suffix}")
     scratch = source.with_name(f"{source.stem}-simplified.{uuid.uuid4().hex[:12]}{source.suffix}")
 
+    import threading
     import time
 
     from meshpipeline.cad.simplify.simplify import (
@@ -165,6 +178,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         SimplifyUnavailable,
         simplify_step_file,
     )
+
+    abandoned = threading.Event()
     t_simplify = time.monotonic()
     # ONE CLOCK for the simplification and its staging proof: CAD_SIMPLIFY_TIMEOUT_S is the most the run waits
     deadline = t_simplify + float(scfg.CAD_SIMPLIFY_TIMEOUT_S)
@@ -173,11 +188,14 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
         # (the kernel has no interruption point); the solver children carry the same deadline.
         simplified_report = await asyncio.wait_for(
-            asyncio.to_thread(simplify_step_file, source, scratch, feature_ids=feature_ids,
+            asyncio.to_thread(_simplify_into, scratch, abandoned, simplify_step_file, source, feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None),
             timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
         scratch.replace(destination)                     # this attempt's own bytes, whole, under the shared name
     except TimeoutError:
+        # the thread runs on: told it is abandoned, it deletes its own file when it ends; one already ended left it here
+        abandoned.set()
+        scratch.unlink(missing_ok=True)
         logger.warning("node_simplify_attempt: the simplification exceeded %.1fs - continuing on "
                        "the geometry it had - job_id=%s", scfg.CAD_SIMPLIFY_TIMEOUT_S, job_id)
         from meshpipeline.contracts.work_limits import TIME_SIMPLIFY_CLOCK
@@ -188,7 +206,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         return _declined(f"the simplification exceeded {scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s",
                          outcome="timeout", status="inconclusive")
     except SimplifyUnavailable as exc:
-        scratch.unlink(missing_ok=True)       # (not on a timeout: the abandoned thread may still be writing it)
+        scratch.unlink(missing_ok=True)
         # OUR limitation, never a verdict on the file.
         return _declined(f"the simplification could not run here: {exc}", outcome="unavailable",
                          status="inconclusive")

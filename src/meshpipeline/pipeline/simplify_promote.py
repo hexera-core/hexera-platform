@@ -68,9 +68,12 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
 
     # each rung at least STAGE_RUNG_MIN_S, not the repair's 60 s: the proof gets what is left of the attempt's clock -
     # the ~95 s reserve at worst - and a 60 s floor would spend it on two rungs and never reach the third
-    staged, why = stages_for(simplified, engine=engine, budget_s=(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None
-                                                                         else budget_s),
-                             min_attempt_s=STAGE_RUNG_MIN_S)
+    # ...and with less left than the ladder's floors add up to, each rung gets its share, so the whole ladder still
+    # ends inside the wait: past it, the abandoned proof would go on staging beside the builder's own meshing
+    from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
+    budget = float(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None else budget_s)
+    floor = min(STAGE_RUNG_MIN_S, 0.9 * budget / max(1, len(STAGE_MODES)))
+    staged, why = stages_for(simplified, engine=engine, budget_s=budget, min_attempt_s=floor)
     if not staged and _OUT_OF_TIME in why:
         raise ProofOutOfTime(f"the staging proof ran out of time: {why}")
     if not staged:

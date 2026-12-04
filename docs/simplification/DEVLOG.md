@@ -2915,3 +2915,19 @@ Kept, with reasons:
 - A repair choice changed in chat after the tick is not read at approval: the run's graph routes past
   simplification on that goal and the card says it was not used; the cost is the run-start reads (a few seconds
   only on a failing store).
+
+## 2026-12-06 - an eightieth review: three small ones fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a timed-out attempt's scratch file stayed in the job's workspace: the thread is abandoned, not stopped, and writes it after the attempt gave up | the thread runs `_simplify_into`, which deletes its own file when it ends if the attempt has stopped waiting (`abandoned`); the timeout deletes one already written (an unlink while the thread writes only orphans what it writes). Test: a thread that writes after the timeout leaves nothing once it ends |
+| 2 | (nit) with less of the attempt's clock left than the ladder's floors add up to (3 x STAGE_RUNG_MIN_S), the staging proof outlived its wait, and the abandoned proof went on staging beside the builder's own meshing | each rung gets min(STAGE_RUNG_MIN_S, 0.9 x left / rungs): the ladder ends inside the wait (and a rung out of time is `not_proved`, as before). Test: 5 s left, the rungs add up to no more |
+| 3 | (nit) a session whose map was kept before the seal lost the map-before fallback: `_keep_previous` moved the plain map aside, but `_load` reads the map before only under its own seal | the map before is sealed with the token its record names when it has none. Test: a plain map, a re-check that stores and never records - the plain map still loads under its token (fails on the old code) |
+
+Kept, with reasons:
+- A fallback engine meshes the simplified part without a staging proof of its own: pre-existing and shared with the
+  repair lineage (`engine_staged_for`); the builder stages for real, and a failure there is the run's own fallback.
+- 409 MARKS_NO_MAP, not 503, when the recorded map does not load (a re-check stored its map, its token not yet
+  recorded): a 503 "confirm again" would loop for good when that re-check failed - the record then names a map that
+  never loads - while the reload the 409 asks for offers marking only where a map loads.
+- The branch's size (the split, above).

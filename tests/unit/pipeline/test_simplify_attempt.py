@@ -231,6 +231,30 @@ def test_a_slow_simplification_is_inconclusive_on_its_clock(tmp_path, monkeypatc
     assert rec.time_limited[0]["rule"] == "TIME-6"
 
 
+def test_a_timed_out_attempt_leaves_no_file_once_its_thread_ends(tmp_path, monkeypatch):
+    # the kernel cannot be interrupted: the thread outlives the attempt, and the file it writes after the attempt gave
+    # up is deleted by the thread itself when it ends - never left in the job's workspace
+    import threading
+    import time
+
+    done, wrote = threading.Event(), []
+
+    def _slow(source, destination, **kw):
+        time.sleep(0.3)
+        destination.write_bytes(b"late")
+        wrote.append(destination)
+        done.set()
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("meshpipeline.cad.simplify.simplify.simplify_step_file", _slow)
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["outcome"] == "timeout"
+    assert done.wait(5)
+    deadline = time.monotonic() + 5
+    while wrote[0].exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not wrote[0].exists()
+
+
 def test_a_refusal_is_recorded_with_its_verdicts_and_logged(tmp_path, monkeypatch, logged):
     def _refuse(*a, **k):
         raise SimplifyRefused("the simulation check accepted no removed feature within the budget",
