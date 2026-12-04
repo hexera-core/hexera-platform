@@ -557,6 +557,43 @@ def openings_keep_cells(workspace: Path, *, planned: int, coarser: int, passage_
                           "may not fit under them")
 
 
+#: PLAN-cfd-new1: the internal flow's sizes by rule (the drivers' defaults, on the measured bore)
+INTERNAL_CELLS_ACROSS, INTERNAL_SURFACE_LEVEL, INTERNAL_LAYERS, INTERNAL_LAST_LAYER_REL = 24, 2, 3, 0.3
+
+
+def _internal_by_rules(cells_across: int, surface_level: int, n_layers: int, last_rel: float, ask,
+                       attempt: int) -> bool:
+    """Whether this pass's internal sizes are the rules' own, untouched by the notes or a retry."""
+    return (attempt == 1 and ask is None and int(cells_across) == INTERNAL_CELLS_ACROSS
+            and int(surface_level) == INTERNAL_SURFACE_LEVEL and int(n_layers) == INTERNAL_LAYERS
+            and abs(float(last_rel) - INTERNAL_LAST_LAYER_REL) < 1e-9)
+
+
+def internal_sizes_words(*, bore_D: float, cells_across: int, n_layers: int, last_rel: float, ruled: bool) -> str:
+    """PLAN-cfd-new1: the internal flow's sizes, said once in plain words."""
+    wall_mm = float(bore_D) / max(1, int(cells_across)) * 1000.0
+    layers = (f"{int(n_layers)} boundary layers, the last {float(last_rel):g} of the wall cell thick"
+              if int(n_layers) > 0 else "no boundary layers")
+    return (f"Wall cells {wall_mm:.3g} mm: {int(cells_across)} across the {float(bore_D) * 1000.0:.3g} mm bore; "
+            f"{layers}" + (" - our rules for an internal flow." if ruled else "."))
+
+
+def _cite_internal_sizes(job_id: str, *, bore_D: float, cells_across: int, surface_level: int, n_layers: int,
+                         last_rel: float, ruled: bool) -> None:
+    try:
+        from meshpipeline.contracts import decision_record as _dr
+        from meshpipeline.engines.snappy.planner import RULE_INTERNAL_NUMBERS
+        _dr.cite(str(job_id or ""), stage="plan", decided="internal flow sizes", value=int(cells_across),
+                 rule=RULE_INTERNAL_NUMBERS,
+                 inputs={"bore_m": round(float(bore_D), 6), "cells_across": int(cells_across),
+                         "surface_level": int(surface_level), "n_layers": int(n_layers),
+                         "last_layer_rel": float(last_rel), "rules": bool(ruled)},
+                 words=internal_sizes_words(bore_D=bore_D, cells_across=cells_across, n_layers=n_layers,
+                                            last_rel=last_rel, ruled=ruled))
+    except Exception:  # noqa: BLE001 - the record is the operator's; a pass is never lost to it
+        logger.debug("internal sizes not cited - job_id=%s", job_id, exc_info=True)
+
+
 @_guarded(lambda ask, **k: (k["cells_across"], k["surface_level"], k["feature_level"]))
 def _ask_internal_sizes(ask, *, bore_D: float, cells_across: int, surface_level: int,
                         feature_level: int) -> tuple[int, int, int]:
@@ -2803,12 +2840,12 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
         # planner's answer is guarded already (planner.validate_plan), and a pass is never lost
         # to one bad knob that reached here some other way
         from meshpipeline.engines.snappy.planner import plan_float, plan_int
-        surface_level = max(0, plan_int(strategy, "surface_level", 2))
-        cells_across = max(8, plan_int(strategy, "cells_across_diameter", 24))
-        n_layers = max(0, plan_int(strategy, "n_layers", 3))
-        last_rel = plan_float(strategy, "last_layer_rel", 0.3)
+        surface_level = max(0, plan_int(strategy, "surface_level", INTERNAL_SURFACE_LEVEL))
+        cells_across = max(8, plan_int(strategy, "cells_across_diameter", INTERNAL_CELLS_ACROSS))
+        n_layers = max(0, plan_int(strategy, "n_layers", INTERNAL_LAYERS))
+        last_rel = plan_float(strategy, "last_layer_rel", INTERNAL_LAST_LAYER_REL)
         if last_rel <= 0.0:
-            last_rel = 0.3
+            last_rel = INTERNAL_LAST_LAYER_REL
         quality = strategy.get("quality", "balanced")
         if quality not in ("balanced", "strict"):
             quality = "balanced"
@@ -2845,6 +2882,12 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                                                           int(_knobs["feature_level"]))
         # base cell sized so the wall cell (base / 2^level) resolves the bore into `cells_across`
         base_cell = (bore_D / cells_across) * (2 ** surface_level)
+        # PLAN-cfd-new1: the sizes this pass meshes with, in the plan (a revision reads them) and said once
+        strategy = {**strategy, "cells_across_diameter": int(cells_across), "surface_level": int(surface_level),
+                    "feature_level": int(feature_level), "n_layers": int(n_layers), "last_layer_rel": float(last_rel)}
+        _cite_internal_sizes(job_id, bore_D=float(bore_D), cells_across=int(cells_across),
+                             surface_level=int(surface_level), n_layers=int(n_layers), last_rel=float(last_rel),
+                             ruled=_internal_by_rules(cells_across, surface_level, n_layers, last_rel, _ask, attempt))
         # THIN FEATURES. The wall cell above is sized from the BORE, so a feature thinner
         # than it is never captured by castellation - an orifice plate (3-9 mm) inside a
         # 106-290 mm pipe vanishes, its faces never become patches, and the run dies at the
