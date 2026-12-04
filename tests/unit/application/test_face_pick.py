@@ -44,6 +44,7 @@ def store(monkeypatch):
     monkeypatch.setattr(object_storage, "get_object_store", lambda: s)
     face_pick._cache.clear()
     face_pick._seen.clear()
+    face_pick._missed.clear()
     return s
 
 
@@ -213,6 +214,14 @@ def test_a_polled_token_is_answered_without_reading_the_map_again(store, monkeyp
     face_pick._seen.clear()                                                  # one not seen still has to load
     with pytest.raises(AssertionError, match="read again"):
         face_pick.token_of(SID, facts)
+
+    # a map that did not load is not fetched again on every poll either - only once its wait is over
+    reads: list = []
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token: reads.append(token))
+    gone = {face_pick.FACT_KEY: {"token": "gone"}}
+    assert face_pick.token_of(SID, gone) == "" and face_pick.token_of(SID, gone) == "" and reads == ["gone"]
+    face_pick._missed[(SID, "gone")] = 0.0                                   # its wait over
+    assert face_pick.token_of(SID, gone) == "" and reads == ["gone", "gone"]
 
 
 def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):

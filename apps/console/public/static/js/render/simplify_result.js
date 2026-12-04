@@ -35,10 +35,15 @@ function pct(x, digits) {
   return typeof x === "number" && isFinite(x) ? `${x.toFixed(digits)}%` : "";
 }
 
+// a stiffness change, as the sentence says it (simplify_result._amount): one that rounds to nothing is not none
+function amount(x) {
+  return typeof x === "number" && isFinite(x) && Math.abs(x) < 0.0005 ? "less than 0.001%" : pct(x, 3);
+}
+
 function rowsHtml(list) {
   return (Array.isArray(list) ? list : []).map((r) => `<li class="sr-row">`
     + `<span class="sr-kind">${esc(r.kind || "feature")}</span> <span class="sr-id">${esc(r.feature || "")}</span>`
-    + `${pct(r.estimated_change_pct, 3) ? ` <span class="sr-est">${esc(pct(r.estimated_change_pct, 3))}</span>` : ""}</li>`)
+    + `${amount(r.estimated_change_pct) ? ` <span class="sr-est">${esc(amount(r.estimated_change_pct))}</span>` : ""}</li>`)
     .join("");
 }
 
@@ -55,7 +60,7 @@ export function simplificationHtml(s, { job = "", file = null } = {}) {
     </div>`;
   }
   const rows = rowsHtml(s.removed);
-  const est = pct(s.estimated_change_pct, 3), budget = pct(s.budget_pct, 2);
+  const est = amount(s.estimated_change_pct), budget = pct(s.budget_pct, 2);
   return `<div class="sr-card" role="region" aria-label="CAD simplification">
       <div class="sr-k">Simplified for a faster solve</div>
       <p class="sr-said">${esc(s.said || "")}</p>

@@ -189,6 +189,7 @@ def test_the_run_start_read_is_strict_tried_again_and_said_when_it_never_reads(m
     import meshpipeline.application.geometry_confirmation as conf
     import meshpipeline.application.pipeline_run as pr
     monkeypatch.setattr(pr, "SIMPLIFY_CHOICE_RETRY_S", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     calls: list = []
 
     def flaky(sid, *, strict=False):
@@ -203,3 +204,20 @@ def test_the_run_start_read_is_strict_tried_again_and_said_when_it_never_reads(m
         raise OSError("store down")
     monkeypatch.setattr(conf, "confirmed_simplify_choice", down)
     assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True})
+
+
+def test_a_worker_with_simplification_off_reads_once_and_says_nothing_of_a_store_error(monkeypatch):
+    # production has the feature off: a store error at run start must not show a card for an option never offered,
+    # nor wait through the retries; a read that works still carries a tick, which declines as `off`
+    import meshpipeline.application.geometry_confirmation as conf
+    import meshpipeline.application.pipeline_run as pr
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
+    calls: list = []
+
+    def down(sid, *, strict=False):
+        calls.append(strict)
+        raise OSError("store down")
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", down)
+    assert asyncio.run(pr._read_simplify_choice("s")) == (False, {}) and calls == [True]
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", lambda sid, *, strict=False: (True, {"held": [1]}))
+    assert asyncio.run(pr._read_simplify_choice("s")) == (True, {"held": [1]})

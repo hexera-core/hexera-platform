@@ -118,3 +118,17 @@ def test_a_run_with_nothing_to_say_draws_no_card_and_never_claims_it_was_meshed(
                "said": "Not simplified: the run stopped before simplification."}
     out = _draw(live, {"jstop": stopped})["jstop"]
     assert out["n"] == 1 and "stopped before simplification" in out["text"] and "meshed" not in out["text"]
+
+
+def test_a_change_that_rounds_to_nothing_is_said_as_the_sentence_says_it(live):
+    # the sentence says "less than 0.001%" (simplify_result._amount): the meter and the rows say the same, never 0.000%
+    tiny = section({"simplify_requested": True, "simplify_attempt": {
+        "attempted": True, "outcome": "simplified",
+        "operations": [{"feature": "blend3", "kind": "blend", "status": "kept", "estimate": -0.000002}],
+        "verification": {"budget": 0.001, "estimated_change": -0.000002}, "t0": {"volume_change": 0.0}}})
+    out = _draw(live, {"jtiny": tiny})["jtiny"]
+    assert "less than 0.001%" in tiny["said"]
+    assert "Estimated stiffness change less than 0.001% of a 0.10% limit" in out["text"]
+    assert out["rows"] == ["fillet blend3 less than 0.001%"]
+    assert "0.000%" not in out["text"]
+    assert_clean(live, "a tiny change's card")

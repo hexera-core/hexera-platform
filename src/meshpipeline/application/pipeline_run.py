@@ -1840,9 +1840,20 @@ SIMPLIFY_CHOICE_RETRY_S = (0.5, 1.0, 2.0)
 async def _read_simplify_choice(session_id: str) -> tuple[bool, dict]:
     """The stored simplification choice, read STRICTLY (a store error raises, never reads as "not asked") and again
     after each of SIMPLIFY_CHOICE_RETRY_S. Still unread, the run goes on unsimplified with `{"choice_unread": True}` as
-    its faces, so the card says the choice could not be read - never a ticked run whose card is silent."""
+    its faces, so the card says the choice could not be read - never a ticked run whose card is silent.
+
+    On a worker with simplification OFF, read once and an error reads as not asked: a tick there declines as `off`
+    whatever it says, and where the feature is off everywhere (production) a store error must not show a card for an
+    option the customer was never offered - nor hold up the start of every run."""
     from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
 
+    if not _simplify_on():
+        try:
+            return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)
+        except Exception as exc:  # noqa: BLE001 - simplification is off here: nothing to say
+            logger.info("simplify: the confirmation could not be read at run start (%s); simplification is off here",
+                        type(exc).__name__)
+            return False, {}
     for wait in (*SIMPLIFY_CHOICE_RETRY_S, None):
         try:
             return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)

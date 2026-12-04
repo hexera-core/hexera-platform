@@ -2645,3 +2645,23 @@ Kept, with reasons:
 - `bounded_child`'s test waits on wall time: its bounds are seconds wide and it has not flaked.
 - A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a sixty-third review: one exposure (the sixty-second's) and two small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the sixty-second's `choice_unread` reached deployments with simplification OFF: approval carries no choice there, so every FEA run reads it at start - a store error waited through the retries, then showed a card about an option the customer was never offered (production has the switch off) | a worker with the switch off reads once, and an error there reads as not asked (no card, no wait): a tick it reads still declines as `off`. Test: one read, nothing said; a tick read still carried (fails on the old code) |
+| 2 | (nit) `token_of` remembered only maps that loaded: a recorded token whose map is gone or was replaced was fetched again on every poll | remembered for 30 s too (a recorded token's map does not come back: keep uploads before the token is recorded); a store error still raises and is not remembered. Test: two polls, one read; read again once the wait is over |
+| 3 | (nit) the card's meter and rows said a change that rounds to nothing as "0.000%" where its sentence says "less than 0.001%" | `amount` in the card, as `_amount` on the server. A browser test. Console copy identical |
+
+Kept, with reasons:
+- A simplified run that delivered a mesh but did not succeed would show the "cannot download" gap: it cannot happen -
+  mesh artifacts upload only when the status is `succeeded`, and after that it changes only by the delivery's
+  downgrade (a required class not delivered) or a park (failed runs only), so `required_ready` is false on every
+  run that did not succeed, and the gap needs it.
+- The branch's size (the split, above).
+
+Live, 6f786851c: marks (held Face_1, loaded Face_2, map back; stale and gone 409); unticked as uploaded; ticked
+simplified 24 fillets, 0.003%, built from simplified, no gaps. The own-load run's marks reached the confirmation
+(held Face_4, loaded Face_34, on its map) but its Proceed was refused by the API's rate limit - the test script
+listed the 212 faces 25 requests at a time; it now lists 5 at a time and presses only a visible Proceed.

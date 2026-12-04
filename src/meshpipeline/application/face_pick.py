@@ -9,6 +9,7 @@ import base64
 import logging
 import tempfile
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -31,6 +32,11 @@ _cache: OrderedDict = OrderedDict()
 #: without the map - the map cache holds 4, so with more stages open every poll would fetch and unpack a map again
 _SEEN_SIZE = 512
 _seen: OrderedDict = OrderedDict()
+#: ...and those whose map is not there (gone, or a newer map under the object - a store error raises and is not kept),
+#: until when: a recorded token's map does not come back (keep uploads before the token is recorded), so a poll waits
+#: this long to read again
+_MISSED_S = 30.0
+_missed: OrderedDict = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -133,7 +139,8 @@ def snapshot(session_id: str):
 
 def token_of(session_id: str, facts) -> str:
     """The token of the session's face map, from a check record's facts the caller already read (GET /check, polled): the map's token when
-    its map loads - cached per token, so a poll reads the store only for a map not seen yet - else ""."""
+    its map loads - remembered per token, so a poll reads the store only for a map not seen yet, and a map that did
+    not load is read again only after _MISSED_S - else ""."""
     kept = (facts or {}).get(FACT_KEY) if isinstance(facts, dict) else None
     if not isinstance(kept, dict) or not kept.get("token"):
         return ""
@@ -142,7 +149,15 @@ def token_of(session_id: str, facts) -> str:
         if key in _seen:
             _seen.move_to_end(key)
             return key[1]
-    return key[1] if _load(*key) is not None else ""
+        if _missed.get(key, 0.0) > time.monotonic():
+            return ""
+    if _load(*key) is not None:
+        return key[1]
+    with _lock:
+        _missed[key] = time.monotonic() + _MISSED_S
+        while len(_missed) > _SEEN_SIZE:
+            _missed.popitem(last=False)
+    return ""
 
 
 def current(session_id: str):
