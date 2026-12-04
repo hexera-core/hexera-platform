@@ -121,6 +121,12 @@ def test_the_plan_card_says_hex_core_only_when_cubes_are_planned():
     assert CC.plan_lead(HX.choose(flat)[0]).startswith("Plan, ")
 
 
+def test_the_plan_cards_engine_line_names_no_cube_core_inside():
+    assert CC.planned_engine_words("bodyfit", "internal_cfd", "Hex core") == CC.NO_CORE_WORDS
+    assert CC.planned_engine_words("bodyfit", "external_cfd", "Hex core") == "Hex core"
+    assert CC.planned_engine_words("snappy", "internal_cfd", "snappyHexMesh") == "snappyHexMesh"
+
+
 def test_the_internal_plan_card_is_never_called_a_hex_core():
     from meshpipeline.engines.bodyfit import internal_plan as IP
     words = IP.plan_words({"cells_across": 13, "h_narrow_m": 0.001, "h_max_m": 0.004, "layer_words": "5 layers",

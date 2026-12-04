@@ -111,10 +111,16 @@ def build_checks(brief: dict[str, Any]) -> list[dict[str, Any]]:
                 # a supported engine needs no explanation on the card (the admission's message is
                 # about what is still open, which the intake settles - FEA sets its element order)
                 # in words, never the registry's keys ("snappy", "external_cfd", "solid-body")
+                from meshpipeline.engines.cell_census import planned_engine_words
                 from meshpipeline.engines.purposes import purpose_label
                 from meshpipeline.engines.registry import engine_label
+                # LAD-cfd-tmp3: no "hex core" on a flow the CAD-fitted mesher builds no cube core for
+                label = engine_label(str(engine), start=True)
+                who = planned_engine_words(str(engine), str(purpose), label)
+                if who != label:
+                    who = who[:1].upper() + who[1:]
                 add("engine_compatible",
-                    f"{engine_label(str(engine), start=True)} can mesh this part for {purpose_label(str(purpose))}",
+                    f"{who} can mesh this part for {purpose_label(str(purpose))}",
                     PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
         except Exception:
             # A gate that cannot run is not a gate that passed.

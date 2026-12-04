@@ -95,6 +95,18 @@ def plan_lead(cubes_planned: bool, *, inside: bool = False) -> str:
     return f"Hex core plan{where}" if cubes_planned else f"Plan{where}, {NO_CORE_WORDS}"
 
 
+#: LAD-cfd-tmp3: the flows the CAD-fitted mesher builds no cube core for (its internal routes fill with tetrahedra)
+NO_CORE_PURPOSES = ("internal_cfd",)
+
+
+def planned_engine_words(engine: str, purpose: str, label: str) -> str:
+    """LAD-cfd-tmp3: the engine's name on the plan card (`label`, its display name), except the CAD-fitted mesher on a
+    flow it builds no cube core for, which is named by what it builds ("wall-layer prisms and tetrahedra")."""
+    if str(engine) == "bodyfit" and str(purpose) in NO_CORE_PURPOSES:
+        return NO_CORE_WORDS
+    return label
+
+
 def _pc(v: float) -> str:
     return f"{v:.0f}%" if v >= 1.0 else ("under 1%" if v > 0 else "0%")
 
@@ -118,4 +130,5 @@ def line(c: Mapping | None, *, layered: bool = False) -> str:
 
 
 __all__ = ["CUBES_SHARE_MIN", "FILL_CUBES_MIN", "KINDS", "NO_CORE_WORDS", "RULE", "RULE_NAMING", "census", "engine_words",
-           "fill_cubes_pct", "has_cube_core", "has_cubes", "line", "pct", "plan_lead"]
+           "fill_cubes_pct", "has_cube_core", "has_cubes", "line", "pct", "plan_lead", "planned_engine_words",
+           "NO_CORE_PURPOSES"]
