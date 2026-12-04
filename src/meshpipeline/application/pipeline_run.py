@@ -897,6 +897,9 @@ async def _run_async(req: JobRequest) -> dict:
         # is closed for the mesh by each route's staging; read off the stored confirmation
         from meshpipeline.application.geometry_confirmation import confirmed_leak_closing
         initial_state["leak_closing"] = await asyncio.to_thread(confirmed_leak_closing, str(session_id or ""))
+        # WHAT THE CHECK TOLD THE USER about the part and they went on with (CHECK-1, CHECK-3): said on the result
+        from meshpipeline.application.geometry_confirmation import confirmed_check_said
+        initial_state["check_said"] = await asyncio.to_thread(confirmed_check_said, str(session_id or ""))
         # THE HOLES THE USER MARKED NOT AN OPENING (INS-54): the inside wrap closes the ones that open into the fluid
         from meshpipeline.application.geometry_confirmation import confirmed_closed_holes
         initial_state["closed_holes"] = await asyncio.to_thread(confirmed_closed_holes, str(session_id or ""))
@@ -1602,6 +1605,7 @@ async def _run_async(req: JobRequest) -> dict:
                 review_left=_review_left,
                 # what the steps that read the user's notes said they did with them
                 notes_remarks=_notes_remarks(final_state),
+                check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip()),
             ownership=ownership, lease_repo=lease_repo, job_repo=job_repo, jlog=jlog)
         if _publication.fenced:
