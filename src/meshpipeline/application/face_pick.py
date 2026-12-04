@@ -28,9 +28,12 @@ MAX_PICKS = 20
 MAP_ID_ARRAY = "map_id"
 _CACHE_SIZE = 4
 _cache: OrderedDict = OrderedDict()
-#: (session, token) pairs whose map has loaded: what token_of (GET /check, polled every few seconds) asks, answered
-#: without the map - the map cache holds 4, so with more stages open every poll would fetch and unpack a map again
+#: (session, token) pairs whose map has loaded, until when: what token_of (GET /check, polled every few seconds) asks,
+#: answered without the map - the map cache holds 4, so with more stages open every poll would fetch and unpack a map
+#: again. For a while only: another process may have kept a newer map under the object (a re-check), which a fresh
+#: read finds - then the poll says the marks are lost, never offers marks every confirmation refuses for ever
 _SEEN_SIZE = 512
+_SEEN_S = 60.0
 _seen: OrderedDict = OrderedDict()
 #: ...and those whose map is not there (gone, or a newer map under the object - a store error raises and is not kept),
 #: until when: a recorded token's map does not come back (keep uploads before the token is recorded), so a poll waits
@@ -91,7 +94,7 @@ def _load(session_id: str, token: str):
         _cache[key] = fm
         while len(_cache) > _CACHE_SIZE:
             _cache.popitem(last=False)
-        _seen[key] = True
+        _seen[key] = time.monotonic() + _SEEN_S
         while len(_seen) > _SEEN_SIZE:
             _seen.popitem(last=False)
     return fm
@@ -143,17 +146,22 @@ def snapshot(session_id: str):
 
 def token_of(session_id: str, facts) -> str:
     """The token of the session's face map, from a check record's facts the caller already read (GET /check, polled): the map's token when
-    its map loads - remembered per token, so a poll reads the store only for a map not seen yet, and a map that did
-    not load is read again only after _MISSED_S - else ""."""
+    its map loads - remembered per token, so a poll reads the store once a _SEEN_S for a map that loaded and once a
+    _MISSED_S for one that did not - else ""."""
     kept = (facts or {}).get(FACT_KEY) if isinstance(facts, dict) else None
     if not isinstance(kept, dict) or not kept.get("token"):
         return ""
     key = (str(session_id), str(kept["token"]))
     with _lock:
-        if key in _seen:
+        now = time.monotonic()
+        if _seen.get(key, 0.0) > now:
             _seen.move_to_end(key)
             return key[1]
-        if _missed.get(key, 0.0) > time.monotonic():
+        if key in _seen:
+            # its while is over: read the store afresh, not the map cache - which would answer for the same map
+            del _seen[key]
+            _cache.pop(key, None)
+        if _missed.get(key, 0.0) > now:
             return ""
     if _load(*key) is not None:
         return key[1]

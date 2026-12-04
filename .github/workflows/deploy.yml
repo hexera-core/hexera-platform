@@ -421,13 +421,6 @@ jobs:
             [ "${DISPATCH_OUTREACH:-false}" = "true" ] && _selected="${_selected}outreach,"
             [ "${DISPATCH_EDGE:-false}" = "true" ] && _selected="${_selected}edge,"
             _selected="${_selected%,}"
-            # DEPLOYING NOTHING IS A MISTAKE, NOT A VALID REQUEST - fail loudly rather than let an
-            # empty selection reach $GITHUB_OUTPUT. An empty `components=` output would still set
-            # DEPLOY_COMPONENTS in the deploy job's environment (to the empty string, not unset),
-            # and deploy.sh's own default (`DEPLOY_COMPONENTS:-all`) treats an empty variable the
-            # same as an unset one - so silently letting this through would deploy EVERYTHING,
-            # the exact opposite of "nothing ticked", and a run that mutates nothing was never the
-            # risk here; a run that mutates everything by accident was.
             # CAD_SIMPLIFY ON THE API MEANS A NEW FIELD IN EVERY DISPATCH (the customer's simplification choice): a
             # fleet still on an older image refuses a payload key it does not know, so every approved run would fail.
             # The API and the workers that read its payloads move together.
@@ -437,6 +430,13 @@ jobs:
               echo "::error::cad_simplify with app needs fleet too: the API then carries the simplification choice in every dispatch, and workers on an older image refuse it."
               exit 1
             fi
+            # DEPLOYING NOTHING IS A MISTAKE, NOT A VALID REQUEST - fail loudly rather than let an
+            # empty selection reach $GITHUB_OUTPUT. An empty `components=` output would still set
+            # DEPLOY_COMPONENTS in the deploy job's environment (to the empty string, not unset),
+            # and deploy.sh's own default (`DEPLOY_COMPONENTS:-all`) treats an empty variable the
+            # same as an unset one - so silently letting this through would deploy EVERYTHING,
+            # the exact opposite of "nothing ticked", and a run that mutates nothing was never the
+            # risk here; a run that mutates everything by accident was.
             if [ -z "${_selected}" ]; then
               echo "::error::no component checkbox was ticked - deploying nothing is not a valid request. Available checkboxes: app, data, fleet, console, admin, outreach, edge. Tick every one of them to deploy everything."
               exit 1

@@ -237,6 +237,20 @@ def test_a_token_found_replaced_is_no_longer_answered_from_memory(store, monkeyp
     assert face_pick.token_of(SID, facts) == ""                             # and the poll says so
 
 
+def test_a_remembered_token_is_read_afresh_once_its_while_is_over(store, monkeypatch, tmp_path):
+    # another process kept a newer map (a re-check) and this one never reads it for a confirmation: once the token's
+    # while is over the poll reads the store afresh - not the map cache - and says the marks are lost
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    old = facts[face_pick.FACT_KEY]["token"]
+    assert face_pick.token_of(SID, facts) == old
+    cached = dict(face_pick._cache)
+    face_pick.keep(SID, face_pick._load(SID, old))                         # the newer map, kept elsewhere
+    face_pick._cache.update(cached)                                         # this process still holds the old map
+    assert face_pick.token_of(SID, facts) == old                            # within its while: from memory
+    face_pick._seen[(SID, old)] = 0.0                                       # its while over
+    assert face_pick.token_of(SID, facts) == ""
+
+
 def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):
     # the check kept a new map (the object is one per session) but has not recorded its token: read under the old
     # token, it is no map at all - never the new numbering under the old token - and the new token loads it

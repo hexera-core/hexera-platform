@@ -2693,3 +2693,19 @@ whose send is refused (the API's rate limit) stays disabled - `rc-go` is disable
 only when the bar is drawn anew, and the error path does not draw it - so "Try again" can only be done by typing
 "go"; and a plan left two hours answers "go" with "the engine selection behind that summary is no longer
 confirmed" and the plan again, with no Proceed.
+
+## 2026-12-06 - a sixty-sixth review: one stale answer across processes fixed, one misplaced guard moved, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the sixty-fourth forgets a replaced token only where a read finds the newer map: a process that answers the polls but never serves a confirmation kept offering marks the others refuse | a remembered token lives 60 s; then the store is read afresh (the map cache, which would answer for the same old map, dropped with it). Test: within its while from memory, after it the newer map is found (fails on the old code) |
+| 2 | (nit) the `cad_simplify` guard sat between the empty-selection comment and the check it explains | moved above the comment |
+
+Kept, with reasons:
+- With simplification switched off on the API but on in the fleet (an `app` deploy without `cad_simplify` - a
+  personal environment only: shared dev and production never turn it on), a run of a session ticked while the box
+  was offered is simplified: the worker's switch is what stops simplification, the API's is the offer, and a tick
+  the customer made is theirs. Carrying "the API is off" in the dispatch would put the key in every production
+  payload, which a worker on an older image refuses.
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The branch's size (the split, above).
