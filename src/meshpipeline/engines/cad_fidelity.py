@@ -466,6 +466,181 @@ def wetted_skin(cad: Surface, cell: float):
     return wetted
 
 
+#: LAD-cfd-tmp13 (placeholder id): A WRAPPED EXTERNAL WALL IS HELD TO THE OUTER WETTED SKIN. A wrap closes every gap
+#: narrower than its closing gap (2 x alpha, the wrap record's sealed_gap_mm): a hull's section seams, the crevice under
+#: a pod on a round hull, and through them the whole inside of a hollow assembly. The CAD check flooded at the mesh's
+#: own wall cell instead - seams wider than that let it in - and counted the inside (fin roots inside a hollow tail
+#: cone, the inner skin, the frames) as CAD surface the mesh missed (lab, 4 Dec: a 1.7 m vehicle, 88,831 of 103,898
+#: faces read wetted against 62,825 at the wrap's gap; its worst spots 16-22 mm deep inside the hull). Flooded from the
+#: far field at the wrap's own closing gap (outer_skin's grid, the walls grown half that gap), only the outer wetted skin
+#: is judged, against the usual limits; what was sealed is counted (places, the widest gap to the grid's voxel, the
+#: share closed off) and said with the result.
+RULE_WRAP_SKIN = "LAD-cfd-tmp13"
+WIDEST_STEPS = 3
+#: a face is on the flooded skin within this many voxels of the air the far field reaches (the drawing's half voxel and
+#: a diagonal step): a wall over about a voxel and a half thick keeps its inner face out
+FLOOD_BAND_VOXELS = 1.5
+#: the reached air goes this share of the closing past the ball's own reach, along free voxels: a ball of radius r
+#: stands r (sqrt(3) - 1) off a corner's apex - the corner is the outside skin all the same
+CORNER_CREEP = 0.75
+#: a sealed place under this share of the sealed area is not counted as a place of its own (a few stray faces)
+SEALED_PLACE_MIN_SHARE = 0.002
+
+
+def wrap_closing_gap_m(manifest: Mapping | None) -> float:
+    """LAD-cfd-tmp13: the closing gap in metres of the wrap a delivered mesh was built on (0 when it was not
+    wrapped)."""
+    q = (manifest or {}).get("quality") if isinstance(manifest, Mapping) else None
+    w = q.get("wrap") if isinstance(q, Mapping) else None
+    if not isinstance(w, Mapping) or not w.get("wrapped"):
+        return 0.0
+    try:
+        return max(0.0, float(w.get("sealed_gap_mm") or 0.0) / 1000.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _places(tris: np.ndarray, sel: np.ndarray, area: np.ndarray, gap: float) -> int:
+    """The sealed places among the faces `sel`: faces sharing a corner, or standing within 1.5 x the closing `gap`
+    of each other (the two sides of one gap), are one place; a place under SEALED_PLACE_MIN_SHARE of their area is
+    not counted."""
+    idx = np.flatnonzero(sel)
+    if not len(idx):
+        return 0
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    T = tris[idx]
+    P = T.reshape(-1, 3)
+    span = float(np.ptp(P, axis=0).max()) or 1.0
+    key = np.round(P / (1e-7 * span)).astype(np.int64)
+    _u, corner = np.unique(key, axis=0, return_inverse=True)
+    corner = corner.reshape(-1)
+    face = np.repeat(np.arange(len(idx)), 3)
+    g = coo_matrix((np.ones(len(face)), (face, corner)), shape=(len(idx), int(corner.max()) + 1)).tocsr()
+    n0, lab0 = connected_components(g @ g.T, directed=False)
+    # the two sides of one gap: pieces with corners or centres in one grid box of 1.5 x the gap are one place
+    S = np.concatenate([P, T.mean(axis=1)])
+    owner = lab0[np.concatenate([face, np.arange(len(idx))])]
+    box = np.floor((S - S.min(axis=0)) / (1.5 * float(gap))).astype(np.int64)
+    rows = np.unique(np.column_stack([box, owner]), axis=0)
+    same = np.all(rows[1:, :3] == rows[:-1, :3], axis=1)
+    a_, b_ = rows[:-1, 3][same], rows[1:, 3][same]
+    link = coo_matrix((np.ones(len(a_)), (a_, b_)), shape=(n0, n0))
+    n, lab1 = connected_components(link, directed=False)
+    a = np.bincount(lab1[lab0], weights=area[idx], minlength=n)
+    return int((a >= SEALED_PLACE_MIN_SHARE * float(a.sum())).sum())
+
+
+def _flood_skins(cad: Surface, cell: float, reach: float = 0.0):
+    """LAD-cfd-tmp13: (skin_at, voxel edge) on outer_skin's own grid (_drawn): skin_at(r) - per CAD face, whether the
+    far field reaches it once every gap narrower than about 2 r voxels is closed (the walls grown r voxels, the air
+    flooded from the grid's border and grown back r voxels and CORNER_CREEP x r along the free voxels, a face within
+    FLOOD_BAND_VOXELS of that air), None when the grown walls reach the border.
+    None when the surface cannot be drawn. `reach`: the widest closing asked (the grid keeps that margin)."""
+    drawn = _drawn(cad, cell, reach=reach)
+    if drawn is None:
+        return None
+    from scipy import ndimage
+    solid, origin, h, dims = drawn
+    d_wall = ndimage.distance_transform_edt(~solid)
+    idx = np.clip(np.floor((cad.centroids() - origin) / h).astype(np.int64), 0, dims - 1)
+
+    free = ~solid
+
+    def skin_at(r: int) -> np.ndarray | None:
+        grown = d_wall <= float(r)
+        if grown[0, 0, 0]:
+            return None
+        lab, _n = ndimage.label(~grown)
+        air = lab == lab[0, 0, 0]
+        del lab
+        if r > 0:
+            # the air a ball of the closing's size reaches (the flooded air grown back), then into the corners it
+            # rounds - a step past it along the free voxels, never through a wall
+            air = (ndimage.distance_transform_edt(~air) <= float(r)) & free
+            air = ndimage.binary_dilation(air, iterations=int(np.ceil(CORNER_CREEP * r)), mask=free)
+        near = ndimage.distance_transform_edt(~air) <= FLOOD_BAND_VOXELS
+        return near[idx[:, 0], idx[:, 1], idx[:, 2]]
+    return skin_at, float(h)
+
+
+def wrap_sealed(cad: Surface, cell: float, gap_m: float):
+    """LAD-cfd-tmp13: (which CAD points the far field wets once gaps narrower than the wrap's closing gap `gap_m` are
+    closed - a function points -> bool, None when it cannot be told -, the record of what the wrap sealed: places,
+    widest_gap_mm (the least closing that seals all of it, found by halving over the voxels up to `gap_m`; from
+    widest_gap_from_mm), closed_off_share (of the CAD area the far field reaches with nothing closed), words)."""
+    rec: dict = {"rule": RULE_WRAP_SKIN, "closing_gap_mm": round(1000.0 * float(gap_m), 3)}
+    if not cad.n or not cell > 0 or not gap_m > 0:
+        return None, rec
+    try:
+        from scipy.spatial import cKDTree
+        tris = cad.corners()
+        area = cad.areas()
+        fl = _flood_skins(cad, float(cell), reach=float(gap_m))
+        if fl is None:
+            return None, {**rec, "why": "the outside could not be drawn"}
+        skin_at, h = fl
+        R = max(1, int(round(0.5 * float(gap_m) / h)))
+        rec.update(voxel_mm=round(1000.0 * h, 3), closing_voxels=R)
+        full = skin_at(R)
+        base = skin_at(0)
+        if full is None or base is None or not full.any():
+            return None, {**rec, "why": "the outside could not be read at the wrap's gap"}
+        off = base & ~full
+        a_off = float(area[off].sum())
+        rec["closed_off_share"] = round(a_off / max(float(area[base].sum()), 1e-300), 4)
+        rec["places"] = _places(tris, off, area, float(gap_m))
+        if a_off > 0:
+            # the widest gap sealed: the fewest voxels of closing that seal it all (halving over 1..R)
+            lo, hi = 0, R
+            for _ in range(WIDEST_STEPS * 2):
+                if hi - lo <= 1:
+                    break
+                mid = (lo + hi) // 2
+                w = skin_at(mid)
+                if w is not None and float(area[base & ~w].sum()) >= 0.99 * a_off:
+                    hi = mid
+                else:
+                    lo = mid
+            rec["widest_gap_mm"] = round(1000.0 * 2.0 * hi * h, 2)
+            rec["widest_gap_from_mm"] = round(1000.0 * 2.0 * lo * h, 2)
+        rec["words"] = sealed_words(rec)
+        tree = cKDTree(tris.mean(axis=1))
+    except Exception:  # noqa: BLE001 - a reading we cannot make leaves the outer skin's alone
+        logger.warning("fidelity: the wrap's sealed gaps were not read", exc_info=True)
+        return None, {**rec, "why": "not read"}
+
+    def wetted(points: np.ndarray) -> np.ndarray:
+        _d, j = tree.query(np.asarray(points, dtype=float))
+        return full[np.asarray(j, dtype=np.int64)]
+    return wetted, rec
+
+
+def sealed_words(rec: Mapping) -> str:
+    """LAD-cfd-tmp13: what the wrapped surface sealed, in plain words ("" when it sealed nothing)."""
+    n = int(rec.get("places") or 0)
+    share = float(rec.get("closed_off_share") or 0.0)
+    if n <= 0 or share <= 0:
+        return ""
+    widest = rec.get("widest_gap_mm")
+    gaps = "1 gap" if n == 1 else f"{n} gaps"
+    said = f"The wrapped surface closed {gaps} in your part"
+    if widest:
+        said += f", the widest about {float(widest):.1f} mm"
+    return (said + f". The inside behind {'it' if n == 1 else 'them'} is closed off: {100.0 * share:.1f}% of your "
+            "file's surface lies there and is not part of the mesh. The mesh is checked against the outside skin "
+            "only.")
+
+
+def tell_wrap_sealed(quality, rec: Mapping) -> None:
+    """LAD-cfd-tmp13: the sealed gaps' sentence joins the wrapped mesh's own words (quality["wrap"]["words"]), once."""
+    said = str(((rec or {}).get("wrap_sealed") or {}).get("words") or "")
+    w = quality.get("wrap") if isinstance(quality, dict) else None
+    if not said or not isinstance(w, dict) or said in str(w.get("words") or ""):
+        return
+    w["words"] = (str(w.get("words") or "").rstrip() + " " + said).strip()
+
+
 #: A far-field wetting reading that keeps less than this share of the outer skin is a failed reading, not an
 #: assembly: the outer skin is what the air touches, and the faces the far field wets at the mesh's scale are most of
 #: it on every assembly read (RM3: 12,303 of 15,648 faces). Below it the outer skin alone is held, and said.
@@ -639,17 +814,18 @@ def wetted_side(parts: Mapping[str, Surface], lids, cell: float) -> Surface | No
     return Surface(whole.points, whole.tris[keep], whole.cell_size[keep])
 
 
-def _drawn(cad: Surface, cell: float):
+def _drawn(cad: Surface, cell: float, reach: float = 0.0):
     """outer_skin's voxel grid with `cad` drawn into it: (solid (bool grid), origin, voxel edge, dims), or None
-    when the surface is empty or does not fit the budget."""
+    when the surface is empty or does not fit the budget. `reach` (LAD-cfd-tmp13): a margin the grid keeps round the
+    surface besides its own few voxels (walls grown that far must not reach the border)."""
     if not cad.n or not cell > 0:
         return None
     c = cad.corners()
     lo, hi = cad.points.min(axis=0), cad.points.max(axis=0)
     span = np.maximum(hi - lo, 1e-12)
     h = SKIN_VOXEL_OF_CELL * float(cell)
-    pad = SKIN_BAND_VOXELS + 2
     for _ in range(12):
+        pad = SKIN_BAND_VOXELS + 2 + int(np.ceil(float(reach) / h))
         dims = np.ceil(span / h).astype(np.int64) + 2 * pad + 1
         k, total = _raster_count(c, h)
         if float(np.prod(dims.astype(float))) <= SKIN_MAX_VOXELS and total <= SKIN_MAX_RASTER_POINTS:
@@ -1086,7 +1262,14 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
             # the outside air's skin, on a grid finer than the mesh's own wall faces - and only the
             # faces the far field wets at the mesh's own scale (wetted_skin)
             _cell = float(np.median(wall.cell_size))
-            skin, _skin_note = sane_skin(cad, outer_skin(cad, _cell), wetted_skin(cad, _cell))
+            _gap = wrap_closing_gap_m(manifest)
+            if _gap:
+                # LAD-cfd-tmp13: a wrapped wall is held to the skin the far field reaches through the gaps it left
+                # open - what it sealed is closed off, measured and said (rec["wrap_sealed"])
+                _wet, rec["wrap_sealed"] = wrap_sealed(cad, _cell, _gap)
+            else:
+                _wet = wetted_skin(cad, _cell)
+            skin, _skin_note = sane_skin(cad, outer_skin(cad, _cell), _wet)
             if _skin_note:
                 logger.warning("fidelity: %s", _skin_note)
                 rec["skin_note"] = _skin_note
@@ -1279,6 +1462,7 @@ def record_into_manifest(workspace, rec: Mapping) -> None:
     try:
         m = json.loads(mp.read_text())
         m.setdefault("quality", {})[RECORD_KEY] = dict(rec)
+        tell_wrap_sealed(m.get("quality"), rec)
         mp.write_text(json.dumps(m, indent=1, default=str))
     except (OSError, ValueError, AttributeError):
         logger.warning("fidelity: the record could not be written into the manifest", exc_info=True)
@@ -1328,6 +1512,7 @@ def gate_cad_fidelity(ctx) -> tuple[bool, str]:
         record_into_manifest(ctx.workspace, rec)
         if isinstance(ctx.manifest, dict) and ctx.manifest:
             ctx.manifest.setdefault("quality", {})[RECORD_KEY] = rec
+            tell_wrap_sealed(ctx.manifest.get("quality"), rec)
         if rec.get("verdict") != REBUILD or not polcfg.CAD_FIDELITY_RETRY_ENABLED:
             return True, ""
         said = " ".join(concerns(rec))
