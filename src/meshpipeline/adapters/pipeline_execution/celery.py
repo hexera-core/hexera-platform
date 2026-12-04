@@ -97,10 +97,11 @@ def held_for_update(request, kwargs: dict) -> dict | None:
     if not platform_contract.mismatch(seen):
         return None
     job_id = str(kwargs.get("job_id") or getattr(request, "id", "") or "")
+    # back on the queue WITH A COUNTDOWN: the wait is the broker's, never a sleeping worker slot
     return platform_contract.hold_for_update(
-        job_id, seen=seen,
-        requeue=lambda: run_simulation.apply_async(kwargs=kwargs, task_id=job_id,
-                                                   headers={platform_contract.HEADER: seen}))
+        job_id, seen=seen, first_held=platform_contract.held_since(request),
+        requeue=lambda countdown, headers: run_simulation.apply_async(
+            kwargs=kwargs, task_id=job_id, headers=headers, countdown=countdown))
 
 
 # THE GEOMETRY TASKS ACK LATE TOO, for the pipeline task's reason (above). dev-areen, 2 Nov, six uploads at

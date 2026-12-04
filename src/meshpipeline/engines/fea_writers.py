@@ -15,6 +15,9 @@ NASTRAN (.bdf, MSC/NX bulk data):
 ANSYS (.cdb, MAPDL archive):
   ET,1,187 (SOLID187; SOLID285-type 4-node files use ET,1,285), NBLOCK, EBLOCK (solid format),
   and one node component per face (CMBLOCK, FACE_k), plus a component per readable CAD name.
+
+4-NODE (LINEAR) TETRAHEDRA, when the user asked for them (FEAW-new1): the corners only, in the same
+order - CalculiX / Abaqus C3D4, Nastran CTETRA with 4 grids, Ansys SOLID285.
 """
 from __future__ import annotations
 
@@ -39,6 +42,23 @@ SOLVERS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("ansys", "Ansys MAPDL", "mesh.cdb", "SOLID187", False),
 )
 NOT_TESTED = "not yet tested in the real solver"
+#: FEAW-new1: the element each solver file carries when the mesh is 4-node (linear) tetrahedra - the user asked for
+#: linear elements. Ansys: SOLID285, the element Ansys documents as its 4-node tetrahedral structural solid (linear
+#: displacement, nodal pressure: mixed u-P, so it does not lock on nearly incompressible materials). SOLID185 would
+#: need its degenerate 8-node form (K = L, M = N = O = P), which Ansys does not recommend for tetrahedra.
+LINEAR_ELEMENTS = {"calculix": "C3D4", "abaqus": "C3D4", "nastran": "CTETRA (4-node)", "ansys": "SOLID285"}
+#: the same, in the words the report names them by
+LINEAR_WORDS = "4-node tets (C3D4, CTETRA, SOLID285)"
+
+
+def solvers(order: int | None = 2) -> tuple[tuple[str, str, str, str, bool], ...]:
+    """SOLVERS for a mesh of this element order: 1 names the 4-node elements (LINEAR_ELEMENTS), none of them yet
+    solved in a real solver by us (CalculiX has run our C3D10 decks, not a C3D4 one); anything else is SOLVERS."""
+    if order != 1:
+        return SOLVERS
+    return tuple((k, label, f, LINEAR_ELEMENTS[k], False) for k, label, f, _e, _t in SOLVERS)
+
+
 #: The downloads an FEA mesh offers, one per solver file: (logical key, file, label). The labels say
 #: which solver has really run the file (design 13: no Abaqus, Nastran or Ansys licence).
 EXPORT_ARTIFACTS: tuple[tuple[str, str, str], ...] = (
@@ -197,6 +217,7 @@ def write_cdb(path: Path | str, prep: Prepared, *, cad_names: dict[str, str] | N
               units: str = "m", source: str = "") -> dict:
     cad_names = cad_names or {}
     per = prep.elements.shape[1]
+    # 10-node: SOLID187. 4-node: SOLID285, Ansys's documented 4-node tetrahedron (LINEAR_ELEMENTS says why not SOLID185)
     et = 187 if per == 10 else 285
     lines = [
         "! Hexera FEA mesh - Ansys MAPDL archive (CDB). " + NOT_TESTED.capitalize() + ".",
@@ -433,5 +454,5 @@ def read_cdb(path: Path | str) -> ReadBack:
     return ReadBack(nodes, elements, faces, {})
 
 
-__all__ = ["EXPORT_ARTIFACTS", "NOT_TESTED", "Prepared", "ReadBack", "SOLVERS", "ansys_name", "prepare", "unique_ansys_name", "read_bdf", "read_cdb",
+__all__ = ["EXPORT_ARTIFACTS", "LINEAR_ELEMENTS", "LINEAR_WORDS", "NOT_TESTED", "Prepared", "solvers", "ReadBack", "SOLVERS", "ansys_name", "prepare", "unique_ansys_name", "read_bdf", "read_cdb",
            "write_all", "write_bdf", "write_cdb", "start_all", "Started"]

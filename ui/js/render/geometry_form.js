@@ -284,6 +284,7 @@ export function formHtml(p) {
   // field reaches in those lengths, and whether it stands on the ground. Shown only when the
   // flow is around the part; the openings table only when it is through.
   const external = `<div class="gc-ext"${p.flow === "external" ? "" : " hidden"}>
+      ${setupHtml(p)}
       <div class="rc-row"><div class="rc-k">The fluid travels along</div><div class="rc-v">${sel("gc-sel gc-axis", AXES, p.flow_axis || "unknown")}${p.flow_axis_guessed ? '<span class="gc-guess">a guess - check it</span>' : ""}</div></div>
       <div class="rc-row"><div class="rc-k">Reference length</div><div class="rc-v"><input class="gc-num gc-ref" type="number" min="0" step="any" value="${p.reference_length_mm == null ? 0 : exact(raw(num(p.reference_length_mm, 0), p))}" aria-label="reference length"> ${sym(p)} along the flow</div></div>
       <div class="rc-row"><div class="rc-k">Far field, in lengths</div><div class="rc-v gc-extents">${EXTENTS.map(([k, l]) =>
@@ -296,8 +297,11 @@ export function formHtml(p) {
     ${perforatedHtml(p)}
     <div class="gc-int"${p.flow === "external" ? " hidden" : ""}>
     ${p.openings_reason ? `<div class="gc-note gc-why">${esc(sentence(p.openings_reason))}</div>` : ""}
+    ${p.part_doubt ? `<div class="gc-ask gc-doubt">${esc(p.part_doubt)}</div>` : ""}
+    ${p.roles_question && rows ? `<div class="gc-ask gc-roles-ask">${esc(p.roles_question)}</div>` : ""}
     ${rows ? `<table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>`
            : `<div class="gc-note">No openings found. Add one below if the fluid flows through this part.</div>`}
+    ${p.fitting_note ? `<div class="gc-note gc-fitting">${esc(p.fitting_note)}</div>` : ""}
     <div class="gc-tools"><button class="gc-add v-btn" type="button">Add an opening</button><span class="gc-tools-hint">then click the part where it is</span></div>
     ${leaksHtml(p)}
     </div>
@@ -425,11 +429,64 @@ export function followAxis(root, p, axis) {
   if (refEl) refEl.value = exact(raw(along, p));
 }
 
+/* THE SET-UP IN TWO PLAIN LINES (SETUP-5): which way the air flows and whether the part is on the
+   ground, each with where it came from - "from your words", "measured", or "please check" for a
+   guess - and, when the check is unsure, one short question answered in one click. The lines are
+   the server's until the user changes a field; then they say "your choice". */
+const SOURCE_SHORT = (l) => (l.check ? "please check" : /^from your words/.test(l.source || "") ? "from your words"
+  : /^measured/.test(l.source || "") ? "measured" : /^our default/.test(l.source || "") ? "our default" : "");
+
+function setupLineHtml(l) {
+  const src = SOURCE_SHORT(l);
+  return `<div class="gc-setup-line" data-k="${attr(l.key)}">${esc(l.text)}${src
+    ? ` <span class="gc-from${l.check ? " gc-check" : ""}" title="${attr(l.source || "")}">${esc(src)}</span>` : ""}</div>`;
+}
+
+export function setupHtml(p) {
+  const lines = (p && p.setup_lines) || [];
+  if (!lines.length) return "";
+  const picks = (p.flow_axis_choices || []).map((a, i) =>
+    `<button class="gc-pick-axis v-btn" type="button" data-axis="${attr(a)}">${i === 0 ? "along the length" : "across it"} (${esc(a)})</button>`).join(" ");
+  const ask = p.setup_question ? `<div class="gc-ask">${esc(p.setup_question)}${picks ? ` <span class="gc-picks">${picks}</span>` : ""}</div>` : "";
+  return `<div class="gc-setup">${lines.map(setupLineHtml).join("")}${ask}</div>`;
+}
+
+/** A set-up line the user has changed: theirs from now on. */
+function ownLine(root, key, text) {
+  const el = root.querySelector(`.gc-setup-line[data-k="${key}"]`);
+  if (el) el.innerHTML = `${esc(text)} <span class="gc-from" title="you set it on this form">your choice</span>`;
+}
+
+function bindSetup(root, p, axisEl) {
+  // CHECK-2: the roles question is answered by setting a role in the table
+  root.addEventListener("change", (e) => {
+    if (!e.target.classList || !e.target.classList.contains("gc-role")) return;
+    const q = root.querySelector(".gc-roles-ask"); if (q) q.hidden = true;
+  });
+  const ask = root.querySelector(".gc-ext .gc-ask");
+  const answered = () => { if (ask && !(p.setup_conflicts || []).length) ask.hidden = true; };
+  if (axisEl) axisEl.addEventListener("change", () => { ownLine(root, "flow_axis", `Air flows along ${axisEl.value}`); answered(); });
+  root.querySelectorAll(".gc-pick-axis").forEach((b) => {
+    // the pick is the select turned: the same change event redraws the arrow and the box on the stage
+    b.onclick = () => {
+      if (!axisEl) { followAxis(root, p, b.dataset.axis); ownLine(root, "flow_axis", `Air flows along ${b.dataset.axis}`); answered(); return; }
+      axisEl.value = b.dataset.axis; axisEl.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+  });
+  const g = root.querySelector(".gc-ground");
+  if (g) g.addEventListener("change", () => ownLine(root, "grounded", g.checked ? "On the ground" : "In free air"));
+  root.querySelectorAll(".gc-extents input[data-k]").forEach((el) => el.addEventListener("change", () => {
+    const v = (k) => { const e = root.querySelector(`.gc-extents input[data-k="${k}"]`); return e ? num(e.value, 5) : 5; };
+    ownLine(root, "extents", `Far field: ${v("upstream")} lengths ahead, ${v("downstream")} behind, ${v("lateral")} to each side, ${v("vertical")} above`);
+  }));
+}
+
 /** Keep the reference length in step with the axis select, and mark it the user's once they
  *  type one. Call once after the form is in the document. */
 export function bindAxis(root, p) {
   const axisEl = root.querySelector(".gc-axis"), refEl = root.querySelector(".gc-ref");
   if (axisEl) axisEl.addEventListener("change", () => followAxis(root, p, axisEl.value));
+  bindSetup(root, p, axisEl);
   if (!refEl) return;
   refEl.addEventListener("input", () => {
     const v = num(refEl.value, 0);

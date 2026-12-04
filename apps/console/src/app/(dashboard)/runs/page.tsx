@@ -3,8 +3,10 @@ import { NavLink } from "@/app/_components/nav-link";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
-import { formatDuration, runTitle, statusClass, statusLabel } from "@/app/_components/run-status";
+import { attemptsWords, formatDuration, runTitle } from "@/app/_components/run-status";
+import { RunStatusMark } from "@/app/_components/run-status-mark";
 import { When } from "@/app/_components/when-time";
 import { ownerIdFromSession } from "@/lib/auth/session";
 import { consoleFetch } from "@/lib/hexera-api/console-fetch";
@@ -30,7 +32,7 @@ export default async function RunsPage({
 }) {
   const ownerId = ownerIdFromSession(await auth());
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   const params = await searchParams;
   const cursor = Array.isArray(params?.cursor) ? params.cursor[0] : params?.cursor;
@@ -40,18 +42,16 @@ export default async function RunsPage({
   );
 
   return (
-    <div className="page">
+    // page--wide: the table takes the whole width on a big screen (globals.css). One title and no
+    // second New run button - the sidebar's New run is always there.
+    <div className="page page--wide">
       <div className="page__head">
         <div>
-          <p className="page__eyebrow">Mesh jobs</p>
           <h1 className="page__title">Runs</h1>
           <p className="page__intro">
             Upload a part, answer a few questions, and get a mesh ready for your solver.
           </p>
         </div>
-        <NavLink className="btn btn--gold" href="/runs/new">
-          New run
-        </NavLink>
       </div>
 
       {page === null ? (
@@ -87,18 +87,19 @@ export default async function RunsPage({
                     <NavLink className="row-link" href={`/runs/${run.id}`}>{runTitle(run)}</NavLink>
                   </td>
                   <td>
-                    <span className={statusClass(run.status, run.review_outcome)}>
-                      {statusLabel(run.status, run.review_outcome)}
-                    </span>
+                    <RunStatusMark reviewOutcome={run.review_outcome} status={run.status} />
                   </td>
                   <td className="col-when">
                     <When iso={run.created_at} />
                   </td>
                   <td className="col-num col-opt">
                     {formatDuration(run.created_at, run.ended_at)}
-                    {/* tries only when there was more than one: the usual case says nothing */}
-                    {run.attempts > 1 ? (
-                      <span className="cell-faint" title={`${run.attempts} tries`}> · {run.attempts} tries</span>
+                    {/* attempts only when there was more than one: the usual case says nothing */}
+                    {attemptsWords(run.attempts) ? (
+                      <span className="cell-faint" title={attemptsWords(run.attempts)?.title}>
+                        {" · "}
+                        {attemptsWords(run.attempts)?.short}
+                      </span>
                     ) : null}
                   </td>
                 </tr>

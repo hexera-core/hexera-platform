@@ -97,6 +97,14 @@ def analysis_facts(messages, submit_args: Mapping) -> dict[str, Any] | None:
     msgs = [m for m in messages or () if isinstance(m, Mapping)]
     users = [str(m.get("content") or "").strip() for m in msgs if m.get("role") == "user"]
     latest = users[-1] if users else ""
+    if latest and flow._GO_ANSWER.match(latest) and flow.analysis_defaulted(msgs) \
+            and flow.analysis_said(msgs) == flow.DEFAULT_ANALYSIS:
+        # NOTE-xx: a go at the open analysis question took the usual analysis - said as taken, with no other choice
+        label = pm.ANALYSIS_LABELS.get(flow.DEFAULT_ANALYSIS, "")
+        if label and label.lower() in str(submit_args.get("request_txt") or "").lower():
+            return {**facts(ANALYSIS, words=latest, analysis=flow.DEFAULT_ANALYSIS, analysis_label=label),
+                    "defaulted": True, "plain_version_that_is_exactly_right": defaulted_plain(label)}
+        return None
     buttons = flow._analysis_buttons() | flow._purpose_buttons() | {flow._stage_continue()}
     if not latest or latest in buttons or flow.asks_something(latest):
         return None
@@ -107,6 +115,11 @@ def analysis_facts(messages, submit_args: Mapping) -> dict[str, Any] | None:
     if not label or label.lower() not in str(submit_args.get("request_txt") or "").lower():
         return None
     return facts(ANALYSIS, words=latest, analysis=key, analysis_label=label)
+
+
+def defaulted_plain(label: str) -> str:
+    """NOTE-xx: the code's sentence when a go answered the analysis question: the analysis taken, and why."""
+    return f"No analysis picked, so I've taken {str(label).lower()}, the usual one."
 
 
 def _a(words: str) -> str:

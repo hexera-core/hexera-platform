@@ -753,9 +753,26 @@ def asks_nothing(text: str) -> bool:
             return False
         if not _MESH_TERMS.search(c) and all(w in _FILLER_WORDS for w in words):
             continue
+        if _opener(words):
+            continue
         if not _restraint(words):
             return False
     return True
+
+
+#: NOTE-8 / NOTE-xx: the words of a sentence's OPENING about the mesh as a whole, cut from what it asked ("I want the
+#: mesh to be" from "I want the mesh to be fine around all the edges": told back as "Not applied: ..." on 3 Dec) -
+#: never a word that asks something itself ("fine", "more", "good" are not here)
+_OPENER_WORDS = frozenset("""
+    i i'd id i'm im we we'd want wanted would like need needs needed the a an my our this that it its for to be is
+    please so mesh meshes meshed meshing make made let let's lets should could can will just
+    """.split())
+
+
+def _opener(words: list[str]) -> bool:
+    """Whether a clause is only the opening of a sentence about the mesh ("I want the mesh to be", "make the mesh",
+    "for this mesh") - the mesh named, nothing asked of it."""
+    return any(w.startswith("mesh") for w in words) and all(w in _OPENER_WORDS for w in words)
 
 
 #: "no triangles", "without quads", "avoid trias": the user's words say which kind is NOT wanted
@@ -1892,6 +1909,36 @@ def section(status: str, *, requirements: Mapping | None = None, dropped=None, n
             "source": source}
 
 
+def with_typed_count(sec: Mapping | None, state: Mapping | None, *, cells: bool = True) -> dict | None:
+    """NOTE-xx: THE COUNT THE CHAT SAID IS THE COUNT THE RUN USES - the whole-mesh count the user's own words state,
+    read in code (agents/intake/plan_talk.count_asks: the checklist's row, the reply's number), put in the reading in
+    place of whatever the model read for counts or the team's settings hold (STD-2: a count in the notes takes every
+    count of the standard out). A count the model missed, or read as another number, is the typed one here. The
+    section as given when the words state none, or when it already holds exactly that count. Pure."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.contracts.user_notes import own_notes
+    got = None
+    for n in reversed(own_notes((state or {}).get("user_notes") or [])):
+        asks = PT.count_asks(str(n.get("text") or ""))
+        if asks:
+            got = (asks[0], str(n.get("text") or ""))
+            break
+    if got is None:
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    c, quote = got
+    base = dict(sec) if isinstance(sec, Mapping) else section("none")
+    req = dict((base.get("requirements") if base.get("status") == "used" else None) or empty())
+    want = {"target": None, "ceiling": None, "floor": None, c["what"]: int(c["value"])}
+    if {k: (req.get("cells") or {}).get(k) for k in COUNTS} == want:
+        return base
+    req["cells"] = want
+    rows = [r for r in req.get("rows") or [] if not str(r.get("field") or "").startswith("cells:")]
+    rows.append({"id": "typed_count", "field": f"cells:{c['what']}", "quote": quote[:200],
+                 "asked": _count_words(c["what"], c["value"], cells=cells), "from": "notes"})
+    req["rows"] = rows
+    return {**base, "status": "used", "requirements": req}
+
+
 def requirements_of(sec: Mapping | None) -> dict | None:
     """The set a route applies: None when nothing was read or nothing asked (the route runs as it does with no
     notes), else the checked set."""
@@ -2061,7 +2108,13 @@ def words(sec: Mapping | None) -> list[str]:
     for r in req.get("rows") or []:
         # NOTE-new1: a row this kind of mesh never takes is never said as applied - the result's own reason, now
         why = not_on_route(str(r.get("field") or ""), "fea", here, r, req) if here else ""
-        out.append(f"{NOT_HERE_LEAD}: {r['asked']} - {why}." if why else f"From your notes: {r['asked']}.")
+        if why:
+            out.append(f"{NOT_HERE_LEAD}: {r['asked']} - {why}.")
+        elif r.get("proposed") is True:
+            # NOTE-xx: a row nobody typed is ours, never "from your notes"
+            out.append(f"Our default: {r['asked']}.")
+        else:
+            out.append(f"From your notes: {r['asked']}.")
     out += strictness_words(sec.get("requirements"))
     if sec.get("source") == "saved" and sec.get("note"):
         out.append(str(sec["note"]))
@@ -2247,6 +2300,9 @@ def _strict_report(r: dict) -> None:
     quality limit (a row the route marked `aim`) is an aim unless the user said it is hard - outside what they allowed
     it is told with its shares (within, in the band, beyond), never "not met"; said hard, it is judged as before."""
     said = r.get("strictness")
+    if str(r.get("field") or "").startswith("cells:"):
+        # NOTE-new6: a count is judged by the one count rule; "around" is its band, never a flexible limit
+        return
     if r.get("aim"):
         if said == "hard":
             r["aim"] = False
@@ -2270,8 +2326,12 @@ def strictness_words(req: Mapping | None) -> list[str]:
     by_id = {str(r.get("id")): r for r in (req or {}).get("rows") or []}
     for e in (req or {}).get("strictness") or []:
         lead = "From your settings" if e.get("from") == "settings" else "From your notes"
-        named = [str(by_id[i]["asked"]) for i in e.get("rows") or [] if i in by_id
-                 and by_id[i].get("strictness_quote") == e.get("quote")]
+        mine = [by_id[i] for i in e.get("rows") or [] if i in by_id
+                and by_id[i].get("strictness_quote") == e.get("quote")]
+        # NOTE-new6: a count's "around" is its own band (said with the count), never a flexible limit
+        named = [str(r["asked"]) for r in mine if not str(r.get("field") or "").startswith("cells:")]
+        if mine and not named:
+            continue
         if named:
             how = ("flexible - a target: the mesh may go past it in places, and the result says how many"
                    if e["strictness"] == "flexible" else "hard - held before anything else")
@@ -2332,6 +2392,85 @@ def finish_report(rows: list[dict], n: int, definitions: str) -> dict:
 #: NOTE-10: the fields the flow route reads that a solid or a shell mesh answers on its own terms
 FLOW_FIELDS = ("near_wall", "local", "cells:target", "cells:ceiling", "cells:floor", *(f"layers:{w}" for w in LAYERS))
 
+#: NOTE-new6: ONE COUNT RULE ON EVERY ROUTE (solid, shell, flow). "About / around / roughly N" (a target) is met when
+#: the delivered mesh is within COUNT_BAND of N either way; "at most N" (a ceiling) when it has N or fewer; "at least
+#: N" (a floor) when it has N or more. Outside, it is not met - said with the count built and why - and how strict the
+#: user said it is never moves it ("around" is the band itself). 15%: the planners aim at N itself (FEA within 5%,
+#: the flow planners on their calibrated estimates), and a wider band let real misses read as met (25% held 0.76 N as
+#: met; the flow route's 0.75-1.33 N held a third over). The shell plan's re-aim and the FEA plan's line use it too.
+COUNT_BAND = 0.15
+#: the same band under the name the typed-requests branch gave it (one number: COUNT_BAND)
+COUNT_TOLERANCE = COUNT_BAND
+#: NOTE-new6: "exactly N" is held to this share; a tolerance the user typed with the count ("500k +/- 5%") is theirs
+COUNT_EXACT = 0.02
+_COUNT_OWN = re.compile(r"(?:±|\+/-|\+-|\bwithin\b|\bplus or minus\b)\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.I)
+_COUNT_EXACTLY = re.compile(r"\b(?:exact(?:ly)?|precisely)\b", re.I)
+
+
+def count_tolerance(kind: str = "", quote: str = "") -> float:
+    """NOTE-new6: the share an "about N" count may miss by and still be met - the same on every kind of mesh (solid,
+    shell, flow): COUNT_BAND, unless the user's own words with the count (`quote`) give a tolerance ("+/- 5%",
+    "within 10%") or say "exactly" (COUNT_EXACT)."""
+    q = str(quote or "")
+    m = _COUNT_OWN.search(q)
+    if m:
+        return max(0.0, float(m.group(1)) / 100.0)
+    if _COUNT_EXACTLY.search(q):
+        return COUNT_EXACT
+    return COUNT_BAND
+
+
+def count_quote(req: Mapping | None, field: str) -> str:
+    """The user's words for the count row `field` of a requirement set ('' when none)."""
+    return next((str(r.get("quote") or "") for r in (req or {}).get("rows") or []
+                 if isinstance(r, Mapping) and r.get("field") == field), "")
+
+
+def count_met(built: float, asked: float, what: str = "target", *, band: float | None = None) -> bool:
+    """NOTE-new6: whether `built` elements or cells meet a count of `asked` of kind `what` ("target", "ceiling",
+    "floor"; a field "cells:<what>" is read too) - a target within `band` (COUNT_BAND by default; count_tolerance
+    for the user's own words) either way, a ceiling or a floor one-sided. True with nothing asked."""
+    w = str(what or "target").split(":", 1)[-1]
+    b, a = float(built or 0), float(asked or 0)
+    if a <= 0:
+        return True
+    if w == "ceiling":
+        return b <= a
+    if w == "floor":
+        return b >= a
+    share = COUNT_BAND if band is None else float(band)
+    return abs(b - a) <= share * a * (1.0 + 1e-9)
+
+
+def count_row(field: str, asked: float, built: int, *, unit: str = "cells", why: str = "", quote: str = "") -> dict:
+    """NOTE-new6: a count's row on the delivered mesh, the same on every route: met inside the rule (count_met, with
+    the band the user's words `quote` give), else not met with the count built against the count asked and `why`
+    (the route's own reason, in plain words)."""
+    n, a = int(built or 0), int(round(float(asked or 0)))
+    one = unit[:-1] if unit.endswith("s") else unit
+    if n <= 0:
+        return {"applied": True, "met": None, "delivered": f"the {one} count was not measured"}
+    if count_met(n, a, field, band=count_tolerance(quote=quote)):
+        return {"applied": True, "measured": n, "met": True, "delivered": f"the mesh has {n:,} {unit}"}
+    w = str(field).split(":", 1)[-1]
+    if w == "ceiling":
+        said = f"{n:,} {unit}, over your limit of {a:,}"
+    elif w == "floor":
+        said = f"{n:,} {unit}, under your minimum of {a:,}"
+    else:
+        said = f"{n:,} {unit} of the {a:,} asked"
+    return {"applied": True, "measured": n, "met": False, "delivered": said + (f": {why}" if why else ""),
+            **({"why": why} if why else {})}
+
+
+def tell_count_why(rep: Mapping | None, why: str) -> None:
+    """NOTE-new6: a route that learns why its count was missed only after the report was made (the shell's re-aim)
+    adds it to the missed count rows that carry no reason yet."""
+    for r in (rep or {}).get("rows") or [] if isinstance(rep, Mapping) else []:
+        if (why and isinstance(r, dict) and str(r.get("field") or "").startswith("cells:") and r.get("met") is False
+                and not r.get("why")):
+            r.update(why=why, delivered=f"{r.get('delivered')}: {why}")
+
 
 #: STD-4: how a row this route cannot take is said before meshing (never "From your ...: ...", as if applied)
 NOT_HERE_LEAD = "Not for this mesh"
@@ -2344,9 +2483,8 @@ def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = N
     """Why a row of `field` cannot be applied on this route at all - the same reason the result's row gives - else
     "": on a solid or shell (route "fea") boundary layers and a size at the walls; on any route a control every one of
     the route's lanes declares NotHere (contracts/mesh_controls: files in millimetres). NOTE-new1: with the kind of
-    FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (linear elements or
-    a skew limit on a solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements
-    never_here)."""
+    FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (a skew limit on a
+    solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements never_here)."""
     f = str(field or "")
     if route == "fea" and (f == "near_wall" or f.startswith("layers:")):
         return _NO_LAYERS_HERE
@@ -2367,15 +2505,14 @@ def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = N
     return ""
 
 
-def elements_row(field: str, req: Mapping, n: int, kind: str) -> dict | None:
+def elements_row(field: str, req: Mapping, n: int, kind: str, *, why: str = "") -> dict | None:
     """A flow field (FLOW_FIELDS) on a solid or a shell mesh of `n` elements: a count is measured against what
-    was asked; a size in a place is the sizes-per-part step's; boundary layers and a size at the walls are not
-    built on this kind of mesh - told. None for any other field."""
+    was asked (NOTE-new6, count_row - `why`: the plan's reason when it is missed); a size in a place is the
+    sizes-per-part step's; boundary layers and a size at the walls are not built on this kind of mesh - told. None
+    for any other field."""
     if field.startswith("cells:"):
         asked = float(((req.get("cells") or {}).get(field.split(":", 1)[1])) or 0.0)
-        what = field.split(":", 1)[1]
-        met = (n <= asked) if what == "ceiling" else (n >= asked) if what == "floor" else None
-        return {"applied": True, "measured": int(n), "met": met, "delivered": f"the mesh has {n:,} elements"}
+        return count_row(field, asked, int(n), unit="elements", why=why, quote=count_quote(req, field))
     if field == "local" and kind == "shell":
         # SHMESH-26: a shell handed no parts reading (a mixed mesh's shell, a surface file) does not size one named
         # place - never told as applied. The shell route's own row is engines/shell_places.row (SHMESH-52)
@@ -2407,7 +2544,9 @@ def line(row: Mapping) -> str:
         tail = str(row.get("delivered") or "")
         return f"{asked}: met" + (f" - {tail}." if tail and tail != "every element is inside it" else ".")
     if row.get("met") is False:
-        return f"{asked}: not fully met - {row.get('delivered')}."
+        # NOTE-new6: a count is one number - met or not met, never "not fully"
+        how = "not met" if str(row.get("field") or "").startswith("cells:") else "not fully met"
+        return f"{asked}: {how} - {row.get('delivered')}."
     return f"{asked}: {row.get('delivered')}."
 
 
@@ -2436,9 +2575,24 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
         return "finer", "Finer than asked", f"about {_g(float(built))} mm" if isinstance(built, (int, float)) else ""
     if r.get("nearest"):
         return "nearest", "Nearest there is", ""
+    if r.get("already_finer"):
+        # NOTE-xx: a place asked finer with no number that the rules had already made finer: nothing changed
+        built = r.get("measured")
+        return ("already", "Already finer - nothing changed",
+                f"about {_g(float(built))} mm" if isinstance(built, (int, float)) else "")
     if r.get("applied") is False:
         return "not_applied", "Not applied", ""
     return "setting", "Applied (a setting)", ""
+
+
+def _asked_label(r: Mapping) -> str:
+    """A row's label in the result's list: where it came from - the stage, the notes or settings, or (NOTE-xx, a row
+    nobody typed: `proposed`) our own default, never "You asked"."""
+    came = str(r.get("from") or "")
+    if r.get("proposed") is True:
+        return f"Our default: {r.get('asked')}"
+    return (f"Chosen on the stage: {r.get('asked')}" if came == "stage"
+            else f"Your {came} ask: {r.get('asked')}" if came else f"You asked: {r.get('asked')}")
 
 
 def asked_rows(quality: Mapping | None, *, source: str = "your notes", told: bool = False) -> list[dict]:
@@ -2460,15 +2614,12 @@ def asked_rows(quality: Mapping | None, *, source: str = "your notes", told: boo
             if not told:
                 continue
             kind, status, shown = told_status(r)
-            came = str(r.get("from") or "")
-            label = (f"Chosen on the stage: {r.get('asked')}" if came == "stage"
-                     else f"Your {came} ask: {r.get('asked')}" if came else f"You asked: {r.get('asked')}")
+            label = _asked_label(r)
             out.append({"key": f"asked_{r.get('id')}", "label": label, "op": "==", "limit": 0, "measured": 0,
                         "said": line(r), "source": source, "told": kind, "status": status, "shown": shown})
             continue
         came = str(r.get("from") or "")
-        label = (f"Chosen on the stage: {r.get('asked')}" if came == "stage"
-                 else f"Your {came} ask: {r.get('asked')}" if came else f"You asked: {r.get('asked')}")
+        label = _asked_label(r)
         out.append({"key": f"asked_{r.get('id')}",
                     "label": label,
                     "op": "==", "limit": 0, "measured": int(r.get("excess") or 0), "said": line(r),
@@ -2495,7 +2646,8 @@ def ask_said(r: Mapping) -> str:
 def asks_said(rep: Mapping | None) -> str:
     """Every ask of the report, one after another (`ask_said`); "" with none. Said after `summary` in the closing
     message, whole: the user reads each thing asked for with its outcome."""
-    return " ".join(ask_said(r) for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping) and r.get("asked"))
+    return " ".join(ask_said(r) for r in (rep or {}).get("rows") or []
+                    if isinstance(r, Mapping) and r.get("asked") and r.get("proposed") is not True)
 
 
 def closing(said: str, rep: Mapping | None) -> str:
@@ -2504,22 +2656,37 @@ def closing(said: str, rep: Mapping | None) -> str:
     return " ".join(x for x in (said, asks_said(rep) if said else "") if x)
 
 
-def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list | tuple = 0) -> str:
     """The short line the closing message carries ("From your notes: ..."): how many of the things asked for there
     are, by outcome (counts only; `closing` adds each ask with what was built), and how many things the notes say
     about the mesh that no setting of ours matches (`not_applied`, NOTE-8). "" with nothing to say."""
-    rows = list((rep or {}).get("rows") or [])
+    every = [r for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping)]
+    # NOTE-xx: ONLY WHAT SOMEONE TYPED IS "YOU ASKED FOR": a row nobody typed (`proposed`, our own default - a flow
+    # condition the plan assumed, say) is listed apart as ours; with nothing typed there is no count line at all
+    rows = [r for r in every if r.get("proposed") is not True]
+    ours = defaults_said([r for r in every if r.get("proposed") is True])
+    named = []
+    if isinstance(not_applied, (list, tuple)):
+        # NOTE-xx: the things not applied are NAMED in the line itself - "(listed with the result)" named nothing
+        # (3 Dec, a shell run: "two rows around every hole" said only in the run box)
+        named = [str(w).removeprefix("Not applied: ").rstrip(".") for w in not_applied if str(w).strip()]
+        not_applied = len(named)
     extra = (f"{not_applied} other thing{'' if not_applied == 1 else 's'} your notes say about the mesh could not "
-             "be applied (listed with the result)") if not_applied else ""
+             + (f"be applied: {'; '.join(named)}" if named else "be applied (listed with the result)")) \
+        if not_applied else ""
     if not rows:
-        return (extra + ".").replace(" other thing", " thing") if extra else ""
+        alone = (extra + ".").replace(" other thing", " thing") if extra else ""
+        return " ".join(x for x in (alone, ours) if x)
     # EVERY LINE THE USER WROTE IS COUNTED, each in one group: met, not fully met, an edge-length target reported
     # with its share, applied as a setting, or not applied to this kind of mesh ("Of the 10 things you asked for:
     # 8 met; 2 edge-length targets: ...") - never "all 8 met" over a list of 10
     met = [r for r in rows if r.get("met") is True]
     missed = [r for r in rows if r.get("met") is False]
     targets = [r for r in rows if r.get("met") is None and r.get("target")]
-    aside = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is False]
+    aside = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is False
+             and not r.get("already_finer")]
+    # NOTE-xx: a place asked finer the rules had already made finer - nothing changed, never "applied"
+    already = [r for r in rows if r.get("met") is None and r.get("already_finer")]
     settings = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is not False
                 and not r.get("nearest") and not r.get("finer_than_asked") and not r.get("layer_cells")]
     # CFDREQ-11: a limit for even cells on a mesh with prism layers - told, not judged
@@ -2555,11 +2722,23 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int = 0) ->
     if layered:
         out += (f"; {len(layered)} limit{'' if len(layered) == 1 else 's'} for even cells told, not judged, on a mesh "
                 "with prism layers")
+    if already:
+        out += f"; {len(already)} already finer, so nothing changed"
     if aside:
         out += f"; {len(aside)} could not be applied to a {kind} mesh"
     if extra:
         out += f". {extra}"
-    return out + "."
+    return out + "." + (f" {ours}" if ours else "")
+
+
+def defaults_said(rows: list) -> str:
+    """NOTE-xx: the rows nobody typed (`proposed`), said apart as our own defaults ("Our defaults, not typed by you:
+    inlet velocity 2 m/s; outlet pressure 0 Pa."); "" with none. Pure."""
+    asked = [str(r.get("asked") or "").strip().rstrip(".") for r in rows if isinstance(r, Mapping)]
+    asked = [a for a in asked if a]
+    if not asked:
+        return ""
+    return f"Our default{'' if len(asked) == 1 else 's'}, not typed by you: {'; '.join(asked)}."
 
 
 #: the most lines said live before meshing (the rest are in the plan's words on the result)

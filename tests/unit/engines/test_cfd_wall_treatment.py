@@ -67,8 +67,40 @@ def test_ok_on_the_proposal_is_a_wall_function_ask_on_the_passage_s_own_diameter
     re_n = 1.0 * 0.2 / FC.NU["water"]
     f = (1.0 / (-1.8 * math.log10(6.9 / re_n))) ** 2
     assert h == pytest.approx(2 * 50 * FC.NU["water"] / (1.0 * math.sqrt(f / 8)), rel=1e-9)
-    assert "the proposal you accepted" in MR.words(CR.with_conditions(MR.section("none"), {
+    said = MR.words(CR.with_conditions(MR.section("none"), {
         "request_txt": OK_INTERNAL, "intake_patches": PATCHES, "purpose": "internal_cfd"}))[0]
+    assert "(wall functions, y+ 30-300, our default)" in said and "accepted" not in said
+
+
+@pytest.mark.parametrize("request_txt", [OK_INTERNAL, OK_EXTERNAL])
+def test_conditions_nobody_typed_are_ours_never_the_users(request_txt):
+    """s09 tee and s07 car (3 Dec): nothing typed, no OK pressed - and the plan said "the proposal you accepted" and
+    "From your flow conditions". Conditions left to us are said as ours, and the row is marked so the result says
+    "as planned", never counts it as an ask."""
+    sec = CR.with_conditions(MR.section("none"), {"request_txt": request_txt, "intake_patches": PATCHES,
+                                                  "purpose": "internal_cfd" if "Internal" in request_txt else "cfd"})
+    line = MR.words(sec)[0]
+    assert line.startswith("From the flow conditions we assumed: y+ of about 50 at the walls")
+    assert "our default" in line and "you accepted" not in line and "your flow conditions" not in line
+    assert MR.requirements_of(sec)["rows"][0]["proposed"] is True
+
+
+def test_conditions_partly_typed_and_wholly_typed_say_whose_they_are():
+    part = ("Internal flow through the pipe, confirmed by the user on the geometry stage. "
+            + FC.sentence("water at 20 °C", "1 m/s", "functions", internal=True, wall_said=False)
+            + f" {FC.ACCEPTED_LEAD} the wall treatment.")
+    sec = CR.with_conditions(MR.section("none"), {"request_txt": part, "intake_patches": PATCHES})
+    assert MR.words(sec)[0].startswith("From the flow conditions: ") and "our default" in MR.words(sec)[0]
+    sec = CR.with_conditions(MR.section("none"), {"request_txt": RESOLVED_INTERNAL, "intake_patches": PATCHES})
+    assert MR.words(sec)[0].startswith("From your flow conditions: ") and "our default" not in MR.words(sec)[0]
+    assert MR.requirements_of(sec)["rows"][0]["proposed"] is False
+
+
+def test_a_plan_stored_with_the_old_words_still_reads_what_was_left():
+    old = OK_INTERNAL.replace(FC.ACCEPTED_LEAD, "Left to the application's proposal, which the user accepted:")
+    assert FC.accepted(old) == {"the fluid", "its speed", "the wall treatment"}
+    assert FC.read(old)["wall_said"] is False
+    assert "accepted" not in FC.without(old)
 
 
 def test_the_y_plus_said_is_the_one_the_same_estimate_gives():

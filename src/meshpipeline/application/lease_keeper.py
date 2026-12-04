@@ -32,9 +32,21 @@ remote that goes silent for the window (its machine gone) is still let go, as a 
 
 It ends when the run ends (its stdin is closed), when the worker process is gone (stdin reaches EOF
 and the parent changes), or when the lease is no longer this worker's.
+
+A WORKER THAT DIES IS SAID AT ONCE (dev, 3 Dec: the review's renderer segfaulted, the worker process
+died, and the job sat for forty minutes until its lease ran out and the reaper found it - the user
+watching "Reviewing the mesh..." the whole time). The keeper is the one process that outlives its
+worker AND holds the exact claim. A run that ends says so first ("stop" on the keeper's stdin, then
+the close); a stdin that reaches its end without it, or a parent that changes, is a worker process
+that died mid-run - a crash, the OOM killer, a hard time limit. The keeper then ends that claim and
+runs the stalled-job sweep itself (runtime/lost_worker), so the job is re-run - or failed truthfully
+- within seconds rather than at the end of two lease periods. Only this claim is touched (its
+generation and token are compared under the row lock), so a job a newer worker already holds is left
+alone; a machine that dies whole, keeper and all, is still found by the lease.
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -46,6 +58,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 #: named, not __name__: the keeper runs as __main__ (python -m), and its lines must read as its own
 logger = logging.getLogger("meshpipeline.application.lease_keeper")
@@ -57,6 +70,10 @@ ENABLED = True
 STALL_WINDOW_S = 900.0
 #: The renewal the keeper calls, as "module:function" - overridable for its own tests.
 DEFAULT_RENEW = "meshpipeline.application.lease_keeper:renew_in_database"
+#: What the keeper calls when its worker died mid-run, as "module:function" - overridable for its tests.
+DEFAULT_RECOVER = "meshpipeline.runtime.lost_worker:recover"
+#: The line a run that ends writes before it closes the keeper's stdin: without it, the close is a death.
+STOP_LINE = b"stop\n"
 #: The marks the worker touches (contracts/progress_clock): its remote mesher heard from, and progress.
 REMOTE_MARK = "remote"
 PROGRESS_MARK = "progress"
@@ -103,6 +120,13 @@ class Keeper:
     def stop(self, *, wait_s: float = 5.0) -> None:
         from meshpipeline.contracts import progress_clock
         progress_clock.set_marks(remote=None, progress=None)
+        # the run ended: said first, so the close that follows is never read as the worker dying
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.write(STOP_LINE)
+                self.proc.stdin.flush()
+        except OSError:
+            pass
         try:
             if self.proc.stdin is not None:
                 self.proc.stdin.close()
@@ -139,7 +163,7 @@ def _ownership_dict(ownership) -> dict:
 
 
 def start(ownership, *, interval_s: float, stall_s: float = STALL_WINDOW_S,
-          fresh_s: float | None = None, renew: str = DEFAULT_RENEW,
+          fresh_s: float | None = None, renew: str = DEFAULT_RENEW, recover: str = DEFAULT_RECOVER,
           env: Mapping[str, str] | None = None) -> Keeper | None:
     """Start the keeper beside the running job. Never raises: without a keeper the in-process beat
     still renews the lease as it always did, and the failure is logged."""
@@ -156,7 +180,7 @@ def start(ownership, *, interval_s: float, stall_s: float = STALL_WINDOW_S,
                "interval_s": float(interval_s), "stall_s": float(stall_s),
                "fresh_s": float(fresh_s if fresh_s is not None else fresh_window(interval_s)),
                "beat_path": str(beat), "remote_path": str(remote), "progress_path": str(progress),
-               "renew": renew}
+               "renew": renew, "recover": recover}
         # the worker token travels on stdin, never on the command line where `ps` would show it
         proc = subprocess.Popen([sys.executable, "-m", "meshpipeline.application.lease_keeper"],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -193,23 +217,31 @@ def renew_in_database(cfg: Mapping) -> bool:
     return asyncio.run(_renew_in_database(cfg))
 
 
-async def _renew_in_database(cfg: Mapping) -> bool:
+def ownership_from(cfg: Mapping):
+    """The claim the keeper was started for, as persistence/lease's ExecutionOwnership."""
     import uuid
     from datetime import datetime
 
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-    from sqlalchemy.pool import NullPool
-
-    import meshpipeline.settings.providers as provcfg
-    from meshpipeline.persistence.lease import ExecutionOwnership, LeaseRepository
+    from meshpipeline.persistence.lease import ExecutionOwnership
     o = cfg["ownership"]
-    own = ExecutionOwnership(
+    return ExecutionOwnership(
         job_id=uuid.UUID(o["job_id"]), execution_generation=int(o["execution_generation"]),
         worker_token=uuid.UUID(o["worker_token"]), backend=str(o.get("backend") or ""),
         pipeline_deadline_at=(datetime.fromisoformat(o["pipeline_deadline_at"])
                               if o.get("pipeline_deadline_at") else None),
         claim_epoch=int(o.get("claim_epoch") or 0),
         fence_ttl_seconds=int(o.get("fence_ttl_seconds") or 0))
+
+
+async def _renew_in_database(cfg: Mapping) -> bool:
+    from datetime import datetime
+
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    import meshpipeline.settings.providers as provcfg
+    from meshpipeline.persistence.lease import LeaseRepository
+    own = ownership_from(cfg)
     extend = None
     if cfg.get("extend_to") is not None:
         from datetime import UTC
@@ -305,6 +337,27 @@ def run(cfg: Mapping, stop: threading.Event, *, clock: Callable[[], float] = tim
     return "stopped"
 
 
+def worker_died(why: str, told_to_stop: bool) -> bool:
+    """Whether the keeper ended because its worker process died mid-run: its parent changed, or its
+    stdin closed without the run saying it ended. A refused lease ("lost") is not a death - the job is
+    over or a newer worker owns it."""
+    return why == "parent_gone" or (why == "stopped" and not told_to_stop)
+
+
+def recover_lost_run(cfg: Mapping) -> None:
+    """Hand the dead worker's claim to the recovery (cfg["recover"]). Never raises: without it the
+    lease still runs out and the reaper finds the job, as before."""
+    job = str(cfg["ownership"]["job_id"])
+    logger.error("lease keeper: the worker process running job %s died mid-run - ending its claim "
+                 "now so the job is picked up again at once", job)
+    try:
+        out = _resolve(str(cfg.get("recover") or DEFAULT_RECOVER))(cfg)
+        logger.warning("lease keeper: job %s after its worker died: %s", job, out)
+    except Exception as exc:  # noqa: BLE001 - the lease and the reaper are still there
+        logger.error("lease keeper: could not recover job %s at once (%s: %s) - its lease runs out "
+                     "and the reaper takes it, as before", job, type(exc).__name__, exc)
+
+
 def main() -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -313,26 +366,37 @@ def main() -> int:
         return 0
     cfg = json.loads(line)
     stop = threading.Event()
+    told_to_stop = threading.Event()
 
     def _until_eof() -> None:
-        # the parent closes stdin to stop the keeper; a parent that dies closes it too
+        # the parent says "stop" and closes stdin when its run ends; a parent that dies closes it
+        # without a word
+        # read1: what has arrived, without waiting for a full block (stdin is a BufferedReader)
+        stdin = cast(io.BufferedReader, sys.stdin.buffer)
         try:
-            while sys.stdin.buffer.read(4096):
-                pass
+            while chunk := stdin.read1(4096):
+                if STOP_LINE.strip() in chunk:
+                    told_to_stop.set()
         except OSError:
             pass
         stop.set()
 
-    threading.Thread(target=_until_eof, name="lease-keeper-stdin", daemon=True).start()
+    reader = threading.Thread(target=_until_eof, name="lease-keeper-stdin", daemon=True)
+    reader.start()
     why = run(cfg, stop)
+    if why == "stopped":
+        reader.join(timeout=1.0)          # the reader set `stop`: its last chunk is already read
+    if worker_died(why, told_to_stop.is_set()):
+        recover_lost_run(cfg)
     logging.shutdown()
     # at once, not through interpreter shutdown: the stdin reader may still be blocked in its read,
     # holding stdin's lock, and a normal exit would wait on it
     os._exit(0 if why in ("stopped", "parent_gone", "lost") else 1)
 
 
-__all__ = ["DEFAULT_RENEW", "ENABLED", "STALL_WINDOW_S", "Keeper", "decide", "fresh_window",
-           "renew_in_database", "run", "start"]
+__all__ = ["DEFAULT_RECOVER", "DEFAULT_RENEW", "ENABLED", "STALL_WINDOW_S", "STOP_LINE", "Keeper",
+           "decide", "fresh_window", "recover_lost_run", "renew_in_database", "run", "start",
+           "worker_died"]
 
 
 if __name__ == "__main__":

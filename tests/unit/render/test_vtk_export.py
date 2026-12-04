@@ -35,7 +35,7 @@ def test_the_file_is_legacy_vtk_polydata_with_one_polygon_per_drawn_face(tmp_pat
     data = VX.surface_to_vtk(surf)
     head = data[:160].split(b"\n")
     assert head[0] == b"# vtk DataFile Version 3.0"
-    assert head[1].startswith(b"hexera mesh quality - patches: 0=") and b"non_ortho<=65" in head[1]
+    assert head[1].startswith(b"hexera mesh quality - patches: 0=") and b"non_ortho<=70" in head[1]
     assert head[2] == b"BINARY" and head[3] == b"DATASET POLYDATA"
     assert n == 14 and f"POLYGONS {n} ".encode() in data and f"CELL_DATA {n}\n".encode() in data
     for f in ("patch_id int", "non_ortho float", "skewness float", "aspect_ratio float"):

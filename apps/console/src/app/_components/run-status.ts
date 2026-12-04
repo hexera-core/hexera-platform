@@ -10,16 +10,44 @@ const MARKS: Record<string, string> = {
   pending_review: "status status--wait",
 };
 
-/** The class a status word wears. Meaning is carried by the WORD as well as the mark; the class
- *  only adds the mark, and an unrecognised status still renders as a neutral row rather than
- *  breaking the table. JobStatus can gain a member without this file changing. */
+/** The review outcomes (GET /simulation's `review_outcome`, application/final_result.REVIEW_OUTCOMES)
+ *  of a DELIVERED run that are not a clean pass: the mesh is ready, and it has something to read
+ *  first. They wear the amber mark, so a list tells a clean pass from one with notes at a glance. */
+const DELIVERED_WITH_NOTES = new Set(["passed_with_notes", "delivered_with_concerns", "review_inconclusive"]);
+
+/** The class a status word wears. Meaning is carried by the WORD (and, for a delivered run, the
+ *  mark's title - see verdictWords) as well as the mark; the class only adds the mark, and an
+ *  unrecognised status still renders as a neutral row rather than breaking the table. JobStatus
+ *  can gain a member without this file changing. */
 export function statusClass(status: string, reviewOutcome?: string | null): string {
-  // A run delivered with the review's points left open is a delivery, never a plain pass: it
-  // wears the warning mark beside its word.
-  if (status === "succeeded" && reviewOutcome === "delivered_with_concerns") {
+  // A run delivered with notes or with the review's points left open is a delivery, never a plain
+  // pass: it wears the warning mark beside its word.
+  if (status === "succeeded" && DELIVERED_WITH_NOTES.has(reviewOutcome ?? "")) {
     return "status status--warn";
   }
   return MARKS[status] ?? "status";
+}
+
+/** What a run's mark means, in a few words: the hover title and the screen-reader text beside the
+ *  status word. A delivered run says how its review came out (the same words as its own page); any
+ *  other run says its status. */
+export function verdictWords(status: string, reviewOutcome?: string | null): string {
+  if (status === "succeeded") {
+    switch (reviewOutcome) {
+      case "passed_with_notes":
+        return "Passed, with notes";
+      case "delivered_with_concerns":
+        return "Delivered with concerns";
+      case "review_inconclusive":
+        return "Delivered, review not finished";
+      default:
+        return "Passed";
+    }
+  }
+  if (status === "failed" && reviewOutcome === "wrong_problem") {
+    return "Failed: the mesh did not fit the request";
+  }
+  return statusLabel(status);
 }
 
 /** Everyday words for the API's job states, sentence case. A state not listed shows as the API
@@ -34,12 +62,9 @@ const LABELS: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
-/** The word a run's status column shows. A run the review left points open on says it was
- *  delivered with concerns, so a list never reads it as a plain pass. */
-export function statusLabel(status: string, reviewOutcome?: string | null): string {
-  if (status === "succeeded" && reviewOutcome === "delivered_with_concerns") {
-    return "Ready, with concerns";
-  }
+/** The word a run's status column shows. Every delivered run is "Ready": how its review came out
+ *  is the mark's colour and its title (statusClass, verdictWords), not more words in the column. */
+export function statusLabel(status: string): string {
   const words = status.replace(/_/g, " ");
   return LABELS[status] ?? words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -67,6 +92,15 @@ export function formatDuration(startedIso: string | null, endedIso: string | nul
     return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   }
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+}
+
+/** The duration cell's note when a run took more than one attempt ("2 attempts", with a hover line
+ *  that says what it means), or null for the usual single attempt, which says nothing. */
+export function attemptsWords(attempts: number): { short: string; title: string } | null {
+  if (!Number.isFinite(attempts) || attempts <= 1) {
+    return null;
+  }
+  return { short: `${attempts} attempts`, title: `Hexera tried ${attempts} times to build this mesh.` };
 }
 
 /** What a run is called in a list.

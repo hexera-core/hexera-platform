@@ -83,8 +83,11 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
 
     # "key" is what was said last - the stage key and, for a step that carries its own line (`words`), that line -
     # and "stage" the stage key alone, which a heartbeat words
-    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "partial": None}
+    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "partial": None, "again": False}
     count = [0]
+    # every step said in this mesher run: one that comes round again (the hex core's cubes, checks, cubes) is said
+    # as work moving on ("Filling the core with cubes again"), never as the same line twice
+    before: set[str] = set()
 
     async def _publish_stage(key: str, label: str, op_id: str) -> None:
         # awaited on the run's own loop, through the ownership-checked publisher like every
@@ -97,8 +100,20 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
     async def _publish_partial(phase: str, object_key: str, op_id: str) -> None:
         await publish.amesh_partial(phase, object_key, op_id=op_id)
 
+    pending: list = []
+
     def _quiet(fut) -> None:
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        pending[:] = [f for f in pending if not f.done()] + [fut]
+
+    def _settle(timeout_s: float) -> None:
+        # (from the thread that reports, never the loop's own: it waits on work that loop does)
+        deadline = time.monotonic() + float(timeout_s)
+        for fut in list(pending):
+            try:
+                fut.result(timeout=max(0.0, deadline - time.monotonic()))
+            except Exception:  # noqa: BLE001 - a line not said in time is a line not said
+                pass
 
     def _int(v):
         try:
@@ -143,10 +158,12 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
         op = f"{op_prefix}:{count[0]}"
         if not moved:
             said["key"], said["stage"], said["since"] = ident, key, time.monotonic()
+            said["again"] = not own and ident in before
+            before.add(ident)
             _quiet(asyncio.run_coroutine_threadsafe(_publish_stage(key, str(stage.get("label") or ""), op), loop))
         said["n"] = n
         kind, words = N.stage_words(key)
-        words = own or words
+        words = own or (N.again_words(words) if said["again"] else words)
         _of = _int(stage.get("of")) or (of if n is not None else None)
         if _of is not None and n is not None and n > _of:
             _of = None      # past its estimate: the count stands alone (see the docstring)
@@ -154,7 +171,47 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
             _narrate(kind, words, f"{op}:say", n=n, of=_of,
                      unit=str(stage.get("unit") or (unit if n is not None else ""))), loop))
 
+    _sink.settle = _settle      # type: ignore[attr-defined]
     return _sink
+
+
+def settle(timeout_s: float = 5.0) -> None:
+    """Wait (at most `timeout_s`) until every line the installed sink has handed to its loop is said - so the
+    mesher's last steps are on the stream BEFORE the mesh is said built, never after it. Called from the thread
+    that reports; on an event loop's own thread, or with no sink, it returns at once. Never raises."""
+    import asyncio
+
+    sink = _SINK.get()
+    wait = getattr(sink, "settle", None)
+    if wait is None:
+        return
+    try:
+        asyncio.get_running_loop()
+        return              # the loop's own thread: waiting here would wait on itself
+    except RuntimeError:
+        pass
+    try:
+        wait(timeout_s)
+    except Exception as exc:  # noqa: BLE001 - the live line is a courtesy
+        logger.debug("mesh progress: not settled (%s)", type(exc).__name__)
+
+
+@contextmanager
+def relayed(publish, workspace, n: int, *, of: int | None = None, unit: str = "") -> Iterator[None]:
+    """ONE MESHER RUN WITH ITS STEPS LIVE: inside this block, what the mesher reports (`report`: the remote
+    beacon the mesh client reads) is said on the run's stream (publishing_sink) as run `n` of `workspace`.
+    Opened on the run's event loop, around the asyncio.to_thread that runs the mesher (the thread carries this
+    context). A driver that starts a mesher without it says nothing while it meshes: the hex core sat on
+    "Meshing on the cloud mesher..." for its whole build (dev-areen, 4 Dec) while its beacon held every step.
+    No publisher, or one that cannot say a stage: the block is only the block."""
+    import asyncio
+
+    sink = None
+    if publish is not None and getattr(publish, "amesh_stage", None) is not None:
+        sink = publishing_sink(publish, asyncio.get_running_loop(), op_prefix=stage_op_prefix(workspace, n),
+                               of=of, unit=unit)
+    with relaying(sink):
+        yield
 
 
 def stage_op_prefix(workspace, n: int) -> str:
@@ -167,4 +224,4 @@ def stage_op_prefix(workspace, n: int) -> str:
     return "mesh_stage:" + "/".join(parts) + f":{int(n)}"
 
 
-__all__ = ["StageSink", "beat", "publishing_sink", "relaying", "report", "stage_op_prefix"]
+__all__ = ["StageSink", "beat", "publishing_sink", "relayed", "relaying", "report", "settle", "stage_op_prefix"]

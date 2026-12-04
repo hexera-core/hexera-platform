@@ -83,8 +83,8 @@ def test_the_jacobian_is_the_gauss_point_ratio_in_the_mean_plane():
     trap = SQ.quad_measures(np.array([[0, 0, 0], [2, 0, 0], [1.5, 1, 0], [0.5, 1, 0]], dtype=float),
                             np.array([[0, 1, 2, 3]]), extra=True)
     assert trap["jacobian"][0] == pytest.approx((1.5 - 0.5 * g) / (1.5 + 0.5 * g), rel=1e-12)
-    # the corner-sine ratio the shell limits already report reads 1 for the same trapezoid: a different figure
-    assert trap["jacobian_ratio"][0] == pytest.approx(1.0)
+    # the corner-sine ratio (the quality passes' own guard, never told) reads 1 for the same trapezoid: another figure
+    assert trap["corner_sine_ratio"][0] == pytest.approx(1.0)
     # a triangle has one Jacobian
     assert SQ.tria_measures(np.array([[0, 0, 0], [3, 0, 0], [0, 1, 0]], dtype=float), np.array([[0, 1, 2]]),
                             extra=True)["jacobian"][0] == 1.0

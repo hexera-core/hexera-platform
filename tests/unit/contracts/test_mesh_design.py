@@ -68,6 +68,16 @@ def test_what_was_done_with_the_notes_is_said_and_unread_notes_are_never_claimed
     assert MD.design_rows(_job(), empty) == []
 
 
+def test_notes_the_reading_already_said_are_never_said_as_unchanged(tmp_path):
+    # dev-areen job 735f7acb (4 Dec): "Your notes were read as guidance; no step reported a change for them." sat right
+    # above "From your notes: global element size 4 mm." - the reading had said them, and the steps applied them
+    from meshpipeline.engines import mesh_requirements as MR
+    assert MD.NOTES_READING_FILE == MR.FILE
+    (tmp_path / NOTES_FILE).write_text("global element size 4 mm, quads only\n")
+    (tmp_path / MR.FILE).write_text('{"status": "used"}')
+    assert MD.design_rows(_job(), tmp_path) == []
+
+
 def test_the_receipt_survives_the_event_constructor_whole():
     job = _job()
     dr.cite(job, stage="fea_ai", decided="analysis", value="static", rule="AI-fea-1",

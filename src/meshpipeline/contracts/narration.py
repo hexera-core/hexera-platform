@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.contracts.event_stream import EventStreamError
 
 #: The kinds of work a step row can be. Each has its own status icon in the UI; "say" is a commentary line.
@@ -125,6 +126,15 @@ def machine_words(machine: dict | None) -> str:
     can weigh). Its name and route are internal."""
     from meshpipeline.contracts.mesh_machine import phrase
     return f"Meshing on {phrase(machine)}"
+
+
+def again_words(words: str) -> str:
+    """A step that comes round again in one mesher run, said as work moving on: "Filling the core with cubes again".
+    A line that already says so, or one that goes on past a comma, is said as it is."""
+    line = str(words or "").strip()
+    if not line or "again" in line.lower() or "," in line:
+        return line
+    return f"{line} again"
 
 
 def still_words(words: str, elapsed_s: float) -> str:
@@ -265,13 +275,15 @@ def grid_plan_lines(plan: dict | None) -> list[str]:
 
 
 def _criteria(keys) -> str:
+    # each is a criterion's concern in the user's words, which may hold a comma of its own: "; " keeps them apart
     words = [str(k).replace("_", " ").strip() for k in keys if str(k).strip()]
-    return ", ".join(words[:4]) + (f" and {len(words) - 4} more" if len(words) > 4 else "")
+    return "; ".join(words[:4]) + (f" and {len(words) - 4} more" if len(words) > 4 else "")
 
 
-#: OpenFOAM's own checkMesh limits: past these the solver needs care (more correctors, a smaller step).
-NON_ORTHO_LIMIT = 70.0
-SKEWNESS_LIMIT = 4.0
+#: OpenFOAM's own checkMesh limits: past these the solver needs care (more correctors, a smaller step). The verdict's
+#: own numbers (VER-new2: contracts/quality_limits), never restated here.
+NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
+SKEWNESS_LIMIT = _QL.SKEWNESS_LIMIT
 
 
 def _num(v) -> float | None:
@@ -279,6 +291,16 @@ def _num(v) -> float | None:
         return float(v) if v is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def count_noun(q: dict | None) -> str:
+    """What a mesh's measured count counts, in the user's word, from the executor's record (as quality_line reads
+    it): "shell elements" for a shell mesh, "elements" for any other FEA mesh, "cells" for a flow mesh."""
+    q = q if isinstance(q, dict) else {}
+    fea = q["fea"] if isinstance(q.get("fea"), dict) else {}
+    if _num(q.get("min_sicn")) is None and not fea:
+        return "cells"
+    return "shell elements" if fea.get("shell") else "elements"
 
 
 def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | None:
@@ -348,17 +370,33 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     return plain(f"{head}: {', '.join(bits)}.")
 
 
-def review_line(*, passed: bool, failed_axes=(), rebuild_axes=(), blocking_axes=()) -> str:
-    """The review's finding in one plain line, from the criteria it checked (never the reviewer's prose)."""
+def review_line(*, passed: bool, failed_axes=(), rebuild_axes=(), blocking_axes=(), asks_missed: int = 0,
+                asks_total: int = 0) -> str:
+    """The review's finding in one plain line, from the criteria it checked (never the reviewer's prose). NOTE-xx:
+    `asks_missed` of the `asks_total` things the user typed were not met on the built mesh - then the line never says
+    the brief passes."""
+    if passed and asks_missed:
+        n, of = int(asks_missed), int(asks_total or asks_missed)
+        return (f"The review found the mesh sound, but {n} of the {of} thing{'' if of == 1 else 's'} you asked for "
+                f"{'was' if n == 1 else 'were'} not met; the result says which.")
     if passed:
         return "The review checked the mesh against your brief, and it passes."
     if blocking_axes:
         return f"The review found this mesh answers a different problem, on: {_criteria(blocking_axes)}."
+    # COUNTED, NOT TITLED (dev-areen tee, 3 Dec): a criterion's concern is the title of its FAILURE ("The near-wall
+    # cells ... are missing") and read over a finding of 93% layer coverage; its key ("near wall layers generated") is
+    # no words at all. The points themselves are the reviewer's, told with the result. Nor is a pass promised here:
+    # whether one runs is decided after the review, and the run box says which happened.
     if rebuild_axes:
-        return f"The review asked for one more pass, to fix: {_criteria(rebuild_axes)}."
+        return f"The review found {_points(rebuild_axes)} to fix."
     if failed_axes:
-        return f"The review noted points the delivery will list: {_criteria(failed_axes)}."
+        return f"The review noted {_points(failed_axes)}; the result lists them."
     return "The review noted points the delivery will list."
+
+
+def _points(keys) -> str:
+    n = len([k for k in keys if str(k).strip()])
+    return "one point" if n == 1 else f"{n} points"
 
 
 def pass_words(n: int, most: int) -> str:
@@ -366,7 +404,8 @@ def pass_words(n: int, most: int) -> str:
     return f"Pass {int(n)} of up to {int(most)}"
 
 
-__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "asay", "astep", "leaks", "machine_words",
+__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
+           "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
            "grid_plan_lines", "length_words", "soften",
            "stage_words", "still_words"]

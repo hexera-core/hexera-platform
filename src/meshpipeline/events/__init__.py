@@ -116,8 +116,13 @@ def note(stage_: str, text: str, tone: str = "info") -> UiEvent:
     return UiEvent(NOTE, stage_, {"text": str(text), "tone": tone})
 
 
-def check(stage_: str, statement: str, *, ok: bool) -> UiEvent:
-    return UiEvent(CHECK, stage_, {"statement": str(statement), "ok": bool(ok)})
+def check(stage_: str, statement: str, *, ok: bool, detail: str = "") -> UiEvent:
+    # `detail`: what a check that did not pass measured, in the user's words with its number ("The 10-layer
+    # stack stands on 26% of the wall ..."). Only sent when there is one.
+    data: dict[str, Any] = {"statement": str(statement), "ok": bool(ok)}
+    if detail:
+        data["detail"] = str(detail)
+    return UiEvent(CHECK, stage_, data)
 
 
 def action(stage_: str, actions: list[str]) -> UiEvent:
@@ -128,8 +133,12 @@ def search(stage_: str, query: str) -> UiEvent:
     return UiEvent(SEARCH, stage_, {"query": str(query)})
 
 
-def screenshot(stage_: str, image_b64: str) -> UiEvent:
-    return UiEvent(SCREENSHOT, stage_, {"image": image_b64})
+def screenshot(stage_: str, image_b64: str, caption: str = "") -> UiEvent:
+    # `caption`: what the picture shows, in two to five plain words ("Wall, front", "Middle slice, x")
+    data: dict[str, Any] = {"image": image_b64}
+    if caption:
+        data["caption"] = str(caption)
+    return UiEvent(SCREENSHOT, stage_, data)
 
 
 def file(stage_: str, display_path: str, byte_count: int,
@@ -212,8 +221,13 @@ def meshing(stage_: str, engine: str, budget_s: int, history: dict | None = None
     return UiEvent(MESHING, stage_, data)
 
 
-def meshed(stage_: str, cells: int | None = None) -> UiEvent:
-    return UiEvent(MESHED, stage_, {"cells": int(cells) if cells else None})
+def meshed(stage_: str, cells: int | None = None, unit: str = "") -> UiEvent:
+    # `unit`: what the count counts, in the user's word ("cells", "elements", "shell elements" -
+    # contracts/narration.count_noun); absent, the browser says cells
+    data: dict = {"cells": int(cells) if cells else None}
+    if unit:
+        data["unit"] = str(unit)
+    return UiEvent(MESHED, stage_, data)
 
 
 def cells_words(cells: int | float | None) -> str:
@@ -378,8 +392,13 @@ def receipt(stage_: str, title: str, rows: list[dict]) -> UiEvent:
                                      "rows": out})
 
 
-def verdict(stage_: str, verdict_: str, summary: str = "") -> UiEvent:
-    return UiEvent(VERDICT, stage_, {"verdict": str(verdict_), "summary": str(summary)})
+def verdict(stage_: str, verdict_: str, summary: str = "", rebuild: bool = False) -> UiEvent:
+    # `rebuild`: the review asked for one more pass (a change the mesh can take). Whether one ran is the
+    # run's to say: the page reads it from the attempts that follow.
+    data: dict[str, Any] = {"verdict": str(verdict_), "summary": str(summary)}
+    if rebuild:
+        data["rebuild"] = True
+    return UiEvent(VERDICT, stage_, data)
 
 
 def closing(text: str, event_id: str = "") -> UiEvent:

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
 import { type MeshingStandard, SCOPE } from "@/app/_components/meshing-standard";
 import { MeshingStandardPanel } from "@/app/_components/meshing-standard-panel";
@@ -12,7 +13,7 @@ import { consoleFetch } from "@/lib/hexera-api/console-fetch";
 export default async function MeshingPage() {
   const ownerId = ownerIdFromSession(await auth());
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   const [standard, repair] = await Promise.all([
     consoleFetch<MeshingStandard>("organization/meshing-standard", ownerId),

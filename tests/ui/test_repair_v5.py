@@ -767,7 +767,7 @@ def test_a_run_may_skip_review_only_when_the_organisation_allows_it(live):
 def test_a_repair_only_run_waiting_for_a_worker_says_so_on_its_lane(live):
     out = live.evaluate("(async () => {" + LANE + """
       Stage.repairOnly();
-      Stage.waiting('waiting for a worker to start (about 8 minutes)');
+      Stage.waiting('Waiting for a mesh machine to start (this can take up to 8 minutes).');
       return lane().live;
     })()""")
     assert "mesh" not in out.lower(), out

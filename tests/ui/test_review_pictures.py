@@ -1,4 +1,4 @@
-# Responsibility: Verify in a real browser that the reviewer's pictures are in view on the run box's review row while it runs and after it ends, without opening the row's folded steps, and that a replayed picture (no bytes) draws nothing.
+# Responsibility: Verify in a real browser that the reviewer's pictures are in view on the run box's review row while it runs and after it ends, without opening the row's folded steps, each with its caption, that the row tells one story agreeing with the run's verdict, and that a replayed picture with no bytes draws nothing.
 # Boundaries: the console's own modules in the page, fed through the one event dispatch; no network.
 from __future__ import annotations
 
@@ -51,6 +51,145 @@ def test_the_reviewers_pictures_are_in_view_without_opening_the_row(live):
         assert p["count"] == 2 and p["inView"] == 2 and p["grid"], (when, p)
         assert p["inReviewRow"], when
     assert_clean(live, "a review with pictures")
+
+
+def test_each_picture_carries_its_caption_in_view_and_enlarges_on_a_click(live):
+    # owner, 3 Dec: two pictures with no words, one "a red part on white with no explanation of what it shows"
+    out = live.evaluate("(async () => {" + SETUP + f"""
+      Stage.ensureProc();
+      ev({{type:'stage', stage:'reviewer'}});
+      ev({{type:'screenshot', stage:'reviewer', image:'{RED}', caption:'CAD vs mesh, whole body'}});
+      ev({{type:'screenshot', stage:'reviewer', image:'{BLUE}', caption:'Layers at the wall, y'}});
+      const caps = [...document.querySelectorAll('.proc .e-shot')].map(b => ({{
+        cap: (b.querySelector('.e-shot-cap') || {{}}).textContent || '', seen: seen(b.querySelector('.e-shot-cap')),
+        label: b.getAttribute('aria-label'), alt: b.querySelector('img').alt}}));
+      document.querySelector('.proc .e-shot').click();
+      await new Promise(r => setTimeout(r, 50));
+      const box = [...document.querySelectorAll('img')].some(i => i.closest('.proc') === null && i.src.includes('{RED}'));
+      return {{caps, box}};
+    }})()""", timeout=60)
+    assert [c["cap"] for c in out["caps"]] == ["CAD vs mesh, whole body", "Layers at the wall, y"], out
+    assert all(c["seen"] for c in out["caps"]), out
+    assert out["caps"][0]["label"] == "Enlarge: CAD vs mesh, whole body" and out["caps"][0]["alt"], out
+    assert out["box"], "a click on a picture did not open it large"
+
+
+READ_ROW = """
+  const row = () => document.querySelector('.proc [data-row=review]');
+  const readRow = () => ({ said: [...row().querySelectorAll('.rr-said .rr-line')].map(p => p.textContent),
+    items: [...row().querySelectorAll('.rr-said li')].map(li => li.textContent),
+    all: row().textContent,
+    mark: ['done', 'bad', 'back', 'warn'].filter(m => row().querySelector('.tl-dot').classList.contains(m)).join(' ') });
+"""
+CHECKS = [("The mesh is structurally sound", True), ("Every boundary you named exists in the mesh", True),
+          ("The planned boundary-layer stack stands on the share of the wall the layer row needs (80%)", False)]
+
+
+def _review_events(*, twice: bool, rebuild: bool) -> str:
+    evs = ["{type:'stage', stage:'executor'}"]
+    for s, ok in CHECKS:
+        detail = "" if ok else ", detail:'The 10-layer boundary-layer stack stands on 26% of the wall'"
+        evs.append(f"{{type:'check', stage:'executor', statement:'{s}', ok:{'true' if ok else 'false'}{detail}}}")
+    if twice:     # the deployed executor published the refused gate a second time
+        evs.append(f"{{type:'check', stage:'executor', statement:'{CHECKS[2][0]}', ok:false}}")
+    evs += ["{type:'stage', stage:'reviewer'}",
+            f"{{type:'screenshot', stage:'reviewer', image:'{RED}', caption:'CAD vs mesh, whole body'}}",
+            "{type:'reasoning', stage:'reviewer', id:'r:1', agent:'reviewer', phase:'completed', duration_ms:8000,"
+            " content:'I need to ensure the layer_stack requirements per the rubric.'}",
+            "{type:'tool_call', stage:'reviewer', id:'c9', agent:'reviewer', public_label:'Finalized review findings',"
+            " status:'started'}",
+            "{type:'tool_result', stage:'reviewer', id:'t9', tool_call_id:'c9', agent:'reviewer',"
+            " public_label:'Finalized review findings', status:'success', duration_ms:0}",
+            "{type:'narrate', stage:'reviewer', kind:'say', text:'The review asked for one more pass.'}",
+            "{type:'rationale', stage:'reviewer', conclusion:'The reviewer asked for a rebuild with a specific change.',"
+            " because:'it named a change the mesh can take for: layers'}",
+            f"{{type:'verdict', stage:'reviewer', verdict:'FAIL', summary:''{', rebuild:true' if rebuild else ''}}}"]
+    return ",".join(evs)
+
+
+FINAL = ("{pass:true, attempts:1, text:'', reviewOutcome:'passed_with_notes', verdict:'FAIL',"
+         " concerns:['Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)'],"
+         " findings:['Cells degrade at sharp edges or where the layers meet the fill',"
+         " 'The near-wall cells needed to resolve flow at the surface are missing'],"
+         " notes:['Reviewer note: The near-wall cells needed to resolve flow at the surface are missing: Concern. The wall"
+         " layers stand on 93.32% of the wall, a partial shortfall rather than total absence [evidence: v-003]. The"
+         " layer_stack row says so too.', 'Reviewer note: Cells degrade at sharp edges or where the layers meet the"
+         " fill']}")
+
+
+def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
+    # dev-areen windsor CFD run, 3 Dec: a red cross, "2 of 10 checks failed" for one gate said twice, the model's own
+    # reasoning and a "Finalized review findings" card, and "asked for one more pass" over a delivered mesh
+    out = live.evaluate("(async () => {" + SETUP + READ_ROW + f"""
+      Stage.ensureProc();
+      for (const e of [{_review_events(twice=True, rebuild=True)}]) ev(e);
+      Stage.final({FINAL});
+      return readRow();
+    }})()""", timeout=60)
+    said = out["said"]
+    assert said[0] == "2 of 3 checks passed.", said
+    assert "The 10-layer boundary-layer stack stands on 26% of the wall" in out["items"], out["items"]
+    assert "Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)" in out["items"]
+    # the reviewer's own finding, never the canned failure title it contradicts (dev-areen tee, 3 Dec)
+    assert "The wall layers stand on 93.32% of the wall, a partial shortfall rather than total absence" \
+        in out["items"], out["items"]
+    assert "Cells degrade at sharp edges or where the layers meet the fill" in out["items"], "a note with no finding"
+    assert "are missing" not in out["all"] and "evidence" not in out["all"] and "v-003" not in out["all"]
+    assert "It asked for one more pass; none was run, so this mesh was delivered." in said
+    assert said[-1] == "Delivered with notes.", said
+    assert out["mark"] == "warn", out["mark"]
+    # nothing internal, nothing twice
+    for word in ("layer_stack", "rubric", "Finalized review findings", "tool call", "the builder", "I need to"):
+        assert word not in out["all"], word
+    assert out["all"].count("Delivered with notes.") == 1
+    assert out["all"].count("stands on 26% of the wall") == 1, out["all"]
+
+
+def test_a_review_that_asked_for_no_rebuild_says_no_rebuild_line(live):
+    out = live.evaluate("(async () => {" + SETUP + READ_ROW + f"""
+      Stage.ensureProc();
+      for (const e of [{_review_events(twice=False, rebuild=False)}]) ev(e);
+      Stage.final({FINAL});
+      return readRow();
+    }})()""", timeout=60)
+    assert not any("one more pass" in s for s in out["said"]), out["said"]
+    assert out["said"][-1] == "Delivered with notes." and out["mark"] == "warn", out
+
+
+def test_a_relaunched_run_counts_its_checks_once(live):
+    # dev-areen tee, 3 Dec: "All 11 checks passed." became "All 22 checks passed." after the run was relaunched
+    out = live.evaluate("(async () => {" + SETUP + READ_ROW + """
+      Stage.ensureProc();
+      for (let launch = 0; launch < 2; launch++) {
+        ev({type:'stage', stage:'executor'});
+        for (let i = 0; i < 11; i++) ev({type:'check', stage:'executor', statement:'Check ' + i, ok:true});
+      }
+      const running = readRow();
+      ev({type:'check', stage:'executor', statement:'A late check', ok:true});
+      ev({type:'stage', stage:'reviewer'});
+      ev({type:'verdict', stage:'reviewer', verdict:'PASS', summary:''});
+      return {running, reviewed: readRow(), turning: row().querySelector('.tl-dot').classList.contains('active'),
+              live: (row().querySelector('.rr-now') || {}).textContent || ''};
+    })()""", timeout=60)
+    # while checks may still come they are counted so far, never "All"
+    assert out["running"]["said"][0] == "11 checks passed so far.", out["running"]["said"]
+    # s06, 3 Dec: "... and it passes." under a row still turning and saying "Reviewing the mesh…"
+    assert out["reviewed"]["said"][0] == "All 12 checks passed.", out["reviewed"]["said"]
+    assert not out["turning"] and not out["live"], out
+
+
+def test_a_word_after_the_verdict_does_not_open_the_review_again(live):
+    out = live.evaluate("(async () => {" + SETUP + READ_ROW + """
+      Stage.ensureProc();
+      ev({type:'stage', stage:'executor'});
+      ev({type:'check', stage:'executor', statement:'Sound', ok:true});
+      ev({type:'stage', stage:'reviewer'});
+      ev({type:'verdict', stage:'reviewer', verdict:'PASS', summary:''});
+      ev({type:'stage', stage:'outcome'});
+      ev({type:'note', stage:'outcome', text:'Packaged your mesh - 5 file(s) ready to download', tone:'info'});
+      return {turning: row().querySelector('.tl-dot').classList.contains('active'), mark: readRow().mark};
+    })()""", timeout=60)
+    assert out == {"turning": False, "mark": "done"}, out
 
 
 def test_a_replayed_picture_with_no_bytes_draws_nothing(live):

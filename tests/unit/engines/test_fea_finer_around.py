@@ -142,8 +142,13 @@ def test_the_asked_against_built_row_says_what_was_done():
             "there_mm": 0.47, "there_low_mm": 0.47, "around_mm": 3.0, "yours": True, "changed": False}
     mesh = SimpleNamespace(faces={}, node_ids=[], xyz=[])
     got = FR._finer_row(req["rows"][0], req, [kept], mesh, face_tags=None, mm_per_unit=1000.0)
-    assert got["delivered"] == ("kept at the 0.47 mm the accuracy rules give there, already finer than half of your "
-                                "3 mm; give a size to go finer")
+    # NOTE-xx: nothing changed there - said so with one size, and never counted "applied" (3 Dec, a public box part)
+    assert got["delivered"] == ("already finer - nothing changed: the mesh there is about 0.47 mm, finer than half of "
+                                "your 3 mm; give a size to go finer")
+    assert got["applied"] is False and got["already_finer"] is True
+    assert MR.told_status(got)[1] == "Already finer - nothing changed"
+    assert MR.summary({"rows": [{**got, "asked": "finer at the fillets"}]}, kind="solid") == (
+        "Of the 1 thing you asked for: 0 met; 1 already finer, so nothing changed.")
     changed = {**kept, "changed": True, "there_mm": 3.0}
     got = FR._finer_row(req["rows"][0], req, [changed], mesh, face_tags=None, mm_per_unit=1000.0)
     assert got["delivered"] == "made about 1.5 mm there, half of your 3 mm"

@@ -1,3 +1,5 @@
+import React from "react";
+
 // The same web fonts ui/index.html requests. They are a <link> rather than next/font because the
 // legacy stylesheets name the families directly, and next/font would give them generated names.
 const legacyFontLinks = [

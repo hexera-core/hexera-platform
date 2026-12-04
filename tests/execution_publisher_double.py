@@ -28,8 +28,8 @@ class RecordingExecutionPublisher:
     async def aattempt(self, n: int, of: int, op_id: str = "") -> None:
         self._record("aattempt", n=n, of=of, op_id=op_id)
 
-    async def acheck(self, statement: str, *, ok: bool) -> None:
-        self._record("acheck", statement=statement, ok=ok)
+    async def acheck(self, statement: str, *, ok: bool, detail: str = "") -> None:
+        self._record("acheck", statement=statement, ok=ok, **({"detail": detail} if detail else {}))
 
     async def aaction(self, actions: list[str]) -> None:
         self._record("aaction", actions=list(actions))
@@ -37,8 +37,8 @@ class RecordingExecutionPublisher:
     async def asearch(self, query: str) -> None:
         self._record("asearch", query=query)
 
-    async def ascreenshot(self, image_b64: str, op_id: str = "") -> None:
-        self._record("ascreenshot", op_id=op_id)
+    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
+        self._record("ascreenshot", op_id=op_id, **({"caption": caption} if caption else {}))
 
     async def afile(self, display_path: str, byte_count: int,
                     operation: str = "created") -> None:
@@ -69,8 +69,8 @@ class RecordingExecutionPublisher:
     async def ameshed(self, cells: int | None = None) -> None:
         self._record("ameshed", cells=cells)
 
-    async def averdict(self, verdict: str, summary: str = "") -> None:
-        self._record("averdict", verdict=verdict, summary=summary)
+    async def averdict(self, verdict: str, summary: str = "", rebuild: bool = False) -> None:
+        self._record("averdict", verdict=verdict, summary=summary, **({"rebuild": True} if rebuild else {}))
 
     async def aclosing(self, text: str, event_id: str = "") -> None:
         self._record("aclosing", text=text, event_id=event_id)

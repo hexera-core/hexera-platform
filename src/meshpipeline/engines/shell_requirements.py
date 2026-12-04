@@ -70,7 +70,7 @@ ASPECT_SHARE = 0.9
 FIGURES: dict[tuple[str, str], dict[str, str]] = {
     ("aspect_ratio", "<="): {"quad": "aspect", "tria": "aspect"},
     ("warpage", "<="): {"quad": "warp_deg"},
-    ("jacobian", ">="): {"quad": "jacobian"},
+    ("jacobian", ">="): {"quad": SQ.JACOBIAN},          # (VER-new1: the one shell Jacobian, the verdict's own)
     ("skew", "<="): {"quad": "skew_pre", "tria": "skew_pre"},
     ("skew", ">="): {"quad": "skew_deg", "tria": "skew_deg"},
     ("taper", "<="): {"quad": "taper"},
@@ -707,7 +707,7 @@ def words(rep: Mapping | None) -> list[str]:
     return MR.report_words(rep)
 
 
-def summary(rep: Mapping | None, not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     """The one line the closing message carries ("From your notes: ..."); with quality aims, led by how the mesh
     stands against them (criteria_words)."""
     said = MR.summary(rep, kind="shell", not_applied=not_applied)

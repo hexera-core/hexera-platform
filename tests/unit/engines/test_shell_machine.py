@@ -248,6 +248,75 @@ def test_the_worker_says_each_step_of_the_beacon_once_in_order(monkeypatch):
     assert got[-1] == {"partial_key": "jobs/k/partial-shell-1.json", "partial_stage": "shell"}
 
 
+def test_the_steps_on_the_last_beacon_are_said_before_the_result_and_waited_for(monkeypatch):
+    # dev-areen job 735f7acb (4 Dec): a 23-second shell run noted the mid-surface, the sizes and the faces; the worker
+    # looked once (the mid-surface), and at its next look the result was there - the other two were never said
+    import asyncio
+
+    from meshpipeline.adapters.mesh_execution import cloud_run_client as crc
+
+    def step(seq, key, **more):
+        return {"seq": seq, "key": key, "label": key, "tool": "noted", **more}
+
+    class _Blob:
+        def __init__(self, gen, doc, exists=True):
+            self.generation, self._doc, self._exists = gen, doc, exists
+
+        def exists(self):
+            return self._exists
+
+        def download_as_bytes(self):
+            return json.dumps(self._doc).encode()
+
+    class _Bucket:
+        def __init__(self):
+            self.beacon = _Blob(1, {"key": "midsurface", "tool": "noted", "steps": [step(1, "midsurface")]})
+            self.result = _Blob(0, {"rc": 0}, exists=False)
+
+        def blob(self, key):
+            return self.result
+
+        def get_blob(self, key):
+            return self.beacon
+
+    bucket = _Bucket()
+    looks = {"n": 0}
+
+    def tick(_s):
+        # between two looks the run notes two more steps and finishes
+        looks["n"] += 1
+        bucket.beacon = _Blob(2, {"key": "shell_faces", "tool": "noted", "steps": [
+            step(1, "midsurface"), step(2, "sizing", words="Setting the element sizes: about 1,194 elements planned"),
+            step(3, "shell_faces", n=0, of=5, unit="faces")]})
+        bucket.result._exists = True
+
+    monkeypatch.setattr(crc.time, "sleep", tick)
+    monkeypatch.setattr(crc, "abandonment_reason", lambda: "")
+    said: list[str] = []
+
+    class _Rec:
+        async def anarrate(self, kind, text, *, n=None, of=None, unit="", op_id=""):
+            await asyncio.sleep(0.05)       # a publish that takes a moment: still on the stream before the result
+            said.append(text)
+
+        async def amesh_stage(self, key, label, op_id=""):
+            pass
+
+    async def go():
+        sink = mesh_progress.publishing_sink(_Rec(), asyncio.get_running_loop(), op_prefix="p")
+
+        def wait():
+            with mesh_progress.relaying(sink):
+                got = crc._poll_gcs_json(bucket, "r", deadline_s=60, progress_key="p")
+                return got, list(said)
+        return await asyncio.to_thread(wait)
+
+    got, by_then = asyncio.run(go())
+    assert got == {"rc": 0} and looks["n"] == 1
+    assert by_then == ["Getting the mesher ready", "Making the mid-surface",
+                       "Setting the element sizes: about 1,194 elements planned", "Meshing the faces"], by_then
+
+
 def test_the_shell_frames_watcher_publishes_each_new_frame_and_tidies(tmp_path, monkeypatch):
     from meshpipeline.adapters.mesh_execution import gcs_exchange
     from meshpipeline.artifact_keys import is_shell_frame_key

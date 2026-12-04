@@ -20,18 +20,27 @@ from typing import Any
 MARKER_SOURCE = "shell.inp"
 #: (figure key in shell_quality.LIMITS, the row's plain label)
 LABELS = {
-    "jacobian_ratio": "Worst element shape (Jacobian ratio, 1 is perfect)",
+    "jacobian": "Worst element, Jacobian (smallest over largest, at the 2 x 2 points; 1 is perfect)",
     "aspect": "Longest side over shortest side",
     "warp_deg": "Warp out of plane (degrees)",
-    "skew_deg": "Skew (degrees)",
+    # the skew ANGLE (90 for a square): higher is better, so "at least 45" reads the right way round (3 Dec, S05-14)
+    "skew_deg": "Skew angle (degrees, 90 is a square)",
     "taper": "Taper",
     "min_angle_quad": "Smallest corner angle, quads (degrees)",
     "max_angle_quad": "Largest corner angle, quads (degrees)",
     "min_angle_tria": "Smallest corner angle, triangles (degrees)",
     "max_angle_tria": "Largest corner angle, triangles (degrees)",
 }
-#: the key the result screen reads as "Worst quality"
+#: the key the result screen reads as "Worst quality": the Jacobian row's (shell_quality.JACOBIAN; the console's
+#: result panel looks this key up, so it keeps its name)
 WORST_KEY = "shell_jacobian_ratio"
+
+
+def row_key(figure: str) -> str:
+    """The verdict row's key of a shell_quality.LIMITS figure."""
+    from meshpipeline.engines.shell_quality import JACOBIAN
+
+    return WORST_KEY if figure == JACOBIAN else f"shell_{figure}"
 #: the one plain line every shell result says
 SUMMARY = ("A mid-surface shell: {n:,} plate elements ({q:,} quads, {t:,} triangles); each element carries its wall "
            "thickness in the file.")
@@ -184,7 +193,7 @@ def limits(quality: Mapping) -> list[dict]:
         measured = _worst(sq, key)
         if measured is None:
             continue
-        rows.append({"key": f"shell_{key}", "label": LABELS.get(key, key), "op": op, "limit": limit,
+        rows.append({"key": row_key(key), "label": LABELS.get(key, key), "op": op, "limit": limit,
                      "measured": measured, "source": f"engines/shell_quality.py ({source})"})
     past = _map(sq.get("nastran_past"))
     rows.append({"key": "shell_nastran_past", "label": "Elements past Nastran's own GEOMCHECK limits", "op": "==",
@@ -207,7 +216,8 @@ def also_measured(quality: Mapping) -> str:
         v = _worst(sq, key)
         if v is None or (v >= limit if op == ">=" else v <= limit):
             continue
-        said.append(f"{LABELS.get(key, key).split(' (')[0].lower()} {v:.4g} (our target {'at least' if op == '>=' else 'at most'} "
+        lab = LABELS.get(key, key).split(' (')[0]
+        said.append(f"{lab[:1].lower() + lab[1:]} {v:.4g} (our target {'at least' if op == '>=' else 'at most'} "
                     f"{limit:g})")
     return ("Also measured against our usual shell targets, not judged while your own limits are in force: "
             + "; ".join(said) + ".") if said else ""
@@ -500,7 +510,7 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     if any(r["ok"] is False and r["gating"] for r in rows) or q.get("fatal"):
         outcome, said = "fail", "The mesh fails a check no solver can work around."
     elif any(r["ok"] is False for r in rows):
-        # VER-new1: the headline names what was missed - never "Passed" over it; delivered and told plainly, never a
+        # VER-new3: the headline names what was missed - never "Passed" over it; delivered and told plainly, never a
         # failure (SHMESH-26)
         from meshpipeline.engines.verdict_limits import missed_headline
         outcome = "concerns"

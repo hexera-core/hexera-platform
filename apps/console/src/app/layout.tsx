@@ -6,6 +6,10 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   description: "Hexera public console",
+  // THE TAB ICON. Without one the browser asks for /favicon.ico on the first page of every visit,
+  // and the console has none: a 404 in the browser console on every first load. The brand mark the
+  // sidebar and the sign-in header already show is the icon.
+  icons: { icon: "/static/assets/logo.png" },
   title: "Hexera Console",
 };
 

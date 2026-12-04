@@ -227,6 +227,9 @@ export function terminalResult(job, outcomeText) {
     // there, however late the page heard about it - or however long after it reloaded
     createdAt: job.created_at || "",
     endedAt: job.ended_at || "",
+    // how many times the run was started again on another machine after one was lost: the time is the whole run's,
+    // and the panel says why it is long ("47 min 59 s · restarted once"); 0 when the API does not say
+    restarts: Number(job.restarts) || 0,
     text: outcomeText,
     // `id` lets a Download click ask for a fresh link (render/download.js); `url` is the link
     // signed when this job was read, kept for a middle-click and as the fallback

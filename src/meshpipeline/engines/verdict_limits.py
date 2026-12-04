@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.engines.size_smoothness import WALL_FRONT_LIMIT as _SIZE_FRONT_LIMIT
 
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
@@ -35,11 +36,12 @@ _ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "n
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"
-#: VER-2's one non-orthogonality bar for every flow mesh (degrees) and its row's label
-NON_ORTHO_LIMIT = 70.0
+#: VER-2's one non-orthogonality bar for every flow mesh (degrees; VER-new2: one number, contracts/quality_limits) and
+#: its row's label
+NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
 NON_ORTHO_LABEL = "Worst face non-orthogonality"
 #: past this a solver's non-orthogonal correction no longer holds the solution (the row's words say so)
-NON_ORTHO_SOLVER_CEILING = 85.0
+NON_ORTHO_SOLVER_CEILING = _QL.NON_ORTHO_SOLVER_CEILING
 #: every flow engine whose mesh is a finite-volume mesh judged by checkMesh's measure, gmsh aside (it also builds FEA
 #: meshes, so its row names the flows)
 _FLOW_FV = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid")
@@ -583,8 +585,9 @@ def fea_limits(quality: Mapping) -> list[dict]:
         # PLAN-fea-10: the elements set aside at a cusp are delivered with a CONCERN that names each
         # place (Areen's decision, 21 Oct): never silently, never as a pass
         places = [f"({', '.join(f'{float(v):g}' for v in p)}) mm" for p in aside.get("places_mm") or []]
+        n_cusp = int(aside.get('cusp_elements') or aside['elements'])
         rows.append({"key": "fea_cusps", "op": "empty", "limit": [], "measured": places,
-                     "label": (f"{int(aside.get('cusp_elements') or aside['elements'])} element(s) at a cusp in the CAD, set aside from the quality "
+                     "label": (f"{n_cusp} element{'' if n_cusp == 1 else 's'} at a sharp point in the CAD, set aside from the quality "
                                "floor - the material runs to nothing here, so stress at this point is not meaningful; "
                                "round it off in CAD for a clean mesh"),
                      "source": "docs/RULES.md PLAN-fea-10 (cad/fea_measure.cad_cusps)"})
@@ -674,7 +677,7 @@ def miss_name(row: Mapping) -> str:
 
 
 def missed_headline(rows: Sequence[Mapping]) -> str:
-    """VER-new1: THE HEADLINE OF A VALID MESH WITH A LIMIT MISSED NAMES THE MISS - "Delivered with 1 limit not met
+    """VER-new3: THE HEADLINE OF A VALID MESH WITH A LIMIT MISSED NAMES THE MISS - "Delivered with 1 limit not met
     (longest element edge under 3 mm)" - never "Passed" over a list the user has to read to find it. "" with none."""
     names = [n for n in (miss_name(r) for r in rows) if n]
     if not names:
@@ -689,8 +692,18 @@ def words(row: Mapping) -> str:
     carries its own line (`said`: a requirement from the user's notes, asked against delivered) says that."""
     if row.get("said"):
         return str(row["said"])
-    op = {"<=": "at most", ">=": "at least", "<": "under", ">": "over", "==": "exactly",
-          "empty": "none"}.get(str(row.get("op") or ""), str(row.get("op") or ""))
+    if row.get("op") == "empty":
+        # RESULT-1: a list row names what was found - a place is said as a place, never as a 'measured' value
+        # against 'limit none' (the FEA cusp of 3 Dec read "measured (99.12, 15, -75) mm, limit none")
+        raw = row.get("measured")
+        found = [str(x) for x in raw[:6]] if isinstance(raw, (list, tuple)) else ([str(raw)] if raw else [])
+        if not found:
+            return str(row.get("label") or "")
+        if all(x.startswith("(") and " mm" in x for x in found):
+            return f"{row.get('label')}. At {'; '.join(found)}"
+        return f"{row.get('label')}: {', '.join(found)}"
+    op = {"<=": "at most", ">=": "at least", "<": "under", ">": "over", "==": "exactly"}.get(
+        str(row.get("op") or ""), str(row.get("op") or ""))
     measured = row.get("measured")
     if isinstance(measured, float):
         measured = f"{measured:.4g}"

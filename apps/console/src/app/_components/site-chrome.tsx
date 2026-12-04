@@ -1,5 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
-import Link from "next/link";
+import React from "react";
+
+import { AuthNavAction } from "@/app/_components/auth-nav-action";
 
 //: hexera.ai. The auth pages are the seam between the marketing site and the product, so their
 //: brand mark goes BACK to where the user came from rather than to the console root they cannot
@@ -20,9 +22,7 @@ export function AuthChrome({ children }: { children: React.ReactNode }) {
           <a className="nav__link" href={`${SITE_URL}/contact.html`}>
             Contact
           </a>
-          <Link className="btn btn--ghost cta-mono" href="/sign-in">
-            Sign in
-          </Link>
+          <AuthNavAction />
         </div>
       </header>
       <main className="auth">{children}</main>

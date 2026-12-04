@@ -54,8 +54,8 @@ def test_the_run_line_follows_the_run_row_by_row(live):
               clock: document.getElementById('proc-clock').textContent};
     })()""", timeout=60)
     w = out["waiting"]
-    assert w["live"] and w["row"] == "engine" and w["now"] == "Waiting for a worker…"
-    assert "fleet wakes up" in w["note"]
+    # the wait is said once, as the line itself (S03-10): never again as a note under it
+    assert w["live"] and w["row"] == "engine" and "fleet wakes up" in w["now"] and not w["note"], w
     p = out["planning"]
     assert p["row"] == "design" and p["now"] == "Designing the mesh…"
     assert p["rows"][0] == "done:engine:snappyHexMesh - it did best in our lab on shapes like this one"
@@ -67,7 +67,7 @@ def test_the_run_line_follows_the_run_row_by_row(live):
     assert "done:build:Mesh built: 2.1M cells." in c["rows"]
     assert out["reviewing"]["now"] == "Reviewing the mesh against your brief…"
     d = out["done"]
-    assert not d["live"] and d["title"] == "Mesh ready" and out["clock"] == "7:12"
+    assert not d["live"] and d["title"] == "Mesh ready" and out["clock"] == "7 min 12 s"
     assert all(r.startswith("done:") for r in d["rows"]), d["rows"]
     assert_clean(live, "the run box through a whole run")
 

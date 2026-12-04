@@ -63,6 +63,11 @@ _PROBE = textwrap.dedent("""
         with open(os.environ["KEEPER_PROBE_OUT"], "a") as fh:
             fh.write(json.dumps({"t": time.monotonic(), "job": cfg["ownership"]["job_id"]}) + "\\n")
         return os.environ.get("KEEPER_PROBE_OWNED", "1") == "1"
+    def recover(cfg):
+        with open(os.environ["KEEPER_PROBE_OUT"] + ".recover", "a") as fh:
+            fh.write(json.dumps({"t": time.monotonic(), "job": cfg["ownership"]["job_id"],
+                                 "generation": cfg["ownership"]["execution_generation"]}) + "\\n")
+        return {"claim_ended": True}
 """)
 
 _WORKER = textwrap.dedent("""
@@ -71,8 +76,9 @@ _WORKER = textwrap.dedent("""
     from meshpipeline.persistence.lease import ExecutionOwnership
     own = ExecutionOwnership(job_id=uuid.uuid4(), execution_generation=1, worker_token=uuid.uuid4(),
                              backend="test", pipeline_deadline_at=None)
-    k = lk.start(own, interval_s=0.2, stall_s=2.0, fresh_s=1.5, renew="keeper_probe:renew")
-    marks = {"keeper_pid": k.proc.pid}
+    k = lk.start(own, interval_s=0.2, stall_s=2.0, fresh_s=1.5, renew="keeper_probe:renew",
+                 recover="keeper_probe:recover")
+    marks = {"keeper_pid": k.proc.pid, "job": str(own.job_id)}
     # 1. THE BEAT RUNS: the in-process beat marks the keeper every tick
     t = marks["beating"] = time.monotonic()
     while time.monotonic() - t < 2.5:
@@ -87,6 +93,7 @@ _WORKER = textwrap.dedent("""
     time.sleep({stuck_s})
     marks["end"] = time.monotonic()
     if {exit_hard}:
+        marks["died"] = time.monotonic()
         print(json.dumps(marks), flush=True)
         import os; os._exit(0)
     k.stop()
@@ -146,6 +153,48 @@ def test_a_keeper_never_outlives_its_worker(tmp_path):
     while not _gone(int(marks["keeper_pid"])) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert _gone(int(marks["keeper_pid"])), "the keeper kept running after its worker died"
+
+
+def _recoveries(tmp_path: Path) -> list[dict]:
+    f = tmp_path / "renewals.jsonl.recover"
+    return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+
+@_linux_only
+def test_a_worker_that_dies_mid_run_is_reported_at_once_for_its_own_claim(tmp_path):
+    # dev, 3 Dec: the worker process died in the review and the job waited forty minutes for its
+    # lease. The keeper sees the death the moment its stdin closes without the run saying "stop".
+    marks, _ = _run_worker(tmp_path, stuck_s=0.2, exit_hard=True)
+    deadline = time.monotonic() + 10.0
+    while not _recoveries(tmp_path) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    got = _recoveries(tmp_path)
+    assert len(got) == 1, f"the keeper did not report its dead worker exactly once: {got}"
+    assert got[0]["job"] == marks["job"] and got[0]["generation"] == 1
+    assert got[0]["t"] - marks["died"] < 5.0, "the death took more than a moment to be reported"
+
+
+@_linux_only
+def test_a_run_that_ends_normally_is_never_reported_as_a_death(tmp_path):
+    marks, _ = _run_worker(tmp_path, stuck_s=0.2)
+    time.sleep(1.0)
+    assert marks["keeper_rc"] == 0 and _recoveries(tmp_path) == []
+
+
+@pytest.mark.parametrize("why, told, died", [
+    ("stopped", True, False),        # the run ended and said so
+    ("stopped", False, True),        # stdin closed without a word: the worker died
+    ("parent_gone", False, True),    # the parent changed under the keeper
+    ("parent_gone", True, True),
+    ("lost", False, False),          # the lease is no longer ours: nothing to recover
+])
+def test_what_counts_as_a_worker_that_died(why, told, died):
+    assert lk.worker_died(why, told) is died
+
+
+def test_a_recovery_that_fails_never_raises(monkeypatch):
+    monkeypatch.setattr(lk, "_resolve", lambda target: (lambda cfg: (_ for _ in ()).throw(OSError("db"))))
+    lk.recover_lost_run({"ownership": {"job_id": "j"}, "recover": "x:y"})
 
 
 def test_the_worker_token_never_reaches_the_command_line(monkeypatch):

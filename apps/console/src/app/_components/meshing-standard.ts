@@ -32,19 +32,39 @@ export function shellElementsOf(standard: MeshingStandard): ShellElements {
   return standard.shell_elements === "triangles" ? "triangles" : "quads";
 }
 
+/** Whether the team SET the switch (Triangles always counts: the API serves it as set). Left unset, no choice is
+ *  shown as picked: the runs then follow the words, else quads. */
+export function shellElementsSet(standard: MeshingStandard): boolean {
+  return standard.shell_elements_set === true || standard.shell_elements === "triangles";
+}
+
 /** The most characters a standard may hold: every one of them is read (engines/meshing_standard.MAX_CHARS). */
 export const MAX_CHARS = 8000;
 
-/** What the box shows before anything is typed: a short list the way an engineer writes one. */
-export const PLACEHOLDER = [
-  "Global Mesh Size = 10 mm",
-  "Aspect Ratio < 4.0 (1% between 4.0 and 6.0 is acceptable)",
-  "Jacobian > 0.6",
-  "Quads only",
-].join("\n");
+/**
+ * The one line beside an EMPTY box when nothing is saved. The box itself stays empty: grey example text inside it
+ * read as a saved standard (10 mm, Jacobian > 0.6 "in force" on every run), so the example sits outside, labelled.
+ */
+export const EMPTY_HINT =
+  'No standard saved yet. Write your rules the way you write a run\'s notes, for example "Global mesh size 10 mm" ' +
+  'or "Jacobian above 0.6".';
 
-/** The one line under the box: where the standard applies and what beats it. */
-export const APPLIES = "Applied to every run. What you write in a run's notes wins for that run.";
+/**
+ * The one line under the box: which runs read the standard and what beats it. The FEA route (solid and shell,
+ * engines/fea_driver.read_requirements) and the flow route (engines/cfd_requirements.read_for_attempt) merge it with
+ * the notes; each line counts only for the kind of mesh it is written for (engines/meshing_standard STD-5).
+ */
+export const APPLIES =
+  "Used on solid, shell and CFD runs. A line written for one kind of mesh, like a shell size, counts only for that " +
+  "kind. What you write in a run's notes wins for that run.";
+
+/** The line beside the Shell elements switch: whether a choice is saved, in plain words. */
+export function shellChoiceLine(set: boolean, changed: boolean): string {
+  if (changed) {
+    return "Not saved yet.";
+  }
+  return set ? "Saved. Used on shell runs." : "Not set. Shell runs use quads unless your rules or notes say otherwise.";
+}
 
 /** The one line that says whose standard this is. */
 export const SCOPE = "One standard for your whole team, shared by everyone in this organisation.";
@@ -61,7 +81,7 @@ export function isNotApplied(line: string): boolean {
 
 /**
  * The one sentence for a saved standard with no lines to show, or null when the lines say it all (or nothing is
- * saved: the box's example and the line under it say what to do). An unread standard was saved while the AI step
+ * saved: EMPTY_HINT and the line under the box say what to do). An unread standard was saved while the AI step
  * that reads it gave no answer: each run reads it when it starts.
  */
 export function statusLine(standard: MeshingStandard): string | null {

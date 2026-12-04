@@ -441,11 +441,18 @@ th,td{border-color:var(--border)}
 .e-shots-n:empty{display:none}
 .e-shots-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
   max-height:356px;overflow-y:auto;padding-right:2px}
-.e-shot{display:block;aspect-ratio:4/3;padding:0;overflow:hidden;cursor:zoom-in;
+.e-shot{display:flex;flex-direction:column;padding:0;overflow:hidden;cursor:zoom-in;text-align:left;
   border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-2);
   transition:border-color .15s;animation:shot-in .35s cubic-bezier(.22,.61,.36,1)}
 .e-shot:hover{border-color:var(--border-strong)}
-.e-shot img{display:block;width:100%;height:100%;object-fit:cover;object-position:center}
+.e-shot img{display:block;width:100%;aspect-ratio:4/3;height:auto;object-fit:cover;object-position:center}
+/* what the picture shows, in a few words, under it */
+.e-shot-cap{display:block;padding:3px 6px 4px;font:var(--fs-xs)/1.35 var(--sans);color:var(--text-muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the review row's small lead-ins ("Fell short:", "The reviewer noted:") and its one verdict line */
+.rr-line.rr-sub{color:var(--text-faint);margin-top:4px}
+.rr-line.rr-verdict{color:var(--text);margin-top:4px}
+.rr-said .e-shots{margin:6px 0 4px}
 @keyframes shot-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
 
 .tl-att{margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--divider);
@@ -845,6 +852,15 @@ th,td{border-color:var(--border)}
 .gc-unit-pick{margin-left:8px}
 .gc-pick{height:28px;font-size:var(--fs-sm)}
 .gc-guess{margin-left:8px;color:var(--warn);font-size:var(--fs-sm)}
+/* the set-up in two plain lines, each with where it came from, and one question when unsure */
+.gc-setup{margin:2px 0 10px;font-size:var(--fs-md);line-height:1.5}
+.gc-setup-line{color:var(--text)}
+.gc-from{margin-left:6px;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-from.gc-check{color:var(--warn)}
+.gc-ask{margin-top:6px;color:var(--warn);font-size:var(--fs-sm);line-height:1.5}
+.gc-ask[hidden]{display:none}
+.gc-picks{display:inline-flex;flex-wrap:wrap;gap:6px;margin-left:4px;vertical-align:middle}
+.gc-pick-axis{height:26px;font-size:var(--fs-sm)}
 .gc-extents{gap:6px 12px}
 .gc-extents label{gap:6px;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-ground{accent-color:var(--stone)}
@@ -1351,6 +1367,10 @@ th,td{border-color:var(--border)}
 .rp-keys dd{margin:0;font:500 var(--fs-xl)/1.2 var(--sans);color:var(--text-bright,var(--text));font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .rp-keys dd small{margin-left:4px;font:400 var(--fs-sm)/1 var(--sans);color:var(--text-faint)}
 .rp-keys .bad dd{color:var(--warn)}
+/* what the mesh is made of, one quiet line under the numbers ("10-node tets · about 2.5 mm") */
+.rp-made{margin:10px 0 0;font-size:var(--fs-sm);color:var(--text-muted)}
+/* a lists section with nothing in it takes no room (R-07: an empty band between Download and Notes) */
+.rp-lists:not(:has(details)){display:none}
 .rp-head .v-row{margin-top:-4px}
 .rp-head .v-status{margin-top:0;font-size:var(--fs-xs)}
 /* a delivered mesh's own line is the verdict's tooltip; the line shows only for news (an error) */
@@ -1476,6 +1496,11 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .tl-node.open .rr-dec .rr-count{display:none}
 .rr-dec .rr-count{color:var(--text-faint)}
 .rr-dec .rr-count::before{display:none}
+/* "and N more" opens the row: a quiet text button */
+.rr-open{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.rr-open:hover{color:var(--text)}
+/* the way back to the runs list under "I could not open that run" */
+.back-link{display:inline-block;margin-top:6px;color:var(--text);text-underline-offset:2px}
 
 /* ------------------------------------------------------------ CAD repair ---- */
 /* THE CHOICE in the geometry check (render/repair_choice.js): the form's own rows and hint type, three options */

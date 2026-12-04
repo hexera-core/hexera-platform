@@ -1,8 +1,10 @@
+import React from "react";
+
 import { type SpendSeries } from "@/app/_components/ledger-activity";
 import { formatCredits } from "@/app/_components/ledger";
 
-// SERVER-RENDERED SVG, no client code: the chart is a picture of a number series, not a widget,
-// so it arrives with the page and stays right under every rerender. <title> inside each bar is
+// PLAIN SVG, no hooks: the chart is a picture of a number series, not a widget. SpendActivity
+// draws it (first in UTC, then in the reader's zone). <title> inside each bar is
 // the tooltip; role="img" + aria-label makes it readable without sight.
 
 const WIDTH = 660;
@@ -57,20 +59,21 @@ export function CreditsChart({ days, sources }: SpendSeries) {
           </g>
         );
       })}
-      {ticks.map((d) => (
-        <text
-          className="chart__label"
-          key={d.day}
-          textAnchor="middle"
-          x={PAD_SIDE + days.indexOf(d) * slot + slot / 2}
-          y={HEIGHT - 6}
-        >
-          {d.label}
-        </text>
-      ))}
+      {ticks.map((d) => {
+        // the first and last labels hang inside the picture rather than centred past its edge
+        const i = days.indexOf(d);
+        const edge = i === 0 ? "start" : i === days.length - 1 ? "end" : "middle";
+        const x = edge === "start" ? PAD_SIDE : edge === "end" ? WIDTH - PAD_SIDE : PAD_SIDE + i * slot + slot / 2;
+        return (
+          <text className="chart__label" key={d.day} textAnchor={edge} x={x} y={HEIGHT - 6}>
+            {d.label}
+          </text>
+        );
+      })}
       {max > 1 ? (
+        // the scale's top, with its unit: the tallest bar's credits in one day
         <text className="chart__label" textAnchor="start" x={PAD_SIDE} y={PAD_TOP}>
-          {formatCredits(max)}
+          {`${formatCredits(max)} credits`}
         </text>
       ) : null}
     </svg>

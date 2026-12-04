@@ -8,6 +8,7 @@ import {
   type ShellElements,
   saveFailureMessage,
   shellElementsOf,
+  shellElementsSet,
 } from "@/app/_components/meshing-standard";
 import { MeshingStandardView } from "@/app/_components/meshing-standard-view";
 
@@ -19,7 +20,7 @@ export function MeshingStandardPanel({ standard }: { standard: MeshingStandard }
   const [draft, setDraft] = useState(standard.text);
   const [kind, setKind] = useState<ShellElements>(shellElementsOf(standard));
   // STD-4: the switch speaks for the team only once someone sets it; left alone, the typed words decide
-  const [kindSet, setKindSet] = useState<boolean>(standard.shell_elements_set === true);
+  const [kindSet, setKindSet] = useState<boolean>(shellElementsSet(standard));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,7 +41,7 @@ export function MeshingStandardPanel({ standard }: { standard: MeshingStandard }
       setSaved(body);
       setDraft(body.text);
       setKind(shellElementsOf(body));
-      setKindSet(body.shell_elements_set === true);
+      setKindSet(shellElementsSet(body));
       router.refresh();
     } catch {
       setError(saveFailureMessage(0));
@@ -55,6 +56,7 @@ export function MeshingStandardPanel({ standard }: { standard: MeshingStandard }
       draft={draft}
       error={error}
       kind={kind}
+      kindSet={kindSet}
       onChange={setDraft}
       onKind={(next) => {
         setKind(next);

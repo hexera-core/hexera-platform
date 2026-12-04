@@ -153,6 +153,8 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     # never told or counted as not applied, whatever the reading made of it
     from meshpipeline.engines import notes_acted as NA
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state, engine))
+    # NOTE-xx: the count the chat said (read in code, as the checklist's row) is the count every CFD engine aims at
+    sec = MR.with_typed_count(sec, state, cells=True) or sec
     # CFDREQ-34: a size typed with faces picked on the model is for those faces, resolved to their own triangles
     _with_picks(ws, sec, state)
     MR.write(ws, sec)
@@ -383,7 +385,10 @@ def with_conditions(sec: dict, state) -> dict:
     # wall alike (the CFD board, 20 Nov: torus pipe 3.2, blood-pump chassis 4.6, cyclone 14). Now the accepted wall
     # functions are a y+ target like a chosen one, and every engine fits the first layer to its wall cells
     # (wall_fit): where a wall-function first cell does not fit the cells across the passage, the wall is resolved.
-    accepted = not c.get("wall_said", True) and c["wall"] == "functions"
+    # ... but a proposal the user said nothing about is OUR DEFAULT, never "the proposal you accepted": no OK was pressed
+    # on it (s07 car, s09 tee, 3 Dec). The row carries `proposed` so the result says "as planned", not "as asked".
+    proposed = not c.get("wall_said", True)
+    left = FC.accepted(str(s.get("request_txt") or ""))
     before = MR.words(sec)
     used = sec.get("status") == "used"
     req = copy.deepcopy(dict(sec.get("requirements") or MR.empty())) if used else MR.empty()
@@ -401,7 +406,10 @@ def with_conditions(sec: dict, state) -> dict:
         if d_in:
             ph["hydraulic_diameter_m"] = max(d_in) / 1000.0
     treatment = "a resolved wall" if c["wall"] == "resolved" else "wall functions, y+ 30-300"
-    lead = "From your flow conditions:"
+    # whose conditions they are: the user's, ours (they gave none - s10's "From your flow conditions" over water at 1 m/s
+    # nobody typed), or both
+    lead = ("From the flow conditions we assumed:" if FC.LEFT_ALL <= left
+            else "From the flow conditions:" if left else "From your flow conditions:")
     if lay.get("count") == 0:
         line = f"{lead} no boundary layers are built, as asked, so the wall treatment sizes none."
     elif lay.get("first_mm") is not None:
@@ -426,11 +434,11 @@ def with_conditions(sec: dict, state) -> dict:
         if ph.get("fluid") is None and c["fluid"] in FC.NU:
             ph["fluid"] = c["fluid"]
         asked = (f"y+ of about {MR._g(c['y_plus'])} at the walls ({treatment}"
-                 + (", the proposal you accepted" if accepted else "") + f"), for {c['fluid_words']} at {c['speed_words']}")
+                 + (f", {FC.DEFAULT_WORDS}" if proposed else "") + f"), for {c['fluid_words']} at {c['speed_words']}")
         req.setdefault("rows", []).append({"id": "c1", "field": "layers:y_plus", "asked": asked,
                                            "quote": f"Fluid: {c['fluid_words']} at {c['speed_words']}; "
                                                     f"{FC.WALL_WORDS[c['wall']]}",
-                                           "from": CONDITIONS_FROM})
+                                           "from": CONDITIONS_FROM, "proposed": proposed})
         line = f"{lead} {asked}" + (f" - the first layer keeps our sizing, because {c['why']}." if c["why"] else ".")
     out = dict(sec) if used else MR.section("used", note=str(sec.get("note") or ""), source=str(sec.get("source") or ""))
     out["status"] = "used"
@@ -632,6 +640,27 @@ class Ask:
 
     def user_budget(self) -> bool:
         return self.target is not None or self.ceiling is not None
+
+    def count_planned(self, estimate: int, why: str = "") -> None:
+        """CFDREQ-new4: the cells the plan was sized to (its estimate on this mesher) on every count row it decided,
+        and why it could not reach the count when it could not (plain words) - what the delivered row says when the
+        built count misses (NOTE-new6)."""
+        for f in ("cells:target", "cells:ceiling", "cells:floor"):
+            rid = self.rid(f)
+            if rid in self.rows:
+                self.rows[rid]["estimate"] = int(estimate)
+                if why:
+                    self.rows[rid]["why"] = str(why)
+                else:
+                    self.rows[rid].pop("why", None)
+
+    def count_aim(self) -> int | None:
+        """CFDREQ-new4: the count a plan sizes TO, finer or coarser than its rules: the user's "about N" (their
+        target, held to their ceiling when both are set). None otherwise - a ceiling alone only ever makes a plan over
+        it coarser (budget), a floor alone only raises the budget."""
+        if self.target is None:
+            return None
+        return int(min(float(self.target), float(self.ceiling))) if self.ceiling is not None else int(self.target)
 
     def cell_limit(self, normal: int) -> int:
         """CFDREQ-3: the most cells this attempt's plan may grow to - our sizing rules (the gap boxes) raise a budget
@@ -3926,21 +3955,20 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
 
 
 def _count_row(field: str, req: Mapping, n: int, p: Mapping) -> dict:
+    """NOTE-new6: the count row on the delivered mesh by the one count rule (mesh_requirements.count_row): met inside
+    it, else not met with the cells built against the cells asked and why - the plan's own reason when it could not
+    reach the count (CFDREQ-new4, Ask.count_planned), else the mesher's slip from the cells it was sized to."""
     what = field.split(":", 1)[1]
     asked = float((req.get("cells") or {}).get(what) or 0.0)
-    if not n:
-        return {"applied": True, "met": None, "delivered": "the cell count was not measured"}
-    if what == "ceiling":
-        met = n <= asked * 1.0001
-    elif what == "floor":
-        met = n >= asked
-    else:
-        met = 0.75 * asked <= n <= 1.33 * asked
-    said = f"the mesh has {n:,} cells"
-    if p.get("status") == "nearest":
-        said += f"; {p.get('built')}"
-        met = False
-    return {"applied": True, "measured": n, "met": bool(met), "delivered": said}
+    why = str(p.get("why") or "")
+    if not why and p.get("status") == "nearest":
+        why = str(p.get("built") or "")
+    est = int(p.get("estimate") or 0)
+    if not why and est and n:
+        side = "more" if n > est else "fewer"
+        why = (f"the cells were sized for about {est:,}, and the mesher made {side}"
+               if abs(n / est - 1.0) > MR.COUNT_BAND else f"the plan reached about {est:,}")
+    return MR.count_row(field, asked, int(n or 0), unit="cells", why=why, quote=MR.count_quote(req, field))
 
 
 
@@ -4725,7 +4753,7 @@ def _limit_row(lim: Mapping, q: Mapping, figs: dict | None, n: int, p: Mapping) 
             "share": share, "delivered": said + lever}
 
 
-def summary(rep: Mapping | None, not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     """The one line the closing message carries ("From your notes: ...")."""
     return MR.summary(rep, kind="flow", not_applied=not_applied).replace("could not be applied to a flow mesh",
                                                                        "could not be applied on this mesher")
@@ -4763,7 +4791,7 @@ def attach(workspace, quality: dict, engine: str) -> dict:
         sec = MR.read(workspace)
         # STD-2: the closing line says where the things asked came from ("From your settings: ..."); an ask the checks
         # set aside is a row of the report already, so it is not counted twice among the other things not applied
-        others = max(0, len(MR.not_applied_words(sec)) - len(sec.get("dropped") or []))
+        others = MR.not_applied_words(sec)[len(sec.get("dropped") or []):]     # NOTE-xx: named in the line
         said = MR.closing(MS.remark(sec, summary(rep, not_applied=others)), rep)
         if said:
             record_remark(Path(workspace), said, by=CONSUMER, whole=True)

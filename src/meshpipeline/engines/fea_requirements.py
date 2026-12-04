@@ -87,14 +87,13 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
         entry["cap_mm"] = float(hi)
         if "set_m" in entry and entry["set_m"] > entry["cap_m"]:
             entry["set_m"] = entry["cap_m"]
-    if G is not None:
-        # NOTE-new2: the plan quotes the size asked, never the range it holds ("You asked for 2-6 mm elements" for 4 mm)
-        entry["asked"] = f"{float(G):g} mm elements" + (f" and no edge over {float(hi):g} mm" if hi is not None else "")
-    else:
-        # sized by edge lengths alone, the range is the rules' size held by them - not an ask: the plan says what
-        # was asked (engines/fea_plan.user_words)
-        entry["asked"] = " and ".join(f"a {w} edge of {float(v):g} mm" for w, v in (("shortest", lo), ("longest", hi))
-                                      if v is not None)
+    # the plan says what was ASKED, in the user's own numbers (engines/fea_plan.user_words) - never the band it holds
+    # (NOTE-xx, 3 Dec: "2 mm elements, nothing bigger than 3 mm" was told back as "You asked for 1-3 mm elements")
+    if G is None:
+        entry["edges_only"] = True          # the band is the rules' size held by the edge lengths, not a size asked
+    entry["asked"] = " and ".join([*([f"{float(G):g} mm elements"] if G is not None else []),
+                                   *(f"a {w} edge of {float(v):g} mm" for w, v in (("shortest", lo), ("longest", hi))
+                                     if v is not None)])
     if lo is not None and any(r.get("field") == "min_edge" and r.get("strictness") == "flexible"
                               for r in (req or {}).get("rows") or []):
         # NOTE-14: a shortest edge the user said is flexible is a target: the zones the accuracy rules make finer (a
@@ -103,6 +102,10 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
     elif lo is not None:
         # VER-19: the shortest element the user's sizes allow - a spot asked finer on a delivered mesh stops at it
         entry["floor_m"] = float(f"{float(lo) * 1e-3:.6g}")
+    sized = [r for r in (req or {}).get("rows") or [] if r.get("field") in ("global", "min_edge", "max_edge")]
+    if sized and all(r.get("from") == "settings" for r in sized):
+        # STD-2: the size is the team's saved one, not typed in this run - said so when it holds a typed count back
+        entry["from"] = "settings"
     for pid in part_ids:
         out.setdefault(str(pid), dict(entry))
     return out
@@ -314,8 +317,13 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
     elif hit.get("changed"):
         said = f"made about {MR._g(float(hit['target_mm']))} mm there, half of {around}{there}"
     else:
-        said = (f"kept at the {MR._g(float(hit['there_mm']))} mm the accuracy rules give there, already finer than "
-                f"half of {around}{there}; give a size to go finer")
+        # NOTE-xx: NOTHING CHANGED THERE - said so, with ONE size (the built one when measured), never "applied" (3 Dec:
+        # "applied (a setting) - kept at the 0.3927 mm ...; built about 0.251 mm" beside "already about 0.11-0.39 mm")
+        size = MR._g(round(built, 3)) if built else MR._g(float(hit["there_mm"]))
+        return {"applied": False, "already_finer": True, "met": None,
+                "delivered": (f"already finer - nothing changed: the mesh there is about {size} mm, finer than half "
+                              f"of {around}; give a size to go finer"),
+                **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id")}
     return {"applied": True, "met": None, "delivered": said,
             **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id")}
 
@@ -421,7 +429,8 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
     each control (the plan's "controls", NOTE-13), when the caller has the plan. `through_wall`: the fewest
     elements measured through a wall of the plan (engines/fea_checks), which the count through the walls is held to.
     `finer`: the plan's places asked "finer" with no number (PLAN-fea-36, fea_part_sizes.finer_outcomes). `plan`: the
-    plan meshed, whose refined zones the size for the whole mesh is measured away from (typical_size)."""
+    plan meshed, whose refined zones the size for the whole mesh is measured away from (typical_size), and whose count
+    target says why a missed count was missed (NOTE-new6, fea_plan.count_why)."""
     finer = list(finer or [])
     if not req or not req.get("rows"):
         return None
@@ -431,9 +440,13 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
     limits = {lim["id"]: lim for lim in req.get("limits") or []}
     s = req.get("sizes") or {}
     rows = []
+    why = ""
+    if plan:
+        from meshpipeline.engines.fea_plan import count_why
+        why = count_why(plan.get("target"), int((plan.get("estimate") or {}).get("elements") or 0), n)
     for row in req["rows"]:
         field = str(row["field"])
-        flow = MR.elements_row(field, req, n, "solid") if field in MR.FLOW_FIELDS else None
+        flow = MR.elements_row(field, req, n, "solid", why=why) if field in MR.FLOW_FIELDS else None
         picked = field == "local" and any(e.get("faces") for e in req.get("local") or [] if e.get("id") == row["id"])
         sized = _picked_entry(row, req, places) if picked else None
         if sized is not None and places is not None:
@@ -515,7 +528,7 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    if order == 2 else
                    {"applied": False, "met": None, "delivered": "not applied - this mesh is linear tetrahedra"})
         elif field == "linear":
-            got = {"applied": False, "met": None, "delivered": f"not applied - {never_here(row, req)}"}
+            got = _linear_row(mesh, order)
         elif field == "growth" or field.startswith("control:"):
             # NOTE-13: a control's row from the registry (the growth rate is one since the plan's seam applies it)
             from meshpipeline.engines import control_appliers as CA
@@ -528,6 +541,24 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
     return MR.finish_report(rows, n, DEFINITIONS)
+
+
+#: FEAW-new1: the one plain warning said with 4-node tetrahedra the user asked for
+LINEAR_WARNING = "4-node tets are stiff in bending; stresses can be well off unless the mesh is fine"
+
+
+def _linear_row(mesh, order: int) -> dict:
+    """FEAW-new1: linear elements asked, against the delivered mesh: met when every element of it has 4 nodes (read
+    off the mesh itself, not the plan), named by the element each file carries, with LINEAR_WARNING. A mesh still of
+    10-node elements (a path that kept the quadratic order) is told so, never said met."""
+    from meshpipeline.engines.fea_writers import LINEAR_WORDS
+    els = np.asarray(mesh.elements)
+    per = int(els.shape[1]) if els.ndim == 2 and len(els) else 0
+    if per == 4 and int(order) == 1:
+        return {"applied": True, "met": True, "warning": LINEAR_WARNING,
+                "delivered": f"{LINEAR_WORDS}. {LINEAR_WARNING}"}
+    return {"applied": False, "met": None,
+            "delivered": "not applied - this mesh was built with 10-node tets (C3D10, CTETRA, SOLID187)"}
 
 
 def _limit_row(lim: Mapping, m: Mapping[str, np.ndarray], n: int) -> dict:
@@ -547,7 +578,7 @@ def _limit_not_here(lim: Mapping) -> str:
 
 #: NOTE-new1: the asks a solid mesh never takes, and why - the one reason, said before meshing and with the result
 _NEVER_HERE = {
-    "linear": "a solid is meshed with quadratic tetrahedra (10-node); linear ones are not offered yet",
+    # FEAW-new1: linear elements are built (4-node tets), so they are no longer here
     "thickness": "a solid keeps the thickness of your CAD",
     **dict.fromkeys(("free_mesh", "no_washers", "structured"),
                     "washers and mapped quads are a shell mesh's; a solid is meshed with tetrahedra"),
@@ -565,10 +596,11 @@ def never_here(row: Mapping, req: Mapping | None) -> str:
     return _NEVER_HERE.get(field, "")
 
 
-def summary(rep: Mapping | None, not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     return MR.summary(rep, kind="solid", not_applied=not_applied)
 
 
-__all__ = ["typical_size", "AWAY_MIN_SHARE", "BAND_LOW", "CAP_RATIO", "CAP_REFIT_MARGIN","DEFINITIONS", "FIGURES", "REFINED_WORDS",
-           "RULE_REPORT", "RULE_SIZES", "SET_PER_BUILT", "WHOLE", "away_from_refined", "cap_set_m", "capped",
-           "never_here", "part_ids", "plan_cap_m", "refit_cap", "report", "summary", "whole_sizes"]
+__all__ = ["typical_size", "AWAY_MIN_SHARE", "BAND_LOW", "CAP_RATIO", "CAP_REFIT_MARGIN", "DEFINITIONS", "FIGURES",
+           "LINEAR_WARNING", "REFINED_WORDS", "RULE_REPORT", "RULE_SIZES", "SET_PER_BUILT", "WHOLE", "away_from_refined",
+           "cap_set_m", "capped", "never_here", "part_ids", "plan_cap_m", "refit_cap", "report", "summary",
+           "whole_sizes"]

@@ -77,10 +77,12 @@ def test_the_newest_note_that_states_a_count_gives_the_row(monkeypatch):
     assert [r["size"] for r in view["rows"]] == ["at most 500,000 elements"]
 
 
-def test_with_the_fea_ai_step_off_no_count_row_is_shown_where_the_run_would_not_apply_it(monkeypatch):
+def test_with_the_fea_ai_step_off_the_count_row_is_still_shown_the_run_reads_it_in_code(monkeypatch):
+    # NOTE-xx: the run plans the count it reads in code from the same words (engines/fea_driver.typed_count), so the
+    # row shows with the AI step off too - before, it was hidden because only the AI step applied a count
     monkeypatch.setattr(fea_ai, "FEA_AI", False)
     notes = _notes("keep it under 1.5 million elements")
-    assert _view(notes, flow=False)["rows"] == []
+    assert len(_view(notes, flow=False)["rows"]) == 1
     assert len(_view(notes, flow=True)["rows"]) == 1            # the flow reader applies it on every flow mesh
 
 

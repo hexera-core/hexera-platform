@@ -347,7 +347,8 @@ def test_the_first_requirement_has_its_count_line(monkeypatch, part, earlier):
                                                      "parts": ["Part_1"], "parts_text": PM.WHOLE_PART}],
                          "unsure": []}, cost)
     line = PT.cost_line(PT.cost_mine(view, PT.mine({"text": GLOBAL}, view, note_id="n1")[0]) or {})
-    assert line.startswith("That takes it from about ") and line.endswith(" elements.")
+    count, _, facts = line.partition(" elements. ")
+    assert line.startswith("That takes it from about ") and count and facts.startswith("That is ")  # NOTE-xx plan facts
 
 
 def test_every_reading_of_an_fea_part_keeps_what_it_was_read_with(world_unsized):
@@ -542,8 +543,9 @@ def test_the_site_path_card_poll_then_first_message_says_one_count(monkeypatch, 
     assert held, "the card's count was not planned"
     count = held["side"]["elements"]
     words = card.get("words") or card["options"][0]["words"]
-    assert f"about {count:,} elements" in words, words
-    assert card["why"].startswith(PO.nothing_to_choose(held["row"]))
+    assert f"about {count:,} elements" in words.lower(), words
+    # one plain line: no "nothing to choose" note, no retry said twice (s06, 3 Dec)
+    assert card["why"] == "" and "retry" not in words.lower()
     # 3. the first message: the intake's request now holds the typed words
     session.user_notes = [*session.user_notes, {"id": "n1", "text": GLOBAL, "source": "chat", "turn": 1}]
     session.request_txt = f"FEA mesh of a steering knuckle; {GLOBAL}"

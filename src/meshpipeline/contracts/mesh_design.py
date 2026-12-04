@@ -52,6 +52,11 @@ MAX_DECISIONS = 9
 #: reading (a real FEA run, 16 Nov).
 SAID_BY_THE_NOTES: tuple[str, ...] = ("NOTE-", "PLAN-fea-27")
 
+#: THE READING OF THE NOTES a run keeps in its workspace (engines/mesh_requirements.FILE - named here, as contracts
+#: sit below engines; a test holds the two the same). It is kept only when the reading asked for something or had
+#: something to tell, and every route said those lines before meshing ("From your notes: ...").
+NOTES_READING_FILE = "mesh_requirements.json"
+
 #: The runs whose current builder attempt has said its design already (in this process), so the
 #: attempt's catch-all at its end does not say a second, different version of it. Bounded.
 _SAID: OrderedDict[str, bool] = OrderedDict()
@@ -145,6 +150,10 @@ def _notes_rows(workspace: Any) -> list[dict]:
             rows.append(_row("Your settings" if str(r).startswith("From your settings") else "Your notes", words))
     if rows:
         return rows
+    if (Path(workspace) / NOTES_READING_FILE).exists():
+        # the reading already said what the notes asked and what was done with them: "no step reported a change"
+        # beside "From your notes: global element size 4 mm" read as a contradiction (dev-areen job 735f7acb)
+        return []
     try:
         has_notes = bool((Path(workspace) / NOTES_FILE).read_text(encoding="utf-8").strip())
     except OSError:
@@ -192,4 +201,5 @@ async def apublish(publish: Any, *, job_id: str, workspace: Any, planned: tuple 
     return True
 
 
-__all__ = ["DESIGN_STAGES", "MAX_DECISIONS", "SAID_BY_THE_NOTES", "TITLE", "apublish", "begin", "design_rows"]
+__all__ = ["DESIGN_STAGES", "MAX_DECISIONS", "NOTES_READING_FILE", "SAID_BY_THE_NOTES", "TITLE", "apublish", "begin",
+           "design_rows"]

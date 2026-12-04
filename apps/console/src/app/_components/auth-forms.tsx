@@ -133,7 +133,7 @@ export function SignUpForm() {
     <form action={submit} className="auth__form">
       <Field autoComplete="name" label="Full name" name="name" type="text" />
       <Field autoComplete="organization" label="Company" name="company" type="text" />
-      <Field autoComplete="email" label="Work email" name="email" type="email" />
+      <Field autoComplete="email" label="Email" name="email" type="email" />
       <Field
         autoComplete="new-password"
         label="Password"

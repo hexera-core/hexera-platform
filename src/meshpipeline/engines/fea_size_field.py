@@ -298,7 +298,8 @@ def group_zones(zones: list[dict]) -> list[dict]:
         # factor 0.6% coarser)
         reach = float(z.get("reach_m") or 0.0)
         rb = int(math.floor(math.log(reach / size) / math.log(REACH_RATIO))) if reach > 0 else -(10 ** 6)
-        key = (b, z.get("kind") == "corner", rb)
+        # (a capped corner, and an edge the user asked finer - NOTE-xx - are held along the edge two faces share)
+        key = (b, z.get("kind") in ("corner", "edge"), rb)
         buckets.setdefault(key, []).append(z)
     out = []
     for (_b, edge, _rb), zs in sorted(buckets.items()):

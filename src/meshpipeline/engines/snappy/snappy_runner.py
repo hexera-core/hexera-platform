@@ -30,6 +30,7 @@ from meshpipeline.cad.stl_io import (  # noqa: F401
 # Shared, engine-agnostic helpers imported from their canonical homes (not from
 # cfmesh_runner - these were never cfMesh-specific). Re-exported (F401) so the
 # snappy engine adapter in engines.runtime can getattr them off this module.
+from meshpipeline.contracts.mesh_limits import NON_ORTHO_LIMIT as _NON_ORTHO_BAR
 from meshpipeline.engines.domain_extent_gate import (
     extent_gate_for_request as check_domain_extents,  # noqa: F401  (engine-adapter seam; cross-engine-neutral case-level gate)
 )
@@ -161,7 +162,7 @@ def balanced_quality() -> tuple[str, int, int, float, str]:
 #: the snap's stricter 65, which only throws away layers the delivery would have kept, and not the
 #: limit itself, which the finished mesh reads just past.
 LAYER_NON_ORTHO_MARGIN = 2
-LAYER_MAX_NON_ORTHO = 70 - LAYER_NON_ORTHO_MARGIN
+LAYER_MAX_NON_ORTHO = int(_NON_ORTHO_BAR) - LAYER_NON_ORTHO_MARGIN     # VER-2's one bar (contracts/mesh_limits)
 
 
 def layer_min_vol(finest_cell_m: float, *, n_layers: int, min_thickness_rel: float) -> float:

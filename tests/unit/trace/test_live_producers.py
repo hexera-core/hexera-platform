@@ -49,7 +49,7 @@ class Pub:
         self.events.append(("rationale", E.rationale(
             "builder", "Builder", conclusion, because).wire()))
 
-    def screenshot(self, image_b64, op_id=""):
+    def screenshot(self, image_b64, op_id="", caption=""):
         import meshpipeline.events as E
         self.events.append(("screenshot", E.screenshot("reviewer", image_b64).wire()))
 

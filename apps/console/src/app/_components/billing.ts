@@ -49,6 +49,24 @@ export function planLabel(name: string): string {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : "No plan";
 }
 
+/** The page's first line: which plan the workspace is on, as far as the API says - and nothing the
+ *  page cannot do. (It used to promise managing the subscription and adding credits on a deployment
+ *  where neither could be done online.) */
+export function billingIntro(subscription: Subscription | null): string {
+  if (!subscription) {
+    return "Your credits and what they were used for.";
+  }
+  return isPaying(subscription)
+    ? `You are on the ${planLabel(subscription.plan)} plan.`
+    : "You are using the credits your account started with.";
+}
+
+/** What the Plans section says when plans cannot be changed online: how to get credits, plainly. */
+export const MORE_CREDITS = {
+  body: "Email us and we'll add credits or change your plan.",
+  title: "Need more credits?",
+} as const;
+
 /** One line under the plan name: what state it is in, in words a customer would use. */
 export function subscriptionSummary(subscription: Subscription | null, now = new Date()): string {
   if (!subscription || !isPaying(subscription)) {

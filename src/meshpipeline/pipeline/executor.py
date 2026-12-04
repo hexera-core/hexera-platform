@@ -519,6 +519,10 @@ async def node_executor(state: PipelineState) -> dict:
                 # A NOTE, NOT A FAILED CHECK (LAD-cfd-3/4): never shown as a failed check - the
                 # run's result says it in full, and the router reads it
                 continue
+            if not _ok and not _gates_ok and _key == _gate_key:
+                # THE REFUSING GATE IS SAID ONCE, below, with what it measured: it was said here AND there,
+                # so one refusal read "2 of 10 checks failed" (dev-areen windsor, 3 Dec: 9 checks, 1 failed)
+                continue
             # Report what the gate PROVES, in the engineer's language - never the internal key.
             # This is a TRUST surface: the user is being shown the checks their mesh survived,
             # so it must read as evidence. The statement is ENGINE-declared (GateSpec.proves).
@@ -536,7 +540,6 @@ async def node_executor(state: PipelineState) -> dict:
                 "Executor: gate %s REJECTED mesh - job_id=%s - %s",
                 _gate_key, job_id, _gate_feedback.splitlines()[0][:200],
             )
-            await _pub.acheck(_proves.get(_gate_key, _gate_key), ok=False)
 
         # Manifest for state/reviewer context - loaded whenever the manifest
         # itself was valid (a patch_contract rejection still ships the manifest
@@ -597,6 +600,12 @@ async def node_executor(state: PipelineState) -> dict:
             # (gate_facts.missed_ports) - the same plan only loses it again (abc 00063401: twice, 47 min)
             from meshpipeline.engines.gate_facts import write_gate_facts
             write_gate_facts(workspace, _gate_key, failure_facts)
+        if not _gates_ok:
+            # THE REFUSED CHECK, ONCE. A sound mesh kept deliverable (LAD-cfd-8) carries what the check measured in the
+            # user's words - the sentence its delivery is told with ("The 10-layer boundary-layer stack stands on 26%
+            # of the wall ...") - so the review row says the number, not only what the check proves
+            await _pub.acheck(_proves.get(_gate_key, _gate_key), ok=False,
+                              detail=str((_refused_deliverable or {}).get("words") or ""))
         # CFDREQ-33 (engines/snapped_keep): the attempt's choice is made - its kept snapped mesh stays only for the
         # relative retry that adds the layers to it
         from meshpipeline.engines.snapped_keep import settle as _settle_snapped
@@ -624,7 +633,8 @@ async def node_executor(state: PipelineState) -> dict:
             if _cells > 0 and _meshed is not None:
                 from meshpipeline.contracts.event_stream import EventStreamError as _ESE
                 try:
-                    await _meshed(_cells, op_id=f"meshed:{_manifest_stamp(workspace)}")
+                    # in the route's own word for one: a shell mesh is "1,344 shell elements", never cells
+                    await _meshed(_cells, op_id=f"meshed:{_manifest_stamp(workspace)}", unit=_N.count_noun(_q))
                 except _ESE:
                     raise
                 except Exception:  # noqa: BLE001 - a count not said, never a run failed

@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -311,7 +311,40 @@ def analysis_said(messages: Iterable[Any]) -> str:
         got = pm.analysis_of(content)
         if got and (not picked or plain_step_answer(content) or pm.named_analysis(content).analysis):
             picked = got
+    if not picked and analysis_defaulted(messages):
+        # NOTE-xx: a go typed at the open question takes the usual analysis - kept here, so the plan, the submission
+        # and the words all carry the same one (a reply once claimed "static stress" and asked the question again)
+        picked = DEFAULT_ANALYSIS
     return picked
+
+
+#: NOTE-xx: the analysis a go typed at "What will you analyze?" takes - the one the submission falls back to
+DEFAULT_ANALYSIS = "static"
+#: ...and what such a go is: the Proceed button's word, a go, a yes, "the default" - nothing else in the message
+_GO_ANSWER = re.compile(r"^\s*(?:proceed|go|go on|go ahead|continue|carry on|next|ok|okay|yes|yep|sure|fine|default|"
+                        r"(?:use )?(?:the )?defaults?|whatever|any|skip|you (?:choose|pick|decide))\s*[.!]*\s*$", re.I)
+
+
+def analysis_defaulted(messages: Iterable[Any]) -> bool:
+    """NOTE-xx: whether the user answered the open FEA analysis question with a go and nothing else ("Proceed",
+    "go", "ok", "default") and named no analysis since: the usual analysis (DEFAULT_ANALYSIS) is taken and said,
+    never asked again. A Proceed before the question was asked (the stage's own) is not an answer to it. Pure."""
+    from meshpipeline.application import purpose_map as pm
+
+    asked = False
+    took = False
+    for m in messages or ():
+        if not isinstance(m, Mapping):
+            continue
+        text = str(m.get("content") or "").strip()
+        if m.get("role") == "assistant" and text.endswith(pm.ANALYSIS_QUESTION):
+            asked = True
+        elif m.get("role") == "user" and asked:
+            if pm.analysis_of(text) and not asks_something(text):
+                return False
+            if _GO_ANSWER.match(text) or text == _stage_continue():
+                took = True
+    return took
 
 
 #: Words that say something specific about the mesh or the simulation - a message carrying one is

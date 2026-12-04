@@ -1,7 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatDuration, runTitle, statusClass, statusLabel } from "./run-status";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { attemptsWords, formatDuration, runTitle, statusClass, statusLabel, verdictWords } from "./run-status";
+import { RunStatusMark } from "./run-status-mark";
+
+test("the runs table's status cell: one word, the mark, and the meaning on hover", () => {
+  const notes = renderToStaticMarkup(
+    createElement(RunStatusMark, { reviewOutcome: "passed_with_notes", status: "succeeded" }),
+  );
+  assert.equal(
+    notes,
+    '<span class="status status--warn" title="Passed, with notes">Ready<span class="sr-only">, Passed, with notes</span></span>',
+  );
+  const clean = renderToStaticMarkup(createElement(RunStatusMark, { reviewOutcome: "passed", status: "succeeded" }));
+  assert.match(clean, /^<span class="status status--ok" title="Passed">Ready/);
+  // a status whose word already says it all gets no title
+  const running = renderToStaticMarkup(createElement(RunStatusMark, { status: "running" }));
+  assert.equal(running, '<span class="status status--run">Running</span>');
+});
+
+test("more than one attempt is said in plain words, one attempt says nothing", () => {
+  assert.equal(attemptsWords(1), null);
+  assert.equal(attemptsWords(0), null);
+  assert.deepEqual(attemptsWords(2), { short: "2 attempts", title: "Hexera tried 2 times to build this mesh." });
+});
 
 test("statusClass maps each terminal state to its own mark", () => {
   assert.equal(statusClass("succeeded"), "status status--ok");
@@ -47,12 +72,23 @@ test("runTitle still says untitled for a genuinely unlabelled first run", () => 
   assert.equal(runTitle({ task_label: null, is_rerun: false }), "Untitled run");
 });
 
-test("a run delivered with the review's concerns never reads as a plain success", () => {
-  assert.equal(statusLabel("succeeded", "delivered_with_concerns"), "Ready, with concerns");
-  assert.equal(statusClass("succeeded", "delivered_with_concerns"), "status status--warn");
-  assert.equal(statusLabel("succeeded", "passed"), "Ready");
+test("a run delivered with notes or concerns never wears a plain pass's mark", () => {
+  // the word stays "Ready"; the mark and its title tell the three apart at a glance
+  assert.equal(statusLabel("succeeded"), "Ready");
   assert.equal(statusClass("succeeded", "passed"), "status status--ok");
-  assert.equal(statusLabel("failed", "wrong_problem"), "Failed");
+  assert.equal(statusClass("succeeded", null), "status status--ok");
+  assert.equal(statusClass("succeeded", "passed_with_notes"), "status status--warn");
+  assert.equal(statusClass("succeeded", "delivered_with_concerns"), "status status--warn");
+  assert.equal(statusClass("succeeded", "review_inconclusive"), "status status--warn");
+  assert.equal(statusClass("failed", "wrong_problem"), "status status--fail");
+  assert.equal(verdictWords("succeeded", "passed"), "Passed");
+  assert.equal(verdictWords("succeeded", null), "Passed");
+  assert.equal(verdictWords("succeeded", "passed_with_notes"), "Passed, with notes");
+  assert.equal(verdictWords("succeeded", "delivered_with_concerns"), "Delivered with concerns");
+  assert.equal(verdictWords("failed", "wrong_problem"), "Failed: the mesh did not fit the request");
+  assert.equal(verdictWords("failed"), "Failed");
+  assert.equal(verdictWords("running"), "Running");
+  assert.equal(statusLabel("failed"), "Failed");
   assert.equal(statusLabel("running"), "Running");
   assert.equal(statusLabel("cancelled"), "Cancelled");
   assert.equal(statusLabel("pending_review"), "Needs your review");

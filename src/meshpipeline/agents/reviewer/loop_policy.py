@@ -20,6 +20,7 @@ from meshpipeline.agents.reviewer.eligibility import (
     unmet_obligation_reasons,
 )
 from meshpipeline.agents.reviewer.evidence_delta import EvidenceDelta, EvidenceSnapshot, diff
+from meshpipeline.agents.reviewer.picture_words import Captioner
 from meshpipeline.contracts.agent_loop import (
     AgentRole,
     LoopLimits,
@@ -67,7 +68,8 @@ RERUNNABLE_MARKERS = frozenset({MARKER_STALLED, MARKER_EXHAUSTED, MARKER_RENDER_
 
 # Told about each view the viewer actually drew, with the tool result the model receives. The node
 # owns what that means (visual._LivePictures puts it on the live page); the policy only reports it.
-PictureSink = Callable[[Any], Awaitable[None]]
+#: (a viewer tool's result, the picture's caption in plain words - agents/reviewer/picture_words)
+PictureSink = Callable[[Any, str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -180,6 +182,8 @@ class ReviewLoopPolicy:
     user_dispute: Any = None
     dispute_phase: str = ""
     on_picture: PictureSink | None = None
+    #: what each picture shows, in a few words, through the review (agents/reviewer/picture_words)
+    captions: Captioner = field(default_factory=Captioner)
 
     # attempt-local accumulators
     submissions: int = 0
@@ -244,7 +248,7 @@ class ReviewLoopPolicy:
             if _is_refusal(invocation.tool, typed):
                 self._refused_view(typed.content)
             elif self.on_picture is not None:
-                await self.on_picture(typed.content)
+                await self.on_picture(typed.content, self.captions(invocation.tool, args))
             return ToolOutcome(content=_append_evidence_id(typed.content, eid))
         return ToolOutcome(content=f"Unknown tool: {invocation.tool}", accepted=False)
 

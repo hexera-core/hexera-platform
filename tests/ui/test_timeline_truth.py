@@ -159,7 +159,7 @@ def test_warnings_errors_and_failed_checks_mark_their_row(live):
       return read();""")
     assert marks(out)[0] == (ROWS[0], "bad") and marks(out)[3] == (ROWS[3], "bad"), marks(out)
     assert "Input rejected" in out["lanes"][0]["said"], "an error is said on its row, in view"
-    assert "The check failed: Your geometry can be meshed by this engine" in out["lanes"][3]["said"]
+    assert "The check did not pass:Your geometry can be meshed by this engine" in out["lanes"][3]["said"]
     assert out["count"] == "", "a run with no attempt events invented a count"
 
 
@@ -234,7 +234,8 @@ def test_a_delivered_mesh_whose_checks_all_passed_never_wears_a_cross_on_its_rev
       const orb = document.querySelector('.proc .proc-orb');
       return {{...read(), orb: orb.innerHTML}};""")
     assert marks(out) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "done")], marks(out)
-    assert "It passed every check, so it was delivered as it is." in out["lanes"][3]["said"]
+    # the row ends on the run's own verdict, said once (render/review_row.reviewEnd)
+    assert out["lanes"][3]["said"].endswith("Delivered."), out["lanes"][3]["said"]
     assert out["title"] == "Mesh ready" and "r-pass" in out["head"]
     # a finished run wears a finished mark - the tick - never the turning ring standing still
     assert "end-ring" in out["orb"] and "sp-arm" not in out["orb"], out["orb"]
@@ -266,8 +267,51 @@ def test_creating_the_mesh_lists_the_meshers_steps_each_with_its_own_time(live):
       play([{{type:'meshed', stage:'builder', cells: 3488033, ts: at(250)}}]);
       return {{running, line, built: steps()}};""")
     # each step once (a heartbeat or a moving count is no new step), the one running marked, the rest timed
-    assert out["running"] == [["done", "Meshing the wall", "0:30"], ["done", "Mending the wall", "1:00"],
+    assert out["running"] == [["done", "Meshing the wall", "30 s"], ["done", "Mending the wall", "1 min"],
                               ["now", "Filling the core with cubes", ""]], out["running"]
     # the line under them says only what they do not: the count
     assert "1.2M of about 3.9M cells" in out["line"] and "Filling" not in out["line"], out["line"]
-    assert out["built"][-1] == ["done", "Filling the core with cubes", "2:30"], out["built"]
+    assert out["built"][-1] == ["done", "Filling the core with cubes", "2 min 30 s"], out["built"]
+
+
+def test_every_line_of_the_box_is_shown_once_when_its_rows_are_opened(live):
+    # dev-areen job 735f7acb (4 Dec, a shell run): opened, "Creating the mesh" listed its steps a second time (dimmed)
+    # with the builder's "Mesh built" under "Mesh built: 1,344 cells.", and "Designing the mesh" its own name
+    out = run(live, f"""
+      play([{START}{{type:'attempt', stage:'builder', n:1, of:3}},
+            {{type:'stage', stage:'builder'}},
+            {{type:'note', stage:'builder', text:'Designing the mesh', tone:'info'}},
+            {{type:'narrate', stage:'builder', kind:'measure', text:'Measuring your part'}},
+            {{type:'narrate', stage:'builder', kind:'say', text:'From your notes: global element size 4 mm.'}},
+            {{type:'narrate', stage:'builder', kind:'machine', text:'Meshing on the standard machine'}},
+            {{type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400}},
+            {{type:'narrate', stage:'builder', kind:'machine', text:'Getting the mesher ready'}},
+            {{type:'narrate', stage:'builder', kind:'measure', text:'Making the mid-surface'}},
+            {{type:'narrate', stage:'builder', kind:'refine', text:'Meshing the faces', n:0, of:5, unit:'faces'}},
+            {{type:'note', stage:'builder', text:'Mesh built', tone:'info'}},
+            {{type:'stage', stage:'executor'}},
+            {{type:'meshed', stage:'executor', cells:1344, unit:'shell elements'}}]);
+      document.querySelectorAll('#tl .tl-name').forEach(n => n.click());
+      const row = (k) => document.querySelector(`#tl .tl-node[data-row=${{k}}]`);
+      const lines = (k) => [...row(k).querySelectorAll('.rr-said li, .rr-said p, .rr-said .rs-t, .tl-inner .e-info')]
+        .filter(e => getComputedStyle(e).display !== 'none' && !e.querySelector('.rs-t'))
+        .map(e => e.textContent.trim()).filter(Boolean);
+      return {{build: lines('build'), design: lines('design'),
+               folded: [...row('build').querySelectorAll('.tl-inner .e-info')].map(e => e.textContent)}};""")
+    build = out["build"]
+    assert len(build) == len(set(build)), build
+    assert "Making the mid-surface" in build and "Meshing the faces" in build
+    assert build[-1] == "Mesh built: 1,344 shell elements.", build
+    assert out["folded"] == [], out["folded"]
+    design = out["design"]
+    assert "Designing the mesh" not in design and design.count("Measuring your part") == 1, design
+
+
+def test_a_meshed_count_never_takes_a_steps_noun(live):
+    # a step counted faces; the mesh is not "1,344 faces" - with no word on the event it is cells
+    out = run(live, f"""
+      play([{START}{{type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400}},
+            {{type:'narrate', stage:'builder', kind:'refine', text:'Meshing the faces', n:3, of:5, unit:'faces'}},
+            {{type:'meshed', stage:'builder', cells:1344}}]);
+      return read();""")
+    assert out["lanes"][2]["said"].endswith("Mesh built: 1,344 cells."), out["lanes"][2]["said"]

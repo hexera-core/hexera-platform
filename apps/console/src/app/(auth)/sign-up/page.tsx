@@ -37,7 +37,7 @@ export default async function SignUpPage() {
   return (
     <div className="auth__panel">
       <h1 className="auth__title">
-        Start meshing in <em>hours</em>
+        Your first mesh in <em>minutes</em>
       </h1>
       <p className="auth__sub">
         Every new account starts with signup credits. No card, no sales call.

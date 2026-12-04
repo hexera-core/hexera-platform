@@ -164,8 +164,9 @@ def _quality_json(points, off, flat, owner, neighbour, surfaces) -> str:
                      off, owner, neighbour,
                      [_Patch(name, -1, len(faces), face_ids=faces, cells=cells)
                       for name, _t, _e, faces, cells in surfaces])
+        from meshpipeline.contracts.quality_limits import NON_ORTHO_LIMIT
         fields = quality_fields_of(mesh, non_ortho_limit=float(bar)
-                                   if isinstance(bar, (int, float)) else 65.0)
+                                   if isinstance(bar, (int, float)) else NON_ORTHO_LIMIT)
         return json.dumps(fields) if fields else ""
     except Exception:  # noqa: BLE001 - a heatmap is never worth a mesh
         logger.exception("snapgrid viewer: quality fields unavailable - drawn without a heatmap")

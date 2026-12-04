@@ -93,7 +93,11 @@ def test_no_choice_offered_means_no_answer(monkeypatch):
     out = _options(monkeypatch, _plan(1_000_000))
     view = F.plan_view(_facts(out))
     assert view["choice"] is False and "on a faster machine (16 cores)" in view["words"]
-    assert "on the standard machine" in F.plan_view(_facts(_options(monkeypatch, _plan(100_000))))["words"]
+    # ONE PLAIN LINE when there is nothing to choose (s06, 3 Dec): the count and the time, the machine only when it is
+    # not the standard one, no note under it and no retry said twice
+    std = F.plan_view(_facts(_options(monkeypatch, _plan(100_000))))
+    assert std["words"].startswith("About ") and "machine" not in std["words"] and std["words"].endswith(".")
+    assert std["why"] == "" and "retry" not in std["words"].lower()
     assert F.plan_answer("quicker", _facts(out)) == ""
     assert F.plan_view({}) is None
     assert F.plan_view({F.PLAN_FACT_KEY: {"sizing": True, "token": "t"}})["state"] == "sizing"

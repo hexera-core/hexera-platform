@@ -556,7 +556,8 @@ def _remarks_of_notes(final_state) -> list:
         return []
     try:
         from meshpipeline.contracts.user_notes import given_remark, read_remarks
-        said = read_remarks(final_state.get("openfoam_workspace") or "")
+        said = _plan_led(final_state.get("openfoam_workspace") or "",
+                         read_remarks(final_state.get("openfoam_workspace") or "", raw=True))
         if said or not final_state.get("user_notes"):
             # a run with the team's meshing standard and no notes: only what a step said of it
             return said
@@ -569,6 +570,39 @@ def _remarks_of_notes(final_state) -> list:
         return [given_remark([engine_label(e) for e in (tried or [str(final_state.get("engine") or "")]) if e])]
     except Exception:  # noqa: BLE001 - best effort (NOTE-3)
         return []
+
+
+#: the steps whose remark says what was asked against what was built (engines/mesh_requirements, cfd_requirements)
+_ASKS_REMARKS = ("mesh_requirements", "cfd_requirements_plan")
+
+
+def _plan_led(workspace, rows: list) -> list:
+    """RESULT-3: the remarks' lines, the asks-against-built ones led by where the asks came from when that was not the
+    notes. Every ask the flow conditions set (the proposal the user accepted, nothing typed): "From the plan you
+    accepted: ...", and "in the plan" for "you asked for" - the car of 3 Dec typed no notes and read "From your notes:
+    ... set, as asked". Any ask from the notes or the settings keeps the line as it was."""
+    lines = [str(r.get("text") or "") for r in rows if isinstance(r, dict)]
+    try:
+        from meshpipeline.contracts.user_notes import PLAN_LEAD
+        from meshpipeline.engines import mesh_requirements as MR
+        from meshpipeline.engines.cfd_requirements import CONDITIONS_FROM
+        sec = MR.read(workspace) if workspace else {}
+        req = sec.get("requirements") if isinstance(sec, dict) else None
+        asks = [r for r in ((req or {}).get("rows") or []) if isinstance(r, dict)]
+        if not asks or {str(r.get("from") or "notes") for r in asks} != {CONDITIONS_FROM}:
+            return lines
+        out = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            text = str(r.get("text") or "")
+            if r.get("by") in _ASKS_REMARKS and not text.startswith("From "):
+                text = (PLAN_LEAD + " " + text.replace("you asked for", "in the plan")
+                        .replace(", as asked", ", as planned").replace("than asked", "than planned"))
+            out.append(text)
+        return out
+    except Exception:  # noqa: BLE001 - best effort (NOTE-3): the lines as they were
+        return lines
 
 
 def _engine_for_asks(session_id: str, req, request_txt: str, engine: str) -> tuple[str, str]:

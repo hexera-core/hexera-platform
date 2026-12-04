@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from meshpipeline.engines.fea_writers import NOT_TESTED, SOLVERS
+from meshpipeline.engines.fea_writers import NOT_TESTED, solvers
 
 _ANSYS = "Ansys MAPDL element shape checks (Theory Reference 12.1)"
 _ABAQUS = "Abaqus/CAE Verify Mesh defaults for tetrahedra"
@@ -51,6 +51,8 @@ CHECKS: dict[str, tuple[tuple[str, str, str, Any, Any, str], ...]] = {
 }
 
 PASS, WARNINGS, FAIL, UNMEASURED = "pass", "warnings", "fail", "unmeasured"
+#: the checks that read midside nodes: none on 4-node (linear) tetrahedra
+MIDSIDE = ("fea_max_midside_offset", "fea_max_midside_bend_deg")
 
 
 def _within(v: float, op: str, limit) -> bool:
@@ -61,10 +63,14 @@ def judge(figures: Mapping[str, Any]) -> list[dict]:
     """One line per solver, in the download's order: {solver, label, file, element, tested,
     outcome, words, rows: [{key, label, measured, warn, error, status, source}]}."""
     out = []
-    for key, label, file, element, tested in SOLVERS:
+    order = figures.get("element_order")
+    for key, label, file, element, tested in solvers(order if isinstance(order, int) else 2):
         rows: list[dict] = []
         worst = PASS
         for fk, what, op, warn, error, src in CHECKS[key]:
+            if order == 1 and fk in MIDSIDE:
+                continue                    # FEAW-new1: a 4-node tetrahedron has no midside node to check
+
             v = figures.get(fk)
             if isinstance(v, bool) or not isinstance(v, (int, float)):
                 status = UNMEASURED

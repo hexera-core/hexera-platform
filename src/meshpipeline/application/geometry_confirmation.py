@@ -146,6 +146,59 @@ def reference_length_along_the_flow(body, stored_size_mm=None, proposed_mm=None)
     return body.model_copy(update={"reference_length_mm": along}), note
 
 
+def setup_said(body, proposal: dict | None) -> str:
+    """THE SET-UP THE USER'S OWN WORDS STATED (SETUP-1), as the declaration says it: the ground or
+    free air, the flow direction, a yaw angle - each only when the check took it from their words
+    (application/external_setup) and the form still holds it. '' when nothing came from their words,
+    or the flow is not around the part."""
+    if getattr(body, "flow", None) != "external" or not isinstance(proposal, dict):
+        return ""
+    parts = []
+    grounded = bool(getattr(body, "grounded", False))
+    if proposal.get("grounded_by") == "words" and grounded == bool(proposal.get("grounded")):
+        quote = str(proposal.get("grounded_said") or "").strip()
+        parts.append(("on the ground" if grounded else "in free air, with no ground")
+                     + (f" (\"{quote}\")" if quote else ""))
+    axis = getattr(body, "flow_axis", None)
+    if proposal.get("flow_axis_by") == "words" and axis and axis == proposal.get("flow_axis"):
+        quote = str(proposal.get("flow_axis_said") or "").strip()
+        parts.append(f"the flow along {axis}" + (f" (\"{quote}\")" if quote else ""))
+    out = ("The user's own words set this: " + "; ".join(parts) + ".") if parts else ""
+    yaw = proposal.get("yaw_deg")
+    if isinstance(yaw, (int, float)) and not isinstance(yaw, bool) and axis:
+        out = (out + " " if out else "") + (
+            f"The user asked for {float(yaw):g} degrees of yaw: the far field is laid along {axis} and wide enough "
+            "for it; the inflow angle itself is set in the solver.")
+    return out
+
+
+#: How the declaration says what the check told the user about the part (CHECK-1, CHECK-3); the brief reads it back
+#: for the plan card (application/intake_brief, `check_said_of`).
+CHECK_MARK = "The check told the user:"
+#: each line quoted whole, so the brief reads them back one by one whatever they say
+_CHECK_RE = re.compile(re.escape(CHECK_MARK) + r"((?: \"[^\"]+\")+)\.")
+
+
+def check_said(body, proposal: dict | None) -> str:
+    """WHAT THE CHECK TOLD THE USER THAT THE PLAN MUST CARRY (CHECK-1, CHECK-3): a doubt about what they called
+    the part (s10's "reducer" with two 96 mm ends) and what a fitting's flow region leaves out (s09's tee: its
+    sockets, no straight pipe) - so a doubt raised at the check never vanishes before the plan and the result.
+    '' when the check said neither, or the flow is not through the part."""
+    if getattr(body, "flow", None) != "internal" or not isinstance(proposal, dict):
+        return ""
+    lines = [str(proposal.get(k) or "").strip().replace('"', "'") for k in ("part_doubt", "fitting_note")]
+    return f"{CHECK_MARK} " + " ".join(f'"{x}"' for x in lines if x) + "." if any(lines) else ""
+
+
+def check_said_of(messages) -> list[str]:
+    """The lines the latest declaration carries from the check (`check_said`), in order, or []."""
+    for m in reversed(list(messages or [])):
+        if isinstance(m, dict) and _is_declaration(m):
+            found = _CHECK_RE.search(str(m.get("content") or ""))
+            return re.findall(r"\"([^\"]+)\"", found.group(1)) if found else []
+    return []
+
+
 def stored_lengths(stored_check: dict | None, scale_to_m: float) -> tuple[list[float] | None, tuple[float, ...]]:
     """The part's size and every reference length the check proposed, from the stored check (read
     under the scout's own scale), re-read in `scale_to_m` - what a confirmation is compared with.
@@ -437,6 +490,9 @@ def confirmation_message(body) -> str:
     leaks_said = str(getattr(body, "leaks_summary", "") or "").strip()
     if leaks_said and body.flow == "internal":
         parts.append(leaks_said)
+    told = str(getattr(body, "check_said", "") or "").strip()
+    if told and body.flow == "internal":
+        parts.append(told)
     if body.seed_point_mm and len(body.seed_point_mm) == 3:
         p = body.seed_point_mm
         parts.append(f"A point inside the flow: ({p[0]:.0f}, {p[1]:.0f}, {p[2]:.0f}) mm.")

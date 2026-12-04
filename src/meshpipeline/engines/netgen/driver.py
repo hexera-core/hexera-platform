@@ -122,9 +122,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if meshing is not None:
         await meshing("netgen", 0, None, op_id="meshing:netgen:1")
     engine = get_engine("netgen")
-    result = await asyncio.to_thread(
-        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-        engine="netgen", job_id=job_id)
+    from meshpipeline.contracts import mesh_progress
+    # ITS STEPS, LIVE (contracts/mesh_progress.relayed): what the mesher reports while it meshes
+    with mesh_progress.relayed(publish, ws, 1, of=int(plan.get("estimated_cells") or 0) or None, unit="cells"):
+        result = await asyncio.to_thread(
+            run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+            engine="netgen", job_id=job_id)
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
     run.note_native_run(produced_usable_mesh=ok)
