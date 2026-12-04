@@ -9189,7 +9189,9 @@ def _edge_hard(requirements: dict | None) -> tuple[bool, bool]:
     """SHMESH-51o29/51o35: (the shortest edge is hard, the longest edge is hard) - THE ONE PLACE the user's word on
     their edge lengths is read. A row of `requirements["rows"]` for min_edge / max_edge says it as `strictness`
     ("hard" / "flexible", the notes reader's; mesh_requirements.strictness(row) where that exists, whose default for
-    these rows is "flexible"); the older whole-mesh `edge_hard` switch makes both hard."""
+    these rows is "flexible"); the older whole-mesh `edge_hard` switch makes both hard. FEAREQ-new1: a longest edge
+    typed is a cap - held hard unless the user SAID it is flexible (the result tells it as an aim when it is missed,
+    shell_requirements.ASKS_ARE_AIMS)."""
     from meshpipeline.engines import mesh_requirements as MR_
 
     req = requirements or {}
@@ -9198,7 +9200,9 @@ def _edge_hard(requirements: dict | None) -> tuple[bool, bool]:
     read = getattr(MR_, "strictness", None)
     for row in req.get("rows") or []:
         f_ = str(row.get("field"))
-        if f_ in hard:
+        if f_ == "max_edge":
+            hard[f_] = hard[f_] or str(row.get("strictness") or "") != "flexible"
+        elif f_ in hard:
             word = read(row) if read is not None else str(row.get("strictness") or "flexible")
             hard[f_] = hard[f_] or word == "hard"
     return hard["min_edge"], hard["max_edge"]

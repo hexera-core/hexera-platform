@@ -510,20 +510,22 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     if any(r["ok"] is False and r["gating"] for r in rows) or q.get("fatal"):
         outcome, said = "fail", "The mesh fails a check no solver can work around."
     elif any(r["ok"] is False for r in rows):
-        outcome, said = "concerns", "Passed, with notes: the shell is valid; some figures are past a limit (listed)."
-        if missed:
-            # SHMESH-26: delivered, and told plainly - never a failure, never "used"
-            judged = sum(1 for r in asked if r.get("met") in (True, False))
-            said = (f"Delivered, with notes: the shell is valid; {missed} of the {judged} limits your notes set "
-                    "could not be fully met (each is listed with how far off it is).")
+        # VER-new3: the headline names what was missed - never "Passed" over it; delivered and told plainly, never a
+        # failure (SHMESH-26)
+        from meshpipeline.engines.verdict_limits import missed_headline
+        outcome = "concerns"
+        said = f"{missed_headline([r for r in rows if r['ok'] is False])}. The shell is valid; each is listed below."
         crit_c = str(_map(q.get("requirements")).get("criteria") or "")
         if crit_c:
             said = f"{crit_c} {said}"
     else:
         outcome, said = "pass", "Every element meets the shell limits and Nastran's own checks."
+        # SHELL-new1: an ask of the elements missed is an aim not reached - told here, never the verdict's "concerns"
+        short = [r for r in asked if r.get("aim_not_reached")]
         if mine:
             # judged by the user's own limits alone: said so, and the edge-length targets with their share
-            said = "Passed: every limit your notes set is met, and every element is inside Nastran's own checks."
+            said = ("Every element is valid and inside Nastran's own checks." if short else
+                    "Passed: every limit your notes set is met, and every element is inside Nastran's own checks.")
             crit = str(_map(q.get("requirements")).get("criteria") or "")
             if crit:
                 # NOTE-14 (amended): the user's quality limits are aims - how the mesh stands against them, first
@@ -531,11 +533,15 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             shares = [f"{r.get('outside_pct'):g}% of elements have an edge "
                       f"{'shorter' if r.get('field') == 'min_edge' else 'longer'} than you asked"
                       for r in asked if r.get("target") and r.get("met") is None and r.get("outside")
-                      and r.get("field") in ("min_edge", "max_edge")]
+                      and r.get("field") in ("min_edge", "max_edge") and not r.get("aim_not_reached")]
             if shares:
                 said += " Edge-length targets: " + "; ".join(shares) + "."
         elif asked and all(r.get("met") is True for r in asked):
             said += " Everything your notes asked for is met."
+        edges_short = [r for r in short if "excess_aim" not in r]     # (a quality aim is in the criteria line)
+        if edges_short:
+            from meshpipeline.engines.mesh_requirements import ask_said
+            said += " " + " ".join(ask_said(r) for r in edges_short)
     if gone:
         from meshpipeline.engines.gmsh import shell_adapter as _sa
 

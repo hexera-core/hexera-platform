@@ -966,7 +966,8 @@ def _render_outcome(fr: FinalResult) -> str:
             # the discriminator and is a domain-extent caveat (v5 back-compat).
             kinds = {(c or {}).get("kind") or "domain_extent" for c in shown}
             # the console's own headline says how the run ended ("Your mesh is ready, with notes."): the message's
-            # heading only names what the rows under it are, so the two never read as two headlines
+            # heading only names what the rows under it are, so the two never read as two headlines (VER-new3: never
+            # "Passed" over a missed limit - each one is a row under it)
             lines.append("Delivered with stated deviations from your request:"
                          if kinds == {"domain_extent"} else
                          PAST_A_LIMIT_HEADING
@@ -1106,7 +1107,7 @@ def _render_outcome(fr: FinalResult) -> str:
                          if (c or {}).get("kind") == MEASURED_VERDICT), None)
         notes = [i for c in fr.requirement_caveats if (c or {}).get("kind") == REVIEWER_NOTES
                  for i in (c.get("items") or []) if isinstance(i, Mapping)]
-        said = [t for t in (_note_text(i, labelled=False) for i in notes) if t]
+        said =[t for t in (_note_text(i, labelled=False) for i in notes) if t]
         if said:
             # RESULT-1: the notes are shown once, in the panel beside the mesh (job.review_notes); the chat points there
             n = len(said)
@@ -1117,7 +1118,14 @@ def _render_outcome(fr: FinalResult) -> str:
             # (a check that did not pass is the run's verdict too: never "Review: passed" under "Did not pass:")
             # the measured limits decided; the review, whatever it said, is the notes above. The verdict is the run's
             # one story (review_outcome_of), in words - its rule stays in the record, never in the line
-            lines.append("Verdict: " + _VERDICT_WORDS.get(str(review_outcome_of(fr.to_dict()) or ""), "passed"))
+            verdict = _VERDICT_WORDS.get(str(review_outcome_of(fr.to_dict()) or ""), "passed")
+            if measured is not None and measured.get("outcome") == "concerns" and GATE_CONCERN not in all_kinds:
+                # VER-new3: a limit missed is never "passed": the verdict says how many were not met (a check that
+                # did not pass keeps the run's own "delivered with concerns": the check leads, RESULT-1)
+                n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
+                verdict = (f"delivered with {n_missed} limit{'' if n_missed == 1 else 's'} not met" if n_missed
+                           else "delivered with limits not met")
+            lines.append("Verdict: " + verdict)
         elif fr.reviewer_verdict is ReviewVerdict.passed:
             lines.append("Review: passed")
         elif fr.review_execution is ReviewExecution.failed_to_complete:
@@ -1430,12 +1438,13 @@ def layer_coverage_caveat(outcome: RunOutcome) -> dict | None:
 REVIEW_INCONCLUSIVE = "review_inconclusive"
 
 #: What a review-inconclusive delivery closes with - true by construction, because the caveat is
-#: granted only on a mesh the executor validated with no gate failed.
+#: granted only on a mesh the executor validated with no gate failed. VER-new3: it claims the validity
+#: checks only, never every limit - a measured limit missed is listed apart
+SOUND_WORDS = ("Every validity check on the mesh passed - it is sound and every boundary you named "
+               "is there with the right type - so it is delivered.")
 REVIEW_INCONCLUSIVE_CLOSING = (
-    "Every automatic check on the mesh passed - it is sound, its cells clear this engine's "
-    "quality bars and every boundary you named is there with the right type - so it is "
-    "delivered. Look it over yourself before you rely on it, or say \"run it again\" for a new "
-    "run.")
+    f"{SOUND_WORDS} Look it over yourself before you rely on it, or say \"run it again\" for a "
+    "new run.")
 
 
 def _review_caveat_line(c: Mapping) -> str:
@@ -1483,9 +1492,7 @@ REVIEW_CONCERNS = "review_concerns"
 #: What a delivered-with-concerns message closes with - true by construction: the caveat is granted
 #: only on a mesh the executor validated with no gate failed.
 REVIEW_CONCERNS_CLOSING = (
-    "Every automatic check on the mesh passed - it is sound, its cells clear this engine's "
-    "quality bars and every boundary you named is there with the right type - so it is "
-    "delivered. The reviewer's points above are listed for you to weigh; look at those areas "
+    f"{SOUND_WORDS} The reviewer's points above are listed for you to weigh; look at those areas "
     "before you rely on the results, or tell me what to change for a new run.")
 
 

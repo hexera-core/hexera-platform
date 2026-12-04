@@ -43,9 +43,10 @@ def test_with_the_users_limits_in_force_nothing_of_ours_is_past_a_limit():
     rows = fea_limits(q)                                       # what the verdict and the chat read
     assert [r["key"] for r in rows] == ["shell_nastran_past", "asked_r1"]
     assert all(limit_met(r["measured"], r["op"], r["limit"]) for r in rows)
+    # VER-new1/VER-new2 (one measure): the skew row is labelled "skew angle" everywhere now
     assert SD.also_measured(q) == (
-        "Also measured against our usual shell targets, not judged while your own limits are in force: skew 35.8 (our "
-        "target at least 45); smallest corner angle, quads 40.84 (our target at least 45); largest corner angle, quads "
+        "Also measured against our usual shell targets, not judged while your own limits are in force: skew angle 35.8 "
+        "(our target at least 45); smallest corner angle, quads 40.84 (our target at least 45); largest corner angle, quads "
         "149.8 (our target at most 135); worst element, Jacobian 0.517 (our target at least 0.6).")
 
 
@@ -80,7 +81,10 @@ def test_with_no_notes_the_result_is_the_one_made_before(tmp_path):
     head = next(r for r in block["check"]["rows"] if r["key"] == SD.WORST_KEY)
     assert (head["measured"], head["limit"], head["ok"]) == (0.517, 0.6, False)
     assert block["check"]["outcome"] == "concerns"
-    assert block["check"]["words"] == "Passed, with notes: the shell is valid; some figures are past a limit (listed)."
+    # VER-new3: the headline names the misses - never "Passed" over them (labels as the one-measure rows name them)
+    assert block["check"]["words"].startswith("Delivered with 4 limits not met (Skew angle (degrees, 90 is a square); "
+                                              "Smallest corner angle, quads (degrees); and 2 more)"), block["check"]
+    assert block["check"]["words"].endswith("The shell is valid; each is listed below.")
     assert SD.also_measured(q) == "" and not any("Also measured" in w for w in block["plan_words"])
     (tmp_path / "quality.json").write_text(json.dumps(q))
     assert "USER'S OWN LIMITS" not in fea_review.shell_facts_text(tmp_path)

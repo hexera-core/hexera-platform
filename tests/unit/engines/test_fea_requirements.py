@@ -38,9 +38,10 @@ def _sizes(**kw) -> dict:
 # ------------------------------------------------------------------ PLAN-fea-33: a size for the whole mesh ---
 def test_a_global_size_is_every_parts_own_size():
     got = FR.whole_sizes({}, _sizes(**{"global": 10}), ["Part_1"], base_m=0.02)
-    # NOTE-xx: the size is said as the user typed it, never as the band it holds
+    # FEAREQ-new2: the mesher is set a little under the size typed, so it builds at it; NOTE-xx: the size is said as
+    # the user typed it, never as the band it holds
     assert got == {"Part_1": {"min_m": 0.005, "max_m": 0.015, "name": "the whole mesh", "whole": True,
-                              "asked": "10 mm elements"}}
+                              "asked": "10 mm elements", "set_m": pytest.approx(0.010 * FR.SET_PER_BUILT)}}
     # with their own shortest edge, no zone is held coarser than it; the part's size is still the global size
     got = FR.whole_sizes({}, _sizes(**{"global": 10, "min_edge": 2}), ["Part_1"], base_m=0.02)
     e = got["Part_1"]
@@ -55,11 +56,13 @@ def test_a_part_the_user_sized_themselves_keeps_its_own_size():
 
 
 def test_a_longest_edge_alone_only_caps_and_a_shortest_alone_only_holds():
-    # the rules' own base (20 mm) is over the 8 mm asked: the base comes down to it, nothing is held up
+    # the rules' own base (20 mm) is over the 8 mm asked: the base comes down to what keeps every edge under it
+    # (FEAREQ-new1: the edge over CAP_RATIO), nothing is held up
     got = FR.whole_sizes({}, _sizes(max_edge=8), ["Part_1"], base_m=0.02)["Part_1"]
-    assert got["min_m"] == 0.0 and 0.5 * (got["min_m"] + got["max_m"]) == pytest.approx(0.008)
+    assert got["min_m"] == 0.0 and 0.5 * (got["min_m"] + got["max_m"]) == pytest.approx(0.008 / FR.CAP_RATIO, rel=1e-5)
+    assert got["cap_m"] == pytest.approx(0.008 / FR.CAP_RATIO, rel=1e-5)
     # the rules' own sizes are already under it: nothing to hold
-    assert FR.whole_sizes({}, _sizes(max_edge=50), ["Part_1"], base_m=0.02) == {}
+    assert FR.whole_sizes({}, _sizes(max_edge=60), ["Part_1"], base_m=0.02) == {}
     # a shortest edge alone: every zone over it, the base the rules' own
     got = FR.whole_sizes({}, _sizes(min_edge=3), ["Part_1"], base_m=0.02)["Part_1"]
     assert got["min_m"] == pytest.approx(0.003) and 0.5 * (got["min_m"] + got["max_m"]) == pytest.approx(0.02)
@@ -89,7 +92,7 @@ def test_the_whole_mesh_is_held_like_a_sized_part_and_said_once():
     sizes = FR.whole_sizes({}, _sizes(**{"global": 10}), FR.part_ids([wall, hole]), base_m=0.02)
     zs = {z["id"]: z for z in P.user_sized([wall, hole], sizes)}
     assert zs["W3"]["size_m"] == pytest.approx(0.005) and zs["H2"]["size_m"] == pytest.approx(0.005)
-    assert P.user_base(sizes) == pytest.approx(0.010)
+    assert P.user_base(sizes) == pytest.approx(0.010 * FR.SET_PER_BUILT)       # FEAREQ-new2: set to build at 10 mm
     said = P.user_words({"user_sizes": sizes, "zones": list(zs.values())})
     # NOTE-new2: the size quoted as asked, never the range held round it ("5-15 mm")
     assert said[0].startswith("You asked for 10 mm elements on the whole mesh: its elements are meshed at 10 mm")
@@ -109,7 +112,7 @@ def test_a_real_part_takes_the_global_size(tmp_path):
     rules = FD.choose_plan(record, surface, diag)
     sizes = FR.whole_sizes({}, _sizes(**{"global": 7}), FR.part_ids(P.zones(record)), base_m=P.base_size(diag))
     plan = FD.choose_plan(record, surface, diag, sizes=sizes)
-    assert plan["base_size_m"] == pytest.approx(0.007)
+    assert plan["base_size_m"] == pytest.approx(0.007 * FR.SET_PER_BUILT)
     assert all(z["size_m"] >= 0.0035 * (1 - 1e-6) or z.get("valid_held") for z in plan["zones"])
     assert plan["estimate"]["elements"] != rules["estimate"]["elements"]
     assert any("on the whole mesh" in w for w in plan["words"])
@@ -146,7 +149,8 @@ def test_the_solid_report_measures_each_requirement_on_the_tetrahedra():
     rows = {r["field"]: r for r in rep["rows"]}
     assert rows["global"]["met"] is True and rows["global"]["measured"] == pytest.approx(10.0, rel=1e-3)
     assert rows["min_edge"]["met"] is True
-    assert (rows["max_edge"]["met"], rows["max_edge"]["outside"], rows["max_edge"]["outside_pct"]) == (None, 1, 10.0)
+    # FEAREQ-new1: a typed longest edge is a hard cap - one element over it is not met
+    assert (rows["max_edge"]["met"], rows["max_edge"]["outside"], rows["max_edge"]["outside_pct"]) == (False, 1, 10.0)
     assert rows["max_edge"]["worst"] == pytest.approx(60.0, rel=1e-3)
     aspect = rows["limit:aspect_ratio"]
     assert (aspect["met"], aspect["outside"]) == (False, 1) and aspect["worst"] == pytest.approx(6.0, rel=1e-2)
@@ -155,19 +159,23 @@ def test_the_solid_report_measures_each_requirement_on_the_tetrahedra():
     assert rows["limit:warpage"]["met"] is None and "not a measure of tetrahedra" in rows["limit:warpage"]["delivered"]
     # FEAW-new1: linear tets asked, 4-node tets delivered - met, measured on the elements themselves
     assert rows["linear"]["met"] is True and rows["linear"]["applied"] is True
-    assert (rep["met"], rep["missed"]) == (3, 1)
+    assert (rep["met"], rep["missed"]) == (3, 2)                     # missed: the longest edge (FEAREQ-new1), aspect
     # the verdict's rows: only what was measured, a miss counted in elements, each with its own plain line
     from meshpipeline.engines.verdict_limits import words
 
     asked = MR.asked_rows({"requirements": rep})
-    assert sorted(r["key"] for r in asked) == sorted(["asked_r1", "asked_r2", "asked_r5", f"asked_{rows['linear']['id']}"])
+    max_id = f"asked_{rows['max_edge']['id']}"
+    assert sorted(r["key"] for r in asked) == sorted(["asked_r1", "asked_r2", max_id, "asked_r5",
+                                                      f"asked_{rows['linear']['id']}"])
     aspect_row = next(r for r in asked if r["key"] == "asked_r5")
     assert aspect_row["measured"] == 1 and words(aspect_row) == MR.line(rows["limit:aspect_ratio"])
-    assert all(r["measured"] == 0 for r in asked if r is not aspect_row)
-    assert MR.line(rows["max_edge"]) == ("Longest element edge under 15 mm: a target - 10% of elements (1) have an "
-                                         "edge longer than 15 mm (the longest is 60 mm).")
+    # FEAREQ-new1: the longest edge is a hard cap - its miss is a verdict row too, in elements over it
+    assert next(r for r in asked if r["key"] == max_id)["measured"] == 1
+    assert all(r["measured"] == 0 for r in asked if r["key"] not in ("asked_r5", max_id))
+    assert MR.line(rows["max_edge"]) == ("Longest element edge under 15 mm: not fully met - 1 of 10 elements have an "
+                                         "edge over 15 mm; the longest is 60 mm.")
     assert FR.report(_tets([REGULAR]), None) is None and FR.report(_tets([REGULAR]), MR.empty()) is None
-    assert FR.summary(rep).startswith("Of the 6 things you asked for: 3 met, 1 not fully met;")
+    assert FR.summary(rep).startswith("Of the 6 things you asked for: 3 met, 2 not fully met;")
     assert "could not be applied to a solid mesh" in FR.summary(rep) and "aspect ratio" not in FR.summary(rep)
     # each ask is said after the counts, whole, with its outcome
     assert MR.line(rows["limit:aspect_ratio"]) in MR.closing(FR.summary(rep), rep)
@@ -338,14 +346,17 @@ def test_a_solid_run_applies_the_global_size_and_tells_asked_against_delivered(t
     # NOTE-new1: warpage is no measure of a solid's tetrahedra - said so before meshing, never as applied
     assert any(line.startswith("Not for this mesh: warpage under 15°") for _k, line, _o in said)
     plan = json.loads((ws / "fea_plan.json").read_text())
-    assert plan["base_size_m"] == pytest.approx(0.007)
+    assert plan["base_size_m"] == pytest.approx(0.007 * FR.SET_PER_BUILT)       # FEAREQ-new2: set to build at 7 mm
     assert any("You asked for 7 mm elements on the whole mesh" in w for w in plan["words"])
     assert "From your notes: global element size 7 mm." in plan["words"]
     # after: asked against delivered, measured on the built mesh
     rows = {r["field"]: r for r in json.loads((ws / "quality.json").read_text())["requirements"]["rows"]}
-    # NOTE-new2: met within 1.5 times either way; far finer is told finer than asked, with why - never "met"
+    # FEAREQ-new2: met within 10% either way, away from the refined zones; finer is told finer than asked, with why
     g = rows["global"]
-    assert (g["met"] is True and 7 / 1.5 <= g["measured"] <= 10.5) or (g["met"] is None and g["finer_than_asked"])
+    assert (g["met"] is True and 7 * 0.9 <= g["measured"] <= 7 * 1.1) or (g["met"] is None and g["finer_than_asked"])
+    # the panel's size is the number the row is judged on
+    assert json.loads((ws / "quality.json").read_text())["fea"]["typical_size_mm"] == pytest.approx(g["measured"],
+                                                                                                    rel=1e-3)
     assert rows["limit:aspect_ratio"]["met"] in (True, False) and rows["limit:aspect_ratio"]["worst"] >= 1.0
     assert rows["limit:warpage"]["met"] is None                       # no such figure on a tetrahedron: said
     block = results(ws)
@@ -353,9 +364,14 @@ def test_a_solid_run_applies_the_global_size_and_tells_asked_against_delivered(t
     # (m485w round 15: every typed ask has its row - the warpage, no figure on a tetrahedron, is told, not judged)
     assert sorted(r["key"] for r in asked) == ["asked_r1", "asked_r2", "asked_r3"]
     assert not any(r["gating"] for r in asked)
-    assert [r.get("told") for r in asked] == [None, None, "not_applied"] and asked[2]["ok"] is None
+    # the size row is told "finer" when the small plate is all holes and walls (finer than asked, with why)
+    told = [r.get("told") for r in asked]
+    assert told.count("finer") == (1 if g.get("finer_than_asked") else 0) and told.count("not_applied") == 1
+    assert all(t in (None, "finer", "not_applied") for t in told)
+    assert next(r for r in asked if r.get("told") == "not_applied")["ok"] is None
     assert block["check"]["outcome"] != "fail"
-    assert any(w.startswith("Global element size 7 mm: met") for w in block["plan_words"])
+    assert any(w.startswith("Global element size 7 mm: " + ("met" if g["met"] else "elements are about"))
+               for w in block["plan_words"])
     assert any(w.startswith("Warpage under 15°: not applied") for w in block["plan_words"])
     remark = [r for r in read_remarks(ws, raw=True) if r["by"] == "mesh_requirements"]
     assert remark and "you asked for" in remark[0]["text"]

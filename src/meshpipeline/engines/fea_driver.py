@@ -1366,6 +1366,11 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
         zone_list = P.floored(zone_list, float(f), through or P.KEEP_THROUGH, kinds=(kind,))
     if zone_floor_m:
         zone_list = P.floored(zone_list, float(zone_floor_m), through or P.KEEP_THROUGH)
+    if sizes:
+        # FEAREQ-new1: a longest edge typed is a hard cap - no size of the plan over what keeps every edge under it,
+        # whatever the count or a coarsening asks
+        from meshpipeline.engines import fea_requirements as FR
+        zone_list, base_m = FR.capped(zone_list, base_m, FR.plan_cap_m(sizes))
     if hist is None:
         hist = _histogram(surface, zone_list, levers, diag_m, limit=limit, recount=recount, scale=s,
                           walls=walls_of(record), base_m=base_m, fits_only=fits_only)
@@ -2091,6 +2096,18 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
                 or PS.told(plan.get("part_sizes"), _requirements_of(plan))[:1])
         if plan.get("by_choice_failed") == "sizes":
             said = [BY_CHOICE_WORDS["sizes"]]
+        elif said and any(v.get("whole") and v.get("set_m") for v in (plan.get("user_sizes") or {}).values()):
+            # FEAREQ-new3: after meshing, the size typed for the whole mesh is said with the size measured - the
+            # number its row is judged on (fea_requirements.typical_size)
+            try:
+                fea_q = json.loads((ws / "quality.json").read_text()).get("fea") or {}
+                got = float(fea_q.get("typical_size_mm") or 0.0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                fea_q, got = {}, 0.0
+            if got > 0:
+                from meshpipeline.engines.fea_requirements import REFINED_WORDS
+                where = f" away from {REFINED_WORDS}" if fea_q.get("typical_size_away") else ""
+                said = [f"{said[0]} Built: about {got:.3g} mm{where}."]
         if said:
             # STD-2: a size for the whole mesh the team's standard set is said as the standard's
             from meshpipeline.engines.meshing_standard import size_remark
@@ -3428,6 +3445,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # is solved again once with the measured built-over-planned and built again
     correction: float | None = None
     reaim = False
+    cap_refit = False            # FEAREQ-new1: a pass over the longest edge typed is rebuilt once
     levers: list[dict] = []
     passes: list[dict] = []
     crossing_found: dict | None = None
@@ -3721,6 +3739,21 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                 "words": (f"Pass {n} built {passes[-1]['cells']:,} elements where about "
                                           f"{plan['estimate']['elements']:,} were planned, off the count you asked for; "
                                           "the plan is solved again with that measured and built again.")}])
+                break
+            from meshpipeline.engines.fea_requirements import refit_cap
+            refit = (refit_cap(chosen.get("sizes"), passes[-1].get("longest_mm"))
+                     if passes[-1].get("valid") and passes[-1].get("over_cap") and not cap_refit else None)
+            if refit is not None:
+                # FEAREQ-new1: THE LONGEST EDGE TYPED IS A HARD CAP, checked on the BUILT mesh - a valid pass with an
+                # edge over it is built once more with its sizes cut by the measured overshoot
+                cap_refit, sizes, reaim = True, refit, True
+                _cite(job_id, [{"stage": "fea_plan", "decided": "rebuilt under the longest edge asked",
+                                "value": max(float(v.get("refit") or 0.0) for v in refit.values()), "rule": "FEAREQ-new1",
+                                "inputs": {"pass": n, "over": passes[-1]["over_cap"],
+                                           "longest_mm": passes[-1]["longest_mm"]},
+                                "words": (f"Pass {n} built {passes[-1]['over_cap']:,} elements with an edge over the "
+                                          f"longest you asked for (the longest {float(passes[-1]['longest_mm']):.3g} mm), "
+                                          "so it is built again with smaller elements.")}])
                 break
             found = crossing_located(record, state) if not passes[-1].get("built") else None
             if found and not passes[-1].get("out_of_memory") and L.lever_options(passes[-1], levers, plan):

@@ -144,13 +144,16 @@ SOLID: tuple[Case, ...] = (
     _c("solid.through", "solid", "elements through the thickness", "3 elements through the thickness",
        reading(controls=[control("wall_elements", "3 elements through the thickness", value=3)]),
        records=(("controls.wall_elements.value", 3),), measure="through_wall"),
-    # three asks at once (a real run, 3 Dec): each held to its own number and each number said
+    # three asks at once (a real run, 3 Dec): each held to its own number and each number said. The longest edge is a
+    # hard cap (FEAREQ-new1: no element with an edge over 3 mm, else "not met" with how many and the longest); the
+    # size is met within `band` of 2 mm away from the refined zones (FEAREQ-new2), and where the cap makes it finer
+    # it is told "nearest", with both numbers
     _c("solid.combo", "solid", "size, linear tets and a longest edge together",
        "2 mm elements, linear tets, nothing bigger than 3 mm",
        reading(sizes=[size("global", 2, "mm", "2 mm elements"), size("max_edge", 3, "mm", "nothing bigger than 3 mm")],
                element_kind=[kind("linear", "linear tets")]),
        records=(("sizes.global_mm", 2.0), ("sizes.max_edge_mm", 3.0), ("kind.order", "linear")), measure="combo",
-       saved=False),
+       saved=False, extra={"global_mm": 2.0, "max_edge_mm": 3.0, "over_cap_share": 0.0, "band": 0.10}),
     # A count "about N" is met within COUNT_TOL of it, one band on every route; "at most N" when the mesh has no more;
     # outside it the row says not met, with the number built and the reason
     _c("solid.count", "solid", "element count target", "Around 300k elements",

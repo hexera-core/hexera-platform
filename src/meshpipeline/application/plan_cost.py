@@ -199,7 +199,12 @@ def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
     from meshpipeline.engines import fea_plan as P
 
     zs = [z for z in plan.get("zones") or [] if float(z.get("size_m") or 0.0) > 0.0]
-    base = float(plan.get("base_size_m") or 0.0)
+    base = setting = float(plan.get("base_size_m") or 0.0)
+    for v in (plan.get("user_sizes") or {}).values():
+        # FEAREQ-new2: a size typed for the whole part is set finer so the elements BUILD at it - the card shows the
+        # size typed (the middle of its band), never the setting under it
+        if v.get("whole") and v.get("set_m") and base and abs(base - float(v["set_m"])) <= 1e-6 * base:
+            base = (float(v["min_m"]) + float(v["max_m"])) / 2.0
     own = [z for z in zs if z.get("kind") != "edge"]          # the edges asked finer are said on their own
     finest = min(own, key=lambda z: float(z["size_m"])) if own else None
     order = int((plan.get("element") or {}).get("order") or 2)
@@ -218,7 +223,7 @@ def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
                            "element": _ELEMENT_WORDS.get(order, f"order-{order} tetrahedra"),
                            "base_mm": float(f"{base * 1e3:.3g}") if base else None,
                            "from_you": from_you}
-    if finest is not None and float(finest["size_m"]) < base * (1 - 1e-6):
+    if finest is not None and float(finest["size_m"]) < setting * (1 - 1e-6):
         out["finest_mm"] = float(f"{float(finest['size_m']) * 1e3:.3g}")
         out["finest_where"] = P.KIND_WORDS.get(str(finest.get("kind")), str(finest.get("kind") or ""))
     if kind_asked and "element" not in from_you:

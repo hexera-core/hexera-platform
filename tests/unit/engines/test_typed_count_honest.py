@@ -165,41 +165,47 @@ def test_a_range_is_still_the_ai_steps():
 def test_the_result_says_not_met_for_a_count_far_off():
     req = {"cells": {"target": 500_000}}
     far = MR.elements_row("cells:target", req, 28_180, "solid")
-    assert far["met"] is False and "fewer than about 500,000" in far["delivered"]
+    # NOTE-new6: the one count rule words a far-off count as "N of the M asked"
+    assert far["met"] is False and far["delivered"] == "28,180 elements of the 500,000 asked"
     assert MR.elements_row("cells:target", req, 470_000, "solid")["met"] is True
     assert "not fully met" in MR.line({"asked": "about 500,000 elements", **far})
 
 
 def test_one_band_judges_a_count_reached_everywhere():
     """Lab, 3 Dec: 451,905 built for about 500k - the re-aim (within 10% either way) called it reached, the old plan
-    line and result row (500k / 1.1 = 454,545) called it missed. One band now: within 10% either way."""
+    line and result row (500k / 1.1 = 454,545) called it missed. One band now: within 15% either way (NOTE-new6)."""
     from meshpipeline.agents.intake import plan_talk as PT
     t = {"asked": 500_000, "mode": "about"}
     assert FD.reaim_factor({"target": t, "estimate": {"elements": 488_798}}, {"cells": 451_905, "valid": True}) is None
     assert P.count_line(t, 488_798, 451_905).endswith("built 451,905.")
     assert MR.elements_row("cells:target", {"cells": {"target": 500_000}}, 451_905, "solid")["met"] is True
     assert PT.count_reached(t, 451_905)
-    assert not PT.count_reached(t, 449_000) and "not reached" in P.count_line(t, 488_798, 449_000)
+    # NOTE-new6: the band is 15%, so 449,000 is reached now; 420,000 is not
+    assert PT.count_reached(t, 449_000) and not PT.count_reached(t, 420_000)
+    assert "not reached" in P.count_line(t, 488_798, 420_000)
 
 
 def test_a_shell_count_missed_is_said_not_met_with_its_own_tolerance():
     from meshpipeline.engines import shell_plan as SP
     far = SP.count_words({"asked": 500_000, "mode": "about", "built": 28_180, "held": True, "scale": 0.4})
-    assert far.startswith("Not met: you asked for about 500,000 elements and the mesh has 28,180 (within 25% counts "
+    # NOTE-new6: one count band (15%) on every route
+    assert far.startswith("Not met: you asked for about 500,000 elements and the mesh has 28,180 (within 15% counts "
                           "as met).") and "Sized to" not in far
     assert SP.count_words({"asked": 50_000, "mode": "about", "built": 48_200}).startswith("Sized to the 50,000")
-    # the result row on a shell judges by the shell mesher's own share, so the two lines never disagree
+    # NOTE-new6: shell and solid share the one band, so the two lines never disagree
     req = {"cells": {"target": 100_000}}
-    assert MR.elements_row("cells:target", req, 80_000, "shell")["met"] is True
+    assert MR.elements_row("cells:target", req, 80_000, "shell")["met"] is False
     assert MR.elements_row("cells:target", req, 80_000, "solid")["met"] is False
+    assert MR.elements_row("cells:target", req, 86_000, "shell")["met"] is True
+    assert MR.elements_row("cells:target", req, 86_000, "solid")["met"] is True
 
 
 def test_a_cfd_count_missed_says_how_far_counts_as_met():
     from meshpipeline.engines import cfd_requirements as CR
     req = {"cells": {"target": 2_000_000}}
     far = CR._count_row("cells:target", req, 600_000, {"status": "applied"})
-    assert far["met"] is False and far["delivered"] == ("the mesh has 600,000 cells, fewer than about 2,000,000 "
-                                                        "(within 25% counts as met)")
+    # NOTE-new6: the one count rule words a far-off count as "N of the M asked"
+    assert far["met"] is False and far["delivered"] == "600,000 cells of the 2,000,000 asked"
     assert CR._count_row("cells:target", req, 1_900_000, {"status": "applied"})["delivered"] == "the mesh has 1,900,000 cells"
 
 
