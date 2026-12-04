@@ -1620,6 +1620,9 @@ def review_concerns_caveat(outcome: RunOutcome) -> dict | None:
 def _review_points(outcome: RunOutcome) -> list[dict]:
     """The concluded review's points that did not pass, in the words the customer reads."""
     labels = _axis_concerns(outcome.engine, outcome.purpose)
+    # WORD-tmp6: one measured layer-coverage figure per wall - a coverage share the run did not measure is not said
+    from meshpipeline.application.coverage_words import one_figure
+    q = outcome.quality if isinstance(outcome.quality, Mapping) else {}
     items = []
     for f in outcome.axis_findings:
         if not isinstance(f, Mapping) or f.get("passed") is not False:
@@ -1628,7 +1631,7 @@ def _review_points(outcome: RunOutcome) -> list[dict]:
         items.append({
             "axis_key": key,
             "label": labels.get(key) or "The reviewer raised a point it could not name here",
-            "finding": engineering_text.plain(str(f.get("finding") or ""))[:900],
+            "finding": one_figure(engineering_text.plain(str(f.get("finding") or "")), q)[:900],
             "severity": "material" if f.get("severity") == "material" else "minor",
             "requirement": str(f.get("brief_requirement") or "")[:300],
             # the review asked for a rebuild and the rebuilds could not satisfy it
