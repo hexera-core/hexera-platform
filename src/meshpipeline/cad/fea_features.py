@@ -833,6 +833,89 @@ def is_bore(hole: Arc, arcs: list[Arc]) -> Arc | None:
     return None
 
 
+#: A COLLAR IS A HOLE, NOT A BORE (PLAN-fea-n, collar): a "bore" shorter than COLLAR_LENGTH_RADII of its own radius, in a body
+#: reaching at least COLLAR_BODY_DIAMETERS of its outer cylinder's diameter across its axis, is the turned-up or
+#: turned-down collar of a hole through a wider wall (a flanged hole in a pressed pan) - a stress raiser like any hole
+#: through the sheet, never the part's main wall. A tube, a sleeve or a ring is as wide as its outer cylinder, and a
+#: tube's bore is long against its radius: both stay bores. A pressed pan's three 80 mm flanged holes (8.25 mm collars
+#: of a 1.5 mm sheet, the pan 530 mm across) read as bores and the card said "Holes 4" (s05, 3 Dec).
+COLLAR_LENGTH_RADII = 1.0
+COLLAR_BODY_DIAMETERS = 2.0
+
+
+def is_collar(hole: Arc, outer: Arc, across: float) -> bool:
+    """Whether the bore `hole` (with its outer cylinder `outer`, is_bore) is a hole's collar (see COLLAR_*): `across`
+    is its body's extent across the hole's axis (body_extent)."""
+    if hole.length <= 0 or outer.radius <= 0:
+        return False
+    return (hole.length < COLLAR_LENGTH_RADII * hole.radius
+            and float(across) >= COLLAR_BODY_DIAMETERS * 2.0 * outer.radius)
+
+
+#: A SLOT IS ONE HOLE (PLAN-fea-n, slot): a hole is any closed loop through a wall, whatever its shape. A slot (an obround)
+#: is drawn as two half-cylinder ends joined by flat sides, so each end reads as a NOTCH (a concave arc of 150 to 355
+#: degrees). Two such ends of one radius (within SLOT_RADIUS_SHARE), on parallel axes (SLOT_AXIS_COS) at the same
+#: place along them, each OPEN TOWARD THE OTHER - the middle of each arc's points lies on its far side from the other
+#: end's axis (SLOT_FACING_COS) - are the two ends of one slot: one hole. Two notches bitten into a part's opposite
+#: edges face each other with their arcs (their points lie toward each other), and notches side by side along one edge
+#: open the same way: neither is a slot. An L bracket's three slots read as six notches and its holes as 2, not 5 (s06).
+SLOT_RADIUS_SHARE = 0.01
+SLOT_AXIS_COS = 0.999
+SLOT_FACING_COS = 0.9
+SLOT_END_SPAN_DEG = (150.0, 210.0)
+
+
+def _open_side(arc: Arc) -> np.ndarray | None:
+    """The unit direction from an arc's axis to the middle of its points, square to the axis; None without points."""
+    if arc.points is None or not len(arc.points):
+        return None
+    rel = np.asarray(arc.points, dtype=float) - arc.centre
+    rel = rel - np.outer(rel @ arc.axis, arc.axis)
+    m = rel.mean(axis=0)
+    n = float(np.linalg.norm(m))
+    return m / n if n > 1e-12 else None
+
+
+def slot_pairs(arcs: list[Arc]) -> list[tuple[Arc, Arc]]:
+    """The pairs of concave arcs that are the two ends of one slot (see SLOT_*), nearest pairs first, each arc in at
+    most one pair. Deterministic."""
+    ends = [a for a in arcs if a.kind == "cylinder" and a.concave and a.length > 0
+            and SLOT_END_SPAN_DEG[0] <= a.span_deg <= SLOT_END_SPAN_DEG[1]]
+    sides = {id(a): _open_side(a) for a in ends}
+    cands: list[tuple[float, int, int]] = []
+    for i, a in enumerate(ends):
+        for j in range(i + 1, len(ends)):
+            b = ends[j]
+            if abs(a.radius - b.radius) > SLOT_RADIUS_SHARE * max(a.radius, b.radius):
+                continue
+            if abs(float(a.axis @ b.axis)) < SLOT_AXIS_COS:
+                continue
+            d = b.centre - a.centre
+            along = float(d @ a.axis)
+            if abs(along) > 0.5 * max(a.length, b.length) + SLOT_RADIUS_SHARE * a.radius:
+                continue                    # not at the same place along their axes
+            across = d - along * a.axis
+            gap = float(np.linalg.norm(across))
+            if gap <= SLOT_RADIUS_SHARE * a.radius:
+                continue                    # one axis: a hole drawn in halves (merge_coaxial's)
+            u = across / gap
+            sa, sb = sides[id(a)], sides[id(b)]
+            if sa is None or sb is None:
+                continue
+            # each end's arc lies on its far side from the other end: a's points away from b, b's away from a
+            if float(sa @ -u) < SLOT_FACING_COS or float(sb @ u) < SLOT_FACING_COS:
+                continue
+            cands.append((gap, i, j))
+    used: set[int] = set()
+    out: list[tuple[Arc, Arc]] = []
+    for _gap, i, j in sorted(cands):
+        if i in used or j in used:
+            continue
+        used.update((i, j))
+        out.append((ends[i], ends[j]))
+    return out
+
+
 #: A CHANNEL, NOT A HOLE (PLAN-fea-4): a concave cylinder that runs at least CHANNEL_RUN of its body's whole
 #: length along its own axis, in a body at least CHANNEL_ELONGATION times as long along that axis as it is
 #: across it, is part of the section of a bar, an extrusion or a drilled shaft - every cross-section along the
