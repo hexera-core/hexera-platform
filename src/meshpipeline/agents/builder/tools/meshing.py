@@ -460,12 +460,46 @@ def run_mesh(ctx: BuilderToolContext) -> dict:
 # The native run and its verdict. Blocking, so it stays off the event loop. It runs only after
 # the announcement above it was authorized, which is why it is a separate callable.
 def execute_prepared_mesh_run(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
-    out = _run_and_judge(ctx, prepared)
+    out = _never_lose_a_valid_mesh(ctx.workspace, _run_and_judge(ctx, prepared))
     # what this exact case came to, so a later attempt that hands the mesher the very same case
     # is refused before it starts (agents/builder/rerun_guard.py)
     from meshpipeline.agents.builder import rerun_guard
     rerun_guard.remember(ctx.workspace, prepared.case_digest, out)
     return out
+
+
+#: G5 (LAD-cfd-3 in the AI loop): a valid mesh this attempt built is never lost to a later run of the same attempt
+RULE_KEEP_VALID = "LAD-cfd-3"
+
+
+def _never_lose_a_valid_mesh(workspace, out: dict) -> dict:
+    """G5: THE AI LOOP NEVER OVERWRITES A VALID MESH WITH NOTHING. Each valid run's mesh is kept aside (the snapped
+    driver's own keep, engines/snappy/drivers._keep_sound_mesh); a later run of the attempt that comes out broken, stops
+    or builds nothing puts it back, says so, and - when the run's clock stopped that later run - the stop no longer
+    stands over it: the valid mesh is judged and delivered. Never raises."""
+    from pathlib import Path as _P
+    try:
+        from meshpipeline.engines.snappy import drivers as _D
+        ws = _P(workspace)
+        if out.get("success"):
+            _D._keep_sound_mesh(ws)
+            return out
+        if not _D._sound_kept(ws) or not _D._restore_sound_mesh(ws):
+            return out
+        _D._keep_sound_mesh(ws)                      # kept again, for the next run of the attempt
+        from meshpipeline.engines.preflight import clear_refusal, read_refusal
+        r = read_refusal(ws)
+        if r is not None and (r.facts or {}).get("run_clock_share"):
+            clear_refusal(ws)                         # the clock's stop hands back the valid mesh, not nothing
+    except Exception:  # noqa: BLE001 - a keep that cannot be made leaves the run as it was
+        logger.warning("run_mesh: the attempt's valid mesh could not be kept or put back", exc_info=True)
+        return out
+    logger.warning("run_mesh: this run's mesh was not valid - the attempt's earlier valid mesh is put back (%s)",
+                   RULE_KEEP_VALID)
+    said = ("This run's mesh was not valid, so the earlier valid mesh of this attempt is back in place - it is never "
+            "lost. Call submit_mesh to deliver it, or end your turn.")
+    return {**out, "restored_valid_mesh": True,
+            "guidance": f"{out.get('guidance') or ''} {said}".strip()}
 
 
 def _broken_at_time_out(policy, log_tail) -> list[str]:
@@ -775,6 +809,12 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                 "guidance": (f"Not meshed: {_line}. Do NOT run_mesh again and do NOT reconfigure - end your "
                              "turn now."),
                 "log_tail": res.get("log_tail", "")}
+    if res.get("timed_out") and res.get("kept_pass"):
+        # TIME-tmp1, THE KEPT PASS (engines/snappy/native.kept_snapped_phase): stopped by its time after its snapped
+        # mesh was written whole - that mesh is judged as built, with no layers, never a step aside with nothing
+        logger.warning("run_mesh: stopped by its time; its snapped mesh (%s cells, no layers) is kept (TIME-tmp1)",
+                       (res.get("kept_pass") or {}).get("cells"))
+        res = {**res, "timed_out": False, "rc": 0}
     if res["timed_out"] and not res.get("stalled") and not _attempt_tripped(workspace):
         _over = _past_its_share(workspace, res)
         if _over is not None:
