@@ -3747,10 +3747,10 @@ def steer(sec: Mapping | None, engine: str, candidates, *, conditions_y_plus: bo
     return out
 
 
-def _label(engine: str) -> str:
+def _label(engine: str, article: str = "", start: bool = False) -> str:
     from meshpipeline.engines.registry import engine_label
     try:
-        return engine_label(str(engine))
+        return engine_label(str(engine), article=article, start=start)
     except Exception:  # noqa: BLE001 - the engine's own name still says which
         return str(engine)
 
@@ -3763,11 +3763,11 @@ def _steer_words(before: str, chosen: str, missing_before: list[dict], missing_a
     more = len(missing_before) - 1
     if more > 0:
         what += f" and {more} other thing{'' if more == 1 else 's'}"
-    words = f"Meshed with {_label(chosen)}, because it can set {what} you asked for, which {_label(before)} has no " \
+    words = f"Meshed with {_label(chosen, 'a')}, because it can set {what} you asked for, which {_label(before, 'the')} has no " \
             "setting for."
     if missing_after:
         n = len(missing_after)
-        words += (f" {_label(chosen)} has no setting for {n} of the things you asked for either "
+        words += (f" {_label(chosen, 'the', start=True)} has no setting for {n} of the things you asked for either "
                   "(the result says which); no engine that can mesh this part sets more of them.")
     return words
 

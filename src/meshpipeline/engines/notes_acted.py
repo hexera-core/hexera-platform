@@ -117,9 +117,9 @@ def engine_asked(notes: str) -> tuple[str, str]:
     return got
 
 
-def _label(engine: str) -> str:
+def _label(engine: str, article: str = "") -> str:
     from meshpipeline.engines.registry import engine_label
-    return engine_label(engine)
+    return engine_label(engine, article=article)
 
 
 def same_engine(asked: str, used: str) -> bool:
@@ -135,7 +135,7 @@ def same_engine(asked: str, used: str) -> bool:
 
 def why_not(asked: str, used: str, facts: Mapping) -> str:
     """Why the engine asked did not make this mesh, in plain words."""
-    label = _label(asked)
+    label = _label(asked, "the")
     topo = str(facts.get("topology") or "")
     if topo in ("internal", "external"):
         from meshpipeline.engines.registry import engines_producing_topology
@@ -149,18 +149,18 @@ def why_not(asked: str, used: str, facts: Mapping) -> str:
 
 def _engine_entry(asked: str, quote: str, facts: Mapping) -> dict:
     used = str(facts.get("engine") or "")
-    label = _label(asked)
+    label = _label(asked, "a")
     entry: dict[str, Any] = {"act": "engine", "engine": asked, "used": used, "quotes": [quote],
                              "asked": f"meshed with {label}"}
     if not used or same_engine(asked, used):
-        shown = _label(used) if used else label
+        shown = _label(used, "a") if used else label
         entry.update(met=True if used else None, line=f"From your notes: meshed with {shown}, as you asked.",
                      delivered="")
     else:
         why = why_not(asked, used, facts)
         entry.update(met=False, why=why,
-                     line=f"From your notes: you asked for {label}; {why}, so this mesh was made with {_label(used)}.",
-                     delivered=f"{why}, so it was made with {_label(used)}")
+                     line=f"From your notes: you asked for {label}; {why}, so this mesh was made with {_label(used, 'a')}.",
+                     delivered=f"{why}, so it was made with {_label(used, 'a')}")
     return entry
 
 

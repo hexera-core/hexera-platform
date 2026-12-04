@@ -39,11 +39,11 @@ def _rec(engines=("cfmesh", "snappy", "gmsh")) -> F.Recommendation:
 # ------------------------------------------------------------------- the words ----
 def test_the_question_names_the_best_engine_with_its_evidence_and_lists_the_others():
     text = mc.statement(_rec(), "snappy")
-    assert text.startswith("This looks like a thin gap or annulus. I'd mesh it with cube mesh - in our "
+    assert text.startswith("This looks like a thin gap or annulus. I'd mesh it with a snapped cube mesh - in our "
                            "lab it passed 5 of 5 similar shapes (thin gaps or annuli, from CAD)")
     assert "near-wall layers on 96% of the wall" in text
     assert "Also able to mesh it: tetrahedral or shell mesh (" in text and "passed 3 of 5, no reliable near-wall layers)" in text
-    assert "second cube mesh (little evidence, passed 1 of 5" in text
+    assert "even-layer cube mesh (little evidence, passed 1 of 5" in text
     assert text.endswith("OK, or pick another engine?")
     assert text.count("?") == 1
 
@@ -63,8 +63,8 @@ def test_an_engines_own_declared_weak_spot_is_said_as_a_heads_up():
 def test_the_prompt_note_ranks_every_engine_and_tells_the_model_to_propose_the_recommendation():
     note = mc.prompt_block(_rec(), settled=False)
     assert "MEASURED ENGINE RECOMMENDATION" in note
-    assert "1. cube mesh - best fit" in note and "[RECOMMENDED]" in note
-    assert "call propose_engine_selection with cube mesh" in note
+    assert "1. snapped cube mesh - best fit" in note and "[RECOMMENDED]" in note
+    assert "call propose_engine_selection with snapped cube mesh" in note
     assert mc.prompt_block(None, settled=False) == ""
 
 
@@ -97,7 +97,7 @@ def test_the_console_payload_exists_only_while_the_question_is_open():
     payload = mc.choice_payload({"selection": sel})
     assert payload["proposed"] == "snappy" and payload["recommended"] == "snappy"
     assert [e["engine"] for e in payload["engines"]] == ["snappy", "gmsh", "cfmesh"]
-    assert [e["reply"] for e in payload["engines"]] == ["Use cube mesh", "Use tetrahedral or shell mesh", "Use second cube mesh"]
+    assert [e["reply"] for e in payload["engines"]] == ["Use snapped cube mesh", "Use tetrahedral or shell mesh", "Use even-layer cube mesh"]
     assert payload["engines"][0]["recommended"] and not payload["engines"][1]["recommended"]
     assert payload["shape"] == "a thin gap or annulus"
     confirmed = {**sel, "state": es.CONFIRMED}
@@ -188,7 +188,7 @@ def test_the_users_words_switch_the_engine_the_application_chose():
         assert es.switch_by_words(st.selection, session_id="s", owner_id="u", revision="r2",
                                   latest_user_message=said) is None, said
     # a note says it too: the console sends the chat line for the user
-    assert es.note_chooses_engine("Please use cfMesh for this one.", "snappy") == "Use second cube mesh"
+    assert es.note_chooses_engine("Please use cfMesh for this one.", "snappy") == "Use even-layer cube mesh"
     assert es.note_chooses_engine("refine the mirrors to 2 mm", "snappy") == ""
     assert es.note_chooses_engine("use snappyHexMesh", "snappy") == ""
 
@@ -271,7 +271,7 @@ def test_a_comparison_the_user_asked_for_carries_the_measured_ranking():
     res = asyncio.run(ex.run("recommend_compatible_engines",
                              {"purpose": "internal_cfd", "input_kind": "fluid-domain"}))
     rows = json.loads(res.content)["measured_ranking"]
-    assert [r["engine"] for r in rows] == ["cube mesh", "tetrahedral or shell mesh", "second cube mesh"]
+    assert [r["engine"] for r in rows] == ["snapped cube mesh", "tetrahedral or shell mesh", "even-layer cube mesh"]
     assert rows[0]["recommended"] and rows[0]["reason"].startswith("passed 5 of 5")
 
 

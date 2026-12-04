@@ -64,6 +64,32 @@ def test_the_run_box_engine_is_plain():
         _clean(str(getattr(ev, "data", {}).get("engine") or ""))
 
 
+def test_three_whole_sentences_read_right():
+    """The owner reads sentences, not labels: a chat reply, a switch note and a delivered note, word for word."""
+    from meshpipeline.contracts.engine_text import without_tool_names
+    assert without_tool_names("I'd mesh this with snappyHexMesh. cfMesh would also work.") == \
+        "I'd mesh this with a snapped cube mesh. An even-layer cube mesh would also work."
+    fail = lad.Failure(kind="ENGINE", cause="engine_crashed", reason="it stopped before it finished the mesh")
+    assert lad.switch_note("bodyfit", "snappy", fail) == (
+        "Hex core could not mesh this shape: it stopped before it finished the mesh. Trying a snapped cube mesh next "
+        "- same boundaries, same units, same settings you approved.")
+    rec = {"attempts": [{"attempt": 1, "engine": "vmtk", "reason": fail.reason},
+                        {"attempt": 2, "engine": "cfmesh", "kind": "passed"}],
+           "switches": [{"from": "vmtk", "to": "cfmesh", "reason": fail.reason, "changes": []}], "delivered_by": "cfmesh"}
+    assert lad.delivered_note(rec) == (
+        "The first engine, the tube mesh, could not mesh this shape (it stopped before it finished the mesh), so this "
+        "mesh was built with an even-layer cube mesh - same boundaries, same units, same settings you approved.")
+
+
+def test_the_two_cube_meshes_are_told_apart_and_typed_names_find_them():
+    from meshpipeline.agents.intake.vocabulary import engines_named_in
+    assert engine_label("snappy") == "snapped cube mesh" and engine_label("cfmesh") == "even-layer cube mesh"
+    for said, key in (("use even-layer cube mesh", "cfmesh"), ("use snapped cube mesh", "snappy"),
+                      ("use cfMesh", "cfmesh"), ("use snappyHexMesh", "snappy")):
+        assert engines_named_in(said) == [key], said
+    assert not any("second" in v for v in (*DN.MESH_ENGINES.values(), *DN.MESH_ENGINE_BUILDS.values()))
+
+
 def test_a_typed_tool_name_still_finds_its_engine():
     from meshpipeline.agents.intake.vocabulary import ENGINE, engines_named_in, to_key
     assert to_key(ENGINE, "snappyHexMesh") == "snappy" and to_key(ENGINE, "cfMesh") == "cfmesh"

@@ -58,10 +58,10 @@ def test_our_own_sentences_keep_their_words():
 
 
 def test_a_tool_name_in_a_sentence_becomes_what_it_builds():
-    assert ET.plain_reason("snappyHexMesh left 3 cells inverted") == "Cube mesh left 3 cells inverted"
+    assert ET.plain_reason("snappyHexMesh left 3 cells inverted") == "A snapped cube mesh left 3 cells inverted"
     assert ET.without_tool_names("mesh it with snappyHexMesh or cfMesh, which take any mix") == \
-        "mesh it with cube mesh or second cube mesh, which take any mix"
-    assert ET.without_tool_names("a snappyHexMesh mesh") == "a cube mesh"
+        "mesh it with a snapped cube mesh or an even-layer cube mesh, which take any mix"
+    assert ET.without_tool_names("a snappyHexMesh mesh") == "a snapped cube mesh"
     assert ET.without_tool_names("an OpenFOAM mesh and a Fluent .msh") == "an OpenFOAM mesh and a Fluent .msh"
     assert ET.without_tool_names("the frontal area is 2 m2") == "the frontal area is 2 m2"
 
@@ -88,7 +88,7 @@ def test_a_refusal_the_result_says_is_plain():
         what, _ = FC.describe(cause, {"engine": "vmtk", "reason": REAL[0][0]})
         _plain(what)
     what, _ = FC.describe("not_built", {"engine": "snappy", "reason": REAL[0][0]})
-    assert what.startswith("No mesh was built: cube mesh could not prepare its input") and REAL[0][1] in what
+    assert what.startswith("No mesh was built: the snapped cube mesh could not prepare its input") and REAL[0][1] in what
 
 
 def test_the_staging_note_and_the_wrap_note_are_plain():
@@ -96,7 +96,7 @@ def test_the_staging_note_and_the_wrap_note_are_plain():
     note = _staging_note(SimpleNamespace(engine="vmtk"),
                          SimpleNamespace(facts={"reason": "[VMTK] stopped: RuntimeError: vtkPolyData::GetPoint"}))
     _plain(note)
-    assert note.startswith("Tube mesh could not prepare its input") and ET.OWN_ERROR in note
+    assert note.startswith("The tube mesh could not prepare its input") and ET.OWN_ERROR in note
     note = cw.step_note("bodyfit", "snappy", REAL[0][0])
     _plain(note)
     assert REAL[0][1] in note
@@ -108,9 +108,10 @@ def test_a_chat_reply_names_no_tool_and_keeps_its_sentence():
     r = ChatResponse(session_id=uuid.uuid4(), reply="I'd mesh this with snappyHexMesh. cfMesh would also work. Gmsh's "
                                                    "tets are another way. OK?",
                      then={"reply": "Use VMTK for the tube?", "choices": []})
-    assert r.reply == ("I'd mesh this with cube mesh. Second cube mesh would also work. Tetrahedral or shell mesh's "
+    assert r.reply == ("I'd mesh this with a snapped cube mesh. An even-layer cube mesh would also work. The tetrahedral or shell "
+                       "mesh's "
                        "tets are another way. OK?")
-    assert r.then["reply"] == "Use tube mesh for the tube?"
+    assert r.then["reply"] == "Use a tube mesh for the tube?"
 
 
 def test_the_stored_reply_names_no_tool_and_the_users_turn_is_kept():
@@ -123,6 +124,6 @@ def test_the_stored_reply_names_no_tool_and_the_users_turn_is_kept():
     repo.get_internal = get_internal                                              # type: ignore[method-assign]
     asyncio.run(repo.append_message(None, uuid.uuid4(), "user", "use cfMesh please"))
     asyncio.run(repo.append_message(None, uuid.uuid4(), "assistant", "cfMesh it is."))
-    assert [m["content"] for m in s.messages] == ["use cfMesh please", "Second cube mesh it is."]
+    assert [m["content"] for m in s.messages] == ["use cfMesh please", "An even-layer cube mesh it is."]
     from meshpipeline.agents.intake.vocabulary import engines_named_in
     assert engines_named_in(s.messages[0]["content"]) == ["cfmesh"]          # the typed name still finds its engine

@@ -141,7 +141,7 @@ def test_the_models_second_thoughts_on_the_same_case_change_nothing():
         _resp([_tool_call("propose_engine_selection", json.dumps({"engine": "cfmesh"}))]),
         _resp(content="Five layers it is."),
     ])
-    assert "Not changed: cube mesh is the selected engine" in seen[-1]["content"], seen[-1]["content"]
+    assert "Not changed: snapped cube mesh is the selected engine" in seen[-1]["content"], seen[-1]["content"]
     assert out["intake_gate"]["selection"]["engine"] == "snappy"
 
 
@@ -165,7 +165,7 @@ def test_an_engine_the_user_typed_that_cannot_do_the_new_analysis_is_said_plainl
         _resp(content="cfMesh cannot mesh the part for a stress analysis, so Gmsh is used."),
     ])
     said = seen[-1]["content"]
-    assert "second cube mesh, the engine the user chose earlier, cannot mesh this part for" in said, said
+    assert "even-layer cube mesh, the engine the user chose earlier, cannot mesh this part for" in said, said
     assert "tetrahedral or shell mesh is used. Tell the user that in one plain sentence." in said, said
     assert out["intake_gate"]["selection"]["engine"] == "gmsh"
     # ...and when the model proposes the user's own engine again, the one that can is used all the same

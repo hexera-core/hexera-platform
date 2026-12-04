@@ -285,11 +285,12 @@ def clean_reason(reason: object) -> str:
     return text[:600].rstrip(".")
 
 
-def engine_who(f: Mapping, engine: str, default: str = "") -> str:
-    """WORD-tmp9: the engine a sentence names, as the user reads it - never its key or its tool's name."""
+def engine_who(f: Mapping, engine: str, default: str = "", article: str = "") -> str:
+    """WORD-tmp9: the engine a sentence names, as the user reads it - never its key or its tool's name; `article`
+    ("the") where the sentence uses it as a noun."""
     from meshpipeline.contracts.engine_text import engine_words
     raw = str(f.get("engine") or engine or "").strip()
-    return engine_words(raw) if raw else default
+    return engine_words(raw, article=article) if raw else default
 
 
 def _contract(f: Mapping) -> tuple[str, str]:
@@ -614,7 +615,7 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                 "complete mesh to check. This is usually on our side, not your geometry's.",
                 f"You can run it again: {_RUN_AGAIN}.")
     if c is FailureCause.NOT_BUILT:
-        who = engine_who(f, engine, "The engine")
+        who = engine_who(f, engine, "the engine", article="the")
         reason = clean_reason(f.get("reason"))
         if f.get("setup") and reason:
             # the APPROVED SETUP is what the engine cannot build (a symmetry plane with no cut

@@ -32,7 +32,7 @@ from meshpipeline.agents.intake.loop_policy import engine_nudge
 
 _ENGINES = {"snappy": "snappyHexMesh", "cfmesh": "cfMesh", "gmsh": "Gmsh", "vmtk": "VMTK"}
 _REASON = "it fits the mesh to the nozzle's curved walls and grows thin layers along them"
-_QUESTION = ("I'd mesh this with cube mesh: it fits the mesh to the nozzle's curved walls and grows "
+_QUESTION = ("I'd mesh this with a snapped cube mesh: it fits the mesh to the nozzle's curved walls and grows "
              "thin layers along them. OK, or do you use a different mesher?")
 _NUDGES = (turn.ENGINE_SETTLED_NUDGE, turn.ENGINE_UNSETTLED_NUDGE)
 #: The words a reply used to narrate its bookkeeping with.
@@ -43,7 +43,7 @@ _BOOKKEEPING = ("assum", "unconfirmed", "unstated", "carry forward", "carried fo
 def test_the_engine_question_is_one_plain_line_with_the_proposal_and_its_reason():
     assert es.render_selection_statement("snappy", _REASON) == _QUESTION
     # the name a user reads, never the registry key; no bookkeeping around the yes/no
-    assert es.render_selection_statement("gmsh") == ("I'd mesh this with tetrahedral or shell mesh. OK, or do you use a "
+    assert es.render_selection_statement("gmsh") == ("I'd mesh this with a tetrahedral or shell mesh. OK, or do you use a "
                                                   "different mesher?")
     for engine in _ENGINES:
         text = es.render_selection_statement(engine, "it suits this part").lower()
@@ -72,7 +72,7 @@ def test_the_reason_is_printed_as_one_plain_line(reason, shown):
 def test_a_reason_that_cannot_stand_in_front_of_the_user_is_left_out(reason):
     assert es.proposal_reason("snappy", reason) == ""
     assert es.render_selection_statement("snappy", reason) == \
-        "I'd mesh this with cube mesh. OK, or do you use a different mesher?"
+        "I'd mesh this with a snapped cube mesh. OK, or do you use a different mesher?"
 
 
 # --------------------------------------------------------- answers to the engine question ----

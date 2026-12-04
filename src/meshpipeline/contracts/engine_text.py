@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from meshpipeline.contracts.display_names import MESH_ENGINES, TOOL_NAMES
+from meshpipeline.contracts.display_names import MESH_ENGINES, NAMED_ENGINES, TOOL_NAMES
 
 RULE = "WORD-tmp9"
 
@@ -77,35 +77,64 @@ def known(text: str) -> str:
     return ""
 
 
-def _engine_words(name: str) -> str:
+#: Words before a name that already say which one: no article is added after them.
+_DETERMINERS = frozenset({"a", "an", "the", "this", "that", "these", "those", "its", "their", "your", "our", "my",
+                          "his", "her", "each", "every", "one", "any", "no", "another", "which", "what", "whose",
+                          "same", "other"})
+
+
+def _engine_words(name: str) -> tuple[str, bool]:
+    """(the plain words for a tool's name, whether they are a description that takes an article)."""
     key = _ENGINE_OF.get(name.lower())
-    if key:
-        return MESH_ENGINES.get(key, "the mesher")
-    return _INSIDE.get(name.lower(), "the mesher")
+    if key and key in MESH_ENGINES:
+        return MESH_ENGINES[key], key not in NAMED_ENGINES
+    return _INSIDE.get(name.lower(), "the mesher"), False
 
 
-def engine_words(name: object) -> str:
+def _with_article(words: str, article: str) -> str:
+    if not article:
+        return words
+    art = article if article != "a" else ("an" if words[:1].lower() in "aeiou" else "a")
+    return f"{art} {words}"
+
+
+def engine_words(name: object, *, article: str = "") -> str:
     """One engine named inside a sentence, as the user reads it: its key, its tool's name or its plain name in -
-    its plain name out ("snappy", "snappyHexMesh" -> "cube mesh"); anything else as written, with no tool's name."""
+    its plain name out ("snappy", "snappyHexMesh" -> "snapped cube mesh"; with `article` "the": "the snapped cube
+    mesh"; "hex core" never takes one); anything else as written, with no tool's name."""
     raw = str(name or "").strip()
     if raw in MESH_ENGINES:
-        return MESH_ENGINES[raw]
+        return _with_article(MESH_ENGINES[raw], article if raw not in NAMED_ENGINES else "")
+    plain = {v.lower(): k for k, v in MESH_ENGINES.items()}.get(raw.lower())
+    if plain is not None:
+        # a record that kept the plain name ("snapped cube mesh") reads like the key it is
+        return _with_article(MESH_ENGINES[plain], article if plain not in NAMED_ENGINES else "")
     if raw.lower() in _ENGINE_OF or raw.lower() in _INSIDE:
-        return _engine_words(raw)
+        words, takes = _engine_words(raw)
+        return _with_article(words, article if takes else "")
     return without_tool_names(raw)
 
 
 def without_tool_names(text: str) -> str:
-    """`text` with every tool name replaced by the plain name of what it builds ("snappyHexMesh" -> "cube mesh"),
-    a sentence that opens with one opening with a capital, and "cube mesh mesh" said once."""
+    """`text` with every tool name replaced by the plain name of what it builds, grammatical where it stood as a
+    proper noun: "I'd mesh this with snappyHexMesh. cfMesh would also work." -> "I'd mesh this with a snapped cube
+    mesh. An even-layer cube mesh would also work." An article is added unless a word before already says which
+    ("the cfMesh layers" -> "the even-layer cube mesh layers"); a possessive takes "the"; a sentence that opens with
+    one opens with a capital; "cube mesh mesh" is said once."""
     def sub(m: re.Match) -> str:
-        words = _engine_words(m.group(1)) + ("'s" if m.group(0).lower().endswith("'s") else "")
+        words, takes = _engine_words(m.group(1))
+        possessive = m.group(0).lower().endswith("'s")
         before = m.string[:m.start()].rstrip(" \"'(")
+        prev = re.search(r"([A-Za-z]+)$", before)
+        if takes and not (prev and prev.group(1).lower() in _DETERMINERS):
+            words = _with_article(words, "the" if possessive else "a")
+        words += "'s" if possessive else ""
         if not before or before[-1] in ".!?\n":
             words = words[:1].upper() + words[1:]
         return words
     out = _TOOL.sub(sub, str(text or ""))
     out = re.sub(r"\b(mesh|fill)\s+\1\b", r"\1", out, flags=re.I)      # "a cube mesh mesh" -> "a cube mesh"
+    out = re.sub(r"\b(the|a|an)\s+(?:the|a|an)\s+", r"\1 ", out, flags=re.I)   # "the the tetrahedral fill"
     return out
 
 
@@ -130,4 +159,4 @@ def has_tool_name(text: object) -> bool:
     return bool(_TOOL.search(str(text or "")))
 
 
-__all__ = ["OWN_ERROR", "RULE", "has_tool_name", "known", "plain_reason", "without_tool_names"]
+__all__ = ["OWN_ERROR", "RULE", "engine_words", "has_tool_name", "known", "plain_reason", "without_tool_names"]

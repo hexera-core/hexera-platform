@@ -8,14 +8,18 @@ from typing import Final
 #: Mesh engines. Keys are the registry names (the folder under `engines/`).
 MESH_ENGINES: Final[dict[str, str]] = {
     "bodyfit":            "hex core",
-    "cfmesh":             "second cube mesh",
+    "cfmesh":             "even-layer cube mesh",
     "gmsh":               "tetrahedral or shell mesh",
     "netgen":             "tetrahedral mesh with wall layers",
-    "snappy":             "cube mesh",
+    "snappy":             "snapped cube mesh",
     "snappy_multiregion": "cube mesh, one per region",
     "snapgrid":           "cube mesh, one per part",
     "vmtk":               "tube mesh",
 }
+
+#: Engines whose name is a NAME ("hex core"), said without an article; every other one is a description ("a snapped
+#: cube mesh") and takes one where a sentence uses it as a noun (registry.engine_label's `article`).
+NAMED_ENGINES: Final = frozenset({"bodyfit"})
 
 #: WORD-tmp5 amended (WORD-tmp9, 4 Dec, the owner's rule): WHAT EACH ENGINE BUILDS, the name beside "Engine:" in the
 #: run box and the result - the mesh it makes in plain words, and NO TOOL NAME anywhere a user reads it (run box, chat,
@@ -56,10 +60,10 @@ def engine_builds(key: str) -> str:
 MESH_ENGINE_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "bodyfit": ("hexcore", "hex-core", "CAD-fitted", "cad fitted", "cadfitted", "body-fitted", "body fitted"),
     # WORD-tmp9: the tools' own names, never shown, still read when typed
-    "cfmesh": ("cfMesh", "cartesianMesh"),
+    "cfmesh": ("cfMesh", "cartesianMesh", "even layer cube mesh"),
     "gmsh": ("Gmsh",),
     "netgen": ("Netgen",),
-    "snappy": ("snappyHexMesh", "snappy hex mesh"),
+    "snappy": ("snappyHexMesh", "snappy hex mesh", "cube mesh"),        # plain "cube mesh": the first of the two
     "snappy_multiregion": ("snappyHexMesh multi-region",),
     "snapgrid": ("Snap-grid multi-region (ECXML)", "snap-grid", "snapgrid multi-region"),
     "vmtk": ("VMTK",),

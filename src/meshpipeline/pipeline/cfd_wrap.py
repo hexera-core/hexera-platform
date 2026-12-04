@@ -235,7 +235,7 @@ def _failed_engines(state: Mapping) -> list[str]:
 def opening_note(state: Mapping, engine: str) -> str:
     """What the user reads as the rung starts."""
     from meshpipeline.pipeline import engine_fallback as lad
-    names = [lad.engine_label(e) for e in _failed_engines(state)]
+    names = [lad.engine_label(e, article='the') for e in _failed_engines(state)]
     who = (f"{names[0][:1].upper()}{names[0][1:]} could not" if len(names) == 1 else
            f"Neither {names[0]} nor {names[1]} could" if len(names) == 2 else
            f"None of {', '.join(names[:-1])} and {names[-1]} could") if names else "No engine could"
@@ -243,7 +243,7 @@ def opening_note(state: Mapping, engine: str) -> str:
     why = f": {failure.reason}" if failure is not None else ""
     return (f"{who} mesh the surface as drawn{why}. Last try: I am wrapping it into a clean, closed "
             f"surface that follows your CAD to within a measured distance, closing only gaps "
-            f"narrower than that, and meshing the wrap with {lad.engine_label(engine)}. Your file "
+            f"narrower than that, and meshing the wrap with {lad.engine_label(engine, article='a')}. Your file "
             "is not changed, and the result will say how far the wrap lies from your CAD.")
 
 
@@ -407,11 +407,11 @@ def step_note(frm: str, to: str, reason: str) -> str:
     reason = clean_reason(reason)                  # WORD-tmp9: the mesher's words as a user reads them
     why = f" ({reason})" if reason else ""
     if to == DEGRADED_ENGINE:
-        return (f"{lad.engine_label(frm, start=True)} could not mesh the wrapped surface either{why}. Last step: "
-                f"the {lad.engine_label(to)} fills the same wrapped surface with tetrahedra, without wall "
+        return (f"{lad.engine_label(frm, start=True, article='the')} could not mesh the wrapped surface either{why}. "
+                f"Last step: {lad.engine_label(to, article='the')} fills the same wrapped surface with tetrahedra, without wall "
                 "layers - a degraded mesh, said as one beside it.")
-    return (f"{lad.engine_label(frm, start=True)} could not mesh the wrapped surface{why}. Trying "
-            f"{lad.engine_label(to)} on the same wrapped surface.")
+    return (f"{lad.engine_label(frm, start=True, article='the')} could not mesh the wrapped surface{why}. Trying "
+            f"{lad.engine_label(to, article='a')} on the same wrapped surface.")
 
 
 def write_request(workspace: Path, state: Mapping) -> bool:
@@ -523,9 +523,9 @@ def caveat_lines(c: Mapping) -> list[str]:
                          "there before trusting results near it.")
     for d in c.get("done") or []:
         if isinstance(d, Mapping) and d.get("engine"):
-            lines.append(f"    {lad.engine_label(str(d['engine']))} could not mesh the wrapped surface"
+            lines.append(f"    {lad.engine_label(str(d['engine']), start=True, article='the')} could not mesh the wrapped surface"
                          + (f" ({d.get('reason')})" if d.get("reason") else "") + "; "
-                         + f"{lad.engine_label(str(c.get('engine') or ''))} took over.")
+                         + f"{lad.engine_label(str(c.get('engine') or ''), article='the')} took over.")
     if c.get("degraded"):
         lines.append("    DEGRADED: this is a tetrahedral mesh without wall layers, the rung's last "
                      "step. Use it for a first look; near-wall results (shear, heat transfer) need "

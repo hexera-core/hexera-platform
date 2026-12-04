@@ -169,7 +169,7 @@ def test_the_notes_line_never_vanishes_when_the_run_moved_to_another_engine(tmp_
              "engine_ladder": {"attempts": [{"attempt": 1, "engine": "vmtk", "kind": "engine"},
                                             {"attempt": 2, "engine": "snappy", "kind": "passed"}]}}
     (line,) = _notes_remarks(state)
-    assert line.startswith("they went to every attempt of this run (tube mesh, then cube mesh)")
+    assert line.startswith("they went to every attempt of this run (tube mesh, then snapped cube mesh)")
     assert un.result_lines([line])[0].startswith("From your notes: they went to every attempt")
     un.record_remark(tmp_path, "refined the merge region", by="snappy_planner")
     assert _notes_remarks(state) == ["refined the merge region"]

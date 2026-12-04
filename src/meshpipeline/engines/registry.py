@@ -73,13 +73,18 @@ def spec_or_default(name: str) -> EngineSpec:
         return ENGINE_CATALOG[DEFAULT_ENGINE]
 
 
-def engine_label(name: str, *, start: bool = False) -> str:
+def engine_label(name: str, *, start: bool = False, article: str = "") -> str:
     """`start`: the name opens a sentence. A name in plain lower-case words ("hex core") takes a capital there
-    ("Hex core"); a name with capitals of its own is never changed."""
-    from meshpipeline.contracts.display_names import display_name
+    ("Hex core"); a name with capitals of its own is never changed. `article` ("a" or "the"): the engine used as a
+    noun - "Trying a snapped cube mesh next", "The tube mesh could not mesh this shape"; an engine whose name is a
+    name (display_names.NAMED_ENGINES: "hex core") takes none (WORD-tmp9)."""
+    from meshpipeline.contracts.display_names import MESH_ENGINES, NAMED_ENGINES, display_name
     label = display_name("mesh_engine", name)
+    if article and name in MESH_ENGINES and name not in NAMED_ENGINES:
+        art = article if article != "a" else ("an" if label[:1].lower() in "aeiou" else "a")
+        label = f"{art} {label}"
     first = label.split(" ", 1)[0]
-    if start and first.isalpha() and first.islower():
+    if start and first[:1].isalpha() and first == first.lower():
         return label[:1].upper() + label[1:]
     return label
 

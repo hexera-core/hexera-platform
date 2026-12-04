@@ -42,8 +42,8 @@ def test_the_name_the_user_reads():
     assert engine_label("bodyfit") == "hex core"
     assert engine_label("bodyfit", start=True) == "Hex core"
     # WORD-tmp9: every engine reads as what it builds, never a tool's name
-    assert engine_label("snappy", start=True) == "Cube mesh"
-    assert engine_label("cfmesh", start=True) == "Second cube mesh"
+    assert engine_label("snappy", start=True) == "Snapped cube mesh"
+    assert engine_label("cfmesh", start=True) == "Even-layer cube mesh"
     assert V.humanize("bodyfit stepped aside") == "hex core stepped aside"
 
 

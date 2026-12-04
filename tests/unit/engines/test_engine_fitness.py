@@ -346,7 +346,7 @@ def test_a_quality_fault_outweighs_the_pass_rate_and_the_reason_says_so():
     assert cf.score > sn.score                       # cfMesh still has the better pass record
     assert rec.engine == "snappy", [f.as_dict() for f in rec.fits]
     assert F.quality_fault(cf.evidence) and not F.quality_fault(sn.evidence)
-    assert "recommended over second cube mesh" in rec.reason and "24 of its 38 meshes" in rec.reason
+    assert "recommended over even-layer cube mesh" in rec.reason and "24 of its 38 meshes" in rec.reason
     assert F.fit_words(cf) == "quality concerns"
     assert [f.engine for f in rec.fits] == ["snappy", "cfmesh"]      # both stay; the user picks
 
@@ -438,7 +438,7 @@ def test_the_home_engine_goes_first_even_behind_on_the_record(vmtk_home):
     assert top.home and top.rule == "ENG-2" and rec.fit_of("cfmesh").rule == "ENG-4"
     # 19/20 is good but not clearly better: its lower bound (76%) is under VMTK's upper bound (88%)
     assert "first as the home engine for long passages about as wide as their openings" in rec.reason
-    assert "second cube mesh's record here does not clearly beat it (19 of 20 against 14 of 19)" in rec.reason
+    assert "even-layer cube mesh's record here does not clearly beat it (19 of 20 against 14 of 19)" in rec.reason
 
 
 def test_a_challenger_overrides_home_only_when_it_clearly_wins(vmtk_home):
@@ -609,4 +609,4 @@ def test_the_committed_table_keeps_the_juncture_flow_sting_on_snappy():
     assert rec.engine == "snappy", [f.as_dict() for f in rec.fits]
     cf = rec.fit_of("cfmesh")
     assert F.quality_fault(cf.evidence), cf.as_dict()
-    assert "recommended over second cube mesh" in rec.reason
+    assert "recommended over even-layer cube mesh" in rec.reason

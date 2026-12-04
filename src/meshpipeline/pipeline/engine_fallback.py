@@ -661,10 +661,10 @@ class Rung:
                 "changes": list(self.changes), "kind_only": self.kind_only}
 
 
-def engine_label(name: str, *, start: bool = False) -> str:
+def engine_label(name: str, *, start: bool = False, article: str = "") -> str:
     try:
         from meshpipeline.engines.registry import engine_label as _label
-        return _label(name, start=start) or name
+        return _label(name, start=start, article=article) or name
     except Exception:  # noqa: BLE001 - a label must never break a decision
         return name
 
@@ -1433,11 +1433,11 @@ def with_switch(record: Mapping, *, attempt: int, frm: str, to: str, failure: Fa
 def switch_note(frm: str, to: str, failure: Failure, changes: tuple[str, ...] = ()) -> str:
     if changes:
         # SW-16: another kind of mesh - said plainly, before it is built
-        return (f"{engine_label(frm, start=True)} could not mesh this shape: {failure.reason}. Trying "
-                f"{engine_label(to)} next - same boundaries, same units and the same settings you "
+        return (f"{engine_label(frm, start=True, article='the')} could not mesh this shape: {failure.reason}. Trying "
+                f"{engine_label(to, article='a')} next - same boundaries, same units and the same settings you "
                 f"approved, but {'; '.join(_unyou(c) for c in changes)}.")
-    return (f"{engine_label(frm, start=True)} could not mesh this shape: {failure.reason}. Trying "
-            f"{engine_label(to)} next - same boundaries, same units, same settings you approved.")
+    return (f"{engine_label(frm, start=True, article='the')} could not mesh this shape: {failure.reason}. Trying "
+            f"{engine_label(to, article='a')} next - same boundaries, same units, same settings you approved.")
 
 
 def _unyou(change: str) -> str:
@@ -1544,11 +1544,11 @@ def _fewer_layers(state: Mapping, engine: str, failure: Failure) -> dict | None:
     # NAME THE CAUSE THAT HAPPENED. A review failure is a mesh that was built and passed every
     # automatic check; telling that user the mesher "could not finish" it with their layers sent
     # them to approve a change for a failure that never occurred.
-    why = (f"{engine_label(engine, start=True)} built the mesh and it passed every automatic check, but the "
+    why = (f"{engine_label(engine, start=True, article='the')} built the mesh and it passed every automatic check, but the "
            f"review found its {lr.count} near-wall layers missing from the wall. Fewer layers "
            "usually grow where a full stack cannot."
            if failure.cause == "review" else
-           f"{engine_label(engine, start=True)} could not finish this mesh with the {lr.count} near-wall "
+           f"{engine_label(engine, start=True, article='the')} could not finish this mesh with the {lr.count} near-wall "
            f"layers you asked for: {failure.reason}. Fewer layers usually fixes this.")
     return {"kind": "fewer_layers", "engine": engine, "same_contract": False,
             "layers_from": lr.count, "layers_to": fewer,
@@ -1585,12 +1585,12 @@ def _passages_offer(st: Mapping, engine: str, head: str, *, tried: set[str]) -> 
     held = [e for e in held_back_by_passages(st) if e not in tried]
     if not n or n < 2 or not held:
         return None
-    names = _and([engine_label(e) for e in held])
+    names = _and([engine_label(e, article='the') for e in held])
     me = engine_label(engine)
     again = covers_case(engine, st) and bool(engine)
     ways = ("Two ways on: split the file into one file per passage, each with its own openings, "
             f"and upload them one at a time - {names} can mesh each of them too; or reply "
-            f"\"use {me}\" and I will run {me} on the whole case again." if again else
+            f"\"use {me}\" and I will run {engine_label(engine, article='the')} on the whole case again." if again else
             "The way on: split the file into one file per passage, each with its own openings, "
             f"and upload them one at a time - {names} can mesh each of them.")
     return {"kind": "passages", "engine": engine if again else "", "same_contract": again,
@@ -1619,7 +1619,7 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
     same = [r for r in rungs if r.same_contract]
     ran = [e for e in order if any(isinstance(a, Mapping) and a.get("engine") == e
                                    for a in (record.get("attempts") or []))] or [engine]
-    names = [engine_label(e) for e in ran]
+    names = [engine_label(e, article='the') for e in ran]
     who = (f"{names[0][:1].upper()}{names[0][1:]} could not" if len(names) == 1 else
            f"Neither {names[0]} nor {names[1]} could" if len(names) == 2 else
            f"None of {', '.join(names[:-1])} and {names[-1]} could")
@@ -1637,12 +1637,12 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
     if same:
         to = same[0].engine
         why = ("Nothing was built, and I did not switch engines without asking." if by_design else
-               f"You chose {engine_label(engine)}, so I did not switch engines without asking."
+               f"You chose {engine_label(engine, article='a')}, so I did not switch engines without asking."
                if not may_switch_on_its_own(state) else
                "There was no attempt or time left to try it in this run.")
         return {"kind": "engine", "engine": to, "same_contract": True, "changes": [],
                 "reply": f"use {engine_label(to)}",
-                "text": (f"{head} {engine_label(to, start=True)} can build the same mesh - same boundaries, "
+                "text": (f"{head} {engine_label(to, start=True, article='a')} can build the same mesh - same boundaries, "
                          f"same units, same settings. {why} Reply \"use {engine_label(to)}\" "
                          "and I will set that run up.").strip()}
     fewer = _fewer_layers(state, engine, failure)
@@ -1652,7 +1652,7 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
             # say why no other engine was tried: they would refuse the case's passages
             fewer = {**fewer, "text": (f"{fewer['text']} (No other engine was tried: the openings "
                                        f"lie on {passages_of(st)} separate passages, and "
-                                       f"{_and([engine_label(e) for e in held])} "
+                                       f"{_and([engine_label(e, article='the') for e in held])} "
                                        f"{_per_job(st, held, passages_of(st) or 0)}.)")}
         return fewer
     if rungs:
@@ -1660,7 +1660,7 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
         diff = "; ".join(rungs[0].changes)
         return {"kind": "engine", "engine": to, "same_contract": False,
                 "changes": list(rungs[0].changes), "reply": f"use {engine_label(to)}",
-                "text": (f"{head} {engine_label(to, start=True)} can mesh it, but not exactly as you "
+                "text": (f"{head} {engine_label(to, start=True, article='a')} can mesh it, but not exactly as you "
                          f"approved: {diff}. I did not switch without asking. Reply "
                          f"\"use {engine_label(to)}\" if that works for you.").strip()}
     split = _passages_offer(st, engine, head, tried=tried)
@@ -1769,7 +1769,7 @@ def delivered_note(record: Mapping) -> str:
             # the closing above say all of it - "this is the mesh from attempt 1" adds nothing but a contradiction
             return ""
         text = (f"This is the mesh from attempt {picked.get('attempt')}, built with "
-                f"{engine_label(by)}: {why}.")
+                f"{engine_label(by, article='a')}: {why}.")
         if kind:
             text += (" It is another kind of mesh than the one approved: "
                      + "; ".join(c.replace("you would get ", "you get ", 1) for c in kind) + ".")
@@ -1781,13 +1781,13 @@ def delivered_note(record: Mapping) -> str:
         return ""
     changes = [str(c) for s in switches for c in (s.get("changes") or []) if str(c).strip()]
     if changes:
-        return (f"The first engine, {engine_label(str(first.get('from')))}, could not mesh this "
+        return (f"The first engine, {engine_label(str(first.get('from')), article='the')}, could not mesh this "
                 f"shape ({first.get('reason')}), so this mesh was built with "
-                f"{engine_label(str(last.get('to')))} - same boundaries, same units, same settings "
+                f"{engine_label(str(last.get('to')), article='a')} - same boundaries, same units, same settings "
                 f"you approved, but {'; '.join(c.replace('you would get ', 'you get ', 1) for c in changes)}.")
-    return (f"The first engine, {engine_label(str(first.get('from')))}, could not mesh this shape "
+    return (f"The first engine, {engine_label(str(first.get('from')), article='the')}, could not mesh this shape "
             f"({first.get('reason')}), so this mesh was built with "
-            f"{engine_label(str(last.get('to')))} - same boundaries, same units, same settings "
+            f"{engine_label(str(last.get('to')), article='a')} - same boundaries, same units, same settings "
             "you approved.")
 
 

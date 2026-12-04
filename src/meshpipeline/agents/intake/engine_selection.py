@@ -666,7 +666,7 @@ def render_selection_statement(engine: str, reason: str = "") -> str:
     bookkeeping around a yes/no, and no reason at all. A plain yes (or "your call") to it is read
     by the application before the model runs (`confirm_by_assent`); naming another engine is a
     new choice."""
-    shown = engine_label(engine)
+    shown = engine_label(engine, article='a')
     why = proposal_reason(engine, reason)
     opening = f"I'd mesh this with {shown}: {why}." if why else f"I'd mesh this with {shown}."
     return f"{opening} OK, or do you use a different mesher?"

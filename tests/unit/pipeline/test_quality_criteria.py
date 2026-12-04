@@ -78,7 +78,7 @@ def test_render_report_carries_measured_values_and_links():
 
 def test_render_defaults_block_covers_both_engines_with_links():
     block = render_defaults_block()
-    assert "[cube mesh]" in block and "[second cube mesh]" in block
+    assert "[snapped cube mesh]" in block and "[even-layer cube mesh]" in block
     assert block.count("https://") >= 8
 
 

@@ -87,7 +87,7 @@ def test_no_regular_attempt_left_no_switch():
 def test_the_switch_is_said_with_what_changes_and_recorded_under_its_rule():
     d = _decide(_vmtk_failed("engine_timed_out"))
     note = lad.switch_note("vmtk", d.switch_to, d.failure, d.changes)
-    assert note.startswith("Tube mesh could not mesh this shape")
+    assert note.startswith("The tube mesh could not mesh this shape")
     assert "you will get an OpenFOAM mesh instead of a VTK (.vtu) mesh" in note
     rec = lad.with_switch({}, attempt=2, frm="vmtk", to=d.switch_to, failure=d.failure, why=d.why,
                           changes=d.changes)

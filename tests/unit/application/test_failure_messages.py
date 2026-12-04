@@ -57,7 +57,7 @@ CASES = [
      ["downstream is 4 reference lengths where you asked for 10"]),
     ("solvability", FailureCause.NOT_SOLVABLE, {}, ["did not converge"]),
     ("finalize", FailureCause.ENGINE_CRASHED, {"engine": "snappyHexMesh"},
-     ["The mesher (cube mesh) stopped before it finished"]),
+     ["The mesher (snapped cube mesh) stopped before it finished"]),
 ]
 
 

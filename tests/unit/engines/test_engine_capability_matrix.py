@@ -383,14 +383,14 @@ def test_a_comparison_lists_the_engines_that_cannot_take_the_file_as_needing_ano
     surf = recommend_compatible_engines("internal_cfd", "fluid-domain", "3D",
                                         patches=list(_PATCHES["internal"]), authorized=True,
                                         geometry_form="surface")
-    assert {"second cube mesh", "cube mesh"} <= set(surf["compatible_engines"])
+    assert {"even-layer cube mesh", "snapped cube mesh"} <= set(surf["compatible_engines"])
     assert not set(surf.get("needs_other_input") or []) & set(_SURFACE_TAKERS)
     cad_recs = recommend_compatible_engines("internal_cfd", "fluid-domain", "3D",
                                             patches=list(_PATCHES["internal"]), authorized=True,
                                             geometry_form="cad")
     verdicts = {c["engine"]: c["verdict"] for c in cad_recs["candidates"]}
     # from a CAD solid they can (VMTK's own wall-layer question is still to ask: incomplete)
-    assert verdicts["cube mesh"] == "supported" and verdicts["tube mesh"] != "impossible"
+    assert verdicts["snapped cube mesh"] == "supported" and verdicts["tube mesh"] != "impossible"
 
 
 def _intake(form: str, declared=("internal_cfd", "fluid-domain")):

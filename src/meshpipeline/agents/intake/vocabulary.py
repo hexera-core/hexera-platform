@@ -193,8 +193,9 @@ def engines_named_in(text: str, selected: str = "") -> list[str]:
 
 #: An alias that is also a plain description (display_names.MESH_ENGINE_ALIASES): read with care.
 #: WORD-tmp9: the engines' plain names ("cube mesh", "tube mesh") are descriptions too - "a cube mesh around the car"
-#: names no engine; "use the cube mesh mesher" or "use cube mesh." does.
-_DESCRIPTIVE: Final = frozenset({"body-fitted", "body fitted", "cube mesh", "second cube mesh",
+#: names no engine; "use the cube mesh mesher" or "use cube mesh." does. The two coined ones, "snapped cube mesh" and
+#: "even-layer cube mesh", describe nothing else and are always a name.
+_DESCRIPTIVE: Final = frozenset({"body-fitted", "body fitted", "cube mesh",
                                  "cube mesh, one per region", "cube mesh, one per part", "tube mesh",
                                  "tetrahedral or shell mesh", "tetrahedral mesh with wall layers"})
 
