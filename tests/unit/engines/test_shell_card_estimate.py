@@ -18,7 +18,6 @@ def _plate_step(path):
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
     from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-
     from tests.cad_fixtures import _write_step
 
     plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 120.0, 80.0, 3.0).Shape()
