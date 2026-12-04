@@ -119,7 +119,7 @@ def test_a_skin_with_no_sharp_edge_near_is_left_as_it_is():
     assert len(F2) == len(F) and np.array_equal(parent, np.arange(len(F))) and rec.get("edge_points", 0) == 0
 
 
-def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int):
+def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int, remesh_fails: int = 0):
     """The stage end to end with the wrap and the remesh stood in for; the first `crossing_walls` walls the gate sees
     cross themselves (12 triangles at the sphere's top)."""
     from meshpipeline.cad.alpha_wrap import features as FE
@@ -144,6 +144,8 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int):
 
     def fake_remesh(Vr, Fr, workdir, *, hmax, patch=None, **_kw):
         remeshed.append(len(Fr))
+        if len(remeshed) <= remesh_fails:
+            raise RuntimeError("the surface remesh failed (mmgs exit 1)")
         return np.asarray(Vr, float), np.asarray(Fr, np.int64), {"hausdorff_mm": [hmax / 20.0]}
 
     def fake_recover(Vp, Fp, T, wet, *, pinned=None, **_kw):
@@ -193,3 +195,17 @@ def test_by_default_a_wall_that_crosses_itself_with_the_edges_is_made_once_more_
     out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
     assert len(remeshed) == 2 and "12 crossing triangles" in out["features"]["dropped"]
     assert "held_round_crossings" not in out["features"]
+
+
+def test_a_skin_with_edges_the_remesh_will_not_take_is_made_again_without_them(tmp_path, monkeypatch):
+    # LAD-cfd-tmp18: one bad triangle where an edge was laid never ends the run - the plain skin is re-meshed, and said
+    out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=1)
+    assert len(remeshed) == 2 and not out.get("refused")
+    assert "remesh failed" in out["features"]["dropped"]
+    assert "remesh_failed" not in out
+
+
+def test_a_plain_skin_the_remesh_will_not_take_is_still_refused(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    with pytest.raises(WR.WrapRefused):
+        _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=2)

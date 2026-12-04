@@ -198,15 +198,18 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                 return
             except WrapRefused as exc:
                 spots = rec.pop("crossed_with_features", None)
-                if spots is None:
+                failed = rec.pop("remesh_failed", None)
+                if spots is None and failed is None:
                     raise
                 for k in ("refused", "by_clock", "words"):
                     rec.pop(k, None)
                 t = time.monotonic()                 # (the failed wall's re-mesh and gate are in their own steps)
                 tries += 1
                 feats = rec["features"]
-                if tries > FEATURE_RETRIES or not len(spots):
-                    # ...a wall that still crosses itself with them is made without them, and said
+                if failed is not None or tries > FEATURE_RETRIES or not len(spots):
+                    # LAD-cfd-tmp18: a skin with the edges that the re-mesh would not take (a triangle of no area
+                    # where an edge was laid: the external batch's pipe part, mmgs "too bad quality") is made without
+                    # them, as is a wall that still crosses itself with them - and said
                     rec["features"] = {**feats, "dropped": exc.words}
                     break
                 # LAD-cfd-tmp18: where the wall crossed itself, the edges are left off (the skin there held as
@@ -270,6 +273,8 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
     except RM.ClockStop as exc:
         refuse(str(exc), by_clock=True)
     except RuntimeError as exc:
+        # (marked: a skin with the recovered edges that mmgs will not take is made again without them, _wall)
+        rec["remesh_failed"] = str(exc)
         refuse(str(exc))
     WL = rrec.pop("patch_labels", None)
     rec["remesh"] = rrec
