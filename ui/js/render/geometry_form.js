@@ -645,7 +645,7 @@ export function editsLine(served, body, p) {
   if (body.up_axis && body.up_axis !== (s.up_axis || "+z")) out.push(`up is ${body.up_axis} (was ${s.up_axis || "+z"})`);
   if (!out.length) return "";
   const listed = out.slice(0, MAX_EDITS), more = out.length - listed.length;
-  return "Noted your changes on the picture: " + listed.join("; ") + (more ? `; and ${more} more` : "") + ".";
+  return "Changed on the picture: " + listed.join("; ") + (more ? `; and ${more} more` : "") + ".";
 }
 
 /** Lock a form after it was accepted, and say so where the action was. */

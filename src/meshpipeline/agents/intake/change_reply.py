@@ -43,7 +43,7 @@ def _block_task() -> str:
 
 
 def _block_exceptions() -> str:
-    return ("If no_marks is there, no spot was marked: say you've noted it for the new run and that the result "
+    return ("If no_marks is there, no spot was marked: say you've kept it for the new run and that the result "
             "will say what came of it; never say it is set or applied. "
             "If marks_not_on_the_part is there, say plainly that those marks are not on the part, so you left them "
             "out. If marks_not_used is there, say plainly that their marks were not used because the part's list "
@@ -62,9 +62,9 @@ def _block_exceptions() -> str:
 def _block_examples() -> str:
     return ("Examples (the facts differ each time; never copy their numbers):\n"
             "They: 'make the edges around this hole finer, nowhere else' (Face 12 · round Ø15 mm marked; last run "
-            "29 min) -> 'Got it: finer mesh on the edges of that hole only (Face 12), nothing else changes. "
+            "29 min) -> 'Finer mesh on the edges of that hole only (Face 12), nothing else changes. "
             "Starting a new run; the last one took 29 min.'\n"
-            "They: '2 mm here' (2 faces marked, one mark off the part) -> 'Okay, 2 mm on Face 4 and Face 9 and "
+            "They: '2 mm here' (2 faces marked, one mark off the part) -> '2 mm on Face 4 and Face 9 and "
             "nothing else changes. One mark wasn't on the part, so I left it out. Starting a new run now.'\n")
 
 

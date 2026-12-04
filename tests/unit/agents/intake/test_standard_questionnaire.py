@@ -677,7 +677,8 @@ async def test_the_external_plan_carries_the_far_field_the_stage_confirmed(monke
 async def test_the_conditions_question_has_its_buttons_and_reads_a_named_fluid(monkeypatch):
     world = await _run(monkeypatch, [("say", "air flowing through this duct"), ("stage", INTERNAL_DECL)])
     asked = world.session.messages[-1]["content"]
-    assert asked.startswith(flow.INTERNAL_LEAD) and "air at 20 °C at 1 m/s at the inlet" in asked
+    # CHAT-new6: the fluid they named is never said as assumed
+    assert asked.startswith(flow.INTERNAL_TAKEN) and "air at 20 °C at 1 m/s at the inlet" in asked
     assert [c["label"] for c in pm.choices_for(asked)] == ["OK", "Resolve the wall (y⁺ ≈ 1)"]
 
 

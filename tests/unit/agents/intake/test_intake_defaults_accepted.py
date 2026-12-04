@@ -187,7 +187,7 @@ def test_a_unit_change_is_the_applications_and_the_model_converts_nothing():
     block = intake._block_geometry_check()
     assert "A LATER CHANGE OF UNIT IS THE APPLICATION'S, NOT YOURS" in block
     assert "never relabel, multiply or divide them yourself" in block
-    assert "'Noted: the file is in'" in block
+    assert "'The file is in'" in block
     assert "First RELABEL" not in block
 
 

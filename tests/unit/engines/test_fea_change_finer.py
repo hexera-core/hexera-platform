@@ -51,7 +51,7 @@ def test_the_accepted_reply_says_the_size_change_and_nothing_else_changes():
     f = CR.ChangeFacts(kind=CR.KIND_CHANGE, words="make the mesh finer around this hole only, nowhere else",
                        faces=[{"id": "Face_100", "label": "Face 100"}], marks=1, spots=1, last_run_minutes=3,
                        size_change=CR.SIZE_STEP_FINER)
-    assert CR.plain_reply(f) == ("Got it: finer on Face 100 only, about half the size the last mesh had there, and "
+    assert CR.plain_reply(f) == ("Finer on Face 100 only, about half the size the last mesh had there, and "
                                  "nothing else changes. Starting a new run; the last one took 3 min.")
     d = f.as_dict()
     assert d["size_change_there"] == CR.SIZE_STEP_FINER
