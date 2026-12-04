@@ -46,6 +46,40 @@ def _names(patches) -> dict:
     return out
 
 
+def _box_fields(patches, ground: dict | None) -> dict:
+    """LAD-cfd-912: the plan's box patches ({"box_patches": names, "box_roles": name -> approved type}, when split) and
+    the sentence of which box is built and why."""
+    from meshpipeline.engines.bodyfit import box_patches as BP
+    names, words = BP.box_choice(patches, ground)
+    out: dict = {"box_words": words, "rule_box": BP.RULE}
+    if names:
+        types = {str(p.get("name")): str(p.get("type") or "") for p in patches if isinstance(p, dict)}
+        out.update(box_patches=names, box_roles={n: types.get(n, "") for n in names.values()})
+    return out
+
+
+def reference_length_words(ff: dict, bmin, bmax, ax: int) -> str:
+    """Whose reference length the far field is measured in: the user's (they typed one, or it is not the body's own
+    length along the flow), else the body's length along the flow - our default. A plan that carries
+    `reference_length_typed` (or `reference_length_proposed`) is read by that flag; else the length is compared with
+    the body's own (within REF_SAME)."""
+    ref = ff.get("reference_length_m")
+    if not ref:
+        return "the body's length along the flow"
+    if ff.get("reference_length_typed") is not None:
+        typed = bool(ff.get("reference_length_typed"))
+    elif ff.get("reference_length_proposed") is not None:
+        typed = not bool(ff.get("reference_length_proposed"))
+    else:
+        own = float(bmax[ax]) - float(bmin[ax])
+        typed = own <= 0 or abs(float(ref) - own) > REF_SAME * own
+    return "your reference length" if typed else "the body's length along the flow (our default)"
+
+
+#: a reference length within this share of the body's own length along the flow is that length (our default)
+REF_SAME = 0.02
+
+
 def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax, ground: dict | None = None) -> None:
     """The reviewer's surface: the body under its wall name and the box under the far field's, its floor under the
     ground's when the body stands on one (metres)."""
@@ -139,9 +173,10 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     ax, sign = FF.flow_axis_of(flow_axis)
     margins = FF.margins_from(None, ff.get("requested_extents"), read_request_txt(ws))
     ruler = FF.ruler_of(bmin, bmax, flow_axis, ff.get("reference_length_m"))
-    ruler_from = "your reference length" if ff.get("reference_length_m") else "the body's length along the flow"
+    ruler_from = reference_length_words(ff, bmin, bmax, ax)
     dmin, dmax = FF.far_field_box(bmin, bmax, margins, flow_axis=flow_axis,
-                                  reference_length_m=ff.get("reference_length_m"))
+                                  reference_length_m=ff.get("reference_length_m"),
+                                  up_axis=ff.get("up_axis") or (state or {}).get("up_axis"))
     dmin, dmax = list(dmin), list(dmax)
     ground = ground_of(tris, state, ax)
     fixed: set = set()
@@ -233,6 +268,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             # PLAN-cfd-902: the curved faces' finer wall triangles read on the staged body, and every finer one as meshed
             "curve_triangles": round(curve_tris(h), 1), "fine_triangles": round(P.fine_triangles(edge_m, h, curve_tris(h)), 1),
             "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
+            # LAD-cfd-912: the box's own inlet, outlet, sides and top under a body on the ground, when approved
+            **_box_fields(state.get("intake_patches") or [], ground),
             # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
             "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
                      # WRAP-4: the user asked for the detail (a typed wall or mesh size, a finer detail preference):
@@ -427,12 +464,21 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
         if pocket:
             lines.append(str(pocket)[0].upper() + str(pocket)[1:] + ".")
+        # LAD-cfd-912: which box was built and why (the split the plan named, or why it is one far-field patch)
+        box_words = str(plan.get("box_words") or "")
+        if plan.get("box_patches") and not (rec.get("box") or {}).get("split"):
+            box_words = ("The box's inlet, outlet, sides and top could not be split in this mesh, so they are one "
+                         "far-field patch with the ground apart: split them in your solver.")
+        if box_words:
+            lines.append(box_words)
         if lines:
             await _tell(publish, " ".join(lines), "bodyfit:route")
         said = str((rec.get("filler") or {}).get("sentence") or "")
         if said:
             # LAD-cfd-24: how the air was filled, in one line (cubes, or plain tetrahedra and why)
             await _tell(publish, said, "bodyfit:filler")
+        from meshpipeline.engines.bodyfit.internal import say_core_jump
+        await say_core_jump(ws, result, publish)
         wq = (result.get("quality") or {}).get("wrap") if isinstance(result.get("quality"), dict) else None
         if isinstance(wq, dict) and wq.get("words"):
             # WRAP-6: never silent about wrapping - the part's own numbers, and the first cells against the ask

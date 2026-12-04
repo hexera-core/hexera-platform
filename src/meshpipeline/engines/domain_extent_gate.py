@@ -323,7 +323,10 @@ def _axis_margins(box: dict, body: dict, r: float, flow_axis: str | None,
         why, facts = _why(j, s) if g <= 0 else ("", {})
         return _Room(g, _face(j, s), why, facts)
 
-    rest = [j for j in range(3) if j != i]
+    # LAD-cfd-913: the vertical is the floor's axis (the confirmed up) when it is not the flow's - the same reading the
+    # box is built with (far_field.side_and_vertical); with the default floor (z) this is the legacy (x, y, z) order
+    from meshpipeline.engines.far_field import side_and_vertical
+    rest = list(side_and_vertical(i, int(floor[0])))
     return {"upstream": _room(i, (up_side,)), "downstream": _room(i, (down_side,)),
             "lateral": _room(rest[0], _SIDES), "vertical": _room(rest[1], _SIDES)}
 

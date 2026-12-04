@@ -164,7 +164,9 @@ def _context_files(workspace: Path, state, source_path: str) -> tuple[str, str]:
         purpose=state.get("purpose", "") or "",
         far_field={"requested_extents": state.get("requested_extents"),
                    "reference_length_m": state.get("reference_length_m"),
-                   "flow_axis": state.get("flow_axis")},
+                   "flow_axis": state.get("flow_axis"),
+                   # LAD-cfd-913: the confirmed up axis, so every box puts its vertical margin on it
+                   "up_axis": state.get("up_axis")},
         input_kind=str(state.get("input_kind") or ""),
         # STD-6: the team's saved design intent first, then the run's own notes (user_notes.txt, the snappy planner's)
         user_notes=list(_guidance_notes(state)),
