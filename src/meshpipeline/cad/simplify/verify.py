@@ -1074,15 +1074,23 @@ def _read_answer(answer: Path, err: str, code: int | None) -> dict:
         return {"ok": False, "why": f"the solver process died: {tail[0][:200]}"}
 
 
+#: who is told a fresh child's process once it runs, per thread (ChildPool.run sets it around its call, so the pool can
+#: kill a whole-part solve no longer wanted - kill_whole - and run_job_in_child keeps its (spec, budget_s) contract)
+_STARTED = threading.local()
+
+
 def run_job_in_child(spec: Mapping, budget_s: float) -> dict:
-    """Run one job in a fresh interpreter, bounded by `budget_s` (cad/repair/mesh_probe._run_child).
-    NEVER raises: a timeout, a crash or an unreadable answer is a failed job."""
+    """Run one job in a fresh interpreter, bounded by `budget_s` (cad/repair/mesh_probe._run_child). NEVER raises: a
+    timeout, a crash or an unreadable answer is a failed job."""
     spec_path, answer = _write_spec(spec, budget_s)
     try:
         proc = subprocess.Popen(_child_cmd(str(spec_path)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, start_new_session=True, text=True)
     except OSError as exc:
         return {"ok": False, "why": f"the solver process did not start: {type(exc).__name__}"}
+    started = getattr(_STARTED, "hook", None)
+    if started is not None:
+        started(proc)
     try:
         _, err = proc.communicate(timeout=max(budget_s, 0.0))
     except subprocess.TimeoutExpired:
@@ -1112,13 +1120,26 @@ class ChildPool:
     def __init__(self) -> None:
         self._idle: list[subprocess.Popen] = []
         self._all: set[subprocess.Popen] = set()
+        self._whole: set[subprocess.Popen] = set()     # the fresh children of whole-part solves running now
         self._lock = threading.Lock()
         self._closed = False
 
     def run(self, spec: Mapping, budget_s: float) -> dict:
         """The runner: a piece in a pooled child, anything else in a fresh one. NEVER raises."""
         if spec.get("kind") != PIECE:
-            return run_job_in_child(spec, budget_s)
+            procs: list[subprocess.Popen] = []
+
+            def track(proc: subprocess.Popen) -> None:
+                procs.append(proc)
+                with self._lock:
+                    self._whole.add(proc)
+            _STARTED.hook = track
+            try:
+                return run_job_in_child(spec, budget_s)
+            finally:
+                _STARTED.hook = None
+                with self._lock:
+                    self._whole.difference_update(procs)
         spec_path, answer = _write_spec(spec, budget_s)
         proc = self._take()
         if proc is None:
@@ -1175,13 +1196,34 @@ class ChildPool:
         _kill_group(proc)
         proc.wait()
 
+    def kill_whole(self) -> None:
+        """Kill every whole-part solve running now: its answer is no longer wanted (verify_package, a driver that
+        failed beside the original's solve). Each job so ended answers as a dead child - a failed job."""
+        with self._lock:
+            procs = list(self._whole)
+        for proc in procs:
+            _kill_group(proc)
+
     def close(self) -> None:
         with self._lock:
             self._closed = True
             procs, self._all, self._idle = list(self._all), set(), []
+            procs += list(self._whole)
         for proc in procs:
             _kill_group(proc)
-            proc.wait()
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+
+
+def _stop_whole(runner) -> None:
+    """Kill the whole-part solves `runner` is running, when it is a ChildPool's (any other runner - a test's - has no
+    children to kill, and its jobs end on their own)."""
+    pool = getattr(runner, "__self__", None)
+    if isinstance(pool, ChildPool):
+        pool.kill_whole()
 
 
 def _child_main(argv: Sequence[str]) -> int:
@@ -1509,6 +1551,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                            ho=ho, alg3d=alg3d)
         w_global = drv.get("energy")
         if not drv.get("ok") or not w_global:
+            if early_original is not None and not early_original.done():
+                # ITS ANSWER IS NO LONGER WANTED: leaving this block waits for it, which would hold the abstain - and
+                # the run's meshing - for the rest of the check's clock beside a solve nobody reads
+                _stop_whole(runner)
             return _abstain(features, f"the driver solve failed: {drv.get('why', 'no energy')}",
                             budget=budget, margin=margin, driver=driver_info)
         known_original: tuple[float, int] | None = None

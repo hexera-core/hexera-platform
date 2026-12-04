@@ -98,7 +98,12 @@ def test_a_face_named_by_its_id_is_answered_as_a_click_is_and_scoped_alike(world
     def by_id(fid="Face_3"):
         return asyncio.run(route.check_face_by_id(SID, fid, owner_id="owner-1", organization_id="org-1"))
     assert by_id() == state["answer"] and asked == [(str(SID), "Face_3")]
-    assert by_id("x" * 81) == {"id": None} and len(asked) == 1
+    # no face id (the pattern every pick carries), or one longer than any: refused, the map never read
+    for bad in ("x" * 81, "Face_1; drop", "Face_" + "9" * 40, "Edge_3"):
+        with pytest.raises(HTTPException) as e:
+            by_id(bad)
+        assert e.value.status_code == 422
+    assert len(asked) == 1
     state["answer"] = None
     with pytest.raises(HTTPException) as e:
         by_id()

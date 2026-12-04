@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import timedelta
@@ -20,7 +21,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 import meshpipeline.settings.geometry_check as gcfg
-from meshpipeline.api.schemas.chat import MAX_FACES, FaceRef
+from meshpipeline.api.schemas.chat import FACE_ID_PATTERN, MAX_FACES, FaceRef
 from meshpipeline.api.security import org_dep, owner_dep
 
 logger = logging.getLogger(__name__)
@@ -972,8 +973,9 @@ async def check_face_by_id(session_id: uuid.UUID, face_id: str, owner_id: str = 
     session = await _owned_session(session_id, owner_id, organization_id)
     if session.job_id is not None:
         raise HTTPException(409, "The run has already started, so faces cannot be picked for it.")
-    if len(face_id) > 80:
-        return {"id": None}
+    if len(face_id) > 40 or not re.fullmatch(FACE_ID_PATTERN, face_id):
+        # the same ids a pick or a mark may carry (FaceRef): anything else names no face, and is said so
+        raise HTTPException(422, "Not a face id.")
     from meshpipeline.application import face_pick
     got = await asyncio.to_thread(face_pick.face_by_id, str(session_id), face_id)
     if got is None:

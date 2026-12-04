@@ -1484,3 +1484,63 @@ def test_a_solver_child_dies_with_its_parent(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
+
+
+class _DriverFailsPool(V.ChildPool):
+    """A pool whose driver fails at once in every mode while the original's solve beside it would run on: the solve
+    ends only when the pool kills it."""
+
+    def __init__(self):
+        super().__init__()
+        self.killed = threading.Event()
+
+    def run(self, spec, budget_s):
+        if Path(spec["brep"]).stem == "package_original":
+            self.killed.wait(timeout=30)
+            return {"ok": False, "why": "the solver process died: killed"}
+        return {"ok": False, "why": "the mesher failed"}
+
+    def kill_whole(self):
+        self.killed.set()
+
+
+def test_a_failed_driver_stops_the_original_s_solve_beside_it():
+    # the original's answer is no longer wanted: waiting for it would hold the abstain - and the run's meshing - for
+    # the rest of the check's clock
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    pool = _DriverFailsPool()
+    t0 = time.monotonic()
+    pv = V.verify_package(plate, simplified, feats, budget=0.02, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=pool.run, jobs=1)
+    assert pool.killed.is_set() and time.monotonic() - t0 < 20
+    assert pv.accepted == () and "the driver solve failed" in pv.abstained
+
+
+def test_the_pool_kills_its_whole_part_children_on_demand():
+    import subprocess
+    pool = V.ChildPool()
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    with pool._lock:
+        pool._whole.add(proc)
+    pool.kill_whole()
+    assert proc.wait(timeout=5) != 0
+    pool.close()
+
+
+def test_a_whole_part_solve_run_by_the_pool_can_be_killed(tmp_path, monkeypatch):
+    # the real path: ChildPool.run -> run_job_in_child tells the pool its child, and kill_whole ends it at once
+    monkeypatch.setattr(V, "_child_cmd", lambda *a: ["sleep", "60"])
+    pool = V.ChildPool()
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(pool.run({"kind": V.DRIVER, "work": str(tmp_path / "d")}, 60.0)))
+    t0 = time.monotonic()
+    t.start()
+    while not pool._whole:
+        assert time.monotonic() - t0 < 10, "the pool was never told its child"
+        time.sleep(0.05)
+    pool.kill_whole()
+    t.join(timeout=10)
+    assert not t.is_alive() and out["ok"] is False and time.monotonic() - t0 < 15
+    assert not pool._whole                                   # forgotten once it answered
+    pool.close()

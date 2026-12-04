@@ -13,10 +13,14 @@ MAX_ATTACHMENTS = 5
 MAX_FACES = 20
 
 
+#: a face's engine name, as the face map gives it (Face_k, Part_k_Face_j, Region_k): every face a request names
+FACE_ID_PATTERN = r"^(Part_\d+_)?(Face|Region)_\d+$"
+
+
 class FaceRef(BaseModel):
     """A face the user picked on the model, as the chip under the box shows it. Carried as sent here; the face pick
     (application/face_pick) gives it its meaning."""
-    id: str = Field(pattern=r"^(Part_\d+_)?(Face|Region)_\d+$", max_length=40)
+    id: str = Field(pattern=FACE_ID_PATTERN, max_length=40)
     label: str = Field(default="", max_length=80)
 
 

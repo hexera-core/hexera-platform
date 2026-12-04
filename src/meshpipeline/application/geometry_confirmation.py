@@ -518,13 +518,13 @@ def repair_choice_sentence(choice: str | None, auto_accept: bool = False) -> str
 _SIMPLIFY_SENTENCE = ("Simplify: on - small holes and fillets that barely change the result may be removed "
                       "before meshing, each one checked by a local simulation under a standard test load (under "
                       "{budget} change in stiffness; loads on or next to a removed feature can move the result "
-                      "more), and when the part meshed is a simplified one, its STEP is delivered with the mesh.")
+                      "more), and when the part meshed is a simplified one, its STEP is delivered with the mesh (as the repaired STEP when it needed a repair to mesh).")
 #: ...when both where the part is held and where it is loaded were marked: the check solves under those, never the
 #: standard load (the marked-faces sentence that follows counts them)
 _SIMPLIFY_SENTENCE_MARKED = ("Simplify: on - small holes and fillets that barely change the result may be removed "
                              "before meshing, each one checked by a local simulation under the supports and loads "
                              "you marked (under {budget} change in stiffness), and when the part meshed is a "
-                             "simplified one, its STEP is delivered with the mesh.")
+                             "simplified one, its STEP is delivered with the mesh (as the repaired STEP when it needed a repair to mesh).")
 
 
 def marked_faces_sentence(faces: dict) -> str:

@@ -2450,3 +2450,26 @@ Kept, with reasons:
   confirmation pressed again starts nothing more.
 - A timed-out simplification's thread runs on: the twenty-ninth review.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fifty-first review: three small ones fixed, five kept
+
+Rescreen rs36: 47 parts, outcomes identical to rs24 (nist_ctc_05 included).
+
+Live (the forty-ninth review, 6d62fe446, deploy 47298505494): the marks step, now waiting for the face map, as
+before - a mark on another map refused 409, marks on the map confirm (200) and come back with its token, a face not on
+the model refused 409; unticked run 145edebf nothing removed, ticked run 5319d115 removed 24 fillets, built from the
+simplified part, no gaps.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small: a driver that failed beside the original's solve still waited for that solve (leaving the block waits for both), holding the abstain - and the run's meshing - for the rest of the check's clock beside a solve nobody reads | the pool tracks its whole-part children (told through a per-thread hook, so `run_job_in_child` keeps its `(spec, budget_s)` contract - a first cut that added a parameter broke the bench's wrapper, rs35); a failed driver kills the original's solve before abstaining |
+| 2 | small: the declaration promised the simplified STEP "is delivered with the mesh"; after a handback repaired the simplified part it is handed back as the repaired STEP | said so: "(as the repaired STEP when it needed a repair to mesh)" |
+| 3 | small: GET faces/by-id took any string up to 80 characters as a face id, where every pick and mark is pattern-checked | the same pattern (`FACE_ID_PATTERN`, shared with FaceRef), 422 otherwise |
+
+Kept, with reasons:
+- The deploy guard (cad_simplify with app needs fleet): the owner's answer in the sixteenth review.
+- A fleet redeployed without cad_simplify switches the workers off while the API still offers the box: the deploy is
+  declarative, and the run says so in plain words ("Simplification is not available here yet") - never silent;
+  shared dev and production never turn it on.
+- A timed-out simplification's thread runs on: the twenty-ninth review.
+- The branch's size (the split, above).
