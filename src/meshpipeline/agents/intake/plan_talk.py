@@ -405,12 +405,15 @@ STILL_READING = "Still reading that one. The list on the card will show it in a 
 READ_BEFORE_RUN = "Kept. I'll read it before the mesh starts."
 #: NOTE-25: words the checklist takes nothing from are kept for the run and said to be kept, never turned away
 KEPT_RULE = "NOTE-25"
-#: NOTE-25: the fallback when the checklist took nothing from a statement: the words are kept (NOTE-18) and every
-#: route's planning step reads them as guidance (NOTE-2) - said the way a person says it, no list of what can be set
-NOT_READ = "Noted. I'll keep that in mind when the mesh is planned."
-#: ... when the words asked something of the mesh ("make it a good quality mesh please"): the result tells each ask
-#: back (NOTE-8, NOTE-12), and that is said too
-NOT_READ_MESH = "Noted. I'll keep that in mind when the mesh is planned, and the result will say what came of it."
+#: CHAT-new2: what words that set nothing do, said as it is - never "I'll keep that in mind" (an empty promise the run
+#: box then contradicted one line later: "Not applied: ... no mesh setting of ours matches it yet", 3 Dec)
+CHAT_TRUE_RULE = "CHAT-new2"
+#: NOTE-25 / CHAT-new2: the fallback when the checklist took nothing from a statement of context ("the part is cast
+#: aluminium"): it sets nothing, and that is said
+NOT_READ = "That doesn't set anything on the mesh, so nothing on the plan changes."
+#: ... when the words asked something of the mesh no setting of ours matches ("make it a good quality mesh please"):
+#: their own words, whole, and that nothing changes for them
+NOT_READ_MESH = "No mesh setting of ours matches that, so nothing on the plan changes for it."
 #: words that ask something of the mesh itself, beside the requirement words ("a nice mesh", "make the mesh good")
 _OF_THE_MESH = re.compile(r"\bmesh\w*\b", re.I)
 
@@ -428,7 +431,7 @@ def kept_reply(text: str) -> str:
     return NOT_READ_MESH if asks_of_the_mesh(text) else NOT_READ
 #: NOTE-25: a change to the CAD itself ("remove the small holes"): no mesh makes it, and that is said
 NOT_BY_MESHING = ("Removing or filling features changes the CAD itself, which meshing can't do, so the mesh follows "
-                  "the part as it is. I've kept your words, and the result will say that wasn't applied.")
+                  "the part as it is.")
 #: "remove the small holes", "fill the slots", "suppress the fillets": a change to the part, not to its mesh
 _GEOMETRY_EDIT = re.compile(
     r"\b(?:remove|removing|delete|deleting|fill|filling|suppress|suppressing|defeature|defeaturing|get rid of|"
@@ -445,8 +448,9 @@ PICTURE_ONLY = ("I've kept the picture. I don't read pictures myself, so tell me
 #: a picture with words: kept and shown, never read itself - the place comes from the words or a click (NOTE-16)
 PICTURE_NOTE = ("I've kept the picture with your note, but I don't read pictures myself, so the place comes from "
                 "your words or a face you click.")
-#: no checklist on this model before the run: kept, read when the mesh is built (said by `kept_line`)
-NO_CHECKLIST = "I'll read it when the mesh is built and confirm on the result whether this mesher could apply it."
+#: no checklist on this model before the run: kept, read when the mesh is built (said by `kept_line`) - the result
+#: tells each ask back, applied or not (NOTE-12), so this is no empty promise
+NO_CHECKLIST = "It's read when the run starts, and the result says whether this mesher could apply it."
 #: after the flow reader's own lines: on a flow mesh what is applied depends on the mesher
 CONFIRM_ON_RESULT = "I'll confirm on the result whether this mesher could apply it."
 #: what a requirement plainly holds, said back when it is kept for the run: "0.5 mm", "y+ of 1", "3 layers"
@@ -467,7 +471,7 @@ def kept_line(text: str, faces: Iterable[Mapping] = ()) -> str:
     picked = [f for f in faces or () if isinstance(f, Mapping)]
     what = _and(bits) if bits else "that"
     where = f" on {face_words(picked)}" if picked else ""
-    return f"Got it, I've kept {what}{where} for the mesh. {NO_CHECKLIST}"
+    return f"I've kept {what}{where} for the mesh. {NO_CHECKLIST}"
 
 
 # #
@@ -563,7 +567,8 @@ def count_rows(note: Mapping, *, flow: bool, note_id: str = "") -> list[dict]:
     noun = "cells" if flow else "elements"
     rows = []
     for c in count_asks(text):
-        rows.append({"count": {**c, "noun": noun}, "quote": text, "words": " ".join(text.split())[:60],
+        # CHAT-new3: the user's words whole - wrapped on the card, never cut
+        rows.append({"count": {**c, "noun": noun}, "quote": text, "words": " ".join(text.split()),
                      "size": f"{_C_CARD[c['what']]} {c['typed']} {noun}", "parts": [],
                      "parts_text": "the whole mesh", **({"note": note_id} if note_id else {})})
     return rows
@@ -623,9 +628,9 @@ def cost_mine(view: Mapping | None, rows) -> dict | None:
     if not isinstance(cost, Mapping):
         return None
     facts = (cost.get("after") or {}).get("plan") or {}
-    if isinstance(facts, Mapping) and (facts.get("not_applied") or facts.get("element_asked")):
-        # NOTE-xx: what the user asked that the plan cannot hold is said BEFORE Proceed, whatever else moved (a shell
-        # run, 3 Dec: "two rows around every hole" was "kept in mind", then "not applied" in the run box)
+    if isinstance(facts, Mapping) and facts.get("element_asked"):
+        # NOTE-xx: another element than the plan holds is said BEFORE Proceed, whatever else moved. (Words no setting
+        # matches are said in the reply itself, at once - CHAT-new1 - never again one line later.)
         return dict(cost)
     if not rows:
         return None
@@ -714,8 +719,8 @@ def plan_facts_line(f: Mapping) -> str:
     if f.get("element_asked"):
         out.append(f"You asked for {f['element_asked']} elements; the plan has {f.get('element') or 'another kind'}, "
                    "so that is not applied.")
-    for q in list(f.get("not_applied") or [])[:MAX_SAID]:
-        out.append(f"I can't set “{q}” yet: no mesh setting of ours matches it.")
+    # (CHAT-new1: words no setting of ours matches - f["not_applied"] - are said in the reply to the message itself,
+    # at once, with what is built instead; never a second time here)
     return " ".join(out)
 
 
@@ -817,12 +822,14 @@ def _mine(row: Mapping, said: str) -> bool:
     return bool(quote) and quote in said
 
 
-def _lines_mine(lines: Iterable[str], said: str) -> list[str]:
-    """The reading's own lines (a flow mesh, NOTES-CFD-1) that quote these words."""
+def _lines_mine(lines: Iterable[str], said: str, *, asks=()) -> list[str]:
+    """The reading's own lines (a flow mesh, NOTES-CFD-1) that quote these words - but not one about words an ask of
+    the reading already says (CHAT-new1: said once)."""
+    told = [_norm(a.get("quote")) for a in asks or () if isinstance(a, Mapping) and _norm(a.get("quote"))]
     out = []
     for line in lines or ():
-        quotes = re.findall(r"[\"“]([^\"”]+)[\"”]", str(line))
-        if any(_norm(q.rstrip("…")) and _norm(q.rstrip("…")) in said for q in quotes):
+        quotes = [_norm(q.rstrip("…")) for q in re.findall(r"[\"“]([^\"”]+)[\"”]", str(line))]
+        if any(q and q in said for q in quotes) and not any(q and (q in t or t in q) for q in quotes for t in told):
             out.append(str(line).removeprefix("From your notes: ").strip())
     return out
 
@@ -947,6 +954,40 @@ def mine(note: Mapping, view: Mapping | None, *, note_id: str = "") -> tuple[lis
     return rows, unsure
 
 
+#: CHAT-new1: the reply says EVERY ask in the message - each one the reader holds, with how it will be met
+ASKS_RULE = "CHAT-new1"
+_ASK_SET = "set"
+
+
+def asks_mine(note: Mapping, view: Mapping | None, *, note_id: str = "", rows=()) -> list[dict]:
+    """CHAT-new1: this message's asks as the notes' reader holds them (the view's `asks`, application/part_matches
+    .reader_asks) - tied to this message by the note id the reading stamped, else by its quote standing in the words -
+    leaving out what this message's own rows already say (`rows`: its parts rows and count rows). Pure."""
+    from meshpipeline.application import part_matches as PM
+    said = _norm(UN.said(note))
+    out = []
+    for a in (view or {}).get("asks") or ():
+        if not isinstance(a, Mapping):
+            continue
+        mine_ = (str(a.get("note")) == note_id) if note_id and a.get("note") else bool(
+            _norm(a.get("quote")) and _norm(a.get("quote")) in said)
+        if mine_ and not PM.covered(a, rows):
+            out.append(dict(a))
+    return out
+
+
+def ask_said(a: Mapping) -> str:
+    """One ask that cannot be applied, in one plain sentence with why and what is built instead."""
+    how = str(a.get("how") or "")
+    what = " ".join(str(a.get("what") or "").split())
+    if how == "dropped":
+        return f"I can't use part of that: {a.get('why') or what}."
+    why = str(a.get("why") or "")
+    if how == "not_here":
+        return f"“{what}” isn't used on this mesh: {why}."
+    return f"I can't set “{what}”: {why}."
+
+
 def fixed_reply(note: Mapping, view: Mapping | None) -> str:
     """The reply no model writes: the reading is not there to say anything about (still going, not started, failed).
     Empty when there are facts to answer from."""
@@ -981,6 +1022,9 @@ def reply_for(note: Mapping, view: Mapping | None, *, note_id: str = "") -> str:
     if fixed:
         return fixed
     rows, unsure = mine(note, view, note_id=note_id)
+    # CHAT-new1: every other ask the notes' reader holds for these words - layers, a first layer, a size for the
+    # whole mesh, the element kind - and what it can't set, said in this one reply
+    asks = asks_mine(note, view, note_id=note_id, rows=rows)
     # NOTE-xx: beside a count, "finer" on the whole part is the count's to size - said once, as the count
     rows, by_count = over_count(rows)
     # NOTE-24: a count is said on its own ("I'll keep it under 1.5 million elements."), with a clash told plainly
@@ -993,6 +1037,7 @@ def reply_for(note: Mapping, view: Mapping | None, *, note_id: str = "") -> str:
         line, guess = _row_line(r)
         done.append(line)
         guessed = guessed or guess
+    done += [f"set {' '.join(str(a['what']).split())}" for a in asks if a.get("how") == _ASK_SET]
     if done:
         out.append(f"I've {_and(done)}.")
     if len(rows) > MAX_SAID:
@@ -1000,6 +1045,7 @@ def reply_for(note: Mapping, view: Mapping | None, *, note_id: str = "") -> str:
     if guessed:
         out.append(CLICK_IF_ELSEWHERE)
     out += [count_line(r, total=bool(done)) for r in counts[:MAX_SAID]]
+    out += [ask_said(a) for a in asks if a.get("how") != _ASK_SET]
     if by_count and counts:
         out.append(COUNT_SETS_HOW_FINE)
     clash = count_clash(view, counts)
@@ -1009,10 +1055,10 @@ def reply_for(note: Mapping, view: Mapping | None, *, note_id: str = "") -> str:
     for u in unsure[:MAX_SAID]:
         what = str(u.get("words") or u.get("quote") or "").strip()
         out.append(which_one_line(u) or none_line(u) or f"I couldn't tell where “{what}” is. Click it on the model and send it again.")
-    flow = [_cap(x) for x in _lines_mine(view.get("lines") or (), said)][:MAX_SAID]
+    flow = [_cap(x) for x in _lines_mine(view.get("lines") or (), said, asks=view.get("asks"))][:MAX_SAID]
     if flow:
-        # the flow reader's own lines: what a flow mesher applies depends on the mesher
-        out += [*flow, CONFIRM_ON_RESULT]
+        # the flow reader's own lines the asks do not say already (the engine the words name, ...)
+        out += flow if asks else [*flow, CONFIRM_ON_RESULT]
     if not out:
         # NO CHECKLIST BEFORE THE RUN on this route (a flow model with no parts): the words are kept and the run
         # reads them - "couldn't read that" would be false; elsewhere the checklist really took nothing
@@ -1031,7 +1077,7 @@ def took_nothing(note: Mapping, view: Mapping | None, *, note_id: str = "") -> b
     if not _norm(text) or view is None or fixed_reply(note, view):
         return False
     rows, unsure = mine(note, view, note_id=note_id)
-    if rows or unsure or _lines_mine(view.get("lines") or (), _norm(text)):
+    if rows or unsure or _lines_mine(view.get("lines") or (), _norm(text)) or asks_mine(note, view, note_id=note_id):
         return False
     faces = [f for f in note.get("faces") or () if isinstance(f, Mapping)]
     return not ((view.get("flow") or view.get("notes_only")) and (faces or requirement_content(text)))
@@ -1107,11 +1153,12 @@ def row_what(row: Mapping) -> str:
 
 
 def lines_mine(view: Mapping | None, text: str) -> list[str]:
-    """The flow reader's own lines (NOTES-CFD-1) for these words."""
-    return [_cap(x) for x in _lines_mine((view or {}).get("lines") or (), _norm(text))][:MAX_SAID]
+    """The flow reader's own lines (NOTES-CFD-1) for these words that no ask of the reading says already."""
+    return [_cap(x) for x in _lines_mine((view or {}).get("lines") or (), _norm(text),
+                                         asks=(view or {}).get("asks"))][:MAX_SAID]
 
 
-__all__ = ["ASK", "ASK_LINE", "BOTH", "CLICK_RULE", "GO", "HOLD", "HOLD_LINE", "INTAKE", "KEPT_LINE", "NOTE", "QUESTION",
+__all__ = ["ASKS_RULE", "CHAT_TRUE_RULE", "ask_said", "asks_mine", "ASK", "ASK_LINE", "BOTH", "CLICK_RULE", "GO", "HOLD", "HOLD_LINE", "INTAKE", "KEPT_LINE", "NOTE", "QUESTION",
            "QUESTION_RULE", "RULE", "WAITING", "about_the_mesh", "after_turn", "points_only", "waiting_ask",
            "answers_another_question", "asked_last", "asks", "COUNT_RULE", "count_asks", "count_clash",
            "count_line", "count_rows", "exact_go", "KEPT_RULE", "asks_of_the_mesh", "geometry_edit", "kept_reply", "took_nothing", "face_words", "fixed_reply", "lines_mine",

@@ -195,7 +195,7 @@ def before_run(size_mm, proposal: LengthUnit | None, inference: dict | None = No
 
 
 def noted(unit: LengthUnit) -> str:
-    return f"Noted: the file is in {_UNIT_WORDS[unit]}."
+    return f"The file is in {_UNIT_WORDS[unit]}."  # CHAT-new2: the fact, no filler
 
 
 def needs_confirmation(session) -> bool:

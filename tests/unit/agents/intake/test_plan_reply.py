@@ -67,12 +67,12 @@ def test_the_facts_say_a_guess_a_place_not_found_and_a_number_only_in_a_picture(
 
 GOOD = [
     (NOTE, _done([ROW]), "n2", "All right, 1 mm on Face 32 (round Ø6 mm)."),
-    (NOTE, _done([ROW]), "n2", "Sounds good. Face 32 gets 1 mm elements."),
-    (GUESSED_NOTE, _done([GUESSED]), "n3", "Got it, finer mesh at the fillet. That place is my guess, so click the "
+    (NOTE, _done([ROW]), "n2", "Face 32 gets 1 mm elements."),
+    (GUESSED_NOTE, _done([GUESSED]), "n3", "Finer mesh at the fillet. That place is my guess, so click the "
                                            "model if you meant somewhere else."),
     ({"text": "make it look nice", "source": "chat", "turn": 5}, _done(), "",
-     # NOTE-25: said as kept in mind for the planning, never turned away
-     "Okay, you want it to look nice. I'll keep that in mind when the mesh is planned."),
+     # NOTE-25 / CHAT-new2: said as what is true - it sets nothing - never "kept in mind"
+     "Looking nice isn't a setting I can change, so nothing on the plan changes."),
     ({"text": "D'accord, 1 mm ici", "faces": [FACE32], "source": "chat", "turn": 6},
      _done([{**ROW, "quote": "1 mm ici"}]), "n2", "D'accord, 1 mm sur Face 32 (round Ø6 mm)."),
 ]
@@ -88,7 +88,11 @@ BAD = [
     ("no place named", NOTE, _done([ROW]), "n2", "All right, 1 mm it is."),
     ("claims something was applied", {"text": "make it look nice", "source": "chat", "turn": 5}, _done(), "",
      "Done, I've set that for you."),
-    ("too long", NOTE, _done([ROW]), "n2", "All right, 1 mm on Face 32 (round Ø6 mm). " + "And so on. " * 30),
+    ("too long", NOTE, _done([ROW]), "n2", "All right, 1 mm on Face 32 (round Ø6 mm). " + "And so on. " * 40),
+    # CHAT-new2: filler and the empty promise
+    ("filler", NOTE, _done([ROW]), "n2", "Noted, 1 mm on Face 32 (round Ø6 mm)."),
+    ("filler", NOTE, _done([ROW]), "n2", "Sounds good. Face 32 gets 1 mm elements."),
+    ("empty promise", NOTE, _done([ROW]), "n2", "1 mm on Face 32 (round Ø6 mm), and I'll keep the rest in mind."),
     ("a rule id", NOTE, _done([ROW]), "n2", "Per NOTE-18, 1 mm on Face 32 (round Ø6 mm)."),
     ("an exclamation", NOTE, _done([ROW]), "n2", "Certainly! 1 mm on Face 32 (round Ø6 mm)."),
 ]
@@ -101,10 +105,11 @@ def test_the_guard_refuses_each_bad_kind_and_the_plain_sentence_is_said(kind, no
     assert got == (PT.reply_for(note, view, note_id=nid), PR.SOURCE_FALLBACK), kind
 
 
-def test_the_same_opener_as_the_last_reply_is_no_longer_refused_variety_is_asked_of_the_prompt():
+def test_the_same_opener_as_the_last_reply_is_not_refused_and_the_prompt_bans_filler_openers():
     f = PR.facts(NOTE, _done([ROW]), note_id="n2")
     assert PR.check("All right, 1 mm on Face 32.", f, last_reply="All right, finer mesh at the fillet.") == ""
-    assert "a different one each time" in PR.compose_system()
+    system = PR.compose_system()
+    assert "not with filler" in system and "'Noted'" in system and "'I'll keep that in mind'" in system
 
 
 def _stub(monkeypatch, answer=None, *, raises=None, sleep=0.0):

@@ -142,7 +142,7 @@ async def test_the_file_is_in_metres_is_the_applications_answer_not_a_model_turn
     assert seen == [LengthUnit.metre]
     assert outcome.status is msg.MessageStatus.unit_changed and outcome.answered and not outcome.continues_to_intake
     assert outcome.reply == change.reply()
-    assert outcome.reply.startswith("Noted: the file is in metres, so the part is 117 m long, not 117 mm.")
+    assert outcome.reply.startswith("The file is in metres, so the part is 117 m long, not 117 mm.")
     assert "the reference length is now 117 m" in outcome.reply
     assert repo.append_message.await_args.args[2:] == ("assistant", outcome.reply)
     assert outcome.transition.change is msg.GateChange.unit_changed

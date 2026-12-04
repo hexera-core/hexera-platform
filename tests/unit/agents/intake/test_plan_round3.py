@@ -192,13 +192,13 @@ NOTHING = ({"text": "make it look nice"}, _done())
 NATURAL = [
     (ONE, "Sure, I've set 0.5 mm elements on Face 23."),
     (ONE, "Yep, done. That face gets 0.5 mm elements."),
-    (SEVERAL, "Got it, those 3 faces get 1 mm elements as well."),
+    (SEVERAL, "Those 3 faces get 1 mm elements as well."),
     (SEVERAL, "Okay, 1 mm on the three faces you picked too."),
     (GUESS, "Okay, I'll go finer in that hole. I took it as the 22 mm one, so click it on the model if you meant "
             "another spot. I keep the picture with your note, but I don't read pictures myself."),
     (WHOLE, "Will do, I'll hold skewness under 0.8 across the whole mesh."),
-    # NOTE-25: words that set nothing are said as kept in mind for the planning, like a person says it
-    (NOTHING, "Got it. I'll keep that in mind when the mesh is planned."),
+    # NOTE-25 / CHAT-new2: words that set nothing are said as setting nothing, like a person says it
+    (NOTHING, "That doesn't change anything on the mesh, so the plan stays as it is."),
 ]
 
 
@@ -212,9 +212,10 @@ REFUSED = [
     ("no place named", ONE, "Sure, done."),
     ("a number not in the facts", ONE, "Sure, I've set 0.8 mm elements on Face 23."),
     ("a guessed place not said as a guess", GUESS, "Okay, I'll go finer in the 22 mm hole."),
-    ("claims something was applied when nothing was", NOTHING, "Got it, I've set that for you."),
+    ("claims something was applied when nothing was", NOTHING, "Okay, I've set that for you."),
+    ("filler or an empty promise", NOTHING, "Got it. I'll keep that in mind when the mesh is planned."),
     ("an exclamation, filler or emoji", ONE, "Sure! 0.5 mm on Face 23."),
-    ("too long", ONE, "Sure, I've set 0.5 mm elements on Face 23. " + "More words here. " * 20),
+    ("too long", ONE, "Sure, I've set 0.5 mm elements on Face 23. " + "More words here. " * 30),
 ]
 
 
@@ -240,11 +241,11 @@ async def _with_model(model, note, view):
         PR._ask = orig
 
 
-def test_the_prompt_answers_the_person_with_examples_and_asks_for_variety():
+def test_the_prompt_answers_the_person_with_examples_and_no_filler():
     system = PR.compose_system()
-    assert "first person" in system and "Sure" in system and "Got it" in system and "a different one each time" in system
+    assert "first person" in system and "Sure" in system and "never 'Noted', 'Got it'" in system
     assert system.count("They: '") >= 4                                   # few-shot examples in that voice
-    assert "Sure, I've set 0.5 mm elements on Face 23." in system
+    assert "'Yes, I've set 0.5 mm elements on Face 23.'" in system          # a question may get "Yes,"
     assert "the system's guess" not in system and "!" not in system.replace("No exclamation", "")
 
 
@@ -361,10 +362,10 @@ def test_the_send_looks_for_the_landed_reading_four_times_a_second():
 WALL = {"id": "Face_1", "label": "Face 1 · round Ø40 mm"}
 NO_CHECKLIST_CASES = [
     ({"text": "can you make the cells 0.5 mm on this wall?", "faces": [WALL]},
-     "Got it, I've kept 0.5 mm on Face 1 (round Ø40 mm) for the mesh."),
-    ({"text": "y+ of 1 on the walls please"}, "Got it, I've kept y+ of 1 for the mesh."),
-    ({"text": "5 prism layers on the pipe wall"}, "Got it, I've kept 5 prism layers for the mesh."),
-    ({"text": "finer around the bend", "attachments": PIC}, "Got it, I've kept that for the mesh."),
+     "I've kept 0.5 mm on Face 1 (round Ø40 mm) for the mesh."),
+    ({"text": "y+ of 1 on the walls please"}, "I've kept y+ of 1 for the mesh."),
+    ({"text": "5 prism layers on the pipe wall"}, "I've kept 5 prism layers for the mesh."),
+    ({"text": "finer around the bend", "attachments": PIC}, "I've kept that for the mesh."),
 ]
 
 
@@ -379,7 +380,7 @@ def test_with_no_checklist_a_requirement_is_kept_never_unreadable(note, start, v
     f = PR.facts(note, view)
     assert f["kept_for_the_run"] is True
     assert PR.check("I couldn't read that as a mesh requirement.", f) == "a kept requirement not said as kept"
-    assert PR.check("Got it, I've kept that for the mesh. I'll read it when the mesh is built.", f) == ""
+    assert PR.check("I've kept that for the mesh. I'll read it when the mesh is built.", f) == ""
 
 
 def test_on_a_parts_checklist_nothing_taken_is_still_said_plainly():
@@ -407,7 +408,7 @@ def test_a_flow_session_whose_parts_view_is_none_answers_with_the_kept_line(monk
     monkeypatch.setattr(chat_mod, "_brief", _brief)
     rec, sel = _approval(msg_count=1)
     resp, calls, repo = _route("y+ of 1 on the walls please", rec, sel)
-    assert resp.reply == f"Got it, I've kept y+ of 1 for the mesh. {PT.NO_CHECKLIST}"
+    assert resp.reply == f"I've kept y+ of 1 for the mesh. {PT.NO_CHECKLIST}"
     assert "couldn't read" not in resp.reply and calls == {"intake": 0, "dispatch": 0}
     assert repo.append_message.await_args_list[-1][0][2:] == ("assistant", resp.reply)
 

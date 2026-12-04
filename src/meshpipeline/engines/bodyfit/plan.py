@@ -252,7 +252,7 @@ def jump_words(first_m: float, growth: float, n: int, wall_m: float) -> str:
            f"{h / last:.0f} times")
     k = 1 + math.ceil(math.log(top / float(first_m)) / math.log(g)) if g > 1.0001 else None
     if k is not None and k <= MAX_LAYERS:
-        return out + f"; about {k} layers growing {g:g} would close it"
+        return out + f"; about {k} layers growing {g:.3g} would close it"
     return out + "; more layers, or a faster growth, would close it"
 
 
@@ -270,7 +270,7 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
     if ask is None:
         n, first, g = default_stack(wall_m)
         return {"layers": n, "first_m": first, "growth": g, "treatment": "ours",
-                "words": f"{n} layers growing {g:g}, the first {_mm(first)} high"}
+                "words": f"{n} layers growing {g:.3g}, the first {_mm(first)} high"}
     from meshpipeline.engines import cfd_requirements as CR
     g = float(ask.layer_growth) if ask.layer_growth is not None else DEFAULT_GROWTH
     if ask.layer_growth is not None:
@@ -339,10 +339,10 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
     if ask.total_m is not None:
         tot = stack_height(first, g, n)
         (ask.done if abs(tot - float(ask.total_m)) <= TOTAL_MET_SHARE * float(ask.total_m) else ask.nearest)(
-            "layers:total_thickness", f"the stack is {_mm(tot)} thick: {n} layers growing {g:g}, the first "
+            "layers:total_thickness", f"the stack is {_mm(tot)} thick: {n} layers growing {g:.3g}, the first "
                                       f"{_mm(first)} high")
     return {"layers": n, "first_m": float(first), "growth": g, "treatment": treatment,
-            "words": f"{n} layers growing {g:g}, the first {_mm(first)} high"}
+            "words": f"{n} layers growing {g:.3g}, the first {_mm(first)} high"}
 
 
 def reach_core(first_m: float, wall_m: float, n: int, growth: float, *, growth_fixed: bool = False) -> tuple[int, float]:

@@ -412,11 +412,12 @@ def plain_reply(f: ChangeFacts) -> str:
         return _plain_review(f)
     if f.faces and f.size_change:
         step = "coarser" if f.size_change == SIZE_STEP_COARSER else "finer"
-        out = [f"Got it: {step} on {f.where()} only, {f.size_change}, and nothing else changes."]
+        # CHAT-new2: what changes, never filler in front of it
+        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}, and nothing else changes."]
     elif f.faces:
-        out = [f"Got it: I'll make that change on {f.where()} only, and nothing else changes."]
+        out = [f"I'll make that change on {f.where()} only, and nothing else changes."]
     else:
-        out = ["Noted. I've kept that as a requirement of the new run, and the result will say what came of it."]
+        out = ["I've kept that as a requirement of the new run, and the result will say what came of it."]
     if f.marks_lost:
         out.append("Your marks were not used: the part's list of faces from the upload is no longer kept, so the "
                    "change goes from your words alone. Name the place in words if it matters.")

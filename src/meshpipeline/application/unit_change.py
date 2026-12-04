@@ -55,7 +55,7 @@ class UnitChange:
     def reply(self) -> str:
         """What the chat says: the unit, the part's length in it, what was re-read, what stands."""
         new = LengthUnit(self.new_unit)
-        said = f"Noted: the file is in {UNIT_WORDS[new]}"
+        said = f"The file is in {UNIT_WORDS[new]}"  # CHAT-new2: the fact, no filler
         if self.longest_new_m:
             said += f", so the part is {length_in(self.longest_new_m, new)} long"
             if self.longest_old_m and self.old_unit:

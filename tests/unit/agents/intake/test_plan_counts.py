@@ -136,7 +136,9 @@ def test_the_reply_is_the_models_when_the_guard_takes_it_and_the_plain_line_when
             return reply
         monkeypatch.setattr(PR, "_ask", model)
         return asyncio.run(PR.written(note, view, note_id=nid))
-    good = run("Sounds good, I'll keep it under 1.5 million elements.")
+    good = run("Will do, I'll keep it under 1.5 million elements.")
     assert good["source"] == PR.SOURCE_MODEL and good["text"].endswith("under 1.5 million elements.")
     bad = run("I couldn't find a mesh setting in that.")
     assert bad["source"] == PR.SOURCE_FALLBACK and bad["text"] == "I'll keep it under 1.5 million elements."
+    # CHAT-new2: filler in front of a true line is refused too
+    assert run("Sounds good, I'll keep it under 1.5 million elements.")["source"] == PR.SOURCE_FALLBACK

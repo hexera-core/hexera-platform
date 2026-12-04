@@ -59,6 +59,9 @@ PREVIEW_NOTE_FEA = ("Your part is shown beside this chat - you can check its siz
                     "Proceed now; the clean check follows when it is ready.")
 KEPT_NOTE = ("The full check did not finish, so the part is shown from a quick drawing - check its size "
              "and unit and press Proceed.")
+#: CHAT-new4: the line while the part is drawn and the check waits for the user's answer - what to do, no promise
+WAITING_PICTURE = "Picture ready - answer in the chat to go on"
+WAITING_THERMAL = "Model ready - answer in the chat and I'll set up the panel"
 
 #: After this long with no worker on the scout, the line says it is waiting to start; after the
 #: second, why. Production always has a worker on the queue; a dev stack may not.
@@ -549,8 +552,9 @@ def _progress_view(stored: dict | None, requested: dict | None, progress: dict |
         view["note"] = KEPT_NOTE
     if not requested or requested.get("withdrawn"):
         nm["state"] = "waiting"
-        view.update(state="waiting", current=("Model ready - answer in the chat and I'll set up the panel" if thermal
-                                              else "Picture ready - answer in the chat and I'll name what I see"))
+        # CHAT-new4: no promise nothing keeps - the naming step names the part's faces for the mesh, never "what I
+        # see" back in the chat (a shell bracket, 3 Dec: promised, then nothing named)
+        view.update(state="waiting", current=(WAITING_THERMAL if thermal else WAITING_PICTURE))
         return view
     nm["state"] = "active"
     if naming is None:

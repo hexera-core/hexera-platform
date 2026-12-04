@@ -664,13 +664,48 @@ def _plan_line(messages, approval=None) -> str:
     return _flow.plan_line(messages or (), (approval or {}).get("payload") if isinstance(approval, dict) else None)
 
 
-#: said while a yes waits for the notes to be read (the run starts the moment they are)
-READING_FIRST_REPLY = "Reading your notes first, then I'll start the run."
+#: said while a yes waits for a requirement typed at the plan step to be read (the run starts the moment it is)
+READING_FIRST_REPLY = "Reading your last requirement first; the run starts as soon as it's read."
+#: CHAT-new5: a yes waits only for requirements typed at the plan step - never for the first answer alone (3 Dec:
+#: "Reading your notes first" on runs with no notes, and a second Proceed in the conversation)
+READ_FIRST_RULE = "CHAT-new5"
+
+
+def typed_at_plan(locked) -> bool:
+    """CHAT-new5: whether the user typed a requirement once the plan stood - a note from the notes box, or a chat
+    note of a turn after the plan was proposed (its approval's `proposal_msg_count`). The first answer and the
+    answers before the plan are not: the run reads them itself, and a yes on them starts the run at once."""
+    from meshpipeline.contracts.user_notes import SOURCE_CHAT, SOURCE_CONSOLE, own_notes, system_written
+    approval = (getattr(locked, "intake_gate", None) or {}).get("approval") or {}
+    try:
+        users_then = int(approval.get("proposal_msg_count") or 0)
+    except (TypeError, ValueError):
+        users_then = 0
+    # a note's turn counts the user's OWN messages (contracts/user_notes); the proposal counted every user message
+    planned_at, seen = 0, 0
+    for m in getattr(locked, "messages", None) or []:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        seen += 1
+        if seen > users_then:
+            break
+        if not m.get("_synthetic") and not system_written(m.get("content")):
+            planned_at += 1
+    for n in own_notes(getattr(locked, "user_notes", None) or []):
+        if n.get("source") == SOURCE_CONSOLE:
+            return True
+        turn = n.get("turn")
+        if n.get("source") == SOURCE_CHAT and isinstance(turn, int) and turn > planned_at:
+            return True
+    return False
 
 
 async def notes_unread(inbound: InboundMessage, locked) -> bool:
-    """Whether the user's words (the first answer and the notes) can name parts of this model and are not read
-    yet for the words as they stand - in which case the reading is started now. Never raises: False when unsure."""
+    """Whether a requirement the user typed at the plan step (typed_at_plan) is not read yet for the words as they
+    stand - in which case the reading is started now. The first answer alone never holds a yes (CHAT-new5). Never
+    raises: False when unsure."""
+    if not typed_at_plan(locked):
+        return False
     try:
         import asyncio
 

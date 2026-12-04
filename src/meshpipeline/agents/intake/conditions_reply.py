@@ -7,7 +7,7 @@
 The flow-conditions question proposes a fluid, a speed and a wall treatment, with two buttons. A user who typed
 their own ("Air at 20 °C, 40 m/s, wall functions is fine.") used to get only the plan's fixed line, so they could
 not tell whether 40 m/s was taken. Now the plan's message first says back what the plan carries, in one short
-sentence the model writes ("Got it: air at 20 °C, 40 m/s, with wall functions."), then the plan line as before.
+sentence the model writes ("I'm using air at 20 °C, 40 m/s, with wall functions."), then the plan line as before.
 
 - The values are the STORED ones: the plan's conditions sentence, read back the way the run reads it.
 - A part of what they typed that was not taken is said: a temperature the mesh is not sized for, a number that
@@ -186,7 +186,7 @@ def plain(f: Mapping) -> str:
     elif not f.get("from_their_words") and f["how"] == TYPED:
         out = f"I took that as an OK to {values}."
     else:
-        out = f"Got it: {values}."
+        out = f"I'm using {values}."             # CHAT-new2: the values, no filler in front
     for n in f.get("not_taken") or ():
         if n["why"].startswith("another speed"):
             out += f" I took {t['speed']}, not {n['words']}."
@@ -219,11 +219,11 @@ def _block_task() -> str:
 
 def _block_examples() -> str:
     return ("Examples (the facts differ each time; never copy their numbers):\n"
-            "They: 'Air at 20 °C, 40 m/s, wall functions is fine.' -> 'Got it: air at 20 °C, 40 m/s, with wall "
+            "They: 'Air at 20 °C, 40 m/s, wall functions is fine.' -> 'I'm using air at 20 °C, 40 m/s, with wall "
             "functions.'\n"
-            "They: 'water, 3 m/s, resolve the wall' (through a pipe) -> 'Okay, water at 20 °C, 3 m/s at the inlet, "
+            "They: 'water, 3 m/s, resolve the wall' (through a pipe) -> 'Water at 20 °C, 3 m/s at the inlet, "
             "with a resolved wall (y⁺ ≈ 1).'\n"
-            "They: 'air at 35 °C, 25 m/s' -> 'All right, air at 20 °C, 25 m/s, with wall functions. The mesh is "
+            "They: 'air at 35 °C, 25 m/s' -> 'Air at 20 °C, 25 m/s, with wall functions. The mesh is "
             "sized for air at 20 °C, so the 35 °C isn't used.'\n")
 
 

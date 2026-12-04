@@ -36,8 +36,8 @@ logger = logging.getLogger(__name__)
 
 RULE = "NOTE-19"
 
-#: the longest a reply may be, in characters
-MAX_CHARS = 300
+#: the longest a reply may be, in characters (CHAT-new1: room for every ask of a message, three or four of them)
+MAX_CHARS = 400
 #: how long the model may take before the plain sentence is said
 TIMEOUT_S = 6.0
 #: where a reply came from (logged for debugging, never shown)
@@ -55,6 +55,8 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
     files = [a for a in note.get("attachments") or () if isinstance(a, Mapping)]
     pictures = PT.pictures_of(note)
     rows, unsure = PT.mine(note, view, note_id=note_id) if view is not None else ([], [])
+    # CHAT-new1: every other ask the notes' reader holds for these words, with how it will be met
+    asks = PT.asks_mine(note, view, note_id=note_id, rows=rows) if view is not None else []
     # NOTE-xx: beside a count, "finer" on the whole part is the count's to size - never said as a setting of its own
     rows, by_count = PT.over_count(rows)
     applied = []
@@ -88,6 +90,12 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
                     **({"a_click_that_answers_their_earlier_words": str(note["answers"])}
                        if note.get("answers") else {})},
         "applied": applied,
+        # CHAT-new1: EVERY other ask in their words, as the run's own reader holds it - each must be said: "set" ones
+        # with their numbers as given, the others as not possible, with why and what is built instead
+        "asks_in_this_message": [{"what": " ".join(str(a.get("what") or "").split()),
+                                  "will_be": ("applied as a setting" if a.get("how") == "set" else "NOT applied"),
+                                  **({"why_not": str(a.get("why") or "")} if a.get("how") != "set" else {})}
+                                 for a in asks],
         "flow_lines": PT.lines_mine(view, UN.said(note)),
         "could_not_place": [str(u.get("words") or u.get("quote") or "") for u in unsure],
         # NOTE-21: words that name ONE place where the part has several they do not tell apart: nothing set there,
@@ -113,8 +121,7 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
         "already_on_the_checklist": [{"what": PT.row_what(r), "where": PT.row_place(r)[0]}
                                      for r in (view or {}).get("rows") or ()
                                      if isinstance(r, Mapping) and r not in rows][:MAX_LISTED],
-        # NOTE-25: nothing on the checklist from it - what really happens to the words (kept: NOTE-18; read by every
-        # route's planning step as guidance: NOTE-2; told back with the result: NOTE-8, NOTE-12)
+        # NOTE-25 / CHAT-new2: nothing on the checklist from it - what is true of the words: they set nothing
         **_kept_facts(note, view, note_id=note_id),
         "no_checklist": view is None and bool(text.strip()),
         # nothing reads it before the run on this route: kept, read when the mesh is built - never "couldn't read"
@@ -146,14 +153,14 @@ def _kept_facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> di
         return {}
     if PT.geometry_edit(UN.said(note)):
         return {"not_by_meshing": "they ask for a change to the CAD itself (removing or filling features), which "
-                                  "meshing cannot do: the mesh follows the part as it is. Their words are kept with "
-                                  "the request, and the result will say it was not applied"}
+                                  "meshing cannot do: the mesh follows the part as it is"}
     asked = PT.asks_of_the_mesh(UN.said(note))
-    return {"kept_for_planning": {
-        "what_happens": "nothing is set from these words now; they are kept, and you keep them in mind when the "
-                        "mesh is planned (the planning step reads them as guidance)",
-        "they_asked_something_of_the_mesh": asked,
-        **({"the_result": "the result will say what came of it"} if asked else {})}}
+    # CHAT-new2: what is TRUE of these words - they set nothing, and nothing on the plan changes for them; never "kept
+    # in mind" (an empty promise: the run box then said "no mesh setting of ours matches it")
+    return {"sets_nothing": {
+        "what_happens": ("no mesh setting of ours matches what they asked, so nothing on the plan changes for it"
+                         if asked else "it is context, not a mesh setting, so nothing on the plan changes"),
+        "they_asked_something_of_the_mesh": asked}}
 
 
 # #
@@ -163,14 +170,12 @@ def _kept_facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> di
 def _block_voice() -> str:
     return ("You are the meshing assistant, talking with an engineer in chat while they set up a mesh. Answer THE "
             "PERSON, the way a friendly colleague would: first person ('I've set', 'I'll go finer', 'I took that "
-            "as'), contractions, everyday words. When you did what they asked, you may start with a short, natural "
-            "acknowledgement that fits what they said, a different one each time: a question like 'can you do X?' "
-            "gets 'Sure', 'Yep' or 'Done'; a statement gets 'Okay', 'All right', 'Sounds good', 'Will do' or "
-            "'Done', or no opener at all - just say what you did. Use 'Got it' rarely, and never when your last "
-            "reply (it is given) opened with it. When you could NOT do it, or could not tell where, give no "
-            "acknowledgement at all (words you keep in mind for the planning are not that: see below): say it straight ('I couldn't tell where the lip is'). Then say what you set "
-            "and where, in your own words, as short as it can be said. One or two short sentences. No exclamation "
-            "marks, no emoji, no 'Certainly', no 'Great question', no 'As an AI'.\n")
+            "as'), contractions, everyday words. Open with what you set, not with filler: never 'Noted', 'Got it', "
+            "'Sounds good' or 'I'll keep that in mind'. Only a question like 'can you do X?' may get a "
+            "one-word 'Yes,' or 'Sure,' first. When you could NOT do something, or could not tell where, say it "
+            "straight ('I couldn't tell where the lip is', 'I can't set two rows round the holes'). Say what you set "
+            "and where, in your own words, as short as it can be said: the fewest sentences that hold every ask. No "
+            "exclamation marks, no emoji, no 'Certainly', no 'Great question', no 'As an AI'.\n")
 
 
 def _block_facts_only() -> str:
@@ -178,9 +183,13 @@ def _block_facts_only() -> str:
             "picked', 'the 22 mm hole', 'the whole mesh'. Never mention mesh quality, time, an element or cell "
             "count the facts do not hold, or anything that will happen beyond the facts. Never use a number that is not in the facts. If nothing "
             "was applied, do not say or suggest that anything was set: say plainly what you couldn't take and what "
-            "they can do (kept_for_planning is different: see below). Nothing has been meshed yet at this point: speak of what you've SET or what you'll do "
+            "they can do (sets_nothing is different: see below). Nothing has been meshed yet at this point: speak of what you've SET or what you'll do "
             "('I've set 1 mm on Face 23', 'I'll go finer at that hole'), never of a mesh already made ('I've made the "
-            "mesh finer' is wrong). If kept_for_the_run is true, nothing reads it before the run: say you've noted it (with "
+            "mesh finer' is wrong). EVERY ASK IN THEIR MESSAGE IS ANSWERED IN THIS ONE REPLY: each entry of applied "
+            "and of asks_in_this_message is said - the ones 'applied as a setting' with their numbers exactly as "
+            "given, the 'NOT applied' ones plainly as not possible, with why_not in a few plain words; never leave "
+            "one out, never promise one that is NOT applied, never say you'll keep it in mind. If kept_for_the_run "
+            "is true, nothing reads it before the run: say you've kept it (with "
             "the size and face from their message) and, in a few words of your own, that the result will show "
             "whether this mesher could apply it; never say it is applied or set, and never say you couldn't read "
             "it. Never cite rule ids.\n")
@@ -220,20 +229,19 @@ def _block_cost() -> str:
 
 
 def _block_examples() -> str:
-    return ("Examples of the voice (the facts differ each time; never copy their numbers, and do not reuse their "
-            "openers in the same order):\n"
+    return ("Examples of the voice (the facts differ each time; never copy their numbers):\n"
             "They: 'can you do a 0.5 mm mesh sizing in here?' (Face 23 picked; applied 0.5 mm on Face 23) -> "
-            "'Sure, I've set 0.5 mm elements on Face 23.'\n"
-            "They: '1 mm on these too' (3 faces picked; applied 1 mm on them) -> 'Done, those 3 faces get 1 mm "
+            "'Yes, I've set 0.5 mm elements on Face 23.'\n"
+            "They: '1 mm on these too' (3 faces picked; applied 1 mm on them) -> 'Those 3 faces get 1 mm "
             "elements as well.'\n"
             "They: 'in that big hole I want a refined mesh, see the picture' (picture; finer at the hole, 22 mm "
-            "across, your guess) -> 'Okay, I'll go finer in that hole. I took it as the 22 mm one, so click it on "
+            "across, your guess) -> 'I'll go finer in that hole. I took it as the 22 mm one, so click it on "
             "the model if you meant another spot. I can't read the picture itself, so I went by your words.'\n"
             "They: '2 mm on the flange' (applied 2 mm on the flange, your guess) -> 'I've put 2 mm on the flange. "
             "That's my read of where you meant; click it on the model if not.'\n"
-            "They: 'keep skewness under 0.8' (applied to the whole model) -> 'Will do, I'll hold skewness under 0.8 "
+            "They: 'keep skewness under 0.8' (applied to the whole model) -> 'I'll hold skewness under 0.8 "
             "across the whole mesh.'\n"
-            "They: 'use 3 mm everywhere' (applied 3 mm on the whole model) -> 'All right, 3 mm elements across the "
+            "They: 'use 3 mm everywhere' (applied 3 mm on the whole model) -> '3 mm elements across the "
             "whole part.'\n"
             "They: '1 mm on the lip' (could not be placed) -> 'I couldn't tell where the lip is. Click it on the "
             "model and send that again.'\n"
@@ -241,48 +249,51 @@ def _block_examples() -> str:
             "part and I can't tell which one you mean from the picture, so I haven't set it yet. Click it on the "
             "model and send that again.'\n"
             "They: 'keep it under 1.5 million elements' (applied: a count, at most 1.5 million elements) -> "
-            "'Will do, I'll keep the mesh under 1.5 million elements.'\n"
-            "They: 'about 800k elements' (applied: a count; count_may_not_hold: their 2 mm size wins) -> 'Okay, "
-            "I'll aim for about 800k elements. Your 2 mm size comes first, so if both can't fit, the result will "
+            "'I'll keep the mesh under 1.5 million elements.'\n"
+            "They: 'about 800k elements' (applied: a count; count_may_not_hold: their 2 mm size wins) -> "
+            "'I'll aim for about 800k elements. Your 2 mm size comes first, so if both can't fit, the result will "
             "say so.'\n"
-            "They: 'y+ of 1 on the walls please' (kept_for_the_run) -> 'Noted, y+ of 1 on the walls. The result "
+            "They: 'y+ of 1 on the walls please' (kept_for_the_run) -> 'I've kept y+ of 1 on the walls. The result "
             "will show whether this mesher could apply it.'\n"
-            "They: 'the part is cast aluminium' (kept_for_planning) -> 'Got it, cast aluminium. I'll keep that in "
-            "mind when the mesh is planned.'\n"
-            "They: 'it's for a stress analysis' (kept_for_planning) -> 'Noted, it's for a stress analysis. I'll keep "
-            "that in mind for the mesh planning.'\n"
-            "They: 'make it a good quality mesh please' (kept_for_planning, they_asked_something_of_the_mesh) -> "
-            "'Okay, a good quality mesh. I'll keep that in mind when the mesh is planned, and the result will say "
-            "what came of it.'\n"
+            "They: 'around 500k cells, 5 boundary layers, first layer 0.05 mm' (applied: a count, about 500k cells; "
+            "asks_in_this_message: 5 boundary layers, first boundary layer 0.05 mm thick, both applied) -> 'I'll aim "
+            "for about 500k cells, with 5 boundary layers and a first layer 0.05 mm thick.'\n"
+            "They: '5 mm quads, two rows of elements around every hole' (asks_in_this_message: global element size "
+            "5 mm and quads applied; 'two rows of elements around every hole' NOT applied, no setting matches it) -> "
+            "'I've set 5 mm quads. I can't set two rows of elements round every hole: no mesh setting of ours does "
+            "that, so the mesh is built without it.'\n"
+            "They: 'the part is cast aluminium' (sets_nothing) -> 'Cast aluminium doesn't set anything on the mesh, "
+            "so the plan stays as it is.'\n"
+            "They: 'make it a good quality mesh please' (sets_nothing, they_asked_something_of_the_mesh) -> 'No "
+            "setting of ours matches a good quality mesh as such, so nothing on the plan changes for it.'\n"
             "They: 'remove the small holes' (not_by_meshing) -> 'Removing holes is a change to the CAD itself, which "
-            "meshing can't do, so the mesh keeps them. I've kept your note, and the result will say it wasn't "
-            "applied.'\n")
+            "meshing can't do, so the mesh keeps them.'\n")
 
 
 def _block_kept() -> str:
-    return ("If kept_for_planning is there, this message set nothing and that is fine: answer like a person who "
-            "heard them, in ONE short sentence, two at most. A short opener fits here ('Got it', 'Noted', 'Okay'); "
-            "say what they told you in a few words of your own (never their whole sentence, never in quotation "
-            "marks) and that you'll keep it in mind when the mesh is planned. Only if "
-            "they_asked_something_of_the_mesh is true may you add that the result will say what came of it. No "
-            "list of what they can set, no 'checklist', no 'lock in', no 'mesh setting', and never say it is set, "
-            "applied, done or guaranteed. If not_by_meshing is there, they asked for a "
-            "change to the CAD itself: say meshing can't do that, so the mesh follows the part as it is, and that "
-            "you've kept their words and the result will say it wasn't applied.\n")
+    return ("If sets_nothing is there, this message set nothing: say so as it is, in ONE short sentence, two at "
+            "most - what they told you in a few words of your own (never their whole sentence, never in quotation "
+            "marks) and, as what_happens says, that it sets nothing and nothing on the plan changes for it. No "
+            "opener ('Noted', 'Got it', 'Okay'), never 'I'll keep that in mind', never a promise about the result, "
+            "no list of what they can set, no 'checklist', no 'lock in', and never say it is set, applied, done or "
+            "guaranteed. If not_by_meshing is there, they asked for a change to the CAD itself: say meshing can't "
+            "do that, so the mesh follows the part as it is.\n")
 
 
 def _block_language() -> str:
     return ("Answer in the language the user wrote in. Plain text only: no markdown, no lists, no quotes around the "
-            "whole reply. At most 300 characters.\n")
+            f"whole reply. At most {MAX_CHARS} characters.\n")
 
 
 #: THE REPLY WRITER'S PROMPT BLOCKS (name, purpose, build), composed in this order - the only system text it gets
 PLAN_REPLY_PROMPT_BLOCKS: tuple = (
-    ("voice", "answer the person: first person, contractions, a natural acknowledgement that fits what they said, "
-              "then what is set and where; one or two sentences; varied; no exclamation marks, emoji or filler",
-     _block_voice),
-    ("facts_only", "only what the facts say; the place in its natural short form; no quality, counts, time or "
-                   "promises; no number or claim the facts do not hold; no rule ids", _block_facts_only),
+    ("voice", "answer the person: first person, contractions, no filler opener ('Noted', 'Got it', 'Sounds good'), "
+              "what is set and where, and what can't be, straight; the fewest sentences; no exclamation marks or "
+              "emoji", _block_voice),
+    ("facts_only", "only what the facts say; the place in its natural short form; every ask in the message said in "
+                   "this one reply, set ones with their numbers, the others as not possible with why; no quality, "
+                   "counts, time or promises; no number or claim the facts do not hold; no rule ids",
+     _block_facts_only),
     ("guess_and_picture", "a guess said as mine with how to correct it; words not placed said; a kind of place the "
                           "part has none of: none found, what it has, nothing set, a click asked; a picture: kept, "
                           "not read, once", _block_guess_and_picture),
@@ -290,11 +301,11 @@ PLAN_REPLY_PROMPT_BLOCKS: tuple = (
               "wins and that the result tells it, never a promise", _block_count),
     ("cost", "what they set does to the mesh, when worth saying: elements before and after (no minutes), a bigger "
              "machine if needed, one plain sentence, no warning", _block_cost),
-    ("kept", "words that set nothing: one or two short natural sentences - what they said, in my words, kept in "
-             "mind when the mesh is planned (the result told only when they asked something of the mesh); no menu, "
-             "no jargon; a change to the CAD: meshing can't, kept, told; never 'set'", _block_kept),
-    ("examples", "four or five example exchanges in that voice", _block_examples),
-    ("language", "the user's own language; plain text; at most 300 characters", _block_language),
+    ("kept", "words that set nothing: one or two short sentences - what they said, in my words, and that it sets "
+             "nothing so nothing on the plan changes; never 'keep in mind', no opener, no menu, no jargon; a change "
+             "to the CAD: meshing can't; never 'set'", _block_kept),
+    ("examples", "example exchanges in that voice", _block_examples),
+    ("language", "the user's own language; plain text; at most MAX_CHARS characters", _block_language),
 )
 
 
@@ -321,6 +332,14 @@ _CLAIM = re.compile(r"\b(?:applied|applying|added|in place|done|i(?:'| ha)ve (?:
                     r"noted|got)|i set|i(?:'| wi)ll (?:go|use|set|make|hold|keep|put|add|apply)|is set|are set|"
                     r"now set|set to|set at|set on|will use|now using|now uses|sized|gets?|getting)\b", re.I)
 _BANNED = re.compile(r"!|\bcertainly\b|\bas an ai\b|\bgreat question\b|[\U0001F300-\U0001FAFF☀-➿]", re.I)
+#: CHAT-new2: filler and the empty promise - never said in a reply to a mesh ask ("Noted. I'll keep 5 mm quads and two
+#: rows around every hole in mind", 3 Dec, then "no mesh setting of ours matches it" one line later)
+_FILLER = re.compile(r"\b(?:noted|got it|sounds good|in mind|bear (?:that|it) in mind)\b", re.I)
+#: CHAT-new1: an ask that can't be applied, said as such
+_CANT = re.compile(r"\b(?:can'?t|cannot|can not|won'?t|isn'?t|aren'?t|not|no)\b", re.I)
+#: words that name no ask by themselves (the ask's own words beside them do)
+_GENERIC = frozenset("""mesh meshes element elements cell cells size sizes global whole part every around about first
+    from with your notes shell solid each where they this that them than into only fit better""".split())
 #: a guessed place said as one: the reply says it is a guess, or how to correct it
 _GUESS_SAID = re.compile(r"\b(?:click|pick|guess\w*|took (?:that|it|this) as|assum\w*|another (?:spot|place|one)|"
                          r"somewhere else|elsewhere|different (?:spot|place|one)|meant)\b", re.I)
@@ -402,9 +421,8 @@ _SET_CLAIM = re.compile(r"\b(?:applied|applying|in place|locked in|i(?:'| ha)ve 
                         r"i set|i(?:'| wi)ll (?:set|use|apply|make|put|add|go|hold)|is set|are set|now set|set to|"
                         r"set at|set on|sized|guarantee\w*|will be (?:applied|set|used)|done)\b", re.I)
 _NEGATED = re.compile(r"(?:n't|n’t|\bnot|\bnever|\bno|\bcannot)\b[^.;]{0,25}$", re.I)
-_JARGON = re.compile(r"\bmesh settings?\b", re.I)
 #: NOTE-25: words kept for the planning are answered like a person: none of our form words, no menu of what can be set
-_FORM_WORDS = re.compile(r"\b(?:mesh settings?|checklist|lock(?:ed)? (?:it |that |this )?in)\b", re.I)
+_FORM_WORDS = re.compile(r"\b(?:checklist|lock(?:ed)? (?:it |that |this )?in)\b", re.I)
 _MENU = re.compile(r"\b(?:(?:i|you) can (?:set|give|type|click|pick|add)|click\w*|quality limit|element count|"
                    r"if you want something)\b", re.I)
 _RESULT = re.compile(r"\bresults?\b", re.I)
@@ -427,20 +445,25 @@ def _quotes_them(text: str, f: Mapping) -> bool:
     return False
 
 
+#: CHAT-new2: words that set nothing, said as such ("doesn't set anything", "nothing on the plan changes", "no setting
+#: of ours matches")
+_NOTHING_SAID = re.compile(r"\b(?:nothing|doesn'?t|does not|don'?t|do not|won'?t|will not|can'?t|cannot|isn'?t|"
+                           r"no (?:\w+ ){0,3}(?:setting|change))\b", re.I)
+
+
 def _kept_check(text: str, f: Mapping) -> str:
-    """NOTE-25: a reply to words kept for the planning reads like a person: short, their words not quoted back, no
-    form words, no menu, and the result told only when they asked something of the mesh. "" when it may be said."""
-    kept = f.get("kept_for_planning") or {}
+    """NOTE-25 / CHAT-new2: a reply to words that set nothing reads like a person: short, their words not quoted
+    back, no form words, no menu, and no promise about the result. "" when it may be said."""
     if _FORM_WORDS.search(text):
-        return "our form words ('checklist', 'lock in', 'mesh setting')"
+        return "our form words ('checklist', 'lock in')"
     if _MENU.search(text):
         return "a list of what can be set"
     if _sentences(text) > KEPT_SENTENCES + (1 if (f.get("message") or {}).get("pictures") else 0):
-        return "a kept note said in more than two sentences"
+        return "words that set nothing said in more than two sentences"
     if _quotes_them(text, f):
         return "their sentence quoted back"
-    if _RESULT.search(text) and not kept.get("they_asked_something_of_the_mesh"):
-        return "the result promised for plain context"
+    if _RESULT.search(text):
+        return "a promise about the result for words that set nothing"
     return ""
 
 
@@ -494,6 +517,29 @@ def _cost_check(text: str, f: Mapping) -> str:
     return ""
 
 
+def _key_words(what: str) -> set[str]:
+    """The words that name an ask ("two rows of elements around every hole" -> rows, hole), as 4-letter stems."""
+    return {w[:4] for w in re.findall(r"[a-z]{4,}", str(what or "").casefold()) if w not in _GENERIC}
+
+
+def _asks_check(text: str, f: Mapping) -> str:
+    """CHAT-new1: EVERY ASK IN THE MESSAGE IS ANSWERED - each one's numbers (or, with none, its own words) are in the
+    reply, and one that is NOT applied is said as not possible, never promised. "" when the reply may be said."""
+    low = text.casefold()
+    stems = {w[:4] for w in re.findall(r"[a-z]{4,}", low)}
+    for a in f.get("asks_in_this_message") or ():
+        what = str(a.get("what") or "")
+        nums = _numbers(what)
+        if nums and not nums <= _numbers(text):
+            return f"an ask left out ({what})"
+        keys = _key_words(what)
+        if not nums and keys and not keys & stems:
+            return f"an ask left out ({what})"
+        if a.get("will_be") != "applied as a setting" and not _CANT.search(text):
+            return f"an ask that is not applied, not said as such ({what})"
+    return ""
+
+
 def check(reply: str, f: Mapping, *, last_reply: str = "") -> str:
     """Why a model-written reply may not be said ("" when it may), against the facts `f`. The checks, in order:
     empty; longer than MAX_CHARS; a rule id; an exclamation, filler or emoji; a number the facts do not hold; something
@@ -508,12 +554,18 @@ def check(reply: str, f: Mapping, *, last_reply: str = "") -> str:
         return "a rule id"
     if _BANNED.search(text):
         return "an exclamation, filler or emoji"
+    if _FILLER.search(text):
+        return "filler or an empty promise ('noted', 'got it', 'in mind')"
     allowed = _numbers(json.dumps(f, ensure_ascii=False))
     allowed |= {str(len(a)) for a in ((f.get("message") or {}).get("faces_picked") or [],) if a}
     stray = sorted(_numbers(text) - allowed)
     if stray:
         return f"a number not in the facts ({', '.join(stray)})"
-    applied = list(f.get("applied") or ()) or list(f.get("flow_lines") or ())
+    why = _asks_check(text, f)
+    if why:
+        return why
+    applied = (list(f.get("applied") or ()) or list(f.get("flow_lines") or ())
+               or [a for a in f.get("asks_in_this_message") or () if a.get("will_be") == "applied as a setting"])
     if f.get("applied"):
         # (NOTE-24: a count is the whole mesh's by nature - it names no place)
         if any(not a.get("count") for a in f["applied"]) and not _place_named(text, f):
@@ -526,15 +578,14 @@ def check(reply: str, f: Mapping, *, last_reply: str = "") -> str:
         if any(str(a.get("place") or "").startswith("YOUR guess") for a in f["applied"]) \
                 and not _GUESS_SAID.search(text):
             return "a guessed place not said as a guess"
-    if f.get("kept_for_planning") or f.get("not_by_meshing"):
-        # NOTE-25: kept words are said as kept - never as set, applied or guaranteed, never in our jargon
+    if f.get("sets_nothing") or f.get("not_by_meshing"):
+        # NOTE-25 / CHAT-new2: words that set nothing are said as setting nothing - never as set, applied or
+        # guaranteed, never as "kept in mind"
         if _claims_set(text):
-            return "claims something was applied when nothing was (a kept note)"
-        if not _KEPT.search(text):
-            return "a kept note not said as kept"
-        if _JARGON.search(text):
-            return "our jargon ('mesh setting')"
-        why = _kept_check(text, f) if f.get("kept_for_planning") else ""
+            return "claims something was applied when nothing was (words that set nothing)"
+        if not _NOTHING_SAID.search(text):
+            return "words that set nothing, not said as setting nothing"
+        why = _kept_check(text, f) if f.get("sets_nothing") else ""
         if why:
             return why
     elif f.get("kept_for_the_run") and not applied:
