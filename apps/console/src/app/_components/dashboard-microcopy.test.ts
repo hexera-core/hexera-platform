@@ -37,10 +37,13 @@ test("billing keeps the charging consequence where the ledger now lives", () => 
   assert.match(source, /credits\/history/);
 });
 
-test("organisation names the workspace boundary", () => {
+test("organisation: one line and the members table, no internal id, no email posing as a name", () => {
   const source = dashboardSource("settings/organization/page.tsx");
 
-  assert.match(source, /Members, billing, credits and runs belong to this workspace\./);
+  assert.match(source, /organisationIntro\(name\)/);
+  // the id card, the jargon sentence and the second "Members" card are gone
+  assert.doesNotMatch(source, /summary-grid|metric-card|\.slug\b|Resolved from the current console session/);
+  assert.equal((source.match(/>Members</g) ?? []).length, 1);
 });
 
 test("meshing settings name the team's standard, the scope and the notes rule, and nothing else", () => {
