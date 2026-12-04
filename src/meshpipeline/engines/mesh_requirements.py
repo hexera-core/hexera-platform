@@ -881,8 +881,17 @@ PREFERRED_WORDS = "shell elements: mostly quads, triangles where they fit better
 
 
 def kind_words(want: str, quote: str) -> str:
-    """The words a shell element-kind row says: PREFERRED_WORDS for words that prefer quads, else KIND_WORDS."""
-    return PREFERRED_WORDS if want == "quads" and prefers_quads(quote) else KIND_WORDS[want]
+    """The words a shell element-kind row says: PREFERRED_WORDS for words that prefer quads - and (WORD-tmp8, S04-11)
+    for any quads ask not held strictly, as the mesher holds it (shell_requirements.kind_of, SHMESH-87c): "5 mm quads"
+    read "quads only, no triangles" and the mesh then rightly kept 14 triangles - else KIND_WORDS."""
+    if want == "quads" and (prefers_quads(quote) or not _quads_held_strictly(quote)):
+        return PREFERRED_WORDS
+    return KIND_WORDS[want]
+
+
+def _quads_held_strictly(quote: str) -> bool:
+    from meshpipeline.engines.shell_requirements import QUADS_PREFERRED, STRICT_KIND
+    return not QUADS_PREFERRED or bool(STRICT_KIND.search(str(quote or "")))
 
 
 def kind_in_words(text: str) -> str:
@@ -2294,6 +2303,11 @@ def strictness(row: Mapping) -> str:
     return "hard" if f.startswith(("limit:", "cells:")) else ""
 
 
+#: WORD-tmp5: how strict a limit is, said after the row's figures ("..., the worst 22°. You said this limit is loose.")
+LOOSE_TAIL = ". You said this limit is loose"
+HARD_TAIL = ". You said this limit is hard"
+
+
 def _strict_report(r: dict) -> None:
     """NOTE-14 on a measured row, from the strictness the user SAID (row "strictness"): a flexible limit outside is a
     target told with how many and by how much - never "not met"; a hard edge length is judged (met only with no
@@ -2311,13 +2325,14 @@ def _strict_report(r: dict) -> None:
             if r.get("met") is False:
                 r.update(met=None, target=True)
             return
+    # WORD-tmp5: how strict, said after the figures in plain words - never a bare "flexible - " / "hard - " in front
     if said == "flexible" and r.get("met") is False:
-        r.update(met=None, target=True, flexible=True, delivered=f"flexible - {r.get('delivered')}")
+        r.update(met=None, target=True, flexible=True, delivered=f"{r.get('delivered')}{LOOSE_TAIL}")
     elif said == "flexible" and r.get("target") and r.get("met") is None:
-        r.update(flexible=True, delivered=f"flexible - {r.get('delivered')}")
+        r.update(flexible=True, delivered=f"{r.get('delivered')}{LOOSE_TAIL}")
     elif said == "hard" and r.get("met") is None and r.get("target") and r.get("outside") is not None:
         r.update(met=int(r.get("outside") or 0) == 0, target=False, hard=True,
-                 delivered=f"hard - {r.get('delivered')}")
+                 delivered=f"{r.get('delivered')}{HARD_TAIL}")
 
 
 def strictness_words(req: Mapping | None) -> list[str]:
@@ -2334,8 +2349,8 @@ def strictness_words(req: Mapping | None) -> list[str]:
         if mine and not named:
             continue
         if named:
-            how = ("flexible - a target: the mesh may go past it in places, and the result says how many"
-                   if e["strictness"] == "flexible" else "hard - held before anything else")
+            how = ("a loose limit: the mesh may go past it in places, and the result says how many"
+                   if e["strictness"] == "flexible" else "a hard limit: held before anything else")
             out.append(f"{lead}: {', '.join(named)} - {how}.")
         elif e.get("from") != "settings" and NO_LIMIT_WORDS not in out:
             # (a strictness is no ask, so it is never told "not applied": said once, plainly)
@@ -2551,6 +2566,35 @@ def line(row: Mapping) -> str:
     return f"{asked}: {row.get('delivered')}."
 
 
+def asks_tally(rep: Mapping | None) -> dict:
+    """WORD-tmp1: THE ONE COUNT OF THE TYPED ASKS a finished run reads - the headline, the review line and the closing
+    message all count from here: {"total": the things someone typed (a row we proposed ourselves, `proposed`, is no ask
+    of theirs), "missed": those the built mesh did not meet - measured and not met, or not applied at all}. A shell's
+    aim not reached (SHELL-new1: met None) and a limit the user said is flexible are not misses: they are told as what
+    they are. {"total": 0, "missed": 0} with nothing typed."""
+    rows = [r for r in ((rep or {}).get("rows") or [] if isinstance(rep, Mapping) else [])
+            if isinstance(r, Mapping) and r.get("proposed") is not True]
+    missed = [r for r in rows if not r.get("aim_not_reached") and (
+              r.get("met") is False
+              or (r.get("met") is None and r.get("applied") is False and not r.get("already_finer")))]
+    return {"total": len(rows), "missed": len(missed)}
+
+
+def asks_missed_words(missed: int, total: int = 0) -> str:
+    """WORD-tmp1: the typed asks the built mesh missed, in the words the headline, the review line and the closing
+    message share: "1 of the 3 things you asked for was not met" ("2 things you asked for were not met" when the
+    total is not known). "" with none missed."""
+    n, of = int(missed or 0), int(total or 0)
+    if n <= 0:
+        return ""
+    verb = "was" if n == 1 else "were"
+    if of == 1 and n == 1:
+        return "the one thing you asked for was not met"
+    if of >= n:
+        return f"{n} of the {of} thing{'' if of == 1 else 's'} you asked for {verb} not met"
+    return f"{n} thing{'' if n == 1 else 's'} you asked for {verb} not met"
+
+
 def report_words(rep: Mapping | None) -> list[str]:
     """A report in plain words, one line per requirement ([] with none)."""
     return [line(r) for r in (rep or {}).get("rows") or []]
@@ -2645,7 +2689,9 @@ def ask_said(r: Mapping) -> str:
     head = said[:len(said) - len(built) - 3]        # line(): "<asked><from>: <delivered>."
     status = told_status(r)[1].lower()
     built = built.replace("a target - ", "", 1)     # the status says so
-    return f"{head}: {built}." if built.lower().startswith(status) else f"{head}: {status} - {built}."
+    # (a limit said loose or hard says so after its figures, WORD-tmp5: no "flexible - " in front of them)
+    told = built.lower().startswith(status) or built.endswith((LOOSE_TAIL, HARD_TAIL))
+    return f"{head}: {built}." if told else f"{head}: {status} - {built}."
 
 
 def asks_said(rep: Mapping | None) -> str:

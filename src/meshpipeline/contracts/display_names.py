@@ -17,6 +17,28 @@ MESH_ENGINES: Final[dict[str, str]] = {
     "vmtk":               "VMTK",
 }
 
+#: WORD-tmp5: WHAT EACH ENGINE BUILDS, the name beside "Engine:" in the run box and the result ("Engine: hex core" was
+#: our word, not the user's) - the mesh it makes in plain words, the tool in brackets. The console never maps a key
+#: itself: the server sends these words (events.meshing, final_result._engine_line, pipeline/engine_select).
+#: MESH_ENGINES stays the short name a sentence uses ("hex core could not mesh this shape").
+MESH_ENGINE_BUILDS: Final[dict[str, str]] = {
+    "bodyfit":            "CAD-fitted mesh (wall layers + cube core)",
+    "cfmesh":             "Cube mesh (cfMesh)",
+    "gmsh":               "Tetrahedral or shell mesh (Gmsh)",
+    "netgen":             "Tetrahedral mesh (Netgen)",
+    "snappy":             "Cube mesh (snappyHexMesh)",
+    "snappy_multiregion": "Cube mesh, one per region (snappyHexMesh)",
+    "snapgrid":           "Cube mesh, one per part (thermal model)",
+    "vmtk":               "Tube mesh (VMTK)",
+}
+
+
+def engine_builds(key: str) -> str:
+    """WORD-tmp5: the engine as what it builds ("Cube mesh (snappyHexMesh)"); its short name for an engine not listed."""
+    k = str(key or "").strip()
+    return MESH_ENGINE_BUILDS.get(k) or MESH_ENGINES.get(k, k)
+
+
 #: Other names a user may type for a mesh engine (never shown): its older names, so a typed request still finds
 #: it. "body-fitted" alone also describes most meshers' walls, so the text scan
 #: (agents/intake/vocabulary.engines_named_in) reads it as this engine only when it is not describing a mesh, a

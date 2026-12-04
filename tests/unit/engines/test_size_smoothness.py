@@ -155,12 +155,13 @@ def test_the_live_line_is_good_only_from_the_whole_verdict():
     from meshpipeline.pipeline.executor import _cfd_past_limits
     q = {"cells": 2081224, "max_non_ortho": 44.5, "max_skewness": 1.9}
     # angle and skewness alone: built, never "good"
-    assert N.quality_line(q) == "The mesh is built: 2.1M cells, worst non-orthogonality 44°, worst skewness 1.9."
+    assert N.quality_line(q) == "The mesh is built: 2,081,224 cells, worst non-orthogonality 44°, worst skewness 1.9."
     patchy = {**q, SS.QUALITY_KEY: {"rule": SS.RULE, "wall_patch_share": 3.0 * SS.WALL_FRONT_LIMIT,
                                     "volume_jump_share": 0.0}}
     m = {"quality": patchy, "mesh_mode": "cfmesh", "flow_topology": "internal"}
     past = _cfd_past_limits(m)
-    assert past and N.quality_line(patchy, past_limits=past).startswith("The mesh is built; some figures are past")
+    assert past and N.quality_line(patchy, past_limits=past).startswith("The mesh is built: 2,081,224 cells")
+    assert N.quality_line(patchy, past_limits=past).endswith("past a limit; the result lists it.")
     even = {**patchy, SS.QUALITY_KEY: {**patchy[SS.QUALITY_KEY], "wall_patch_share": 0.0}}
     past = _cfd_past_limits({**m, "quality": even})
     assert past == [] and N.quality_line(even, past_limits=past).startswith("Quality looks good")

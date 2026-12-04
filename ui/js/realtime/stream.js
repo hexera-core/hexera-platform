@@ -277,6 +277,8 @@ export function terminalResult(job, outcomeText) {
     // "delivered_with_concerns" - never shown as a pass - and carries those points
     reviewOutcome: job.review_outcome || "",
     concerns: job.review_concerns || [],
+    // WORD-tmp1: the things the user typed that the mesh did not meet, counted once by the server ({missed, total})
+    asks: job.review_asks || null,
     // the AI reviewer's notes, each labelled "Reviewer note" - shown, never a verdict
     notes: job.review_notes || [],
     // THE CAD REPAIR, typed (contract RepairResultV5): shown whenever a repair ran, beside the mesh or as the result

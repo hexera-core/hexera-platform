@@ -132,12 +132,13 @@ def mesh_made(mesh, number: int, *, kept: bool) -> None:
 
 
 def stops_words(stop_monotonic: float | None) -> str:
-    """When the quality passes stop, as minutes into the run: "stops by 40 min" ("" when unknown)."""
+    """When the quality passes stop, as minutes into creating the mesh: "until about 40 min into creating the mesh" (""
+    when unknown). WORD-tmp3: "stops by 12 min" beside a 40 min time limit did not say what the 12 counts from."""
     t0 = _HERE.get("t0")
     if stop_monotonic is None or t0 is None:
         return ""
     at = time.time() + (float(stop_monotonic) - time.monotonic())
-    return f"stops by {max(1, math.ceil((at - float(t0)) / 60.0))} min"
+    return f"until about {max(1, math.ceil((at - float(t0)) / 60.0))} min into creating the mesh"
 
 
 def quality_begins(stop_monotonic: float | None) -> None:
@@ -182,8 +183,11 @@ def quality_pass(k: int, mesh, lines: list[dict], summary: list[dict]) -> None:
         words = pass_words(k, lines[at] if at is not None else None, summary[at] if at is not None else None,
                            int(mesh.n_elements))
         now = time.monotonic()
-        if now - float(_HERE.get("pass_at") or -1e9) >= PASS_EVERY_S:
-            _HERE.update(pass_at=now, pass_held=None)
+        # WORD-tmp3: a pass whose figures read as the last one said is no news (S05-02: passes 5 to 13 said the same
+        # worst warpage nine times) - held, so only the last is said when the passes stop
+        tail = words.partition(":")[2]
+        if now - float(_HERE.get("pass_at") or -1e9) >= PASS_EVERY_S and tail != _HERE.get("pass_tail"):
+            _HERE.update(pass_at=now, pass_held=None, pass_tail=tail)
             step("shell_quality", words)
         else:
             _HERE["pass_held"] = words
@@ -196,6 +200,7 @@ def quality_end() -> None:
     """The quality passes stopped: the last kept pass is said, when it was held back."""
     held = _HERE.pop("pass_held", None)
     _HERE.pop("pass_at", None)
+    _HERE.pop("pass_tail", None)
     if held:
         step("shell_quality", held)
 

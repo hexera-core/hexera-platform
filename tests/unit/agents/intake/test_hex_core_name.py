@@ -47,8 +47,9 @@ def test_the_name_the_user_reads():
     assert V.humanize("bodyfit stepped aside") == "hex core stepped aside"
 
 
-@pytest.mark.parametrize("engine, shown", [("bodyfit", "hex core"), ("snappy", "snappyHexMesh"),
-                                           ("cfmesh", "cfMesh")])
+# WORD-tmp5: the result's and the run box's "Engine:" say what the engine builds (contracts/display_names.engine_builds)
+@pytest.mark.parametrize("engine, shown", [("bodyfit", "CAD-fitted mesh (wall layers + cube core)"),
+                                           ("snappy", "Cube mesh (snappyHexMesh)"), ("cfmesh", "Cube mesh (cfMesh)")])
 def test_the_delivered_message_names_the_engine_as_the_user_reads_it(engine, shown):
     from meshpipeline.application import final_result as fr
     base = fr.build_final_result(
@@ -62,8 +63,15 @@ def test_the_delivered_message_names_the_engine_as_the_user_reads_it(engine, sho
 
 def test_the_live_meshing_row_names_it_too():
     from meshpipeline import events
-    assert events.meshing("builder", "bodyfit", 600).data["engine"] == "hex core"
-    assert events.meshing("builder", "snappy", 600).data["engine"] == "snappyHexMesh"
+    assert events.meshing("builder", "bodyfit", 600).data["engine"] == "CAD-fitted mesh (wall layers + cube core)"
+    assert events.meshing("builder", "snappy", 600).data["engine"] == "Cube mesh (snappyHexMesh)"
+
+
+def test_every_engine_says_what_it_builds():
+    from meshpipeline.contracts.display_names import MESH_ENGINE_BUILDS, MESH_ENGINES, engine_builds
+    assert set(MESH_ENGINE_BUILDS) == set(MESH_ENGINES)
+    assert all("hex core" not in w.lower() for w in MESH_ENGINE_BUILDS.values())
+    assert engine_builds("some_new_engine") == "some_new_engine"
 
 
 def test_a_fallback_sentence_opens_with_a_capital():

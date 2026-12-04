@@ -1086,7 +1086,7 @@ def size_choice(state, record: dict, surface, diag_m: float, *, levers, ceiling_
     if pick in (PO.FULL, PO.QUICKER):
         plan = plan_of(pick)
         words = ("You picked the quicker mesh: it is sized to the standard machine, the low-stress zones coarsened "
-                 "first." if pick == PO.QUICKER else "You picked the full-rules mesh: every zone at its rule size.")
+                 "first." if pick == PO.QUICKER else "You picked the full-accuracy mesh: every zone at its full-accuracy size.")
         entry = {"stage": "fea_plan", "decided": "size choice", "value": pick, "rule": "PLAN-fea-22",
                  "inputs": {"picked": True, "reused_stage_plan": reused}, "words": words}
         return plan, entry
@@ -1097,7 +1097,7 @@ def size_choice(state, record: dict, surface, diag_m: float, *, levers, ceiling_
     rec = out["recommended"]
     plan = qplan if (rec == PO.QUICKER and qplan is not None) else full
     words = (f"No size was picked before the run started, so the run took the recommended mesh, the "
-             f"{'quicker' if rec == PO.QUICKER else 'full-rules'} one: {out['why']}")
+             f"{'quicker' if rec == PO.QUICKER else 'full-accuracy'} one: {out['why']}")
     entry = {"stage": "fea_plan", "decided": "size choice", "value": rec, "rule": "PLAN-fea-22",
              "inputs": {"picked": False, "recommended": rec, "reused_stage_plan": reused,
                         "full_elements": out["full"]["elements"],

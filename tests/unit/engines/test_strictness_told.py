@@ -68,12 +68,12 @@ def test_a_note_that_names_its_limits_says_how_strict_they_are_and_no_fixed_line
     sec = MR.section("used", requirements=req, dropped=dropped, not_applied=na, source="model")
     assert not MR.strictness_unnamed(sec)
     said = MR.strictness_words(req)
-    assert len(said) == 1 and "flexible - a target" in said[0] and MR.NO_LIMIT_WORDS not in said
+    assert len(said) == 1 and "a loose limit: the mesh may go past it" in said[0] and MR.NO_LIMIT_WORDS not in said
 
 
 def test_a_shell_plan_says_its_limits_are_flexible_as_a_solid_plan_does(tmp_path):
     """A3: Val4 as a shell, three limits the notes call guidelines - read flexible and held so, but no line before
-    or with the mesh said it (the solid's plan does: "... - flexible - a target: ...")."""
+    or with the mesh said it (the solid's plan does: "... - a loose limit: ...")."""
     pytest.importorskip("OCP.BRepPrimAPI")
     pytest.importorskip("gmsh")
     from tests import shell_fixtures as sf
@@ -92,4 +92,4 @@ def test_a_shell_plan_says_its_limits_are_flexible_as_a_solid_plan_does(tmp_path
     assert shell_run.main([str(ws), str(ws / "geometry.step"), "staged"]) == 0
     assert SD.deliver(ws, shell_run.read(ws))
     words = json.loads((ws / "fea_plan.json").read_text())["words"]
-    assert any("aspect ratio under 4 - flexible - a target" in w for w in words), words
+    assert any("aspect ratio under 4 - a loose limit" in w for w in words), words

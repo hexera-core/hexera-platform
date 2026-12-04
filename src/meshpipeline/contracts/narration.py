@@ -313,17 +313,19 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     empty (VER-26), never from the angle and skewness alone."""
     from math import floor
 
-    from meshpipeline.events import cells_words
-
     q = q if isinstance(q, dict) else {}
     fea: dict = q["fea"] if isinstance(q.get("fea"), dict) else {}
     sicn, no, sk = _num(q.get("min_sicn")), _num(q.get("max_non_ortho")), _num(q.get("max_skewness"))
     cells = int(_num(q.get("cells")) or 0)
+    # WORD-tmp7: A BUILT COUNT IN FULL DIGITS ("32,418", never "32k") and the figures past a limit as a sentence of
+    # their own after the measures - "...listed in the report: 32k shell elements" ended on a count that was no list
+    past_said = _past_words(past_limits)
     if sicn is not None or fea:
         inverted = int(_num(q.get("fea_inverted")) or 0)
         if inverted > 0:
-            return plain(f"{inverted} elements are inside out, so no solver can use this mesh yet.")
-        bits = [f"{cells_words(cells)} {'shell ' if fea.get('shell') else ''}elements"] if cells else []
+            return plain(f"{inverted:,} element{'' if inverted == 1 else 's'} {'is' if inverted == 1 else 'are'} "
+                         "inside out, so no solver can use this mesh yet.")
+        bits = [f"{cells:,} {'shell ' if fea.get('shell') else ''}elements"] if cells else []
         # the worst element is the scaled Jacobian, the figure the result screen and the report
         # show beside its limit (dev-areen 2026-10-30: the line said 0.33, the SICN, beside a 0.198)
         worst = _num(q.get("fea_min_scaled_jacobian"))
@@ -345,12 +347,12 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
         else:
             notes = int(_num(q.get("elements_under_floor")) or 0) > 0 or bool(q.get("fea_rules_short")) \
                 or (tw is not None and tw < 2)
-        head = "The mesh is valid; some figures are past a limit and listed in the report" if notes \
-            else "Quality looks good"
-        return plain(f"{head}: {', '.join(bits)}.")
+        if notes:
+            return plain(f"The mesh is valid: {', '.join(bits)}. {past_said or SOME_PAST}")
+        return plain(f"Quality looks good: {', '.join(bits)}.")
     if no is None and sk is None:
         return None
-    bits = [f"{cells_words(cells)} cells"] if cells else []
+    bits = [f"{cells:,} cells"] if cells else []
     if no is not None:
         bits.append(f"worst non-orthogonality {no:.0f}°")
     if sk is not None:
@@ -360,14 +362,26 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     # reads them (pipeline/executor._cfd_past_limits). Angle and skewness alone never make it: a mesh of good cubes
     # whose wall was a patchwork of fine and coarse slabs read "Quality looks good" (dev-areen elbow, 1 Dec)
     if steep:
-        head = "The mesh is built, with a few steep cells the solver needs care with"
-    elif past_limits:
-        head = "The mesh is built; some figures are past a limit and listed in the report"
-    elif past_limits is None:
-        head = "The mesh is built"
-    else:
-        head = "Quality looks good"
-    return plain(f"{head}: {', '.join(bits)}.")
+        return plain(f"The mesh is built: {', '.join(bits)}. A few cells are steep, so the solver needs care with them.")
+    if past_limits:
+        return plain(f"The mesh is built: {', '.join(bits)}. {past_said}")
+    if past_limits is None:
+        return plain(f"The mesh is built: {', '.join(bits)}.")
+    return plain(f"Quality looks good: {', '.join(bits)}.")
+
+
+#: WORD-tmp7: figures past a limit when the line is not told which
+SOME_PAST = "Some figures are past a limit; the result lists them."
+
+
+def _past_words(past_limits: list[str] | None) -> str:
+    """'1 figure is past a limit; the result lists it.' / '6 figures are past a limit; the result lists them.' ("" with
+    none, or none given)."""
+    n = len(past_limits or [])
+    if not n:
+        return ""
+    return ("1 figure is past a limit; the result lists it." if n == 1
+            else f"{n:,} figures are past a limit; the result lists them.")
 
 
 def review_line(*, passed: bool, failed_axes=(), rebuild_axes=(), blocking_axes=(), asks_missed: int = 0,
@@ -376,9 +390,10 @@ def review_line(*, passed: bool, failed_axes=(), rebuild_axes=(), blocking_axes=
     `asks_missed` of the `asks_total` things the user typed were not met on the built mesh - then the line never says
     the brief passes."""
     if passed and asks_missed:
+        # WORD-tmp1: the same words as the result's headline (engines/mesh_requirements.asks_missed_words)
+        from meshpipeline.engines.mesh_requirements import asks_missed_words
         n, of = int(asks_missed), int(asks_total or asks_missed)
-        return (f"The review found the mesh sound, but {n} of the {of} thing{'' if of == 1 else 's'} you asked for "
-                f"{'was' if n == 1 else 'were'} not met; the result says which.")
+        return f"The review found the mesh sound, but {asks_missed_words(n, of)}; the result says which."
     if passed:
         return "The review checked the mesh against your brief, and it passes."
     if blocking_axes:

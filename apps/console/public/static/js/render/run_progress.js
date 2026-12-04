@@ -7,6 +7,7 @@
 // is only ever shown as it was said.
 import { DESIGNS_IN, ROWS, STAGE_ROW } from "../core/run_rows.js";
 import { durationWords } from "./check_progress.js";
+import { asksWords } from "./outcome.js";
 
 /* THE STEPS ARE THE RUN BOX'S FOUR ROWS (core/run_rows.js): the same four for every route */
 const STEPS = ROWS.map((r) => [r.key, r.doing, r.title]);
@@ -173,6 +174,7 @@ export function createRunProgress(now = () => Date.now()) {
         if (s.state === "active") { if (failed) { s.state = "failed"; s.seconds = (at - s.t0) / 1000; } else finish(s, at); }
       });
       ended = { pass: !!data.pass, cancelled: !!data.cancelled, concerns: !!data.concerns, notes: !!data.notes,
+                asks: data.asks ? (asksWords(data.asks) || "something you asked for was not met") : "",
                 total: data.totalMs != null ? data.totalMs / 1000 : null };
     },
     /** The commentary said so far, oldest first. */
@@ -185,9 +187,13 @@ export function createRunProgress(now = () => Date.now()) {
       const prefix = attempt > 1 ? `Attempt ${attempt}: ` : "";
       if (ended) {
         const total = ended.total;
+        const took = total != null ? ` in ${durationWords(total)}` : "";
+        // WORD-tmp1: "Mesh ready in 9 min, but 1 of the 3 things you asked for was not met"
+        if (ended.pass && ended.asks && !ended.concerns) return { state: "done", live: false, steps: shown,
+          current: `Mesh ready${took}, but ${ended.asks}` };
         if (ended.pass) return { state: "done", live: false, steps: shown,
           current: (ended.concerns ? "Mesh delivered with concerns" : ended.notes ? "Mesh ready, with notes" : "Mesh ready")
-            + (total != null ? ` in ${durationWords(total)}` : "") };
+            + took };
         if (ended.cancelled) return { state: "failed", live: false, steps: shown, current: "Run cancelled.",
           advice: "", can_retry: false };
         const at = steps.find((s) => s.state === "failed");

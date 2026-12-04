@@ -902,11 +902,11 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
                  "and every size was made coarser to reach the count (what that costs is said below).")
     elif scale != 1.0:
         first = (f"The mesh sized to your element count: the base element size is {plan['base_size_m'] * 1e3:.3g} mm "
-                 f"(a tenth of the part, times {scale:.3g}), and every rule below makes it finer where it asks to, "
+                 f"(a tenth of the part's diagonal, times {scale:.3g}), and every rule below makes it finer where it asks to, "
                  "scaled by the same factor.")
     else:
         first = (f"The mesh the rules recommend: the base element size is {plan['base_size_m'] * 1e3:.3g} mm (a tenth "
-                 "of the part), and every rule below makes it finer where it asks to.")
+                 "of the part's diagonal), and every rule below makes it finer where it asks to.")
     out = [first, ("4-node tetrahedra (linear), as you asked, a solid mesh; every CAD face is a named group."
                    if linear(plan) else "Quadratic tetrahedra (10-node), a solid mesh; every CAD face is a named group.")]
     out.extend(target_words(plan))
@@ -1443,7 +1443,16 @@ def _base_why(plan: Mapping) -> str:
         return "sized to the element count you asked for"
     if plan.get("user_sizes") and user_base(plan["user_sizes"]) is not None:
         return "from the sizes you asked for"
-    return "a tenth of the part"
+    # WORD-tmp8 (S01-2): "a tenth of the part" read as a tenth of a side (18 mm on a 111 x 90 x 110 mm part): it is a
+    # tenth of the part's DIAGONAL, said with the diagonal
+    base = plan.get("base_size_m")
+    plain = float(plan.get("scale") or 1.0) == 1.0 and float(plan.get("beyond") or 1.0) <= 1.0
+    if isinstance(base, (int, float)) and not isinstance(base, bool) and base > 0 and plain:
+        diag_mm = base * MIN_DIVISIONS * 1e3
+        # "180 mm", "1,240 mm", "4.5 mm" - never "1.24e+03 mm"
+        said = f"{diag_mm:,.0f}" if diag_mm >= 10 else f"{diag_mm:.2g}"
+        return f"a tenth of the part's diagonal ({said} mm)"
+    return "a tenth of the part's diagonal"
 
 
 def decisions(record: Mapping, plan: Mapping) -> list[dict]:

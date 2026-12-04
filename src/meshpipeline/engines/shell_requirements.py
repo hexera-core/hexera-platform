@@ -25,7 +25,7 @@ import numpy as np
 
 from meshpipeline.engines import mesh_requirements as MR
 from meshpipeline.engines import shell_quality as SQ
-from meshpipeline.engines.mesh_requirements import MEASURES, _g
+from meshpipeline.engines.mesh_requirements import HARD_TAIL, MEASURES, _g
 
 RULE_SIZES = "SHMESH-24"
 RULE_LIMITS = "SHMESH-25"
@@ -441,7 +441,8 @@ def _size_row(row: Mapping, field: str, mesh, sizing: Mapping | None, req: Mappi
                      f"allowed, so the nearest size that builds was used ({_g(s['global_mm'] * sizing['scale'])} mm)")
         elif sizing.get("coarser") and typical >= BAND[0] * s["global_mm"]:
             # (only when the built elements are near the size asked: built far finer, they are not coarser than ours)
-            said += "; this is coarser than our accuracy rules ask for on some faces, so results may be less exact"
+            # WORD-tmp8 (S-06): a sentence of its own after the figure, so "met" and the warning do not read as one claim
+            said += ". On some faces our accuracy rules would pick smaller elements, so results there may be less exact"
         if sizing.get("finer"):
             said += "; some elements are smaller than half the wall, finer than a shell usually needs"
         out["delivered"] = said
@@ -615,7 +616,7 @@ def _as_aims(out: dict) -> None:
         said = str(r.get("delivered") or "")
         if f in _AIM_FIELDS and not said.startswith(AIM_NOT_REACHED):
             # (a quality aim's words already lead with how far: "nearly all - ...")
-            r["delivered"] = f"{AIM_NOT_REACHED} - {said.removeprefix('hard - ')}"
+            r["delivered"] = f"{AIM_NOT_REACHED} - {said.removesuffix(HARD_TAIL)}"
     out["met"] = sum(1 for r in out["rows"] if r["met"] is True)
     out["missed"] = sum(1 for r in out["rows"] if r["met"] is False)
 

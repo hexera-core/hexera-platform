@@ -532,12 +532,14 @@ def _machine_words(row: dict) -> str:
 
 
 def _option(row: dict, key: str, recommended: str) -> dict:
-    label = "Full rules" if key == PLAN_FULL else "Quicker"
+    # WORD-tmp5: plain words for the two meshes ("Full rules" named our rulebook, not the mesh)
+    label = "Full accuracy" if key == PLAN_FULL else "Quicker"
     bits = [_elements_words(int(row.get("elements") or 0), bool(row.get("at_least"))), _machine_words(row),
             _time_words(row.get("minutes"), row.get("usual_minutes"))]
     words = " · ".join(b for b in bits if b)
     if key == PLAN_QUICKER and row.get("short_zones"):
-        words += f" · {int(row['short_zones'])} zones coarser than their rules"
+        n = int(row["short_zones"])
+        words += f" · {n} zone{'' if n == 1 else 's'} made coarser"
     return {"key": key, "label": label, "words": words, "recommended": key == recommended,
             "short": list(row.get("short") or [])[:6], "short_kinds": list(row.get("short_kinds") or [])}
 
@@ -552,8 +554,10 @@ def plan_view(facts: dict | None) -> dict | None:
     if not isinstance(got, dict):
         return None
     if got.get("sizing"):
-        return {"state": "sizing", "words": ("Sizing the mesh... You can go on: if it is not ready by then, the run "
-                                                 "takes the recommended mesh itself.")}
+        # WORD-tmp2: no "by then" with nothing it points at - what happens if they press Proceed first, in plain words;
+        # the console replaces this line once the part is confirmed (render/fea_form.settlePlan)
+        return {"state": "sizing", "words": ("Sizing the mesh... You need not wait: if you proceed first, the run sizes "
+                                                 "it and takes the recommended mesh.")}
     if not got.get("sized"):
         return {"state": "not_sized", "words": (got.get("why") or "The mesh is sized when it runs") + ": "
                 "the run sizes it and takes the recommended mesh, without waiting for you."}

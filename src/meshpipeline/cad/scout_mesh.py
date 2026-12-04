@@ -268,8 +268,9 @@ def scout_mesh(path: Path, *, scale_to_m: float, mapped: bool = True) -> ScoutRe
             # its lids, and the tube ends no lid closes (a tube with one flat and one rounded end has both)
             pool = discs + (lumen[1] if lumen is not None else [])
             if len(discs) >= 2 and box_like:
-                notes.append(f"flat faces cover {100 * flat_share:.0f}% of the part's box and the part fills "
-                             f"{100 * fill:.0f}% of it, so it reads as a solid body in a flow, not a fluid passage")
+                # WORD-tmp8 (S07-16): what it means for the flow first, the measure after, in everyday words
+                notes.append(f"it looks like a solid part the flow goes around, not a passage it flows through: it is "
+                             f"mostly flat faces and fills {100 * fill:.0f}% of its box")
             elif len(discs) > MAX_MOUTHS:
                 notes.append(f"{len(discs)} flat ends are more than a passage has mouths, so it reads as a machined "
                              "body in a flow, not a fluid passage")

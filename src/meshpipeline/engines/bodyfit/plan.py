@@ -660,7 +660,7 @@ def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> 
 
 
 def plan_words(plan: Mapping) -> str:
-    return (f"Hex core plan: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
+    return (f"Mesh plan: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
             f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells")
 
 
