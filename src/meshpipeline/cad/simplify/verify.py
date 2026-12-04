@@ -1123,16 +1123,24 @@ class ChildPool:
         self._whole: set[subprocess.Popen] = set()     # the fresh children of whole-part solves running now
         self._lock = threading.Lock()
         self._closed = False
+        self._stopping = False                          # kill_whole was called: no whole-part solve is wanted now
 
     def run(self, spec: Mapping, budget_s: float) -> dict:
         """The runner: a piece in a pooled child, anything else in a fresh one. NEVER raises."""
         if spec.get("kind") != PIECE:
+            with self._lock:
+                if self._stopping:
+                    return {"ok": False, "why": "the whole-part solve was no longer wanted"}
             procs: list[subprocess.Popen] = []
 
             def track(proc: subprocess.Popen) -> None:
                 procs.append(proc)
                 with self._lock:
                     self._whole.add(proc)
+                    late = self._stopping
+                if late:
+                    # started between kill_whole's look and now: killed on arrival, never left to run out its budget
+                    _kill_group(proc)
             _STARTED.hook = track
             try:
                 return run_job_in_child(spec, budget_s)
@@ -1198,8 +1206,10 @@ class ChildPool:
 
     def kill_whole(self) -> None:
         """Kill every whole-part solve running now: its answer is no longer wanted (verify_package, a driver that
-        failed beside the original's solve). Each job so ended answers as a dead child - a failed job."""
+        failed beside the original's solve). Each job so ended answers as a dead child - a failed job; one starting as
+        this runs is killed as it registers, and none starts after."""
         with self._lock:
+            self._stopping = True
             procs = list(self._whole)
         for proc in procs:
             _kill_group(proc)

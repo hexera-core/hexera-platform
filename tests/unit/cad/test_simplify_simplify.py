@@ -410,9 +410,10 @@ def test_a_new_inside_corner_is_found_by_where_it_is_not_by_a_count(monkeypatch)
               "none": _edges()}
     seen_boxes: list = []
 
-    def samples(shape, step, boxes=()):
-        seen_boxes.append(list(boxes))
-        return shapes[shape]
+    def samples(edges, step, box=None):
+        seen_boxes.append(list(box))
+        return shapes[edges]
+    monkeypatch.setattr(S, "concave_edges", lambda shape: shape)       # the shape's name stands for its edges
     monkeypatch.setattr(S, "concave_edge_samples", samples)
     assert S.corner_making("pieces", "joined", [hole]) == []
     assert S.corner_making("joined", "split", [hole]) == []
@@ -424,21 +425,67 @@ def test_a_new_inside_corner_is_found_by_where_it_is_not_by_a_count(monkeypatch)
     # no corner before at all: any inside corner after is new
     assert S.corner_making("none", "joined", [hole]) == ["hole0"] and S.corner_making("pieces", "none", [hole]) == []
     # only round the feature: the after-side box padded by CORNER_PAD_RADII, the before side by CORNER_NEW_RADII more
-    after_box, before_box = seen_boxes[-3][0], seen_boxes[-2][0]       # ("none", "joined"): after, then before
+    after_box, before_box = seen_boxes[-3], seen_boxes[-2]             # ("none", "joined"): after, then before
     assert after_box == pytest.approx([2.0, -3.0, -3.0, 8.0, 3.0, 3.0])
     assert before_box == pytest.approx([-0.5, -5.5, -5.5, 10.5, 5.5, 5.5])
 
 
+def test_each_feature_is_judged_at_its_own_size_and_on_its_own_corners(monkeypatch):
+    # a tiny round removed beside a hole never changes the hole's verdict: each feature's box is sampled every half of
+    # ITS radius. And two neighbours' reshaped ends are not added up against either: each point counts for the
+    # feature nearest it
+    from types import SimpleNamespace
+
+    import meshpipeline.cad.simplify.simplify as S
+    hole = SimpleNamespace(id="hole0", radius=1.0, bbox=(4.0, -1.0, -1.0, 6.0, 1.0, 1.0))
+    tiny = SimpleNamespace(id="tiny", radius=0.01, bbox=(30.0, 0.0, 0.0, 30.02, 0.02, 0.02))
+    steps: list = []
+
+    def samples(edges, step, box=None):
+        steps.append(step)
+        return _edges(*edges)
+    monkeypatch.setattr(S, "concave_edges", lambda shape: shape)
+    monkeypatch.setattr(S, "concave_edge_samples", samples)
+    old, same = ((0, 10, 0),), ((0, 10, 0),)
+    assert S.corner_making(old, same, [hole, tiny]) == []
+    assert steps == [0.5, 0.5, 0.005]          # the hole after and before at its own step; the tiny one's box: nothing
+    # two rounds side by side, each leaving a 2 r piece of reshaped corner at its end (measured as 5 samples of 0.5):
+    # both pieces sit in each one's padded box, 5 r together - but pieces are judged one by one, never added up
+    a = SimpleNamespace(id="a", radius=1.0, bbox=(4.0, -1.0, -1.0, 5.0, 1.0, 1.0))
+    b = SimpleNamespace(id="b", radius=1.0, bbox=(6.0, -1.0, -1.0, 7.0, 1.0, 1.0))
+    ends = ((0, 10, 0), (2.5, 4.5, 1.5), (5.5, 7.5, 1.5))
+    assert S.corner_making(old, ends, [a, b]) == []
+    # one long corner beside the old one, joined up: new for both
+    assert S.corner_making(old, ((0, 10, 0), (2.0, 9.0, 1.5)), [a, b]) == ["a", "b"]
+
+
+def test_an_edge_the_kernel_cannot_sample_counts_as_new(monkeypatch):
+    # a failed curve is placed at its box's middle at an infinite spacing: new wherever it lies, so it can only refuse
+    import meshpipeline.cad.simplify.simplify as S
+    part = _ribbed(False, False)
+    edges = S.concave_edges(part)
+    assert edges and all(b is not None for _, b in edges)
+
+    class Broken:
+        def __init__(self, *_a):
+            raise RuntimeError("no 3D curve")
+    import OCP.BRepAdaptor as BA
+    monkeypatch.setattr(BA, "BRepAdaptor_Curve", Broken)
+    pts, gaps = S.concave_edge_samples(edges, 1.0)
+    assert len(pts) == len(edges) and np.all(np.isinf(gaps))
+
+
 def test_the_corner_sampler_reads_only_the_edges_round_the_features():
     # a real part: a box filters which inside-corner edges are sampled, and each point carries its edge's spacing
-    from meshpipeline.cad.simplify.simplify import concave_edge_samples
+    from meshpipeline.cad.simplify.simplify import concave_edge_samples, concave_edges
     part = _ribbed(False, False)                                       # two sharp inside corners along the rib
-    pts, gaps = concave_edge_samples(part, 1.0)
+    edges = concave_edges(part)
+    pts, gaps = concave_edge_samples(edges, 1.0)
     assert len(pts) == len(gaps) > 2 and np.all(gaps <= 1.0 + 1e-9)
     far = [1e6, 1e6, 1e6, 2e6, 2e6, 2e6]
-    assert len(concave_edge_samples(part, 1.0, [far])[0]) == 0
+    assert len(concave_edge_samples(edges, 1.0, far)[0]) == 0
     lo, hi = pts.min(axis=0), pts.max(axis=0)
-    assert len(concave_edge_samples(part, 1.0, [[*lo, *hi]])[0]) == len(pts)
+    assert len(concave_edge_samples(edges, 1.0, [*lo, *hi])[0]) == len(pts)
 
 
 # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S)

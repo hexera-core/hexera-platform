@@ -1544,3 +1544,23 @@ def test_a_whole_part_solve_run_by_the_pool_can_be_killed(tmp_path, monkeypatch)
     assert not t.is_alive() and out["ok"] is False and time.monotonic() - t0 < 15
     assert not pool._whole                                   # forgotten once it answered
     pool.close()
+
+
+def test_a_whole_part_solve_starting_as_the_pool_kills_is_killed_too(tmp_path, monkeypatch):
+    # the original's solve was between Popen and telling the pool when the driver failed: killed as it registers, and
+    # none starts after - never left to run out its budget while the attempt waits on it
+    pool = V.ChildPool()
+    real_popen = V.subprocess.Popen
+
+    def popen_then_kill(*a, **k):
+        proc = real_popen(["sleep", "60"], **{x: y for x, y in k.items() if x != "text"}, text=True)
+        pool.kill_whole()                                     # lands after Popen, before the pool is told
+        return proc
+    monkeypatch.setattr(V.subprocess, "Popen", popen_then_kill)
+    t0 = time.monotonic()
+    out = pool.run({"kind": V.DRIVER, "work": str(tmp_path / "d")}, 60.0)
+    assert out["ok"] is False and time.monotonic() - t0 < 15
+    monkeypatch.setattr(V.subprocess, "Popen", real_popen)
+    after = pool.run({"kind": V.DRIVER, "work": str(tmp_path / "e")}, 60.0)
+    assert after == {"ok": False, "why": "the whole-part solve was no longer wanted"}
+    pool.close()

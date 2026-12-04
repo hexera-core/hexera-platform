@@ -2564,3 +2564,23 @@ Read against `origin/main`. Kept, with reasons:
 - The bounded-child test sleeps 3 s on a 1 s budget: at 0.5 s it raced a warm child's 0.52 s answer and failed on
   `main` too (eac616681); a kill landing between the BREP and the JSON cannot be timed deterministically from a test.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fifty-eighth review: three defects and one race fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the corner guard sampled every feature at half the SMALLEST radius in the set: a tiny round removed beside a hole could get the hole refused (a long corner capped at that step counted as new), and the verdict moved with what else was in the round | each feature's padded box is sampled every half of ITS radius; the inside-corner edges are classified once per shape and sampled per feature |
+| 2 | the length rule added up all the off-corner length in a feature's box, neighbours' reshaped ends too: two adjacent rounds each leaving ~3 r would refuse each other | the length rule is per CONNECTED PIECE: one piece of corner off every old one longer than 2.75 r is new. Measured: the reshaped ends of nist_ctc_05 blend53, blend55 are pieces of 1.48-1.98 r (kept); Nema-17's new corners have pieces of 3.43-3.50 r (refused, as by the distance rule). A long corner shared by two features is one piece, so it is never split between them |
+| 3 | an edge the kernel could not sample raised out of `corner_making` and failed the whole attempt | every per-edge step is inside the guard: an unsampled edge gives its box's middle at an infinite spacing, new wherever it lies (refuses, never passes); an unsampled OLD edge locates nothing |
+| 4 | `kill_whole` missed a whole-part solve between `Popen` and telling the pool: it ran out its budget while the attempt waited | the pool marks itself stopping; a child registering after that is killed as it registers, and none starts after (a test kills between the two) |
+
+Kept, with reasons:
+- `ChildPool.close` waits 5 s a child after the kill and moves on: a child in uninterruptible I/O cannot be reaped by
+  anything until that I/O returns, and a whole-part child is reaped by its own thread's `communicate`.
+
+Rescreen rs41 (47 parts): identical to rs24 but for nist_ctc_05, refused beside the test suite: its cluster solves ran
+out of the check's clock and the whole-part package measured -0.114% against the 0.1% budget (alone, by clusters,
+-0.056%). Run alone on the same code it kept the same 14 as before, blend53 and blend55 among them.
+
+Suite on the change: one test failed once in the combined run beside rs41 (its name not printed); the same set rerun
+in two halves passed whole - 1,215 and 9,864, 0 failed - so it is recorded as a flake under load, as 252f59784's was.
