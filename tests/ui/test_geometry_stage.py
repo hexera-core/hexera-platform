@@ -71,11 +71,23 @@ def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live
     assert opened["pins"] == 2 and opened["pinEls"] == 2 and opened["rows"] == 2, opened
     assert opened["wb"] is True and opened["inWorkbench"] is True, opened
     assert opened["selected"] is None
+    # CHECK-2: which is which on the picture - each sticker says its name, and its role when the name does not;
+    # a rename follows on the sticker
+    labels = live.evaluate(f"""(() => {{
+      const pins = () => [...document.querySelectorAll('#gstage-{SESSION} .gc-pin')].map(p => p.textContent).sort();
+      const before = pins();
+      const inp = document.querySelector('#gstage-{SESSION} tr[data-id="1"] .gc-name');
+      inp.value = 'feed'; inp.dispatchEvent(new Event('input', {{bubbles: true}}));
+      const after = pins();
+      inp.value = 'inlet'; inp.dispatchEvent(new Event('input', {{bubbles: true}}));
+      return {{before, after}};
+    }})()""")
+    assert labels == {"before": ["1 inlet", '2 2" outlet'], "after": ["1 feed (inlet)", '2 2" outlet']}, labels
 
     # clicking pin 2 selects its row; looking into opening 1 selects that one instead
     picked = live.evaluate(f"""(() => {{
       const h = window._vdbg['gstage:{SESSION}'];
-      [...document.querySelectorAll('#gstage-{SESSION} .gc-pin')].find(p => p.textContent === '2').click();
+      [...document.querySelectorAll('#gstage-{SESSION} .gc-pin')].find(p => p.textContent.startsWith('2 ')).click();
       const afterPin = {{sel: h.selected(),
         row: document.querySelector('#gstage-{SESSION} .gc-table tr.sel')?.dataset.id || null}};
       h.look(1);

@@ -407,3 +407,99 @@ def _assign(out: list[dict], und: dict, facts: dict) -> None:
              "which end is the inlet is a guess", 0.5)
     else:
         keep("nothing measured says which way the fluid goes through these openings: the roles are a guess", 0.4)
+
+
+# ------------------------------------------------------------------ what the check tells ----
+#: THE CHECK'S PLAIN LINES (placeholder rules, docs/RULES.md CHECK-n): a doubt about what the user
+#: said the part is, the way the fluid goes when the roles are a guess, and what a fitting's flow
+#: region leaves out. Each is one line the card shows and the plan carries.
+RULE_DOUBT, RULE_ROLES_ASK, RULE_FITTING = "CHECK-1", "CHECK-2", "CHECK-3"
+#: Classes whose name says the two ends differ in size.
+_SIZE_CHANGES = ("reducer", "diffuser")
+#: Classes with exactly two openings, and with three or more.
+_TWO_ENDS = ("straight", "reducer", "diffuser", "bend", "return_bend", "offset", "venturi")
+_MANY_ENDS = ("tee", "wye", "manifold", "header", "three_way")
+#: A FITTING: a short part that joins pipes. Its pressure drop is measured with straight pipe before
+#: and after it, which its own file does not have.
+FITTINGS = ("tee", "wye", "bend", "return_bend", "offset", "reducer", "three_way")
+#: A SOCKET behind a mouth: the bore steps down by at least this share of the mouth's radius in one
+#: step of cad/flow_reading.profile (a 32 mm glue socket onto a 26 mm bore: 0.19).
+SOCKET_STEP = 0.1
+
+
+def _socket(prof: list[float]) -> bool:
+    """A SOCKET behind a mouth: the bore steps down by SOCKET_STEP or more in one step and then runs straight
+    (the next two steps within a few hundredths of it) - a shoulder onto a bore, not a bend's wall coming
+    closer bit by bit. The 32 mm PVC tee of 3 Dec: 1.0, 1.0, 0.87, 0.87, 0.87 ..."""
+    for k, r in enumerate(prof):
+        prev = prof[k - 1] if k else 1.0
+        rest = prof[k + 1:k + 3]
+        if prev - r >= SOCKET_STEP and len(rest) == 2 and all(abs(x - r) <= 0.03 for x in rest):
+            return True
+    return False
+
+
+def _article(word: str) -> str:
+    return ("an " if word[:1].lower() in "aeiou" else "a ") + word
+
+
+def doubt(understanding: dict, openings) -> str:
+    """CHECK-1: ONE PLAIN LINE when what the user called the part and what the file measures disagree in a
+    way that changes the answer - a reducer whose two ends are the same size, a tee with two openings - or
+    "". The file is meshed as it is; the line says so and what to do instead. It is carried to the plan."""
+    und = understanding if isinstance(understanding, dict) else {}
+    if und.get("by") != "words":
+        return ""
+    named = str(und.get("class") or "")
+    said =next((r[len('you said "'):-1] for r in und.get("reasons") or () if str(r).startswith('you said "')), named)
+    ps = ports(openings)
+    if named in _SIZE_CHANGES and len(ps) == 2 and equal(ps[0], ps[1]):
+        d = max(size_of(ps[0]), size_of(ps[1]))
+        return (f"You called it {_article(said)}, but both ends are {d:.0f} mm across, so this file has no change "
+                f"of size. It will be meshed as it is; upload the {said} if that is the part you meant.")
+    if (named in _MANY_ENDS and len(ps) == 2) or (named in _TWO_ENDS and len(ps) >= 3):
+        return (f"You called it {_article(said)}, but this file has {len(ps)} openings. It will be meshed as it "
+                "is; check the openings, or upload the part you meant.")
+    return ""
+
+
+def roles_question(understanding: dict, openings) -> str:
+    """CHECK-2: when the roles are a guess, the one question the card asks: which way the fluid goes, with
+    the guess said in names ("We guessed in at inlet, out at outlet_1 and outlet_2"). "" when nothing is
+    guessed. For a tee or a wye the flow case decides the pressure drop, so it is named."""
+    ps = [o for o in ports(openings) if not o.get("declared_by")]
+    if len(ps) < 2 or not any((o.get("role_reason") or {}).get("guess") for o in ps):
+        return ""
+    if len(ps) == 2 and equal(ps[0], ps[1]):
+        return ""             # two like ends (a pipe, a bend): either way round is the same loss - nothing to ask
+    ins = [str(o.get("name")) for o in ps if o.get("role") == "inlet"]
+    outs = [str(o.get("name")) for o in ps if o.get("role") == "outlet"]
+
+    def _list(names: list[str]) -> str:
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+    guess = f"We guessed in at {_list(ins)}, out at {_list(outs)}" if ins and outs else "The roles are a guess"
+    cls = str((understanding or {}).get("class") or "")
+    case = ""
+    if cls in ("tee", "wye") and len(ps) == 3:
+        case = " (the flow splitting)" if len(ins) == 1 else " (two flows joining)" if len(ins) == 2 else ""
+    return f"Which way does the fluid go? {guess}{case}. Change the roles below if it runs another way."
+
+
+def fitting_note(understanding: dict, facts: dict | None, openings) -> str:
+    """CHECK-3: what a fitting's flow region leaves out, said plainly - its pressure drop is meant with
+    straight pipe before and after it, which the file does not have, and (when the bore steps down behind
+    an end) the glue or weld sockets are fluid too, with steps that are not there once pipes are fitted.
+    Told, never built: no extension is added. "" for a part that is no fitting."""
+    # what the FILE is, not what it was called: s10's "reducer" is a straight pipe 1 m long, no fitting
+    und = understanding if isinstance(understanding, dict) else {}
+    cls = str((und.get("measured") or {}).get("class") or und.get("class") or "")
+    if cls not in FITTINGS or len(ports(openings)) < 2:
+        return ""
+    prof = (((facts or {}).get("reading") or {}).get("roles") or {}).get("profiles") or {}
+    sockets = any(_socket(list(p or [])) for p in prof.values())
+    if sockets:
+        return ("The flow region includes the sockets at each end and no straight pipe before or after; add pipe "
+                "lengths in CAD if you want the fitting's own loss.")
+    return ("The flow region has no straight pipe before or after the fitting; add pipe lengths in CAD if you want "
+            "the fitting's own loss.")

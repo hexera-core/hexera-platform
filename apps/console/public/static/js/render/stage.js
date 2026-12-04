@@ -234,6 +234,9 @@ export const Stage = {
       const role=String(p.role||''),name=String(p.name||''),said=ROLE_WORDS[role]||role.replace(/_/g,' ');
       return name.toLowerCase().replace(/[_\s-]/g,'')===role.toLowerCase().replace(/[_\s-]/g,'')||!role?(said||name):`${name} (${said})`;});
     if(bnd.length)rows+=`<div class="rc-row"><div class="rc-k">Boundaries</div><div class="rc-v">${esc(bnd.join(', '))}</div></div>`;
+    // WHAT THE CHECK TOLD THE USER (CHECK-1, CHECK-3), one plain line each: a doubt about the part never vanishes
+    // between the check and the run
+    (b.check_said||[]).forEach(t=>{rows+=`<div class="rc-row"><div class="rc-k">From the check</div><div class="rc-v">${esc(t)}</div></div>`;});
     // why the boundaries have these roles, when the uploaded file declares them
     if(b.boundaries_reason)
       rows+=`<div class="rc-row"><div class="rc-k">Why</div>`

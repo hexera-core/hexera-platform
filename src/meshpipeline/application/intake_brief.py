@@ -271,6 +271,10 @@ def build_brief(session: Any, *, part_matches: dict | None = None) -> dict[str, 
     from meshpipeline.application.geometry_confirmation import roles_reason_of
     brief["boundaries_reason"] = _clean(roles_reason_of(getattr(session, "messages", None) or [],
                                                         brief.get("boundary_assignments") or []))
+    # WHAT THE CHECK TOLD THE USER (CHECK-1, CHECK-3): a doubt about the part, what a fitting's flow region leaves
+    # out - on the plan card too, so it never vanishes between the check and the run (s10's "reducer")
+    from meshpipeline.application.geometry_confirmation import check_said_of
+    brief["check_said"] = check_said_of(getattr(session, "messages", None) or []) or None
     # A WHOLE THERMAL MODEL'S JOB SHEET: the job in an electronics-cooling engineer's words, from
     # the file's own numbers and the detail level - what the user approves
     view = _thermal_view(session)

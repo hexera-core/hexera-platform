@@ -3734,7 +3734,15 @@ def _proposal(facts: dict, vision: dict | None, words: str = "") -> dict:
         proposal["understanding"] = understand(facts, proposal["openings"], flow=flow_kind["flow"], words=words,
                                                vision=vision)
         if flow_kind["flow"] == "internal":
+            from meshpipeline.application.part_understanding import doubt, fitting_note, roles_question
+
             proposal["openings"] = assign(proposal["openings"], proposal["understanding"], facts)
+            # CHECK-1..3: the doubt about what the user called it, the one question when the way the fluid goes
+            # is a guess that matters, and what a fitting's flow region leaves out - each one plain line, the
+            # first and the last carried to the plan (geometry_confirmation.check_said)
+            proposal["part_doubt"] = doubt(proposal["understanding"], proposal["openings"])
+            proposal["roles_question"] = roles_question(proposal["understanding"], proposal["openings"])
+            proposal["fitting_note"] = fitting_note(proposal["understanding"], facts, proposal["openings"])
     # THE PART'S INSIDE (INS-1) and the stage's question when "through it" cannot be meshed as
     # proposed (INS-3): asked only if the user says the fluid flows through it
     if isinstance(facts.get("inside"), dict):

@@ -297,8 +297,11 @@ export function formHtml(p) {
     ${perforatedHtml(p)}
     <div class="gc-int"${p.flow === "external" ? " hidden" : ""}>
     ${p.openings_reason ? `<div class="gc-note gc-why">${esc(sentence(p.openings_reason))}</div>` : ""}
+    ${p.part_doubt ? `<div class="gc-ask gc-doubt">${esc(p.part_doubt)}</div>` : ""}
+    ${p.roles_question && rows ? `<div class="gc-ask gc-roles-ask">${esc(p.roles_question)}</div>` : ""}
     ${rows ? `<table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>`
            : `<div class="gc-note">No openings found. Add one below if the fluid flows through this part.</div>`}
+    ${p.fitting_note ? `<div class="gc-note gc-fitting">${esc(p.fitting_note)}</div>` : ""}
     <div class="gc-tools"><button class="gc-add v-btn" type="button">Add an opening</button><span class="gc-tools-hint">then click the part where it is</span></div>
     ${leaksHtml(p)}
     </div>
@@ -455,7 +458,12 @@ function ownLine(root, key, text) {
 }
 
 function bindSetup(root, p, axisEl) {
-  const ask = root.querySelector(".gc-ask");
+  // CHECK-2: the roles question is answered by setting a role in the table
+  root.addEventListener("change", (e) => {
+    if (!e.target.classList || !e.target.classList.contains("gc-role")) return;
+    const q = root.querySelector(".gc-roles-ask"); if (q) q.hidden = true;
+  });
+  const ask = root.querySelector(".gc-ext .gc-ask");
   const answered = () => { if (ask && !(p.setup_conflicts || []).length) ask.hidden = true; };
   if (axisEl) axisEl.addEventListener("change", () => { ownLine(root, "flow_axis", `Air flows along ${axisEl.value}`); answered(); });
   root.querySelectorAll(".gc-pick-axis").forEach((b) => {

@@ -264,3 +264,50 @@ def test_the_plan_card_says_each_boundary_once_in_plain_words(live):
     bounds = [v for k, v in rows if k == "Boundaries"]
     assert bounds == ["wall, ground (wall), far field"], rows
     assert not any(k in ("wall", "farfield", "ground") for k, _ in rows), rows
+
+
+DOUBT = ("You called it a reducer, but both ends are 96 mm across, so this file has no change of size. It will be "
+         "meshed as it is; upload the reducer if that is the part you meant.")
+FITTING = ("The flow region includes the sockets at each end and no straight pipe before or after; add pipe lengths "
+           "in CAD if you want the fitting's own loss.")
+
+
+def test_the_internal_card_says_its_doubt_its_question_and_what_the_region_leaves_out(live):
+    """s09 tee and s10 "reducer" (3 Dec): the check's doubt, the way the fluid goes when it is a guess, and the
+    fitting's missing pipe are each one line on the card; setting a role answers the question."""
+    check = _check(); check["skin"] = False
+    check["proposal"].update(flow="internal", input_kind="fluid-domain", part_doubt=DOUBT, fitting_note=FITTING,
+                             roles_question="Which way does the fluid go? We guessed in at inlet, out at outlet. "
+                                            "Change the roles below if it runs another way.",
+                             openings=[{"id": 1, "name": "inlet", "role": "inlet", "shape": "circle", "diameter_mm": 96,
+                                        "centroid_mm": [0, 0, 0], "confidence": 0.85,
+                                        "role_reason": {"guess": True, "reason": "a guess"}},
+                                       {"id": 2, "name": "outlet", "role": "outlet", "shape": "circle", "diameter_mm": 96,
+                                        "centroid_mm": [1000, 0, 0], "confidence": 0.85}])
+    live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.geometryCheck(__CHECK__, async () => ({message: 'ok'}));
+    })()""".replace("__CHECK__", json.dumps(check)), timeout=60)
+    live.wait_for("!!document.querySelector('.gc-card')", timeout=30, what="the card to render")
+    state = live.evaluate("""(() => {
+      const card = document.querySelector('.gc-card');
+      const t = (s) => (card.querySelector(s) || {}).textContent || '';
+      const shown = {doubt: t('.gc-doubt'), ask: t('.gc-roles-ask'), fitting: t('.gc-fitting')};
+      const role = card.querySelector('tr[data-id="2"] .gc-role');
+      role.value = 'inlet'; role.dispatchEvent(new Event('change', {bubbles: true}));
+      return {shown, askHidden: card.querySelector('.gc-roles-ask').hidden};
+    })()""")
+    assert state["shown"]["doubt"] == DOUBT and state["shown"]["fitting"] == FITTING, state
+    assert state["shown"]["ask"].startswith("Which way does the fluid go?") and state["askHidden"] is True, state
+
+
+def test_the_plan_card_carries_what_the_check_told(live):
+    rows = live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.mount();
+      Stage.brief({purpose: 'internal_cfd', engine: 'snappy', check_said: [__DOUBT__],
+                   boundary_assignments: [{name: 'inlet', role: 'inlet'}, {name: 'outlet_1', role: 'outlet'}]}, async () => {});
+      return [...document.querySelectorAll('.rc-row')].map(r => [r.querySelector('.rc-k').textContent, r.querySelector('.rc-v').textContent]);
+    })()""".replace("__DOUBT__", json.dumps(DOUBT)), timeout=60)
+    assert ["From the check", DOUBT] in rows, rows
+    assert ["Boundaries", "inlet, outlet_1 (outlet)"] in rows, rows
