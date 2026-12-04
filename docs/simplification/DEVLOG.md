@@ -2665,3 +2665,17 @@ Live, 6f786851c: marks (held Face_1, loaded Face_2, map back; stale and gone 409
 simplified 24 fillets, 0.003%, built from simplified, no gaps. The own-load run's marks reached the confirmation
 (held Face_4, loaded Face_34, on its map) but its Proceed was refused by the API's rate limit - the test script
 listed the 212 faces 25 requests at a time; it now lists 5 at a time and presses only a visible Proceed.
+
+## 2026-12-06 - a sixty-fourth review: one stale answer (the sixty-second's) fixed, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the sixty-second's remembered tokens had no end: a process that once loaded map A kept answering GET /check with "A's map loads" after a re-check put map B under the object and its map cache moved on - the marks were shown again, and every confirmation on that process refused them (MARKS_NO_MAP), reload after reload | a read that finds another map under the object (the confirmation's) forgets the token as loaded and drops it from the map cache: the next poll says the marks are lost - at most one refused confirmation per process, as before the sixty-second. Test: remembered, the confirmation's read finds B, the poll says so (fails on the old code) |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The attempt's thread outlives its clock and may still write `<stem>-simplified.step` into the workspace: kept
+  before (the abandoned thread) - the kernel's removals cannot be interrupted, the file is never promoted, and the
+  workspace goes with the job.
+- Marks confirmed without a map token read as lost: only sessions of this unreleased branch carry such marks.
+- The branch's size (the split, above).

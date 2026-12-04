@@ -224,6 +224,19 @@ def test_a_polled_token_is_answered_without_reading_the_map_again(store, monkeyp
     assert face_pick.token_of(SID, gone) == "" and reads == ["gone", "gone"]
 
 
+def test_a_token_found_replaced_is_no_longer_answered_from_memory(store, monkeypatch, tmp_path):
+    # token_of remembered A's map as loaded; a re-check put B's map under the object. Once a read finds B there (the
+    # confirmation's), the poll no longer says A's map loads - never marks shown again that every confirmation refuses
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    old = facts[face_pick.FACT_KEY]["token"]
+    assert face_pick.token_of(SID, facts) == old
+    face_pick.keep(SID, face_pick._load(SID, old))                         # a new map, its token not yet recorded
+    face_pick._cache.clear()                                                # the map cache moved on (it holds 4)
+    assert face_pick.token_of(SID, facts) == old                            # still remembered
+    assert face_pick._load(SID, old) is None                                # the confirmation's read finds B
+    assert face_pick.token_of(SID, facts) == ""                             # and the poll says so
+
+
 def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):
     # the check kept a new map (the object is one per session) but has not recorded its token: read under the old
     # token, it is no map at all - never the new numbering under the old token - and the new token loads it

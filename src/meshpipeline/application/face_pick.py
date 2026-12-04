@@ -80,7 +80,11 @@ def _load(session_id: str, token: str):
         # A NEWER MAP stands where this token's was (the check kept it and has not recorded its token yet, or recorded
         # it since): never read under a token that is not its own - the marks it would check name faces of another
         # numbering. Not cached: the token in force will load it. (A map kept before the seal has none: read as the
-        # session's one map, as it always was)
+        # session's one map, as it always was.) Nor remembered as loaded any more: token_of answers from what it
+        # remembers, and must not keep offering marks this process can no longer confirm
+        with _lock:
+            _seen.pop(key, None)
+            _cache.pop(key, None)
         return None
     fm = FM.from_bytes(data)
     with _lock:
