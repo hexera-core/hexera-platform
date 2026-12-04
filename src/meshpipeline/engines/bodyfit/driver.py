@@ -274,13 +274,16 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
         if aim:
             h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate, h_min=h_min)
     # CFDREQ-new12: a file that will be wrapped first is told, where a layer count is set, that the wrap may cut it
-    lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
+    # LAD-cfd-tmp11: a wall-function first layer is planned no taller than the layer builder holds on the wall cell
+    lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason),
+                       hold_rel=P.builder_first_rel(bool(wrap_reason)))
     if aim and ask.wall_m is None and int(lay["layers"]) != n_guess:
         def estimate_n(hh: float) -> int:
             return estimate(hh, int(lay["layers"]))
         h, _est, coarse_words = P.fit_budget(wall_m=h_rule, budget=budget, estimate=estimate_n, typed=typed)
         h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate_n, h_min=h_min)
-        lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
+        lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason),
+                           hold_rel=P.builder_first_rel(bool(wrap_reason)))
     if aim and ask.wall_m is None and abs(h / h_rule - 1.0) > 1e-4:
         coarse_words = (f"the wall cells were made {max(h, h_rule) / min(h, h_rule):.2g} times "
                         f"{'finer' if h < h_rule else 'coarser'} ({P._mm(h_rule)} to {P._mm(h)}) for the "
@@ -309,6 +312,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
             "wake_m": wake, "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
+            # LAD-cfd-tmp11: the flow's viscous length, so the delivered wall's y+ is measured on its area
+            "wall_visc_m": float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0),
             "estimated_cells": (est_cells := estimate(h, int(lay["layers"]))),
             # PLAN-cfd-9: roughly how long the plan meshes, and the line said before a long one
             "planned_minutes": round(P.plan_minutes(est_cells), 1), "long_plan_words": P.long_plan_words(est_cells),
@@ -512,7 +517,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         lines: list[str] = [f"The hex core mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
         if pick.get("no_layer_words"):
             lines.append(str(pick["no_layer_words"]))
-        refit = (rec.get("surface") or {}).get("wall_refit_words")
+        if pick.get("y_plus_words"):
+            # LAD-cfd-tmp11: where the wall-function layer's y+ lands, by wall area, with the advice
+            lines.append(str(pick["y_plus_words"]))
+        refit =(rec.get("surface") or {}).get("wall_refit_words")
         if refit:
             lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
         # LAD-cfd-28: air the body and the floor close off, left out of the fluid

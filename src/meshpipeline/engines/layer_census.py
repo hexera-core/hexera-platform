@@ -222,8 +222,82 @@ def _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0):
     return faces[rows, j], d[rows, j], par, ufc[inv[rows, j]]
 
 
+#: LAD-cfd-tmp11 (placeholder id): A WALL-FUNCTION STACK IS JUDGED BY y+ ON WALL AREA. The ranges of the first cell
+#: centre's y+: resolved under Y_PLUS_RESOLVED_MAX, the buffer layer up to WALL_FUNCTIONS_FLOOR, the wall-function band
+#: up to WALL_FUNCTIONS_CEIL, over it past that. WALL_FUNCTIONS_FLOOR is cfd_requirements.WALL_FUNCTIONS_FLOOR once
+#: that constant lands; until then this one
+RULE_Y_PLUS_AREA = "LAD-cfd-tmp11"
+Y_PLUS_RESOLVED_MAX = 5.0
+WALL_FUNCTIONS_FLOOR = 27.0
+WALL_FUNCTIONS_CEIL = 300.0
+
+
+def wall_functions_floor() -> float:
+    """The y+ where the wall-function band starts: cfd_requirements' own constant when it has one, else ours."""
+    from meshpipeline.engines import cfd_requirements as CR
+    return float(getattr(CR, "WALL_FUNCTIONS_FLOOR", WALL_FUNCTIONS_FLOOR))
+
+
+def y_plus_area(yp, area) -> dict:
+    """LAD-cfd-tmp11: {resolved, buffer, band, over} - the share of `area` whose y+ `yp` is in each range - and the
+    area median ("median"). {} with no area."""
+    yp = np.asarray(yp, float)
+    area = np.asarray(area, float)
+    tot = float(area.sum())
+    if tot <= 0 or not len(yp):
+        return {}
+    lo = wall_functions_floor()
+    cuts = {"resolved": yp < Y_PLUS_RESOLVED_MAX, "buffer": (yp >= Y_PLUS_RESOLVED_MAX) & (yp < lo),
+            "band": (yp >= lo) & (yp <= WALL_FUNCTIONS_CEIL), "over": yp > WALL_FUNCTIONS_CEIL}
+    out = {k: round(float(area[m].sum() / tot), 4) for k, m in cuts.items()}
+    out["median"] = round(float(_median(yp, area) or 0.0), 2)
+    return out
+
+
+def y_plus_figures(per: dict) -> dict:
+    """LAD-cfd-tmp11: the y+ ranges by wall area over every wall patch of census() (run with visc_m), with the floor
+    used and the rule. {} when census() measured no y+."""
+    rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("y_plus_area") and v.get("area_m2")]
+    area = sum(float(v["area_m2"]) for v in rows)
+    if not rows or area <= 0:
+        return {}
+    out: dict[str, float | str] = {
+        k: round(sum(float(v["y_plus_area"].get(k) or 0.0) * float(v["area_m2"]) for v in rows) / area, 4)
+        for k in ("resolved", "buffer", "band", "over")}
+    out["median"] = round(sum(float(v["y_plus_area"].get("median") or 0.0) * float(v["area_m2"]) for v in rows)
+                          / area, 2)
+    out.update(floor=wall_functions_floor(), ceiling=WALL_FUNCTIONS_CEIL, resolved_max=Y_PLUS_RESOLVED_MAX,
+               rule=RULE_Y_PLUS_AREA)
+    return out
+
+
+#: LAD-cfd-tmp11: under this share of the wall in the wall-function band, the result says so and advises an all-y+
+#: wall treatment (never a refusal: a solver runs the mesh)
+Y_PLUS_BAND_SAY_BELOW = 0.9
+ALL_Y_PLUS_ADVICE = ("use an all-y+ wall treatment (for example a Spalding-type wall function) rather than standard "
+                     "wall functions")
+
+
+def y_plus_words(fig: dict) -> str:
+    """LAD-cfd-tmp11: the plain sentence for the y+ figures of a wall-function stack ("" when the band holds enough
+    of the wall)."""
+    if not fig or float(fig.get("band") or 0.0) >= Y_PLUS_BAND_SAY_BELOW:
+        return ""
+    lo = float(fig.get("floor") or WALL_FUNCTIONS_FLOOR)
+    under = float(fig.get("buffer") or 0.0) + float(fig.get("resolved") or 0.0)
+    said = (f"The first cell is in the wall-function range (y+ {lo:g} to {WALL_FUNCTIONS_CEIL:g}) on "
+            f"{100 * float(fig.get('band') or 0.0):.0f}% of the wall")
+    if under > 0:
+        said += (f"; on {100 * under:.0f}% it sits lower (y+ under {lo:g}), where the wall cells must be fine to follow "
+                 "the shape")
+    if float(fig.get("over") or 0.0) > 0:
+        said += f"; on {100 * float(fig['over']):.0f}% it is higher (y+ over {WALL_FUNCTIONS_CEIL:g})"
+    return said + f". For this mesh, {ALL_Y_PLUS_ADVICE}."
+
+
 def census(polymesh, n_layers: int, patches, planned_first_m: float | None = None, *,
-           plain_cell_m: float | None = None, wall_cell_m: float | None = None) -> tuple[dict, str]:
+           plain_cell_m: float | None = None, wall_cell_m: float | None = None,
+           visc_m: float | None = None) -> tuple[dict, str]:
     """(per-patch figures, "") - or ({}, why) when the mesh cannot be measured. Figures per named
     wall patch: faces, area_m2, area_with_any_layer, area_with_full_layers, mean_layers (each face
     capped at `n_layers`), mean_layers_found (uncapped), coverage_pct, layers_by_area {count: area
@@ -325,6 +399,9 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             "first_cell_p10_m": _quantile(first_cell, A, 0.10),
             "first_cell_p90_m": _quantile(first_cell, A, 0.90),
         }
+        if visc_m and visc_m > 0.0:
+            # LAD-cfd-tmp11: y+ at each wall face's first cell centre, its wall AREA in each range
+            res[name]["y_plus_area"] = y_plus_area(0.5 * first_cell / float(visc_m), A)
         tj = np.isfinite(top_jump)
         if tj.any():
             res[name].update({"core_jump_area": round(float(A[tj].sum() / total), 4),

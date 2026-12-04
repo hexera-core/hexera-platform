@@ -227,7 +227,9 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
     from meshpipeline.engines.layer_census import census, first_layer_quality
     if layers <= 0:
         return {}
-    per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m)
+    plan = _spec_of(ws)
+    visc = float(plan.get("wall_visc_m") or 0.0)
+    per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m, visc_m=visc or None)
     if not per:
         return {"layers_requested": layers, "layer_coverage_source": "unmeasured", "layer_census_note": why}
     faces = sum(v["faces"] for v in per.values()) or 1
@@ -253,7 +255,26 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
     vs = [(float(v["first_vs_plan"]), float(v["area_m2"])) for v in per.values() if v.get("first_vs_plan") is not None]
     if vs:
         out["layer_first_vs_plan"] = round(sum(a * b for a, b in vs) / max(sum(b for _a, b in vs), 1e-300), 3)
+    # LAD-cfd-tmp11: the first cell's y+ by wall area, and for a wall-function stack the sentence when the band holds
+    # too little of the wall
+    from meshpipeline.engines.layer_census import y_plus_figures, y_plus_words
+    yfig = y_plus_figures(per)
+    if yfig:
+        out["layer_y_plus"] = yfig
+        if str(plan.get("layer_treatment") or "") == "functions":
+            words = y_plus_words(yfig)
+            if words:
+                out["layer_y_plus_words"] = words
     return out
+
+
+def _spec_of(ws: Path) -> dict:
+    """The plan the run was given (bodyfit_spec.json), {} when it cannot be read."""
+    try:
+        got = json.loads((Path(ws) / "bodyfit_spec.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def _stopped_words(exc: subprocess.TimeoutExpired) -> str:
@@ -814,11 +835,19 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         # CFDREQ-908: what the mesh is made of, by cell kind
         from meshpipeline.engines import cell_census as CC
         q["cell_census"] = CC.census(q)
+        # LAD-cfd-tmp11: the kinds by volume too (the band's many small cells make a share by count mislead)
+        from meshpipeline.engines.cfd_cell_measures import kind_volume_shares
+        vshare = kind_volume_shares(ws)
+        if vshare:
+            q["cell_census_volume_pct"] = vshare
         # its prisms are the wall layers and its cubes the fill: the result's line and engine name say so (CC.line)
         q["cell_census_layered"] = True
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
         bare = P.no_layer_words(q.get("layer_area_any_pct"))
         record["pick"]["no_layer_words"] = bare
+        if q.get("layer_y_plus_words"):
+            # LAD-cfd-tmp11: told with the result, never a refusal
+            record["pick"]["y_plus_words"] = q["layer_y_plus_words"]
         q["bodyfit"] = {"route": built["route"], "why": built["why"], "no_layer_words": bare,
                         "routes": record["routes"], "filler": record.get("filler"),
                         # ENG-14: what the wall stage mended (triangles, the largest move in mm and in wall cells)

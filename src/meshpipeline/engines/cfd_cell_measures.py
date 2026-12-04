@@ -430,6 +430,56 @@ def volumes_and_centres(m: dict) -> tuple[np.ndarray, np.ndarray]:
     return vol, cc
 
 
+#: LAD-cfd-tmp11 (placeholder id): THE CELL KINDS BY VOLUME beside their counts. A hex core's wall band is many small
+#: cells and its cubes few large ones: by count alone the cubes read 16% of a mesh where they fill most of the air (lab,
+#: 4 Dec). A cell's kind by its faces (checkMesh's shapes): 6 quadrilaterals a hexahedron, 2 triangles + 3
+#: quadrilaterals a prism, 4 triangles + 1 quadrilateral a pyramid, 4 triangles a tetrahedron, anything else a polyhedron
+RULE_KIND_VOLUME = "LAD-cfd-tmp11"
+
+
+def kind_of_cells(m: dict) -> np.ndarray:
+    """Each cell's kind (an index into cell_census.KINDS) of a mesh as read() reads it, by its faces' count and sizes."""
+    nc, own, nei, size = m["n_cells"], m["owner"], m["neighbour"], m["size"].astype(np.int64)
+    ni = len(nei)
+    nfc = np.bincount(own, minlength=nc) + np.bincount(nei, minlength=nc)
+    tri = np.bincount(own, weights=(size == 3), minlength=nc) + np.bincount(nei, weights=(size[:ni] == 3), minlength=nc)
+    quad = (np.bincount(own, weights=(size == 4), minlength=nc)
+            + np.bincount(nei, weights=(size[:ni] == 4), minlength=nc))
+    kind = np.full(nc, 4, np.int64)                           # polyhedra
+    kind[(nfc == 6) & (quad == 6)] = 0                        # hexahedra
+    kind[(nfc == 5) & (tri == 2) & (quad == 3)] = 1           # prisms
+    kind[(nfc == 4) & (tri == 4)] = 2                         # tetrahedra
+    kind[(nfc == 5) & (tri == 4) & (quad == 1)] = 3           # pyramids
+    return kind
+
+
+def kind_volume_shares(case) -> dict:
+    """LAD-cfd-tmp11: {kind: % of the mesh's volume} (cell_census.KINDS) of the case's polyMesh, {} when it cannot be
+    read or is past MAX_CELLS."""
+    from meshpipeline.engines.cell_census import KINDS
+    c = counts(case)
+    if c is not None and not c.get("estimated") and c["cells"] > MAX_CELLS:
+        return {}
+    ok, _why = fits(case)
+    if not ok:
+        return {}
+    try:
+        m = read(case)
+        if m is None or m["n_cells"] > MAX_CELLS:
+            return {}
+        vol, _cc = volumes_and_centres(m)
+        kind = kind_of_cells(m)
+    except (MemoryError, ValueError, IndexError, OSError):
+        logger.warning("cell kinds by volume: not measured", exc_info=True)
+        return {}
+    v = np.abs(vol)
+    tot = float(v.sum())
+    if tot <= 0:
+        return {}
+    by = np.bincount(kind, weights=v, minlength=len(KINDS))
+    return {k: round(100.0 * float(by[i]) / tot, 1) for i, k in enumerate(KINDS) if by[i] > 0}
+
+
 def _measure(m: dict) -> dict:
     nc, own, nei = m["n_cells"], m["owner"], m["neighbour"]
     P, V, first, size = m["points"], m["verts"], m["start"], m["size"]
