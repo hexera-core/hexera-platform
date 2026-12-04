@@ -250,6 +250,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
     owner, neigh, geo, bnd, cstart, cf_face, nI = mesh
     depth = min(MAX_STACK, int(n_layers) + 2)
     res = {}
+    # CFDREQ-new11: the first layer's height over the whole wall (every patch pooled), for its median and spread
+    pool_h, pool_a, pool_total = [], [], 0.0
     for name in patches:
         if name not in bnd:
             continue
@@ -303,6 +305,9 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
         total = float(A.sum())
         with_any = count >= 1
         two = count >= 2
+        pool_h.append(heights[with_any, 0])
+        pool_a.append(A[with_any])
+        pool_total += total
         spread = {int(k): round(float(A[count == k].sum() / total), 4)
                   for k in range(0, int(count.max()) + 1) if (count == k).any()}
         res[name] = {
@@ -419,7 +424,38 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 "area_under_jump": round(float(A[jump].sum() / total), 4),
                 "next_over_first": (round(nof, 3) if (nof := _median(ratio[seen], A[seen])) is not None else None),
             })
+    if res:
+        # CFDREQ-new11: THE FIRST LAYER AS BUILT, OVER THE WHOLE WALL - the height of the first layer cell on every
+        # wall face that has a layer (area-weighted median, 10th and 90th percentile) and the share of the wall with
+        # one. The same record on every patch's entry (one wall, however many patches name it)
+        h_all = np.concatenate(pool_h) if pool_h else np.zeros(0)
+        a_all = np.concatenate(pool_a) if pool_a else np.zeros(0)
+        spread = {"median_m": _median(h_all, a_all), "p10_m": _quantile(h_all, a_all, 0.10),
+                  "p90_m": _quantile(h_all, a_all, 0.90),
+                  "area_pct": round(float(100.0 * a_all.sum() / pool_total), 2) if pool_total > 0 else 0.0}
+        for v in res.values():
+            v[WALL_FIRST_LAYER] = spread
     return res, ""
+
+
+#: CFDREQ-new11: the key of census()'s whole-wall first-layer record (on every patch's entry)
+WALL_FIRST_LAYER = "wall_first_layer"
+
+
+def first_layer_quality(per: dict) -> dict:
+    """CFDREQ-new11: the quality record's keys for the first layer as built over the whole wall (census()'s
+    WALL_FIRST_LAYER): layer_first_layer_m (median), layer_first_layer_p10_m, layer_first_layer_p90_m and
+    layer_first_layer_area_pct (the share of the wall with a layer). {} when census() measured no wall."""
+    rec = next((v.get(WALL_FIRST_LAYER) for v in (per or {}).values()
+                if isinstance(v, dict) and isinstance(v.get(WALL_FIRST_LAYER), dict)), None)
+    if not rec:
+        return {}
+    out = {"layer_first_layer_area_pct": rec.get("area_pct")}
+    for k, key in (("median_m", "layer_first_layer_m"), ("p10_m", "layer_first_layer_p10_m"),
+                   ("p90_m", "layer_first_layer_p90_m")):
+        if rec.get(k) is not None:
+            out[key] = rec[k]
+    return out
 
 
 def _read_mesh(polymesh) -> tuple[tuple | None, str]:
@@ -659,8 +695,9 @@ def height_quality(per: dict) -> dict:
     at the plan. {} when the census had no plan."""
     s = wall_summary(per)
     if "planned_first_m" not in s:
-        return {k: v for k, v in (("layer_first_cell_m", s.get("first_cell_m")),) if v is not None}
-    out = {"layer_coverage_basis": "height", "layer_first_planned_m": s["planned_first_m"],
+        return {**{k: v for k, v in (("layer_first_cell_m", s.get("first_cell_m")),) if v is not None},
+                **first_layer_quality(per)}
+    out = {**first_layer_quality(per), "layer_coverage_basis": "height", "layer_first_planned_m": s["planned_first_m"],
            "layer_area_at_plan_pct": s["area_at_plan_pct"], "layer_coverage_at_plan_pct": s["coverage_at_plan_pct"]}
     if s.get("area_full_at_plan_pct") is not None:
         out["layer_area_full_at_plan_pct"] = s["area_full_at_plan_pct"]

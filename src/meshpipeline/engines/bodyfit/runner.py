@@ -202,7 +202,7 @@ def _check(ws: Path, *, bashrc: str) -> dict:
 
 
 def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> dict:
-    from meshpipeline.engines.layer_census import census
+    from meshpipeline.engines.layer_census import census, first_layer_quality
     if layers <= 0:
         return {}
     per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m)
@@ -210,7 +210,8 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
         return {"layers_requested": layers, "layer_coverage_source": "unmeasured", "layer_census_note": why}
     faces = sum(v["faces"] for v in per.values()) or 1
     area = sum(v["area_m2"] for v in per.values()) or 1.0
-    out = {"layers_requested": layers, "layer_coverage_source": "census",
+    # CFDREQ-new11: the first layer as built (median and spread), measured here where the mesh is, for the rows
+    out = {**first_layer_quality(per), "layers_requested": layers, "layer_coverage_source": "census",
            "layer_coverage_pct": round(sum(v["coverage_pct"] * v["faces"] for v in per.values()) / faces, 2),
            "layers_mean": round(sum(v["mean_layers"] * v["area_m2"] for v in per.values()) / area, 3),
            "layer_area_full_pct": round(100.0 * sum(v["area_with_full_layers"] * v["area_m2"]

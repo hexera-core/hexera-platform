@@ -538,8 +538,9 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         ask.done("layers:y_plus", f"{switch[:-1]} - {lay['words']}", first_m=float(f"{float(lay['first_m']):.4g}"),
                  layers=int(lay["layers"]), treatment="resolved")
     if thin_first and ask is not None and ask.rid("layers:y_plus"):
+        # (the result's row says the first layer MEASURED - median and spread - and only this way out beside it)
         ask.nearest("layers:y_plus", f"{lay['words']}; {thin_first}", first_m=float(f"{float(lay['first_m']):.4g}"),
-                    layers=int(lay["layers"]), treatment="functions")
+                    layers=int(lay["layers"]), treatment="functions", way_out=IP.THIN_FIRST_WAY_OUT)
     if extra is not None and s.get("extra_sizes") is not None:
         n_files = IP.write_sizes(ws / IP.SIZE_FILE, np.vstack([pts, extra[0]]),
                                  np.concatenate([s["sizes"], s["extra_sizes"]]), np.concatenate([radius, extra[1]]))
@@ -581,8 +582,9 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
     from meshpipeline.contracts.user_notes import drop_remark, record_remark
-    if switch or thin_first:
-        record_remark(ws, switch or f"{thin_first[0].upper()}{thin_first[1:]}.", by=SWITCH_REMARK)
+    # (a lowered first layer is said in the plan and on the y+ row, measured there - never a third time as a remark)
+    if switch:
+        record_remark(ws, switch, by=SWITCH_REMARK)
     else:
         drop_remark(ws, by=SWITCH_REMARK)
     return P.write_spec(ws, plan)

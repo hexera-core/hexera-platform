@@ -238,11 +238,35 @@ def fit_top(first_m: float, wall_m: float, n: int, growth: float, top_rel: float
     return n
 
 
+def jump_words(first_m: float, growth: float, n: int, wall_m: float) -> str:
+    """CFDREQ-new12: A STACK ASKED BY ITS COUNT THAT STOPS FAR UNDER THE CELLS ON ITS TOP, SAID WITH THE NUMBERS. The
+    count asked is kept (reach_core grows only our own stacks), so a stack whose last layer is under TOP_MIN_REL of
+    the wall cell is told: its last layer, the cells next to it, the jump, and the layers that would close it. ""
+    when the stack reaches the core."""
+    g, n, h = float(growth), max(1, int(n)), float(wall_m)
+    last = float(first_m) * g ** (n - 1)
+    top = TOP_MIN_REL * h
+    if first_m <= 0 or h <= 0 or last >= top:
+        return ""
+    out = (f"the last layer is about {_mm(last)} against cells of about {_mm(h)} next to it, a jump of about "
+           f"{h / last:.0f} times")
+    k = 1 + math.ceil(math.log(top / float(first_m)) / math.log(g)) if g > 1.0001 else None
+    if k is not None and k <= MAX_LAYERS:
+        return out + f"; about {k} layers growing {g:g} would close it"
+    return out + "; more layers, or a faster growth, would close it"
+
+
+#: CFDREQ-new12: what the plan says of a count asked when the file is wrapped first (LAD-cfd-30)
+WRAP_LAYERS_WORDS = ("your file is wrapped into one closed surface first, and where that surface's cells are too small "
+                     "fewer layers fit; the result says how many were built")
+
+
 def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None,
-               top_rel: float | None = None) -> dict:
+               top_rel: float | None = None, wrapped: bool = False) -> dict:
     """CFDREQ-55: {layers, first_m, growth, treatment, words} for this wall cell. `ask` is the
     attempt's cfd_requirements.Ask, or None (nothing asked: the default stack). `top_rel`: the tallest last layer the
-    caller's builder keeps, as a share of the wall cell (CFDREQ-915; internal route iP)."""
+    caller's builder keeps, as a share of the wall cell (CFDREQ-915; internal route iP). `wrapped`: the file will be
+    wrapped first (LAD-cfd-30) - a count asked is told that the wrap may cut it (CFDREQ-new12)."""
     if ask is None:
         n, first, g = default_stack(wall_m)
         return {"layers": n, "first_m": first, "growth": g, "treatment": "ours",
@@ -280,6 +304,11 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         fit = CR.wall_fit(ask, float(first), float(wall_m), **({"cap_rel": float(cap_rel)} if cap_rel else {}))
         first = float(fit["first_m"])
         treatment = str(fit["treatment"])
+        if ask.first_m is not None and ask.y_plus is None and (ask.regime or {}).get("treatment") in (
+                "resolved", "functions"):
+            # CFDREQ-new13: a typed first layer's wall is the one it makes at the flow's numbers, not the wall-function
+            # stack wall_fit reads every first layer as (a 0.05 mm layer at y+ about 2 was planned "functions")
+            treatment = str(ask.regime["treatment"])
         n = n_ask or CR.stack_count(first, float(wall_m), g)
     n = max(1, min(MAX_LAYERS, int(n)))
     if treatment != "none" and n_ask is None and ask.total_m is None:
@@ -296,7 +325,15 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
             rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     if n_ask is not None:
-        ask.done("layers:count", f"{n} prism layers on the body")
+        said, facts = f"{n} prism layers on the body", {}
+        if wrapped:
+            said += f"; {WRAP_LAYERS_WORDS}"
+        jump = jump_words(float(first), g, n, float(wall_m)) if treatment != "none" else ""
+        if jump:
+            # CFDREQ-new12: the step from the last layer into the core, said where the count is set and in the result
+            said += f"; {jump}"
+            facts["jump"] = jump
+        ask.done("layers:count", said, **facts)
     if ask.first_m is not None:
         ask.done("layers:first_height", f"a first layer {_mm(first)} high")
     if ask.total_m is not None:

@@ -134,3 +134,27 @@ def test_wall_functions_kept_with_a_lowered_first_layer_say_the_first_cell_built
     fits = {"treatment": "functions", "first_m": 0.5e-3, "layers": 1, "growth": 1.2}
     assert IP.thin_first_words(ask, fits, 2.917e-3) == ""
     assert IP.thin_first_words(ask, {**fits, "treatment": "resolved"}, 2.917e-3) == ""
+    assert words.endswith(IP.THIN_FIRST_WAY_OUT)
+
+
+def test_the_result_says_the_lowered_first_layer_once_as_measured(monkeypatch):
+    """CFDREQ-915 + CFDREQ-new11: on the result the y+ row says the first layer MEASURED (the census's median and
+    spread over the whole wall) and the way out - not the plan's estimate of it a second time."""
+    from meshpipeline.engines import cfd_requirements as CR
+    plan_words = IP.thin_first_words(_ask(how={"visc_m": 1.312e-3 / (2 * 34.8)}),
+                                     {"treatment": "functions", "first_m": 1.312e-3, "layers": 1, "growth": 1.2},
+                                     2.917e-3)
+    p = {"status": "nearest", "first_m": 1.312e-3, "y_plus_expected": 34.8, "way_out": IP.THIN_FIRST_WAY_OUT,
+         "built": f"1 layers growing 1.2, the first 1.312 mm high; {plan_words}"}
+    monkeypatch.setattr(CR, "_first_layer_facts", lambda *_a: ({"applied": True, "measured": 1.312e-3,
+                                                                "first_cell_m": 0.85e-3}, 100.0))
+    q = {"layer_first_layer_m": 0.86e-3, "layer_first_layer_p10_m": 0.80e-3, "layer_first_layer_p90_m": 0.90e-3,
+         "layer_first_layer_area_pct": 100.0}
+    row = CR._y_plus_row(None, {"layers": {"y_plus": 50.0}}, q, p)
+    said = row["delivered"]
+    assert said.startswith("measured on the built mesh, the first layer is 0.86 mm (median), 0.8 mm to 0.9 mm over "
+                           "most of the wall, so its centre sits at y+ about 23"), said
+    assert said.endswith(IP.THIN_FIRST_WAY_OUT) and "only about" not in said and row["met"] is False, said
+    # with no census figures the row reads as before
+    row = CR._y_plus_row(None, {"layers": {"y_plus": 50.0}}, {}, p)
+    assert row["delivered"].startswith("on the built mesh the wall's first cell is 0.85 mm (median)")

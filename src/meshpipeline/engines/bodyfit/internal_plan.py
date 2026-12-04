@@ -542,7 +542,12 @@ def thin_first_words(ask, lay: dict, wall_m: float) -> str:
     under = " - under 30, where wall functions do not model the wall" if 0 < y < 30 else ""
     yp = f" (y+ about {round(y):g}{under})" if y > 0 else ""
     return (f"the {wall_m * 1e3:.3g} mm wall cells hold a first layer of only about {built * 1e3:.3g} mm, so that is "
-            f"the first cell built{yp}; say 'resolved wall' to have y+ about 1 instead")
+            f"the first cell built{yp}; {THIN_FIRST_WAY_OUT}")
+
+
+#: CFDREQ-915: the way out the plan's words end with - and all the result's y+ row adds to its measured first layer
+#: (the plan's own estimate of the first cell is not said again beside the one measured)
+THIN_FIRST_WAY_OUT = "say 'resolved wall' to have y+ about 1 instead"
 
 
 def plan_words(plan: dict) -> str:

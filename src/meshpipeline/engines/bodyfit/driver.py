@@ -273,13 +273,14 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
         if aim:
             h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate, h_min=h_min)
-    lay = P.layer_plan(ask, h, ruler, ruler_from)
+    # CFDREQ-new12: a file that will be wrapped first is told, where a layer count is set, that the wrap may cut it
+    lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
     if aim and ask.wall_m is None and int(lay["layers"]) != n_guess:
         def estimate_n(hh: float) -> int:
             return estimate(hh, int(lay["layers"]))
         h, _est, coarse_words = P.fit_budget(wall_m=h_rule, budget=budget, estimate=estimate_n, typed=typed)
         h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate_n, h_min=h_min)
-        lay = P.layer_plan(ask, h, ruler, ruler_from)
+        lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
     if aim and ask.wall_m is None and abs(h / h_rule - 1.0) > 1e-4:
         coarse_words = (f"the wall cells were made {max(h, h_rule) / min(h, h_rule):.2g} times "
                         f"{'finer' if h < h_rule else 'coarser'} ({P._mm(h_rule)} to {P._mm(h)}) for the "
