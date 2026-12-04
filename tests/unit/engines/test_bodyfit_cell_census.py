@@ -160,3 +160,10 @@ def test_a_hex_core_run_with_no_cubes_says_so_in_the_result_with_why(tmp_path):
     q2 = {**SAENOTCH, "cell_census_layered": True, "bodyfit": {"filler": {"filler": HX.CUBES, "why": HX.WHY_CUBES}}}
     assert "no_cube_core" not in mesh_size_record(RunOutcome(executor_success=True, quality=q2), str(tmp_path))
     assert CC.no_core_reason({"why": HX.WHY_WORSE}).startswith("the mesh with cubes missed a check")
+
+
+def test_the_fillers_line_says_the_cubes_share_of_the_volume_first():
+    words = HX.filler_words({"why": HX.WHY_CUBES, "cells": 2_104_025,
+                             "cell_types": {"hexahedra": 345_000, "prisms": 240_000, "tetrahedra": 1_400_000},
+                             "volume_pct": {"hexahedra": 76.7, "polyhedra": 23.3}})
+    assert words.startswith("Cubes fill 77% of the mesh's volume (17% of its cells)")

@@ -840,6 +840,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         vshare = kind_volume_shares(ws)
         if vshare:
             q["cell_census_volume_pct"] = vshare
+            if isinstance(record.get("filler"), dict):
+                # LAD-cfd-tmp23: the filler's line says the cubes' share of the volume first
+                record["filler"]["volume_pct"] = dict(vshare)
+                record["filler"]["sentence"] = HX.filler_words(record["filler"])
         # its prisms are the wall layers and its cubes the fill: the result's line and engine name say so (CC.line)
         q["cell_census_layered"] = True
         timing["layer_census_s"] = round(time.monotonic() - t, 1)

@@ -397,6 +397,13 @@ def filler_words(filler: Mapping | None) -> str:
         from meshpipeline.engines import cell_census as CC
         share = _hex_share(filler)
         ct = filler.get("cell_types") if isinstance(filler.get("cell_types"), Mapping) else None
+        vol = filler.get("volume_pct") if isinstance(filler.get("volume_pct"), Mapping) else {}
+        vh = float(vol.get("hexahedra") or 0.0)
+        if share and vh > 0:
+            # LAD-cfd-tmp23: the share of the volume first (by count the band's many small cells hide the core)
+            return (f"Cubes fill {vh:.0f}% of the mesh's volume ({share:.0f}% of its cells); the wall's layer prisms "
+                    "and a band of tetrahedra round them fill the rest"
+                    + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
         # LAD-cfd-tmp3: the cubes are said to fill the air only when they are a cube core (a share of the fill)
         if share is not None and ct and not CC.has_cube_core(CC.census(dict(ct))):
             return (f"Cubes fill only the air far from the body ({share:.0f}% of the cells); the rest are the wall's "
