@@ -881,8 +881,17 @@ PREFERRED_WORDS = "shell elements: mostly quads, triangles where they fit better
 
 
 def kind_words(want: str, quote: str) -> str:
-    """The words a shell element-kind row says: PREFERRED_WORDS for words that prefer quads, else KIND_WORDS."""
-    return PREFERRED_WORDS if want == "quads" and prefers_quads(quote) else KIND_WORDS[want]
+    """The words a shell element-kind row says: PREFERRED_WORDS for words that prefer quads - and (WORD-tmp8, S04-11)
+    for any quads ask not held strictly, as the mesher holds it (shell_requirements.kind_of, SHMESH-87c): "5 mm quads"
+    read "quads only, no triangles" and the mesh then rightly kept 14 triangles - else KIND_WORDS."""
+    if want == "quads" and (prefers_quads(quote) or not _quads_held_strictly(quote)):
+        return PREFERRED_WORDS
+    return KIND_WORDS[want]
+
+
+def _quads_held_strictly(quote: str) -> bool:
+    from meshpipeline.engines.shell_requirements import QUADS_PREFERRED, STRICT_KIND
+    return not QUADS_PREFERRED or bool(STRICT_KIND.search(str(quote or "")))
 
 
 def kind_in_words(text: str) -> str:

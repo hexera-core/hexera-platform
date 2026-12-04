@@ -77,7 +77,11 @@ def test_the_users_own_sizes_are_quoted_never_the_band():
 
 def test_the_base_size_row_gives_its_real_reason():
     """3 Dec: "Base size 7.62 mm: a tenth of the part" where the user's "finer" had halved it."""
-    assert P._base_why(_plan()) == "a tenth of the part"
+    # WORD-tmp8 (S01-2): a tenth of the DIAGONAL, said with it (18 mm on a 111 x 90 x 110 mm part read as a side)
+    assert P._base_why(_plan()) == "a tenth of the part's diagonal (180 mm)"
+    assert P._base_why({**_plan(), "base_size_m": None}) == "a tenth of the part's diagonal"
+    # a big part's diagonal in plain digits, never "1.24e+03 mm"
+    assert P._base_why(_plan(base_size_m=0.124)) == "a tenth of the part's diagonal (1,240 mm)"
     assert P._base_why(_plan(target={"asked": 500_000}, scale=0.45)) == "sized to the element count you asked for"
     assert P._base_why(_plan(user_sizes={"Part_1": {"min_m": 0.001, "max_m": 0.003}})) == "from the sizes you asked for"
 

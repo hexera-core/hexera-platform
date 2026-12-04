@@ -441,7 +441,8 @@ def _size_row(row: Mapping, field: str, mesh, sizing: Mapping | None, req: Mappi
                      f"allowed, so the nearest size that builds was used ({_g(s['global_mm'] * sizing['scale'])} mm)")
         elif sizing.get("coarser") and typical >= BAND[0] * s["global_mm"]:
             # (only when the built elements are near the size asked: built far finer, they are not coarser than ours)
-            said += "; this is coarser than our accuracy rules ask for on some faces, so results may be less exact"
+            # WORD-tmp8 (S-06): a sentence of its own after the figure, so "met" and the warning do not read as one claim
+            said += ". On some faces our accuracy rules would pick smaller elements, so results there may be less exact"
         if sizing.get("finer"):
             said += "; some elements are smaller than half the wall, finer than a shell usually needs"
         out["delivered"] = said

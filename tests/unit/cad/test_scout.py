@@ -109,7 +109,8 @@ def test_a_box_is_a_body_in_a_flow_with_no_openings(tmp_path):
     # nothing proposed - no point inside a flow is sought - but its flat ends are kept, so a user who
     # says the fluid flows through it after all has openings to confirm
     assert r.seed_point is None and all(o.kind == "disc" for o in r.openings)
-    assert any("solid body" in n for n in r.notes)
+    # WORD-tmp8 (S07-16): what it means for the flow, in everyday words
+    assert any("a solid part the flow goes around" in n for n in r.notes)
 
 
 def test_a_tee_has_three_openings_one_of_them_the_feed(tmp_path):

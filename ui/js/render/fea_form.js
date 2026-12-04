@@ -461,6 +461,15 @@ export function measureHtml(m, p) {
   return `<div class="fea-measure" data-state="${measureState(m)}">${measureBody(m, p)}</div>`;
 }
 
+/** WORD-tmp8 (A4): a CAD face as the user reads it - "Face_25" -> "on face 25", "Part_2_Face_7" -> "on part 2, face 7";
+ *  any other name as it is, with "on" before it. Never the engine's underscored id. */
+export function faceWords(id) {
+  const s = String(id || "").trim();
+  const m = s.match(/^(?:Part_(\d+)_)?Face_(\d+)$/i);
+  if (m) return `on ${m[1] ? `part ${m[1]}, ` : ""}face ${m[2]}`;
+  return s ? `on ${s.replace(/_/g, " ")}` : "";
+}
+
 function measureBody(m, p) {
   if (!m) return "";
   if (!m.measured) {
@@ -469,7 +478,7 @@ function measureBody(m, p) {
   const u = `<span class="gc-u">${esc(lenUnit(p))}</span>`;
   // no wall measured: no row (a "not measured" line beside a shell card that names its walls reads as a contradiction)
   const wallRow = m.thickness_min_mm == null ? ""
-    : `<div class="rc-row"><div class="rc-k">Thinnest wall</div><div class="rc-v fea-wall">${esc(len(m.thickness_min_mm, p))} ${u}${m.thickness_face ? ` <span class="fea-where">${esc(m.thickness_face)}</span>` : ""}</div></div>`;
+    : `<div class="rc-row"><div class="rc-k">Thinnest wall</div><div class="rc-v fea-wall">${esc(len(m.thickness_min_mm, p))} ${u}${m.thickness_face ? ` <span class="fea-where">${esc(faceWords(m.thickness_face))}</span>` : ""}</div></div>`;
   const contacts = m.contacts ? `<div class="fea-line fea-muted fea-contacts">${esc(plural(Number(m.contacts), "place"))} where parts touch (not corners)</div>` : "";
   const spots = m.hot_spots || [];
   if (!spots.length) {

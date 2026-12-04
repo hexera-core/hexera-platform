@@ -881,8 +881,9 @@ def scout_cad(path, *, prepared, angular_deflection: float = 0.3, shape=None,
             pool = mouths or [o for o in discs if o.rim_free and not o.inward and id(o) not in walls
                               and (o.depth <= 0.0 or o.depth_ratio >= MIN_MOUTH_DEPTH)]
             if len(mouths) >= 2 and box_like:
-                notes.append(f"flat faces cover {100 * flat_share:.0f}% of the part's box and the part fills "
-                             f"{100 * fill:.0f}% of it, so it reads as a solid body in a flow, not a fluid passage")
+                # WORD-tmp8 (S07-16): what it means for the flow first, the measure after, in everyday words
+                notes.append(f"it looks like a solid part the flow goes around, not a passage it flows through: it is "
+                             f"mostly flat faces and fills {100 * fill:.0f}% of its box")
             elif len(mouths) >= 2 and machined:
                 notes.append(f"{odd_flats} odd flat faces against {len(mouths)} mouth-like ones, so it reads "
                              "as a machined body in a flow, not a fluid passage")
