@@ -844,6 +844,44 @@ def _volume_options(gmsh, spec: dict, ws: Path) -> None:
     gmsh.option.setNumber("Mesh.Optimize", 1)
 
 
+#: LAD-cfd-tmp9: route iP's fill grows from the layer top as the hex core's band does (hexcore.top_size,
+#: BAND_GRADE_CELLS): at each top point the cell is the local wall cell, made finer where the stack's last layer there
+#: is so thin that a first tetrahedron of the wall cell would put it under L3_FLOOR of it (never under TOP_MIN_SHARE of
+#: the wall cell), growing linearly to the wall cell within BAND_GRADE_CELLS wall cells. Before, the fill took the wall
+#: cell straight off the layer top: the cells over a thin stack stood 13-43 times its last layer
+TOP_BAND = True
+RULE_TOP_BAND = "LAD-cfd-tmp9"
+
+
+def top_band_law(base, tops: np.ndarray, wall: np.ndarray, last: np.ndarray, rec: dict | None = None):
+    """The size callback `base` (gmsh's), held at each layer-top point (`tops`, mm) to the band's size: hexcore.top_size
+    of its local wall cell `wall` and its last layer `last` (mm), growing to the wall cell over BAND_GRADE_CELLS wall
+    cells. Points farther than that from every top keep `base`."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    wall = np.asarray(wall, float)
+    last = np.asarray(last, float)
+    h0 = np.maximum(HX.TOP_MIN_SHARE * wall, np.minimum(wall, last / (HX.L3_FLOOR * HX.FIRST_CELL_PER_SIZE)))
+    h0 = np.where(last > 0, h0, wall)
+    reach = np.maximum(HX.band_grade_mm(1.0) * wall, 1e-12)
+    tree = cKDTree(np.asarray(tops, float))
+    far = float(reach.max()) if len(reach) else 0.0
+    if rec is not None:
+        fine = h0 < 0.999 * wall
+        rec.update(top_band_rule=RULE_TOP_BAND, top_band_points=int(len(h0)), top_band_finer_share=round(
+            float(fine.mean()) if len(fine) else 0.0, 4), top_band_p50_share=round(
+            float(np.median(h0 / np.maximum(wall, 1e-12))) if len(h0) else 1.0, 4))
+
+    def cb(dim, tag, x, y, z, lc):
+        h = base(dim, tag, x, y, z, lc)
+        d, k = tree.query((x, y, z), distance_upper_bound=far)
+        if k >= len(h0):
+            return h
+        return min(h, float(h0[k] + (wall[k] - h0[k]) * min(1.0, d / reach[k])))
+    return cb
+
+
 def _write(gmsh, ws: Path, route: str, rec: dict) -> None:
     types = {}
     for et, etags in zip(*gmsh.model.mesh.getElements(3)[:2], strict=True):
@@ -1350,6 +1388,17 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         geo.addVolume([geo.addSurfaceLoop([tag])])
         geo.synchronize()
         _volume_options(gmsh, spec, ws)
+        live = stack.live_nodes()
+        if TOP_BAND and len(live):
+            # LAD-cfd-tmp9: the fill grows from the layer top as the hex core's band does
+            ids = stack.column_ids()
+            Hl = stack.heights(live)
+            E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+            el = np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1)
+            tot = np.bincount(E.ravel(), np.repeat(el, 2), minlength=len(V))
+            cnt = np.bincount(E.ravel(), minlength=len(V))
+            gmsh.model.mesh.setSizeCallback(top_band_law(
+                size_law(ws, spec), Pall0[ids[live, n]], (tot / np.maximum(cnt, 1))[live], Hl[:, n] - Hl[:, n - 1], rec))
         gmsh.option.setNumber("Mesh.Algorithm3D", 1 if delaunay else 10)
         t0 = time.monotonic()
         _generate(gmsh, 3)

@@ -671,3 +671,19 @@ def test_closed_faces_are_split_before_gmsh_and_a_part_without_any_is_left_as_it
     assert rec["closed_faces_split"][1] > rec["closed_faces_split"][0] == 3
     rec2: dict = {}
     assert IM.split_closed_faces(box, tmp_path / "b.brep", rec2) == box and not rec2
+
+
+def test_the_internal_fill_grows_from_the_layer_top_as_the_hex_core_band_does():
+    # LAD-cfd-tmp9: a thin last layer (0.1 mm under a 4 mm wall cell) asks the band's finest cell, half the wall cell;
+    # it grows linearly to the wall cell over 1.5 wall cells; past that the plan's own law stands
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    rec: dict = {}
+    cb = IM.top_band_law(lambda *a: 10.0, np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]), np.array([4.0, 4.0]),
+                         np.array([0.1, 1.0]), rec)
+    assert cb(3, 1, 0.0, 0.0, 0.0, 1e22) == 2.0                      # thin last layer: half the wall cell
+    assert abs(cb(3, 1, 0.0, 3.0, 0.0, 1e22) - 3.0) < 1e-9          # halfway up the band
+    assert cb(3, 1, 0.0, 7.0, 0.0, 1e22) == 10.0                     # past the band: the plan's law
+    assert cb(3, 1, 100.0, 0.0, 0.0, 1e22) == 4.0                    # a thick last layer: the wall cell
+    assert rec["top_band_rule"] == IM.RULE_TOP_BAND and rec["top_band_finer_share"] == 0.5
