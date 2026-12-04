@@ -2536,3 +2536,16 @@ Its reviewer read the branch against `origin/main` (the local `main` is stale).
 Rescreen rs40 (47 parts): identical to rs24 but for nist_ctc_05, which kept 4 beside the test suite - its features'
 solves ran out of the check's clock unjudged (`not_verified`, no other reason), its widest load swing yet (rs38: 10,
 rs39: 13). Run alone on the same code it kept the same 14 as before the change, blend53 and blend55 among them.
+
+## 2026-12-06 - a fifty-sixth review: nothing to fix, three kept
+
+Read against `origin/main`. Kept, with reasons:
+- A face picked in a note is skipped, not counted lost, when it resolves to a face an earlier (renumbered) pick
+  already took: both picks' stored signatures then fit that one face within the area and centroid tolerances, so the
+  box drawn from it covers both. Counting it lost would refuse a run whose one face was picked twice across a recheck.
+- `cad_simplify` with `app` needs `fleet` (the deploy guard): the owner's item.
+- A timed-out attempt's thread runs on beside the mesher: the twenty-ninth review's reason stands.
+
+Live: 865191770 (deploy 47318115023) and 94c7b192f (deploy 47323461596) - marks back on their map (`held: [Face_1]`,
+`loaded: [Face_2]`), stale and gone maps refused (409); unticked asked false, removed 0; ticked simplified, 24
+fillets, delivered, no gaps.
