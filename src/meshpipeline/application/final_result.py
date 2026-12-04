@@ -207,6 +207,10 @@ class FinalResult:
     # `repair` section. Added without a schema bump: it defaults to {} and an older reader ignores
     # the key.
     repair: dict = field(default_factory=dict)
+    # WHAT THE CHECK TOLD THE USER ABOUT THE PART and they went on with (CHECK-1, CHECK-3: a doubt about what they
+    # called it, what a fitting's flow region leaves out), said once on the result as "Checked before meshing: ...".
+    # Added without a schema bump: it defaults to [] and an older reader ignores the key.
+    check_said: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # THE invariant, enforced at construction so no path can violate it.
@@ -270,7 +274,8 @@ class FinalResult:
                          if isinstance(d.get("review_left"), Mapping) else {}),
             review_truncated=int(d.get("review_truncated", 0) or 0),
             notes_remarks=[str(r) for r in (d.get("notes_remarks") or []) if str(r).strip()],
-            repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}))
+            repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}),
+            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()])
 
 
 # WHAT A CRASH STILL KNOWS.
@@ -777,6 +782,25 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
 
 
+def with_check_said(fr: FinalResult, lines: list | None) -> FinalResult:
+    """What the check told the user about the part and they went on with (CHECK-1, CHECK-3)."""
+    import dataclasses
+    return dataclasses.replace(fr, check_said=[str(r).strip() for r in (lines or []) if str(r).strip()])
+
+
+#: the result's one line for what the check told the user about the part before the run (CHECK-1, CHECK-3)
+CHECKED_BEFORE = "Checked before meshing:"
+
+
+def checked_before_line(fr: FinalResult) -> str:
+    """'Checked before meshing: <what the check told the user>' on a run that meshed, or '' when the check raised no
+    doubt about the part. Its lines are the check's own, in order, each a whole sentence."""
+    if fr.status not in (TerminalStatus.succeeded, TerminalStatus.failed) or not fr.check_said:
+        return ""
+    said = [s if s.endswith((".", "!", "?")) else s + "." for s in (str(x).strip() for x in fr.check_said) if s]
+    return f"{CHECKED_BEFORE} {' '.join(said)}" if said else ""
+
+
 def with_review_truncated(fr: FinalResult, dropped: int) -> FinalResult:
     import dataclasses
     return dataclasses.replace(fr, review_truncated=max(int(dropped or 0), 0))
@@ -832,6 +856,10 @@ def _render_message(fr: FinalResult) -> str:
     told = [_unrepeated(x, text) for x in result_lines(
         [r for r in fr.notes_remarks if not str(r).startswith(_TIME_REMARK)], consumer="delivery")]
     text = "\n".join([text, *(x for x in told if x)])
+    # A DOUBT ABOUT THE PART THE USER WENT ON WITH (CHECK-1, CHECK-3) is said once more on the result, never lost
+    checked = checked_before_line(fr)
+    if checked:
+        text = "\n".join([text, checked])
     ladder = fr.engine_ladder if isinstance(fr.engine_ladder, Mapping) else {}
     if fr.status == TerminalStatus.succeeded:
         from meshpipeline.pipeline.engine_fallback import delivered_note
@@ -1753,6 +1781,13 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
     try:
         if not (limits_decide_for(outcome) and _concluded_on_valid_mesh(outcome)):
             return raw
+        if raw == "FAIL" and _delivered_on_a_gate_concern(outcome) \
+                and measured_verdict_caveat(outcome) is not None:
+            # A RUN DELIVERED WITH A CHECK'S CONCERN IS NOT A PASS (RESULT-1, review_outcome_of): the headline
+            # says "Delivered with concerns" and the review row says the review did not pass, so the record keeps
+            # the review's FAIL rather than the measured PASS - one story in the record, the API and the page
+            # (live walk 3 Dec: a car run's record read PASS under both). The measured verdict rides beside it.
+            return raw
         v = measured_verdict(outcome)
         if v is not None and v.get("outcome") in ("pass", "concerns"):
             return "PASS"
@@ -1760,6 +1795,29 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
         logging.getLogger(__name__).warning("recorded review verdict: kept the review's own",
                                             exc_info=True)
     return raw
+
+
+#: the rule that keeps a review's FAIL on a run delivered with a check's concern (docs/RULES.md)
+VER_GATE_CONCERN_KEEPS_FAIL = "VER-new1"
+
+
+def recorded_review_rule(outcome: RunOutcome) -> str:
+    """The rule the recorded review verdict follows when it is not simply the review's own: VER-6 when the measured
+    PASS replaced the model's call, VER-new1 when a run delivered with a check's concern kept the review's FAIL,
+    "" otherwise."""
+    raw, recorded = str(outcome.reviewer_verdict or ""), recorded_review_verdict(outcome)
+    if recorded != raw:
+        return "VER-6"
+    if (recorded == "FAIL" and limits_decide_for(outcome) and _concluded_on_valid_mesh(outcome)
+            and _delivered_on_a_gate_concern(outcome) and measured_verdict_caveat(outcome) is not None):
+        return VER_GATE_CONCERN_KEEPS_FAIL
+    return ""
+
+
+def _delivered_on_a_gate_concern(outcome: RunOutcome) -> bool:
+    """Whether the mesh rides on a check that refused it (LAD-cfd-8): the run reads "Delivered with concerns"."""
+    return any(isinstance(c, Mapping) and c.get("kind") == GATE_CONCERN
+               for c in outcome.requirement_caveats or ())
 
 
 def old_review_outcome(decision_succeeded: bool, outcome: RunOutcome) -> str:

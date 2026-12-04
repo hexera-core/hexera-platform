@@ -147,7 +147,13 @@ export function spendTotal(days: DaySpend[]): number {
 }
 
 /** What the page knows of a run, from the runs list it reads beside the ledger. */
-export type RunRef = { id: string; task_label: string | null; is_rerun?: boolean; created_at?: string | null };
+export type RunRef = {
+  id: string;
+  task_label: string | null;
+  is_rerun?: boolean;
+  created_at?: string | null;
+  geometry_filename?: string | null;
+};
 
 /** Spend on runs too old for the page's one runs read (its newest 100): one source, never a raw id. */
 export const OLDER_RUNS = { key: "older", label: "Older runs" } as const;
@@ -162,25 +168,19 @@ export function spendSource(runId: string | null, runs: ReadonlyMap<string, RunR
   return run ? { key: runId, label: runTitle(run) } : OLDER_RUNS;
 }
 
-/** One label per source key, told apart: two runs both called "fixed-wing drone external flow" get
- *  the day each started ("... · Dec 1"), so a legend never shows the same words twice. */
+/** One label per source key: a run's full name and the day it started ("duct_v2.step · Dec 1"), so a
+ *  legend says which run each colour is and never shows the same words twice for two runs started on
+ *  different days. "Older runs" and "Other" are not runs and carry no day. Never a raw id. */
 export function distinctLabels(
   keys: Iterable<string>,
   runs: ReadonlyMap<string, RunRef>,
 ): Map<string, string> {
-  const base = new Map<string, string>();
-  for (const key of keys) {
-    base.set(key, spendSource(key === OTHER_SOURCE.key ? null : key, runs).label);
-  }
-  const counts = new Map<string, number>();
-  for (const label of base.values()) {
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-  }
   const out = new Map<string, string>();
-  for (const [key, label] of base) {
+  for (const key of keys) {
+    const label = spendSource(key === OTHER_SOURCE.key ? null : key, runs).label;
     const started = runs.get(key)?.created_at;
     const t = started ? Date.parse(started) : Number.NaN;
-    out.set(key, (counts.get(label) ?? 0) > 1 && Number.isFinite(t) ? `${label} · ${DAY_LABEL.format(t)}` : label);
+    out.set(key, Number.isFinite(t) ? `${label} · ${DAY_LABEL.format(t)}` : label);
   }
   return out;
 }

@@ -35,6 +35,7 @@
 import { getMeshPartial } from "../api/endpoints.js";
 import { get as getState } from "../core/state.js";
 import { b64f32, b64u32, loadVtk } from "./geometry_stage.js";
+import { aspectOf, fitBounds } from "./scene/fit.js";
 import { MOUSE_HINT, bindMouse, isUpAxis, orient, savedUp, shield } from "./view_controls.js";
 import { themeRgb } from "./toolbar.js";
 
@@ -135,18 +136,11 @@ function initScene(job, host, upAxis) {
   bindMouse(grw);
   let actors = [], faces = 0, first = true;
 
-  /* RE-FRAME, ASPECT-CORRECT. resetCamera fits the bounding sphere to the view's HEIGHT, so in a
-     canvas narrower than it is tall the content ran off both sides; step back by the shortfall
-     (the same correction viewer.js makes). It keeps the direction of projection and the view up,
-     which is what holds the user's framing across a content swap. */
+  /* RE-FRAME, ASPECT-CORRECT: the whole mesh-so-far on screen with a margin, for the canvas's
+     real shape (scene/fit.js, the fit viewer.js makes). It keeps the direction of projection and
+     the view up, which is what holds the user's framing across a content swap. */
   function frame() {
-    ren.resetCamera();
-    const s = apiRW.getSize && apiRW.getSize();
-    if (s && s[0] > 0 && s[1] > s[0]) {
-      const k = s[1] / s[0];
-      if (cam.getParallelProjection()) cam.setParallelScale(cam.getParallelScale() * k);
-      else cam.dolly(1 / k);
-    }
+    if (!fitBounds(cam, ren.computeVisiblePropBounds(), aspectOf(apiRW))) ren.resetCamera();
     ren.resetCameraClippingRange();
   }
 

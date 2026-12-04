@@ -4,7 +4,15 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { attemptsWords, formatDuration, runTitle, statusClass, statusLabel, verdictWords } from "./run-status";
+import {
+  attemptsWords,
+  formatDuration,
+  meshKindWords,
+  runTitle,
+  statusClass,
+  statusLabel,
+  verdictWords,
+} from "./run-status";
 import { RunStatusMark } from "./run-status-mark";
 
 test("the runs table's status cell: one word, the mark, and the meaning on hover", () => {
@@ -70,6 +78,23 @@ test("runTitle names an unlabelled re-review instead of calling it untitled", ()
 
 test("runTitle still says untitled for a genuinely unlabelled first run", () => {
   assert.equal(runTitle({ task_label: null, is_rerun: false }), "Untitled run");
+});
+
+test("runTitle is the uploaded file's name when the run has one (P-02, P-33)", () => {
+  const run = { task_label: "elbow internal flow", geometry_filename: "elbow_90.step" };
+  assert.equal(runTitle({ ...run, is_rerun: false }), "elbow_90.step");
+  assert.equal(runTitle({ ...run, is_rerun: true }), "Re-review of elbow_90.step");
+  assert.equal(runTitle({ ...run, geometry_filename: "  " }), "elbow internal flow");
+});
+
+test("the kind of mesh reads as a short tag, and nothing for a kind the list does not know", () => {
+  assert.equal(meshKindWords("cfd_external"), "CFD external");
+  assert.equal(meshKindWords("cfd_internal"), "CFD internal");
+  assert.equal(meshKindWords("fea_solid"), "FEA solid");
+  assert.equal(meshKindWords("shell"), "Shell");
+  assert.equal(meshKindWords("fea"), "FEA");
+  assert.equal(meshKindWords(null), "");
+  assert.equal(meshKindWords("something_new"), "");
 });
 
 test("a run delivered with notes or concerns never wears a plain pass's mark", () => {

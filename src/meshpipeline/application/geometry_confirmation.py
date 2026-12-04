@@ -199,6 +199,25 @@ def check_said_of(messages) -> list[str]:
     return []
 
 
+def confirmed_check_said(session_id: str) -> list[str]:
+    """What the check told the user about the part and they went on with (`check_said`), as the stored confirmation
+    keeps it: its lines in order, read for the run's result ("Checked before meshing: ..."). [] when the check said
+    nothing, there is no confirmation, or it cannot be read."""
+    import json
+
+    if not session_id:
+        return []
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - a line on the result is never worth a run
+        return []
+    said = str((record or {}).get("check_said") or "") if isinstance(record, dict) else ""
+    found = _CHECK_RE.search(said)
+    return re.findall(r"\"([^\"]+)\"", found.group(1)) if found else []
+
+
 def stored_lengths(stored_check: dict | None, scale_to_m: float) -> tuple[list[float] | None, tuple[float, ...]]:
     """The part's size and every reference length the check proposed, from the stored check (read
     under the scout's own scale), re-read in `scale_to_m` - what a confirmation is compared with.

@@ -21,6 +21,7 @@ import { get as getState } from "../core/state.js";
 // vtk.js itself, loaded once for the page, and the decoders for the buffers it is handed
 import { b64f32, b64u32, b64u8, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
+import { fitBounds, validBounds } from "./scene/fit.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { bindFreshDownloads } from "../render/download.js";
 import { MOUSE_HINT, UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upScope, upVector } from "./view_controls.js";
@@ -354,18 +355,24 @@ function initViewer(job,surf,uiCfg){
     const keep=vis.filter(e=>!flatBig.includes(e));
     return flatBig.length&&keep.length?union(keep):null;}
   const fitAllBtn=document.getElementById('v-fitall-'+job);
+  // the distance the last fit stood at (the zoom-out stop never holds the camera inside it), and
+  // the clamp's own re-entry guard - both read by frameCam, so both live above its first call
+  let _fitDist=1,_clamping=false;
   // frame the part (or everything shown when there is no ground to set aside); the clipping range
-  // still takes in all that is shown, so the ground is drawn to its edge
+  // still takes in all that is shown, so the ground is drawn to its edge. The whole box is put on
+  // screen with a margin for the canvas's real shape (scene/fit.js): resetCamera fitted the part's
+  // sphere to the view's height, so a long pipe or a tall canvas ran off the sides (live walk 3 Dec).
+  // The clamp is held off while the camera is set: a half-set camera is clamped against itself.
   function frameCam(all){
     const pb=all?null:partBounds();
     if(fitAllBtn)fitAllBtn.hidden=!(all||pb);
-    if(pb){ren.resetCamera(pb);
-      // resetCamera fits the part's sphere to the view's HEIGHT: in a canvas narrower than it is tall
-      // the part ran off both sides (dev-areen 2026-10-30, job c92c4240). Step back by the shortfall.
-      const s=apiRW.getSize&&apiRW.getSize();
-      if(s&&s[0]>0&&s[1]>s[0]){const k=s[1]/s[0];
-        if(cam.getParallelProjection())cam.setParallelScale(cam.getParallelScale()*k);else cam.dolly(1/k);}}
-    else ren.resetCamera();
+    const was=_clamping;_clamping=true;
+    try{const b=pb||ren.computeVisiblePropBounds();
+      const d=validBounds(b)?fitBounds(cam,b,canvas.aspect()):0;
+      if(!d)ren.resetCamera();
+      const f=cam.getFocalPoint(),q=cam.getPosition();
+      _fitDist=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||1;}
+    finally{_clamping=was;}
     ren.resetCameraClippingRange();}
   frameCam();rw.render();
   const diag=Math.max(Math.hypot(_bs[1]-_bs[0],_bs[3]-_bs[2],_bs[5]-_bs[4]),1e-9);
@@ -413,15 +420,18 @@ function initViewer(job,surf,uiCfg){
       // GRID_PX - and (b) framing ~the whole model (85% of the fit distance),
       // so huge refined meshes can still be seen "as a whole"
       const dGrid=stats.typ*(apiRW.getSize()[1]/(2*t))/GRID_PX;
-      const dMax=Math.max(dGrid,_fitDist*FRAME_FRAC,_refitDist);
+      // The stop is never inside the fit itself: at 85% of it the opening view (which clamps once)
+      // came up zoomed in past the part's edges.
+      const dMax=Math.max(dGrid,_fitDist*FRAME_FRAC,_fitDist*FIT_ROOM,_refitDist);
       const dMin=Math.min(FINE_FILL*stats.p10/(2*t),dMax*0.05);
       return [dMin,dMax];}
-    return [diag*0.02,Math.max(_fitDist*1.1,_refitDist)];}
+    return [diag*0.02,Math.max(_fitDist*FIT_ROOM,_refitDist)];}
   // set by refit(): the distance the CURRENT visible set needs. The zoom-out cap
   // must not hold the camera closer than this, or re-showing a large enclosing
   // boundary leaves the viewer stuck inside it.
   let _refitDist=0;
-  let _clamping=false;
+  // how far past the fit a user may still zoom out
+  const FIT_ROOM=1.25;
   function clampCam(){
     if(_clamping)return;_clamping=true;
     try{
@@ -885,15 +895,13 @@ function initViewer(job,surf,uiCfg){
     up:cam.getViewUp().slice(),angle:cam.getViewAngle(),scale:cam.getParallelScale(),
     parallel:!!cam.getParallelProjection()})};
 
-  // engage the camera envelope (fit distance must be captured before caps apply)
-  const _fp0=cam.getFocalPoint(),_cp0=cam.getPosition();
-  const _fitDist=Math.hypot(_cp0[0]-_fp0[0],_cp0[1]-_fp0[1],_cp0[2]-_fp0[2])||1;
+  // engage the camera envelope (the fit distance, _fitDist, is kept by every frameCam)
   setRenderScale();
   // only now is the camera envelope live (`fit` runs clampCam, which reads _fitDist): from here
   // a size change re-frames the part until the user first presses on the canvas
   canvas.fit=fit;
   cam.onModified(clampCam);
-  clampCam();                    // opening view = closest allowed to Fit
+  frameCam();clampCam();         // opening view = the fit, against the canvas's real drawing size
   // A REVISED MESH OPENS WHERE THE LAST ONE WAS LOOKED AT: the same camera, kept from then on
   const _was=_carried[job];delete _carried[job];
   // (set whole, the clamp held off until it is: a half-set camera is clamped against itself)

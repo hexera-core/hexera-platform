@@ -25,12 +25,17 @@ const REPLAY_TIMEOUT_MS = 25000;
 const STREAM_TROUBLE_AFTER = 2;
 
 let socket = null;
+/* ONE SOCKET PER JOB PAGE (live walk 3 Dec: a run page held six, each replaying the whole log). A socket belongs to
+   the attachment that opened it: `stop()` starts a new one, and a socket of an older attachment - closed by us, or
+   still waiting on its ticket when the page moved on - neither reconnects, nor delivers, nor opens at all. */
+let attachment = 0;
 let reconnectTimer = null;
 let pollTimer = null;
 let backoff = BACKOFF_MIN;
 let cursor = 0;             // last seq RENDERED - handed back on reconnect
 let pollCount = 0;
 let pollFails = 0;
+let lastWasClosing = false; // the last event this attachment drew ended the stream
 let failedConnects = 0;     // attempts in a row that never opened
 let streamDown = false;     // announced to the page through onStreamTrouble
 let sinks = { onEvent() {}, onTerminal() {}, onStatus() {}, onPollTrouble() {}, onPollRecovered() {},
@@ -62,18 +67,23 @@ function noteOpened() {
 
 /** Everything this module owns, released. Safe to call when nothing is running. */
 function stop() {
+  attachment++;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (socket) { try { socket.close(); } catch { /* already gone */ } socket = null; }
 }
 
+/** How many sockets this module holds open or opening for the live stream: 0 or 1 (a test reads it). */
+export function liveSockets() { return socket && socket.readyState <= 1 ? 1 : 0; }
+
 /** Attach to a job. `since` 0 makes the server replay the whole log before going live, which
- *  is what a page reload during a long run needs; omitting it starts from now. */
+ *  is what a page reload during a long run needs; omitting it starts from now. Whatever the
+ *  previous attachment held is released first and never comes back (see `attachment`). */
 export function start(since) {
   stop();
   setState.jobStatus("");
   pollCount = 0; pollFails = 0;
-  failedConnects = 0; streamDown = false;
+  failedConnects = 0; streamDown = false; lastWasClosing = false;
   backoff = BACKOFF_MIN;
   cursor = since || 0;
   connect();
@@ -86,32 +96,53 @@ export function start(since) {
 async function connect() {
   const jobId = getState.jobId();
   if (!jobId) return;
+  const mine = attachment;
   const ticket = await wsTicket(jobId);
+  // the page moved on (another run, or the same one attached again) while the ticket was asked for
+  if (mine !== attachment || getState.jobId() !== jobId) return;
   if (!ticket) { noteFailedConnect(); scheduleReconnect(); return; }
+  // never a second live socket beside one still open or opening
+  if (socket && socket.readyState <= 1) return;
   let opened = false;
+  let ws;
   try {
-    socket = new WebSocket(streamUrl(jobId, ticket, cursor));
+    ws = new WebSocket(streamUrl(jobId, ticket, cursor));
   } catch (e) {
     console.error("WS failed:", e);
     noteFailedConnect();
     scheduleReconnect();
     return;
   }
-  socket.onopen = () => { opened = true; backoff = BACKOFF_MIN; noteOpened(); };
-  socket.onmessage = (e) => {
+  socket = ws;
+  ws.onopen = () => { if (mine !== attachment) return; opened = true; backoff = BACKOFF_MIN; noteOpened(); };
+  ws.onmessage = (e) => {
+    if (mine !== attachment) return;        // an older attachment's socket says nothing to this page
     let ev;
     try { ev = JSON.parse(e.data); } catch (err) { console.error("bad event", err); return; }
     backoff = BACKOFF_MIN;
     // THE CURSOR. Every event carries a monotonic `seq`; we remember the last one we RENDERED
     // and hand it back on reconnect, so the server replays exactly what we missed. Without it,
     // a dropped socket punched a permanent hole in the timeline - pub/sub does not keep what
-    // nobody was listening for.
+    // nobody was listening for. An event at or before the cursor was drawn already.
+    if (ev.seq && ev.seq <= cursor) return;
+    // the server repeats an ended run's closing (with no seq) to a socket that came back after it
+    if (ev.type === "closing" && !ev.seq && lastWasClosing) return;
     if (ev.seq) cursor = ev.seq;
+    lastWasClosing = ev.type === "closing";
     if (ev.type === "closing") setState.outcomeMessage(ev.text || "");
     sinks.onEvent(ev);
   };
-  socket.onclose = () => {
+  ws.onclose = () => {
+    // a socket we closed ourselves (stop) is done; only this attachment's own drop reconnects
+    if (mine !== attachment) return;
+    if (socket === ws) socket = null;
     if (!opened) noteFailedConnect();
+    // THE STREAM ENDED ON A CLOSING: ask for the run's status before coming back, so an ended run
+    // opens no further socket. A run parked for review is not ended, and its stream resumes.
+    if (lastWasClosing) {
+      Promise.resolve(poll()).finally(() => { if (mine === attachment) scheduleReconnect(); });
+      return;
+    }
     scheduleReconnect();
   };
 }
@@ -201,6 +232,8 @@ async function poll() {
   }
   pollFails = 0;
   sinks.onPollRecovered();
+  // the end was announced already (two status reads in flight at once): once is the rule
+  if (isTerminal()) return;
   setState.jobStatus(job.status);
   // every poll reports the durable status; the application decides what the header says
   sinks.onStatus(job);

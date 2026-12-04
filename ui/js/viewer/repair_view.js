@@ -10,6 +10,7 @@ import { esc } from "../core/format.js";
 import { LEGEND, VIEW_SWITCHES, deviationLegend, deviationSwitchWords, partSwitchWords, problemName, reviewThresholdMm,
   statusOf } from "../core/repair_words.js";
 import { mountCanvas } from "./scene/canvas.js";
+import { aspectOf, fitBounds } from "./scene/fit.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
 import { bindSeg, segHtml, setSeg } from "./toolbar.js";
@@ -161,7 +162,11 @@ export async function mountRepairView(host, job, repair, surfaces) {
   cam.azimuth(45); cam.elevation(25); ren.resetCamera(); rw.render();
   const bounds = ren.computeVisiblePropBounds().slice();
   const diag = Math.max(Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]), 1e-9);
-  const fit = () => { ren.resetCamera(bounds); rw.render(); };
+  // the whole part on screen with a margin, for the pane's real shape (scene/fit.js); the tab is
+  // often mounted hidden, so the observer's first real size re-fits it
+  const fit = () => {
+    if (!fitBounds(cam, bounds, aspectOf(canvas.apiRW))) ren.resetCamera(bounds);
+    ren.resetCameraClippingRange(); rw.render(); };
   canvas.fit = fit;
 
   // THE SKIN'S OWN SCALE: problems are located in millimetres; the skin is in metres as the check read the file,
@@ -241,6 +246,9 @@ export async function mountRepairView(host, job, repair, surfaces) {
       hidden: (which === "after" ? before : after).filter((e) => e.actor.getVisibility()).length,
       coloured: [...after, ...before].some((e) => e.actor.getVisibility() && e.mapper.getScalarVisibility()),
       focal: cam.getFocalPoint() }),
+    // the camera as the browser tests project the part through it
+    view: () => ({ focal: cam.getFocalPoint().slice(), position: cam.getPosition().slice(), up: cam.getViewUp().slice(),
+      angle: cam.getViewAngle(), size: canvas.apiRW.getSize().slice(), bounds: bounds.slice() }),
     stop() { overlay.stop(); canvas.dispose(); delete window._vdbg["repair:" + job]; } };
   window._vdbg["repair:" + job] = api;
   return api;

@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
-import { attemptsWords, formatDuration, runTitle } from "@/app/_components/run-status";
+import { attemptsWords, formatDuration, meshKindWords, runTitle } from "@/app/_components/run-status";
 import { RunStatusMark } from "@/app/_components/run-status-mark";
 import { When } from "@/app/_components/when-time";
 import { ownerIdFromSession } from "@/lib/auth/session";
@@ -21,6 +21,8 @@ type Run = {
   attempts: number;
   failed_reason: string | null;
   review_outcome?: string | null;
+  geometry_filename?: string | null;
+  mesh_kind?: string | null;
 };
 
 type RunPage = { items: Run[]; next_cursor: string | null };
@@ -85,6 +87,9 @@ export default async function RunsPage({
                   <td className="col-main">
                     {/* the title's link covers the whole row (dashboard.css .row-link) */}
                     <NavLink className="row-link" href={`/runs/${run.id}`}>{runTitle(run)}</NavLink>
+                    {meshKindWords(run.mesh_kind) ? (
+                      <span className="run-kind">{meshKindWords(run.mesh_kind)}</span>
+                    ) : null}
                   </td>
                   <td>
                     <RunStatusMark reviewOutcome={run.review_outcome} status={run.status} />

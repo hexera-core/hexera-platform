@@ -31,6 +31,7 @@ import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
+import { aspectOf, fitBounds } from "./scene/fit.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { makeMarks } from "./scene/marks.js";
 // the intake keeps ONE viewer: the stage takes the workbench through it and stays, settled, once answered
@@ -547,12 +548,10 @@ function initScene(sessionId, box, surf, p) {
   // THE FRAMING FOLLOWS THE CANVAS. The workbench grid gives the canvas its size a tick after
   // the stage is appended, so the first fit is made against a placeholder box; every size change
   // until the user has moved the camera re-fits, and after that only "Fit" does.
+  // The whole part on screen with a margin, for the canvas's real shape (scene/fit.js).
   function fit() {
-    ren.resetCamera(partBounds);
-    // resetCamera fits the part to the view's HEIGHT; a canvas taller than it is wide (the
-    // drawer open on a small window) would crop the sides, so back off by the aspect
-    const [w, h] = apiRW.getSize(), a = w / Math.max(h, 1);
-    if (a < 1) { cam.dolly(a); ren.resetCameraClippingRange(); }
+    if (!fitBounds(cam, partBounds, aspectOf(apiRW))) ren.resetCamera(partBounds);
+    ren.resetCameraClippingRange();
     rw.render(); }
   /* THE OPENING VIEW: the drawing-office three-quarter view, framed on the part, with the axis the
      user says is up pointing up - the one they set for this check, else the one the check
@@ -1566,9 +1565,8 @@ function initThermalScene(sessionId, box, surf, t, panel) {
 
   /* THE CAMERA - the three-quarter view framed on the parts, re-fitted as the canvas settles */
   function fit() {
-    ren.resetCamera(partBounds);
-    const [w, h] = apiRW.getSize(), a = w / Math.max(h, 1);
-    if (a < 1) { cam.dolly(a); ren.resetCameraClippingRange(); }
+    if (!fitBounds(cam, partBounds, aspectOf(apiRW))) ren.resetCamera(partBounds);
+    ren.resetCameraClippingRange();
     rw.render(); }
   const upSel = box.querySelector("#gs-up-" + sessionId);
   let upAxis = (upSel && upSel.value) || "+z";

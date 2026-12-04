@@ -38,7 +38,7 @@ import { barWidth } from "./check_progress.js";
 // the closing message of a finished run, as a summary rather than a wall of lines
 import { outcomeHtml } from "./outcome.js";
 // the "Reviewing the mesh" row's words in view, as one story with the run's verdict
-import { pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./review_row.js";
+import { NUMBERS_ONLY, pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./review_row.js";
 // the empty stage seats the upload button in its drop zone, and hands it back when it fills
 import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
@@ -1225,6 +1225,7 @@ export const Stage = {
         Object.assign(r,{state:'todo',worst:0,verdict:null,reviewed:false,mark:null,lastStep:null});
         // the review of the next mesh starts clean: its checks, its words and its pictures are that mesh's
         if(k==='review'){r.checks={n:0,bad:[]};r.lines.clear();r.reviewSaid=false;r.rsay=null;r.rebuild=false;
+          r.numbersOnly='';
           if(r.gallery){r.gallery.el.remove();r.gallery=null;r.shots=null;}}
         if(k==='build'){r.lines.delete('built');r.lines.delete('say');r.built=false;r.steps=[];}
         const sep=document.createElement('div');sep.className='tl-att';sep.textContent=`Attempt ${n}`;
@@ -1267,6 +1268,8 @@ export const Stage = {
   info(agent,text,warn,tone){const n=this.node(agent);
     n.worst=Math.max(n.worst||0,tone==='error'?2:warn?1:0);
     const t=String(text||'').trim();
+    // A REVIEW THAT LOOKED AT NO PICTURE says so where its pictures would be (render/review_row), never folded away
+    if(agent==='reviewer'&&t===NUMBERS_ONLY&&!n.gallery){n.numbersOnly=t;this._drawSaid(n);this.paint(n);return;}
     if(agent==='engine_select'){Run.engine(t,this.now());this._line(n,'engine',engineWords(t));}
     else if(agent==='repair')this._line(n,'repair',t);
     else if(warn||tone==='error')this._line(n,'warn:'+t,t);

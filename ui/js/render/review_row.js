@@ -16,6 +16,9 @@ import { esc } from "../core/format.js";
 export const REVIEW_SHOWN = 3;
 /** Where the pictures go: render/stage.js swaps this for the grid. */
 export const PICS_SLOT = '<div class="rr-pics-slot"></div>';
+/** Said in the pictures' place when the review looked at no picture (agents/reviewer/visual.NUMBERS_ONLY, the same
+ *  words: the reviewer's note is shown here, in view, instead of folded under the row). */
+export const NUMBERS_ONLY = "This check was made from the numbers only, with no pictures.";
 /** Said when the review asked for one more pass and the run delivered this mesh without one. */
 export const REBUILD_NOT_RUN = "It asked for one more pass; none was run, so this mesh was delivered.";
 
@@ -118,7 +121,7 @@ export function reviewHtml(row) {
   const lines = [...row.lines.entries()];
   const own = ([k]) => k === "verdict" || k === "kept" || said.has(k);
   lines.filter((e) => !own(e)).forEach(([, t]) => out.push(p(t)));
-  out.push(PICS_SLOT);
+  out.push(row.numbersOnly ? p(NUMBERS_ONLY) : PICS_SLOT);
   if (!end) lines.filter(own).forEach(([, t]) => out.push(p(t)));
   else {
     if (end.noted.length) { out.push(p("The reviewer noted:", " rr-sub") + list(end.noted)); more = more || end.noted.length > REVIEW_SHOWN; }
