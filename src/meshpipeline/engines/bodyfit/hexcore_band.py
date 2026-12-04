@@ -33,6 +33,8 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     geo.synchronize()
     j = np.load(ws / HX.JOIN_FILE)
     xyz, tris = np.asarray(j["points"], float), np.asarray(j["tris"], np.int64)
+    # LAD-cfd-tmp1: the band's largest cell is the wall cell; the finer cubes' own join triangles size it finer there
+    hband = float(j["band_max_mm"]) if "band_max_mm" in j.files else float(j["cube_min_mm"])
     s_join = gmsh.model.addDiscreteEntity(2)
     off = int(gmsh.model.mesh.getMaxNodeTag()) + 1
     gmsh.model.mesh.addNodes(2, s_join, (np.arange(len(xyz)) + off).tolist(), xyz.ravel().tolist())
@@ -41,7 +43,7 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     if "floor_axis" in j.files:
         # LAD-cfd-20 + 21: the body stands on the floor; the cut reached it, so the band is closed by its own piece of
         # floor - from the cubes' edge on the floor to the wall's contact with it
-        s_floor = _floor_piece(gmsh, j, tris, off, inner, float(j["cube_min_mm"]), rec)
+        s_floor = _floor_piece(gmsh, j, tris, off, inner, hband, rec)
         vband = geo.addVolume([geo.addSurfaceLoop([s_join, s_floor, *inner])])
     else:
         vband = geo.addVolume([geo.addSurfaceLoop([s_join]), geo.addSurfaceLoop(inner)])
@@ -50,16 +52,31 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     h0 = HX.top_size(float(spec["wall_m"]), HX.last_layer(spec)) * MM
     rec["band_top_mm"] = round(h0, 6)
     hmin = float(spec["min_m"]) * MM
-    hcube = float(j["cube_min_mm"])
+    hcube = hband
     f1 = gmsh.model.mesh.field.add("Distance")
     gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
     f2 = gmsh.model.mesh.field.add("MathEval")
     gmsh.model.mesh.field.setString(f2, "F", f"min({hcube:.9g}, {h0:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
-    gmsh.model.mesh.field.setAsBackgroundMesh(f2)
+    grade = HX.band_grade_mm(hcube)
+    if grade > 0:
+        # LAD-cfd-tmp4: the band's cells grow from each boundary's own triangles (the layer top's, the join's) to the
+        # wall cell within BAND_GRADE_CELLS wall cells, not across the whole band (gmsh's interpolation between the
+        # two boundaries, which kept the band's cells near the top's size for most of its height)
+        fe = gmsh.model.mesh.field.add("Extend")
+        gmsh.model.mesh.field.setNumbers(fe, "SurfacesList", [*inner, s_join] + ([s_floor] if s_floor is not None else []))
+        gmsh.model.mesh.field.setNumber(fe, "DistMax", grade)
+        gmsh.model.mesh.field.setNumber(fe, "SizeMax", hcube)
+        gmsh.model.mesh.field.setNumber(fe, "Power", 1.0)
+        fm = gmsh.model.mesh.field.add("Min")
+        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", [fe, f2])
+        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
+        rec["band_grade_mm"] = round(grade, 6)
+    else:
+        gmsh.model.mesh.field.setAsBackgroundMesh(f2)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
     gmsh.option.setNumber("Mesh.MeshSizeMax", hcube)
     gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
-    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0 if grade > 0 else 1)
     # the join is triangles (its squares split in their plane), so HXT fills the band with no pyramid; a stepped
     # layer end (A3) has square side walls, which only the Delaunay fill closes; route P1 is route P with gmsh's
     # Delaunay filler for a wall HXT could not fill (LAD-cfd-21's probe), so its band takes the Delaunay fill too -

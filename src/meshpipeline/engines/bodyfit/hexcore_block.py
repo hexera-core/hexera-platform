@@ -488,6 +488,11 @@ def castellate_dict(spec: dict, core: dict) -> str:
     dist = " ".join(f"({r:.9g} {lv})" for r, lv in core["distance_levels"])
     geo = f'{HX.BODY_PATCH} {{ type triSurfaceMesh; file "{HX.BODY_PATCH}.stl"; }}'
     regions = f"{HX.BODY_PATCH} {{ mode distance; levels ({dist}); }}"
+    for cls, lv in sorted((core.get("fine_classes") or {}).items()):
+        # LAD-cfd-tmp1: the cubes finer than the wall cell round the wall's finer triangles (one surface per size class)
+        name = f"{FINE_PREFIX}{int(cls)}"
+        geo += f' {name} {{ type triSurfaceMesh; file "{name}.stl"; }}'
+        regions += f" {name} {{ mode distance; levels ({' '.join(f'({r:.9g} {v})' for r, v in lv)}); }}"
     if int(core.get("wake_level") or 0) > 0 and spec.get("wake_min") and spec.get("wake_max"):
         wl, wh = spec["wake_min"], spec["wake_max"]
         geo += (" hexcore_wake { type searchableBox; min (" + " ".join(f"{v:.9g}" for v in wl) + "); max ("
@@ -522,6 +527,45 @@ def _write_stl(path: Path, tris: np.ndarray, name: str) -> None:
     path.write_text("\n".join(rows) + "\n")
 
 
+#: the surfaces of the wall's finer size classes in the core case (LAD-cfd-tmp1)
+FINE_PREFIX = "hexcore_fine_"
+
+
+def fine_classes(tris_m: np.ndarray, spec: dict, core: dict) -> tuple[np.ndarray, dict[int, list[tuple[float, int]]]]:
+    """LAD-cfd-tmp1: (every wall triangle's size class, {class k >= 1: its distance levels}) - the classes of the
+    triangles the wall really has, by their mean edge against the wall cell."""
+    t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    size = np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2).mean(axis=1) if len(t) else np.zeros(0)
+    w = float(core["cube_min_m"])
+    # never under the plan's smallest cell, as the wall itself never is
+    most = HX.FINER_LEVELS_MAX
+    hmin = float(spec.get("min_m") or 0.0)
+    while most > 0 and hmin > 0 and w / 2 ** most < hmin * (1 - 1e-9):
+        most -= 1
+    cls = HX.size_class(size, w, most) if len(size) else np.zeros(0, int)
+    from meshpipeline.engines.bodyfit import plan as P
+    g = float(spec.get("growth_rate") or P.GROWTH_RATE)
+    out = {int(k): HX.class_levels(w, g, int(core["levels"]), int(k), float(core["stack_m"]))
+           for k in np.unique(cls) if int(k) >= 1}
+    return cls, {k: v for k, v in out.items() if v}
+
+
+def join_size_field(centre: np.ndarray, tris_m: np.ndarray, cls: np.ndarray, wall_m: float, growth_rate: float,
+                    stack_m: float = 0.0) -> np.ndarray:
+    """LAD-cfd-tmp1: the band's own cell size at each point - grown from the layer top's own triangles at the plan's
+    rate (a class-k triangle's size wall / 2^k plus rate x the height over the stack), the smallest over the classes,
+    never over the wall cell. Continuous, so the cut it sets has no cliffs where the wall's sizes change."""
+    w = float(wall_m)
+    s = np.full(len(centre), w)
+    t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    for k in np.unique(cls):
+        if int(k) < 1 or not len(centre):
+            continue
+        d = WallDistance(t[cls == k])(centre)
+        s = np.minimum(s, w / 2 ** int(k) + float(growth_rate) * np.maximum(d - float(stack_m), 0.0))
+    return s
+
+
 def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> None:
     (core_dir / "system").mkdir(parents=True, exist_ok=True)
     (core_dir / "constant" / "triSurface").mkdir(parents=True, exist_ok=True)
@@ -539,6 +583,11 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
     (core_dir / "system" / "blockMeshDict").write_text(block_mesh_dict(spec, core))
     (core_dir / "system" / "snappyHexMeshDict").write_text(castellate_dict(spec, core))
     _write_stl(core_dir / "constant" / "triSurface" / f"{HX.BODY_PATCH}.stl", tris_m, HX.BODY_PATCH)
+    cls = core.get("_tri_class")
+    for k in sorted(core.get("fine_classes") or {}):
+        # LAD-cfd-tmp1: each size class's own triangles
+        _write_stl(core_dir / "constant" / "triSurface" / f"{FINE_PREFIX}{int(k)}.stl", tris_m[cls == int(k)],
+                   f"{FINE_PREFIX}{int(k)}")
 
 
 def _castellate(cdir: Path, rec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int) -> str:
@@ -570,8 +619,14 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
     edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).ravel()
     core = HX.plan_core(spec)
-    rec: dict = {k: v for k, v in core.items() if k != "distance_levels"}
+    # LAD-cfd-tmp1: the cubes follow the wall's own size - finer round its finer triangles
+    core["_tri_class"], core["fine_classes"] = fine_classes(tris, spec, core)
+    rec: dict = {k: v for k, v in core.items() if k not in ("distance_levels", "_tri_class", "fine_classes")}
     rec["wall_edge_median_m"] = float(np.median(edges)) if len(edges) else None
+    rec["surface_rule"] = HX.RULE_SURFACE
+    rec["finer_levels"] = int(max(core["fine_classes"] or {0: None}))
+    rec["wall_triangles_by_class"] = {int(k): int(v) for k, v in zip(*np.unique(core["_tri_class"], return_counts=True),
+                                                                    strict=True)}
     root = ws / HX.CORE_DIR
     shutil.rmtree(root, ignore_errors=True)
     cdir = root / "core"
@@ -594,7 +649,16 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     rec["octree_cells"] = int(m["n_cells"])
     centre, edge = cell_boxes(m)
     dist = WallDistance(tris)(centre)
-    removed = HX.cut_cells(dist, edge, core["stack_m"], float(spec["wall_m"]))
+    wall = float(spec["wall_m"])
+    removed = HX.cut_cells(dist, edge, core["stack_m"], wall)
+    if core["fine_classes"]:
+        # LAD-cfd-tmp1: the cut on the band's own size - only cubes the wall cell's cut takes out can come back (the
+        # size is never over the wall cell)
+        from meshpipeline.engines.bodyfit import plan as P
+        near = np.where(removed)[0]
+        size = join_size_field(centre[near], tris, core["_tri_class"], wall,
+                               float(spec.get("growth_rate") or P.GROWTH_RATE), float(core["stack_m"]))
+        removed[near] = HX.cut_cells(dist[near], edge[near], core["stack_m"], wall, size)
     patches = read_boundary(pm)
     own = m["owner"]
 
@@ -659,7 +723,13 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     if floor is not None:
         extra = {"floor_axis": floor[0], "floor_mm": float((spec["domain_min"], spec["domain_max"])[floor[1]][floor[0]]) * MM,
                  "floor_up": 1 if floor[1] == 0 else -1}
-    np.savez(ws / HX.JOIN_FILE, points=pts * MM, tris=tri, cube_min_mm=float(core["cube_min_m"]) * MM, **extra)
+    # LAD-cfd-tmp1: the finest cube kept (the join's points are at least that far apart: route B's put-back cap) and the
+    # band's largest cell, the wall cell (the band's own size field and its floor piece)
+    finest = float(edge[keep].min()) if len(keep) else float(core["cube_min_m"])
+    rec["cube_min_m"] = finest
+    rec["cube_wall_m"] = float(core["cube_min_m"])
+    np.savez(ws / HX.JOIN_FILE, points=pts * MM, tris=tri, cube_min_mm=finest * MM,
+             band_max_mm=float(core["cube_min_m"]) * MM, **extra)
     rec["cubes"] = int(len(keep))
     rec.update(ok=True, why="", words="", seconds=round(time.monotonic() - t0, 1))
     return rec

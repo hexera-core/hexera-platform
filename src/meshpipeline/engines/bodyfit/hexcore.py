@@ -47,6 +47,8 @@ from collections.abc import Mapping, Sequence
 
 RULE_BUILD = "LAD-cfd-23"
 RULE_CHOICE = "LAD-cfd-24"
+#: the cubes follow the wall's own size and each is cut on its own edge (placeholder id until the rulebook is renumbered)
+RULE_SURFACE = "LAD-cfd-tmp1"
 #: where the core's plan and record are carried in the run's spec (set by the runner once the core is built)
 SPEC_KEY = "hexcore"
 #: the folder beside the case the core is built in (removed at the end of the run)
@@ -65,8 +67,12 @@ REACH_FACTOR = 2.0
 #: the band between the layer top and the cubes: at its thinnest (a cube face parallel to the wall) this many
 #: first-cell sizes. Board probe, 30 Nov (the CB-L3 rays of car 00033015, 00062718, 00053533): where the band along
 #: the ray was 2.0 wall cells or more, its first tetrahedron stood 0.45-0.50 wall cells tall, as the tetrahedral
-#: fill's (0.48-0.50; CB-L3 0.32-0.36); under 1.6 wall cells it stood 0.66-0.73 (CB-L3 0.23-0.30)
-BAND_FIRST_CELLS = 2.0
+#: fill's (0.48-0.50; CB-L3 0.32-0.36); under 1.6 wall cells it stood 0.66-0.73 (CB-L3 0.23-0.30).
+#: LAD-cfd-tmp4: that tall first tetrahedron was gmsh's interpolation from the cubes' size across a thin band; the band
+#: now grows from the layer top's own triangles (BAND_GRADE_CELLS), so its first cell is the top's size whatever the
+#: band's height, and 1.5 holds every check the 2.0 band held (lab, 4 Dec, 4 external parts: the same checks missed,
+#: faces past 70 degrees 0 / 19 / 0 / 85 against 0 / 19 / 0 / 82); at 1.0 the Windsor body's worst face went past 70
+BAND_FIRST_CELLS = 1.5
 #: a kept cube's centre is at least the cut distance plus HALF_DIAGONAL of its edge from the body, so its nearest face
 #: can be as close as the cut distance plus this share of its edge
 FACE_MARGIN = 0.366
@@ -187,18 +193,97 @@ def wake_level(cube_max_m: float, wake_m: float, n_levels: int) -> int:
 
 
 def cut_distance(stack_m: float, wall_m: float) -> float:
-    """Where the cubes stop: the layer stack's height plus the band, so that the band is BAND_FIRST_CELLS wall cells
-    at its thinnest (a kept cube's face parallel to the wall sits FACE_MARGIN of its edge past the cut distance; the
-    cubes there are the finest, the wall cell)."""
+    """Where cubes of edge `wall_m` stop: the layer stack's height plus the band, so that the band is BAND_FIRST_CELLS
+    of their edges at its thinnest (a kept cube's face parallel to the wall sits FACE_MARGIN of its edge past the cut
+    distance). LAD-cfd-tmp1: every cube is cut on its OWN edge (cut_cells), so this is the cut of the wall-cell cubes."""
     w = float(wall_m)
     return float(stack_m) + (BAND_FIRST_CELLS - FACE_MARGIN) * w
 
 
-def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float):
+def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float, size_m=None):
     """The cubes the cut takes out: those whose centre is within the cut distance plus half their diagonal of the
-    body (numpy arrays of centre distance and edge, one per cube)."""
+    body (numpy arrays of centre distance and edge, one per cube). LAD-cfd-tmp1: `size_m` (one per cube) is the band's
+    own cell size where the cube is (join_size_field: finer over the wall's finer triangles, never over the wall cell),
+    so the band is BAND_FIRST_CELLS of ITS cells thick, not of the wall cell's; without it, the wall cell."""
     import numpy as np
-    return np.asarray(dist_m, float) < cut_distance(stack_m, wall_m) + HALF_DIAGONAL * np.asarray(edge_m, float)
+    s = float(wall_m) if size_m is None else np.minimum(np.asarray(size_m, float), float(wall_m))
+    cut = float(stack_m) + (BAND_FIRST_CELLS - FACE_MARGIN) * s
+    return np.asarray(dist_m, float) < cut + HALF_DIAGONAL * np.asarray(edge_m, float)
+
+
+def join_size(tri_class_m: float, growth_rate: float, wall_m: float) -> float:
+    """LAD-cfd-tmp1: the band's cell size where it meets the cubes over wall triangles of size `tri_class_m`: the band
+    grown from the layer top's own size (the wall triangle's: the layers are columns over it) at the plan's rate
+    (size + rate x height over the layer top), at the cut itself (BAND_FIRST_CELLS - FACE_MARGIN of that size over the
+    top), never over the wall cell."""
+    g = float(growth_rate)
+    den = 1.0 - g * (BAND_FIRST_CELLS - FACE_MARGIN)
+    s = float(tri_class_m) / den if den > 0 else float(wall_m)
+    return min(float(wall_m), s)
+
+
+#: LAD-cfd-tmp1: THE CUBES FOLLOW THE WALL'S OWN SIZE. A wall triangle k halvings finer than the wall cell (its size in
+#: (wall / 2^(k+1), wall / 2^k]) asks for cubes of wall / 2^k round it - within a factor 2 of the layer top over it -
+#: at most FINER_LEVELS_MAX halvings. With one cube size for the whole body (the wall cell) the cubes started 4-5 wall
+#: cells out and the band from the layer top's fine triangles to them was 8-11 tetrahedra across (lab, 4 Dec, tree
+#: e14637c2f: Windsor 8, notchback 11, wing 11, car with wheels 8; wall triangles 0.1-0.4 of the wall cell at the
+#: median), the band 5-8 times the cubes' count. One halving pays: each finer one costs more cells than it saves (the
+#: band over finer cubes is thinner but all fine): 1.6-1.8 times the cells at 2 and 2.5-5 times at 3 (same lab)
+FINER_LEVELS_MAX = 1
+
+
+RULE_BAND = "LAD-cfd-tmp4"
+#: LAD-cfd-tmp4: THE BAND GROWS FAST. Its cells grow from each boundary's own triangles to the wall cell within this
+#: many wall cells (linearly), and are the wall cell past it. gmsh's own sizes interpolated between the layer top's
+#: fine triangles and the cubes' join across the whole band (2-3 wall cells), so most of the band stayed near the top's
+#: size: 8-11 cells across and 5-8 times the cubes' count (lab, 4 Dec, tree e14637c2f). At 1.0 the Windsor body went
+#: from 0 to 15 faces past 70 degrees and, with one cube size, the car with wheels' cube mesh lost to its tetrahedra
+#: (100 such faces against 84); 1.5 kept the cubes and the checks on all four external parts. 0 keeps gmsh's
+#: interpolation
+BAND_GRADE_CELLS = 1.5
+
+
+def band_grade_mm(wall_cell_mm: float) -> float:
+    """LAD-cfd-tmp4: how far (in the band's units) the band's cells take to grow from a boundary's triangles to the
+    wall cell `wall_cell_mm`; 0 when the band keeps gmsh's interpolation between its boundaries."""
+    return max(0.0, BAND_GRADE_CELLS * float(wall_cell_mm))
+
+
+def size_class(tri_size_m, wall_m: float, max_finer: int = FINER_LEVELS_MAX):
+    """LAD-cfd-tmp1: per wall triangle (its mean edge, metres) the halvings k of the wall cell its cubes take:
+    floor(log2(wall / size)), held to 0..max_finer (numpy int array)."""
+    import numpy as np
+    t = np.maximum(np.asarray(tri_size_m, float), 1e-300)
+    k = np.floor(np.log2(float(wall_m) / t) + 1e-9)
+    return np.clip(k, 0, int(max_finer)).astype(int)
+
+
+def join_level(k: int, wall_m: float, growth_rate: float, stack_m: float) -> int:
+    """LAD-cfd-tmp1: how many halvings of the wall cell the cubes at the join take over size class k: the power-of-two
+    step of the wall cell nearest the band's size at the cut there (join_size), at most k."""
+    w = float(wall_m)
+    s = join_size(w / 2 ** int(k), growth_rate, w)
+    return int(max(0, min(int(k), round(math.log2(w / s)))))
+
+
+def class_levels(wall_m: float, growth_rate: float, n_levels: int, k: int, stack_m: float) -> list[tuple[float, int]]:
+    """LAD-cfd-tmp1: (distance, level) pairs, finest first, of the cubes finer than the wall cell round the wall
+    triangles of size class k (their own size e_k = wall / 2^k): from the join's level over them (join_level) to one
+    under the wall cell, level n + j (edge wall / 2^j) reaches to where the band grown from e_k at the plan's rate over
+    the layer top (e_k + rate x height over the stack) is REACH_FACTOR times its edge, and at least JOIN_REACH of its
+    edges past the cut there, so the band meets cubes of its own size. Empty when the join over class k is the wall
+    cell (k = 0)."""
+    out: list[tuple[float, int]] = []
+    w, g, ek = float(wall_m), float(growth_rate), float(wall_m) / 2 ** int(k)
+    cut = cut_distance(stack_m, join_size(ek, g, w))
+    last = 0.0
+    for j in range(join_level(k, w, g, stack_m), 0, -1):
+        edge = w / 2 ** j
+        r = float(stack_m) + (max((REACH_FACTOR * edge - ek) / g, 0.0) if g > 0 else 0.0)
+        r = max(r, cut + JOIN_REACH * edge, last)
+        last = r
+        out.append((r, int(n_levels) + j))
+    return out
 
 
 def plan_core(spec: Mapping) -> dict:
@@ -309,9 +394,11 @@ def filler_words(filler: Mapping | None) -> str:
         return ""
     why = str(filler.get("why") or "")
     if why == WHY_CUBES:
-        from meshpipeline.engines.cell_census import CUBES_SHARE_MIN
+        from meshpipeline.engines import cell_census as CC
         share = _hex_share(filler)
-        if share is not None and share < CUBES_SHARE_MIN:
+        ct = filler.get("cell_types") if isinstance(filler.get("cell_types"), Mapping) else None
+        # LAD-cfd-tmp3: the cubes are said to fill the air only when they are a cube core (a share of the fill)
+        if share is not None and ct and not CC.has_cube_core(CC.census(dict(ct))):
             return (f"Cubes fill only the air far from the body ({share:.0f}% of the cells); the rest are the wall's "
                     "layer prisms and the tetrahedra round them"
                     + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
@@ -336,7 +423,9 @@ def _cells(n) -> str:
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
-           "RULE_BUILD", "RULE_CHOICE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "block_counts", "choose", "cut_cells", "cut_distance", "distance_levels",
+__all__ = ["BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FINER_LEVELS_MAX", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
+           "RULE_BAND", "RULE_BUILD", "RULE_CHOICE", "RULE_SURFACE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "BAND_GRADE_CELLS",
+           "band_grade_mm", "block_counts", "choose", "class_levels", "cut_cells", "cut_distance", "distance_levels",
+           "join_level", "join_size", "size_class",
            "fill_may_cause", "filler_words", "in_fill", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
            "wake_level"]
