@@ -293,17 +293,36 @@ def fill_may_cause(entry: Mapping, route: str, fill_places: bool | None) -> bool
     return route == "B"
 
 
+def _hex_share(filler: Mapping) -> float | None:
+    """CFDREQ-908: the cubes' share of the delivered cells (%), from the filler record's counts; None when not counted."""
+    ct = filler.get("cell_types") if isinstance(filler.get("cell_types"), Mapping) else None
+    if not ct:
+        return None
+    tot = sum(float(v or 0) for v in ct.values())
+    return 100.0 * float(ct.get("hexahedra") or 0) / tot if tot > 0 else None
+
+
 def filler_words(filler: Mapping | None) -> str:
-    """The one line the user reads about how the air was filled ("" when nothing was recorded)."""
+    """The one line the user reads about how the air was filled ("" when nothing was recorded). CFDREQ-908: the cubes
+    are named as filling the air only when they are a real share of the cells (cell_census.CUBES_SHARE_MIN)."""
     if not filler:
         return ""
     why = str(filler.get("why") or "")
     if why == WHY_CUBES:
+        from meshpipeline.engines.cell_census import CUBES_SHARE_MIN
+        share = _hex_share(filler)
+        if share is not None and share < CUBES_SHARE_MIN:
+            return (f"Cubes fill only the air far from the body ({share:.0f}% of the cells); the rest are the wall's "
+                    "layer prisms and the tetrahedra round them"
+                    + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
         return ("The air away from the body is filled with cubes, with a thin band of tetrahedra over the layers"
                 + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
     said = str(filler.get("words") or "").strip()
     if why == WHY_STOP:
-        return "Plain tetrahedra fill the air: " + (said or "the cube fill could not be built for this part") + "."
+        # CFDREQ-908: never silent - the cubes were planned and are not there this time
+        said = said.removesuffix(", so plain tetrahedra fill the air").rstrip(".")
+        return ("The cube fill could not be built this time (" + (said or "the cube fill could not be built for this part")
+                + "), so tetrahedra fill the air: this mesh has no cubes.")
     if why == WHY_WORSE:
         return ("Plain tetrahedra fill the air: the mesh with cubes missed a check, and the same mesh with "
                 "tetrahedra came out clearly better.")

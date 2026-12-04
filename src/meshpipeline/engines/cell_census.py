@@ -1,0 +1,75 @@
+# Responsibility: Say what the delivered mesh is made of, by cell kind - the counts and shares every engine's quality record already holds (hexahedra, prisms, tetrahedra, pyramids, polyhedra) - and the one plain line the result reads.
+# Owns: the cell census record ({kind: {count, pct}}) and its words (CFDREQ-908), the share past which the hex core's cubes are named.
+# Boundaries: pure - numbers in, words out; it reads no mesh (checkMesh counted the cells).
+# Collaborates with: application/final_result.py (the result's size line and engine line), engines/bodyfit/hexcore.py (the fill sentence).
+"""CFDREQ-908 (placeholder id), THE RESULT SAYS WHAT THE MESH IS MADE OF.
+
+The hex core's result said "The air away from the body is filled with cubes, with a thin band of tetrahedra over the
+layers" on meshes with 4.8% cubes (the car with wheels) and none at all (the Windsor body on the ground, the cube fill
+having stopped), and the internal meshes - no cubes ever - were shown under the same engine name (lab, 3 Dec: tee 0%
+hexahedra, 81% prisms, 19% tetrahedra; reducer 0 / 36 / 64; Windsor on the ground 0 / 49 / 50). The result now carries
+the census by cell kind and says it in one line; the cubes are named only when they are CUBES_SHARE_MIN of the cells
+or more.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+RULE = "CFDREQ-908"
+#: the cell kinds in the quality record (checkMesh's counts), in the order they are said
+KINDS = ("hexahedra", "prisms", "tetrahedra", "pyramids", "polyhedra")
+#: the plain word for each kind
+WORDS = {"hexahedra": "hexahedra", "prisms": "prisms", "tetrahedra": "tetrahedra", "pyramids": "pyramids",
+         "polyhedra": "polyhedra"}
+#: the hex core's cubes are named (the cubes sentence, the engine line) only when they are at least this share of the
+#: cells (%): under it the mesh is its layer prisms and tetrahedra, whatever volume the few large cubes fill
+CUBES_SHARE_MIN = 10.0
+
+
+def census(quality: Mapping | None) -> dict:
+    """{kind: {"count", "pct"}} from a quality record's counts ({} when it has no cell count)."""
+    q = quality if isinstance(quality, Mapping) else {}
+    raw = {k: q.get(k) for k in KINDS}
+    counts: dict[str, int] = {k: int(v) for k, v in raw.items()
+                              if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    given = q.get("cells")
+    total = (float(given) if isinstance(given, (int, float)) and not isinstance(given, bool) and given > 0
+             else float(sum(counts.values())))
+    if not counts or total <= 0:
+        return {}
+    return {k: {"count": v, "pct": round(100.0 * v / float(total), 1)} for k, v in counts.items()}
+
+
+def pct(c: Mapping | None, kind: str) -> float:
+    row = (c or {}).get(kind) or {}
+    return float(row.get("pct") or 0.0)
+
+
+def has_cubes(c: Mapping | None) -> bool:
+    """Whether the hex core's cubes are a real share of the cells (CUBES_SHARE_MIN)."""
+    return pct(c, "hexahedra") >= CUBES_SHARE_MIN
+
+
+def _pc(v: float) -> str:
+    return f"{v:.0f}%" if v >= 1.0 else ("under 1%" if v > 0 else "0%")
+
+
+def line(c: Mapping | None, *, layered: bool = False) -> str:
+    """The one plain line. `layered`: a mesher whose prisms are its wall layers and whose other cells fill the rest (the
+    hex core): "Wall layers: 49% of cells are prisms. Fill: 50% tetrahedra, no cubes." Otherwise the shares by kind:
+    "Cells: 93% hexahedra, 6% polyhedra." "" when there is no census."""
+    if not c:
+        return ""
+    if layered:
+        # the fill's kinds under 1% (the stitch's few polyhedra) are left out of the one line: the census holds them
+        fill = [f"{_pc(pct(c, k))} {WORDS[k]}" for k in ("tetrahedra", "pyramids", "polyhedra") if pct(c, k) >= 1.0]
+        hexa = pct(c, "hexahedra")
+        cubes = (f"{_pc(hexa)} cubes" if hexa >= CUBES_SHARE_MIN
+                 else ("no cubes" if hexa <= 0 else f"only {_pc(hexa)} cubes"))
+        head = f"Wall layers: {_pc(pct(c, 'prisms'))} of cells are prisms." if pct(c, "prisms") > 0 else "No wall layers."
+        return f"{head} Fill: " + ", ".join([*fill, cubes]) + "."
+    parts = [f"{_pc(pct(c, k))} {WORDS[k]}" for k in KINDS if pct(c, k) > 0]
+    return "Cells: " + ", ".join(parts) + "." if parts else ""
+
+
+__all__ = ["CUBES_SHARE_MIN", "KINDS", "RULE", "census", "has_cubes", "line", "pct"]

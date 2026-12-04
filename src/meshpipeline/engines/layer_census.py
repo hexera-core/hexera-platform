@@ -271,6 +271,7 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
         alive = np.ones(nf, dtype=bool)
         first_far = np.full(nf, -1, dtype=np.int64)          # the first cell's far face (CFDREQ-24)
         first_far_c = np.zeros((nf, 3))
+        top_jump = np.full(nf, np.nan)                        # CFDREQ-910: the cell over the stack / its last layer
         for step in range(depth):
             if not alive.any():
                 break
@@ -283,6 +284,10 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 first_far[idx], first_far_c[idx] = best_f, far_c
             layer = ((h > 0) & (h < FLAT_RATIO * width[idx]) & (par > PARALLEL_COS)
                      & (h <= GROWTH_MAX * prev_h[idx]))
+            # CFDREQ-910: a whole stack (every layer asked) ends where the walk meets a cell that is no layer: its height
+            # over the last layer's is the jump the fill starts with
+            top = ~layer & (h > 0) & (count[idx] >= n_layers) & np.isfinite(prev_h[idx])
+            top_jump[idx[top]] = h[top] / np.maximum(prev_h[idx[top]], 1e-300)
             hit = idx[layer]
             count[hit] += 1
             heights[hit, step] = h[layer]
@@ -315,6 +320,12 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             "first_cell_p10_m": _quantile(first_cell, A, 0.10),
             "first_cell_p90_m": _quantile(first_cell, A, 0.90),
         }
+        tj = np.isfinite(top_jump)
+        if tj.any():
+            res[name].update({"core_jump_area": round(float(A[tj].sum() / total), 4),
+                              "core_jump_median": round(float(_median(top_jump[tj], A[tj]) or 0.0), 2),
+                              "core_jump_p95": round(float(_quantile(top_jump[tj], A[tj], 0.95) or 0.0), 2),
+                              "core_jump_max": round(float(top_jump[tj].max()), 2)})
         if planned_first_m and planned_first_m > 0.0:
             plan = np.full(nf, float(planned_first_m))
             if plain_cell_m and plain_cell_m > 0.0:
@@ -610,6 +621,37 @@ def layer_figures(per: dict) -> dict:
             "any_layer_words": ANY_LAYER_WORDS}
 
 
+#: CFDREQ-910 (placeholder id): the median jump from a whole stack's last layer to the cell over it past which the result
+#: warns. The CFD board's last-layer-to-core band starts at 0.3 by cell volume; by height a tetrahedron over a triangle
+#: of side a is 0.82 a high and the hex core's stack aims its last layer at 0.15 a (plan.TOP_MIN_REL), a jump of 5.4 -
+#: so past 5 the stack stops short of what the plan itself aims at (lab, 3 Dec: 5 layers from 0.05 mm typed on the
+#: straight pipe end near 0.1 mm under 3.3 mm cells, about 30 times)
+CORE_JUMP_WARN = 5.0
+
+
+def core_jump(per: dict) -> dict:
+    """CFDREQ-910: {median, p95, worst, area_pct} of the jump from a whole stack's last layer to the cell over it, over
+    every wall patch of census() (median and p95 area-weighted by patch, worst the largest), plus "words" - a plain
+    warning when the median is past CORE_JUMP_WARN. {} when no whole stack was measured."""
+    rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("core_jump_median") is not None]
+    if not rows:
+        return {}
+    w = np.array([float(v["area_m2"]) * float(v.get("core_jump_area") or 0.0) for v in rows])
+    if w.sum() <= 0:
+        return {}
+    med = float(np.dot(w, [float(v["core_jump_median"]) for v in rows]) / w.sum())
+    p95 = float(np.dot(w, [float(v["core_jump_p95"]) for v in rows]) / w.sum())
+    worst = max(float(v["core_jump_max"]) for v in rows)
+    area = sum(float(v["area_m2"]) for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2")) or 1.0
+    out = {"median": round(med, 1), "p95": round(p95, 1), "worst": round(worst, 1),
+           "area_pct": round(100.0 * float(w.sum()) / area, 1), "warn_above": CORE_JUMP_WARN, "rule": "CFDREQ-910"}
+    if med > CORE_JUMP_WARN:
+        out["words"] = (f"The cells just above the wall layers are about {med:.0f} times taller than the last layer "
+                        f"(worst {worst:.0f} times). A jump over {CORE_JUMP_WARN:g} times can spoil the flow near the "
+                        "wall: use more layers or a larger growth so the last layer ends closer to the cell size.")
+    return out
+
+
 def height_quality(per: dict) -> dict:
     """CFDREQ-14: the quality record's figures for the wall's first cell against the planned first layer, from
     census() with a plan: the layer coverage counted at that height (layer_coverage_pct, with the count by shape
@@ -760,6 +802,6 @@ def requested_layers_for(workspace) -> tuple[int, int, int]:
     return (stated or in_dict), stated, in_dict
 
 
-__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "census",
-           "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
+__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "CORE_JUMP_WARN", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN",
+           "PLAN_FIRST_TOL", "census", "core_jump", "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
            "wall_summary"]

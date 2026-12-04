@@ -682,6 +682,11 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
     if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
         return {}
     out: dict = {"rule": "RUN-19", "cells": int(cells)}
+    # CFDREQ-908: what the mesh is made of, by cell kind ({kind: {count, pct}}), on every engine's delivery
+    from meshpipeline.engines import cell_census as CC
+    cen = q.get("cell_census") if isinstance(q.get("cell_census"), Mapping) else CC.census(q)
+    if cen:
+        out["cell_census"] = dict(cen)
     try:
         from meshpipeline.contracts import mesh_machine as MM
         d = MM.read(workspace) if workspace else None
@@ -735,7 +740,28 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if wrap and wrap.get("words"):
         # WRAP-6: never silent about wrapping, on every delivery of a wrapped mesh
         line += "\n" + " ".join(str(x) for x in (wrap.get("words"), wrap.get("first_cell_words")) if x)
+    cen = s.get("cell_census") if isinstance(s.get("cell_census"), Mapping) else None
+    if cen:
+        # CFDREQ-908: what the mesh is made of, in one line (the hex core's prisms are its wall layers)
+        from meshpipeline.engines import cell_census as CC
+        said = CC.line(cen, layered=fr.engine == "bodyfit")
+        if said:
+            line += "\n" + said
     return line
+
+
+def _engine_line(fr: FinalResult) -> str:
+    """The engine the user reads ("hex core", "snappyHexMesh"), never the key. CFDREQ-908: the hex core's name says
+    cubes; a delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
+    from meshpipeline.contracts.display_names import display_name
+    name = display_name("mesh_engine", fr.engine)
+    cen = (fr.mesh_size or {}).get("cell_census")
+    if fr.engine == "bodyfit" and isinstance(cen, Mapping) and cen:
+        from meshpipeline.engines import cell_census as CC
+        if not CC.has_cubes(cen):
+            return f"Engine: {name} (this mesh has {'no' if CC.pct(cen, 'hexahedra') <= 0 else 'few'} cubes: " \
+                   "wall-layer prisms and tetrahedra)"
+    return f"Engine: {name}"
 
 
 def with_repair_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:
@@ -1038,8 +1064,7 @@ def _render_outcome(fr: FinalResult) -> str:
                              "bar; treat near-wall quantities accordingly.")
         lines.append("Mesh generation completed successfully.")
         if fr.engine:                    # the name the user reads ("hex core", "snappyHexMesh"), never the key
-            from meshpipeline.contracts.display_names import display_name
-            lines.append(f"Engine: {display_name('mesh_engine', fr.engine)}")
+            lines.append(_engine_line(fr))
         _size = _mesh_size_line(fr)
         if _size:
             lines.append(_size)
