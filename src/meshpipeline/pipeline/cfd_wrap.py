@@ -60,6 +60,13 @@ WRAPPED_SURFACE = "wrapped_surface"
 _NOT_THE_GEOMETRY = frozenset({"run_infrastructure", "domain_extent", "boundary_type",
                                "contract_mismatch", "region_split", "review_incomplete"})
 
+#: ENG-tmp3: A RUNG RUNS ONLY WHEN WHAT IT CHANGES BEARS ON THE REFUSAL. The wrap changes the surface, nothing else:
+#: these checks refused a mesh the engine BUILT for what the plan lays on its wall cells, and the same plan lays it the
+#: same way on a wrapped wall. Measured (dev, 4 Dec, a 368-defect submarine): the wall-layer check refused the mesh of
+#: the surface as drawn, then the wrapped surface's 20 minutes later with the same reason (58% of the wall).
+RULE_BEARS = "ENG-tmp3"
+WRAP_UNCHANGED_GATES = frozenset({"wall_function_layer"})
+
 
 def record(state: Mapping) -> dict:
     rec = state.get(STATE_KEY)
@@ -113,6 +120,10 @@ def why_not(state: Mapping, *, now: float | None = None) -> str:
                 "close that one too")
     if lad.refused_by_design(state):
         return "the engines refuse this kind of file by design: a wrap changes nothing about that"
+    if str(state.get("executor_failed_gate") or "") in WRAP_UNCHANGED_GATES:
+        # ENG-tmp3: a built mesh refused for what its plan lays on the wall cells - a wrapped wall gets the same plan
+        return (f"{lad.check_words(str(state.get('executor_failed_gate')))} refused a mesh the engine built, and a "
+                "wrapped surface gets the same plan on its wall: a wrap changes nothing about that")
     if not rung_steps(state):
         return "no flow engine that meshes a wrapped surface takes this request"
     # NO TIME CHECK: the rung brings its own time (CFD_WRAP_TIME_S, reserved for it), so a run whose
@@ -192,8 +203,28 @@ def next_step(state: Mapping) -> bool:
         return False
     if str(state.get("executor_failure_cause") or "") in _NOT_THE_GEOMETRY:
         return False
+    from meshpipeline.pipeline import engine_fallback as lad
+    if lad.stays_on_external(state):
+        # ENG-tmp3 (CFDREQ-27 on the rung): an external flow's refusal no engine changes moves no engine on the wrap
+        # either - the dev run of 4 Dec went on to cfMesh after it and never ended
+        return False
     steps = list(rec.get("steps") or [])
-    return int(rec.get("step", 0)) + 1 < len(steps)
+    step = int(rec.get("step", 0)) + 1
+    if step >= len(steps):
+        return False
+    if steps[step] == DEGRADED_ENGINE and _holds_sound(state):
+        # ENG-tmp3: the degraded step (tetrahedra, no wall layers) never beats a sound mesh the run already holds
+        return False
+    return True
+
+
+def _holds_sound(state: Mapping) -> bool:
+    """The run holds a sound mesh it can deliver (resolution_policy.deliverable_sound)."""
+    try:
+        from meshpipeline.engines import resolution_policy as _rp
+        return _rp.deliverable_sound(state) is not None
+    except Exception:  # noqa: BLE001 - an unreadable record holds nothing
+        return False
 
 
 def _failed_engines(state: Mapping) -> list[str]:

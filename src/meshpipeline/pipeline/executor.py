@@ -204,6 +204,33 @@ def refusal_stands_over_mesh(refusal) -> bool:
                                               or facts.get("step_budget")))
 
 
+#: ENG-tmp4: a sound mesh refused by one check stays deliverable when the checks after it refuse it only on refusals a
+#: sound mesh is delivered on (engine_fallback.DELIVERABLE_GATES) - each said beside it. On 4 Dec a production-grade
+#: 4.89 M-cell mesh refused for its wall-function layer was dropped this way, and the run went on to a wrap.
+RULE_KEPT_WITH_ALL = "ENG-tmp4"
+
+
+def rest_deliverable(gates: tuple, ctx, quality) -> tuple[bool, str, object, list[dict]]:
+    """Run the checks after a deliverable refusal: (ok, the check that refused it for good, its words, the concerns of
+    the later checks that refused it on a deliverable refusal). Each later refusal that is itself deliverable is kept as a
+    concern and the checks after IT still run; one that is not (broken cells, not the part any more) ends it, not ok."""
+    from meshpipeline.engines.gates import facts_of, run_gates
+    from meshpipeline.pipeline import engine_fallback as _lad
+    also: list[dict] = []
+    rest = tuple(gates)
+    while rest:
+        ok, key, why = run_gates(rest, ctx)
+        if ok:
+            return True, "", "", also
+        concern = _lad.deliverable_refusal(key, quality, facts_of(why))
+        if concern is None:
+            return False, key, why, also
+        also.append(concern)
+        keys = [g.key for g in rest]
+        rest = rest[keys.index(key) + 1:] if key in keys else ()
+    return True, "", "", also
+
+
 def _attempt_ending(trips) -> list[dict]:
     """The guard trips that end an attempt (TIME-3, TIME-5). A wait's guard (TIME-4: the engine
     order, the intake recommendation, the geometry naming) is that step failing, not the
@@ -567,9 +594,12 @@ async def node_executor(state: PipelineState) -> dict:
             if _concern is not None:
                 _keys = [g.key for g in _spec.gates]
                 _rest = tuple(_spec.gates[_keys.index(_gate_key) + 1:]) if _gate_key in _keys else ()
-                _rest_ok, _rest_key, _rest_why = await asyncio.to_thread(lambda: run_gates(_rest, _ctx))
+                _rest_ok, _rest_key, _rest_why, _also = await asyncio.to_thread(
+                    lambda: rest_deliverable(_rest, _ctx, mesh_manifest.get("quality")))
                 if _rest_ok:
-                    _refused_deliverable = _concern
+                    # ENG-tmp4: a later check that refuses it too, on a refusal a sound mesh is delivered on, adds its
+                    # concern and the mesh is kept - one aim missed twice is still a mesh a solver runs
+                    _refused_deliverable = {**_concern, **({"also": _also} if _also else {})}
                     # CFDREQ-46 on a refused-but-kept mesh: its wall missed the thin parts while their plan was held
                     # back - another attempt has that to change (engine_fallback.refusal_without_lever), whatever the
                     # refusing gate's own lever; the later gates (cad_fidelity among them) have just written their record
@@ -853,7 +883,10 @@ async def node_executor(state: PipelineState) -> dict:
         # cad_fidelity caveat reads the manifest), so it adds no second line
         _concern_caveats = [*requirement_caveats,
                             *([] if _refused_deliverable.get("gate") == "cad_fidelity"
-                              else [dict(_refused_deliverable)])]
+                              else [{k: v for k, v in _refused_deliverable.items() if k != "also"}]),
+                            # ENG-tmp4: each later check's own concern, said beside it
+                            *[dict(c) for c in _refused_deliverable.get("also") or ()
+                              if isinstance(c, dict) and c.get("gate") != "cad_fidelity"]]
         # LAD-cfd-9: how far off the gate's bar it is, so two meshes the same gate refused are chosen by it
         from meshpipeline.pipeline import engine_fallback as _lad
         _refused_gate = str(_refused_deliverable.get("gate") or failed_gate)
