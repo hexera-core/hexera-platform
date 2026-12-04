@@ -1230,14 +1230,18 @@ async def _run_async(req: JobRequest) -> dict:
         try:
             # the why record says when the recorded review verdict is the measured one (VER-6) and
             # which reviewer points a measurement settled (VER-7)
+            from meshpipeline.application.final_result import recorded_review_rule
             from meshpipeline.contracts import decision_record as _dr
             _recorded = recorded_review_verdict(_run_outcome)
-            if _recorded != str(_run_outcome.reviewer_verdict or ""):
+            _record_rule = recorded_review_rule(_run_outcome)
+            if _record_rule:
                 _dr.cite(job_id, stage="review_record", decided="recorded review verdict",
-                         value=_recorded, rule="VER-6",
+                         value=_recorded, rule=_record_rule,
                          inputs={"model_verdict": str(_run_outcome.reviewer_verdict or "")},
                          alternatives=[str(_run_outcome.reviewer_verdict or "")],
-                         words="the measured limits decided this run; the review's own call is a note")
+                         words=("the measured limits decided this run; the review's own call is a note"
+                                if _record_rule == "VER-6" else
+                                "a check's concern rides with this mesh, so the review's FAIL is recorded"))
             for _s in (_notes_caveat or {}).get("settled") or []:
                 _dr.cite(job_id, stage="review_record", decided=f"reviewer point {_s.get('axis_key')}",
                          value="settled", rule="VER-7", inputs={"by": _s.get("settled_by")},

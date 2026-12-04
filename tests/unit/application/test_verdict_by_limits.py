@@ -373,6 +373,50 @@ def test_once_the_limits_decide_the_recorded_review_verdict_is_the_measured_one(
     assert notes["model_verdict"] == "FAIL" and notes["verdict_rule"] == "VER-6"
 
 
+#: a check refused this sound mesh and no retry could change that, so it was delivered with the concern (LAD-cfd-8)
+GATE_CONCERN = {"kind": "gate_concern", "gate": "cad_fidelity",
+                "words": "About 3.0% of the mesh's wall lies more than a cell off your CAD surface",
+                "way_on": "ask for finer cells at the walls in your notes"}
+
+
+def _recorded_final(state: dict) -> fr.FinalResult:
+    """The terminal record as pipeline_run builds it: the recorded review verdict, the run's caveats."""
+    outcome = fr.RunOutcome.from_graph_state(state)
+    caveats = list(state.get("requirement_caveats") or []) + [
+        c for c in (fr.review_concerns_caveat(outcome), fr.review_inconclusive_caveat(outcome),
+                    fr.measured_verdict_caveat(outcome), fr.reviewer_notes_caveat(outcome)) if c]
+    return fr.build_final_result(
+        job_id="j", owner_id="o", status=fr.TerminalStatus.succeeded, engine=state["engine"],
+        purpose=state["purpose"], dimensionality="3D", approved_snapshot_id="",
+        executor_success=True, reviewer_verdict=fr.recorded_review_verdict(outcome),
+        failed_gate="", api_failure="", attempts=state["retry_count"], attempts_max=3,
+        required_ready=True, delivered_types=["mesh_bundle"], optional_warnings=[],
+        requirement_caveats=caveats, review_blocking=fr.review_blocking(outcome))
+
+
+def test_a_run_delivered_with_a_checks_concern_records_the_reviews_fail(limits):
+    # Live walk 3 Dec (car, external): the run said "Delivered with concerns - one of our checks did not pass", the
+    # review row said the review did not pass, and the job record's reviewer_verdict read PASS - VER-6 turned the
+    # model's FAIL into the measured PASS although the run itself is not a pass. One story: the record, the API's
+    # served verdict and the headline all say the review left concerns.
+    from meshpipeline.api.v1.simulation import served_review
+    state = _state(requirement_caveats=[dict(GATE_CONCERN)])
+    record = _recorded_final(state).to_dict()
+    assert fr.review_outcome_of(record) == "delivered_with_concerns"
+    assert record["reviewer_verdict"] == "failed", record["reviewer_verdict"]
+    assert served_review(record, {"verdict": "FAIL"})["verdict"] == "FAIL"
+    assert "verdict: delivered with concerns" in fr.render_message(fr.FinalResult.from_dict(record)).lower()
+
+
+def test_a_run_the_limits_pass_still_records_the_measured_pass(limits):
+    # VER-6 holds where the run itself passes: the model's FAIL is a note, the record and the headline say passed
+    from meshpipeline.api.v1.simulation import served_review
+    record = _recorded_final(_state()).to_dict()
+    assert fr.review_outcome_of(record) in ("passed", "passed_with_notes")
+    assert record["reviewer_verdict"] == "passed"
+    assert served_review(record, {"verdict": "FAIL"})["verdict"] == "PASS"
+
+
 def test_in_shadow_the_recorded_review_verdict_is_the_reviews_own(shadow):
     outcome = fr.RunOutcome.from_graph_state(_state())
     assert fr.recorded_review_verdict(outcome) == "FAIL"

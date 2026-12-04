@@ -1753,6 +1753,13 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
     try:
         if not (limits_decide_for(outcome) and _concluded_on_valid_mesh(outcome)):
             return raw
+        if raw == "FAIL" and _delivered_on_a_gate_concern(outcome) \
+                and measured_verdict_caveat(outcome) is not None:
+            # A RUN DELIVERED WITH A CHECK'S CONCERN IS NOT A PASS (RESULT-1, review_outcome_of): the headline
+            # says "Delivered with concerns" and the review row says the review did not pass, so the record keeps
+            # the review's FAIL rather than the measured PASS - one story in the record, the API and the page
+            # (live walk 3 Dec: a car run's record read PASS under both). The measured verdict rides beside it.
+            return raw
         v = measured_verdict(outcome)
         if v is not None and v.get("outcome") in ("pass", "concerns"):
             return "PASS"
@@ -1760,6 +1767,29 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
         logging.getLogger(__name__).warning("recorded review verdict: kept the review's own",
                                             exc_info=True)
     return raw
+
+
+#: the rule that keeps a review's FAIL on a run delivered with a check's concern (docs/RULES.md)
+VER_GATE_CONCERN_KEEPS_FAIL = "VER-new1"
+
+
+def recorded_review_rule(outcome: RunOutcome) -> str:
+    """The rule the recorded review verdict follows when it is not simply the review's own: VER-6 when the measured
+    PASS replaced the model's call, VER-new1 when a run delivered with a check's concern kept the review's FAIL,
+    "" otherwise."""
+    raw, recorded = str(outcome.reviewer_verdict or ""), recorded_review_verdict(outcome)
+    if recorded != raw:
+        return "VER-6"
+    if (recorded == "FAIL" and limits_decide_for(outcome) and _concluded_on_valid_mesh(outcome)
+            and _delivered_on_a_gate_concern(outcome) and measured_verdict_caveat(outcome) is not None):
+        return VER_GATE_CONCERN_KEEPS_FAIL
+    return ""
+
+
+def _delivered_on_a_gate_concern(outcome: RunOutcome) -> bool:
+    """Whether the mesh rides on a check that refused it (LAD-cfd-8): the run reads "Delivered with concerns"."""
+    return any(isinstance(c, Mapping) and c.get("kind") == GATE_CONCERN
+               for c in outcome.requirement_caveats or ())
 
 
 def old_review_outcome(decision_succeeded: bool, outcome: RunOutcome) -> str:
