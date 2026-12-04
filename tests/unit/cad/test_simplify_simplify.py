@@ -202,6 +202,13 @@ def test_a_check_that_cannot_run_here_is_unavailable_not_a_refusal(tmp_path):
         simplify_step_file(src, tmp_path / "out.step", verifier=_unavailable)
 
 
+def test_a_host_without_the_check_s_tools_is_unavailable_before_the_file_is_read(tmp_path, monkeypatch):
+    # nothing is recognised or removed first: the removal's minutes would be spent for an answer known at entry
+    monkeypatch.setattr(V, "tools_available", lambda: "CalculiX (ccx) is not installed")
+    with pytest.raises(SimplifyUnavailable, match="CalculiX"):
+        simplify_step_file(tmp_path / "missing.step", tmp_path / "out.step")
+
+
 # WHAT IT MAY CHOOSE
 
 
@@ -505,6 +512,7 @@ def test_a_part_whose_removal_clock_ran_out_keeps_those_features_and_says_why(tm
 
 
 def test_a_part_the_check_could_never_solve_is_refused_before_any_feature_is_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "tools_available", lambda: "")     # the check could run: it is never reached
     import meshpipeline.cad.simplify.simplify as simplify_module
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_SOLVE_TETS", 10)     # nothing fits
     removals: list = []
@@ -615,6 +623,7 @@ def test_a_corner_left_by_removing_only_the_accepted_features_refuses_the_part(t
 
 
 def test_the_refusals_before_the_check_record_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "tools_available", lambda: "")     # the check could run: it is never reached
     src = _write_plate(tmp_path / "part.step")
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_SOLVE_TETS", 10)
     with pytest.raises(SimplifyRefused) as caught:

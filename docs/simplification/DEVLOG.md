@@ -2413,3 +2413,20 @@ Each fix has a test that fails on the code before it (eight).
 
 Rescreen rs33: 47 parts, outcomes as rs24 except nist_ctc_05 under the suite's load (12 kept); alone on cpus
 0,1,16,17 it kept 14, as before. Time 1312 s against rs31's 1329 s: a clock read every CG iteration costs nothing.
+
+## 2026-12-06 - a forty-ninth review: two small ones fixed, four kept
+
+Rescreen rs34: outcomes as rs24 except nist_ctc_05 under load (12 kept), as rs33.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small: a host without the check's tools (ccx, gmsh, scipy) found out at the check, after recognition, the removals (minutes of kernel calls) and T0 | asked before the file is read (`unavailable` at once) |
+| 2 | small: every poll of GET /check read the check record a second time, for a confirmation with marks, to learn its map's token | taken from the record the poll already read; the map's load is cached per token |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item, shared with repair.
+- A worker whose switch outlives its API's reads the stored tick: the forty-seventh review's reason.
+- A failed run whose simplification was promoted keeps `meshed` (the manifest's `built_from_simplified_geometry`):
+  as repair's `built_from_repaired_geometry`, which a failed run keeps too - it says which bytes the attempts were
+  built from; `status` and `required_ready` say no mesh arrived. Simplification mirrors repair.
+- The branch's size (the split, above).

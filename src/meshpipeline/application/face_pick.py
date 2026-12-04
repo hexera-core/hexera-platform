@@ -93,6 +93,15 @@ def current_token(session_id: str) -> str:
     return snapshot(session_id)[2]
 
 
+def token_of(session_id: str, facts) -> str:
+    """current_token from a check record's facts the caller already read (GET /check, polled): the map's token when
+    its map loads - cached per token, so a poll reads the store only for a map not seen yet - else ""."""
+    kept = (facts or {}).get(FACT_KEY) if isinstance(facts, dict) else None
+    if not isinstance(kept, dict) or not kept.get("token"):
+        return ""
+    return str(kept["token"]) if _load(str(session_id), str(kept["token"])) is not None else ""
+
+
 def current(session_id: str):
     """(the session's face map, the skin's unit over the map's) or (None, 1.0) when the check kept none."""
     fm, scale, _ = snapshot(session_id)

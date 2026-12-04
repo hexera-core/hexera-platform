@@ -352,22 +352,31 @@ def test_the_check_shows_marks_again_only_on_the_map_they_were_made_on(monkeypat
     from meshpipeline.application import face_pick
     confirmed = {"simplify": True, "simplify_faces": {"held": [{"id": "Face_2"}], "loaded": [], "diag_m": 0.2,
                                                       "map": "t1"}}
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: "t1")
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: "t1")
     assert asyncio.run(route._has_face_map(SID, confirmed)) is True
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: "t2")             # the check ran again
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: "t2")             # the check ran again
     assert asyncio.run(route._has_face_map(SID, confirmed)) is False
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: "")               # no map that loads
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: "")               # no map that loads
     assert asyncio.run(route._has_face_map(SID, confirmed)) is False
     no_token = {**confirmed, "simplify_faces": {k: v for k, v in confirmed["simplify_faces"].items() if k != "map"}}
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: "t1")
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: "t1")
     assert asyncio.run(route._has_face_map(SID, no_token)) is False               # made on a map nobody named
 
-    def _down(sid):
+    def _down(sid, facts):
         raise OSError("store")
-    monkeypatch.setattr(face_pick, "current_token", _down)
+    monkeypatch.setattr(face_pick, "token_of", _down)
     assert asyncio.run(route._has_face_map(SID, confirmed)) is True               # unknown: the confirmation decides
     # nothing to show: no read at all
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: (_ for _ in ()).throw(AssertionError("read")))
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: (_ for _ in ()).throw(AssertionError("read")))
     assert asyncio.run(route._has_face_map(SID, {"simplify": True})) is True
     assert asyncio.run(route._has_face_map(SID, {**confirmed, "simplify": False})) is True
-    assert "has_faces=await _has_face_map(str(session_id), mine)" in inspect.getsource(route)
+    assert "has_faces=await _has_face_map(str(session_id), mine, facts_now)" in inspect.getsource(route)
+
+
+def test_the_map_s_token_is_read_from_the_facts_already_read(monkeypatch):
+    # GET /check is polled: the token comes from the record it read, and the map's load is cached per token
+    from meshpipeline.application import face_pick
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token: object() if token == "t1" else None)
+    assert face_pick.token_of(SID, {face_pick.FACT_KEY: {"token": "t1"}}) == "t1"
+    assert face_pick.token_of(SID, {face_pick.FACT_KEY: {"token": "t2"}}) == ""      # its map does not load
+    assert face_pick.token_of(SID, {}) == "" and face_pick.token_of(SID, None) == ""

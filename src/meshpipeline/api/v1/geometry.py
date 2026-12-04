@@ -615,23 +615,25 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
         payload["proposal"].update(simplify_offer(payload.get("route"), mine,
-                                                  has_faces=await _has_face_map(str(session_id), mine)))
+                                                  has_faces=await _has_face_map(str(session_id), mine, facts_now)))
     return payload
 
 
-async def _has_face_map(session_id: str, confirmed: dict) -> bool:
+async def _has_face_map(session_id: str, confirmed: dict, facts: dict | None = None) -> bool:
     """Whether the confirmed marks can be shown again: the face map they were checked against (`map`, its token) is
     still the one in force and loads - judged as the confirmation judges a map (face_pick.current). A check run again
     keeps a new map, which may number the faces anew: marks shown again on it would name other faces, and a map that
     will not load would refuse every confirmation carrying them (MARKS_NO_MAP). Read only where marks were confirmed
-    with the tick; a store that fails to read shows them (the confirmation then answers 503 - never a loop)."""
+    with the tick; a store that fails to read shows them (the confirmation then answers 503 - never a loop). `facts`:
+    the check record's facts as the caller read them, its map's token among them (face_pick.token_of)."""
     marks = _confirmed_marks(confirmed)
     if not ((confirmed or {}).get("simplify") is True and (marks["held"] or marks["loaded"])):
         return True
     made_on = str(((confirmed or {}).get("simplify_faces") or {}).get("map") or "")
     from meshpipeline.application import face_pick
     try:
-        now = await asyncio.to_thread(face_pick.current_token, session_id)
+        # from the check record the caller already read (GET /check is polled): no second read of it per poll
+        now = await asyncio.to_thread(face_pick.token_of, session_id, facts or {})
     except Exception:  # noqa: BLE001 - unknown is shown as before; the confirmation's own read decides
         return True
     return bool(now) and now == made_on

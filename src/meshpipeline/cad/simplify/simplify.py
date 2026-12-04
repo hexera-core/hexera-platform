@@ -590,6 +590,10 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     from meshpipeline.cad.simplify import verify as V
     from meshpipeline.cad.simplify.recognise import recognise
 
+    if verifier is None and (missing := V.tools_available()):
+        # THE CHECK'S TOOLS, before any kernel call: a host without them would otherwise spend the removal's minutes
+        # to be told at the check what was known at entry
+        raise SimplifyUnavailable(f"the simulation check cannot run here: {missing}")
     shape = _read_shape(src)
     candidates, diag = recognise(shape)
     if feature_ids is not None:
