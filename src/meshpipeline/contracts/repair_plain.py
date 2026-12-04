@@ -58,6 +58,8 @@ FLAG_WORDS: Final[dict[str, str]] = {
     "same_part_fail": "Changes may be significant",
     "part_destroyed": "Changes may be significant: much of the part was removed",
     "changes_significant": "Changes may be significant: check the repaired part against your design before you use it",
+    "applied_without_review": ("The repair changed your part more than we apply automatically; it was applied so "
+                               "your part can be meshed. Check the changes listed below before you use it"),
 }
 
 #: A problem's three endings (spec "Contract": fixed | not_fixed | left_as_is).

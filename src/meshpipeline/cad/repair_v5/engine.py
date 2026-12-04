@@ -361,6 +361,9 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         else:
             shutil.copyfile(source, dest)
         spend = float(ledger.file_spent_usd(digest))
+        # CHANGE AND REPORT (owner, 2026-12-04): what the delivered output changed and whether it is still the same
+        # part, for the admin run log (`v5_change_report`) and the customer's report (`RepairResultV5.changes`)
+        changes = _change_report(delivered, out_v, sp, judgment)
         result = from_v5(choice=choice, input_verdict=v_in, final_verdict=out_v, delivered=delivered is not None,
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
@@ -368,7 +371,8 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                          gap_opened=delivered is not None and GC.opened_any(delivered.history), same_part=sp,
                          summary=judgment.customer_summary if judgment is not None else "",
                          changes_significant=bool(judgment is not None and judgment.changes_significant),
-                         verifier_decided=bool(judgment is not None and judgment.decided_by == "verifier"))
+                         verifier_decided=bool(judgment is not None and judgment.decided_by == "verifier"),
+                         change_report=changes)
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),
@@ -378,6 +382,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                  "loss": loss.row() if loss is not None else None,
                  "same_part": sp.row() if sp is not None else None,
                  "verifier": judgment.row() if judgment is not None else None,
+                 "change_report": changes,
                  "spend_usd": {"file": round(spend, 5), "cap": cap, "budget": budget, "search_cap": search_cap,
                                "verifier": (round(judgment.verdict.cost_usd, 5)
                                             if judgment is not None and judgment.verdict is not None
@@ -390,6 +395,34 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         raise V5Unavailable(f"the checker could not run ({type(exc).__name__}: {exc})") from exc
     finally:
         set_evidence_order(None)
+
+
+def _change_report(delivered: Any, out_v: Any, sp: Any, judgment: Any) -> dict[str, Any] | None:
+    """`change_report.build` on the delivered output, logged as the `v5_change_report` event the run log relays to
+    the admin view (WARNING when a clean output is delivered that is not the same part). None when nothing was
+    delivered. Never raises: a report that cannot be built costs the customer nothing but the report."""
+    from meshpipeline.cad.repair_v5 import change_report as CR
+    from meshpipeline.cad.repair_v5 import events as EV
+
+    if delivered is None:
+        return None
+    try:
+        faithful = getattr(out_v, "faithful", None)
+        report = CR.build(same_part_row=sp.row() if sp is not None else None,
+                          verifier_row=judgment.row() if judgment is not None else None, delivered=True,
+                          clean=bool(getattr(out_v, "clean", False)),
+                          ops=[str(getattr(d, "op", "") or "") for d in getattr(delivered, "history", None) or ()],
+                          max_change_mm=getattr(faithful, "max_dev_mm", None),
+                          volume_ratio=getattr(faithful, "volume_ratio", None),
+                          bbox_ratio=getattr(faithful, "bbox_ratio", None),
+                          bodies_before=getattr(faithful, "bodies_before", None),
+                          bodies_after=getattr(faithful, "bodies_after", None))
+    except Exception as exc:  # noqa: BLE001
+        EV.failure("v5_change_report_failed", exc, severity="WARNING")
+        return None
+    EV.emit("v5_change_report", severity="WARNING" if report["outcome"] == CR.DELIVERED_WITH_CHANGE else "INFO",
+            **report)
+    return report
 
 
 def _verify(source: str, delivered: Any, out_v: Any, loss: Any, sp: Any, step_path: str, *, outcome: Any, ledger: Any,

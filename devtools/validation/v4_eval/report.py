@@ -230,9 +230,10 @@ class ArmRow:
     #: {"verdict": "same_part" | "not_same_part" (also "same" / "not_same"), "same_part": bool (wins over verdict),
     #:  "confidence": float, "rescued": bool, "vetoed": bool, "cost_usd": float, ...}. `rescued` / `vetoed`, when
     #: present, are what the rescue and veto lists read; otherwise they are derived from the verdict against the
-    #: metric verdict. Rows that parked it in `triage["v5"]["verifier"]` are read too. None = no verifier ran: the metric verdict
-    #: decides PROVISIONALLY - a `fail` is not the same part, an `unreliable` one is counted and listed under
-    #: `awaiting_verifier` (the verifier exists to settle exactly those).
+    #: metric verdict. Rows that parked it in `triage["v5"]["verifier"]` are read too. The verifier's verdict DECIDES
+    #: a `fail`, a `pass` and an `unreliable` metric verdict alike (owner 2026-12-04). None = no verifier verdict
+    #: (rows written before PR D2, or a verifier that could not run): a `fail` is not the same part, and an
+    #: `unreliable` one is counted PROVISIONALLY and listed under `awaiting_verifier`, so older runs stay comparable.
     verifier: dict | None = None
     #: keys a row carried that this schema does not declare, kept rather than refusing the row (`_row_from_dict`):
     #: four waves lost every v5 row to one undeclared bookkeeping key each. `report` lists them in `warnings`.
@@ -280,26 +281,43 @@ class ArmRow:
 
     @property
     def verifier_rescued(self) -> bool:
-        """The verifier said "same part" where the metrics did not pass (its own `rescued` flag when it gives one)."""
-        v = self.verifier_row or {}
-        if isinstance(v.get("rescued"), bool):
-            return bool(v["rescued"])
+        """The verifier said "same part" where the metrics did not pass - a `fail` OR an `unreliable` verdict (owner
+        2026-12-04: the verifier decides an unreliable one). Derived from the verdicts, not the row's own `rescued`
+        flag: rows written before 2026-12-04 flagged only a rescued `fail`."""
         return self.verifier_same_part is True and self.same_part_metric != "pass"
 
     @property
     def verifier_vetoed(self) -> bool:
-        """The verifier said "not the same part" where the metrics passed (its own `vetoed` flag when it gives one)."""
-        v = self.verifier_row or {}
-        if isinstance(v.get("vetoed"), bool):
-            return bool(v["vetoed"])
-        return self.verifier_same_part is False and self.same_part_metric == "pass"
+        """The verifier said "not the same part" where the metrics did not fail - a `pass` OR an `unreliable`
+        verdict (owner 2026-12-04). Derived from the verdicts, as `verifier_rescued` is."""
+        return self.verifier_same_part is False and self.same_part_metric != "fail"
 
     @property
     def same_part_final(self) -> bool:
-        """CRS rule 3: the verifier wins. Without one (rows before PR D2) the metrics decide provisionally: a `fail` is
-        not the same part, and an `unreliable` verdict is counted and listed under `awaiting_verifier`."""
+        """CRS rule 3: the verifier wins, on a `fail`, a `pass` and an `unreliable` metric verdict alike (owner
+        2026-12-04: its rescue of an unreliable verdict is a rescue, its no a veto - neither is provisional). Only a
+        row with NO verifier verdict (written before PR D2, or the verifier could not run) is decided by the
+        metrics: a `fail` is not the same part, an `unreliable` one counts provisionally and is listed under
+        `awaiting_verifier`."""
         said = self.verifier_same_part
         return said if said is not None else self.same_part_metric != "fail"
+
+    @property
+    def delivered_with_change(self) -> bool:
+        """CHANGE AND REPORT (owner 2026-12-04): a broken input whose CLEAN output is not the same part (the metrics
+        failed it and the verifier did not rescue it) is still DELIVERED, with its change reported. Counted on its
+        own beside the headline, never folded into `repaired`."""
+        return (not self.in_clean) and self.clean and not self.same_part_final
+
+    def change_report(self) -> dict[str, Any]:
+        """`repair_v5.change_report.build` on this row's own numbers: what the delivered output changed and the
+        same-part verdict with its reasons (the product writes the same record to the admin run log)."""
+        from meshpipeline.cad.repair_v5 import change_report as CR
+
+        return CR.build(same_part_row=row_same_part(self), verifier_row=self.verifier_row, delivered=True,
+                        clean=self.clean, max_change_mm=self.out_max_dev_mm, volume_ratio=self.out_volume_ratio,
+                        bbox_ratio=self.out_bbox_ratio, bodies_before=self.out_bodies_before,
+                        bodies_after=self.out_bodies_after)
 
     @property
     def repaired(self) -> bool:
@@ -893,8 +911,10 @@ def rule_lists(rows: Sequence[ArmRow], baseline: Mapping[str, ArmRow] | None = N
       repaired on the baseline under the new rule, and not a rule-flip here;
     - `verifier_rescues` / `verifier_vetoes`: clean outputs whose metric verdict was not `pass` / was `pass` and the
       verifier said same part / not the same part;
-    - `awaiting_verifier`: clean outputs with an `unreliable` metric verdict and no verifier (counted as repaired
-      provisionally; the verifier settles them)."""
+    - `awaiting_verifier`: clean outputs with an `unreliable` metric verdict and no verifier verdict (counted as
+      repaired provisionally; only rows without a verifier verdict can land here);
+    - `delivered_with_change`: clean outputs that are not the same part (metrics failed, verifier did not rescue):
+      delivered with the change reported (owner 2026-12-04), each with what changed and why."""
     broken = [r for r in rows if r.counts and not r.in_clean]
 
     def entry(r: ArmRow, **kw: Any) -> dict[str, Any]:
@@ -920,10 +940,43 @@ def rule_lists(rows: Sequence[ArmRow], baseline: Mapping[str, ArmRow] | None = N
     rescues = [entry(r, **verifier_facts(r)) for r in clean if r.verifier_rescued]
     vetoes = [entry(r, **verifier_facts(r)) for r in clean if r.verifier_vetoed]
     awaiting = [entry(r) for r in clean if r.verifier_same_part is None and r.same_part_metric == "unreliable"]
+
+    def change_facts(r: ArmRow) -> dict[str, Any]:
+        rep = r.change_report()
+        sp = rep["same_part"]
+        return {"changes": [{k: c.get(k) for k in ("kind", "count", "largest_mm", "over_limit", "limit_mm", "ops")}
+                            for c in rep["changes"]],
+                "size": rep["size"], "volume": rep["volume"], "bodies": rep["bodies"],
+                "decided_by": sp["decided_by"], "verifier_verdict": sp["verifier_verdict"],
+                "verifier_reasons": sp["verifier_reasons"][:3], **verifier_facts(r)}
+
+    delivered_change = [entry(r, **change_facts(r)) for r in clean if r.delivered_with_change]
     return {"repaired_new_rule": sum(r.repaired for r in broken), "repaired_old_rule": sum(r.repaired_v0 for r in broken),
             "broken": len(broken), "repair_gains": gains, "rule_flips": flips, "verifier_rescues": rescues,
-            "verifier_vetoes": vetoes, "awaiting_verifier": awaiting,
+            "verifier_vetoes": vetoes, "awaiting_verifier": awaiting, "delivered_with_change": delivered_change,
             "verifier_rows": sum(1 for r in clean if r.verifier_same_part is not None)}
+
+
+def _change_words(e: Mapping[str, Any]) -> str:
+    """One line of what a delivered-with-change output changed: edits by kind with the largest size, then the size,
+    volume and body-count deltas."""
+    bits = []
+    for c in e.get("changes") or ():
+        big = f", largest {c['largest_mm']:.3g} mm" if c.get("largest_mm") is not None else ""
+        over = f", {c['over_limit']} over the limit" if c.get("over_limit") else ""
+        bits.append(f"{c['kind']} x{c['count']}{big}{over}")
+    size = e.get("size") or {}
+    if size.get("delta_mm"):
+        bits.append("bbox delta " + "/".join(f"{d:+.3g}" for d in size["delta_mm"]) + " mm")
+    elif size.get("diag_ratio") is not None:
+        bits.append(f"bbox diagonal x{size['diag_ratio']:.4g}")
+    vol = e.get("volume") or {}
+    if vol.get("change") is not None:
+        bits.append(f"volume {vol['change']:+.1%}")
+    bodies = e.get("bodies") or {}
+    if bodies and bodies.get("before") != bodies.get("after"):
+        bits.append(f"bodies {bodies['before']} -> {bodies['after']}")
+    return "; ".join(bits) or "no change recorded"
 
 
 def rotations_of(split_doc: Mapping[str, Any] | None) -> list[dict[str, Any]]:
@@ -947,7 +1000,8 @@ def same_part_lines(label: str, lists: Mapping[str, Any]) -> list[str]:
     """CRS rule 7, in text: each list named, with its count and its files."""
     out = [f"  {label}: repaired {lists['repaired_new_rule']} under the new rule, {lists['repaired_old_rule']} under "
            f"the old, of {lists['broken']} broken; verifier verdicts on {lists['verifier_rows']} clean outputs"]
-    for key in ("repair_gains", "rule_flips", "verifier_rescues", "verifier_vetoes", "awaiting_verifier"):
+    for key in ("repair_gains", "rule_flips", "verifier_rescues", "verifier_vetoes", "awaiting_verifier",
+                "delivered_with_change"):
         got = lists.get(key)
         if got is None:
             continue
@@ -956,6 +1010,10 @@ def same_part_lines(label: str, lists: Mapping[str, Any]) -> list[str]:
             extra = f" {e['direction']}" if e.get("direction") else ""
             why = f" - {'; '.join(e['reasons'][:2])}" if e.get("reasons") else ""
             out.append(f"      - {e['name']} ({e['sha256'][:12]}){extra}, metric {e['metric']}{why}")
+            if key == "delivered_with_change":
+                out.append(f"        changed: {_change_words(e)}")
+                if e.get("verifier_reasons"):
+                    out.append(f"        verifier ({e.get('verifier_verdict')}): {'; '.join(e['verifier_reasons'][:2])}")
     return out
 
 
@@ -976,7 +1034,10 @@ def repaired_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
         "headline": f"repaired {len(rep)} of {len(broken)} broken",
         "repaired": len(rep), "broken": len(broken),
         "repaired_old_rule": sum(1 for r in broken if r.repaired_v0),
-        "clean_but_not_same_part": sum(1 for r in broken if r.clean and not r.same_part_final),
+        # CHANGE AND REPORT (owner 2026-12-04): clean, not the same part, DELIVERED with the change reported - its own
+        # line beside the headline, never folded into it (`clean_but_not_same_part` is the same count, older name)
+        "delivered_with_reported_change": sum(1 for r in broken if r.delivered_with_change),
+        "clean_but_not_same_part": sum(1 for r in broken if r.delivered_with_change),
         # the old rule's flag, still counted (it is no longer in the headline)
         "clean_but_gaming_flagged": sum(1 for r in broken if r.clean and r.gaming_flagged),
         "needs_review": sum(1 for r in rep if r.out_max_dev_mm is None or float(r.out_max_dev_mm) > REVIEW_ABOVE_MM),
@@ -1332,14 +1393,15 @@ def render_text(rep: dict[str, Any]) -> str:
     heads = {a: b.get("repaired") for a, b in rep["arms"].items()}
     if any(heads.values()):
         out += ["", "REPAIRED OF BROKEN (the headline, CRS rules 2-3, owner 2026-12-02: broken input -> valid + every "
-                    "mesher passes + still the same part (the verifier, else the metrics: a fail is not, an unreliable verdict counts "
-                    "provisionally and is listed as awaiting the verifier)). "
+                    "mesher passes + still the same part (the verifier decides, an unreliable metric verdict included; a row "
+                    "with no verifier verdict counts an unreliable one provisionally and lists it as awaiting the verifier)). "
                     "Clean-on-input files are not in it. The old rule (not gaming-flagged) is shown beside it."]
         for a, h in heads.items():
             if h:
                 dev = h["deviation_mm"]
-                out.append(f"  - {a}: {h['headline']} (old rule {h['repaired_old_rule']}); clean but not the same "
-                           f"part {h['clean_but_not_same_part']}; "
+                out.append(f"  - {a}: {h['headline']} (old rule {h['repaired_old_rule']}); delivered with reported "
+                           f"change (clean, same-part failed, verifier did not rescue) "
+                           f"{h['delivered_with_reported_change']}; "
                            f"would need review (> {h['review_above_mm']:g} mm) {h['needs_review']}; deviation "
                            f"median {dev['median']} max {dev['max']} mm, buckets {dev['buckets']}"
                            + (f", unmeasured {dev['unmeasured']}" if dev["unmeasured"] else ""))

@@ -125,6 +125,7 @@ def summarize(side: Side, dev: dict[str, dict], clean: dict[str, dict], other: S
         "label": side.label, "arm": side.arm, "out": str(side.out),
         "headline": block["headline"], "repaired": block["repaired"], "broken": block["broken"],
         "repaired_old_rule": block["repaired_old_rule"], "clean_but_not_same_part": block["clean_but_not_same_part"],
+        "delivered_with_reported_change": block["delivered_with_reported_change"],
         "same_part": lists,
         "clean_but_gaming_flagged": block["clean_but_gaming_flagged"], "needs_review": block["needs_review"],
         "deviation_mm": block["deviation_mm"], "review_above_mm": block["review_above_mm"],
@@ -170,11 +171,11 @@ def markdown(title: str, sa: dict, sb: dict, fl: list[dict], n_dev: int, rotatio
     losses = sum(1 for f in fl if f["measured_flip"] and f["direction"] == "loss")
     lines = [f"# {title}", "",
              f"| | {a} ({sa['arm']}) | {b} ({sb['arm']}) |", "|---|---|---|",
-             f"| **repaired of broken** (clean + same part) | **{sa['repaired']} of {sa['broken']}** "
+             f"| **repaired of broken** (clean + same part or verifier rescue) | **{sa['repaired']} of {sa['broken']}** "
              f"| **{sb['repaired']} of {sb['broken']}** |",
              f"| repaired under the old rule (not gaming-flagged) | {sa['repaired_old_rule']} | {sb['repaired_old_rule']} |",
-             f"| clean but not the same part (not counted) | {sa['clean_but_not_same_part']} "
-             f"| {sb['clean_but_not_same_part']} |",
+             f"| delivered with reported change (clean, same-part failed, verifier did not rescue) "
+             f"| {sa['delivered_with_reported_change']} | {sb['delivered_with_reported_change']} |",
              f"| dev files in the subset | {n_dev} | {n_dev} |",
              f"| dev input clean (not counted) | {sa['dev_input_clean']} | {sb['dev_input_clean']} |",
              f"| dev unmeasured (inconclusive / excluded / refused / missing) | {unm(sa['dev_unmeasured'])} "
@@ -194,7 +195,8 @@ def markdown(title: str, sa: dict, sb: dict, fl: list[dict], n_dev: int, rotatio
         lines += [f"| file | {a} | {b} | |", "|---|---|---|---|"]
         lines += [f"| {f['sha12']} `{f['name']}` | {f[a]} | {f[b]} | {f['direction']} |" for f in fl]
         lines.append("")
-    lines += ["**Same part (CRS rule 7): repair gains, rule-flips, verifier rescues and vetoes, each listed apart.**", ""]
+    lines += ["**Same part (CRS rule 7): repair gains, rule-flips, verifier rescues and vetoes, and the outputs delivered "
+              "with a reported change, each listed apart.**", ""]
     for d in (sa, sb):
         lines += report.same_part_lines(d["label"], d["same_part"]) + [""]
     lines += ["**Standing-set rotation swaps:**", ""] + report.rotations_lines(rotations or []) + [""]

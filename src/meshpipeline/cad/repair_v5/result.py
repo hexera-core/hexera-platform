@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -125,6 +125,15 @@ class RepairResultV5:
     #: the verifier's ONE plain paragraph for the customer: what changed and why it is still their part (CRS v5 plan
     #: 2026-12-02 section 4). Empty when nothing was delivered or the verifier did not run.
     summary: str = ""
+    #: CHANGE AND REPORT (owner, 2026-12-04): what the delivered output changed, one plain line each (features removed,
+    #: thickened or merged and their sizes; the part's size, volume and body-count deltas), from
+    #: `change_report.plain_lines`. Empty when nothing was delivered.
+    changes: tuple[str, ...] = ()
+    #: the final same-part check in plain words (`change_report.plain_check`): still your part, or "changes may be
+    #: significant" - the part is delivered either way. "" when nothing was delivered.
+    check: str = ""
+    #: the verifier's reasons a customer may read (`change_report.plain_reasons`), at most three
+    check_reasons: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -133,6 +142,8 @@ class RepairResultV5:
                                                       "points": [list(x) for x in p.location.points]}}
                            for p in self.problems]
         out["flags"] = list(self.flags)
+        out["changes"] = list(self.changes)
+        out["check_reasons"] = list(self.check_reasons)
         return out
 
     @classmethod
@@ -146,8 +157,11 @@ class RepairResultV5:
                                                    for x in p["location"].get("points") or ())),
                     status=str(p["status"]), reason_text=str(p["reason_text"]), change_mm=p.get("change_mm"))
             for p in d.get("problems") or ())
-        return cls(**{**{k: v for k, v in d.items() if k not in ("problems", "flags")},
-                      "problems": problems, "flags": tuple(d.get("flags") or ())})
+        lists = ("problems", "flags", "changes", "check_reasons")
+        return cls(**{**{k: v for k, v in d.items() if k not in lists},
+                      "problems": problems, "flags": tuple(d.get("flags") or ()),
+                      "changes": tuple(str(x) for x in d.get("changes") or ()),
+                      "check_reasons": tuple(str(x) for x in d.get("check_reasons") or ())})
 
     @property
     def fixed(self) -> int:
@@ -259,8 +273,12 @@ PART_DESTROYED = "part_destroyed"
 #: the verifier said the delivered output is NOT the same part: it is still delivered (the best valid output the
 #: search found), flagged so (owner, 2026-12-02 decision 5). The flag alone does not hold the part for review.
 CHANGES_SIGNIFICANT = "changes_significant"
-#: flags that are said to the customer but never, by themselves, hold a delivered part for review
-NO_REVIEW_FLAGS = frozenset({CHANGES_SIGNIFICANT})
+#: flags that are said to the customer but never, by themselves, hold a delivered part for review. CHANGE AND REPORT
+#: (owner, 2026-12-04): a failed same-part check - the metrics' (`same_part_fail`, `part_destroyed`) or the
+#: verifier's (`changes_significant`) - never by itself keeps the customer's original: the clean output is delivered
+#: and the change reported (`RepairResultV5.changes` / `check`). A change past the auto-accept threshold still waits
+#: for review as before (`review_of`).
+NO_REVIEW_FLAGS = frozenset({CHANGES_SIGNIFICANT, SAME_PART_FAIL, PART_DESTROYED})
 
 
 def flags_of(volume_ratio: float | None, size_ratio: float | None) -> tuple[str, ...]:
@@ -302,7 +320,8 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
             matches: Iterable[Any], seconds: float, spend_usd: float,
             auto_accept_mm: float | None = None, gap_closed: bool = False,
             gap_opened: bool = False, same_part: Any = None, summary: str = "",
-            changes_significant: bool = False, verifier_decided: bool = False) -> RepairResultV5:
+            changes_significant: bool = False, verifier_decided: bool = False,
+            change_report: Mapping[str, Any] | None = None) -> RepairResultV5:
     """The contract for a v5 run. `final_verdict` is the delivered part's full verdict (the input's when nothing was
     delivered). `gap_closed`: the delivered part's history closes a gap (`gap_close.closed_any`) - CLOSE AIR GAPS
     (owner 2026-11-30): every closure goes to review, whatever the deviation layer 3 measures for it. `gap_opened`:
@@ -311,7 +330,11 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
     `verdict.same_part.SamePartResult`; a fail is flagged `same_part_fail` (and `part_destroyed` when the destroyed-part
     signal fired) and goes to review (CRS rule 3) - UNLESS the verifier decided (`verifier_decided`): its verdict wins
     over the metrics, so then only its own "not the same part" is flagged (`changes_significant`, delivered without
-    holding the part for review). `summary`: the verifier's customer paragraph, kept only when it is plain."""
+    holding the part for review). `summary`: the verifier's customer paragraph, kept only when it is plain.
+    `change_report`: `change_report.build`'s record of the delivered output; its plain lines become `changes`,
+    `check` and `check_reasons` (CHANGE AND REPORT, owner 2026-12-04)."""
+    from meshpipeline.cad.repair_v5 import change_report as CR
+
     clean = bool(getattr(final_verdict, "clean", False))
     problems = problems_from(history, matches=matches, delivered=delivered, clean=clean)
     panel = list(getattr(final_verdict, "panel", None) or ())
@@ -343,7 +366,10 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
         max_change_mm=max_change, allowed_change_mm=threshold, volume_ratio=volume_ratio, size_ratio=size_ratio,
         flags=flags, seconds=round(float(seconds), 1), spend_usd=round(float(spend_usd), 4),
         needs_review=needs_review, auto_accepted=auto_accepted,
-        summary=" ".join(summary.split()) if delivered and summary and is_plain(summary) else "")
+        summary=" ".join(summary.split()) if delivered and summary and is_plain(summary) else "",
+        changes=CR.plain_lines(change_report) if delivered and change_report else (),
+        check=CR.plain_check(change_report) if delivered and change_report else "",
+        check_reasons=CR.plain_reasons(change_report) if delivered and change_report else ())
 
 
 def from_v3(*, choice: str, delivered: bool, seconds: float, max_change_mm: float | None = None,
