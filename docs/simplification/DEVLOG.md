@@ -2364,3 +2364,20 @@ one hole another; the review ran beside it); alone on cpus 0,1,16,17 it kept 14,
 
 Kept, with reasons:
 - The branch's size (the split, above).
+
+## 2026-12-05 - a forty-seventh review: nothing to fix, four kept
+
+Live (the forty-fifth review, 9d43b2782, deploy 47277873264), heat-sink-19x19x5mm: a mark carrying its map's token
+confirms (200) and comes back with it; one with another map's token is refused (409), as is a face not on the model;
+unticked run 359a5b81 not asked, nothing removed; ticked run 4c687396 removed 24 fillets, built from the simplified
+part, no gaps. The forty-sixth review's b482739fb (deploy 47283104191): the same - marks 200 / stale 409 / gone 409,
+unticked 4b5ee9f6 nothing removed, ticked 8bfe36db 24 fillets, built from the simplified part, no gaps.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item, shared with repair (recorded above).
+- An API with the switch off carries no `simplify` in the dispatch, so a worker whose switch is still on (a fleet not
+  redeployed since) reads the stored confirmation: carrying `{"requested": false}` instead would break every dispatch
+  to a fleet on an image older than the key (it refuses a payload key it does not know) - the reason the deploy guard
+  exists. Shared dev and production never turn the switch on, and the tick so read was the customer's own, made where
+  the box was offered.
+- The deploy guard (cad_simplify with app needs fleet), twice: the owner's answer in the sixteenth review.
