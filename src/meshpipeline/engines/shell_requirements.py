@@ -266,6 +266,68 @@ def _edge_stats(mesh) -> tuple[np.ndarray, np.ndarray]:
 _pct = MR.pct
 _n = MR.share_words
 
+#: NOTE-new4: A SIZE FOR THE WHOLE SHELL IS JUDGED ON ITS FLAT AREAS. Bends and round holes are finer by design (rows
+#: round a bend, rings round a hole), so the median over every element read 3.2 mm for a 5 mm ask whose flats were
+#: 5 mm - and "met" beside 3.2 read as a lie. An element is on the flats when no edge of it is free (a hole's or the
+#: outline's) and every neighbour across an edge turns by under FLAT_DEG; one ring more is set aside next to those.
+#: Under FLAT_MIN_SHARE of the elements on flats (a tube, a cup), every element is the measure, as before.
+FLAT_DEG = 5.0
+FLAT_MIN_SHARE = 0.25
+
+
+def flat_elements(mesh) -> np.ndarray:
+    """NOTE-new4: per element (quads then triangles), whether it sits on a flat area away from bends and holes."""
+    els = [*np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4).tolist(),
+           *np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3).tolist()]
+    if not els:
+        return np.zeros(0, dtype=bool)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    nrm = np.zeros((len(els), 3))
+    users: dict[tuple[int, int], list[int]] = {}
+    for i, e in enumerate(els):
+        p = xyz[e]
+        v = np.cross(p[2] - p[0], p[3] - p[1]) if len(e) == 4 else np.cross(p[1] - p[0], p[2] - p[0])
+        ln = float(np.linalg.norm(v))
+        nrm[i] = v / ln if ln > 0 else v
+        for j in range(len(e)):
+            a, b = e[j], e[(j + 1) % len(e)]
+            users.setdefault((min(a, b), max(a, b)), []).append(i)
+    ok = np.ones(len(els), dtype=bool)
+    nb: list[list[int]] = [[] for _ in els]
+    turn = math.cos(math.radians(FLAT_DEG))
+    for u in users.values():
+        if len(u) != 2:
+            ok[u] = False                      # a free edge (a hole, the outline) or a junction of walls
+            continue
+        a, b = u
+        nb[a].append(b)
+        nb[b].append(a)
+        if abs(float(nrm[a] @ nrm[b])) < turn:
+            ok[a] = ok[b] = False
+    keep = ok.copy()
+    for i in np.flatnonzero(ok):
+        if not all(ok[j] for j in nb[i]):
+            keep[i] = False
+    return keep
+
+
+def flat_size(mesh, lo: np.ndarray | None = None, hi: np.ndarray | None = None) -> tuple[float, float, bool]:
+    """NOTE-new4: the mesh's element size where the size is the size - (median on the flat areas, median in the bends
+    and round the holes, whether the flats were the measure). Under FLAT_MIN_SHARE on flats: every element, (m, 0, False).
+    `lo`, `hi`: each element's shortest and longest edge (_edge_stats), when already read."""
+    if lo is None or hi is None:
+        lo, hi = _edge_stats(mesh)
+    size = 0.5 * (np.asarray(lo, dtype=float) + np.asarray(hi, dtype=float))
+    n = len(size)
+    if not n:
+        return 0.0, 0.0, False
+    flat = flat_elements(mesh)
+    if len(flat) != n or int(flat.sum()) < FLAT_MIN_SHARE * n:
+        return float(np.median(size)), 0.0, False
+    rest = float(np.median(size[~flat])) if int((~flat).sum()) else 0.0
+    return float(np.median(size[flat])), rest, True
+
+
 #: SHMESH-85: a figure within this share of a line is AT the line (inside it), as the delivered deck reads it: the
 #: deck writes each node to 10 significant digits, so an edge made exactly 5 mm long reads 4.9999999999 here and
 #: 5.0000000001 from the deck - a part of 251 elements was told 100% under the user's 5 mm where its deck held 89%
@@ -290,9 +352,13 @@ def _size_row(row: Mapping, field: str, mesh, sizing: Mapping | None, req: Mappi
     lo, hi = _edge_stats(mesh)
     out: dict = {"applied": True}
     if field == "global":
-        typical = float(np.median(0.5 * (lo + hi))) if n else 0.0
-        out.update(measured=_r(typical), met=bool(n) and BAND[0] * s["global_mm"] <= typical <= BAND[1] * s["global_mm"])
-        said = f"elements are about {_g(typical)} mm"
+        typical, rest, on_flats = flat_size(mesh, lo, hi)
+        if on_flats:
+            out["measured_on"] = "flat areas"
+        out.update(measured=_r(typical), met=bool(n) and MR.global_met(float(s["global_mm"]), typical))
+        said = f"elements are about {_g(typical)} mm" + (" on the flat areas" if on_flats else "")
+        if on_flats and 0.0 < rest < typical / 1.2:
+            said += f"; finer by design in the bends and round the holes (about {_g(rest)} mm)"
         if sizing.get("held"):
             out["met"] = False
             said += (f"; {_g(s['global_mm'])} mm would make more elements than a shell mesh is made of in the time "
@@ -332,9 +398,18 @@ def _size_row(row: Mapping, field: str, mesh, sizing: Mapping | None, req: Mappi
         walls = sorted({round(float(w), 3) for w in mesh.wall}) if n else []
         shown = (f"{_g(walls[0])} mm" if len(walls) == 1 else f"{_g(min(walls))} to {_g(max(walls))} mm") if walls else ""
         out.update(applied=False, met=None,
-                   delivered=f"not applied - each wall's thickness is measured from your CAD ({shown})" if shown
-                   else "not applied - each wall's thickness is measured from your CAD")
+                   delivered=f"not applied - {_NEVER_HERE['thickness']} ({shown})" if shown
+                   else f"not applied - {_NEVER_HERE['thickness']}")
     return out
+
+
+#: NOTE-new1: the asks a shell mesh never takes, and why - the one reason, said before meshing and with the result
+_NEVER_HERE = {"thickness": "each wall's thickness is measured from your CAD"}
+
+
+def never_here(row: Mapping, req: Mapping | None = None) -> str:
+    """NOTE-new1: why a shell mesh never takes this row - the same reason its result row gives - else ""."""
+    return _NEVER_HERE.get(str(row.get("field") or ""), "")
 
 
 def _growth(mesh, g: float) -> tuple[int, int]:
@@ -543,8 +618,8 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
             got = {"applied": True, "outside": nt, "outside_pct": _pct(nt, n), "met": True if not nt else None,
                    "preferred": True,
                    "delivered": "every element is a quad" if not nt else
-                   f"mostly quads - {nt:,} triangle{'' if nt == 1 else 's'} ({share_of(nt, n)}) where a quad would "
-                   "have been badly shaped"}
+                   f"quads, with {nt:,} triangle{'' if nt == 1 else 's'} ({share_of(nt, n)}) where "
+                   f"{'it fits' if nt == 1 else 'they fit'} better"}
         elif field == "quads_only":
             got = {"applied": True, "outside": nt, "outside_pct": _pct(nt, n), "met": nt == 0,
                    "delivered": "every element is a quad" if not nt else

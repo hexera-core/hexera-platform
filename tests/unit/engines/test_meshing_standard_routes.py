@@ -71,7 +71,7 @@ def test_a_solid_run_applies_the_standard_alone_and_says_it_came_from_settings(t
     rows = json.loads((ws / "quality.json").read_text())["requirements"]["rows"]
     assert [(r["field"], r["from"]) for r in rows] == [("global", "settings"), ("limit:aspect_ratio", "settings")]
     asked = [r for r in results(ws)["check"]["rows"] if r["key"].startswith("asked_")]
-    assert [r["key"] for r in asked] == ["asked_s1", "asked_s2"]
+    assert sorted(r["key"] for r in asked) == ["asked_s1", "asked_s2"]
     remark = [r["text"] for r in read_remarks(ws, raw=True) if r["by"] == "mesh_requirements"]
     assert remark and remark[0].startswith("From your settings: ")
     sized = [r["text"] for r in read_remarks(ws, raw=True) if r["by"] == "fea_part_sizes"]

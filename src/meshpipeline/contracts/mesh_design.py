@@ -126,6 +126,10 @@ def _decision_rows(job_id: str) -> list[dict]:
     return rows
 
 
+#: a remark that already names whose it is, never led again with "From your notes:"
+_SAYS_WHOSE = ("From your ", "Not applied", "Not for this mesh", "Your saved meshing standard")
+
+
 def _notes_rows(workspace: Any) -> list[dict]:
     from meshpipeline.contracts.user_notes import NOTES_FILE, read_remarks
 
@@ -133,10 +137,12 @@ def _notes_rows(workspace: Any) -> list[dict]:
         return []
     rows = []
     for r in read_remarks(workspace):
-        # said as the result says it ("From your notes: ..."), so the row reads alone
-        words = _plain(f"From your notes: {r}")
+        # said as the result says it ("From your notes: ..."), so the row reads alone; a remark that already says
+        # whose it is ("From your settings: ...", "Not for this mesh: ...") is said once, as it stands
+        own = str(r).startswith(_SAYS_WHOSE)
+        words = _plain(str(r) if own else f"From your notes: {r}")
         if words:
-            rows.append(_row("Your notes", words))
+            rows.append(_row("Your settings" if str(r).startswith("From your settings") else "Your notes", words))
     if rows:
         return rows
     try:

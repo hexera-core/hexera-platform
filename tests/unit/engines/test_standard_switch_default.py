@@ -22,7 +22,8 @@ def _answer(**over) -> str:
 
 def _decide(text: str, answer: str, **snap) -> dict:
     std = MS.snapshot(text, {"key": MS.key_of(text), "arguments": answer}, **snap)
-    return asyncio.run(MS.decide({MS.STATE_KEY: std}, route="fea", enabled=False))
+    # a shell run: the elements switch is a shell setting (STD-new1: a solid run says it is not for its mesh)
+    return asyncio.run(MS.decide({MS.STATE_KEY: std, "fea_mesh_as": "shell"}, route="fea", enabled=False))
 
 
 def _tria_answer() -> str:

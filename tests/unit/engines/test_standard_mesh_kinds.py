@@ -104,7 +104,8 @@ def test_a_size_far_larger_than_the_part_says_asked_built_and_why():
     assert MR.summary(rep) == "Of the 1 thing you asked for: 0 met; 1 finer than asked."
     assert MR.asks_said(rep) == "Global element size 10 mm: finer than asked - " + got["delivered"] + "."
     assert MR.finer_global({**row, "strictness": "hard"}, 10.0, 0.95, 13.0)["met"] is False
-    assert MR.finer_global(row, 10.0, 6.0, 300.0) is None                # near the size asked: the row as it was
+    assert MR.finer_global(row, 10.0, 7.0, 300.0) is None                # near the size asked: the row as it was
+    assert MR.finer_global(row, 10.0, 6.0, 300.0) is not None            # NOTE-new2: under 1/1.5 of it, told finer
 
 
 def test_a_shells_global_row_built_far_finer_never_says_coarser_than_our_rules():

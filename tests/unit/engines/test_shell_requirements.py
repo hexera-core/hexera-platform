@@ -342,7 +342,7 @@ def test_what_a_shell_cannot_take_is_told_as_not_applied_never_as_met():
         "limit:non_orthogonality"]["delivered"]
     # SHMESH-87c: "no triangles" is the Quads preference - applied, told with the triangles it kept, never missed
     assert rows["quads_only"]["met"] is None and rows["quads_only"]["outside"] == 1
-    assert rows["quads_only"]["delivered"] == "mostly quads - 1 triangle (10%) where a quad would have been badly shaped"
+    assert rows["quads_only"]["delivered"] == "quads, with 1 triangle (10%) where it fits better"
     assert not any("met" == MR.line(r).split(": ")[-1].rstrip(".") for r in rows.values() if r["met"] is not True)
     # said strictly, it is judged as before
     strict = MR.check(json.dumps({"stated_unit": "none", "other": [], "sizes": [], "limits": [], "element_kind": [

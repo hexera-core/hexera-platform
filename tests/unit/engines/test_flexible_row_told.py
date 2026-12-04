@@ -138,7 +138,7 @@ def test_a_shortest_edge_alone_is_said_as_asked_never_as_a_range():
     assert said[0].startswith("You asked for a shortest edge of 3 mm on the whole mesh: its elements are meshed at "
                               "20.2 mm, and nothing in them finer than 0.118 mm")
     assert "37.4" not in said[0]
-    # a global size keeps its band, as before
+    # a global size is quoted as asked (NOTE-new2), never the band held round it ("5-15 mm")
     sizes = FR.whole_sizes({}, {"sizes": {"global_mm": 10.0}, "rows": []}, ["Part_1"], base_m=0.02)
-    assert P.user_words({"user_sizes": sizes, "zones": []})[0].startswith("You asked for 5-15 mm elements on the "
+    assert P.user_words({"user_sizes": sizes, "zones": []})[0].startswith("You asked for 10 mm elements on the "
                                                                           "whole mesh")

@@ -58,7 +58,10 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
             return out                      # a longest edge the rules' own sizes are already under: nothing to hold
     low = min(low, mid)
     entry = {"min_m": float(f"{low:.6g}"), "max_m": float(f"{2.0 * mid - low:.6g}"), "name": WHOLE, "whole": True}
-    if G is None:
+    if G is not None:
+        # NOTE-new2: the plan quotes the size asked, never the range it holds ("You asked for 2-6 mm elements" for 4 mm)
+        entry["asked"] = f"{float(G):g} mm elements"
+    else:
         # sized by edge lengths alone, the range is the rules' size held by them - not an ask: the plan says what
         # was asked (engines/fea_plan.user_words)
         entry["asked"] = " and ".join(f"a {w} edge of {float(v):g} mm" for w, v in (("shortest", lo), ("longest", hi))
@@ -240,6 +243,15 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
             **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id")}
 
 
+def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None = None) -> float:
+    """NOTE-new5: THE SOLID MESH'S ELEMENT SIZE (mm) - the one number the global-size row is judged on and the result
+    shows ("about 2.5 mm"), so the two never disagree: the median over elements of the mean of each element's shortest
+    and longest edge. 0.0 for an empty mesh. `measures`: _measures(mesh), when already read."""
+    m = measures if measures is not None else _measures(mesh)
+    lo, hi = np.asarray(m["min_edge"], dtype=float), np.asarray(m["max_edge"], dtype=float)
+    return float(np.median(0.5 * (lo + hi))) * float(mm_per_unit) if len(lo) else 0.0
+
+
 def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int = 2,
            applied: Mapping | None = None, through_wall: float | None = None,
            places: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None,
@@ -288,9 +300,9 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
         elif field.startswith("limit:"):
             got = _limit_row(limits[row["id"]], m, n)
         elif field == "global":
-            typical = float(np.median(0.5 * (lo + hi))) if n else 0.0
+            typical = typical_size(mesh, mm_per_unit=mm_per_unit, measures=m)
             got = {"applied": True, "measured": float(f"{typical:.6g}"),
-                   "met": bool(n) and 0.5 * s["global_mm"] <= typical <= 1.5 * s["global_mm"],
+                   "met": bool(n) and MR.global_met(float(s["global_mm"]), typical),
                    "delivered": f"elements are about {MR._g(typical)} mm"}
             xyz = np.asarray(getattr(mesh, "xyz", ()), dtype=float).reshape(-1, 3)
             # NOTE-14: built far finer than asked - the same true thing the plan says, with why (finer_global)
@@ -312,38 +324,59 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    if order == 2 else
                    {"applied": False, "met": None, "delivered": "not applied - this mesh is linear tetrahedra"})
         elif field == "linear":
-            got = {"applied": False, "met": None, "delivered": "not applied - a solid is meshed with quadratic "
-                                                               "tetrahedra (10-node); linear ones are not offered yet"}
+            got = {"applied": False, "met": None, "delivered": f"not applied - {never_here(row, req)}"}
         elif field == "growth" or field.startswith("control:"):
             # NOTE-13: a control's row from the registry (the growth rate is one since the plan's seam applies it)
             from meshpipeline.engines import control_appliers as CA
             got = CA.report_row("fea_solid", field.split(":", 1)[-1], applied)
             if field == "control:wall_elements" and through_wall is not None:
                 got = _through_row(req, got, float(through_wall))
-        elif field == "thickness":
-            got = {"applied": False, "met": None, "delivered": "not applied - a solid keeps the thickness of your CAD"}
-        elif field in ("free_mesh", "no_washers", "structured"):
-            got = {"applied": False, "met": None, "delivered": "not applied - washers and mapped quads are a shell "
-                                                               "mesh's; a solid is meshed with tetrahedra"}
-        else:  # quads_only, triangles_only, max_triangle_percent
-            got = {"applied": False, "met": None, "delivered": "not applied - a solid is meshed with tetrahedra"}
+        else:  # thickness; free_mesh, no_washers, structured; quads_only, triangles_only, max_triangle_percent
+            got = {"applied": False, "met": None,
+                   "delivered": f"not applied - {never_here(row, req) or 'a solid is meshed with tetrahedra'}"}
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
     return MR.finish_report(rows, n, DEFINITIONS)
 
 
 def _limit_row(lim: Mapping, m: Mapping[str, np.ndarray], n: int) -> dict:
-    _d, _range, unit, name = MR.MEASURES[str(lim["measure"])]
+    why = _limit_not_here(lim)
+    if why:
+        return {"applied": False, "met": None, "delivered": f"not applied - {why}"}
+    return MR.limit_row(lim, m[FIGURES[(str(lim["measure"]), str(lim["op"]))]], n)
+
+
+def _limit_not_here(lim: Mapping) -> str:
+    _d, _range, _unit, name = MR.MEASURES[str(lim["measure"])]
     key = FIGURES.get((str(lim["measure"]), str(lim["op"])))
     if key is None or str(lim.get("shape") or "any") not in ("tet", "any"):
-        return {"applied": False, "met": None,
-                "delivered": f"not applied - {name} of this kind is not a measure of tetrahedra"}
-    return MR.limit_row(lim, m[key], n)
+        return f"{name} of this kind is not a measure of tetrahedra"
+    return ""
+
+
+#: NOTE-new1: the asks a solid mesh never takes, and why - the one reason, said before meshing and with the result
+_NEVER_HERE = {
+    "linear": "a solid is meshed with quadratic tetrahedra (10-node); linear ones are not offered yet",
+    "thickness": "a solid keeps the thickness of your CAD",
+    **dict.fromkeys(("free_mesh", "no_washers", "structured"),
+                    "washers and mapped quads are a shell mesh's; a solid is meshed with tetrahedra"),
+    **dict.fromkeys(("quads_only", "triangles_only", "max_triangle_percent"), "a solid is meshed with tetrahedra"),
+}
+
+
+def never_here(row: Mapping, req: Mapping | None) -> str:
+    """NOTE-new1: why a solid mesh never takes this row - the same reason its result row gives - else "" (it is
+    built, or measured against what was built)."""
+    field = str(row.get("field") or "")
+    if field.startswith("limit:"):
+        lim = next((x for x in (req or {}).get("limits") or [] if x.get("id") == row.get("id")), None)
+        return _limit_not_here(lim) if lim and str(lim.get("measure")) in MR.MEASURES else ""
+    return _NEVER_HERE.get(field, "")
 
 
 def summary(rep: Mapping | None, not_applied: int = 0) -> str:
     return MR.summary(rep, kind="solid", not_applied=not_applied)
 
 
-__all__ = ["BAND_LOW", "DEFINITIONS", "FIGURES", "RULE_REPORT", "RULE_SIZES", "WHOLE", "part_ids", "report",
-           "summary", "whole_sizes"]
+__all__ = ["typical_size", "BAND_LOW", "DEFINITIONS", "FIGURES", "RULE_REPORT", "RULE_SIZES", "WHOLE", "never_here", "part_ids",
+           "report", "summary", "whole_sizes"]
