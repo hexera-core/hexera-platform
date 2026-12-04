@@ -75,9 +75,16 @@ return seq
 
 
 
+#: THE BIGGEST PICTURE THE REPLAY LOG KEEPS (base64 characters). The reviewer's pictures are sent as small JPEGs
+#: (agents/reviewer/visual.compact_picture: 960 px, ~30 KB, ~0.7 MB for a whole review), so a finished run - opened
+#: again, reloaded, or reached after a dropped socket - shows the pictures its review looked at (owner, 3 Dec: "reviewer
+#: doesn't even give me pictures"). A bigger one still goes out live and is left out of the log, as every picture was.
+DURABLE_PICTURE_MAX = 200_000
+
+
 def _durable_wire(event: E.UiEvent) -> dict:
     w = event.wire()
-    if w.get("type") == E.SCREENSHOT:
+    if w.get("type") == E.SCREENSHOT and len(str(w.get("image") or "")) > DURABLE_PICTURE_MAX:
         w.pop("image", None)
     return w
 
@@ -182,8 +189,8 @@ class JobPublisher:
         key = f"{self.agent}:{event.type}:{op_id}:g{_current_generation()}"
         self._emit_guarded(event, op_key=key)
 
-    def check(self, statement: str, *, ok: bool) -> None:
-        self.emit(E.check(self.agent, statement, ok=ok))
+    def check(self, statement: str, *, ok: bool, detail: str = "") -> None:
+        self.emit(E.check(self.agent, statement, ok=ok, detail=detail))
 
     def action(self, actions: list[str]) -> None:
         self.emit(E.action(self.agent, actions))
@@ -216,8 +223,8 @@ class JobPublisher:
              op_id: str = "") -> None:
         self._emit_keyed(E.file(self.agent, display_path, byte_count, operation), op_id)
 
-    def screenshot(self, image_b64: str, op_id: str = "") -> None:
-        self._emit_keyed(E.screenshot(self.agent, image_b64), op_id)
+    def screenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
+        self._emit_keyed(E.screenshot(self.agent, image_b64, caption), op_id)
 
     def meshing(self, engine: str, budget_s: int, history: dict | None = None,
                 op_id: str = "") -> None:
@@ -246,8 +253,8 @@ class JobPublisher:
     def receipt(self, title: str, rows: list[dict], op_id: str = "") -> None:
         self._emit_keyed(E.receipt(self.agent, title, rows), op_id)
 
-    def verdict(self, verdict: str, summary: str = "") -> None:
-        self.emit(E.verdict(self.agent, verdict, summary))
+    def verdict(self, verdict: str, summary: str = "", rebuild: bool = False) -> None:
+        self.emit(E.verdict(self.agent, verdict, summary, rebuild))
 
     def closing(self, text: str, event_id: str = "") -> None:
         if event_id:

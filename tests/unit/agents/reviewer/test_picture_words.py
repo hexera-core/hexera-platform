@@ -1,0 +1,60 @@
+# Responsibility: Verify each review picture gets a short plain caption from the tool and arguments that drew it.
+# Boundaries: pure - agents/reviewer/picture_words only.
+from __future__ import annotations
+
+import pytest
+
+from meshpipeline.agents.reviewer.cad_views import VIEW_EDGE, VIEW_THIN
+from meshpipeline.agents.reviewer.picture_words import (
+    MAX_CHARS,
+    Captioner,
+    cad_caption,
+    caption_for,
+    opening_caption,
+    region_words,
+)
+
+
+@pytest.mark.parametrize(("tool", "args", "words"), [
+    ("set_camera_preset", {"preset": "iso"}, "Mesh, angled view"),
+    ("set_camera_preset", {"preset": "bottom"}, "Mesh, underneath"),
+    ("go_to_coordinates", {"patch_name": "car_wall", "preset": "front"}, "Car wall, front"),
+    ("go_to_coordinates", {"patch_name": "Airfoil"}, "Airfoil, close-up"),
+    ("toggle_patch", {"patch_name": "Part_1_Face_3", "visible": True}, "Face 3 shown"),
+    ("toggle_patch", {"patch_name": "farField", "visible": False}, "Without far field"),
+    ("inspect_region", {"region_name": "slice_x_centre"}, "Middle slice, x"),
+    ("inspect_region", {"region_name": "nearwall_z"}, "Layers at the wall, z"),
+    ("zoom", {"factor": 0.5}, "Zoomed out"),
+    ("zoom", {"factor": 3}, "Zoomed in"),
+    ("reset_view", {}, "Whole mesh"),
+])
+def test_a_viewer_tools_picture_reads_as_a_person_says_it(tool, args, words):
+    assert caption_for(tool, args) == words
+
+
+def test_a_tool_that_draws_nothing_has_no_caption_and_no_caption_names_a_tool():
+    assert caption_for("submit_findings", {}) == ""
+    for tool in ("zoom_to_region", "move_camera", "rotate_camera", "inspect_region", "toggle_patch"):
+        assert "_" not in caption_for(tool, {"region_name": "slice_y", "patch_name": "wall"})
+
+
+def test_a_long_name_is_cut_not_wrapped():
+    words = caption_for("toggle_patch", {"patch_name": "a_very_long_boundary_name_from_the_cad_file_export"})
+    assert len(words) <= MAX_CHARS and words.endswith("…")
+
+
+def test_a_move_from_where_the_camera_is_says_what_it_is_looking_at():
+    # four bare "Zoomed out" in a row told the reader nothing
+    say = Captioner()
+    assert [say("set_camera_preset", {"preset": "front"}), say("zoom", {"factor": 0.5}),
+            say("inspect_region", {"region_name": "slice_y"}), say("zoom", {"factor": 2}),
+            say("toggle_patch", {"patch_name": "inlet"}), say("rotate_camera", {})] == [
+        "Mesh, front", "Mesh, front, zoomed out", "Middle slice, y", "Mesh, front, zoomed in", "Inlet shown",
+        "Inlet shown, turned"]
+
+
+def test_the_opening_and_cad_views_have_their_own_words():
+    assert opening_caption(False) == "Whole mesh" and opening_caption(True) == "CAD vs mesh, whole body"
+    assert cad_caption(VIEW_THIN) == "CAD vs mesh, thin part" and cad_caption(VIEW_EDGE) == "CAD vs mesh, sharp edge"
+    assert cad_caption("unknown") == "CAD vs mesh"
+    assert region_words("blade_gap") == "Slice: blade gap"

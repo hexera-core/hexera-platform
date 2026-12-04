@@ -103,13 +103,15 @@ class _Publisher(RecordingExecutionPublisher):
         super().__init__("e2e", "reviewer")
         self.fail, self.sink = fail, sink
         self.pictures: list[tuple[str, str]] = []
+        self.captions: list[str] = []
 
-    async def ascreenshot(self, image_b64: str, op_id: str = "") -> None:
+    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
         self.pictures.append((op_id, image_b64))
+        self.captions.append(caption)
         if self.fail:
             raise RuntimeError("redis is down")
         if self.sink is not None:
-            self.sink.screenshot(image_b64, op_id=op_id)
+            self.sink.screenshot(image_b64, op_id=op_id, caption=caption)
 
 
 def _review(monkeypatch, tmp_path, rounds, *, mode=trace_policy.RAW, publisher=None, rerun=0,
@@ -231,7 +233,7 @@ def test_a_lost_claim_still_stops_the_review(monkeypatch):
     from meshpipeline.contracts.event_stream import StaleExecutionPublish
 
     class _Superseded(_Publisher):
-        async def ascreenshot(self, image_b64: str, op_id: str = "") -> None:
+        async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
             raise StaleExecutionPublish("another worker owns this run")
 
     monkeypatch.setattr(trace_policy, "current_mode", lambda: trace_policy.RAW)
@@ -275,7 +277,9 @@ class _FakeRedis:
         self.live.append(json.loads(payload))
 
 
-def test_the_durable_log_keeps_no_picture_bytes(monkeypatch, tmp_path):
+def test_the_durable_log_keeps_each_picture_and_its_caption_so_a_reload_shows_them(monkeypatch, tmp_path):
+    # owner, 3 Dec: "reviewer doesn't even give me pictures" - the log a reopened page replays from (ws.py, since=0)
+    # held no picture bytes, so a run not watched live showed no pictures at all
     from meshpipeline.adapters.event_stream.redis import JobPublisher
 
     sink = JobPublisher("e2e", "reviewer")
@@ -285,11 +289,74 @@ def test_the_durable_log_keeps_no_picture_bytes(monkeypatch, tmp_path):
 
     shots = [e for e in redis.log if e.get("type") == "screenshot"]
     assert len(shots) == 3, "three distinct pictures must be three logged events"
-    assert all("image" not in e for e in shots), "picture bytes reached the replay log"
+    assert [e["image"] for e in shots] == [_OPENING, _picture(1), _picture(2)]
+    assert [e["caption"] for e in shots] == ["Whole mesh", "Patch:inlet shown", "Patch:wall shown"]
     live = [e for e in redis.live if e.get("type") == "screenshot"]
-    assert [e["image"] for e in live] == [_OPENING, _picture(1), _picture(2)]
     assert [e["seq"] for e in live] == [e["seq"] for e in shots]
 
     # a retried publish of the same picture is the same event, not a second picture
     sink.screenshot(_picture(1), op_id="review-render:0:1")
     assert len([e for e in redis.log if e.get("type") == "screenshot"]) == 3
+
+
+def test_an_oversized_picture_goes_out_live_but_keeps_only_its_caption_in_the_log():
+    from meshpipeline.adapters.event_stream.redis import DURABLE_PICTURE_MAX, JobPublisher
+
+    sink = JobPublisher("e2e", "reviewer")
+    sink._redis = redis = _FakeRedis()
+    big = "A" * (DURABLE_PICTURE_MAX + 1)
+    sink.screenshot(big, op_id="review-render:0:1", caption="Mesh, front")
+    (logged,) = [e for e in redis.log if e.get("type") == "screenshot"]
+    assert "image" not in logged and logged["caption"] == "Mesh, front"
+    assert [e.get("image") for e in redis.live if e.get("type") == "screenshot"] == [big]
+
+
+def test_every_picture_carries_a_caption_and_the_cad_views_reach_the_page(monkeypatch, tmp_path):
+    # VER-21's CAD-beside-mesh close-ups were shown to the model and never to the page
+    import dataclasses
+
+    from meshpipeline.agents.reviewer.cad_views import VIEW_THIN
+
+    class _CadView:
+        view_id, image_b64, caption = VIEW_THIN, _picture(501), "the thin part"
+
+    class _CadRenderer(_Renderer):
+        async def initial_context(self):
+            return dataclasses.replace(await super().initial_context(), cad_opening=True, cad_views=(_CadView(),))
+
+    @contextlib.asynccontextmanager
+    async def _open(spec, ctx):
+        yield _CadRenderer()
+
+    pub = _Publisher()
+    _review(monkeypatch, tmp_path, [["patch:wall"]], publisher=pub)   # sets every other seam
+    pub = _Publisher()
+    monkeypatch.setattr(visual, "open_runtime", _open)
+    monkeypatch.setattr(visual, "execution_publisher", lambda *a, **k: pub)
+    monkeypatch.setattr(llm_router, "call_reviewer_with_tools", _Model([["patch:wall"]]))
+    asyncio.run(visual.node_reviewer({
+        "job_id": "e2e", "engine": "cfmesh", "purpose": "", "openfoam_workspace": str(tmp_path),
+        "mesh_manifest": _MANIFEST, "engine_params": {}, "retry_count": 0, "review_rerun_count": 0,
+        "geometry_source": _GEOMETRY_SOURCE, "request_txt": "mesh it", "review_brief_txt": "check it",
+        "user_id": "u", "executor_success": True}))
+    assert pub.pictures[:2] == [("opening-render:0", _OPENING), (f"cad-render:0:{VIEW_THIN}", _picture(501))]
+    assert pub.captions == ["CAD vs mesh, whole body", "CAD vs mesh, thin part", "Patch:wall shown"]
+
+
+def test_a_large_picture_is_sent_as_a_smaller_jpeg_and_a_small_one_as_it_is():
+    import io
+
+    from PIL import Image
+    im = Image.new("RGB", (1600, 1200))
+    px = im.load()
+    for x in range(0, 1600, 3):
+        for y in range(0, 1200, 7):
+            px[x, y] = ((x * 7) % 256, (y * 3) % 256, (x + y) % 256)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    png = base64.b64encode(buf.getvalue()).decode()
+    out = visual.compact_picture(png)
+    assert out.startswith("/9j/") and len(out) < len(png)
+    assert Image.open(io.BytesIO(base64.b64decode(out))).size[0] <= visual.PAGE_PICTURE_PX
+    # bytes that are no picture, or no smaller as a JPEG, go as they came
+    assert visual.compact_picture(_picture(1)) == _picture(1)
