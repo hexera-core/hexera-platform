@@ -536,3 +536,40 @@ def test_a_fresh_process_takes_on_the_settings_and_run_state_it_is_handed():
         clock.clear()
         clock.update(was_c)
         SQQ.CANARY_IDLE_S = was_flag
+
+
+def test_a_try_out_of_time_goes_again_without_the_cavity_remeshing_before_a_face_is_given_up(gm, monkeypatch):
+    # SHMESH-148: gmsh's 0 is ALL its topology methods; the next try is 110 (no cavity remeshing), no face lost
+    faces, rings, held = _plate_with_rings(gm)
+    real = SQQ._in_model_child
+    topos: list = []
+
+    def slow(gmsh, hold, hidden, factor, log, small, sizes, topo, *rest):
+        topos.append(topo)
+        if topo != SQQ.IN_MODEL_TOPO_LIGHT:
+            raise TimeoutError("ran out of time")
+        return real(gmsh, hold, hidden, factor, log, small, sizes, topo, *rest)
+
+    monkeypatch.setattr(SQQ, "_in_model_child", slow)
+    monkeypatch.setattr(SQQ, "_forked", lambda fn, _t: fn())
+    out = SQQ.whole_model(gm, faces, held, set(rings), budget_s=200.0)
+    assert topos[:2] == [SQQ.IN_MODEL_TOPO, SQQ.IN_MODEL_TOPO_LIGHT]
+    assert out["kept"] == len(faces) and not out.get("crash_faces")
+    assert out["topology_optimisation"] == "no cavity remeshing"
+
+
+def test_a_big_part_starts_without_the_cavity_remeshing(gm, monkeypatch):
+    faces, rings, held = _plate_with_rings(gm)
+    real = SQQ._in_model_child
+    topos: list = []
+
+    def seen(gmsh, hold, hidden, factor, log, small, sizes, topo, *rest):
+        topos.append(topo)
+        return real(gmsh, hold, hidden, factor, log, small, sizes, topo, *rest)
+
+    monkeypatch.setattr(SQQ, "IN_MODEL_TOPO_BIG", 10)
+    monkeypatch.setattr(SQQ, "_in_model_child", seen)
+    monkeypatch.setattr(SQQ, "_forked", lambda fn, _t: fn())
+    out = SQQ.whole_model(gm, faces, held, set(rings), budget_s=200.0)
+    assert topos and set(topos) == {SQQ.IN_MODEL_TOPO_LIGHT}
+    assert out["kept"] == len(faces) and out.get("topology_light")

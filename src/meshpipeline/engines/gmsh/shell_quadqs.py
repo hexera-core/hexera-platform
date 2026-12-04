@@ -2143,6 +2143,17 @@ IN_MODEL_FIRST_SHRINK = 1.0
 #: gmsh's Mesh.QuadqsTopologyOptimizationMethods in the model (None: gmsh's own, its cavity remeshing on - the fewest
 #: irregular nodes; the same part may come out a little differently each time, which the product allows)
 IN_MODEL_TOPO: int | None = None
+#: SHMESH-148: THE QUAD MESHER NEVER SPENDS MINUTES ON ITS CAVITY REMESHING. gmsh's option is three digits, each a
+#: method on (100 patterns on simple faces, 010 disk remeshing, 001 cavity remeshing); 0 is gmsh's own - ALL of them,
+#: not none. IN_MODEL_TOPO_LIGHT (110: all but the cavity remeshing) is used from the first try when the first mesh has
+#: more than IN_MODEL_TOPO_BIG elements, and for the next try when a try runs out of time or sticks, before any face
+#: is given up; _TOPO_OFF (100: the face patterns only) is the last. Why: a flanged pan's whole model (32k elements)
+#: spent 5 min in the cavity remeshing - each try cut at its clock, a face given up, the same again, then the retry
+#: "without" it ran with 0, all on again - and the route was dropped; at 40k quads the mesher alone took 66 s with
+#: it and 12 s with 110 (11 s with 100), and at 148k it did not finish in 15 min
+IN_MODEL_TOPO_LIGHT: int | None = 110
+IN_MODEL_TOPO_BIG = 15000
+_TOPO_OFF = 100
 #: a new mesh with more than IN_MODEL_FOLD_SHARE of its quads (and more than the first mesh had) at a scaled Jacobian
 #: under IN_MODEL_MIN_JAC (folded or flat) is not kept; fewer are left to the steps after it (the mend, the split of a
 #: quad past Nastran's limits), and the mesh they deliver is checked whole (shell_adapter: a whole route that delivers
@@ -3640,7 +3651,10 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
              sum(1 for c in cs_ if len({int(x) for x in gmsh.model.getAdjacencies(1, c)[1]}) == 1),
              round(2.0 * float(gmsh.model.occ.getMass(2, int(t))) / per_, 3) if per_ > 0 else None,
              round(float((face_size or {}).get(t, 0.0) or 0.0), 3)])
-    topo: list[int | None] = [IN_MODEL_TOPO]
+    big = bool(IN_MODEL_TOPO_BIG and IN_MODEL_TOPO_LIGHT is not None and first_count > IN_MODEL_TOPO_BIG)
+    topo: list[int | None] = [IN_MODEL_TOPO_LIGHT if big else IN_MODEL_TOPO]
+    if big:
+        out["topology_light"] = int(first_count)          # (SHMESH-148: a big part, no cavity remeshing from the start)
     floor = IN_MODEL_FLOOR * float(low) if (IN_MODEL_FLOOR and low) else None
     aim = bool(IN_MODEL_AIM and face_size and all(float(face_size.get(t, 0.0) or 0.0) > 0 for t in fset))
     cap_ = {t: IN_MODEL_AIM_CAP * float(face_size[t]) for t in fset} if (aim and face_size) else None
@@ -3694,12 +3708,17 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 # run, the record's other figures do not)
                 out.setdefault("stops", []).append([kind, f_])
                 out.setdefault("stops_s", []).append([round(time.monotonic() - t0, 1), _log_tail(log)])
+                if IN_MODEL_TOPO_LIGHT is not None and kind != "stopped" and topo[0] != IN_MODEL_TOPO_LIGHT:
+                    # SHMESH-148: out of time (or stuck) with the cavity remeshing on - the next try without it,
+                    # before any face is given up (each face given up cost a whole try more on a pan: 5 minutes)
+                    topo[0] = IN_MODEL_TOPO_LIGHT
+                    continue
                 if (f_ is not None and f_ in fset and f_ not in crash and f_ not in hidden
                         and len(crash) < IN_MODEL_CRASH_MAX):
                     crash.append(f_)
                     continue
-                if topo[0] != 0 and stops <= IN_MODEL_CRASH_MAX + 1:
-                    topo[0] = 0
+                if topo[0] != _TOPO_OFF and stops <= IN_MODEL_CRASH_MAX + 1:
+                    topo[0] = _TOPO_OFF
                     continue
                 no(f"the quad mesher {kind} on every try")
                 break
@@ -3822,7 +3841,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
     if crash:
         out["crash_faces"] = len(crash)
     if topo[0] != IN_MODEL_TOPO:
-        out["topology_optimisation"] = "off"
+        out["topology_optimisation"] = {IN_MODEL_TOPO_LIGHT: "no cavity remeshing", _TOPO_OFF: "face patterns only"}.get(
+            topo[0], "off")
     if local:
         out["small_faces"] = len(local)
     if best is None:
