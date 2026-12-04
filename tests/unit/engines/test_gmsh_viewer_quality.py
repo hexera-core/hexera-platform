@@ -58,7 +58,7 @@ def _assert_aligned(resp: dict) -> dict:
         for field in ("non_ortho_b64", "skewness_b64", "aspect_ratio_b64"):
             assert len(_f32(qf["patches"][name][field])) == n
         assert np.isfinite(_f32(qf["patches"][name]["non_ortho_b64"])).all()
-    assert qf["metrics"]["non_ortho"]["limit"] == 70.0      # VER-2's one bar (contracts/mesh_limits)
+    assert qf["metrics"]["non_ortho"]["limit"] == 70.0         # (the verdict's own bar, VER-new2)
     return qf
 
 

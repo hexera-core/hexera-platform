@@ -2,7 +2,7 @@
 # Boundaries: shared constants only - the two OpenFOAM-family engines read them so a solver limit is stated once.
 from __future__ import annotations
 
-from meshpipeline.contracts.mesh_limits import NON_ORTHO_LIMIT as _NON_ORTHO_LIMIT
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.engines.review_types import Criterion
 
 #: Verified citations, curated by hand.
@@ -19,20 +19,17 @@ FATAL_TOPOLOGY = Criterion(
     evidence_url=OF_MESH_VALIDITY,
 )
 
-#: ONE NON-ORTHOGONALITY BAR (VER-2 already says "one bar for every engine"): the advisory the reviewer reads and the viewer paints is VER-2's verdict
-#: limit, never a second number. It was 65 here while the verdict held the mesh to 70, so one run said "limit at most
-#: 70" in its message and "limit 65°" in its result panel, and the reviewer cited "the stated 65° advisory"
-#: (dev-areen windsor, 3 Dec). The meshers' own meshQualityControls (maxNonOrtho 65) are a build setting that keeps
-#: a margin under the bar, and stay as they are.
-#: VER-2's limit is stated once, in contracts/mesh_limits (imported above as _NON_ORTHO_LIMIT)
+#: VER-new2: the verdict's own bar (contracts/quality_limits), so the heatmap, the report table, the reviewer's rubric
+#: and the candidate ranking tell the user the limit the verdict judges by. It read 65 (snappyHexMesh's maxNonOrtho
+#: default) while the verdict held 70: a mesh at 65.9 was "past a limit" on the panel and a pass in the verdict.
 MAX_NON_ORTHO = Criterion(
     key="max_non_ortho", label="Max face non-orthogonality within solver tolerance",
-    op="<=", threshold=_NON_ORTHO_LIMIT, gating=False,
+    op="<=", threshold=_QL.NON_ORTHO_LIMIT, gating=False,
     rationale=(
-        f"{_NON_ORTHO_LIMIT:.0f}° is the verdict's non-orthogonality limit (VER-2, checkMesh's severe "
-        "non-orthogonality): above it, gradient/laplacian discretisation degrades and needs "
+        f"{_QL.NON_ORTHO_LIMIT:.0f}° is checkMesh's own bar (it counts faces past it as severely "
+        "non-orthogonal): above it, gradient/laplacian discretisation degrades and needs "
         "non-orthogonal correctors. Advisory - the FV solvability gate is the hard check."),
-    evidence_url=OF_SNAPPY_GUIDE,
+    evidence_url=OF_MESH_VALIDITY,
 )
 
 __all__ = ["FATAL_TOPOLOGY", "MAX_NON_ORTHO", "OF_MESH_VALIDITY", "OF_SNAPPY_GUIDE"]

@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from meshpipeline.contracts.mesh_limits import NON_ORTHO_LIMIT as _NON_ORTHO_LIMIT
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.engines.size_smoothness import WALL_FRONT_LIMIT as _SIZE_FRONT_LIMIT
 
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
@@ -36,11 +36,12 @@ _ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "n
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"
-#: VER-2's one non-orthogonality bar for every flow mesh (degrees; stated once, in contracts/mesh_limits) and its label
-NON_ORTHO_LIMIT = _NON_ORTHO_LIMIT
+#: VER-2's one non-orthogonality bar for every flow mesh (degrees; VER-new2: one number, contracts/quality_limits) and
+#: its row's label
+NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
 NON_ORTHO_LABEL = "Worst face non-orthogonality"
 #: past this a solver's non-orthogonal correction no longer holds the solution (the row's words say so)
-NON_ORTHO_SOLVER_CEILING = 85.0
+NON_ORTHO_SOLVER_CEILING = _QL.NON_ORTHO_SOLVER_CEILING
 #: every flow engine whose mesh is a finite-volume mesh judged by checkMesh's measure, gmsh aside (it also builds FEA
 #: meshes, so its row names the flows)
 _FLOW_FV = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid")

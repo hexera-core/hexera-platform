@@ -14,8 +14,8 @@ from meshpipeline.engines.verdict_limits import fea_limits
 
 JAC = "Jacobian > 0.6 (1% between 0.6 and 0.4 is acceptable)"
 #: a welded column's shell as the result screen showed it: every figure inside Nastran's own limits, some past our
-#: usual targets (skew 35.8 under 45, quad corners 40.84 and 149.8, Jacobian ratio 0.517 under 0.6)
-FIGURES = {"jacobian_ratio": 0.517, "aspect": 3.1, "warp_deg": 4.0, "skew_deg": 35.8, "taper": 0.3,
+#: usual targets (skew 35.8 under 45, quad corners 40.84 and 149.8, Jacobian 0.517 under 0.6)
+FIGURES = {"jacobian": 0.517, "aspect": 3.1, "warp_deg": 4.0, "skew_deg": 35.8, "taper": 0.3,
            "min_angle_quad": 40.84, "max_angle_quad": 149.8, "min_angle_tria": 31.0, "max_angle_tria": 110.0}
 
 
@@ -46,7 +46,7 @@ def test_with_the_users_limits_in_force_nothing_of_ours_is_past_a_limit():
     assert SD.also_measured(q) == (
         "Also measured against our usual shell targets, not judged while your own limits are in force: skew 35.8 (our "
         "target at least 45); smallest corner angle, quads 40.84 (our target at least 45); largest corner angle, quads "
-        "149.8 (our target at most 135); worst element shape 0.517 (our target at least 0.6).")
+        "149.8 (our target at most 135); worst element, Jacobian 0.517 (our target at least 0.6).")
 
 
 def test_the_result_is_judged_by_the_users_line_and_the_header_is_neutral(tmp_path):

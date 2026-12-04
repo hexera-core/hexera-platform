@@ -201,7 +201,7 @@ def test_attach_colours_only_the_patches_the_response_draws():
     VQ.attach_volume_quality(resp, CUBE, [KUHN], CUBE_SIDES)
     qf = resp["quality_fields"]
     assert set(qf["patches"]) == {"x0", "z1"}
-    assert qf["metrics"]["non_ortho"]["limit"] == VQ.NON_ORTHO_LIMIT == 70.0     # VER-2's one bar
+    assert qf["metrics"]["non_ortho"]["limit"] == VQ.NON_ORTHO_LIMIT == 70.0     # (the verdict's, VER-new2)
 
 
 def test_volume_quality_stays_free_of_engine_knowledge():

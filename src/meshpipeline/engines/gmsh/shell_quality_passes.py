@@ -161,7 +161,7 @@ class Remesher(Protocol):
         ...
 
 
-_PLAIN = {"jacobian":"worst element shape (Jacobian)", "jacobian_ratio": "worst element shape (Jacobian)",
+_PLAIN = {"jacobian": "worst element shape (Jacobian)",
           "aspect": "worst aspect ratio", "warp_deg": "worst warpage", "skew_deg": "worst skew",
           "taper": "worst taper", "min_angle_quad": "smallest quad corner angle",
           "max_angle_quad": "largest quad corner angle", "min_angle_tria": "smallest triangle corner angle",
@@ -169,7 +169,7 @@ _PLAIN = {"jacobian":"worst element shape (Jacobian)", "jacobian_ratio": "worst 
           "max_angle": "largest corner angle"}
 _DEGREES = ("warp_deg", "skew_deg", "min_angle_quad", "max_angle_quad", "min_angle_tria", "max_angle_tria",
             "min_angle", "max_angle")
-_QUAD_KEYS = ("aspect", "warp_deg", "skew_deg", "taper", "min_angle_quad", "max_angle_quad", "jacobian_ratio")
+_QUAD_KEYS = ("aspect", "warp_deg", "skew_deg", "taper", "min_angle_quad", "max_angle_quad", SQ.JACOBIAN)
 _TRIA_KEYS = ("aspect", "skew_deg", "min_angle_tria", "max_angle_tria")
 
 
@@ -200,8 +200,14 @@ def lines_in_force(applied: Mapping, requirements: Mapping | None) -> list[dict]
         for key, op, limit, _source in SQ.LIMITS:
             shapes = {s: key for s, keys in (("quad", _QUAD_KEYS), ("tria", _TRIA_KEYS)) if key in keys}
             name, deg = _name_of(shapes)
-            out.append({"kind": "ours", "id": key, "shapes": shapes, "op": op, "bound": float(limit), "name": name,
-                        "deg": deg})
+            row = {"kind": "ours", "id": key, "shapes": shapes, "op": op, "bound": float(limit), "name": name,
+                   "deg": deg}
+            if key == SQ.JACOBIAN:
+                # (VER-new1: the passes steer by their own guard, the corner sine ratio, as they always did; what
+                # they say of this line is the Jacobian the verdict reports: `told`)
+                g_key, g_op, g_limit = SQ.CORNER_GUARD
+                row.update(id=g_key, shapes={"quad": g_key}, op=g_op, bound=float(g_limit), told=key)
+            out.append(row)
     for shape, key, op, limit, card in SQ.NASTRAN_LIMITS:
         out.append({"kind": "solver", "id": card, "shapes": {shape: key}, "op": op, "bound": float(limit),
                     "name": f"elements past Nastran's {card}", "deg": False})
@@ -241,7 +247,19 @@ def _measure(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None) ->
     """The mesh measured as the verdict reads it: the figures, Nastran's counts, validity and the report rows."""
     q = SQ.measure(mesh)
     rep = SR.report(mesh, requirements, applied.get("sizing"), places=applied.get("places")) if requirements else None
-    return {"q": q, "rep": rep, "rows": {r.get("id"): r for r in ((rep or {}).get("rows") or [])}}
+    return {"q": q, "rep": rep, "rows": {r.get("id"): r for r in ((rep or {}).get("rows") or [])},
+            "guard": SQ.guard_figures(mesh)}
+
+
+def _told(state: Mapping, ln: Mapping, s: Mapping) -> dict:
+    """A line's summary as the user is told it: the guard's line (CORNER_GUARD) reads the Jacobian the verdict
+    reports (VER-new1), every other line its own summary `s`."""
+    key = ln.get("told")
+    if not key:
+        return dict(s)
+    q = state["q"]
+    n = int((q.get("past_limits") or {}).get(key) or 0)
+    return {"past": n > 0, "worst": ((q.get("figures") or {}).get(key) or {}).get("worst"), "n": n, "beyond": n}
 
 
 def _summary(state: Mapping, lines: list[dict]) -> list[dict]:
@@ -254,6 +272,10 @@ def _summary(state: Mapping, lines: list[dict]) -> list[dict]:
             r = rows.get(ln["id"]) or {}
             out.append({"past": SR.missed(r), "worst": r.get("worst"), "n": int(r.get("outside") or 0),
                         "beyond": int(r.get("beyond") or 0)})
+        elif ln["kind"] == "ours" and ln.get("told"):
+            g = (state.get("guard") or {}).get(ln["id"]) or {}
+            n = int(g.get("past") or 0)
+            out.append({"past": n > 0, "worst": g.get("worst"), "n": n, "beyond": n})
         elif ln["kind"] == "ours":
             w = ((q.get("figures") or {}).get(ln["id"]) or {}).get("worst")
             n = int((q.get("past_limits") or {}).get(ln["id"]) or 0)
@@ -1717,6 +1739,7 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
     lines = lines_in_force(applied, requirements)
     t0 = clock()
     state = _measure(mesh, applied, requirements)
+    first_state = state
     summ = _summary(state, lines)
     past_cols = [j for j, s in enumerate(summ) if s["past"]]
     if not past_cols:
@@ -1818,7 +1841,8 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
                 rec["stalled"] += 1
             summ = _summary(kept_state, lines)
             if ok:
-                PROG.quality_pass(int(rec["kept"]), kept_mesh, lines, summ)     # (the run's live line and frame)
+                PROG.quality_pass(int(rec["kept"]), kept_mesh, lines,           # (the run's live line and frame)
+                                  [{**_told(kept_state, ln, s), "past": s["past"]} for ln, s in zip(lines, summ, strict=True)])
             past_cols = [j for j, s in enumerate(summ) if s["past"]]
             if not past_cols:
                 rec["stopped"] = "every figure inside its limit"
@@ -1884,10 +1908,13 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
                 rec["census"] = {"failed": f"{type(exc).__name__}: {str(exc)[:200]}"}
     after = _summary(state, lines)
     rec["lines"] = []
-    for ln, a, b in zip(lines, before, after, strict=True):
-        if not a["past"]:
+    for ln, a0, b0 in zip(lines, before, after, strict=True):
+        if not a0["past"]:
             continue
-        rec["lines"].append({"kind": ln["kind"], "id": ln["id"], "name": ln["name"], "deg": ln["deg"],
+        # (VER-new1: the guard's line is told by the Jacobian the verdict reports, before and after)
+        a, b = _told(first_state, ln, a0), _told(state, ln, b0)
+        rec["lines"].append({"kind": ln["kind"], "id": ln.get("told") or ln["id"], "name": ln["name"],
+                             "deg": ln["deg"],
                              "before": a["worst"], "after": b["worst"], "n_before": a["n"], "n_after": b["n"],
                              "still_past": b["past"],
                              "improved": bool(rec["kept"]) and (_better(b["worst"], a["worst"], ln["op"])
