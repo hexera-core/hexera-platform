@@ -1375,10 +1375,10 @@ def leak_neck(soup_T: np.ndarray, seed: np.ndarray, *, cells: int = NECK_GRID_CE
     W = np.zeros(grid.n, bool)
     W[raster(soup_T, grid)] = True
     W = W.reshape(grid.shape)
-    s = grid.index(seed)
-    if W[s]:
-        return None
     D = ndimage.distance_transform_edt(~W)
+    s = _neck_start(grid, W, D, soup_T, np.asarray(seed, float))
+    if s is None:
+        return None
     border = np.zeros_like(W)
     border[[0, -1], :, :] = border[:, [0, -1], :] = border[:, :, [0, -1]] = True
     st = ndimage.generate_binary_structure(3, 1)
@@ -1412,6 +1412,18 @@ def leak_neck(soup_T: np.ndarray, seed: np.ndarray, *, cells: int = NECK_GRID_CE
     if not neck.any():
         return None
     return grid.centre(np.argwhere(neck).mean(axis=0)), 2.0 * t * grid.h
+
+
+def _neck_start(grid, W: np.ndarray, D: np.ndarray, soup_T: np.ndarray, seed: np.ndarray):
+    """INT-tmp12: where the widest way out is measured from. An opening's seed stands just inside its lid: the search
+    took only clearances up to the seed's own, so a hole wider than twice that gave no place (b001_075: seeds 1.9 mm
+    from their lids, a 5.8 mm way out), and a seed whose cube held the lid gave none either. The nearest free cube the
+    line from the seed reaches without crossing a triangle stands in for a wall cube, then up the clearance to the
+    passage's middle. None when there is no such cube."""
+    from meshpipeline.cad.leak_grid import climb, start_cube
+    T = np.asarray(soup_T, float).reshape(-1, 3, 3)
+    s = start_cube(~W, grid.origin, grid.h, grid.index(seed), seed, T, T.min(axis=1), T.max(axis=1))
+    return None if s is None else climb(~W, D, s)
 
 
 #: the leak locator doubles the wrap size up to this many times (never past half the smallest opening)

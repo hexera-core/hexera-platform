@@ -41,6 +41,9 @@ FLAT_COS = math.cos(math.radians(3.0))
 #: A surface passes through itself (shells overlapping in the part's material) when at least this
 #: share of its area lies inside the material on both sides (INS-5's refusal names it).
 SELF_OVERLAP_SHARE = 0.002
+#: INT-tmp12: a leak up to this many of the leak test's coarse cubes wide is a narrow gap a mesher's cells close
+#: (named, never a stop) - what the test's wall thickened up to four cubes used to close, (2 x 4 - 1) cubes.
+LEAK_NOTE_CUBES = 7.0
 #: The seed must stand at least this share of its opening's radius clear of every face.
 SEED_CLEARANCE = 0.02
 #: A blunt closed tube end (cad/lumen) is cut at most TIP_DEPTH of the opening's radius deep, and
@@ -529,7 +532,7 @@ def _stage_triangles(tris, *, intake_patches: list | None, input_kind: str, surf
     # the seed stays inside the staged boundary
     from meshpipeline.cad.inside_space import LEAK_CELLS, leak_test
     try:
-        leak, tested = leak_test(V, F, seed, cells=LEAK_CELLS) if leak_check else (None, {"skipped": True})
+        leak, tested = leak_test(V, F, seed, cells=LEAK_CELLS, lids=is_lid) if leak_check else (None, {"skipped": True})
     except Exception as exc:  # noqa: BLE001 - a test that cannot run is recorded, never a verdict
         leak, tested = None, {"error": f"{type(exc).__name__}: {exc}"[:200]}
     if close_leaks and not fluid_body:
@@ -541,7 +544,7 @@ def _stage_triangles(tris, *, intake_patches: list | None, input_kind: str, surf
         if covered.get("cover_triangles"):
             facts.update(_verify(V, F, L, list(matched), wall, is_lid=is_lid))
             try:
-                leak, tested = leak_test(V, F, seed, cells=LEAK_CELLS)
+                leak, tested = leak_test(V, F, seed, cells=LEAK_CELLS, lids=is_lid)
             except Exception as exc:  # noqa: BLE001 - recorded, never a verdict
                 leak, tested = None, {"error": f"{type(exc).__name__}: {exc}"[:200]}
         facts["leaks_closed"] = covered
@@ -563,13 +566,16 @@ def _stage_triangles(tris, *, intake_patches: list | None, input_kind: str, surf
                                  "lid_crossings": facts.get("lid_crossings"), "flood_sealed": flood},
                       "words": ("every edge of the fluid boundary is on two faces" if facts.get("watertight")
                                 else "the fluid boundary has edges not on two faces") + "; " + flood_words + "."})
-    if leak is not None and (math.isfinite(leak.width) or (facts.get("watertight") and not facts.get("lid_crossings"))):
+    # INT-tmp12: every leak has a width now; one up to LEAK_NOTE_CUBES of the test's coarse cubes is the narrow gap
+    # the thickened wall used to close (named, never a stop, as before)
+    narrow = leak is not None and leak.width <= LEAK_NOTE_CUBES * float(tested.get("cell_m") or 0.0)
+    if leak is not None and (narrow or (facts.get("watertight") and not facts.get("lid_crossings"))):
         # a gap a few cubes wide (a mesher's own cells close it) is named in the record, never a
         # stop; and a closed, uncrossed boundary the flood still got out of is a grid artefact at a
         # gap finer than its cubes. Only a WIDE way out - one no thickening of the wall closes, so
         # every mesher would fill the outside too - stops the staging. Either way the gap is never
         # patched here: a gap that is not an opening is a CAD defect, left to the CAD repair stage.
-        if math.isfinite(leak.width):
+        if narrow:
             decisions.append({"stage": "fluid_region", "decided": "surface gap", "value": "needs CAD repair",
                               "rule": "INS-5", "inputs": {"leak_mm": leak_facts.get("leak_mm"),
                                                           "gap_mm": leak_facts.get("gap_mm")},
@@ -579,14 +585,20 @@ def _stage_triangles(tris, *, intake_patches: list | None, input_kind: str, surf
                                        "for the mesher's cells to close, and is not patched here: this needs CAD repair."})
         leak = None
     if leak is not None:
-        raise InternalSurfaceError(
+        err = InternalSurfaceError(
             "the closed fluid boundary leaks: the space flooded from the point inside the flow gets out at "
             f"about ({leak.point[0] * 1000:.1f}, {leak.point[1] * 1000:.1f}, {leak.point[2] * 1000:.1f}) mm"
-            + (f", through a gap about {leak.width * 1000:.2g} mm wide" if math.isfinite(leak.width) else "")
+            + (f", through a gap about {leak.width * 1000:.3g} mm wide" if math.isfinite(leak.width) else "")
             + ". If an opening is there, it is not closed: add it on the picture (or mark it as not an opening), then "
             "run again. If no opening is there, the surface has a gap: "
             + (f"leaks up to {float(close_leaks) * 1000:.3g} mm were closed and this one is wider - raise the leak "
                "size on the picture, or this needs CAD repair." if close_leaks else "this needs CAD repair."))
+        # INT-tmp12: the way out's place, width and the passage beside it (mm), for the engine that settles it
+        err.leak = {"at_mm": [round(float(v) * 1000.0, 2) for v in leak.point],  # type: ignore[attr-defined]
+                    "width_mm": round(leak.width * 1000.0, 3) if math.isfinite(leak.width) else None,
+                    "passage_mm": round(leak.passage * 1000.0, 3) if math.isfinite(leak.passage) else None,
+                    "closed_up_to_mm": round(float(close_leaks) * 1000.0, 4) if close_leaks else None}
+        raise err
     if left_as_wall:
         facts["left_as_wall"] = dict(left_as_wall)
         decisions.append({"stage": "openings", "decided": "an opening that matches nothing", "value": "left as wall",
