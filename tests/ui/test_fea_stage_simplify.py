@@ -118,6 +118,25 @@ def test_unticking_mesh_as_uploaded_gives_the_box_back(live):
     assert live.evaluate(f"{root}.querySelector('.sc-asis').hidden") is True
 
 
+def test_unticking_mesh_as_uploaded_with_repair_cad_only_still_chosen_keeps_the_box_held(live):
+    # "Repair CAD only", then "Mesh my file as uploaded" ticked and unticked: the radios come back after the box's own
+    # listener ran - read again once the change is handled, the repair-only choice still holds the box
+    import time
+    sid = "feasimpbackstand"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True))
+    root = f"document.getElementById('gstage-{sid}')"
+    disabled = f"{root}.querySelector('input[name=\"fea-simplify\"]').disabled"
+    live.evaluate(f"{root}.querySelector('.rc-choice input[type=\"radio\"][value=\"standalone\"]').click()")
+    assert live.evaluate(disabled) is True
+    live.evaluate(f"{root}.querySelector('.rc-asis-box').click()")             # as uploaded
+    live.evaluate(f"{root}.querySelector('.rc-asis-box').click()")             # and back
+    time.sleep(0.2)
+    assert live.evaluate(f"{root}.querySelector('.rc-choice input[type=\"radio\"][value=\"standalone\"]').checked")
+    assert live.evaluate(disabled) is True
+    note = live.evaluate(f"(() => {{ const n = {root}.querySelector('.sc-asis'); return n.hidden ? '' : n.textContent; }})()")
+    assert "Repair CAD only" in note
+
+
 def test_the_box_names_the_budget_the_deployment_runs(live):
     sid = "feasimpbudget"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify_budget_pct=0.5))

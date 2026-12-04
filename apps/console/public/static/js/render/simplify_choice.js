@@ -160,7 +160,9 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
     if (box) box.disabled = !!why;
     if (note) { note.hidden = !why; note.textContent = why; }
   };
-  if (asIs) asIs.addEventListener("change", follow);
+  // the as-uploaded box's own listener runs before repair_choice's (on the document) gives the radios back: read again
+  // once this change has been handled, so a "Repair CAD only" still chosen holds the box when it is unticked
+  if (asIs) asIs.addEventListener("change", () => { follow(); setTimeout(follow, 0); });
   for (const r of root.querySelectorAll('.rc-choice input[type="radio"]')) r.addEventListener("change", follow);
   follow();
 }

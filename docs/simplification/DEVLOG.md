@@ -2620,3 +2620,14 @@ Kept, with reasons:
 
 Kept, with reasons:
 - The branch's size (the split, above).
+
+## 2026-12-06 - a sixty-first review: one rollout hazard (the sixtieth's) and one form slip fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the sixtieth's seal put the token IN FRONT of the archive: an API or worker on an image from before it hands those bytes to `np.load`, which fails - every face pick on a newly checked part errors until both are redeployed | the token is one more array inside the archive (`map_id`): a reader from before reads the arrays it knows and ignores it, and `_load` still reads a map under no token but its own. Tests: the plain reader reads a sealed map; a map from before the seal loads |
+| 2 | "Repair CAD only", then "Mesh my file as uploaded" ticked and unticked, gave the Simplify box back: its listener ran before `repair_choice.js` (on the document) gave the radios back, so "Repair CAD only" read as not chosen | read again once the change has been handled (`setTimeout(follow, 0)`): the repair-only choice still holds the box. A browser test, failing on the old code. Console copy identical |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The branch's size (the split, above).

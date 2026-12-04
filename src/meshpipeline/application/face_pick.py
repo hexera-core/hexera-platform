@@ -20,9 +20,11 @@ FACT_KEY = "face_map"
 OBJECT_NAME = "faces.npz"
 #: Picks allowed on one message or note.
 MAX_PICKS = 20
-#: the stored map starts with this and its token, so a token loads only its own map (_load): the object is one per
-#: session, and a check that kept a new map but had not yet recorded its token would otherwise pair the two
-_SEALED = b"FPTK1"
+#: the stored map carries its token as one more array of the .npz, so a token loads only its own map (_load): the object
+#: is one per session, and a check that kept a new map but had not yet recorded its token would otherwise pair the two.
+#: Inside the archive, not in front of it: a reader that predates it (cad/face_map.from_bytes) reads the arrays it
+#: knows and ignores this one, so an API and a worker on different images both still read every map
+MAP_ID_ARRAY = "map_id"
 _CACHE_SIZE = 4
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
@@ -42,7 +44,7 @@ def keep(session_id: str, fm) -> dict | None:
         token = uuid.uuid4().hex
         with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
             path = Path(tmp) / OBJECT_NAME
-            path.write_bytes(_SEALED + token.encode("ascii") + FM.to_bytes(fm))
+            path.write_bytes(_sealed(FM.to_bytes(fm), token))
             get_object_store().upload_file(local_path=path, object_key=object_key(session_id))
         return {"token": token, "faces": len(fm.names), "triangles": int(len(fm.tris)), "basis": fm.basis}
     except Exception as exc:  # noqa: BLE001 - no face pick, never a failed check
@@ -63,21 +65,43 @@ def _load(session_id: str, token: str):
         data = get_object_store().get_bytes(object_key=object_key(session_id))
     except ObjectNotFound:
         return None
-    if data.startswith(_SEALED):
-        sealed = data[len(_SEALED):len(_SEALED) + 32].decode("ascii", errors="replace")
-        if sealed != token:
-            # A NEWER MAP stands where this token's was (the check kept it and has not recorded its token yet, or
-            # recorded it since): never read under a token that is not its own - the marks it would check name
-            # faces of another numbering. Not cached: the token in force will load it
-            return None
-        data = data[len(_SEALED) + 32:]
-    # a map kept before the seal: read as the session's one map, as it always was
+    sealed = _seal_of(data)
+    if sealed is not None and sealed != token:
+        # A NEWER MAP stands where this token's was (the check kept it and has not recorded its token yet, or recorded
+        # it since): never read under a token that is not its own - the marks it would check name faces of another
+        # numbering. Not cached: the token in force will load it. (A map kept before the seal has none: read as the
+        # session's one map, as it always was)
+        return None
     fm = FM.from_bytes(data)
     with _lock:
         _cache[key] = fm
         while len(_cache) > _CACHE_SIZE:
             _cache.popitem(last=False)
     return fm
+
+
+def _sealed(npz: bytes, token: str) -> bytes:
+    """`npz` (cad/face_map.to_bytes) with MAP_ID_ARRAY added."""
+    import io
+
+    import numpy as np
+    with np.load(io.BytesIO(npz), allow_pickle=False) as z:
+        arrays = {k: z[k] for k in z.files}
+    buf = io.BytesIO()
+    np.savez_compressed(buf, **arrays, **{MAP_ID_ARRAY: np.array(token)})
+    return buf.getvalue()
+
+
+def _seal_of(data: bytes) -> str | None:
+    """The token a stored map was sealed with, or None for a map kept before the seal (or not an archive)."""
+    import io
+
+    import numpy as np
+    try:
+        with np.load(io.BytesIO(data), allow_pickle=False) as z:
+            return str(z[MAP_ID_ARRAY]) if MAP_ID_ARRAY in z.files else None
+    except Exception:  # noqa: BLE001 - from_bytes says what is wrong with it
+        return None
 
 
 def snapshot(session_id: str):

@@ -218,16 +218,20 @@ def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):
     assert face_pick.snapshot(SID)[2] == newer["token"] != old
 
 
-def test_a_map_kept_before_the_seal_still_loads(store, monkeypatch, tmp_path):
+def test_a_map_kept_before_the_seal_still_loads_and_a_reader_before_it_reads_a_sealed_map(store, monkeypatch,
+                                                                                            tmp_path):
     from meshpipeline.cad import face_map as FM
     facts = _checked(store, monkeypatch, _plate_step(tmp_path))
     key = gc.check_object_key(SID, "faces.npz")
     token = facts[face_pick.FACT_KEY]["token"]
-    store.objects[key] = store.objects[key][len(face_pick._SEALED) + 32:]   # as written before: the map alone
+    sealed = store.objects[key]
+    # an API or worker on an image from before the seal reads it with the plain reader: the token is just one more array
+    assert len(FM.from_bytes(sealed).names) == facts[face_pick.FACT_KEY]["faces"]
+    # and a map written before the seal (the plain archive) loads under any token, as it always did
+    store.objects[key] = FM.to_bytes(FM.from_bytes(sealed))
     face_pick._cache.clear()
     fm = face_pick._load(SID, token)
     assert fm is not None and len(fm.names) == facts[face_pick.FACT_KEY]["faces"]
-    assert FM.to_bytes(fm)
 
 
 def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypatch, tmp_path):
