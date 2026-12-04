@@ -29,7 +29,8 @@ def test_success_is_truthful_and_names_the_engine():
     fr = _build()
     msg = render_message(fr)
     assert "completed successfully" in msg and "Engine: cfMesh" in msg
-    assert "ready to download" in msg and "Review: passed" in msg
+    # the download button sits beside the mesh: a ready file is not said again in the text (RESULT-1)
+    assert "Required deliverable" not in msg and "Review: passed" in msg
     assert fr.outcome_code == "success" and fr.failure_category is None
 
 
