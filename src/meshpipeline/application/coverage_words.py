@@ -16,7 +16,8 @@ The model's words are kept where they hold. What a sentence may say about layer 
 - a coverage share that is not the run's measured figure (layer_coverage_pct, or one wall's own coverage_pct, within
   half a point) is refused - unless it is a bar the sentence states ("the check needs 80%");
 - each refused sentence is dropped and the measured figure is said once, after what is kept: "Measured: wall layers
-  cover 26% of the wall (body 24%, wheels 31%)." Which check refused is logged.
+  cover 26% of the wall (body 24%, wheels 31%)." A kept sentence that states a coverage share goes too, so the
+  figure is not said twice ("only 25.47%" beside "25%"). Which check refused is logged.
 """
 from __future__ import annotations
 
@@ -111,7 +112,16 @@ def one_figure(text: str, quality: Mapping | None) -> str:
         return t
     logger.info("%s: %d coverage sentence(s) refused (%s)", RULE, len(refused), ", ".join(w for _, w in refused))
     said = measured_words(f)
+    if said:
+        # the measured sentence says the figure: a kept sentence that states it too would say it twice
+        kept = [(s, w) for s, w in kept if not _states_a_share(s)]
     return " ".join([s for s, _ in kept] + ([said] if said else [])).strip()
+
+
+def _states_a_share(sentence: str) -> bool:
+    """A sentence about layer coverage that states a share of the wall as built (not a bar it names)."""
+    return bool(_ABOUT_LAYERS.search(sentence)) and any(
+        not _BAR.search(sentence[:m.start()]) for m in _PCT.finditer(sentence))
 
 
 __all__ = ["RULE", "check", "facts", "measured_words", "one_figure"]

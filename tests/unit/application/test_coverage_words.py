@@ -14,10 +14,10 @@ def test_a_finding_with_three_figures_for_one_wall_says_the_measured_one_once():
                "layer on 90.42%. The stack thins at the sharp rear edges.")
     said = CW.one_figure(finding, CAR)
     assert "74.83" not in said and "90.42" not in said
-    assert "Measured layer coverage is only 25.47%." in said          # the measured figure, as the reviewer said it
-    assert "The stack thins at the sharp rear edges." in said          # what holds is kept
-    assert said.endswith("Measured: wall layers cover 25% of the wall (body 24%, wheels 31%).")
-    assert said.count("Measured:") == 1
+    # the measured figure once: the reviewer's own "25.47%" is not said again beside the measured sentence's "25%"
+    assert said == ("The stack thins at the sharp rear edges. "             # what holds is kept
+                    "Measured: wall layers cover 25% of the wall (body 24%, wheels 31%).")
+    assert said.count("%") == 3
 
 
 def test_over_a_hundred_percent_is_never_said():
