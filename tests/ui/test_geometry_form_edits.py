@@ -34,10 +34,10 @@ def test_the_line_says_each_change_against_what_the_check_proposed(live):
     out = _lines(live, [(car, same_car), (car, turned_car), (duct, edited_duct)])
 
     assert out[0] == "", f"nothing was changed, and the line said: {out[0]}"
-    assert out[1] == ("Noted your changes on the picture: the file is in metres (was millimetres); "
+    assert out[1] == ("Changed on the picture: the file is in metres (was millimetres); "
                       "the fluid travels along +y (was +x); far field, in part lengths: 3 upstream (was 5); "
                       "the part is not on the ground."), out[1]
-    assert out[2] == ("Noted your changes on the picture: the file is the fluid volume (was a hollow wall); "
+    assert out[2] == ("Changed on the picture: the file is the fluid volume (was a hollow wall); "
                       "opening 1 named water_in; opening 3 is an outlet (was not an opening); "
                       "opening 7 added as drain (an outlet); opening 2 removed."), out[2]
 
@@ -90,7 +90,7 @@ def test_the_stage_hands_the_edits_line_to_the_confirmation(live):
     }})()""")
     live.wait_for("window.__said !== null", timeout=30, what="the confirmation to be sent")
     said = live.evaluate("window.__said.edits")
-    assert said.startswith("Noted your changes on the picture: the fluid travels along +y (was +x)"), said
+    assert said.startswith("Changed on the picture: the fluid travels along +y (was +x)"), said
 
 
 def test_the_card_keeps_only_what_the_user_changed_when_it_is_drawn_again(live):
@@ -113,5 +113,5 @@ def test_the_card_keeps_only_what_the_user_changed_when_it_is_drawn_again(live):
     })()""".replace("__CHECK__", json.dumps(check)).replace("__NAMED__", json.dumps(named)))
     assert state["kept"] == {"kind": "fluid-domain", "lat": "8"}, state["kept"]
     assert state["said"]["body"]["extents"]["lateral"] == 8
-    assert state["said"]["edits"] == ("Noted your changes on the picture: "
+    assert state["said"]["edits"] == ("Changed on the picture: "
                                       "far field, in part lengths: 8 to each side (was 5)."), state["said"]

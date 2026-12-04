@@ -203,7 +203,7 @@ def test_the_chat_is_closed_while_the_stage_is_up_and_proceed_with_the_stage_uni
     assert "✓ Confirmed: Camaro" in text and "4836 × 1920 × 1350 mm (file in metres)" in text, text
     assert "Flow around it, along +x" in text and "On the ground" in text, text
     for raw in ("input_kind", "solid-body", "reference lengths", "Far-field", "GEOMETRY CHECK",
-                "wall patch named ground", "already converted", "Noted your changes"):
+                "wall patch named ground", "already converted", "Changed on the picture"):
         assert raw not in text, (raw, text)
     assert "What speed is the car going?" in text
     assert_clean(live, "the stage, the closed chat and Proceed")

@@ -956,7 +956,7 @@ def _block_geometry_check() -> str:
         "APPLICATION'S, NOT YOURS: when the user says the file is in a different unit, the "
         "application records it, re-reads every size in that message in the new unit (the message "
         "is re-worded where it stands), withdraws any run proposed with the old sizes, and tells "
-        "the user so in a line beginning 'Noted: the file is in'. Take the sizes exactly as the "
+        "the user so in a line beginning 'The file is in'. Take the sizes exactly as the "
         "message now states them - never relabel, multiply or divide them yourself, and never "
         "convert a number the user quoted from the old reading. The picture's openings, axes and "
         "flow direction stand - they do not depend on the unit. That is not a conflict, and never "

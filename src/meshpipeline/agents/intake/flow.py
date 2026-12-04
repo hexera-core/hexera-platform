@@ -88,10 +88,13 @@ def _found(rx: re.Pattern, text: Any) -> re.Match | None:
 #: follows a fluid or speed the user already named. It comes under the plan, which is built on it.
 EXTERNAL_LEAD = "For the flow around it, I've assumed"
 INTERNAL_LEAD = "For the flow through it, I've assumed"
+#: CHAT-new6: the leads once the user named the fluid or the speed - what they typed is never said as assumed
+EXTERNAL_TAKEN = "For the flow around it, I'm using"
+INTERNAL_TAKEN = "For the flow through it, I'm using"
 _PROPOSAL = " {fluid} at {speed}{inlet}, with {wall} - OK, or tell me what to change."
 #: the leads while the question came before the plan (rulebook 121 and earlier): a stored conversation still reads
 EARLIER_LEADS = ("What flows around it, and how fast?", "What flows through it, and how fast?")
-_LEADS = (EXTERNAL_LEAD, INTERNAL_LEAD, *EARLIER_LEADS)
+_LEADS = (EXTERNAL_LEAD, INTERNAL_LEAD, EXTERNAL_TAKEN, INTERNAL_TAKEN, *EARLIER_LEADS)
 #: the wall treatments' words and the plan's conditions sentence are contracts/flow_conditions' (CFDREQ-8): the run
 #: reads the same sentence back, so what the plan says is what the mesh uses
 WALL_FUNCTIONS = _FC.WALL_FUNCTIONS
@@ -120,7 +123,9 @@ def conditions_question(messages: Iterable[Any]) -> str:
     """The flow-conditions question for this conversation, in its fixed words with its proposal."""
     kind = flow_kind_of(messages) or "external"
     got = flow_conditions(messages, answered_only=False)
-    lead = INTERNAL_LEAD if kind == "internal" else EXTERNAL_LEAD
+    typed = got["said_fluid"] or got["said_speed"]
+    lead = ((INTERNAL_TAKEN if typed else INTERNAL_LEAD) if kind == "internal"
+            else (EXTERNAL_TAKEN if typed else EXTERNAL_LEAD))
     return lead + _PROPOSAL.format(fluid=got["fluid"], speed=got["speed"],
                                    inlet=" at the inlet" if kind == "internal" else "",
                                    wall=WALL_RESOLVED if got["wall"] == "resolved" else WALL_FUNCTIONS)
@@ -1166,6 +1171,7 @@ def _vocab_display(engine_or_key: str) -> str:
 
 __all__ = ["ANALYSIS", "ANSWER", "CONDITIONS_CHOICES", "CONFIRMED", "EXTERNAL_LEAD", "FLOW_KIND",
            "FLOW_KIND_CHOICES", "FLOW_KIND_QUESTION", "FLOW_QUESTION", "INTERNAL_LEAD", "MODE_ANSWER",
+           "EXTERNAL_TAKEN", "INTERNAL_TAKEN",
            "MODE_ANSWER_THEN_PLAN", "MODE_FREE", "MODE_PLAN", "MODE_READ_THEN_PLAN", "PLAN", "PURPOSE",
            "PURPOSE_CLARIFY", "READING", "ROUTE_CFD", "ROUTE_FEA", "STAGE", "STANDARD", "STARTED", "UNIT",
            "ScriptedPlanTurn", "analysis_said", "asks_something", "cfd_case", "cfd_declared", "cfd_plan_due",

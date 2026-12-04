@@ -158,7 +158,7 @@ async def test_the_file_is_in_metres_re_reads_the_confirmation_and_withdraws_the
     gate = change.gate
     assert gate["approval"]["status"] == ap.INVALIDATED and gate["selection"] == {"engine": "snappy"}
     assert change.approval_withdrawn and change.reread
-    assert change.reply() == ("Noted: the file is in metres, so the part is 117 m long, not 117 mm. I've re-read "
+    assert change.reply() == ("The file is in metres, so the part is 117 m long, not 117 mm. I've re-read "
                               "every size you confirmed on the picture in metres. Everything else you confirmed "
                               "stands. The run I summarised used the old sizes, so I've withdrawn it; say go on "
                               "and I'll set it up again with these.")
@@ -238,7 +238,7 @@ async def test_before_anything_was_confirmed_the_unit_changes_and_the_reply_says
                                    session_repo=repo)
     assert not change.reread and change.longest_new_m == pytest.approx(117.0)
     repo.set_intake_patches.assert_not_awaited(); repo.set_messages.assert_not_awaited()
-    assert change.reply() == "Noted: the file is in metres, so the part is 117 m long, not 117 mm. Say go on when you're ready."
+    assert change.reply() == "The file is in metres, so the part is 117 m long, not 117 mm. Say go on when you're ready."
 
 
 def test_withdrawing_touches_only_a_live_proposal():

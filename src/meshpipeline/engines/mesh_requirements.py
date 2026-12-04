@@ -915,8 +915,9 @@ KIND_WORDS = {"quads": "shell elements: quads only, no triangles", "triangles": 
 
 
 def _short(quote: str) -> str:
-    q = " ".join(str(quote or "").split())
-    return q if len(q) <= 90 else q[:87] + "..."
+    """The user's words as told back: whole, on one line - never cut with "..." (CHAT-new3: a cut quote hid what was
+    asked, and a reader of the line could not tell which of their words it meant)."""
+    return " ".join(str(quote or "").split())
 
 
 def _own_unit(unit: str, value: float) -> str:

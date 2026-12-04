@@ -139,8 +139,8 @@ def test_words_that_are_no_mesh_requirement_are_said_so():
     note = {"text": "make it look nice"}
     other = {"quote": "2 mm on the frame rail", "size": "2 mm", "parts": ["Part_9"], "parts_text": "part 9"}
     got = PT.reply_for(note, _done([other]))
-    # NOTE-25: said like a person - kept in mind for the planning, no menu of what can be set
-    assert got == PT.NOT_READ and "keep that in mind" in got and "quality limit" not in got
+    # NOTE-25 / CHAT-new2: said like a person and true - it sets nothing, never "kept in mind", no menu
+    assert got == PT.NOT_READ and "in mind" not in got and "quality limit" not in got
 
 
 def test_a_phrase_it_could_not_place():
@@ -173,7 +173,7 @@ def test_a_flow_mesh_says_the_readers_own_lines_for_these_words():
 
 def test_no_checklist_still_reading_and_not_read_yet_never_claim_a_reading():
     note = {"text": "2 mm on the bore", "faces": [FACE32]}
-    assert PT.reply_for(note, None) == f"Got it, I've kept 2 mm on Face 32 (round Ø6 mm) for the mesh. {PT.NO_CHECKLIST}"
+    assert PT.reply_for(note, None) == f"I've kept 2 mm on Face 32 (round Ø6 mm) for the mesh. {PT.NO_CHECKLIST}"
     assert PT.reply_for(note, {"status": "reading"}) == PT.STILL_READING
     assert PT.reply_for(note, {"status": "ready"}) == PT.READ_BEFORE_RUN
 

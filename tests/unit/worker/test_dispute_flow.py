@@ -488,7 +488,8 @@ def test_dispute_endpoint_accepts_comment_only_change_request(monkeypatch):
     assert r.json()["flags"] == 0 and r.json()["kind"] == "change"
     assert "user_dispute" not in dispatched
     assert dispatched["user_notes"][-1]["text"] == "I want finer resolution in the wake region"
-    assert r.json()["reply"].startswith("Noted.") and "new run" in r.json()["reply"]
+    # CHAT-new2: what happens, no "Noted." in front of it
+    assert r.json()["reply"].startswith("I've kept that as a requirement") and "new run" in r.json()["reply"]
 
 
 def test_a_doubt_with_no_marks_is_still_a_review_of_the_same_mesh(monkeypatch):

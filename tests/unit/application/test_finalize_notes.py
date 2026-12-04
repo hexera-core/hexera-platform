@@ -275,7 +275,9 @@ def test_a_flow_part_with_no_parts_to_name_still_finalizes_its_notes(monkeypatch
     assert asked == [("flow", [f"Put {LAYERS}."])]
     # a flow route with no parts: marked so (a reply then says a requirement is kept for the run, NOTE-18)
     assert PM.view(session) == {"status": "done", "rows": [], "unsure": [], "lines": [f"From your notes: {LAYERS}."],
-                                "flow": True, "notes_only": True}
+                                "flow": True, "notes_only": True,
+                                # CHAT-new1: the reader's asks, for the reply to say every one
+                                "asks": [{"what": LAYERS, "quote": "", "field": "", "how": "set"}]}
     assert PM.before_run(session) == "go"                                   # read: the yes runs
     # a note added after re-arms it
     session.user_notes.append(_note("Keep it under 2 million cells.", "n2"))

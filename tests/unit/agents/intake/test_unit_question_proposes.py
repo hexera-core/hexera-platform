@@ -221,7 +221,7 @@ async def test_a_unit_answered_during_a_live_approval_keeps_the_approval_waiting
     recorded: list = []
     outcome, repo = await _settle("metres", gate=gate, monkeypatch=monkeypatch, recorded=recorded)
     assert outcome.status is msg.MessageStatus.approval_deferred and recorded == [LengthUnit.metre]
-    assert outcome.reply.startswith("Noted: the file is in metres.") and ap.CLARIFICATION in outcome.reply
+    assert outcome.reply.startswith("The file is in metres.") and ap.CLARIFICATION in outcome.reply
     written = repo.set_intake_gate.await_args.args[2]
     assert "unit_question" not in written and written["approval"]["expected_confirmation_msg_count"] == 4
 

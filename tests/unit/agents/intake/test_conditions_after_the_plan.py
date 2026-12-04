@@ -32,7 +32,8 @@ def _conditions(world) -> dict:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("script,lead,fluid,speed", [
     (CAR, flow.EXTERNAL_LEAD, "air at 20 °C", "10 m/s"),
-    (ELBOW, flow.INTERNAL_LEAD, "water at 20 °C", "1 m/s at the inlet"),
+    # CHAT-new6: the elbow's words named water, so it is never said as assumed
+    (ELBOW, flow.INTERNAL_TAKEN, "water at 20 °C", "1 m/s at the inlet"),
 ])
 async def test_the_plan_comes_first_then_the_question_under_it(monkeypatch, script, lead, fluid, speed):
     world = await _run(monkeypatch, script[:1])
@@ -126,7 +127,7 @@ async def test_each_answer_redoes_the_plan_and_the_card_carries_it(monkeypatch, 
     assert {k: got[k] for k in check} == check
     assert ap.is_live(world.session.intake_gate.get("approval"))
     text = world.session.messages[-1]["content"]
-    assert text.startswith("Got it: ") and text.endswith("\n\n" + ap.PROCEED_ASK), text
+    assert text.startswith("I'm using ") and text.endswith("\n\n" + ap.PROCEED_ASK), text
     # the card the console draws is the new plan's
     assert world.answers[-1].brief and world.answers[-1].awaiting_confirmation
     # asked once: never again after the answer

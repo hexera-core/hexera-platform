@@ -33,13 +33,19 @@ def test_the_plan_step_says_the_plan_as_handed_to_the_mesher():
 def test_what_the_plan_cannot_hold_is_said_before_proceed_never_kept_in_mind():
     """A shell run, 3 Dec: "5 mm quads, two rows of elements around every hole" was answered "I'll keep ... two rows
     around every hole in mind", then "Not applied: ... no mesh setting of ours matches it yet" in the run box."""
+    from meshpipeline.application import part_matches as PM
+    words = "5 mm quads, two rows of elements around every hole"
     asked = MR.section("used", requirements=MR.empty(), not_applied=["two rows of elements around every hole"])
+    # CHAT-new1: said ONCE, in the reply to the message itself, never as a later line after the count
+    asks = PM.reader_asks(asked, route="fea")
+    reply = PT.reply_for({"text": words}, {"status": "done", "rows": [], "unsure": [], "lines": [], "asks": asks})
+    assert ("I can't set “two rows of elements around every hole”: no mesh setting of ours matches it, so the mesh is "
+            "built without it.") in reply and "in mind" not in reply
     f = PC.plan_facts(_plan(), asked)
-    line = PT.plan_facts_line(f)
-    assert "I can't set “two rows of elements around every hole” yet: no mesh setting of ours matches it." in line
+    assert "two rows" not in PT.plan_facts_line(f)
     cost = {"before": {"elements": 213_000}, "after": {"elements": 213_000, "plan": f}}
-    # said even when the checklist took no row from the message
-    assert PT.cost_mine({"cost": cost}, []) == cost
+    # no count line of its own for it: the reply said it
+    assert PT.cost_mine({"cost": cost}, []) is None
     assert "in mind" not in PT.cost_line(cost)
 
 
