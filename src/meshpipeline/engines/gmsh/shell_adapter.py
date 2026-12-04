@@ -11312,6 +11312,10 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
     if applied.get("target"):
         tt = applied["target"]
         tt["built"] = int(mesh.n_elements)
+        # NOTE-new6: a missed count's row says why (the report was made before the re-aim)
+        from meshpipeline.engines import mesh_requirements as _MRc
+        _MRc.tell_count_why(applied.get("requirements"),
+                            plan_rules.count_why({**dict(target or {}), **tt}, int(mesh.n_elements)))
         tt["held"] = bool(tt.get("held")) or (not tt.get("kept_rules") and not plan_rules.count_met(mesh.n_elements, target))
     if CLEAN_MEASURE:
         # SHMESH-113: how clean the delivered mesh looks (irregular nodes, quads, holes, bends), for the result

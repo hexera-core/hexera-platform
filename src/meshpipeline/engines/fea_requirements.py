@@ -255,13 +255,14 @@ def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None 
 def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int = 2,
            applied: Mapping | None = None, through_wall: float | None = None,
            places: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None,
-           finer: Iterable[Mapping] | None = None) -> dict | None:
+           finer: Iterable[Mapping] | None = None, plan: Mapping | None = None) -> dict | None:
     """PLAN-fea-34: for every requirement read from the notes, what was asked and what the built solid mesh
     delivers (the shape of engines/shell_requirements.report). None with no requirement. `mm_per_unit`: the
     mesh's coordinates in millimetres each (the solid is meshed in metres). `applied`: what the plan's seam did with
     each control (the plan's "controls", NOTE-13), when the caller has the plan. `through_wall`: the fewest
     elements measured through a wall of the plan (engines/fea_checks), which the count through the walls is held to.
-    `finer`: the plan's places asked "finer" with no number (PLAN-fea-36, fea_part_sizes.finer_outcomes)."""
+    `finer`: the plan's places asked "finer" with no number (PLAN-fea-36, fea_part_sizes.finer_outcomes). `plan`:
+    the solid plan, whose count target says why a missed count was missed (NOTE-new6, fea_plan.count_why)."""
     finer = list(finer or [])
     if not req or not req.get("rows"):
         return None
@@ -271,9 +272,13 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
     limits = {lim["id"]: lim for lim in req.get("limits") or []}
     s = req.get("sizes") or {}
     rows = []
+    why = ""
+    if plan:
+        from meshpipeline.engines.fea_plan import count_why
+        why = count_why(plan.get("target"), int((plan.get("estimate") or {}).get("elements") or 0), n)
     for row in req["rows"]:
         field = str(row["field"])
-        flow = MR.elements_row(field, req, n, "solid") if field in MR.FLOW_FIELDS else None
+        flow = MR.elements_row(field, req, n, "solid", why=why) if field in MR.FLOW_FIELDS else None
         picked = field == "local" and any(e.get("faces") for e in req.get("local") or [] if e.get("id") == row["id"])
         sized = _picked_entry(row, req, places) if picked else None
         if sized is not None and places is not None:

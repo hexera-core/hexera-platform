@@ -1152,12 +1152,12 @@ def target_words(plan: Mapping) -> list[str]:
     built = int(t.get("built") or 0)
     if built:
         out.append(count_line(t, est, built)[:1].upper() + count_line(t, est, built)[1:])
-    if t.get("lowest") and not (built and built <= float(t["asked"]) * 1.1):
+    if t.get("lowest") and not (built and count_reached(t, built)):
         out.append(f"The lowest this part can go is about {_n(built or est)} elements: every element is already as large as it "
                    f"can be and still build valid - every curve keeps {VALID_PER_QUARTER} elements per quarter-turn and "
                    f"every part {VALID_DIVISIONS} elements across.")
     elif (not t.get("hit") and not t.get("machine") and not t.get("lowest")
-          and not (built and abs(built / float(t["asked"]) - 1.0) <= 0.1)):
+          and not (built and count_reached(t, built))):
         out.append(f"That is as close to your count as the search got (it aims within "
                    f"{int(TARGET_TOLERANCE * 100)}%).")
     zs = list(plan.get("zones") or [])
@@ -1175,6 +1175,36 @@ def target_words(plan: Mapping) -> list[str]:
     return out
 
 
+def count_reached(t: Mapping, got: float) -> bool:
+    """NOTE-new6: whether `got` elements meet the user's count `t` (fea_driver.element_target's): inside the range,
+    else the one count rule of every route (mesh_requirements.count_met)."""
+    from meshpipeline.engines.mesh_requirements import count_met, count_tolerance
+    if t.get("mode") == "range":
+        return float(t.get("low") or 0) <= float(got) <= float(t.get("high") or 0)
+    what = {"at_most": "ceiling", "at_least": "floor"}.get(str(t.get("mode") or ""), "target")
+    return count_met(float(got), float(t.get("asked") or t.get("elements") or 0), what,
+                     band=count_tolerance(quote=str(t.get("quote") or "")))
+
+
+def count_why(t: Mapping | None, planned: int, built: int) -> str:
+    """NOTE-new6: why a built solid missed the user's count, in plain words ('' when it met it or none was asked)."""
+    t = t or {}
+    if not t.get("asked") or count_reached(t, built):
+        return ""
+    if t.get("lowest") and built > float(t["asked"]):
+        return "that is the lowest this part can go with every element still valid"
+    if t.get("machine"):
+        return "that is the most the largest machine holds"
+    side = "more" if built > (planned or built) else "fewer"
+    if planned and abs(built / float(planned) - 1.0) > COUNT_SLIP:
+        return f"the sizes were planned for about {_n(planned)}, and the mesher made {side}"
+    return f"the plan got as close as it could: about {_n(planned or built)}"
+
+
+#: NOTE-new6: a built count further than this from the plan's own estimate is the mesher's slip, said so
+COUNT_SLIP = 0.1
+
+
 def count_line(t: Mapping, planned: int, built: int | None = None) -> str:
     """PLAN-fea-27's one honest line: asked, planned, built - and whether the count was reached."""
     said = asked_words(t)
@@ -1187,15 +1217,9 @@ def count_line(t: Mapping, planned: int, built: int | None = None) -> str:
         got = float(built)
     else:
         got = float(planned)
-    lo = float(t.get("low") or 0) if t.get("mode") == "range" else float(t["asked"]) / 1.1
-    hi = float(t.get("high") or 0) if t.get("mode") == "range" else float(t["asked"]) * 1.1
-    if t.get("mode") == "at_most":
-        reached = got <= float(t["asked"]) * 1.1
-    elif t.get("mode") == "at_least":
-        reached = got >= float(t["asked"]) / 1.1
-    else:
-        reached = lo <= got <= hi
-    if t.get("kept_rules") or reached or (t.get("lowest") and got <= float(t["asked"]) * 1.1):
+    reached = count_reached(t, got)
+    # NOTE-new6: a built count is judged by the band even when the rules' plan met the ask
+    if reached or (t.get("kept_rules") and built is None):
         return line + "."
     if t.get("lowest"):
         return line + (" - not reached: that is the lowest this part can go with every element still valid.")
@@ -1393,6 +1417,6 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
 __all__ = ["CORNER_DIVISIONS", "assembly_words", "ELEMENT_LIMIT", "GROWTH", "HOT_SPOT_PER_QUARTER", "HOT_SPOT_REACH", "KEEP_PER_QUARTER",
            "KEEP_THROUGH", "LIMIT_AIM", "MICRO_KEEP", "MIN_DIVISIONS", "PER_H3", "PLAN_FILE", "ROUND_PER_QUARTER",
            "SCALE_MIN", "VALID_DIVISIONS", "VALID_PER_QUARTER", "STRESS_WALL_ELEMENTS", "TARGET_MIN_DIVISIONS", "TARGET_STEPS",
-           "TARGET_TOLERANCE", "UNREAD_REMARK", "UNREAD_WORDS", "VERSION", "WALL_ELEMENTS", "asked_words", "base_size", "binding", "count_line", "crossed_words", "decisions", "finish", "floored",
+           "TARGET_TOLERANCE", "UNREAD_REMARK", "UNREAD_WORDS", "VERSION", "WALL_ELEMENTS", "asked_words", "base_size", "binding", "count_line", "count_reached", "count_why", "crossed_words", "decisions", "finish", "floored",
            "held_words", "held_zones", "keep_size", "scale_cap", "scaled", "shortfalls", "target_remark", "target_words", "user_base", "user_sized", "user_words", "valid_cap", "words",
            "zones"]
