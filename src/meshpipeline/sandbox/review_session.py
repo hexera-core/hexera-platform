@@ -199,6 +199,16 @@ class ReviewSession:
                 "a failed render must be reported as failed evidence, not hidden")
         return self._validate(result)
 
+    def run_native(self, fn, *args):
+        """One more native function for this review (the CAD comparison views), run where the
+        session's renderer runs: in its child process when it has one, so a crash there is that
+        call's failure and never the worker's."""
+        self._require_open()
+        from meshpipeline.sandbox.render_child import ChildRenderSession
+        if isinstance(self._inner, ChildRenderSession):
+            return self._inner.call(fn, *args)
+        return fn(*args)
+
     def _validate(self, item: EvidenceItem) -> EvidenceItem:
         if not item.image_ref:
             return item                                   # already an honest failure
@@ -281,7 +291,13 @@ async def open_review_session(spec, context: RenderContext, native_dispatch=None
     # The resolved set is HANDED OVER. Resolving it and then leaving the renderer to find its
     # own paths would have made the confinement above decorative.
     dispatch = native_dispatch or _inline_dispatch
-    inner = await dispatch(renderer.open, context, resolved)
+    # IN A CHILD PROCESS (sandbox/render_child): a native crash or hang in the renderer then costs
+    # this review - an ordinary RENDERER_UNAVAILABLE naming the signal - and never the worker.
+    from meshpipeline.sandbox import render_child
+    if render_child.ENABLED:
+        inner = await dispatch(render_child.open_in_child, renderer, context, resolved)
+    else:
+        inner = await dispatch(renderer.open, context, resolved)
     session = ReviewSession(inner, root, limits)
     try:
         yield session

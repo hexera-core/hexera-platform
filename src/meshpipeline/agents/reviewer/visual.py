@@ -603,8 +603,9 @@ def _nonverdict_note(marker: str) -> str:
     # started again on the same mesh (pipeline/graph.node_review_retry), and the terminal message
     # owns the next step if it is not.
     if marker in ("reviewer_render_unavailable",):
-        return ("Visual verification could not be completed because the mesh rendering step was "
-                "unavailable. This is a problem on our side.")
+        # a crash, a hang or a renderer that would not start (sandbox/render_child): said as what it is
+        return ("The picture review could not run because the step that draws the mesh stopped. "
+                "This is a problem on our side, not your mesh's.")
     if marker == MARKER_STALLED:
         return ("The review stopped making progress before it reached a verdict. This is a "
                 "problem on our side, not your mesh's.")
