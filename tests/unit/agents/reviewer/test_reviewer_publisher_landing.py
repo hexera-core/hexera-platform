@@ -19,8 +19,10 @@ SRC = pathlib.Path(visual.__file__).resolve().parents[2]
 
 #: The reviewer's own publications, and where they live.
 REVIEWER = {
-    "agents/reviewer/visual.py": {"astage": 1, "anote": 1, "averdict": 1, "awarn": 1,
-                                  "ascreenshot": 1},
+    # (call sites: a verdict and a picture are each published from two branches; the second note is the
+    # numbers-only line of a review that looked at no picture)
+    "agents/reviewer/visual.py": {"astage": 1, "anote": 2, "averdict": 2, "awarn": 1,
+                                  "ascreenshot": 2},
 }
 
 #: Published after execution ownership has ended, so they must stay plain and ungated.
