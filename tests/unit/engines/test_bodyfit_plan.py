@@ -569,3 +569,25 @@ def test_a_high_aspect_ratio_flag_alone_is_not_a_missed_check():
     assert P.missed_checks({**p, "failed_check_names": None}) == 1
     # with no face past 70 it is clean
     assert P.clean({**p, "severe_non_ortho_faces": 0})
+
+
+def test_a2_is_not_run_when_its_broken_places_reach_over_most_of_the_wall(monkeypatch, tmp_path):
+    # LAD-cfd-903: 400 places, each thinning 0.05 m round it, on a 1 m2 wall: A2 would thin the whole wall
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit import bad_cells
+    from meshpipeline.engines.bodyfit import runner as R
+    monkeypatch.setattr(bad_cells, "bad_places", lambda ws: (np.zeros((400, 3)), {"skew": 400}))
+    monkeypatch.setattr(R, "_route", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("A2 ran")))
+    spec = {"layers": 5, "layer_growth": 1.2, "first_m": 1e-3, "wall_m": 0.02, "wall_area_m2": 1.0}
+    record, log = {}, []
+    out = R._route_a2(tmp_path, spec, {}, bashrc="", deadline=1e12, threads=1, record=record, log_lines=log)
+    assert out is None and record["a2_skipped"]["rule"] == "LAD-cfd-903"
+    assert any("route A2 not run" in line for line in log)
+    # a few places on the same wall: A2 runs
+    monkeypatch.setattr(bad_cells, "bad_places", lambda ws: (np.zeros((3, 3)), {"skew": 3}))
+    ran = []
+    monkeypatch.setattr(R, "_route", lambda *a, **kw: ran.append(1) or {"route": "A2"})
+    monkeypatch.setattr(R, "_keep", lambda *a, **kw: None)
+    R._route_a2(tmp_path, spec, {}, bashrc="", deadline=1e12, threads=1, record={"routes": []}, log_lines=[])
+    assert ran

@@ -425,6 +425,9 @@ def _snappy_ranks() -> int:
 
 #: LAD-cfd-18: at most this many A2 passes, the layers thinned to these factors of the stack near the broken places
 A2_FACTORS = (0.3, 0.1, 0.02)
+#: LAD-cfd-903: A2 is not run when its broken places, each with the reach it thins (stack + 1.5 wall cells), would
+#: cover more than this share of the wall
+A2_MAX_REACH = 0.5
 
 
 def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, threads: int, record: dict,
@@ -444,6 +447,16 @@ def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, th
         seen, counts = bad_places(ws)
     except (OSError, ValueError) as exc:
         log_lines.append(f"[bodyfit] route A2 not run: the broken places could not be read ({exc})")
+        return None
+    # LAD-cfd-903 (placeholder id): A2 mends a few broken places; where they reach over most of the wall the thinned
+    # stack is the whole wall's and A2 cannot beat what is on hand (the Windsor body: route A's 3,986 faces past 70
+    # gave a pass with 101,000 past 70 and five failed checks, 203 s spent; lab, 3 Dec)
+    area = float(spec.get("wall_area_m2") or 0.0)
+    reach = float(len(seen)) * np.pi * radius * radius
+    if area > 0 and reach > A2_MAX_REACH * area:
+        record["a2_skipped"] = {"rule": "LAD-cfd-903", "places": int(len(seen)), "reach_share": round(reach / area, 2)}
+        log_lines.append(f"[bodyfit] route A2 not run: {len(seen)} broken places reach over "
+                         f"{min(100.0, 100.0 * reach / area):.0f}% of the wall")
         return None
     _keep(ws, "A")
     best = None
