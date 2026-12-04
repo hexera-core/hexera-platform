@@ -201,7 +201,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     coarse_words = ""
     if ask is None or ask.wall_m is None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
-    lay = P.layer_plan(ask, h, ruler, ruler_from)
+    # CFDREQ-new12: a file that will be wrapped first is told, where a layer count is set, that the wrap may cut it
+    lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason))
     if ask is not None and rate != P.GROWTH_RATE:
         ask.done("growth", f"cells grow by {1.0 + rate:g} from one to the next, from the walls out")
     wake = wake_of(h)

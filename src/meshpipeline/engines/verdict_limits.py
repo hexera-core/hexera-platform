@@ -178,9 +178,14 @@ def wall_treatment(quality: Mapping) -> str:
     req = quality.get("requirements")
     rows = req.get("rows") if isinstance(req, Mapping) else None
     for r in rows or ():
+        # CFDREQ-new13: a typed first layer's row states the wall it really makes (cfd_requirements._typed_first_row)
+        if (isinstance(r, Mapping) and r.get("field") == "layers:first_height"
+                and r.get("treatment") in ("resolved", "functions")):
+            return str(r["treatment"])
+    for r in rows or ():
         if not isinstance(r, Mapping) or r.get("field") != "layers:y_plus":
             continue
-        text = f"{r.get('delivered') or ''} {r.get('asked') or ''}".lower()
+        text =f"{r.get('delivered') or ''} {r.get('asked') or ''}".lower()
         if "resolved wall" in text or "y+ about 1" in text:
             return "resolved"
         if "wall functions" in text:

@@ -271,6 +271,15 @@ CFD: tuple[Case, ...] = (
                         {"what": "air", "value": 0, "unit": "none", "quote": "air at 20 m/s"}],
                other=[other("air at 20 m/s", "not_mesh")], applies_to=_FLOW),
        records=(("layers.y_plus", 30.0),), measure="first_height"),
+    # a count and a first layer together (a real run, 3 Dec, internal pipe on the hex core): the first layer met only
+    # by its built height, the count by the census, the step into the core said; the wall it makes at the flow said
+    _c("cfd.first_layers", "cfd", "layer count and first layer together", "5 boundary layers, first layer 0.05 mm",
+       reading(layers=[layer("count", 5, "none", "5 boundary layers"),
+                       layer("first_height", 0.05, "mm", "first layer 0.05 mm")], applies_to=_FLOW),
+       records=(("layers.count", 5), ("layers.first_mm", 0.05)), measure="first_height", saved=False),
+    _c("cfd.yplus1", "cfd", "a resolved-wall y+", "y+ 1 at the walls",
+       reading(layers=[layer("y_plus", 1, "none", "y+ 1 at the walls")], applies_to=_FLOW),
+       records=(("layers.y_plus", 1.0),), measure="first_height", saved=False),
     _c("cfd.lgrowth", "cfd", "layer growth ratio", "Layer growth 1.2",
        reading(layers=[layer("growth", 1.2, "none", "Layer growth 1.2")], applies_to=_FLOW),
        records=(("layers.growth", 1.2),), measure="told_only"),

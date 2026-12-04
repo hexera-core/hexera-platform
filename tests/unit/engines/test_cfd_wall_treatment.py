@@ -67,8 +67,10 @@ def test_ok_on_the_proposal_is_a_wall_function_ask_on_the_passage_s_own_diameter
     re_n = 1.0 * 0.2 / FC.NU["water"]
     f = (1.0 / (-1.8 * math.log10(6.9 / re_n))) ** 2
     assert h == pytest.approx(2 * 50 * FC.NU["water"] / (1.0 * math.sqrt(f / 8)), rel=1e-9)
-    assert "the proposal you accepted" in MR.words(CR.with_conditions(MR.section("none"), {
+    # CFDREQ-new15: a wall treatment never said is the conditions assumed, never "the proposal you accepted"
+    said = MR.words(CR.with_conditions(MR.section("none"), {
         "request_txt": OK_INTERNAL, "intake_patches": PATCHES, "purpose": "internal_cfd"}))[0]
+    assert "the conditions I assumed (water at 20 °C, 1 m/s)" in said and "accepted" not in said
 
 
 def test_the_y_plus_said_is_the_one_the_same_estimate_gives():

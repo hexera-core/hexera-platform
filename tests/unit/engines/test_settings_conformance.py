@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from tests import settings_conformance as T
 
+from meshpipeline.contracts import flow_conditions as FC
 from meshpipeline.engines import mesh_requirements as MR
 from meshpipeline.engines import meshing_standard as MS
 
@@ -142,7 +143,7 @@ def _bodyfit(tmp_path: Path, case: T.Case | None, mode: str = "typed") -> tuple[
 _FLOW_PLAN = {
     "cfd.surface": ("wall_m", 0.002), "cfd.base": ("wall_m", 0.02), "cfd.min": ("min_m", 0.001),
     "cfd.layers": ("layers", 8), "cfd.nolayers": ("layers", 0), "cfd.first": ("first_m", 0.0001),
-    "cfd.lgrowth": ("layer_growth", 1.2),
+    "cfd.lgrowth": ("layer_growth", 1.2), "cfd.first_layers": ("first_m", 0.00005),
 }
 
 
@@ -446,3 +447,248 @@ def SR_report_global(mesh, asked_mm: float) -> dict:  # noqa: N802 - reads as th
     req = {"rows": [{"id": "r1", "field": "global", "asked": f"{asked_mm:g} mm elements"}],
            "sizes": {"global_mm": asked_mm}, "limits": []}
     return SR._size_row(req["rows"][0], "global", mesh, {}, req)
+
+
+# ---------------------------------------------------------------- the CFD wall, as built (CFDREQ-new11..15) ----
+def _layered_polymesh(pm: Path, *, first: float, growth: float = 1.2, n: int = 5, core: float = 1e-3,
+                      cells: int = 4, width: float = 1e-3, core_cells: int = 3, jitter: float = 0.0) -> None:
+    """A box of hexahedra on a wall (z = 0, patch "wall"): `n` layers from `first` growing `growth`, then
+    `core_cells` cells `core` high; every other face is "farfield". `jitter` tilts the layer heights along x by up to that
+    share either way, so the first layer has a spread. ASCII OpenFOAM, owner-outward faces."""
+    zs = [0.0]
+    for k in range(n):
+        zs.append(zs[-1] + first * growth ** k)
+    for _ in range(core_cells):
+        zs.append(zs[-1] + core)
+    nx = ny = cells
+    nz = len(zs) - 1
+
+    def pid(i, j, k):
+        return i + (nx + 1) * (j + (ny + 1) * k)
+    pts = []
+    for k in range(nz + 1):
+        for j in range(ny + 1):
+            for i in range(nx + 1):
+                f = 1.0 + (jitter * (2.0 * i / nx - 1.0) if 0 < k <= n else 0.0)
+                pts.append((i * width, j * width, zs[k] * f if k <= n else zs[k]))
+
+    def cid(i, j, k):
+        return i + nx * (j + ny * k)
+    faces: dict = {}
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                c = {(a, b, d): pid(i + a, j + b, k + d) for a in (0, 1) for b in (0, 1) for d in (0, 1)}
+                for quad in (((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)),
+                             ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), ((0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)),
+                             ((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))):
+                    vs = tuple(c[q] for q in quad)
+                    faces.setdefault(tuple(sorted(vs)), []).append((cid(i, j, k), vs))
+    internal = sorted((v[0][0], v[1][0], v[0][1]) for v in faces.values() if len(v) == 2)
+    bnd = [(v[0][0], v[0][1]) for v in faces.values() if len(v) == 1]
+    wall = [b for b in bnd if all(pts[p][2] == 0.0 for p in b[1])]
+    far = [b for b in bnd if b not in wall]
+    order = [(o, vs) for o, _nb, vs in internal] + wall + far
+    pm.mkdir(parents=True, exist_ok=True)
+
+    def write(name, cls, items):
+        head = (f"FoamFile\n{{\n    version 2.0;\n    format ascii;\n    class {cls};\n    object {name};\n}}\n")
+        (pm / name).write_text(head + f"{len(items)}\n(\n" + "\n".join(items) + "\n)\n")
+    write("points", "vectorField", [f"({x:.9g} {y:.9g} {z:.9g})" for x, y, z in pts])
+    write("faces", "faceList", [f"4({' '.join(str(v) for v in vs)})" for _o, vs in order])
+    write("owner", "labelList", [str(o) for o, _vs in order])
+    write("neighbour", "labelList", [str(nb) for _o, nb, _vs in internal])
+    n_in = len(internal)
+    (pm / "boundary").write_text(
+        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class polyBoundaryMesh;\n    object boundary;\n}\n2\n(\n"
+        f"wall\n{{\n    type wall;\n    nFaces {len(wall)};\n    startFace {n_in};\n}}\n"
+        f"farfield\n{{\n    type patch;\n    nFaces {len(far)};\n    startFace {n_in + len(wall)};\n}}\n)\n")
+
+
+def _first_req(first_mm: float = 0.05, count: int | None = 5) -> dict:
+    rows = [{"id": "r2", "field": "layers:first_height", "asked": f"first layer {first_mm:g} mm"}]
+    lay: dict = {"first_mm": first_mm}
+    if count is not None:
+        rows.insert(0, {"id": "r1", "field": "layers:count", "asked": f"{count} boundary layers"})
+        lay["count"] = count
+    return {"rows": rows, "layers": lay, "physics": {}}
+
+
+def test_census_measures_the_first_layer_median_and_spread(tmp_path):
+    """A1: the first layer as built over the whole wall - median and spread, and the share of the wall with one."""
+    from meshpipeline.engines import layer_census as LC
+    _layered_polymesh(tmp_path / "pm", first=5e-5)
+    per, why = LC.census(tmp_path / "pm", 5, ["wall"], planned_first_m=5e-5)
+    got = LC.first_layer_quality(per)
+    assert not why and got["layer_first_layer_area_pct"] == 100.0, (why, got)
+    assert got["layer_first_layer_m"] == pytest.approx(5e-5, rel=1e-6)
+    assert got["layer_first_layer_p10_m"] == pytest.approx(5e-5, rel=1e-6) == got["layer_first_layer_p90_m"]
+    assert LC.height_quality(per)["layer_first_layer_m"] == pytest.approx(5e-5, rel=1e-6)
+    _layered_polymesh(tmp_path / "pj", first=5e-5, jitter=0.2)
+    spread = LC.first_layer_quality(LC.census(tmp_path / "pj", 5, ["wall"])[0])
+    assert spread["layer_first_layer_p10_m"] < 5e-5 < spread["layer_first_layer_p90_m"], spread
+
+
+def _report_first(tmp_path, monkeypatch, *, built_first: float, engine: str = "bodyfit") -> dict:
+    """The typed first-layer row of a hex core run whose mesh has its first layer `built_first` high (walked here)."""
+    from meshpipeline.engines import cfd_requirements as CR
+    from meshpipeline.engines import workspace_facts as WF
+    _layered_polymesh(tmp_path / "constant" / "polyMesh", first=built_first)
+    monkeypatch.setattr(WF, "contract_body_walls", lambda _ws: ["wall"])
+    p = {"status": "applied", "built": "a first layer 0.05 mm high"}
+    assert CR._measures_typed_first(tmp_path, engine)
+    return CR._typed_first_row(tmp_path, _first_req(), {}, p, p["built"])
+
+
+def test_typed_first_layer_met_only_by_its_built_height(tmp_path, monkeypatch):
+    """A1: met by the median built height within 10% of the typed one, said with the median and the spread; a layer
+    built 1.6 times the ask is not met - never "applied (a setting)"."""
+    ok = _report_first(tmp_path / "a", monkeypatch, built_first=5.2e-5)
+    assert ok["met"] is True and ok["measured"] == pytest.approx(5.2e-5, rel=1e-3), ok
+    assert "measured on the built mesh, the first layer is 0.052 mm (median)" in ok["delivered"], ok
+    assert "within 10% of the 0.05 mm asked" in ok["delivered"] and "a setting" not in ok["delivered"]
+    bad = _report_first(tmp_path / "b", monkeypatch, built_first=8e-5)
+    assert bad["met"] is False and "1.6 times the 0.05 mm asked (met means within 10% of it)" in bad["delivered"]
+
+
+def test_typed_first_layer_from_the_mesher_s_own_measure():
+    """A1: the figures the mesher's machine measured (the hex core's census) are read without a walk here."""
+    from meshpipeline.engines import cfd_requirements as CR
+    q = {"layer_first_layer_m": 4.4e-5, "layer_first_layer_p10_m": 4e-5, "layer_first_layer_p90_m": 6e-5,
+         "layer_first_layer_area_pct": 62.0}
+    got = CR._typed_first_row(Path("/nonexistent"), _first_req(), q, {"status": "applied"}, "x")
+    assert got["met"] is False and "0.04 mm to 0.06 mm over most of the wall" in got["delivered"], got
+    assert "0.88 times" in got["delivered"] and "only 62% of the wall has a layer" in got["delivered"], got
+
+
+def test_layer_count_row_says_where_measured_once_and_the_jump():
+    """A2: '5 boundary layers: met - counted on the built mesh, ... 100% of the wall', the plan's count not again;
+    5 layers from 0.05 mm under 3.3 mm cells: the jump said with its numbers and the layers that close it."""
+    from meshpipeline.engines import cfd_requirements as CR
+    from meshpipeline.engines.bodyfit import plan as P
+    jump = P.jump_words(5e-5, 1.2, 5, 3.3e-3)
+    assert "about 0.104 mm against cells of about 3.3 mm" in jump and "a jump of about 32 times" in jump, jump
+    assert "about 14 layers growing 1.2 would close it" in jump
+    assert P.jump_words(5e-4, 1.2, 5, 3.3e-3) == ""                           # reaches the core: nothing said
+    got = CR._layers_row(_first_req(), {"layer_coverage_pct": 100.0, "layers_requested": 5, "layers_mean": 5.0},
+                         "5 prism layers on the body", {"jump": jump})
+    assert got["met"] is True and got["delivered"].startswith("counted on the built mesh, the layers stand on 100%")
+    assert "prism layers on the body" not in got["delivered"] and jump in got["delivered"], got
+    line = MR.line({**got, "asked": "5 boundary layers"})
+    assert line.count("5 ") == 1 and "a jump of about 32 times" in line, line   # the count said once
+
+
+def test_hex_core_plan_says_the_jump_where_the_count_is_set():
+    from meshpipeline.engines import cfd_requirements as CR
+    from meshpipeline.engines.bodyfit import plan as P
+    ask = CR.Ask(_first_req(), "bodyfit")
+    lay = P.layer_plan(ask, 3.3e-3, 0.05, "the inlet's hydraulic diameter", cap_rel=0.44)
+    assert lay["layers"] == 5 and lay["first_m"] == pytest.approx(5e-5)
+    row = ask.rows["r1"]
+    assert row["status"] == "applied" and "a jump of about 32 times" in row["built"] and row["jump"], row
+
+
+_WATER_PIPE = ("Internal flow through the pipe, confirmed by the user on the geometry stage. "
+               + FC.sentence("water at 20 °C", "1 m/s", "functions", internal=True, wall_said=False)
+               + f" Openings: inlet (inlet, 50 mm across). {FC.ACCEPTED_LEAD} the fluid, its speed, the wall treatment.")
+_PIPE_PORTS = [{"name": "inlet", "type": "inlet", "diameter_mm": 50.0}, {"name": "outlet", "type": "outlet"}]
+
+
+def _with_pipe_conditions(case_id: str) -> dict:
+    from meshpipeline.engines import cfd_requirements as CR
+    case = T.BY_ID[case_id]
+    req, dropped, na = MR.check(case.arguments(), _notes(case.words), "flow")
+    sec = MR.section("used", requirements=req, dropped=dropped, not_applied=na)
+    return CR.with_conditions(sec, {"request_txt": _WATER_PIPE, "intake_patches": _PIPE_PORTS,
+                                    "purpose": "internal_cfd"})
+
+
+def test_typed_first_layer_in_another_regime_is_said_and_built_as_that(tmp_path):
+    """A3: 0.05 mm in water at 1 m/s through a 50 mm pipe is y+ about 3 - a resolved wall, not the wall functions the
+    conditions state: said plainly with the number, the plan's treatment and the result's are the resolved wall."""
+    from meshpipeline.engines import cfd_requirements as CR
+    from meshpipeline.engines import verdict_limits as VL
+    from meshpipeline.engines.bodyfit import plan as P
+    ask = CR.Ask(MR.requirements_of(_with_pipe_conditions("cfd.first_layers")), "bodyfit")
+    assert ask.stated == "functions"
+    lay = P.layer_plan(ask, 3.3e-3, 0.05, "the inlet's hydraulic diameter", cap_rel=0.44)
+    assert ask.regime["treatment"] == "resolved" and 2.0 <= ask.regime["y_plus"] <= 3.0, ask.regime
+    assert lay["treatment"] == "resolved" and lay["first_m"] == pytest.approx(5e-5)
+    ask.write(tmp_path)
+    fid = ask.rid("layers:first_height")
+    words = ("your 0.05 mm first layer gives y+ of about 3: that suits a resolved-wall (low-Re) model, not wall "
+             "functions; set your solver's wall treatment to match")
+    assert words in ask.rows[fid]["built"] and ask.rows[fid]["regime"] == "resolved", ask.rows[fid]
+    assert any(words in ln for ln in ask.lines())
+    q = {"layer_first_layer_m": 5e-5, "layer_first_layer_p10_m": 5e-5, "layer_first_layer_p90_m": 5e-5,
+         "layer_first_layer_area_pct": 100.0}
+    row = CR._typed_first_row(tmp_path, ask.req, q, ask.rows[fid], ask.rows[fid]["built"])
+    assert row["met"] is True and words in row["delivered"] and row["treatment"] == "resolved", row
+    assert VL.wall_treatment({"requirements": {"rows": [{"field": "layers:first_height", **row}]}}) == "resolved"
+
+
+def test_typed_y_plus_in_another_regime_is_said_at_the_plan():
+    """A3: a typed y+ of 1 under wall-function conditions: the plan line says it suits a resolved wall."""
+    said = " ".join(MR.words(_with_pipe_conditions("cfd.yplus1")))
+    assert ("Your y+ of 1 suits a resolved-wall (low-Re) model, not wall functions; set your solver's wall "
+            "treatment to match.") in said, said
+
+
+def test_nothing_typed_states_no_regime():
+    """A3 never speaks for a wall nothing was typed for: the conditions alone add no regime line."""
+    from meshpipeline.engines import cfd_requirements as CR
+    sec = CR.with_conditions(MR.section("none"), {"request_txt": _WATER_PIPE, "intake_patches": _PIPE_PORTS,
+                                                  "purpose": "internal_cfd"})
+    assert "suits" not in " ".join(MR.words(sec)) and "stated_treatment" not in MR.requirements_of(sec)["layers"]
+
+
+def test_wrap_cut_layers_are_the_nearest_never_met():
+    """B: 8 asked, the wrapped surface's cells hold 1: told '1 layer of the 8 asked' with the reason, the nearest
+    there is - never '8 prism layers ... 99.99%'."""
+    from meshpipeline.engines import cfd_requirements as CR
+    q = {"layer_coverage_pct": 99.99, "layers_requested": 1, "layers_mean": 1.0,
+         "wrap": {"wrapped": True, "layers": {"asked": 8, "used": 1, "rule": "CFDREQ-56"}}}
+    req = {"rows": [{"id": "r1", "field": "layers:count", "asked": "8 boundary layers"}], "layers": {"count": 8}}
+    got = CR._layers_row(req, q, "8 prism layers on the body")
+    assert got["met"] is None and got["nearest"] and got["layers_built"] == 1, got
+    assert got["delivered"].startswith("nearest there is - 1 layer of the 8 asked: the wrapped surface's cells "
+                                       "are too small for more"), got
+    assert "99.99" not in got["delivered"] and MR.told_status(got)[1] == "Nearest there is"
+    # the census counted against fewer than asked, with no wrap: the count built, the nearest there is
+    fewer = CR._layers_row(req, {"layer_coverage_pct": 100.0, "layers_requested": 5, "layers_mean": 5.0}, "")
+    assert fewer["met"] is None and "5 layers of the 8 asked" in fewer["delivered"], fewer
+
+
+def test_hex_core_plan_says_a_wrap_may_cut_the_count():
+    """B: the plan step knows the file will be wrapped (an STL in external flow) and says so where the count is set."""
+    from meshpipeline.engines import cfd_requirements as CR
+    from meshpipeline.engines.bodyfit import plan as P
+    req = {"rows": [{"id": "r1", "field": "layers:count", "asked": "8 boundary layers"}], "layers": {"count": 8}}
+    ask = CR.Ask(req, "bodyfit")
+    P.layer_plan(ask, 0.01, 1.0, "the body's length", wrapped=True)
+    assert P.WRAP_LAYERS_WORDS in ask.rows["r1"]["built"]
+    plain = CR.Ask(req, "bodyfit")
+    P.layer_plan(plain, 0.01, 1.0, "the body's length")
+    assert P.WRAP_LAYERS_WORDS not in plain.rows["r1"]["built"]
+
+
+def test_nearest_row_has_one_status():
+    """C: a y+ row the plan built as the nearest there is, with nothing to judge it by, reads "Nearest there is" -
+    never "applied (a setting) - not possible as asked"."""
+    from meshpipeline.engines import cfd_requirements as CR
+    row = CR._as_nearest({"applied": True, "met": None,
+                          "delivered": "not possible as asked - a resolved wall: first cell 0.02 mm"})
+    said = MR.ask_said({**row, "asked": "y+ around 30"})
+    assert MR.told_status(row)[1] == "Nearest there is", row
+    assert said == "Y+ around 30: nearest there is - a resolved wall: first cell 0.02 mm.", said
+    assert "applied (a setting)" not in said.lower() and "not possible as asked" not in said
+
+
+def test_assumed_conditions_are_never_called_accepted():
+    """D: silence is not acceptance - the conditions row says the conditions I assumed, with the fluid and speed."""
+    from meshpipeline.engines import cfd_requirements as CR
+    sec = CR.with_conditions(MR.section("none"), {"request_txt": _WATER_PIPE, "intake_patches": _PIPE_PORTS,
+                                                  "purpose": "internal_cfd"})
+    asked = MR.requirements_of(sec)["rows"][0]["asked"]
+    assert asked.endswith("the conditions I assumed (water at 20 °C, 1 m/s)"), asked
+    assert "accepted" not in " ".join(MR.words(sec)) and MR.words(sec)[0].startswith("From the flow conditions:")

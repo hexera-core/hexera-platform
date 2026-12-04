@@ -383,7 +383,9 @@ def with_conditions(sec: dict, state) -> dict:
     # wall alike (the CFD board, 20 Nov: torus pipe 3.2, blood-pump chassis 4.6, cyclone 14). Now the accepted wall
     # functions are a y+ target like a chosen one, and every engine fits the first layer to its wall cells
     # (wall_fit): where a wall-function first cell does not fit the cells across the passage, the wall is resolved.
-    accepted = not c.get("wall_said", True) and c["wall"] == "functions"
+    # CFDREQ-new15: SILENCE IS NOT ACCEPTANCE. A wall treatment the user never said (no button, no words) is the
+    # conditions we assumed - told as that, never as "the proposal you accepted"
+    assumed = not c.get("wall_said", True) and c["wall"] == "functions"
     before = MR.words(sec)
     used = sec.get("status") == "used"
     req = copy.deepcopy(dict(sec.get("requirements") or MR.empty())) if used else MR.empty()
@@ -401,13 +403,26 @@ def with_conditions(sec: dict, state) -> dict:
         if d_in:
             ph["hydraulic_diameter_m"] = max(d_in) / 1000.0
     treatment = "a resolved wall" if c["wall"] == "resolved" else "wall functions, y+ 30-300"
-    lead = "From your flow conditions:"
+    lead = "From the flow conditions:" if assumed else "From your flow conditions:"
     if lay.get("count") == 0:
         line = f"{lead} no boundary layers are built, as asked, so the wall treatment sizes none."
     elif lay.get("first_mm") is not None:
         line = f"{lead} the first layer is the height you gave, not the one the wall treatment's y+ would give."
+        # CFDREQ-new13: the wall treatment the conditions state, and the fluid and speed, so the engine can say which
+        # wall the typed first layer really makes (Ask.typed_regime) - nothing here moves the layer
+        lay["stated_treatment"] = c["wall"]
+        if ph.get("velocity_ms") is None and ph.get("reynolds") is None and c["velocity_ms"] is not None:
+            ph["velocity_ms"] = float(c["velocity_ms"])
+        if ph.get("fluid") is None and ph.get("nu_m2s") is None and c["fluid"] in FC.NU:
+            ph["fluid"] = c["fluid"]
     elif lay.get("y_plus") is not None:
         line = f"{lead} the y+ you gave ({MR._g(lay['y_plus'])}) is used, not the wall treatment's."
+        # CFDREQ-new13: a typed y+ in another regime than the conditions' wall treatment is said, with the number
+        lay["stated_treatment"] = c["wall"]
+        clash = regime_words(y_plus_regime(float(lay["y_plus"])), c["wall"], f"your y+ of {MR._g(lay['y_plus'])}",
+                             float(lay["y_plus"]))
+        if clash:
+            line = f"{line[:-1]}. {clash[:1].upper()}{clash[1:]}."
         # ... at the fluid and speed of the conditions, where the notes give none: a y+ typed as the answer to the
         # conditions question ("y+ of 1 at the wall") is read as a note too, and with no speed or fluid of its own it
         # was never turned into a height - the layers kept our relative sizing, about y+ 50 (job 63b0fd25)
@@ -425,8 +440,9 @@ def with_conditions(sec: dict, state) -> dict:
             ph["velocity_ms"] = float(c["velocity_ms"])
         if ph.get("fluid") is None and c["fluid"] in FC.NU:
             ph["fluid"] = c["fluid"]
-        asked = (f"y+ of about {MR._g(c['y_plus'])} at the walls ({treatment}"
-                 + (", the proposal you accepted" if accepted else "") + f"), for {c['fluid_words']} at {c['speed_words']}")
+        asked = (f"y+ of about {MR._g(c['y_plus'])} at the walls ({treatment})"
+                 + (f": the conditions I assumed ({c['fluid_words']}, {c['speed_words']})" if assumed
+                    else f", for {c['fluid_words']} at {c['speed_words']}"))
         req.setdefault("rows", []).append({"id": "c1", "field": "layers:y_plus", "asked": asked,
                                            "quote": f"Fluid: {c['fluid_words']} at {c['speed_words']}; "
                                                     f"{FC.WALL_WORDS[c['wall']]}",
@@ -482,7 +498,11 @@ class Ask:
         self.treatment = lay.get("treatment")
         #: CFDREQ-17: the user said the wall treatment themselves (not only accepted the proposal)
         self.treatment_said = bool(lay.get("treatment_said"))
-        self.local = [dict(e) for e in self.req.get("local") or []]
+        #: CFDREQ-new13: the wall treatment the flow conditions state beside a typed first layer or y+ (None: none
+        #: stated), and the wall the typed first layer makes ({"treatment", "y_plus", "words"}; None until worked out)
+        self.stated = lay.get("stated_treatment")
+        self.regime: dict | None = None
+        self.local =[dict(e) for e in self.req.get("local") or []]
         self.limits = [dict(lim) for lim in self.req.get("limits") or []]
         #: the case's reference length for a y+ (the engine sets it: the user's ruler, else the body's length)
         self.length_m: float | None = None
@@ -552,6 +572,15 @@ class Ask:
         also says it was applied to the wrapped surface (wrap_rows)."""
         wrap_rows(self, workspace)
         name = _ENGINE_WORDS.get(self.engine, self.engine)
+        fid = self.rid("layers:first_height")
+        if self.regime and fid in self.rows and self.rows[fid].get("status") in ("applied", "nearest"):
+            # CFDREQ-new13: the first-layer row states the wall the typed layer really makes (the result reads it)
+            row = self.rows[fid]
+            # (its own keys: a "treatment" here would make the wall-function readers judge this row as theirs)
+            row.update(regime=self.regime["treatment"], regime_y_plus=self.regime["y_plus"])
+            if self.regime.get("words") and self.regime["words"] not in row["built"]:
+                row["built"] = f"{row['built']}; {self.regime['words']}"
+                row["regime_words"] = self.regime["words"]
         lid = self.rid("layers:count")
         if self.layer_note and lid in self.rows:
             self.rows[lid]["note"] = self.layer_note
@@ -650,6 +679,8 @@ class Ask:
             if self.y_plus is not None:
                 self.done("layers:y_plus", f"your first layer height ({_mm(self.first_m)}) is used as given; the y+ "
                                            "it gives depends on the flow")
+            else:
+                self.typed_regime(length_m=length_m, length_from=length_from)
             return self.first_m
         if self.y_plus is None:
             return None
@@ -701,6 +732,22 @@ class Ask:
         self.done("layers:y_plus", said, **{k: v for k, v in how.items() if k not in ("visc_m", "first_exact_m")},
                   y_plus_centre=float(f"{yc:.3g}"), **wf_facts)
         return h
+
+    def typed_regime(self, *, length_m: float | None = None, length_from: str = "") -> dict | None:
+        """CFDREQ-new13: the wall a TYPED first layer makes at the flow conditions' fluid and speed (the wall it sits in
+        and its y+), kept as `regime` with the plain words when that is not the wall treatment the conditions state.
+        None when nothing is stated or the flow's numbers are missing. It never moves the layer."""
+        if self.first_m is None or not self.stated:
+            return None
+        _h, missing, how = y_plus_height(1.0, self.req.get("physics"), length_m=length_m, length_from=length_from)
+        got = typed_first_regime(float(self.first_m), how) if not missing else None
+        if got is None:
+            return None
+        regime, yp = got
+        self.regime = {"treatment": regime, "y_plus": float(f"{yp:.3g}"), "stated": str(self.stated),
+                       "words": regime_words(regime, str(self.stated), f"your {_mm(self.first_m)} first layer", yp,
+                                             typed_y=False)}
+        return self.regime
 
 
 # #
@@ -1064,6 +1111,51 @@ def asked_treatment(ask: Ask) -> str | None:
         return None
     yp = float(ask.y_plus)
     return "resolved" if yp <= 5.0 else "functions" if yp >= WALL_FUNCTIONS_BAND[0] else None
+
+
+def y_plus_regime(y_plus: float) -> str:
+    """CFDREQ-new13: the wall a y+ makes - "resolved" (5 or under), "functions" (30 or over), else "buffer"."""
+    yp = float(y_plus)
+    return "resolved" if yp <= 5.0 else "functions" if yp >= WALL_FUNCTIONS_BAND[0] else "buffer"
+
+
+#: CFDREQ-new13: what each regime suits, in the words the user reads
+_REGIME_TAIL = {
+    "resolved": "suits a resolved-wall (low-Re) model, not wall functions",
+    "functions": "suits wall functions, not a resolved wall",
+    "buffer": "is in the buffer layer (y+ 5-30), where neither wall functions nor a resolved wall is accurate",
+}
+
+
+def regime_words(regime: str, stated: str | None, subject: str, y_plus: float, *, typed_y: bool = True) -> str:
+    """CFDREQ-new13: THE WALL A TYPED NUMBER MAKES, SAID WHEN IT IS NOT THE ONE STATED. `regime` (y_plus_regime) against
+    the wall treatment the flow conditions state (`stated`: "functions" / "resolved"); "" when they agree or nothing
+    is stated. `subject`: "your y+ of 1" (typed_y) or "your 0.05 mm first layer" (it then "gives y+ of about N")."""
+    if not stated or regime == stated:
+        return ""
+    yp = float(y_plus)
+    y_s = MR._g(round(yp) if yp >= 2 else round(yp, 1))
+    tail = _REGIME_TAIL.get(regime, "")
+    if not tail:
+        return ""
+    head = f"{subject} {tail}" if typed_y else f"{subject} gives y+ of about {y_s}: that {tail}"
+    how = ("use a wall treatment in your solver that works at any y+" if regime == "buffer"
+           else "set your solver's wall treatment to match")
+    return f"{head}; {how}"
+
+
+def typed_first_regime(first_m: float, how: Mapping) -> tuple[str, float] | None:
+    """CFDREQ-new13: (the wall a typed first layer makes, the y+ said) by the case's own estimate (y_plus_height's
+    `how`): its full height at y+ 5 or under is a resolved wall (that y+ said); else by its centre's y+. None
+    without the wall's viscous length."""
+    visc = float(how.get("visc_m") or 0.0)
+    if visc <= 0.0 or first_m <= 0.0:
+        return None
+    top = float(first_m) / visc
+    if top <= 5.0:
+        return "resolved", top
+    centre = 0.5 * top
+    return ("functions" if centre >= WALL_FUNCTIONS_BAND[0] else "buffer"), centre
 
 
 def wall_moved(ask: Ask, fit: Mapping) -> bool:
@@ -3857,9 +3949,14 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
         elif status == "not_applied" or not p:
             got = {"applied": False, "met": None, "delivered": f"not applied - {built or 'no setting of this mesher matches it'}"}
         elif field == "layers:count":
-            got = _layers_row(req, q, built)
+            got = _layers_row(req, q, built, p)
             if p.get("note") and got.get("met") is False:
                 got["delivered"] += f"; {p['note']}"
+        elif field == "layers:first_height" and status in ("applied", "nearest") and _measures_typed_first(
+                workspace, engine) and (tf := _typed_first_row(workspace, req, q, p, built)) is not None:
+            # CFDREQ-new11: a typed first layer on a mesher with no first-layer setting in its case is met only by
+            # its height measured on the built mesh
+            got = tf
         elif field == "layers:y_plus" and status in ("applied", "nearest") and p.get("bl_delta_m") and (
                 br := _bl_cells_row(workspace, p)) is not None:
             # CFDREQ-22: a laminar resolved wall is judged by the cells across its boundary layer on the built mesh;
@@ -3912,6 +4009,14 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
                 lim = float(req["sizes"]["max_edge_mm"]) * 1e-3
                 got.update(measured=float(f"{big * 1e3:.4g}"), met=bool(big <= 1.05 * lim) and status != "nearest",
                            delivered=got["delivered"] + f"; the largest cell is {_mm(big)}")
+        if (field == "layers:first_height" and p.get("regime_words") and got.get("applied") is not False
+                and str(p["regime_words"]) not in str(got.get("delivered") or "")):
+            # CFDREQ-new13: the wall the typed first layer makes, said in the result on every mesher
+            got = {**got, "delivered": f"{got.get('delivered')}; {p['regime_words']}",
+                   **({"treatment": str(p["regime"])} if p.get("regime") in ("resolved", "functions") else {})}
+        if status == "nearest" and got.get("met") is None and got.get("applied") is not False:
+            # CFDREQ-new14: the nearest there is, told as that one status
+            got = _as_nearest(got)
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
     for i, d in enumerate(aside, 1):
@@ -3997,6 +4102,94 @@ def _first_layer_row(workspace, req: Mapping, q: Mapping, p: Mapping) -> dict | 
     """CFDREQ-6: the first layer height row (_first_layer_facts), without the wall share it was judged on."""
     got = _first_layer_facts(workspace, req, q, p)
     return got[0] if got is not None else None
+
+
+#: CFDREQ-new11: a typed first layer is met when the median first layer built is within this share of it, on at least
+#: Y_PLUS_WALL_SHARE of the wall
+FIRST_MET_BAND = 0.10
+#: the quality record's keys for the first layer as built (layer_census.first_layer_quality)
+_FIRST_LAYER_KEYS = ("layer_first_layer_m", "layer_first_layer_p10_m", "layer_first_layer_p90_m",
+                     "layer_first_layer_area_pct")
+
+
+def measured_first_layer(workspace, q: Mapping, planned_m: float) -> dict:
+    """CFDREQ-new11: THE FIRST LAYER AS BUILT, MEASURED ON THE DELIVERED MESH - {"median_m", "p10_m", "p90_m",
+    "area_pct"} (the first layer cell's height over the wall faces with a layer, and their share of the wall); or
+    {"why": ...} when the mesh is there and could not be measured; {} with no mesh. From the quality record when the
+    mesher's machine measured it (layer_census.first_layer_quality), else walked here (the census, `planned_m` only
+    for its plan figures)."""
+    def of(src: Mapping) -> dict:
+        med = _num_or_none(src.get("layer_first_layer_m"))
+        area = _num_or_none(src.get("layer_first_layer_area_pct"))
+        if area is None:
+            return {}
+        if med is None or area <= 0.0:
+            return {"median_m": None, "area_pct": float(area)}
+        return {"median_m": med, "p10_m": _num_or_none(src.get("layer_first_layer_p10_m")) or med,
+                "p90_m": _num_or_none(src.get("layer_first_layer_p90_m")) or med, "area_pct": float(area)}
+    got = of(q)
+    if got:
+        return got
+    rec = q.get(FIRST_CELLS_KEY)
+    if isinstance(rec, Mapping) and isinstance(rec.get("figures"), Mapping) and of(rec["figures"]):
+        return of(rec["figures"])
+    here = _first_cells_here(workspace, float(planned_m))
+    if not here:
+        return {}
+    if here.get(FIRST_CELLS_UNMEASURED):
+        return {"why": str(here[FIRST_CELLS_UNMEASURED])}
+    return of(here) or {"why": "the census found no wall of the body"}
+
+
+def _typed_first_row(workspace, req: Mapping, q: Mapping, p: Mapping, built: str) -> dict | None:
+    """CFDREQ-new11: A TYPED FIRST LAYER IS MET ONLY BY ITS BUILT HEIGHT. On the delivered mesh, the first layer's
+    median height over the wall within FIRST_MET_BAND of the height typed, with layers on at least Y_PLUS_WALL_SHARE
+    of the wall; said with the median and the spread (10th to 90th percentile). Before, the hex core read "applied (a
+    setting)" with nothing measured. Not measured: said, decides nothing. None when no height was typed."""
+    first_mm = (req.get("layers") or {}).get("first_mm")
+    if first_mm is None:
+        return None
+    asked = float(first_mm) * 1e-3
+    m = measured_first_layer(workspace, q, float(_num_or_none(p.get("first_m")) or asked))
+    regime = str(p.get("regime_words") or "")
+    head = built if p.get("status") == "nearest" else ""
+
+    def join(*parts: str) -> str:
+        return "; ".join(x for x in parts if x)
+    if not m:
+        return None                     # no mesh here to measure (the row is told as before)
+    if m.get("why"):
+        return {"applied": True, "met": None,
+                "delivered": join(head or built, f"its height on the built mesh was not measured ({m['why']})",
+                                  regime)}
+    area = float(m["area_pct"])
+    if m.get("median_m") is None:
+        return {"applied": True, "met": False, "measured": 0.0,
+                "delivered": join(head, "measured on the built mesh, no wall face has a layer", regime)}
+    med, p10, p90 = float(m["median_m"]), float(m["p10_m"]), float(m["p90_m"])
+    ratio = med / asked
+    within = abs(ratio - 1.0) <= FIRST_MET_BAND + 1e-9
+    said = f"measured on the built mesh, the first layer is {_mm(med)} (median)"
+    if _mm(p10) != _mm(p90):
+        said += f", {_mm(p10)} to {_mm(p90)} over most of the wall"
+    said += (f", within {FIRST_MET_BAND:.0%} of the {_mm(asked)} asked" if within
+             else f", {MR._g(round(ratio, 2))} times the {_mm(asked)} asked (met means within {FIRST_MET_BAND:.0%} of it)")
+    if area < Y_PLUS_WALL_SHARE:
+        said += f"; only {MR._g(round(area, 1))}% of the wall has a layer"
+    out = {"applied": True, "met": bool(within and area >= Y_PLUS_WALL_SHARE), "measured": float(f"{med:.4g}"),
+           "first_layer_median_m": med, "first_layer_p10_m": p10, "first_layer_p90_m": p90,
+           "first_layer_area_pct": area, "delivered": join(head, said, regime)}
+    if p.get("regime") in ("resolved", "functions"):
+        # CFDREQ-new13: the wall the typed layer makes is the wall the result states (verdict_limits.wall_treatment)
+        out["treatment"] = str(p["regime"])
+    return out
+
+
+def _measures_typed_first(workspace, engine: str) -> bool:
+    """CFDREQ-new11: whether a typed first layer is judged by its measured height (the hex core, and every mesher
+    whose case carries no first layer setting); snappyHexMesh and cfMesh keep their own at-plan reading."""
+    from meshpipeline.engines.layer_census import planned_first_of
+    return engine == "bodyfit" or planned_first_of(workspace) is None
 
 
 #: CFDREQ-19: the y+ range wall functions model (the log layer: y+ 30 to about 300; Pope, Turbulent Flows; the solvers'
@@ -4633,15 +4826,59 @@ def _level_row(workspace, req: Mapping) -> dict | None:
                          "cell the cell budget allows"}
 
 
-def _layers_row(req: Mapping, q: Mapping, built: str) -> dict:
+#: CFDREQ-new14: how a row that is the nearest there is reads in the result (one status, never "applied ... not
+#: possible as asked")
+NEAREST_LEAD = "nearest there is - "
+_NOT_AS_ASKED = "not possible as asked - "
+
+
+def _as_nearest(got: Mapping) -> dict:
+    """CFDREQ-new14: a row the plan built as the nearest there is, with nothing measured to judge it by, is told as
+    that one status ("Nearest there is"), its line led so - never as a setting applied that was not possible as asked
+    (the result read "applied (a setting) - not possible as asked")."""
+    d = str(got.get("delivered") or "")
+    d = d.removeprefix(_NOT_AS_ASKED)
+    if not d.startswith(NEAREST_LEAD):
+        d = NEAREST_LEAD + d
+    return {**got, "nearest": True, "delivered": d}
+
+
+def _wrap_layers(q: Mapping) -> tuple[int, int] | None:
+    """CFDREQ-new12: (asked, used) when the CFD wrap cut the layer count (engines/bodyfit/wrapped_run CFDREQ-56), else
+    None."""
+    w = q.get("wrap")
+    lay = w.get("layers") if isinstance(w, Mapping) else None
+    if not isinstance(lay, Mapping):
+        return None
+    a, u = _num_or_none(lay.get("asked")), _num_or_none(lay.get("used"))
+    return (int(a), int(u)) if a is not None and u is not None else None
+
+
+def _layers_row(req: Mapping, q: Mapping, built: str, p: Mapping | None = None) -> dict:
     asked = int((req.get("layers") or {}).get("count") or 0)
     cover = q.get("layer_coverage_pct")
     in_dict = q.get("layers_in_meshdict")
     if asked == 0:
         return {"applied": True, "met": True, "delivered": "the mesh has no boundary layers"}
     said = built or f"{asked} layers were set"
-    if isinstance(in_dict, (int, float)) and not isinstance(in_dict, bool) and in_dict < asked:
+    jump = str((p or {}).get("jump") or "")
+    # CFDREQ-new12: THE COUNT BUILT AGAINST THE COUNT ASKED. The census counts against the stack the mesher was given;
+    # when that is fewer than asked (the wrap's cells hold fewer, CFDREQ-56) its share is of the fewer - 1 layer of 8
+    # read "8 prism layers ... 99.99% of the wall" - so the count built is said, the nearest there is, never met
+    wrap = _wrap_layers(q)
+    target, mean = _num_or_none(q.get("layers_requested")), _num_or_none(q.get("layers_mean"))
+    cut = wrap is not None and wrap[1] < asked
+    if not cut and isinstance(in_dict, (int, float)) and not isinstance(in_dict, bool) and in_dict < asked:
         return {"applied": True, "met": False, "delivered": f"{said}; {int(in_dict)} were built"}
+    if cut or (target is not None and target < asked):
+        n = wrap[1] if cut and wrap is not None else int(target or 0)
+        why = "the wrapped surface's cells are too small for more" if cut else "the mesh was built with that many"
+        out = f"{n} layer{'s' if n != 1 else ''} of the {asked} asked: {why}"
+        if mean is not None:
+            out += f"; counted on the built mesh, {MR._g(round(mean, 1))} on average over the wall"
+        got = {"applied": True, "met": None, "measured": mean if mean is not None else float(n),
+               "layers_built": n, "delivered": out + (f"; {jump}" if jump else "")}
+        return _as_nearest(got)
     if q.get("layer_coverage_basis") == WF_UNMEASURED:
         # RUN-19: a wall-function wall whose first cells were not measured is not judged on the layer count
         return {"applied": True, "met": None, "rule": RULE_WF_UNMEASURED, "delivered": f"{said}; {unmeasured_words(q)}"}
@@ -4651,8 +4888,11 @@ def _layers_row(req: Mapping, q: Mapping, built: str) -> dict:
         return {"applied": True, "met": bool(cover >= STACK_KEPT_PCT), "measured": float(cover), "rule": RULE_WF_COVER,
                 "delivered": f"{said}; {treated_words(q)}"}
     if isinstance(cover, (int, float)) and not isinstance(cover, bool):
+        # CFDREQ-new12: said once, measured once - where the number comes from (the census on the built mesh) and the
+        # one number, not the plan's count again; the step into the core when the stack stops far under it
         return {"applied": True, "met": bool(cover >= STACK_KEPT_PCT), "measured": float(cover),
-                "delivered": f"{said}; {MR._g(cover)}% of the wall has them"}
+                "delivered": f"counted on the built mesh, the layers stand on {MR._g(cover)}% of the wall"
+                             + (f"; {jump}" if jump else "")}
     return {"applied": True, "met": None, "delivered": said}
 
 
