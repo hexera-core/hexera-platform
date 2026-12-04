@@ -27,6 +27,9 @@ class _Job:
     current_attempt: int = 1
     failed_reason: str | None = None
     dispute_operation_key: str | None = None
+    dispatch_payload: dict | None = None
+    final_result: dict | None = None
+    geometry_source: object | None = None
 
 
 def _rows(owner: str, count: int):
@@ -90,6 +93,36 @@ async def test_another_owners_runs_are_not_reachable(listing):
 async def test_the_task_label_rides_along_from_the_joined_session(listing):
     payload = await simulation.list_jobs(owner_id=OWNER, organization_id="")
     assert payload["items"][0]["task_label"] == f"{OWNER} run 0"
+
+
+async def test_each_run_says_its_file_and_its_kind_of_mesh(listing):
+    # P-02 / P-33: two runs of the same task read the same; the file and the kind of mesh tell them apart
+    from types import SimpleNamespace
+
+    store, _ = listing
+    jobs = [job for job, _ in store[OWNER]]
+    jobs[0].geometry_source = SimpleNamespace(original_filename="duct_v2.step")
+    jobs[0].dispatch_payload = {"purpose": "internal_cfd"}
+    jobs[1].dispatch_payload = {"purpose": "external_cfd"}
+    jobs[2].dispatch_payload = {"purpose": "structural"}
+    jobs[2].final_result = {"purpose": "structural", "mesh_size": {"noun": "elements"}}
+    jobs[3].final_result = {"purpose": "structural", "mesh_size": {"noun": "shell elements"}}
+    jobs[4].dispatch_payload = {"purpose": "structural"}
+    payload = await simulation.list_jobs(owner_id=OWNER, organization_id="")
+    items = payload["items"]
+    assert items[0]["geometry_filename"] == "duct_v2.step"
+    assert [i["mesh_kind"] for i in items] == ["cfd_internal", "cfd_external", "fea_solid", "shell", "fea", None]
+    assert items[1]["geometry_filename"] is None
+
+
+async def test_the_kind_of_mesh_never_raises_on_an_odd_row():
+    from types import SimpleNamespace
+
+    assert simulation.mesh_kind_of(SimpleNamespace()) is None
+    assert simulation.mesh_kind_of(SimpleNamespace(dispatch_payload="x", final_result=[1])) is None
+    odd = SimpleNamespace(dispatch_payload=None, final_result={"purpose": "structural", "mesh_size": "x"})
+    assert simulation.mesh_kind_of(odd) == "fea"
+    assert all(k in simulation.MESH_KINDS for k in ("cfd_external", "cfd_internal", "fea_solid", "shell", "fea"))
 
 
 async def test_a_full_page_offers_a_cursor_to_the_next_one(listing):

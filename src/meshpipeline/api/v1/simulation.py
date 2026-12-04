@@ -278,6 +278,9 @@ async def list_jobs(limit: int = pagination.DEFAULT_LIMIT, cursor: str | None = 
             "failed_reason": getattr(row[0].failed_reason, "value", row[0].failed_reason),
             # "delivered_with_concerns" beside `succeeded` - a run list must not read as a pass
             "review_outcome": _review_outcome(getattr(row[0], "final_result", None)),
+            # WHICH RUN IS WHICH (P-02, P-33): the file the run meshes and the kind of mesh it makes
+            "geometry_filename": geometry_filename_of(row[0]),
+            "mesh_kind": mesh_kind_of(row[0]),
         },
         key=lambda row: (row[0].created_at, row[0].id))
 
@@ -461,6 +464,33 @@ def geometry_filename_of(job) -> str | None:
     nothing: a row from before sources were recorded has none."""
     name = getattr(getattr(job, "geometry_source", None), "original_filename", None)
     return name if isinstance(name, str) and name else None
+
+
+#: The kinds of mesh the runs list tells apart. "fea" is an FEA run whose mesh form is not stored yet: the
+#: row says shell or solid only once a mesh was delivered (the final record's count noun). "mixed" has no
+#: stored source on the job row (the choice lives in the session's confirmation), so it is never returned.
+MESH_KINDS = ("cfd_external", "cfd_internal", "fea_solid", "shell", "mixed", "fea")
+_FLOW_KIND = {"external_cfd": "cfd_external", "internal_cfd": "cfd_internal"}
+
+
+def mesh_kind_of(job) -> str | None:
+    """What kind of mesh the run makes, read from the job row alone (no extra read per row): the dispatched
+    purpose (or the final record's, once a privacy purge cleared the payload) and, on an FEA run, the
+    delivered mesh's count noun ("shell elements" on a shell). None when the row does not say."""
+    payload = getattr(job, "dispatch_payload", None)
+    fr = getattr(job, "final_result", None)
+    payload = payload if isinstance(payload, dict) else {}
+    fr = fr if isinstance(fr, dict) else {}
+    purpose = str(payload.get("purpose") or fr.get("purpose") or "")
+    if purpose in _FLOW_KIND:
+        return _FLOW_KIND[purpose]
+    if purpose != "structural":
+        return None
+    size = fr.get("mesh_size") if isinstance(fr.get("mesh_size"), dict) else {}
+    noun = str(size.get("noun") or "")
+    if noun == "shell elements":
+        return "shell"
+    return "fea_solid" if noun else "fea"
 
 
 def restarts_of(job) -> int:

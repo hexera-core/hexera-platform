@@ -143,11 +143,21 @@ test("a charge's source is its run's name, never a raw id", () => {
   assert.deepEqual(spendSource(null, RUNS), { key: "other", label: "Other" });
 });
 
-test("two runs with the same name are told apart by the day they started", () => {
+test("every run in the legend is its full name and the day it started", () => {
   const labels = distinctLabels(["r1", "r2", "r4", "older", "other"], RUNS);
   assert.equal(labels.get("r1"), "fixed-wing drone external flow · Dec 1");
   assert.equal(labels.get("r2"), "fixed-wing drone external flow · Nov 28");
-  assert.equal(labels.get("r4"), "car body external flow");
+  assert.equal(labels.get("r4"), "car body external flow · Nov 27");
   assert.equal(labels.get("older"), "Older runs");
   assert.equal(labels.get("other"), "Other");
+});
+
+test("a run is named by its uploaded file in the legend, never by its id", () => {
+  const runs = new Map<string, RunRef>([
+    ["9f1c2d3e-0000-4000-8000-000000000001",
+     { id: "9f1c2d3e-0000-4000-8000-000000000001", task_label: "duct internal flow",
+       geometry_filename: "duct_v2_long_name_kept_whole.step", created_at: "2026-12-02T10:00:00Z" }],
+  ]);
+  const labels = distinctLabels(["9f1c2d3e-0000-4000-8000-000000000001"], runs);
+  assert.equal(labels.get("9f1c2d3e-0000-4000-8000-000000000001"), "duct_v2_long_name_kept_whole.step · Dec 2");
 });

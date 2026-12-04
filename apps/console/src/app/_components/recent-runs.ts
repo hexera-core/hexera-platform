@@ -10,6 +10,7 @@ export type RecentRun = {
   is_rerun?: boolean;
   created_at: string | null;
   review_outcome?: string | null;
+  geometry_filename?: string | null;
 };
 
 /** How many runs the sidebar lists. The full table lives on /runs. */
@@ -69,7 +70,7 @@ export function ageWords(iso: string | null, now: number): string {
 export function recentRow(run: RecentRun, now: number) {
   return {
     href: `/runs/${encodeURIComponent(run.id)}`,
-    title: runTitle({ task_label: run.task_label, is_rerun: run.is_rerun }),
+    title: runTitle({ task_label: run.task_label, is_rerun: run.is_rerun, geometry_filename: run.geometry_filename }),
     dot: runDot(run.status, run.review_outcome),
     // the dot's meaning in words, for a screen reader and the hover title
     words: verdictWords(run.status, run.review_outcome),

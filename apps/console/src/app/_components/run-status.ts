@@ -110,9 +110,33 @@ export function attemptsWords(attempts: number): { short: string; title: string 
  * them all identical and made a deliberate re-run look like a nameless one. The API says which
  * is which via `is_rerun`; this says it in words.
  */
-export function runTitle(run: { task_label: string | null; is_rerun?: boolean }): string {
+export function runTitle(run: {
+  task_label: string | null;
+  is_rerun?: boolean;
+  geometry_filename?: string | null;
+}): string {
+  // THE FILE IS THE NAME (P-02, P-33): two runs of the same task read alike, the file they mesh does not
+  const file = run.geometry_filename?.trim();
+  if (file) {
+    return run.is_rerun ? `Re-review of ${file}` : file;
+  }
   if (run.task_label) {
     return run.task_label;
   }
   return run.is_rerun ? "Re-review of an earlier run" : "Untitled run";
+}
+
+/** The kind of mesh a run makes (GET /simulation's `mesh_kind`), as its quiet tag says it; "" when the
+ *  list does not know. */
+const MESH_KIND_WORDS: Record<string, string> = {
+  cfd_external: "CFD external",
+  cfd_internal: "CFD internal",
+  fea_solid: "FEA solid",
+  shell: "Shell",
+  mixed: "Shell and solid",
+  fea: "FEA",
+};
+
+export function meshKindWords(kind?: string | null): string {
+  return MESH_KIND_WORDS[kind ?? ""] ?? "";
 }
