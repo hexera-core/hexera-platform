@@ -116,6 +116,16 @@ export function mountCanvas(host, opts = {}) {
   // toggles one. The same `ignore` keeps a scroll over the toolbar or an overlay out of it,
   // since those scroll their own content and say nothing about the part.
   host.addEventListener("wheel", onTake, { capture: true, passive: true });
+  /* TYPING IS NOT A CAMERA COMMAND. vtk listens for key presses on this host and reads "r" as
+     "reset the camera" (and "w"/"s" as wire/surface), so typing in a field laid over the canvas
+     (the parts search) reset the user's view to vtk's own sphere fit. A press inside a field is
+     stopped at the field, after the field's own listeners have had it. */
+  const FIELD = "input,textarea,select,[contenteditable=''],[contenteditable='true']";
+  const keepTyping = (e) => {
+    const f = e.target && e.target.closest && e.target.closest(FIELD);
+    if (f && f !== host && host.contains(f)) f.addEventListener(e.type, (x) => x.stopPropagation(), { once: true });
+  };
+  host.addEventListener("keypress", keepTyping, true);
 
   /* THE FRAMING FOLLOWS THE CANVAS until the user takes the camera. The workbench grid gives a
      panel its real size a tick after the scene is appended, so the first fit is always made
@@ -140,6 +150,7 @@ export function mountCanvas(host, opts = {}) {
     host.removeEventListener("contextmenu", noMenu);
     host.removeEventListener("pointerdown", onTake, true);
     host.removeEventListener("wheel", onTake, true);
+    host.removeEventListener("keypress", keepTyping, true);
     // Each step is independently wrapped: a vtk build that is missing one of these must not
     // prevent the later ones, and the context release is the last and most important of them.
     const step = (fn) => { try { fn(); } catch { /* releasing is best-effort by nature */ } };
