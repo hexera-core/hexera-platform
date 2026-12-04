@@ -308,7 +308,7 @@ export function formHtml(p) {
     ${external}
     ${notes}
     ${repairChoiceHtml(p)}
-    <div class="gc-actions"><button class="gc-proceed" type="button">Looks right, proceed</button>
+    <div class="gc-actions"><button class="gc-proceed" type="button">Proceed</button>
       <span class="gc-hint">Fix any name or role first. The questions that follow skip everything confirmed here.</span></div>`;
 }
 

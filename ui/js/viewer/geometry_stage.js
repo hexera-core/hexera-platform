@@ -338,7 +338,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
         markConfirmed(form);
         settleIntake(box);               // the form goes; the part stays beside the conversation
       } catch (e) {
-        btn.disabled = false; btn.textContent = "Looks right, proceed";
+        btn.disabled = false; btn.textContent = "Proceed";
         hint.textContent = "Could not confirm: " + ((e && e.message) || "try again");
       }
     };

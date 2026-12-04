@@ -739,7 +739,7 @@ export function feaPanelHtml(f, p) {
       ${planHtml(f.plan)}
       ${repairChoiceHtml(p)}
       ${blocked ? `<div class="fea-blocked" role="alert">${esc(blocked)}</div>` : ""}
-      <div class="gc-actions fea-foot"><button class="gc-proceed" type="button"${blocked || f.waiting ? " disabled" : ""} title="${attr(f.question || "Is this your part and are the units right?")}">Yes, proceed</button>
+      <div class="gc-actions fea-foot"><button class="gc-proceed" type="button"${blocked || f.waiting ? " disabled" : ""} title="${attr(f.question || "Is this your part and are the units right?")}">Proceed</button>
         <span class="gc-hint"${f.waiting && !blocked ? ' data-waited="1"' : ""}>${blocked ? esc(f.way_out || "Upload a single part to go on.") : f.waiting ? esc(f.waiting) : "Right part, right unit?"}</span></div>
     </div>`;
 }
@@ -853,7 +853,7 @@ export function bindFeaPanel(root, f, p, { confirm, done }) {
       if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed. Next: what you will analyze.</span>';
       if (done) done();
     } catch (e) {
-      btn.disabled = false; btn.textContent = "Yes, proceed";
+      btn.disabled = false; btn.textContent = "Proceed";
       hint.textContent = "Could not confirm: " + ((e && e.message) || "try again");
     }
   };

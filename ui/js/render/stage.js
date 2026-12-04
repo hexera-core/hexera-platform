@@ -720,7 +720,7 @@ export const Stage = {
         markConfirmed(g);
         g.querySelector('.gc-card').classList.add('ok');
       }catch(e){
-        btn.disabled=false;btn.textContent='Looks right, proceed';
+        btn.disabled=false;btn.textContent='Proceed';
         g.querySelector('.gc-hint').textContent='Could not confirm: '+(e&&e.message||'try again');
       }
       this.scrollBottom();};
