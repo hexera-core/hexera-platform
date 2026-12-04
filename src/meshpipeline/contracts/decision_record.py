@@ -181,9 +181,11 @@ SWITCH_RULES: tuple[tuple[str, str], ...] = (
     ("the last attempt did not fail", "SW-15"),
     ("the system's own pick made no usable mesh", "SW-16"),
     ("the mesh was built but a check refused it", "SW-17"),
+    # TIME-tmp1: the flow run's one clock is spent - no other engine starts (a stop, not a switch)
+    ("the run's time is spent", "TIME-tmp1"),
 )
-#: the switch rules a clock decides: none since D3 (SW-13 retired, docs/RULES.md TIME-1)
-_CLOCK_SWITCH_RULES: frozenset[str] = frozenset()
+#: the switch rules a clock decides (SW-13 retired, docs/RULES.md TIME-1): only the run's one clock stopping the ladder
+_CLOCK_SWITCH_RULES: frozenset[str] = frozenset({"TIME-tmp1"})
 
 
 def switch_rule(why: str) -> str:
