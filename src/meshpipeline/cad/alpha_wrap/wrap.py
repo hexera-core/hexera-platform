@@ -163,33 +163,22 @@ class Wrapped:
     record: dict = field(default_factory=dict)
 
 
-#: LAD-cfd-tmp21, THE FIRST WRAP IS SIZED BY A PROBE: before the first wrap, one wrap WRAP_PROBE_STEPS rungs up the
-#: doubling ladder (about 1/16 of the faces); its time, grown WRAP_RUNG_TIME_X a rung down, says how fine the first
-#: wrap can start within WRAP_FIRST_MAX_S. Measured a rung down: a rotor x1.7 then x2.4 (25.5 s, 42.9 s, about 104 s),
-#: a rocket x3.8 then x3.3 a rung (35 s, 134 s, 1,437 s two rungs on) - x4 (the faces' growth) raised the rotor a rung
-#: it did not need. The wrap's time is not its faces alone: a 438 mm rocket with missing faces
-#: took 134 s for 48 k faces (a vehicle: 192 s for 480 k), its first wrap at the usual size ran past 16 minutes and the
-#: job past 45. When the probe's own rung is chosen its skin is the first wrap. The clock picks only the starting rung
-#: (on the same machine the same rung); the escalation above it is by sizes, as before
+#: LAD-cfd-tmp21, THE FIRST WRAP HAS A TIME LIMIT: the first wrap at the usual size is given WRAP_FIRST_MAX_S; when it
+#: does not finish in that time, the first wrap is made WRAP_COARSE_STEPS rungs up the doubling ladder (about 1/16 of
+#: the faces) and that is said. A wrap's time is not its faces alone and no probe predicts it: a 438 mm rocket with
+#: missing faces took 145 s for 57 k faces at 4 x the usual size and 1,437 s at the usual size (the job ran past 45
+#: minutes); a vehicle 192 s for its usual size where its 4 x probe already read "too slow" by any one growth factor
+#: (a rotor x4 over two rungs, the rocket x10). The limit only decides between two sizes; the escalation above it is by
+#: sizes, as before
 RULE_FIRST = "LAD-cfd-tmp21"
-WRAP_PROBE_STEPS = 2
+WRAP_COARSE_STEPS = 2
 WRAP_FIRST_MAX_S = 300.0
-WRAP_RUNG_TIME_X = 2.5
-
-
-def _first_rung(probe_s: float, max_s: float) -> int:
-    """LAD-cfd-tmp21: how many rungs above the usual size the first wrap starts: the finest whose time, predicted from
-    the probe's (WRAP_RUNG_TIME_X per rung down), is within `max_s`; the probe's own rung at most."""
-    k = 0
-    while k < WRAP_PROBE_STEPS and float(probe_s) * WRAP_RUNG_TIME_X ** (WRAP_PROBE_STEPS - k) > float(max_s):
-        k += 1
-    return k
 
 
 def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: float, exe: str | None = None,
                  first_max_s: float = 0.0) -> Wrapped:
-    """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (raised by a probe's time when `first_max_s` is given,
-    LAD-cfd-tmp21); when the hollow guard reads the skin as a double wall, alpha doubles (offset kept) up to
+    """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (the first wrap given `first_max_s` seconds, else made
+    WRAP_COARSE_STEPS rungs coarser, LAD-cfd-tmp21); when the hollow guard reads the skin as a double wall, alpha doubles (offset kept) up to
     ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused (open surfaces, or the program failing) with plain words."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
     workdir = Path(workdir)
@@ -198,35 +187,23 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
     steps: list[dict] = []
     deadline = time.monotonic() + float(timeout)
     first: dict = {}
-    probe: dict | None = None
-    ap = alpha * ALPHA_STEP ** WRAP_PROBE_STEPS
-    if first_max_s > 0 and ap <= amax * 1.0001:
-        probe_stl = workdir / "wrap_skin_probe.stl"
-        pr = run_alphawrap(soup_stl, probe_stl, ap, offset, timeout=min(float(first_max_s), deadline - time.monotonic()),
-                           exe=exe)
-        first = {"rule": RULE_FIRST, "alpha_mm": round(alpha, 6), "probe_alpha_mm": round(ap, 6),
-                 "probe_seconds": pr.get("seconds"), "probe_faces": pr.get("faces")}
-        k = _first_rung(float(pr.get("seconds") or 0.0), first_max_s) if pr["ok"] else WRAP_PROBE_STEPS
-        first["predicted_s"] = round(float(pr.get("seconds") or 0.0) * WRAP_RUNG_TIME_X ** (WRAP_PROBE_STEPS - k), 1)
-        if not pr["ok"]:
-            first["probe_failed"] = str(pr.get("why") or "")
-        if k:
-            alpha *= ALPHA_STEP ** k
-            first["raised_to_mm"] = round(alpha, 6)
-        if pr["ok"] and k == WRAP_PROBE_STEPS:
-            probe = {**pr, "path": probe_stl}
     while True:
         out_stl = workdir / "wrap_skin.stl"
         if steps and time.monotonic() >= deadline:
             # the clock ran out between two sizes: said as such, never a wrap started on a spent budget
             raise WrapRefused(f"the wrap could not be made (the wrap did not finish within {timeout / 60:.0f} minutes)",
                               {"rule": RULE, "steps": steps, "by_clock": True, "first": first})
-        if probe is not None and not steps:
-            # the probe's rung was chosen: its skin is the first wrap
-            Path(probe["path"]).replace(out_stl)
-            r = probe
-        else:
-            r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=deadline - time.monotonic(), exe=exe)
+        limited = first_max_s > 0 and not steps and not first and alpha * ALPHA_STEP ** WRAP_COARSE_STEPS <= amax * 1.0001
+        left = deadline - time.monotonic()
+        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=min(float(first_max_s), left) if limited else left,
+                          exe=exe)
+        if limited and not r["ok"] and r.get("by_clock") and float(first_max_s) < left:
+            # LAD-cfd-tmp21: the usual size did not finish in its limit - the first wrap is made coarser, and said
+            first = {"rule": RULE_FIRST, "alpha_mm": round(alpha, 6), "limit_s": float(first_max_s),
+                     "seconds": r.get("seconds")}
+            alpha *= ALPHA_STEP ** WRAP_COARSE_STEPS
+            first["raised_to_mm"] = round(alpha, 6)
+            continue
         step = {"alpha_mm": alpha, "offset_mm": offset, "seconds": r.get("seconds"), "faces": r.get("faces")}
         steps.append(step)
         if not r["ok"]:

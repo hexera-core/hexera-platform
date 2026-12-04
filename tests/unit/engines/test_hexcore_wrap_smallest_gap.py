@@ -185,36 +185,36 @@ def test_the_delivered_words_tell_the_gap_used():
 # LAD-cfd-tmp21: the first wrap is sized by a probe
 # #
 
-def test_the_first_rung_is_the_finest_a_probe_s_time_allows():
-    x = WR.WRAP_RUNG_TIME_X
-    assert WR._first_rung(25.5, 300.0) == 0                  # the rotor: 25.5 s x 2.5 x 2.5 = 159 s - the usual size
-    assert WR._first_rung(300.0 / x / x * 1.1, 300.0) == 1   # just past the limit at the usual size: a rung up
-    assert WR._first_rung(145.0, 300.0) == 2                 # the rocket: 906 s / 363 s - the probe's own rung
-
-
-def _program_timed(calls: list, probe_s: float, *, hollow_below: float | None = None):
+def _program_timed(calls: list, usual_s: float, limit_seen: list):
     def run(soup, out_stl, alpha, offset, *, timeout, exe=None):
         calls.append(round(alpha, 6))
-        lo = 0.3 * SIZE if hollow_below is not None and alpha < hollow_below else SIZE
-        V, F = _box([0, 0, 0], [SIZE, SIZE, lo])
+        limit_seen.append(timeout)
+        seconds = usual_s * (1.0 / alpha) ** 2                  # usual_s at the usual 1 mm
+        if seconds > timeout:
+            return {"ok": False, "why": "the wrap did not finish", "by_clock": True, "seconds": timeout}
+        V, F = _box([0, 0, 0], [SIZE, SIZE, SIZE])
         write_stl(Path(out_stl), V, F)
-        return {"ok": True, "seconds": probe_s * (4.0 / alpha) ** 2, "faces": 12}     # probe_s at the probe's 4 mm
+        return {"ok": True, "seconds": seconds, "faces": 12}
     return run
 
 
-def test_a_quick_probe_keeps_the_usual_size_and_a_slow_one_starts_up_the_ladder(tmp_path, monkeypatch):
+def test_the_first_wrap_has_a_time_limit_and_is_made_coarser_past_it(tmp_path, monkeypatch):
     calls: list = []
-    diag = 1000.0                                            # the usual size 1 mm, the probe at 4 mm
-    monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, probe_s=10.0))
-    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=600, first_max_s=300.0)
-    assert calls == [4.0, 1.0] and out.alpha == 1.0
-    assert out.record["first"]["predicted_s"] == pytest.approx(10.0 * WR.WRAP_RUNG_TIME_X ** 2)
+    limits: list = []
+    diag = 1000.0                                            # the usual size 1 mm
+    monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, 200.0, limits))
+    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=3000, first_max_s=300.0)
+    assert calls == [1.0] and out.alpha == 1.0 and "first" not in out.record and limits[0] == 300.0
     calls.clear()
-    monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, probe_s=134.0))
-    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=600, first_max_s=300.0)
-    # the probe's own rung: its skin is the first wrap, no second run
-    assert calls == [4.0] and out.alpha == 4.0 and out.record["first"]["raised_to_mm"] == 4.0
-    assert len(out.record["steps"]) == 1 and (tmp_path / "wrap_skin.stl").is_file()
+    monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, 1400.0, limits))
+    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=3000, first_max_s=300.0)
+    # the usual size stopped at its limit: two rungs up, said
+    assert calls == [1.0, 4.0] and out.alpha == 4.0
+    assert out.record["first"]["raised_to_mm"] == 4.0 and out.record["first"]["limit_s"] == 300.0
+    assert len(out.record["steps"]) == 1
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    said = delivered_words({"wrap": out.record, "sealed_gap_mm": 8.0})
+    assert "coarser than usual" in said and "5 minutes" in said
     calls.clear()
-    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=600)   # no probe asked: as before
+    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=3000)   # no limit asked: as before
     assert calls == [1.0] and "first" not in out.record

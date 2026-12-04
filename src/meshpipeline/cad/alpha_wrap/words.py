@@ -71,6 +71,12 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         said = gap_words(rec.get("gap") or {})
         if said:
             parts.append(said)
+    first = (rec.get("wrap") or {}).get("first") if isinstance(rec.get("wrap"), Mapping) else None
+    if isinstance(first, Mapping) and first.get("raised_to_mm"):
+        # LAD-cfd-tmp21: the usual size did not finish in its limit
+        parts.append(f"The wrap was made coarser than usual ({_mm(first['raised_to_mm'])} instead of "
+                     f"{_mm(first.get('alpha_mm'))}): the finer one did not finish in "
+                     f"{float(first.get('limit_s') or 0) / 60:.0f} minutes.")
     behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "

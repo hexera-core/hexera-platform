@@ -109,7 +109,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     write_stl(soup, Vc, Fc)
     t = step("caps", t)
     try:
-        # LAD-cfd-tmp21: the first wrap starts no finer than a probe's time allows
+        # LAD-cfd-tmp21: the first wrap at the usual size has a time limit (else made coarser, said)
         wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s),
                                   first_max_s=WR.WRAP_FIRST_MAX_S)
     except WrapRefused as exc:
