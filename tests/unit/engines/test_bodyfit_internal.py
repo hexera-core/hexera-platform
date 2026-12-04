@@ -84,7 +84,8 @@ def test_turf_takes_internal_cad_and_steps_out_for_triangles_and_one_opening():
     from meshpipeline.engines.home_turf import row_problems, verdict
     assert row_problems(SPEC) == []
     assert verdict(SPEC, "internal", {"flow": "internal", "form": "cad", "ports": 2}).severity != "outside"
-    assert verdict(SPEC, "internal", {"flow": "internal", "form": "surface", "ports": 2}).severity == "outside"
+    # INT-tmp1: a triangle file is taken (its staged wall re-meshed), weak there: no CAD faces to fit
+    assert verdict(SPEC, "internal", {"flow": "internal", "form": "surface", "ports": 2}).severity == "weak"
     assert verdict(SPEC, "internal", {"flow": "internal", "form": "cad", "ports": 1}).severity == "outside"
     assert verdict(SPEC, "multi-region", {"flow": "multi-region"}).severity == "outside"
 

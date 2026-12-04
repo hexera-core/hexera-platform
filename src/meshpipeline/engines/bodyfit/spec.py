@@ -215,8 +215,9 @@ SPEC = EngineSpec(
             dimensionalities=("3D",),
             input_kind="solid",
             min_thickness_ratio=0.0,
-            rationale="It meshes the faces of a CLOSED CAD solid (tested before any cell is made); its wall cells "
-                      "follow the body's thin parts, so no hard thin-feature floor is set.",
+            rationale="It meshes the faces of a CLOSED CAD solid (tested before any cell is made), or for internal "
+                      "flow the staged wall of a triangle file; its wall cells follow the body's thin parts, so no "
+                      "hard thin-feature floor is set.",
             # INT-tmp1: internal flow from a triangle file - the shared internal staging's wall (lids on the
             # confirmed openings, the fluid's side of a thick wall) re-meshed to the plan's sizes
             internal_from_surface=True,
