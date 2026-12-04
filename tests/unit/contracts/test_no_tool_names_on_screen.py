@@ -90,6 +90,21 @@ def test_the_two_cube_meshes_are_told_apart_and_typed_names_find_them():
     assert not any("second" in v for v in (*DN.MESH_ENGINES.values(), *DN.MESH_ENGINE_BUILDS.values()))
 
 
+def test_the_meshers_raw_output_never_reaches_a_screen():
+    """The attempt's raw output ("[SNAPPY] snappyHexMesh polyMesh cells=... fatal=[]") is the builder's and the
+    training export's, never the user's: no API route, no event and no console code carries it (fb3 lab, 4 Dec)."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    raw = re.compile(r"executor_?[oO]utput")
+    where = [root / "src" / "meshpipeline" / "api", root / "src" / "meshpipeline" / "events",
+             root / "apps" / "console", root / "ui" / "js", root / "packages" / "hexera-api-client"]
+    seen = [str(p.relative_to(root)) for d in where if d.exists() for p in d.rglob("*")
+            if p.is_file() and p.suffix in {".py", ".ts", ".tsx", ".js", ".jsx", ".vue"}
+            and "node_modules" not in p.parts and raw.search(p.read_text(errors="ignore"))]
+    assert seen == []
+    assert (root / "src" / "meshpipeline" / "api").exists() and (root / "apps" / "console").exists()
+
+
 def test_a_typed_tool_name_still_finds_its_engine():
     from meshpipeline.agents.intake.vocabulary import ENGINE, engines_named_in, to_key
     assert to_key(ENGINE, "snappyHexMesh") == "snappy" and to_key(ENGINE, "cfMesh") == "cfmesh"
