@@ -1,0 +1,177 @@
+# Responsibility: INT-tmp1 / INT-tmp2 - the hex core's internal fluid wall when it is made of TRIANGLES (a triangle
+# file's staged surface, or the inside wrap's wall): the staged fluid record of a triangle file, and the wall's
+# separate passages read by the shared passage reading, each meshed passage written as a case of its own.
+# Owns: which passages of a triangle wall are meshed (INS-40's rule, read by cad/fluid_passages), the files each
+# meshed passage is written to (SPACE_WALLS_DIR, the CAD check's _passages/p0) and a point inside each.
+# Boundaries: metres; reads the staging record's per-patch STLs; meshes nothing (engines/bodyfit/internal_run meshes
+# each space; engines/bodyfit/internal_mesh.surface_from_wrap meshes a triangle wall).
+# Collaborates with: engines/bodyfit/internal.py (the internal attempt), cad/fluid_passages.py (plan_staged, the
+# reading every internal engine plans its passages by), cad/internal_surface.py (the staging record).
+"""INT-tmp1: INTERNAL FLOW FROM A TRIANGLE FILE. The shared internal staging (cad/internal_surface) closes a triangle
+file's fluid at the confirmed openings - a lid on each open end, the fluid's own side of a thick wall - and the hex core
+meshes that staged wall: the triangles re-meshed to the plan's sizes with every edge over PLAN-cfd-10's 30 degrees kept
+as an edge (as a clean external triangle file is, LAD-cfd-tmp15), then the layers and the core. When the staged wall
+cannot be meshed the inside wrap builds the wall from the same file and openings (INS-54), as for a CAD part.
+
+INT-tmp2: A TRIANGLE WALL OF SEVERAL SEPARATE PASSAGES. The inside wrap keeps every separate space it reaches as its own
+closed piece (WRAP-7), and a triangle file can hold several closed passages; the hex core's wall step takes one closed
+piece. The wall is read by the shared passage reading every internal engine plans by (cad/fluid_passages.plan_staged):
+a passage no inlet opens into is not meshed and is told (INS-40) while the inlet's passage has an outlet; every other
+passage with an opening is meshed in its own case and the meshes put side by side (LAD-cfd-25's spaces, INS-53), so
+no opening the user confirmed is lost and no separate space stops the run."""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+#: INT-tmp1: a triangle file's staged fluid wall is meshed by the hex core (internal flow)
+RULE_TRIANGLE_FILE = "INT-tmp1"
+#: INT-tmp2: a triangle wall of several separate passages is meshed passage by passage
+RULE_PASSAGES = "INT-tmp2"
+#: the angle past which the re-mesh keeps an edge of a drawn surface as an edge (PLAN-cfd-10, as LAD-cfd-tmp15)
+RIDGE_DEG = 30.0
+#: where each meshed passage's own wall is written (one folder per passage, fluid_boundary.stl in each)
+SPACE_WALLS_DIR = "_space_walls"
+#: the CAD check's reading of the passages meshed when one was told and left out (engines/cad_fidelity.cad_reference)
+CHECKED_PASSAGES_DIR = "_passages/p0"
+
+
+def staged_fluid(ws: Path) -> dict:
+    """INT-tmp1: the fluid record of a triangle file's staged wall (no CAD fluid solid): its volume from the closed
+    staged boundary the case holds (fluid_boundary.stl, metres)."""
+    vol = 0.0
+    try:
+        from meshpipeline.cad.stl_io import read_stl_solids
+        solids = read_stl_solids(Path(ws) / "fluid_boundary.stl")
+        T = np.concatenate([np.asarray(v, float).reshape(-1, 3, 3) for v in solids.values() if len(v)])
+        vol = abs(float(np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2])).sum()) / 6.0)
+    except (OSError, ValueError):
+        logger.debug("hex core internal: the staged boundary's volume was not read", exc_info=True)
+    return {"ok": True, "volume_m3": vol or None, "triangle_wall": True, "rule": RULE_TRIANGLE_FILE}
+
+
+def _ray_hits(T: np.ndarray, o: np.ndarray, d: np.ndarray) -> np.ndarray:
+    """Distances along the ray o + t d (t > 0) at which it crosses the triangles T (Moller-Trumbore)."""
+    e1, e2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    p = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-30
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = o - T[:, 0]
+    u = np.einsum("ij,ij->i", s, p) * inv
+    q = np.cross(s, e1)
+    v = (q @ d) * inv
+    t = np.einsum("ij,ij->i", e2, q) * inv
+    hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
+    return t[hit]
+
+
+def point_inside(T: np.ndarray, *, tries: int = 24) -> list[float] | None:
+    """A point inside the closed triangle surface T (n, 3, 3): from the largest triangles, halfway to the next wall
+    along the normal, kept when the surface winds once round it. None when none is found."""
+    from meshpipeline.cad.fluid_passages import _winding
+    T = np.asarray(T, float).reshape(-1, 3, 3)
+    if len(T) < 4:
+        return None
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    a = np.linalg.norm(n, axis=1)
+    for k in np.argsort(-a)[:tries]:
+        if a[k] <= 0:
+            break
+        c = T[k].mean(axis=0)
+        nk = n[k] / a[k]
+        for s in (-1.0, 1.0):
+            d = s * nk
+            t = _ray_hits(T, c, d)
+            t = t[t > 1e-9 * max(1.0, float(np.abs(c).max()))]
+            if not len(t):
+                continue
+            p = c + 0.5 * float(t.min()) * d
+            if abs(_winding(T, p)) > 0.5:
+                return [float(x) for x in p]
+    return None
+
+
+def _abs(ws: Path, p: str) -> Path:
+    q = Path(p)
+    return q if q.is_absolute() else ws / q
+
+
+def _write_boundary(path: Path, group: dict[str, list], wall_name: str) -> None:
+    """One passage as ONE ASCII STL, every patch a named solid (the wall first, then each opening)."""
+    from meshpipeline.cad.stl_io import _write_solid
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        for name in [wall_name, *sorted(n for n in group if n != wall_name)]:
+            if group.get(name):
+                _write_solid(fh, name, group[name])
+
+
+def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
+    """INT-tmp2: the triangle wall's passages (cad/fluid_passages.plan_staged, which records PASSAGES_READ_FILE for the
+    gates). Returns {"rec": the record the plan reads (openings only of the passages meshed), "spaces": [one dict per
+    meshed passage, as internal_run.run_spaces reads them] when more than one is meshed, "told": [INS-40's sentences],
+    "refusal": the shared staging's words when an opening opens into nothing a mesh can fill}. One passage and none
+    told: the record unchanged."""
+    from meshpipeline.cad.fluid_passages import passage_surfaces, plan_staged, write_passage
+    ws = Path(ws)
+    wall = str(rec.get("wall_name") or "wall")
+    srcs = {k: str(_abs(ws, v)) for k, v in (rec.get("stls") or {}).items()}
+    if "wall" not in srcs:
+        return {"rec": rec}
+    # the staged STLs carry the wall under "wall"; the reading names it by the record's wall name
+    named = {(wall if k == "wall" else k): v for k, v in srcs.items()}
+    plan = plan_staged(ws, named, wall, list(intake_patches or []))
+    if plan is None or not plan.reading.read or not plan.meshed:
+        return {"rec": rec}
+    words = plan.refusal()
+    if words:
+        return {"rec": rec, "refusal": words}
+    told = [str(n) for n in plan.notes()]
+    if len(plan.meshed) == 1 and not plan.no_inlet and not plan.left_out:
+        return {"rec": rec, "told": told}
+    groups = passage_surfaces(plan)
+    kept = {n for p in plan.meshed for n in p.ports}
+    # the CAD check holds the mesh to the passages meshed (engines/cad_fidelity reads _passages/p0 when one is told)
+    chk = ws / CHECKED_PASSAGES_DIR
+    shutil.rmtree(chk, ignore_errors=True)
+    for k, g in enumerate(groups, start=1):
+        write_passage(g, chk, prefix=f"s{k}_")
+    shutil.rmtree(ws / SPACE_WALLS_DIR, ignore_errors=True)
+    # the plan reads the meshed passages' own patches only (a told passage's wall would swell its estimate)
+    joined: dict[str, list] = {}
+    for g in groups:
+        for name, tris in g.items():
+            joined.setdefault("wall" if name == wall else name, []).extend(tris)
+    files = write_passage(joined, ws / SPACE_WALLS_DIR / "staged")
+    out = {**rec, "openings": {k: v for k, v in (rec.get("openings") or {}).items() if k in kept},
+           "roles": {k: v for k, v in (rec.get("roles") or {}).items() if k in kept},
+           "stls": {k: Path(v).relative_to(ws).as_posix() for k, v in files.items()},
+           "passages": {"rule": RULE_PASSAGES, "meshed": [list(p.ports) for p in plan.meshed],
+                        "not_meshed": sorted(plan.not_meshed()), "left_out": len(plan.left_out)}}
+    vol = float(sum(p.volume for p in plan.meshed))
+    if len(plan.meshed) == 1:
+        # one passage meshed, the others told: the case's own wall is that passage's
+        _write_boundary(ws / "fluid_boundary.stl", groups[0], wall)
+        logger.info("hex core internal (%s): %s", RULE_PASSAGES, " ".join(told))
+        return {"rec": out, "told": told, "volume_m3": vol}
+    spaces = []
+    for k, (p, g) in enumerate(zip(plan.meshed, groups, strict=True), start=1):
+        rel = f"{SPACE_WALLS_DIR}/s{k}/fluid_boundary.stl"
+        _write_boundary(ws / rel, g, wall)
+        T = np.concatenate([np.asarray(v, float).reshape(-1, 3, 3) for v in g.values() if len(v)])
+        spaces.append({"stl": rel, "openings": list(p.ports), "point": point_inside(T),
+                       "volume_m3": float(p.volume), "rule": RULE_PASSAGES})
+    logger.info("hex core internal (%s): %d separate passages meshed one by one: %s", RULE_PASSAGES, len(spaces),
+                json.dumps([s["openings"] for s in spaces]))
+    return {"rec": out, "spaces": spaces, "told": told, "volume_m3": vol}
+
+
+__all__ = ["CHECKED_PASSAGES_DIR", "RIDGE_DEG", "RULE_PASSAGES", "RULE_TRIANGLE_FILE", "SPACE_WALLS_DIR",
+           "point_inside", "split_passages", "staged_fluid"]

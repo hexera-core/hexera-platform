@@ -410,7 +410,11 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     missing = [n for k, n in enumerate(names) if k and not (L0 == k).any()]
     rec["surfaces"] = {n: int((L0 == k).sum()) for k, n in enumerate(names)}
     rec["volumes"] = 1
-    rec["wall_from"] = "inside wrap (INS-54)"
+    tri = spec.get("triangle_wall") if isinstance(spec.get("triangle_wall"), dict) else None
+    rec["wall_from"] = "staged triangle file (INT-tmp1)" if tri and not spec.get("inside_wrap") else "inside wrap (INS-54)"
+    # INT-tmp1: a drawn surface keeps its edges over PLAN-cfd-10's 30 degrees (LAD-cfd-tmp15); a wrap keeps the
+    # remesher's own angle (its faceting is not the part's)
+    ridge = float(tri["ridge_deg"]) if tri and not spec.get("inside_wrap") and tri.get("ridge_deg") else None
     if missing or not len(T):
         rec["why"] = "no wrapped face for the opening " + ", ".join(missing) if missing else "no wrapped wall"
         return FAILED
@@ -429,7 +433,7 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     W = WF = WL = None
     for k in range(WALL_REFITS + 1):
         W, WF, rr = RM.remesh(V, F, ws / "_isurface_remesh", hmax=hmax, hmin=hmin, thin_floor=0.0,
-                              timeout=1800.0, patch=L, sizes=sv)
+                              timeout=1800.0, patch=L, sizes=sv, ridge_deg=ridge)
         WL = rr.pop("patch_labels")
         est = wall_cells(spec, int(len(WF)))
         rec["wall_estimate"] = est
@@ -484,7 +488,8 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
 def surface(ws: Path, spec: dict, rec: dict) -> int:
     import gmsh
 
-    if spec.get("inside_wrap"):
+    if spec.get("inside_wrap") or spec.get("triangle_wall"):
+        # INS-54's wrapped wall, or INT-tmp1's staged wall of a triangle file: both are triangles, no CAD faces
         return surface_from_wrap(ws, spec, rec)
 
     from meshpipeline.engines.bodyfit import internal_plan as IP
