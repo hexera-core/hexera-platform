@@ -743,3 +743,50 @@ def test_route_p1_fills_its_band_with_the_delaunay_filler_as_its_plain_fill(tmp_
         g = _band_gmsh()
         HBand.close_on_join(g, tmp_path, _spec(), route, {}, base=[(2, 1)], inner=[1], layer_vols=[])
         assert ("Mesh.Algorithm3D", alg) in [c.args for c in g.option.setNumber.call_args_list], route
+
+
+def _box_tris(lo, hi, off, outward=True):
+    P = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
+    q = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    T = np.array([t for a, b, c, d in q for t in ((a, b, c), (a, c, d))])
+    return P, (T if outward else T[:, ::-1]) + off
+
+
+def test_a_band_round_two_pieces_far_apart_is_one_volume_between_the_joins_two_shells_and_the_wall():
+    """LAD-cfd-tmp24: the band of a body in two groups - one volume bounded by the join's two shells and the wall's two
+    pieces - fills each gap round each piece, and nothing inside a piece or outside the join."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(["-noenv"])
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("bands")
+        walls = [_box_tris([0, 0, 0], [1, 1, 1], 0), _box_tris([10, 0, 0], [11, 1, 1], 8)]
+        joins = [_box_tris([-1, -1, -1], [2, 2, 2], 0), _box_tris([9, -1, -1], [12, 2, 2], 8)]
+
+        def entity(parts, first):
+            P = np.vstack([p for p, _t in parts])
+            T = np.vstack([t for _p, t in parts])
+            tag = gmsh.model.addDiscreteEntity(2)
+            gmsh.model.mesh.addNodes(2, tag, (np.arange(len(P)) + first).tolist(), P.ravel().tolist())
+            gmsh.model.mesh.addElementsByType(tag, 2, [], (T + first).ravel().tolist())
+            return tag
+        inner = entity(walls, 1)
+        join = entity(joins, 1001)
+        geo = gmsh.model.geo
+        geo.addVolume([geo.addSurfaceLoop([join]), geo.addSurfaceLoop([inner])])
+        geo.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 0.5)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+        gmsh.model.mesh.generate(3)
+        _t, tags, nodes = gmsh.model.mesh.getElements(3)
+        _n, xyz, _p = gmsh.model.mesh.getNodes()
+        X = np.zeros((int(_n.max()) + 1, 3))
+        X[_n.astype(int)] = xyz.reshape(-1, 3)
+        C = X[np.asarray(nodes[0], int).reshape(-1, 4)].mean(axis=1)
+    finally:
+        gmsh.finalize()
+    inside_wall = ((C > [0, 0, 0]) & (C < [1, 1, 1])).all(axis=1) | ((C > [10, 0, 0]) & (C < [11, 1, 1])).all(axis=1)
+    in_join = ((C > [-1, -1, -1]) & (C < [2, 2, 2])).all(axis=1) | ((C > [9, -1, -1]) & (C < [12, 2, 2])).all(axis=1)
+    assert len(C) > 0 and not inside_wall.any() and in_join.all()
+    assert (C[:, 0] < 5).any() and (C[:, 0] > 5).any()                       # both bands filled
+    assert HB.BANDS_MAX >= 2
