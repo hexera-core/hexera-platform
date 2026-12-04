@@ -2803,3 +2803,19 @@ Kept, with reasons:
   was then simplified: both are true of the bytes meshed (the repair's part, simplified), and the lineage records
   carry each step.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a seventy-fourth review: one clock recorded as a refusal fixed, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit; more likely since the seventy-second's 10 s rungs) a staging ladder whose last rung ran past its share of the clock came back "did not stage" and was recorded as the simplified part refused (`not_promoted`, status refused) - our clock decided, not the part | the ladder's "ran past" raises `ProofOutOfTime` (a `PromotionRefused`), recorded as `not_proved`, inconclusive, as the wait running out is. Test: a ladder out of time is not proved, never refused |
+
+Kept, with reasons:
+- The deploy guard: the owner's item (a `fleet`-only deploy without the tick turns the workers' switch off while
+  the API offers the box; the card then says simplification is not available - honest, if unwanted).
+- A store error at approval leaves the choice to be read at run start, where a re-confirmation in between would
+  change it: once a session is dispatched its confirmation is refused (`confirm_check`: 409 "already dispatched"), so
+  what the run start reads is what was confirmed when it was approved.
+- The attempt's thread outlives its clock (the abandoned thread, kept before): the kernel's removals cannot be
+  interrupted; a child process for the removal stage is a change of its own, for after this branch.
+- The branch's size (the split, above).

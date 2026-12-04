@@ -204,7 +204,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     seconds = {**dict(measured.get("seconds") or {}), "simplify": round(time.monotonic() - t_simplify, 1)}
     verification = dict(measured.get("verification") or {})
     kept = tuple(str(c.id) for c in simplified_report.candidates)
-    from meshpipeline.pipeline.simplify_promote import PromotionRefused, promote
+    from meshpipeline.pipeline.simplify_promote import PromotionRefused, ProofOutOfTime, promote
     try:
         simplified = _derived_source(original, destination)
         t_promote = time.monotonic()
@@ -229,6 +229,13 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                              f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                              status="inconclusive")
+    except ProofOutOfTime as exc:
+        # the ladder's last rung ran past its share of the clock: not proved, as the wait running out is - never the
+        # simplified part refused
+        logger.info("node_simplify_attempt: %s - job_id=%s", exc, job_id)
+        return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
+                         f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
+                         status="inconclusive")
     except PromotionRefused as exc:
         logger.info("node_simplify_attempt: promotion refused (%s) - job_id=%s", exc, job_id)
         _log(job_id, {"outcome": "not_promoted", "refused_because": str(exc),

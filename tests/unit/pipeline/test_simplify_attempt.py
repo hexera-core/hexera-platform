@@ -241,6 +241,17 @@ def test_geometry_that_does_not_stage_is_not_promoted(tmp_path, monkeypatch, sim
     assert "geometry" not in out and "simplify_lineage" not in out
 
 
+def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_path, monkeypatch, simplifies):
+    # the last rung ran past its share of the clock: our clock decided, not the part
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
+                        lambda geometry, engine="", budget_s=None, min_attempt_s=None:
+                        (False, "StagingCrashed: the CAD file could not be staged: it ran past 12 s"))
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["outcome"] == "not_proved"
+    assert out["simplify_attempt"]["status"] == "inconclusive"
+    assert "geometry" not in out and "simplify_lineage" not in out
+
+
 def test_the_faces_the_customer_marked_reach_the_simplifier_and_the_record_says_which_load_was_used(tmp_path,
                                                                                                    simplifies):
     marked = {"held": [{"id": "Face_1", "sig": {"area_m2": 1e-4, "centroid_m": [0, 0, 0]}}],
