@@ -21,7 +21,7 @@ def _names_engine(text: str, name: str) -> bool:
 def test_snappy_structural_body_surface_is_impossible_and_names_no_other_engine():
     r = check_engine_compatibility("snappy", "structural", "body-surface")
     assert r["result"] == "impossible"
-    assert "snappy" in r["explanation"]
+    assert "snapped cube mesh" in r["explanation"]     # WORD-tmp9: named by what it builds
     assert not any(_names_engine(r["explanation"], n) for n in engine_names() if not n.startswith("snappy")), \
         r["explanation"]
     assert "revise" in r["explanation"] and "engine" in r["explanation"]

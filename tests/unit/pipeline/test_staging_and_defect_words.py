@@ -171,7 +171,7 @@ def test_the_builder_ends_the_attempt_on_a_staging_failure(tmp_path, monkeypatch
                                           "intake_patches": []}))
     assert out["retry_count"] == 1, "the attempt was not counted as the one turn it was"
     notes = [c["text"] for p in published for c in p.calls if c["method"] == "anote"]
-    assert notes[-1] == ("Tube mesh could not prepare its input from your file: no lumen could be "
+    assert notes[-1] == ("The tube mesh could not prepare its input from your file: no lumen could be "
                          "opened. No mesher was started.")
     assert not any(n.startswith("Mesh built") for n in notes)
 
@@ -222,7 +222,7 @@ def test_the_staging_reason_reaches_the_closing_message_and_is_not_retried(quiet
         optional_warnings=[], failure_cause="not_built",
         failure_facts=out["executor_failure_facts"])
     text = fr.render_message(result)
-    assert ("No mesh was built: tube mesh could not prepare its input from your file (no lumen could "
+    assert ("No mesh was built: the tube mesh could not prepare its input from your file (no lumen could "
             "be opened), so no mesher was started.") in text
     assert "We did not try again" in text
     assert "crash" not in text and "stopped before it finished writing" not in text
