@@ -287,6 +287,15 @@ def _view(session: Any, *, owner_id: str, start: bool, standard: Mapping | None 
             # the model step did not answer: said so plainly (the run reads the notes again)
             got = {**got, "failed": True}
         lines = notes_lines(stored, notes=notes, facts=_acted_facts(session))
+        # CHAT-new1: every ask the notes' reader holds (the run's own reader, kept with this reading), each tied to the
+        # note it was read from - so the reply to a message says EVERY ask in it, at once, with how it will be met
+        asks = with_note_ids(reader_asks(reader_section(stored, str(seen.get("route") or "")),
+                                         route=str(seen.get("route") or ""), here=_mesh_kind(check)), own)
+        if asks:
+            got = {**got, "asks": asks}
+            if seen.get("route") != ROUTE_CFD and not lines:
+                # a solid or shell: the asks no parts row already shows are listed too (the tray counts them all)
+                lines = ask_lines([a for a in asks if not covered(a, got.get("rows"))])
         if seen.get("route") == ROUTE_CFD:
             # NOTE-24: a count the checklist shows as its own row is not listed again as the reader's line
             lines = listed_once(lines, got.get("rows"))
@@ -332,6 +341,124 @@ def notes_lines(stored: Mapping | None, *, notes: str = "", facts: Mapping | Non
         from meshpipeline.engines import notes_acted as NA
         sec = NA.apply(sec, notes, facts)
     return [str(w) for w in MR.words(sec)]
+
+
+#: CHAT-new1: how one ask of the notes' reader will be met, as the reply and the tray say it
+ASK_SET, ASK_NOT_HERE, ASK_NO_SETTING, ASK_DROPPED = "set", "not_here", "no_setting", "dropped"
+#: why words no setting of ours matches are not applied, and what the mesh does instead (the next best)
+NO_SETTING_WHY = "no mesh setting of ours matches it, so the mesh is built without it"
+_QUOTED_SPAN = re.compile(r"[\"“]([^\"”]+)[\"”]")
+
+
+def reader_section(stored: Mapping | None, route: str) -> Mapping | None:
+    """The notes' reading the run itself applies, kept with the card's reading: on a flow mesh the CFD reader's
+    (run_reading's "notes"), on a solid or shell the FEA reader's with the team's standard (its "fea_inputs")."""
+    if not isinstance(stored, Mapping):
+        return None
+    if route == ROUTE_CFD:
+        sec = stored.get("notes")
+    else:
+        sec = (stored.get("fea_inputs") or {}).get("asked") if isinstance(stored.get("fea_inputs"), Mapping) else None
+    return sec if isinstance(sec, Mapping) else None
+
+
+def _mesh_kind(check: Mapping | None) -> str:
+    """"shell" when the part check settled a shell mesh, else "" (the reading's own kind). Never raises."""
+    try:
+        from meshpipeline.application.shell_check import wants_shell
+        return "shell" if wants_shell((check or {}).get("facts")) else ""
+    except Exception:  # noqa: BLE001 - not known: the reading's own kind
+        return ""
+
+
+def reader_asks(sec: Mapping | None, *, route: str, here: str = "") -> list[dict]:
+    """CHAT-new1: EVERY ASK THE NOTES' READER HOLDS, as the run will meet it - {"what": the ask in the run box's words
+    ("5 boundary layers", "global element size 5 mm"), "quote": the user's words it was read from, "how": ASK_SET
+    (applied as a setting), ASK_NOT_HERE (this kind of mesh never takes it), ASK_NO_SETTING (no setting of ours
+    matches it) or ASK_DROPPED (read, and refused by the checks), "why" (for the last three), "field"}. Only the user's
+    own asks: never a row of the team's settings, never one we proposed. `here`: the kind of mesh at this step
+    ("shell"), else the reading's own. Pure."""
+    from meshpipeline.engines import mesh_requirements as MR
+    if not isinstance(sec, Mapping) or sec.get("status") != "used":
+        return []
+    req = sec.get("requirements") or {}
+    flow = route == ROUTE_CFD
+    kind = here or str(sec.get(MR.HERE_KEY) or "")
+    out: list[dict] = []
+    for r in req.get("rows") or ():
+        if not isinstance(r, Mapping) or not str(r.get("asked") or "").strip():
+            continue
+        if r.get("from", "notes") != "notes" or r.get("proposed") is True:
+            continue
+        field = str(r.get("field") or "")
+        why = MR.not_on_route(field, "flow" if flow else "fea", "" if flow else kind, r, req)
+        out.append({"what": str(r["asked"]), "quote": str(r.get("quote") or ""), "field": field,
+                    "how": ASK_NOT_HERE if why else ASK_SET, **({"why": why} if why else {})})
+    for d in sec.get("dropped") or ():
+        text = str(d or "").strip()
+        if text:
+            m = _QUOTED_SPAN.search(text)
+            out.append({"what": text, "quote": m.group(1) if m else "", "how": ASK_DROPPED,
+                        "why": re.sub(r":\s*not applied\.?$", "", text)})
+    for q in sec.get("not_applied") or ():
+        if str(q or "").strip():
+            out.append({"what": str(q), "quote": str(q), "how": ASK_NO_SETTING, "why": NO_SETTING_WHY})
+    for e in req.get("not_mesh") or ():
+        if isinstance(e, Mapping) and str(e.get("quote") or "").strip():
+            out.append({"what": str(e["quote"]), "quote": str(e["quote"]), "how": ASK_NOT_HERE,
+                        "why": str(e.get("instead") or MR.NOT_MESH_DEFAULT)})
+    return out
+
+
+def with_note_ids(asks: list[dict], user_notes) -> list[dict]:
+    """Each ask stamped with the id of the newest of the user's own notes its quote stands in (the reader's own
+    word-for-word test), as `with_notes` stamps the card's rows. Pure."""
+    if not asks:
+        return asks
+    from meshpipeline.cad import part_words as PW
+    from meshpipeline.contracts.user_notes import own_notes, said
+    notes = [(str(n.get("id") or ""), said(n)) for n in own_notes(user_notes)]
+
+    def stamp(a: dict) -> dict:
+        hit = next((i for i, text in reversed(notes) if PW.quoted_in(a.get("quote") or "", text)), "")
+        return {**a, "note": hit} if hit else dict(a)
+    return [stamp(a) for a in asks]
+
+
+def _overlap(a: str, b: str) -> bool:
+    from meshpipeline.cad import part_words as PW
+    return bool(a.strip() and b.strip()) and (PW.quoted_in(a, b) or PW.quoted_in(b, a))
+
+
+def covered(ask: Mapping, rows) -> bool:
+    """CHAT-new1: an ask the card's own rows already say - a count row beside the reader's count, or a parts row read
+    from the same words - so it is said once."""
+    field = str(ask.get("field") or "")
+    for r in rows or ():
+        if not isinstance(r, Mapping):
+            continue
+        if r.get("count"):
+            if field.startswith("cells:"):
+                return True
+            continue
+        if field.startswith(("global", "local")) or not field:
+            if _overlap(str(ask.get("quote") or ""), str(r.get("quote") or "")):
+                return True
+    return False
+
+
+def ask_lines(asks) -> list[str]:
+    """The tray's line for each ask: "From your notes: 5 boundary layers." when it is applied, else what is not and
+    why - the run box's own words."""
+    out = []
+    for a in asks or ():
+        if a.get("how") == ASK_SET:
+            out.append(f"From your notes: {a['what']}.")
+        elif a.get("how") == ASK_DROPPED:
+            out.append(f"Not applied: {a['why']}.")
+        else:
+            out.append(f"Not applied: “{a['what']}” - {a.get('why') or NO_SETTING_WHY}.")
+    return out
 
 
 def _acted_facts(session: Any) -> dict:
@@ -579,14 +706,9 @@ def size_words(e: Mapping) -> str:
     return {"refine": "finer", "coarsen": "coarser", "name": "named"}.get(ask, "")
 
 
-def _short(quote: str, n: int = 60) -> str:
-    q = " ".join(str(quote or "").split())
-    return q if len(q) <= n else q[: n - 1].rstrip() + "…"
-
-
 def _unsure_text(u: Mapping) -> str:
     """The card's line for a phrase not placed: which part was unclear, or (NOTE-21) which one of several places."""
-    quote = _short(u.get("quote") or "", 40)
+    quote = " ".join(str(u.get("quote") or "").split())        # CHAT-new3: whole, never cut
     n = u.get("which_one")
     if isinstance(n, int) and n > 1:
         noun = str(u.get("noun") or "place")
@@ -616,14 +738,16 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
         ids = [*e.get("parts", []), *e.get("rest_parts", [])]
         # NOTE-xx: "finer at the edges" goes along the part's sharp edges, never on the whole part - the row says so
         edges = _edges_entry(e, set(names))
-        rows.append({"phrase": e.get("phrase"), "words": _short(e.get("quote") or ""),
+        # CHAT-new3: the user's words whole (the card wraps them), never cut with "…"
+        rows.append({"phrase": e.get("phrase"), "words": " ".join(str(e.get("quote") or "").split()),
                      "quote": e.get("quote") or "", "parts": ids,
                      "parts_text": "the edges" if edges else _where(e, ids, names, one_part),
                      "size": size_words(e), "picked": e.get("why") == "picked by you",
                      **({"edges": True} if edges else {}),
                      **({"rest": True} if one_part and e.get("rest_parts") and not e.get("parts") and not edges
                         else {})})
-    unsure = [{"phrase": u.get("phrase"), "words": _short(u.get("quote") or ""), "quote": u.get("quote") or "",
+    unsure = [{"phrase": u.get("phrase"), "words": " ".join(str(u.get("quote") or "").split()),
+               "quote": u.get("quote") or "",
                "text": _unsure_text(u), "size": size_words(u),
                # NOTE-21: one place named, several it could be - how many, and what they are
                **({"which_one": int(u["which_one"]), "noun": str(u.get("noun") or "")}

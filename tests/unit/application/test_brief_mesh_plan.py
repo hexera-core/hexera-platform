@@ -156,5 +156,6 @@ def test_a_shell_with_no_shell_count_says_no_count_never_the_solids(monkeypatch)
                         user_notes=[])
     assert got["before"] is None and got["after"]["elements"] == 0
     line = PT.cost_line(got)
-    assert "elements." not in line and "two rows of elements around every hole" in line
+    # (CHAT-new1: what no setting matches is said in the reply to the message itself, never again in this line)
+    assert "elements." not in line and "two rows of elements around every hole" not in line
     assert PMX.with_cost({"status": "done", "rows": []}, got)["cost"] == got

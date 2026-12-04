@@ -324,10 +324,11 @@ export const Stage = {
     goBtn.onclick=()=>{if(goBtn.disabled||!go)return;goBtn.disabled=true;go();};
     this._pbLine();},
 
-  // the bar's line: how many requirements will be applied (the list's rows), or the quiet hint
+  // the bar's line: how many requirements there are - every ask the list holds (its rows, the phrases not placed and
+  // the reader's own lines: a count, layers and a first layer are 3, never "1 requirement"), or the quiet hint
   _pbLine(){
     const bar=document.getElementById('plan-bar');if(!bar)return;
-    const m=this._pm,n=m?(m.rows||[]).length+(m.unsure||[]).length||(m.lines||[]).length:0;
+    const m=this._pm,n=m?(m.rows||[]).length+(m.unsure||[]).length+(m.lines||[]).length:0;
     const count=bar.querySelector('.pb-count'),hint=bar.querySelector('.pb-hint'),list=bar.querySelector('.pb-list');
     const reading=!!(m&&m.status==='reading');
     count.hidden=!n;
