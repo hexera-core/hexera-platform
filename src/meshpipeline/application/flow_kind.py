@@ -215,6 +215,11 @@ def _geometry(facts: dict) -> Reading:
     overruled = str((reading.get("kind") or {}).get("body_kind") or "")
     solids = int(_num(facts.get("solids")))
 
+    # AIR-tmp1: THE FILE WAS THE AIR ROUND A PART (cad/air_region): what is measured now is the part inside it
+    air: dict = facts["air_region"] if isinstance(facts.get("air_region"), dict) else {}
+    if air.get("found"):
+        return Reading(EXTERNAL, SURE["body"],
+                       "the file is the air round a part: the fluid flows around the part", "air_region")
     if scout == INTERNAL and (facts.get("openings_from") == "fluid_volume" or body == "assembly_cavity"):
         return Reading(INTERNAL, SURE["cavity"], f"the parts close off a space inside them at {n} openings", "cavity")
     if body == "rotor" or overruled == "rotor":

@@ -3632,6 +3632,7 @@ def asks_of(sec: Mapping | None, *, conditions_y_plus: bool = False) -> list[dic
     number, VAGUE_WEIGHT when not), plus a y+ for a resolved wall the user chose in the conditions. [] = nothing asked."""
     req = MR.requirements_of(sec) or {}
     local_mm = {str(e.get("id")): e.get("mm") for e in req.get("local") or [] if isinstance(e, Mapping)}
+    local_of = {str(e.get("id")): e for e in req.get("local") or [] if isinstance(e, Mapping)}
     out = []
     for r in req.get("rows") or []:
         if not isinstance(r, Mapping) or not r.get("field"):
@@ -3639,8 +3640,14 @@ def asks_of(sec: Mapping | None, *, conditions_y_plus: bool = False) -> list[dic
         field = str(r["field"])
         typed = (local_mm.get(str(r.get("id"))) is not None if field == "local"
                  else any(ch.isdigit() for ch in str(r.get("quote") or r.get("asked") or "")))
-        out.append({"field": field, "asked": str(r.get("asked") or r.get("quote") or field),
-                    "weight": TYPED_WEIGHT if typed else VAGUE_WEIGHT})
+        a = {"field": field, "asked": str(r.get("asked") or r.get("quote") or field),
+             "weight": TYPED_WEIGHT if typed else VAGUE_WEIGHT}
+        if field == "local":
+            # ENG-tmp1: where the place is, as the engine pick needs it (resolved on the part or not)
+            e = local_of.get(str(r.get("id"))) or {}
+            a["place"] = {"where": str(e.get("where") or ""), "faces": bool(e.get("faces")),
+                          "quote": str(e.get("quote") or r.get("quote") or "")}
+        out.append(a)
     if conditions_y_plus and not any(a["field"] in ("layers:y_plus", "layers:first_height") for a in out):
         out.append({"field": "layers:y_plus", "asked": "a resolved wall", "weight": TYPED_WEIGHT})
     return out
@@ -3653,15 +3660,53 @@ def _settable(engine: str, ask: Mapping, *, functions: bool, conditions_y_plus: 
     return not _cannot(engine, str(ask["field"]))
 
 
-def steer(sec: Mapping | None, engine: str, candidates, *, conditions_y_plus: bool = False) -> dict:
+#: the rule an ask's place answers to before the engine is picked (docs/RULES.md)
+UNLOCATED_RULE = "ENG-tmp1"
+
+
+def place_resolved(ask: Mapping, regions=None) -> bool:
+    """ENG-tmp1: whether an ask can be located on this part before the run - every ask but a place is; a place is when
+    faces were picked for it, when its words mean the whole body, or when they name one of the model's `regions` (its
+    part names; [] or one name for a model of one body, None when not known: then only edge words are set aside).
+    Edge words ("the leading and trailing edges") are located by the first-pick engine on its own staged wall
+    (ENG-tmp2), never by the pick: they never move the engine."""
+    if str(ask.get("field")) != "local":
+        return True
+    place = ask.get("place") if isinstance(ask.get("place"), Mapping) else None
+    if place is None:
+        return True                     # a row read before places were carried: as before
+    if place.get("faces"):
+        return True
+    where = str(place.get("where") or "")
+    from meshpipeline.engines.edge_words import is_edge_place
+    if is_edge_place(where):
+        return False
+    if "wake" in where.casefold() or _whole_body(where) or not where.strip() or regions is None:
+        return True
+    regs = [str(r) for r in regions]
+    return len(regs) > 1 and _region_of(where, regs) is not None
+
+
+def steer(sec: Mapping | None, engine: str, candidates, *, conditions_y_plus: bool = False, regions=None,
+          notes=None) -> dict:
     """ENG-10: THE ENGINE THAT APPLIES THE MOST OF WHAT THE USER ASKED, among `candidates` (the engines valid for this
     geometry and flow, in the ladder's order). Each candidate scores the weights of the asks it has a setting for; the
     engine stays unless another scores more; ties go to the engine that delivers an absolute layer height over the
     whole wall first when one is asked and `engine` cannot set it (LAYER_HEIGHT_DELIVERS), then the ladder's order.
-    Returns {"engine", "before", "order", "scores", "asks", "missing" (what the chosen engine cannot set), "words"}:
-    "words" is "" when the engine stays. Nothing asked: `engine` itself, scores {}."""
-    asks = asks_of(sec, conditions_y_plus=conditions_y_plus)
+    ENG-tmp1: an ask that cannot be located on this part (place_resolved; `regions`: the model's part names) weighs
+    nothing - it never moves the engine; the first pick reports it not applied, with the next best.
+    Returns {"engine", "before", "order", "scores", "asks", "missing" (what the chosen engine cannot set), "words",
+    "unlocated"}: "words" is "" when the engine stays. Nothing asked: `engine` itself, scores {}."""
+    every = asks_of(sec, conditions_y_plus=conditions_y_plus)
+    for a in every:
+        p = a.get("place")
+        if isinstance(p, dict) and not p.get("faces") and notes and MR.faces_for(p.get("quote"), notes):
+            p["faces"] = True               # NOTE-17: faces picked with the note that holds the words
+    asks = [a for a in every if place_resolved(a, regions)]
     out = {"engine": engine, "before": engine, "order": [], "scores": {}, "asks": asks, "missing": [], "words": ""}
+    unlocated = [str(a["asked"]) for a in every if not place_resolved(a, regions)]
+    if unlocated:
+        out["unlocated"] = unlocated
     if not asks:
         return out
     functions = ((MR.requirements_of(sec) or {}).get("layers") or {}).get("treatment") == "functions"
@@ -3714,11 +3759,12 @@ def _steer_words(before: str, chosen: str, missing_before: list[dict], missing_a
     return words
 
 
-def engine_that_can(sec: Mapping | None, engine: str, ladder, *, conditions_y_plus: bool = False) -> tuple[str, str]:
+def engine_that_can(sec: Mapping | None, engine: str, ladder, *, conditions_y_plus: bool = False,
+                    regions=None, notes=None) -> tuple[str, str]:
     """CFDREQ-10 (the request card's reading, before the run) through ENG-10's pick: (the engine to mesh with, the
     plain line that says why - "" when it is `engine`). Nothing asked, or no engine of `ladder` that sets more of it:
-    `engine` itself, as always."""
-    got = steer(sec, engine, ladder, conditions_y_plus=conditions_y_plus)
+    `engine` itself, as always. ENG-tmp1: asks not located on the part never count (steer)."""
+    got = steer(sec, engine, ladder, conditions_y_plus=conditions_y_plus, regions=regions, notes=notes)
     return str(got["engine"]), str(got["words"])
 
 

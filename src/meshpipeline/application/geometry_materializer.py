@@ -61,7 +61,7 @@ async def resolve_row_ref(db, ref: GeometrySourceRef) -> GeometrySourceRef:
 
 def materialize(ref: GeometrySourceRef, interpretation: GeometryInterpretationRef, *,
                 workspace, row_ref: GeometrySourceRef | None = None,
-                job_id: str = "", ecxml_form: str = "fused") -> MaterializedGeometry:
+                job_id: str = "", ecxml_form: str = "fused", air_region: bool = False) -> MaterializedGeometry:
     if row_ref is not None:
         drift = ref.disagreements_with(row_ref)
         if drift:
@@ -100,7 +100,27 @@ def materialize(ref: GeometrySourceRef, interpretation: GeometryInterpretationRe
             failure_class=FailureClass.DATA_INTEGRITY)
     logger.info("geometry materialize: verified %d bytes - job_id=%s", size, job_id)
     canonical = canonical_path(dest, job_id=job_id, ecxml_form=ecxml_form)
+    if air_region:
+        canonical = air_body_path(canonical, job_id=job_id)
     return MaterializedGeometry(ref=ref, interpretation=interpretation, local_path=canonical)
+
+
+def air_body_path(canonical: Path, *, job_id: str = "") -> Path:
+    """AIR-tmp4: the part inside a file the user kept as the air round it (cad/air_region.extract_body) - the same
+    measured reading the check made, on the same verified bytes - written beside it in the file's own unit, so every
+    engine stages the part and never the enclosure. A file the reading does not find so is meshed as uploaded."""
+    if canonical.suffix.lower() not in (".step", ".stp", ".iges", ".igs"):
+        return canonical
+    from meshpipeline.cad.air_region import extract_body
+    rec = extract_body(canonical, canonical.with_name(f"{_BASENAME}.body.step"))
+    if rec.get("found") and rec.get("path"):
+        reading = rec.get("reading")
+        logger.info("geometry materialize: the part inside the air region is meshed (%s) - job_id=%s",
+                    getattr(reading, "kind", ""), job_id)
+        return Path(rec["path"])
+    logger.warning("geometry materialize: the air region was kept but no part was found in it (%s) - job_id=%s",
+                   rec.get("words"), job_id)
+    return canonical
 
 
 # #
@@ -249,7 +269,8 @@ async def resolve_row_interpretation(db, snapshot: GeometryInterpretationRef,
 
 async def materialize_for_job(db, ref: GeometrySourceRef,
                               interpretation: GeometryInterpretationRef, *, workspace,
-                              job_id: str = "", ecxml_form: str = "fused") -> MaterializedGeometry:
+                              job_id: str = "", ecxml_form: str = "fused",
+                              air_region: bool = False) -> MaterializedGeometry:
     row_ref = await resolve_row_ref(db, ref)
     verified = await resolve_row_interpretation(db, interpretation, ref.owner_id)
     # BOTH halves are individually valid and owned by this tenant at this point - and that is not
@@ -263,7 +284,7 @@ async def materialize_for_job(db, ref: GeometrySourceRef,
             "does not describe the size of these bytes",
             failure_class=FailureClass.DATA_INTEGRITY)
     return materialize(ref, verified, workspace=workspace, row_ref=row_ref, job_id=job_id,
-                       ecxml_form=ecxml_form)
+                       ecxml_form=ecxml_form, air_region=air_region)
 
 
 async def source_ref_for_session(db, session, owner_id: str) -> GeometrySourceRef | None:
@@ -302,7 +323,7 @@ def execution_workspace(job_id: str):
 
 async def prepare_execution_geometry(ref: GeometrySourceRef | None,
                                      interpretation: GeometryInterpretationRef | None = None,
-                                     *, job_id: str, engine: str = ""):
+                                     *, job_id: str, engine: str = "", air_region: bool = False):
     if ref is None:
         return None
     if interpretation is None:
@@ -315,7 +336,7 @@ async def prepare_execution_geometry(ref: GeometrySourceRef | None,
     async with get_db() as db:
         return await materialize_for_job(db, ref, interpretation,
                                          workspace=execution_workspace(job_id), job_id=job_id,
-                                         ecxml_form=ecxml_form_for(engine))
+                                         ecxml_form=ecxml_form_for(engine), air_region=air_region)
 
 
 # #
@@ -346,7 +367,7 @@ class ExecutionPreparation(NamedTuple):
 async def prepare_for_execution(session_factory, *, job_id: str, geometry_source,
                                 geometry_interpretation, classify_checkpoint,
                                 checkpoint_thread: str, job_repo, jlog,
-                                publish, engine: str = "") -> ExecutionPreparation:
+                                publish, engine: str = "", air_region: bool = False) -> ExecutionPreparation:
     from meshpipeline.errors import (
         FailureClass,
         record_dead_letter,
@@ -359,7 +380,8 @@ async def prepare_for_execution(session_factory, *, job_id: str, geometry_source
         materialized = None
         if disposition != "complete":
             materialized = await prepare_execution_geometry(
-                geometry_source, geometry_interpretation, job_id=job_id, engine=engine)
+                geometry_source, geometry_interpretation, job_id=job_id, engine=engine,
+                air_region=air_region)
         return ExecutionPreparation(materialized, None, disposition)
     except GeometrySourceError as exc:
         jlog.error("Execution preparation REJECT - %s (job_id=%s)", exc, job_id)

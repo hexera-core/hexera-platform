@@ -145,7 +145,14 @@ async def engine_for_asks(state, engine: str) -> dict:
         turf: dict = raw_turf if isinstance(raw_turf, dict) else {}
         able = lad.able_engines(state)
         candidates = [e for e in able if e == engine or str(turf.get(e) or "") not in _NOT_FOR_ASKS]
-        got = CR.steer(sec, engine, candidates)
+        # ENG-tmp1: an ask not located on this part (its part names, the faces picked with the notes) never moves it
+        regions = None
+        if state.get("session_id"):
+            import asyncio
+
+            from meshpipeline.application.geometry_confirmation import confirmed_regions
+            regions = await asyncio.to_thread(confirmed_regions, str(state.get("session_id")))
+        got = CR.steer(sec, engine, candidates, regions=regions, notes=state.get("user_notes"))
         moved = str(got["engine"])
         if moved == engine:
             return {}

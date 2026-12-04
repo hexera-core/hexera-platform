@@ -629,7 +629,10 @@ def _engine_for_asks(session_id: str, req, request_txt: str, engine: str) -> tup
         except Exception:  # noqa: BLE001 - the engines that build this flow, by name
             ladder = []
         ladder = ladder or sorted(engines_producing_topology(topology))
-        return CR.engine_that_can(sec, engine, ladder, conditions_y_plus=chose_wall)
+        # ENG-tmp1: an ask not located on this part (its part names, the faces picked with the notes) never moves it
+        from meshpipeline.application.geometry_confirmation import confirmed_regions
+        return CR.engine_that_can(sec, engine, ladder, conditions_y_plus=chose_wall,
+                                  regions=confirmed_regions(session_id), notes=getattr(req, "user_notes", None))
     except Exception:  # noqa: BLE001 - the engine as approved
         logger.warning("engine for the notes' asks: not decided - the approved engine stands", exc_info=True)
         return engine, ""
@@ -787,6 +790,12 @@ async def _run_async(req: JobRequest) -> dict:
         # The one closing a run refused before it begins says (a refused geometry here, a second look
         # at a mesh kept nowhere below, VER-17).
         _close_before_run = lambda msg: _pub(job_id).closing(msg, _terminal_event_id(job_id))  # noqa: E731
+        # AIR-tmp4: a flow around a part whose file the user kept as the air round it meshes the part inside it
+        from meshpipeline.engines.purposes import topology_of as _topology_of
+        _air_region = False
+        if _topology_of(getattr(req, "purpose", "") or "") == "external":
+            from meshpipeline.application.geometry_confirmation import confirmed_air_region
+            _air_region = await asyncio.to_thread(confirmed_air_region, str(session_id or ""))
         _prep = await _gm.prepare_for_execution(
             AsyncSessionLocal,
             job_id=job_id, geometry_source=req.geometry_source,
@@ -795,7 +804,7 @@ async def _run_async(req: JobRequest) -> dict:
             job_repo=job_repo, jlog=jlog,
             publish=_close_before_run,
             # an engine that reads the ECXML itself gets its parts placed, never fused
-            engine=req.mesh_engine or "")
+            engine=req.mesh_engine or "", air_region=_air_region)
         if _prep.refusal is not None:
             await _worker_engine.dispose()
             return _prep.refusal

@@ -815,6 +815,11 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
                 early_verdict.close()
             return _scout_thermal(session_id, ref, fetched, canonical, thermal_sidecar)
         placed = bool(canonical.physics.get("placed_parts"))
+        # AIR-tmp1..5: A FILE THAT IS THE AIR ROUND A PART (or big sheets round a small one) is read as the part
+        # inside it: everything below - the skin, the size, the pictures, the name, the flow - is the part's
+        air = _air_region(local_path, work) if canonical.kind is GeometryKind.cad and not placed else None
+        if air is not None:
+            local_path = Path(air["path"])
 
         def drawn(skin: Path, seed: dict) -> None:
             # THE PREVIEW, the moment the skin exists: the stage can open on it while the rest of
@@ -832,6 +837,8 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         # what kind of geometry this is and what it came from, for whoever decides what to offer
         facts.update(canonical.facts())
         facts.setdefault("notes", []).extend(n for n in canonical.notes if n not in facts["notes"])
+        if air is not None:
+            fold_air_region(facts, air)
         # whether the upload is CLEAN (cad/validity): the contract a mesh is promised on
         facts["validity"] = clean_verdict(fetched, canonical, started=early_verdict)
         _publish_validity(session_id, ref, facts["validity"])
@@ -1297,6 +1304,66 @@ def _store_upright_sheet(session_id: str, skin: Path, work: Path, store) -> dict
                        type(exc).__name__, str(exc)[:200])
         return None
     return {"object_key": key, "order": list(sheet.order)}
+
+
+#: AIR-tmp1: the most faces a file may have for the air-region reading to run on it (each face is tessellated once)
+AIR_MAX_FACES = 20000
+#: AIR-tmp4: the two answers to the question the stage asks about a file read as the air round a part
+AIR_ANSWERS = ("Yes, mesh the part inside it", "No, the file is the part itself")
+
+
+def _air_region(local_path: Path, work: Path) -> dict | None:
+    """AIR-tmp1..5 (cad/air_region): the part inside a file that is the air round it - written to the check's own
+    workspace as STEP in the file's unit - or None when the file is the part itself (or cannot be read so)."""
+    try:
+        from meshpipeline.cad.air_region import extract_body
+        from meshpipeline.cad.occ_box import face_count
+        from meshpipeline.cad.scout import read_cad
+        if face_count(read_cad(local_path)) > AIR_MAX_FACES:
+            return None
+        rec = extract_body(local_path, work / "geometry.body.step")
+    except Exception as exc:  # noqa: BLE001 - the file is then checked as uploaded, as before
+        if _out_of_time(exc):
+            raise
+        logger.warning("geometry check: the air-region reading failed (%s)", exc)
+        return None
+    return rec if rec.get("found") and rec.get("path") else None
+
+
+def fold_air_region(facts: dict, air: dict) -> None:
+    """AIR-tmp4: what the check read about a file that is the air round a part, on the facts measured on the part:
+    the reading (its rule, confidence, the enclosure's size apart), the plain line said, the flow around it, the
+    ground when the part sits on the enclosure's floor."""
+    from meshpipeline.cad.air_region import user_line
+    r = air["reading"]
+    rec = r.as_dict()
+    rec.update(line=user_line(air), mirrored=bool(air.get("mirrored")), closed=bool(air.get("closed")))
+    facts["air_region"] = rec
+    notes = facts.setdefault("notes", [])
+    if rec["line"]:
+        notes.insert(0, rec["line"])
+    if not air.get("closed"):
+        notes.append("the part's own faces do not close (" + str(air.get("words") or "open edges") + "); "
+                     "it is wrapped into one closed wall when it is meshed")
+    if r.roles("ground"):
+        facts["grounded"] = True
+        facts["grounded_from"] = "it sits on the floor of the air box it came in"
+
+
+def air_region_proposal(facts: dict) -> dict | None:
+    """AIR-tmp4: the stage's line and question for a file read as the air round a part (None for any other file):
+    asked in plain words when the reading is not sure, said with the same two answers when it is."""
+    got = facts.get("air_region")
+    air: dict = got if isinstance(got, dict) else {}
+    if not air.get("found"):
+        return None
+    from meshpipeline.cad.air_region import SURE
+    sure = float(air.get("confidence") or 0.0) >= SURE
+    return {"rule": air.get("rule"), "line": air.get("line") or "", "confidence": air.get("confidence"),
+            "question": "" if sure else (air.get("question") or "This file looks like the air around a part, not "
+                                         "the part itself: is that right?"),
+            "answers": list(AIR_ANSWERS), "enclosure_size_mm": air.get("enclosure_size_mm"),
+            "mirrored": bool(air.get("mirrored"))}
 
 
 def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) -> tuple[dict, Path]:
@@ -3752,6 +3819,10 @@ def _proposal(facts: dict, vision: dict | None, words: str = "") -> dict:
         proposal["flow_question"] = flow_question(facts["inside"], proposal["openings"], facts.get("surface"))
     # A PERFORATED PLATE OR A GRILLE (INS-23): its sides (or one lid over it) are proposed as its openings, and the
     # stage asks the user to confirm it - "No, each hole is its own passage" brings back the openings as read before
+    # AIR-tmp4: a file read as the air round a part - the line said, and the question when the reading is not sure
+    air = air_region_proposal(facts)
+    if air is not None:
+        proposal["air_region"] = air
     perf: dict = facts["perforated"] if isinstance(facts.get("perforated"), dict) else {}
     if perf.get("proposed"):
         proposal["perforated"] = {"rule": PERFORATED_RULE, "kind": perf.get("kind"),

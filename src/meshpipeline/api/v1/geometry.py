@@ -94,6 +94,10 @@ class ConfirmIn(BaseModel):
     reference_length_typed: bool = False
     extents: dict[str, float] | None = None
     grounded: bool = False
+    #: AIR-tmp4: the user's answer to "This file looks like the air around a part, not the part itself: is that
+    #: right?" - True keeps the check's reading (the part inside is meshed), False meshes the file as uploaded; left
+    #: out, the check's reading stands (application/geometry_confirmation.confirmed_air_region).
+    air_region: bool | None = None
     #: SET BY THE SERVER from the stored check, never taken from the form: which of the set-up the
     #: user's own words stated (the ground, the flow direction, a yaw angle) and the user kept on the
     #: form - said in the declaration as theirs (SETUP-1, geometry_confirmation.setup_said).
