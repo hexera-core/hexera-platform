@@ -113,6 +113,34 @@ def test_separate_spaces_with_no_way_through_are_each_meshed(tmp_path):
     assert set(got["rec"]["openings"]) == {"inlet", "outlet"} and not openings_not_meshed(tmp_path)
 
 
+def test_an_opening_into_a_pocket_is_told_while_the_flow_is_meshed(tmp_path):
+    # INT-tmp3: outlet_2 sits on a closed cup 0.1% the passage's size (a mouth the wrap sealed off): the inlet's
+    # passage holds an outlet, so the flow is meshed and outlet_2 is told and left out, not the run refused
+    rec = _staged(tmp_path, _box([0, 0, 0], 1, {"-x": "inlet", "+x": "outlet_1"}),
+                  _box([3, 0, 0], 0.1, {"+x": "outlet_2"}))
+    got = TW.split_passages(tmp_path, rec, _decl("inlet", "outlet_1", "outlet_2"))
+    assert not got.get("refusal") and not got.get("spaces")
+    out = got["rec"]
+    assert set(out["openings"]) == {"inlet", "outlet_1"} and out["passages"]["not_meshed"] == ["outlet_2"]
+    told = [t for t in got["told"] if t.startswith("outlet_2")]
+    assert len(told) == 1 and "pocket" in told[0] and TW.POCKET_WAY_OUT in told[0]
+    # the case's wall is the inlet's passage alone, and the gates read outlet_2 as told
+    solids = read_stl_solids(tmp_path / "fluid_boundary.stl")
+    assert set(solids) == {"wall", "inlet", "outlet_1"}
+    assert set(openings_not_meshed(tmp_path)) == {"outlet_2"}
+    rd = json.loads((tmp_path / PASSAGES_READ_FILE).read_text())
+    assert rd["refusal"] == "" and rd["pockets_told"]["rule"] == TW.RULE_POCKETS
+
+
+def test_an_opening_into_a_pocket_still_stops_a_wall_with_no_flow_left(tmp_path):
+    # the inlet itself opens into the pocket: no meshed passage holds an inlet and an outlet - the shared words stand
+    rec = _staged(tmp_path, _box([0, 0, 0], 1, {"-x": "outlet_1", "+x": "outlet_2"}),
+                  _box([3, 0, 0], 0.1, {"+x": "inlet"}))
+    got = TW.split_passages(tmp_path, rec, _decl("inlet", "outlet_1", "outlet_2"))
+    assert "inlet" in got["refusal"] and "pocket" in got["refusal"]
+    assert not openings_not_meshed(tmp_path)
+
+
 def test_a_point_inside_a_thin_tube():
     T = _tube(0.001, 0.2)
     p = TW.point_inside(T)

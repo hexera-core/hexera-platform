@@ -18,7 +18,12 @@ closed piece (WRAP-7), and a triangle file can hold several closed passages; the
 piece. The wall is read by the shared passage reading every internal engine plans by (cad/fluid_passages.plan_staged):
 a passage no inlet opens into is not meshed and is told (INS-40) while the inlet's passage has an outlet; every other
 passage with an opening is meshed in its own case and the meshes put side by side (LAD-cfd-25's spaces, INS-53), so
-no opening the user confirmed is lost and no separate space stops the run."""
+no opening the user confirmed is lost and no separate space stops the run.
+
+INT-tmp3: AN OPENING INTO A POCKET OF A TRIANGLE WALL. The inside wrap can seal a mouth off from its passage into a
+cup of its own (a 1.3 m housing: three outlets each in a closed pocket 0.0015% the passage's size). While a meshed
+passage still holds an inlet and an outlet, such an opening is told and left out (as INS-40's), and the flow is meshed;
+the shared refusal stands when no meshed passage carries the flow."""
 from __future__ import annotations
 
 import json
@@ -34,6 +39,10 @@ logger = logging.getLogger(__name__)
 RULE_TRIANGLE_FILE = "INT-tmp1"
 #: INT-tmp2: a triangle wall of several separate passages is meshed passage by passage
 RULE_PASSAGES = "INT-tmp2"
+#: INT-tmp3: an opening into a closed pocket of a triangle wall is told and left out while the flow is meshed
+RULE_POCKETS = "INT-tmp3"
+#: INT-tmp3: what the user can do about an opening told for opening into a pocket
+POCKET_WAY_OUT = "mark it as not an opening on the picture, or move it onto the passage, then run again"
 #: the angle past which the re-mesh keeps an edge of a drawn surface as an edge (PLAN-cfd-10, as LAD-cfd-tmp15)
 RIDGE_DEG = 30.0
 #: where each meshed passage's own wall is written (one folder per passage, fluid_boundary.stl in each)
@@ -113,6 +122,36 @@ def _write_boundary(path: Path, group: dict[str, list], wall_name: str) -> None:
                 _write_solid(fh, name, group[name])
 
 
+def stranded_told(plan, intake_patches: list) -> dict[str, str]:
+    """INT-tmp3: {opening: the sentence told} for the confirmed openings that open into a closed pocket (or a lid on
+    nothing) of a triangle wall, when a passage meshed still holds an inlet and an outlet - the flow is meshed and
+    those openings are told and left out, not the run refused. {} when the plan is refused for another reason (too
+    many passages) or no meshed passage carries the flow, so the shared words stand."""
+    from meshpipeline.cad.fluid_passages import MAX_PASSAGES
+    if not plan.stranded or len(plan.meshed) > MAX_PASSAGES:
+        return {}
+    kind = {str(p.get("name")): str(p.get("type") or "") for p in intake_patches or [] if isinstance(p, dict)}
+    flows = any({"inlet", "outlet"} <= {kind.get(n, "") for n in p.ports} for p in plan.meshed)
+    if not flows:
+        return {}
+    return {str(n): f"{n}: {why}, so it was not meshed: {POCKET_WAY_OUT}" for n, why in sorted(plan.stranded.items())}
+
+
+def _record_told(ws: Path, told: dict[str, str]) -> None:
+    """INT-tmp3: the told pockets join the staging's passage record (PASSAGES_READ_FILE's not_meshed: the one list the
+    gates, the manifest and the verdict hold the mesh to) and its refusal is lifted."""
+    from meshpipeline.cad.fluid_passages import PASSAGES_READ_FILE
+    p = Path(ws) / PASSAGES_READ_FILE
+    try:
+        d = json.loads(p.read_text())
+        d["not_meshed"] = {**(d.get("not_meshed") or {}), **told}
+        d["refusal"] = ""
+        d["pockets_told"] = {"rule": RULE_POCKETS, "openings": sorted(told)}
+        p.write_text(json.dumps(d, indent=1))
+    except (OSError, ValueError):
+        logger.warning("hex core internal (%s): the passage record was not updated", RULE_POCKETS, exc_info=True)
+
+
 def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
     """INT-tmp2: the triangle wall's passages (cad/fluid_passages.plan_staged, which records PASSAGES_READ_FILE for the
     gates). Returns {"rec": the record the plan reads (openings only of the passages meshed), "spaces": [one dict per
@@ -131,10 +170,13 @@ def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
     if plan is None or not plan.reading.read or not plan.meshed:
         return {"rec": rec}
     words = plan.refusal()
-    if words:
+    stranded = stranded_told(plan, intake_patches) if words else {}
+    if words and not stranded:
         return {"rec": rec, "refusal": words}
-    told = [str(n) for n in plan.notes()]
-    if len(plan.meshed) == 1 and not plan.no_inlet and not plan.left_out:
+    told = [str(n) for n in plan.notes()] + list(stranded.values())
+    if stranded:
+        _record_told(ws, stranded)
+    if len(plan.meshed) == 1 and not plan.no_inlet and not plan.left_out and not stranded:
         return {"rec": rec, "told": told}
     groups = passage_surfaces(plan)
     kept = {n for p in plan.meshed for n in p.ports}
@@ -154,7 +196,9 @@ def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
            "roles": {k: v for k, v in (rec.get("roles") or {}).items() if k in kept},
            "stls": {k: Path(v).relative_to(ws).as_posix() for k, v in files.items()},
            "passages": {"rule": RULE_PASSAGES, "meshed": [list(p.ports) for p in plan.meshed],
-                        "not_meshed": sorted(plan.not_meshed()), "left_out": len(plan.left_out)}}
+                        "not_meshed": sorted({*plan.not_meshed(), *stranded}), "left_out": len(plan.left_out),
+                        **({"pockets_told": {"rule": RULE_POCKETS, "openings": sorted(stranded)}}
+                           if stranded else {})}}
     vol = float(sum(p.volume for p in plan.meshed))
     if len(plan.meshed) == 1:
         # one passage meshed, the others told: the case's own wall is that passage's
@@ -173,5 +217,5 @@ def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
     return {"rec": out, "spaces": spaces, "told": told, "volume_m3": vol}
 
 
-__all__ = ["CHECKED_PASSAGES_DIR", "RIDGE_DEG", "RULE_PASSAGES", "RULE_TRIANGLE_FILE", "SPACE_WALLS_DIR",
-           "point_inside", "split_passages", "staged_fluid"]
+__all__ = ["CHECKED_PASSAGES_DIR", "POCKET_WAY_OUT", "RIDGE_DEG", "RULE_PASSAGES", "RULE_POCKETS", "RULE_TRIANGLE_FILE",
+           "SPACE_WALLS_DIR", "point_inside", "split_passages", "stranded_told", "staged_fluid"]
