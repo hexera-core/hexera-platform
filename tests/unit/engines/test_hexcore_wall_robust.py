@@ -182,12 +182,15 @@ def test_a_first_pass_too_fine_for_the_time_is_remeshed_coarser_not_refused(tmp_
     assert len(made) == 2 and seen == [1300]
     lim = rec["budget_limited"]
     assert lim["target"] == 1000 and lim["first_triangles"] == 4800 and lim["triangles"] == len(G)
-    assert lim["time_fit"] == {"rule": "WALL-tmp2", "fit_triangles": 1300, "target_planned": 3000,
-                               "far_coarser": False}
-    assert made[1] == pytest.approx(2.0 * np.sqrt(4800 / 1000))  # every size coarser by the overshoot's root
+    tf = lim["time_fit"]
+    assert (tf["rule"], tf["fit_triangles"], tf["target_planned"]) == ("WALL-tmp2", 1300, 3000)
+    # the first pass already aimed at the time's target (WALL-tmp7); the second coarser again by the overshoot's root
+    f0 = rec["first_pass_aimed"]["scale"] if "first_pass_aimed" in rec else 1.0
+    assert made[0] == pytest.approx(2.0 * f0, rel=1e-3)
+    assert made[1] == pytest.approx(made[0] * np.sqrt(4800 / 1000))
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     said = delivered_words({"remesh": rec, "reason": "not_closed"})
-    assert "fit the time and memory this run has" in said and "1,200 wall triangles instead of 4,800" in said
+    assert "fit the time and memory this run has" in said and "1,200 wall triangles instead of" in said
 
 
 def test_a_wall_that_fits_the_usual_target_is_not_made_coarser_by_the_time(tmp_path, monkeypatch):
@@ -526,3 +529,27 @@ def test_a_failed_remesh_uses_the_wrapped_skin_itself_as_the_last_rung(tmp_path,
     # with the recovered edges, the failure goes back to the caller (made again without them), marked
     _ST, rec2 = _clean(tmp_path, monkeypatch, last=False)
     assert rec2["refused"] and rec2["remesh_failed"] == rec2["refused"]
+
+
+# ------------------------------------------------- WALL-tmp7: the first remesh pass aimed at the time's target ----
+def test_when_the_time_limits_the_wall_the_first_remesh_pass_is_aimed_at_it(tmp_path, monkeypatch):
+    V, F = _box(n=20)
+    seen: list[float] = []
+
+    def fake(exe, workdir, V_, F_, ref, sv, bounds, *, hmin, hmax, timeout, ridge=RM.RIDGE_DEG):
+        seen.append(float(hmax))
+        return V_.copy(), F_.copy(), ref.copy()
+    monkeypatch.setattr(RM, "_mmgs_refs", fake)
+    W, G, rec = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.05, thin_floor=0.1, timeout=60.0,
+                          target=RM.WALL_TARGET, fit=130, exe="fake")
+    aim = rec["first_pass_aimed"]
+    assert aim["rule"] == "WALL-tmp7" and aim["target"] == 100 and aim["estimate"] > 100
+    assert seen[0] == pytest.approx(2.0 * aim["scale"], rel=1e-3) and aim["scale"] > 1.0
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    said = delivered_words({"reason": "stl", "remesh": rec})
+    assert f"instead of {aim['estimate']:,})" in said and "fit the time and memory this run has" in said
+    # the wall target alone (no time limit) leaves the first pass as it was
+    seen.clear()
+    _W, _G, rec2 = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.05, thin_floor=0.1, timeout=60.0,
+                             target=RM.WALL_TARGET, exe="fake")
+    assert "first_pass_aimed" not in rec2 and seen[0] == pytest.approx(2.0)

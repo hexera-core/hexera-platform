@@ -94,6 +94,16 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         parts.append("The part's sharp edges could not be traced on the wall (the re-meshing with them did not "
                      "finish), so they are rounded.")
     lim = rm.get("budget_limited") if isinstance(rm, Mapping) else None
+    aim = rm.get("first_pass_aimed") if isinstance(rm, Mapping) else None
+    if isinstance(aim, Mapping) and aim.get("triangles"):
+        # WALL-tmp7: the first pass was aimed at the time's target - said against the full-size estimate
+        two: Mapping = lim if isinstance(lim, Mapping) and lim.get("triangles") else {}
+        tf2 = two.get("time_fit")
+        far = bool(tf2.get("far_coarser")) if isinstance(tf2, Mapping) else bool(aim.get("far_coarser"))
+        last = two if two and not two.get("second_pass_failed") else aim
+        lim = {"triangles": last.get("triangles"), "first_triangles": aim.get("estimate"),
+               "wall_cell_p50_mm": last.get("wall_cell_p50_mm"), "time_fit": {"far_coarser": far},
+               "second_pass_failed": bool(two.get("second_pass_failed")), "target": aim.get("target")}
     if isinstance(lim, Mapping) and lim.get("second_pass_failed"):
         # WALL-tmp6: the coarser second pass failed - the first pass's wall is kept
         parts.append(f"The wall kept its first re-meshing pass ({int(lim.get('triangles') or 0):,} triangles, more "

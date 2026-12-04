@@ -61,6 +61,8 @@ FIT_MAX_SCALE = 4.0
 #: WALL-tmp6: a re-meshing pass that fails never loses the wall - the first pass's wall, else the wall without the
 #: recovered edges, else the projected wrap skin itself (cad/alpha_wrap/stage._clean_wall)
 RULE_RAW = "WALL-tmp6"
+#: WALL-tmp7: when the time is what limits the wall, mmgs's first pass is aimed at the fitted target
+RULE_AIM = "WALL-tmp7"
 
 
 class StepAside(RuntimeError):
@@ -423,9 +425,24 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     if sizes is not None:
         sv = np.clip(np.asarray(sizes, float), hmin, hmax)
         rec["sizes_given"] = True
-    if rec["estimate_after_budget"] > TRI_HARD_CAP:
-        raise WallTooBig(too_big_words(rec["estimate_after_budget"], rec, after=False), rec)
+    planned = target
+    if target and fit is not None:
+        # WALL-tmp2: the target is never past the largest wall the time can layer and fill (its overshoot priced in)
+        target = max(1, min(int(target), int(float(fit) / SECOND_PASS_FACTOR)))
     ref, bounds = hausdorff_groups(lim, hmax, hmin)
+    hm = float(hmax)
+    f0 = 1.0
+    est = int(rec.get("estimate_after_budget") or 0)
+    if target and planned and int(target) < int(planned) and est > int(target):
+        # WALL-tmp7: the time is what limits the wall - the first pass is aimed at the fitted target (every size and the
+        # wall's own Hausdorff bound scaled by sqrt(estimate / target)), not made at full size and then thrown away
+        f0 = float(np.sqrt(est / float(target)))
+        sv = np.clip(sv * f0, hmin, hm * f0)
+        bounds = [bounds[0] * f0, *bounds[1:]]
+        hm *= f0
+        rec["first_pass_aimed"] = {"rule": RULE_AIM, "estimate": est, "target": int(target), "scale": round(f0, 4)}
+    if est / (f0 * f0) > TRI_HARD_CAP:
+        raise WallTooBig(too_big_words(est, rec, after=False), rec)
     rec["hausdorff_mm"] = [round(b, 6) for b in bounds]
     rec["hausdorff_faces_by_group"] = {str(k): int(v) for k, v in zip(*np.unique(ref, return_counts=True), strict=True)}
     exe = exe or mmgs_binary()
@@ -444,12 +461,12 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         if patch is None:
             return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw), None)
         return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw)
-    W, G, gref = run(sv, bounds, hmax)
+    W, G, gref = run(sv, bounds, hm)
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
-    planned = target
-    if target and fit is not None:
-        # WALL-tmp2: the target is never past the largest wall the time can layer and fill (its overshoot priced in)
-        target = max(1, min(int(target), int(float(fit) / SECOND_PASS_FACTOR)))
+    if "first_pass_aimed" in rec:
+        rec["first_pass_aimed"].update(triangles=int(len(G)), far_coarser=bool(f0 > FIT_MAX_SCALE),
+                                       wall_cell_p50_mm=round(float(np.median(np.linalg.norm(
+                                           W[G[:, 1]] - W[G[:, 0]], axis=1))), 4) if len(G) else 0.0)
     if target and len(G) > int(target):
         # WRAP-4: THE WALL BUDGET IS A REAL TARGET - mmgs overshoots its estimate (the Camaro: 800 k asked, 2.2 M made,
         # and every layer round on that wall took half an hour): once more with every size (and the wall's own
@@ -464,14 +481,14 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
             raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
         scaled = [bounds[0] * f, *bounds[1:]]
         try:
-            W, G, gref = run(np.clip(sv * f, hmin, hmax * f), scaled, hmax * f)
+            W, G, gref = run(np.clip(sv * f, hmin, hm * f), scaled, hm * f)
         except RuntimeError as exc:
             # WALL-tmp6: the coarser second pass failed or ran out of its time - the first pass's sound wall is kept
             # (more triangles than aimed at), recorded and said; the wall is never lost for it
             rec["second_pass_failed"] = {"rule": RULE_RAW, "why": str(exc), "first_triangles": first_n,
                                          "target": int(target)}
         rec["budget_limited"] = {"target": int(target), "first_triangles": first_n, "triangles": int(len(G)),
-                                 "scale": 1.0 if "second_pass_failed" in rec else round(f, 4),
+                                 "scale": round(f0 * (1.0 if "second_pass_failed" in rec else f), 4),
                                  # the wall's own median edge, as built (the size field reads hmax on panels; mmgs
                                  # refines past it for curves - the Camaro's field read 104 mm, its cells ~40 mm)
                                  "wall_cell_p50_mm": round(float(np.median(np.linalg.norm(
@@ -482,7 +499,7 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
             # WALL-tmp2: aimed under the wall target by the time, said with the delivered mesh (words.delivered_words)
             rec["budget_limited"]["time_fit"] = {"rule": RULE_FIT, "fit_triangles": int(fit or 0),
                                                  "target_planned": int(planned),
-                                                 "far_coarser": bool(f > FIT_MAX_SCALE)}
+                                                 "far_coarser": bool(f0 * f > FIT_MAX_SCALE)}
         rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if len(G) > TRI_HARD_CAP:
         raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})
