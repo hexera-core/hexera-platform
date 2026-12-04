@@ -1295,12 +1295,15 @@ def count_line(t: Mapping, planned: int, built: int | None = None) -> str:
         got = float(built)
     else:
         got = float(planned)
-    lo = float(t.get("low") or 0) if t.get("mode") == "range" else float(t["asked"]) / 1.1
+    # NOTE-xx: ONE BAND for "reached" everywhere a count is judged - within 10% either way, as the re-aim (fea_driver
+    # .REAIM_SHARE) and the result's row (mesh_requirements.elements_row) judge it; 451,905 for 500k was "reached"
+    # by the re-aim and "not met" by the row under the old /1.1 band
+    lo = float(t.get("low") or 0) if t.get("mode") == "range" else float(t["asked"]) * 0.9
     hi = float(t.get("high") or 0) if t.get("mode") == "range" else float(t["asked"]) * 1.1
     if t.get("mode") == "at_most":
         reached = got <= float(t["asked"]) * 1.1
     elif t.get("mode") == "at_least":
-        reached = got >= float(t["asked"]) / 1.1
+        reached = got >= float(t["asked"]) * 0.9
     else:
         reached = lo <= got <= hi
     if t.get("kept_rules") or reached or (t.get("lowest") and got <= float(t["asked"]) * 1.1):

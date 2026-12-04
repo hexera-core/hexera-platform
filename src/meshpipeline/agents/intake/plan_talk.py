@@ -651,9 +651,9 @@ def count_reached(t: Mapping, planned: int) -> bool:
     if mode == "at_most":
         return planned <= asked * (1 + COUNT_NEAR)
     if mode == "at_least":
-        return planned >= asked / (1 + COUNT_NEAR)
+        return planned >= asked * (1 - COUNT_NEAR)
     if mode == "range" and t.get("low") and t.get("high"):
-        return float(t["low"]) / (1 + COUNT_NEAR) <= planned <= float(t["high"]) * (1 + COUNT_NEAR)
+        return float(t["low"]) * (1 - COUNT_NEAR) <= planned <= float(t["high"]) * (1 + COUNT_NEAR)
     return abs(planned / asked - 1.0) <= COUNT_NEAR
 
 

@@ -2407,9 +2407,9 @@ def elements_row(field: str, req: Mapping, n: int, kind: str) -> dict | None:
             # fea_plan.count_line; a shell's: shell_plan.COUNT_SHARE, the band its mesher aims again at), and NOT met
             # outside it - never "applied (a setting)" for a mesh 17 times short of the count (3 Dec: about 500k
             # asked, 28,180 built)
+            # (either way by the same share - the band the re-aim and the plan's count line use, fea_driver.REAIM_SHARE)
             tol = count_tolerance(kind)
-            near = (abs(n - asked) <= tol * asked if kind == "shell"
-                    else asked / (1.0 + tol) <= n <= asked * (1.0 + tol))
+            near = abs(n - asked) <= tol * asked
             said = (f"the mesh has {n:,} elements" + ("" if near else
                     f", {'fewer' if n < asked else 'more'} than about {asked:,.0f} (within "
                     f"{round(tol * 100)}% counts as met)"))
