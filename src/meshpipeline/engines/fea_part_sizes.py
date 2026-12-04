@@ -5,6 +5,7 @@
 means and the user's own numbers; the entries that ask for a size become {part id: {"min_m", "max_m"}} for the plan."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -48,8 +49,8 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
     features = set(ps.get("features") or {})
     for e in entries:
         scale = SCALES.get(str(e.get("ask") or ""))
-        if scale is None:
-            continue
+        if scale is None or _edges_entry(e, features):
+            continue                    # (NOTE-xx: "finer at the edges" is sized along the edges - edge_asks)
         for p in [*e.get("parts", []), *e.get("rest_parts", [])]:
             if p in features:
                 # an area asked "finer" or "coarser" ("make the mesh finer at the fillets"): its own faces' size
@@ -63,6 +64,40 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
             else:
                 out.setdefault(p, {"scale": scale, "quote": e.get("quote") or "", "rest": p in e.get("rest_parts", [])})
     return out
+
+
+#: NOTE-xx: "finer at/around/near the edges" - the EDGES of the part (every sharp edge), not the whole part: words that
+#: name edges with no other place, never an edge length ("min edge 2 mm", "element edge length") or one named edge
+#: ("the leading edge", "the trailing edges": a place the parts reader ties)
+_EDGES = re.compile(r"\bedges?\b(?!\s*(?:-\s*)?(?:lengths?|sizes?|breaks?|ratio))", re.I)
+_NOT_EDGES = re.compile(r"\b(?:leading|trailing|cutting|knife|min(?:imum)?|max(?:imum)?|shortest|longest|element|"
+                        r"cell|mesh)\s+edges?\b", re.I)
+
+
+def names_edges(text: str) -> bool:
+    """NOTE-xx: whether the words ask about the part's edges as a kind of place ("fine around all the edges", "refine
+    the sharp edges", "finer at the edges please"). Pure."""
+    t = str(text or "")
+    return bool(_EDGES.search(t)) and not _NOT_EDGES.search(t)
+
+
+def _edges_entry(e: Mapping, features: set[str]) -> bool:
+    """NOTE-xx: a "finer" / "coarser" entry of the parts reading whose words name the edges and that the reader tied
+    to whole parts (no area found inside them): it is sized along the part's sharp edges, never as the whole part."""
+    parts = [*e.get("parts", []), *e.get("rest_parts", [])]
+    # (finer only: "coarser at the edges" has no edge size coarser than the part's own to hold - read as before)
+    return (str(e.get("ask") or "") == "refine" and names_edges(str(e.get("quote") or "")) and bool(parts)
+            and not any(p in features for p in parts))
+
+
+def edge_asks(ps: Mapping | None) -> list[dict]:
+    """NOTE-xx: the parts reading's asks for finer (or coarser) EDGES - [{"parts", "scale", "quote"}], [] with none."""
+    if not ps or ps.get("status") != "used":
+        return []
+    features = set(ps.get("features") or {})
+    return [{"parts": [*e.get("parts", []), *e.get("rest_parts", [])], "scale": SCALES[str(e["ask"])],
+             "quote": str(e.get("quote") or "")}
+            for e in ps.get("entries") or [] if _edges_entry(e, features)]
 
 
 #: PLAN-fea-36: "finer" or "coarser" on a whole part with no number - the part's own size halved or doubled, the
@@ -310,5 +345,6 @@ def decisions(ps: Mapping | None) -> list[dict]:
     return out
 
 
-__all__ = ["CONSUMER", "RULE", "SCALES", "decide", "decisions", "finer_outcomes", "finer_words", "part_of_faces", "part_table",
+__all__ = ["CONSUMER", "RULE", "SCALES", "decide", "decisions", "edge_asks", "finer_outcomes", "finer_words", "names_edges",
+           "part_of_faces", "part_table",
            "per_part", "resolve_scales", "section", "settled", "sizes_of", "told", "with_picks", "words"]

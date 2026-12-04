@@ -608,7 +608,7 @@ def words(rep: Mapping | None) -> list[str]:
     return MR.report_words(rep)
 
 
-def summary(rep: Mapping | None, not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     """The one line the closing message carries ("From your notes: ..."); with quality aims, led by how the mesh
     stands against them (criteria_words)."""
     said = MR.summary(rep, kind="shell", not_applied=not_applied)

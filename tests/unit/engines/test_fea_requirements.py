@@ -38,7 +38,9 @@ def _sizes(**kw) -> dict:
 # ------------------------------------------------------------------ PLAN-fea-33: a size for the whole mesh ---
 def test_a_global_size_is_every_parts_own_size():
     got = FR.whole_sizes({}, _sizes(**{"global": 10}), ["Part_1"], base_m=0.02)
-    assert got == {"Part_1": {"min_m": 0.005, "max_m": 0.015, "name": "the whole mesh", "whole": True}}
+    # NOTE-xx: the size is said as the user typed it, never as the band it holds
+    assert got == {"Part_1": {"min_m": 0.005, "max_m": 0.015, "name": "the whole mesh", "whole": True,
+                              "asked": "10 mm elements"}}
     # with their own shortest edge, no zone is held coarser than it; the part's size is still the global size
     got = FR.whole_sizes({}, _sizes(**{"global": 10, "min_edge": 2}), ["Part_1"], base_m=0.02)
     e = got["Part_1"]
@@ -89,7 +91,7 @@ def test_the_whole_mesh_is_held_like_a_sized_part_and_said_once():
     assert zs["W3"]["size_m"] == pytest.approx(0.005) and zs["H2"]["size_m"] == pytest.approx(0.005)
     assert P.user_base(sizes) == pytest.approx(0.010)
     said = P.user_words({"user_sizes": sizes, "zones": list(zs.values())})
-    assert said[0].startswith("You asked for 5-15 mm elements on the whole mesh: they are meshed at 10 mm")
+    assert said[0].startswith("You asked for 10 mm elements on the whole mesh: its elements are meshed at 10 mm")
     # two parts, one line
     two = FR.whole_sizes({}, _sizes(**{"global": 10}), ["Part_1", "Part_2"], base_m=0.02)
     assert P.user_words({"user_sizes": two, "zones": []})[0].count("the whole mesh") == 1
@@ -332,7 +334,7 @@ def test_a_solid_run_applies_the_global_size_and_tells_asked_against_delivered(t
         "From your notes: warpage under 15°."]
     plan = json.loads((ws / "fea_plan.json").read_text())
     assert plan["base_size_m"] == pytest.approx(0.007)
-    assert any("You asked for 3.5-10.5 mm elements on the whole mesh" in w for w in plan["words"])
+    assert any("You asked for 7 mm elements on the whole mesh" in w for w in plan["words"])
     assert "From your notes: global element size 7 mm." in plan["words"]
     # after: asked against delivered, measured on the built mesh
     rows = {r["field"]: r for r in json.loads((ws / "quality.json").read_text())["requirements"]["rows"]}

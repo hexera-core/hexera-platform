@@ -130,7 +130,8 @@ VALID_DIVISIONS = 3
 QUARTER = math.pi / 2.0
 #: zone kinds in plain words (PLAN-fea-8's coarsening says which it touched and which it kept)
 KIND_WORDS = {"relief": "raised or sunk details", "round": "rounds", "corner": "capped corners", "wall": "walls", "wall_spot": "thin spots",
-              "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets", "notch": "notches"}
+              "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets", "notch": "notches",
+              "edge": "edges you asked finer"}
 _MM = 1e-3
 
 
@@ -529,6 +530,16 @@ def scale_cap(z: Mapping) -> tuple[float, str] | None:
     return min(caps) if caps else None
 
 
+def eased(zone_list: list[dict], factor: float) -> list[dict]:
+    """NOTE-xx: ONLY the places the user asked finer with no number (`relative` zones: the edges, an area) made
+    `factor` times coarser - every automatic zone (walls, hot spots, corners, rounds) and the base keep their sizes.
+    How a count under the plan with those places is met when the automatic plan alone is under it: the extra the
+    user's places cost is what gives, never the refinement the part had with nothing typed."""
+    f = float(factor)
+    return [({**z, "unscaled_m": float(z["size_m"]), "size_m": _r(float(z["size_m"]) * f)} if z.get("relative")
+             else dict(z)) for z in zone_list]
+
+
 def scaled(zone_list: list[dict], scale: float, beyond: float = 1.0) -> list[dict]:
     """PLAN-fea-27: every zone's size times `scale`, the hard minimums re-applied: coarser never past
     scale_cap (and never finer than the zone already was); finer, a capped sharp corner keeps its cap
@@ -543,8 +554,9 @@ def scaled(zone_list: list[dict], scale: float, beyond: float = 1.0) -> list[dic
     out = []
     for z in zone_list:
         size = float(z["size_m"])
-        if z.get("user"):
-            # PLAN-fea-29: a part the user sized keeps the sizes they asked for; the count moves the rest
+        if z.get("user") and not z.get("relative"):
+            # PLAN-fea-29: a part the user sized keeps the sizes they asked for; the count moves the rest (a place
+            # asked finer with no number moves with it, NOTE-xx)
             out.append(dict(z))
             continue
         want = size * s
@@ -633,6 +645,11 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             # set to the fillet's 0.028 mm over the wall's 1.6 mm reach: 124 million elements on fea0254); "coarser"
             # keeps what the accuracy rules make finer there
             new = min(size, mid) if float(want["scale"]) < 1.0 else size
+        elif want.get("scale") is not None and float(want["scale"]) < 1.0:
+            # PLAN-fea-36 / NOTE-xx: "finer" on a whole part with no number NEVER RAISES a zone - the band's low end is
+            # the finest the rules gave, so the AI step's refinements at holes and fillets (finer still) were raised
+            # to it and "finer, about 500k" took a plan from about 57,000 to about 30,000 elements (3 Dec)
+            new = min(size, mid)
         else:
             new = min(max(size, lo), mid)
             vc = valid_cap(z)
@@ -640,6 +657,8 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
                 new = max(size, vc[0])
                 row["valid_held"] = vc[1]
         row["size_m"] = _r(new)
+        if relative(want):
+            row["relative"] = True
         _accuracy(z, row, new)
         out.append(row)
     for k, v in areas.items():
@@ -651,7 +670,80 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
         tag = "UP" if str(k).startswith("Pick_") else "U"
         out.append({"id": f"{tag}{str(k).rsplit('_', 1)[-1]}", "kind": "area", "faces": [str(f) for f in v["faces"]],
                     "size_m": _r(mid), "reach_m": _r(AREA_REACH * mid), "user": k, "user_min_m": lo,
-                    "user_max_m": hi, "rule_size_m": _r(mid), "rule": "PLAN-fea-32"})
+                    "user_max_m": hi, "rule_size_m": _r(mid), "rule": "PLAN-fea-32",
+                    **({"relative": True} if relative(v) else {})})
+    return out
+
+
+def relative(want: Mapping | None) -> bool:
+    """NOTE-xx: a size the user asked for with NO NUMBER ("finer at the fillets", "finer at the edges") - the one step
+    of PLAN-fea-36 against the mesh round it. Under an element count it moves with the count (`scaled`): the count is
+    the budget and the place keeps its share of the density. A size they typed (a number) never moves (PLAN-fea-29)."""
+    return want is not None and want.get("scale") is not None and not want.get("change_of")
+
+
+def relative_whole(sizes: Mapping[str, Mapping] | None) -> tuple[dict, list[str]]:
+    """NOTE-xx: under an element count, a WHOLE part asked finer or coarser with no number is the count's to size - the
+    count says how fine the whole part is ("make it fine, about 300k" is one ask, not two that fight). Returns (the
+    sizes without those, the words they were asked in)."""
+    kept, gone = {}, []
+    for k, v in (sizes or {}).items():
+        if relative(v) and not v.get("faces"):
+            gone.append(str(v.get("quote") or ""))
+            continue
+        kept[k] = v
+    return kept, gone
+
+
+#: NOTE-xx: "finer at the edges" - the record key the run's planner reads the sharp edges from, the turn across an edge
+#: that makes it sharp (a fillet's tangent seam turns ~0), and how far the edge size holds off the edge (in that size)
+EDGES_KEY = "fea_edges_asked"
+EDGE_TURN_DEG = 30.0
+EDGE_REACH = 2.0
+
+
+def sharp_edges(surface, faces: set[str] | None = None) -> list[list[str]]:
+    """NOTE-xx: the pairs of faces that meet along a SHARP edge (the surface turns by EDGE_TURN_DEG or more across it,
+    convex or concave), by the surface's own face names - optionally only those with a face in `faces` (one part of an
+    assembly). Sorted, each pair once."""
+    import numpy as np
+
+    from meshpipeline.cad.fea_features import edge_pairs
+    if surface is None or not len(getattr(surface, "tris", ())):
+        return []
+    ep = edge_pairs(surface)
+    la, lb = np.asarray(surface.label)[ep.tri_a], np.asarray(surface.label)[ep.tri_b]
+    keep = (la != lb) & (ep.turn_deg >= EDGE_TURN_DEG)
+    names = list(surface.names)
+    pairs = {tuple(sorted((names[int(a)], names[int(b)]))) for a, b in zip(la[keep], lb[keep], strict=True)}
+    if faces is not None:
+        pairs = {p for p in pairs if p[0] in faces or p[1] in faces}
+    return [list(p) for p in sorted(pairs, key=lambda p: (_face_sort(p[0]), _face_sort(p[1])))]
+
+
+def edge_zones(asked: Mapping | None, base_m: float, zone_list: list[dict] | None = None) -> list[dict]:
+    """NOTE-xx: "finer at the edges" with no number - one zone along each sharp edge (`asked`: the record's EDGES_KEY
+    entry, {"pairs", "scale", "quote"}), FINER THAN THE MESH THERE: the ask's one step (half) of the size the plan
+    already gives the two faces that meet at it (the finest zone on either - a wall's, a hole's - else the part's own
+    size, `base_m`), held EDGE_REACH of that size off the edge, then growing as every size does. (Half the part's own
+    size alone changed nothing on a part whose walls were already finer: 3 Dec lab.) Relative: under a count it moves
+    with the count, so the edges keep their share of the density."""
+    if not isinstance(asked, Mapping) or not asked.get("pairs") or not base_m:
+        return []
+    on: dict[str, float] = {}
+    for z in zone_list or ():
+        if z.get("kind") in ("part", "edge") or float(z.get("size_m") or 0.0) <= 0.0:
+            continue
+        for f in z.get("faces") or ():
+            on[str(f)] = min(on.get(str(f), math.inf), float(z["size_m"]))
+    k = float(asked.get("scale") or 0.5)
+    out = []
+    for i, (a, b) in enumerate(asked["pairs"], start=1):
+        there = min(float(base_m), on.get(str(a), math.inf), on.get(str(b), math.inf))
+        size = there * k
+        out.append({"id": f"EDGE{i}", "kind": "edge", "faces": [str(a), str(b)], "size_m": _r(size),
+                    "reach_m": _r(EDGE_REACH * size), "relative": True, "user": "edges", "rule_size_m": _r(there),
+                    "quote": str(asked.get("quote") or ""), "rule": "NOTE-xx"})
     return out
 
 
@@ -786,6 +878,7 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
     out = [first, "Quadratic tetrahedra (10-node), a solid mesh; every CAD face is a named group."]
     out.extend(target_words(plan))
     out.extend(user_words(plan))
+    out.extend(edge_words(plan))
     out.extend(assembly_words(plan.get("assembly") or {}))
     walls = [z for z in zs if z["kind"] == "wall" and z["size_m"] < plan["base_size_m"]]
     if walls:
@@ -1077,7 +1170,7 @@ def user_words(plan: Mapping) -> list[str]:
             # (mesh_requirements.finer_global): asked, built, and why it is finer
             line = (f"You asked for {asked or f'{rng} elements'} on {', '.join(said)}"
                     f"{' and more' if len(ids) > 8 else ''}: your part is {across * 1e3:.3g} mm across, so its "
-                    f"elements are finer than the {0.5 * (lo + hi) * 1e3:.3g} mm {'planned' if asked else 'asked'} "
+                    f"elements are finer than the {0.5 * (lo + hi) * 1e3:.3g} mm {'planned' if all(sizes[i].get('edges_only') for i in ids) else 'asked'} "
                     f"- down to {max(finest, 0.0) * 1e3:.3g} mm, so its walls, "
                     "holes and curves keep their shape")
         counted = [z for z in own if z.get("count_wins")]
@@ -1094,6 +1187,24 @@ def user_words(plan: Mapping) -> list[str]:
     out.append("Where a part you sized meets another, the sizes blend over a short distance, so a few elements "
                "there are finer.")
     return out
+
+
+def edge_words(plan: Mapping) -> list[str]:
+    """NOTE-xx: "finer at the edges" in plain words - how many sharp edges, the size set along them (as planned, so
+    under a count the size the count left them), and that it is half the mesh beside them; [] with none asked."""
+    es = [z for z in plan.get("zones") or [] if z.get("kind") == "edge"]
+    if not es:
+        return []
+    mm = sorted(float(z["size_m"]) * 1e3 for z in es)
+    rng = f"{mm[0]:.3g} mm" if mm[-1] < mm[0] * 1.05 else f"{mm[0]:.3g}-{mm[-1]:.3g} mm"
+    eased = float((plan.get("target") or {}).get("eased") or plan.get("eased") or 1.0)
+    share = ("half the size beside them" if eased == 1.0 else
+             f"{0.5 * eased:.2g} of the size beside them (eased from half to fit the element count you asked for)")
+    t = plan.get("target") or {}
+    rest = ("the rest of the part is unchanged." if not t or eased != 1.0 else
+            "the element count you asked for sets how fine everything is, these edges included.")
+    return [f"You asked for finer elements at the edges: the {len(es)} sharp edge(s) of the part are meshed at {rng}, "
+            f"{share}, out to two elements from each edge; {rest}"]
 
 
 def target_words(plan: Mapping) -> list[str]:
@@ -1126,7 +1237,13 @@ def target_words(plan: Mapping) -> list[str]:
     if t.get("sizes_first"):
         out.append("Your sizes per part come first; the element count only moved the parts you did not size.")
     inside = " - inside your range." if t.get("mode") == "range" and t.get("hit") else "."
-    if abs(s - 1.0) < 1e-9 and u <= 1.0:
+    if t.get("eased"):
+        # NOTE-xx: over the count only because of the places asked finer with no number - those gave, nothing else
+        out.append(f"You asked for {said} elements{src}; with the places you asked finer at their full step the plan "
+                   f"is about {_n(rules)}, so those places are a little less fine ({float(t['eased']):.3g} times their "
+                   "step) and every size the part has with nothing typed stays as it is: planned about "
+                   f"{_n(est)}{inside}")
+    elif abs(s - 1.0) < 1e-9 and u <= 1.0:
         out.append(f"You asked for {said} elements{src}; the rules' own plan is about {_n(rules)}, close enough, so "
                    "every size stays as the rules give it.")
     elif s < 1.0:
@@ -1248,6 +1365,16 @@ def assembly_words(asm: Mapping) -> list[str]:
     return out
 
 
+def _base_why(plan: Mapping) -> str:
+    """NOTE-xx: where the base size came from, as the plan row says it - "a tenth of the part" only when it is (it was
+    said beside a base the user's "finer" had halved, 3 Dec)."""
+    if (plan.get("target") or {}) and float(plan.get("scale") or 1.0) != 1.0:
+        return "sized to the element count you asked for"
+    if plan.get("user_sizes") and user_base(plan["user_sizes"]) is not None:
+        return "from the sizes you asked for"
+    return "a tenth of the part"
+
+
 def decisions(record: Mapping, plan: Mapping) -> list[dict]:
     """The why-record entries the plan makes (contracts/decision_record.cite shape), one per rule
     that decided something on this part."""
@@ -1258,7 +1385,7 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
          "inputs": {"solid_only": True}, "words": "Version 1 meshes the solid with 10-node tetrahedra."},
         {"stage": "fea_plan", "decided": "base size", "value": plan["base_size_m"], "rule": "PLAN-fea-14",
          "inputs": {"min_divisions": MIN_DIVISIONS, "per_h3": PER_H3},
-         "words": f"Base size {plan['base_size_m'] * 1e3:.3g} mm: a tenth of the part, the rules refine below it."},
+         "words": f"Base size {plan['base_size_m'] * 1e3:.3g} mm: {_base_why(plan)}, the rules refine below it."},
     ]
     base = float(plan.get("base_size_m") or 0.0)
     for rule, kinds, what in (("PLAN-fea-3", ("wall", "wall_spot"), "walls"), ("PLAN-fea-4", ("hole", "fillet", "notch"), "hot spots"),

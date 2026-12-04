@@ -77,7 +77,7 @@ def worth_saying(cost: Mapping | None) -> bool:
     return abs(a - b) > WORTH_SAYING * b or bool(cost.get("bigger_machine"))
 
 
-_SIDE_KEYS = ("elements", "standard", "memory_gib", "machine", "where", "cores")
+_SIDE_KEYS = ("elements", "standard", "memory_gib", "machine", "where", "cores", "target", "plan")
 
 
 def _side(r: Mapping) -> dict:
@@ -178,7 +178,78 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
                                              target=FD.element_target(st, ai, asked), state=dict(state), kept=kept,
                                              key=key)
     row = PO._costed(rec, plan, "plan")
-    return {"side": _side(row), "row": row, "ai_args": args, "ai_used": ai.get("status") == "used"}
+    side = _side(row)
+    said = target_said(plan)
+    if said:
+        side["target"] = said
+    side["plan"] = plan_facts(plan, asked)
+    return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used"}
+
+
+#: NOTE-xx: the element as the plan hands it to the mesher, in plain words
+_ELEMENT_WORDS = {1: "4-node (linear) tetrahedra", 2: "10-node (quadratic) tetrahedra"}
+
+
+def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
+    """NOTE-xx: THE PLAN AS IT WOULD BE HANDED TO THE MESHER, in plain fields - what the plan step's count line says
+    and the plan card shows before Proceed: {"elements" (planned), "element" (words, from the plan's own order),
+    "base_mm", "finest_mm", "finest_where", "edges_mm" (the size set at the edges, when asked), "from_you" (which of
+    these the user's words set: "count", "sizes", "edges", "element" - the rest are our defaults), "not_applied"
+    (the user's words no setting of ours matches, quoted: said before Proceed, never "kept in mind")}. Pure."""
+    from meshpipeline.engines import fea_plan as P
+
+    zs = [z for z in plan.get("zones") or [] if float(z.get("size_m") or 0.0) > 0.0]
+    base = float(plan.get("base_size_m") or 0.0)
+    own = [z for z in zs if z.get("kind") != "edge"]          # the edges asked finer are said on their own
+    finest = min(own, key=lambda z: float(z["size_m"])) if own else None
+    order = int((plan.get("element") or {}).get("order") or 2)
+    edges = [float(z["size_m"]) for z in zs if z.get("kind") == "edge"]
+    t = plan.get("target") or {}
+    rows = (list((asked.get("requirements") or {}).get("rows") or [])
+            if isinstance(asked, Mapping) and asked.get("status") == "used" else [])
+    kind_asked = next((str(r["field"]) for r in rows if str(r.get("field") or "") in ("linear", "quadratic")
+                       and r.get("from", "notes") == "notes"), "")
+    from_you = [k for k, on in (("count", bool(t.get("asked"))),
+                                ("sizes", any(not P.relative(v) for v in (plan.get("user_sizes") or {}).values())),
+                                ("edges", bool(edges)),
+                                ("element", bool(kind_asked) and {"linear": 1, "quadratic": 2}[kind_asked] == order))
+                if on]
+    out: dict[str, Any] = {"elements": int((plan.get("estimate") or {}).get("elements") or 0),
+                           "element": _ELEMENT_WORDS.get(order, f"order-{order} tetrahedra"),
+                           "base_mm": float(f"{base * 1e3:.3g}") if base else None,
+                           "from_you": from_you}
+    if finest is not None and float(finest["size_m"]) < base * (1 - 1e-6):
+        out["finest_mm"] = float(f"{float(finest['size_m']) * 1e3:.3g}")
+        out["finest_where"] = P.KIND_WORDS.get(str(finest.get("kind")), str(finest.get("kind") or ""))
+    if kind_asked and "element" not in from_you:
+        # the user asked for another element than the plan holds: said before Proceed, never "applied"
+        out["element_asked"] = kind_asked
+    if edges:
+        out["edges_mm"] = [float(f"{min(edges) * 1e3:.3g}"), float(f"{max(edges) * 1e3:.3g}")]
+    if isinstance(asked, Mapping) and asked.get("status") == "used":
+        out["not_applied"] = [str(q) for q in asked.get("not_applied") or [] if str(q or "").strip()]
+    return out
+
+
+def target_said(plan: Mapping) -> dict | None:
+    """NOTE-xx: what the plan made of a typed count, for the count line said after the reply (plan_talk
+    .target_cost_line): the count and its bound, whether the plan meets it and, when not, why - the lowest the part
+    can go, the most the machine holds, or the sizes that came first (theirs, or their saved settings', with the
+    band in mm). None with no count. Pure."""
+    from meshpipeline.engines import fea_plan as P
+    t = plan.get("target") or {}
+    if not t.get("asked"):
+        return None
+    out: dict[str, Any] = {k: t[k] for k in ("asked", "mode", "low", "high", "hit", "lowest", "machine", "sizes_first",
+                                             "from_settings", "count_sets_how_fine") if t.get(k) not in (None, "")}
+    if t.get("sizes_first"):
+        fixed = [v for v in (plan.get("user_sizes") or {}).values() if not P.relative(v) and "min_m" in v]
+        if fixed:
+            v = fixed[0]
+            out["sizes_mm"] = [float(f"{float(v['min_m']) * 1e3:.3g}"), float(f"{float(v['max_m']) * 1e3:.3g}")]
+            if v.get("asked"):
+                out["sizes_words"] = str(v["asked"])     # sized by edge lengths: said as asked (PLAN-fea-33)
+    return out
 
 
 def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], section: Mapping | None,
@@ -239,12 +310,10 @@ def _notes_asked(asked: Mapping | None) -> bool:
 
 
 def _counts(user_notes) -> list[dict]:
-    """The count the checklist shows (NOTE-24: the newest note that states one), while the AI step reads the notes."""
+    """The count the checklist shows (NOTE-24: the newest note that states one) - the run's own (NOTE-xx,
+    fea_driver.typed_count)."""
     from meshpipeline.agents.intake import plan_talk as PT
     from meshpipeline.contracts.user_notes import own_notes
-    from meshpipeline.engines.fea_ai import FEA_AI
-    if not FEA_AI:
-        return []
     for n in reversed(own_notes(user_notes)):
         rows = PT.count_rows(n, flow=False, note_id=str(n.get("id") or ""))
         if rows:

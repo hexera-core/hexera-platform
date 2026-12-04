@@ -55,6 +55,8 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
     files = [a for a in note.get("attachments") or () if isinstance(a, Mapping)]
     pictures = PT.pictures_of(note)
     rows, unsure = PT.mine(note, view, note_id=note_id) if view is not None else ([], [])
+    # NOTE-xx: beside a count, "finer" on the whole part is the count's to size - never said as a setting of its own
+    rows, by_count = PT.over_count(rows)
     applied = []
     counts = [r for r in rows if r.get("count")]
     for r in counts:
@@ -72,6 +74,7 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
                         "place": {"picked": "they clicked it on the model",
                                   "guessed": "YOUR guess from their words: say it as yours ('I took that as ...') "
                                              "and that they can click it on the model if they meant another spot",
+                                  "named": "their words named it: every sharp edge of the part, no guess",
                                   "whole": "the whole model"}[how]})
     picture = ""
     if pictures:
@@ -102,6 +105,8 @@ def facts(note: Mapping, view: Mapping | None, *, note_id: str = "") -> dict[str
         "picture": picture,
         # NOTE-24: a count beside sizes the user typed - which one wins on this route; the result tells which held
         "count_may_not_hold": PT.count_clash(view, counts),
+        # NOTE-xx: "finer" on the whole part beside a count: the count sets how fine (one ask, said once)
+        **({"the_count_sets_how_fine": PT.COUNT_SETS_HOW_FINE} if by_count and counts else {}),
         # NOTE-26: what what they set does to the mesh, when it is worth saying (application/plan_cost)
         # (NOTE-26: what it costs is never in the reply - its own line follows it, count_owed)
         # what the checklist already holds from their earlier messages (so the reply can speak like one who knows it)
@@ -199,7 +204,10 @@ def _block_count() -> str:
             "'at least 2 million cells', 'about 800k elements'). A count needs no place. If count_may_not_hold says "
             "something, the count may not fit with sizes they typed: say in a few natural words which one wins and "
             "that the result will say if the count couldn't be held; never promise the count. You may mention what "
-            "is already_on_the_checklist when it helps, never as something this message set.\n")
+            "is already_on_the_checklist when it helps, never as something this message set. If "
+            "the_count_sets_how_fine is there, they also said 'fine' or 'finer' for the whole part: say in a few "
+            "words that the count sets how fine the whole part is; never say you set a finer mesh on the whole "
+            "part.\n")
 
 
 def _block_cost() -> str:
@@ -466,6 +474,9 @@ def _count_check(text: str, f: Mapping) -> str:
     return ""
 
 
+#: NOTE-xx: "finer ... whole part" (or "whole part ... finer") said as a setting of its own
+_FINER_WHOLE = re.compile(r"\b(?:finer|coarser)\b[^.]{0,40}\b(?:whole|entire|everywhere|all over)\b|"
+                          r"\b(?:whole|entire)\b[^.]{0,40}\b(?:finer|coarser)\b", re.I)
 _BIGGER = re.compile(r"\b(?:bigger|larger|faster|more powerful)\s+machine\b", re.I)
 
 
@@ -509,6 +520,8 @@ def check(reply: str, f: Mapping, *, last_reply: str = "") -> str:
         why = _count_check(text, f) or _cost_check(text, f)
         if why:
             return why
+        if f.get("the_count_sets_how_fine") and _FINER_WHOLE.search(text):
+            return "a finer mesh on the whole part said beside a count (the count sets how fine)"
         if any(str(a.get("place") or "").startswith("YOUR guess") for a in f["applied"]) \
                 and not _GUESS_SAID.search(text):
             return "a guessed place not said as a guess"
@@ -702,7 +715,9 @@ async def count_owed(session: Any, *, owner_id: str, session_repo, db_factory, o
             if not cost:
                 await asyncio.to_thread(PM.count_said, sid, got["key"])      # nothing worth saying: never asked again
                 return ""
-            line = PT.cost_line(cost)
+            # NOTE-xx: a typed count is answered against the number as they typed it ("not the 300k you asked for")
+            typed = next((str((r.get("count") or {}).get("typed") or "") for r in rows if r.get("count")), "")
+            line = PT.cost_line(cost, asked_typed=typed)
             async with db_factory() as db:
                 again = await session_repo.get_for_owner(db, session.id, owner_id, organization_id=organization_id)
                 if again is None or owed_note(again) is not None or getattr(again, "job_id", None) is not None:

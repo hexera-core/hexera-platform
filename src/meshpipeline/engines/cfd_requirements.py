@@ -153,6 +153,8 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     # never told or counted as not applied, whatever the reading made of it
     from meshpipeline.engines import notes_acted as NA
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state, engine))
+    # NOTE-xx: the count the chat said (read in code, as the checklist's row) is the count every CFD engine aims at
+    sec = MR.with_typed_count(sec, state, cells=True) or sec
     # CFDREQ-34: a size typed with faces picked on the model is for those faces, resolved to their own triangles
     _with_picks(ws, sec, state)
     MR.write(ws, sec)
@@ -3913,6 +3915,9 @@ def _count_row(field: str, req: Mapping, n: int, p: Mapping) -> dict:
     else:
         met = 0.75 * asked <= n <= 1.33 * asked
     said = f"the mesh has {n:,} cells"
+    if what == "target" and not met:
+        # NOTE-xx: a count missed says by how much counts as met (the same words the solid and shell rows give)
+        said += f", {'fewer' if n < asked else 'more'} than about {asked:,.0f} (within 25% counts as met)"
     if p.get("status") == "nearest":
         said += f"; {p.get('built')}"
         met = False
@@ -4701,7 +4706,7 @@ def _limit_row(lim: Mapping, q: Mapping, figs: dict | None, n: int, p: Mapping) 
             "share": share, "delivered": said + lever}
 
 
-def summary(rep: Mapping | None, not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     """The one line the closing message carries ("From your notes: ...")."""
     return MR.summary(rep, kind="flow", not_applied=not_applied).replace("could not be applied to a flow mesh",
                                                                        "could not be applied on this mesher")
@@ -4739,7 +4744,7 @@ def attach(workspace, quality: dict, engine: str) -> dict:
         sec = MR.read(workspace)
         # STD-2: the closing line says where the things asked came from ("From your settings: ..."); an ask the checks
         # set aside is a row of the report already, so it is not counted twice among the other things not applied
-        others = max(0, len(MR.not_applied_words(sec)) - len(sec.get("dropped") or []))
+        others = MR.not_applied_words(sec)[len(sec.get("dropped") or []):]     # NOTE-xx: named in the line
         said = MR.closing(MS.remark(sec, summary(rep, not_applied=others)), rep)
         if said:
             record_remark(Path(workspace), said, by=CONSUMER, whole=True)
