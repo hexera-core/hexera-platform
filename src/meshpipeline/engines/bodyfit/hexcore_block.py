@@ -163,7 +163,10 @@ def pinched_faces(verts: np.ndarray, start: np.ndarray, size: np.ndarray, faces:
     occ_face = np.repeat(np.arange(len(faces)), sz)
     first = np.cumsum(sz) - sz
     local = np.arange(int(sz.sum())) - np.repeat(first, sz)
-    occ_vert = verts[np.repeat(start[faces], sz) + local]
+    # LAD-cfd-914: the point labels as 64-bit before the edge keys (min x big + max) are made - read lean as 32-bit,
+    # the keys of a 100 k-point core wrapped, the edge's ends read back from them were other points, and the floor's own
+    # edges (one face each, both ends on the floor) were taken for pinches
+    occ_vert = np.asarray(verts)[np.repeat(start[faces], sz) + local].astype(np.int64)
     nxt = np.where(local + 1 < np.repeat(sz, sz), np.arange(len(occ_vert)) + 1, np.repeat(first, sz))
     a, b = occ_vert, occ_vert[nxt]
     big = int(max(a.max(), b.max())) + 1
@@ -217,6 +220,8 @@ def point_cells(m: dict) -> tuple[np.ndarray, np.ndarray]:
     return key % big, np.searchsorted(key // big, np.arange(len(m["points"]) + 1))
 
 
+#: the rule pinched_faces' 64-bit edge keys are kept by
+PINCH_KEY_RULE = "LAD-cfd-914"
 #: LAD-cfd-23's pinch repair: at most this many rounds, and at most this share of the cubes the cut kept may be given up
 #: by it - past either, the cut is refused (plain tetrahedra fill the air)
 PINCH_ROUNDS = 30

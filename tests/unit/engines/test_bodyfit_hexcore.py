@@ -532,6 +532,21 @@ def test_an_edge_on_the_floor_may_end_the_cut_surface():
     assert not HB.pinched_faces(verts, start, size, faces, open_ok).any()  # ... and sound where it ends on the floor
 
 
+def test_the_floor_edges_of_a_big_core_read_as_32_bit_labels_are_still_the_floor_s():
+    # LAD-cfd-914: the core's point labels are read 32-bit; on a core of 100 k points the edge keys (min x big + max)
+    # wrapped, the ends read back from them were other points and the floor's own edges were taken for pinches (the
+    # Windsor body on the ground: 145 'pinched' faces, every one a floor cube's side; 30 rounds, then no cubes at all)
+    pts, verts, start, size = _two_cubes_side_by_side_faces()
+    shift = 100_000
+    big_pts = np.vstack([np.full((shift, 3), 5.0), pts])                 # the sheet's points labelled past 100 000
+    v32 = (verts + shift).astype(np.int32)
+    open_ok = np.isclose(big_pts[:, 2], 0.0)
+    faces = np.arange(len(size))
+    assert HB.PINCH_KEY_RULE == "LAD-cfd-914"
+    assert not HB.pinched_faces(v32, start, size, faces, open_ok).any()
+    assert HB.pinched_faces(v32, start, size, faces).any()                # still an open sheet in the air
+
+
 def _two_cubes_side_by_side_faces():
     """The tops and the two outer sides of two unit cubes side by side on the floor z = 0 (a sheet that ends on it)."""
     pts = np.array([[x, y, z] for z in (0.0, 1.0) for y in (0.0, 1.0) for x in (0.0, 1.0, 2.0)], float)

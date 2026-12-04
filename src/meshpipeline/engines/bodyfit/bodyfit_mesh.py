@@ -1157,8 +1157,10 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     bare = bare_mask(ws, V)
     # CFDREQ-56: on a wrapped wall the plan follows the local wall size
     plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n) if spec.get("wrapped") else None
+    # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
+    keep = PL.first_floor_of(spec)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
-                     plan_scale=plan)
+                     plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
     return stack
