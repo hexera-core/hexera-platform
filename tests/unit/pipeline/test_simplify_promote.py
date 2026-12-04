@@ -261,6 +261,10 @@ def test_a_simplified_run_resumed_on_another_worker_says_its_mesh_is_of_the_uplo
     state["geometry"] = upload.to_state()                        # the resume's refresh
     resumed = section(state)
     assert resumed == {"asked": True, "ran": False, "outcome": "resumed", "said": RESUMED_WORDS}
+    # ...and resumed, then failed: still none of the removal claimed - never "removed before meshing"
+    from meshpipeline.pipeline.simplify_result import RESUMED_UNDELIVERED_WORDS
+    failed = section(state, delivered=False)
+    assert failed == {"asked": True, "ran": False, "outcome": "resumed", "said": RESUMED_UNDELIVERED_WORDS}
     assert simplify_lineage_record(state)["meshed"] is False
     # and the reviewer is not told the features are missing by design: every one is in this mesh
     from meshpipeline.agents.reviewer.context import simplification_note

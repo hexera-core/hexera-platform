@@ -167,7 +167,12 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
         out = _section(state)
         if isinstance(out.get("said"), str):
             out["said"] = _as_meshed(out["said"], state) if delivered else _unmeshed(out["said"])
-            if not delivered and out.get("ran"):
+            if not delivered and out.get("ran") and _meshed_other(state):
+                # resumed elsewhere (the upload meshed, below), and then the run failed: none of the removal was this
+                # run's part - said so, never "removed before meshing"
+                out = {"asked": out.get("asked", True), "ran": False, "outcome": "resumed",
+                       "said": RESUMED_UNDELIVERED_WORDS}
+            elif not delivered and out.get("ran"):
                 # simplified, then the run failed: no claim of a smaller mesh or a faster solve. "Signed off", not "no
                 # mesh": a run the reviewer would not pass can still show the mesh it built
                 out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.", UNDELIVERED_ENDING)
@@ -205,6 +210,9 @@ REPAIRED_AFTER_WORDS = ("The simplified part then needed a repair before it woul
 #: a simplified run resumed on another worker, which meshed the upload
 RESUMED_WORDS = ("The features were removed, but the run then restarted on another machine and meshed your part as "
                  "uploaded, so this mesh still has them.")
+#: ...and then ended without a signed-off mesh
+RESUMED_UNDELIVERED_WORDS = ("The features were removed, but the run then restarted on another machine, which worked "
+                             "on your part as uploaded, and it ended without a signed-off mesh.")
 
 
 def _meshed_other(state: Mapping) -> bool:
