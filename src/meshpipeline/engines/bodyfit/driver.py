@@ -117,6 +117,22 @@ def may_wrap(state) -> bool:
     return bool(polcfg.CFD_WRAP_ENABLED) and flow in ("", "external")
 
 
+def count_short(ask, est: int, wall_m: float, why_finer: str = "") -> str:
+    """CFDREQ-new4: why the hex core's plan stops short of the user's "about N" cells, in plain words ('' when its
+    estimate is inside the count band): their own wall size, the finest or coarsest wall cell this route allows."""
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines.bodyfit import plan as P
+    aim = ask.count_aim()
+    if not aim or MR.count_met(est, aim):
+        return ""
+    if ask.wall_m is not None or ask.global_m is not None:
+        return f"your cell size ({P._mm(wall_m)}) makes about {P._cells(est)} cells, so it was kept"
+    if est < aim:
+        return why_finer or f"the finest wall cells we allow stop the mesh at about {P._cells(est)}"
+    return (f"even with the wall cells {P.MAX_COARSEN:g} times coarser than this part's shape asks for, it needs "
+            f"about {P._cells(est)}")
+
+
 def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     """Measure the staged body and write the plan; None when there is no body to plan. `wrap_reason`: the file will be
     wrapped (LAD-cfd-30) - its narrowest width is not measured on the file's own triangles (overlapping shells read
@@ -199,9 +215,25 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
                                 wake_m=wake_of(hh), growth_rate=rate, edge_m=edge_m)
     coarse_words = ""
+    # CFDREQ-new4: the user's "about N" cells is aimed at both ways - fit_budget holds a plan over it, aim_wall makes
+    # one under it finer - on the estimate with the layers the stack really has
+    aim = ask.count_aim() if ask is not None and ask.global_m is None else None
+    h_rule, why_short = h, ""
     if ask is None or ask.wall_m is None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
+        if aim:
+            h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate, h_min=h_min)
     lay = P.layer_plan(ask, h, ruler, ruler_from)
+    if aim and ask.wall_m is None and int(lay["layers"]) != n_guess:
+        def estimate_n(hh: float) -> int:
+            return estimate(hh, int(lay["layers"]))
+        h, _est, coarse_words = P.fit_budget(wall_m=h_rule, budget=budget, estimate=estimate_n, typed=typed)
+        h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate_n, h_min=h_min)
+        lay = P.layer_plan(ask, h, ruler, ruler_from)
+    if aim and ask.wall_m is None and abs(h / h_rule - 1.0) > 1e-4:
+        coarse_words = (f"the wall cells were made {max(h, h_rule) / min(h, h_rule):.2g} times "
+                        f"{'finer' if h < h_rule else 'coarser'} ({P._mm(h_rule)} to {P._mm(h)}) for the "
+                        f"{aim:,} cells you asked for")
     if ask is not None and rate != P.GROWTH_RATE:
         ask.done("growth", f"cells grow by {1.0 + rate:g} from one to the next, from the walls out")
     wake = wake_of(h)
@@ -248,6 +280,7 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
     if ask is not None:
         from meshpipeline.engines import cfd_requirements as CR
+        ask.count_planned(est_cells, count_short(ask, est_cells, h, why_short))
         for e in ask.local:
             if wake_ask and e["id"] == wake_ask[0]["id"]:
                 continue

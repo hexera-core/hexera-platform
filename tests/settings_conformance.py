@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 #: the reader's tool lists, all present (the strict schema requires each)
 _LISTS = ("sizes", "counts", "layers", "local", "physics", "element_kind", "limits", "other", "controls",
           "strictness")
+#: a typed count is met within this share of it on every route (engines/mesh_requirements.COUNT_BAND, NOTE-new6)
+COUNT_TOL = 0.15
 
 
 def reading(**given) -> dict:
@@ -149,17 +151,17 @@ SOLID: tuple[Case, ...] = (
                element_kind=[kind("linear", "linear tets")]),
        records=(("sizes.global_mm", 2.0), ("sizes.max_edge_mm", 3.0), ("kind.order", "linear")), measure="combo",
        saved=False),
-    # owned elsewhere: measured, reported, never fixed here. A count is met inside COUNT_BAND of it (the shell
-    # plan's own COUNT_SHARE, 25%); outside it the row must say not met, with the reason
+    # A count "about N" is met within COUNT_TOL of it, one band on every route; "at most N" when the mesh has no more;
+    # outside it the row says not met, with the number built and the reason
     _c("solid.count", "solid", "element count target", "Around 300k elements",
        reading(counts=[{"what": "target", "value": 300000, "quote": "Around 300k elements"}]),
-       records=(("cells.target", 300000.0),), owned="elsewhere", measure="count", tol=0.25, saved=False),
+       records=(("cells.target", 300000.0),), owned="elsewhere", measure="count", tol=COUNT_TOL, saved=False),
     _c("solid.count_holes", "solid", "a count with finer holes and edges",
        "I want the mesh fine around all the holes and edges, about 200k elements",
        reading(counts=[{"what": "target", "value": 200000, "quote": "about 200k elements"}],
                local=[local("all the holes and edges", "finer", 0, "none",
                             "I want the mesh fine around all the holes and edges")]),
-       records=(("cells.target", 200000.0),), owned="elsewhere", measure="count", tol=0.25, saved=False),
+       records=(("cells.target", 200000.0),), owned="elsewhere", measure="count", tol=COUNT_TOL, saved=False),
     _c("solid.finer_holes", "solid", "finer at the holes (words)", "Finer at the holes",
        reading(local=[local("the holes", "finer", 0, "none", "Finer at the holes")]),
        records=(("local.0.what", "finer"),), owned="elsewhere", measure="told_only", saved=False),
@@ -230,7 +232,7 @@ SHELL: tuple[Case, ...] = (
        records=(("sizes.global_mm", 5.0), ("kind.shell", "quads")), measure="median_flat", tol=0.35, saved=False),
     _c("shell.count", "shell", "element count target", "About 5000 elements",
        reading(counts=[{"what": "target", "value": 5000, "quote": "About 5000 elements"}]),
-       records=(("cells.target", 5000.0),), owned="elsewhere", measure="count", tol=0.25, saved=False),
+       records=(("cells.target", 5000.0),), owned="elsewhere", measure="count", tol=COUNT_TOL, saved=False),
 )
 
 # #
@@ -291,11 +293,22 @@ CFD: tuple[Case, ...] = (
        records=(("limits.0.measure", "non_orthogonality"),), measure="told_only"),
     _c("cfd.count", "cfd", "cell count target", "About 2 million cells",
        reading(counts=[{"what": "target", "value": 2000000, "quote": "About 2 million cells"}], applies_to=_FLOW),
-       records=(("cells.target", 2000000.0),), owned="elsewhere", measure="count", saved=False),
+       records=(("cells.target", 2000000.0),), owned="elsewhere", measure="count", tol=COUNT_TOL, saved=False),
     _c("cfd.max", "cfd", "maximum cells", "No more than 1 million cells",
        reading(counts=[{"what": "ceiling", "value": 1000000, "quote": "No more than 1 million cells"}],
                applies_to=_FLOW),
        records=(("cells.ceiling", 1000000.0),), owned="elsewhere", measure="count", saved=False),
+    # a real run (3 Dec): three asks in one line, "around" read as a flexible count - still three rows, and the count
+    # still judged by the band, never "met - flexible"
+    _c("cfd.count_layers", "cfd", "a count with boundary layers",
+       "around 500k cells, 5 boundary layers, first layer 0.05 mm",
+       reading(counts=[{"what": "target", "value": 500000, "quote": "around 500k cells"}],
+               layers=[layer("count", 5, "none", "5 boundary layers"),
+                       layer("first_height", 0.05, "mm", "first layer 0.05 mm")],
+               strictness=[{"target": "count", "strictness": "flexible", "quote": "around 500k cells"}],
+               applies_to=_FLOW),
+       records=(("cells.target", 500000.0), ("layers.count", 5), ("layers.first_mm", 0.05)), owned="elsewhere",
+       measure="count", tol=COUNT_TOL, saved=False),
 )
 
 ALL: tuple[Case, ...] = (*SOLID, *SHELL, *CFD)

@@ -326,6 +326,35 @@ def fit_budget(*, wall_m: float, budget: int, estimate, typed: bool = False) -> 
     return h, est, words
 
 
+#: CFDREQ-new4: the finest a typed count may make the wall cell against the rules' (the plan's other floors hold too)
+MAX_REFINE = 20.0
+
+
+def aim_wall(*, wall_m: float, target: int, estimate, h_min: float = 0.0) -> tuple[float, int, str, str]:
+    """CFDREQ-new4: (wall cell, estimate, words, why) - the user's "about N" cells over the plan's: the wall cell (and
+    with it the far and wake cells that follow it) made finer, by secant steps on log count against log size, until
+    the estimate is N - never under `h_min` nor MAX_REFINE times finer. `why`: the plain reason when it stops short
+    ('' when it reaches N). With a plan already at or over N it is returned as it is (fit_budget holds it)."""
+    from meshpipeline.engines.bodyfit.internal_plan import aim_finer
+    from meshpipeline.engines.mesh_requirements import COUNT_BAND
+    h0 = float(wall_m)
+    e0 = int(estimate(h0))
+    if e0 >= int(target):
+        return h0, e0, "", ""
+    lo = max(1.0 / MAX_REFINE, float(h_min) / h0 if h_min > 0 else 0.0)
+    if lo >= 1.0:
+        return h0, e0, "", f"the smallest cell allowed ({_mm(h_min)}) stops the mesh at about {_cells(e0)}"
+    s, est = aim_finer(lambda sc: int(estimate(h0 * sc)), int(target), e0, lo=lo)
+    h = h0 * s
+    words = (f"the wall cells were made {1.0 / s:.2g} times finer ({_mm(h0)} to {_mm(h)}) for the "
+             f"{_cells(target)} cells you asked for")
+    why = ""
+    if est < (1.0 - COUNT_BAND) * int(target):
+        why = (f"the smallest cell allowed ({_mm(h_min)}) stops the mesh at about {_cells(est)}" if h_min > 0
+               and h <= h_min * 1.0001 else f"the finest wall cells we allow stop the mesh at about {_cells(est)}")
+    return h, int(est), words, why
+
+
 #: the minutes a plan's cells take to mesh on this route, roughly (cells per second end to end, every route and the
 #: checks): the lab's 8-core runs of 2 Dec gave 5,600-6,200 (a car, 1.2 M cells in 198 s; a finned rocket, 2.1 M in
 #: 381 s) - taken at half that for the standard machine and a big part's slower fill. The plan past which the user is
@@ -587,6 +616,6 @@ def _cells(n: float) -> str:
 
 
 __all__ = ["NOT_A_MISS", "checks_pass", "missed_checks", "LONG_PLAN_MIN", "RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE",
-           "cell_aim", "cell_ceiling", "over_ceiling", "estimate_cells", "far_size", "fit_budget", "long_plan_words", "plan_minutes",
+           "cell_aim", "cell_ceiling", "over_ceiling", "estimate_cells", "far_size", "fit_budget", "aim_wall", "long_plan_words", "plan_minutes",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]

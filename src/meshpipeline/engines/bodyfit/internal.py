@@ -408,10 +408,14 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
                                                    cap_rel=IP.TET_FIRST_CAP_REL))
     logger.info("bodyfit internal plan: inlet %s, bore %.4g m, cells across aimed %s (asked: %s, treatment %s, y+ %s)",
                 inlet, d_in, across, ask is not None, getattr(ask, "treatment", None), getattr(ask, "y_plus", None))
+    # CFDREQ-new4: the user's "about N" cells is aimed at both ways (finer than our rules too), on this route's estimate
+    aim = ask.count_aim() if ask is not None else None
+
     def sized(layers: int) -> dict:
         return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
                              wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
-                             soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across)
+                             soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
+                             target=aim)
     s = sized(n_guess)
     if ask is not None and min_m is not None:
         ask.done("min_edge", f"no cell edge aimed under {P._mm(min_m)}")
@@ -430,6 +434,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         s["notes"].append(str(ask.wall_level_note))
     n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
+    if ask is not None:
+        ask.count_planned(est, str(s.get("count_why") or ""))
     logger.info("bodyfit internal plan numbers: %s", json.dumps({
         "estimated_cells": est, "volume_cells": int(s.get("volume_cells") or 0),
         "wall_triangles": int(s.get("wall_triangles") or 0), "layers": int(lay["layers"]),

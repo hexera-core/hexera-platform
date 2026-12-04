@@ -446,3 +446,244 @@ def SR_report_global(mesh, asked_mm: float) -> dict:  # noqa: N802 - reads as th
     req = {"rows": [{"id": "r1", "field": "global", "asked": f"{asked_mm:g} mm elements"}],
            "sizes": {"global_mm": asked_mm}, "limits": []}
     return SR._size_row(req["rows"][0], "global", mesh, {}, req)
+
+
+# #
+# NOTE-new6: ONE COUNT RULE ON EVERY ROUTE - "about N" met within the band, "at most N" a cap, "at least N" a floor;
+# a miss says "not met" with the count built and why; how strict the user said it is never turns a miss into met
+# #
+
+def test_the_count_band_is_one_number_everywhere():
+    from meshpipeline.engines import shell_plan as SP
+    assert MR.COUNT_BAND == SP.COUNT_SHARE == T.COUNT_TOL == 0.15
+
+
+@pytest.mark.parametrize("built,asked,what,met", [
+    (204_012, 500_000, "target", False), (261_598, 84_560, "target", False),       # the two real misses (3 Dec)
+    (425_000, 500_000, "target", True), (575_000, 500_000, "target", True),
+    (424_999, 500_000, "target", False), (575_001, 500_000, "target", False),
+    (1_000_000, 1_000_000, "cells:ceiling", True), (1_000_001, 1_000_000, "cells:ceiling", False),
+    (50_000, 1_000_000, "ceiling", True), (99_999, 100_000, "floor", False), (900_000, 100_000, "floor", True),
+])
+def test_count_met_band(built, asked, what, met):
+    assert MR.count_met(built, asked, what) is met
+
+
+@pytest.mark.parametrize("quote,band", [
+    ("around 500k cells", 0.15), ("500k cells", 0.15), ("exactly 500k cells", 0.02),
+    ("500k cells +/- 5%", 0.05), ("500,000 elements within 8 percent", 0.08), ("500k ± 3 %", 0.03),
+])
+def test_count_tolerance_from_the_users_words(quote, band):
+    assert MR.count_tolerance("solid", quote) == pytest.approx(band) == MR.count_tolerance("shell", quote)
+    assert MR.COUNT_TOLERANCE == MR.COUNT_BAND
+
+
+def test_exactly_is_held_tight_on_the_result():
+    req = {"cells": {"target": 500_000.0},
+           "rows": [{"id": "r1", "field": "cells:target", "quote": "exactly 500k elements"}]}
+    assert MR.elements_row("cells:target", req, 520_000, "solid")["met"] is False
+    assert MR.elements_row("cells:target", req, 505_000, "solid")["met"] is True
+
+
+def test_fea_re_aims_a_missed_cap():
+    from meshpipeline.engines import fea_driver as FD
+    plan = {"target": {"asked": 100_000, "mode": "at_most"}, "estimate": {"elements": 95_000}}
+    assert FD.reaim_factor(plan, {"cells": 105_000, "valid": True}) is not None      # 5% over a cap: missed
+    assert FD.reaim_factor(plan, {"cells": 99_000, "valid": True}) is None
+
+
+def test_count_row_says_not_met_with_the_number_and_why():
+    row = MR.count_row("cells:target", 500_000, 204_012, why="the mesher made fewer")
+    assert row["met"] is False and row["measured"] == 204_012
+    assert row["delivered"] == "204,012 cells of the 500,000 asked: the mesher made fewer"
+    line = MR.line({"field": "cells:target", "asked": "about 500,000 cells", **row})
+    assert line.startswith("About 500,000 cells: not met - 204,012 cells") and "fully" not in line
+    over = MR.count_row("cells:ceiling", 1_000_000, 1_200_000)
+    assert over["met"] is False and over["delivered"] == "1,200,000 cells, over your limit of 1,000,000"
+    assert MR.count_row("cells:target", 500_000, 480_000)["met"] is True
+    assert MR.count_row("cells:target", 500_000, 0)["met"] is None             # not measured: never met
+
+
+@pytest.mark.parametrize("kind", ["solid", "shell"])
+def test_solid_and_shell_counts_are_judged_by_the_band(kind):
+    """A target count on a solid or a shell was never judged (met None): it is now met or not met by the band."""
+    req = {"cells": {"target": 300_000.0}}
+    assert MR.elements_row("cells:target", req, 330_000, kind)["met"] is True
+    miss = MR.elements_row("cells:target", req, 200_000, kind, why="the plan got as close as it could")
+    assert miss["met"] is False and miss["delivered"].startswith("200,000 elements of the 300,000 asked: the plan")
+
+
+def test_shell_count_met_and_why():
+    from meshpipeline.engines import shell_plan as SP
+    t = {"elements": 5000, "asked": 5000, "mode": "about"}
+    assert SP.count_met(5600, t) and not SP.count_met(5800, t) and not SP.count_met(4200, t)
+    assert SP.count_met(5100, {**t, "mode": "at_most"}) is False and SP.count_met(4000, {**t, "mode": "at_most"})
+    assert SP.count_why(t, 5300) == ""
+    assert "cannot go coarser" in SP.count_why(t, 9000)
+    assert SP.count_why({**t, "reaimed": True}, 3000) == "the sizes were aimed at it twice, and the mesher made fewer"
+
+
+def test_fea_count_reached_and_why():
+    from meshpipeline.engines import fea_plan as FP
+    t = {"asked": 300_000, "mode": "about"}
+    assert FP.count_reached(t, 340_000) and not FP.count_reached(t, 350_000)
+    assert FP.count_reached({"mode": "range", "low": 100_000, "high": 200_000}, 150_000)
+    assert FP.count_reached({**t, "mode": "at_most"}, 300_000) and not FP.count_reached({**t, "mode": "at_most"}, 300_001)
+    assert FP.count_why(t, 300_000, 310_000) == ""
+    assert FP.count_why(t, 300_000, 200_000) == "the sizes were planned for about 300k, and the mesher made fewer"
+    assert "lowest" in FP.count_why({**t, "lowest": True}, 500_000, 500_000)
+    # the plan's line: inside the band it ends there; outside it says so (the old line's 1.1 slack is gone)
+    assert FP.count_line(t, 300_000, 330_000).endswith("built 330,000.")
+    assert FP.count_line(t, 300_000, 360_000).endswith("built 360,000 - not reached: more than asked.")
+    kept = {**t, "kept_rules": True}
+    assert FP.count_line(kept, 300_000, 200_000).endswith("not reached: fewer than asked.")
+
+
+def _the_real_run_read():
+    case = T.BY_ID["cfd.count_layers"]
+    return MR.check(case.arguments(), _notes(case.words), "flow")
+
+
+def test_three_asks_in_one_line_are_three_rows():
+    """FIX 3: "around 500k cells, 5 boundary layers, first layer 0.05 mm" read as the model reads it (with "around"
+    as a flexible count) keeps all three asks - our parsing loses none of them."""
+    req, dropped, na = _the_real_run_read()
+    assert dropped == [] and na == []
+    assert [r["field"] for r in req["rows"]] == ["cells:target", "layers:count", "layers:first_height"]
+    assert req["cells"]["target"] == 500_000 and req["layers"]["count"] == 5 and req["layers"]["first_mm"] == 0.05
+    # "around" is the count's own band: never said as a flexible limit before meshing
+    assert not any("flexible" in w for w in MR.strictness_words(req)), MR.strictness_words(req)
+
+
+def test_a_flexible_count_missed_is_not_met_on_the_result(tmp_path):
+    """The real run: 204,012 cells for "around 500k cells" was told "met - flexible". It is "not met", with why."""
+    from meshpipeline.engines import cfd_requirements as CR
+    req, dropped, na = _the_real_run_read()
+    MR.write(tmp_path, MR.section("used", requirements=req, dropped=dropped, not_applied=na))
+    rep = CR.report(tmp_path, {"cells": 204_012}, "bodyfit")
+    row = next(r for r in rep["rows"] if r["field"] == "cells:target")
+    assert row["met"] is False and "204,012 cells of the 500,000 asked" in row["delivered"], row
+    assert "flexible" not in MR.ask_said(row) and not MR.ask_said(row).startswith("met"), MR.ask_said(row)
+    assert "not met" in MR.line(row)
+    # and inside the band it is met, flexible said or not
+    rep = CR.report(tmp_path, {"cells": 452_369}, "bodyfit")
+    assert next(r for r in rep["rows"] if r["field"] == "cells:target")["met"] is True
+
+
+def test_the_count_row_says_why_from_the_plan():
+    from meshpipeline.engines import cfd_requirements as CR
+    req = {"cells": {"target": 500_000.0}}
+    slip = CR._count_row("cells:target", req, 204_012, {"estimate": 500_000})
+    assert slip["delivered"].endswith("the cells were sized for about 500,000, and the mesher made fewer")
+    short = CR._count_row("cells:target", req, 204_012, {"estimate": 210_000, "why": "your wall cell size (5 mm) "
+                                                         "makes about 210,000 cells, so it was kept"})
+    assert short["delivered"].endswith("so it was kept") and short["met"] is False
+
+
+# #
+# CFDREQ-new4: THE PLANNERS SIZE TO THE COUNT - finer than the rules too, not only coarser
+# #
+
+def _pipe(n=2000, r=0.01, length=0.2):
+    import math
+    k, m = 40, n // 40
+    t = np.linspace(0, 2 * math.pi, k, endpoint=False)
+    z = np.linspace(0, length, m)
+    P = np.array([[r * math.cos(a), r * math.sin(a), zz] for zz in z for a in t])
+    F = [[j * k + i, j * k + (i + 1) % k, j * k + i + k] for j in range(m - 1) for i in range(k)]
+    F += [[j * k + (i + 1) % k, j * k + (i + 1) % k + k, j * k + i + k] for j in range(m - 1) for i in range(k)]
+    kw = {"points": P, "faces": np.array(F), "radius": np.full(len(P), r), "port_diameters": [2 * r, 2 * r],
+          "volume_m3": math.pi * r * r * length, "wall_area_m2": 2 * math.pi * r * length, "layers": 5,
+          "cell_limit": 50_000_000}
+    return kw
+
+
+@pytest.mark.parametrize("factor", [2.0, 3.5, 0.5])
+def test_hex_core_internal_plan_sizes_to_the_count(factor):
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    kw = _pipe()
+    base = IP.make_sizes(**kw)
+    target = int(factor * base["estimated_cells"])
+    got = IP.make_sizes(**kw, soft_budget=target, target=target)
+    if factor < 1:
+        # coarser stops at the 12 across the resolution gate holds - said, with the count it keeps
+        assert got["cells_across"] == IP.CELLS_ACROSS_MIN and got["estimated_cells"] < base["estimated_cells"]
+        assert "fewer cells would leave under 12 across" in got["count_why"], got.get("count_why")
+        return
+    assert MR.count_met(got["estimated_cells"], target), (got["estimated_cells"], target)
+    if factor > 1:
+        assert got["cells_across"] > base["cells_across"] and "times finer than our rules" in got["notes"][-1]
+        assert "count_why" not in got
+    # nothing asked: the plan is the rules' own, byte for byte
+    again = IP.make_sizes(**kw)
+    assert np.array_equal(again["sizes"], base["sizes"]) and again["estimated_cells"] == base["estimated_cells"]
+
+
+def test_hex_core_internal_count_short_is_said():
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    kw = _pipe()
+    base = IP.make_sizes(**kw)
+    got = IP.make_sizes(**kw, target=int(base["estimated_cells"] * 3), min_m=float(base["h_min_m"]))
+    assert "your smallest cell" in got.get("count_why", ""), got.get("count_why")
+    kept = IP.make_sizes(**kw, target=int(base["estimated_cells"] * 3), wall_m=0.004)
+    assert "your wall cell size" in kept.get("count_why", "")
+
+
+def test_aim_wall_reaches_the_count_and_stops_at_the_floor():
+    from meshpipeline.engines.bodyfit import plan as P
+
+    def est(h: float) -> int:
+        return int(1000.0 / h ** 2.5)
+    h, e, words, why = P.aim_wall(wall_m=1.0, target=100_000, estimate=est)
+    assert MR.count_met(e, 100_000) and h < 1.0 and "times finer" in words and why == ""
+    h, e, _w, why = P.aim_wall(wall_m=1.0, target=100_000, estimate=est, h_min=0.5)
+    assert h == pytest.approx(0.5) and "smallest cell allowed" in why
+    assert P.aim_wall(wall_m=1.0, target=500, estimate=est)[:2] == (1.0, 1000)       # over the count: fit_budget's
+
+
+@pytest.mark.parametrize("cid", ["cfd.count", "cfd.count_layers"])
+def test_hex_core_external_plans_the_count(stand_in, tmp_path, cid):
+    case = T.BY_ID[cid]
+    plan, rows, _said = _bodyfit(tmp_path, case)
+    asked = float(case.records[0][1])
+    assert MR.count_met(int(plan["estimated_cells"]), asked), (plan["estimated_cells"], asked)
+    row = next(r for r in rows.values() if "estimate" in r)
+    assert row["estimate"] == int(plan["estimated_cells"])
+
+
+def test_hex_core_external_cap_holds(stand_in, tmp_path):
+    plan, _rows, _said = _bodyfit(tmp_path, T.BY_ID["cfd.max"])
+    assert int(plan["estimated_cells"]) <= 1_000_000
+
+
+def test_snappy_internal_cells_across_sized_to_the_count(tmp_path):
+    import math
+
+    from meshpipeline.engines.snappy import drivers as SD
+    r, length = 0.048, 1.0
+    n = 200
+    area = np.full(n, 2 * math.pi * r * length / n)
+    field = (None, np.full(n, r), area)
+    t = {"bbox_min": [-r, -r, 0.0], "bbox_max": [r, r, length]}
+    rules = SD.INTERNAL_CELLS_ACROSS
+    got = {}
+    for target in (200_000, 3_000_000):
+        a = _ask_with_target(target)
+        got[target] = SD.count_cells_across(a, bore_D=2 * r, cells_across=rules, n_layers=5, field=field,
+                                            wall_stl=tmp_path / "none.stl", t=t)
+        planned = next(v["estimate"] for v in a.rows.values() if "estimate" in v)
+        assert MR.count_met(planned, target), (planned, target, got)
+    assert got[200_000] < rules < got[3_000_000], got
+    # no count typed: the rules' cells across, untouched
+    assert SD.count_cells_across(_ask_with_target(None), bore_D=2 * r, cells_across=rules, n_layers=5, field=field,
+                                 wall_stl=tmp_path / "none.stl", t=t) == rules
+
+
+def _ask_with_target(target):
+    from meshpipeline.engines import cfd_requirements as CR
+    counts = [{"what": "target", "value": target, "quote": f"about {target} cells"}] if target else []
+    req, _d, _n = MR.check(json.dumps(T.reading(counts=counts, applies_to={"whole": ["any"], "lines": []})),
+                           _notes(f"about {target} cells"), "flow")
+    a = CR.Ask(req, "snappy")
+    a.budget(4_000_000)                    # the driver's _ask_budget decides the count row first
+    return a
