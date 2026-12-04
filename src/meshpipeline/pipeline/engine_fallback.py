@@ -319,8 +319,11 @@ RULES_PLANNED = frozenset({"snappy", "cfmesh", "bodyfit"})
 DELIVERABLE_GATES = frozenset({"cad_fidelity", "port_areas", "quality_floor", "solvability", "wall_function_layer",
                                "layer_stack"})
 #: A mesh that misses more than this share of the wetted CAD - or whose wall lies off the CAD on
-#: more than it - is not the user's part any more: refused as it always was, never delivered.
+#: more than it - is far from the user's part: kept only as the run's last resort (LAD_FAR_FROM_CAD), ranked
+#: under every other kept mesh and delivered with that said when no engine built a closer one.
 NOT_THE_PART_SHARE = 0.5
+#: THE RULE for a valid mesh past NOT_THE_PART_SHARE (docs/RULES.md): the last resort, never nothing.
+LAD_FAR_FROM_CAD = "LAD-cfd-tmp12"
 #: Non-orthogonality a solver cannot take (OpenFOAM's practical bound, the board's CB-V3a).
 SOLVER_HARD_NON_ORTHO = 85.0
 #: The quality bars that measure plain cell shape (engines/*/criteria.py keys).
@@ -417,8 +420,9 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
     """The concern a sound mesh refused by `gate` is delivered with when no retry can change the
     refusal (LAD-cfd-8): {"kind", "gate", "words", "way_on"} - the finding first, in plain words with
     its number, then what to change or type for the better mesh. None when the refusal is not one a
-    mesh may be delivered on: not in DELIVERABLE_GATES, broken cells, past the solver's hard limits,
-    or not the user's part any more."""
+    mesh may be delivered on: not in DELIVERABLE_GATES, broken cells, or a refusal with nothing measured. A mesh far
+    from the CAD (past NOT_THE_PART_SHARE) or past the solver's hard non-orthogonality is the last resort: its concern
+    carries `last_resort` / `past_hard_non_ortho` and it ranks under every other kept mesh."""
     q = quality if isinstance(quality, Mapping) else {}
     f = facts if isinstance(facts, Mapping) else {}
     if gate not in DELIVERABLE_GATES or q.get("fatal") or f.get("fatal"):
@@ -431,8 +435,21 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         missed = _share(c2m.get("cad_missed_share"))
         off = _share(m2c.get("wall_off_share"))
         verr = abs(_share(vol.get("error")))
-        if max(missed, off, verr) > NOT_THE_PART_SHARE or not (missed or off or verr):
+        if not (missed or off or verr):
             return None
+        if max(missed, off, verr) > NOT_THE_PART_SHARE:
+            # LAD-cfd-tmp12: A VALID MESH THAT MISSES MOST OF THE CAD IS THE LAST RESORT, NEVER NOTHING. checkMesh calls
+            # it valid, so it is kept - ranked under every other kept mesh (resolution_policy._refused_order) - and
+            # delivered, with how much it missed, only when no engine built a closer one
+            worst = max(missed, off, verr)
+            what = ("of your CAD surface the flow reaches is more than two cells from the mesh" if worst == missed else
+                    "of the mesh's wall lies more than a cell off your CAD surface" if worst == off else
+                    "is the error of the mesh's fluid volume against your CAD's")
+            return {"kind": GATE_CONCERN, "gate": gate, "last_resort": LAD_FAR_FROM_CAD,
+                    "words": (f"About {worst * 100:.0f}% {what}: much of the part's shape is missing from this mesh. "
+                              "No engine built a closer one, so this valid mesh is delivered as the best there was"),
+                    "way_on": "check the part is the one you meant to mesh, then ask for finer cells at the walls in "
+                              "your notes (a size in mm), or mesh it with its thin details removed"}
         from meshpipeline.engines.cad_fidelity import REBUILD
         verdict = _map(rec.get("verdicts"))
         by_volume = verdict.get("volume") == REBUILD and REBUILD not in (verdict.get("cad_to_mesh"),
@@ -1082,7 +1099,10 @@ def classify(state: Mapping) -> Failure | None:
         # that, never as a crash; the ladder moves on exactly as for the no-mesh cause it carries
         # WORD-tmp9: the engine's own words as a user reads them - a mesher's error by what it means, no tool's name
         from meshpipeline.contracts.failure_cause import clean_reason
-        return Failure(kind, cause.value, f"it stepped aside: {clean_reason(facts['reason'])}", stopped,
+        said = clean_reason(facts["reason"])
+        # (a reason already told as "it ..." is said once: "could not mesh this shape: it ran out of time", never
+        # "it stepped aside: it ran out of time")
+        return Failure(kind, cause.value, said if said.startswith("it ") else f"it stepped aside: {said}", stopped,
                        stepped_aside=True)
     if refused_by_design(state):
         # the engine's DECLARED limit, said as that limit - not "it cannot take this geometry as it

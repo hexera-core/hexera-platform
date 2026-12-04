@@ -268,7 +268,9 @@ def share_words(workspace) -> str:
     by = share_by(workspace)
     if by is None or not isinstance(a0, (int, float)):
         return "it ran past its share of this run's time without a finished mesh"
-    return f"it ran past its share of this run's time ({minutes(by - float(a0))} min) without a finished mesh"
+    # (a share already spent is said as it was, to the minute - only the plan ahead is rounded up)
+    return (f"it ran past its share of this run's time ({max(1, round((by - float(a0)) / 60.0))} min) without a "
+            "finished mesh")
 
 
 async def asay_plan(publish, workspace) -> bool:

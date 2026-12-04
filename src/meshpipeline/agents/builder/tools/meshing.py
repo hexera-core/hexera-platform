@@ -512,6 +512,15 @@ def _cite_run_guard(ctx: BuilderToolContext, engine: str, workspace, cap: int) -
                      " (its declared cap: no planned cells)"))
 
 
+def _fatal_as_built(res: dict) -> bool:
+    """Whether checkMesh found a fatal defect in the mesh as built (its quality as the run measured it). An unmeasured
+    mesh counts as broken here: only a measured valid mesh is judged over TIME-15's refusal."""
+    q = res.get("quality")
+    if not isinstance(q, dict) or q.get("cells") in (None, 0):
+        return True
+    return bool(q.get("fatal"))
+
+
 def _handed_on(workspace, res: dict) -> dict | None:
     """TIME-28 / LAD-cfd-32: a cfMesh run that ran out of a step's budget with no valid mesh in hand, or that was not
     started because its plan cannot fit the largest machine's memory, ends the attempt now and hands the run to the next
@@ -723,9 +732,15 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
     _handed = _handed_on(workspace, res)
     if _handed is not None:
         return _handed
-    if res.get("fidelity_first"):
-        # TIME-15: the mesh as built misses more of the CAD than a rescue can bring back - not rescued, and refused in
-        # the CAD check's own words; that refusal stands over the mesh on disk (pipeline/executor)
+    if res.get("fidelity_first") and not _fatal_as_built(res):
+        # LAD-cfd-tmp12 (4 Dec standing rule): the rescue is skipped (TIME-15), but a mesh as built that checkMesh calls
+        # valid is judged as usual - the CAD check's refusal then keeps it as the last resort with how far it is off,
+        # never a refusal standing over a mesh a solver runs
+        logger.warning("run_mesh: %s - not rescued; the mesh as built is valid and is judged as built",
+                       (res["fidelity_first"] or {}).get("skipped") or "TIME-15")
+    elif res.get("fidelity_first"):
+        # TIME-15: the mesh as built misses more of the CAD than a rescue can bring back and has broken cells - not
+        # rescued, and refused in the CAD check's own words; that refusal stands over the mesh on disk (pipeline/executor)
         from meshpipeline.engines.cfmesh.rescue import fidelity_first_refusal
         _r = fidelity_first_refusal(dict(res["fidelity_first"]))
         _r.write(workspace)

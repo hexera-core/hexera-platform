@@ -934,8 +934,8 @@ def _shortfall(shape: str, reason: str, *, timed_out: bool, minutes: float,
         return (f"stopped by its guard clock after {minutes:.0f} min - an infrastructure stop, "
                 "not a result about the shape; the earlier pass's valid mesh is kept")
     if timed_out and by_clock:
-        return (f"stopped after {minutes:.0f} min, at its share of this run's time, without a finished mesh; "
-                "the next engine takes over")
+        # (whether another engine gets the time left is the run's to say - with none left, none does)
+        return f"stopped after {minutes:.0f} min, at its share of this run's time, without a finished mesh"
     if timed_out:
         return (f"stopped by its guard clock after {minutes:.0f} min - an infrastructure stop, "
                 "not a result about the shape; this attempt is run again as it was")

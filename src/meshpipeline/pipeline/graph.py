@@ -420,6 +420,13 @@ def route_after_executor(
     # it, and a one-sided mesh would be a wrong mesh. The run ends on the wrap's own words.
     _facts = state.get("executor_failure_facts")
     if isinstance(_facts, dict) and _facts.get("part_closed"):
+        from meshpipeline.engines import resolution_policy as _rp
+        if not state.get("user_dispute") and _rp.deliverable_sound(state) is not None:
+            # LAD-cfd-3: a sound mesh an earlier attempt built is still delivered - the closed part is said beside it,
+            # never a reason to throw that mesh away (no wrap rung: the wrap is what found the part closed)
+            logger.warning("route_after_executor: the inside wrap found the part closed, and an earlier attempt "
+                           "built a sound mesh → node_deliver_sound (LAD-cfd-3) - job_id=%s", state.get("job_id"))
+            return "node_deliver_sound"
         logger.warning("route_after_executor: the inside wrap found the part closed between its openings (%s) → END "
                        "on its words - job_id=%s", _facts.get("part_closed_rule"), state.get("job_id"))
         return "__end__"
@@ -455,6 +462,15 @@ def route_after_executor(
             logger.warning("route_after_executor: the run's clock stopped the attempt (%s) → no replay - job_id=%s",
                            _clock.RULE, state.get("job_id"))
             return _sound_or_end(state)
+        if (not state.get("user_dispute") and int(state.get("retry_count", 0) or 0) <= bcfg.MAX_BUILDER_RETRIES
+                and another_engine_takes_over(state)):
+            # TIME-tmp2: NO UNCHANGED REPLAY WHILE ANOTHER ENGINE CAN TAKE THE RUN. A replay does the same planned work
+            # on the same plan (owner part B, 4 Dec: snappyHexMesh ran 36 min at 4 M cells and was cut); the ladder
+            # hands the run to the next engine instead, with the time the run has left
+            logger.warning("route_after_executor: a guard clock stopped the attempt on %s - another engine takes "
+                           "over instead of an unchanged replay (TIME-tmp2) → classifier - job_id=%s",
+                           state.get("engine"), state.get("job_id"))
+            return "node_classifier"
         if _after_guard_trip(state) == "replay":
             return "node_guard_replay"
         logger.warning("route_after_executor: a guard clock stopped the attempt again after its "

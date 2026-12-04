@@ -190,6 +190,15 @@ def _broken_mesh(workspace, before: tuple[int, int] | None) -> list[str]:
     return [str(x) for x in fatal if str(x).strip()] if isinstance(fatal, list) else []
 
 
+def _past_run_share(workspace) -> bool:
+    """TIME-tmp1: the engine was stopped at its share of the run's clock (engines/clock_stop.write_step_aside). That
+    stop is the attempt's verdict even when a guard clock tripped at the same moment (the share IS that guard's bound):
+    the run hands over or ends on its spent clock, never replays the attempt as an infrastructure stop (4 Dec, owner
+    part B: snappyHexMesh cut at 36 min was read as a guard trip and routed to a replay)."""
+    from meshpipeline.engines.clock_stop import stepped_aside_here
+    return stepped_aside_here(workspace)
+
+
 def refusal_stands_over_mesh(refusal) -> bool:
     """INS-36: a refusal written AFTER a mesh was built about that mesh (an opening it lost, in the plan-time stop's
     words) is the attempt's verdict - the mesh on disk is not judged over it again into a manifest error. TIME-15: so is
@@ -216,7 +225,7 @@ RULE_KEPT_WITH_ALL = "ENG-tmp4"
 def rest_deliverable(gates: tuple, ctx, quality) -> tuple[bool, str, object, list[dict]]:
     """Run the checks after a deliverable refusal: (ok, the check that refused it for good, its words, the concerns of
     the later checks that refused it on a deliverable refusal). Each later refusal that is itself deliverable is kept as a
-    concern and the checks after IT still run; one that is not (broken cells, not the part any more) ends it, not ok."""
+    concern and the checks after IT still run; one that is not (broken cells, nothing measured) ends it, not ok."""
     from meshpipeline.engines.gates import facts_of, run_gates
     from meshpipeline.pipeline import engine_fallback as _lad
     also: list[dict] = []
@@ -394,7 +403,7 @@ async def node_executor(state: PipelineState) -> dict:
     # (a mesh kept "as built because time ran out" is not what a quiet machine delivers), and the
     # graph replays the attempt (route_after_executor).
     _trip = _guard_trip(state, workspace)
-    if _trip:
+    if _trip and not _past_run_share(workspace):
         return await _guard_failure(state, _trip, _pub)
 
     # A PRE-FLIGHT REFUSAL: the builder found, before the mesher ran, that what it was about to
@@ -884,12 +893,16 @@ async def node_executor(state: PipelineState) -> dict:
         # LAD-cfd-8: a sound mesh a gate refused, kept - ranked under every mesh no gate refused -
         # with the refusal as its concern. The CAD-fidelity record already says its own (the delivery's
         # cad_fidelity caveat reads the manifest), so it adds no second line
+        # (LAD-cfd-tmp12: a last-resort mesh far from the CAD says that itself - the record's line does not)
         _concern_caveats = [*requirement_caveats,
                             *([] if _refused_deliverable.get("gate") == "cad_fidelity"
+                              and not _refused_deliverable.get("last_resort")
                               else [{k: v for k, v in _refused_deliverable.items() if k != "also"}]),
                             # ENG-tmp4: each later check's own concern, said beside it
                             *[dict(c) for c in _refused_deliverable.get("also") or ()
-                              if isinstance(c, dict) and c.get("gate") != "cad_fidelity"]]
+                              if isinstance(c, dict) and (c.get("gate") != "cad_fidelity" or c.get("last_resort"))]]
+        _last = next((str(c.get("last_resort")) for c in [_refused_deliverable, *(_refused_deliverable.get("also") or ())]
+                      if isinstance(c, dict) and c.get("last_resort")), "")
         # LAD-cfd-9: how far off the gate's bar it is, so two meshes the same gate refused are chosen by it
         from meshpipeline.pipeline import engine_fallback as _lad
         _refused_gate = str(_refused_deliverable.get("gate") or failed_gate)
@@ -897,6 +910,7 @@ async def node_executor(state: PipelineState) -> dict:
             **_rp.sound_entry(state, workspace=str(workspace), manifest=mesh_manifest,
                               caveats=_concern_caveats),
             "refused": _refused_gate,
+            **({"last_resort": _last} if _last else {}),
             "refused_distance": _lad.gate_distance(_refused_gate, (mesh_manifest or {}).get("quality"),
                                                    failure_facts)})}
         logger.warning("Executor: the mesh %s refused is sound - kept deliverable with the refusal "

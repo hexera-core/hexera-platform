@@ -146,16 +146,20 @@ async def _refuse(state, job_id: str, engine: str, rejections: list, *, analysis
     by_design = FORM_REFUSED in codes
     flow, form = cap.flow_of(state.get("purpose")), cap.geometry_form_of_state(state)
     able: list[str] = []
+    moves_on = False
     if by_design:
         # WHO CAN take this very request - its boundaries, its geometry kind - from this file, or
         # from another form of it: the ladder's own answer, so the note and the closing offer
         # can never name an engine the ladder would refuse
-        from meshpipeline.pipeline.engine_fallback import able_engines, takers_by_form
+        from meshpipeline.pipeline.engine_fallback import _SWITCHABLE_SOURCES, able_engines, takers_by_form
         able = able_engines(state, exclude=(engine,))
-        # the engine's own limit, that nothing was built, and the out - never "rejected" as if
-        # the file were at fault, and never a crash
-        await _publish(job_id, "ERROR", f"{reason} Nothing was built. "
-                                        f"{cap.who_can(flow, form, able=able, takers=takers_by_form(state))}")
+        moves_on = bool(able) and str(state.get("engine_source") or "") in _SWITCHABLE_SOURCES
+        if not moves_on:
+            # the engine's own limit, that nothing was built, and the out - never "rejected" as if
+            # the file were at fault, and never a crash (ENG-6: the user's own engine is never switched unasked)
+            await _publish(job_id, "ERROR", f"{reason} Nothing was built. "
+                                            f"{cap.who_can(flow, form, able=able, takers=takers_by_form(state))}")
+        # (an engine we chose ourselves hands over: the ladder's switch note says which engine takes it, and why)
     else:
         await _publish(job_id, "ERROR",
                        f"Input rejected - the engine cannot service this request: {reason}")
@@ -186,12 +190,15 @@ async def _refuse(state, job_id: str, engine: str, rejections: list, *, analysis
         # user's message and the run's one offer are told from
         facts.update({"refused_by_design": True, "engine": engine, "flow": flow, "form": form,
                       "able": able})
-    # Unfixable by any retry → exhaust the budget and hand the reason to the executor
-    # short-circuit (executor_failed_gate='geometry' → FailureSection.GEOMETRY → gate_failed).
+    # Unfixable by any retry ON THIS ENGINE → hand the reason to the executor short-circuit
+    # (executor_failed_gate='geometry' → FailureSection.GEOMETRY → gate_failed). The budget is exhausted - unless an
+    # engine we chose ourselves refused it by design and another can take it: then the budget is left alone, so the
+    # ladder moves on by itself (route_after_executor asks another_engine_takes_over only inside the budget)
     return {
         "geometry_unsuitable_reason": reason,
         "executor_success":           False,
-        "retry_count":                bcfg.MAX_BUILDER_RETRIES + 1,
+        "retry_count":                (int(state.get("retry_count", 0) or 0) if moves_on
+                                       else bcfg.MAX_BUILDER_RETRIES + 1),
         # WHICH KIND of refusal, for the user's message: a MEASURED one is the CAD's (a surface
         # that self-intersects), a DECLARED one is the setup's (a symmetry patch or a parameter
         # this engine cannot build) - and telling a user to repair a valid file for a setting

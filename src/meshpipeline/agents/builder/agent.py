@@ -389,6 +389,11 @@ def _closing_note(attempt, steps: int, started: int | None) -> str:
     try:
         d = get_spec(attempt.engine).deliverable
         built = d is not None and (attempt.workspace / d.marker).exists()
+        if built:
+            # TIME-tmp1: an engine stopped at its share of the run's clock left only its background cells on disk (the
+            # owner part B's snapped attempt said "Mesh built" over a 0.3 M-cell block, 4 Dec)
+            from meshpipeline.engines.clock_stop import stepped_aside_here
+            built = not stepped_aside_here(attempt.workspace)
     except Exception:  # noqa: BLE001 - a note never decides anything
         built = True
     if built:
