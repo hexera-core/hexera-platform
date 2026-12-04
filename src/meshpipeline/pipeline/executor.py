@@ -368,7 +368,6 @@ async def node_executor(state: PipelineState) -> dict:
     # distinct from the next. A replay of the same retry re-derives the same number.
     _n = int(state.get("retry_count", 0) or 0)
     await _pub.astage(op_id=f"check:{_n}")
-    await _pub.anote("Checking the mesh", op_id=f"check:{_n}")
 
     # The builder's deterministic input-contract PRE-FLIGHT already rejected the geometry as
     # physically unmeshable (e.g. a self-intersecting surface for a fill engine) - no mesh
@@ -451,6 +450,10 @@ async def node_executor(state: PipelineState) -> dict:
     # each flow bundle's finalize clone; gmsh → its own finalize). Its measurements run under
     # guard clocks too: a trip in them ends the attempt the same way (TIME-3).
     from meshpipeline.engines import determinism as _det
+    if _refusal is None:
+        # WORD-tmp10: said only over a mesh there is to check - an attempt that stepped aside or was refused before it
+        # meshed has nothing to check, and its own line already said no mesh came out
+        await _pub.anote("Checking the mesh", op_id=f"check:{_n}")
     with _det.recording() as _finalize_rec:
         result: dict = ({"success": False, "output": _refusal.builder_text, "stdout": "",
                          "stderr": ""}
@@ -741,6 +744,10 @@ async def node_executor(state: PipelineState) -> dict:
                         failure_cause = SEAM_CAUSES["domain_extent"].value
                         failure_facts = {"misses": list(getattr(_v, "misses", []) or [])}
                         contract_failed = True
+                        # G8 (LAD-cfd-8): the sound mesh is kept deliverable with the box's shortfall said
+                        from meshpipeline.pipeline import engine_fallback as _lad
+                        _refused_deliverable = _lad.deliverable_refusal(
+                            "domain_extent", (mesh_manifest or {}).get("quality"), failure_facts)
                         executor_output += f"\n{_v.detail}"
                         logger.warning(
                             "Executor: domain-extent gate REJECTED mesh (%s) - job_id=%s - %s",
@@ -760,6 +767,10 @@ async def node_executor(state: PipelineState) -> dict:
                             failure_cause = SEAM_CAUSES["domain_extent"].value
                             failure_facts = {}
                             contract_failed = True
+                            # G8 (LAD-cfd-8): kept deliverable, the box said as not measured against the ask
+                            from meshpipeline.pipeline import engine_fallback as _lad
+                            _refused_deliverable = _lad.deliverable_refusal(
+                                "domain_extent", (mesh_manifest or {}).get("quality"), failure_facts)
                             executor_output += f"\n{_ext[1]}"
                             logger.warning(
                                 "Executor: domain-extent gate REJECTED mesh - job_id=%s - %s",
@@ -797,8 +808,12 @@ async def node_executor(state: PipelineState) -> dict:
                         executor_success = False
                         failed_gate = "solvability"
                         failure_cause = SEAM_CAUSES["solvability"].value
-                        failure_facts = {}
+                        failure_facts = {"disconnected": str(_conn[1])[:400]}
                         solvability_failed = True
+                        # G8 (LAD-cfd-8): kept deliverable, its separate pieces said
+                        from meshpipeline.pipeline import engine_fallback as _lad
+                        _refused_deliverable = _lad.deliverable_refusal(
+                            "solvability", (mesh_manifest or {}).get("quality"), failure_facts)
                         executor_output += f"\n{_conn[1]}"
                         logger.warning("Executor: region count REJECTED an over-limit mesh - "
                                        "job_id=%s: %s", job_id, _conn[1][:200])
@@ -930,7 +945,9 @@ async def node_executor(state: PipelineState) -> dict:
         # event; if the loop is exhausted, the outcome turn explains the failure. Either
         # way the user already saw the failed CHECK above. (executor_output is the repair
         # instruction addressed to the builder, an LLM - deliberately never published.)
-        await _pub.anote("The mesh did not pass its checks", op_id=f"outcome:{_n}")
+        if _refusal is None:
+            # WORD-tmp10: (no mesh, no checks: nothing is said about checks that never ran)
+            await _pub.anote("The mesh did not pass its checks", op_id=f"outcome:{_n}")
 
     _attempt_log = ""
     if workspace:

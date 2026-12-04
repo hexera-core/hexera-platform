@@ -75,7 +75,7 @@ def gate_declared_criteria(engine: str, manifest: dict) -> tuple[bool, str]:
                 f"[QUALITY] {row['label']}: `{row['key']}` is missing from the quality report "
                 f"(measured={row['measured']!r}) - the mesh was not quality-checked against a bar "
                 f"it must clear. Re-run run_mesh so the engine reports it.",
-                FailureCause.MESH_QUALITY, unmeasured=[row["label"]])
+                FailureCause.MESH_QUALITY, unmeasured=[row["label"]], unmeasured_keys=[row["key"]])
         if row["passed"] is False:
             # THE NUMBERS AND THE LIMIT travel as facts, so the user reads "the worst
             # non-orthogonality is 78 degrees, and the limit is 70" - not "quality checks".

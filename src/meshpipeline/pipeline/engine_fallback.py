@@ -317,7 +317,10 @@ RULES_PLANNED = frozenset({"snappy", "cfmesh", "bodyfit"})
 #: the mesh is valid and solves, and misses a bar of ours - how closely it follows the CAD, an
 #: opening's built area, its cells' shape inside the solver's hard limits, a short trial solve.
 DELIVERABLE_GATES = frozenset({"cad_fidelity", "port_areas", "quality_floor", "solvability", "wall_function_layer",
-                               "layer_stack"})
+                               "layer_stack", "domain_extent"})
+#: G8 (LAD-cfd-8): the far-field size, the region count and an unmeasured cell-shape row refuse a sound mesh; it is kept
+#: deliverable with what was found said - a typed box size missed is the next best, told, never no mesh
+RULE_G8 = "LAD-cfd-8"
 #: A mesh that misses more than this share of the wetted CAD - or whose wall lies off the CAD on
 #: more than it - is far from the user's part: kept only as the run's last resort (LAD_FAR_FROM_CAD), ranked
 #: under every other kept mesh and delivered with that said when no engine built a closer one.
@@ -478,6 +481,19 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
                     "or a face beside it)" if elsewhere else ""),
                 "way_on": "check the opening on the geometry stage - its outline, or the size you typed "
                           "for it - and run again"}
+    if gate == "domain_extent":
+        return _extent_concern(f)
+    if gate == "quality_floor" and f.get("unmeasured"):
+        # G8: A CELL-SHAPE FIGURE THAT WAS NOT MEASURED on a mesh measured with no broken cells is said, and the mesh
+        # kept. Only plain shape rows: an unmeasured wall, build or validity row is refused as it always was
+        keys = {str(k) for k in f.get("unmeasured_keys") or ()}
+        if not keys or not keys <= SHAPE_CHECKS or "fatal" not in q or q.get("fatal") or not _num_of(q.get("cells")):
+            return None
+        said = ", ".join(str(x) for x in f.get("unmeasured") or ()) or "some cell-shape figures"
+        return {"kind": GATE_CONCERN, "gate": gate,
+                "words": (f"This mesh has no broken cells, but its {said} could not be measured, so it was not "
+                          "checked against our cell-shape bar there"),
+                "way_on": "run your solver's own mesh check before you start, or mesh it again"}
     if gate == "quality_floor":
         # only PLAIN cell shape: a missing wall, a crashed or timed-out build, missing layers, or an
         # unmeasured bar is refused as it always was
@@ -505,6 +521,12 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
                           "skew bar"),
                 "way_on": "run the solver with non-orthogonal correctors (2 or more), or ask for finer "
                           "cells at the walls in your notes"}
+    if gate == "solvability" and f.get("disconnected"):
+        # G8: an over-limit mesh whose fluid came out in pieces that do not connect - valid cells, said as that
+        return {"kind": GATE_CONCERN, "gate": gate,
+                "words": ("The mesh's fluid is in separate pieces that do not connect to each other, so flow cannot "
+                          "pass between them; every cell check passed"),
+                "way_on": "check the geometry stage for a passage that is closed off, or a gap meant to be open"}
     if gate == "solvability":
         res, its = _num_of(f.get("residual")), _num_of(f.get("iters"))
         how = (f" (its residual was {res:.2g} after {its:.0f} iterations)"
@@ -552,6 +574,25 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
                 "way_on": "the layer view shows where the stack is thinner; fewer layers or a thicker first layer "
                           "usually stand on more of the wall - say so in your notes for a new run"}
     return None
+
+
+def _extent_concern(f: Mapping) -> dict:
+    """G8: the far-field box a sound mesh came with, short of the size asked for - each side short said in body
+    lengths, or, when it could not be measured, that."""
+    misses = [m for m in f.get("misses") or () if isinstance(m, Mapping)]
+    said = []
+    for m in misses:
+        req, got = _num_of(m.get("requested")), _num_of(m.get("measured"))
+        side = str(m.get("direction") or "one side")
+        if req is not None and got is not None:
+            said.append(f"{side} {got:.2g} body lengths against the {req:g} asked")
+        elif req is not None:
+            said.append(f"{side} under the {req:g} body lengths asked")
+    words = ("The far-field box is smaller than you asked for: " + "; ".join(said) if said else
+             "The far-field box could not be measured against the size you asked for")
+    return {"kind": GATE_CONCERN, "gate": "domain_extent",
+            "words": words + ". The flow near the box edge may feel the edge more than you planned",
+            "way_on": "type the box size again in your notes, and check the part's size and units on the setup"}
 
 
 #: The caveat kind a sound mesh delivered on a refusal no retry could change carries (LAD-cfd-8).
@@ -823,6 +864,28 @@ def _format_words(spec) -> str:
     return _FORMAT_WORDS.get(fmt, f"a {fmt} file" if fmt else "a different file")
 
 
+#: WORD-tmp10: HOW A MESH'S CELLS ARE SAID when its declared kind would mislead a user. The hex core declares
+#: "tetrahedral" for the ladder's kind comparison (SW-16), but what it builds is wall layers with a core of cubes,
+#: tetrahedra only between them: "hex-dominant cells instead of tetrahedral ones" told the owner the wrong thing
+#: (4 Dec). INTEGRATION POINT: when engines/base.DeliveredMesh carries its own said-as words, this table goes.
+_CELLS_SAID_AS = {"bodyfit": "wall layers with cubes where they fit"}
+
+
+def _cells_words(spec) -> str:
+    """A mesh's cells as a user hears them: the engine's own words when its kind would mislead, else
+    '<kind> cells'."""
+    said = _CELLS_SAID_AS.get(str(getattr(spec, "name", "") or ""))
+    return said or f"{spec.delivered_mesh.cells} cells"
+
+
+def _cells_change(spec, approved_spec) -> str:
+    """'<these> instead of <those>' for a change of cell kind, in the words a user reads."""
+    c, a = spec.delivered_mesh, approved_spec.delivered_mesh
+    if not any(str(getattr(x, "name", "") or "") in _CELLS_SAID_AS for x in (spec, approved_spec)):
+        return f"{c.cells} cells instead of {a.cells} ones"
+    return f"{_cells_words(spec)} instead of {_cells_words(approved_spec)}"
+
+
 #: A brief that says it wants no wake refinement.
 _NO_WAKE = re.compile(
     r"\b(?:no|without|skip)\s+(?:the\s+)?wake(?:\s+(?:refinement|region|box(?:es)?))?\b", re.I)
@@ -889,7 +952,7 @@ def _changes(approved_spec, spec, layers: LayerRequest) -> tuple[str, ...]:
         out.append(f"you would get {_format_words(spec)} instead of "
                    f"{_format_words(approved_spec)}")
     if c.cells != a.cells:
-        out.append(f"{c.cells} cells instead of {a.cells} ones")
+        out.append(_cells_change(spec, approved_spec))
     if WALL_FITS.index(c.walls) < WALL_FITS.index(a.walls):
         out.append(f"a {c.walls} wall instead of a {a.walls} one")
     if layers.requested and not c.prism_layers:
@@ -914,7 +977,7 @@ def _kind_changes(approved_spec, spec) -> tuple[str, ...]:
         out.append(f"you would get {_format_words(spec)} instead of "
                    f"{_format_words(approved_spec)}")
     if c.cells != a.cells:
-        out.append(f"{c.cells} cells instead of {a.cells} ones")
+        out.append(_cells_change(spec, approved_spec))
     return tuple(out)
 
 
@@ -1102,7 +1165,7 @@ def classify(state: Mapping) -> Failure | None:
         # that, never as a crash; the ladder moves on exactly as for the no-mesh cause it carries
         # WORD-tmp9: the engine's own words as a user reads them - a mesher's error by what it means, no tool's name
         from meshpipeline.contracts.failure_cause import clean_reason
-        said = clean_reason(facts["reason"])
+        said = plain_step_aside(clean_reason(facts["reason"]), facts)
         # (a reason already told as "it ..." is said once: "could not mesh this shape: it ran out of time", never
         # "it stepped aside: it ran out of time")
         return Failure(kind, cause.value, said if said.startswith("it ") else f"it stepped aside: {said}", stopped,
@@ -1184,6 +1247,28 @@ def refused_by_design(state: Mapping) -> bool:
     facts = state.get("executor_failure_facts")
     return bool(isinstance(facts, Mapping) and facts.get("refused_by_design")
                 and as_cause(state.get("executor_failure_cause")) is FailureCause.GEOMETRY_REJECTED)
+
+
+#: WORD-tmp10: an engine's step-aside reason in a mesher's own working terms (its routes, its rounds, what "the other
+#: meshers" do next) is said in plain words: "stopped by the time limit at route P round 0 before any round was sound;
+#: the other meshers take the file as drawn instead" reached the owner's screen on 4 Dec
+_BY_TIME = re.compile(r"\b(time limit|out of time|ran out of (its )?time|share of this run's time)\b", re.I)
+_WORKING_TERMS = re.compile(r"\s*\b(at|in|on) route \w+( round \d+)?\b|\s*\bround \d+\b", re.I)
+
+
+def plain_step_aside(said: str, facts: Mapping | None = None) -> str:
+    """An engine's step-aside reason as a user reads it: a stop by time is said as that; otherwise its own words with
+    its working terms (routes, rounds) left out and with no clause about what the other meshers do next (the switch
+    note says that)."""
+    text = str(said or "").strip()
+    f = facts if isinstance(facts, Mapping) else {}
+    if f.get("run_clock_share"):
+        return text                                   # the clock's own words, already plain
+    if f.get("by_clock") or _BY_TIME.search(text):
+        return "it ran out of its time before it had a finished mesh"
+    head = text.split(";")[0].strip()
+    head = _WORKING_TERMS.sub("", head).replace("before any round was sound", "before it had a sound mesh")
+    return re.sub(r"\s{2,}", " ", head).strip() or text
 
 
 def _by_design_reason(facts: Mapping) -> str:
@@ -1289,11 +1374,13 @@ def remaining_seconds(state: Mapping, *, now: float) -> float:
     from meshpipeline.contracts.progress_clock import native_seconds
     native = native_seconds()
     ends = [effective_deadline(e) if e == pipe else e + native for e in ends]
-    # TIME-tmp1: and the flow run's one clock, which progress never moves (contracts/run_clock)
+    # TIME-tmp1: and the flow run's one clock, which progress never moves (contracts/run_clock) - the attempt now
+    # running is told ITS SHARE as its deadline, before it plans (the hex core's time budget, LAD-cfd-21), so it plans
+    # to fit it; with no attempt open, the bound's end
     from meshpipeline.contracts import run_clock
     try:
-        clock_end = (None if state.get("user_dispute")
-                     else run_clock.ends_at(run_clock.root_of_job(str(state.get("job_id") or ""))))
+        _root = None if state.get("user_dispute") else run_clock.root_of_job(str(state.get("job_id") or ""))
+        clock_end = None if _root is None else (run_clock.current_share_by(_root) or run_clock.ends_at(_root))
     except Exception:  # noqa: BLE001 - a clock not read leaves the other ends
         clock_end = None
     if clock_end is not None:
