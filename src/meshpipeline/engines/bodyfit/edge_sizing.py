@@ -320,14 +320,20 @@ def _threshold(gmsh, dist: int, size: float, h: float, rate: float) -> int:
 #: without the edge fields)
 RULE_BINS = "LAD-cfd-tmp7"
 EDGE_BINS_PER_OCTAVE = 4
+#: LAD-cfd-tmp19: a size this little under a step is that step. An edge cell of 0.999 (a wall cell over a divisor, to
+#: rounding) is 1.0, not the 0.84 under it: on the external proof set a tee pipe went from 145 k to 234 k cells on
+#: that rounding alone
+RULE_STEP_SLACK = "LAD-cfd-tmp19"
+STEP_SLACK = 0.02
 
 
 def size_step(size: float, lo: float) -> float:
-    """LAD-cfd-tmp7: `size` rounded down to its step (2^(k / EDGE_BINS_PER_OCTAVE)), never under `lo`."""
+    """LAD-cfd-tmp7: `size` rounded down to its step (2^(k / EDGE_BINS_PER_OCTAVE)), never under `lo`; a size within
+    STEP_SLACK under a step keeps that step (LAD-cfd-tmp19)."""
     s = float(size)
     if s <= 0.0:
         return s
-    k = math.floor(EDGE_BINS_PER_OCTAVE * math.log2(s) + 1e-9)
+    k = math.floor(EDGE_BINS_PER_OCTAVE * math.log2(s * (1.0 + STEP_SLACK)) + 1e-9)
     return float(max(float(lo), 2.0 ** (k / EDGE_BINS_PER_OCTAVE)))
 
 
