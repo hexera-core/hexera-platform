@@ -566,13 +566,16 @@ def mesh_passages(ws: Path, *, bashrc: str = _DEFAULT_BASHRC, timeout: float = 1
 def _cfmesh_brake(ws: Path, log: Path):
     """The size brake for this case: its run plan's estimated cells as the budget (cfmesh_runner
     RUN_PLAN_FILE); None when the case carries no plan (nothing to measure against)."""
+    from meshpipeline.contracts.mesh_machine import normal_cells
     from meshpipeline.engines.cfmesh.cfmesh_runner import RUN_PLAN_FILE
-    from meshpipeline.engines.size_brake import CFMESH_COUNTS, SizeBrake
+    from meshpipeline.engines.size_brake import CFMESH_COUNTS, SizeBrake, release_band
     try:
         est = int((json.loads((ws / RUN_PLAN_FILE).read_text()) or {}).get("estimated_cells") or 0)
     except (OSError, ValueError, TypeError, AttributeError):
         return None
-    return SizeBrake(log, est, counts=CFMESH_COUNTS) if est > 0 else None
+    # ENG-tmp7: a case that came out this size before it was re-planned is built this time (inside one job's cells)
+    return (SizeBrake(log, est, counts=CFMESH_COUNTS, release=release_band(ws, normal_cells()))
+            if est > 0 else None)
 
 
 #: The quality record's key for the lines the user reads with the delivered mesh (application/final_result).
@@ -762,8 +765,15 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
         out["budget_tripped"] = budget_trip
         out["log_tail"] = (tail + "\n[CFMESH] " + budget_trip["words"]).strip()
         B.record(ws, budget_tripped=budget_trip)
+    if brake is not None and brake.released:
+        # ENG-tmp7: built at the size the part sets, and said (application/final_result reads the quality record's told)
+        out["brake_released"] = dict(brake.released)
+        from meshpipeline.engines.cfmesh import budgets as _Br
+        _Br.record(ws, brake_released=dict(brake.released))
     if brake is not None and brake.tripped:
         out["oversize"] = dict(brake.tripped)
+        from meshpipeline.engines.size_brake import note_trip
+        note_trip(ws, brake.tripped)
     elif untangle.tripped:
         out["untangle_not_converging"] = {"words": untangle.tripped, "rule": UNTANGLE_RULE}
         tail = (tail + "\n[CFMESH] " + untangle.tripped).strip()

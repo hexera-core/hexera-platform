@@ -655,6 +655,9 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                                  "do NOT reconfigure - end your turn now; the run moves on to another "
                                  "engine."),
                     "log_tail": res.get("log_tail", "")}
+        # ENG-tmp7: kept beside the case, so a re-plan that comes out this size again is built (size_brake.release_band)
+        from meshpipeline.engines.size_brake import note_trip
+        note_trip(workspace, _o)
         return {"success": False, "oversize": dict(_o),
                 "guidance": (f"Stopped before finishing: the mesh {_o.get('stage')} already had "
                              f"{int(_o.get('cells') or 0):,} cells, {float(_o.get('ratio') or 0):.1f} times "

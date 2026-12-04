@@ -212,13 +212,17 @@ class SizeBrake:
     14 snapping a mesh the brake stopped)."""
 
     def __init__(self, log_path, budget: int, *, margin: float = SIZE_BRAKE_MARGIN,
-                 counts=SNAPPY_COUNTS, case_dir=None, layers: dict[str, int] | None = None) -> None:
+                 counts=SNAPPY_COUNTS, case_dir=None, layers: dict[str, int] | None = None,
+                 release: tuple[int, int] | None = None) -> None:
         self.log_path, self.budget, self.margin = Path(log_path), int(budget), float(margin)
         self.counts = tuple(counts)
         self.case_dir = Path(case_dir) if case_dir is not None else None
         self.layers = dict(layers or {})
         self._offset, self._carry = 0, ""
         self.tripped: dict | None = None
+        #: ENG-tmp7 (release_band): a count inside this band is not stopped - the case came out this size again
+        self.release = release
+        self.released: dict | None = None
         #: every count read so far, by stage (the last of each): a stop on the with-layers count
         #: carries the castellated count beside it, so the re-plan can tell the wall's layer cells
         #: from the rest (learned_face_factor)
@@ -246,6 +250,11 @@ class SizeBrake:
             for raw in rx.findall(text):
                 cells = int(float(raw))
                 self.seen[stage] = cells
+                if cells > margin * self.budget and self.release and self.release[0] <= cells <= self.release[1]:
+                    # ENG-tmp7: the same case size again after a stop - built, and its size said
+                    self.released = {"stage": stage, "cells": cells, "budget": self.budget, "rule": RELEASE_RULE,
+                                     "ratio": round(cells / self.budget, 2) if self.budget else None}
+                    continue
                 if cells > margin * self.budget:
                     self.tripped = {"stage": stage, "cells": cells, "budget": self.budget,
                                     "margin": margin, "ratio": round(cells / self.budget, 2),
@@ -311,6 +320,49 @@ def learned_face_factor(tripped: dict | None, plan: dict | None) -> float | None
         return None
 
 
+#: ENG-tmp7: RUN-8 FOR A MESHER RE-PLANNED BY A MODEL. The brake stops a run so a smaller case can be meshed; when the
+#: re-planned case comes out about as big as the one stopped (at least RELEASE_SHARE of the smallest count stopped
+#: before), its settings cannot make it smaller - the part sets its size (thin parts, the wall layer's cell) - and
+#: stopping it again can only end the run with nothing. It is built then, while it fits what one job builds, and its
+#: size is said beside it. On 4 Dec cfMesh's octree read 4,476,598 then 4,476,553 cells on a 1.3 M plan, then 1.40 M,
+#: 1.83 M and 5.09 M on smaller plans: stopped ten times, no mesh.
+RELEASE_RULE = "ENG-tmp7"
+RELEASE_SHARE = 0.8
+TRIPS_FILE = "system/size_brake_trips.json"
+
+
+def note_trip(workspace, tripped: dict | None) -> None:
+    """Keep a stopped run's count beside the case (TRIPS_FILE), for the next run of it (release_band). Never raises."""
+    import json
+    if not isinstance(tripped, dict) or not tripped.get("cells"):
+        return
+    p = Path(workspace) / TRIPS_FILE
+    try:
+        rows = json.loads(p.read_text()) if p.exists() else []
+        rows = rows if isinstance(rows, list) else []
+        rows.append({k: tripped.get(k) for k in ("stage", "cells", "budget", "ratio")})
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(rows[-20:]))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def release_band(workspace, ceiling: int) -> tuple[int, int] | None:
+    """The counts the brake lets through for this case (ENG-tmp7): from RELEASE_SHARE of the smallest count an earlier
+    run of it was stopped at, up to `ceiling` (what one job builds); None before any stop."""
+    import json
+    try:
+        rows = json.loads((Path(workspace) / TRIPS_FILE).read_text())
+        counts = [int(r.get("cells") or 0) for r in rows if isinstance(r, dict)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    counts = [c for c in counts if c > 0]
+    if not counts or int(ceiling) <= 0:
+        return None
+    low = int(RELEASE_SHARE * min(counts))
+    return (low, int(ceiling)) if low <= int(ceiling) else None
+
+
 def plan_record(workspace) -> dict:
     """The case's plan record (PLAN_CELLS_FILE), {} when it cannot be read."""
     import json
@@ -331,6 +383,7 @@ def scaled_budget_factor(tripped: dict) -> float:
 
 
 __all__ = ["BRAKE_RELEASED", "BRAKE_RULE", "CASTELLATED_WALL", "castellated_layer_cells", "layer_counts_of", "LEARNED_FACE_FACTOR_MAX", "SIZE_BRAKE_STEP", "PLAN_CELLS_FILE",
-           "CFMESH_COUNTS", "learned_face_factor", "plan_record",
+           "CFMESH_COUNTS", "learned_face_factor", "plan_record", "RELEASE_RULE", "RELEASE_SHARE", "TRIPS_FILE",
+           "note_trip", "release_band",
            "SIZE_BRAKE_MARGIN", "SIZE_BRAKE_LAYER_MARGIN", "SIZE_BRAKE_TARGET", "SNAPPY_COUNTS",
            "SizeBrake", "background_cells", "case_budget", "release_brake", "scaled_budget_factor"]
