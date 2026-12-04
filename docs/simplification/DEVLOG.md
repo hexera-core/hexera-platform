@@ -2549,3 +2549,18 @@ Read against `origin/main`. Kept, with reasons:
 Live: 865191770 (deploy 47318115023) and 94c7b192f (deploy 47323461596) - marks back on their map (`held: [Face_1]`,
 `loaded: [Face_2]`), stale and gone maps refused (409); unticked asked false, removed 0; ticked simplified, 24
 fillets, delivered, no gaps.
+
+## 2026-12-06 - a fifty-seventh review: nothing to fix, six kept
+
+Read against `origin/main`. Kept, with reasons:
+- Marking counts the stage as ready before it settles (`ready()`'s `|| marking`), a third time: marking exists only
+  while the confirmation form is open, which is before the stage settles. A click on the stage lands on the skin it
+  draws, in metres, so no frame is carried; a click before the skin is drawn hits nothing; and every mark carries its
+  map's token and is checked again at confirmation (MARKS_GONE).
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The deploy guard: the owner's item.
+- `faceById` reads every 404 as "no face map", the route's "Session not found" too: a restored mark on a session the
+  user no longer owns stays dark - the page around it cannot work on that session either, and nothing is sent.
+- The bounded-child test sleeps 3 s on a 1 s budget: at 0.5 s it raced a warm child's 0.52 s answer and failed on
+  `main` too (eac616681); a kill landing between the BREP and the JSON cannot be timed deterministically from a test.
+- The branch's size (the split, above).
