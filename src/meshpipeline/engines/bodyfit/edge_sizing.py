@@ -313,12 +313,30 @@ def _threshold(gmsh, dist: int, size: float, h: float, rate: float) -> int:
     return th
 
 
+#: LAD-cfd-tmp7, THE EDGE CELLS IN STEPS: the edge cells are rounded down to steps of 2^(1/EDGE_BINS_PER_OCTAVE)
+#: (at most 16% finer, never under the floor), so the curves share a handful of fields. Every size gmsh asks walks
+#: every field: a 3,061-curve vehicle with fins, a propeller and its screws had 210 edge sizes (one per thickness, to
+#: four figures) - 436 fields - and its wall took 38 minutes, the curves alone over 10 (lab: 8 s with no fields, 53 s
+#: without the edge fields)
+RULE_BINS = "LAD-cfd-tmp7"
+EDGE_BINS_PER_OCTAVE = 4
+
+
+def size_step(size: float, lo: float) -> float:
+    """LAD-cfd-tmp7: `size` rounded down to its step (2^(k / EDGE_BINS_PER_OCTAVE)), never under `lo`."""
+    s = float(size)
+    if s <= 0.0:
+        return s
+    k = math.floor(EDGE_BINS_PER_OCTAVE * math.log2(s) + 1e-9)
+    return float(max(float(lo), 2.0 ** (k / EDGE_BINS_PER_OCTAVE)))
+
+
 def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
                 local=None) -> tuple[list[int], dict]:
     """PLAN-cfd-10: the gmsh fields for the sharp curves `rows` (sharp_curves): curves of one edge size share a
     Distance field and a Threshold (the size out to one edge cell, then growing by `rate` per unit distance to the
     wall cell). `local(curve) -> h` gives the wall cell at a curve (the internal size law), else `h` everywhere.
-    Returns (the Threshold fields, the record)."""
+    The edge cells come in steps (size_step, LAD-cfd-tmp7). Returns (the Threshold fields, the record)."""
     rate = max(float(rate), EDGE_RATE)
     groups: dict[tuple[float, float], list[dict]] = {}
     for r in rows:
@@ -326,7 +344,8 @@ def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
         he = edge_size(hc, r.get("width"), floor)
         if he >= hc * 0.999:
             continue
-        # one field per size, to four significant figures (repeatable: the same curves give the same fields)
+        # LAD-cfd-tmp7: one field per step of size (repeatable: the same curves give the same fields)
+        he = size_step(he, max(float(floor), hc / EDGE_FLOOR_DIV))
         key = (float(f"{he:.4g}"), float(f"{hc:.4g}"))
         groups.setdefault(key, []).append(r)
     ids: list[int] = []
