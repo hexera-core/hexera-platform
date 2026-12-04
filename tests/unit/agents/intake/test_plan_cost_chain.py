@@ -542,8 +542,9 @@ def test_the_site_path_card_poll_then_first_message_says_one_count(monkeypatch, 
     assert held, "the card's count was not planned"
     count = held["side"]["elements"]
     words = card.get("words") or card["options"][0]["words"]
-    assert f"about {count:,} elements" in words, words
-    assert card["why"].startswith(PO.nothing_to_choose(held["row"]))
+    assert f"about {count:,} elements" in words.lower(), words
+    # one plain line: no "nothing to choose" note, no retry said twice (s06, 3 Dec)
+    assert card["why"] == "" and "retry" not in words.lower()
     # 3. the first message: the intake's request now holds the typed words
     session.user_notes = [*session.user_notes, {"id": "n1", "text": GLOBAL, "source": "chat", "turn": 1}]
     session.request_txt = f"FEA mesh of a steering knuckle; {GLOBAL}"
