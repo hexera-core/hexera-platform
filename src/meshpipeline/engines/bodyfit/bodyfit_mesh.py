@@ -173,11 +173,19 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
 
 #: candidate pairs past this: the search gives up (the wall is not judged; the record says so)
 CROSS_PAIRS_MAX = 40_000_000
+#: LAD-cfd-tmp8: wall_crossings also judges two triangles that share one corner (the far edge of either through the
+#: other's inside) - the test the layer stack's filler surface already had (prism_layers.SHARED_CORNER_CROSSING) and
+#: gmsh's fill applies. Without it a fold of three triangles round one corner passed the wrap's every check, and the
+#: wrapped wall stopped the fill ("PLC Error: Two facets intersect") on every route and round with nothing the layers
+#: could change (lab 4 Dec: a 17-piece vehicle, 3 triangles of 752,898, at most 1 mm across)
+WALL_SHARED_CORNER = True
+RULE_WALL_CROSS = "LAD-cfd-tmp8"
 
 
 def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
-    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with -
-    the wall crosses itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
+    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with, or
+    one they share a single corner with whose far edge goes through the other (WALL_SHARED_CORNER) - the wall crosses
+    itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
     segment and a facet intersect"). prism_layers.crossing_triangles' test; the candidate pairs (bounding spheres that
     meet) from k-d trees over size classes (radii within a factor 2) instead of one locator query per triangle
     (lab, turbine blade 00021166: 147,676 triangles, 180 crossing; the query loop took 40 s)."""
@@ -212,18 +220,34 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
                 if rec is not None:
                     rec["crossing_check"] = f"skipped: over {CROSS_PAIRS_MAX} candidate pairs"
                 return none
-            # bounding spheres that meet, boxes that meet, no corner shared
+            # bounding spheres that meet, boxes that meet, at most one corner shared
             k = np.einsum("ij,ij->i", c[a_] - c[b_], c[a_] - c[b_]) <= (r[a_] + r[b_]) ** 2
             a_, b_ = a_[k], b_[k]
             k = np.all((lo[a_] <= hi[b_]) & (lo[b_] <= hi[a_]), axis=1)
             a_, b_ = a_[k], b_[k]
             Ta, Tb = T[a_], T[b_]
-            k = ~((Ta[:, :, None] == Tb[:, None, :]).any(axis=(1, 2)))
+            k = (Ta[:, :, None] == Tb[:, None, :]).sum(axis=(1, 2)) <= (1 if WALL_SHARED_CORNER else 0)
             pa.append(a_[k])
             pb.append(b_[k])
     a, b = np.concatenate(pa), np.concatenate(pb)
-    share = (T[a][:, :, None] == T[b][:, None, :]).any(axis=(1, 2))
-    a, b = a[~share], b[~share]
+    eq = T[a][:, :, None] == T[b][:, None, :]
+    nshare = eq.sum(axis=(1, 2))
+    out = []
+    one = np.flatnonzero(nshare == 1)
+    for s in range(0, len(one), 2_000_000):
+        # LAD-cfd-tmp8: two triangles round one corner cross when the far edge of either goes through the other
+        o = one[s:s + 2_000_000]
+        a1, b1 = a[o], b[o]
+        ka = eq[o].any(axis=2).argmax(axis=1)
+        kb = eq[o].any(axis=1).argmax(axis=1)
+        r_ = np.arange(len(o))
+        h = np.zeros(len(o), bool)
+        for x, kx, y in ((a1, ka, b1), (b1, kb, a1)):
+            T0 = X[T[y]]
+            h |= _seg_hits_tri(X[T[x][r_, (kx + 1) % 3]], X[T[x][r_, (kx + 2) % 3]], T0[:, 0], T0[:, 1], T0[:, 2])
+        out += [a1[h], b1[h]]
+    del eq
+    a, b = a[nshare == 0], b[nshare == 0]
     hit = np.zeros(len(a), bool)
     for s in range(0, len(a), 2_000_000):
         x_, y_ = a[s:s + 2_000_000], b[s:s + 2_000_000]
@@ -233,7 +257,7 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
             for e0, e1 in ((0, 1), (1, 2), (2, 0)):
                 h |= _seg_hits_tri(X[T[x][:, e0]], X[T[x][:, e1]], T0[:, 0], T0[:, 1], T0[:, 2])
         hit[s:s + 2_000_000] = h
-    return np.unique(np.concatenate([a[hit], b[hit]]))
+    return np.unique(np.concatenate([a[hit], b[hit], *out])).astype(np.int64)
 
 
 def _crosses(gmsh, rec: dict, wall: list[int] | None) -> bool:

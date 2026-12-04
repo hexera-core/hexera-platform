@@ -139,6 +139,15 @@ def test_pieces_touching_along_a_line_are_found_on_the_cad_before_any_wall_is_me
         gmsh.finalize()
 
 
+def test_a_fill_stuck_on_a_crossing_nothing_could_change_is_not_tried_again():
+    # LAD-cfd-tmp8: the point named, no column lowered there - the other filler meets the same surface
+    stuck = {"filler_hxt_retries": [{"points_mm": [[1.0, 2.0, 3.0]], "columns_lowered": 0, "why": "HXT 3D mesh failed"}]}
+    assert WRP.stuck_crossing(stuck)
+    assert not WRP.stuck_crossing({"filler_hxt_retries": [{"points_mm": [[1.0, 2.0, 3.0]], "columns_lowered": 4}]})
+    assert not WRP.stuck_crossing({"filler_hxt_retries": [{"points_mm": [], "columns_lowered": 0}]})
+    assert not WRP.stuck_crossing({"why": "gmsh stopped"})
+
+
 def test_bare_points_reach_the_builder_through_a_file_not_a_patch(tmp_path):
     V, F = _box()
     np.save(tmp_path / BM.BARE_FILE, V[:5])

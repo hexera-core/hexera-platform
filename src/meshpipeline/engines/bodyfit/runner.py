@@ -283,7 +283,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "nodes_lowered_flat_top", "nodes_lowered_top_shape", "slot_rule",
                                           "wall_slot_thinned_share", "wall_slot_bare_share", "slot_scale_min",
                                           "slot_first_layer_min_mm", "slot_gap_max_mm", "first_cells",
-                                          "nodes_bare_asked", "plan_scale_min", "plan_scale_p50")
+                                          "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
+                                          "filler_hxt_retries", "filler_crossings_not_the_stack")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):

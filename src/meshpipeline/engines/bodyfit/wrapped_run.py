@@ -398,7 +398,12 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
         if r.get("stopped") in ("time", "stall"):
             cuts.append(f"route {name} round {k}")
-        if k == 0 and "mesh_ok" not in r and not r.get("stopped"):
+        if k == 0 and "mesh_ok" not in r and not r.get("stopped") and stuck_crossing(r):
+            # the fill stopped on a crossing the layers could not change: the other filler would meet the same wall
+            # (lab 4 Dec: P and P1 both 4 minutes, the same point) - never the same attempt twice
+            log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; the other filler not tried "
+                             "(the same crossing, nothing changed)")
+        elif k == 0 and "mesh_ok" not in r and not r.get("stopped"):
             # LAD-cfd-19's P1: the same stack with gmsh's Delaunay filler when HXT gave no mesh
             record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
             log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
@@ -468,6 +473,13 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     record["wrap"].update(chosen_round=best_round, bare_spots=n_spots, bare_area_share=round(share, 6),
                           first_cells=best.get("first_cells"))
     return best
+
+
+def stuck_crossing(r: dict) -> bool:
+    """Whether a route's fill stopped on a crossing at a point where no column could be lowered (LAD-cfd-tmp8): the
+    surface it was given crosses itself there whatever the layers do."""
+    tries = list(r.get("filler_hxt_retries") or [])
+    return bool(tries) and bool(tries[-1].get("points_mm")) and int(tries[-1].get("columns_lowered") or 0) == 0
 
 
 def _next_bare(ws: Path, spec: dict) -> tuple[np.ndarray, dict]:
