@@ -741,11 +741,15 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if got_.get("volume_m3"):
             fluid_ = {**fluid_, "volume_m3": float(got_["volume_m3"])}       # the passages meshed, not the told
         return got_["rec"], fluid_, str(got_.get("refusal") or "")
+    from meshpipeline.engines.bodyfit import leak_close as LC
     try:
-        rec = await asyncio.to_thread(stage, ws, state, geometry_path or str(ws / "input.stl"))
+        # INT-tmp13: a leak by a hole no wider than its wall cell is closed and staged again once; a wider one asks
+        rec = await LC.staged(ws, state, publish, lambda: stage(ws, state, geometry_path or str(ws / "input.stl")))
     except Exception as exc:  # noqa: BLE001 - sorted below
         from meshpipeline.cad.internal_surface import InternalSurfaceError, record_staging_stop
         from meshpipeline.engines.port_binding import BindError
+        if isinstance(exc, LC.LeakAsked):
+            return await stop(STAGING_REFUSED)              # INT-tmp13: recorded with its two choices
         if isinstance(exc, (BindError, InternalSurfaceError)):
             record_staging_stop(ws, "hex core", str(exc))       # INS-44, as every internal engine
             return await stop(STAGING_REFUSED)
@@ -784,9 +788,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if not why:
             why = words.removeprefix("Hex core stepped aside: ").split(". The standard mesher")[0]
         try:
-            got = await asyncio.to_thread(_inside_wrap_staging, ws, state, f"the CAD kernel could not build it ({why})")
+            got = await LC.staged(ws, state, publish,     # INT-tmp13, as at the staging above
+                                  lambda: _inside_wrap_staging(ws, state, f"the CAD kernel could not build it ({why})"))
         except Exception as exc:  # noqa: BLE001 - the wrap's own refusal (the user's to settle) is said instead
             from meshpipeline.cad.internal_surface import InternalSurfaceError
+            if isinstance(exc, LC.LeakAsked):
+                return await stop(STAGING_REFUSED)          # INT-tmp13: recorded with its two choices
             if isinstance(exc, InternalSurfaceError):
                 from meshpipeline.cad.alpha_wrap.inside_stage import part_closed
                 if part_closed(ws):
