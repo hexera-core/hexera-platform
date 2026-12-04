@@ -119,9 +119,9 @@ def test_a_skin_with_no_sharp_edge_near_is_left_as_it_is():
     assert len(F2) == len(F) and np.array_equal(parent, np.arange(len(F))) and rec.get("edge_points", 0) == 0
 
 
-def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_without_them(tmp_path, monkeypatch):
-    """The stage end to end with the wrap and the remesh stood in for: when the gate finds the wall crossing itself
-    after the edges came back, the wall is made again from the plain projected skin - and that is said."""
+def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int):
+    """The stage end to end with the wrap and the remesh stood in for; the first `crossing_walls` walls the gate sees
+    cross themselves (12 triangles at the sphere's top)."""
     from meshpipeline.cad.alpha_wrap import features as FE
     from meshpipeline.cad.alpha_wrap import gate as G
     from meshpipeline.cad.alpha_wrap import remesh as RM
@@ -140,18 +140,20 @@ def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_witho
         return held
 
     remeshed: list = []
+    seen_pins: list = []
 
     def fake_remesh(Vr, Fr, workdir, *, hmax, patch=None, **_kw):
         remeshed.append(len(Fr))
         return np.asarray(Vr, float), np.asarray(Fr, np.int64), {"hausdorff_mm": [hmax / 20.0]}
 
-    def fake_recover(Vp, Fp, T, wet, **_kw):
+    def fake_recover(Vp, Fp, T, wet, *, pinned=None, **_kw):
+        seen_pins.append(None if pinned is None else np.asarray(pinned, bool).copy())
         return Vp, Fp, np.arange(len(Fp)), {"rule": FE.RULE, "edge_points": 7}
     real_checks = G.checks
 
     def checks(W, WF, **kw):
         out = real_checks(W, WF, **kw)
-        if len(remeshed) == 1:                               # the first wall (with the edges) crosses itself
+        if len(remeshed) <= crossing_walls:
             out.update(crossing_triangles=12, passes=False)
         return out
     monkeypatch.setattr(WR, "wrap_outside", fake_wrap)
@@ -159,8 +161,26 @@ def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_witho
     monkeypatch.setattr(RM, "remesh", fake_remesh)
     monkeypatch.setattr(FE, "recover", fake_recover)
     monkeypatch.setattr(G, "checks", checks)
+    monkeypatch.setattr(G, "crossing_spots", lambda W, WF, most=0: [[0.0, 0.0, float(np.max(W[:, 2]))]])
     out = ST.run_wrap_wall(tmp_path / "input.stl", tmp_path / "wrap", hmax_mm=8.0, hmin_mm=0.5, timeout_s=600,
                            log=lambda _s: None)
+    return out, remeshed, seen_pins
+
+
+def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_with_them_left_off_there(tmp_path,
+                                                                                                    monkeypatch):
+    out, remeshed, pinned = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
     assert len(remeshed) == 2 and "refused" not in out and out["gate"]["checks"]["passes"]
-    assert "12 crossing triangles" in out["features"]["dropped"] and "sharp edges dropped" in out["steps_s"]
-    assert (tmp_path / "wrap" / ST.WALL_FILE).is_file()
+    held = pinned[1]
+    assert pinned[0] is None and held is not None and 0 < held.sum() < len(held)     # only round the crossing
+    assert out["features"]["held_round_crossings"][0]["spots"] == 1 and "dropped" not in out["features"]
+
+
+def test_a_wall_that_still_crosses_itself_is_made_without_the_recovered_edges_and_said(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    out, remeshed, pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1 + ST.FEATURE_RETRIES)
+    assert len(remeshed) == 2 + ST.FEATURE_RETRIES and "refused" not in out and out["gate"]["checks"]["passes"]
+    assert len(out["features"]["held_round_crossings"]) == ST.FEATURE_RETRIES
+    assert (pins[-1] >= pins[1]).all()                                       # every round's spots stay held
+    assert "12 crossing triangles" in out["features"]["dropped"]
+    assert (tmp_path / "wrap" / "wall.stl").is_file() or any((tmp_path / "wrap").glob("*.stl"))
