@@ -4088,6 +4088,83 @@ HOLE_COUNT_FREE = True
 #: SHMESH-119: the rim's edges may come this share under the user's shortest edge (the criteria are aims; the washer
 #: step's rings already put 8 round a hole whose 8 edges come 1% under it) - else 6 where the rule asks 8
 HOLE_LOW_SLACK = 0.95
+#: SHMESH-146 (shell_mesh.rims_lost): the delivered mesh is checked for every free loop of the mid-surface; points
+#: sampled along each free curve, at least RIM_SAMPLES_MIN a curve, about RIM_SAMPLES_PER_MM a mm (to RIM_SAMPLES_MAX)
+RIM_CHECK = True
+RIM_SAMPLES_MIN = 4
+RIM_SAMPLES_MAX = 24
+RIM_SAMPLES_PER_MM = 1.0
+
+
+def _stated(mesh: ShellMesh, rows: list[dict], facts: list[dict], mm: float) -> dict:
+    """SHMESH-147: THE SIZE AND THE THICKNESS, FOR THE RESULT TO SAY - typed or chosen. `size_mm`: the size the plan
+    gave the most area (the size the user asked, or the one the rules chose); `size_range_mm`: the plan's smallest
+    and largest; `median_edge_mm` and `edge_p5_p95_mm`: the elements as made (each element's mean edge);
+    `thickness_mm`: the wall given to the most area, `thickness_range_mm`, `thickness_varies` (a wall that changes
+    along a face: per node), `thickness_source`."""
+    out: dict = {}
+    area = np.array([float(f_["area"]) * mm * mm for f_ in facts]) if facts else np.zeros(0)
+    if rows and len(area) == len(rows):
+        def most_area(key: str) -> float:
+            by: dict[float, float] = {}
+            for r_, a_ in zip(rows, area, strict=True):
+                by[round(float(r_[key]), 4)] = by.get(round(float(r_[key]), 4), 0.0) + float(a_)
+            return max(by.items(), key=lambda kv: kv[1])[0]
+
+        sizes = [float(r_["size_mm"]) for r_ in rows]
+        walls = [float(r_["wall_mm"]) for r_ in rows]
+        out.update(size_mm=round(most_area("size_mm"), 3), size_range_mm=[round(min(sizes), 3), round(max(sizes), 3)],
+                   thickness_mm=round(most_area("wall_mm"), 4),
+                   thickness_range_mm=[round(min(walls), 4), round(max(walls), 4)])
+    if mesh.n_elements:
+        me = np.array([float(np.linalg.norm(np.roll(mesh.xyz[c], -1, axis=0) - mesh.xyz[c], axis=1).mean())
+                       for c in mesh.elements()])
+        out.update(median_edge_mm=round(float(np.median(me)), 3),
+                   edge_p5_p95_mm=[round(float(np.percentile(me, 5)), 3), round(float(np.percentile(me, 95)), 3)])
+    out["thickness_varies"] = bool(len(mesh.wall) and float(np.ptp(mesh.wall)) > 1e-9)
+    out["thickness_source"] = "the CAD's own walls (the distance between each pair of faces the mid-surface was made from)"
+    return out
+
+
+def _rim_loops(gmsh, mm: float) -> list[dict]:
+    """SHMESH-146: the model's free loops - its curves on one face only, joined at shared points - each as
+    {"points": (n, 3) mm along its curves, "faces": the faces its curves bound}. A seam (a curve its one face runs
+    twice: a cylinder's) and a curve of no length (a cone's apex) are no rims."""
+    free = []
+    for _d, c in gmsh.model.getEntities(1):
+        up = gmsh.model.getAdjacencies(1, c)[0]
+        if len(up) != 1 or float(gmsh.model.occ.getMass(1, c)) * mm < 1e-6:
+            continue
+        runs = [abs(int(x)) for _d2, x in gmsh.model.getBoundary([(2, int(up[0]))], combined=False, oriented=True)]
+        if runs.count(int(c)) == 1:
+            free.append(int(c))
+    parent = {c: c for c in free}
+
+    def root(c: int) -> int:
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+
+    at_point: dict[int, int] = {}
+    for c in free:
+        for p in gmsh.model.getAdjacencies(1, c)[1]:
+            p = int(p)
+            if p in at_point:
+                parent[root(c)] = root(at_point[p])
+            else:
+                at_point[p] = c
+    loops: dict[int, dict] = {}
+    for c in free:
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        length = float(gmsh.model.occ.getMass(1, c)) * mm
+        n = int(min(RIM_SAMPLES_MAX, max(RIM_SAMPLES_MIN, math.ceil(length * RIM_SAMPLES_PER_MM))))
+        us = float(lo[0]) + (float(hi[0]) - float(lo[0])) * (np.arange(n) + 0.5) / n
+        pts = np.asarray(gmsh.model.getValue(1, c, us.tolist()), dtype=float).reshape(-1, 3) * mm
+        got = loops.setdefault(root(c), {"points": [], "faces": set()})
+        got["points"].append(pts)
+        got["faces"].update(int(t) for t in gmsh.model.getAdjacencies(1, c)[0])
+    return [{"points": np.vstack(v["points"]), "faces": sorted(v["faces"])} for v in loops.values()]
 
 
 def _hole_counts(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_mm: float | None,
@@ -6245,6 +6322,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             for t in tiny + left_out:
                 del tag_of[t]
         slivers = len(tiny)
+        # SHMESH-146: the mid-surface's free loops (holes, outer edges) as they stand before meshing, to find any the
+        # delivered mesh has lost
+        rim_loops = _rim_loops(gmsh, mm) if RIM_CHECK else []
         rungs = {t: _fate_rung(facts[k]) for t, k in tag_of.items()}
         fine_curves = (_curves_finer(gmsh, mm, {t: float(rows[k]["size_mm"]) for t, k in tag_of.items()})
                        if _FACE_FATE["curves"] else {})
@@ -8490,6 +8570,19 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     offset = element_offsets(mesh, mids)
     census = edge_census(mesh)
     quality = shell_quality.measure(mesh, aims=bool(lim.aims))
+    shut_set = set(narrow_closed)
+    rims_kept = [r_ for r_ in rim_loops if not (set(r_["faces"]) & shut_set)]
+    lost_rims = shell_mesh.rims_lost(mesh, [r_["points"] for r_ in rims_kept])
+    quality["rims"] = {"loops": len(rim_loops), "checked": len(rims_kept), "lost": len(lost_rims)}
+    if lost_rims:
+        # SHMESH-146: a hole meshed over is a wrong part, never a pass: the mesh is invalid (SHMESH-45/116 make it
+        # again another way and keep the valid one) and the user is told where
+        at_ = [[round(float(x_), 1) for x_ in np.asarray(rims_kept[i_]["points"]).mean(axis=0)] for i_ in lost_rims]
+        quality["rims"]["lost_at_mm"] = at_[:20]
+        quality["valid"] = False
+        quality["within_nastran"] = False
+        mesh.notes.insert(0, f"{len(lost_rims)} hole(s) or edge(s) of the mid-surface have no free edge in the mesh "
+                             f"(meshed over) - at {', '.join(str(a_) for a_ in at_[:5])} mm (SHMESH-146).")
     quality["per_face"] = shell_quality.per_face(mesh, (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm"),
                                                  aims=lim.aims)
     tria_told = _trias_told(mesh, lim, node_why)
@@ -8687,6 +8780,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     if floored:
         mesh.notes.append(f"{len(floored)} face(s) asked for elements finer than half their wall; they are meshed at "
                           "half the wall (SHMESH-2).")
+    quality["stated"] = _stated(mesh, rows, facts, mm)                  # (SHMESH-147)
     out = {"faces": rows, "quality": quality, "per_turn": PER_TURN, "growth": growth}
     if counted is not None:
         out["target"] = counted

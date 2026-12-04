@@ -127,6 +127,55 @@ def edge_census(mesh: ShellMesh) -> dict:
             "junction": junction, "normals_disagree": clash, "free_edges": free}
 
 
+#: SHMESH-146: NO HOLE OF THE MID-SURFACE IS LOST. Each free loop of the mid-surface (a hole's rim, an outer edge) must
+#: have the mesh's free edges along it: a point of the rim is found when a free element edge passes within RIM_TOL_EDGE
+#: of the median element edge (and RIM_TOL_SPAN of the rim's own span, so a small hole is not found on the plate's
+#: edge beside it); a rim with under RIM_FOUND of its points found is lost - the hole was meshed over
+RIM_TOL_EDGE = 0.5
+RIM_TOL_SPAN = 0.25
+RIM_FOUND = 0.5
+
+
+def _seg_dist(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    """(len(P),) the distance from each point to the nearest of the segments A[i]-B[i]."""
+    d = B - A
+    L2 = np.maximum(np.einsum("ij,ij->i", d, d), 1e-300)
+    t = np.clip(np.einsum("pij,ij->pi", P[:, None, :] - A[None], d) / L2, 0.0, 1.0)
+    near = A[None] + t[..., None] * d[None]
+    return np.linalg.norm(P[:, None, :] - near, axis=2).min(axis=1)
+
+
+def rims_lost(mesh: ShellMesh, rims: list[np.ndarray]) -> list[int]:
+    """SHMESH-146: the rims (each an (n, 3) array of points along one free loop of the mid-surface, mm) the mesh has
+    no free edges along - holes meshed over. Returns their indices."""
+    if not rims:
+        return []
+    users = edge_users(mesh)
+    if not users:
+        return list(range(len(rims)))
+    keys = np.array(list(users.keys()), dtype=np.int64)
+    lens = np.linalg.norm(mesh.xyz[keys[:, 0]] - mesh.xyz[keys[:, 1]], axis=1)
+    h = float(np.median(lens))
+    free = np.array([k for k, u in users.items() if len(u) == 1], dtype=np.int64).reshape(-1, 2)
+    A, B = mesh.xyz[free[:, 0]], mesh.xyz[free[:, 1]]
+    lo_e, hi_e = np.minimum(A, B), np.maximum(A, B)
+    lost: list[int] = []
+    for i, P in enumerate(rims):
+        P = np.asarray(P, dtype=float).reshape(-1, 3)
+        if not len(P):
+            continue
+        span = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+        tol = max(min(RIM_TOL_EDGE * h, RIM_TOL_SPAN * span if span > 0 else RIM_TOL_EDGE * h), 1e-9)
+        near = np.flatnonzero(((lo_e <= P.max(axis=0) + tol) & (hi_e >= P.min(axis=0) - tol)).all(axis=1))
+        if not len(near):
+            lost.append(i)
+            continue
+        found = float((_seg_dist(P, A[near], B[near]) <= tol).mean())
+        if found < RIM_FOUND:
+            lost.append(i)
+    return lost
+
+
 #: SHMESH-12: an element edge shorter than the floor (FLOOR_WALLS times the wall: below what a shell carries) and
 #: either shorter than SHORT_SHARE of the longest edge of every element on it, or than SHORT_SHARE of the floor
 #: itself, is a CAD sliver (a 0.002 mm edge where two kayak panels nearly meet; a 0.2 mm step meshed among 1.5 mm
