@@ -573,6 +573,27 @@ def route_after_executor(
     return _sound_or_end(state)
 
 
+#: WORD-tmp11: the live line a mesh delivered with concerns ends on - the result's own outcome words
+#: (application/final_result.review_outcome_of "delivered_with_concerns": the console's "Delivered with concerns")
+DELIVERED_WITH_CONCERNS = "Delivered with concerns"
+
+
+def delivery_headline(best) -> str:
+    """WORD-tmp11: the delivery headline of a sound mesh delivered with what a check found on it - "Delivered with
+    concerns: <the first concern, in its words>; and N more" - never "The mesh did not pass its checks" over a delivered
+    mesh (the hull of 4 Dec ended its live lines on that, then was delivered). '' when it carries no concern."""
+    from meshpipeline.pipeline.engine_fallback import GATE_CONCERN
+    rows = [c for c in (best or {}).get("requirement_caveats") or () if isinstance(c, dict)]
+    said = [str(c.get("words") or "").strip() for c in rows if c.get("kind") == GATE_CONCERN]
+    said = [w for w in said if w]
+    if not said and not (best or {}).get("refused"):
+        return ""
+    if not said:
+        return f"{DELIVERED_WITH_CONCERNS}: a check flagged it, listed with the result"
+    more = f"; and {len(said) - 1} more, listed with the result" if len(said) > 1 else ""
+    return f"{DELIVERED_WITH_CONCERNS}: {said[0]}{more}"
+
+
 async def node_deliver_sound(state: PipelineState) -> dict:
     """LAD-cfd-3: THE RUN DELIVERS ITS BEST SOUND MESH (resolution_policy.deliverable_sound). The
     last attempt failed and none is left - or it is sound but resolves the narrowest gap less well -
@@ -629,6 +650,14 @@ async def node_deliver_sound(state: PipelineState) -> dict:
     if best.get("workspace") and _drop_snapped(str(best.get("workspace"))):
         logger.info("node_deliver_sound: the kept snapped mesh of attempt %s is removed before delivery - job_id=%s",
                     best.get("attempt"), state.get("job_id"))
+    _said = delivery_headline(best)
+    if _said:
+        try:
+            from meshpipeline.application.execution_publisher import execution_publisher
+            await execution_publisher(str(state.get("job_id") or ""), agent="executor").anote(
+                _said, op_id=f"delivered:{best.get('attempt')}")
+        except Exception:  # noqa: BLE001 - a line not said never changes the delivery
+            logger.warning("node_deliver_sound: delivery headline not said", exc_info=True)
     logger.warning("node_deliver_sound: delivering attempt %s (%s) - the last attempt (%s) failed "
                    "at %s - job_id=%s", best.get("attempt"), best.get("engine"),
                    state.get("retry_count"), state.get("executor_failed_gate") or "finalize",

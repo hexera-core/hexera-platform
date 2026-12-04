@@ -97,10 +97,10 @@ def test_a_plan_made_inside_an_attempt_fits_its_share(job):
     with CN.fit_to_share(ws):
         fit = CN.time_fit()
         cap = RC.share_cap(ws)
-        assert fit == int(max(CN.FIT_FLOOR_CELLS, CN.FIT_SHARE * cap / (RC.planned_seconds(1e6) / 1e6)))
-        assert CN.job_limit() <= fit and CN.held_by_time(CN.job_limit())
-    # a 37-min share on the standard rate holds a plan near 2.7 M cells - not the 13.8 M fb8 planned
-    assert fit < 4_000_000
+        assert fit == int(max(CN.FIT_FLOOR_CELLS, CN.FIT_SHARE * cap / (RC.planned_seconds(1e6, engine="snappy") / 1e6)))
+        assert CN.job_limit() <= fit and CN.held_by_time(fit) and not CN.held_by_time(fit // 2)
+    # a 27-min first share at the snapped mesh's usual rate holds a plan near 4.3 M cells - not the 13.8 M fb8 planned
+    assert fit < 13_800_000
     assert "coarser than planned to fit this run's time" == CN.TIME_WORDS
 
 
@@ -272,4 +272,77 @@ def test_no_mesh_no_check_lines():
     src = inspect.getsource(E.node_executor)
     for line in ("Checking the mesh", "The mesh did not pass its checks"):
         at = src.index(f'"{line}"')
-        assert "if _refusal is None:" in src[max(0, at - 400):at], line
+        assert "if _refusal is None" in src[max(0, at - 700):at], line
+    # WORD-tmp11: nor over a sound mesh kept deliverable
+    at = src.index('"The mesh did not pass its checks"')
+    assert "_refused_deliverable is None" in src[max(0, at - 700):at]
+
+
+# the fit uses the engine's usual rate, from a fixed table (follow-up 1)
+
+def test_the_fit_reads_each_engines_usual_rate_from_a_fixed_table():
+    from meshpipeline.contracts.work_limits import FILL_RATES, USUAL_FILL_RATES
+    assert RC.build_rate("snappy") == USUAL_FILL_RATES["snappy"] == 2700.0
+    assert RC.build_rate("cfmesh") == USUAL_FILL_RATES["cfmesh"]
+    assert RC.build_rate("bodyfit") == RC.ROUGH_CELLS_PER_S                # no lab record: the rough rate
+    assert all(USUAL_FILL_RATES[e] > FILL_RATES[e] for e in USUAL_FILL_RATES)  # usual, never the guard's slow rate
+    assert RC.planned_seconds(2_700_000, engine="snappy") == pytest.approx(1000.0)
+
+
+def test_the_hulls_plan_is_not_cut_when_it_fits_its_share(job):
+    """fb9: the hex core stepped aside after 14 min, and the snapped mesh's 4.0 M-cell plan was cut to 2.76 M in a
+    40-min share at the rough rate; it ran at about 2,800 cells a second and used 10 of its 40 minutes."""
+    from meshpipeline.engines import cell_need as CN
+    ws1 = job(1)
+    RC.open_attempt(ws1, engine="bodyfit", now=time.time() - 864)
+    RC.plan(ws1, cells=9_400_000)
+    ws2 = job(2)
+    RC.open_attempt(ws2, engine="snappy")
+    with CN.fit_to_share(ws2):
+        assert CN.time_fit() > 4_000_000 and not CN.held_by_time(4_000_000)
+
+
+def test_a_plan_that_really_does_not_fit_is_cut(job):
+    from meshpipeline.engines import cell_need as CN
+    ws1 = job(1)
+    RC.open_attempt(ws1, engine="bodyfit", now=time.time() - 3000)
+    RC.plan(ws1, cells=9_400_000)
+    ws2 = job(2)
+    RC.open_attempt(ws2, engine="snappy")
+    with CN.fit_to_share(ws2):
+        fit = CN.time_fit()
+        assert fit < 13_800_000 and CN.held_by_time(min(13_800_000, fit))
+        assert fit == pytest.approx(RC.share_cap(ws2) * 2700.0, rel=0.01)
+
+
+def test_the_same_part_plans_the_same_mesh_every_time(job):
+    from meshpipeline.engines import cell_need as CN
+    got = []
+    for name in ("job-a", "job-b"):
+        ws = job(1, name=name)
+        RC.open_attempt(ws, engine="snappy", now=1_000.0)
+        RC.plan(ws, cells=4_000_000)
+        got.append(RC.share_by(ws))
+    assert got[0] == got[1]                                               # a fixed rate: the same deadline, same plan
+
+
+# a delivered mesh ends on its delivery headline (follow-up 2)
+
+def test_a_mesh_delivered_with_concerns_ends_on_the_delivery_headline():
+    from meshpipeline.pipeline.graph import DELIVERED_WITH_CONCERNS, delivery_headline
+    best = {"refused": "wall_function_layer", "requirement_caveats": [
+        {"kind": "gate_concern", "words": "The wall-function first layer sits under a cell more than twice thinner on "
+                                          "22% of the wall"},
+        {"kind": "gate_concern", "words": "About 3.5% of your CAD surface is more than two cells from the mesh"}]}
+    said = delivery_headline(best)
+    assert said.startswith(f"{DELIVERED_WITH_CONCERNS}: The wall-function first layer")
+    assert said.endswith("; and 1 more, listed with the result") and "did not pass" not in said
+    assert delivery_headline({"requirement_caveats": []}) == ""
+    assert delivery_headline({"refused": "solvability"}).startswith(DELIVERED_WITH_CONCERNS)
+
+
+def test_the_headline_uses_the_results_own_words():
+    from meshpipeline.application.final_result import review_outcome_of
+    from meshpipeline.pipeline.graph import DELIVERED_WITH_CONCERNS
+    assert DELIVERED_WITH_CONCERNS == "Delivered with concerns"
+    assert review_outcome_of({"status": "succeeded", "requirement_caveats": [{"kind": "gate_concern"}]}) ==         "delivered_with_concerns"

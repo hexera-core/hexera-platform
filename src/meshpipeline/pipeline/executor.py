@@ -945,8 +945,10 @@ async def node_executor(state: PipelineState) -> dict:
         # event; if the loop is exhausted, the outcome turn explains the failure. Either
         # way the user already saw the failed CHECK above. (executor_output is the repair
         # instruction addressed to the builder, an LLM - deliberately never published.)
-        if _refusal is None:
-            # WORD-tmp10: (no mesh, no checks: nothing is said about checks that never ran)
+        if _refusal is None and _refused_deliverable is None:
+            # WORD-tmp10: (no mesh, no checks: nothing is said about checks that never ran) - and a sound mesh kept
+            # deliverable (LAD-cfd-8) is never put under "did not pass": its check row already said what it found, and
+            # when it is the one delivered the run says so in its delivery headline (graph.node_deliver_sound)
             await _pub.anote("The mesh did not pass its checks", op_id=f"outcome:{_n}")
 
     _attempt_log = ""
