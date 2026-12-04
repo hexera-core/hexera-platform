@@ -491,7 +491,46 @@ def _limit_row(lim: Mapping, mesh, q: Mapping, t: Mapping) -> dict:
 def missed(r: Mapping) -> bool:
     """A row the mesh is still short of, for the steps that choose between meshes: a judged row not met, or an aim
     (NOTE-14 amended: told, never "not met") with elements past what the user allowed."""
-    return r.get("met") is False or bool(r.get("aim") and int(r.get("excess_aim") or 0) > 0)
+    return (r.get("met") is False or bool(r.get("aim_not_reached"))
+            or bool(r.get("aim") and int(r.get("excess_aim") or 0) > 0))
+
+
+#: SHELL-new1: ON A SHELL, WHAT THE USER ASKS OF THE ELEMENTS IS AN AIM, NEVER PASS/FAIL - a longest edge, a shortest
+#: edge or a quality limit the mesh misses is "aim not reached": told with how many elements and the worst, counted
+#: in the "what you asked" list as not reached, and never on its own a missed limit of the verdict (only a broken mesh
+#: - invalid, faces lost, not covering the part - makes a shell's verdict "concerns"). How strict the user said it is
+#: does not move it. A solid keeps the hard rule (engines/fea_requirements). Off: the rows as each measure gives them
+ASKS_ARE_AIMS = True
+_AIM_FIELDS = ("min_edge", "max_edge")
+
+
+def _as_aims(out: dict) -> None:
+    """SHELL-new1: the report's element asks missed, as aims not reached - in place, with the counts redone."""
+    for r in out["rows"]:
+        f = str(r.get("field") or "")
+        if not (f in _AIM_FIELDS or f.startswith("limit:")):
+            continue
+        short = (r.get("met") is False
+                 or (r.get("met") is None and r.get("target") and not r.get("flexible")
+                     and (int(r.get("excess_aim") or 0) > 0 if "excess_aim" in r else int(r.get("outside") or 0) > 0)))
+        if not short:
+            continue
+        r.update(met=None, target=True, aim_not_reached=True, excess=0)
+        r.pop("hard", None)
+        if "excess_aim" in r:
+            r["aim"] = True                 # a quality limit said hard is an aim too, told with its shares
+            if r.get("aim_status") == "Met":
+                r["aim_status"] = "Aimed at"
+        said = str(r.get("delivered") or "")
+        if f in _AIM_FIELDS and not said.startswith(AIM_NOT_REACHED):
+            # (a quality aim's words already lead with how far: "nearly all - ...")
+            r["delivered"] = f"{AIM_NOT_REACHED} - {said.removeprefix('hard - ')}"
+    out["met"] = sum(1 for r in out["rows"] if r["met"] is True)
+    out["missed"] = sum(1 for r in out["rows"] if r["met"] is False)
+
+
+#: the words an edge-length aim not reached leads with
+AIM_NOT_REACHED = "aim not reached"
 
 
 #: NOTE-14 (amended) / SHMESH-26: a shell's quality limit is told as an aim - the share of all elements inside the
@@ -679,6 +718,8 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
     out = MR.finish_report(rows, n, DEFINITIONS)
+    if ASKS_ARE_AIMS:
+        _as_aims(out)
     if any(int(r.get("excess_aim") or 0) for r in out["rows"]) and past_all:
         # NOTE-14 (amended): where the elements past an outer limit sit - how many separate places
         out["aim_places"] = places_of(mesh, np.concatenate(past_all))

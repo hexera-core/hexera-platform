@@ -2563,6 +2563,10 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
     A shell's aim (NOTE-14 amended) past what was allowed is "Nearly all" (or "Most"), with the share past it."""
     if r.get("aim") and r.get("target"):
         return "aim", str(r.get("aim_status") or "Nearly all"), str(r.get("aim_shown") or "")
+    if r.get("aim_not_reached"):
+        # SHELL-new1: a shell's edge length missed is an aim not reached - told with the share outside, never "not met"
+        side = "under" if str(r.get("field") or "") == "min_edge" else "over"
+        return "aim", "Aim not reached", f"{float(r.get('outside_pct') or 0.0):g}% of elements {side}"
     if r.get("target"):
         share = float(r.get("outside_pct") or 0.0)
         f = str(r.get("field") or "")
@@ -2701,15 +2705,20 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {len(met)} met"
     if missed:
         out += f", {len(missed)} not fully met"
-    edges = [r for r in targets if r.get("field") in ("min_edge", "max_edge") and not r.get("flexible")]
+    # SHELL-new1: a shell's ask of its elements missed - an edge length or a quality limit - is an aim not reached
+    short = [r for r in targets if r.get("aim_not_reached")]
+    if short:
+        out += f"; {len(short)} aim{'' if len(short) == 1 else 's'} not reached"
+    edges = [r for r in targets if r.get("field") in ("min_edge", "max_edge") and not r.get("flexible")
+             and r not in short]
     if edges:
         out += f"; {len(edges)} edge-length target{'' if len(edges) == 1 else 's'}"
-    aims = [r for r in targets if r.get("aim")]
+    aims = [r for r in targets if r.get("aim") and r not in short]
     if aims:
         # NOTE-14 (amended): a shell's aim past what was allowed - met on nearly all elements, never "not met"
         out += f"; {len(aims)} met on {'most' if any(r.get('aim_status') == 'Most' for r in aims) else 'nearly all'} " \
                "elements"
-    flexible = [r for r in targets if r not in edges and r not in aims]
+    flexible = [r for r in targets if r not in edges and r not in aims and r not in short]
     if flexible:
         # NOTE-14: a limit the user said is flexible (an edge length too) - information, never "not met"
         out += f"; {len(flexible)} flexible limit{'' if len(flexible) == 1 else 's'}"

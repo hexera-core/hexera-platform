@@ -520,9 +520,12 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             said = f"{crit_c} {said}"
     else:
         outcome, said = "pass", "Every element meets the shell limits and Nastran's own checks."
+        # SHELL-new1: an ask of the elements missed is an aim not reached - told here, never the verdict's "concerns"
+        short = [r for r in asked if r.get("aim_not_reached")]
         if mine:
             # judged by the user's own limits alone: said so, and the edge-length targets with their share
-            said = "Passed: every limit your notes set is met, and every element is inside Nastran's own checks."
+            said = ("Every element is valid and inside Nastran's own checks." if short else
+                    "Passed: every limit your notes set is met, and every element is inside Nastran's own checks.")
             crit = str(_map(q.get("requirements")).get("criteria") or "")
             if crit:
                 # NOTE-14 (amended): the user's quality limits are aims - how the mesh stands against them, first
@@ -530,11 +533,15 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             shares = [f"{r.get('outside_pct'):g}% of elements have an edge "
                       f"{'shorter' if r.get('field') == 'min_edge' else 'longer'} than you asked"
                       for r in asked if r.get("target") and r.get("met") is None and r.get("outside")
-                      and r.get("field") in ("min_edge", "max_edge")]
+                      and r.get("field") in ("min_edge", "max_edge") and not r.get("aim_not_reached")]
             if shares:
                 said += " Edge-length targets: " + "; ".join(shares) + "."
         elif asked and all(r.get("met") is True for r in asked):
             said += " Everything your notes asked for is met."
+        edges_short = [r for r in short if "excess_aim" not in r]     # (a quality aim is in the criteria line)
+        if edges_short:
+            from meshpipeline.engines.mesh_requirements import ask_said
+            said += " " + " ".join(ask_said(r) for r in edges_short)
     if gone:
         from meshpipeline.engines.gmsh import shell_adapter as _sa
 

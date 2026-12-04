@@ -288,28 +288,27 @@ def test_every_requirement_is_told_asked_against_delivered():
     assert aspect["outside_pct"] == 1.5 and aspect["worst"] == 8.0 and aspect["aim_status"] == "Nearly all"
     assert MR.line(aspect) == ("Aspect ratio under 4 (up to 1% of elements between 4 and 6): nearly all - 98.5% under "
                                "4, 1% between 4 and 6 (1% allowed), 0.5% (1) over 6, the worst 8.")
-    # FEAREQ-new1: a longest edge is a hard cap - met only with no element over it, else not met with how many
+    # SHELL-new1: on a shell the longest edge missed is an aim not reached - told with how many and the longest
     longest = rows[2]
-    assert (longest["outside"], longest["met"], longest["worst"]) == (3, False, 80.0)
-    assert MR.line(longest) == ("Longest element edge under 15 mm (1.5 x the global size): not fully met - 3 of 200 "
+    assert (longest["outside"], longest["met"], longest["worst"], longest["aim_not_reached"]) == (3, None, 80.0, True)
+    assert MR.line(longest) == ("Longest element edge under 15 mm (1.5 x the global size): aim not reached - 3 of 200 "
                                 "elements have an edge over 15 mm; the longest is 80 mm.")
     assert rows[0]["met"] is True and MR.line(rows[0]) == "Global element size 10 mm: met - elements are about 10 mm."
     assert MR.line(rows[3]) == "Warpage under 15° (up to 1% of elements between 15° and 30°): met."
-    assert (rep["met"], rep["missed"]) == (8, 1) and rep["definitions"] == SR.DEFINITIONS
+    assert (rep["met"], rep["missed"]) == (8, 0) and rep["definitions"] == SR.DEFINITIONS
     said = SR.summary(rep)
-    assert said.endswith("Of the 10 things you asked for: 8 met, 1 not fully met; 1 met on nearly all elements."), said
+    assert said.endswith("Of the 10 things you asked for: 8 met; 2 aims not reached."), said
     # every ask follows the counts, each with its outcome, never cut; an aim is never "not fully met"
     whole = MR.closing(said, rep)
     assert whole.startswith(said + " ") and all(MR.line(r) in whole for r in rows if r.get("met") is not None)
     assert MR.line(aspect) in whole and MR.line(aspect).count("not fully met") == 0
-    # the verdict's rows: an aim is never a verdict's limit (it is told, with its status); the cap missed is
+    # the verdict's rows: an aim is never a verdict's limit (it is told, with its status) - the longest edge neither
     asked = MR.asked_rows({"requirements": rep})
-    assert [r["key"] for r in asked] == [f"asked_r{k}" for k in (1, 2, 3, 4, 6, 7, 8, 9, 10)]
-    assert [r["measured"] for r in asked if r["key"] == "asked_r3"] == [3]
-    assert all(r["measured"] == 0 and r["op"] == "==" and r["limit"] == 0 and r["said"] for r in asked
-               if r["key"] != "asked_r3")
+    assert [r["key"] for r in asked] == [f"asked_r{k}" for k in (1, 2, 4, 6, 7, 8, 9, 10)]
+    assert all(r["measured"] == 0 and r["op"] == "==" and r["limit"] == 0 and r["said"] for r in asked)
     told = {r["key"]: r for r in MR.asked_rows({"requirements": rep}, told=True)}
     assert (told["asked_r5"]["status"], told["asked_r5"]["shown"]) == ("Nearly all", "0.5% past what you allowed")
+    assert (told["asked_r3"]["status"], told["asked_r3"]["shown"]) == ("Aim not reached", "1.5% of elements over")
 
 
 def test_two_elements_in_the_band_are_inside_the_one_percent_the_user_allows():
@@ -348,19 +347,45 @@ def test_what_a_shell_cannot_take_is_told_as_not_applied_never_as_met():
 
 
 # ------------------------------------------------------------------ NOTE-14 (amended): a criteria list is an aim --
-def test_a_limit_said_hard_is_still_judged():
+def test_a_limit_said_hard_on_a_shell_is_still_an_aim():
+    """SHELL-new1 (3 Dec, product owner): on a shell the criteria are aims, never pass/fail - how strict the user said
+    a limit is does not make it a missed limit; it is told as an aim not reached."""
     req = criteria()
     req["strictness"] = [{"target": "aspect_ratio", "strictness": "hard", "quote": "the aspect ratio is a hard limit"}]
     MR.apply_strictness(req)
     mesh = _mesh([_rect(10, 10)] * 197 + [_rect(50, 10)] * 2 + [_rect(80, 10)])
     rep = SR.report(mesh, req)
     aspect = rep["rows"][4]
-    assert aspect["met"] is False and aspect["excess"] == 1 and not aspect["aim"]
-    assert MR.line(aspect).startswith("Aspect ratio under 4 (up to 1% of elements between 4 and 6): not fully met - ")
-    # FEAREQ-new1: the 50 and 80 mm elements are also over the 15 mm longest edge - a hard cap, missed too
-    assert rep["missed"] == 2 and rep["rows"][2]["met"] is False
+    assert aspect["met"] is None and aspect["excess"] == 0 and aspect["aim"] and aspect["aim_not_reached"]
+    assert MR.line(aspect).startswith("Aspect ratio under 4 (up to 1% of elements between 4 and 6): nearly all - ")
+    # the 50 and 80 mm elements are also over the 15 mm longest edge: the cap was applied, the aim told
+    assert rep["missed"] == 0 and rep["rows"][2]["met"] is None and rep["rows"][2]["aim_not_reached"]
     assert rep["criteria"] == ("Meets your criteria on nearly all elements. Past what you "
                                                       "allowed: Aspect ratio under 4: 1 element, in 1 place.")
+
+
+def test_a_shell_with_aims_not_reached_is_delivered_and_told_a_solid_is_judged(tmp_path, monkeypatch):
+    """SHELL-new1 both sides: the shell missing its longest edge and an aspect aim is a pass, told; the same misses
+    on a solid's report stay missed limits of its verdict; with the switch off the shell is judged as before."""
+    mesh = _mesh([_rect(10, 10)] * 197 + [_rect(50, 10)] * 2 + [_rect(80, 10)])
+    q = SD.quality_of({"elements": 200, "nodes": 220, "walls_mm": [2.0], "faces": [],
+                       "quality": {"quads": 200, "trias": 0, "invalid": 0, "within_nastran": True, "nastran_past": {},
+                                   "figures": {}}})
+    q["requirements"] = SR.report(mesh, criteria())
+    check = SD.results(tmp_path, q, {})["check"]
+    assert check["outcome"] == "pass" and not any(r["ok"] is False for r in check["rows"]), check
+    assert check["words"].startswith("Meets your criteria on nearly all elements."), check["words"]
+    assert ("Longest element edge under 15 mm (1.5 x the global size): aim not reached - 3 of 200 elements have an "
+            "edge over 15 mm; the longest is 80 mm.") in check["words"]
+    # a solid's report keeps the hard rule: the longest edge missed is a missed limit of the verdict
+    solid = MR.finish_report([{"id": "r3", "field": "max_edge", "asked": "longest edge under 15 mm", "met": False,
+                               "outside": 3, "delivered": "3 of 200 elements have an edge over 15 mm"}], 200, "")
+    assert solid["missed"] == 1 and [r["measured"] for r in MR.asked_rows({"requirements": solid})] == [3]
+    # the one switch: off, the shell's misses are judged again
+    monkeypatch.setattr(SR, "ASKS_ARE_AIMS", False)
+    q["requirements"] = SR.report(mesh, criteria())
+    assert q["requirements"]["missed"] == 1
+    assert SD.results(tmp_path, q, {})["check"]["outcome"] == "concerns"
 
 
 def test_a_line_missed_on_many_elements_is_told_as_most_or_aimed_at_never_failed():
