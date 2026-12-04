@@ -89,7 +89,8 @@ def test_the_plan_scale_caps_the_stack_and_the_first_cells_say_it():
     fc = PL.first_cells(half, 0.02)
     assert fc["rule"] == "CFDREQ-56" and fc["asked_mm"] == 0.02
     assert fc["area_at_ask_share"] == 0.0 and fc["area_half_ask_share"] > 0.0
-    assert fc["first_p50_mm"] <= 0.01 + 1e-12
+    # CFDREQ-904: a column lowered to half keeps more of its first layer than half (its growth gives first)
+    assert 0.01 - 1e-12 <= fc["first_p50_mm"] < 0.02
 
 
 def test_the_first_cell_sentence_says_asked_against_reached():

@@ -60,9 +60,12 @@ def test_the_small_edge_is_a_low_percentile_of_the_wall_edges():
     assert BM.small_edge(X, np.zeros((0, 3), np.int64)) == 0.0
 
 
-def test_a_refit_starts_from_the_small_edges_when_the_size_floor_does_not_bind(tmp_path):
+def test_a_refit_starts_from_the_small_edges_when_the_size_floor_does_not_bind(tmp_path, monkeypatch):
     # round holes r = 2 mm: their curvature asks ~0.5 mm triangles, far above the 0.01 mm floor, so a floor raised
-    # from 0.01 mm (even MAX_COARSEN times) would not change the wall; the first refit must cut it
+    # from 0.01 mm (even MAX_COARSEN times) would not change the wall; the first refit must cut it. (PLAN-cfd-901's
+    # curve floor, a sixteenth of the 20 mm wall cell, would bind here first: set aside, the refit is what is tested)
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    monkeypatch.setattr(ES, "CURVE_FLOOR_DIV", 1e9)
     def build(occ):
         plate = occ.addBox(0, 0, 0, 0.3, 0.2, 0.01)
         holes = [occ.addCylinder(0.02 + 0.03 * i, 0.02 + 0.03 * j, -0.01, 0, 0, 0.03, 0.002)

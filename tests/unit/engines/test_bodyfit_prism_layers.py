@@ -321,7 +321,9 @@ def test_a_slot_keeps_a_core_for_the_filler():
     assert r["nodes_cut_slot_core"] > 0 and r["slot_rule"] == "LAD-cfd-26"
     assert r["wall_slot_thinned_share"] > 0 and r["wall_slot_bare_share"] == 0
     assert 1.0 <= r["slot_gap_max_mm"] < 1.1 and 0 < r["slot_scale_min"] < 1
-    assert r["slot_first_layer_min_mm"] == pytest.approx(r["slot_scale_min"] * 0.1)
+    # CFDREQ-904: the thinnest slot column's own first layer (kept at the plan until the stack is under n of them)
+    want = PL.scaled_heights(st.H, [r["slot_scale_min"]], st.table)[0][1]
+    assert r["slot_first_layer_min_mm"] == pytest.approx(want) and want <= 0.1 + 1e-12
     keep = PL.SLOT_CORE
     try:
         PL.SLOT_CORE = None
