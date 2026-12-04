@@ -211,6 +211,26 @@ def test_edge_fields_one_threshold_per_size_growing_back_at_the_rate(model):
     assert model.model.mesh.field.getNumber(ids[0], "DistMax") == pytest.approx(0.25 + 0.75 / 0.5)
 
 
+def test_the_edge_cells_come_in_a_few_steps_so_the_fields_stay_few(model):
+    """LAD-cfd-tmp7: edge cells rounded down to quarter-octave steps, never under the floor; many thicknesses share
+    a handful of fields (a 3,061-curve part had 210 edge sizes, 436 fields, a 38-minute wall)."""
+    assert ES.size_step(0.25, 0.0) == pytest.approx(0.25)                   # a step stays
+    assert ES.size_step(0.3, 0.0) == pytest.approx(2.0 ** -1.75)            # 0.297: down to the step under it
+    assert 0.3 / ES.size_step(0.3, 0.0) < 2.0 ** (1.0 / ES.EDGE_BINS_PER_OCTAVE) + 1e-9
+    assert ES.size_step(0.07, 0.0625) == pytest.approx(0.0625)              # never under the floor
+    for k in range(40):
+        model.model.occ.addBox(3.0 * k, 0, 0, 1.0, 1.0, 0.05 + 0.004 * k)   # 40 plates, 40 thicknesses
+    model.model.occ.synchronize()
+    rows = ES.sharp_curves(model)
+    ids, rec = ES.edge_fields(model, rows, h=1.0, floor=0.0, rate=0.15)
+    sizes = {g["edge_cell"] for g in rec["groups"]}
+    assert len(ids) == len(sizes) <= 9 < len({round(r["width"], 6) for r in rows})
+    for r in rows:                                                          # each curve's step at most its own size
+        he = ES.edge_size(1.0, r.get("width"), 0.0)
+        if he < 0.999:
+            assert any(s <= he + 1e-12 and he / s < 2.0 ** 0.25 + 1e-9 for s in sizes)
+
+
 def test_a_box_wall_is_finer_along_its_edges(model):
     model.model.occ.addBox(0, 0, 0, 8, 8, 8)
     model.model.occ.synchronize()

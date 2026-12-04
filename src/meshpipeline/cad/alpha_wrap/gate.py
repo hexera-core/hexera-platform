@@ -541,9 +541,12 @@ def checks(V: np.ndarray, F: np.ndarray, *, several: bool = False) -> dict:
 
 
 def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None = None,
-         seconds: float = GATE_SECONDS, several: bool = False) -> tuple[np.ndarray, np.ndarray, dict]:
+         seconds: float = GATE_SECONDS, several: bool = False,
+         keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE WALL GATE: (V, F, record) after the undersize pass (when `target`, the size per point, is given) and the
-    sliver pass; record["checks"]["passes"] is the verdict. `tol`: the most the surface may move (mm)."""
+    sliver pass; record["checks"]["passes"] is the verdict. `tol`: the most the surface may move (mm). `keep`: points
+    the gate never moves, merges or flips round (LAD-cfd-tmp14: a grounded wall's flat cap and its contact with the
+    floor, which must stay exactly in the floor)."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import quality
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
@@ -555,7 +558,7 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
                  "before": {"triangles": int(len(F0)), "slivers": int((q0 < QBAD).sum()), "q_min": round(float(q0.min()), 6)},
                  "rounds": []}
     E = np.vstack([F0[:, [0, 1]], F0[:, [1, 2]], F0[:, [2, 0]]])
-    frozen: set = set()
+    frozen: set = set() if keep is None else {int(x) for x in np.asarray(keep).ravel()}
     n_bad = max(1, int((q0 < QBAD).sum()))
     Vn, Fn = V0, F0
     W = None

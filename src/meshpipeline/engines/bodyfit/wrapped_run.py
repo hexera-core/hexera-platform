@@ -88,19 +88,22 @@ REASON_FOLDED = "folded"
 def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
     """(whether the wrapped path runs, why not when it does not). It runs in external flow when the plan allows it
     (spec["wrap"]) and the file needs it: a triangle file (no surface stage), or the surface stage refused the CAD -
-    not closed (exit NOT_CLOSED) or folded / crossing (exit FOLDED). A body on the ground is left out (follow-up: the
-    floor cut on a wrapped body)."""
+    not closed (exit NOT_CLOSED) or folded / crossing (exit FOLDED). A body on the ground is wrapped too: its wrapped
+    wall is cut at the floor (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut + engines/bodyfit/wrap_floor)."""
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     info = spec.get("wrap")
     if not isinstance(info, dict) or not info.get("allowed"):
         return False, "the plan does not allow a wrap"
     if spec.get("flow") == "internal":
         return False, "internal flow is not wrapped here"
-    if spec.get("ground"):
-        return False, "a body standing on the ground is not wrapped yet (its floor would have to be cut on the wrap)"
     if info.get("reason") == REASON_STL:
         return True, ""
     if surface_rc in (BM.NOT_CLOSED, BM.FOLDED):
+        return True, ""
+    if surface_rc is not None and surface_rc not in (0, BM.WRAP_REFUSED):
+        # LAD-cfd-tmp6: the wall stage stopped on the file as drawn (gmsh raised, or the process died) - the file is
+        # wrapped from its tessellation instead of the engine stopping with no mesh (a 30-solid hull: "it stopped
+        # before it finished the mesh", 43 s in)
         return True, ""
     return False, "the file's own surface is sound"
 
@@ -220,6 +223,12 @@ def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     if (spec.get("wrap") or {}).get("reason") == REASON_STL:
         return REASON_STL
+    if surface_rc == BM.NOT_CLOSED and surf.get("wrap_reason") in (BM.WRAP_JOIN, BM.WRAP_FACES):
+        # LAD-cfd-tmp6: the solids would not join into one body, or faces would not mesh, as drawn
+        return str(surf["wrap_reason"])
+    if surface_rc not in (BM.NOT_CLOSED, BM.FOLDED):
+        # the wall stage stopped on the file as drawn (wanted: LAD-cfd-tmp6)
+        return BM.WRAP_FACES
     if surface_rc == BM.FOLDED:
         return "crossing" if int(surf.get("crossing_triangles") or 0) else REASON_FOLDED
     return REASON_NOT_CLOSED
@@ -387,7 +396,12 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
         if r.get("stopped") in ("time", "stall"):
             cuts.append(f"route {name} round {k}")
-        if k == 0 and "mesh_ok" not in r and not r.get("stopped"):
+        if k == 0 and "mesh_ok" not in r and not r.get("stopped") and stuck_crossing(r):
+            # the fill stopped on a crossing the layers could not change: the other filler would meet the same wall
+            # (lab 4 Dec: P and P1 both 4 minutes, the same point) - never the same attempt twice
+            log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; the other filler not tried "
+                             "(the same crossing, nothing changed)")
+        elif k == 0 and "mesh_ok" not in r and not r.get("stopped"):
             # LAD-cfd-19's P1: the same stack with gmsh's Delaunay filler when HXT gave no mesh
             record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
             log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
@@ -459,6 +473,13 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     return best
 
 
+def stuck_crossing(r: dict) -> bool:
+    """Whether a route's fill stopped on a crossing at a point where no column could be lowered (LAD-cfd-tmp8): the
+    surface it was given crosses itself there whatever the layers do."""
+    tries = list(r.get("filler_hxt_retries") or [])
+    return bool(tries) and bool(tries[-1].get("points_mm")) and int(tries[-1].get("columns_lowered") or 0) == 0
+
+
 def _next_bare(ws: Path, spec: dict) -> tuple[np.ndarray, dict]:
     try:
         pts, rec = bare_points(ws, spec)
@@ -488,6 +509,24 @@ def delivered(record: dict) -> dict:
     if isinstance(w.get("layers"), dict):
         out["layers"] = w["layers"]
     words = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    di: dict = w["direct"] if isinstance(w.get("direct"), dict) else {}
+    if di.get("used"):
+        # LAD-cfd-tmp15: a clean closed triangle file was re-meshed from its own triangles - no wrap to tell of
+        from meshpipeline.cad.alpha_wrap.direct import delivered_words as direct_words
+        out.update(wrapped=False, direct=True, sealed_gap_mm=None)
+        words = direct_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    elif di.get("fell_back"):
+        # ...a clean one whose own re-mesh did not finish was wrapped: said, and why
+        words = str(di.get("words") or "") + " " + delivered_words(
+            {**w, "reason": "stl_direct"}, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    elif di.get("words"):
+        # ...and a triangle file that was wrapped says what was found on it first
+        words = str(di["words"]) + " " + words
+    fc_words = str((w.get("floor_cut") or {}).get("words") or "")
+    if fc_words:
+        # LAD-cfd-tmp14: a body on the ground - where its wrapped wall meets the floor, said
+        words += " " + fc_words
+        out["floor_cut"] = {k: (w.get("floor_cut") or {}).get(k) for k in ("rule", "contact", "pockets")}
     clock: dict = w["clock"] if isinstance(w.get("clock"), dict) else {}
     lim = (w.get("remesh") or {}).get("budget_limited")
     total = round(float(clock.get("wrap_stage_predicted_min") or 0.0) + float(clock.get("predicted_min") or 0.0))
@@ -534,7 +573,10 @@ def first_cell_words(fc, layers=None) -> str:
 def refused_output(record: dict) -> str:
     from meshpipeline.cad.alpha_wrap.words import refused_words
     w = record.get("wrap") or {}
-    return str(w.get("words") or refused_words(str(w.get("refused") or "the wrap stage stopped")))
+    said = str(w.get("words") or refused_words(str(w.get("refused") or "the wrap stage stopped")))
+    di: dict = w["direct"] if isinstance(w.get("direct"), dict) else {}
+    # LAD-cfd-tmp15: a triangle file says first what was found on it (or why its own re-mesh did not finish)
+    return (str(di["words"]) + " " + said) if di.get("words") and not di.get("used") else said
 
 
 __all__ = ["BARE_RING", "BARE_ROUNDS", "REASON_FOLDED", "REASON_NOT_CLOSED", "REASON_STL", "RULE", "bare_points",

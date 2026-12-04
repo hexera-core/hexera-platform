@@ -40,8 +40,13 @@ def why_wrapped(reason: str) -> str:
     return {
         "not_closed": "it is not one closed solid (it has loose faces or open edges)",
         "stl": "it is a triangle file whose surface is not one closed skin",
+        # LAD-cfd-tmp15 (cad/alpha_wrap/direct): a clean triangle file whose own re-mesh did not finish
+        "stl_direct": "its own triangles could not be re-meshed into a clean wall",
         "folded": "faces of it lie flat on each other or pieces of it touch along a line",
         "crossing": "faces of it cross each other",
+        # LAD-cfd-tmp6 (engines/bodyfit/bodyfit_mesh.join_solids, _mesh_wall_or_mend)
+        "join": "its separate solids could not be joined into one body as drawn",
+        "faces": "some of its faces could not be meshed as drawn (their edges do not close)",
     }.get(str(reason or ""), "it is not one clean closed solid")
 
 
@@ -61,6 +66,11 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     seal = rec.get("sealed_gap_mm")
     if seal:
         parts.append(f"Gaps and openings narrower than about {_mm(seal)} were sealed over.")
+        # LAD-cfd-tmp16: the smallest gap that closes the part, or why it was not tried smaller
+        from meshpipeline.cad.alpha_wrap.wrap import gap_words
+        said = gap_words(rec.get("gap") or {})
+        if said:
+            parts.append(said)
     behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "

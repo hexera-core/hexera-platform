@@ -105,6 +105,67 @@ def _adjacency(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, np
     return adj, ang, dc
 
 
+#: LAD-cfd-tmp12 (placeholder id): THE WRAP WALL IS SIZED TO THE PLAN, FINE ONLY WHERE THE SHAPE NEEDS IT. The skin a wrap
+#: makes is faceted at its own scale (the alpha, ~1-2 mm): the turn between two neighbouring facets is mostly that
+#: faceting, and read as curvature it asked fine cells over flat panels (lab, 4 Dec: a 1.7 m vehicle's wrap wall, 32%
+#: of its area sized "curvature", 752,898 triangles with the plan's cell 9.74 mm; its wall-function layer was built at
+#: a median 0.24 of the plan and its tetrahedra outnumbered its cubes). The curvature is read on face normals averaged
+#: over the facets within CURV_SMOOTH_SHARE of the wall cell (area-weighted rings, at most CURV_SMOOTH_RINGS, never
+#: across a sharp edge): a true curve of radius R keeps its turn (the rings are far smaller than R where R asks cells
+#: under the wall cell), the facets' noise averages out
+RULE_CURV = "LAD-cfd-tmp12"
+CURV_SMOOTH_SHARE = 0.5
+CURV_SMOOTH_RINGS = 8
+
+
+def smoothed_turn(V: np.ndarray, F: np.ndarray, adj: np.ndarray, ang: np.ndarray, A: np.ndarray, *,
+                  scale: float) -> tuple[np.ndarray, np.ndarray | None, int]:
+    """LAD-cfd-tmp12: (the turn in radians across each adjacent pair `adj` on face normals averaged over the rings of
+    facets within `scale` mm - area-weighted, never across a pair over SHARP_DEG (`ang`, the raw turn) -, the distance
+    between the two averaged centres (the same weights: on a true curve the averaged normal is the normal at the
+    averaged centre, so turn / distance stays the curvature), the rings used). A sharp pair keeps its raw turn; no
+    rings: (ang, None, 0)."""
+    if not len(adj):
+        return ang, None, 0
+    E = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    edge = float(np.median(np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1))) or 1.0
+    rings = int(min(CURV_SMOOTH_RINGS, max(0, np.ceil(float(scale) / edge))))
+    if rings == 0:
+        return ang, None, 0
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    smooth = ang <= np.radians(SHARP_DEG)
+    a, b = adj[smooth, 0], adj[smooth, 1]
+    w = np.asarray(A, float) / max(float(np.mean(A)), 1e-300)
+    m = np.column_stack([n * w[:, None], V[F].mean(axis=1) * w[:, None], w])
+    for _ in range(rings):
+        s = m.copy()
+        np.add.at(s, a, m[b])
+        np.add.at(s, b, m[a])
+        m = s / max(float(s[:, 6].mean()), 1e-300)        # kept near 1 (the rings would grow it ~4 times each)
+    ns = m[:, :3] / np.maximum(np.linalg.norm(m[:, :3], axis=1), 1e-300)[:, None]
+    cs = m[:, 3:6] / np.maximum(m[:, 6], 1e-300)[:, None]
+    out = np.arccos(np.clip(np.einsum("ij,ij->i", ns[adj[:, 0]], ns[adj[:, 1]]), -1.0, 1.0))
+    dist = np.linalg.norm(cs[adj[:, 0]] - cs[adj[:, 1]], axis=1)
+    return np.where(smooth, out, ang), dist, rings
+
+
+def grade_sizes(V: np.ndarray, F: np.ndarray, sv: np.ndarray) -> np.ndarray:
+    """The sizes per point graded along the edges: no point's size more than (HGRAD - 1) x the edge over its
+    neighbour's (sizes only come down)."""
+    sv = np.asarray(sv, float).copy()
+    Eu = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    el = np.linalg.norm(V[Eu[:, 1]] - V[Eu[:, 0]], axis=1)
+    g = HGRAD - 1.0
+    for _ in range(60):
+        s0 = sv.copy()
+        np.minimum.at(sv, Eu[:, 0], sv[Eu[:, 1]] + g * el)
+        np.minimum.at(sv, Eu[:, 1], sv[Eu[:, 0]] + g * el)
+        if np.allclose(s0, sv):
+            break
+    return sv
+
+
 def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_floor: float,
                budget: int = TRI_BUDGET, edge_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, dict]:
     """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm. `edge_scale` (ENG-tmp2,
@@ -129,7 +190,12 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     lim = np.minimum(th, gp)
     sf = np.minimum(lim / CELLS_ACROSS, hmax)
     adj, ang, dc = _adjacency(V, F)
-    rad = np.where(ang > 1e-6, dc / np.maximum(ang, 1e-9), np.inf)
+    # LAD-cfd-tmp12: the curvature read on normals smoothed over the skin's own facets (never across a sharp edge)
+    ang_c, dc_c, rings = smoothed_turn(V, F, adj, ang, A, scale=CURV_SMOOTH_SHARE * hmax)
+    rec["curvature_rings"] = rings
+    if dc_c is not None:
+        dc_c = np.where(ang > np.radians(SHARP_DEG), dc, dc_c)
+    rad = np.where(ang_c > 1e-6, (dc if dc_c is None else dc_c) / np.maximum(ang_c, 1e-9), np.inf)
     # PLAN-cfd-10: a sharp edge's cell from the wall cell and the thickness beside it (the thinner face's)
     from meshpipeline.engines.bodyfit.edge_sizing import EDGE_DIV, EDGE_FLOOR_DIV
     sharp = ang > np.radians(SHARP_DEG)
@@ -158,16 +224,7 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     sv = np.full(len(V), hmax)
     for k in range(3):
         np.minimum.at(sv, F[:, k], sf)
-    Eu = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
-    el = np.linalg.norm(V[Eu[:, 1]] - V[Eu[:, 0]], axis=1)
-    g = HGRAD - 1.0
-    for _ in range(60):
-        s0 = sv.copy()
-        np.minimum.at(sv, Eu[:, 0], sv[Eu[:, 1]] + g * el)
-        np.minimum.at(sv, Eu[:, 1], sv[Eu[:, 0]] + g * el)
-        if np.allclose(s0, sv):
-            break
-    sv = np.clip(sv, hmin, hmax)
+    sv = np.clip(grade_sizes(V, F, sv), hmin, hmax)
     vA = np.zeros(len(V))
     np.add.at(vA, F.ravel(), np.repeat(A / 3.0, 3))
 
@@ -300,14 +357,14 @@ def too_big_words(n: int, rec: dict, *, after: bool) -> str:
 
 
 def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
-          timeout: float) -> tuple[np.ndarray, np.ndarray]:
+          timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference."""
-    W, G, _ref = _mmgs_refs(exe, workdir, V, F, ref, sv, bounds, hmin=hmin, hmax=hmax, timeout=timeout)
+    W, G, _ref = _mmgs_refs(exe, workdir, V, F, ref, sv, bounds, hmin=hmin, hmax=hmax, timeout=timeout, ridge=ridge)
     return W, G
 
 
 def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
-               timeout: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+               timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference (a reference
     carries its patch in the hundreds, PATCH_REF, its Hausdorff group in the units). Returns (points, triangles, each
     output triangle's reference)."""
@@ -323,7 +380,7 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
     for name in ("wall_in.mmgs", "DEFAULT.mmgs"):
         (workdir / name).write_text(params)
     cmd = [exe, "-in", src.name, "-sol", "wall_in.sol", "-out", dst.name, "-hmax", f"{hmax:.9g}", "-hmin", f"{hmin:.9g}",
-           "-hausd", f"{bounds[0]:.9g}", "-ar", f"{RIDGE_DEG:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
+           "-hausd", f"{bounds[0]:.9g}", "-ar", f"{ridge:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
     try:
         r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
                            check=False)
@@ -342,14 +399,16 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
            timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
-           sizes: np.ndarray | None = None, edge_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, dict]:
+           sizes: np.ndarray | None = None, ridge_deg: float | None = None,
+           edge_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
     WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
     (record["budget_limited"]). `patch` (a small integer per face, 0 the wall): kept through the remesh (PATCH_REF)
     and handed back as record["patch_labels"], one per output face. `sizes` (mm, one per point): the size wanted at
     each point instead of the measured field (a plan's own sizes, WRAP-7's wall on the hex core's internal routes),
-    clamped to [hmin, hmax]."""
+    clamped to [hmin, hmax]. `ridge_deg`: the angle past which mmgs keeps an edge as an edge (RIDGE_DEG when None; a
+    clean file's own surface keeps PLAN-cfd-10's 30 degrees, LAD-cfd-tmp15)."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -369,11 +428,16 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     pin = np.zeros(len(F), np.int64) if patch is None else np.asarray(patch, np.int64)
     ref = ref + PATCH_REF * pin
 
+    ridge = RIDGE_DEG if ridge_deg is None else float(ridge_deg)
+    rec["ridge_deg"] = ridge
+    # the ridge angle is handed on only when it is not mmgs's usual one here (the wrap's)
+    kw = {} if ridge == RIDGE_DEG else {"ridge": ridge}
+
     def run(sv_, bounds_, hmax_):
         # with patches, the output triangles' references come back too (record["patch_labels"])
         if patch is None:
-            return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout), None)
-        return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout)
+            return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw), None)
+        return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw)
     W, G, gref = run(sv, bounds, hmax)
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if target and len(G) > int(target):
@@ -417,6 +481,6 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     return W, G, rec
 
 
-__all__ = ["PATCH_REF", "RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET", "WallTooBig", "hausdorff_groups",
-           "mmgs_binary", "remesh",
+__all__ = ["PATCH_REF", "RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET", "WallTooBig", "grade_sizes",
+           "hausdorff_groups", "mmgs_binary", "remesh",
            "size_field", "smooth_crossings", "too_big_words"]

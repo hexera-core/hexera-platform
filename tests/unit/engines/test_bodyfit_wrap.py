@@ -44,7 +44,8 @@ def _box(n: int = 6, size: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
     ({"wrap": {"allowed": False}}, BM.NOT_CLOSED, False),                     # the plan does not allow it
     ({}, BM.NOT_CLOSED, False),
     ({"wrap": {"allowed": True}, "flow": "internal"}, BM.NOT_CLOSED, False),  # internal flow: another build
-    ({"wrap": {"allowed": True}, "ground": {"name": "ground"}}, BM.NOT_CLOSED, False),  # a grounded body: follow-up
+    # LAD-cfd-tmp14: a body on the ground is wrapped too (its wrapped wall cut at the floor)
+    ({"wrap": {"allowed": True}, "ground": {"name": "ground"}}, BM.NOT_CLOSED, True),
 ])
 def test_the_wrapped_path_runs_only_where_the_file_needs_it_and_the_plan_allows_it(spec, rc, want):
     go, why = WRP.wanted(spec, rc)
@@ -57,6 +58,95 @@ def test_the_reason_names_what_was_wrong_with_the_file():
     assert WRP.reason_of({}, BM.FOLDED, {"crossing_triangles": 4}) == "crossing"
     assert WRP.reason_of({}, BM.FOLDED, {"folded_edges": 2}) == "folded"
     assert WRP.reason_of({}, BM.NOT_CLOSED, {}) == "not_closed"
+
+
+@pytest.mark.parametrize("rc", [BM.FAILED, -11, 1])
+def test_a_wall_stage_that_stopped_on_the_file_is_wrapped_not_a_dead_end(rc):
+    """LAD-cfd-tmp6: gmsh raising on a face, or the process dying, sends the file to the wrap (a 30-solid hull read
+    "it stopped before it finished the mesh" 43 s in), told as faces that would not mesh as drawn."""
+    go, why = WRP.wanted({"wrap": {"allowed": True}}, rc)
+    assert go and not why
+    assert WRP.reason_of({}, rc, {}) == BM.WRAP_FACES
+    assert not WRP.wanted({"wrap": {"allowed": True}}, BM.WRAP_REFUSED)[0]
+
+
+def test_the_wrap_says_why_the_solids_or_faces_were_not_meshed_as_drawn():
+    from meshpipeline.cad.alpha_wrap.words import why_wrapped
+    assert WRP.reason_of({}, BM.NOT_CLOSED, {"wrap_reason": BM.WRAP_JOIN}) == "join"
+    assert WRP.reason_of({}, BM.NOT_CLOSED, {"wrap_reason": BM.WRAP_FACES}) == "faces"
+    assert "could not be joined into one body" in why_wrapped("join")
+    assert "faces could not be meshed as drawn" in why_wrapped("faces")
+
+
+def _extent(lo, hi, largest, volume, solids=1):
+    return {"lo": list(lo), "hi": list(hi), "largest": largest, "volume": volume, "solids": solids, "faces": 10}
+
+
+def test_a_join_that_lost_the_part_is_not_kept():
+    """LAD-cfd-tmp6: the join keeps the part when its body spans the solids' box and holds the largest solid."""
+    ref = _extent((-63, -44, -852), (63, 86.5, 3.7), 178622.0, 1.14139e6, solids=30)
+    kept = _extent((-63, -44, -852), (63, 86.5, 3.7), 1.14112e6, 1.14112e6)
+    assert BM.join_lost(ref, kept) == ""
+    screw = _extent((-52.3, 1.8, -134.5), (-46.3, 4.8, -128.5), 63.0, 63.0)    # the plain join of the lab hull
+    assert "no longer spans the part" in BM.join_lost(ref, screw)
+    hollow = _extent((-63, -44, -852), (63, 86.5, 3.7), 2086.0, 2086.0)       # the box kept, the volume gone
+    assert "less than the part's largest solid" in BM.join_lost(ref, hollow)
+    # overlapping solids join into less than their sum, and that is no loss
+    assert BM.join_lost(ref, _extent(ref["lo"], ref["hi"], 9e5, 9e5)) == ""
+
+
+def test_the_join_is_tried_again_fuzzy_and_kept_only_when_it_keeps_the_part(tmp_path):
+    """LAD-cfd-tmp6 on real solids: two touching boxes and one apart join and keep the part (the plain join kept)."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("t")
+        occ = gmsh.model.occ
+        occ.addBox(0, 0, 0, 10, 10, 10)
+        occ.addBox(10, 0, 0, 10, 10, 10)
+        occ.addBox(5, 5, 5, 2, 2, 2)                    # inside the first: absorbed by the join
+        occ.synchronize()
+        rec: dict = {}
+        assert BM.join_solids(gmsh, tmp_path, {}, rec)
+        j = rec["join"]
+        assert j["rule"] == BM.RULE_JOIN and j["kept"] == 0 and j["solids"] == 3
+        assert j["tries"][0]["solids"] == 1 and abs(j["tries"][0]["volume_mm3"] - 2000.0) < 1e-6
+    finally:
+        gmsh.finalize()
+
+
+def test_pieces_touching_along_a_line_are_found_on_the_cad_before_any_wall_is_meshed():
+    """LAD-cfd-tmp6: two cubes meeting only along one edge stay two solids after the join, and that edge borders four
+    faces: the wall stage wraps the file without meshing it (no wall on it can be filled)."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("t")
+        occ = gmsh.model.occ
+        occ.addBox(0, 0, 0, 1, 1, 1)
+        occ.addBox(1, 1, 0, 1, 1, 1)
+        occ.fuse([(3, 1)], [(3, 2)])
+        occ.removeAllDuplicates()
+        occ.synchronize()
+        assert len(BM.brep_shared_curves(gmsh)) == 1
+        gmsh.clear()
+        occ.addBox(0, 0, 0, 1, 1, 1)
+        occ.addCylinder(3, 0, 0, 0, 0, 1, 0.5)                                  # a seam: one face on both sides
+        occ.synchronize()
+        assert BM.brep_shared_curves(gmsh) == []
+    finally:
+        gmsh.finalize()
+
+
+def test_a_fill_stuck_on_a_crossing_nothing_could_change_is_not_tried_again():
+    # LAD-cfd-tmp8: the point named, no column lowered there - the other filler meets the same surface
+    stuck = {"filler_hxt_retries": [{"points_mm": [[1.0, 2.0, 3.0]], "columns_lowered": 0, "why": "HXT 3D mesh failed"}]}
+    assert WRP.stuck_crossing(stuck)
+    assert not WRP.stuck_crossing({"filler_hxt_retries": [{"points_mm": [[1.0, 2.0, 3.0]], "columns_lowered": 4}]})
+    assert not WRP.stuck_crossing({"filler_hxt_retries": [{"points_mm": [], "columns_lowered": 0}]})
+    assert not WRP.stuck_crossing({"why": "gmsh stopped"})
 
 
 def test_bare_points_reach_the_builder_through_a_file_not_a_patch(tmp_path):
@@ -518,3 +608,14 @@ def test_a_round_zero_past_the_ceiling_is_not_delivered(tmp_path):
                                 routes=[{"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_000_000}])
     assert best is None
     assert "its mesh came out at 46,000,000 cells, past the 20,000,000 built without asking" in rec["wrap"]["refused"]
+
+
+def test_route_b_is_not_started_past_twice_a_sound_mesh():
+    # LAD-cfd-tmp10: a sound cube mesh of 2.68 M cells; B's tetrahedra from 970,762 wall triangles about 14.6 M
+    from meshpipeline.engines.bodyfit import runner as R
+    sound = {"mesh_ok": True, "cells": 2_680_000, "fatal": []}
+    why = R.b_oversized((sound, None, {"why": "gmsh stopped"}), 970_762)
+    assert "2,680,000" in why and "14,561,430" in why
+    assert R.b_oversized((sound,), 100_000) == ""                                   # 1.5 M: B may run
+    assert R.b_oversized(({"why": "no mesh"}, None), 970_762) == ""                 # nothing sound: B may run
+    assert R.b_oversized(({"mesh_ok": True, "cells": 2_680_000, "fatal": ["negative-volume cells"]},), 970_762) == ""

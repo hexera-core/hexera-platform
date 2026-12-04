@@ -1493,6 +1493,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     stack.bands = step_bands(stack, rec)
     # the filler surface may not cross itself: where it does (two layer tops meeting across a slot, a top through a
     # step), the stack is cut on the triangles involved, and a node cut under MIN_SCALE has no layers
+    prev_at: np.ndarray | None = None
     for it in range(UNTANGLE_PASSES):
         if not stack.layered.any() or n == 0:
             break
@@ -1510,6 +1511,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
             rec[f"meet_through_pass_{it}"] = int(len(through))
         if not len(bad) and not len(through):
             break
+        # the crossing triangles' corners: when the last cut moved none of them, the crossing is not the stack's (the
+        # wall itself, LAD-cfd-tmp8) - cutting the same columns again would only thin the layers round it
+        at = np.sort(Pf[F[bad]].reshape(-1, 3).round(9), axis=0)
+        if not len(through) and prev_at is not None and at.shape == prev_at.shape and np.array_equal(at, prev_at):
+            rec["filler_crossings_not_the_stack"] = int(len(bad))
+            break
+        prev_at = at
         owners = _owners_of_filler(stack)[bad]
         nodes = np.unique(np.concatenate([stack.T[owners].ravel(), through]))
         stack.s[nodes] *= UNTANGLE_CUT

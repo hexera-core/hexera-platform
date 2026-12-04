@@ -48,14 +48,15 @@ def test_the_wake_keeps_cubes_no_larger_than_its_cell():
     assert HX.wake_level(0.32, 1e-9, 5) == 5
 
 
-def test_the_cut_leaves_a_band_two_first_cells_thick_at_its_thinnest():
+def test_the_cut_leaves_a_band_its_first_cells_thick_at_its_thinnest():
+    assert HX.BAND_FIRST_CELLS == 1.5                          # LAD-cfd-tmp4: the band grows from the top's size
     cut = HX.cut_distance(0.004, 0.01)
-    assert cut == pytest.approx(0.004 + (2.0 - 0.366) * 0.01)
-    # a kept cube of the wall cell, its face parallel to the wall: the band under it is two wall cells
+    assert cut == pytest.approx(0.004 + (HX.BAND_FIRST_CELLS - 0.366) * 0.01)
+    # a kept cube of the wall cell, its face parallel to the wall: the band under it is BAND_FIRST_CELLS wall cells
     centre = cut + HX.HALF_DIAGONAL * 0.01
     assert centre - 0.005 - 0.004 == pytest.approx(HX.BAND_FIRST_CELLS * 0.01, abs=1e-5)
-    taken = HX.cut_cells([0.01, 0.025, 0.05], [0.01, 0.01, 0.01], 0.004, 0.01)
-    assert taken.tolist() == [True, True, False]              # 0.025 < 0.02034 + 0.00866
+    taken = HX.cut_cells([0.01, 0.02, 0.05], [0.01, 0.01, 0.01], 0.004, 0.01)
+    assert taken.tolist() == [True, True, False]              # 0.02 < 0.01534 + 0.00866
 
 
 def test_the_band_top_is_the_wall_cell_unless_the_last_layer_is_too_thin():
@@ -85,7 +86,7 @@ def test_plan_core_from_the_plan():
     assert c["levels"] == 5 and c["cube_max_m"] == pytest.approx(0.32)
     assert c["block_counts"] == [12, 3, 3]
     assert c["stack_m"] == pytest.approx(0.001 * (1.2 ** 5 - 1) / 0.2)
-    assert c["cut_m"] == pytest.approx(c["stack_m"] + 1.634 * 0.01)
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + (HX.BAND_FIRST_CELLS - HX.FACE_MARGIN) * 0.01)
     assert c["top_m"] == 0.01
     assert c["wake_level"] == 4
     assert HX.plan_core(_spec(layers=0))["stack_m"] == 0.0
@@ -123,7 +124,51 @@ def test_the_finest_cube_is_the_wall_cell():
     c = HX.plan_core(_spec())
     assert c["cube_min_m"] == 0.01 and c["cube_max_m"] == pytest.approx(0.01 * 2 ** c["levels"])
     assert c["cube_max_m"] <= 0.32
-    assert c["cut_m"] == pytest.approx(c["stack_m"] + 1.634 * 0.01)    # the band: two wall cells at its thinnest
+    # the band: BAND_FIRST_CELLS wall cells at its thinnest
+    assert c["cut_m"] == pytest.approx(c["stack_m"] + (HX.BAND_FIRST_CELLS - HX.FACE_MARGIN) * 0.01)
+
+
+# ------------------------------------------------- the cubes follow the wall's size (LAD-cfd-tmp1), the band (tmp4)
+def test_each_wall_triangle_asks_for_cubes_by_its_own_size():
+    w = 0.016
+    k = HX.size_class([0.02, 0.016, 0.009, 0.006, 0.004, 0.0005], w, max_finer=3)
+    assert k.tolist() == [0, 0, 0, 1, 2, 3]          # floor(log2(wall / size)), never past the most halvings asked
+    assert HX.size_class([0.0005], w, max_finer=0).tolist() == [0]   # 0: one cube size, the wall cell
+
+
+def test_the_join_over_finer_triangles_is_the_band_grown_from_them():
+    w, g = 0.016, 0.15
+    grown = 1.0 - g * (HX.BAND_FIRST_CELLS - HX.FACE_MARGIN)
+    assert HX.join_size(w / 4, g, w) == pytest.approx(w / 4 / grown)
+    assert HX.join_size(w, g, w) == w                # never over the wall cell
+    # the power-of-two step of the wall cell nearest that size, never finer than the triangles' own class
+    assert [HX.join_level(k, w, g, 0.01) for k in (0, 1, 2)] == [0, 1, 2]
+    assert HX.join_level(3, w, 0.6, 0.01) < 3        # a fast-growing band meets coarser cubes
+
+
+def test_finer_cube_levels_reach_past_their_own_cut():
+    w, g, n, stack = 0.016, 0.15, 5, 0.02
+    assert HX.class_levels(w, g, n, 0, stack) == []   # the wall cell's own triangles: the plain levels serve them
+    lv = HX.class_levels(w, g, n, 2, stack)
+    assert [k for _r, k in lv] == [n + 2, n + 1]     # finest first, one level per halving
+    r = [d for d, _k in lv]
+    assert r == sorted(r)
+    cut = HX.cut_distance(stack, HX.join_size(w / 4, g, w))
+    assert all(d >= cut + HX.JOIN_REACH * w / 2 ** j for d, j in zip(r, (2, 1), strict=True))
+
+
+def test_the_cut_follows_the_band_size_where_it_is_given():
+    stack, w = 0.02, 0.016
+    d, e = [0.035], [0.004]                           # a fine cube 15 mm over the stack
+    assert HX.cut_cells(d, e, stack, w).tolist() == [True]                 # cut on the wall cell: too near
+    assert HX.cut_cells(d, e, stack, w, size_m=[0.004]).tolist() == [False]  # on its own band size: kept
+    assert HX.cut_cells(d, e, stack, w, size_m=[1.0]).tolist() == [True]     # never cut on more than the wall cell
+
+
+def test_the_band_grows_to_the_wall_cell_within_its_grading_cells():
+    assert HX.BAND_GRADE_CELLS > 0
+    assert HX.band_grade_mm(16.0) == pytest.approx(HX.BAND_GRADE_CELLS * 16.0)
+    assert HX.band_grade_mm(-1.0) == 0.0
 
 
 def test_the_words_for_each_filler():

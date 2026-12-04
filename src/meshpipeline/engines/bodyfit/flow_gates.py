@@ -156,6 +156,12 @@ def _gate_wall_function_layer(ctx: GateCtx) -> tuple[bool, str]:
     return True, ""
 
 
+def wall_function_judged_by_y_plus(lost: dict) -> bool:
+    """LAD-cfd-tmp11: whether the stack the layer row judged short is a wall-function stack - judged by y+ on the wall's
+    area instead (layer_census.y_plus_figures, told with the result), not by its height against the plan."""
+    return str((lost or {}).get("treatment") or "") == "functions"
+
+
 def _gate_layer_stack(ctx: GateCtx) -> tuple[bool, str]:
     """CFDREQ-28 on cfMesh: the same judgement as snappyHexMesh's - the planned stack kept on under the layer row's
     share of the wall is refused, so when both engines' meshes miss it the one whose wall is nearer the bar is
@@ -163,6 +169,10 @@ def _gate_layer_stack(ctx: GateCtx) -> tuple[bool, str]:
     from meshpipeline.engines.cfd_requirements import STACK_KEPT_PCT, stack_lost
     got = stack_lost(ctx.workspace, ctx.manifest_or_load().get("quality") or {})
     if not got:
+        return True, ""
+    if wall_function_judged_by_y_plus(got):
+        # LAD-cfd-tmp11: a wall-function stack is judged by y+ on wall area, said with the result (its words carry the
+        # advice where the band holds too little of the wall) - a solver runs the mesh, so it is never refused for this
         return True, ""
     return False, refuse(
         f"The {got['layers']}-layer stack was kept on {got['coverage_pct']:.1f}% of the wall, under the "

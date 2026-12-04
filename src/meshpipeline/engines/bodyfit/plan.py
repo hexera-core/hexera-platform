@@ -224,6 +224,23 @@ def default_stack(wall_m: float) -> tuple[int, float, float]:
     return n, LAST_LAYER_REL * float(wall_m) / g ** (n - 1), g
 
 
+#: LAD-cfd-tmp11: the tallest first layer (a share of the wall cell) the layer builder holds on an even triangle of the
+#: wall cell - prism_layers.FLAT_TOP x the triangle's width (the square root of its area, (sqrt(3) / 4) ** 0.5 of its
+#: edge). The external plan sized a wall-function layer under cfd_requirements.FIRST_CAP_REL (0.6) of the wall cell; the
+#: builder then cut it nearly everywhere (lab, 4 Dec: two vehicles planned one 3.3-3.6 mm layer on 5.5-9.7 mm cells,
+#: built at a median 0.24 of it)
+BUILDER_FIRST_REL = 0.45 * (3 ** 0.5 / 4) ** 0.5
+RULE_HOLD = "LAD-cfd-tmp11"
+#: on a wrapped wall the builder plans each column at most LOCAL_PLAN_MARGIN (prism_layers, CFDREQ-56) of its own hold
+WRAPPED_HOLD_MARGIN = 0.9
+
+
+def builder_first_rel(wrapped: bool) -> float:
+    """LAD-cfd-tmp11: the tallest wall-function first layer the hex core's layer builder holds, as a share of the
+    wall cell (BUILDER_FIRST_REL, x WRAPPED_HOLD_MARGIN on a wrapped wall)."""
+    return BUILDER_FIRST_REL * (WRAPPED_HOLD_MARGIN if wrapped else 1.0)
+
+
 def stack_height(first_m: float, growth: float, n: int) -> float:
     g = float(growth)
     return float(first_m) * n if g <= 1.0001 else float(first_m) * (g ** n - 1.0) / (g - 1.0)
@@ -248,8 +265,13 @@ def jump_words(first_m: float, growth: float, n: int, wall_m: float) -> str:
     top = TOP_MIN_REL * h
     if first_m <= 0 or h <= 0 or last >= top:
         return ""
-    out = (f"the last layer is about {_mm(last)} against cells of about {_mm(h)} next to it, a jump of about "
-           f"{h / last:.0f} times")
+    # LAD-cfd-tmp5: the jump the result measures (layer_census.core_jump: the cell just above the last layer over the
+    # last layer's height), foreseen: a cell over a wall triangle of the wall cell stands about FIRST_CELL_PER_SIZE of
+    # it tall, whatever fills the air (the triangle's own size sets it, so only the stack can close the jump)
+    from meshpipeline.engines.bodyfit.hexcore import FIRST_CELL_PER_SIZE
+    over = FIRST_CELL_PER_SIZE * h
+    out = (f"the last layer is about {_mm(last)} high and the cells just above it about {_mm(over)}, a jump of "
+           f"about {over / last:.0f} times its height")
     k = 1 + math.ceil(math.log(top / float(first_m)) / math.log(g)) if g > 1.0001 else None
     if k is not None and k <= MAX_LAYERS:
         return out + f"; about {k} layers growing {g:.3g} would close it"
@@ -261,12 +283,33 @@ WRAP_LAYERS_WORDS = ("your file is wrapped into one closed surface first, and wh
                      "fewer layers fit; the result says how many were built")
 
 
+def hold_first(ask, fit: dict, wall_m: float, hold_rel: float) -> dict:
+    """LAD-cfd-tmp11: a wall-function fit whose first layer is taller than the layer builder holds on the wall cell
+    (`hold_rel` of it) is planned at that height - still wall functions, its y+ said, and where that y+ falls under the
+    wall-function range the advice for an all-y+ wall treatment (never a switch to a resolved wall, never a refusal).
+    Any other fit unchanged. Called only when no first layer was typed (a typed one is the user's)."""
+    from meshpipeline.engines import cfd_requirements as CR
+    from meshpipeline.engines.layer_census import ALL_Y_PLUS_ADVICE, wall_functions_floor
+    hold = float(hold_rel) * float(wall_m)
+    if str(fit.get("treatment") or "") != "functions" or float(fit["first_m"]) <= hold * (1 + 1e-9):
+        return fit
+    how = ask.how or {}
+    yp = CR.y_plus_of(hold, how, ask.y_plus) if how else float(fit["y_plus"]) * hold / float(fit["first_m"])
+    why = f"the {_mm(wall_m)} cells at the wall hold a first layer no thicker than {_mm(hold)}"
+    lo = wall_functions_floor()
+    if yp < lo:
+        why += f"; its first cell sits under the wall-function range (y+ {lo:g} and up): {ALL_Y_PLUS_ADVICE}"
+    return {**fit, "first_m": hold, "y_plus": yp, "why": why, "held_by_builder": True, "rule_hold": RULE_HOLD}
+
+
 def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None,
-               top_rel: float | None = None, wrapped: bool = False) -> dict:
+               top_rel: float | None = None, wrapped: bool = False, hold_rel: float | None = None) -> dict:
     """CFDREQ-55: {layers, first_m, growth, treatment, words} for this wall cell. `ask` is the
     attempt's cfd_requirements.Ask, or None (nothing asked: the default stack). `top_rel`: the tallest last layer the
     caller's builder keeps, as a share of the wall cell (CFDREQ-915; internal route iP). `wrapped`: the file will be
-    wrapped first (LAD-cfd-30) - a count asked is told that the wrap may cut it (CFDREQ-new12)."""
+    wrapped first (LAD-cfd-30) - a count asked is told that the wrap may cut it (CFDREQ-new12). `hold_rel`
+    (LAD-cfd-tmp11): the tallest wall-function first layer the caller's builder holds, as a share of the wall cell
+    (hold_first)."""
     if ask is None:
         n, first, g = default_stack(wall_m)
         return {"layers": n, "first_m": first, "growth": g, "treatment": "ours",
@@ -302,6 +345,8 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         # INTERNAL (bodyfit-internal): cap_rel - the thickest first layer as a share of the wall cell, when the caller's
         # cells over the stack are not the wall cell (CFDREQ-60: tetrahedra 0.44 of a triangle high)
         fit = CR.wall_fit(ask, float(first), float(wall_m), **({"cap_rel": float(cap_rel)} if cap_rel else {}))
+        if hold_rel and ask.first_m is None:
+            fit = hold_first(ask, fit, float(wall_m), float(hold_rel))
         first = float(fit["first_m"])
         treatment = str(fit["treatment"])
         if ask.first_m is not None and ask.y_plus is None and (ask.regime or {}).get("treatment") in (
@@ -660,7 +705,10 @@ def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> 
 
 
 def plan_words(plan: Mapping) -> str:
-    return (f"Mesh plan: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
+    # LAD-cfd-tmp3: "Hex core plan" only when the cubes are chosen for this plan (hexcore.choose); else what it builds
+    from meshpipeline.engines import cell_census as CC
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    return (f"{CC.plan_lead(HX.choose(plan)[0])}: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
             f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells")
 
 

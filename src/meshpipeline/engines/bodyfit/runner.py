@@ -53,6 +53,28 @@ NOT_CLOSED_RC = 3
 FOLDED_RC = 5
 #: what route B needs left of the run's time to be worth starting
 B_MIN_SECONDS = 120
+#: LAD-cfd-tmp10: route B (tetrahedra from the wall's own triangles, then snappyHexMesh's layers) is not started when a
+#: sound mesh is already built and B's tetrahedra are priced (wrapped_run.TETS_CELLS_PER_WALL_TRIANGLE) past B_OVER_SOUND
+#: times its cells (lab, 4 Dec: a 970,762-triangle hull, its cube mesh sound at 2.68 M cells in 22 minutes; route B
+#: then built 14.5 M tetrahedra in 31 minutes, with broken cells, and lost the pick)
+B_OVER_SOUND = 2.0
+RULE_B_SIZE = "LAD-cfd-tmp10"
+
+
+def b_oversized(built, wall_triangles: int) -> str:
+    """LAD-cfd-tmp10: why route B is not started (the first sound route of `built` and B's priced cells), "" when it
+    may be."""
+    from meshpipeline.engines.bodyfit.wrapped_run import TETS_CELLS_PER_WALL_TRIANGLE
+    sound = next((r for r in built if r and "mesh_ok" in r and not r.get("fatal") and int(r.get("cells") or 0) > 0),
+                 None)
+    if sound is None or wall_triangles <= 0:
+        return ""
+    have = int(sound["cells"])
+    est = int(TETS_CELLS_PER_WALL_TRIANGLE * wall_triangles)
+    if est <= B_OVER_SOUND * have:
+        return ""
+    return (f"not started: a sound mesh of {have:,} cells is built, and tetrahedra from the wall's {wall_triangles:,} "
+            f"triangles would make about {est:,} cells")
 #: the cell kinds checkMesh counts, carried on every route's record (LAD-cfd-24's rows)
 CELL_TYPES = ("hexahedra", "prisms", "pyramids", "tetrahedra", "polyhedra")
 #: LAD-cfd-21: the fill probe's time (route B's plain fill took 9-15 s on the 300k-560k triangle board walls)
@@ -205,7 +227,9 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
     from meshpipeline.engines.layer_census import census, first_layer_quality
     if layers <= 0:
         return {}
-    per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m)
+    plan = _spec_of(ws)
+    visc = float(plan.get("wall_visc_m") or 0.0)
+    per, why = census(ws / "constant" / "polyMesh", layers, walls, planned_first_m=first_m, visc_m=visc or None)
     if not per:
         return {"layers_requested": layers, "layer_coverage_source": "unmeasured", "layer_census_note": why}
     faces = sum(v["faces"] for v in per.values()) or 1
@@ -231,7 +255,26 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
     vs = [(float(v["first_vs_plan"]), float(v["area_m2"])) for v in per.values() if v.get("first_vs_plan") is not None]
     if vs:
         out["layer_first_vs_plan"] = round(sum(a * b for a, b in vs) / max(sum(b for _a, b in vs), 1e-300), 3)
+    # LAD-cfd-tmp11: the first cell's y+ by wall area, and for a wall-function stack the sentence when the band holds
+    # too little of the wall
+    from meshpipeline.engines.layer_census import y_plus_figures, y_plus_words
+    yfig = y_plus_figures(per)
+    if yfig:
+        out["layer_y_plus"] = yfig
+        if str(plan.get("layer_treatment") or "") == "functions":
+            words = y_plus_words(yfig)
+            if words:
+                out["layer_y_plus_words"] = words
     return out
+
+
+def _spec_of(ws: Path) -> dict:
+    """The plan the run was given (bodyfit_spec.json), {} when it cannot be read."""
+    try:
+        got = json.loads((Path(ws) / "bodyfit_spec.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def _stopped_words(exc: subprocess.TimeoutExpired) -> str:
@@ -283,7 +326,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "nodes_lowered_flat_top", "nodes_lowered_top_shape", "slot_rule",
                                           "wall_slot_thinned_share", "wall_slot_bare_share", "slot_scale_min",
                                           "slot_first_layer_min_mm", "slot_gap_max_mm", "first_cells",
-                                          "nodes_bare_asked", "plan_scale_min", "plan_scale_p50")
+                                          "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
+                                          "filler_hxt_retries", "filler_crossings_not_the_stack")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -726,10 +770,16 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                 shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
             else:
                 _keep(ws, "A")
+            too_big = b_oversized((p, a2, a), int(surf.get("triangles") or 0))
             if not hxt_fills:
                 b = {"route": "B", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
                 record["routes"].append(b)
                 log_lines.append(f"[bodyfit] route B: {b['why']}")
+            elif too_big:
+                # LAD-cfd-tmp10: never minutes on a mesh several times the sound one already built
+                b = {"route": "B", "why": too_big, "rule": RULE_B_SIZE}
+                record["routes"].append(b)
+                log_lines.append(f"[bodyfit] route B: {too_big}")
             elif route_deadline() - time.monotonic() >= B_MIN_SECONDS:
                 b = _route(ws, "B", spec, bashrc=bashrc, deadline=route_deadline(), threads=threads)
                 record["routes"].append({k: v for k, v in b.items() if k != "quality"})
@@ -785,11 +835,19 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         # CFDREQ-908: what the mesh is made of, by cell kind
         from meshpipeline.engines import cell_census as CC
         q["cell_census"] = CC.census(q)
+        # LAD-cfd-tmp11: the kinds by volume too (the band's many small cells make a share by count mislead)
+        from meshpipeline.engines.cfd_cell_measures import kind_volume_shares
+        vshare = kind_volume_shares(ws)
+        if vshare:
+            q["cell_census_volume_pct"] = vshare
         # its prisms are the wall layers and its cubes the fill: the result's line and engine name say so (CC.line)
         q["cell_census_layered"] = True
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
         bare = P.no_layer_words(q.get("layer_area_any_pct"))
         record["pick"]["no_layer_words"] = bare
+        if q.get("layer_y_plus_words"):
+            # LAD-cfd-tmp11: told with the result, never a refusal
+            record["pick"]["y_plus_words"] = q["layer_y_plus_words"]
         q["bodyfit"] = {"route": built["route"], "why": built["why"], "no_layer_words": bare,
                         "routes": record["routes"], "filler": record.get("filler"),
                         # ENG-14: what the wall stage mended (triangles, the largest move in mm and in wall cells)

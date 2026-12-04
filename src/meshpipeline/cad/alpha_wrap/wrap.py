@@ -200,5 +200,118 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         alpha *= ALPHA_STEP
 
 
-__all__ = ["ALPHA_MAX_SHARE", "ALPHA_SHARE", "BINARY", "HOLLOW_SHARE", "HOLLOW_THICK", "OFFSET_SHARE", "RULE",
-           "WrapRefused", "Wrapped", "binary", "hollow_share", "run_alphawrap", "sizes", "wrap_outside"]
+#: LAD-cfd-tmp16: THE SMALLEST GAP THAT CLOSES THE BODY. After the wrap that stays outside, the wrap size steps down
+#: (halved, then once between the last that leaked and the last that held) while the body stays closed; at most this
+#: many extra wraps, never below GAP_FLOOR_STEPS halvings of the first size, never past SKIN_FACES_MAX predicted faces
+GAP_RULE = "LAD-cfd-tmp16"
+GAP_EXTRA_WRAPS = 4
+GAP_FLOOR_STEPS = 3
+#: a skin's faces grow as 1 / alpha^2; a finer wrap predicted past this many faces is not tried (said)
+SKIN_FACES_MAX = 4_000_000
+#: a smaller wrap LEAKED when its enclosed volume falls short of the held wrap's by more than this many held wrap sizes
+#: times the held skin's area: carving finer concave detail removes at most a layer about one wrap size deep over the
+#: skin; air let inside the body through a gap removes the body's hollow
+LEAK_LAYER_ALPHAS = 1.0
+#: ...and the geometric midpoint is tried only when the last leak and the last hold differ by more than this factor
+GAP_REFINE_RATIO = 1.5
+
+
+def _skin_reading(V: np.ndarray, F: np.ndarray) -> tuple[float, float]:
+    """(enclosed volume, area) of a wrap's outward skin, mm^3 and mm^2."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import volumes
+    T = V[F]
+    a = 0.5 * float(np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1).sum())
+    return float(np.abs(volumes(V, F)).sum()), a
+
+
+def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: float = 0.0,
+                 exe: str | None = None, timeout: float = 600.0) -> Wrapped:
+    """LAD-cfd-tmp16: THE SMALLEST GAP THAT CLOSES THE BODY. The wrap that stayed outside (`held`) seals every gap under
+    2 alpha, whatever the body's real leaks are; features wider than the true leaks but under that (a joint groove)
+    are rounded off. The wrap size steps down while the body stays closed: a finer wrap holds when it passes the hollow
+    guard and its enclosed volume falls short of the held one's by no more than LEAK_LAYER_ALPHAS x the held wrap size
+    x its area; it LEAKED otherwise (air got inside the body). Halved until a leak, the floor (GAP_FLOOR_STEPS halvings,
+    and `floor_alpha`) or the face limit; then once between the last leak and the last hold. Bounded by sizes and
+    counts, never by the clock (REPEATABLE). Returns the finest wrap that held (`held` itself when none did), its record
+    carrying "gap": every try, the gap used and why the stepping stopped."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
+    workdir = Path(workdir)
+    a0, offset = held.alpha, held.offset
+    vol0, area0 = _skin_reading(held.V, held.F)
+    faces0 = max(int(len(held.F)), 1)
+    lowest = max(a0 / ALPHA_STEP ** GAP_FLOOR_STEPS, float(floor_alpha))
+    steps = list(held.record.get("steps") or [])
+    # a wrap size that already leaked on the way up (the hollow guard) bounds the stepping from below
+    leaked = max((float(s["alpha_mm"]) for s in steps[:-1] if s.get("hollow_share") is not None
+                  and float(s["hollow_share"]) > HOLLOW_SHARE), default=None)
+    best = held
+    tries: list[dict] = []
+    gap: dict = {"rule": GAP_RULE, "first_alpha_mm": round(a0, 6), "volume_mm3": round(vol0, 3),
+                 "leak_volume_mm3": round(LEAK_LAYER_ALPHAS * a0 * area0, 3), "tries": tries}
+    stop = ""
+    deadline = time.monotonic() + float(timeout)
+    while len(tries) < GAP_EXTRA_WRAPS:
+        if leaked is None:
+            alpha = best.alpha / ALPHA_STEP
+        elif best.alpha / leaked > GAP_REFINE_RATIO:
+            alpha = float(np.sqrt(best.alpha * leaked))
+        else:
+            stop = stop or "leak"
+            break
+        if alpha < lowest * 0.9999:
+            stop = "floor"
+            break
+        predicted = int(faces0 * (a0 / alpha) ** 2)
+        if predicted > SKIN_FACES_MAX:
+            stop = "faces"
+            gap["faces_predicted"] = predicted
+            break
+        out_stl = workdir / "wrap_skin_try.stl"
+        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=max(30.0, deadline - time.monotonic()), exe=exe)
+        t = {"alpha_mm": round(alpha, 6), "seconds": r.get("seconds"), "faces": r.get("faces")}
+        tries.append(t)
+        if not r["ok"]:
+            # the program failing (or its own clock) at a finer size is no leak: the held wrap stands, and is said
+            t["failed"] = str(r.get("why") or "")
+            stop = "failed"
+            break
+        V, F = read_wall(out_stl)
+        V, F, _kept = keep_main_outward(V, F)
+        vol, _area = _skin_reading(V, F)
+        guard = hollow_share(V, F, offset)
+        t.update(volume_mm3=round(vol, 3), hollow_share=guard["share_under_limit"])
+        if guard["hollow"] or vol0 - vol > LEAK_LAYER_ALPHAS * a0 * area0:
+            t["leaked"] = True
+            leaked = alpha
+            stop = "leak"
+            continue
+        out_stl.replace(workdir / "wrap_skin.stl")
+        best = Wrapped(V, F, alpha, offset, {**held.record, "alpha_mm": alpha, "guard": guard,
+                                             "skin_triangles": int(len(F))})
+    if not stop:
+        stop = "tries"
+    gap.update(alpha_mm=round(best.alpha, 6), sealed_gap_mm=round(2.0 * best.alpha, 4), stopped=stop,
+               leaked_at_mm=round(2.0 * leaked, 4) if leaked is not None else None)
+    best.record = {**best.record, "gap": gap}
+    return best
+
+
+def gap_words(gap: dict) -> str:
+    """What the stepping down found, said after the sealed gap: the smallest that closes the part, or why it was not
+    tried smaller."""
+    from meshpipeline.cad.alpha_wrap.words import _mm
+    if not isinstance(gap, dict) or not gap.get("sealed_gap_mm"):
+        return ""
+    stop = gap.get("stopped")
+    if stop == "leak" and gap.get("leaked_at_mm"):
+        return f"That is the smallest gap that keeps your part closed: at {_mm(gap['leaked_at_mm'])} air got inside it."
+    if stop == "faces":
+        return "A smaller gap was not tried: the wrapped surface would have been too large to mesh in a sensible time."
+    if stop == "failed":
+        return "A smaller gap could not be tried: the finer wrap did not finish."
+    return "Your part stays closed at that size; it was not tried smaller."
+
+
+__all__ = ["ALPHA_MAX_SHARE", "ALPHA_SHARE", "BINARY", "GAP_RULE", "HOLLOW_SHARE", "HOLLOW_THICK", "OFFSET_SHARE",
+           "RULE", "WrapRefused", "Wrapped", "binary", "gap_words", "hollow_share", "run_alphawrap", "sizes",
+           "smallest_gap", "wrap_outside"]

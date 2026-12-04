@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import struct
 from pathlib import Path
 from types import SimpleNamespace
@@ -1129,7 +1130,9 @@ def test_layer_count_row_says_where_measured_once_and_the_jump():
     from meshpipeline.engines import cfd_requirements as CR
     from meshpipeline.engines.bodyfit import plan as P
     jump = P.jump_words(5e-5, 1.2, 5, 3.3e-3)
-    assert "about 0.104 mm against cells of about 3.3 mm" in jump and "a jump of about 32 times" in jump, jump
+    # LAD-cfd-tmp5: the jump the result measures (the cell just above the last layer, by its height), foreseen
+    assert "about 0.104 mm high and the cells just above it about 1.65 mm" in jump, jump
+    assert "a jump of about 16 times its height" in jump, jump
     assert "about 14 layers growing 1.2 would close it" in jump
     assert P.jump_words(5e-4, 1.2, 5, 3.3e-3) == ""                           # reaches the core: nothing said
     got = CR._layers_row(_first_req(), {"layer_coverage_pct": 100.0, "layers_requested": 5, "layers_mean": 5.0},
@@ -1137,7 +1140,8 @@ def test_layer_count_row_says_where_measured_once_and_the_jump():
     assert got["met"] is True and got["delivered"].startswith("counted on the built mesh, the layers stand on 100%")
     assert "prism layers on the body" not in got["delivered"] and jump in got["delivered"], got
     line = MR.line({**got, "asked": "5 boundary layers"})
-    assert line.count("5 ") == 1 and "a jump of about 32 times" in line, line   # the count said once
+    # the count said once: a bare 5, not the 5 that ends a size such as 1.65
+    assert len(re.findall(r"(?<![\d.])5 ", line)) == 1 and "a jump of about 16 times" in line, line
 
 
 def test_hex_core_plan_says_the_jump_where_the_count_is_set():
@@ -1147,7 +1151,7 @@ def test_hex_core_plan_says_the_jump_where_the_count_is_set():
     lay = P.layer_plan(ask, 3.3e-3, 0.05, "the inlet's hydraulic diameter", cap_rel=0.44)
     assert lay["layers"] == 5 and lay["first_m"] == pytest.approx(5e-5)
     row = ask.rows["r1"]
-    assert row["status"] == "applied" and "a jump of about 32 times" in row["built"] and row["jump"], row
+    assert row["status"] == "applied" and "a jump of about 16 times" in row["built"] and row["jump"], row
 
 
 _WATER_PIPE = ("Internal flow through the pipe, confirmed by the user on the geometry stage. "
