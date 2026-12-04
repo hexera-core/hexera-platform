@@ -6621,7 +6621,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 hi_e = (sizing or {}).get("high_mm")
                 lo_e = (sizing or {}).get("low_mm")
                 stop_f = {w.box for w in rings if w.box} | annuli
-                ring_c = {w.ring for w in rings if w.ring}
+                ring_c = {c for w in rings for c in (w.ring_parts or ([w.ring] if w.ring else []))}
 
                 def ok_len(ln: float, n_: int, x: int | None = None) -> bool:
                     """Inside the user's edges, and (SHMESH-51o48) no coarser than the size the rules gave the faces
@@ -6822,7 +6822,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         for w in rings:
             # SHMESH-39: the field grows out from the ring at the ring's own element length
             if w.out_mm < rows[w.owner]["size_mm"]:
-                arcs_by.setdefault(float(f"{w.out_mm:.6g}"), []).append(w.ring)
+                arcs_by.setdefault(float(f"{w.out_mm:.6g}"), []).extend(w.ring_parts or [w.ring])
         for h_mm, surfs in sorted(const_by.items()):
             fid = gmsh.model.mesh.field.add("Constant")
             gmsh.model.mesh.field.setNumber(fid, "VIn", h_mm / mm)

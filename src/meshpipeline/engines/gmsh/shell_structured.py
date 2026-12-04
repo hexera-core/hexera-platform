@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -137,6 +138,14 @@ class Washer:
     even_under: float = 0.0         # SHMESH-51o75: the user's shortest edge (model units): rows in ratio go even under it
     curved: bool = False            # SHMESH-122: a round hole of a curved face (its ring drawn on the face, nodes on it)
     tol: float = 0.0                # ... how far its rim may lie from its circle (share of r; 0: CIRCLE_TOL)
+    loop: Any = None                # SHMESH-145: a hole of any shape - its rim's points in loop order (model units)
+    loop_out: Any = None            # ... and its ring's: each rim point carried out across the face by the ring's width
+    loop_base: Any = None           # ... the rim point each ring point was carried out from
+    loop_splits: list = field(default_factory=list)  # ... where its ring is cut into one piece per rim curve (ring points)
+    loop_mids: Any = None           # ... each rim curve's middle point, and (loop_piece) the ring piece facing it
+    loop_piece: list = field(default_factory=list)
+    loop_corner: list = field(default_factory=list)  # ... its O-grid corners: (ring point of the corner, rim corner point)
+    ring_parts: list = field(default_factory=list)   # ... after the imprint: the ring's pieces, in that order
 
     @property
     def boxed2(self) -> bool:
@@ -198,6 +207,12 @@ def _flat(gmsh, t: int) -> bool:
 #: CURVED_POINTS points each put on the face), drawn into the face with a fuzzy tolerance of twice the spline's own
 #: largest gap from the face; the ring's nodes stay on the face (ring_mesh)
 CURVED_WASHERS = True
+#: SHMESH-142: A ROUND HOLE OF SPLINE PIECES IN A FLAT FACE TAKES A WASHER. Its rim is not one exact circle (CIRCLE_TOL)
+#: but lies within CURVED_TOL of one: its ring is laid onto the face as a curved face's is. Why: on a customer part two
+#: holes of 20-25 mm drawn as 4-5 B-splines had no ring ("not round: not a four-sided hole of straight edges").
+#: Off: on that part the one hole it found round then failed its ring ("hole and ring nodes do not face each other")
+#: and the face beside it came out with 20 mm triangles
+SPLINE_ROUND_WASHERS = False
 CURVED_TOL = 0.02
 CURVED_POINTS = 48
 
@@ -230,6 +245,9 @@ def _circle_curved(gmsh, curves: list[int]) -> tuple[np.ndarray, float, np.ndarr
 def _ring_points(gmsh, w: Washer, t: int) -> np.ndarray:
     """SHMESH-122: a curved face's ring: CURVED_POINTS points of its circle (from its x axis round its normal), each put
     on face t."""
+    if w.loop_out is not None:
+        on, _uv = gmsh.model.getClosestPoint(2, t, np.asarray(w.loop_out, dtype=float).ravel().tolist())
+        return np.asarray(on, dtype=float).reshape(-1, 3)
     e2 = np.cross(w.normal, w.xaxis)
     th = np.linspace(0.0, 2 * math.pi, CURVED_POINTS, endpoint=False)
     Q = w.centre + w.R * (np.cos(th)[:, None] * w.xaxis + np.sin(th)[:, None] * e2)
@@ -264,6 +282,406 @@ def _circle_of(gmsh, curves: list[int]) -> tuple[np.ndarray, float, np.ndarray, 
     return centre, r, n, pts[0][0]
 
 
+#: SHMESH-145: A HOLE OF ANY SHAPE TAKES A RING. A hole that is not one circle - a slot, a rounded rectangle, an
+#: ellipse, a keyhole, a spline cut-out, a round hole drawn as spline pieces - or a round hole too near an edge for its
+#: round washer, gets a ring of quads that follows its own rim: the rim carried out across the face by the ring's width
+#: (each point along the face, square to the rim; round a corner of the rim the ring turns on an arc about it), drawn on
+#: the face as one closed curve, the rim and the ring at one count, each rim node joined to its ring node (by their
+#: places along the two loops), the rows between them on the face. The ring is one size wide (two rows of one size
+#: where the face has three sizes of room round the hole), narrower where the face has less room - down to
+#: LOOP_THINNEST of a size, else no ring (as before). The count round it is the two loops' mean length over the size.
+#: A ring that cannot be drawn or built leaves that hole as before; never the rest. Why: on a bracket only the round
+#: holes had rings - its three slots took the field mesh straight into their rims, wedges at their ends
+LOOP_WASHERS = True
+LOOP_THINNEST = 1.0 / 3.0
+#: (no ring round a hole narrower than this share of a size - twice its area over its rim: a 3 mm louvre at 7.5 mm
+#: took rings whose ends split into triangles, and the part lost its whole structured pass to SHMESH-36)
+LOOP_NARROW = 0.5
+#: (two rows where the face has this many sizes of room round the hole; one row of a size from LOOP_ONE_ROOM)
+LOOP_TWO_ROOM = 3.0
+LOOP_ONE_ROOM = 1.75
+#: (rim points per element size, at least LOOP_POINTS_MIN in all; a corner's arc in steps of LOOP_ARC_DEG)
+LOOP_PER_SIZE = 8
+LOOP_POINTS_MIN = 96
+LOOP_ARC_DEG = 10.0
+#: ... a corner of the rim turning by this many degrees (from, to) gets an O-grid corner: the ring's sides meet at a
+#: point (their offsets' crossing) and one square-ish quad fills the corner between the rim's corner node and the ring
+#: (a quad from the corner to the middle of a round ring arc had 141 degrees there and was split into triangles)
+LOOP_MITRE = (50.0, 110.0)
+
+
+def _ordered(gmsh, curves: list[int]) -> list[tuple[int, bool]] | None:
+    """A loop's curves end to end: [(curve, walked from its start)], or None when they do not make one loop."""
+    ends: dict[int, tuple[int, int]] = {}
+    for c in curves:
+        pts = [abs(int(p)) for d, p in gmsh.model.getBoundary([(1, int(c))], combined=False, oriented=True) if d == 0]
+        if len(pts) == 1:
+            pts = pts * 2
+        if len(pts) != 2:
+            return None
+        ends[int(c)] = (pts[0], pts[1])
+    if len(curves) == 1:
+        return [(int(curves[0]), True)]
+    order = [(int(curves[0]), True)]
+    cur, start = ends[int(curves[0])][1], ends[int(curves[0])][0]
+    left = {int(c) for c in curves[1:]}
+    while left:
+        nxt = next((c for c in sorted(left) if cur in ends[c]), None)
+        if nxt is None:
+            return None
+        fwd = ends[nxt][0] == cur
+        order.append((nxt, fwd))
+        left.discard(nxt)
+        cur = ends[nxt][1] if fwd else ends[nxt][0]
+    return order if cur == start else None
+
+
+def _loop_points(gmsh, order: list[tuple[int, bool]], step: float) -> tuple[np.ndarray, list[int]]:
+    """Points along a loop about `step` apart (each curve sampled from its walked start; its end left to the next),
+    and the indices where each curve starts."""
+    pts: list[np.ndarray] = []
+    starts: list[int] = []
+    for c, fwd in order:
+        L = float(gmsh.model.occ.getMass(1, c))
+        k = max(4, int(math.ceil(L / max(step, 1e-12))))
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        ts = np.linspace(lo[0], hi[0], k + 1)
+        P = np.asarray(gmsh.model.getValue(1, c, ts.tolist()), dtype=float).reshape(-1, 3)
+        a_pt = [abs(int(p)) for d, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=True) if d == 0][0]
+        x0 = np.asarray(gmsh.model.getValue(0, a_pt, []), dtype=float)
+        if float(np.linalg.norm(P[0] - x0)) > float(np.linalg.norm(P[-1] - x0)):
+            P = P[::-1]                                 # (its parameter runs from its end)
+        if not fwd:
+            P = P[::-1]
+        starts.append(sum(len(x) for x in pts))
+        pts.append(P[:-1])
+    return np.vstack(pts), starts
+
+
+def _arc_len(P: np.ndarray) -> np.ndarray:
+    """A closed loop's points' places along it, 0 to 1."""
+    d = np.linalg.norm(np.diff(np.vstack([P, P[:1]]), axis=0), axis=1)
+    s = np.concatenate([[0.0], np.cumsum(d)])
+    return s[:-1] / max(float(s[-1]), 1e-300)
+
+
+def _loop_plan(gmsh, t: int, curves: list[int], face_mm: float, mm: float, why: dict) -> Washer | None:
+    """SHMESH-145 (see LOOP_WASHERS): the ring round the hole `curves` of face t (its width and rows by the room the face
+    has round it), as a Washer with its rim's and ring's points; None (and `why["why"]`) when it has no ring."""
+    order = _ordered(gmsh, curves)
+    if order is None:
+        why["why"] = "its rim is not one loop"
+        return None
+    h = face_mm / mm                                    # (the size, model units)
+    per = sum(float(gmsh.model.occ.getMass(1, c)) for c in curves)
+    P, starts = _loop_points(gmsh, order, min(h / LOOP_PER_SIZE, per / LOOP_POINTS_MIN))
+    if len(P) < 8:
+        why["why"] = "its rim is too short"
+        return None
+    _on, uv = gmsh.model.getClosestPoint(2, t, P.ravel().tolist())
+    N = np.asarray(gmsh.model.getNormal(t, list(uv)), dtype=float).reshape(-1, 3)
+    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
+    c0 = P.mean(axis=0)
+    turn_sum = float(sum(np.cross(P[i] - c0, P[(i + 1) % len(P)] - c0) @ N[i] for i in range(len(P))))
+    sign = -1.0 if turn_sum > 0 else 1.0                # (out of the hole: right of the walk round an anticlockwise loop)
+    if LOOP_NARROW and abs(turn_sum) / max(per, 1e-300) < LOOP_NARROW * h:
+        # (its width - twice its area over its rim - under LOOP_NARROW of a size: the ring's ends would turn round a
+        # rim narrower than its own rows)
+        why["why"] = "narrower than half an element: no ring can turn round its ends"
+        return None
+
+    def side(i: int, T: np.ndarray) -> np.ndarray:
+        d = sign * np.cross(N[i], T)
+        return d / max(float(np.linalg.norm(d)), 1e-300)
+
+    # (each point's way out across the face; at a curve's start, the ways out of the curve before and after it, the
+    # ring turning on an arc between them where the rim turns)
+    K = len(P)
+    base, dirs, kinds = [], [], []      # (kinds: 1, 2, 3 an O-grid corner's ring points - its sides' ends and the corner)
+    first = set(starts)
+    for i in range(K):
+        prv, nxt = P[i - 1], P[(i + 1) % K]
+        if i in first and len(order) > 1:
+            d_in, d_out = side(i, P[i] - prv), side(i, nxt - P[i])
+            cos_ = max(-1.0, min(1.0, float(d_in @ d_out)))
+            ang = math.degrees(math.acos(cos_))
+            if LOOP_MITRE[0] <= ang <= LOOP_MITRE[1] and float(d_in @ (nxt - P[i])) < 0:
+                # (a corner the ring opens round: its sides carried out to where they cross)
+                base += [i, i, i]
+                dirs += [d_in, (d_in + d_out) / (1.0 + cos_), d_out]
+                kinds += [1, 2, 3]
+                continue
+            k = max(1, int(math.ceil(ang / LOOP_ARC_DEG)))
+            for j in range(k + 1):
+                f = j / k
+                d = (1 - f) * d_in + f * d_out
+                n_ = float(np.linalg.norm(d))
+                if n_ < 1e-9:
+                    continue
+                base.append(i)
+                dirs.append(d / n_)
+                kinds.append(0)
+        else:
+            base.append(i)
+            dirs.append(side(i, nxt - prv))
+            kinds.append(0)
+    base_a, dirs_a, kind_a = np.asarray(base), np.asarray(dirs), np.asarray(kinds)
+    # (room: to the face's other edges, and half the way to its other holes)
+    loops = [[abs(int(c)) for c in cl] for cl in _curve_loops(gmsh, t)[1]]
+    own = {int(c) for c in curves}
+    d_edge, d_hole = math.inf, math.inf
+    for cl in loops:
+        if own & set(cl):
+            continue
+        Q = np.vstack([_samples(gmsh, c, 32) for c in cl])
+        gap_d = float(np.min(np.linalg.norm(P[:, None, :] - Q[None, :, :], axis=2))) if len(Q) * len(P) < 4e6 \
+            else math.inf
+        length = [sum(float(gmsh.model.occ.getMass(1, c)) for c in x) for x in loops]
+        is_outer = sum(float(gmsh.model.occ.getMass(1, c)) for c in cl) >= max(length) - 1e-12
+        if is_outer or any(len(gmsh.model.getAdjacencies(1, c)[0]) > 1 for c in cl):
+            d_edge = min(d_edge, gap_d)
+        else:
+            d_hole = min(d_hole, 0.5 * gap_d)
+    room = min(d_edge, d_hole)
+    if room >= LOOP_TWO_ROOM * h:
+        width = 2.0 * h
+    elif room >= LOOP_ONE_ROOM * h:
+        width = h
+    else:
+        width = room / LOOP_ONE_ROOM
+    # (no wider than a round washer would be where the rim bends round the hole: its outer elements at most
+    # WASHER_RING[1] times the rim's there - never under one size on that account)
+    plain = [i for i in range(K) if i not in first or len(order) == 1]
+    grow = 0.0
+    d_of = {i: side(i, P[(i + 1) % K] - P[i - 1]) for i in plain}
+    for i in plain:
+        j = (i + 1) % K
+        if j in d_of:
+            seg = float(np.linalg.norm(P[j] - P[i]))
+            if seg > 1e-12:
+                grow = max(grow, float(np.linalg.norm(P[j] + d_of[j] - P[i] - d_of[i])) / seg - 1.0)
+    if grow > 0:
+        width = min(width, max((WASHER_RING[1] - 1.0) / grow, h))
+    rows = 2 if width >= 1.5 * h - 1e-9 else 1
+    if width < LOOP_THINNEST * h:
+        why["why"] = "too close to an edge or another hole for a ring"
+        return None
+    Q = P[base_a] + width * dirs_a
+    # (a ring point nearer the rim than its width - where the rim turns in on itself - is left out; the ring then runs
+    # on the points either side of it)
+    dist = np.min(np.linalg.norm(Q[:, None, :] - P[None, :, :], axis=2), axis=1)
+    keep = dist >= 0.9 * width
+    if keep.sum() < 8:
+        why["why"] = "its ring would fold"
+        return None
+    Q, base_a, kind_a = Q[keep], base_a[keep], kind_a[keep]
+    on, _uv = gmsh.model.getClosestPoint(2, t, Q.ravel().tolist())
+    Q = np.asarray(on, dtype=float).reshape(-1, 3)
+    # (points a hair apart merged)
+    gap = np.linalg.norm(np.diff(np.vstack([Q, Q[:1]]), axis=0), axis=1)
+    keep = gap > 0.02 * width
+    Q, base_a, kind_a = Q[keep], base_a[keep], kind_a[keep]
+    # (an O-grid corner keeps its three points together, else it is a plain point of the ring)
+    KQ = len(Q)
+    for k_ in np.flatnonzero(kind_a == 2):
+        if kind_a[(k_ - 1) % KQ] != 1 or kind_a[(k_ + 1) % KQ] != 3:
+            kind_a[k_] = 0
+    xs = [int(k_) for k_ in np.flatnonzero(kind_a == 2)]
+    L_in = float(np.linalg.norm(np.diff(np.vstack([P, P[:1]]), axis=0), axis=1).sum())
+    L_out = float(np.linalg.norm(np.diff(np.vstack([Q, Q[:1]]), axis=0), axis=1).sum())
+    n = int(WASHER_STEP * math.ceil(0.5 * (L_in + L_out) / h / WASHER_STEP))
+    n = max(n, WASHER_MIN, WASHER_STEP * math.ceil(2 * len(curves) / WASHER_STEP))
+    r = float(np.linalg.norm(P - c0, axis=1).mean())
+    n_mean = N.mean(axis=0)
+    n_mean /= max(float(np.linalg.norm(n_mean)), 1e-300)
+    xa = P[0] - c0
+    xa = xa - float(xa @ n_mean) * n_mean
+    xa /= max(float(np.linalg.norm(xa)), 1e-300)
+    w = Washer(face=t, owner=0, hole=list(curves), centre=c0, normal=n_mean, xaxis=xa, r=r, R=r + width, n=n,
+               rows=rows, out_mm=L_out * mm / n, curved=True, tol=0.0)
+    w.loop, w.loop_out, w.loop_base = P, Q, base_a
+    if len(order) > 1:
+        # (the ring cut where each rim curve starts - at a corner, in the middle of the ring's arc round it, or at an
+        # O-grid corner's two side ends with the corner's own piece between them - so each piece of the ring takes its
+        # rim curve's count: the spokes come out square to the rim on every side)
+        ends = list(starts) + [K]
+        at = []
+        cut_set: set[int] = set()
+        for s0 in starts:
+            x_ = [k_ for k_ in xs if int(base_a[k_]) == s0]
+            if x_:
+                k_ = x_[0]
+                cut_set.update({(k_ - 1) % KQ, (k_ + 1) % KQ})
+                at.append((k_ + 1) % KQ)
+                w.loop_corner.append((k_, P[s0].copy()))
+                continue
+            hit = np.flatnonzero(base_a == s0)
+            if hit.size:
+                at.append(int(hit[hit.size // 2]))
+            else:
+                d = np.abs(base_a - s0)
+                at.append(int(np.argmin(np.minimum(d, K - d))))
+            cut_set.add(at[-1])
+        cuts = sorted(cut_set)
+        w.loop_splits = cuts if len(cuts) > 1 else []
+        w.loop_mids = np.asarray([P[(ends[j] + ends[j + 1]) // 2] for j in range(len(starts))])
+        # (a rim curve whose start meets the next one's on the ring shares that piece)
+        w.loop_piece = [cuts.index(a) for a in at] if w.loop_splits else []
+    why.update(width_mm=float(f"{width * mm:.4g}"), rows=rows, round=n)
+    return w
+
+
+def _on_loop(gmsh, w: Washer, curves: list[int]) -> bool:
+    """SHMESH-145: whether these curves lie on a loop washer's rim."""
+    P = w.loop
+    tol = 1e-3 * max(float(w.R - w.r), 1e-12) + 2.0 * float(np.linalg.norm(P[1] - P[0]))
+    for c in curves:
+        q = _samples(gmsh, c, 6)
+        if float(np.min(np.linalg.norm(q[:, None, :] - P[None, :, :], axis=2), axis=1).max()) > tol:
+            return False
+    return True
+
+
+def _loop_ring_mesh(gmsh, w: Washer, index: np.ndarray, xyz: np.ndarray, mm: float) -> tuple[np.ndarray, np.ndarray]:
+    """SHMESH-145: a loop washer's own ring of quads - each rim node joined to the ring node facing it (both loops
+    walked the same way), the rows between them on the face; at an O-grid corner the rim's corner node joined to the
+    ring's three corner nodes by one quad (and the rows outside it carry them on)."""
+    inner = _loop_nodes(gmsh, w.hole_after, index)
+    outer = _loop_nodes(gmsh, w.ring_parts or [w.ring], index)
+    n_c = len(w.loop_corner)
+    if len(inner) != w.n or len(outer) != w.n + 2 * n_c:
+        raise ValueError(f"a ring's loops carry {len(inner)} and {len(outer)} nodes, not {w.n} and {w.n + 2 * n_c}")
+    P, Q = w.loop * mm, w.loop_out * mm
+    sP, sQ = _arc_len(P), _arc_len(Q)
+
+    def place(nodes: np.ndarray, X: np.ndarray, s_: np.ndarray) -> np.ndarray:
+        d = np.linalg.norm(xyz[nodes][:, None, :] - X[None, :, :], axis=2)
+        return s_[np.argmin(d, axis=1)]
+
+    a_in, a_out = place(inner, P, sP), place(outer, Q, sQ)
+    inner, a_in = inner[np.argsort(a_in, kind="stable")], np.sort(a_in, kind="stable")
+    outer = outer[np.argsort(a_out, kind="stable")]
+    N_o = len(outer)
+    step = float(np.linalg.norm(np.diff(np.vstack([Q, Q[:1]]), axis=0), axis=1).sum()) / max(N_o, 1)
+    is_x = np.zeros(N_o, dtype=bool)
+    if n_c:
+        # (each O-grid corner: the ring node at its corner point and the rim node at the rim's corner)
+        # (the quad mesher in the model halves a curve and splits it again at the middle of its chord, put back on the
+        # curve: a corner piece's middle node lands beside the corner point - it is slid onto it)
+        rim_c, ring_c = [], []
+        for k_q, p_c in w.loop_corner:
+            d_o = np.linalg.norm(xyz[outer] - Q[k_q], axis=1)
+            d_i = np.linalg.norm(xyz[inner] - p_c * mm, axis=1)
+            if float(d_o.min()) > RING_FOLLOW * step or float(d_i.min()) > 0.25 * step:
+                raise ValueError("a ring's O-grid corner has no node at its corner")
+            ring_c.append(int(np.argmin(d_o)))
+            rim_c.append(int(np.argmin(d_i)))
+        if len(set(ring_c)) != n_c or len(set(rim_c)) != n_c:
+            raise ValueError("a ring's O-grid corners share nodes")
+        for k_q, k_o in zip([k_ for k_, _p in w.loop_corner], ring_c, strict=True):
+            xyz[outer[k_o]] = _on_face(gmsh, w.annulus, Q[k_q][None, :], mm)[0]
+        is_x[ring_c] = True
+        # (both loops started at the first corner: the rim at its corner node, the ring one node before its corner)
+        outer, is_x = np.roll(outer, -(ring_c[0] - 1)), np.roll(is_x, -(ring_c[0] - 1))
+        inner, a_in = np.roll(inner, -rim_c[0]), np.roll(a_in, -rim_c[0])
+        partner = np.zeros(N_o, dtype=np.int64)
+        r_i, k = 0, 0
+        while k < N_o:
+            if is_x[(k + 1) % N_o]:
+                partner[k] = partner[(k + 1) % N_o] = partner[(k + 2) % N_o] = r_i
+                k += 3
+            else:
+                partner[k] = r_i
+                k += 1
+            r_i += 1
+        if r_i != len(inner):
+            raise ValueError(f"a ring's sides and rim do not pair ({r_i} rim nodes for {len(inner)})")
+        corners_now = {int(inner[partner[k]]) for k in np.flatnonzero(is_x)}
+        if corners_now != {int(x) for x in np.roll(np.asarray(inner), rim_c[0])[rim_c]}:
+            raise ValueError("a ring's corners do not face the rim's corners")
+    else:
+        # (the ring turned to face the rim best: the shortest spokes in all)
+        XI, XO = xyz[inner], xyz[outer]
+        shift = int(np.argmin([np.linalg.norm(XI - np.roll(XO, -k, axis=0), axis=1).sum() for k in range(N_o)]))
+        outer = np.roll(outer, -shift)
+        partner = np.arange(N_o, dtype=np.int64)
+    # (each side node slid along the ring to the point carried out from its rim node: the spokes square to the rim;
+    # an O-grid corner's own three nodes stay)
+    U = sP[w.loop_base]
+    reps_u, reps_x = [], []
+    i = 0
+    while i < len(U):
+        j = i
+        while j + 1 < len(U) and abs(U[j + 1] - U[i]) < 1e-12:
+            j += 1
+        reps_u.append(U[i])
+        reps_x.append(Q[(i + j) // 2])
+        i = j + 1
+    ru = np.asarray(reps_u)
+    rx = np.asarray(reps_x)
+    ru_w = np.concatenate([ru - 1.0, ru, ru + 1.0])
+    rx_w = np.vstack([rx, rx, rx])
+    fan = np.zeros(N_o, dtype=bool)
+    for k in np.flatnonzero(is_x):
+        fan[[(k - 1) % N_o, k, (k + 1) % N_o]] = True
+    side_k = np.flatnonzero(~fan)
+    if len(side_k):
+        target = np.stack([np.interp(a_in[partner[side_k]], ru_w, rx_w[:, d]) for d in range(3)], axis=1)
+        moved = np.linalg.norm(target - xyz[outer[side_k]], axis=1)
+        if float(moved.max()) <= RING_FOLLOW * step:
+            xyz[outer[side_k]] = _on_face(gmsh, w.annulus, target, mm)
+        # (further off the ring keeps the nodes its pieces were given)
+        w.info["followed"] = float(f"{float(moved.max()) / step:.3g}")
+    rim = inner[partner]                                # (each ring node's rim node)
+    rows_ids = [outer]
+    new: list[np.ndarray] = []
+    base = len(xyz)
+    for j in range(w.rows - 1, 0, -1):
+        f = j / w.rows
+        new.append(_on_face(gmsh, w.annulus, (1 - f) * xyz[rim] + f * xyz[outer], mm))
+        rows_ids.insert(0, np.arange(base, base + N_o))
+        base += N_o
+    first = rows_ids[0]
+    quads_l: list[list[int]] = []
+    k = 0
+    while k < N_o:
+        k1 = (k + 1) % N_o
+        if is_x[k1]:
+            # (the corner's own quad: the rim's corner node and the row's three corner nodes)
+            quads_l.append([int(inner[partner[k]]), int(first[(k + 2) % N_o]), int(first[k1]), int(first[k])])
+            k += 2
+            continue
+        quads_l.append([int(inner[partner[k]]), int(inner[partner[k1]]), int(first[k1]), int(first[k])])
+        k += 1
+    for a_r, b_r in zip(rows_ids[:-1], rows_ids[1:], strict=True):
+        quads_l += np.column_stack([a_r, np.roll(a_r, -1), np.roll(b_r, -1), b_r]).tolist()
+    quads = np.asarray(quads_l, dtype=np.int64)
+    # (turned to the face's side, as the rest of the face)
+    X = np.vstack([xyz, *new]) if new else xyz
+    q0 = X[quads[:, 0]]
+    nq = np.cross(X[quads[:, 2]] - q0, X[quads[:, 3]] - X[quads[:, 1]])
+    _c, uv = gmsh.model.getClosestPoint(2, w.annulus, (X[quads].mean(axis=1) / mm).ravel().tolist())
+    nf = np.asarray(gmsh.model.getNormal(w.annulus, list(uv)), dtype=float).reshape(-1, 3)
+    dots = np.einsum("ij,ij->i", nq, nf)
+    if float(np.median(dots)) < 0:
+        quads = quads[:, ::-1]
+        dots = -dots
+    if (dots <= 0).any():
+        raise ValueError(f"a ring would fold ({int((dots <= 0).sum())} quads)")
+    return (np.vstack(new) if new else np.zeros((0, 3))), quads
+
+
+#: SHMESH-145: a round hole takes at least ROUND_BIG nodes round it where its edges stay at least ROUND_BIG_EDGE of the
+#: face's size (an 8-sided hole of 10 mm at 4 mm read as an octagon; it now has 12)
+ROUND_BIG = 12
+ROUND_BIG_EDGE = 0.5
+
+
+def _round_floor(r_mm: float, face_mm: float) -> int:
+    """SHMESH-145: the fewest nodes round a round hole of radius r_mm in a face of face_mm elements."""
+    return ROUND_BIG if 2 * math.pi * r_mm / ROUND_BIG >= ROUND_BIG_EDGE * face_mm else WASHER_MIN
+
+
 def _count(r_mm: float, hole_mm: float, face_mm: float, low_mm: float | None = None,
            high_mm: float | None = None) -> tuple[int, int, float] | None:
     """SHMESH-39: (elements round, rows, ring radius over the hole's) for a hole of radius r_mm whose plan puts
@@ -272,7 +690,7 @@ def _count(r_mm: float, hole_mm: float, face_mm: float, low_mm: float | None = N
     narrower when its elements would come out longer than the face's) has elements no longer than the face's; None
     when no count up to WASHER_MAX does it."""
     own = math.ceil(2 * math.pi * r_mm / max(hole_mm, 1e-12) - 1e-9)
-    n0 = max(WASHER_MIN, WASHER_STEP * math.ceil(own / WASHER_STEP))
+    n0 = max(WASHER_MIN, WASHER_STEP * math.ceil(own / WASHER_STEP), _round_floor(r_mm, face_mm))
     for n in range(n0, WASHER_MAX + 1, WASHER_STEP):
         q = math.exp(2 * math.pi / n)
         if low_mm is not None and n > n0 and 2 * math.pi * r_mm / n < low_mm:
@@ -360,7 +778,7 @@ def _count_bolt(r_mm: float, hole_mm: float, face_mm: float, low_mm: float | Non
     e_hi = 0.98 * float(high_mm) if high_mm is not None else math.inf
     out_hi = e_hi if high_mm is not None else BOLT_OUT * face_mm
     own = math.ceil(2 * math.pi * r_mm / max(hole_mm, 1e-12) - 1e-9)
-    n0 = max(WASHER_MIN, WASHER_STEP * math.ceil(own / WASHER_STEP))
+    n0 = max(WASHER_MIN, WASHER_STEP * math.ceil(own / WASHER_STEP), _round_floor(r_mm, face_mm))
     roomy = False
     for n in range(n0, WASHER_MAX + 1, WASHER_STEP):
         s = math.sin(math.pi / n)
@@ -754,6 +1172,25 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
         if id(info) in round_of:
             SKIPPED_ROUND.append(round_of[id(info)])
 
+    def loop_ring(info: dict, t: int, k: int, cl: list[int], before: str) -> bool:
+        # SHMESH-145: a ring that follows the hole's own rim, whatever its shape (it was: `before`)
+        if not LOOP_WASHERS:
+            return False
+        why: dict = {}
+        try:
+            lw = _loop_plan(gmsh, t, cl, size_mm[t], mm, why)
+        except Exception as exc:  # noqa: BLE001 - this hole as before
+            lw, why["why"] = None, f"its ring could not be planned ({type(exc).__name__})"
+        if lw is None:
+            info["loop_ring"] = why.get("why")
+            return False
+        lw.owner, lw.info = k, info
+        info.update(planned_round=lw.n, planned_rows=lw.rows, planned_width_mm=why.get("width_mm"), shape="loop",
+                    loop_ring_for=before)
+        info.pop("why", None)
+        found.append(lw)
+        return True
+
     for t, k in sorted(tag_of.items()):
         flat = _flat(gmsh, t)                   # (SHMESH-118: a flat B-spline face too)
         if not flat and not (curved and CURVED_WASHERS):   # (SHMESH-122: a curved face's round holes, with `curved`)
@@ -797,10 +1234,18 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 no(info, "shared with another face")
                 continue
             got = _circle_of(gmsh, cl) if flat else _circle_curved(gmsh, cl)
-            if not flat:
+            spline_round = False
+            if got is None and flat and SPLINE_ROUND_WASHERS:
+                # SHMESH-142: a round hole of spline pieces in a flat face (a mid-surface's rims often are) is not one
+                # exact circle, but its rim lies within CURVED_TOL of one - its ring is laid as a curved face's is
+                got = _circle_curved(gmsh, cl)
+                spline_round = got is not None
+            if not flat or spline_round:
                 info["curved"] = True
             if got is None and not flat:
-                no(info, "not round (a curved face)")
+                info["loop"] = _loop_kind(gmsh, cl)
+                if not loop_ring(info, t, k, cl, "not round (a curved face)"):
+                    no(info, "not round (a curved face)")
                 continue
             if got is None:
                 info["loop"] = _loop_kind(gmsh, cl)
@@ -811,7 +1256,8 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 sq = _square_plan(gmsh, cl, size_mm[t], mm, hole_size, k, low_mm, high_mm,
                                   across if across is not None else WASHER_ACROSS)
                 if isinstance(sq, str):
-                    no(info, f"not round: {sq}")
+                    if not loop_ring(info, t, k, cl, f"not round: {sq}"):
+                        no(info, f"not round: {sq}")
                     continue
                 bolt_sq = bolts.get((t, j)) if SQUARE_BOLTS else None
                 if bolt_sq is not None:
@@ -832,7 +1278,12 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
             round_of[id(info)] = (t, centre, r)
             limit = across if across is not None else WASHER_ACROSS
             if 2 * r * mm > limit * size_mm[t]:
-                no(info, f"larger than the washer limit ({limit:g} element sizes across)")
+                # (SHMESH-145: not the middle of a round plate - a round plate's sectors make the rows round it)
+                ring_o = _circle_of(gmsh, loops[outer]) if flat else None
+                annular = ring_o is not None and float(np.linalg.norm(ring_o[0] - centre)) <= 0.02 * float(ring_o[1])
+                if annular or not loop_ring(info, t, k, cl,
+                                            f"larger than the washer limit ({limit:g} element sizes across)"):
+                    no(info, f"larger than the washer limit ({limit:g} element sizes across)")
                 continue
             # SHMESH-45e: inside the user's shortest and longest edge where a count fits, else as before
             plan = (_count(r * mm, hole_size(r * mm, k), size_mm[t], low_mm, high_mm)
@@ -906,7 +1357,8 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                                 n=cnt, rows=rows, out_mm=2 * math.pi * ratio * r * mm / cnt, info=info,
                                 radii=radii, plain=plain if (radii or kept) else (), kept=kept,
                                 even_under=float(low_mm) / mm if (low_mm and EVEN_UNDER_LOW) else 0.0,
-                                curved=not flat, tol=0.0 if flat else CURVED_TOL))
+                                curved=not flat or spline_round,
+                                tol=CURVED_TOL if (not flat or spline_round) else 0.0))
     # SHMESH-51: alike holes of one face take one plan - two rings only when every one of them has room for two (a row
     # of bolt holes with one roomier hole gave that one a bigger box than its neighbours', and the grid broke)
     for w in found:
@@ -926,6 +1378,11 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
     # room: each ring against the other edges of its face and the other holes' rings
     keep: list[Washer] = []
     for w in found:
+        if w.loop is not None:
+            # (SHMESH-145: a loop ring's room was read along its own rim when it was planned)
+            w.info["washer"] = True
+            keep.append(w)
+            continue
         others = [c for c in {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, w.face)], oriented=False)}
                   if c not in w.hole]
         gap = math.inf
@@ -964,6 +1421,8 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 keep.append(w)
                 continue
             if limit < WASHER_SHRUNK * w.r:
+                if not w.corners and loop_ring(w.info, w.face, w.owner, w.hole, "too close to an edge or another hole"):
+                    continue
                 no(w.info, "too close to an edge or another hole")
                 continue
             w.R, w.shrunk = limit, True
@@ -1027,6 +1486,8 @@ def _room_of(gmsh, t: int, hole: list[int], centre: np.ndarray, r: float, others
 def _on_hole(gmsh, w: Washer, curves: list[int]) -> bool:
     """Whether these curves lie on the washer's hole circle (the annulus's other loop; the face outside a ring has a
     loop of two too when the ring's hole is its only one)."""
+    if w.loop is not None:
+        return _on_loop(gmsh, w, curves)
     return all(bool(np.all(np.abs(np.linalg.norm(_samples(gmsh, c, 4) - w.centre, axis=1) - w.r)
                            <= (w.tol or CIRCLE_TOL) * w.r))
                for c in curves)
@@ -1039,8 +1500,8 @@ HOLE_PIECES = True
 def _on_any_hole(gmsh, c: int, ws: list[Washer]) -> bool:
     """SHMESH-51q: whether a curve is a piece of one of these washers' round hole circles."""
     p = _samples(gmsh, c, 4)
-    return any(not w.corners and bool(np.all(np.abs(np.linalg.norm(p - w.centre, axis=1) - w.r) <= CIRCLE_TOL * w.r))
-               for w in ws)
+    return any(not w.corners and w.loop is None
+               and bool(np.all(np.abs(np.linalg.norm(p - w.centre, axis=1) - w.r) <= CIRCLE_TOL * w.r)) for w in ws)
 
 
 def _on_square(gmsh, w: Washer, curves: list[int]) -> bool:
@@ -1064,14 +1525,18 @@ def _on_square(gmsh, w: Washer, curves: list[int]) -> bool:
     return abs(total - rim) <= 1e-3 * rim
 
 
-def _rings_whole(gmsh, t: int, ws: list[Washer], omap) -> bool:
-    """Whether a fragment of face t by the washers' circles left each ring one circle closing round its hole."""
+def _rings_whole(gmsh, t: int, ws: list[Washer], omap, groups: list[int] | None = None) -> bool:
+    """Whether a fragment of face t by the washers' circles left each ring one circle closing round its hole (a loop
+    washer's ring: each of its `groups` pieces one curve, together one loop)."""
     new = [s for d, s in omap[0] if d == 2]
-    for got in omap[1:len(ws) + 1]:
-        curves = [c for d, c in got if d == 1]
-        if len(curves) != 1:
+    first = 1
+    for g in groups if groups is not None else [1] * len(ws):
+        got_ = omap[first:first + g]
+        first += g
+        if any(len([c for d, c in got if d == 1]) != 1 for got in got_):
             return False
-        if not any([curves[0]] in [[abs(int(c)) for c in cl] for cl in _curve_loops(gmsh, s)[1]]
+        ring = sorted(c for got in got_ for d, c in got if d == 1)
+        if not any(ring in [sorted(abs(int(c)) for c in cl) for cl in _curve_loops(gmsh, s)[1]]
                    and len(_curve_loops(gmsh, s)[1]) == 2 for s in new):
             return False
     return True
@@ -1097,26 +1562,47 @@ def imprint(gmsh, washers: list[Washer], tag_of: dict[int, int], cuts: set[int] 
 
     fuzzy = [0.0]       # (SHMESH-122: the fuzzy tolerance a curved face's rings are drawn with)
 
-    def ring_tool(w: Washer, t: int) -> int:
+    def ring_tool(w: Washer, t: int) -> list[int]:
         if not w.curved:
-            return occ.addCircle(*[float(x) for x in w.centre], float(w.R), zAxis=[float(x) for x in w.normal],
-                                 xAxis=[float(x) for x in w.xaxis])
+            return [occ.addCircle(*[float(x) for x in w.centre], float(w.R), zAxis=[float(x) for x in w.normal],
+                                  xAxis=[float(x) for x in w.xaxis])]
         # SHMESH-122: the ring laid onto the curved face - a closed spline through points on it, drawn with a fuzzy
-        # tolerance of twice its largest gap from the face (sampled along it)
+        # tolerance of twice its largest gap from the face (sampled along it). SHMESH-145: a loop washer's ring in
+        # pieces, one facing each curve of its rim (see _loop_plan)
         Q = _ring_points(gmsh, w, t)
         pts = [occ.addPoint(*[float(x) for x in q]) for q in Q]
-        sp = occ.addSpline(pts + [pts[0]])
+        cuts = list(w.loop_splits)
+        if len(cuts) > 1:
+            K = len(pts)
+            sps = []
+            corner_at = {(k_ - 1) % K for k_, _p in w.loop_corner}
+            for a, b in zip(cuts, cuts[1:] + [cuts[0] + K], strict=True):
+                ids = [pts[i % K] for i in range(a, b + 1)]
+                if a in corner_at and len(ids) == 3:
+                    sps.append(occ.addBSpline(ids, degree=1))     # (its middle point the corner: two segments)
+                else:
+                    sps.append(occ.addSpline(ids) if len(ids) > 2 else occ.addLine(ids[0], ids[-1]))
+        else:
+            sps = [occ.addSpline(pts + [pts[0]])]
         occ.synchronize()
-        lo, hi = gmsh.model.getParametrizationBounds(1, sp)
-        S = np.asarray(gmsh.model.getValue(1, sp, list(np.linspace(lo[0], hi[0], 4 * len(Q) + 1))),
-                       dtype=float).reshape(-1, 3)
-        onS, _uvS = gmsh.model.getClosestPoint(2, t, S.ravel().tolist())
-        gap = float(np.linalg.norm(S - np.asarray(onS, dtype=float).reshape(-1, 3), axis=1).max())
-        fuzzy[0] = max(fuzzy[0], 2.0 * gap, 1e-7 * float(w.R))
-        return sp
+        for sp in sps:
+            lo, hi = gmsh.model.getParametrizationBounds(1, sp)
+            S = np.asarray(gmsh.model.getValue(1, sp, list(np.linspace(lo[0], hi[0], 4 * len(Q) // len(sps) + 3))),
+                           dtype=float).reshape(-1, 3)
+            onS, _uvS = gmsh.model.getClosestPoint(2, t, S.ravel().tolist())
+            gap = float(np.linalg.norm(S - np.asarray(onS, dtype=float).reshape(-1, 3), axis=1).max())
+            fuzzy[0] = max(fuzzy[0], 2.0 * gap, 1e-7 * float(w.R))
+        return sps
 
-    def tools(ws: list[Washer], t: int = 0) -> list[tuple[int, int]]:
-        out = [(1, ring_tool(w, t)) for w in ws if not w.corners]
+    def tools(ws: list[Washer], t: int = 0) -> tuple[list[tuple[int, int]], list[int]]:
+        """The cut's tools, and how many of them are each round washer's ring (in order)."""
+        out: list[tuple[int, int]] = []
+        groups: list[int] = []
+        for w in ws:
+            if not w.corners:
+                got_ = ring_tool(w, t)
+                out += [(1, c) for c in got_]
+                groups.append(len(got_))
         for w in ws:
             if w.corners:
                 Q, ext = _frame_points(w)
@@ -1126,7 +1612,7 @@ def imprint(gmsh, washers: list[Washer], tag_of: dict[int, int], cuts: set[int] 
                 for p0, p1 in ext:
                     out.append((1, occ.addLine(occ.addPoint(*[float(x) for x in p0]),
                                                occ.addPoint(*[float(x) for x in p1]))))
-        return out
+        return out, groups
 
     def _fragment(obj, tl):
         """occ.fragment, with the fuzzy tolerance a curved face's rings need (SHMESH-122) set only for it."""
@@ -1143,12 +1629,12 @@ def imprint(gmsh, washers: list[Washer], tag_of: dict[int, int], cuts: set[int] 
         rounds = [w for w in ws if not w.corners]
         copy = occ.copy([(2, t)])
         fuzzy[0] = 0.0
-        tl = tools(ws, t)
+        tl, groups = tools(ws, t)
         _o, cmap = _fragment(copy, tl)
         occ.synchronize()
         cells = [x for d, x in cmap[0] if d == 2]
         ok = len(cells) == 1 + len(rounds) + 4 * (len(ws) - len(rounds)) and (
-            not rounds or _rings_whole(gmsh, t, rounds, cmap))
+            not rounds or _rings_whole(gmsh, t, rounds, cmap, groups))
         if FAST_REMOVE:
             _remove_cells(gmsh, cells)
         else:
@@ -1180,6 +1666,19 @@ def imprint(gmsh, washers: list[Washer], tag_of: dict[int, int], cuts: set[int] 
                 rounds = [w for w in ws if not w.corners]
                 squares = [w for w in ws if w.corners]
                 use = rounds if rounds and trial(t, rounds) else (squares if squares and trial(t, squares) else [])
+                if RING_ALONE and len(use) < len(ws) and len(ws) <= RING_ALONE_MAX:
+                    # SHMESH-145: a ring that would cut another edge costs only its own hole - each ring tried alone,
+                    # those that pass together (one at a time onto them where together they do not)
+                    alone = [w for w in ws if trial(t, [w])]
+                    if len(alone) > len(use):
+                        if trial(t, alone):
+                            use = alone
+                        else:
+                            got_: list[Washer] = []
+                            for w in alone:
+                                if trial(t, got_ + [w]):
+                                    got_.append(w)
+                            use = got_ if len(got_) > len(use) else use
             for w in ws:
                 if w not in use:
                     w.info.update(washer=False, why="its ring would cut another edge of its face" if not w.corners
@@ -1187,26 +1686,29 @@ def imprint(gmsh, washers: list[Washer], tag_of: dict[int, int], cuts: set[int] 
             if not use:
                 continue
             fuzzy[0] = 0.0
-            tl = tools(use, t)
+            tl, groups = tools(use, t)
             _out, omap = _fragment([(2, t)], tl)
             occ.synchronize()
             k = tag_of.pop(t)
             new = [x for d, x in omap[0] if d == 2]
             for x in new:
                 tag_of[x] = k
-            _remove_loose(gmsh, {c for got in omap[1 + sum(1 for w in use if not w.corners):]
-                                 for d, c in got if d == 1})
+            _remove_loose(gmsh, {c for got in omap[1 + sum(groups):] for d, c in got if d == 1})
             if cuts is not None and any(w.in_box for w in use):
                 # SHMESH-48h: a box cell's edges that no other face shares come back with new tags from the cut
                 cuts.intersection_update(c for _d, c in gmsh.model.getEntities(1))
             curves = sorted({abs(int(c)) for x in new for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)})
-            for w, got in zip([w for w in use if not w.corners], omap[1:], strict=False):
-                w.ring = [c for d, c in got if d == 1][0]
+            first_ = 1
+            for w, g_ in zip([w for w in use if not w.corners], groups, strict=True):
+                parts = [[c for d, c in got if d == 1][0] for got in omap[first_:first_ + g_]]
+                first_ += g_
+                w.ring = parts[0]
+                w.ring_parts = parts if len(parts) > 1 else []
                 for x in new:
                     _l, loops = _curve_loops(gmsh, x)
-                    loops = [[abs(int(c)) for c in cl] for cl in loops]
-                    if len(loops) == 2 and [w.ring] in loops:
-                        other = [cl for cl in loops if cl != [w.ring]][0]
+                    loops = [sorted(abs(int(c)) for c in cl) for cl in loops]
+                    if len(loops) == 2 and sorted(parts) in loops:
+                        other = [cl for cl in loops if cl != sorted(parts)][0]
                         if _on_hole(gmsh, w, other):
                             w.annulus = x
                             w.hole_after = other
@@ -1239,7 +1741,7 @@ def set_counts(gmsh, washers: list[Washer], even: bool = False) -> set[int]:
     curve at half its count, holds every piece."""
     fixed: set[int] = set()
     for w in washers:
-        lengths = [float(gmsh.model.occ.getMass(1, c)) for c in w.hole_after]
+        lengths = _rim_weights(gmsh, w, [float(gmsh.model.occ.getMass(1, c)) for c in w.hole_after])
         counts = _spread(w.n, lengths)
         if even and w.n % 2 == 0:
             half = _spread(w.n // 2, lengths)
@@ -1249,9 +1751,74 @@ def set_counts(gmsh, washers: list[Washer], even: bool = False) -> set[int]:
         for c, m in zip(w.hole_after, counts, strict=True):
             gmsh.model.mesh.setTransfiniteCurve(c, m + 1)
             fixed.add(c)
+        if w.ring_parts:
+            for c, m in zip(w.ring_parts, _piece_counts(gmsh, w, counts, even), strict=True):
+                gmsh.model.mesh.setTransfiniteCurve(c, m + 1)
+                fixed.add(c)
+            continue
         gmsh.model.mesh.setTransfiniteCurve(w.ring, w.n + 1)
         fixed.add(w.ring)
     return fixed
+
+
+def _piece_of(gmsh, w: Washer, c: int) -> int | None:
+    """SHMESH-145: the ring piece facing rim curve c (by its middle point), or None."""
+    if w.loop_mids is None or len(w.loop_piece) != len(w.loop_mids):
+        return None
+    lo, hi = gmsh.model.getParametrizationBounds(1, c)
+    x = np.asarray(gmsh.model.getValue(1, c, [0.5 * (lo[0] + hi[0])]), dtype=float)
+    j = w.loop_piece[int(np.argmin(np.linalg.norm(w.loop_mids - x, axis=1)))]
+    return j if j < len(w.ring_parts) else None
+
+
+def _rim_weights(gmsh, w: Washer, lengths: list[float]) -> list[float]:
+    """SHMESH-145: a loop washer's rim curves weighed for its count by the mean of their length and their share of
+    the ring piece facing them - round a hole's tight end the ring is much longer than the rim, and a count by the rim
+    alone left the ring's elements there twice the size."""
+    if not w.ring_parts:
+        return lengths
+    piece = [_piece_of(gmsh, w, c) for c in w.hole_after]
+    if any(j is None for j in piece):
+        return lengths
+    L_piece = [float(gmsh.model.occ.getMass(1, c)) for c in w.ring_parts]
+    at = [int(j) for j in piece if j is not None]
+    rim_of = [0.0] * len(w.ring_parts)
+    for j, ln in zip(at, lengths, strict=True):
+        rim_of[j] += ln
+    return [0.5 * (ln + L_piece[j] * ln / max(rim_of[j], 1e-300)) for j, ln in zip(at, lengths, strict=True)]
+
+
+def _piece_counts(gmsh, w: Washer, counts: list[int], even: bool) -> list[int]:
+    """SHMESH-145: a loop washer's ring pieces' counts - each the count of the rim curve(s) facing it (by their middle
+    points); spread over the pieces by length when that does not come out whole."""
+    corner = _corner_pieces(w)
+    got = [0] * len(w.ring_parts)
+    for c, m in zip(w.hole_after, counts, strict=True):
+        j = _piece_of(gmsh, w, c)
+        if j is not None:
+            got[j] += m
+    if all(got[j] >= 1 for j in range(len(got)) if j not in corner) and sum(got) == w.n \
+            and not any(got[j] for j in corner):
+        return [2 if j in corner else m for j, m in enumerate(got)]
+    sides = [j for j in range(len(w.ring_parts)) if j not in corner]
+    lengths = [float(gmsh.model.occ.getMass(1, w.ring_parts[j])) for j in sides]
+    spread = _spread(w.n // 2, lengths) if even and w.n % 2 == 0 else _spread(w.n, lengths)
+    if spread is None:
+        raise ValueError(f"a ring of {len(lengths)} pieces for {w.n} elements round it")
+    spread = [2 * m for m in spread] if even and w.n % 2 == 0 else spread
+    out = [2] * len(w.ring_parts)
+    for j, m in zip(sides, spread, strict=True):
+        out[j] = m
+    return out
+
+
+def _corner_pieces(w: Washer) -> set[int]:
+    """SHMESH-145: which of a loop washer's ring pieces are its O-grid corners' own."""
+    if not w.loop_corner or not w.loop_splits:
+        return set()
+    K = len(w.loop_out)
+    starts = {(k_ - 1) % K for k_, _p in w.loop_corner}
+    return {j for j, a in enumerate(w.loop_splits) if a in starts}
 
 
 def _loop_nodes(gmsh, curves: list[int], index: np.ndarray) -> np.ndarray:
@@ -1269,6 +1836,11 @@ def _on_face(gmsh, t: int, pts_mm: np.ndarray, mm: float) -> np.ndarray:
     return np.asarray(on, dtype=float).reshape(-1, 3) * mm
 
 
+#: SHMESH-145: when a face's rings cannot all be drawn, each is tried alone and those that can are drawn (faces with at
+#: most RING_ALONE_MAX washers: each try cuts a copy of the face)
+RING_ALONE = True
+RING_ALONE_MAX = 60
+
 #: SHMESH-45d: the ring's nodes slide to their hole nodes' angles when they stand at most this share of an element off
 #: them (more: the ring is refused and gmsh's mesh kept, SHMESH-45)
 RING_FOLLOW = 0.75
@@ -1280,6 +1852,8 @@ def ring_mesh(gmsh, w: Washer, index: np.ndarray, xyz: np.ndarray, mm: float) ->
     (in ratio), so every quad is near square. The ring's own nodes are slid along the ring to their hole nodes' angles
     (in `xyz`, in place) when the hole's are not evenly spaced (SHMESH-45d). Returns (the new nodes, mm; the quads,
     node indices - new nodes numbered from len(xyz))."""
+    if w.loop is not None:
+        return _loop_ring_mesh(gmsh, w, index, xyz, mm)
     inner = _loop_nodes(gmsh, w.hole_after, index)
     outer = _loop_nodes(gmsh, [w.ring], index)
     if len(inner) != w.n or len(outer) != w.n:
