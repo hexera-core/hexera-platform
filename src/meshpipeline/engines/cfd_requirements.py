@@ -641,6 +641,27 @@ class Ask:
     def user_budget(self) -> bool:
         return self.target is not None or self.ceiling is not None
 
+    def count_planned(self, estimate: int, why: str = "") -> None:
+        """CFDREQ-new4: the cells the plan was sized to (its estimate on this mesher) on every count row it decided,
+        and why it could not reach the count when it could not (plain words) - what the delivered row says when the
+        built count misses (NOTE-new6)."""
+        for f in ("cells:target", "cells:ceiling", "cells:floor"):
+            rid = self.rid(f)
+            if rid in self.rows:
+                self.rows[rid]["estimate"] = int(estimate)
+                if why:
+                    self.rows[rid]["why"] = str(why)
+                else:
+                    self.rows[rid].pop("why", None)
+
+    def count_aim(self) -> int | None:
+        """CFDREQ-new4: the count a plan sizes TO, finer or coarser than its rules: the user's "about N" (their
+        target, held to their ceiling when both are set). None otherwise - a ceiling alone only ever makes a plan over
+        it coarser (budget), a floor alone only raises the budget."""
+        if self.target is None:
+            return None
+        return int(min(float(self.target), float(self.ceiling))) if self.ceiling is not None else int(self.target)
+
     def cell_limit(self, normal: int) -> int:
         """CFDREQ-3: the most cells this attempt's plan may grow to - our sizing rules (the gap boxes) raise a budget
         of ours up to it, never past the user's own count: their ceiling, else their target, else (a floor alone, or
@@ -3934,24 +3955,20 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
 
 
 def _count_row(field: str, req: Mapping, n: int, p: Mapping) -> dict:
+    """NOTE-new6: the count row on the delivered mesh by the one count rule (mesh_requirements.count_row): met inside
+    it, else not met with the cells built against the cells asked and why - the plan's own reason when it could not
+    reach the count (CFDREQ-new4, Ask.count_planned), else the mesher's slip from the cells it was sized to."""
     what = field.split(":", 1)[1]
     asked = float((req.get("cells") or {}).get(what) or 0.0)
-    if not n:
-        return {"applied": True, "met": None, "delivered": "the cell count was not measured"}
-    if what == "ceiling":
-        met = n <= asked * 1.0001
-    elif what == "floor":
-        met = n >= asked
-    else:
-        met = 0.75 * asked <= n <= 1.33 * asked
-    said = f"the mesh has {n:,} cells"
-    if what == "target" and not met:
-        # NOTE-xx: a count missed says by how much counts as met (the same words the solid and shell rows give)
-        said += f", {'fewer' if n < asked else 'more'} than about {asked:,.0f} (within 25% counts as met)"
-    if p.get("status") == "nearest":
-        said += f"; {p.get('built')}"
-        met = False
-    return {"applied": True, "measured": n, "met": bool(met), "delivered": said}
+    why = str(p.get("why") or "")
+    if not why and p.get("status") == "nearest":
+        why = str(p.get("built") or "")
+    est = int(p.get("estimate") or 0)
+    if not why and est and n:
+        side = "more" if n > est else "fewer"
+        why = (f"the cells were sized for about {est:,}, and the mesher made {side}"
+               if abs(n / est - 1.0) > MR.COUNT_BAND else f"the plan reached about {est:,}")
+    return MR.count_row(field, asked, int(n or 0), unit="cells", why=why, quote=MR.count_quote(req, field))
 
 
 

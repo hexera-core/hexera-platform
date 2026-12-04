@@ -637,24 +637,14 @@ def cost_mine(view: Mapping | None, rows) -> dict | None:
     return dict(cost) if worth_saying(cost) else None
 
 
-#: NOTE-xx: a plan within this share of an "about" count is said as near it (engines/fea_plan.count_line's own 10%)
-COUNT_NEAR = 0.10
-
-
 def count_reached(t: Mapping, planned: int) -> bool:
-    """NOTE-xx: whether a plan of `planned` elements meets the count `t` (the plan's target record: asked, mode): an
-    "about" count within COUNT_NEAR, a ceiling not over it by more, a floor not under it by more. Pure."""
-    asked = float(t.get("asked") or 0)
-    if asked <= 0:
+    """NOTE-xx / NOTE-new6: whether a plan of `planned` elements meets the count `t` (the plan's target record: asked,
+    mode) - by the one count rule every route and the result's own row judge by (engines/fea_plan.count_reached,
+    mesh_requirements.COUNT_BAND), so the plan step never says "reached" for a count the result will say is missed."""
+    if float(t.get("asked") or 0) <= 0:
         return True
-    mode = str(t.get("mode") or "about")
-    if mode == "at_most":
-        return planned <= asked * (1 + COUNT_NEAR)
-    if mode == "at_least":
-        return planned >= asked * (1 - COUNT_NEAR)
-    if mode == "range" and t.get("low") and t.get("high"):
-        return float(t["low"]) * (1 - COUNT_NEAR) <= planned <= float(t["high"]) * (1 + COUNT_NEAR)
-    return abs(planned / asked - 1.0) <= COUNT_NEAR
+    from meshpipeline.engines.fea_plan import count_reached as _reached
+    return _reached(t, float(planned))
 
 
 def _why_not(t: Mapping) -> str:

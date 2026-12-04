@@ -67,7 +67,9 @@ def test_the_user_count_beats_the_floor_but_not_a_misread_by_a_thousand():
 
 def test_a_built_count_is_met_by_mode():
     about = {"elements": 50_000, "mode": "about"}
-    assert P.count_met(45_000, about) and P.count_met(60_000, about) and not P.count_met(30_000, about)
+    # NOTE-new6: the one count band of every route, 15% either way
+    assert P.count_met(45_000, about) and P.count_met(57_000, about) and not P.count_met(30_000, about)
+    assert not P.count_met(60_000, about) and not P.count_met(42_000, about)
     assert P.count_met(80_000, {"elements": 100_000, "mode": "at_most"})
     assert not P.count_met(40_000, {"elements": 50_000, "mode": "at_least"})
     assert P.count_met(1, None)

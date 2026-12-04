@@ -2300,6 +2300,9 @@ def _strict_report(r: dict) -> None:
     quality limit (a row the route marked `aim`) is an aim unless the user said it is hard - outside what they allowed
     it is told with its shares (within, in the band, beyond), never "not met"; said hard, it is judged as before."""
     said = r.get("strictness")
+    if str(r.get("field") or "").startswith("cells:"):
+        # NOTE-new6: a count is judged by the one count rule; "around" is its band, never a flexible limit
+        return
     if r.get("aim"):
         if said == "hard":
             r["aim"] = False
@@ -2323,8 +2326,12 @@ def strictness_words(req: Mapping | None) -> list[str]:
     by_id = {str(r.get("id")): r for r in (req or {}).get("rows") or []}
     for e in (req or {}).get("strictness") or []:
         lead = "From your settings" if e.get("from") == "settings" else "From your notes"
-        named = [str(by_id[i]["asked"]) for i in e.get("rows") or [] if i in by_id
-                 and by_id[i].get("strictness_quote") == e.get("quote")]
+        mine = [by_id[i] for i in e.get("rows") or [] if i in by_id
+                and by_id[i].get("strictness_quote") == e.get("quote")]
+        # NOTE-new6: a count's "around" is its own band (said with the count), never a flexible limit
+        named = [str(r["asked"]) for r in mine if not str(r.get("field") or "").startswith("cells:")]
+        if mine and not named:
+            continue
         if named:
             how = ("flexible - a target: the mesh may go past it in places, and the result says how many"
                    if e["strictness"] == "flexible" else "hard - held before anything else")
@@ -2379,22 +2386,87 @@ def finish_report(rows: list[dict], n: int, definitions: str) -> dict:
             "missed": sum(1 for r in rows if r["met"] is False), "definitions": definitions}
 
 
-#: NOTE-xx: an "about N" element count is met when the mesh built is within this share of N (the same tolerance the
-#: plan's own count line uses: engines/fea_plan.count_line)
-COUNT_TOLERANCE = 0.10
-
-
-def count_tolerance(kind: str) -> float:
-    """NOTE-xx: the share an "about N" count may miss by and still be met, on a `kind` of mesh: a shell's is its
-    mesher's own (engines/shell_plan.COUNT_SHARE: past it the shell is aimed again), else COUNT_TOLERANCE."""
-    if kind == "shell":
-        from meshpipeline.engines.shell_plan import COUNT_SHARE
-        return float(COUNT_SHARE)
-    return COUNT_TOLERANCE
-
-
 #: NOTE-10: the fields the flow route reads that a solid or a shell mesh answers on its own terms
 FLOW_FIELDS = ("near_wall", "local", "cells:target", "cells:ceiling", "cells:floor", *(f"layers:{w}" for w in LAYERS))
+
+#: NOTE-new6: ONE COUNT RULE ON EVERY ROUTE (solid, shell, flow). "About / around / roughly N" (a target) is met when
+#: the delivered mesh is within COUNT_BAND of N either way; "at most N" (a ceiling) when it has N or fewer; "at least
+#: N" (a floor) when it has N or more. Outside, it is not met - said with the count built and why - and how strict the
+#: user said it is never moves it ("around" is the band itself). 15%: the planners aim at N itself (FEA within 5%,
+#: the flow planners on their calibrated estimates), and a wider band let real misses read as met (25% held 0.76 N as
+#: met; the flow route's 0.75-1.33 N held a third over). The shell plan's re-aim and the FEA plan's line use it too.
+COUNT_BAND = 0.15
+#: the same band under the name the typed-requests branch gave it (one number: COUNT_BAND)
+COUNT_TOLERANCE = COUNT_BAND
+#: NOTE-new6: "exactly N" is held to this share; a tolerance the user typed with the count ("500k +/- 5%") is theirs
+COUNT_EXACT = 0.02
+_COUNT_OWN = re.compile(r"(?:±|\+/-|\+-|\bwithin\b|\bplus or minus\b)\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.I)
+_COUNT_EXACTLY = re.compile(r"\b(?:exact(?:ly)?|precisely)\b", re.I)
+
+
+def count_tolerance(kind: str = "", quote: str = "") -> float:
+    """NOTE-new6: the share an "about N" count may miss by and still be met - the same on every kind of mesh (solid,
+    shell, flow): COUNT_BAND, unless the user's own words with the count (`quote`) give a tolerance ("+/- 5%",
+    "within 10%") or say "exactly" (COUNT_EXACT)."""
+    q = str(quote or "")
+    m = _COUNT_OWN.search(q)
+    if m:
+        return max(0.0, float(m.group(1)) / 100.0)
+    if _COUNT_EXACTLY.search(q):
+        return COUNT_EXACT
+    return COUNT_BAND
+
+
+def count_quote(req: Mapping | None, field: str) -> str:
+    """The user's words for the count row `field` of a requirement set ('' when none)."""
+    return next((str(r.get("quote") or "") for r in (req or {}).get("rows") or []
+                 if isinstance(r, Mapping) and r.get("field") == field), "")
+
+
+def count_met(built: float, asked: float, what: str = "target", *, band: float | None = None) -> bool:
+    """NOTE-new6: whether `built` elements or cells meet a count of `asked` of kind `what` ("target", "ceiling",
+    "floor"; a field "cells:<what>" is read too) - a target within `band` (COUNT_BAND by default; count_tolerance
+    for the user's own words) either way, a ceiling or a floor one-sided. True with nothing asked."""
+    w = str(what or "target").split(":", 1)[-1]
+    b, a = float(built or 0), float(asked or 0)
+    if a <= 0:
+        return True
+    if w == "ceiling":
+        return b <= a
+    if w == "floor":
+        return b >= a
+    share = COUNT_BAND if band is None else float(band)
+    return abs(b - a) <= share * a * (1.0 + 1e-9)
+
+
+def count_row(field: str, asked: float, built: int, *, unit: str = "cells", why: str = "", quote: str = "") -> dict:
+    """NOTE-new6: a count's row on the delivered mesh, the same on every route: met inside the rule (count_met, with
+    the band the user's words `quote` give), else not met with the count built against the count asked and `why`
+    (the route's own reason, in plain words)."""
+    n, a = int(built or 0), int(round(float(asked or 0)))
+    one = unit[:-1] if unit.endswith("s") else unit
+    if n <= 0:
+        return {"applied": True, "met": None, "delivered": f"the {one} count was not measured"}
+    if count_met(n, a, field, band=count_tolerance(quote=quote)):
+        return {"applied": True, "measured": n, "met": True, "delivered": f"the mesh has {n:,} {unit}"}
+    w = str(field).split(":", 1)[-1]
+    if w == "ceiling":
+        said = f"{n:,} {unit}, over your limit of {a:,}"
+    elif w == "floor":
+        said = f"{n:,} {unit}, under your minimum of {a:,}"
+    else:
+        said = f"{n:,} {unit} of the {a:,} asked"
+    return {"applied": True, "measured": n, "met": False, "delivered": said + (f": {why}" if why else ""),
+            **({"why": why} if why else {})}
+
+
+def tell_count_why(rep: Mapping | None, why: str) -> None:
+    """NOTE-new6: a route that learns why its count was missed only after the report was made (the shell's re-aim)
+    adds it to the missed count rows that carry no reason yet."""
+    for r in (rep or {}).get("rows") or [] if isinstance(rep, Mapping) else []:
+        if (why and isinstance(r, dict) and str(r.get("field") or "").startswith("cells:") and r.get("met") is False
+                and not r.get("why")):
+            r.update(why=why, delivered=f"{r.get('delivered')}: {why}")
 
 
 #: STD-4: how a row this route cannot take is said before meshing (never "From your ...: ...", as if applied)
@@ -2430,27 +2502,14 @@ def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = N
     return ""
 
 
-def elements_row(field: str, req: Mapping, n: int, kind: str) -> dict | None:
+def elements_row(field: str, req: Mapping, n: int, kind: str, *, why: str = "") -> dict | None:
     """A flow field (FLOW_FIELDS) on a solid or a shell mesh of `n` elements: a count is measured against what
-    was asked; a size in a place is the sizes-per-part step's; boundary layers and a size at the walls are not
-    built on this kind of mesh - told. None for any other field."""
+    was asked (NOTE-new6, count_row - `why`: the plan's reason when it is missed); a size in a place is the
+    sizes-per-part step's; boundary layers and a size at the walls are not built on this kind of mesh - told. None
+    for any other field."""
     if field.startswith("cells:"):
         asked = float(((req.get("cells") or {}).get(field.split(":", 1)[1])) or 0.0)
-        what = field.split(":", 1)[1]
-        if what == "target" and asked > 0:
-            # NOTE-xx: "about N" is met within the route's own tolerance of N (a solid's: COUNT_TOLERANCE, the band of
-            # fea_plan.count_line; a shell's: shell_plan.COUNT_SHARE, the band its mesher aims again at), and NOT met
-            # outside it - never "applied (a setting)" for a mesh 17 times short of the count (3 Dec: about 500k
-            # asked, 28,180 built)
-            # (either way by the same share - the band the re-aim and the plan's count line use, fea_driver.REAIM_SHARE)
-            tol = count_tolerance(kind)
-            near = abs(n - asked) <= tol * asked
-            said = (f"the mesh has {n:,} elements" + ("" if near else
-                    f", {'fewer' if n < asked else 'more'} than about {asked:,.0f} (within "
-                    f"{round(tol * 100)}% counts as met)"))
-            return {"applied": True, "measured": int(n), "met": near, "delivered": said}
-        met = (n <= asked) if what == "ceiling" else (n >= asked) if what == "floor" else None
-        return {"applied": True, "measured": int(n), "met": met, "delivered": f"the mesh has {n:,} elements"}
+        return count_row(field, asked, int(n), unit="elements", why=why, quote=count_quote(req, field))
     if field == "local" and kind == "shell":
         # SHMESH-26: a shell handed no parts reading (a mixed mesh's shell, a surface file) does not size one named
         # place - never told as applied. The shell route's own row is engines/shell_places.row (SHMESH-52)
@@ -2482,7 +2541,9 @@ def line(row: Mapping) -> str:
         tail = str(row.get("delivered") or "")
         return f"{asked}: met" + (f" - {tail}." if tail and tail != "every element is inside it" else ".")
     if row.get("met") is False:
-        return f"{asked}: not fully met - {row.get('delivered')}."
+        # NOTE-new6: a count is one number - met or not met, never "not fully"
+        how = "not met" if str(row.get("field") or "").startswith("cells:") else "not fully met"
+        return f"{asked}: {how} - {row.get('delivered')}."
     return f"{asked}: {row.get('delivered')}."
 
 

@@ -594,6 +594,79 @@ def _cite_internal_sizes(job_id: str, *, bore_D: float, cells_across: int, surfa
         logger.debug("internal sizes not cited - job_id=%s", job_id, exc_info=True)
 
 
+#: CFDREQ-new4: the cells snappyHexMesh builds on an internal flow against the product's own cost models (the fill at
+#: the wall cell, gap_sizing.fill_cells; the near-wall band, snappy_runner.near_band_cost; the layers on the wall
+#: faces): 0.81-0.90 of them on the lab elbow's three VM builds (53 k, 161 k and 573 k cells at 16, 24 and 40 across)
+SNAPPY_INTERNAL_MADE = 0.85
+#: CFDREQ-new4: the cells across the bore a typed count may set (fewer is no mesh of a passage: _ask_internal_sizes)
+COUNT_ACROSS = (8, 400)
+
+
+def internal_cells(areas, radius, *, wall_cell: float, n_layers: int, band_m: float) -> float:
+    """CFDREQ-new4: the cells an internal snappyHexMesh case of this wall cell, layers and near-wall band builds
+    (SNAPPY_INTERNAL_MADE times the cost models) on the wall's areas and passage half-widths."""
+    import numpy as np
+
+    from meshpipeline.engines import gap_sizing as GS
+    from meshpipeline.engines.snappy import snappy_runner as R
+    a = float(np.asarray(areas, dtype=float).sum())
+    w = float(wall_cell)
+    base = GS.fill_cells(areas, radius, w) + max(0, int(n_layers)) * a / w ** 2
+    band = R.near_band_cost(float(band_m), wall_cell=w, areas=areas, radius=radius, n_layers=n_layers)
+    return SNAPPY_INTERNAL_MADE * (base + band)
+
+
+def count_cells_across(ask, *, bore_D: float, cells_across: int, n_layers: int, field, wall_stl: Path,
+                       t: dict) -> int:
+    """CFDREQ-new4: the cells across the bore that bring an internal case to the user's "about N" cells (their target;
+    nothing else changes it), on internal_cells with the near-wall band the pass would plan for that count - the rules'
+    `cells_across` when no count is typed, the user typed a wall size (theirs wins), or the wall cannot be read. The
+    plan's estimate and why it stops short go on the count rows (Ask.count_planned)."""
+    aim = ask.count_aim() if ask is not None else None
+    if not aim or ask.wall_m is not None:
+        return int(cells_across)
+    try:
+        return _count_cells_across(ask, aim, bore_D=bore_D, cells_across=cells_across, n_layers=n_layers,
+                                   field=field, wall_stl=wall_stl, t=t)
+    except Exception:  # noqa: BLE001 - the count's sizing never fails a mesh: the rules' cells across stand
+        logger.warning("CFDREQ-new4: the count was not sized - the rules' cells across stand", exc_info=True)
+        return int(cells_across)
+
+
+def _count_cells_across(ask, aim: int, *, bore_D: float, cells_across: int, n_layers: int, field,
+                        wall_stl: Path, t: dict) -> int:
+    inputs = _band_inputs(field, wall_stl, bore_D)
+    if inputs is None:
+        return int(cells_across)
+    from meshpipeline.engines.snappy import snappy_runner as R
+    areas, radius = inputs
+
+    def est(n: float) -> float:
+        w = float(bore_D) / float(n)
+        default = R.default_near_band_depth(w, t["bbox_min"], t["bbox_max"])
+        depth, _note = R.plan_near_band(wall_cell=w, default_depth=default, budget_cells=float(aim), areas=areas,
+                                        radius=radius, n_layers=n_layers, hard_cells=_job_limit())
+        return internal_cells(areas, radius, wall_cell=w, n_layers=n_layers, band_m=depth)
+
+    lo, hi = COUNT_ACROSS
+    why = ""
+    if est(lo) >= aim:
+        n, why = lo, f"{lo} cells across the bore is the fewest a passage is meshed with"
+    elif est(hi) <= aim:
+        n, why = hi, f"{hi} cells across the bore is the most a typed count sets here"
+    else:
+        a_, b_ = float(lo), float(hi)
+        for _ in range(24):
+            mid = math.sqrt(a_ * b_)
+            a_, b_ = (mid, b_) if est(mid) < aim else (a_, mid)
+        n = int(round(math.sqrt(a_ * b_)))
+    got = int(est(n))
+    from meshpipeline.engines.mesh_requirements import count_met
+    ask.count_planned(got, why if not count_met(got, aim) else "")
+    logger.info("CFDREQ-new4: %d cells across the bore for the %d cells asked (about %d planned)", n, aim, got)
+    return int(n)
+
+
 @_guarded(lambda ask, **k: (k["cells_across"], k["surface_level"], k["feature_level"]))
 def _ask_internal_sizes(ask, *, bore_D: float, cells_across: int, surface_level: int,
                         feature_level: int) -> tuple[int, int, int]:
@@ -2862,6 +2935,14 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
             cells_across, surface_level, feature_level = _ask_internal_sizes(
                 _ask, bore_D=float(bore_D), cells_across=cells_across, surface_level=surface_level,
                 feature_level=feature_level)
+            # CFDREQ-new4: the user's "about N" cells sets the cells across the bore (over PLAN-cfd-new1's 24) - a
+            # pass made smaller after a broken one stays no finer than it, one refined after a coarse mesh no coarser
+            _counted = count_cells_across(_ask, bore_D=float(bore_D), cells_across=cells_across,
+                                          n_layers=n_layers, field=_passage_field, wall_stl=(
+                                              Path(workspace) / "constant" / "triSurface"
+                                              / f"{prep['names'][_wall_key]}.stl"), t=t)
+            cells_across = (min(_counted, cells_across) if _coarsened
+                            else max(_counted, cells_across) if (_refined or _local is not None) else _counted)
             # CFDREQ-18: in wall-function mode the wall cell is chosen with the first layer the y+ gives
             from meshpipeline.engines import cfd_requirements as _CRb
             _planned_across = int(cells_across)

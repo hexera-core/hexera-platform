@@ -1978,7 +1978,9 @@ def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | N
     return _restate(record, best)
 
 
-#: PLAN-fea-31: a built count further than this share from the count asked is re-aimed once
+#: PLAN-fea-31: a built count further than this share from the "about" count asked is re-aimed once - inside the
+#: band it is judged by (mesh_requirements.COUNT_BAND, NOTE-new6), so a pass near the band's edge gets a second go;
+#: "at most" / "at least" are re-aimed whenever they are missed at all
 REAIM_SHARE = 0.10
 #: PLAN-fea-31: the share of the measured built-over-planned (in log) the rebuild corrects by
 REAIM_DAMP = 0.6
@@ -2010,9 +2012,9 @@ def reaim_factor(plan: dict, facts: dict) -> float | None:
     if mode == "range":
         off = not (float(t["low"]) <= cells <= float(t["high"]))
     elif mode == "at_most":
-        off = cells > asked * (1 + REAIM_SHARE)
+        off = cells > asked          # NOTE-new6: a cap is met only at or under it
     elif mode == "at_least":
-        off = cells < asked / (1 + REAIM_SHARE)
+        off = cells < asked
     else:
         off = abs(cells / asked - 1.0) > REAIM_SHARE
     if not off or (t.get("machine") and cells < asked):
