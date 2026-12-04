@@ -88,7 +88,7 @@ def factor(predicted: float, plan: float) -> float:
 
 def drivable(workspace) -> bool:
     """Whether this case's count may be driven: an external flow, one case (no further passages), 3D, not a wrapped skin,
-    and no size the user typed (engines/mesh_requirements' reading beside the case: any reading holds the sizes)."""
+    and no size the user typed (typed_size)."""
     ws = Path(workspace)
     try:
         from meshpipeline.engines.workspace_facts import read_flow_topology
@@ -99,8 +99,26 @@ def drivable(workspace) -> bool:
     from meshpipeline.cad.fluid_passages import PASSAGES_FILE
     from meshpipeline.engines.cfmesh.cfmesh_runner import wrapped_skin
     from meshpipeline.engines.cfmesh.native import TWO_D_MARKER
+    return (not any((ws / f).exists() for f in (TWO_D_MARKER, PASSAGES_FILE)) and not wrapped_skin(ws)
+            and not typed_size(ws))
+
+
+def typed_size(workspace) -> bool:
+    """Whether the user typed a cell size anywhere (engines/mesh_requirements' reading beside the case: a size, or a size
+    in a place). A reading that only carries flow conditions (a y+, a speed) or a count types none. An unreadable
+    reading holds the sizes."""
+    import json
+
     from meshpipeline.engines.mesh_requirements import FILE as REQUIREMENTS
-    return not any((ws / f).exists() for f in (TWO_D_MARKER, PASSAGES_FILE, REQUIREMENTS)) and not wrapped_skin(ws)
+    path = Path(workspace) / REQUIREMENTS
+    if not path.exists():
+        return False
+    try:
+        req = (json.loads(path.read_text(encoding="utf-8")) or {}).get("requirements") or {}
+        sizes = req.get("sizes") or {}
+        return any(v is not None for v in sizes.values()) or bool(req.get("local"))
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 class CountWatch:

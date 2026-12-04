@@ -64,8 +64,16 @@ def test_only_an_external_flow_with_no_typed_size_is_driven(tmp_path):
     assert CD.drivable(_case(tmp_path / "a"))
     assert not CD.drivable(_case(tmp_path / "b", flow="internal"))
     typed = _case(tmp_path / "c")
-    (typed / "mesh_requirements.json").write_text("{}")
+    (typed / "mesh_requirements.json").write_text(json.dumps({"requirements": {"sizes": {"near_wall_mm": 2.0}}}))
     assert not CD.drivable(typed)
+    placed = _case(tmp_path / "d")
+    (placed / "mesh_requirements.json").write_text(json.dumps({"requirements": {"local": [{"size": 1}]}}))
+    assert not CD.drivable(placed)
+    # the flow conditions alone (a y+ at 40 m/s) type no size: driven
+    flow = _case(tmp_path / "e")
+    (flow / "mesh_requirements.json").write_text(json.dumps({"requirements": {
+        "sizes": {"global_mm": None, "near_wall_mm": None}, "local": [], "layers": {"y_plus": 50.0}}}))
+    assert CD.drivable(flow)
 
 
 def test_the_mesher_is_stopped_on_its_first_count_and_runs_once_more_scaled(tmp_path, monkeypatch):
